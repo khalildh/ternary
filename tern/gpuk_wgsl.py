@@ -4,7 +4,7 @@
 WGSL has no 64-bit integers, so int64 / uint64 values are vec2<u32> (low word, high word), the bits of the two's
 complement value, and every operation on them is a function of the prelude below: + - * wrap, mulhi, shifts by the
 amount masked to 63, comparisons, quot / rem / floordiv / floormod with the kernels' rules (a zero divisor gives 0,
-MIN / -1 wraps), clz, and the conversions to and from 32-bit integers. 32-bit integers are WGSL's i32 / u32 (which wrap); their divisions go through the same rules.
+MIN / -1 wraps), clz, and the conversions to and from 32-bit integers and floats. 32-bit integers are WGSL's i32 / u32 (which wrap); their divisions go through the same rules.
 
 - Buffers of 64-bit elements are array<vec2<u32>> (the tensor's own bytes); 8- and 16-bit elements (WGSL has no such
   types) are read out of u32 words, and a written narrow buffer is array<atomic<u32>>, its stores an atomicAnd and an
@@ -15,9 +15,17 @@ MIN / -1 wraps), clz, and the conversions to and from 32-bit integers. 32-bit in
 - simdgroup reductions, shuffles and votes become subgroup operations (`enable subgroups`). tern's simdgroups have 32
   lanes, so a kernel using them runs only where the device's subgroups have exactly 32 (the launch checks it:
   tern/wasm_webgpu.js), and assumes the hardware's subgroups are 32 consecutive threads.
-- Integers only. A kernel with a float type (float32, float16) or simdgroup matrices (float accumulators), in itself
-  or in a gpu fn it calls, is left out, and its launch fails with "not available on WebGPU". GPUs' float results
-  depend on the device (rounding, NaNs, signed zeros, fast-math folds), and the integer models need none.
+- Floats are exact on every device: no float operation of the GPU is used. A float32 value is its bits (u32), and
+  + - * / sqrt, conversions, float16 rounding, compares and min / max are integer arithmetic (the sf_* functions of
+  the prelude, after Berkeley SoftFloat 3): IEEE 754 binary32 with round to nearest even and subnormals, as the
+  simulation's numpy float32. WGSL itself would let a device flush subnormals, fold x * 0.0 to +0, round conversions
+  either way and compute / and sqrt within 2.5 ulp. A float16 value is float32 bits rounded to half after every
+  operation (24 >= 2 * 11 + 2 bits, so that is the correctly rounded half result); a buffer of halves is u32 words of
+  half bits, stored as narrow ones. Soft floats cost tens of integer operations each.
+- simdgroup matrices (mat_*) are emulated in integers: each thread holds a whole 8 x 8 matrix (i32) and computes whole
+  products. The matrix exactness rule (integer elements, every partial sum within 2^24) makes that the float
+  accumulators' result. A lane's elements (mat_elem, mat_store, mat_row / mat_col) are Metal's, with lane_id =
+  local_index % 32 and simd_id = local_index / 32. Slow, but it needs no subgroups.
 - 32-bit signed arithmetic is done on u32 bits: + - * shifts wrap, and a constant i32 expression that overflows
   would be a WGSL compile error.
 - simdgroup_barrier is the workgroup's barrier (WGSL has no subgroup one): stronger, and it needs workgroup-uniform
@@ -27,6 +35,8 @@ The source is one WGSL module per kernel (with the prelude and the gpu fns it ca
 NAME`, then metadata the host reads (tern/wasm_webgpu.js): `// tern-kernel: NAME buffers=B scalars=W simd=0|1
 fails=0|1`, or `// tern-unsupported: NAME: reason` for a kernel left out.
 """
+
+import struct
 
 from . import parser as P
 from .gpuk import (
@@ -201,6 +211,380 @@ fn i32_mulhi(a: i32, b: i32) -> i32 {
   return bitcast<i32>(w64_mul(i64_from_i32(a), i64_from_i32(b)).y);
 }
 fn u32_mulhi(a: u32, b: u32) -> u32 { return mul32_full(a, b).y; }
+// ---- float32 as its bits (u32): IEEE 754 binary32 with round to nearest even and subnormals, every operation in
+// integer arithmetic (after Berkeley SoftFloat 3's f32 routines), so a result is the same bits on every device: WGSL
+// lets an implementation flush subnormals, fold x * 0.0, and compute / and sqrt to within 2.5 ulp. float16 values are
+// float32 bits rounded to half precision. NaNs: an operand NaN, quieted (the first); invalid operations give 0x7fc00000.
+const SF_DNAN: u32 = 0x7fc00000u;
+struct SfN { e: i32, m: u32 }
+fn sf_nan(a: u32) -> bool { return (a & 0x7fffffffu) > 0x7f800000u; }
+fn sf_prop(a: u32, b: u32) -> u32 { return select(b, a, sf_nan(a)) | 0x00400000u; }
+fn sf_jam(a: u32, d: u32) -> u32 {  // a >> d, the bits shifted out OR-ed into bit 0
+  if (d == 0u) { return a; }
+  if (d < 32u) { return (a >> d) | select(0u, 1u, (a << (32u - d)) != 0u); }
+  return select(0u, 1u, a != 0u);
+}
+// the float nearest sig * 2^(e - 156), sig < 2^31 (leading bit at 30, or a subnormal's): SoftFloat's roundPackToF32
+fn sf_round_pack(s: u32, e0: i32, sig0: u32) -> u32 {
+  var e = e0;
+  var sig = sig0;
+  if (bitcast<u32>(e) >= 0xfdu) {
+    if (e < 0) {
+      sig = sf_jam(sig, bitcast<u32>(0 - e));
+      e = 0;
+    } else if (e > 0xfd || sig + 0x40u >= 0x80000000u) {
+      return (s << 31u) | 0x7f800000u;
+    }
+  }
+  let rb = sig & 0x7fu;
+  sig = (sig + 0x40u) >> 7u;
+  if (rb == 0x40u) { sig = sig & 0xfffffffeu; }
+  if (sig == 0u) { e = 0; }
+  return (s << 31u) + (bitcast<u32>(e) << 23u) + sig;
+}
+fn sf_norm_round_pack(s: u32, e0: i32, sig: u32) -> u32 {
+  let d = countLeadingZeros(sig) - 1u;
+  let e = e0 - i32(d);
+  if (d >= 7u && bitcast<u32>(e) < 0xfdu) {
+    return (s << 31u) + (select(0u, bitcast<u32>(e), sig != 0u) << 23u) + (sig << (d - 7u));
+  }
+  return sf_round_pack(s, e, sig << d);
+}
+fn sf_norm_sub(m: u32) -> SfN {  // a subnormal's significand with its leading bit at 23, and its exponent
+  let d = countLeadingZeros(m) - 8u;
+  return SfN(1 - i32(d), m << d);
+}
+fn sf_add_mags(a: u32, b: u32) -> u32 {
+  let s = a >> 31u;
+  let ea = i32((a >> 23u) & 0xffu);
+  let eb = i32((b >> 23u) & 0xffu);
+  var ma = a & 0x7fffffu;
+  var mb = b & 0x7fffffu;
+  let diff = ea - eb;
+  var ez: i32;
+  var mz: u32;
+  if (diff == 0) {
+    if (ea == 0) { return a + mb; }
+    if (ea == 0xff) { return a; }
+    ez = ea;
+    mz = 0x01000000u + ma + mb;
+    if ((mz & 1u) == 0u && ez < 0xfe) { return (s << 31u) + (bitcast<u32>(ez) << 23u) + (mz >> 1u); }
+    mz = mz << 6u;
+  } else {
+    ma = ma << 6u;
+    mb = mb << 6u;
+    if (diff < 0) {
+      if (eb == 0xff) { return (s << 31u) | 0x7f800000u; }
+      ez = eb;
+      ma = sf_jam(ma + select(ma, 0x20000000u, ea != 0), bitcast<u32>(0 - diff));
+    } else {
+      if (ea == 0xff) { return a; }
+      ez = ea;
+      mb = sf_jam(mb + select(mb, 0x20000000u, eb != 0), bitcast<u32>(diff));
+    }
+    mz = 0x20000000u + ma + mb;
+    if (mz < 0x40000000u) {
+      ez = ez - 1;
+      mz = mz << 1u;
+    }
+  }
+  return sf_round_pack(s, ez, mz);
+}
+fn sf_sub_mags(a: u32, b: u32) -> u32 {
+  var s = a >> 31u;
+  var ea = i32((a >> 23u) & 0xffu);
+  let eb = i32((b >> 23u) & 0xffu);
+  var ma = a & 0x7fffffu;
+  var mb = b & 0x7fffffu;
+  var diff = ea - eb;
+  if (diff == 0) {
+    if (ea == 0xff) { return SF_DNAN; }
+    let sd = bitcast<i32>(ma) - bitcast<i32>(mb);
+    if (sd == 0) { return 0u; }
+    if (ea != 0) { ea = ea - 1; }
+    var m = bitcast<u32>(sd);
+    if (sd < 0) {
+      s = s ^ 1u;
+      m = bitcast<u32>(0 - sd);
+    }
+    var d = i32(countLeadingZeros(m)) - 8;
+    var ez = ea - d;
+    if (ez < 0) {
+      d = ea;
+      ez = 0;
+    }
+    return (s << 31u) + (bitcast<u32>(ez) << 23u) + (m << bitcast<u32>(d));
+  }
+  ma = ma << 7u;
+  mb = mb << 7u;
+  var ez: i32;
+  var mx: u32;
+  var my: u32;
+  if (diff < 0) {
+    s = s ^ 1u;
+    if (eb == 0xff) { return (s << 31u) | 0x7f800000u; }
+    ez = eb - 1;
+    mx = mb | 0x40000000u;
+    my = ma + select(ma, 0x40000000u, ea != 0);
+    diff = 0 - diff;
+  } else {
+    if (ea == 0xff) { return a; }
+    ez = ea - 1;
+    mx = ma | 0x40000000u;
+    my = mb + select(mb, 0x40000000u, eb != 0);
+  }
+  return sf_norm_round_pack(s, ez, mx - sf_jam(my, bitcast<u32>(diff)));
+}
+fn sf_add(a: u32, b: u32) -> u32 {
+  if (sf_nan(a) || sf_nan(b)) { return sf_prop(a, b); }
+  if (((a ^ b) >> 31u) == 0u) { return sf_add_mags(a, b); }
+  return sf_sub_mags(a, b);
+}
+fn sf_sub(a: u32, b: u32) -> u32 {
+  if (sf_nan(a) || sf_nan(b)) { return sf_prop(a, b); }
+  return sf_add(a, b ^ 0x80000000u);
+}
+fn sf_mul(a: u32, b: u32) -> u32 {
+  if (sf_nan(a) || sf_nan(b)) { return sf_prop(a, b); }
+  let s = (a ^ b) >> 31u;
+  var ea = i32((a >> 23u) & 0xffu);
+  var eb = i32((b >> 23u) & 0xffu);
+  var ma = a & 0x7fffffu;
+  var mb = b & 0x7fffffu;
+  if (ea == 0xff || eb == 0xff) {
+    if ((ea == 0 && ma == 0u) || (eb == 0 && mb == 0u)) { return SF_DNAN; }
+    return (s << 31u) | 0x7f800000u;
+  }
+  if (ea == 0) {
+    if (ma == 0u) { return s << 31u; }
+    let n = sf_norm_sub(ma);
+    ea = n.e;
+    ma = n.m;
+  }
+  if (eb == 0) {
+    if (mb == 0u) { return s << 31u; }
+    let n = sf_norm_sub(mb);
+    eb = n.e;
+    mb = n.m;
+  }
+  var ez = ea + eb - 0x7f;
+  let p = mul32_full((ma | 0x00800000u) << 7u, (mb | 0x00800000u) << 8u);
+  var mz = p.y | select(0u, 1u, p.x != 0u);
+  if (mz < 0x40000000u) {
+    ez = ez - 1;
+    mz = mz << 1u;
+  }
+  return sf_round_pack(s, ez, mz);
+}
+fn sf_div(a: u32, b: u32) -> u32 {
+  if (sf_nan(a) || sf_nan(b)) { return sf_prop(a, b); }
+  let s = (a ^ b) >> 31u;
+  var ea = i32((a >> 23u) & 0xffu);
+  var eb = i32((b >> 23u) & 0xffu);
+  var ma = a & 0x7fffffu;
+  var mb = b & 0x7fffffu;
+  if (ea == 0xff) {
+    if (eb == 0xff) { return SF_DNAN; }
+    return (s << 31u) | 0x7f800000u;
+  }
+  if (eb == 0xff) { return s << 31u; }
+  if (eb == 0) {
+    if (mb == 0u) {
+      if (ea == 0 && ma == 0u) { return SF_DNAN; }
+      return (s << 31u) | 0x7f800000u;
+    }
+    let n = sf_norm_sub(mb);
+    eb = n.e;
+    mb = n.m;
+  }
+  if (ea == 0) {
+    if (ma == 0u) { return s << 31u; }
+    let n = sf_norm_sub(ma);
+    ea = n.e;
+    ma = n.m;
+  }
+  var ez = ea - eb + 0x7e;
+  ma = ma | 0x00800000u;
+  mb = mb | 0x00800000u;
+  var sh = 30u;
+  if (ma < mb) {
+    ez = ez - 1;
+    sh = 31u;
+  }
+  // q = floor(ma 2^sh / mb), in [2^30, 2^31), by long division (r < mb < 2^24)
+  var r = ma;
+  var q = 0u;
+  if (r >= mb) {
+    r = r - mb;
+    q = 1u;
+  }
+  for (var i = 0u; i < sh; i++) {
+    r = r << 1u;
+    q = q << 1u;
+    if (r >= mb) {
+      r = r - mb;
+      q = q | 1u;
+    }
+  }
+  return sf_round_pack(s, ez, q | select(0u, 1u, r != 0u));
+}
+fn sf_sqrt(a: u32) -> u32 {
+  if (sf_nan(a)) { return a | 0x00400000u; }
+  var e = i32((a >> 23u) & 0xffu);
+  var m = a & 0x7fffffu;
+  if ((a >> 31u) == 1u) {
+    if (e == 0 && m == 0u) { return a; }
+    return SF_DNAN;
+  }
+  if (e == 0xff) { return a; }
+  if (e == 0) {
+    if (m == 0u) { return a; }
+    let n = sf_norm_sub(m);
+    e = n.e;
+    m = n.m;
+  }
+  m = m | 0x00800000u;
+  var x = e - 150;  // a = m 2^x, x made even
+  if ((x & 1) != 0) {
+    m = m << 1u;
+    x = x - 1;
+  }
+  // q = floor(sqrt(m 2^28)) and its remainder, digit by digit (27 bits; the remainder stays below 2^28)
+  var r = 0u;
+  var q = 0u;
+  for (var j = 26; j >= 0; j--) {
+    var pair = 0u;
+    if (j >= 14) { pair = (m >> bitcast<u32>(2 * j - 28)) & 3u; }
+    r = (r << 2u) | pair;
+    let t = (q << 2u) | 1u;
+    if (r >= t) {
+      r = r - t;
+      q = (q << 1u) | 1u;
+    } else {
+      q = q << 1u;
+    }
+  }
+  // sqrt(a) = (4 q + sticky) 2^(x/2 - 16): a square root is never halfway, so 26 bits and a sticky bit round it
+  return sf_norm_round_pack(0u, (x >> 1u) + 140, (q << 2u) | select(0u, 1u, r != 0u));
+}
+// compares: NaN unordered, -0 == +0
+fn sf_key(a: u32) -> u32 { return select(a ^ 0x80000000u, ~a, (a >> 31u) == 1u); }
+fn sf_zeros(a: u32, b: u32) -> bool { return ((a | b) & 0x7fffffffu) == 0u; }
+fn sf_lt(a: u32, b: u32) -> bool { return !sf_nan(a) && !sf_nan(b) && !sf_zeros(a, b) && sf_key(a) < sf_key(b); }
+fn sf_le(a: u32, b: u32) -> bool { return !sf_nan(a) && !sf_nan(b) && (sf_zeros(a, b) || sf_key(a) <= sf_key(b)); }
+fn sf_eq(a: u32, b: u32) -> bool { return !sf_nan(a) && !sf_nan(b) && (a == b || sf_zeros(a, b)); }
+// min / max: the non-NaN operand, and b of two equal ones (+0 / -0): tern/gpuk_sim.py's rule
+fn sf_min(a: u32, b: u32) -> u32 { return select(b, a, sf_lt(a, b) || sf_nan(b)); }
+fn sf_max(a: u32, b: u32) -> u32 { return select(b, a, sf_lt(b, a) || sf_nan(b)); }
+// integers -> float32, nearest even
+fn sf_from_u32(a: u32) -> u32 {
+  if (a == 0u) { return 0u; }
+  if ((a & 0x80000000u) != 0u) { return sf_round_pack(0u, 0x9d, (a >> 1u) | (a & 1u)); }
+  return sf_norm_round_pack(0u, 0x9c, a);
+}
+fn sf_from_i32(a: i32) -> u32 {
+  let m = select(bitcast<u32>(a), 0u - bitcast<u32>(a), a < 0);
+  if ((m & 0x7fffffffu) == 0u) { return select(0u, 0xcf000000u, a < 0); }
+  return sf_norm_round_pack(select(0u, 1u, a < 0), 0x9c, m);
+}
+fn sf_from_u64(u: vec2<u32>) -> u32 {
+  if (u.y == 0u) { return sf_from_u32(u.x); }
+  let n = countLeadingZeros(u.y);
+  let top = (u.y << n) | select(0u, u.x >> ((32u - n) & 31u), n != 0u);
+  let st = select(0u, 1u, (u.x << n) != 0u);
+  return sf_round_pack(0u, 189 - i32(n), (top >> 1u) | (top & 1u) | st);
+}
+fn sf_from_i64(v: vec2<u32>) -> u32 { return sf_from_u64(i64_abs(v)) | select(0u, 0x80000000u, i64_neg_p(v)); }
+// float32 -> integers, toward zero (out of range, which the simulation stops on: some value)
+fn sf_mag32(a: u32) -> u32 {
+  let e = i32((a >> 23u) & 0xffu);
+  if (e < 127) { return 0u; }
+  let m = (a & 0x7fffffu) | 0x800000u;
+  let k = e - 150;
+  if (k >= 0) { return select(0u, m << bitcast<u32>(k & 31), k < 32); }
+  return m >> bitcast<u32>(0 - k);
+}
+fn sf_to_i32(a: u32) -> i32 {
+  let m = sf_mag32(a);
+  return bitcast<i32>(select(m, 0u - m, (a >> 31u) == 1u));
+}
+fn sf_to_u64(a: u32) -> vec2<u32> {
+  let e = i32((a >> 23u) & 0xffu);
+  if (e < 127) { return vec2<u32>(0u, 0u); }
+  let m = (a & 0x7fffffu) | 0x800000u;
+  let k = e - 150;
+  if (k >= 0) { return w64_shl(vec2<u32>(m, 0u), bitcast<u32>(k)); }
+  return vec2<u32>(m >> bitcast<u32>(0 - k), 0u);
+}
+fn sf_to_i64(a: u32) -> vec2<u32> {
+  let u = sf_to_u64(a);
+  return select(u, w64_neg(u), (a >> 31u) == 1u);
+}
+// float32 -> float16's precision and range (nearest even; overflow to infinity), as float32 bits
+fn sf_f16q(a: u32) -> u32 {
+  if (sf_nan(a)) { return a | 0x00400000u; }
+  let s = a & 0x80000000u;
+  let e = i32((a >> 23u) & 0xffu);
+  if (e == 0xff) { return a; }
+  if (e >= 143) { return s | 0x7f800000u; }
+  let d = 13 + max(0, 113 - e);
+  if (e == 0 || d >= 25) { return s; }
+  let m = (a & 0x7fffffu) | 0x800000u;
+  var q = m >> bitcast<u32>(d);
+  let r = m & ((1u << bitcast<u32>(d)) - 1u);
+  let h = 1u << bitcast<u32>(d - 1);
+  if (r > h || (r == h && (q & 1u) == 1u)) { q = q + 1u; }
+  let mq = q << bitcast<u32>(d);
+  if (mq == 0u) { return s; }
+  var o: u32;
+  if (mq >= 0x800000u) {
+    o = (bitcast<u32>(e) << 23u) + mq - 0x800000u;
+  } else {
+    let sh = countLeadingZeros(mq) - 8u;
+    o = ((bitcast<u32>(e) - sh) << 23u) + (mq << sh) - 0x800000u;
+  }
+  if ((o >> 23u) >= 143u) { return s | 0x7f800000u; }
+  return s | o;
+}
+// float16 bits <-> float32 bits (exact: a float16 value is a float32 value)
+fn sf_from_half(h: u32) -> u32 {
+  let s = (h & 0x8000u) << 16u;
+  let e = (h >> 10u) & 0x1fu;
+  let m = h & 0x3ffu;
+  if (e == 31u) { return s | 0x7f800000u | (m << 13u); }
+  if (e == 0u) {
+    if (m == 0u) { return s; }
+    let sh = countLeadingZeros(m) - 21u;
+    return s | ((113u - sh) << 23u) | (((m << sh) & 0x3ffu) << 13u);
+  }
+  return s | ((e + 112u) << 23u) | (m << 13u);
+}
+fn sf_to_half(a: u32) -> u32 {
+  let s = (a >> 16u) & 0x8000u;
+  let e = (a >> 23u) & 0xffu;
+  let m = a & 0x7fffffu;
+  if (e == 0xffu) { return s | 0x7c00u | select(0u, 0x200u | (m >> 13u), m != 0u); }
+  if (e < 102u) { return s; }
+  if (e >= 113u) { return s | ((e - 112u) << 10u) | (m >> 13u); }
+  return s | ((m | 0x800000u) >> (126u - e));
+}
+// 8 x 8 simdgroup matrices, emulated in integers: every thread holds the whole matrix and computes the whole product.
+// The matrix exactness rule (tern/gpuk_sim.py: integer elements, every |partial sum| <= 2^24) makes the float
+// accumulators' results these integers'. A lane's elements are Metal's: row w_mat_row(lane), columns w_mat_col(lane)
+// and the next.
+fn mat_mma(a: array<i32, 64>, b: array<i32, 64>, c: array<i32, 64>) -> array<i32, 64> {
+  var d = c;
+  for (var i = 0u; i < 8u; i++) {
+    for (var j = 0u; j < 8u; j++) {
+      var s = c[i * 8u + j];
+      for (var k = 0u; k < 8u; k++) { s = s + a[i * 8u + k] * b[k * 8u + j]; }
+      d[i * 8u + j] = s;
+    }
+  }
+  return d;
+}
+fn w_mat_row(lane: u32) -> u32 { return ((lane / 4u) & 4u) + (lane / 2u) % 4u; }
+fn w_mat_col(lane: u32) -> u32 { return ((lane / 4u) & 2u) * 2u + (lane % 2u) * 2u; }
 // narrow elements in u32 words: the byte / halfword at element index i
 fn ld_i8(w: u32, i: u32) -> i32 { return bitcast<i32>(w << (24u - 8u * (i & 3u))) >> 24u; }
 fn ld_u8(w: u32, i: u32) -> u32 { return (w >> (8u * (i & 3u))) & 0xffu; }
@@ -217,9 +601,6 @@ class Unsupported(Exception):
     pass
 
 
-NO_FLOATS = "floats (float32 / float16) and simdgroup matrices: kernels on WebGPU are integer-only"
-
-
 def wtype(t):
     if t in INT64:
         return "vec2<u32>"
@@ -227,20 +608,24 @@ def wtype(t):
         return "i32"
     if t in ("uint32", "uint16", "uint8"):
         return "u32"
-    if t in FLOATS or isinstance(t, Mat):
-        raise Unsupported(NO_FLOATS)
+    if t in FLOATS:  # (its bits: the prelude's soft floats)
+        return "u32"
     if t == "logic":
         return "bool"
     if t == "atomic_uint32":
         return "atomic<u32>"
     if t == "atomic_int32":
         return "atomic<i32>"
+    if isinstance(t, Mat):  # an 8 x 8 matrix of integers, all of it in each thread (row-major)
+        return "array<i32, 64>"
     raise Unsupported(f"type {t}")  # pragma: no cover
 
 
 def literal(v, t):
     if t in FLOATS:
-        raise Unsupported(NO_FLOATS)
+        if t == "float16":
+            v = struct.unpack("<e", struct.pack("<e", v))[0]  # (the half's value, exactly a float32)
+        return f"{struct.unpack('<I', struct.pack('<f', v))[0]}u"
     if t == "logic":
         return "true" if v else "false"
     w, signed = INTS[t]
@@ -282,7 +667,6 @@ def _uses(node, names):
 SG_OP = {"sum": "Add", "max": "Max", "min": "Min", "or": "Or", "and": "And", "xor": "Xor"}
 SIMD_NAMES = {*SIMD_RED, "simd_shuffle_xor", "simd_shuffle", "simd_broadcast_first", "simd_is_first", "simd_any",
               "simd_all"}  # (the operations that need the hardware's subgroups; lane_id and simd_id don't)
-MAT_NAMES = {"mat_zeros", "mat_load", "mat_load_t", "mat_store", "mat_elem", "mat_mma", "mat_row", "mat_col"}
 
 
 class Wgsl:
@@ -348,8 +732,6 @@ class Wgsl:
         for p, t in fn.params:
             if isinstance(t, Buf):
                 nb += 1
-            if (t.elem if isinstance(t, Buf) else t) in FLOATS:
-                raise Unsupported(NO_FLOATS)
         for p, t in fn.params:
             if isinstance(t, Buf):
                 b = len(binds)
@@ -391,7 +773,7 @@ class Wgsl:
     def buffer_decl(self, gname, b, elem, written):
         if elem in INT64:
             at = "array<vec2<u32>>"
-        elif elem in NARROW:
+        elif elem in NARROW or elem == "float16":
             at = "array<atomic<u32>>" if written else "array<u32>"
         elif elem == "atomic_uint32":
             at = "array<atomic<u32>>"
@@ -433,7 +815,7 @@ class Wgsl:
         head = [f"fn {wname}(" + ", ".join(params) + f"){ret} {{"]
         self.block(fn.node.body.stmts)
         if fn.ret is not None:
-            self.line(f"return {literal(0, fn.ret)};")
+            self.line("return array<i32, 64>();" if isinstance(fn.ret, Mat) else f"return {literal(0, fn.ret)};")
         text = "\n".join(head + self.out + ["}", ""])
         self.out, self.depth, self.scopes, self.fn, self.kname = saved
         return text
@@ -465,8 +847,9 @@ class Wgsl:
                     elif b.space == "local":
                         self.line(f"var {v}: array<{wtype(b.elem)}, {n}>;")
                         self.scopes[-1][name] = (("loc", v, b.elem, n), t)
-                    else:  # mats
-                        raise Unsupported(NO_FLOATS)
+                    else:  # mats: n matrices, each thread's own copies
+                        self.line(f"var {v}: array<array<i32, 64>, {n}>;")
+                        self.scopes[-1][name] = (("loc", v, b.elem, n), t)
                 else:
                     x = self.expr(value)
                     self.line(f"var {v}: {wtype(t)} = {x};")
@@ -543,6 +926,9 @@ class Wgsl:
         kind, name, elem = ref[0], ref[1], ref[2]
         if kind == "locp":
             return f"(*{name})[{i}]"
+        if kind == "dev" and elem == "float16":
+            word = f"atomicLoad(&{name}[({i}) >> 1u])" if ref[3] else f"{name}[({i}) >> 1u]"
+            return f"sf_from_half(ld_u16({word}, {i}))"
         if kind == "dev" and elem in NARROW:
             w, signed = NARROW[elem]
             word = f"atomicLoad(&{name}[({i}) >> {2 if w == 8 else 1}u])" if ref[3] else f"{name}[({i}) >> {2 if w == 8 else 1}u]"
@@ -553,6 +939,13 @@ class Wgsl:
         kind, name, elem = ref[0], ref[1], ref[2]
         if kind == "locp":
             self.line(f"(*{name})[{i}] = {x};")
+            return
+        if kind == "dev" and elem == "float16":
+            ii, sh = self.fresh("ix"), self.fresh("sh")
+            self.line(f"let {ii} = {i};")
+            self.line(f"let {sh} = 16u * ({ii} & 1u);")
+            self.line(f"atomicAnd(&{name}[{ii} >> 1u], ~(0xffffu << {sh}));")
+            self.line(f"atomicOr(&{name}[{ii} >> 1u], sf_to_half({x}) << {sh});")
             return
         if kind == "dev" and elem in NARROW:
             w, _ = NARROW[elem]
@@ -578,6 +971,9 @@ class Wgsl:
         return f"({a} < {b})"
 
     def compare(self, op, a, b, t):
+        if t in FLOATS:
+            return {"<": f"sf_lt({a}, {b})", ">": f"sf_lt({b}, {a})", "<=": f"sf_le({a}, {b})", ">=": f"sf_le({b}, {a})",
+                    "==": f"sf_eq({a}, {b})", "!=": f"(!sf_eq({a}, {b}))"}[op]
         if t not in INT64:
             return f"({a} {op} {b})"
         lt = "i64_lt" if t == "int64" else "u64_lt"
@@ -592,8 +988,6 @@ class Wgsl:
 
     def expr(self, e):
         t = self.prog.ty[id(e)]
-        if t in FLOATS or isinstance(t, Mat):
-            raise Unsupported(NO_FLOATS)
         if literalish(e):
             return literal(const_value(e), t)
         match e:
@@ -610,6 +1004,8 @@ class Wgsl:
                     return f"w64_neg({x})"
                 if t in ("int32",):
                     return f"bitcast<i32>(0u - bitcast<u32>({x}))"
+                if t in FLOATS:
+                    return f"({x} ^ 0x80000000u)"
                 return f"(0u - {x})"
             case P.Binary(op=op, left=l, right=r):
                 a, b = self.expr(l), self.expr(r)
@@ -620,6 +1016,9 @@ class Wgsl:
                     return self.compare(op, a, b, lt)
                 if lt in INT64:
                     return f"{dict(zip('+-*', ['w64_add', 'w64_sub', 'w64_mul']))[op]}({a}, {b})"
+                if t in FLOATS:
+                    f = {"+": "sf_add", "-": "sf_sub", "*": "sf_mul", "/": "sf_div"}[op]
+                    return f"sf_f16q({f}({a}, {b}))" if t == "float16" else f"{f}({a}, {b})"
                 if t == "int32":  # (wrapping, on the bits: a constant i32 expression that overflows is an error)
                     return f"bitcast<i32>(bitcast<u32>({a}) {op} bitcast<u32>({b}))"
                 return f"({a} {op} {b})"
@@ -664,8 +1063,43 @@ class Wgsl:
             return "(I_li % 32u)"  # (a simdgroup is 32 consecutive threads, as on Metal)
         if name == "simd_id":
             return "(I_li / 32u)"
-        if name in MAT_NAMES:  # (8 x 8 float matrices)
-            raise Unsupported(NO_FLOATS)
+        if name == "mat_row":
+            return "w_mat_row(I_li % 32u)"
+        if name == "mat_col":
+            return "w_mat_col(I_li % 32u)"
+        if name == "mat_zeros":
+            return self.tmp(t, "array<i32, 64>()")
+        if name in ("mat_load", "mat_load_t"):
+            ref, _ = self.lookup(args[0].name)
+            o, st = self.index(args[1]), self.index(args[2])
+            v, oo, ss, r, c = self.fresh("m"), self.fresh("o"), self.fresh("s"), self.fresh("r"), self.fresh("c")
+            self.line(f"var {v}: array<i32, 64>;")
+            self.line(f"let {oo} = {o}; let {ss} = {st};")
+            self.line(f"for (var {r} = 0u; {r} < 8u; {r}++) {{ for (var {c} = 0u; {c} < 8u; {c}++) {{")
+            idx = f"{oo} + {r} * {ss} + {c}" if name == "mat_load" else f"{oo} + {c} * {ss} + {r}"
+            self.line(f"  {v}[{r} * 8u + {c}] = {self.convert(self.load(ref, idx), ref[2], 'int32')};")
+            self.line("} }")
+            return v
+        if name == "mat_store":
+            c0 = self.expr(args[0])
+            ref, _ = self.lookup(args[1].name)
+            o, st = self.index(args[2]), self.index(args[3])
+            r, c, k = self.fresh("r"), self.fresh("c"), self.fresh("k")
+            self.line(f"let {r} = w_mat_row(I_li % 32u); let {c} = w_mat_col(I_li % 32u);")
+            self.line(f"for (var {k} = 0u; {k} < 2u; {k}++) {{")
+            val = self.convert(f"{c0}[{r} * 8u + {c} + {k}]", "int32", ref[2])
+            self.depth += 1
+            self.store(ref, f"{o} + {r} * {st} + {c} + {k}", val)
+            self.depth -= 1
+            self.line("}")
+            return ""
+        if name == "mat_elem":
+            c0 = self.expr(args[0])
+            x = f"{c0}[w_mat_row(I_li % 32u) * 8u + w_mat_col(I_li % 32u) + {args[1].value}u]"
+            return self.tmp(t, self.convert(x, "int32", t))
+        if name == "mat_mma":
+            a_, b_, c_ = (self.expr(x) for x in args)
+            return self.tmp(t, f"mat_mma({a_}, {b_}, {c_})")
         if name == "simdgroup_barrier":  # (no subgroup barrier in WGSL: the workgroup's, stronger; it needs workgroup-
             self.line("workgroupBarrier();")  # uniform control flow, else this kernel's module doesn't compile)
             return ""
@@ -695,24 +1129,28 @@ class Wgsl:
             self.line(f"_ = atomic{op.capitalize()}(&{ref[1]}[{i}], {v});")
             return ""
         xs = [self.expr(a) for a in args]
-        if name in FLOATS or any(ty[id(a)] in FLOATS for a in args):
-            raise Unsupported(NO_FLOATS)
-        if name in INTS:
+        if name in INTS or name in FLOATS:
             return self.convert(xs[0], ty[id(args[0])], name)
         if name == "abs":
             if t == "int64":
                 return f"i64_abs({xs[0]})"
             if t == "uint64" or t == "uint32":
                 return xs[0]
+            if t in FLOATS:
+                return f"({xs[0]} & 0x7fffffffu)"
             return f"select({xs[0]}, 0i - {xs[0]}, {xs[0]} < 0i)"
         if name in ("min", "max"):
             if t in INT64:
                 return f"{'i' if t == 'int64' else 'u'}64_{name}({xs[0]}, {xs[1]})"
+            if t in FLOATS:
+                return f"sf_{name}({xs[0]}, {xs[1]})"
             return f"{name}({xs[0]}, {xs[1]})"
         if name == "clamp":
             if t in INT64:
                 p = "i" if t == "int64" else "u"
                 return f"{p}64_min({p}64_max({xs[0]}, {xs[1]}), {xs[2]})"
+            if t in FLOATS:
+                return f"sf_min(sf_max({xs[0]}, {xs[1]}), {xs[2]})"
             return f"min(max({xs[0]}, {xs[1]}), {xs[2]})"
         if name == "select":
             return f"select({xs[2]}, {xs[1]}, {xs[0]})"
@@ -748,6 +1186,8 @@ class Wgsl:
             if t in INT64:
                 return f"{'i' if t == 'int64' else 'u'}64_mulhi({xs[0]}, {xs[1]})"
             return f"{'i' if t == 'int32' else 'u'}32_mulhi({xs[0]}, {xs[1]})"
+        if name == "sqrt":
+            return self.tmp(t, f"sf_f16q(sf_sqrt({xs[0]}))" if t == "float16" else f"sf_sqrt({xs[0]})")
         # simdgroup operations: subgroups of 32 lanes (the launch checks the device's size)
         if name in SIMD_RED:
             op = name[5:]
@@ -789,9 +1229,30 @@ class Wgsl:
         return v
 
     def convert(self, x, src, dst):
-        """A conversion between integer types: wrap / sign-extend."""
+        """A conversion to dst of x of type src: integers wrap / sign-extend, float -> integer truncates toward zero,
+        integer -> float rounds to nearest even (to float16 through float32: exact, as anything beyond float32's
+        24 bits is beyond float16's range)."""
         if src == dst:
             return x
+        if dst == "float16":
+            return f"sf_f16q({self.convert(x, src, 'float32')})"
+        if src == "float16":
+            src = "float32"  # (float32 bits holding the half's value)
+            if dst == "float32":
+                return x
+        if dst == "float32":
+            if src == "int64":
+                return f"sf_from_i64({x})"
+            if src == "uint64":
+                return f"sf_from_u64({x})"
+            return f"sf_from_{'i' if INTS[src][1] else 'u'}32({x})"
+        if src == "float32":
+            if dst == "int64":
+                return f"sf_to_i64({x})"
+            if dst == "uint64":
+                return f"sf_to_u64({x})"
+            v = f"sf_to_i32({x})" if INTS[dst][1] else f"bitcast<u32>(sf_to_i32({x}))"
+            return self.narrow(v, dst)
         if dst in INT64:
             if src in INT64:
                 return x

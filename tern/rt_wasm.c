@@ -220,7 +220,7 @@ int rt_wasm_mm_gpu(const mm_job *j) {
 //
 // src: the program's kernels, one WGSL module each; sig, argv, groups as for tern/rt_cuda.c's rt_gpuk_launch (the
 // same checks and messages). Each buffer is copied to the GPU, and back after the launch when the kernel writes it;
-// scalars go as 32-bit words (64-bit ones as two, low first). Kernels are integer-only. The launch waits for the
+// scalars go as 32-bit words (64-bit ones as two, low first; a float as its float32 bits). The launch waits for the
 // GPU (JSPI); the interpreter (tern/gpuk_sim.py) defines what it computes.
 
 typedef struct { int64_t len, cap; int64_t *items; } list_t;  // as in tern/rt.c
@@ -301,7 +301,12 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
             }
             if (ps[k].code == 'l' || ps[k].code == 'L') {
                 words[nw++] = (uint32_t)(uint64_t)v, words[nw++] = (uint32_t)((uint64_t)v >> 32);
-            } else {  // (a float scalar's kernel is left out of the WGSL: integers only, so its launch fails)
+            } else if (ps[k].code == 'f') {  // a float32: its bits (the kernels' soft floats read them)
+                double d;
+                memcpy(&d, &v, 8);
+                float f = (float)d;
+                memcpy(&words[nw++], &f, 4);
+            } else {
                 words[nw++] = (uint32_t)v;
             }
         }

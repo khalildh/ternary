@@ -219,8 +219,9 @@ def node_playwright():
 
 
 def in_chromium(tmp_path, js, calls):
-    """Load js (an env="web" build in tmp_path) in headless Chromium on SwiftShader's WebGPU, served cross-origin
-    isolated, and run each of calls (JavaScript expressions on runIt) in turn: their results, from JSON."""
+    """Load js (an env="web" build in tmp_path, or a plain script) in headless Chromium on SwiftShader's WebGPU, served
+    cross-origin isolated, and run each of calls (JavaScript expressions, on runIt for a build) in turn: their
+    results, from JSON."""
     import json
     import threading
     from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -295,44 +296,77 @@ def test_webgpu_matmuls(tmp_path):
     assert g["out"] == c["out"] == interpret(prog.read_text())[0]
 
 
-REFUSED = """
-gpu kernel half(a: buf[int64], out: buf[int64]) group 64 {
-    let i = global_id()
-    out[i] = int64(float32(a[i]) * 0.5)
-}
+@needs_wasm
+def test_webgpu_softfloat(tmp_path):
+    """The WGSL prelude's soft floats (tern/gpuk_wgsl.py: float32 as its bits, every operation in integers) give
+    IEEE 754 binary32 results bit for bit, on any device: + - * / sqrt, float16 rounding and bits, compares, min / max,
+    conversions to and from 32- and 64-bit integers, on random and edge-case bit patterns (tests/webgpu_softfloat.js:
+    JavaScript's IEEE arithmetic is the reference)."""
+    import shutil
+
+    from tern import gpuk_wgsl
+    from ternary.paths import ROOT
+
+    (tmp_path / "prelude.wgsl").write_text(gpuk_wgsl.PRELUDE)
+    shutil.copy(ROOT / "tests" / "webgpu_softfloat.js", tmp_path / "sf.js")
+    res = in_chromium(tmp_path, "sf.js", ["softfloat(100000, 1)", "softfloat(100000, 2)"])
+    if res[0].get("nogpu"):
+        pytest.skip("no WebGPU device in this Chromium")
+    for r in res:
+        assert not r.get("errs"), r["errs"]
+        assert r["nf"] == 0, r["fails"]
+
+
+KERNEL_PROGRAMS = {"wasm_gpu_kernels.tern": None, "gpu_kernels.tern": "simd", "gpu_ptx_paths.tern": "ctl"}
+# (the kernel with simd_* operations in each)
+
+LANES = """
 gpu kernel lanes(a: buf[int64], out: buf[int64]) group 64 {
     let i = global_id()
     out[i] = simd_sum(a[i])
 }
 let a = zeros("int64", [64])
+for i in 0..64 { a[i] = i * 3 - 7 }
 let out = zeros("int64", [64])
-launch(KERNEL, 1, a, out)
+launch(lanes, 1, a, out)
 print(out)
 """
 
 
 @needs_wasm
-def test_webgpu_gpu_kernels(tmp_path):
-    """tern's integer `gpu kernel`s on WebGPU (tern/gpuk_wgsl.py's WGSL: 64-bit integers as pairs of u32, narrow
-    buffers through atomics) print the interpreter's output, bit for bit: tests/wasm_gpu_kernels.tern. A kernel with
-    floats is refused at its launch (kernels on WebGPU are integer-only), and so is one with simd_* operations on a
-    device whose subgroups aren't 32 lanes (SwiftShader's are 4)."""
+@pytest.mark.parametrize("name", sorted(KERNEL_PROGRAMS))
+def test_webgpu_gpu_kernels(name, tmp_path):
+    """tern's `gpu kernel`s on WebGPU (tern/gpuk_wgsl.py's WGSL: 64-bit integers as pairs of u32, soft floats, narrow
+    buffers through atomics, matrices in integers) print the interpreter's output, bit for bit. A kernel with simd_*
+    operations needs 32-lane subgroups: on another device (SwiftShader's are 4) its launch must fail with the
+    runtime's message, and the program is checked without it."""
+    import re
+
     from ternary.paths import ROOT
 
-    prog = ROOT / "tests" / "wasm_gpu_kernels.tern"
-    wasm.build(prog.read_text(), tmp_path / "k.js", path=prog, env="web")
-    for k in ("half", "lanes"):
-        wasm.build(REFUSED.replace("KERNEL", k), tmp_path / f"{k}.js", env="web")
-    (g,) = in_chromium(tmp_path, "k.js", ["runIt(true)"])
-    if not g["gpu"]:
-        pytest.skip(f"no WebGPU device in this Chromium: {g['reason']}")
-    assert g["code"] == 0, g["err"][-2000:]
-    assert g["launches"] == 4
-    assert g["out"] == interpret(prog.read_text())[0]
-    (h,) = in_chromium(tmp_path, "half.js", ["runIt(true)"])
-    assert h["code"] != 0 and "launch half: not available on WebGPU: floats" in h["err"], h["err"]
-    (s,) = in_chromium(tmp_path, "lanes.js", ["runIt(true)"])
-    if s["subgroups"] == "32..32":
-        assert s["code"] == 0 and s["out"] == interpret(REFUSED.replace("KERNEL", "lanes"))[0]
+    path = ROOT / "tests" / name
+    src = path.read_text()
+    k = KERNEL_PROGRAMS[name]
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    wasm.build(LANES, probe / "lanes.js", env="web")
+    (s,) = in_chromium(probe, "lanes.js", ["runIt(true)"])
+    if not s["gpu"]:
+        pytest.skip(f"no WebGPU device in this Chromium: {s['reason']}")
+    lanes32 = s["subgroups"] == "32..32"
+    if lanes32:
+        assert s["code"] == 0 and s["out"] == interpret(LANES)[0], s["err"][-2000:]
     else:
         assert s["code"] != 0 and "launch lanes: its simdgroup operations need subgroups of exactly 32 lanes" in s["err"]
+        if k:  # without that kernel's launch and the prints of its results
+            lines = src.split("\n")
+            at = next(i for i, ln in enumerate(lines) if re.match(rf"launch\({k}\b", ln))
+            end = at + 1
+            while end < len(lines) and re.match(r"(for .*\{ )?print\(", lines[end]):
+                end += 1
+            src = "\n".join(lines[:at] + lines[end:])
+    wasm.build(src, tmp_path / "k.js", path=path, env="web")
+    (g,) = in_chromium(tmp_path, "k.js", ["runIt(true)"])
+    assert g["code"] == 0, g["err"][-2000:]
+    assert g["launches"] >= 4
+    assert g["out"] == interpret(src)[0]

@@ -1,7 +1,7 @@
 # Integer gpu kernels on WebGPU (tern/gpuk_wgsl.py; tests/test_wasm.py test_webgpu_gpu_kernels): every 64- and 32-bit
 # operation on edge values, narrow buffers, atomics, shared and local arrays, barriers, gpu fns taking arrays, 2-d and
-# 3-d groups. The interpreter's output is the reference. Kernels on WebGPU are integer-only (no floats, no matrices),
-# and need no subgroups, so these run on any WebGPU device.
+# 3-d groups. The interpreter's output is the reference. No subgroups are needed, so these run on any WebGPU device;
+# floats are in tests/gpu_kernels.tern and tests/gpu_ptx_paths.tern.
 
 gpu fn edge(k: int64, x: int64) -> int64 {
     # edge values from a seed: 0, +-1, +-2^31, +-2^32, +-2^62, the int64 extremes, odd mixes

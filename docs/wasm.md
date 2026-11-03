@@ -164,8 +164,8 @@ once, and each job calls `main` again. Headless Chromium, as the only worker, tr
 - **Tern code on one thread.** No `spawn`, and `parallel for` bodies run in order. The runtime's kernels use
   threads, which need a cross-origin isolated page.
 - **The C foreign-function interface (`extern`) isn't supported.**
-- **GPU** (WebGPU, below): integer matmuls and integer `gpu kernel`s only. Kernels with `simd_*` operations need a
-  device with 32-lane subgroups. Floats and the trainer's GPU batches stay off the GPU.
+- **GPU** (WebGPU, below): integer matmuls, and `gpu kernel`s with exact soft floats. Kernels with `simd_*`
+  operations need a device with 32-lane subgroups. Float matmuls and the trainer's GPU batches stay on the CPU.
 - **Heap.** A collection waits for the next safepoint, so a single runtime call that allocates a lot grows the heap
   instead of collecting. The heap is 512 MB.
 - **Speed.** About 1.6× native for the training job, on the same cores (above).
@@ -178,7 +178,7 @@ Two things run on the browser's GPU: the runtime's big integer matmuls (`rt_wasm
 tern's `gpu kernel`s (`tern/gpuk_wgsl.py`, launched by `rt_gpuk_launch` in `tern/rt_wasm.c`). Both are run by
 `tern/wasm_webgpu.js`. The results stay exact, so a GPU-trained job is still verified by native replay.
 
-Everything on the GPU is integers. WGSL has no 64-bit integers, so they are built from 32-bit ones.
+Results are exact on every device. WGSL has no 64-bit integers, so they are built from 32-bit ones, and floats are computed in integers.
 
 ### Matmuls
 
@@ -203,19 +203,25 @@ Everything on the GPU is integers. WGSL has no 64-bit integers, so they are buil
 Buffers can't be shared with the CPU, unlike Metal's.
 - **64-bit integers** are `vec2<u32>` (low, high). Every operation is a function of the prelude: wrapping + − *,
   mulhi, shifts, divisions with the kernels' rules, compares, clz, and conversions.
-- **Integers only.** A kernel with a float type (float32, float16) or `simdgroup` matrices (`mat_*`, whose
-  accumulators are floats) is left out of the WGSL. This also applies through the gpu fns it calls. Its launch fails
-  with "not available on WebGPU: floats (float32 / float16) and simdgroup matrices: kernels on WebGPU are
-  integer-only".
-  - The integer models need no floats.
-  - GPUs' float results depend on the device: WGSL leaves rounding, NaNs and signed zeros to the implementation, and
-    SwiftShader truncates conversions and folds `x * 0.0` to +0. A result that depends on the device couldn't be
-    verified by replay.
-- **32-bit signed arithmetic** is done on u32 bits, so + − * and shifts wrap. A constant i32 expression that
-  overflows would be a compile error in WGSL.
-- **Narrow buffers** (int8, uint8, int16, uint16) are arrays of u32 words. A store is an atomic and / or on its word,
-  so neighbouring threads don't overwrite each other.
-- `simdgroup_barrier` becomes `workgroupBarrier`.
+- **Floats are exact on every device: the GPU's float unit is never used.**
+  - A float32 value is its bits (u32). + − × ÷, `sqrt`, conversions, float16 rounding, compares and min / max are
+    integer arithmetic: the `sf_*` functions of the WGSL prelude, after Berkeley SoftFloat 3's float32 routines.
+  - The results are IEEE 754 binary32 with round to nearest even and subnormals, the same bits as the interpreter's
+    numpy float32 and Metal's safe math mode.
+  - Why: WGSL lets a device flush subnormals, fold `x * 0.0` to +0, round integer → float conversions and float16
+    either way, and compute ÷ and `sqrt` to within 2.5 ulp. SwiftShader did the first three.
+  - float16 values are float32 bits rounded to half after every operation. With 24 ≥ 2·11 + 2 bits, that is the
+    correctly rounded half result. A buffer of halves holds half bits, so no `shader-f16` feature is needed.
+  - NaNs: an operand's NaN is passed on, quieted. An invalid operation gives 0x7fc00000.
+  - The cost: a soft-float operation is tens of integer operations, and a division or `sqrt` loops over its bits. Float
+    kernels are many times slower than the device's float unit would be. Integer kernels don't pay it.
+- **`simdgroup` matrices** (`mat_*`) are emulated in integers. Each thread holds the whole 8×8 matrix as i32 and
+  computes the product. The matrix exactness rule (integer elements, every partial sum within 2^24) makes that the
+  float accumulators' result. `simdgroup_barrier` becomes `workgroupBarrier`.
+- **32-bit signed arithmetic** is done on u32 bits, so + − × and shifts wrap. A constant i32 expression that overflows
+  would be a compile error in WGSL.
+- **Narrow buffers** (int8, uint8, int16, uint16, float16) are arrays of u32 words. A store is an atomic and / or on
+  its word, so neighbouring threads don't overwrite each other.
 - **`simd_*` operations** use WebGPU's subgroups, and only on a device whose subgroups are exactly 32 lanes, as tern's
   semantics are. On another device such a launch fails with "its simdgroup operations need subgroups of exactly 32
   lanes" (SwiftShader's subgroups are 4).
@@ -236,12 +242,16 @@ Buffers can't be shared with the CPU, unlike Metal's.
 - **Tested** in headless Chromium on SwiftShader (a software Vulkan, so no GPU is needed):
   - `tests/test_wasm.py test_webgpu_matmuls`: `tests/wasm_gpu_mm.tern`'s int8, trit and int64 products equal the
     CPU's and the interpreter's.
-  - `test_webgpu_gpu_kernels`: `tests/wasm_gpu_kernels.tern` prints the interpreter's output. It covers every
-    64- and 32-bit operation on edge values, narrow buffers, device and shared atomics, shared and local arrays,
-    barriers, gpu fns taking arrays, and 2-D and 3-D groups.
-    - A float kernel's launch is checked to fail with the integer-only message.
-    - A `simd_*` kernel's launch is checked to fail on SwiftShader's 4-lane subgroups. On a 32-lane device the test
-      checks its output instead. That case is untested here.
+  - `test_webgpu_softfloat`: the prelude's soft floats against JavaScript's IEEE arithmetic, bit for bit
+    (`tests/webgpu_softfloat.js`). The inputs are random and edge-case bit patterns: subnormals, near overflow,
+    float16's range, ties, specials. It covers + − × ÷ `sqrt`, float16 rounding and bits, compares, min / max and
+    the integer conversions. During development the same check passed 2,000,000 cases with no mismatch.
+  - `test_webgpu_gpu_kernels`: `tests/wasm_gpu_kernels.tern` (integers), `tests/gpu_kernels.tern` and
+    `tests/gpu_ptx_paths.tern` print the interpreter's output. Together they cover 64- and 32-bit ops, float32 /
+    float16 arithmetic and conversions, NaNs and signed zeros, narrow and float16 buffers, atomics, shared and local
+    arrays, matrices, and 2-D and 3-D groups.
+    - A `simd_*` kernel's launch is checked to fail on SwiftShader's 4-lane subgroups, and that program is then
+      checked without it. On a 32-lane device the kernel runs. That case is untested here.
   - `/train` in Chromium trained jobs on WebGPU, and the coordinator verified them by native replay
     (`tests/test_crowd.py`).
 - **Not measured: speed on a real GPU.** This container has none, and SwiftShader runs on the CPU.
@@ -251,8 +261,10 @@ Buffers can't be shared with the CPU, unlike Metal's.
     model's).
 
 What isn't done:
-- **Floats are left out on purpose**: float matmuls, float kernels and `mat_*` stay off WebGPU.
-- **The trainer's GPU batches** (`rt_gpu_batch.m`) have no WebGPU path.
+- **Float matmuls and the trainer's GPU batches** (`rt_gpu_batch.m`) have no WebGPU path.
+- **Fast floats.** An inexact mode on the device's float unit, for kernels that don't need exact results, isn't
+  offered.
+- **Matrix units** aren't used: WGSL has none in core.
 - **Subgroups of other sizes** aren't used. A kernel's `simd_*` semantics are 32 lanes.
 
 ## Running the tests
