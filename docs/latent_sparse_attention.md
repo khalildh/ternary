@@ -77,9 +77,67 @@ For the GPU decoder, `docs/integer_hybrid.md` (decode speed tables) gives the bo
   over position blocks could pay off, and position blocks fit the matrix-unit tiles better than Ward buckets.
   Not measured.
 
+## Block-sparse prefill
+
+`hybrid_int_gen sattn=W,N` (attn=fast, the GPU): block selection at the granularity the GPU prefill can skip
+cheaply. The spec is `tern/intref_sparse.py`, and the reference decoder takes it as `Decoder(sparse=(W, N))` and
+its `prefill`.
+
+**The rule.** A prefill chunk is cut into query blocks of 64 positions from its start, and the keys into blocks of
+64 from 0. Each query block of a global head reads:
+- key block 0;
+- every block from the key `max(0, a + 1 - W)` (a: the query block's first position) through its own;
+- the N other blocks with the highest Quest bound `sum_d max(qs_d kmax_d, qs_d kmin_d)`. Here `qs` is the sum of the
+  block's queries q^, and `kmax` / `kmin` are the block's per-dimension key max / min of k^ = s n. All integers;
+  ties go to the later block.
+
+The causal mask applies on top. These read every key, as before: local heads, chunks under 8 positions, and the
+steps after the prompt. The selection is per head, not shared: the GPU's threadgroups are per head.
+
+**The kernels** (`examples/hybrid_int_kernels.tern`):
+- `sp_kst`: each key block's per-dimension max / min.
+- `sp_sel`: each (row, head, query block)'s table of blocks, in ascending order, padded to `intref_sparse.nslots`
+  (4 blocks = one 256-key virtual chunk of the ps_* kernels).
+- `ps_qk` / `ps_st` / `ps_pv`: read the keys through the table (`ps_key`). Without `sattn=` they read the chunks
+  as before.
+
+The buffers replace the global class's every-chunk scores with `nslots / 4` virtual chunks, so the score buffer
+also shrinks.
+
+**Exactness.** `tests/test_sparse_prefill.py` checks the interpreter's simulation of the kernels (races, barriers,
+the matrix units' exactness) against the reference, and the reference against the measurement script's `gblk`
+arm. The cases: KVQ 1 / 4, 3 rows, quantized queries, chunks not aligned to 64, 1100 positions, one head per pass,
+the packed cache, local heads. Each case also differs from the dense prefill, so keys were dropped. The compiled
+GPU tests need Metal.
+
+**Quality** on the same 3 PG-19 books, 4096 tokens, positions 1024-4095, W = 256, N = 4: block 0, 5 window blocks
+and 4 chosen blocks, 640 keys per query block. Arms `gwin` (N = 0) and `gblk` of the script:
+
+| arm | keys read | ΔNLL (Morocco / Theophrastus / Merriwell) | mean ΔNLL | top-1 | recall |
+|---|---|---|---|---|---|
+| gwin: block 0 + window blocks | 384 | +0.096 / +0.041 / +0.165 | +0.101 | 0.802 | 0.605 |
+| gblk: + 4 blocks by the bound (`sattn=256,4`) | 640 | +0.041 / +0.010 / +0.075 | +0.042 | 0.852 | 0.717 |
+
+That is within 0.01 nats of per-key LSA (+0.032 at 516 keys), at a granularity the matrix-unit tiles keep. Layer
+0's recall is 0.28, the oracle's 0.26 above: block selection loses nothing extra there.
+
+**Speed: not measured** (no GPU here). At 4096 positions a query block reads at most 640 of 4096 keys (16 %), and at
+8000 about 8 %. The prefill's attention is ≈ 2.7 of 3.5 s at 8000 tokens (`docs/integer_hybrid.md`), so the
+expectation is roughly 2-2.5× faster prefill at 8k and less at 4k. `sp_kst` reads the key cache once per layer
+and chunk. To measure on the Mac:
+
+```sh
+uv run pytest -q tests/test_sparse_prefill.py                          # the compiled GPU tests
+scripts/research_lsa/time_prefill.sh RUN/step_N ids.npy 256,4 256,2    # prefill ms, dense vs sattn=, 1k-8k tokens
+```
+
+## Running
+
 ```sh
 PYTHONPATH=. uv run python scripts/research_lsa/lsa_hybrid.py CKPT_DIR --docs docs.json --n-docs 3 \
     --top-k 256 --arms full,window,window_eq,block,lsa,lsa_pre,oracle --out res.jsonl
+PYTHONPATH=. uv run python scripts/research_lsa/lsa_hybrid.py CKPT_DIR --docs docs.json --n-docs 3 \
+    --kb 64 --qb 64 --nsel 4 --arms full,gwin,gblk --out res_blocks.jsonl
 ```
 
 `docs.json` is a list of `{"title", "text"}` objects. Doc 0 is the PCA calibration doc, and the next `--n-docs`
