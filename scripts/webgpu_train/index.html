@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebGPU training check</title>
+<style>
+  :root { --bg: #fafaf8; --fg: #1d1d1b; --mut: #6b6b66; --line: #ddddd6; --ok: #1f7a3a; --bad: #b3261e; --acc: #2b59c3; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #161615; --fg: #ececea; --mut: #9a9a94; --line: #33332f; --ok: #5cc27a; --bad: #f2867e; --acc: #8aa8ff; } }
+  body { background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, sans-serif; margin: 0 auto; max-width: 860px; padding: 24px 16px; }
+  h1 { font-size: 20px; margin: 0 0 4px; } p { color: var(--mut); margin: 0 0 16px; }
+  button { font: inherit; padding: 6px 16px; border: 1px solid var(--acc); background: var(--acc); color: #fff; border-radius: 6px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  table { border-collapse: collapse; margin: 16px 0; width: 100%; } td { border-top: 1px solid var(--line); padding: 6px 8px; vertical-align: top; }
+  td:first-child { color: var(--mut); width: 34%; } .ok { color: var(--ok); } .bad { color: var(--bad); }
+  pre { background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 10px; font-size: 12px; overflow-x: auto; max-height: 340px; }
+</style>
+</head>
+<body>
+<h1>WebGPU training check</h1>
+<p>A crowd job of the integer hybrid LLM trainer on this browser's GPU (docs/wasm.md "Training on WebGPU"), compared
+file by file with the native run's checkpoint.</p>
+<button id="run" disabled>loading…</button>
+<table id="res"></table>
+<pre id="log"></pre>
+<script src="hit.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const row = (k, v, cls) => { const r = $("res").insertRow(); r.insertCell().textContent = k; const c = r.insertCell(); c.textContent = v; if (cls) c.className = cls; };
+const log = t => { $("log").textContent += t + "\n"; $("log").scrollTop = 1e9; };
+const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
+let manifest;
+(async () => {
+  manifest = await (await fetch("manifest.json")).json();
+  $("run").textContent = `run ${manifest.steps} steps`;
+  $("run").disabled = false;
+  if (new URLSearchParams(location.search).has("auto")) run();
+})();
+$("run").onclick = () => run();
+async function run() {
+  $("run").disabled = true;
+  $("res").innerHTML = "";
+  const out = [];
+  try {
+    if (!crossOriginIsolated) throw new Error("the page is not cross-origin isolated (served by scripts/webgpu_train/serve.py? a secure context?)");
+    const mod = await TernProgram({noInitialRun: true, print: t => { out.push(t); log(t); }, printErr: t => log("! " + t),
+                                   tern_env: manifest.env});
+    mod.ternWGSL = await (await fetch("hit.wgsl")).text();
+    const gpu = await mod.ternGPU.init();
+    row("GPU", gpu ? `${mod.ternGPU.adapterInfo} (subgroups ${mod.ternGPU.subgroupSizes}, ${mod.ternGPU.maxStorage} storage buffers)` : mod.ternGPU.reason, gpu ? "" : "bad");
+    if (!gpu) throw new Error("no WebGPU device: " + mod.ternGPU.reason);
+    log(`loading ${manifest.files.length} files ...`);
+    const t0 = performance.now();
+    let bytes = 0;
+    for (const [p, url] of manifest.files) {
+      const b = new Uint8Array(await (await fetch(url)).arrayBuffer());
+      let d = "";
+      for (const part of p.split("/").slice(1, -1)) { d += "/" + part; try { mod.FS.mkdir(d); } catch (e) {} }
+      mod.FS.writeFile(p, b);
+      bytes += b.length;
+    }
+    row("files", `${(bytes / 1e9).toFixed(2)} GB in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+    const t1 = performance.now();
+    const code = await mod.callMain(manifest.args);
+    const secs = (performance.now() - t1) / 1000;
+    row("exit", String(code), code === 0 ? "ok" : "bad");
+    row("run", `${secs.toFixed(1)} s for ${manifest.steps} steps (with loading the state, the first step's uploads, the eval and the checkpoint)`);
+    const pb = (mod.ternGPU.stats.perBatch || []).filter(b => b[0] > 400);   // (the training steps' batches)
+    if (pb.length > 3) {
+      const ms = pb.slice(2).map(b => b[4]).sort((a, b) => a - b), med = ms[Math.floor(ms.length / 2)];
+      row("steady step", `${med.toFixed(0)} ms (median of ${ms.length}), ${(256 / med * 1000).toFixed(0)} tokens/s at seq 256, batch 1`);
+    }
+    for (const l of out.filter(l => /^(step|val|vald) /.test(l))) row(l.split(" ")[0], l.slice(l.indexOf(" ") + 1));
+    const s = mod.ternGPU.stats;
+    row("GPU work", `${s.launches} launches, ${(s.up / 1e9).toFixed(2)} GB up, ${(s.down / 1e9).toFixed(2)} GB down`);
+    const ref = manifest.ref || {}, names = Object.keys(ref);
+    if (code === 0 && names.length) {
+      let same = 0;
+      const bad = [];
+      for (const f of names) {
+        let h = "";
+        try { h = hex(await crypto.subtle.digest("SHA-256", mod.FS.readFile(manifest.out + "/" + f))); } catch (e) {}
+        if (h === ref[f]) same++; else bad.push(f);
+      }
+      row("checkpoint vs native", `${same} / ${names.length} files identical` + (bad.length ? ` (differ: ${bad.slice(0, 6).join(", ")})` : ""),
+          same === names.length ? "ok" : "bad");
+    }
+    window.result = {code, secs, out: out.join("\n"), stats: s, ok: true};
+  } catch (e) {
+    row("error", String(e && e.message || e), "bad");
+    window.result = {error: String(e), out: out.join("\n")};
+  }
+  $("run").disabled = false;
+}
+</script>
+</body>
+</html>

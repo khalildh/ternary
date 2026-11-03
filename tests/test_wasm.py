@@ -11,6 +11,7 @@ from the compiler's ARM64 assembly to C (tern/wasm.py) and linked with it, run u
 Skipped without the toolchain (tern/wasm.py `available`: Emscripten, SIMDe headers, Node 24+).
 """
 
+import os
 import subprocess
 
 import pytest
@@ -263,7 +264,8 @@ window.runIt = async (useGpu, env) => {{
     script.write_text(f"""
 const {{ chromium }} = require('playwright');
 (async () => {{
-  const b = await chromium.launch({{args: {json.dumps(CHROMIUM_WEBGPU)}}});
+  const b = await chromium.launch({{args: {json.dumps(CHROMIUM_WEBGPU)}, timeout: 120000,
+                                    executablePath: {json.dumps(os.environ.get("TERN_CHROMIUM") or None)} || undefined}});
   const p = await b.newPage();
   await p.goto('http://127.0.0.1:{port}/page.html');
   const out = [];
@@ -379,3 +381,27 @@ def test_webgpu_gpu_kernels(name, tmp_path):
     assert g["code"] == 0, g["err"][-2000:]
     assert g["launches"] >= 4
     assert g["out"] == interpret(src)[0]
+
+
+@needs_wasm
+def test_webgpu_batches(tmp_path):
+    """gpu kernel launches in GPU batches on WebGPU (tern/rt_wasm.c, tern/wasm_webgpu.js: device copies of the tensors
+    reused across a batch's launches, one wait at its end): chains, views beside their whole tensor, the read and write
+    barriers inside a batch, narrow views at odd offsets, a 10-buffer kernel (and its packed module, forced), launches
+    outside batches; device copies dropped at each batch's end, and kept across batches (TERN_GPU_RESIDENT=1). The
+    interpreter's output, bit for bit."""
+    from ternary.paths import ROOT
+
+    path = ROOT / "tests" / "wasm_gpu_batch.tern"
+    src = path.read_text()
+    wasm.build(src, tmp_path / "b.js", path=path, env="web")
+    runs = in_chromium(tmp_path, "b.js", ["runIt(true)", "runIt(true, {TERN_GPU_RESIDENT: '1'})",
+                                           "runIt(true, {TERN_WEBGPU_PACK: '1'})",
+                                           "runIt(true, {TERN_GPU_RESIDENT: '1', TERN_WEBGPU_PACK: '1'})"])
+    if not runs[0]["gpu"]:
+        pytest.skip(f"no WebGPU device in this Chromium: {runs[0]['reason']}")
+    want = interpret(src)[0]
+    for r in runs:
+        assert r["code"] == 0, r["err"][-2000:]
+        assert r["launches"] >= 25
+        assert r["out"] == want
