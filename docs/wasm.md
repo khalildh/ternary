@@ -37,14 +37,19 @@ uv run python -m crowd.server ...                       # serves /train (the bro
 - **Environment:** `tern/wasm_pre.js` passes Node's environment to the program (`TERN_GC_STRESS`, `TERN_SEED`, ...).
   In a browser, a page sets `Module.tern_env`.
 
-### One thread
+### Threads: the runtime's kernels, not the tern code
 
-WebAssembly threads need cross-origin isolation (SharedArrayBuffer), which a volunteer's page shouldn't depend on.
-So the runtime is single-threaded under `__EMSCRIPTEN__`:
-- `rt_default_threads()` is 1, so `dispatch_apply_f` and every parallel kernel run on the caller. The results are
-  the same, since every kernel is exact and independent of the thread count.
-- `spawn` reports "tasks are not supported in WebAssembly".
+The runtime is built with Emscripten's threads (`-pthread`: Web Workers sharing the memory, which a page can use only
+when it is cross-origin isolated).
+- **The C kernels use them.** `rt_default_threads()` is the core count, capped at the 8 threads started with the
+  program (`-sPTHREAD_POOL_SIZE=8`, `RT_WASM_POOL`). The results are the same for any thread count, since every
+  kernel is exact.
+- **The tern code runs on one thread,** which owns the register file. `parallel for` bodies run in order on it
+  (`rt_par_mode` is sequential), and `spawn` reports "tasks are not supported in WebAssembly".
 - The stack bounds are Emscripten's shadow stack (`tern/rt_platform.h`).
+- **A page that runs a program must be cross-origin isolated**, served with `Cross-Origin-Opener-Policy:
+  same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. The crowd coordinator does this for `/train` and
+  what it loads.
 
 ### The heap
 
@@ -113,17 +118,30 @@ control flow and do the register allocation.
 
 ### Speed
 
-| | WebAssembly (Node 24) | native x86-64 |
-|---|---|---|
-| a 128×784 by 784×128 product, packed trits / int8 | 2.5 / 3.3 ms | 0.42 / 0.67 ms |
-| a 200-step training job, crowd_tool (2 layers of 128, batch 128; with loading 55k images) | 7.0 s | 1.8 s |
-| the same, 16 steps (most of it loading) | 1.8 s | 0.6 s |
+A 200-step training job of crowd_tool (2 layers of 128, batch 128, with loading the 55k training images), 4 cores:
 
-About 4× native for training, from two sources:
-- **The runtime's integer kernels** go through SIMDe's NEON-to-WebAssembly-SIMD translation, where native uses
-  AVX2. WebAssembly-specific kernels (i16x8 dot products, relaxed-SIMD int8 dots) are the next step.
-- **The translated code** keeps every register in memory. Keeping registers in locals between calls (they need to
-  be in memory only at calls, where collections can run) would be the second.
+| | time | vs native, 4 threads |
+|---|---|---|
+| native x86-64, 4 threads (AVX2 / VNNI kernels) | 2.2 s | 1× |
+| native x86-64, 1 thread | 3.5 s | 1.6× |
+| WebAssembly, first version: one thread, NEON kernels through SIMDe | 7.0 s | 3.2× |
+| + its own int8 dot kernel (`sdot_cols` on `i32x4.dot_i16x8`) | 6.5 s | |
+| + `-O3` | 6.1 s | |
+| **+ threads for the runtime's kernels** | **3.6 s** | **1.6×** |
+
+What the profiles showed:
+- **The translated tern code itself costs nothing.** `tern_run` took 0.3% of the time, so keeping the registers in
+  memory doesn't matter. The time is in the runtime's kernels.
+- **The int8 dot products were a third of it.** They are the kernel under every integer matmul. SIMDe emulated
+  NEON's pairwise widening adds lane by lane. The WebAssembly kernel widens int8 to int16 and sums pairs with
+  `i32x4.dot_i16x8`: exact, and 2.7× faster (3.1 → 1.2 s; native VNNI: 0.8 s). Relaxed SIMD's int8 dot product would
+  be faster, but its results may differ between machines, so it isn't used.
+- **Threads are the rest.** Native uses all cores, and a single-threaded WebAssembly build can't.
+- **What remains is ordinary C running about 1.5× slower than native:** the fused element-wise pass (`fz_seg`),
+  gathers, scans.
+
+In the browser, an 8-step job of the test run takes 0.8 s: one program instance per page, so its threads start and
+the training data is written into its files once.
 
 ## The browser worker
 
@@ -137,19 +155,45 @@ About 4× native for training, from two sources:
 The worker loops: ask for a job, fetch the round's checkpoint and check its SHA-256, run the job in a fresh instance
 of the program (the data and checkpoint in its in-memory files), and upload the result. The coordinator treats it
 like any worker: it replays a share of the jobs natively and compares SHA-256s, and a mismatch bans the worker.
-Headless Chromium, as the only worker, trained a 3-round run: six jobs of 1–1.6 s, three verified by native replay,
-all matching.
+The page keeps one instance of the program, so its threads start and the training data is written into its files
+once, and each job calls `main` again. Headless Chromium, as the only worker, trained a 3-round run: six jobs of
+0.8 s, three verified by native replay, all matching.
 
 ## Limits
 
-- **One thread.** No `spawn`; parallel loops run on the caller.
-- **The C foreign-function interface (`extern`) isn't supported**, and GPU kernels aren't either (no WebGPU back
-  end).
+- **Tern code on one thread.** No `spawn`, and `parallel for` bodies run in order. The runtime's kernels use
+  threads, which need a cross-origin isolated page.
+- **The C foreign-function interface (`extern`) isn't supported.**
+- **No GPU.** `gpu kernel`s and the trainer's GPU batches have Metal and CUDA back ends only. A WebGPU one is the
+  section below.
 - **Heap.** A collection waits for the next safepoint, so a single runtime call that allocates a lot grows the heap
   instead of collecting. The heap is 512 MB.
-- **Speed.** About 4× native (above).
+- **Speed.** About 1.6× native for the training job, on the same cores (above).
 - **Tested** on the programs of `tests/test_wasm.py` and the crowd-training tool, not yet on the whole differential
   suite of the compilers.
+
+## GPUs in the browser (not built)
+
+tern's GPU code is `gpu kernel`s, written in tern. `tern/gpuk_msl.py` emits them as Metal and `tern/gpuk_ptx.py` as
+PTX for CUDA, and the runtime launches them (`rt_metal.m`, `rt_cuda.c`). A browser's GPU is WebGPU, with WGSL
+shaders, so it needs:
+- **A WGSL emitter**, `gpuk_wgsl.py`, from the same checked kernel AST as the Metal and PTX ones.
+- **64-bit integers.** WGSL has none: no i64 or u64, only i32 and u32. The integer kernels sum int8 products into
+  int64 (and some into int128) to stay exact. In WGSL every int64 becomes a pair of u32s, with carries, which is
+  correct but slower. Many kernels can keep int32 partial sums that are proved not to overflow, and add them into
+  int64 on the CPU.
+- **No shared-memory matrix units.** WGSL has nothing like Metal's simdgroup matrices or CUDA's tensor cores
+  (`mat_*` intrinsics). Subgroups are an extension, so those kernels need plain loops.
+- **Asynchrony.** WebGPU's API is JavaScript and asynchronous (mapping a buffer back is a promise). The runtime calls
+  a kernel and waits for it, and WebAssembly code can't wait on a promise. That needs JSPI (JavaScript Promise
+  Integration, in Chrome) or Asyncify (Emscripten's rewriting, slower and larger), or a design where tern queues GPU
+  work and returns to JavaScript between steps.
+- **Bit-exactness** holds for integer kernels on any GPU, so a WebGPU result could be checked by native replay like
+  the CPU's. Float kernels are used only by non-exact paths.
+
+For the MNIST model the CPU kernels are enough; the GPU matters for the language model. The trainer's hot kernels
+(BitLinear forward and backward, attention, the trit update) are about a dozen `gpu kernel`s, so a WebGPU back end
+for them is a project of its own, of the size of the CUDA one (docs/porting_plan.md step 2).
 
 ## Running the tests
 

@@ -143,8 +143,8 @@ Q32 row scales ([integer_hybrid.md](integer_hybrid.md)). The merge is then the p
   download it once per round and upload the delta, which compresses well (small integer changes). Rounds would be
   minutes to hours of local training, not 16 steps.
 - **Hardware.** The trainer runs on Apple GPUs (Metal) and CPUs. In a browser, tern runs on WebAssembly on the CPU
-  ([wasm.md](wasm.md): about 4× native for the MNIST jobs). The LLM trainer would also want WebGPU versions of the
-  kernels (`gpuk_msl.py` emits Metal from tern `gpu kernel`s; a WGSL emitter would be the same kind of work).
+  ([wasm.md](wasm.md): about 1.6× native for the MNIST jobs, on the same cores). The LLM trainer would also want
+  WebGPU versions of the kernels, which don't exist yet ([wasm.md](wasm.md) "GPUs in the browser").
 - **Verification cost.** Replaying a fraction of LLM jobs is expensive (see Trust).
 
 ### Scaling to hundreds of volunteers
@@ -326,8 +326,8 @@ merges what it has, if that is at least half the jobs. An assignment expires aft
 - **Accumulators dominate the traffic.** Keeping them on the worker (persistent volunteers) or sending them sparse
   would cut it.
 - **Verification cost** grows with the model (see Trust).
-- **Browser workers are CPU-only and single-threaded** (WebAssembly, [wasm.md](wasm.md)), about 4× slower than
-  native, and download the whole training set (43 MB) once per session.
+- **Browser workers are CPU-only** (WebAssembly, [wasm.md](wasm.md)): about 1.6× slower than native on the same
+  cores. They download the whole training set (43 MB) once per session.
 - **Verification by volunteers** (see Scaling) isn't built. Sub-coordinators exist only as `--group-size` inside
   one coordinator, not as separate servers.
 - **Torrents were tested locally only** (web seed, aria2c, two browsers with a local tracker), not over the

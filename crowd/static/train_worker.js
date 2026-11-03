@@ -29,22 +29,41 @@ async function fetchOk(url, opts) {
   return r;
 }
 
-// One job: a fresh instance of the program (it exits after main), the data and the checkpoint in its in-memory files.
-async function runJob(job) {
-  const lines = [];
-  const mod = await TernProgram({wasmBinary, noInitialRun: true, print: t => lines.push(t), printErr: t => lines.push(t),
-                                 tern_env: {}});
+// The program, once: its threads start once and the training data is written into its in-memory files once; each job
+// calls main again (the build keeps the runtime alive between calls). A failed job starts a new instance.
+let mod = null, lines = [];
+async function program() {
+  if (mod) return mod;
+  // (the runtime's kernels use threads: Web Workers that load the program's script, not this one)
+  mod = await TernProgram({wasmBinary, noInitialRun: true, print: t => lines.push(t), printErr: t => lines.push(t),
+                           tern_env: {}, mainScriptUrlOrBlob: "/web/crowd_tool.js", locateFile: f => "/web/" + f});
   mod.FS.mkdir("/data");
   mod.FS.writeFile("/data/xtr.npy", data.x);
   mod.FS.writeFile("/data/ytr.npy", data.y);
-  mod.FS.writeFile("/ckpt.txt", ckpt);
-  mod.FS.writeFile("/job.txt", job);
-  const code = mod.callMain(["replay", "/ckpt.txt", "/job.txt", "/data", "/out.txt"]);
-  if (code) throw new Error(`crowd_tool exited with ${code}: ${lines.join(" | ")}`);
-  return mod.FS.readFile("/out.txt", {encoding: "utf8"});
+  return mod;
+}
+
+async function runJob(job) {
+  const m = await program();
+  lines = [];
+  m.FS.writeFile("/ckpt.txt", ckpt);
+  m.FS.writeFile("/job.txt", job);
+  let code;
+  try {
+    code = m.callMain(["replay", "/ckpt.txt", "/job.txt", "/data", "/out.txt"]);
+  } catch (e) {
+    mod = null;  // (an exit or a trap: the next job gets a new instance)
+    throw new Error(`crowd_tool failed: ${lines.join(" | ") || e}`);
+  }
+  if (code) {
+    mod = null;
+    throw new Error(`crowd_tool exited with ${code}: ${lines.join(" | ")}`);
+  }
+  return m.FS.readFile("/out.txt", {encoding: "utf8"});
 }
 
 async function loop(name) {
+  if (!self.crossOriginIsolated) throw new Error("this page is not cross-origin isolated: WebAssembly threads need it");
   say("status", {text: "loading the program and the training data…"});
   wasmBinary = new Uint8Array(await (await fetchOk("/web/crowd_tool.wasm")).arrayBuffer());
   const [x, y] = await Promise.all(["xtr", "ytr"].map(async f =>

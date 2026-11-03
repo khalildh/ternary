@@ -314,6 +314,7 @@ class Coordinator:
 
 
 STATIC = Path(__file__).parent / "static"
+ISOLATED = {"/train", "/static/train_worker.js"}  # (and /web/*): cross-origin isolated, for WebAssembly threads
 
 
 def make_handler(co):
@@ -323,9 +324,18 @@ def make_handler(co):
         def log_message(self, *args):
             pass
 
+        def isolate(self):
+            """The training page and what it loads are cross-origin isolated: WebAssembly threads need
+            SharedArrayBuffer (docs/wasm.md)."""
+            if urlparse(self.path).path in ISOLATED or self.path.startswith("/web/"):
+                self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+                self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
+                self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+
         def send(self, code, body, ctype="text/plain; charset=utf-8", head=False):
             b = body.encode() if isinstance(body, str) else body
             self.send_response(code)
+            self.isolate()
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(b)))
             self.send_header("Access-Control-Allow-Origin", "*")
@@ -367,6 +377,7 @@ def make_handler(co):
                     self.wfile.write(part)
                 return
             self.send_response(200)
+            self.isolate()
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Accept-Ranges", "bytes")

@@ -33,8 +33,8 @@ CACHE = Path(os.environ.get("TERN_RUNTIME_CACHE", Path(tempfile.gettempdir()) / 
 RUNTIME = ["rt.c", "rt_tvec.c", "rt_numbers.c", "rt_gc.c", "rt_train.c", "rt_int.c", "rt_par.c", "rt_ffi.c",
            "rt_conc.c", "rt_std.c", "rt_dp.c", "rt_int_params.c", "rt_int_step.c", "rt_tensor.c", "rt_tensor_gpu.c",
            "rt_nogpu.c", "rt_cuda.c", "rt_pinheap.c", "rt_wasm.c"]
-CFLAGS = ["-sMEMORY64=1", "-msimd128", "-O2", "-fsigned-char"]
-LINK_FLAGS = ["-sMEMORY64=1", "-sINITIAL_MEMORY=64MB", "-sALLOW_MEMORY_GROWTH=1", "-sMAXIMUM_MEMORY=16GB", "-sSTACK_SIZE=8MB",
+CFLAGS = ["-sMEMORY64=1", "-msimd128", "-O3", "-fsigned-char", "-pthread", "-Wno-pass-failed"]
+LINK_FLAGS = ["-sMEMORY64=1", "-pthread", "-sPTHREAD_POOL_SIZE=8", "-sDEFAULT_PTHREAD_STACK_SIZE=2MB", "-sINITIAL_MEMORY=64MB", "-sALLOW_MEMORY_GROWTH=1", "-sMAXIMUM_MEMORY=16GB", "-sSTACK_SIZE=8MB",
               "-sEXIT_RUNTIME=1", "-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE=$ENV",
               "--pre-js", str(HERE / "wasm_pre.js"), "-lm"]
 
@@ -116,7 +116,7 @@ def runtime_objects():
 
 # where a linked program runs: "node" reads and writes the real file system (tests, tools); "web" (a browser page or
 # worker) has Emscripten's in-memory file system, which the page fills and reads
-ENV_FLAGS = {"node": ["-sENVIRONMENT=node", "-sNODERAWFS=1"], "web": ["-sENVIRONMENT=web,worker", "-sMODULARIZE=1",
+ENV_FLAGS = {"node": ["-sENVIRONMENT=node", "-sNODERAWFS=1"], "web": ["-sENVIRONMENT=web,worker", "-sMODULARIZE=1", "-sEXIT_RUNTIME=0",
                                                                       "-sEXPORT_NAME=TernProgram", "-sINVOKE_RUN=0",
                                                                       "-sEXPORTED_RUNTIME_METHODS=FS,callMain"]}
 

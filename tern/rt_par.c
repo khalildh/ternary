@@ -162,6 +162,9 @@ void rt_par_check_alias(const char *desc, const int64_t *ctx) {
 }
 
 int rt_par_mode(void) {  // 0 default, 1 seq, 2 cpu
+#if defined(__wasm__)
+    return 1;  // WebAssembly: tern code (a loop body) runs on the one thread that owns the register file (rt_wasm.c)
+#endif
     static int mode = -1;
     if (mode < 0) {
         const char *e = getenv("TERN_PARALLEL");

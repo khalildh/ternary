@@ -2821,6 +2821,43 @@ static inline int32x4_t sdot16(int32x4_t s, int8x16_t u, int8x16_t v) {
 
 // D[c * La + j] = dot(X_j, Y_c) over K for nc columns Y_c and La limb rows X_j (X_j = X + j K):
 // each column chunk is loaded once for all limbs. nc and La are constants at the call sites.
+#if defined(__wasm_simd128__)
+// WebAssembly (docs/wasm.md): its own SIMD, not NEON's through SIMDe (which emulated vpadalq lane by lane and was a
+// third of a training step's time): the int8 lanes widened to int16, multiplied and summed in pairs into int32 by
+// i32x4.dot_i16x8, all exact. Per 16 bytes an int32 lane takes 4 products of at most 2^14, so the 65,536-element
+// chunks keep it below 2^30, as the NEON version's. (No relaxed SIMD: its int8 dot may differ between machines.)
+#include <wasm_simd128.h>
+static inline __attribute__((always_inline)) void sdot_cols(const int8_t *X, int64_t K, const int La, const int nc,
+                                                             const int8_t *const *Y, int64_t *D) {
+    for (int i = 0; i < nc * La; i++) D[i] = 0;
+    int64_t k = 0;
+    while (k < K) {
+        int64_t k1 = K - k > 65536 ? k + 65536 : K;
+        v128_t s[4 * 6];
+        for (int i = 0; i < nc * La; i++) s[i] = wasm_i32x4_splat(0);
+        for (; k + 16 <= k1; k += 16) {
+            v128_t ylo[4], yhi[4];
+            for (int c = 0; c < nc; c++) {
+                v128_t y = wasm_v128_load(Y[c] + k);
+                ylo[c] = wasm_i16x8_extend_low_i8x16(y), yhi[c] = wasm_i16x8_extend_high_i8x16(y);
+            }
+            for (int jj = 0; jj < La; jj++) {
+                v128_t x = wasm_v128_load(X + jj * K + k);
+                v128_t xl = wasm_i16x8_extend_low_i8x16(x), xh = wasm_i16x8_extend_high_i8x16(x);
+                for (int c = 0; c < nc; c++)
+                    s[c * La + jj] = wasm_i32x4_add(s[c * La + jj], wasm_i32x4_add(wasm_i32x4_dot_i16x8(xl, ylo[c]),
+                                                                                  wasm_i32x4_dot_i16x8(xh, yhi[c])));
+            }
+        }
+        for (int i = 0; i < nc * La; i++)
+            D[i] += (int64_t)wasm_i32x4_extract_lane(s[i], 0) + wasm_i32x4_extract_lane(s[i], 1) +
+                    wasm_i32x4_extract_lane(s[i], 2) + wasm_i32x4_extract_lane(s[i], 3);
+        for (; k < k1; k++)
+            for (int c = 0; c < nc; c++)
+                for (int jj = 0; jj < La; jj++) D[c * La + jj] += (int64_t)X[jj * K + k] * Y[c][k];
+    }
+}
+#else
 static inline __attribute__((always_inline)) void sdot_cols(const int8_t *X, int64_t K, const int La, const int nc,
                                                              const int8_t *const *Y, int64_t *D) {
     for (int i = 0; i < nc * La; i++) D[i] = 0;
@@ -2843,6 +2880,8 @@ static inline __attribute__((always_inline)) void sdot_cols(const int8_t *X, int
                 for (int jj = 0; jj < La; jj++) D[c * La + jj] += (int64_t)X[jj * K + k] * Y[c][k];
     }
 }
+
+#endif
 
 static void sdot_any(const int8_t *X, int64_t K, int La, int nc, const int8_t *const *Y, int64_t *D) {
 #define SD(L, C) case L: sdot_cols(X, K, L, C, Y, D); return;
