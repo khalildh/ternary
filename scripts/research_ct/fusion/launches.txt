@@ -1,0 +1,112 @@
+426: [fn lora_gsync(X: Ctx) {]         launch(K.w2h, [cdiv(n, 256), r], flat8(W), LWH[i], LWT[i], r, n, p64(n), p64(r))
+449: [fn lora_gz(X: Ctx, l, s, ah: tensor[int16, 1], a: tensor[int]         launch(K.cube_epi, cdiv(N * r, 256), X.G.PART, X.AXY[l], A.e, LGB[2], Z, N, r, X.G.SAT)
+451: [fn lora_gz(X: Ctx, l, s, ah: tensor[int16, 1], a: tensor[int]     launch(K.quant, cdiv(N * 32, 256), Z, LZH[k], LZA[k], r, N, p64(r))
+461: [fn lora_gy(X: Ctx, l, s, out: tensor[int32, 2], s2, lim) {]     if lim > 0 { launch(K.clampk, cdiv(X.N * m, 256), flat32(out), X.N * m, lim, X.G.SAT) }
+468: [fn lora_gdx(X: Ctx, dY: tensor[int32, 2], WH: tensor[int16, ]     launch(K.qrow, cdiv(X.N * 32, 256), dY, M.e, G.QH, G.RC, G.RK, out, X.N, key, 0, p64(out))
+1714: [fn scale_rows(X: Ctx, w: tensor[int64, 1]) {]         launch(K.row_scale, cdiv(X.N * n, 256), X.LOG, w, X.N, n)
+1715: [fn scale_rows(X: Ctx, w: tensor[int64, 1]) {]         if X.cfg.NG > 0 { launch(K.row_scale, cdiv(X.N * X.cfg.NG, 256), X.GL, w, X.N, X.cfg.NG) }
+2095: [fn forward_kd(X: Ctx, P: Params, XT: Ctx, PT: Params, tok: t]             if teach { launch(K.tk_sel, X.N, XT.LOG, tgt, T.I, T.A, T.S, X.cfg.V, k) }
+2096: [fn forward_kd(X: Ctx, P: Params, XT: Ctx, PT: Params, tok: t]             launch(K.kl_tk, X.N, X.LOG, T.I, T.A, T.S, tgt, X.LOSS, X.cfg.V, k)
+2098: [fn forward_kd(X: Ctx, P: Params, XT: Ctx, PT: Params, tok: t]             launch(K.kl, X.N, X.LOG, XT.LOG, tgt, X.LOSS, X.cfg.V)
+2180: [fn gpu_kl2(X: Ctx, XT: Ctx, tgt: tensor[int64, 1]) {]     launch(K.kl2_row, X.N, X.GL, TGL, XT.LOG, KD2[0], KD2[1], KD2[2], NG, c.V, tg)
+2181: [fn gpu_kl2(X: Ctx, XT: Ctx, tgt: tensor[int64, 1]) {]     launch(K.kl2_grp, [cdiv(NG, 8), X.N], X.LOG, XT.LOG, GMEM32[0], tgt, KD2[0], KD2[1], KD2[2], KD2[3], KD2[4],
+2183: [fn gpu_kl2(X: Ctx, XT: Ctx, tgt: tensor[int64, 1]) {]     launch(K.kl2_fin, X.N, X.GL, tgt, KD2[0], KD2[3], KD2[4], X.LOSS, NG)
+2282: [fn gpu_kl2tk(X: Ctx, XT: Ctx, tgt: tensor[int64, 1], k, teac]             launch(K.kl2_row, N, XT.GL, XT.GL, XT.LOG, KT2[3], KT2[3], KT2[2], NG, c.V, 2)
+2283: [fn gpu_kl2tk(X: Ctx, XT: Ctx, tgt: tensor[int64, 1], k, teac]             launch(K.grp_ms, [cdiv(NG, 8), N], XT.LOG, GMEM32[0], KT2[4], NG, S)
+2284: [fn gpu_kl2tk(X: Ctx, XT: Ctx, tgt: tensor[int64, 1], k, teac]             launch(K.tk_sel2, N, XT.LOG, GRP32[0], KT2[3], KT2[4], tgt, T.I, T.A, T.P, T.S, c.V, NG, k)
+2286: [fn gpu_kl2tk(X: Ctx, XT: Ctx, tgt: tensor[int64, 1], k, teac]             launch(K.tk_sel, N, XT.LOG, tgt, T.I, T.A, T.S, c.V, k)
+2291: [fn gpu_kl2tk(X: Ctx, XT: Ctx, tgt: tensor[int64, 1], k, teac]     launch(K.kl2_row, N, X.GL, X.GL, X.LOG, KT2[0], KT2[0], KT2[2], NG, c.V, 2)
+2292: [fn gpu_kl2tk(X: Ctx, XT: Ctx, tgt: tensor[int64, 1], k, teac]     launch(K.kl2tk_grp, [cdiv(NG, 8), N], X.LOG, GMEM32[0], GRP32[0], tgt, T.I, T.A, T.S, T.P, KT2[0], KT2[1], NG, S, k,
+2294: [fn gpu_kl2tk(X: Ctx, XT: Ctx, tgt: tensor[int64, 1], k, teac]     launch(K.kl2tk_fin, N, X.GL, tgt, KT2[0], KT2[1], KT2[2], X.LOSS, NG)
+2295: [fn gpu_kl2tk(X: Ctx, XT: Ctx, tgt: tensor[int64, 1], k, teac]     launch(K.kl2tk_dl, [cdiv(NG, 8), N], X.LOG, GMEM32[0], tgt, T.I, T.A, T.S, T.P, KT2[0], KT2[1], KT2[2], X.GL, NG, S,
+2351: [fn loss(X: Ctx, tgt: tensor[int64, 1]) {]             launch(K.xent2, X.N, X.LOG, X.GL, tgt, GRP32[0], GMEM32[0], X.LOSS, X.cfg.V, X.cfg.NG, fdiv(X.cfg.V, X.cfg.NG))
+2356: [fn loss(X: Ctx, tgt: tensor[int64, 1]) {]         launch(K.xent, X.N, X.LOG, tgt, X.LOSS, X.cfg.V)
+2611: [fn gpu_head2(X: Ctx, P: Params, st: H2Step) {]     launch(K.norm_fwd, cdiv(X.N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, D, c.D0, X.N, ld)
+2614: [fn gpu_head2(X: Ctx, P: Params, st: H2Step) {]         launch(K.eperm, [cdiv(D, 256), c.V], flat8(E.W), E.e, GMEM32[0], B.EP, B.EPT, B.eP, D, B.ld[1], B.ld[2])
+2618: [fn gpu_head2(X: Ctx, P: Params, st: H2Step) {]         launch(K.hgather, [cdiv(ld, 256), st.nt[0]], G.FH, B.FHs, T[0], ld)
+2619: [fn gpu_head2(X: Ctx, P: Params, st: H2Step) {]         launch(K.immg, st.nt[1], B.FHs, B.EPT, flat32(X.LOG), X.FA, B.eP, G.Z64, G.SAT, T[1], T[0], 1, 1, 0, 0, 24, 16,
+2622: [fn gpu_head2(X: Ctx, P: Params, st: H2Step) {]     launch(K.xent2g, X.N, X.LOG, X.GL, T[4], T[5], X.LOSS, c.NG, S)
+2624: [fn gpu_head2(X: Ctx, P: Params, st: H2Step) {]         launch(K.selthr, 1, X.LOSS, SELB[0], X.N, SEL[0])
+2625: [fn gpu_head2(X: Ctx, P: Params, st: H2Step) {]         launch(K.selmask, X.N, X.LOG, X.GL, SELB[0], c.NG, S)
+2639: [fn gpu_head2_bwd(X: Ctx, E: Mat, st: H2Step, DH: tensor[int3]     launch(K.fill32, cdiv(X.N * D, 256), flat32(DH), X.N * D)
+2641: [fn gpu_head2_bwd(X: Ctx, E: Mat, st: H2Step, DH: tensor[int3]         launch(K.qrow2, cdiv(NS * 32, 256), X.LOG, B.eP, T[0], T[4], GMEM32[0], B.QS, G.RC, G.RK, S, c.V, kx, B.ld[0], NS)
+2642: [fn gpu_head2_bwd(X: Ctx, E: Mat, st: H2Step, DH: tensor[int3]         launch(K.immg, st.nt[2], B.QS, B.EP, flat32(DH), G.RC, G.Z64, G.RK, G.SAT, T[2], T[0], 2, 1, 0, 0, 0, 0, 0,
+2647: [fn gpu_head2_bwd(X: Ctx, E: Mat, st: H2Step, DH: tensor[int3]         launch(K.ucolg, [cdiv(S, 64), len(st.gs)], X.LOG, X.FA, T[0], T[6], B.KMG, S, len(st.gs))
+2648: [fn gpu_head2_bwd(X: Ctx, E: Mat, st: H2Step, DH: tensor[int3]         launch(K.uquantg, [cdiv(S, 256), NS], X.LOG, X.FA, B.KMG, T[0], T[4], GMEM32[0], B.QS2, S, c.V, kw, B.ld[0])
+2649: [fn gpu_head2_bwd(X: Ctx, E: Mat, st: H2Step, DH: tensor[int3]         launch(K.immg, st.nt[3], B.FHs, B.QS2, B.PG, G.Z64, G.Z64, G.Z64, G.SAT, T[3], T[0], 0, 0, 1, 1, 0, 0, 0,
+2653: [fn gpu_head2_bwd(X: Ctx, E: Mat, st: H2Step, DH: tensor[int3]         launch(K.dw_convg, cdiv(c.V * D, 256), B.PG, B.KMG, GPOS32[0], GRP32[0], T[7], flat32(E.G), c.V, D, S, G.SAT)
+3238: [fn etrit_queue(X: Ctx, P: Params, lr) {]     launch(K.etrit_row, rows, flat32(m.G), X.G.RB.GM, flat8(m.W), reshape(m.P, [-1]), reshape(st.acc[0], [-1]), m.e,
+3263: [fn etrit_gpu(X: Ctx, P: Params, lr0) {]     launch(K.w2h, [cdiv(shape(W)[1], 256), shape(W)[0]], flat8(W), X.G.WH[0], X.G.WT[0], shape(W)[0], shape(W)[1],
+3317: [fn gemm(X: Ctx, o: Op, d: list[int]) {]     launch(K.immh, [cdiv(d[1], 64), cdiv(d[0], 64), d[6]], o.A, o.B, o.C, o.R, o.RA, o.CE, o.RK, X.G.SAT,
+3338: [fn gpair(X: Ctx, l, rows) {]         launch(K.pair1, cdiv(rows * 32, 256), X.C8[l], X.G.XH[l], rows, X.cfg.F, pair_cols(X))
+3340: [fn gpair(X: Ctx, l, rows) {]         launch(K.pair, cdiv(rows * 32, 256), X.C8[l], X.G.XH[l], rows, X.cfg.F, X.KP)
+3349: [fn gpair_fwd(X: Ctx, l, rows) {]         launch(K.pair_mask, cdiv(rows * F * F, 256), X.C8[l], X.G.XH[l], X.AXY[l], SPARSE[l], rows, F, pair_cols(X),
+3386: [fn gcube_moe(X: Ctx, P: Params, N, l) {]     launch(K.qnorm8, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, X.MQ[l], D, N)
+3387: [fn gcube_moe(X: Ctx, P: Params, N, l) {]     launch(K.route_topk, cdiv(N, 64), flat8(X.MQ[l]), X.G.EC, flat8(RT.W), RT.e, X.G.WHO, X.G.GT,
+3397: [fn gcube_moe(X: Ctx, P: Params, N, l) {]     launch(K.cube_epi_moe, cdiv(N * D, 256), X.G.PART, X.G.A2[l], X.G.ES, X.G.WHO, X.G.GT, X.XM[l],
+3415: [fn gcube_rows(X: Ctx, N, l, MC: Mat) {]     launch(K.cube_epi, cdiv(N * D, 256), X.G.PART, X.G.A2[l], MC.e, X.XM[l], X.X[l + 1], N, D, X.G.SAT)
+3427: [fn gpu_sync(X: Ctx, P: Params) {]         launch(K.w2h, [cdiv(n, 256), r], flat8(W), X.G.WH[i], X.G.WT[i], r, n, p64(n), p64(r))
+3506: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]         launch(K.embed, cdiv(N * D, 256), E.W, E.e, tok, G.O32, N, D, G.SAT)
+3507: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]         launch(K.i8h, [cdiv(c.DI, 256), N], X.IMG8[0], G.IH, c.DI, p64(c.DI))
+3510: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]         launch(K.embed, cdiv(N * D, 256), E.W, E.e, tok, X.X[0], N, D, G.SAT)
+3514: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]         launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
+3522: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]         launch(K.rope_tern_sg, cdiv(N * c.H * 32, 256), X.RAW, X.QKV[l], X.rope.tab, X.rope.tabq, X.rope.gf[l], G.SKV[l], G.KN[l], N,
+3530: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]                 launch(K.attn_s, gs, X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T,
+3532: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]                 launch(K.softmax, cdiv(BH * X.TC * 32, 256), G.S, G.PCH, BH * X.TC, T, r0, X.TC, G.MS[l], 1, X.mk, X.blk, X.L, c.H, WB, wo)
+3533: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]                 launch(K.attn_v, [cdiv(X.DH, cw), cdiv(tc, 32), BH], G.PCH, G.KN[l], G.SKV[l], G.O32, G.SAT, T, c.H, X.DH,
+3540: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]             launch(K.attn_s, gs, X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T, c.H, X.DH,
+3542: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]             launch(K.softmax, cdiv(BH * T * 32, 256), G.S, PRf, BH * T, T, 0, T, G.Z64, 0, X.mk, X.blk, X.L, c.H, WB, wo)
+3543: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]             launch(K.attn_v, [cdiv(X.DH, cw), cdiv(T, 32), BH], PRf, G.KN[l], G.SKV[l], G.O32, G.SAT, T, c.H, X.DH, cw, 0,
+3548: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]             launch(K.gate_fwd, cdiv(N * D, 256), G.O32, X.GZ[l], X.GM[l], X.OG[l], N, c.H, X.DH, G.SAT)
+3550: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]         launch(K.quant, cdiv(N * 32, 256), G.O32, G.AH[3 * l + 1], X.OA[l], D, N, ld)
+3556: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]         launch(K.norm_fwd, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, G.AH[3 * l + 2], X.MA[l], D, c.D0, N, ld)
+3565: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]             launch(K.cgate, cdiv(N * 2 * F, 256), X.PC[l], X.C8[l], N, F, CGATE[0], CGATE[1], 1)
+3566: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]             launch(K.zero_where8, cdiv(N * 2 * F, 256), X.PC[l], X.C8[l], N * 2 * F)
+3568: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]         launch(K.codes, cdiv(N, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], N, F, X.sqd, c.CQ)
+3570: [fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: lo]             launch(K.cgate, cdiv(N * 2 * F, 256), X.PC[l], X.C8[l], N, F, CGATE[0], CGATE[1], 0)
+3589: [fn gpu_head(X: Ctx, P: Params) {]     launch(K.norm_fwd, cdiv(X.N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, X.G.FH, X.FA, c.D, c.D0, X.N, p64(c.D))
+3599: [fn gdx(X: Ctx, dY: tensor[int32, 2], i, M: Mat, dX: tensor[i]     launch(K.qrow, cdiv(X.N * 32, 256), dY, M.e, G.QH, G.RC, G.RK, out, X.N, key, sqd, p64(out))
+3609: [fn gdx_add(X: Ctx, dY: tensor[int32, 2], i, M: Mat, dX: tens]     launch(K.qrow, cdiv(X.N * 32, 256), dY, M.e, G.QH, G.RC, G.RK, out, X.N, key, 0, p64(out))
+3633: [fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], XH]     launch(K.ucol_part, [cdiv(out, 64), cdiv(ch, 4)], dY, a, G.UM, out, N, ch)
+3634: [fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], XH]     launch(K.ucol, cdiv(out, 64), G.UM, G.KM, out, ch, sqd)
+3635: [fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], XH]     launch(K.uquant, [cdiv(out, 256), N], dY, a, G.KM, G.QT, out, N, key, p64(N))
+3640: [fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], XH]     launch(K.dw_conv, cdiv(out * cols, 256), G.PART, G.KM, flat32(M.G), out, cols, in8, sp[0], kp, A, G.SAT)
+3646: [fn gnorm_bwd(X: Ctx, x: tensor[int32, 2], g: Gain, dy: tenso]     launch(K.norm_bwd, cdiv(X.N * 32, 256), x, g.g, dy, dres, dx, X.G.CT, D, X.cfg.D0, X.N, res, X.G.SAT)
+3648: [fn gnorm_bwd(X: Ctx, x: tensor[int32, 2], g: Gain, dy: tenso]     launch(K.colsum_part, [cdiv(D, 64), cdiv(ch, 4)], X.G.CT, X.G.CP, X.N, D, ch)
+3649: [fn gnorm_bwd(X: Ctx, x: tensor[int32, 2], g: Gain, dy: tenso]     launch(K.colsum, cdiv(D, 64), X.G.CP, g.G, ch, D, X.G.SAT)
+3687: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]                 launch(K.route_gate_grad, cdiv(N * 32, 256), flat32(Bw.DX), G.DT, G.GT, G.DG, N, D, l, 8)
+3688: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]                 launch(K.route_w_grad, cdiv(c.NE * D, 64), flat8(X.MQ[l]), G.DG, G.WHO, G.GRT, N, D, c.NE, l, 8)
+3692: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]                 launch(K.row_pick, cdiv(N * D, 256), flat32(Bw.DX), flat32(G.DXE), G.WHO, G.GT, e, N, D,
+3716: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]         launch(K.dcodes, cdiv(N * 2 * c.F, 256), Bw.DXY, X.C8[l], X.AC[l], Bw.DP, N, c.F, G.SAT)
+3718: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]             launch(K.zero_where8, cdiv(N * 2 * c.F, 256), Bw.DP, X.C8[l], N * 2 * c.F)
+3720: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]         launch(K.l2bwd, cdiv(N * 2, 64), Bw.DP, X.PC[l], X.NC[l], N, c.F, G.SAT)
+3722: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]             launch(K.zero_where32, cdiv(N * 2 * c.F, 256), Bw.DP, X.PC[l], N * 2 * c.F)
+3734: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]             launch(K.gate_bwd, cdiv(N * c.H, 64), Bw.DO, X.OG[l], X.GM[l], Bw.DZ, N, c.H, X.DH, G.SAT)
+3743: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]                 launch(K.attn_s, gs, X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T,
+3745: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]                 launch(K.softmax, cdiv(BH * X.TC * 32, 256), G.S, G.PCH, BH * X.TC, T, r0, X.TC, G.MS[l], 2, X.mk, X.blk, X.L, c.H, WB, wo)
+3746: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]                 launch(K.attn_s, gs, Bw.DO, G.KN[l], G.SKV[l], G.Z64, G.DPS, G.SAT, T,
+3748: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]                 launch(K.dsoft, cdiv(BH * X.TC * 32, 256), G.PCH, G.DPS, G.DS, BH * X.TC, T, X.isq, r0, X.TC, X.mk, X.blk, X.L, c.H, WB, wo)
+3751: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]                 launch(K.attn_r, aq, G.Z16, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 1, r0, X.TC,
+3753: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]                 launch(K.attn_r, ak, G.Z16, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 2, r0, X.TC,
+3755: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]                 launch(K.attn_r, ak, G.PCH, G.Z64, Bw.DO, G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 3, r0, X.TC,
+3759: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]             launch(K.attn_fin, cdiv(N * 2 * D, 256), G.KH, G.KL, Bw.DQKV, N, D, G.SAT)
+3764: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]             launch(K.attn_s, [kgrid(X, l, cdiv(T, 32)), cdiv(T, 32), BH], Bw.DO, G.KN[l], G.SKV[l], G.Z64, G.DPS, G.SAT, T, c.H, X.DH, 1,
+3766: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]             launch(K.dsoft, cdiv(BH * T * 32, 256), PRf, G.DPS, G.DS, BH * T, T, X.isq, 0, T, X.mk, X.blk, X.L, c.H, WB, wo)
+3767: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]             launch(K.attn_r, ag, G.Z16, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 1, 0, T, G.Z64,
+3769: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]             launch(K.attn_r, ag, G.Z16, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 2, 0, T, G.Z64,
+3771: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]             launch(K.attn_r, ag, PRf, G.Z64, Bw.DO, G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 3, 0, T, G.Z64, G.Z64,
+3774: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]         launch(K.rope_bwd, cdiv(N * c.H, 64), Bw.DQKV, X.rope.tab, X.rope.tabq, X.rope.gf[l], N, T, c.H, X.DH, G.SAT)
+3792: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]         launch(K.eslot, cdiv(N, 256), tok, Bw.ESL, N)
+3793: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]         launch(K.escatter_rows, [cdiv(D, 64), 16], Bw.DX, tok, Bw.ESL, Bw.DE, N, D, vb, cdiv(N, vb))
+3796: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]             launch(K.egrow, cdiv(c.V * 32, 256), B.PG, B.KMG, GPOS32[0], GRP32[0], X.H2S[0].T32[7], Bw.ESL, Bw.DE,
+3799: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]             launch(K.egrad_rows, [cdiv(D, 256), N], Bw.DE, tok, Bw.ESL, flat32(E.G), D, G.SAT)
+3801: [fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int6]         launch(K.ereset, cdiv(N, 256), tok, Bw.ESL, N)
+3865: [fn gsq(X: Ctx, P: Params, gmul) {]         launch(K.rowsq, cdiv(shape(m.G)[0] * 32, 256), flat32(m.G), RB.SQ, shape(m.G)[1], gmul, shape(m.G)[0], RB.RO[i])
+3870: [fn gsq(X: Ctx, P: Params, gmul) {]         launch(K.rowsq64, 1, reshape(g.G, [-1]), RB.SQ, shape(g.G)[1], gmul, RB.RO[len(P.mats) + i])
+3942: [fn gpu_update_queue(X: Ctx, P: Params, lr0, clip) {]             launch(K.router_apply, 1, G.GRT, reshape(RT.P, [-1]), flat8(RT.W), l * nrd, nrd, RLR[0])
+3945: [fn gpu_update_queue(X: Ctx, P: Params, lr0, clip) {]     launch(K.rclip, 1, RB.SQ, RB.TB, RB.GM, G.FL, nm + ng, X.N * 256, cl)
+3946: [fn gpu_update_queue(X: Ctx, P: Params, lr0, clip) {]     launch(K.rnorm, cdiv(RB.R, 64), RB.SQ, RB.R2, RB.KS, RB.RI, RB.TB, RB.GM, RB.R)
+3978: [fn gpu_update_queue(X: Ctx, P: Params, lr0, clip) {]             launch(K.rule16s, rows, flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, RB.R2, RB.KS,
+3982: [fn gpu_update_queue(X: Ctx, P: Params, lr0, clip) {]             launch(K.rule16m, rows, flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, RB.R2, RB.KS,
+3986: [fn gpu_update_queue(X: Ctx, P: Params, lr0, clip) {]             launch(K.rule16, rows, flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, RB.R2, RB.KS,
+3996: [fn gpu_update_queue(X: Ctx, P: Params, lr0, clip) {]         launch(K.rule32, 1, reshape(g.G, [-1]), reshape(g.g, [-1]), reshape(g.M, [-1]), RB.R2, RB.KS, RB.GM, G.FL,

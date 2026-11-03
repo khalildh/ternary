@@ -1,0 +1,509 @@
+# Refer-back dialogues (examples/next_synth/refer.tern): the country and fiction families.
+
+import util
+import refer_base as B
+from util import pick, chance, fmod
+from refer_base import Pair, ri, turn, cap, fill, casual, commas, numw, num_any, and_list, index_of_int, person_name
+
+# ---------------------------------------------------------------- countries (real facts)
+
+# The capital (attribute 0) is never asked: data/tasks/capitals.jsonl evaluates exactly "The capital of X is", and
+# thousands of generated "The capital of France is Paris." would teach to that test. The capital-then-follow-up
+# pattern is in the fiction family's invented countries instead.
+
+# name | capital | continent | main language(s) | currency
+let COUNTRIES = [
+    "France|Paris|Europe|French|the euro", "Germany|Berlin|Europe|German|the euro",
+    "Spain|Madrid|Europe|Spanish|the euro", "Italy|Rome|Europe|Italian|the euro",
+    "Portugal|Lisbon|Europe|Portuguese|the euro", "Japan|Tokyo|Asia|Japanese|the yen",
+    "China|Beijing|Asia|Mandarin Chinese|the renminbi (yuan)", "India|New Delhi|Asia|Hindi and English|the Indian rupee",
+    "Brazil|Brasilia|South America|Portuguese|the Brazilian real",
+    "Argentina|Buenos Aires|South America|Spanish|the Argentine peso",
+    "Mexico|Mexico City|North America|Spanish|the Mexican peso",
+    "Canada|Ottawa|North America|English and French|the Canadian dollar",
+    "Australia|Canberra|Oceania|English|the Australian dollar", "Egypt|Cairo|Africa|Arabic|the Egyptian pound",
+    "Kenya|Nairobi|Africa|Swahili and English|the Kenyan shilling", "Nigeria|Abuja|Africa|English|the naira",
+    "South Korea|Seoul|Asia|Korean|the South Korean won", "Russia|Moscow|Europe and Asia|Russian|the ruble",
+    "Sweden|Stockholm|Europe|Swedish|the Swedish krona", "Norway|Oslo|Europe|Norwegian|the Norwegian krone",
+    "Poland|Warsaw|Europe|Polish|the zloty", "Greece|Athens|Europe|Greek|the euro",
+    "Turkey|Ankara|Europe and Asia|Turkish|the Turkish lira", "Peru|Lima|South America|Spanish and Quechua|the sol",
+    "Chile|Santiago|South America|Spanish|the Chilean peso", "Thailand|Bangkok|Asia|Thai|the baht",
+    "Vietnam|Hanoi|Asia|Vietnamese|the dong", "Morocco|Rabat|Africa|Arabic and Berber|the Moroccan dirham",
+    "Ireland|Dublin|Europe|English and Irish|the euro", "the Netherlands|Amsterdam|Europe|Dutch|the euro",
+    "Switzerland|Bern|Europe|German, French, Italian and Romansh|the Swiss franc",
+    "the United Kingdom|London|Europe|English|the pound sterling",
+    "New Zealand|Wellington|Oceania|English and Maori|the New Zealand dollar",
+    "Colombia|Bogota|South America|Spanish|the Colombian peso", "Ghana|Accra|Africa|English|the Ghanaian cedi",
+    "Hungary|Budapest|Europe|Hungarian|the forint", "the Czech Republic|Prague|Europe|Czech|the Czech koruna",
+    "Denmark|Copenhagen|Europe|Danish|the Danish krone", "Finland|Helsinki|Europe|Finnish and Swedish|the euro",
+    "Austria|Vienna|Europe|German|the euro", "the Philippines|Manila|Asia|Filipino and English|the Philippine peso",
+    "Ethiopia|Addis Ababa|Africa|Amharic|the birr", "Saudi Arabia|Riyadh|Asia|Arabic|the Saudi riyal",
+    "Iran|Tehran|Asia|Persian|the Iranian rial", "Pakistan|Islamabad|Asia|Urdu and English|the Pakistani rupee",
+    "Cuba|Havana|North America|Spanish|the Cuban peso", "Belgium|Brussels|Europe|Dutch, French and German|the euro",
+    "Iceland|Reykjavik|Europe|Icelandic|the Icelandic krona", "Senegal|Dakar|Africa|French|the CFA franc",
+    "Malaysia|Kuala Lumpur|Asia|Malay|the ringgit"]
+
+fn country_q(attr: int, c: str, pron: logic) -> str {
+    if attr == 0 {
+        if pron { return pick(["What is its capital?", "And its capital city?", "What's the capital?"]) }
+        return format(pick(["What is the capital of {}?", "What's the capital city of {}?",
+                            "Which city is the capital of {}?"]), c)
+    }
+    if attr == 1 {
+        if pron { return pick(["Which continent is it in?", "What continent is it on?", "Which continent is that in?"]) }
+        return format(pick(["Which continent is {} in?", "What continent is {} on?"]), c)
+    }
+    if attr == 2 {
+        if pron { return pick(["What language do people speak there?", "What do they speak there?",
+                               "And its main language?"]) }
+        return format(pick(["What language do people speak in {}?", "What is the main language of {}?"]), c)
+    }
+    if pron { return pick(["What is its currency?", "What money do they use there?", "And the currency?"]) }
+    return format(pick(["What currency does {} use?", "What is the currency of {}?"]), c)
+}
+
+fn country_a(attr: int, row: list[str]) -> str {
+    let c = row[0]
+    if attr == 0 {
+        return fill(pick(["The capital of {N} is {V}.", "{N}'s capital is {V}.", "{V} is the capital of {N}."]), c, row[1])
+    }
+    if attr == 1 {
+        if contains(row[2], " and ") { return fill("{N} spans {V}.", c, row[2]) }
+        return fill(pick(["{N} is in {V}.", "{N} is a country in {V}."]), c, row[2])
+    }
+    if attr == 2 {
+        if contains(row[3], " and ") {
+            return fill(pick(["The main languages of {N} are {V}.", "In {N} people mainly speak {V}."]), c, row[3])
+        }
+        return fill(pick(["The main language of {N} is {V}.", "People in {N} speak {V}."]), c, row[3])
+    }
+    return fill(pick(["{N} uses {V}.", "The currency of {N} is {V}.", "In {N} they pay with {V}."]), c, row[4])
+}
+
+fn fam_country(budget: int, p: list[Pair]) -> int {
+    let idx = []
+    for i in 0..len(COUNTRIES) { push(idx, i) }
+    shuffle(idx)
+    let used = 0
+    let row = split(COUNTRIES[idx[0]], "|")
+    let first = row[0]
+    let rows = [COUNTRIES[idx[0]]]
+    let attr = ri(1, 3)
+    turn(p, country_q(attr, row[0], false), country_a(attr, row), "")
+    let asked = [attr]
+    let nf = max(1, budget - 1)
+    for f in 0..nf {
+        let r = ri(0, 99)
+        if r < 25 {
+            used = used + 1
+            row = split(COUNTRIES[idx[used]], "|")
+            push(rows, COUNTRIES[idx[used]])
+            asked = [attr]
+            turn(p, casual(format(pick(["What about {}?", "And {}?", "How about {}?", "Same question for {}."]), row[0])),
+                 country_a(attr, row), "-")
+        } else if r < 35 && len(rows) >= 2 {
+            let a0 = split(rows[0], "|")
+            let a1 = split(rows[1], "|")
+            let q = pick(["Do the two countries I asked about use the same currency?",
+                          "Do those first two countries share a currency?"])
+            if a0[4] == a1[4] {
+                turn(p, casual(q), format("Yes, {} and {} both use {}.", cap(a0[0]), a1[0], a0[4]), "")
+            } else {
+                turn(p, casual(q), format("No. {} uses {}, while {} uses {}.", cap(a0[0]), a0[4], a1[0], a1[4]), "")
+            }
+        } else if r < 42 && len(rows) >= 2 {
+            turn(p, casual(pick(["Which country did I ask about first?", "What was the first country I asked about?"])),
+                 pick(["You first asked about ", "The first one was "]) + first + ".", "")
+        } else {
+            let left = []
+            for a in 1..4 {
+                if index_of_int(asked, a) < 0 { push(left, a) }
+            }
+            if len(left) == 0 { left = [1, 2, 3] }
+            attr = left[ri(0, len(left) - 1)]
+            push(asked, attr)
+            turn(p, casual(country_q(attr, row[0], chance(0.8))), country_a(attr, row), row[0])
+        }
+    }
+    return 1
+}
+
+# ---------------------------------------------------------------- invented things: town, planet, company, character
+
+let SYL1 = ["El", "Mar", "Thorn", "Wil", "Ash", "Bri", "Cal", "Dun", "Fen", "Gal", "Hol", "Kel", "Lor", "Mor", "Nor",
+            "Pen", "Quil", "Ros", "Sel", "Tal", "Ver", "Wyn", "Zan", "Oak", "Elm", "Stone", "Red", "Mill", "Har"]
+let SYL2 = ["ford", "haven", "brook", "wick", "ton", "dale", "moor", "field", "mere", "stead", "by", "gate", "holm",
+            "crest", "bury", "well", "worth", "ridge", "hollow", "port"]
+let PSYL1 = ["Ke", "Xa", "Vo", "Ri", "Ta", "Zu", "Ny", "Ae", "Or", "Ly", "Qua", "Se", "Dra", "Mi", "Thal", "Bo"]
+let PSYL2 = ["los", "rion", "dra", "thys", "nox", "lara", "vex", "mira", "tan", "quor", "phis", "dune", "ka", "zar"]
+let CSUF = ["Labs", "Systems", "Robotics", "Foods", "Studios", "Energy", "Works", "Analytics", "Motors", "Textiles"]
+let KNOWN = ["its glass bridge", "a yearly lantern festival", "its apple orchards", "an old lighthouse",
+             "its clock tower", "a famous cheese market", "its hot springs", "a giant oak tree in the main square",
+             "its painted houses", "a summer kite festival", "its stone harbor", "a museum of old maps",
+             "its rose gardens", "a bakery that never closes", "its wooden windmills"]
+let SURFACE = ["mostly ocean", "covered in red deserts", "icy plains", "thick purple jungles", "volcanic mountains",
+               "endless grassland", "deep canyons", "salt flats", "floating islands of rock"]
+let PRODUCTS = ["solar panels", "delivery robots", "frozen dumplings", "video games", "smart thermostats",
+                "bicycle parts", "running shoes", "water filters", "electric scooters", "board games", "tea blends"]
+let FEARS = ["spiders", "the dark", "deep water", "heights", "thunderstorms", "crowds", "clowns", "small spaces"]
+let ADJ_TOWN = ["quiet", "busy", "sleepy", "windy", "small", "hilly", "coastal", "old"]
+
+fn town_name() -> str { return pick(SYL1) + pick(SYL2) }
+
+fn country_name() -> str { return pick(PSYL1) + pick(["ria", "land", "via", "nia", "dor", "mark", "vania", "stria"]) }
+
+let CURRENCY = ["crown", "mark", "florin", "dinar", "thaler", "shell", "lira", "pearl", "ducat", "star"]
+
+# an invented thing: kind 0 town, 1 planet, 2 company, 3 character; keys / vals its details (numbers as digits)
+type Thing = { kind: int, name: str, keys: list[str], vals: list[str], pro: str, pos: str, obj: str }
+
+fn val(t: Thing, k: str) -> str { return t.vals[B.index_of(t.keys, k)] }
+
+fn num(t: Thing, k: str) -> int { return parse_int(val(t, k)) }
+
+fn set_val(t: Thing, k: str, v: str) { t.vals[B.index_of(t.keys, k)] = v }
+
+fn shown(t: Thing, k: str) -> str {
+    if k == "pop" || k == "emp" { return commas(num(t, k)) }
+    return val(t, k)
+}
+
+fn new_thing(kind: int) -> Thing {
+    if kind == 0 {
+        return Thing { kind: 0, name: town_name(), keys: ["pop", "year", "known", "mayor", "river"],
+                       vals: [str(ri(8, 2500) * 100 + ri(0, 9) * 10), str(ri(1650, 1990)), pick(KNOWN),
+                              person_name() + " " + pick(B.SURNAMES), pick(SYL1) + pick(["a", "en", "ow", "is"])],
+                       pro: "it", pos: "its", obj: "it" }
+    }
+    if kind == 1 {
+        return Thing { kind: 1, name: pick(PSYL1) + pick(PSYL2), keys: ["moons", "hours", "sky", "surface"],
+                       vals: [str(ri(0, 9)), str(ri(8, 60)), pick(B.COLORS), pick(SURFACE)],
+                       pro: "it", pos: "its", obj: "it" }
+    }
+    if kind == 2 {
+        return Thing { kind: 2, name: town_name() + " " + pick(CSUF), keys: ["year", "emp", "product", "ceo", "city"],
+                       vals: [str(ri(1950, 2022)), str(ri(12, 9000)), pick(PRODUCTS),
+                              person_name() + " " + pick(B.SURNAMES), pick(B.CITIES)],
+                       pro: "it", pos: "its", obj: "it" }
+    }
+    if kind == 4 {
+        let nm = country_name()
+        return Thing { kind: 4, name: nm, keys: ["capital", "pop", "lang", "currency"],
+                       vals: [town_name(), str(ri(3, 900) * 10000), pick(PSYL1) + pick(["ish", "ese", "ic", "an", "i"]),
+                              pick(CURRENCY)],
+                       pro: "it", pos: "its", obj: "it" }
+    }
+    let fem = chance(0.5)
+    let first = pick(B.NAMES_M)
+    let pro = "he"
+    let pos = "his"
+    let obj = "him"
+    if fem {
+        first = pick(B.NAMES_F)
+        pro = "she"
+        pos = "her"
+        obj = "her"
+    }
+    let sib = pick(["brother", "sister"])
+    let sibname = pick(B.NAMES_M)
+    if sib == "sister" { sibname = pick(B.NAMES_F) }
+    return Thing { kind: 3, name: first + " " + pick(B.SURNAMES), keys: ["age", "job", "home", "fear", "sib", "sibname"],
+                   vals: [str(ri(19, 75)), B.job_bare(pick(B.JOBS)), pick(B.CITIES), pick(FEARS), sib, sibname],
+                   pro: pro, pos: pos, obj: obj }
+}
+
+
+fn first_name(t: Thing) -> str { return split(t.name, " ")[0] }
+
+fn a_an(w: str) -> str {
+    if has([97, 101, 105, 111, 117], w[0]) { return "an " + w }
+    return "a " + w
+}
+
+# the thing described, as a sentence or as a list of details
+fn describe(t: Thing, as_list: logic) -> str {
+    if t.kind == 0 {
+        if as_list {
+            return format("Name: {}\nPopulation: {}\nFounded: {}\nKnown for: {}\nMayor: {}\nRiver: the {}", t.name,
+                          shown(t, "pop"), val(t, "year"), val(t, "known"), val(t, "mayor"), val(t, "river"))
+        }
+        return format("{} is a {} town of {} people on the {} River, founded in {}. It is known for {}, and its mayor is {}.",
+                      t.name, pick(ADJ_TOWN), shown(t, "pop"), val(t, "river"), val(t, "year"), val(t, "known"),
+                      val(t, "mayor"))
+    }
+    if t.kind == 1 {
+        if as_list {
+            return format("Name: {}\nMoons: {}\nLength of a day: {} hours\nSky: {}\nSurface: {}", t.name, val(t, "moons"),
+                          val(t, "hours"), val(t, "sky"), val(t, "surface"))
+        }
+        let m = format("{} moons", val(t, "moons"))
+        if num(t, "moons") == 1 { m = "one moon" }
+        if num(t, "moons") == 0 { m = "no moons" }
+        return format("{} is a planet with {}. A day there lasts {} hours, the sky is {}, and the surface is {}.", t.name,
+                      m, val(t, "hours"), val(t, "sky"), val(t, "surface"))
+    }
+    if t.kind == 2 {
+        if as_list {
+            return format("Name: {}\nFounded: {}\nEmployees: {}\nProduct: {}\nCEO: {}\nHeadquarters: {}", t.name,
+                          val(t, "year"), shown(t, "emp"), val(t, "product"), val(t, "ceo"), val(t, "city"))
+        }
+        return format("{} is a company founded in {} that makes {}. It has {} employees, its CEO is {}, and it is based in {}.",
+                      t.name, val(t, "year"), val(t, "product"), shown(t, "emp"), val(t, "ceo"), val(t, "city"))
+    }
+    if t.kind == 4 {
+        if as_list {
+            return format("Name: {}\nCapital: {}\nPopulation: {}\nLanguage: {}\nCurrency: the {}", t.name,
+                          val(t, "capital"), shown(t, "pop"), val(t, "lang"), val(t, "currency"))
+        }
+        return format("{} is a country of {} people. Its capital is {}, people there speak {}, and they pay with the {}.",
+                      t.name, shown(t, "pop"), val(t, "capital"), val(t, "lang"), val(t, "currency"))
+    }
+    if as_list {
+        return format("Name: {}\nAge: {}\nJob: {}\nLives in: {}\nAfraid of: {}\n{}: {}", t.name, val(t, "age"),
+                      val(t, "job"), val(t, "home"), val(t, "fear"), cap(val(t, "sib")), val(t, "sibname"))
+    }
+    return format("{} is a {}-year-old {} who lives in {}. {} is afraid of {} and has a {} named {}.", t.name,
+                  val(t, "age"), val(t, "job"), val(t, "home"), cap(t.pro), val(t, "fear"), val(t, "sib"),
+                  val(t, "sibname"))
+}
+
+fn ask_thing(kind: int) -> str {
+    if kind == 0 {
+        return pick(["Invent a small town for my story.", "Make up a fictional town for a novel I'm writing.",
+                     "Can you create a town for my tabletop game?", "I need a made-up town for a short story.",
+                     "Describe an imaginary town for me."])
+    }
+    if kind == 1 {
+        return pick(["Invent a planet for my science fiction story.", "Make up an alien planet.",
+                     "Create a fictional planet with a few details.", "Describe an imaginary planet for my game."])
+    }
+    if kind == 2 {
+        return pick(["Make up a company for a case study.", "Invent a fictional company for my business class.",
+                     "Create a made-up startup with a few details.", "I need a fictional company for a story."])
+    }
+    if kind == 4 {
+        return pick(["Invent a country for my fantasy novel.", "Make up a fictional country.",
+                     "Create an imaginary country with a few details.", "I need a made-up country for my game."])
+    }
+    return pick(["Create a character for my story.", "Invent a character for a novel.",
+                 "Make up a person for my screenplay.", "Give me a fictional character with a few details."])
+}
+
+# a question about detail k (the name or a pronoun) and its answer
+fn thing_qa(t: Thing, k: str) -> (str, str) {
+    let n = t.name
+    let ref = n
+    if t.kind == 3 { ref = first_name(t) }
+    let v = shown(t, k)
+    if k == "capital" {
+        return (pick(["What is its capital?", format("What's the capital of {}?", n), "Which city is the capital?"]),
+                fill(pick(["The capital of {N} is {V}.", "Its capital is {V}.", "{V}."]), n, v))
+    }
+    if k == "lang" {
+        return (pick(["What language do they speak there?", format("What do people speak in {}?", n)]),
+                fill(pick(["People in {N} speak {V}.", "They speak {V}."]), n, v))
+    }
+    if k == "currency" {
+        return (pick(["What currency does it use?", "What money do they use there?"]),
+                fill(pick(["{N} uses the {V}.", "They pay with the {V}."]), n, v))
+    }
+    if k == "pop" {
+        return (pick(["What is its population?", "How many people live there?", format("What's the population of {}?", n)]),
+                fill(pick(["{N} has a population of {V}.", "{V} people live in {N}.", "The population is {V}."]), n, v))
+    }
+    if k == "year" && t.kind == 0 {
+        return (pick(["When was it founded?", format("What year was {} founded?", n)]),
+                fill(pick(["{N} was founded in {V}.", "It was founded in {V}."]), n, v))
+    }
+    if k == "known" {
+        return (pick(["What is it known for?", format("What's {} famous for?", n), "What is special about it?"]),
+                fill(pick(["{N} is known for {V}.", "It's famous for {V}."]), n, v))
+    }
+    if k == "mayor" {
+        return (pick(["Who is the mayor?", format("Who is the mayor of {}?", n), "Who runs the town?"]),
+                fill(pick(["The mayor of {N} is {V}.", "{V} is the mayor."]), n, v))
+    }
+    if k == "river" {
+        return (pick(["What river is it on?", format("Which river runs through {}?", n)]),
+                fill(pick(["{N} is on the {V} River.", "The {V} River runs through it."]), n, v))
+    }
+    if k == "moons" {
+        let m = num(t, "moons")
+        let a = format("{} has {} moons.", n, m)
+        if m == 1 { a = n + " has one moon." }
+        if m == 0 { a = n + " has no moons." }
+        return (pick(["How many moons does it have?", format("How many moons does {} have?", n)]), a)
+    }
+    if k == "hours" {
+        return (pick(["How long is a day there?", "How many hours is a day on it?", format("How long is a day on {}?", n)]),
+                fill(pick(["A day on {N} lasts {V} hours.", "{V} hours."]), n, v))
+    }
+    if k == "sky" {
+        return (pick(["What color is its sky?", "What color is the sky there?"]),
+                fill(pick(["The sky on {N} is {V}.", "It's {V}."]), n, v))
+    }
+    if k == "surface" {
+        return (pick(["What is the surface like?", format("What does the surface of {} look like?", n)]),
+                fill(pick(["The surface of {N} is {V}.", "It's {V}."]), n, v))
+    }
+    if k == "year" {
+        return (pick(["When was it founded?", format("What year was {} founded?", n), "How long has it been around?"]),
+                fill(pick(["{N} was founded in {V}.", "It was founded in {V}."]), n, v))
+    }
+    if k == "emp" {
+        return (pick(["How many people work there?", "How many employees does it have?"]),
+                fill(pick(["{N} has {V} employees.", "{V} people work there."]), n, v))
+    }
+    if k == "product" {
+        return (pick(["What does it make?", format("What does {} sell?", n), "What is its main product?"]),
+                fill(pick(["{N} makes {V}.", "It makes {V}."]), n, v))
+    }
+    if k == "ceo" {
+        return (pick(["Who is the CEO?", "Who runs the company?", format("Who leads {}?", n)]),
+                fill(pick(["The CEO of {N} is {V}.", "{V} runs it."]), n, v))
+    }
+    if k == "city" {
+        return (pick(["Where is it based?", "Where are its headquarters?", format("Which city is {} in?", n)]),
+                fill(pick(["{N} is based in {V}.", "Its headquarters are in {V}."]), n, v))
+    }
+    if k == "age" {
+        return (pick([format("How old is {}?", t.pro), format("How old is {}?", ref), format("What's {} age?", t.pos)]),
+                format(pick(["{} is {}.", "{} is {} years old."]), cap(t.pro), v))
+    }
+    if k == "job" {
+        return (pick([format("What does {} do for a living?", ref), format("What is {} job?", t.pos)]),
+                format(pick(["{} is {}.", "{} works as {}."]), cap(t.pro), a_an(v)))
+    }
+    if k == "home" {
+        return (pick([format("Where does {} live?", t.pro), format("Which city does {} live in?", ref)]),
+                pick([format("{} lives in {}.", cap(t.pro), v), "In " + v + "."]))
+    }
+    if k == "fear" {
+        return (pick([format("What is {} afraid of?", t.pro), format("What scares {}?", ref)]),
+                format("{} is afraid of {}.", cap(t.pro), v))
+    }
+    let sib = val(t, "sib")
+    return (pick([format("What's {} {}'s name?", t.pos, sib), format("Does {} have any siblings?", t.pro)]),
+            format("{} has a {} named {}.", cap(t.pro), sib, val(t, "sibname")))
+}
+
+fn intro() -> str { return pick(["Here's one:\n\n", "Sure! Here's an idea:\n\n", "How about this:\n\n", "", "Sure.\n\n"]) }
+
+fn fam_fiction(budget: int, p: list[Pair]) -> int {
+    let kind = ri(0, 4)
+    let t = new_thing(kind)
+    turn(p, ask_thing(kind), intro() + describe(t, chance(0.4)), "")
+    let keys = []
+    for k in t.keys {
+        if k != "sibname" { push(keys, k) }
+    }
+    shuffle(keys)
+    let ki = 0
+    let old = ""
+    let nf = max(1, budget - 1)
+    for f in 0..nf {
+        let ref = t.name
+        if kind == 3 { ref = first_name(t) }
+        let r = ri(0, 99)
+        if r < 12 && old == "" {
+            old = t.name
+            let nn = ""
+            if kind == 0 { nn = town_name() }
+            if kind == 4 { nn = country_name() }
+            if kind == 1 { nn = pick(PSYL1) + pick(PSYL2) }
+            if kind == 2 { nn = town_name() + " " + pick(CSUF) }
+            if kind == 3 {
+                let fn_ = pick(B.NAMES_M)
+                if t.pro == "she" { fn_ = pick(B.NAMES_F) }
+                nn = fn_ + " " + split(t.name, " ")[1]
+            }
+            if nn == old {
+                nn = nn + "a"
+            }
+            t = Thing { name: nn, ..t }
+            if kind == 3 {
+                let q = format("Change {} first name to {}.", t.pos, first_name(t))
+                if chance(0.5) { q = format("Let's call {} {} instead.", t.obj, first_name(t)) }
+                let a = format("Done: {} name is now {}.", t.pos, t.name)
+                if chance(0.5) { a = format("Sure, {} it is.", first_name(t)) }
+                turn(p, casual(q), a, ref)
+            } else {
+                turn(p, casual(format(pick(["Let's call it {} instead.", "Rename it to {}.", "Change the name to {}."]), nn)),
+                     format(pick(["Sure, from now on it's called {}.", "Done: it's now {}.", "{} it is."]), nn), ref)
+            }
+        } else if r < 20 && old != "" {
+            if kind == 3 {
+                turn(p, casual(format(pick(["What was {} name before I changed it?", "What was {} original name?"]), t.pos)),
+                     pick([format("{} was originally called {}.", cap(t.pro), old),
+                           format("Before the change, {} name was {}.", t.pos, old)]), ref)
+            } else {
+                turn(p, casual(pick(["What was its original name?", "What was it called before I renamed it?"])),
+                     format(pick(["It was originally called {}.", "Before the change it was {}."]), old), ref)
+            }
+        } else if r < 32 {
+            if kind == 0 || kind == 4 {
+                set_val(t, "pop", str(num(t, "pop") * 2))
+                turn(p, casual(pick(["Make it twice as big.", "Double the population."])),
+                     format(pick(["Done: {} now has {} people.", "Okay, the population of {} is now {}."]), t.name,
+                            shown(t, "pop")), ref)
+            } else if kind == 1 {
+                set_val(t, "moons", str(num(t, "moons") + 1))
+                let m = format("{} moons", num(t, "moons"))
+                if num(t, "moons") == 1 { m = "one moon" }
+                turn(p, casual(pick(["Give it one more moon.", "Add another moon."])),
+                     format(pick(["Done: {} now has {}.", "Okay, now {} has {}."]), t.name, m), ref)
+            } else if kind == 2 {
+                let k = ri(1, 30) * 5
+                set_val(t, "emp", str(num(t, "emp") + k))
+                turn(p, casual(format(pick(["They just hired {} more people. How many employees do they have now?",
+                                            "Say they hire {} more people. How many work there then?"]), k)),
+                     pick([format("That makes {} employees.", shown(t, "emp")),
+                           format("{} would then have {} employees.", t.name, shown(t, "emp"))]), ref)
+            } else {
+                set_val(t, "age", str(num(t, "age") + 10))
+                turn(p, casual(format(pick(["Make {} ten years older.", "Actually, make {} ten years older."]), t.obj)),
+                     format(pick(["Okay, {} is now {}.", "Done: {} is {} now."]), first_name(t), val(t, "age")), ref)
+            }
+        } else if r < 40 {
+            if kind == 0 || kind == 4 {
+                turn(p, casual(pick(["How many people would live there if the population doubled?",
+                                     "What would the population be if it doubled?"])),
+                     format("It would be {}.", commas(num(t, "pop") * 2)), ref)
+            } else if kind == 1 {
+                let n = ri(2, 7)
+                turn(p, casual(format(pick(["How many hours are in {} of its days?", "How long are {} days there?"]),
+                                      num_any(n))),
+                     format("{} days there last {} hours ({} x {}).", n, n * num(t, "hours"), n, val(t, "hours")), ref)
+            } else if kind == 2 {
+                turn(p, casual(pick(["How old was the company in 2025?", "How many years old was it in 2025?"])),
+                     format("It was {} years old in 2025 (founded in {}).", 2025 - num(t, "year"), val(t, "year")), ref)
+            } else {
+                let n = ri(2, 15)
+                let nw = num_any(n)
+                turn(p, casual(pick([format("How old will {} be in {} years?", t.pro, nw),
+                                     format("And in {} years, how old will {} be?", nw, t.pro)])),
+                     format("{} will be {}.", cap(t.pro), num(t, "age") + n), ref)
+            }
+        } else if r < 46 && (kind == 0 || kind == 2) {
+            let who = person_name() + " " + pick(B.SURNAMES)
+            let k = "mayor"
+            if kind == 2 { k = "ceo" }
+            set_val(t, k, who)
+            let role = "mayor"
+            if kind == 2 { role = "CEO" }
+            turn(p, casual(pick([format("Make {} the {} instead.", who, role), format("Replace the {} with {}.", role, who)])),
+                 pick([format("Okay, {} is now the {}.", who, role), format("Done: the new {} is {}.", role, who)]), ref)
+        } else if r < 54 {
+            let as_list = chance(0.5)
+            let q = "Describe it again with all the changes."
+            if as_list { q = pick(["List all its details again.", "Give me the details again as a list."]) }
+            turn(p, casual(q), describe(t, as_list), ref)
+        } else {
+            let k = keys[fmod(ki, len(keys))]
+            ki = ki + 1
+            let qa = thing_qa(t, k)
+            turn(p, casual(qa.0), qa.1, ref)
+        }
+    }
+    return 1
+}

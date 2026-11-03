@@ -124,15 +124,22 @@ static void report(const tern_pos_t *p, const char *msg) {
 // precedes this one in program order and is reported instead (at that op's position).
 void (*rt_error_hook)(void);
 
+#if defined(__wasm__)
+void **rt_wasm_frame(void);  // tern/rt_wasm.c: {the tern code's x29, x30}, as rt_error's frame record on ARM
+#define RT_FRAME0() rt_wasm_frame()
+#else
+#define RT_FRAME0() ((void **)__builtin_frame_address(0))
+#endif
+
 __attribute__((noinline)) void rt_error(const char *msg) {
     if (rt_error_hook) rt_error_hook();
-    report(error_pos(__builtin_frame_address(0)), msg);
+    report(error_pos(RT_FRAME0()), msg);
 }
 
 // The return addresses up the caller's frame chain (at most max): a call site to report an error at
 // later (rt_error_traced), as rt_error would have now.
 __attribute__((noinline)) int rt_error_trace(void **pcs, int max) {
-    void **fp = __builtin_frame_address(0);
+    void **fp = RT_FRAME0();
     int n = 0;
     for (; fp && n < max; n++) {
         pcs[n] = fp[1];
@@ -474,6 +481,7 @@ static size_t pool_slots, pool_active, pool_threads;  // workers still wanted / 
 static inline void rt_cpu_relax(void) {
 #if defined(__x86_64__)
     __builtin_ia32_pause();
+#elif defined(__wasm__)
 #else
     __asm__ __volatile__("yield");
 #endif
@@ -793,6 +801,12 @@ typedef struct { int64_t len, cap; int64_t *items; } list_t;
 // maps.TMap): `[a, b]`, `{k: v, ...}`, `{k, ...}`, each item printed by the compiler's printer
 // for its type (strings inside quoted). Printing never allocates.
 typedef void (*printer_t)(int64_t);
+#if defined(__wasm__)
+void rt_wasm_print(printer_t p, int64_t x);  // tern/rt_wasm.c: a tern printer is an id, not a C function
+#define PRINT_WITH(p, x) rt_wasm_print((p), (x))
+#else
+#define PRINT_WITH(p, x) (p)(x)
+#endif
 
 void rt_print_str_quoted(const char *s) {
     putchar('"');
@@ -804,7 +818,7 @@ void rt_print_list(const list_t *l, printer_t p) {
     putchar('[');
     for (int64_t i = 0; i < l->len; i++) {
         if (i) fputs(", ", stdout);
-        p(l->items[i]);
+        PRINT_WITH(p, l->items[i]);
     }
     putchar(']');
 }
@@ -818,10 +832,10 @@ void rt_print_entries(const list_t *keys, const list_t *vals, const list_t *hash
         if (hashes->items[i] < 0) continue;
         if (!first) fputs(", ", stdout);
         first = 0;
-        pk(keys->items[i]);
+        PRINT_WITH(pk, keys->items[i]);
         if (pv) {
             fputs(": ", stdout);
-            pv(vals->items[i]);
+            PRINT_WITH(pv, vals->items[i]);
         }
     }
     putchar('}');

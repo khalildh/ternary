@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Train the LLM</title>
+<style>
+:root {
+  --bg: #fbfaf7; --panel: #ffffff; --ink: #1d1c1a; --muted: #6b6862; --line: #e4e1da;
+  --accent: #2f6f5e; --bad: #a33a2b; --good: #2f6f5e;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161614; --panel: #1f1f1c; --ink: #ecebe6; --muted: #9c9990; --line: #34332f;
+    --accent: #6fbfa5; --bad: #e07a68; --good: #6fbfa5;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+       font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+.sub { color: var(--muted); margin: 0 0 20px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+input, select { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
+        color: var(--ink); min-width: 0; }
+input { flex: 1 1 160px; }
+button { font: inherit; padding: 6px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--accent);
+         color: var(--bg); cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.tile .k { color: var(--muted); font-size: 12px; }
+.tile .v { font-size: 22px; font-variant-numeric: tabular-nums; }
+progress { width: 100%; }
+#log { max-height: 320px; overflow-y: auto; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted);
+       overflow-wrap: anywhere; }
+.good { color: var(--good); } .bad { color: var(--bad); }
+a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Train the language model in your browser</h1>
+  <p class="sub">This page continues training the integer ternary language model on jobs from the coordinator, with the
+    same trainer the coordinator runs, compiled to WebAssembly. Training is exact integer arithmetic, so the coordinator
+    checks results by replaying jobs and comparing SHA-256 hashes. The first job downloads the model state (hundreds of
+    MB to about 1 GB) and needs several GB of memory. <a href="/llm">Status page</a></p>
+
+  <div class="card">
+    <div class="row">
+      <input id="name" placeholder="your name (letters, digits, - _ .)" maxlength="40" aria-label="your name">
+      <label class="sub" style="margin:0">threads
+        <select id="threads" aria-label="threads"><option>1</option><option selected>2</option><option>4</option><option>8</option></select></label>
+      <button id="start" type="button">Start</button>
+      <button id="stop" type="button" disabled>Stop</button>
+    </div>
+    <div id="state" class="sub" style="margin:8px 0 0"></div>
+    <progress id="bar" max="1" value="0" aria-label="job progress"></progress>
+  </div>
+
+  <div class="tiles">
+    <div class="card tile"><div class="k">jobs done</div><div class="v" id="jobs">0</div></div>
+    <div class="card tile"><div class="k">verified</div><div class="v" id="verified">0</div></div>
+    <div class="card tile"><div class="k">step / loss</div><div class="v" id="loss">–</div></div>
+    <div class="card tile"><div class="k">last job</div><div class="v" id="last">–</div></div>
+  </div>
+
+  <div class="card"><div id="log"></div></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let worker = null, jobs = 0, verified = 0, steps = 16;
+try { $("name").value = localStorage.getItem("crowd-name") || ""; } catch (e) {}
+const log = (text, cls) => {
+  const d = document.createElement("div");
+  d.textContent = `${new Date().toLocaleTimeString()} ${text}`;
+  if (cls) d.className = cls;
+  $("log").prepend(d);
+};
+$("start").onclick = () => {
+  const name = $("name").value.trim();
+  if (!/^[A-Za-z0-9._-]{1,40}$/.test(name)) { $("state").textContent = "Pick a name: 1-40 letters, digits, - _ ."; return; }
+  try { localStorage.setItem("crowd-name", name); } catch (e) {}
+  worker = new Worker("/static/llm_worker.js");
+  worker.onmessage = e => {
+    const m = e.data;
+    if (m.type === "status") { $("state").textContent = m.text; log(m.text); }
+    if (m.type === "job") { $("state").textContent = m.text; $("bar").value = 0; log(m.text);
+                            const s = /training (\d+) steps/.exec(m.text); if (s) steps = Number(s[1]); }
+    if (m.type === "progress") {
+      if (m.kind === "step") { $("bar").value = m.step / steps; $("loss").textContent = `${m.step} / ${m.loss.toFixed(3)}`; }
+      if (m.kind === "val") log(m.text);
+    }
+    if (m.type === "result") {
+      jobs++;
+      if (m.reply.includes("verified")) verified++;
+      $("jobs").textContent = jobs;
+      $("verified").textContent = verified;
+      $("last").textContent = `${(m.ms / 1000).toFixed(0)} s`;
+      $("bar").value = 1;
+      log(`job ${m.id} (round ${m.round}) in ${(m.ms / 1000).toFixed(1)} s, upload ${(m.upload / 1e6).toFixed(1)} MB: ${m.reply}`,
+          m.reply.startsWith("accepted") ? "good" : "bad");
+    }
+    if (m.type === "error") { $("state").textContent = "error: " + m.text; log(m.text, "bad"); stop(); }
+    if (m.type === "done") { $("state").textContent = "training is finished"; log("training is finished", "good"); stop(); }
+  };
+  worker.postMessage({type: "start", name, threads: $("threads").value});
+  $("start").disabled = true;
+  $("stop").disabled = false;
+};
+function stop() {
+  if (worker) worker.postMessage({type: "stop"});
+  $("start").disabled = false;
+  $("stop").disabled = true;
+}
+$("stop").onclick = stop;
+</script>
+</body>
+</html>

@@ -1,0 +1,196 @@
+# Integer gpu kernels on WebGPU (tern/gpuk_wgsl.py; tests/test_wasm.py test_webgpu_gpu_kernels): every 64- and 32-bit
+# operation on edge values, narrow buffers, atomics, shared and local arrays, barriers, gpu fns taking arrays, 2-d and
+# 3-d groups. The interpreter's output is the reference. No subgroups are needed, so these run on any WebGPU device;
+# floats are in tests/gpu_kernels.tern and tests/gpu_ptx_paths.tern.
+
+gpu fn edge(k: int64, x: int64) -> int64 {
+    # edge values from a seed: 0, +-1, +-2^31, +-2^32, +-2^62, the int64 extremes, odd mixes
+    let m = floormod(k, 12)
+    let one = int64(1)
+    if m == 0 { return x }
+    if m == 1 { return 0 - x }
+    if m == 2 { return bit_shl(one, 63) }
+    if m == 3 { return bit_not(bit_shl(one, 63)) }
+    if m == 4 { return bit_shl(one, 31) + x }
+    if m == 5 { return 0 - bit_shl(one, 32) - x }
+    if m == 6 { return bit_shl(one, 62) - x }
+    if m == 7 { return -1 }
+    if m == 8 { return x * 1000003 }
+    if m == 9 { return bit_xor(x, 3074457345618258602 * 2 + 1) }
+    if m == 10 { return 2147483647 }
+    return 0 - 2147483648
+}
+
+gpu kernel ops64(a: buf[int64], out: buf[int64], n: uint32) group 64 {
+    let i = global_id()
+    if i >= n { return }
+    let j = floormod(i + 5, n)
+    let x = edge(int64(i), a[i])
+    let y = edge(int64(i) * 7 + 3, a[j])
+    let o = i * 24
+    out[o] = x + y
+    out[o + 1] = x - y
+    out[o + 2] = x * y
+    out[o + 3] = floordiv(x, y)
+    out[o + 4] = floormod(x, y)
+    out[o + 5] = bit_shl(x, y)
+    out[o + 6] = bit_shr(x, y)
+    out[o + 7] = bit_and(x, y) + bit_or(x, 3) + bit_xor(x, y)
+    out[o + 8] = abs(x)
+    out[o + 9] = min(x, y) - max(x, y)
+    out[o + 10] = clamp(x, -1000, y)
+    out[o + 11] = select(x < y, x, y) + select(x == y, 1, 2) + select(x >= y, 4, 8)
+    out[o + 12] = clz(x)
+    out[o + 13] = int64(int32(x)) + int64(uint32(x)) + int64(int16(x)) + int64(uint8(x))
+    out[o + 14] = int64(uint64(x) * uint64(y) + floordiv(uint64(x), uint64(y)) + floormod(uint64(x), uint64(y)))
+    out[o + 15] = int64(bit_shr(uint64(x), 3)) + int64(clz(uint64(y))) + select(uint64(x) < uint64(y), 1, 0)
+    let x32 = int32(x)
+    let y32 = int32(y)
+    out[o + 16] = int64(x32 + y32) + int64(x32 * y32) + int64(floordiv(x32, y32)) + int64(floormod(x32, y32))
+    out[o + 17] = int64(bit_shr(x32, y32)) + int64(bit_shl(x32, y32)) + int64(abs(x32)) + int64(-x32)
+    let u = uint32(x)
+    let v = uint32(y)
+    out[o + 18] = int64(u * v) + int64(u - v) + int64(floordiv(u, v + 1)) + int64(bit_shr(u, v))
+    out[o + 19] = select(x <= y, 1, 0) + select(x > y, 2, 0) + select(x != y, 4, 0) + select(uint64(x) >= uint64(y), 8, 0) +
+        select(uint64(x) > uint64(y), 16, 0) + bit_shl(x, 64) + bit_shr(x, 32) * 100
+    out[o + 20] = int64(mulhi(x32, y32)) * 4294967296 + int64(mulhi(u, v))
+    out[o + 21] = quot(x, y) + rem(x, y) * 3 + int64(quot(x32, y32)) + int64(rem(u, v))
+    out[o + 22] = quot(x, -1) + rem(x, -1) + quot(x, 0) + rem(x, 0) + quot(x, 7) * 1000 + rem(x, -7)
+    out[o + 23] = int64(min(x32, y32)) - int64(max(u, v)) + int64(clamp(x32, -5, 5)) + int64(clz(u)) +
+        int64(bit_not(x32)) + int64(bit_not(u))
+}
+
+# shared memory, barriers, 2-d grids, local arrays, loops with break / continue, a gpu fn taking a shared array
+gpu fn tg_sum(v: int64, buf: shared[int64], t: uint32) -> int64 {
+    buf[t] = v
+    barrier()
+    let s: uint32 = 64
+    while s > 0 {
+        if t < s { buf[t] = buf[t] + buf[t + s] }
+        barrier()
+        s = bit_shr(s, 1)
+    }
+    let r = buf[0]
+    barrier()
+    return r
+}
+
+gpu kernel groups2(a: buf[int64], out: buf[int64], n: uint32) group [32, 4] {
+    let sh = shared("int64", 128)
+    let loc = local("int32", 5)
+    let t = local_index()
+    let x = int64(0)
+    let k = global_id(0) + global_id(1) * 64
+    if k < n { x = a[k] }
+    for q in 0..5 {
+        if q == 3 { continue }
+        loc[q] = int32(bit_and(x, 255)) * int32(q)
+    }
+    let acc = int64(0)
+    let q: int32 = 0
+    while true {
+        if q >= 5 { break }
+        acc = acc + int64(loc[q])
+        q = q + 1
+    }
+    let total = tg_sum(x + acc, sh, t)
+    let gi = group_id(0) + group_id(1) * grid_groups(0)
+    if t == 0 { out[gi] = total }
+    if k < n { out[64 + k] = acc * 1000 + int64(local_id(1)) * 10 + select(local_id(0) > 15, 1, 0) }
+}
+
+# narrow buffers (read and written: neighbouring threads share words), atomics on device and shared memory,
+# local arrays of narrow type, a gpu fn writing a device buffer
+gpu fn put(b: buf[int16], i: uint32, x: int64) {
+    b[i] = int16(x)
+}
+
+gpu kernel narrow(a: buf[int64], b8: buf[int8], u8: buf[uint8], i16: buf[int16], u16: buf[uint16], out: buf[int64],
+                  at: buf[atomic_int32], ut: buf[atomic_uint32], n: uint32) group 48 {
+    let sh = shared("atomic_int32", 4)
+    let t = local_index()
+    if t < 4 { atomic_store(sh, t, int32(0)) }
+    barrier()
+    let i = global_id()
+    let x = a[i]
+    let o = i * 8
+    b8[i] = int8(x)
+    u8[i] = uint8(bit_shr(x, 8))
+    put(i16, i, bit_shr(x, 16))
+    u16[i] = uint16(bit_shr(x, 24))
+    out[o] = int64(b8[i]) * 1000000 + int64(u8[i])
+    out[o + 1] = int64(i16[i]) * 100000 + int64(u16[i])
+    let x32 = int32(x)
+    out[o + 2] = int64(floordiv(x32, -3)) + int64(floormod(x32, -3)) * 7 + int64(quot(x32, bit_shl(int32(1), 31)))
+    out[o + 3] = int64(floordiv(bit_shl(int32(1), 31), int32(-1))) + int64(floormod(bit_shl(int32(1), 31), int32(-1))) +
+        int64(rem(bit_shl(int32(1), 31), int32(-1))) + int64(floordiv(x32, int32(0)))
+    out[o + 4] = int64(bit_shl(uint32(x), uint64(x))) + int64(bit_shr(int32(x), int8(x))) + int64(bit_shl(x32, int16(x)))
+    out[o + 5] = bit_shr(x, -1) + bit_shl(x, int32(65)) + select(bit_not(uint64(x)) == 0, 1, 0)
+    out[o + 6] = int64(abs(bit_shl(int32(1), 31))) + abs(bit_shl(int64(1), 63)) + int64(abs(uint32(x)))
+    let loc = local("int16", 3)
+    loc[uint32(1)] = int16(x)
+    out[o + 7] = int64(loc[0]) + int64(loc[1]) * 3 + int64(loc[2])
+    atomic_add(at, 0, int32(x32))
+    atomic_min(at, 1, x32)
+    atomic_max(at, 2, x32)
+    atomic_and(at, 3, bit_or(x32, int32(1)))
+    atomic_add(ut, 0, uint32(1))
+    atomic_max(ut, 1, uint32(x))
+    atomic_or(ut, 2, bit_shl(uint32(1), uint32(bit_and(x, 31))))
+    atomic_and(ut, 3, bit_or(uint32(x), uint32(65537)))
+    atomic_add(sh, 0, int32(1))
+    atomic_min(sh, 1, x32)
+    atomic_max(sh, 2, x32)
+    atomic_or(sh, 3, 0)
+    barrier()
+    if t == 0 {
+        let g = group_id()
+        out[n * 8 + g * 3] = int64(atomic_load(sh, 0))
+        out[n * 8 + g * 3 + 1] = int64(atomic_load(sh, 1))
+        out[n * 8 + g * 3 + 2] = int64(atomic_load(sh, 2))
+    }
+}
+
+# a free kernel: 3-d groups, not whole simdgroups
+gpu kernel g3(out: buf[int64]) group [3, 5, 2] {
+    let k = local_index() + 30 * (group_id(0) + grid_groups(0) * group_id(1))
+    if bit_and(k, 3) == 1 { return }
+    out[k] = int64(local_id(0)) + int64(local_id(1)) * 10 + int64(local_id(2)) * 100 + int64(global_id(1)) * 1000 +
+        int64(group_size(1)) * 100000 + int64(grid_groups(1)) * 10000000
+}
+
+let n = 100
+let a = zeros("int64", [128])
+let seed = 12345
+for i in 0..128 {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    a[i] = seed * (i - 50) * 9973
+}
+let out = zeros("int64", [n * 24])
+launch(ops64, (n + 63) / 64, a, out, n)
+for i in 0..n { print("ops", i, out[i * 24..i * 24 + 24]) }
+
+let g = zeros("int64", [384])
+launch(groups2, [2, 3], a, g, n)
+for i in 0..6 { print("groups", i, g[i * 64..i * 64 + 64]) }
+
+let m = 96
+let b8 = zeros("int8", [m])
+let u8 = zeros("int8", [m])
+let i16 = zeros("int16", [m])
+let u16 = zeros("int16", [m])
+let o2 = zeros("int64", [m * 8 + 6])
+let at = zeros("int32", [4])
+let ut = zeros("int32", [4])
+for i in 0..4 { at[i] = 7 * i - 3 }
+at[3] = -1
+ut[3] = -1
+launch(narrow, 2, a, b8, u8, i16, u16, o2, at, ut, m)
+for i in 0..m { print("narrow", i, o2[i * 8..i * 8 + 8]) }
+print("narrow groups", o2[m * 8..m * 8 + 6])
+for i in 0..3 { print("bufs", i, b8[i * 32..i * 32 + 32], u8[i * 32..i * 32 + 32], i16[i * 32..i * 32 + 32], u16[i * 32..i * 32 + 32]) }
+print("atomics", at, ut)
+
+let g3o = zeros("int64", [180])
+launch(g3, [2, 3], g3o)
+for i in 0..6 { print("g3", i, g3o[i * 30..i * 30 + 30]) }

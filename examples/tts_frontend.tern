@@ -1,0 +1,105 @@
+# Text -> PiVo phone ids, one utterance per line (docs/tts.md; the front end is examples/tts_text.tern).
+#
+#   uv run python -m tern.compiler examples/tts_frontend.tern --run -- dict=data/pivo/pivo/resources/cmudict.dict \
+#       in=sentences.txt out=ids.txt [strict=1] [max=512]
+#   uv run python -m tern examples/tts_frontend.tern text="NASA is ready for the next mission."   # ids + phones
+#
+# split=1: the input is running text (e.g. TinyStories); each line is cut into sentences after . ! ? (and any closing
+# quote), repeated sentences are dropped, `limit` caps the number written, and the sentences that were phonemized go
+# to text_out= (line-aligned with out=, which then has no empty lines).
+#
+# A line that can't be read (an unsupported character, an out-of-vocabulary word with strict=1, more than max ids)
+# gives an empty output line, so the output stays line-aligned with the input.
+import tts_text as T
+
+fn opt(k, d) {
+    for a in args() {
+        if starts_with(a, k + "=") { return substr(a, len(k) + 1, len(a)) }
+    }
+    return d
+}
+
+# running text -> sentences, each once, in order of first appearance
+fn sentences(lines: list[str]) -> list[str] {
+    let seen = set_new()
+    let out = []
+    for line in lines {
+        let n = len(line)
+        let st = 0
+        let i = 0
+        while i < n {
+            let b = line[i]
+            if b == 46 || b == 33 || b == 63 {
+                let j = i + 1
+                while j < n && (line[j] == 34 || line[j] == 46 || line[j] == 33 || line[j] == 63) { j = j + 1 }
+                if j >= n || line[j] == 32 {
+                    let s = trim(substr(line, st, j))
+                    if len(s) > 0 && set_has(seen, s) == false && contains(s, "<|") == false {
+                        set_add(seen, s)
+                        push(out, s)
+                    }
+                    st = j
+                }
+                i = j
+            } else {
+                i = i + 1
+            }
+        }
+        let s = trim(substr(line, st, n))
+        if len(s) > 0 && set_has(seen, s) == false && contains(s, "<|") == false {
+            set_add(seen, s)
+            push(out, s)
+        }
+    }
+    return out
+}
+
+let D = T.load_dict(opt("dict", "data/pivo/pivo/resources/cmudict.dict"))
+let strict = opt("strict", "1") != "0"
+let mx = parse_int(opt("max", "512"))
+let text = opt("text", "")
+if text != "" {
+    match T.phonemize(D, text, strict) {
+        Ok(ids) => {
+            print(join(map(ids, str), " "))
+            print(T.names(ids))
+        },
+        Err(e) => {
+            print("error: " + e)
+            exit(1)
+        },
+    }
+} else {
+    let lines = read_lines(opt("in", ""))
+    let splitting = opt("split", "0") != "0"
+    let limit = parse_int(opt("limit", "0"))
+    if splitting { lines = sentences(lines) }
+    let out = []
+    let text_out = []
+    let ok = 0
+    let why = map_new()
+    for line in lines {
+        match T.phonemize(D, line, strict) {
+            Ok(ids) => {
+                if len(ids) <= mx {
+                    push(out, join(map(ids, str), " "))
+                    push(text_out, line)
+                    ok = ok + 1
+                } else {
+                    if splitting == false { push(out, "") }
+                }
+            },
+            Err(e) => {
+                if splitting == false { push(out, "") }
+                let k = e
+                if starts_with(e, "out-of-vocabulary") { k = "out-of-vocabulary word" }
+                map_set(why, k, map_get_or(why, k, 0) + 1)
+            },
+        }
+        if limit > 0 && ok >= limit { break }
+    }
+    write_file(opt("out", "ids.txt"), join(out, "\n") + "\n")
+    if splitting { write_file(opt("text_out", "sentences.txt"), join(text_out, "\n") + "\n") }
+    print(format("{} of {} lines phonemized", ok, len(lines)))
+    for (k, v) in map_items(why) { print(format("  {}: {}", v, k)) }
+}

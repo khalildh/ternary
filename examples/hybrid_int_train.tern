@@ -49,7 +49,13 @@ fn opt(key, d) {
     }
     return d
 }
-let CLIP = parse_int(opt("clip", "1"))           # clip=0: no gradient clipping (tests)
+let CLIP = parse_int(opt("clip", "1"))
+# One-shot runs (crowd jobs, docs/crowd_training.md "Training the LLM"): resume_dir=0 writes no RUN/resume_NNNNN (nor
+# resume.npy) at the checkpoints, only RUN/step_NNNNN; save_base=0 (with adapters) writes only the adapters into
+# RUN/step_NNNNN (lora.npy, L.SITE.la / .lb with their momentum and rule states; lora_from= reads them back) and implies
+# resume_dir=0
+let SAVE_BASE = opt("save_base", "1") != "0"
+let RESUME_DIR = opt("resume_dir", "1") != "0" & SAVE_BASE           # clip=0: no gradient clipping (tests)
 # fail_test=S (tests of the crash report, docs/integer_hybrid.md "Crash reports"): step S's GPU batch also runs a kernel
 # helper on an input outside its precondition (iexp(5): gpu_fail(4) in hybrid_int_kernels.int_helpers3), so the run
 # fails there as a broken precondition upstream would make it
@@ -74,6 +80,14 @@ if ATTN == "recompute" {
     HM.set_attn(1, parse_int(opt("attn_chunk", "0")))
 } else if ATTN != "stored" {
     panic(format("attn={}: stored or recompute", ATTN))
+}
+# layer_recompute=1 (GPU): the backward recomputes each layer's activations from its input instead of keeping them
+# (hybrid_int_model.tern set_layer_recompute: ~22 KB less per row and layer, one more forward of the layers but the top;
+# the same integers); 0, the default: kept. The CPU path ignores it.
+if opt("layer_recompute", "0") == "1" {
+    HM.set_layer_recompute(1)
+} else if opt("layer_recompute", "0") != "0" {
+    panic(format("layer_recompute={}: 0 or 1", opt("layer_recompute", "0")))
 }
 # attn_grid= the attention's grids over key tiles: 1 (default) sized to the windows, 0 full, 2 one tile wide (a test of the
 # kernels' loops); the same integers (hybrid_int_model.tern set_attn_grids)
@@ -499,9 +513,13 @@ fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
     for i in 0..len(P.mats) {
         let m = P.mats[i]
         let p = dir + "/" + mat_name(c, i)
-        save_tensor(p + ".npy", m.P)
+        if HM.is_frozen(m) {
+            save_frozen(i, p)
+        } else {
+            save_tensor(p + ".npy", m.P)
+            save_tensor(p + ".m.npy", m.M)
+        }
         save_tensor(p + ".e.npy", m.e)
-        save_tensor(p + ".m.npy", m.M)
         save_rule(p, m.st)
     }
     save_etrit(dir)
@@ -516,6 +534,86 @@ fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
     if c.NG > 0 { save_tensor(dir + "/groups.npy", HM.groups()) }
 }
 fn load_state(c: HM.Cfg, dir, seed) -> HM.Params { return load_params(c, dir, seed, true) }
+
+# The frozen base of a LoRA run (docs/lora.md "Memory"): with FROZEN[0] = 1 (train with lora=) load_params loads the
+# base's matrices as HM.mat_frozen (the int8 copy, the row scales and the rule state: no master, gradient or momentum
+# in memory), and a checkpoint copies matrix i's master and momentum files from FSRC[i] (the file prefix it was loaded
+# from, then the last checkpoint written; FSRM[i] = 0: no momentum was loaded, from= with a fresh optimizer, so the
+# momentum written is 0, as a matrix kept in memory would have). The files are the ones a run that keeps the masters in
+# memory writes, byte for byte.
+let FROZEN = ints_zeros(1)
+let FSRC: list[str] = []
+let FSRM: list[int] = []
+fn save_frozen(i, p) {
+    if FSRC[i] == p { return () }                     # (the files are there)
+    copy_file(FSRC[i] + ".npy", p + ".npy")
+    if FSRM[i] == 1 { copy_file(FSRC[i] + ".m.npy", p + ".m.npy") } else { npy_zeros_like(FSRC[i] + ".npy", p + ".m.npy") }
+    FSRC[i] = p
+    FSRM[i] = 1
+}
+# an int16 master's int8 copy rshr(P, 8) (HM.mat_of's) read from its .npy (rows rows) by chunks of rows on the CPU path:
+# the master itself is never in memory (E's would be 272 MB at d768 and 177147 tokens)
+fn load_w8(path, rows) -> tensor[int8, 2] {
+    if GPU { return cast(rshr(cast(load_tensor(path, "int16", 2), "int64"), 8), "int8") }   # (its heap is large anyway)
+    let n = file_size(path)
+    let h = read_bytes_at(path, 0, 12)
+    let hl = 10 + h[8] + 256 * h[9]
+    if h[6] != 1 { hl = 12 + h[8] + 256 * h[9] + 65536 * h[10] + 16777216 * h[11] }
+    let cols = fdiv(fdiv(n - hl, 2), max(rows, 1))
+    if rows == 0 | 2 * rows * cols != n - hl { panic(format("{}: not an int16 matrix of {} rows", path, rows)) }
+    let W = zeros("int8", [rows, cols])
+    let step = max(1, fdiv(131072, cols))
+    let r0 = 0
+    while r0 < rows {
+        let r1 = min(rows, r0 + step)
+        w8_rows(path, hl, W, r0, r1)
+        r0 = r1
+    }
+    return W
+}
+# rows r0..r1 of load_w8 (a function per chunk: under WebAssembly a collection waits for a tern function's entry, and a
+# loop of builtins alone would grow the heap by every chunk's garbage)
+fn w8_rows(path, hl, W: tensor[int8, 2], r0, r1) {
+    let cols = shape(W)[1]
+    let b = transpose(reshape(tensor_of(read_bytes_at(path, hl + 2 * cols * r0, 2 * cols * (r1 - r0))), [-1, 2]))
+    let v = b[0] + b[1] * 256
+    assign(W[r0..r1], reshape(cast(rshr(where(ge(v, 32768), v - 65536, v), 8), "int8"), [r1 - r0, cols]))
+}
+# (the copies go by chunks of 256 KB on the CPU path: no tensor of E's size in memory at a checkpoint, and no object
+# so large that a fragmented heap has no room for it: a chunk is 2 MB of ints)
+let COPY_CHUNK = 262144
+fn copy_file(src, dst) {
+    if GPU {                                          # (by chunks the bytes are ints, 8 per byte: on the GPU path's large
+        save_tensor(dst, load_tensor(src, "int16", 2))   # heap that garbage only adds pages)
+        return ()
+    }
+    let n = file_size(src)
+    write_bytes(dst, ints_zeros(0))
+    let off = 0
+    while off < n {
+        let k = n - off
+        if k > COPY_CHUNK { k = COPY_CHUNK }
+        copy_chunk(src, dst, off, k)
+        off = off + k
+    }
+}
+fn copy_chunk(src, dst, off, k) { append_bytes(dst, read_bytes_at(src, off, k)) }   # (a function: as w8_rows)
+# dst: src's .npy header (an int16 master's) and zeros, the bytes save_tensor writes for int16 zeros of its shape
+fn npy_zeros_like(src, dst) {
+    let n = file_size(src)
+    let h = read_bytes_at(src, 0, 12)
+    let hl = 10 + h[8] + 256 * h[9]
+    if h[6] != 1 { hl = 12 + h[8] + 256 * h[9] + 65536 * h[10] + 16777216 * h[11] }
+    write_bytes(dst, read_bytes_at(src, 0, hl))
+    let off = hl
+    let z = ints_zeros(COPY_CHUNK)
+    while off < n {
+        let k = n - off
+        if k < COPY_CHUNK { z = ints_zeros(k) }
+        append_bytes(dst, z)
+        off = off + len(z)
+    }
+}
 
 # Low-rank adapters (docs/lora.md; HM.set_lora): lora=R (rank; 0: none, the default), lora_sites= the sites of every
 # layer (a comma list of qkv, o, xy, C; default all four), lr_lora=F (the adapters' lr multiplier, default 1). Only the
@@ -557,6 +655,7 @@ fn setup_lora(c: HM.Cfg, rm: list[int], seed, dir, with_opt: logic) {
     let names = HM.lora_names(c)
     if dir == "" | -file_exists(dir + "/" + names[0] + ".npy") {
         if dir != "" & file_exists(dir + "/lora.npy") { panic(format("lora=: {} has adapters on other sites", dir)) }
+        if dir != "" & dir == opt("lora_from", "") { panic(format("lora_from={}: no {}.npy", dir, names[0])) }
         print(format("lora: rank {} on {} ({} adapters, {} parameters), new", rm[0], join(map_sites(rm[1]), ","),
                      fdiv(len(names), 2), lora_params()))
         return ()
@@ -613,6 +712,14 @@ fn save_lora(c: HM.Cfg, dir) {
 fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
     let mats = []
     let gains = []
+    while len(FSRC) > 0 {
+        let a = pop(FSRC)
+        let b = pop(FSRM)
+    }
+    for i in 0..HM.n_mats(c) {
+        push(FSRC, "")
+        push(FSRM, 0)
+    }
     for i in 0..HM.n_mats(c) {
         let p = dir + "/" + mat_name(c, i)
         if c.DI > 0 & i == HM.pi(c) & -file_exists(p + ".npy") {   # a model without images: a new projector
@@ -628,6 +735,15 @@ fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
         if c.GT > 0 & i >= HM.nbase(c) & -file_exists(p + ".npy") {   # an ungated model: zero gates (exactly it)
             if i == HM.nbase(c) { print(format("{}: no output gates, zero gates (the ungated model exactly)", dir)) }
             push(mats, HM.init_gate(c, i - HM.nbase(c), seed))
+            continue
+        }
+        if FROZEN[0] == 1 {                           # (the frozen base of a LoRA run)
+            let e = load_tensor(p + ".e.npy", "int64", 1)
+            let mf = HM.mat_frozen(load_w8(p + ".npy", len(e)), e, HM.rseed(seed, mat_k(c, i)))
+            if opt { mf = HM.mat_with(mf, load_rule(p, HM.rseed(seed, mat_k(c, i)))) }
+            FSRC[i] = p
+            if opt { FSRM[i] = 1 }
+            push(mats, mf)
             continue
         }
         let m = HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1),
@@ -1514,6 +1630,149 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
     return n
 }
 
+# ---------------------------------------------------------------- data sources (unified training, docs/unified_training.md)
+#
+# sources=DIR:SHARE,DIR:SHARE,... trains on a mixture of data dirs instead of data='s train.bin (data= still names the
+# val data; default: the first source). Each window of a step comes from one source, drawn by the data PRNG in
+# proportion to the sources' shares at that step; its start in that source's train.bin is then drawn as without
+# sources, and its loss mask is that source's train.mask.bin (every target trained without one). A share is a number
+# (constant) or a schedule of knots A~B~C... evenly spaced over the span, linear between them: 0.01~0 a linear decay to
+# 0, 0~0.01 a linear growth, 0.02~0~0 0.02 falling to 0 by halfway, then 0. Shares are relative weights, normalized at
+# every step (Q16 integers: the same draws on every machine). The span is the steps step0 + 1 .. steps of the session
+# that first gives sources=; RUN/sources.txt keeps it with the shares (`span A B`, then `DIR SHARE` lines), and a resume
+# reads them back, so a run stopped and resumed draws the same windows. sources= on a resume replaces the kept shares
+# (the span stays); sources_span=A:B sets the span. val_sources=1: at every val, each source's own valid.bin (with its
+# valid.mask.bin) too (`valsrc STEP K LOSS` lines: the forgetting / retention measure). Not with starts=, mixed= or
+# image data. A branch= from a step_NNNNN state replays the parent's data PRNG as a run without sources (one draw per
+# window); branch from a resume_NNNNN state (its exact PRNG) when the parent had sources.
+type Src = { dirs: list[str], specs: list[str], paths: list[str], masks: list[str], knots: list[list[int]], span: list[int], n: list[int], drawn: list[int] }
+
+# a share "0.02" or "0.02~0~0": its knots as Q16 integers
+fn share_knots(s: str) -> list[int] {
+    let k = []
+    for p in split(s, "~") {
+        let v = int(parse_float(p) * 65536.0)
+        if v < 0 { panic(format("sources=: a share {} below 0", s)) }
+        push(k, v)
+    }
+    return k
+}
+
+# "DIR:SHARE" -> [DIR, SHARE] (the last ':' splits)
+fn src_item(it: str) -> list[str] {
+    let i = len(it) - 1
+    while i >= 0 && it[i] != 58 { i = i - 1 }
+    if i <= 0 | i == len(it) - 1 { panic(format("sources=: {}: DIR:SHARE", it)) }
+    return [substr(it, 0, i), substr(it, i + 1, len(it))]
+}
+
+# the sources of spec ("DIR:SHARE,...") over the span [a, b]
+fn src_new(spec: str, a, b, T) -> Src {
+    let s = Src { dirs: [], specs: [], paths: [], masks: [], knots: [], span: [a, b], n: [], drawn: [] }
+    for it in split(spec, ",") {
+        if len(it) == 0 { continue }
+        let ds = src_item(it)
+        let p = ds[0] + "/train.bin"
+        if -file_exists(p) { panic(format("sources=: {} has no train.bin", ds[0])) }
+        let n = tokfile.count(p) - T - 1
+        if n <= 0 { panic(format("sources=: {}: {} tokens, a window needs {}", p, tokfile.count(p), T + 1)) }
+        if img_of(p) != "" { panic(format("sources=: {} has image rows (not with sources=)", ds[0])) }
+        push(s.dirs, ds[0])
+        push(s.specs, ds[1])
+        push(s.paths, p)
+        push(s.masks, mask_of(p))
+        push(s.knots, share_knots(ds[1]))
+        push(s.n, n)
+        push(s.drawn, 0)
+    }
+    if len(s.dirs) == 0 { panic("sources=: no source") }
+    return s
+}
+
+# source k's share at step t (Q16): the knots' piecewise-linear interpolation over the span (clamped at its ends)
+fn src_share(s: Src, k, t) -> int {
+    let kn = s.knots[k]
+    let m = len(kn) - 1
+    let w = s.span[1] - s.span[0] - 1               # steps a+1 .. b: progress 0 .. 1
+    if m == 0 | w <= 0 { return kn[0] }
+    let x = min(max(t - s.span[0] - 1, 0), w) * m
+    let i = fdiv(x, w)
+    if i >= m { return kn[m] }
+    return kn[i] + fdiv((kn[i + 1] - kn[i]) * (x - i * w), w)
+}
+
+# the source of a window at step t, from the PRNG value u (1 .. 2^31 - 2): the first k with u mod total < the shares
+# summed through k
+fn src_pick(s: Src, t, u) -> int {
+    let tot = 0
+    for k in 0..len(s.dirs) { tot = tot + src_share(s, k, t) }
+    if tot <= 0 { panic(format("sources=: every share is 0 at step {}", t)) }
+    let v = u - tot * fdiv(u, tot)
+    let acc = 0
+    for k in 0..len(s.dirs) {
+        acc = acc + src_share(s, k, t)
+        if v < acc { return k }
+    }
+    return len(s.dirs) - 1
+}
+
+# the sources' normalized shares at step t (for the log)
+fn src_shares(s: Src, t) -> list[str] {
+    let tot = 0
+    for k in 0..len(s.dirs) { tot = tot + src_share(s, k, t) }
+    let out = []
+    for k in 0..len(s.dirs) {
+        push(out, str(float(int(10000.0 * float(src_share(s, k, t)) / float(max(tot, 1)))) / 10000.0))
+    }
+    return out
+}
+
+fn src_save(s: Src, path) {
+    let t = format("span {} {}\n", s.span[0], s.span[1])
+    for k in 0..len(s.dirs) { t = t + s.dirs[k] + " " + s.specs[k] + "\n" }
+    write_file(path, t)
+}
+
+# the kept sources of a run (RUN/sources.txt) as [spec, a, b]; [] without
+fn src_kept(path) -> list[str] {
+    if -file_exists(path) { return [] }
+    let a = "0"
+    let b = "0"
+    let items = []
+    for ln in split(read_file(path), "\n") {
+        let f = split(trim(ln), " ")
+        if len(f) < 2 { continue }
+        if f[0] == "span" {
+            a = f[1]
+            b = f[2]
+        } else {
+            push(items, f[0] + ":" + f[1])
+        }
+    }
+    return [join(items, ","), a, b]
+}
+
+# the B windows of T + 1 tokens at st[b] of paths[b] (masks mpaths[b], "" none) into tok and tgt, as fill_window
+fn fill_window_rows(paths: list[str], mpaths: list[str], st: list[int], B, T, tok: ints, tgt: ints) -> int {
+    let n = 0
+    for b in 0..B {
+        let w = tokfile.load(paths[b], st[b], T + 1)
+        for i in 0..T {
+            tok[b * T + i] = w[i]
+            tgt[b * T + i] = w[i + 1]
+        }
+        if mpaths[b] != "" {
+            let m = read_bytes_at(mpaths[b], st[b], T + 1)
+            for i in 0..T {
+                if m[i + 1] == 0 { tgt[b * T + i] = -1 } else { n = n + 1 }
+            }
+        } else {
+            n = n + T
+        }
+    }
+    return n
+}
+
 # ---------------------------------------------------------------- training with checkpoints
 
 # Train into RUN (runs/NAME): RUN/step_NNNNN/ (the integer parameters and rule states, every 10% and at the end,
@@ -1534,7 +1793,8 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
 # tokens=). A data dir with train.mask.bin / valid.mask.bin (SFT, phase0/sft_data.py) trains and evaluates only the
 # unmasked targets (loss masks, above). A data dir with train.img.bin (images, phase0/vlm_data.py) gives a model without
 # a projector one (cfg DI = the store's width; proj initialized by HM.init_proj from the run's seed); freeze=1 trains
-# only the projector (docs/vlm.md).
+# only the projector (docs/vlm.md). sources=DIR:SHARE,... val_sources= sources_span=: a mixture of data dirs with
+# scheduled shares (above: "data sources"; docs/unified_training.md).
 # (without init: the float trainer's tern initialization, examples/hybrid_model.tern init_params, quantized).
 #
 # Schedules (the lr factor of step s): sched=cos (the default) a linear warmup over the first 10% of the steps, then
@@ -1597,16 +1857,22 @@ fn parent_dir(p) {
 }
 
 fn train(run) {
-    let data = opt("data", "data")
     let resume = opt("resume", "1") == "1"
     let branch = opt("branch", "")
     if branch != "" & file_exists(branch + "/crash.json") {
         panic(format("branch={}: a crash dump (RUN/crash_NNNNN), not a resume point (it may hold the failing step's wrong values); explore it with from= (a fresh optimizer), eval or the chat harness", branch))
     }
     mkdir(run, 493)
+    let have = resume & file_exists(run + "/resume.npy")
+    # sources= (the data sources above): the given ones, else a resumed run's kept ones ("" without)
+    let src_k: list[str] = []
+    if have { src_k = src_kept(run + "/sources.txt") }
+    let src_spec = opt("sources", "")
+    if src_spec == "" & len(src_k) > 0 { src_spec = src_k[0] }
+    let data = opt("data", "data")
+    if src_spec != "" & opt("data", "") == "" { data = src_item(split(src_spec, ",")[0])[0] }
     # the corpus's tokenizer, for the chat harness and the decoders (chat/engine.py run_tokenizer)
     if file_exists(data + "/tokenizer.json") { write_file(run + "/tokenizer.json", read_file(data + "/tokenizer.json")) }
-    let have = resume & file_exists(run + "/resume.npy")
     let c = HM.cfg_of(tensor([8192, 192, 4, 4, 40, 4, 8, 256], "int64"))
     let base_t = 0                                  # (YaRN's trained length: a from= checkpoint's window)
     if have {
@@ -1796,6 +2062,35 @@ fn train(run) {
     let stop = parse_int(opt("stop", "0"))
     let train_path = data + "/train.bin"
     let valid_path = data + "/valid.bin"
+    # the data sources (sources=): over the kept span on a resume, else sources_span= or this session's steps
+    let SR = Src { dirs: [], specs: [], paths: [], masks: [], knots: [], span: [0, 0], n: [], drawn: [] }
+    if src_spec != "" {
+        let a = step0
+        let b = steps
+        if len(src_k) > 0 {
+            a = parse_int(src_k[1])
+            b = parse_int(src_k[2])
+        }
+        if opt("sources_span", "") != "" {
+            let ab = split(opt("sources_span", ""), ":")
+            a = parse_int(ab[0])
+            b = parse_int(ab[1])
+        }
+        SR = src_new(src_spec, a, b, c.T)
+        if opt("starts", "") != "" { panic("sources=: not with starts=") }
+        if MIXED > 0 { panic("sources=: not with mixed=") }
+        for d in SR.dirs {      # one tokenizer (where the dirs have one)
+            if file_exists(d + "/tokenizer.json") & file_exists(data + "/tokenizer.json") {
+                if read_file(d + "/tokenizer.json") != read_file(data + "/tokenizer.json") {
+                    panic(format("sources=: {} has another tokenizer than {}", d, data))
+                }
+            }
+        }
+        src_save(SR, run + "/sources.txt")
+    }
+    let NSRC = len(SR.dirs)
+    let val_sources = opt("val_sources", "0") == "1"
+    if val_sources & NSRC == 0 { panic("val_sources=1: give sources=") }
     let train_mask = mask_of(train_path)            # SFT: DIR/train.mask.bin, DIR/valid.mask.bin ("" without)
     let valid_mask = mask_of(valid_path)
     let train_img = img_of(train_path)              # images: DIR/train.img.bin, valid.img.bin ("" without)
@@ -1891,6 +2186,29 @@ fn train(run) {
     let X = HM.with_gain_wd(HM.ctx(c, GPU), gwd)
     HM.setup_selbp(X)
     let Bw = HM.bwd_bufs(X)
+    # adapters (lora=): a resume's / branch's (with their optimizer state), a from= state's (from_opt=1: theirs too), or
+    # new; the run keeps [rank, sites] in RUN/lora.npy (lora=0 drops them: the base alone). With adapters the base's
+    # matrices are loaded frozen (FROZEN: W and e only)
+    let lsrc = src
+    let lopt = true
+    if src == "" & opt("from", "") != "" {
+        lsrc = opt("from", "")
+        lopt = opt("from_opt", "0") == "1"
+    }
+    # lora_from=DIR (with from=): the adapters and their optimizer state (momentum, rule states) from DIR, e.g. an
+    # adapters-only checkpoint (save_base=0), the base from from= (with a fresh optimizer unless from_opt=1: it is
+    # frozen): a crowd job continues the round's adapters exactly without the base's optimizer files
+    # (docs/crowd_training.md)
+    if src == "" & opt("lora_from", "") != "" {
+        if opt("from", "") == "" { panic("lora_from=: with from= (the base)") }
+        lsrc = opt("lora_from", "")
+        lopt = true
+        if run_file(lsrc, "lora.npy") == "" { panic(format("lora_from={}: no lora.npy (no adapters there)", lsrc)) }
+    }
+    let lkf = ""
+    if lsrc != "" { lkf = run_file(lsrc, "lora.npy") }
+    let rm = lora_of(lora_kept(lkf))
+    if rm[0] > 0 { FROZEN[0] = 1 }
     let P = HM.params([], [])
     if src != "" {
         P = load_state(c, src, seed)
@@ -1914,18 +2232,8 @@ fn train(run) {
     let edir = src
     if src == "" & opt("from", "") != "" & opt("from_opt", "0") == "1" { edir = opt("from", "") }
     setup_etrit(c, P, seed, lr, edir)
-    # adapters (lora=): a resume's / branch's (with their optimizer state), a from= state's (from_opt=1: theirs too), or
-    # new; the run keeps [rank, sites] in RUN/lora.npy (lora=0 drops them: the base alone)
-    let lsrc = src
-    let lopt = true
-    if src == "" & opt("from", "") != "" {
-        lsrc = opt("from", "")
-        lopt = opt("from_opt", "0") == "1"
-    }
-    let lkf = ""
-    if lsrc != "" { lkf = run_file(lsrc, "lora.npy") }
-    let rm = lora_of(lora_kept(lkf))
-    setup_lora(c, rm, seed, lsrc, lopt)
+    setup_lora(c, rm, seed, lsrc, lopt)                # (the adapters: rm and their source above, before the base's load)
+    if -SAVE_BASE & rm[0] == 0 { panic("save_base=0: with adapters (lora=, or a lora_from= / from= state with them)") }
     if rm[0] > 0 {
         save_tensor(run + "/lora.npy", ints_tensor(rm))
         append_file(run + "/log.txt", format("lora {} {} {}\n", step0 + 1, rm[0], rm[1]))
@@ -1983,6 +2291,14 @@ fn train(run) {
         print(format("loss masks: train {}, valid {}", if_str(train_mask != "", train_mask, "none"),
                      if_str(valid_mask != "", valid_mask, "none")))
     }
+    if NSRC > 0 {
+        print(format("sources: {} over steps {}..{} (shares at the span's start: {})", NSRC, SR.span[0] + 1, SR.span[1],
+                     join(src_shares(SR, SR.span[0] + 1), " ")))
+        for k in 0..NSRC {
+            print(format("  source {}: {} share {}, {} tokens, loss mask {}", k, SR.dirs[k], SR.specs[k],
+                         SR.n[k] + c.T + 1, if_str(SR.masks[k] != "", "yes", "none")))
+        }
+    }
     if train_img != "" | valid_img != "" {
         print(format("images: train {}, valid {}, features of width {}", if_str(train_img != "", train_img, "none"),
                      if_str(valid_img != "", valid_img, "none"), c.DI))
@@ -2003,11 +2319,16 @@ fn train(run) {
     let FRNG = [0, 0]                               # them (the crash report's replay data)
     let BE = [zeros("int64", [N]) + 1, zeros("int64", [N]) + 1]
     let n_starts = tokfile.count(train_path) - c.T - 1
-    fn next_start() {
+    fn next_rng() {
         rng = 48271 * rng
         rng = rng - 2147483647 * fdiv(rng, 2147483647)
-        return rng - n_starts * fdiv(rng, n_starts)
+        return rng
     }
+    fn next_start() {
+        let r = next_rng()
+        return r - n_starts * fdiv(r, n_starts)
+    }
+    let FSRC: list[list[int]] = [[], []]            # (sources=) the training batches' windows' sources
     fn fill(path, mpath, st: list[int], k) {
         BN[k] = fill_window(path, mpath, st, c.B, c.T, TI, GI)
         BT[k] = tensor_of(TI)
@@ -2023,6 +2344,25 @@ fn train(run) {
     fn fill_train(s, k) {
         FRNG[k] = rng
         let st = []
+        if NSRC > 0 {           # each window: its source, then its start in that source
+            let ks = []
+            let ps = []
+            let ms = []
+            for b in 0..c.B {
+                let j = src_pick(SR, s, next_rng())
+                let r = next_rng()
+                push(st, r - SR.n[j] * fdiv(r, SR.n[j]))
+                push(ks, j)
+                push(ps, SR.paths[j])
+                push(ms, SR.masks[j])
+            }
+            FST[k] = st
+            FSRC[k] = ks
+            BN[k] = fill_window_rows(ps, ms, st, c.B, c.T, TI, GI)
+            BT[k] = tensor_of(TI)
+            BG[k] = tensor_of(GI)
+            return ()
+        }
         for b in 0..c.B {
             if len(starts) > 0 { push(st, starts[(s - 1) * c.B + b]) } else { push(st, next_start()) }
         }
@@ -2035,23 +2375,24 @@ fn train(run) {
     }
     # train_memory.py's val: the first eval_tokens of valid.bin as batches of B consecutive windows (the mean of
     # the integer per-token losses, Q16 -> nats for the log)
-    fn fill_valid(b, k) {
+    fn fill_valid(vp, vm, b, k) {
         let st = []
         for i in 0..c.B { push(st, b * N + i * c.T) }
-        fill(valid_path, valid_mask, st, k)
+        fill(vp, vm, st, k)
     }
-    fn evaluate() -> float {
+    fn evaluate() -> float { return evaluate_on(valid_path, valid_mask) }
+    fn evaluate_on(vp, vm) -> float {
         let nb = max(1, fdiv(eval_tokens, N))
         let tot = 0
         let cnt = 0
-        fill_valid(0, 2)
+        fill_valid(vp, vm, 0, 2)
         for b in 0..nb {
             let k = 2 + b - 2 * fdiv(b, 2)
             cnt = cnt + BN[k]
             if c.DI > 0 { HM.set_img(X, BF[k], BFA[k]) }
             gpu_batch_begin()
             HM.forward(X, P, BT[k], BG[k])
-            if b + 1 < nb { fill_valid(b + 1, 5 - k) }
+            if b + 1 < nb { fill_valid(vp, vm, b + 1, 5 - k) }
             gpu_batch_end()
             tot = tot + loss_sum(X)
         }
@@ -2109,6 +2450,7 @@ fn train(run) {
                  ",\n \"last_checkpoint\": {\"resume_step\": " + str(last_resume) + ", \"dir\": " + rd +
                  ", \"session_start_step\": " + str(step0) + "}" +
                  ",\n \"data\": {\"train\": " + json_str(train_path) + ", \"window_starts\": " + json_ints(FST[cur]) +
+                 ", \"window_sources\": " + json_ints(FSRC[cur]) +
                  ", \"prng_before\": " + str(FRNG[cur]) + ", \"starts_file\": " + json_str(starts_file) +
                  ", \"seed\": " + str(seed) + ", \"tokens_per_step\": " + str(N) + "}" +
                  ",\n \"replay\": " + json_str(format("rerun the run's command: resume.npy is unchanged, so it resumes from the last checkpoint and steps to {} again on the same windows (data.window_starts, drawn from data.prng_before) with the same integers, failing the same way; stop={} ends it there if it does not fail", s, s)) +
@@ -2149,6 +2491,7 @@ fn train(run) {
             push(recent_n, n_cur)
         }
         HM.set_kvraw(0)
+        for j in FSRC[cur] { SR.drawn[j] = SR.drawn[j] + 1 }
         train_ns = train_ns + clock_ns() - t0
         tok_done = tok_done + N
         if s % 10 == 0 | s == steps {
@@ -2192,6 +2535,25 @@ fn train(run) {
             let secs = float(train_ns) / 1000000000.0
             print(format("val {} | tokens {} | {} | {}s", s, tok_done, v, secs))
             append_file(run + "/log.txt", format("val {} {} {} {}\n", s, tok_done, v, secs))
+            if NSRC > 0 {               # the windows trained per source since the last val line
+                let dl = []
+                for k in 0..NSRC {
+                    push(dl, str(SR.drawn[k]))
+                    SR.drawn[k] = 0
+                }
+                print(format("sources {} | windows {} | shares {}", s, join(dl, " "), join(src_shares(SR, s), " ")))
+                append_file(run + "/log.txt", format("sources {} {}\n", s, join(dl, " ")))
+            }
+            if val_sources {
+                for k in 0..NSRC {
+                    let vp = SR.dirs[k] + "/valid.bin"
+                    if file_exists(vp) {
+                        let vk = evaluate_on(vp, mask_of(vp))
+                        print(format("valsrc {} | source {} | {}", s, k, vk))
+                        append_file(run + "/log.txt", format("valsrc {} {} {}\n", s, k, vk))
+                    }
+                }
+            }
             if kvdrop > 0 | opt("valraw", "0") == "1" {
                 HM.set_kvraw(1)
                 let vr = evaluate()
@@ -2205,12 +2567,17 @@ fn train(run) {
                 append_file(run + "/log.txt", format("vald {} {} {} {}\n", s, tok_done, vd, secs))
             }
             phase[0] = "checkpoint"
-            save_state(c, X, P, run + "/step_" + pad5(s))
-            if CG_RAMP[0] > 0 {                     # (a ramped gate: the checkpoint's strength)
-                let g = HM.codegate()
-                save_tensor(run + "/step_" + pad5(s) + "/codegate.npy", ints_tensor([g[0], g[1], g[2], g[3], CG_RAMP[0], CG_RAMP[1]]))
+            if SAVE_BASE {
+                save_state(c, X, P, run + "/step_" + pad5(s))
+                if CG_RAMP[0] > 0 {                 # (a ramped gate: the checkpoint's strength)
+                    let g = HM.codegate()
+                    save_tensor(run + "/step_" + pad5(s) + "/codegate.npy", ints_tensor([g[0], g[1], g[2], g[3], CG_RAMP[0], CG_RAMP[1]]))
+                }
+            } else {                                # save_base=0: the adapters only
+                mkdir(run + "/step_" + pad5(s), 493)
+                save_lora(c, run + "/step_" + pad5(s))
             }
-            save_resume(s, rs)
+            if RESUME_DIR { save_resume(s, rs) }
         }
         if s == stop { return () }
         cur = 1 - cur
@@ -2248,6 +2615,23 @@ if mode == "lr" {
 # bake STATE OUT: STATE's adapters merged into its base matrices (HM.bake_lora; tern/intref_hybrid.py bake_lora), written
 # as an ordinary state without adapters to OUT (with the cfg and the run's tokenizer / rope / qlevels / window files), for
 # the decoders and the chat harness; the base's optimizer state is kept
+# lora_init STATE OUT lora=R [lora_sites=...] seed=S: new adapters for STATE's model (lora_init's: A uniform, B 0, zero
+# momentum, fresh rule states) as an adapters-only dir (lora.npy, L.SITE.la / .lb with their .e / .m / rule files):
+# train from=STATE lora_from=OUT seed=S continues them as train from=STATE lora=R seed=S would start them (a crowd's
+# round-0 adapters, docs/crowd_training.md)
+if mode == "lora_init" {
+    let dir = arg(1, "")
+    let out = arg(2, "")
+    if dir == "" | out == "" { panic("lora_init STATE OUT lora=R [lora_sites=...] [seed=S]") }
+    let c = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
+    let rm = lora_of([])
+    if rm[0] == 0 { panic("lora_init: give lora=R (the rank)") }
+    HM.set_lora(c, rm[0], rm[1], HM.lora_init(c, rm[0], rm[1], parse_int(opt("seed", "0"))))
+    mkdir(out, 493)
+    save_lora(c, out)
+    print(format("lora_init: rank {} on {} ({} parameters) -> {}", rm[0], join(map_sites(rm[1]), ","), lora_params(), out))
+}
+
 if mode == "bake" {
     let dir = arg(1, "")
     let out = arg(2, "")
@@ -2276,8 +2660,10 @@ if mode == "eval" {
     let dir = arg(1, "")
     let c = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
     setup_groups(c, dir)
+    FROZEN[0] = 1                                     # (forward only: the matrices without master, gradient, momentum)
     let P = load_state(c, dir, 0)
-    setup_lora(c, lora_of(lora_kept(run_file(dir, "lora.npy"))), 0, dir, false)   # (a state with adapters)
+    let ldir = opt("lora_from", dir)                # (lora_from=DIR: the adapters from DIR, the base from STATE)
+    setup_lora(c, lora_of(lora_kept(run_file(ldir, "lora.npy"))), 0, ldir, false)   # (a state with adapters)
     let t_cfg = c.T
     if opt("batch", "") != "" | opt("seq", "") != "" {
         let cv = HM.cfg_vec(c)
@@ -2293,7 +2679,7 @@ if mode == "eval" {
     }
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     HM.set_rope_int(ropeint_of(run_file(dir, "ropeint.npy")))   # (a run on libm's tables: its ropeint.npy = [0])
-    print(format("eval tables: {}", rope_desc(c)))
+    print(format("eval-tables: {}", rope_desc(c)))   # (not "eval ": the loss lines' prefix)
     HM.set_qlevels(qlevels_of(run_file(dir, "qlevels.npy")))  # (a run with quantized queries: its qlevels.npy)
     let _cg = codegate_of(run_file(dir, "codegate.npy"))          # (a run with gated codes: its codegate.npy)
     HM.set_window(c, window_of(c, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)

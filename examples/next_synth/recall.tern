@@ -8,7 +8,8 @@
 #   bookqa   a passage of a book (whole paragraphs), then a question on a sentence from its first 30 %: how the
 #            sentence went on, what sentence came next, or which of two sentences (one from another book) appeared
 #
-# Lengths are drawn uniformly over 1000..8000 tokens and turned into bytes with the 3^11 tokenizer's bytes per token
+# Lengths are drawn uniformly over RANGE (1000..8000 tokens by default; set_range(lo, hi): main.tern's LO HI arguments,
+# 8000..32000 for the 8k-32k stage of data/next-pile2) and turned into bytes with the 3^11 tokenizer's bytes per token
 # (~4.6 for web text, ~4.3 for Gutenberg books; data/next/report.json); phase0/next_pile.py measures the real ones.
 
 import util
@@ -23,7 +24,15 @@ fn load_docs(path: str) -> list[str] {
     return out
 }
 
-fn target_bytes(per_token_x10: int) -> int { return rand_int(1000, 8000) * per_token_x10 / 10 }
+# the documents' length range in tokens [lo, hi]
+let RANGE = [1000, 8000]
+fn set_range(lo: int, hi: int) {
+    if lo < 100 | hi < lo { panic(format("recall: length range {}..{}: want 100 <= LO <= HI", lo, hi)) }
+    RANGE[0] = lo
+    RANGE[1] = hi
+}
+
+fn target_bytes(per_token_x10: int) -> int { return rand_int(RANGE[0], RANGE[1]) * per_token_x10 / 10 }
 
 # the first byte at or after i that starts a UTF-8 character
 fn boundary(t: str, i: int) -> int {

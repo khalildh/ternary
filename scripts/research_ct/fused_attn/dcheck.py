@@ -1,0 +1,32 @@
+import sys; sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[3])); sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+import numpy as np
+from tern import intref_hybrid as IH
+rng = np.random.default_rng(1)
+cfg = IH.Cfg(70, 48, 1, 2, 6, 4, 2, 70)
+for dob in (1 << 16, 1 << 20, 1 << 24):
+    big = (1 << 18)
+    q = rng.integers(-big, big + 1, (cfg.N, cfg.D))
+    k = IH.kv_quant(rng.integers(-big, big + 1, (cfg.N, cfg.D)), cfg)
+    v = IH.kv_quant(rng.integers(-(1<<14), (1<<14) + 1, (cfg.N, cfg.D)), cfg)
+    dO = rng.integers(-dob, dob + 1, (cfg.N, cfg.D))
+    p = IH.probs(q, k, cfg); vh, dh = IH.heads(v, cfg), IH.heads(dO, cfg)
+    dP = IH.satc(np.where(IH.attn_mask(cfg), IH.rshr(IH.mm(dh, vh.transpose(0, 1, 3, 2)), 12), 0))
+    rd = IH.rshr((p * dP).sum(-1, keepdims=True), 15)
+    Oh = IH.heads(IH.attend(q, k, v, cfg), cfg)
+    D = IH.rshr((dh * Oh).sum(-1, keepdims=True), 16)
+    d = np.abs(D - rd)
+    print(f"|dO|<=2^{dob.bit_length()-1}: D==rd on {100*np.mean(d==0):.1f}% rows, median |rd| {int(np.median(np.abs(rd)))}, max|D-rd| {int(d.max())}")
+# a spec change: rd' = rshr(dO . acc, 27), acc = sum_j p v (int64, before the forward's rshr 11)
+for dob in (1 << 16, 1 << 24):
+    big = 1 << 18
+    q = rng.integers(-big, big + 1, (cfg.N, cfg.D))
+    k = IH.kv_quant(rng.integers(-big, big + 1, (cfg.N, cfg.D)), cfg)
+    v = IH.kv_quant(rng.integers(-(1<<14), (1<<14) + 1, (cfg.N, cfg.D)), cfg)
+    dO = rng.integers(-dob, dob + 1, (cfg.N, cfg.D))
+    p = IH.probs(q, k, cfg); vh, dh = IH.heads(v, cfg), IH.heads(dO, cfg)
+    dP = IH.satc(np.where(IH.attn_mask(cfg), IH.rshr(IH.mm(dh, vh.transpose(0, 1, 3, 2)), 12), 0))
+    rd = IH.rshr((p * dP).sum(-1, keepdims=True), 15)
+    acc = IH.mm(p, vh)
+    D2 = IH.rshr((dh * acc).sum(-1, keepdims=True), 27)
+    d = np.abs(D2 - rd)
+    print(f"rd'=rshr(dO.acc,27), |dO|<=2^{dob.bit_length()-1}: equal on {100*np.mean(d==0):.1f}% rows, max diff {int(d.max())}")
