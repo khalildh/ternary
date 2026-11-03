@@ -121,10 +121,25 @@ and 4 chosen blocks, 640 keys per query block. Arms `gwin` (N = 0) and `gblk` of
 That is within 0.01 nats of per-key LSA (+0.032 at 516 keys), at a granularity the matrix-unit tiles keep. Layer
 0's recall is 0.28, the oracle's 0.26 above: block selection loses nothing extra there.
 
-**Speed: not measured** (no GPU here). At 4096 positions a query block reads at most 640 of 4096 keys (16 %), and at
-8000 about 8 %. The prefill's attention is ≈ 2.7 of 3.5 s at 8000 tokens (`docs/integer_hybrid.md`), so the
-expectation is roughly 2-2.5× faster prefill at 8k and less at 4k. `sp_kst` reads the key cache once per layer
-and chunk. To measure on the Mac:
+**Speed**, measured on the Mac's GPU with `scripts/research_lsa/time_prefill.sh`: the 114M model
+(`pile5/step_14783`), a Project Gutenberg book, the median of 3 runs. There `tests/test_sparse_prefill.py` passes,
+11 of 11, the compiled Metal tests included.
+
+| prompt tokens | full attention | `sattn=256,4` | `sattn=256,2` |
+|---|---:|---:|---:|
+| 1024 | 114 ms | 116 ms (1.0×) | 113 ms (1.0×) |
+| 2048 | 231 ms | 196 ms (1.18×) | 171 ms (1.35×) |
+| 4096 | 477 ms | 317 ms (1.50×) | 304 ms (1.57×) |
+| 8000 | 1287 ms | 589 ms (2.18×) | 566 ms (2.27×) |
+
+- **At 1k there is nothing to skip:** block 0 and the 256-key window cover most of the prompt.
+- **The gain grows with the prompt** as the skipped blocks become most of the keys: at 8000 a query block reads
+  at most 640 of 8000 keys (8 %).
+- **`256,2` is only ~4 % faster than `256,4` at 8k.** `256,4` is the setting whose quality was measured (+0.042
+  nats), so it is the one to use.
+- **Full attention here took 1.29 s at 8000 tokens,** not the 3.5 s of `docs/integer_hybrid.md`'s older table.
+
+To rerun:
 
 ```sh
 uv run pytest -q tests/test_sparse_prefill.py                          # the compiled GPU tests
