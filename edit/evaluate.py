@@ -267,9 +267,10 @@ def evaluate(base: Baseline, par, facts, chat=True, bleed_facts=None):
     return r
 
 
-def heldout(ckpt, data, tokens=262144, binary=None):
+def heldout(ckpt, data, tokens=262144, binary=None, batch=None):
     """Val loss of a checkpoint on DATA/valid.bin (first `tokens`; masked for SFT data), by the compiled trainer
-    (examples/hybrid_int_train.tern eval mode; built into build/ if missing)."""
+    (examples/hybrid_int_train.tern eval mode; built into build/ if missing). batch: rows per forward (default the
+    checkpoint's; 1 keeps the CPU path's memory to a few GB)."""
     binary = Path(binary or ROOT / "build" / "hybrid_int_train")
     if not binary.exists():
         from tern.compiler import build
@@ -277,7 +278,8 @@ def heldout(ckpt, data, tokens=262144, binary=None):
         binary.parent.mkdir(parents=True, exist_ok=True)
         build(prog.read_text(), str(binary), str(prog))
     mode = "ev" + "al"
-    out = subprocess.run([str(binary), mode, str(ckpt), f"data={data}", f"eval_tokens={tokens}"], cwd=ROOT,
+    out = subprocess.run([str(binary), mode, str(ckpt), f"data={data}", f"eval_tokens={tokens}"] +
+                         ([f"batch={batch}"] if batch else []), cwd=ROOT,
                          capture_output=True, text=True, timeout=1200, env=dict(os.environ))
     m = re.search(r"^eval \S+ \S+ ([0-9.]+)", out.stdout, re.M)
     if not m:

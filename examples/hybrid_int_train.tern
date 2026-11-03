@@ -2661,7 +2661,8 @@ if mode == "eval" {
     let c = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
     setup_groups(c, dir)
     FROZEN[0] = 1                                     # (forward only: the matrices without master, gradient, momentum)
-    let P = load_state(c, dir, 0)
+    # a weights-only step dir (no optimizer state: the released checkpoints) evaluates as well
+    let P = load_params(c, dir, 0, file_exists(dir + "/" + mat_name(c, 0) + ".m.npy"))
     let ldir = opt("lora_from", dir)                # (lora_from=DIR: the adapters from DIR, the base from STATE)
     setup_lora(c, lora_of(lora_kept(run_file(ldir, "lora.npy"))), 0, ldir, false)   # (a state with adapters)
     let t_cfg = c.T
