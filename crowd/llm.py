@@ -133,6 +133,7 @@ class LLMCoordinator:
         exe = J.build_native() if not a.trainer else {"hybrid_int_train": Path(a.trainer), "crowd_llm_tool": Path(a.tool)}
         self.trainer, self.tool = exe["hybrid_int_train"], exe["crowd_llm_tool"]
         self.lock = threading.Lock()
+        self.replay_lock = threading.Lock()
         self.rng = random.Random(a.seed)
         self.workers, self.history, self.events = {}, [], []
         # bytes served and received (the status page's traffic): state downloads whole / as deltas, uploads, job data
@@ -278,23 +279,25 @@ class LLMCoordinator:
             return self.job_text(pick)
 
     def replay(self, j):
-        """The job run natively: the reference result dir (once per job)."""
+        """The job run natively: the reference result dir (once per job; one replay at a time: a d768 job takes
+        4.4 GB on the GPU, 12 GB on the CPU, and two uploads may arrive together)."""
         ref = self.dir / "results" / f"{j['id']}_ref"
         done = ref / "step_done"
-        if not done.exists():
-            sub = {"{run}": str(ref), "{state}": str(self.state(self.round)), "{data}": str(self.dir / "jobs" / j["id"]),
-                   "{base}": str(self.base), "{seed}": str(j["seed"])}
-            args = []
-            for x in self.job_args():
-                for k, v in sub.items():
-                    x = x.replace(k, v)
-                args.append(x)
-            if ref.exists():
-                shutil.rmtree(ref)
-            t0 = time.time()
-            J.run([self.trainer] + args, threads=self.a.threads, device=self.a.replay_device)
-            self.replays = getattr(self, "replays", []) + [round(time.time() - t0, 1)]
-            done.write_text("")
+        with self.replay_lock:
+            if not done.exists():
+                sub = {"{run}": str(ref), "{state}": str(self.state(self.round)),
+                       "{data}": str(self.dir / "jobs" / j["id"]), "{base}": str(self.base), "{seed}": str(j["seed"])}
+                args = []
+                for x in self.job_args():
+                    for k, v in sub.items():
+                        x = x.replace(k, v)
+                    args.append(x)
+                if ref.exists():
+                    shutil.rmtree(ref)
+                t0 = time.time()
+                J.run([self.trainer] + args, threads=self.a.threads, device=self.a.replay_device)
+                self.replays = getattr(self, "replays", []) + [round(time.time() - t0, 1)]
+                done.write_text("")
         return ref / f"step_{self.a.steps:05d}"
 
     def submit(self, name, jid, body, ms=0, tok_s=0):
