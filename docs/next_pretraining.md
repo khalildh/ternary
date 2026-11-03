@@ -740,6 +740,9 @@ quality with less total compute than training the large model from scratch (Net2
   tokens and compute; measure loss on A and on B, total compute, modelbench. The compute half of this is now
   answered (below); the curriculum-and-replay half is not.
 
+The schedule for the real run (a d192 L4 -> d384 L8 -> d768 L12 ladder, its cost model, and the gate experiment
+that decides it): [growth_schedule.md](growth_schedule.md).
+
 ### Measured (2026-10-27): growth buys ~2x compute and no quality
 
 A scaled-down version of the test above, on fineweb-edu V=19683 (2M-token validation), d32-d128, 18-70M tokens per
