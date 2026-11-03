@@ -278,6 +278,96 @@ What isn't done:
 - **Matrix units** aren't used: WGSL has none in core.
 - **Subgroups of other sizes** aren't used. A kernel's `simd_*` semantics are 32 lanes.
 
+## Training on WebGPU
+
+Goal: the integer hybrid LLM's trainer (`examples/hybrid_int_train.tern`) runs its step on a volunteer's GPU inside a
+browser, with the native trainer's integers, so the coordinator can still verify a job by native replay
+([crowd_training.md](crowd_training.md) "Training the LLM").
+
+### Why: where a step goes
+
+next6-l8 (`runs/next6-l8/step_03973`: d768, 12 layers, V 177147 with the two-level head, 225M parameters), full
+weights, a crowd job's options (`seq=256 batch=1 etrit=1 mixed=4 ...`, `crowd/llm_jobs.py`), M4 Pro shared with other
+jobs:
+
+| | s / step | tokens / s |
+|---|---:|---:|
+| native, CPU, 2 threads (`TERN_DEVICE=cpu`) | ~11 (4 steps, with step 1's extra work) | ~23 |
+| WebAssembly, CPU (PR #209's build) | ~4× native | ~6-9 |
+| native, Metal (`TERN_DEVICE=gpu`, one batch per step) | ~0.25 GPU-busy | ~1000 at batch 1 × 256 |
+
+The CPU step, sampled natively (macOS `sample`, 150 s over steps 1-4 with their eval and checkpoint; shares of the
+main thread's time):
+
+| op group (the tern functions) | share |
+|---|---:|
+| BitLinear and cube GEMMs (`lin`, `lin_dx`, `lin_dw`, `cube_acc`: the int8 kernels) | 18% |
+| trit E's update (`trit_update.step_frac`, `etrit_step`: element-wise over the 136M E entries) | 18% |
+| gradient clamps (`clampc`, `satc`: element-wise) | 15% |
+| the parameter rule (`int_params.update_m`, `finish16`, the hashes, `rdiv127`: element-wise over all parameters) | 14% |
+| backward, other (zeroing, fused element-wise, `scatter_add`, sums of squares) | 10% |
+| head backward (`head_dw`) | 9% |
+| eval (the block-diffusion bound), checkpoint writing | 7%, 4% |
+| attention forward and backward | 4% |
+
+So the CPU path is mostly element-wise passes over the 225M parameters (the rule, E's trit update, the clamps), not
+products: a browser's CPU (one tern thread, ~4× slower than native) can't help pretrain. On the GPU path every one
+of these is a gpu kernel of `examples/hybrid_int_kernels.tern`, and the whole step (forward, backward, the rule, E's
+update) is one GPU batch. Its kernels on Metal (`TERN_GPU_BATCH_PROF=2`, the same 3-step job; shares of the GPU time):
+
+| kernel | share | | kernel | share |
+|---|---:|---|---|---:|
+| `immh` (the GEMMs, 8 × 8 matrix units) | 43% | | `attn_v` (P v) | 4.1% |
+| `attn_r` (attention backward products) | 7.5% | | `rule16m` | 3.5% |
+| `dw_conv` (the dW rescale) | 7.5% | | `w2h` (weights to halves) | 2.3% |
+| `etrit_row` (E's trit update) | 6.2% | | `attn_s` (scores) | 2.2% |
+| `rule16` (the rule) | 4.9% | | 36 others | 19% |
+
+### The design: the trainer's GPU path, on WebGPU
+
+The trainer already has a GPU path whose step is one batch of `gpu kernel` launches; Metal and CUDA run it. WebGPU
+runs the same kernels: `tern/gpuk_wgsl.py` compiles them to WGSL, and the WebAssembly runtime launches them through
+`tern/wasm_webgpu.js`. Nothing of the model is re-implemented, so the integers are the kernels' (the interpreter's
+simulation defines them; Metal, CUDA and the CPU path are checked against it).
+
+- **Batches with device-resident buffers** (`tern/rt_wasm.c`, `tern/wasm_webgpu.js`; the design of `tern/rt_cuda.c`'s
+  CUDA batches, since a WebGPU buffer, like CUDA's, is not the host's memory):
+  - Inside `gpu_batch_begin` / `gpu_batch_end` a launch is only *queued*: the tensors' device copies are GPU buffers
+    keyed by their host bytes [lo, hi), uploaded at their first use; the dispatches go into compute passes,
+    submitted every 64 launches, so the GPU works while WebAssembly encodes the rest. No launch waits, so none needs
+    JSPI's suspension.
+  - The batch's end waits once and copies back what the kernels wrote. `TERN_GPU_RESIDENT=1` (CUDA's mode) keeps the
+    device copies for the next batch too: the model, its optimizer state and the step's buffers stay on the GPU, and
+    only what the host reads crosses back: tern/rt_tensor.c's read barrier (`rt_batch_writes` → `rt_batch_sync_range`
+    downloads the dirty copies a tensor op reads) and write barrier (`rt_batch_invalidate` drops the copies of what a
+    tensor op writes).
+  - The tensors holding device copies are GC roots while they do (CUDA's `keep_add`).
+  - A launch outside a batch is a batch of one: its results are back when it returns.
+  - A kernel's `gpu_fail` flags are read at the batch's end; the first failing launch in program order raises the
+    native message.
+- **WGSL that WebGPU takes** (`tern/gpuk_wgsl.py`), found by compiling all 156 kernels of the trainer in Chrome on the
+  Mac's GPU:
+  - *Uniformity.* WGSL requires a barrier in workgroup-uniform control flow and checks it statically. The kernels'
+    workgroup ids were private variables, which the analysis treats as non-uniform, so they are now the entry's
+    parameters, passed on to every gpu fn; a shared-memory load at a constant index inside a construct that holds a
+    barrier (which the simulation proves uniform) is a `workgroupUniformLoad`; subgroup operations get
+    `diagnostic(off, subgroup_uniformity)` (the simulation checks that all 32 lanes take part).
+  - *`attn_v`* looped over a per-simdgroup count of pieces with `simdgroup_barrier`s inside; WGSL has no simdgroup
+    barrier, only the workgroup's, so the count is now the threadgroup's maximum (more pieces sum to the same
+    integers; the simulation tests pass unchanged).
+  - *Binding limits.* WebGPU guarantees 8 storage buffers per stage (Chrome on Apple GPUs gives 10); `rule16` has 15.
+    The scalars moved to a uniform buffer, and a kernel with more than 8 storage bindings also gets a module
+    `NAME#pk` whose buffers of one WGSL type and access share a binding at element offsets passed with the scalars;
+    the host copies the members in and out of the packed buffer around the dispatch (GPU-side copies).
+  - *Matrices.* The simdgroup matrices were emulated with every lane holding the whole 8 × 8 matrix and computing
+    the whole product: 32 times the work, and 64 registers per matrix. On a device with 32-lane subgroups each lane
+    now holds its own two elements (Metal's layout), and a product gathers its row of A and two columns of B by
+    `subgroupShuffle`: 12 shuffles and 16 multiply-adds per lane. The whole-matrix emulation stays as `NAME#nosg` for
+    devices without 32-lane subgroups (SwiftShader).
+- **What a device needs.** 32-lane subgroups (the kernels' `simd_*` operations: Apple, NVIDIA, Intel Xe in SIMD32,
+  AMD in wave32; SwiftShader's are 4), so the trainer's step runs on real GPUs, and the tests on SwiftShader cover
+  the batch machinery with kernels without subgroup operations.
+
 ## Running the tests
 
 ```sh

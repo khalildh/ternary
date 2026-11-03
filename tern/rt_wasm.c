@@ -219,9 +219,15 @@ int rt_wasm_mm_gpu(const mm_job *j) {
 // ---- `gpu kernel`s on WebGPU: launch(k, groups, args...) (tern/gpuk_wgsl.py's WGSL, tern/wasm_webgpu.js)
 //
 // src: the program's kernels, one WGSL module each; sig, argv, groups as for tern/rt_cuda.c's rt_gpuk_launch (the
-// same checks and messages). Each buffer is copied to the GPU, and back after the launch when the kernel writes it;
-// scalars go as 32-bit words (64-bit ones as two, low first; a float as its float32 bits). The launch waits for the
-// GPU (JSPI); the interpreter (tern/gpuk_sim.py) defines what it computes.
+// same checks and messages); scalars go as 32-bit words (64-bit ones as two, low first; a float as its float32 bits).
+// The interpreter (tern/gpuk_sim.py) defines what a kernel computes.
+//
+// Batches (docs/wasm.md "Training on WebGPU"): between gpu_batch_begin and gpu_batch_end a launch is only queued
+// (wasm_webgpu.js gpu.queue: no wait, so no JSPI suspension); the tensors' device copies stay in GPU buffers across
+// the batch's launches, keyed by their host bytes, and the end waits once and copies back what the kernels wrote.
+// TERN_GPU_RESIDENT=1 keeps the copies on the GPU across batches as well (tern/rt_cuda.c's mode, with its read and
+// write barrier: rt_batch_writes / rt_batch_sync_range / rt_batch_invalidate, called by tern/rt_tensor.c). A
+// launch outside a batch is a batch of one: its results are back on the host when it returns.
 
 typedef struct { int64_t len, cap; int64_t *items; } list_t;  // as in tern/rt.c
 
@@ -234,11 +240,117 @@ typedef struct {
 
 static int gk_esize(int64_t d) { return d == 0 || d == 1 ? 1 : d == 2 ? 2 : d == 4 || d == 6 ? 8 : 4; }
 
-EM_ASYNC_JS(int, wgpu_launch_js, (const char *src, const char *name, int64_t nb, const int64_t *ptrs, const int64_t *sizes,
-                                  const int64_t *written, const uint32_t *words, int64_t nwords, const int64_t *g,
-                                  char *err, int64_t errlen), {
-    return await Module["ternGPU"].launch(src, name, nb, ptrs, sizes, written, words, nwords, g, err, errlen);
+EM_JS(int, wgpu_queue_js, (const char *src, const char *name, const char *tname, int64_t nb, const int64_t *bufs,
+                           const uint32_t *words, int64_t nwords, const int64_t *g, char *err, int64_t errlen), {
+    return Module["ternGPU"].queue(src, name, tname, nb, bufs, words, nwords, g, err, errlen);
 });
+EM_ASYNC_JS(int, wgpu_prepare_js, (const char *src, const char *name, char *err, int64_t errlen), {
+    return await Module["ternGPU"].prepare(src, name, err, errlen);
+});
+EM_ASYNC_JS(int, wgpu_flush_js, (int keep, char *err, int64_t errlen), {
+    return await Module["ternGPU"].flush(keep, err, errlen);
+});
+EM_ASYNC_JS(int, wgpu_sync_js, (const void *lo, const void *hi, char *err, int64_t errlen), {
+    return await Module["ternGPU"].sync(lo, hi, err, errlen);
+});
+EM_JS(int, wgpu_dirty_js, (const void *lo, const void *hi), { return Module["ternGPU"].dirty(lo, hi); });
+EM_JS(void, wgpu_invalidate_js, (const void *lo, const void *hi), { Module["ternGPU"].invalidate(lo, hi); });
+EM_JS(int, wgpu_held_js, (const void *lo), { return Module["ternGPU"].held(lo); });
+
+static int batch_depth, gpu_used;  // (gpu_used: a launch ran, so device copies may exist)
+
+// TERN_GPU_RESIDENT=1: device copies stay across batches (tern/rt_cuda.c resident_mode)
+static int resident_mode(void) {
+    static int m = -1;
+    if (m < 0) {
+        const char *s = getenv("TERN_GPU_RESIDENT");
+        m = s && !strcmp(s, "1");
+    }
+    return m;
+}
+
+// The tensors whose bytes have device copies, as GC roots: a tensor the tern code drops mid-batch must not be
+// collected while a device copy of its bytes may still be written back over them (tern/rt_cuda.c keep_add).
+void rt_gc_extra_roots(const void *lo, const void *hi);  // tern/rt_gc.c
+static const void **keep;
+static int nkeep, capkeep;
+
+static void keep_add(const void *t) {
+    for (int i = 0; i < nkeep; i++)
+        if (keep[i] == t) return;
+    if (nkeep == capkeep) {
+        capkeep = capkeep ? 2 * capkeep : 64;
+        keep = realloc(keep, (size_t)capkeep * sizeof *keep);
+        if (!keep) rt_error("out of memory");
+    }
+    keep[nkeep++] = t;
+    rt_gc_extra_roots(keep, keep + nkeep);  // (republished: realloc may have moved the array)
+}
+
+// after a flush: keep only the tensors whose bytes still have a device copy
+static void keep_prune(void) {
+    int n = 0;
+    for (int i = 0; i < nkeep; i++)
+        if (wgpu_held_js(((const gk_tensor_t *)keep[i])->data)) keep[n++] = keep[i];
+    nkeep = n;
+    rt_gc_extra_roots(n ? keep : NULL, n ? keep + n : NULL);
+}
+
+// a failed flush or sync (r: 1 gpu_fail, err "NAME CODE"; 2 a message)
+static void gpu_failed(int r, const char *what, const char *err) {
+    char msg[600];
+    if (r == 1) {
+        char name[128] = "";
+        long long code = 0;
+        sscanf(err, "%127s %lld", name, &code);
+        snprintf(msg, sizeof msg, "gpu kernel %s: gpu_fail(%lld) (a broken precondition: no exact result)", name, code);
+    } else {
+        snprintf(msg, sizeof msg, "%s: %s", what, err);
+    }
+    rt_error(msg);
+}
+
+static void flush(int keepcopies) {
+    char err[400] = "";
+    int r = wgpu_flush_js(keepcopies, err, (int64_t)sizeof err);
+    if (keepcopies) keep_prune();
+    else {
+        nkeep = 0;
+        rt_gc_extra_roots(NULL, NULL);
+    }
+    if (r) gpu_failed(r, "gpu batch", err);
+}
+
+int64_t rt_gpu_batch_begin(void) {
+    extern int rt_metal_device_mode(void);  // tern/rt_nogpu.c: validates TERN_DEVICE, as the others' begin does
+    rt_metal_device_mode();
+    batch_depth++;
+    return 0;
+}
+
+int64_t rt_gpu_batch_end(void) {
+    if (batch_depth > 0 && --batch_depth == 0 && gpu_used) flush(resident_mode());
+    return 0;
+}
+
+// the read barrier (tern/rt_tensor.c): may device copies hold newer bytes of [lo, hi)? Then sync them first.
+int rt_batch_writes(const void *lo, const void *hi) { return gpu_used && wgpu_dirty_js(lo, hi); }
+
+void rt_batch_sync_range(const void *lo, const void *hi) {
+    if (!gpu_used) return;
+    char err[400] = "";
+    int r = wgpu_sync_js(lo, hi, err, (int64_t)sizeof err);
+    if (r) gpu_failed(r, "gpu read barrier", err);
+}
+
+void rt_batch_sync(void) { rt_batch_sync_range(NULL, NULL); }
+
+// the host is about to write [lo, hi): its device copies go (the caller synced them first)
+void rt_batch_invalidate(const void *lo, const void *hi) {
+    if (gpu_used) wgpu_invalidate_js(lo, hi);
+}
+
+void rt_batch_wait(void) { rt_batch_sync_range(NULL, NULL); }  // (the queued work done, and its results back)
 
 void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const int64_t *argv, int64_t groups,
                     int64_t groups_list) {
@@ -273,7 +385,7 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
         ps[np].nlen = (int)((e ? e : c + 1 + strlen(c + 1)) - (c + 1));
         np++;
     }
-    int64_t ptrs[64], sizes[64], written[64], nb = 0, nw = 0;
+    int64_t bufs[4 * 64], nb = 0, nw = 0;
     uint32_t words[128];
     for (int k = 0; k < np; k++) {
         if (ps[k].kind == 'b') {
@@ -287,8 +399,8 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
                 }
                 s *= t->shape[i];
             }
-            ptrs[nb] = (int64_t)(uintptr_t)t->data, sizes[nb] = t->size * gk_esize(t->dtype);
-            written[nb] = ps[k].code != 'c', nb++;
+            bufs[4 * nb] = (int64_t)(uintptr_t)t->data, bufs[4 * nb + 1] = t->size * gk_esize(t->dtype);
+            bufs[4 * nb + 2] = ps[k].code != 'c', bufs[4 * nb + 3] = gk_esize(t->dtype), nb++;
         } else {
             int64_t v = argv[k];
             int bad = ps[k].code == 'L' ? v < 0 : ps[k].code == 'i' ? v < INT32_MIN || v > INT32_MAX
@@ -313,19 +425,38 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
     }
     if (g[0] == 0 || g[1] == 0 || g[2] == 0) return;
     char err[400] = "";
-    int r = wgpu_launch_js(src, mname, nb, ptrs, sizes, written, words, nw, g, err, (int64_t)sizeof err);
-    if (r == 1) {  // gpu_fail: err holds the largest code
-        snprintf(msg, sizeof msg, "gpu kernel %s: gpu_fail(%s) (a broken precondition: no exact result)", name, err);
-        rt_error(msg);
+    int r;
+    gpu_used = 1;
+    for (;;) {
+        r = wgpu_queue_js(src, mname, name, nb, bufs, words, nw, g, err, (int64_t)sizeof err);
+        if (r == 4) {  // its module isn't compiled yet: compile it (the browser's messages if it rejects it)
+            r = wgpu_prepare_js(src, mname, err, (int64_t)sizeof err);
+            if (r) break;
+            continue;
+        }
+        if (r == 3) {  // a buffer partly overlapping device copies: every copy back to the host, then again
+            flush(0);
+            continue;
+        }
+        break;
     }
     if (r) {
         snprintf(msg, sizeof msg, "launch %s: %s", name, err);
         rt_error(msg);
     }
+    for (int k = 0; k < np; k++)
+        if (ps[k].kind == 'b') keep_add((const void *)argv[k]);
+    if (!batch_depth) {  // a batch of one: the results back on the host now
+        char e2[400] = "";
+        r = wgpu_sync_js(NULL, NULL, e2, (int64_t)sizeof e2);
+        if (!resident_mode()) flush(0);
+        else keep_prune();
+        if (r) gpu_failed(r, "launch", e2);
+    }
     for (int k = 0, b = 0; k < np; k++)  // written tensors: their data changed (their cached views are stale)
         if (ps[k].kind == 'b') {
             const gk_tensor_t *t = (const gk_tensor_t *)argv[k];
-            if (written[b++] && t->buf) t->buf[0]++;
+            if (bufs[4 * b++ + 2] && t->buf) t->buf[0]++;
         }
 }
 

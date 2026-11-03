@@ -164,6 +164,8 @@ static CUresult cu_function(CUmodule m, const char *name, CUfunction *out) {
     return 0;
 }
 
+// (WebAssembly: the batches, the read barrier and the launches are tern/rt_wasm.c's, on WebGPU)
+#if !defined(__wasm__)
 static double now_us(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -535,7 +537,6 @@ int64_t rt_gpu_batch_end(void) {
 
 typedef struct { char kind, code; const char *name; int nlen; } gk_param_t;
 
-#if !defined(__wasm__)  // (WebAssembly: tern/rt_wasm.c's, on WebGPU)
 void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const int64_t *argv, int64_t groups,
                     int64_t groups_list) {
     char msg[512], name[128];
