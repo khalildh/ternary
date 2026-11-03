@@ -14,6 +14,9 @@ Protocol (all bodies text/plain):
   GET  /torrent/R               -> round R's .torrent (web seed: /ckpt/R); the job also names its SHA-256 and magnet
   POST /api/result?worker=NAME&job=ID   body: the trained checkpoint -> "accepted ..." / "rejected ..."
   GET  /api/status              -> JSON; GET / -> the status page
+  GET  /train                   -> the page that trains in the browser (crowd/static/train.html, train_worker.js):
+                                   examples/crowd_tool.tern compiled to WebAssembly (/web/crowd_tool.{js,wasm},
+                                   docs/wasm.md), the training data from /data/{xtr,ytr}.npy
 
 Trust: training is exact, so a job's result is a pure function of (checkpoint, job). A result is verified when the
 server replays the job itself and gets the same SHA-256 (always for a worker's first `--probation` results and when
@@ -78,6 +81,17 @@ class Coordinator:
         self.dir = Path(a.dir)
         (self.dir / "results").mkdir(parents=True, exist_ok=True)
         self.tool = Tool(a.data, a.interp)
+        self.web = None  # the WebAssembly build of crowd_tool for browsers, when the toolchain is here
+        if a.browser:
+            from tern import wasm
+            why = wasm.available()
+            if why:
+                print(f"no browser workers: {why}", flush=True)
+            else:
+                webdir = self.dir / "web"
+                webdir.mkdir(parents=True, exist_ok=True)
+                wasm.build(TOOL_SRC.read_text(), webdir / "crowd_tool.js", path=TOOL_SRC, env="web")
+                self.web = webdir
         self.lock = threading.Lock()
         self.rng = random.Random(a.seed)
         self.workers = {}          # name -> {jobs, verified, rejected, strikes, banned, seconds, last}
@@ -299,8 +313,11 @@ class Coordinator:
             )
 
 
+STATIC = Path(__file__).parent / "static"
+
+
 def make_handler(co):
-    page = (Path(__file__).parent / "static" / "index.html").read_text()
+    page = (STATIC / "index.html").read_text()
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -379,6 +396,19 @@ def make_handler(co):
             q = parse_qs(u.query)
             if u.path == "/":
                 return self.send(200, page, "text/html; charset=utf-8")
+            if u.path == "/train":
+                if co.web is None:
+                    return self.send(404, "browser workers are off (no WebAssembly toolchain, or --no-browser)\n")
+                return self.send(200, (STATIC / "train.html").read_text(), "text/html; charset=utf-8")
+            if u.path == "/static/train_worker.js":
+                return self.send(200, (STATIC / "train_worker.js").read_text(), "text/javascript; charset=utf-8")
+            if u.path in ("/web/crowd_tool.js", "/web/crowd_tool.wasm") and co.web is not None:
+                f = co.web / u.path.split("/")[-1]
+                ctype = "application/wasm" if f.suffix == ".wasm" else "text/javascript; charset=utf-8"
+                return self.send_file(f.read_bytes(), ctype, head)
+            if u.path in ("/data/xtr.npy", "/data/ytr.npy"):
+                return self.send_file((Path(co.a.data) / u.path.split("/")[-1]).read_bytes(), "application/octet-stream",
+                                      head)
             if u.path == "/api/status":
                 return self.send(200, json.dumps(co.status()), "application/json")
             if u.path == "/api/job":
@@ -448,6 +478,8 @@ def parse_args(argv=None):
                     help="merge by groups of this many results (sums per group, added, then finished), "
                          "as sub-coordinators would; 0: one merge")
     ap.add_argument("--interp", action="store_true", help="run crowd_tool in the interpreter (no compiler)")
+    ap.add_argument("--no-browser", dest="browser", action="store_false",
+                    help="don't build the WebAssembly worker for browsers (/train)")
     a = ap.parse_args(argv)
     if not a.public_url:
         a.public_url = f"http://{a.host}:{a.port}"

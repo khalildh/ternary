@@ -13,6 +13,8 @@ and the coordinator crowd/server.py.
   untrained) over HTTP: the training finishes, the honest workers' results are accepted and the lazy worker is
   caught and banned. One worker reads round 0 from a torrent folder (a correct file), the other finds a corrupted
   one there and falls back to HTTP.
+- In a browser (headless Chromium through Node's playwright): the /train page trains with the tool compiled to
+  WebAssembly, and the coordinator verifies its results by native replay.
 
 MNIST is replaced by a small synthetic set (random int8 images, labels from a fixed random linear map) so the test
 needs no data.
@@ -245,3 +247,60 @@ def test_end_to_end(tmp_path, data, monkeypatch):
     finally:
         httpd.shutdown()
 
+
+
+def _node_playwright():
+    """A Node.js with the playwright module and its browser (to drive a page), or None."""
+    import shutil
+    node = shutil.which("node")
+    if not node:
+        return None
+    r = subprocess.run([node, "-e", "require('playwright')"], capture_output=True, timeout=60)
+    return node if r.returncode == 0 else None
+
+
+@needs_compiled
+def test_browser_worker(tmp_path, data, monkeypatch):
+    """The coordinator's /train page in headless Chromium: the page trains every job with examples/crowd_tool.tern
+    compiled to WebAssembly (docs/wasm.md), and its first results (probation) are verified by native replay, so the
+    browser's bytes are the native tool's."""
+    from crowd import server
+    from tern import wasm
+
+    why = wasm.available()
+    if why:
+        pytest.skip(f"WebAssembly toolchain: {why}")
+    node = _node_playwright()
+    if node is None:
+        pytest.skip("needs Node.js with playwright (and its Chromium)")
+    monkeypatch.setattr(server, "BUILD", str(tmp_path))
+    port = free_port()
+    a = ["--port", str(port), "--workers-per-round", "2", "--local", "3", "--rounds", "2", "--layers", "1",
+         "--hidden", "16", "--batch", "32", "--dir", str(tmp_path / "srv"), "--data", str(data), "--trackers", ""]
+    co = server.Coordinator(server.parse_args(a))
+    httpd = server.ThreadingHTTPServer(("127.0.0.1", port), server.make_handler(co))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    script = tmp_path / "drive.js"
+    script.write_text(f"""
+const {{ chromium }} = require('playwright');
+(async () => {{
+  const b = await chromium.launch(); const p = await b.newPage();
+  await p.goto('http://127.0.0.1:{port}/train');
+  await p.fill('#name', 'tab'); await p.click('#start');
+  for (let i = 0; i < 240; i++) {{
+    await p.waitForTimeout(500);
+    if (/finished|error/.test(await p.textContent('#state'))) break;
+  }}
+  console.log(await p.textContent('#state'));
+  await b.close();
+}})();
+""")
+    try:
+        r = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=300, cwd=ROOT)
+        assert "training is finished" in r.stdout, r.stdout + r.stderr
+        st = json.loads(get(f"http://127.0.0.1:{port}/api/status"))
+        assert st["done"] and st["round"] == 2
+        w = st["workers"]["tab"]
+        assert w["jobs"] == 4 and w["verified"] >= 2 and w["rejected"] == 0
+    finally:
+        httpd.shutdown()

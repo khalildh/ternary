@@ -19,6 +19,9 @@ volunteer worker, and the coordinator's checks).
   (95.6%). At an **equal number of examples**, 4 workers syncing every 16 steps are 0.5 points below per-step
   gradient exchange. Merging in λ space beats merging trits, and the finer accumulator (F = 5) is required, as in
   [Q6](research_q6_ternary_merging.md).
+- **Volunteers can train in the browser.** The coordinator's `/train` page runs the same tern program compiled to
+  WebAssembly ([wasm.md](wasm.md)). Its results are the native tool's bytes: headless Chromium trained a run, and the
+  coordinator verified its jobs by native replay.
 - **The prototype runs:** `crowd/server.py` (coordinator, status page) and `examples/crowd_worker.tern` (volunteer).
   In a test run three volunteers trained the model over HTTP for four rounds while the coordinator caught and
   banned a fourth that sent back untrained checkpoints.
@@ -139,9 +142,9 @@ Q32 row scales ([integer_hybrid.md](integer_hybrid.md)). The merge is then the p
 - **Sizes.** At 100M parameters a dense checkpoint is about 300 MB (masters, momentum, scales). Volunteers would
   download it once per round and upload the delta, which compresses well (small integer changes). Rounds would be
   minutes to hours of local training, not 16 steps.
-- **Hardware.** The trainer runs on Apple GPUs (Metal) and CPUs. A browser worker would need WebGPU versions of the
-  kernels (`gpuk_msl.py` emits Metal from tern `gpu kernel`s; a WGSL emitter would be the same kind of work) or a
-  WebAssembly CPU path. A native worker program is far less work and is what the prototype uses.
+- **Hardware.** The trainer runs on Apple GPUs (Metal) and CPUs. In a browser, tern runs on WebAssembly on the CPU
+  ([wasm.md](wasm.md): about 4× native for the MNIST jobs). The LLM trainer would also want WebGPU versions of the
+  kernels (`gpuk_msl.py` emits Metal from tern `gpu kernel`s; a WGSL emitter would be the same kind of work).
 - **Verification cost.** Replaying a fraction of LLM jobs is expensive (see Trust).
 
 ### Scaling to hundreds of volunteers
@@ -277,6 +280,7 @@ uv run python -m crowd.server --workers-per-round 4 --local 16 --rounds 40 \
     --public-url http://HOST:8765 [--group-size 2]                                # http://HOST:8765/
 uv run python -m tern.compiler examples/crowd_worker.tern -o build/crowd_worker
 build/crowd_worker http://HOST:8765 alice                                         # one per volunteer
+# or open http://HOST:8765/train in a browser (the server builds it when Emscripten is set up: docs/wasm.md)
 sh crowd/torrent_fetch.sh http://HOST:8765 runs/crowd_torrents &                  # optional: checkpoints by torrent
 build/crowd_worker http://HOST:8765 bob data/evo_full 0 runs/crowd_torrents
 ```
@@ -291,6 +295,7 @@ build/crowd_worker http://HOST:8765 bob data/evo_full 0 runs/crowd_torrents
 | `crowd/torrent_fetch.sh` | a native volunteer's torrent side: aria2c fetches and seeds each round into the worker's torrent folder |
 | `tern/std/sha256.tern` | SHA-256 in tern (`import sha256`): the worker checks every checkpoint |
 | `crowd/static/index.html` | the status page, with checkpoint links and in-browser sharing (WebTorrent) |
+| `crowd/static/train.html`, `train_worker.js` | `/train`: training in the browser (a Web Worker running `crowd_tool replay` compiled to WebAssembly, `/web/crowd_tool.{js,wasm}`, with the data from `/data/*.npy`) |
 | `examples/crowd_sim.tern`, `scripts/research_crowd/` | the simulation and its sweeps |
 | `tests/test_crowd.py` | simulation interpreted = compiled; replay compiled = interpreted; text round trip; one-fork merge is the identity; grouped merge = central merge; SHA-256; torrents and byte ranges; end to end over HTTP with a lazy worker, merging in groups, and torrent folders (a correct and a corrupted file) |
 
@@ -321,8 +326,8 @@ merges what it has, if that is at least half the jobs. An assignment expires aft
 - **Accumulators dominate the traffic.** Keeping them on the worker (persistent volunteers) or sending them sparse
   would cut it.
 - **Verification cost** grows with the model (see Trust).
-- **No browser worker.** Browsers can share checkpoints but not train: that needs a WebGPU or WebAssembly back end
-  for tern.
+- **Browser workers are CPU-only and single-threaded** (WebAssembly, [wasm.md](wasm.md)), about 4× slower than
+  native, and download the whole training set (43 MB) once per session.
 - **Verification by volunteers** (see Scaling) isn't built. Sub-coordinators exist only as `--group-size` inside
   one coordinator, not as separate servers.
 - **Torrents were tested locally only** (web seed, aria2c, two browsers with a local tracker), not over the

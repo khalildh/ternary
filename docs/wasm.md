@@ -4,12 +4,18 @@ Goal: compiled tern programs running in a browser, first of all the crowd-traini
 ([crowd_training.md](crowd_training.md)), so a volunteer can train the model by opening a web page. Results must be the
 same bits as the native build's, so the coordinator can verify a browser's job by replaying it natively.
 
-**Status.**
-- **Step 1 is done: the C runtime builds for WebAssembly** and gives the same results as the native runtime, under
-  Node 24 and in Chromium (`tests/test_wasm.py`).
-- **Step 2 is next: the translator** from the compilers' ARM64 assembly to WebAssembly (`tern/wasm.py`, as
-  `tern/x86.py` does for x86-64).
-- **Step 3 follows: the browser worker.**
+**Status: working end to end.**
+- **Programs:** tern programs compile to WebAssembly (`python -m tern.wasm prog.tern --run`) and print what the
+  interpreter prints (`tests/test_wasm.py`).
+- **Training:** a training job of the crowd-training tool gives the native build's bytes.
+- **Browser:** a page of the coordinator (`/train`) trains in the browser. In a test with headless Chromium, the
+  coordinator replayed the browser's first jobs natively and the SHA-256s matched (`tests/test_crowd.py`).
+
+```sh
+uv run python -m tern.wasm prog.tern --run [args]       # prog.js + prog.wasm, run under Node 24+
+uv run python -m tern.wasm prog.tern --web -o out.js    # for a page: TernProgram(), in-memory files, callMain
+uv run python -m crowd.server ...                       # serves /train (the browser worker) when the toolchain is here
+```
 
 ## Design
 
@@ -43,7 +49,7 @@ So the runtime is single-threaded under `__EMSCRIPTEN__`:
 ### The heap
 
 Emscripten's anonymous `mmap` allocates and zero-fills real memory, and linear memory only grows. So the 64 GB
-address-space reservation of the native collector becomes a 1 GB block (`RT_WASM_HEAP_MB`) taken from fresh memory
+address-space reservation of the native collector becomes a 512 MB block (`RT_WASM_HEAP_MB`) taken from fresh memory
 with `malloc`. Fresh memory is already zero, and only touched pages cost RAM. There is no page-locked arena.
 
 ### The collector only runs at tern safepoints
@@ -54,72 +60,103 @@ them to the shadow stack, but it doesn't support 64-bit memory. So on WebAssembl
 call:
 - When one is due, `alloc_locked` only raises `rt_gc_stop`, and the heap grows until it runs.
 - Compiled tern code polls `rt_gc_stop` at loop back-edges already (for multi-threaded stop-the-world), and the
-  translator will add a poll at function entries. The poll calls `rt_gc_safepoint`, which runs the collection.
-- At that point every live pointer is in a place the collector scans: the tern register file, the shadow stack
-  (tern frames and C's address-taken locals) and the globals.
+  translator adds a poll at every function entry. The poll calls `rt_gc_safepoint`, which runs the collection.
+- At that point every live pointer is in a place the collector scans: the tern register file, the tern stack, the
+  shadow stack (C's address-taken locals) and the globals.
 - C frames below a safepoint are only the trampolines that call into tern code. They push their pointer arguments
   onto a root stack beside the register file (`tern/rt_wasm.c`).
 - A runtime call that allocates a lot grows the heap instead of collecting, until it returns to tern code.
 
-### What the translator needs from the runtime (`tern/rt_wasm.c`)
+### The translation (`tern/wasm.py`)
 
-- **The register file.** `tern_wr[0..30]` holds x0..x30, and `tern_wv` holds v0..v31 (16 bytes each; a d register
-  is the low 8 bytes). The collector scans `tern_wr` and the root stack after it (`XREGS` in `tern/rt_gc.c`).
-  - `sp` is Emscripten's `__stack_pointer`, shared with C, so the shadow stack holds both C and tern frames.
-- **Calling convention.** Every translated function has the WebAssembly type `() -> ()`, with its arguments and
-  results in the register file, as on ARM.
-  - **Tern calling C:** a call to a C runtime function loads the arguments from the register file and stores the
-    result into x0 (or d0). The signatures come from the runtime's objects.
-  - **C calling tern:** an indirect call needs the callee's exact type, so these calls go through the trampolines:
-    - `rt_wasm_call(fn, a, b)` for `parallel for` bodies and reductions (`CALL_BODY` / `CALL_VALUE` in
-      `tern/rt_par.c`) and for `rt_show_via`'s printers;
-    - `rt_call_closure` for function values: `on_error`, and tasks, which aren't supported.
-- **Error positions.** Return addresses are small integers the translator assigns per call site (also in
-  `tern_pos_table`). Before each call, the call site's id goes into x30. `rt_error` starts its frame walk from
-  `rt_wasm_frame()` = {x29, x30}, the record rt_error's own frame has on ARM. The walk then follows the tern frame
-  records in the shadow stack.
-- **`tern_matvec_kernel`** (hand-scheduled NEON in the compiled code) is the C version shared with x86-64
-  (`tern/rt_matvec_c.h`).
+The compilers (compiler.py and ternc, which emit the same text) write ARM64 assembly. As `tern/x86.py` translates it
+to x86-64, `tern/wasm.py` translates it to C, and Emscripten compiles the C and links it with the runtime.
+Translating to C, not straight to WebAssembly, lets clang turn the assembly's jumps into WebAssembly's structured
+control flow and do the register allocation.
+
+- **One C function for the whole program.** `tern_run` holds every tern function. A tern call stores the return
+  point's id in x30 and jumps to the callee. `ret` jumps through a switch on x30, and id 0 returns to C.
+  WebAssembly's own call stack is small (fewer than 10,000 nested calls with one C function per tern function).
+  Here tern frames live only on the tern stack, so recursion goes as deep as natively: 100,000 calls is tested, and
+  deeper reports "stack overflow (recursion too deep)" as native code does.
+- **Registers.** x0..x30 live in `tern_wr` and v0..v31 in `tern_wv` (16 bytes each; d and s are the low bytes),
+  in `tern/rt_wasm.c`. The collector scans `tern_wr` and a root stack after it.
+  - `sp` is x31, the tern stack: its own 16 MB block, scanned by the collector. Every function entry checks its
+    bound and polls `rt_gc_stop`.
+  - NZCV are locals, computed exactly from each `cmp` / `adds` / `ccmn` / `tst` / `fcmp`, and clang drops the
+    unused ones.
+- **Functions as values.** A tern function's address is an id, `TERN_FN_TAG | index` with tag 0x7e57 in the top 16
+  bits, never a C function pointer (a small table index).
+  - **C calling tern code** goes through `tern/rt_wasm.c`'s trampolines, which enter `tern_run` by id
+    (`tern_enter`): `rt_wasm_call` for `parallel for` bodies and reductions (`tern/rt_par.c`), `rt_call_closure`
+    for function values (`on_error`).
+  - **Printers** may be either kind (`rt_print_int` is C, a record's printer is tern): `rt_wasm_print` looks at the
+    tag (`rt_print_list`, `rt_print_entries`, `rt_show_via`).
+- **Calls to the runtime.** Arguments come from the register file by the ARM calling convention: integers and
+  pointers in x0..x7, floats in d0..d7, then the stack at natural alignment (Apple's rule). The result goes to x0
+  or d0. Each function's exact WebAssembly signature is read from the runtime's own objects: the type, import,
+  function and linking sections (`object_symbols`).
+- **Data.** Each data section becomes a packed C struct: byte runs, plus address fields for `.quad sym`. A new
+  struct starts at each global symbol, so `tern_pos_table` and its neighbours keep their names, and
+  `tern_globals_start..end` stays contiguous.
+  - Code labels referenced from data are call-site ids. `tern_pos_table` maps them to source lines, and `rt_error`
+    starts its frame walk from {x29, x30} (`rt_wasm_frame`), so errors report the native positions.
+  - The fused kernels' C (the `// FZK` lines) is included as is; the runtime calls them through pointers.
+- **The matvec kernel** (hand-scheduled NEON in the compiled code) is dropped. `tern/rt_matvec_c.h` has it in C,
+  shared with x86-64.
 - **`rt_show_via`** captures a printer's output by pointing file descriptor 1 at a file of the in-memory file system,
   since Emscripten's `stdout` is a constant `FILE *`.
 - **The GPU entry points' stubs** (`tern/rt_nogpu.c`) have their callers' real prototypes. A definition whose type
   differs from its callers' traps in WebAssembly.
+- **Two link modes:** `node` uses Node's file system (`NODERAWFS`: tests, tools), and `web` builds a module factory
+  (`TernProgram`) with in-memory files and `callMain`.
 
 ### Speed
 
-The integer products run about 5–6× slower than native x86-64. For example, a 128×784 by 784×128 product (one
-layer of the crowd-training model) takes 2.5 ms (packed trits) and 3.3 ms (int8) on WebAssembly, against 0.42 /
-0.67 ms natively with the AVX2 kernels. The WebAssembly side runs NEON code through SIMDe. WebAssembly-specific
-kernels (i16x8 dot products, relaxed-SIMD int8 dots) are a later step.
+| | WebAssembly (Node 24) | native x86-64 |
+|---|---|---|
+| a 128×784 by 784×128 product, packed trits / int8 | 2.5 / 3.3 ms | 0.42 / 0.67 ms |
+| a 200-step training job, crowd_tool (2 layers of 128, batch 128; with loading 55k images) | 7.0 s | 1.8 s |
+| the same, 16 steps (most of it loading) | 1.8 s | 0.6 s |
 
-## Step 2: the translator (next)
+About 4× native for training, from two sources:
+- **The runtime's integer kernels** go through SIMDe's NEON-to-WebAssembly-SIMD translation, where native uses
+  AVX2. WebAssembly-specific kernels (i16x8 dot products, relaxed-SIMD int8 dots) are the next step.
+- **The translated code** keeps every register in memory. Keeping registers in locals between calls (they need to
+  be in memory only at calls, where collections can run) would be the second.
 
-`tern/wasm.py` will translate the compilers' ARM64 assembly (`compiler.py` and ternc, which emit the same text), as
-`tern/x86.py` does:
-- **Functions:** each tern function becomes a WebAssembly function of type `() -> ()`. Its basic blocks become the
-  arms of a `loop` + `br_table` dispatcher, since WebAssembly has no arbitrary jumps.
-- **Registers and stack:** registers are loads and stores of `tern_wr` / `tern_wv`, and `sp` is the
-  `__stack_pointer` global.
-- **Data:** data sections become data segments.
-- **Labels:** a label's address becomes its offset in memory (data) or a table index (functions).
-- **Entry:** the program's `_main` is exported with C's `main` signature.
+## The browser worker
 
-Output goes to WebAssembly text, assembled and linked with the runtime by Emscripten's LLVM tools. Tests: every
-differential test of the compiler that runs compiled code, run again on WebAssembly under Node.
+`crowd_tool replay` is a whole training job: checkpoint and job in, trained checkpoint out. The coordinator
+(`crowd/server.py`) builds it for the web at startup and serves:
+- `/train`, a page (`crowd/static/train.html`);
+- its Web Worker (`crowd/static/train_worker.js`);
+- the program (`/web/crowd_tool.{js,wasm}`);
+- the training data (`/data/{xtr,ytr}.npy`).
 
-## Step 3: the browser worker
+The worker loops: ask for a job, fetch the round's checkpoint and check its SHA-256, run the job in a fresh instance
+of the program (the data and checkpoint in its in-memory files), and upload the result. The coordinator treats it
+like any worker: it replays a share of the jobs natively and compares SHA-256s, and a mismatch bans the worker.
+Headless Chromium, as the only worker, trained a 3-round run: six jobs of 1–1.6 s, three verified by native replay,
+all matching.
 
-`crowd_tool replay` is already the whole job: checkpoint and job in, trained checkpoint out. In the browser it runs
-on Emscripten's in-memory file system: the page writes the checkpoint, the job and the data shard into it, calls
-`main`, and reads the result. The page's JavaScript does the networking (fetch, WebTorrent); the tern code does all
-the computing. The coordinator replays a share of the browser's jobs natively and compares SHA-256s, as for native
-workers.
+## Limits
 
-## Running the step 1 tests
+- **One thread.** No `spawn`; parallel loops run on the caller.
+- **The C foreign-function interface (`extern`) isn't supported**, and GPU kernels aren't either (no WebGPU back
+  end).
+- **Heap.** A collection waits for the next safepoint, so a single runtime call that allocates a lot grows the heap
+  instead of collecting. The heap is 512 MB.
+- **Speed.** About 4× native (above).
+- **Tested** on the programs of `tests/test_wasm.py` and the crowd-training tool, not yet on the whole differential
+  suite of the compilers.
+
+## Running the tests
 
 ```sh
-uv run pytest -q tests/test_wasm.py      # skips without Emscripten / SIMDe / Node 24+ (tern/wasm.py available())
+uv run pytest -q tests/test_wasm.py tests/test_crowd.py   # skip without Emscripten / SIMDe / Node 24+ (wasm.available())
 ```
 
 On this cloud container the toolchain was Emscripten's release build for 4.0.23 in `/opt/emsdk`, configured by
-`/opt/emsdk/em_config` (`LLVM_ROOT`, `BINARYEN_ROOT`, `NODE_JS` = Node 24), and `apt install libsimde-dev`.
+`/opt/emsdk/em_config` (`LLVM_ROOT`, `BINARYEN_ROOT`, `NODE_JS` = Node 24), and `apt install libsimde-dev`. The browser
+test uses Node's playwright with its Chromium.

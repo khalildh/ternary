@@ -14,7 +14,7 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `rt_tensor_gpu.c` (`tgpu_*`: the GPU kernels on tensors), `rt_train.c`, `rt_int.c` (decode forward),
   `rt_int_step.c` / `rt_int_params.c` (trainer support), `rt_dp.c` (model and training kernels), `rt_x86.c` + `x86.py`
   (the x86-64 target: the compilers' ARM64 assembly translated, `docs/linux.md`), `rt_wasm.c` + `wasm.py` (WebAssembly,
-  wasm64 via Emscripten: the runtime builds and runs; the translator is next, `docs/wasm.md`); Python
+  wasm64 via Emscripten: the ARM64 assembly translated to C, `python -m tern.wasm prog.tern --run`, `docs/wasm.md`); Python
   counterparts `stdlib.py`, `tasks.py`, `parallel.py`,
   `msl.py`, `ffi.py`, `modules.py` (imports), `datatypes.py` (user types), `maps.py`, `numbers.py`, `tvec.py`, `tensors.py`,
   `tensor.py` + `tensor_types.py` + `rt_tensor.c` (`tensor[dtype, rank]`),
@@ -111,7 +111,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `crowd/` — crowd training: volunteers train over HTTP; coordinator `crowd/server.py` (status page), worker
   `examples/crowd_worker.tern`, model / merge / replay `examples/crowd_net.tern` + `crowd_tool.tern`, simulation
   `examples/crowd_sim.tern`; checkpoints by torrent (`crowd/torrent.py`, `crowd/torrent_fetch.sh`, WebTorrent on the
-  status page), merging by groups (`crowd_tool sums / addsums / finish`) (`docs/crowd_training.md`).
+  status page), merging by groups (`crowd_tool sums / addsums / finish`), training in the browser (`/train`:
+  `crowd/static/train.html`, the tool compiled to WebAssembly) (`docs/crowd_training.md`).
   `ecoc/` — ternary Golay codewords as error-correcting output codes on MNIST (`docs/golay_ecoc.md`).
   `wire_patch/` — a compiled, checked patch (an adder) inside the integer model (`docs/wire_patch.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).

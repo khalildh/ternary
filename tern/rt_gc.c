@@ -78,7 +78,7 @@ void rt_error(const char *msg);
 // touched cost RAM). No page-locked arena (no GPU).
 #define HEAP_RESERVE ((size_t)RT_WASM_HEAP_MB << 20)
 #ifndef RT_WASM_HEAP_MB
-#define RT_WASM_HEAP_MB 1024  // (-DRT_WASM_HEAP_MB=... when building the runtime)
+#define RT_WASM_HEAP_MB 512  // (-DRT_WASM_HEAP_MB=... when building the runtime)
 #endif
 #define PIN_RESERVE ((size_t)0)
 #else

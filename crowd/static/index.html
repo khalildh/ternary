@@ -82,6 +82,8 @@ a { color: var(--accent); }
 
   <h2>Join</h2>
   <div class="card">
+    <p style="margin:0 0 10px"><a href="/train"><strong>Train in your browser</strong></a>: nothing to install, the same
+      program compiled to WebAssembly (needs a current Chrome or Firefox).</p>
     <p style="margin:0 0 6px">From a checkout of the repository, with MNIST exported (<code>evo/int_es.py export</code>):</p>
     <pre>uv run python -m tern.compiler examples/crowd_worker.tern -o build/crowd_worker
 build/crowd_worker <span id="origin">http://HOST:8765</span> YOUR_NAME</pre>
