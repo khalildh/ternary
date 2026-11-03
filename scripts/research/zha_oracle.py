@@ -2,7 +2,8 @@
 arXiv 2610.42112) to the integer hybrid: how sparse are the global heads' attentions, and what does attending only to
 an oracle top-p set of key chunks cost? No router is trained here; the selection uses the true attention.
 
-Per window (the first T + 1 tokens of a held-out document of > T tokens, data/next-small/valid_<src>.bin):
+Per window (the first T + 1 tokens of a held-out document of > T tokens, data/next-pile/valid_<src>.bin, else
+next-small's):
 
 1. dense: the checkpoint's exact forward (ctx256k.LongModel: Trainer.forward's integers, the window.npy layout, its
    two-trit q, its YaRN tables), loss per position. On every global head, at sampled query rows (every STRIDE-th),
@@ -163,7 +164,9 @@ class ZModel(CX.LongModel):
 
 def windows(T, n, src):
     from ternary.paths import DATA
-    a, st, L = LW.docs_of(DATA / f"hf/next-small/valid_{src}.bin", T)
+    path = next((p for p in (DATA / f"next-pile/valid_{src}.bin", DATA / f"next-small/valid_{src}.bin",
+                             DATA / f"hf/next-small/valid_{src}.bin") if p.exists()))
+    a, st, L = LW.docs_of(path, T)
     order = np.random.default_rng(0).permutation(len(st))[:n]
     return [(int(st[o]), a[st[o]:st[o] + T + 1].astype(I64)) for o in order]
 
