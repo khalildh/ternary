@@ -102,14 +102,14 @@ def apply_delta(data, old_dir, out_dir):
         if kind == "same":
             J.link_or_copy(Path(old_dir) / name, out_dir / name)
         elif kind == "raw":
-            (out_dir / name).write_bytes(body)
+            J.write_new(out_dir / name, body)
         elif kind[0] == "d":
             ob = (Path(old_dir) / name).read_bytes()
             h, ob_body, dt = _npy_split(ob)
             if dt.itemsize * 8 != int(kind[1:]) or len(body) != len(ob_body):
                 raise ValueError(f"{name}: a delta of another type or size")
             v = (np.frombuffer(ob_body, dt).astype(np.int64) + np.frombuffer(body, dt).astype(np.int64)).astype(dt)
-            (out_dir / name).write_bytes(h + v.tobytes())
+            J.write_new(out_dir / name, h + v.tobytes())
         else:
             raise ValueError(f"{name}: unknown kind {kind}")
         names.append(name)
@@ -132,10 +132,12 @@ class LLMCoordinator:
         self.workers, self.history, self.events = {}, [], []
         self.round, self.merging, self.done = 0, False, False
         self.t_start = time.time()
-        self.base = J.complete_state(a.base, self.dir / "base")        # the checkpoint, self-contained
+        # the checkpoint, self-contained, as copies (nothing here can write into the original); round 0's state links
+        # to these copies
+        self.base = J.complete_state(a.base, self.dir / "base", copy=True)
         if a.mode == "full":
             self.names = J.state_files(a.base)                          # what a result holds: the step dir's files
-            J.complete_state(a.base, self.state(0))
+            J.complete_state(self.base, self.state(0))
         else:
             self.names = None
             J.run([self.trainer, "lora_init", self.base, self.state(0), f"lora={a.lora}", f"lora_sites={a.lora_sites}",
@@ -282,7 +284,8 @@ class LLMCoordinator:
             if name in j["results"]:
                 return "rejected: already submitted"
             t_assigned = j["assigned"][name]
-            path = self.dir / "results" / f"{jid}_{len(j['results'])}"
+            self.uploads = getattr(self, "uploads", 0) + 1
+            path = self.dir / "results" / f"{jid}_{self.uploads}"
             round_dir = self.state(self.round)
         reason, h = None, None
         try:

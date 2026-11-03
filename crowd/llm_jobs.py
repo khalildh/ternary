@@ -51,20 +51,24 @@ def state_files(d):
                   if p.is_file() and (p.name not in RUN_FILES or p.name == "groups.npy") and not p.name.startswith("."))
 
 
-def complete_state(step_dir, out):
-    """A self-contained state dir: step_dir's files (hard links, else copies) and its run's RUN_FILES."""
+def complete_state(step_dir, out, copy=False):
+    """A self-contained state dir: step_dir's files and its run's RUN_FILES, as hard links (read only: nothing may
+    write into them, or the original changes too) or with copy=True as copies."""
     step_dir, out = Path(step_dir), Path(out)
     out.mkdir(parents=True, exist_ok=True)
+    put = shutil.copyfile if copy else link_or_copy
     for p in step_dir.iterdir():
         if p.is_file():
-            link_or_copy(p, out / p.name)
+            put(p, out / p.name)
     for f in RUN_FILES:
         if not (out / f).exists() and (step_dir.parent / f).exists():
-            link_or_copy(step_dir.parent / f, out / f)
+            put(step_dir.parent / f, out / f)
     return out
 
 
 def link_or_copy(src, dst):
+    """dst as a hard link to src (else a copy). Write a linked name only through write_new()."""
+    dst = Path(dst)
     if dst.exists():
         dst.unlink()
     try:
@@ -73,13 +77,21 @@ def link_or_copy(src, dst):
         shutil.copyfile(src, dst)
 
 
+def write_new(path, data):
+    """data as a new file at path (a new inode: a hard link that was there keeps its contents)."""
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
 def job_args(state, data, steps, seq, seed, opts=DEFAULT_OPTS, lora_from=None, eval_tokens=None):
     """The trainer's arguments after `train RUN` for a job: S steps of batch 1 over the job's windows, in order."""
     a = [f"from={state}", "from_opt=1", f"data={data}", f"starts={data}/starts.npy", "batch=1", f"seq={seq}",
          f"tokens={steps * seq}", "sched=wsd", "warmup_tokens=0", f"ckpt_every={steps}",
          f"eval_tokens={eval_tokens or seq}", "resume_dir=0", f"seed={seed}"] + opts.split()
-    if lora_from:
-        a = [x for x in a if x != "from_opt=1"] + [f"lora_from={lora_from}", "save_base=0"]
+    if lora_from:      # (the base frozen, with a fresh optimizer: no trit E update either)
+        a = [x for x in a if x != "from_opt=1" and not x.startswith("etrit=")] + [f"lora_from={lora_from}", "save_base=0"]
     return a
 
 
@@ -159,7 +171,7 @@ def unbundle(data, d):
         size = int(size)
         if j + 1 + size > len(data):
             raise ValueError("a truncated bundle")
-        (d / name).write_bytes(data[j + 1:j + 1 + size])
+        write_new(d / name, data[j + 1:j + 1 + size])
         names.append(name)
         i = j + 1 + size
     return names
