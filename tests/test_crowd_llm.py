@@ -235,8 +235,11 @@ def coordinator(tiny, tmp_path, *extra):
     return co, httpd, f"http://127.0.0.1:{port}"
 
 
-def node_worker(url, name, tiny, tmp_path, jobs=None):
-    cmd = [node(), str(ROOT / "crowd/llm_node_worker.js"), url, name, str(tiny["tr"]), str(tmp_path / f"w_{name}")]
+def node_worker(url, name, tiny, tmp_path, jobs=None, wasm=False):
+    """A Node worker running the native trainer, or with wasm=True the WebAssembly one when TERN_CROWD_LLM_WASM
+    names it."""
+    tr = os.environ.get("TERN_CROWD_LLM_WASM") if wasm else None
+    cmd = [node(), str(ROOT / "crowd/llm_node_worker.js"), url, name, tr or str(tiny["tr"]), str(tmp_path / f"w_{name}")]
     if jobs:
         cmd += ["--jobs", str(jobs)]
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=ENV)
@@ -266,8 +269,8 @@ def wait_done(co, procs, timeout=600):
 
 
 def test_end_to_end_full(tiny, tmp_path):
-    """Two rounds of full-weight training over HTTP with two Node workers (native trainer: this tests the protocol
-    and llm_core.js), every result verified by replay; a lazy worker is rejected and banned."""
+    """Two rounds of full-weight training over HTTP with two Node workers (the native trainer, and the WebAssembly one
+    with TERN_CROWD_LLM_WASM), every result verified by replay; a lazy worker is rejected and banned."""
     if node() is None:
         pytest.skip("no Node")
     co, httpd, url = coordinator(tiny, tmp_path, "--rounds", "2", "--verify", "1")
@@ -275,7 +278,7 @@ def test_end_to_end_full(tiny, tmp_path):
         assert lazy_upload(url, co, "lazy").startswith("rejected: replay mismatch")
         assert co.workers["lazy"]["banned"]
         assert urllib.request.urlopen(f"{url}/api/llm/job?worker=lazy").read().decode().startswith("done")
-        outs = wait_done(co, [node_worker(url, "alice", tiny, tmp_path), node_worker(url, "bob", tiny, tmp_path)])
+        outs = wait_done(co, [node_worker(url, "alice", tiny, tmp_path), node_worker(url, "bob", tiny, tmp_path, wasm=True)])
         assert co.done, outs
         st = json.loads(urllib.request.urlopen(f"{url}/api/llm/status").read())
         assert [h["round"] for h in st["history"]] == [0, 1, 2]
@@ -294,7 +297,7 @@ def test_end_to_end_lora(tiny, tmp_path):
         pytest.skip("no Node")
     co, httpd, url = coordinator(tiny, tmp_path, "--rounds", "1", "--mode", "lora", "--lora", "4", "--verify", "1")
     try:
-        outs = wait_done(co, [node_worker(url, "carol", tiny, tmp_path)])
+        outs = wait_done(co, [node_worker(url, "carol", tiny, tmp_path, wasm=True)])
         assert co.done, outs
         assert "downloading the base" in outs[0]
         assert len(co.history) == 2 and co.workers["carol"]["verified"] == 2
