@@ -1,0 +1,126 @@
+"""Serve the WebGPU training check (docs/wasm.md "Training on WebGPU"): a page that runs a crowd job of the integer
+hybrid trainer (examples/hybrid_int_train.tern's web build) on the browser's GPU and compares the trained checkpoint
+with a native run's, file by file (SHA-256).
+
+    uv run python scripts/webgpu_train/serve.py --build DIR --state runs/next6-l8/step_03973 --job JOBDIR \\
+        [--steps 16] [--ref NATIVE_RUN/step_00016] [--port 8790] [--host 127.0.0.1]
+
+then open http://HOST:PORT/ in Chrome (another machine: see docs/wasm.md, the page needs a secure context). DIR holds
+the web build hybrid_int_train.{js,wasm} (python -m tern.wasm examples/hybrid_int_train.tern --web, TERN_WASM_OPT=-O1,
+TERN_WASM_HEAP_MB=12288); the kernels' WGSL is generated here from this checkout's tern/gpuk_wgsl.py and given to the
+page, so a build of an earlier checkout still runs today's kernels. JOBDIR is a job's data dir (crowd_llm_tool
+jobdata). --ref: the native run's checkpoint to compare with (hashed here).
+
+Python because tern can't listen on a socket.
+"""
+
+import argparse
+import hashlib
+import json
+import sys
+import threading
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+RUN_FILES = ["cfg.npy", "rope.npy", "qlevels.npy", "window.npy", "diffusion.npy", "ropeint.npy", "rope_glob.npy",
+             "codegate.npy", "groups.npy"]
+
+
+def wgsl():
+    """the WGSL of the trainer's gpu kernels (what tern/wasm.py embeds in a build of this checkout)"""
+    sys.path.insert(0, str(ROOT))
+    from tern import compiler, gpuk_wgsl
+    got = {}
+
+    def hook(prog):
+        got["src"] = gpuk_wgsl.source(prog, prefix="tk_")
+        return got["src"]
+
+    saved = compiler.GPU_SOURCE
+    compiler.GPU_SOURCE = hook
+    try:
+        src = ROOT / "examples" / "hybrid_int_train.tern"
+        compiler.compile_source(src.read_text(), path=src)
+    finally:
+        compiler.GPU_SOURCE = saved
+    return got["src"]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--build", required=True)
+    ap.add_argument("--state", required=True)
+    ap.add_argument("--job", required=True)
+    ap.add_argument("--steps", type=int, default=16)
+    ap.add_argument("--ref", default="")
+    ap.add_argument("--port", type=int, default=8790)
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--resident", type=int, default=1, help="TERN_GPU_RESIDENT (1: device copies kept across steps)")
+    a = ap.parse_args()
+    build, state, job = Path(a.build), Path(a.state), Path(a.job)
+    js = next(build.glob("*.js"))   # (the build's script, and its .wasm under the name the script asks for)
+    routes = {"/": Path(__file__).parent / "index.html", "/hit.js": js, "/" + js.stem + ".wasm": js.with_suffix(".wasm")}
+    files = []
+    for p in sorted(state.iterdir()):
+        if p.is_file():
+            routes[f"/state/{p.name}"] = p
+            files.append([f"/state/{p.name}", f"state/{p.name}"])
+    for f in RUN_FILES:  # (a run's files beside its step dirs: into the state dir, which the trainer reads first)
+        if not (state / f).exists() and (state.parent / f).exists():
+            routes[f"/state/{f}"] = state.parent / f
+            files.append([f"/state/{f}", f"state/{f}"])
+    for p in sorted(job.iterdir()):
+        if p.is_file():
+            routes[f"/job/{p.name}"] = p
+            files.append([f"/job/{p.name}", f"job/{p.name}"])
+    s = a.steps
+    args = ["train", "/run", "from=/state", "from_opt=1", "data=/job", "starts=/job/starts.npy", "batch=1", "seq=256",
+            f"tokens={s * 256}", "sched=wsd", "warmup_tokens=0", f"ckpt_every={s}", "eval_tokens=256",
+            "resume_dir=0", "seed=1", "etrit=1", "mixed=4", "dlen=128", "dblock=16", "mask_id=8", "lr=26843"]
+    ref = {}
+    if a.ref:
+        ref = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(Path(a.ref).iterdir()) if p.is_file()}
+    env = {"TERN_DEVICE": "gpu", "TERN_THREADS": "2"}
+    if a.resident:
+        env["TERN_GPU_RESIDENT"] = "1"
+    manifest = json.dumps({"files": files, "args": args, "env": env, "out": f"/run/step_{s:05d}", "ref": ref,
+                           "steps": s}).encode()
+    print("generating the kernels' WGSL ...", flush=True)
+    kernels = wgsl().encode()
+
+    class H(SimpleHTTPRequestHandler):
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/manifest.json":
+                body, ctype = manifest, "application/json"
+            elif path == "/hit.wgsl":
+                body, ctype = kernels, "text/plain"
+            elif path in routes:
+                body = routes[path].read_bytes()
+                ctype = {".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm"}.get(
+                    routes[path].suffix, "application/octet-stream")
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cross-Origin-Opener-Policy", "same-origin")  # (cross-origin isolated: the threads)
+            self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *x):
+            pass
+
+    httpd = ThreadingHTTPServer((a.host, a.port), partial(H))
+    print(f"serving http://{a.host}:{a.port}/ ({len(files)} files, {s} steps, reference: {len(ref)} files)", flush=True)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    t.join()
+
+
+if __name__ == "__main__":
+    main()
