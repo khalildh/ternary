@@ -16,7 +16,8 @@ Protocol (all bodies text/plain):
   GET  /api/status              -> JSON; GET / -> the status page
   GET  /train                   -> the page that trains in the browser (crowd/static/train.html, train_worker.js):
                                    examples/crowd_tool.tern compiled to WebAssembly (/web/crowd_tool.{js,wasm},
-                                   docs/wasm.md), the training data from /data/{xtr,ytr}.npy
+                                   docs/wasm.md; /web32/: the 32-bit build, for Safari and iPhones), the training
+                                   data from /data/{xtr,ytr}.npy
 
 Trust: training is exact, so a job's result is a pure function of (checkpoint, job). A result is verified when the
 server replays the job itself and gets the same SHA-256 (always for a worker's first `--probation` results and when
@@ -82,6 +83,7 @@ class Coordinator:
         (self.dir / "results").mkdir(parents=True, exist_ok=True)
         self.tool = Tool(a.data, a.interp)
         self.web = None  # the WebAssembly build of crowd_tool for browsers, when the toolchain is here
+        self.web32 = None  # and its 32-bit build (Safari, iPhones: no 64-bit WebAssembly memory)
         if a.browser:
             from tern import wasm
             why = wasm.available()
@@ -92,6 +94,13 @@ class Coordinator:
                 webdir.mkdir(parents=True, exist_ok=True)
                 wasm.build(TOOL_SRC.read_text(), webdir / "crowd_tool.js", path=TOOL_SRC, env="web")
                 self.web = webdir
+                web32 = self.dir / "web32"
+                web32.mkdir(parents=True, exist_ok=True)
+                try:
+                    wasm.build(TOOL_SRC.read_text(), web32 / "crowd_tool.js", path=TOOL_SRC, env="web", bits=32)
+                    self.web32 = web32
+                except (subprocess.CalledProcessError, OSError) as e:  # (the 64-bit browsers still work)
+                    print(f"no 32-bit build for Safari / iPhones: {e}", flush=True)
         self.lock = threading.Lock()
         self.rng = random.Random(a.seed)
         self.workers = {}          # name -> {jobs, verified, rejected, strikes, banned, seconds, last}
@@ -314,7 +323,7 @@ class Coordinator:
 
 
 STATIC = Path(__file__).parent / "static"
-ISOLATED = {"/train", "/static/train_worker.js"}  # (and /web/*): cross-origin isolated, for WebAssembly threads
+ISOLATED = {"/train", "/static/train_worker.js"}  # (and /web/*, /web32/*): cross-origin isolated, for WebAssembly threads
 
 
 def make_handler(co):
@@ -327,7 +336,7 @@ def make_handler(co):
         def isolate(self):
             """The training page and what it loads are cross-origin isolated: WebAssembly threads need
             SharedArrayBuffer (docs/wasm.md)."""
-            if urlparse(self.path).path in ISOLATED or self.path.startswith("/web/"):
+            if urlparse(self.path).path in ISOLATED or self.path.startswith(("/web/", "/web32/")):
                 self.send_header("Cross-Origin-Opener-Policy", "same-origin")
                 self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
                 self.send_header("Cross-Origin-Resource-Policy", "same-origin")
@@ -413,8 +422,9 @@ def make_handler(co):
                 return self.send(200, (STATIC / "train.html").read_text(), "text/html; charset=utf-8")
             if u.path == "/static/train_worker.js":
                 return self.send(200, (STATIC / "train_worker.js").read_text(), "text/javascript; charset=utf-8")
-            if u.path in ("/web/crowd_tool.js", "/web/crowd_tool.wasm") and co.web is not None:
-                f = co.web / u.path.split("/")[-1]
+            web = {"/web/": co.web, "/web32/": co.web32}.get(u.path[:u.path.rfind("/") + 1])
+            if web is not None and u.path.split("/")[-1] in ("crowd_tool.js", "crowd_tool.wasm"):
+                f = web / u.path.split("/")[-1]
                 ctype = "application/wasm" if f.suffix == ".wasm" else "text/javascript; charset=utf-8"
                 return self.send_file(f.read_bytes(), ctype, head)
             if u.path in ("/data/xtr.npy", "/data/ytr.npy"):

@@ -260,10 +260,12 @@ def _node_playwright():
 
 
 @needs_compiled
-def test_browser_worker(tmp_path, data, monkeypatch):
+@pytest.mark.parametrize("bits", [64, 32])
+def test_browser_worker(bits, tmp_path, data, monkeypatch):
     """The coordinator's /train page in headless Chromium: the page trains every job with examples/crowd_tool.tern
     compiled to WebAssembly (docs/wasm.md), its big matmuls on WebGPU (SwiftShader here, when Chromium has it), and
-    its first results (probation) are verified by native replay, so the browser's bytes are the native tool's."""
+    its first results (probation) are verified by native replay, so the browser's bytes are the native tool's.
+    bits=32: the page forced onto the 32-bit build (?wasm32=1: what Safari and iPhones get), CPU only."""
     from tests.test_wasm import CHROMIUM_WEBGPU
     from crowd import server
     from tern import wasm
@@ -286,7 +288,7 @@ def test_browser_worker(tmp_path, data, monkeypatch):
 const {{ chromium }} = require('playwright');
 (async () => {{
   const b = await chromium.launch({{args: {json.dumps(CHROMIUM_WEBGPU)}}}); const p = await b.newPage();
-  await p.goto('http://127.0.0.1:{port}/train?gpu_min=0');  // (every int8 / trit product on the GPU, when there is one)
+  await p.goto('http://127.0.0.1:{port}/train?gpu_min=0{"&wasm32=1" if bits == 32 else ""}');  // (every int8 / trit product on the GPU, when there is one)
   await p.fill('#name', 'tab'); await p.click('#start');
   for (let i = 0; i < 240; i++) {{
     await p.waitForTimeout(500);
@@ -302,6 +304,8 @@ const {{ chromium }} = require('playwright');
         assert "training is finished" in r.stdout, r.stdout + r.stderr
         device = r.stdout.strip().splitlines()[-1]
         assert device.startswith("GPU") or device.startswith("CPU only"), device
+        if bits == 32:
+            assert "32-bit build" in device, device
         st = json.loads(get(f"http://127.0.0.1:{port}/api/status"))
         assert st["done"] and st["round"] == 2
         w = st["workers"]["tab"]

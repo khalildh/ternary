@@ -39,6 +39,63 @@ LINK_FLAGS = ["-sMEMORY64=1", "-pthread", "-sPTHREAD_POOL_SIZE=8", "-sDEFAULT_PT
               "-sJSPI=1", "--pre-js", str(HERE / "wasm_pre.js"), "--pre-js", str(HERE / "wasm_webgpu.js"), "-lm"]
 # (JSPI: the runtime waits for WebGPU's promises, tern/wasm_webgpu.js; Chrome 137+, Node 24)
 
+# The 32-bit build (bits=32), for browsers without 64-bit WebAssembly memory (Safari, so every iPhone browser): the
+# same wasm64 code, lowered to wasm32 by Binaryen (Emscripten's MEMORY64=2), so C's pointers and every layout the
+# compiled code relies on stay 64-bit; memory is capped (MAX_MB32: iPhones limit a page's memory). It has no JSPI
+# (Safari has none), so the GPU is off (TERN_WASM_NO_JSPI: matmuls on the CPU, gpu kernel launches fail), and SIMD only
+# if this Binaryen can lower its loads (simd_lowers()).
+MAX_MB32 = 1024
+
+
+def compile_flags(bits=64):
+    if bits == 64:
+        return list(CFLAGS)
+    return ([f.replace("-sMEMORY64=1", "-sMEMORY64=2") for f in CFLAGS if f != "-msimd128" or simd_lowers()]
+            + ["-DTERN_WASM_NO_JSPI"])
+
+
+def link_flags(bits=64):
+    if bits == 64:
+        return list(LINK_FLAGS)
+    return [f.replace("-sMEMORY64=1", "-sMEMORY64=2").replace("-sMAXIMUM_MEMORY=16GB", f"-sMAXIMUM_MEMORY={MAX_MB32}MB")
+            for f in LINK_FLAGS if f != "-sJSPI=1"]
+
+
+_SIMD_PROBE = r"""
+#include <stdint.h>
+#include <wasm_simd128.h>
+// the loads and stores whose wasm64 forms Binaryen 125's lowering rejects, on pointers the compiler can't see through
+__attribute__((noinline)) void probe(const int32_t *p, int16_t *q) {
+    v128_t v = wasm_v128_load32_splat(p);
+    v = wasm_v128_load32_lane(p + 1, v, 1);
+    v = wasm_i32x4_add(v, wasm_v128_load64_zero(p + 2));
+    wasm_v128_store16_lane(q, v, 2);
+}
+int main(int argc, char **argv) {
+    int32_t x[4] = {argc, 2, 3, 4};
+    int16_t y[2] = {0, 0};
+    probe(x + (argc & 1), y);
+    return y[0] == 0;
+}
+"""
+
+
+def simd_lowers():
+    """Whether this Emscripten's Binaryen lowers wasm64 SIMD loads (load_splat, load_lane) to wasm32 (Binaryen 125's
+    --memory64-lowering doesn't): probed once per emcc, the answer cached."""
+    key = hashlib.sha256((_emcc_version() + _SIMD_PROBE).encode()).hexdigest()[:16]
+    mark = CACHE / f"simd-lowers-{key}"
+    if not mark.exists():
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            c = Path(d) / "probe.c"
+            c.write_text(_SIMD_PROBE)
+            r = subprocess.run([EMCC, "-sMEMORY64=2", "-msimd128", "-O2", str(c), "-o", str(Path(d) / "probe.js")],
+                               capture_output=True, text=True, env=_env(), check=False)
+        CACHE.mkdir(parents=True, exist_ok=True)
+        mark.write_text("1" if r.returncode == 0 else "0")
+    return mark.read_text() == "1"
+
 
 def node():
     """A Node.js that runs wasm64 (24 or later), or None."""
@@ -94,11 +151,12 @@ def _emcc_version():
     return subprocess.run([EMCC, "--version"], capture_output=True, text=True, env=_env()).stdout.split("\n")[0]
 
 
-def runtime_objects():
-    """The runtime's objects for wasm64, cached by a hash of each source (with its includes), the flags and emcc."""
+def runtime_objects(bits=64):
+    """The runtime's objects for wasm64 (bits=32: for the 32-bit build), cached by a hash of each source (with its
+    includes), the flags and emcc."""
     from .compiler import local_includes
 
-    flags = CFLAGS + ["-isystem", simde_include()]
+    flags = compile_flags(bits) + ["-isystem", simde_include()]
     ver = _emcc_version()
     out = []
     for name in RUNTIME:
@@ -133,17 +191,17 @@ ENV_FLAGS = {"node": ["-sENVIRONMENT=node", "-sNODERAWFS=1"], "web": ["-sENVIRON
                                                                       "wasmMemory"]}
 
 
-def link(sources, out, extra=(), env="node", cflags=()):
-    """C sources (or objects) linked with the runtime into out (.js + .wasm)."""
+def link(sources, out, extra=(), env="node", cflags=(), bits=64):
+    """C sources (or objects) linked with the runtime into out (.js + .wasm); bits=32: the 32-bit build."""
     objs = []
     for s in map(Path, sources):
         if s.suffix == ".c":
             o = Path(out).with_name(s.stem + ".wasm.o")
-            emcc(*CFLAGS, *cflags, "-isystem", simde_include(), "-c", "-o", o, s)
+            emcc(*compile_flags(bits), *cflags, "-isystem", simde_include(), "-c", "-o", o, s)
             objs.append(o)
         else:
             objs.append(s)
-    emcc(*objs, *runtime_objects(), *LINK_FLAGS, *ENV_FLAGS[env], *extra, "-o", out)
+    emcc(*objs, *runtime_objects(bits), *link_flags(bits), *ENV_FLAGS[env], *extra, "-o", out)
     return Path(out)
 
 
@@ -1230,9 +1288,9 @@ def to_c(asm, funcs=None, data_syms=None):
     return ToC(asm, funcs, data_syms).run()
 
 
-def build(src, out, path=None, keep_c=False, env="node"):
+def build(src, out, path=None, keep_c=False, env="node", bits=64):
     """A tern program compiled (compiler.py's assembly), translated to C, and linked with the runtime into out
-    (out.js + out.wasm) for env ("node" or "web": ENV_FLAGS). Returns out."""
+    (out.js + out.wasm) for env ("node" or "web": ENV_FLAGS); bits=32: the 32-bit build (no GPU). Returns out."""
     from . import compiler, gpuk_wgsl
     saved = compiler.GPU_SOURCE
     compiler.GPU_SOURCE = lambda prog: gpuk_wgsl.source(prog, prefix="tk_")  # (gpu kernels: WGSL for WebGPU)
@@ -1245,7 +1303,7 @@ def build(src, out, path=None, keep_c=False, env="node"):
     out = Path(out)
     c = out.with_suffix(".tern.c")
     c.write_text(to_c(asm))
-    link([c], out, env=env, cflags=["-Wno-unused-label", "-Wno-parentheses-equality"])
+    link([c], out, env=env, cflags=["-Wno-unused-label", "-Wno-parentheses-equality"], bits=bits)
     if not keep_c:
         c.unlink()
     return out
@@ -1260,6 +1318,7 @@ def main(argv=None):
     ap.add_argument("--run", action="store_true", help="run it under Node after building")
     ap.add_argument("--keep-c", action="store_true", help="keep the translated C (out.tern.c)")
     ap.add_argument("--web", action="store_true", help="for a browser page (in-memory files, TernProgram()) instead of Node")
+    ap.add_argument("--wasm32", action="store_true", help="the 32-bit build (Safari, iPhones: no GPU; docs/wasm.md)")
     ap.add_argument("args", nargs="*")
     a = ap.parse_args(argv)
     why = available()
@@ -1267,7 +1326,7 @@ def main(argv=None):
         sys.exit(f"wasm: {why}")
     p = Path(a.file)
     out = Path(a.output) if a.output else p.with_suffix(".js")
-    build(p.read_text(), out, path=p, keep_c=a.keep_c, env="web" if a.web else "node")
+    build(p.read_text(), out, path=p, keep_c=a.keep_c, env="web" if a.web else "node", bits=32 if a.wasm32 else 64)
     if a.run:
         code, so, se = run(out, *a.args)
         sys.stdout.write(so)

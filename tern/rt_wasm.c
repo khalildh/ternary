@@ -126,11 +126,22 @@ typedef struct {
     int64_t a_n, b_n, M, N, K, sam, sak, sbk, sbn, nb, bshape[4], bsa[4], bsb[4];
 } mm_job;  // tern/rt_tensor.c rt_tensor_mm_job
 
+#ifdef TERN_WASM_NO_JSPI
+// the 32-bit build (tern/wasm.py bits=32: Safari has no JSPI, so WebAssembly can't wait for the GPU): no GPU, the
+// matmuls stay on the CPU and a gpu kernel's launch fails
+static int wgpu_ready_js(void) { return 0; }
+static int wgpu_mm_js(const void *A, const void *B, int64_t batches, int64_t M, int64_t N, int64_t K4, int64_t la,
+                      int64_t lb, void *C) {
+    (void)A, (void)B, (void)batches, (void)M, (void)N, (void)K4, (void)la, (void)lb, (void)C;
+    return 0;
+}
+#else
 EM_JS(int, wgpu_ready_js, (void), { return Module["ternGPU"] && Module["ternGPU"].device ? 1 : 0; });
 EM_ASYNC_JS(int, wgpu_mm_js, (const void *A, const void *B, int64_t batches, int64_t M, int64_t N, int64_t K4,
                               int64_t la, int64_t lb, void *C), {
     return await Module["ternGPU"].mm(A, B, batches, M, N, K4, la, lb, C);
 });
+#endif
 
 // a product of `work` multiply-adds goes to the GPU: a page turned it on (Module.ternGPU.init) and it is big enough
 // (TERN_WEBGPU_MIN, default 2^22: below it the copies cost more than the CPU's kernels)
@@ -234,11 +245,21 @@ typedef struct {
 
 static int gk_esize(int64_t d) { return d == 0 || d == 1 ? 1 : d == 2 ? 2 : d == 4 || d == 6 ? 8 : 4; }
 
+#ifdef TERN_WASM_NO_JSPI
+static int wgpu_launch_js(const char *src, const char *name, int64_t nb, const int64_t *ptrs, const int64_t *sizes,
+                          const int64_t *written, const uint32_t *words, int64_t nwords, const int64_t *g, char *err,
+                          int64_t errlen) {
+    (void)src, (void)name, (void)nb, (void)ptrs, (void)sizes, (void)written, (void)words, (void)nwords, (void)g;
+    snprintf(err, (size_t)errlen, "no GPU in the 32-bit WebAssembly build (it has no JSPI to wait for WebGPU)");
+    return 2;
+}
+#else
 EM_ASYNC_JS(int, wgpu_launch_js, (const char *src, const char *name, int64_t nb, const int64_t *ptrs, const int64_t *sizes,
                                   const int64_t *written, const uint32_t *words, int64_t nwords, const int64_t *g,
                                   char *err, int64_t errlen), {
     return await Module["ternGPU"].launch(src, name, nb, ptrs, sizes, written, words, nwords, g, err, errlen);
 });
+#endif
 
 void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const int64_t *argv, int64_t groups,
                     int64_t groups_list) {
