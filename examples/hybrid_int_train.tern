@@ -556,7 +556,7 @@ fn load_w8(path, rows) -> tensor[int8, 2] {
     let cols = fdiv(fdiv(n - hl, 2), max(rows, 1))
     if rows == 0 | 2 * rows * cols != n - hl { panic(format("{}: not an int16 matrix of {} rows", path, rows)) }
     let W = zeros("int8", [rows, cols])
-    let step = max(1, fdiv(1048576, cols))
+    let step = max(1, fdiv(131072, cols))
     let r0 = 0
     while r0 < rows {
         let r1 = min(rows, r0 + step)
@@ -573,8 +573,9 @@ fn w8_rows(path, hl, W: tensor[int8, 2], r0, r1) {
     let v = b[0] + b[1] * 256
     assign(W[r0..r1], reshape(cast(rshr(where(ge(v, 32768), v - 65536, v), 8), "int8"), [r1 - r0, cols]))
 }
-# (the copies go by chunks of 4 MB on the CPU path: no tensor of E's size in memory at a checkpoint)
-let COPY_CHUNK = 4194304
+# (the copies go by chunks of 256 KB on the CPU path: no tensor of E's size in memory at a checkpoint, and no object
+# so large that a fragmented heap has no room for it: a chunk is 2 MB of ints)
+let COPY_CHUNK = 262144
 fn copy_file(src, dst) {
     if GPU {                                          # (by chunks the bytes are ints, 8 per byte: on the GPU path's large
         save_tensor(dst, load_tensor(src, "int16", 2))   # heap that garbage only adds pages)

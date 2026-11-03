@@ -94,7 +94,7 @@ On the CPU path W is read from the master's .npy by chunks of rows, so the maste
 `eval` loads every state this way (forward only).
 
 The checkpoints still hold the base's files, the same bytes as before: a checkpoint copies each base matrix's master
-and momentum files from the state it was loaded from (then from the last checkpoint written), by 4 MB chunks on the
+and momentum files from the state it was loaded from (then from the last checkpoint written), by 256 KB chunks on the
 CPU path; with `from=` and a fresh optimizer the momentum written is zeros, as it was. The row scales and rule state
 are written from memory as before. The projector's gradient (DI > 0) is computed only when it trains.
 
