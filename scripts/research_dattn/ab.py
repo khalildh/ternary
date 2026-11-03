@@ -9,6 +9,7 @@ ap.add_argument("--H", type=int, default=4); ap.add_argument("--F", type=int, de
 ap.add_argument("--B", type=int, default=8); ap.add_argument("--T", type=int, default=128)
 ap.add_argument("--steps", type=int, default=1000); ap.add_argument("--warmup", type=int, default=50)
 ap.add_argument("--eval_every", type=int, default=250); ap.add_argument("--eval_tokens", type=int, default=65536)
+ap.add_argument("--dquant", type=int, default=1)
 ap.add_argument("--seed", type=int, default=1); ap.add_argument("--data_seed", type=int, default=7)
 a = ap.parse_args()
 V = 2048
@@ -25,6 +26,7 @@ par = IH.from_float(cfg, np.concatenate(parts).astype(np.float32))
 tr = IH.Trainer(cfg, par, seed=a.seed, steps=a.steps, warmup=a.warmup, dattn=a.dattn, dmix=a.dmix)
 train = np.fromfile(f"{a.data}/train.bin", np.uint16).astype(np.int64)
 val = np.fromfile(f"{a.data}/val.bin", np.uint16).astype(np.int64)
+tr.dquant = a.dquant
 drng = np.random.default_rng(a.data_seed)
 log = []
 t0 = time.time(); run = []

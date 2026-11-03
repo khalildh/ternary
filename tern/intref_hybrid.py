@@ -2066,7 +2066,7 @@ class Trainer:
                 L["dsrc"] = [(bank[j][0], bank[j][1]) for j in srcs]
                 L["dq"], L["dk"], L["dv"] = qkv[:, :D], qkv[:, D:2 * D], qkv[:, 2 * D:]
                 vm, L["dp"] = depth_mix(L["dq"], L["dk"], L["dv"], L["dsrc"], cfg, self.dmix)
-                v = kv_quant(vm, cfg)
+                v = kv_quant(vm, cfg) if getattr(self, "dquant", 1) else vm   # (dquant=0: unquantized, a diagnostic)
             else:
                 v = kv_quant(qkv[:, 2 * D:], cfg)
             if da:
