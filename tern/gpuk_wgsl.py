@@ -4,8 +4,7 @@
 WGSL has no 64-bit integers, so int64 / uint64 values are vec2<u32> (low word, high word), the bits of the two's
 complement value, and every operation on them is a function of the prelude below: + - * wrap, mulhi, shifts by the
 amount masked to 63, comparisons, quot / rem / floordiv / floormod with the kernels' rules (a zero divisor gives 0,
-MIN / -1 wraps), clz, and the conversions to and from 32-bit integers and float32 (round to nearest even; truncation
-toward zero, as Metal's). 32-bit integers are WGSL's i32 / u32 (which wrap); their divisions go through the same rules.
+MIN / -1 wraps), clz, and the conversions to and from 32-bit integers. 32-bit integers are WGSL's i32 / u32 (which wrap); their divisions go through the same rules.
 
 - Buffers of 64-bit elements are array<vec2<u32>> (the tensor's own bytes); 8- and 16-bit elements (WGSL has no such
   types) are read out of u32 words, and a written narrow buffer is array<atomic<u32>>, its stores an atomicAnd and an
@@ -16,25 +15,18 @@ toward zero, as Metal's). 32-bit integers are WGSL's i32 / u32 (which wrap); the
 - simdgroup reductions, shuffles and votes become subgroup operations (`enable subgroups`). tern's simdgroups have 32
   lanes, so a kernel using them runs only where the device's subgroups have exactly 32 (the launch checks it:
   tern/wasm_webgpu.js), and assumes the hardware's subgroups are 32 consecutive threads.
-- float16 needs no WebGPU feature: a value is an f32 rounded to half precision (f16q, nearest even) after every operation,
-  which is the correctly rounded half result (f32 carries more than 2 x 11 + 2 bits), and a buffer of halves is u32
-  words (unpack2x16float / pack2x16float, stores as narrow ones). Conversions from integers go through float32, as
-  Metal's half(float(x)) does.
-- simdgroup matrices (mat_*) are emulated: each thread holds a whole 8 x 8 matrix (f32) and computes whole products,
-  exact under the matrix exactness rule; a lane's elements (mat_elem, mat_store, mat_row / mat_col) are Metal's, with
-  lane_id = local_index % 32 and simd_id = local_index / 32 (a simdgroup is 32 consecutive threads). Slow, but it
-  needs no subgroups.
+- Integers only. A kernel with a float type (float32, float16) or simdgroup matrices (float accumulators), in itself
+  or in a gpu fn it calls, is left out, and its launch fails with "not available on WebGPU". GPUs' float results
+  depend on the device (rounding, NaNs, signed zeros, fast-math folds), and the integer models need none.
+- 32-bit signed arithmetic is done on u32 bits: + - * shifts wrap, and a constant i32 expression that overflows
+  would be a WGSL compile error.
 - simdgroup_barrier is the workgroup's barrier (WGSL has no subgroup one): stronger, and it needs workgroup-uniform
   control flow, else that kernel's module fails to compile and its launch reports the compiler's message.
-- float32: WGSL's + - * are IEEE-rounded; its / and sqrt are not exact (2.5 ulp; inverseSqrt-derived), so a float kernel
-  may differ from the simulation in the last bits. Integer kernels are exact.
 
 The source is one WGSL module per kernel (with the prelude and the gpu fns it calls), each starting `//#tern-module
 NAME`, then metadata the host reads (tern/wasm_webgpu.js): `// tern-kernel: NAME buffers=B scalars=W simd=0|1
 fails=0|1`, or `// tern-unsupported: NAME: reason` for a kernel left out.
 """
-
-import struct
 
 from . import parser as P
 from .gpuk import (
@@ -187,61 +179,6 @@ fn i64_min(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> { return select(b, a, i64_lt
 fn i64_max(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> { return select(a, b, i64_lt(a, b)); }
 fn u64_min(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> { return select(b, a, u64_lt(a, b)); }
 fn u64_max(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> { return select(a, b, u64_lt(a, b)); }
-// integers -> float32 round to nearest even, by hand: WGSL leaves the rounding of f32(u32) and of quantizeToF16 to
-// the implementation (SwiftShader truncates). float32 -> integers truncate toward zero (as tern/gpuk_msl.py's w_f2u).
-fn u32_to_f32(x: u32) -> f32 {
-  if (x < 16777216u) { return f32(x); }
-  let sh = 8u - countLeadingZeros(x);
-  var m = x >> sh;
-  let r = x & ((1u << sh) - 1u);
-  let half = 1u << (sh - 1u);
-  if (r > half || (r == half && (m & 1u) == 1u)) { m = m + 1u; }
-  return f32(m) * bitcast<f32>((127u + sh) << 23u);
-}
-fn i32_to_f32(x: i32) -> f32 {
-  let f = u32_to_f32(select(u32(x), 0u - u32(x), x < 0i));
-  return select(f, -f, x < 0i);
-}
-// an f32 rounded to float16 (nearest even; overflow to infinity), as an f32
-fn f16q(x: f32) -> f32 {
-  let a = abs(x);
-  if (a != a) { return x; }
-  if (a >= 65520.0) { return bitcast<f32>((bitcast<u32>(x) & 0x80000000u) | 0x7f800000u); }
-  let e = max(i32((bitcast<u32>(a) >> 23u) & 255u) - 127i, -14i) - 10i;
-  let r = round(a * bitcast<f32>(u32(127i - e) << 23u)) * bitcast<f32>(u32(127i + e) << 23u);
-  return select(r, -r, x < 0.0);
-}
-// float compares and min / max with NaNs and signed zeros spelled out (WGSL lets an implementation assume there are
-// no NaNs): min / max are the non-NaN operand, and b of two equal ones (tern/gpuk_sim.py's rule)
-// a product's zero takes the sign of the operands' (an implementation may fold x * 0.0 to +0.0)
-fn f_mul(a: f32, b: f32) -> f32 {
-  let r = a * b;
-  return select(r, bitcast<f32>((bitcast<u32>(a) ^ bitcast<u32>(b)) & 0x80000000u), (bitcast<u32>(r) & 0x7fffffffu) == 0u);
-}
-fn f_nan(x: f32) -> bool { return (bitcast<u32>(x) & 0x7fffffffu) > 0x7f800000u; }
-fn f_lt(a: f32, b: f32) -> bool { return !f_nan(a) && !f_nan(b) && a < b; }
-fn f_le(a: f32, b: f32) -> bool { return !f_nan(a) && !f_nan(b) && a <= b; }
-fn f_eq(a: f32, b: f32) -> bool { return !f_nan(a) && !f_nan(b) && a == b; }
-fn f_min(a: f32, b: f32) -> f32 { return select(b, a, f_lt(a, b) || f_nan(b)); }
-fn f_max(a: f32, b: f32) -> f32 { return select(b, a, f_lt(b, a) || f_nan(b)); }
-fn u64_to_f32(u: vec2<u32>) -> f32 {
-  let hi = u.y; let lo = u.x; let n = countLeadingZeros(hi);
-  if (hi == 0u) { return u32_to_f32(lo); }
-  let top = (hi << (n & 31u)) | select(0u, (lo >> 1u) >> (31u - (n & 31u)), n != 0u) | select(0u, 1u, (lo << (n & 31u)) != 0u);
-  return u32_to_f32(top) * bitcast<f32>((159u - n) << 23u);
-}
-fn i64_to_f32(v: vec2<u32>) -> f32 {
-  let f = u64_to_f32(i64_abs(v));
-  return select(f, -f, i64_neg_p(v));
-}
-fn f32_to_u64(a: f32) -> vec2<u32> {
-  let hi = u32(a * 2.3283064365386963e-10);
-  return vec2<u32>(u32(a - f32(hi) * 4294967296.0), hi);
-}
-fn f32_to_i64(f: f32) -> vec2<u32> {
-  let u = f32_to_u64(abs(f));
-  return select(u, w64_neg(u), f < 0.0);
-}
 // ---- 32-bit integer divisions with the kernels' rules
 fn i32_quot(a: i32, b: i32) -> i32 { if (b == 0i) { return 0i; } if (b == -1i) { return 0i - a; } return a / b; }
 fn i32_rem(a: i32, b: i32) -> i32 { if (b == 0i || b == -1i) { return 0i; } return a - (a / b) * b; }
@@ -264,23 +201,6 @@ fn i32_mulhi(a: i32, b: i32) -> i32 {
   return bitcast<i32>(w64_mul(i64_from_i32(a), i64_from_i32(b)).y);
 }
 fn u32_mulhi(a: u32, b: u32) -> u32 { return mul32_full(a, b).y; }
-// 8 x 8 simdgroup matrices, emulated: every thread holds the whole matrix (f32: the accumulators' type) and computes
-// the whole product; exact under the matrix exactness rule (every partial sum an integer of magnitude <= 2^24), so
-// the order of the sums doesn't matter. A lane's elements are Metal's: row w_mat_row(lane), columns w_mat_col(lane)
-// and the next.
-fn mat_mma(a: array<f32, 64>, b: array<f32, 64>, c: array<f32, 64>) -> array<f32, 64> {
-  var d = c;
-  for (var i = 0u; i < 8u; i++) {
-    for (var j = 0u; j < 8u; j++) {
-      var s = c[i * 8u + j];
-      for (var k = 0u; k < 8u; k++) { s = s + a[i * 8u + k] * b[k * 8u + j]; }
-      d[i * 8u + j] = s;
-    }
-  }
-  return d;
-}
-fn w_mat_row(lane: u32) -> u32 { return ((lane / 4u) & 4u) + (lane / 2u) % 4u; }
-fn w_mat_col(lane: u32) -> u32 { return ((lane / 4u) & 2u) * 2u + (lane % 2u) * 2u; }
 // narrow elements in u32 words: the byte / halfword at element index i
 fn ld_i8(w: u32, i: u32) -> i32 { return bitcast<i32>(w << (24u - 8u * (i & 3u))) >> 24u; }
 fn ld_u8(w: u32, i: u32) -> u32 { return (w >> (8u * (i & 3u))) & 0xffu; }
@@ -297,6 +217,9 @@ class Unsupported(Exception):
     pass
 
 
+NO_FLOATS = "floats (float32 / float16) and simdgroup matrices: kernels on WebGPU are integer-only"
+
+
 def wtype(t):
     if t in INT64:
         return "vec2<u32>"
@@ -304,25 +227,20 @@ def wtype(t):
         return "i32"
     if t in ("uint32", "uint16", "uint8"):
         return "u32"
-    if t in ("float32", "float16"):  # (float16: an f32 rounded to half after every operation)
-        return "f32"
+    if t in FLOATS or isinstance(t, Mat):
+        raise Unsupported(NO_FLOATS)
     if t == "logic":
         return "bool"
     if t == "atomic_uint32":
         return "atomic<u32>"
     if t == "atomic_int32":
         return "atomic<i32>"
-    if isinstance(t, Mat):  # an 8 x 8 matrix, all of it in each thread (row-major)
-        return "array<f32, 64>"
     raise Unsupported(f"type {t}")  # pragma: no cover
 
 
 def literal(v, t):
     if t in FLOATS:
-        if t == "float16":
-            v = struct.unpack("<e", struct.pack("<e", v))[0]  # (the half's value, exactly an f32)
-        bits = struct.unpack("<I", struct.pack("<f", v))[0]
-        return f"bitcast<f32>({bits}u)"
+        raise Unsupported(NO_FLOATS)
     if t == "logic":
         return "true" if v else "false"
     w, signed = INTS[t]
@@ -363,7 +281,8 @@ def _uses(node, names):
 
 SG_OP = {"sum": "Add", "max": "Max", "min": "Min", "or": "Or", "and": "And", "xor": "Xor"}
 SIMD_NAMES = {*SIMD_RED, "simd_shuffle_xor", "simd_shuffle", "simd_broadcast_first", "simd_is_first", "simd_any",
-              "simd_all"}  # (the operations that need the hardware's subgroups; lane_id, simd_id and mat_* don't)
+              "simd_all"}  # (the operations that need the hardware's subgroups; lane_id and simd_id don't)
+MAT_NAMES = {"mat_zeros", "mat_load", "mat_load_t", "mat_store", "mat_elem", "mat_mma", "mat_row", "mat_col"}
 
 
 class Wgsl:
@@ -429,6 +348,8 @@ class Wgsl:
         for p, t in fn.params:
             if isinstance(t, Buf):
                 nb += 1
+            if (t.elem if isinstance(t, Buf) else t) in FLOATS:
+                raise Unsupported(NO_FLOATS)
         for p, t in fn.params:
             if isinstance(t, Buf):
                 b = len(binds)
@@ -452,10 +373,8 @@ class Wgsl:
                 v = f"vec2<u32>({kname}_P[{o}], {kname}_P[{o + 1}])"
             elif t == "int32":
                 v = f"bitcast<i32>({kname}_P[{o}])"
-            elif t == "uint32":
-                v = f"{kname}_P[{o}]"
             else:
-                v = f"bitcast<f32>({kname}_P[{o}])"
+                v = f"{kname}_P[{o}]"
             self.scopes[0][p] = (("val", v), t)
         g = fn.group
         ids = ["@builtin(global_invocation_id) gid: vec3<u32>", "@builtin(local_invocation_id) lid: vec3<u32>",
@@ -478,8 +397,6 @@ class Wgsl:
             at = "array<atomic<u32>>"
         elif elem == "atomic_int32":
             at = "array<atomic<i32>>"
-        elif elem == "float16":
-            at = "array<atomic<u32>>" if written else "array<u32>"
         else:
             at = f"array<{wtype(elem)}>"
         mode = "read_write" if written else "read"
@@ -516,7 +433,7 @@ class Wgsl:
         head = [f"fn {wname}(" + ", ".join(params) + f"){ret} {{"]
         self.block(fn.node.body.stmts)
         if fn.ret is not None:
-            self.line("return array<f32, 64>();" if isinstance(fn.ret, Mat) else f"return {literal(0, fn.ret)};")
+            self.line(f"return {literal(0, fn.ret)};")
         text = "\n".join(head + self.out + ["}", ""])
         self.out, self.depth, self.scopes, self.fn, self.kname = saved
         return text
@@ -548,9 +465,8 @@ class Wgsl:
                     elif b.space == "local":
                         self.line(f"var {v}: array<{wtype(b.elem)}, {n}>;")
                         self.scopes[-1][name] = (("loc", v, b.elem, n), t)
-                    else:  # mats: n matrices, each thread's own copies
-                        self.line(f"var {v}: array<array<f32, 64>, {n}>;")
-                        self.scopes[-1][name] = (("loc", v, b.elem, n), t)
+                    else:  # mats
+                        raise Unsupported(NO_FLOATS)
                 else:
                     x = self.expr(value)
                     self.line(f"var {v}: {wtype(t)} = {x};")
@@ -627,9 +543,6 @@ class Wgsl:
         kind, name, elem = ref[0], ref[1], ref[2]
         if kind == "locp":
             return f"(*{name})[{i}]"
-        if kind == "dev" and elem == "float16":
-            word = f"atomicLoad(&{name}[({i}) >> 1u])" if ref[3] else f"{name}[({i}) >> 1u]"
-            return f"unpack2x16float({word})[({i}) & 1u]"
         if kind == "dev" and elem in NARROW:
             w, signed = NARROW[elem]
             word = f"atomicLoad(&{name}[({i}) >> {2 if w == 8 else 1}u])" if ref[3] else f"{name}[({i}) >> {2 if w == 8 else 1}u]"
@@ -640,13 +553,6 @@ class Wgsl:
         kind, name, elem = ref[0], ref[1], ref[2]
         if kind == "locp":
             self.line(f"(*{name})[{i}] = {x};")
-            return
-        if kind == "dev" and elem == "float16":
-            ii, sh = self.fresh("ix"), self.fresh("sh")
-            self.line(f"let {ii} = {i};")
-            self.line(f"let {sh} = 16u * ({ii} & 1u);")
-            self.line(f"atomicAnd(&{name}[{ii} >> 1u], ~(0xffffu << {sh}));")
-            self.line(f"atomicOr(&{name}[{ii} >> 1u], (pack2x16float(vec2<f32>({x}, 0.0)) & 0xffffu) << {sh});")
             return
         if kind == "dev" and elem in NARROW:
             w, _ = NARROW[elem]
@@ -672,9 +578,6 @@ class Wgsl:
         return f"({a} < {b})"
 
     def compare(self, op, a, b, t):
-        if t in FLOATS:
-            return {"<": f"f_lt({a}, {b})", ">": f"f_lt({b}, {a})", "<=": f"f_le({a}, {b})", ">=": f"f_le({b}, {a})",
-                    "==": f"f_eq({a}, {b})", "!=": f"(!f_eq({a}, {b}))"}[op]
         if t not in INT64:
             return f"({a} {op} {b})"
         lt = "i64_lt" if t == "int64" else "u64_lt"
@@ -689,6 +592,8 @@ class Wgsl:
 
     def expr(self, e):
         t = self.prog.ty[id(e)]
+        if t in FLOATS or isinstance(t, Mat):
+            raise Unsupported(NO_FLOATS)
         if literalish(e):
             return literal(const_value(e), t)
         match e:
@@ -705,9 +610,7 @@ class Wgsl:
                     return f"w64_neg({x})"
                 if t in ("int32",):
                     return f"bitcast<i32>(0u - bitcast<u32>({x}))"
-                if t == "uint32":
-                    return f"(0u - {x})"
-                return f"(-{x})"
+                return f"(0u - {x})"
             case P.Binary(op=op, left=l, right=r):
                 a, b = self.expr(l), self.expr(r)
                 lt = self.prog.ty[id(l)]
@@ -717,10 +620,6 @@ class Wgsl:
                     return self.compare(op, a, b, lt)
                 if lt in INT64:
                     return f"{dict(zip('+-*', ['w64_add', 'w64_sub', 'w64_mul']))[op]}({a}, {b})"
-                if t in FLOATS and op == "*":
-                    return f"f16q(f_mul({a}, {b}))" if t == "float16" else f"f_mul({a}, {b})"
-                if t == "float16":
-                    return f"f16q({a} {op} {b})"
                 if t == "int32":  # (wrapping, on the bits: a constant i32 expression that overflows is an error)
                     return f"bitcast<i32>(bitcast<u32>({a}) {op} bitcast<u32>({b}))"
                 return f"({a} {op} {b})"
@@ -765,46 +664,8 @@ class Wgsl:
             return "(I_li % 32u)"  # (a simdgroup is 32 consecutive threads, as on Metal)
         if name == "simd_id":
             return "(I_li / 32u)"
-        if name == "mat_row":
-            return "w_mat_row(I_li % 32u)"
-        if name == "mat_col":
-            return "w_mat_col(I_li % 32u)"
-        if name == "mat_zeros":
-            return self.tmp(t, "array<f32, 64>()")
-        if name in ("mat_load", "mat_load_t"):
-            ref, _ = self.lookup(args[0].name)
-            o, st = self.index(args[1]), self.index(args[2])
-            v, oo, ss, r, c = self.fresh("m"), self.fresh("o"), self.fresh("s"), self.fresh("r"), self.fresh("c")
-            self.line(f"var {v}: array<f32, 64>;")
-            self.line(f"let {oo} = {o}; let {ss} = {st};")
-            self.line(f"for (var {r} = 0u; {r} < 8u; {r}++) {{ for (var {c} = 0u; {c} < 8u; {c}++) {{")
-            idx = f"{oo} + {r} * {ss} + {c}" if name == "mat_load" else f"{oo} + {c} * {ss} + {r}"
-            self.line(f"  {v}[{r} * 8u + {c}] = f32({self.load(ref, idx)});")
-            self.line("} }")
-            return v
-        if name == "mat_store":
-            c0 = self.expr(args[0])
-            ref, _ = self.lookup(args[1].name)
-            o, st = self.index(args[2]), self.index(args[3])
-            r, c, k = self.fresh("r"), self.fresh("c"), self.fresh("k")
-            self.line(f"let {r} = w_mat_row(I_li % 32u); let {c} = w_mat_col(I_li % 32u);")
-            self.line(f"for (var {k} = 0u; {k} < 2u; {k}++) {{")
-            val = f"{c0}[{r} * 8u + {c} + {k}]"
-            if ref[2] == "float16":
-                val = f"f16q({val})"
-            elif ref[2] in INTS:
-                val = self.convert(val, "float32", ref[2])
-            self.depth += 1
-            self.store(ref, f"{o} + {r} * {st} + {c} + {k}", val)
-            self.depth -= 1
-            self.line("}")
-            return ""
-        if name == "mat_elem":
-            c0 = self.expr(args[0])
-            return self.tmp(t, f"{c0}[w_mat_row(I_li % 32u) * 8u + w_mat_col(I_li % 32u) + {args[1].value}u]")
-        if name == "mat_mma":
-            a_, b_, c_ = (self.expr(x) for x in args)
-            return self.tmp(t, f"mat_mma({a_}, {b_}, {c_})")
+        if name in MAT_NAMES:  # (8 x 8 float matrices)
+            raise Unsupported(NO_FLOATS)
         if name == "simdgroup_barrier":  # (no subgroup barrier in WGSL: the workgroup's, stronger; it needs workgroup-
             self.line("workgroupBarrier();")  # uniform control flow, else this kernel's module doesn't compile)
             return ""
@@ -834,28 +695,24 @@ class Wgsl:
             self.line(f"_ = atomic{op.capitalize()}(&{ref[1]}[{i}], {v});")
             return ""
         xs = [self.expr(a) for a in args]
-        if name in INTS or name in FLOATS:
+        if name in FLOATS or any(ty[id(a)] in FLOATS for a in args):
+            raise Unsupported(NO_FLOATS)
+        if name in INTS:
             return self.convert(xs[0], ty[id(args[0])], name)
         if name == "abs":
             if t == "int64":
                 return f"i64_abs({xs[0]})"
             if t == "uint64" or t == "uint32":
                 return xs[0]
-            if t == "int32":
-                return f"select({xs[0]}, 0i - {xs[0]}, {xs[0]} < 0i)"
-            return f"abs({xs[0]})"
+            return f"select({xs[0]}, 0i - {xs[0]}, {xs[0]} < 0i)"
         if name in ("min", "max"):
             if t in INT64:
                 return f"{'i' if t == 'int64' else 'u'}64_{name}({xs[0]}, {xs[1]})"
-            if t in FLOATS:
-                return f"f_{name}({xs[0]}, {xs[1]})"
             return f"{name}({xs[0]}, {xs[1]})"
         if name == "clamp":
             if t in INT64:
                 p = "i" if t == "int64" else "u"
                 return f"{p}64_min({p}64_max({xs[0]}, {xs[1]}), {xs[2]})"
-            if t in FLOATS:
-                return f"f_min(f_max({xs[0]}, {xs[1]}), {xs[2]})"
             return f"min(max({xs[0]}, {xs[1]}), {xs[2]})"
         if name == "select":
             return f"select({xs[2]}, {xs[1]}, {xs[0]})"
@@ -891,8 +748,6 @@ class Wgsl:
             if t in INT64:
                 return f"{'i' if t == 'int64' else 'u'}64_mulhi({xs[0]}, {xs[1]})"
             return f"{'i' if t == 'int32' else 'u'}32_mulhi({xs[0]}, {xs[1]})"
-        if name == "sqrt":
-            return self.tmp(t, f"f16q(sqrt({xs[0]}))" if t == "float16" else f"sqrt({xs[0]})")
         # simdgroup operations: subgroups of 32 lanes (the launch checks the device's size)
         if name in SIMD_RED:
             op = name[5:]
@@ -934,31 +789,9 @@ class Wgsl:
         return v
 
     def convert(self, x, src, dst):
-        """A conversion to dst (an integer or float type) of x of type src: integers wrap / sign-extend, float ->
-        integer truncates, integer -> float rounds to nearest even (to float16 through float32, as Metal's)."""
+        """A conversion between integer types: wrap / sign-extend."""
         if src == dst:
             return x
-        if dst == "float16":
-            return f"f16q({self.convert(x, src, 'float32')})"
-        if src == "float16":
-            src = "float32"  # (an f32 holding the half's value)
-            if dst == "float32":
-                return x
-        if dst == "float32":
-            if src == "float32":
-                return x
-            if src == "int64":
-                return f"i64_to_f32({x})"
-            if src == "uint64":
-                return f"u64_to_f32({x})"
-            return f"{'i32' if INTS[src][1] else 'u32'}_to_f32({x})"
-        if src == "float32":
-            if dst == "int64":
-                return f"f32_to_i64({x})"
-            if dst == "uint64":
-                return f"f32_to_u64({x})"
-            v = f"{'i32' if INTS[dst][1] else 'u32'}({x})"
-            return self.narrow(v, dst)
         if dst in INT64:
             if src in INT64:
                 return x

@@ -295,42 +295,44 @@ def test_webgpu_matmuls(tmp_path):
     assert g["out"] == c["out"] == interpret(prog.read_text())[0]
 
 
-SUBGROUP_KERNELS = {"gpu_kernels.tern": "simd", "gpu_ptx_paths.tern": "ctl"}  # (the kernels with simd_* operations)
+REFUSED = """
+gpu kernel half(a: buf[int64], out: buf[int64]) group 64 {
+    let i = global_id()
+    out[i] = int64(float32(a[i]) * 0.5)
+}
+gpu kernel lanes(a: buf[int64], out: buf[int64]) group 64 {
+    let i = global_id()
+    out[i] = simd_sum(a[i])
+}
+let a = zeros("int64", [64])
+let out = zeros("int64", [64])
+launch(KERNEL, 1, a, out)
+print(out)
+"""
 
 
 @needs_wasm
-@pytest.mark.parametrize("name", sorted(SUBGROUP_KERNELS))
-def test_webgpu_gpu_kernels(name, tmp_path):
-    """tern's `gpu kernel`s on WebGPU (tern/gpuk_wgsl.py's WGSL: 64-bit integers as pairs of u32, float16 rounded
-    by hand, narrow buffers through atomics, emulated matrices) give the interpreter's output, bit for bit. The
-    kernel with subgroup operations is left out where the device's subgroups aren't 32 lanes (SwiftShader: 4), and
-    then its launch must fail with the runtime's message."""
-    import re
-
+def test_webgpu_gpu_kernels(tmp_path):
+    """tern's integer `gpu kernel`s on WebGPU (tern/gpuk_wgsl.py's WGSL: 64-bit integers as pairs of u32, narrow
+    buffers through atomics) print the interpreter's output, bit for bit: tests/wasm_gpu_kernels.tern. A kernel with
+    floats is refused at its launch (kernels on WebGPU are integer-only), and so is one with simd_* operations on a
+    device whose subgroups aren't 32 lanes (SwiftShader's are 4)."""
     from ternary.paths import ROOT
 
-    src = (ROOT / "tests" / name).read_text()
-    k = SUBGROUP_KERNELS[name]
-    whole = tmp_path / "whole"
-    whole.mkdir()
-    wasm.build(src, whole / "k.js", path=ROOT / "tests" / name, env="web")
-    (g,) = in_chromium(whole, "k.js", ["runIt(true)"])
+    prog = ROOT / "tests" / "wasm_gpu_kernels.tern"
+    wasm.build(prog.read_text(), tmp_path / "k.js", path=prog, env="web")
+    for k in ("half", "lanes"):
+        wasm.build(REFUSED.replace("KERNEL", k), tmp_path / f"{k}.js", env="web")
+    (g,) = in_chromium(tmp_path, "k.js", ["runIt(true)"])
     if not g["gpu"]:
         pytest.skip(f"no WebGPU device in this Chromium: {g['reason']}")
-    if g["subgroups"] == "32..32":
-        assert g["code"] == 0, g["err"][-2000:]
-        assert g["out"] == interpret(src)[0]
-        return
-    assert f"launch {k}: its simdgroup operations need subgroups of exactly 32 lanes" in g["err"]
-    # without that kernel's launch and the prints of its results
-    lines = src.split("\n")
-    at = next(i for i, ln in enumerate(lines) if re.match(rf"launch\({k}\b", ln))
-    end = at + 1
-    while end < len(lines) and re.match(r"(for .*\{ )?print\(", lines[end]):
-        end += 1
-    rest = "\n".join(lines[:at] + lines[end:])
-    wasm.build(rest, tmp_path / "k.js", path=ROOT / "tests" / name, env="web")
-    (g,) = in_chromium(tmp_path, "k.js", ["runIt(true)"])
     assert g["code"] == 0, g["err"][-2000:]
-    assert g["launches"] >= 4
-    assert g["out"] == interpret(rest)[0]
+    assert g["launches"] == 4
+    assert g["out"] == interpret(prog.read_text())[0]
+    (h,) = in_chromium(tmp_path, "half.js", ["runIt(true)"])
+    assert h["code"] != 0 and "launch half: not available on WebGPU: floats" in h["err"], h["err"]
+    (s,) = in_chromium(tmp_path, "lanes.js", ["runIt(true)"])
+    if s["subgroups"] == "32..32":
+        assert s["code"] == 0 and s["out"] == interpret(REFUSED.replace("KERNEL", "lanes"))[0]
+    else:
+        assert s["code"] != 0 and "launch lanes: its simdgroup operations need subgroups of exactly 32 lanes" in s["err"]
