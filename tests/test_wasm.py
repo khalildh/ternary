@@ -199,3 +199,83 @@ def test_crowd_job_matches_native(tmp_path):
                        timeout=600)
     assert r.returncode == 0, r.stderr
     assert (tmp_path / "wasm.txt").read_bytes() == (tmp_path / "native.txt").read_bytes()
+
+
+# ------------------------------------------------------------------ WebGPU
+
+CHROMIUM_WEBGPU = ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=swiftshader",
+                   "--use-webgpu-adapter=swiftshader"]  # (SwiftShader: a software Vulkan, so this runs without a GPU)
+
+
+def node_playwright():
+    import shutil
+    node = shutil.which("node")
+    if not node:
+        return None
+    r = subprocess.run([node, "-e", "require('playwright')"], capture_output=True, timeout=60)
+    return node if r.returncode == 0 else None
+
+
+@needs_wasm
+def test_webgpu_matmuls(tmp_path):
+    """Integer matmuls on WebGPU (tern/wasm_webgpu.js, through JSPI) give the CPU's int64 results, bit for bit."""
+    import json
+    import threading
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+    from ternary.paths import ROOT
+
+    node = node_playwright()
+    if node is None:
+        pytest.skip("needs Node.js with playwright (and its Chromium)")
+    prog = ROOT / "tests" / "wasm_gpu_mm.tern"
+    wasm.build(prog.read_text(), tmp_path / "mm.js", path=prog, env="web")
+    (tmp_path / "page.html").write_text("""<!doctype html><script src="mm.js"></script><script>
+window.runIt = async (useGpu) => {
+  const lines = [];
+  const mod = await TernProgram({noInitialRun: true, print: t => lines.push(t), printErr: t => {},
+                                 tern_env: {TERN_WEBGPU_MIN: '0'}});
+  const gpu = useGpu ? await mod.ternGPU.init() : false;
+  const code = await mod.callMain([]);
+  return {code, gpu, reason: mod.ternGPU.reason, calls: mod.ternGPU.calls, out: lines.join('\\n') + '\\n'};
+};
+</script>""")
+
+    class H(SimpleHTTPRequestHandler):
+        def __init__(self, *a, **k):
+            super().__init__(*a, directory=str(tmp_path), **k)
+
+        def end_headers(self):  # cross-origin isolated: the runtime's threads
+            self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+            self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
+            super().end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    script = tmp_path / "drive.js"
+    script.write_text(f"""
+const {{ chromium }} = require('playwright');
+(async () => {{
+  const b = await chromium.launch({{args: {json.dumps(CHROMIUM_WEBGPU)}}});
+  const p = await b.newPage();
+  await p.goto('http://127.0.0.1:{port}/page.html');
+  const g = await p.evaluate(() => runIt(true)), c = await p.evaluate(() => runIt(false));
+  console.log(JSON.stringify({{g, c}}));
+  await b.close();
+}})();
+""")
+    try:
+        r = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=600, cwd=ROOT)
+        assert r.returncode == 0, r.stderr[-2000:]
+        res = json.loads(r.stdout.strip().splitlines()[-1])
+    finally:
+        httpd.shutdown()
+    g, c = res["g"], res["c"]
+    if not g["gpu"]:
+        pytest.skip(f"no WebGPU device in this Chromium: {g['reason']}")
+    assert g["code"] == 0 and c["code"] == 0
+    assert g["calls"] >= 8 and c["calls"] == 0  # (the int8 / trit products went to the GPU; the int64 one didn't)
+    assert g["out"] == c["out"] == interpret(prog.read_text())[0]

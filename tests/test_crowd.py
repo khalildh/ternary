@@ -262,8 +262,9 @@ def _node_playwright():
 @needs_compiled
 def test_browser_worker(tmp_path, data, monkeypatch):
     """The coordinator's /train page in headless Chromium: the page trains every job with examples/crowd_tool.tern
-    compiled to WebAssembly (docs/wasm.md), and its first results (probation) are verified by native replay, so the
-    browser's bytes are the native tool's."""
+    compiled to WebAssembly (docs/wasm.md), its big matmuls on WebGPU (SwiftShader here, when Chromium has it), and
+    its first results (probation) are verified by native replay, so the browser's bytes are the native tool's."""
+    from tests.test_wasm import CHROMIUM_WEBGPU
     from crowd import server
     from tern import wasm
 
@@ -284,20 +285,23 @@ def test_browser_worker(tmp_path, data, monkeypatch):
     script.write_text(f"""
 const {{ chromium }} = require('playwright');
 (async () => {{
-  const b = await chromium.launch(); const p = await b.newPage();
-  await p.goto('http://127.0.0.1:{port}/train');
+  const b = await chromium.launch({{args: {json.dumps(CHROMIUM_WEBGPU)}}}); const p = await b.newPage();
+  await p.goto('http://127.0.0.1:{port}/train?gpu_min=0');  // (every int8 / trit product on the GPU, when there is one)
   await p.fill('#name', 'tab'); await p.click('#start');
   for (let i = 0; i < 240; i++) {{
     await p.waitForTimeout(500);
     if (/finished|error/.test(await p.textContent('#state'))) break;
   }}
   console.log(await p.textContent('#state'));
+  console.log(await p.textContent('#device'));
   await b.close();
 }})();
 """)
     try:
         r = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=300, cwd=ROOT)
         assert "training is finished" in r.stdout, r.stdout + r.stderr
+        device = r.stdout.strip().splitlines()[-1]
+        assert device.startswith("GPU") or device.startswith("CPU only"), device
         st = json.loads(get(f"http://127.0.0.1:{port}/api/status"))
         assert st["done"] and st["round"] == 2
         w = st["workers"]["tab"]

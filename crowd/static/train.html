@@ -49,6 +49,9 @@ a { color: var(--accent); }
       <button id="start" type="button">Start</button>
       <button id="stop" type="button" disabled>Stop</button>
     </div>
+    <label class="sub" style="display:block;margin:8px 0 0"><input type="checkbox" id="gpu" checked style="flex:none;min-width:0">
+      Use the GPU (WebGPU) for the big matmuls: exact integers, the same results as the CPU</label>
+    <div id="device" class="sub" style="margin:4px 0 0"></div>
     <div id="state" class="sub" style="margin:8px 0 0"></div>
   </div>
 
@@ -78,6 +81,7 @@ $("start").onclick = () => {
   worker.onmessage = e => {
     const m = e.data;
     if (m.type === "status") $("state").textContent = m.text;
+    if (m.type === "gpu") { $("device").textContent = m.text; window.__gpu = m.on; }
     if (m.type === "job") {
       jobs++;
       const ok = m.reply.startsWith("accepted");
@@ -85,12 +89,14 @@ $("start").onclick = () => {
       $("jobs").textContent = jobs;
       $("verified").textContent = verified;
       $("last").textContent = `${(m.ms / 1000).toFixed(1)} s`;
-      log(`job ${m.id} (round ${m.round}) in ${m.ms} ms: ${m.reply}`, ok ? "good" : "bad");
+      log(`job ${m.id} (round ${m.round}) in ${m.ms} ms${m.gpuCalls ? `, ${m.gpuCalls} GPU matmuls so far` : ""}: ${m.reply}`,
+          ok ? "good" : "bad");
     }
     if (m.type === "error") { $("state").textContent = "error: " + m.text; log(m.text, "bad"); stop(); }
     if (m.type === "done") { $("state").textContent = "training is finished"; log("training is finished", "good"); stop(); }
   };
-  worker.postMessage({type: "start", name});
+  const gpuMin = new URLSearchParams(location.search).get("gpu_min");  // (TERN_WEBGPU_MIN: tests, tuning)
+  worker.postMessage({type: "start", name, gpu: $("gpu").checked, gpuMin});
   $("start").disabled = true;
   $("stop").disabled = false;
   window.__worker_started = true;

@@ -137,25 +137,30 @@ fn _grads(n: Net, cfg: list[int], x, y, G) {
     let H = cfg[1]
     let B = len(y)
     let oy = cast(eq(reshape(y, [B, 1]), trange(10)), "int64")
-    let h = cast(x, "int64")
-    let hs = [h]
+    # Matmul operands that are small (the images, the trit activations, the output error) are int8: the same exact
+    # products, and on WebAssembly with a GPU they run on WebGPU (docs/wasm.md). Everything else uses the int64 copies
+    # (an element-wise int8 op saturates).
+    let h = x
+    let hs8 = [x]
+    let hs = [cast(x, "int64")]
     let cs = []
     for l in 0..L {
         let (c, sq, tt) = _layer(h, n.M[l], H)
         push(cs, (c, sq))
         push(hs, tt)
-        h = tt
+        h = cast(tt, "int8")
+        push(hs8, h)
     }
     let hL = hs[L]
-    let W = cast(n.M[L], "int64")
-    let z = hL @ W
+    let z = hs8[L] @ n.M[L]
     let m = _margin(hL)
     let zy = _col(z, oy)
     let v = max(z - zy + m, 0)
     let act = _mask(gt(v, 0)) * (1 - oy)
-    let gz = act - oy * reshape(tsum(act), [B, 1])
-    G[L] = _fitb(transpose(hL) @ gz, 30)
-    let dt = gz @ transpose(W)
+    let gz = act - oy * reshape(tsum(act), [B, 1])        # in [-9, 1]
+    let gz8 = cast(gz, "int8")
+    G[L] = _fitb(transpose(hs8[L]) @ gz8, 30)
+    let dt = gz8 @ transpose(n.M[L])
     let l = L - 1
     while l >= 0 {
         let (c, sq) = cs[l]
@@ -163,7 +168,7 @@ fn _grads(n: Net, cfg: list[int], x, y, G) {
         let gp = gc * H - reshape(tsum(gc), [B, 1])
         let gcc = reshape(tsum(cast(gc * c, "int128")), [B, 1])   # the scale term (bpv 1)
         gp = gp - cast(floordiv(cast(c, "int128") * gcc * H, cast(max(sq, 1), "int128")), "int64")
-        G[l] = _fitb(transpose(hs[l]) @ gp, 30)
+        G[l] = _fitb(transpose(hs8[l]) @ gp, 30)
         if l > 0 { dt = _fitb(gp @ transpose(cast(n.M[l], "int64")), 20) }
         l = l - 1
     }
@@ -194,12 +199,12 @@ fn train(n: Net, cfg: list[int], X: tensor[int8, 2], Y: tensor[int64, 1], job: l
 }
 
 fn correct(n: Net, cfg: list[int], XS: tensor[int8, 2], YS: tensor[int64, 1]) -> int {
-    let h = cast(XS, "int64")
+    let h = XS
     for l in 0..cfg[0] {
         let (_c, _sq, tt) = _layer(h, n.M[l], cfg[1])
-        h = tt
+        h = cast(tt, "int8")
     }
-    return tsum(cast(eq(targmax(h @ cast(n.M[cfg[0]], "int64")), YS), "int64"))
+    return tsum(cast(eq(targmax(h @ n.M[cfg[0]]), YS), "int64"))
 }
 
 # ---------------------------------------------------------------- merging

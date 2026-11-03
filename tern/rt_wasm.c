@@ -113,5 +113,67 @@ void **rt_wasm_frame(void) {
     return rec;
 }
 
+// ---- WebGPU (tern/wasm_webgpu.js): integer matmuls of 1-byte operands, exact
+
+#include <emscripten.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    int a8, b8;
+    const void *A, *B;
+    int64_t *C;
+    int64_t a_n, b_n, M, N, K, sam, sak, sbk, sbn, nb, bshape[4], bsa[4], bsb[4];
+} mm_job;  // tern/rt_tensor.c rt_tensor_mm_job
+
+EM_JS(int, wgpu_ready_js, (void), { return Module["ternGPU"] && Module["ternGPU"].device ? 1 : 0; });
+EM_ASYNC_JS(int, wgpu_mm_js, (const void *A, const void *B, int64_t batches, int64_t M, int64_t N, int64_t K4, void *C), {
+    return await Module["ternGPU"].mm(A, B, batches, M, N, K4, C);
+});
+
+// a product of `work` multiply-adds goes to the GPU: a page turned it on (Module.ternGPU.init) and it is big enough
+// (TERN_WEBGPU_MIN, default 2^22: below it the copies cost more than the CPU's kernels)
+int rt_wasm_gpu_route(int64_t work) {
+    static int64_t min_work = -1;
+    if (min_work < 0) {
+        const char *e = getenv("TERN_WEBGPU_MIN");
+        min_work = e && *e ? atoll(e) : (int64_t)1 << 22;
+    }
+    return work >= min_work && wgpu_ready_js();
+}
+
+// C = A @ B for int8 / trit operands (any strides, batch axes as the job's): packed into contiguous int8 rows (B
+// transposed, k padded to a multiple of 4), summed in int32 on the GPU, widened here. Exact: |a b| <= 2^14 and
+// K < 2^17, so no int32 sum overflows. 0: not done (the CPU computes it).
+int rt_wasm_mm_gpu(const mm_job *j) {
+    if (!j->a8 || !j->b8 || j->K <= 0 || j->K >= ((int64_t)1 << 17)) return 0;
+    int64_t batches = 1, M = j->M, N = j->N, K = j->K, K4 = (K + 3) / 4;
+    for (int64_t d = 0; d < j->nb; d++) batches *= j->bshape[d];
+    int8_t *A = calloc((size_t)(batches * M * K4 * 4), 1), *B = calloc((size_t)(batches * N * K4 * 4), 1);
+    int32_t *C = malloc(sizeof(int32_t) * (size_t)(batches * M * N));
+    if (!A || !B || !C) {
+        free(A), free(B), free(C);
+        return 0;
+    }
+    const int8_t *a = j->A, *b = j->B;
+    for (int64_t t = 0; t < batches; t++) {
+        int64_t oa = 0, ob = 0, rest = t;
+        for (int64_t d = j->nb - 1; d >= 0; d--) {  // t in mixed radix over the batch shape
+            int64_t i = rest % j->bshape[d];
+            rest /= j->bshape[d];
+            oa += i * j->bsa[d], ob += i * j->bsb[d];
+        }
+        for (int64_t m = 0; m < M; m++)
+            for (int64_t k = 0; k < K; k++) A[(t * M + m) * K4 * 4 + k] = a[oa + m * j->sam + k * j->sak];
+        for (int64_t n = 0; n < N; n++)
+            for (int64_t k = 0; k < K; k++) B[(t * N + n) * K4 * 4 + k] = b[ob + k * j->sbk + n * j->sbn];
+    }
+    int ok = wgpu_mm_js(A, B, batches, M, N, K4, C);
+    if (ok)
+        for (int64_t i = 0; i < batches * M * N; i++) j->C[i] = C[i];
+    free(A), free(B), free(C);
+    return ok;
+}
+
 #include "rt_matvec_c.h"
 #endif

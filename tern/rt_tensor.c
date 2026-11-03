@@ -3309,6 +3309,10 @@ typedef struct rt_tensor_mm_job {
     int64_t a_n, b_n, M, N, K, sam, sak, sbk, sbn, nb, bshape[4], bsa[4], bsb[4];
 } rt_tensor_mm_job;  // must match tern/rt_metal.m
 int rt_tensor_mm_gpu(const rt_tensor_mm_job *j);
+#if defined(__wasm__)
+int rt_wasm_gpu_route(int64_t work);                  // tern/rt_wasm.c: WebGPU
+int rt_wasm_mm_gpu(const rt_tensor_mm_job *j);
+#endif
 int rt_gpu_route(int64_t work, int64_t min_work);
 ints_t *rt_matmul_gpu(const trits_t *w, const ints_t *x);
 ints_t *rt_matmul_t_gpu(const trits_t *w, const ints_t *e);
@@ -3361,9 +3365,11 @@ static tensor_t *t_matmul_gpu(const tensor_t *a, const tensor_t *b) {
         if (a->stride[d] < 0) return NULL;
     for (int64_t d = 0; d < b->rank; d++)
         if (b->stride[d] < 0) return NULL;
+#if !defined(__wasm__)  // (WebAssembly: the general job below, on WebGPU)
     if (a->rank == 2 && b->rank == 2 && small_int(a->dtype) && small_int(b->dtype) &&
         (a->dtype == D_TRIT) != (b->dtype == D_TRIT) && dense2(a->dtype == D_TRIT ? a : b))
         return t_matmul_gpu_trit(a, b);
+#endif
     // the general kernel: batch axes as the CPU path (broadcast), rank-1 operands as a row / column
     int64_t M = a->rank >= 2 ? a->shape[a->rank - 2] : 1, N = b->rank >= 2 ? b->shape[b->rank - 1] : 1;
     int64_t la = a->rank > 2 ? a->rank - 2 : 0, lb = b->rank > 2 ? b->rank - 2 : 0, nb = la > lb ? la : lb;
@@ -3381,7 +3387,11 @@ static tensor_t *t_matmul_gpu(const tensor_t *a, const tensor_t *b) {
         batches *= j.bshape[d];
     }
     int i8 = small_int(a->dtype) && small_int(b->dtype);
+#if defined(__wasm__)
+    if (!i8 || !rt_wasm_gpu_route(batches * M * N * K)) return NULL;  // WebGPU: 1-byte operands only
+#else
     if (!rt_gpu_route(batches * M * N * K, i8 ? GPU_MIN_I8 : GPU_MIN_TMM)) return NULL;
+#endif
     if (!small_int(a->dtype) && a->dtype != D_I64) a = rt_t_cast(a, D_I64);
     if (!small_int(b->dtype) && b->dtype != D_I64) b = rt_t_cast(b, D_I64);
     for (int64_t d = 0; d < nb; d++) {  // batch strides of the operands as passed (an int64 copy is dense)
@@ -3400,7 +3410,11 @@ static tensor_t *t_matmul_gpu(const tensor_t *a, const tensor_t *b) {
     if (b->rank >= 2) shape[r++] = N;
     tensor_t *o = new_like_shape(D_I64, r, shape);
     j.C = (int64_t *)o->data;
+#if defined(__wasm__)
+    return rt_wasm_mm_gpu(&j) ? o : NULL;
+#else
     return rt_tensor_mm_gpu(&j) ? o : NULL;
+#endif
 }
 
 // a @ b. Integer dtypes give int64 (exact, wrapping), floats their dtype (left fold over k).
@@ -3423,6 +3437,12 @@ static int64_t matmul(const tensor_t *a, const tensor_t *b, int64_t to) {
         fmt_shape(y, sizeof y, b->shape, b->rank);
         FAIL("'@': shapes %s and %s do not match", x, y);
     }
+#if defined(__wasm__)
+    if ((a->dtype == D_PTRIT || b->dtype == D_PTRIT) && !fa && !fb) {  // WebGPU (tern/rt_wasm.c): decoded trits
+        int64_t N = b->rank >= 2 ? b->shape[b->rank - 1] : 1, work = (K ? a->size / K : 0) * K * N;
+        if (rt_wasm_gpu_route(work)) a = rt_t_unpack(a), b = rt_t_unpack(b);
+    }
+#endif
     if (a->dtype == D_PTRIT || b->dtype == D_PTRIT) {  // the kernels on the packed matrix, else decoded
         tensor_t *k = pk_matmul(&a, &b);
         if (k) return (int64_t)narrowed(k, to);

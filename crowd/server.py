@@ -482,6 +482,9 @@ def parse_args(argv=None):
     ap.add_argument("--round-timeout", type=float, default=600)
     ap.add_argument("--max-upload", type=int, default=64 << 20)
     ap.add_argument("--public-url", default="", help="the URL volunteers reach this server at (web seeds, magnets)")
+    ap.add_argument("--tls-cert", default="", help="serve HTTPS with this certificate chain (PEM): a browser trains (threads, "
+                                                    "WebGPU) only on HTTPS or localhost")
+    ap.add_argument("--tls-key", default="", help="the certificate's private key (PEM)")
     ap.add_argument("--trackers", default="wss://tracker.openwebtorrent.com,wss://tracker.webtorrent.dev,"
                     "udp://tracker.opentrackr.org:1337/announce",
                     help="comma-separated trackers in each torrent (wss:// for browsers); '' for none")
@@ -493,7 +496,7 @@ def parse_args(argv=None):
                     help="don't build the WebAssembly worker for browsers (/train)")
     a = ap.parse_args(argv)
     if not a.public_url:
-        a.public_url = f"http://{a.host}:{a.port}"
+        a.public_url = f"{'https' if a.tls_cert else 'http'}://{a.host}:{a.port}"
     return a
 
 
@@ -501,7 +504,13 @@ def main(argv=None):
     a = parse_args(argv)
     co = Coordinator(a)
     httpd = ThreadingHTTPServer((a.host, a.port), make_handler(co))
-    print(f"crowd coordinator on http://{a.host}:{a.port}/  (round {co.round} of {a.rounds})", flush=True)
+    if a.tls_cert:
+        import ssl
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(a.tls_cert, a.tls_key or None)
+        httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+    print(f"crowd coordinator on {a.public_url}/  (round {co.round} of {a.rounds}; volunteers: {a.public_url}/train)",
+          flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

@@ -6,7 +6,7 @@
 // Messages to the page: {type: "status" | "job" | "error" | "done", ...}.
 importScripts("/web/crowd_tool.js");  // TernProgram (Emscripten, MODULARIZE)
 
-let wasmBinary = null, data = null, ckpt = null, ckptRound = null, stopped = false;
+let wasmBinary = null, data = null, ckpt = null, ckptRound = null, stopped = false, useGpu = true, env = {};
 
 const field = (text, key) => {
   for (const line of text.split("\n")) {
@@ -36,7 +36,10 @@ async function program() {
   if (mod) return mod;
   // (the runtime's kernels use threads: Web Workers that load the program's script, not this one)
   mod = await TernProgram({wasmBinary, noInitialRun: true, print: t => lines.push(t), printErr: t => lines.push(t),
-                           tern_env: {}, mainScriptUrlOrBlob: "/web/crowd_tool.js", locateFile: f => "/web/" + f});
+                           tern_env: env, mainScriptUrlOrBlob: "/web/crowd_tool.js", locateFile: f => "/web/" + f});
+  // WebGPU for the big integer matmuls (tern/wasm_webgpu.js): only after its exact self-test passes
+  const gpu = useGpu && await mod.ternGPU.init();
+  say("gpu", {on: gpu, text: gpu ? `GPU: ${mod.ternGPU.adapterInfo || "WebGPU"}` : `CPU only (${useGpu ? mod.ternGPU.reason : "GPU off"})`});
   mod.FS.mkdir("/data");
   mod.FS.writeFile("/data/xtr.npy", data.x);
   mod.FS.writeFile("/data/ytr.npy", data.y);
@@ -50,7 +53,7 @@ async function runJob(job) {
   m.FS.writeFile("/job.txt", job);
   let code;
   try {
-    code = m.callMain(["replay", "/ckpt.txt", "/job.txt", "/data", "/out.txt"]);
+    code = await m.callMain(["replay", "/ckpt.txt", "/job.txt", "/data", "/out.txt"]);  // (JSPI: a promise)
   } catch (e) {
     mod = null;  // (an exit or a trap: the next job gets a new instance)
     throw new Error(`crowd_tool failed: ${lines.join(" | ") || e}`);
@@ -88,12 +91,16 @@ async function loop(name) {
     const id = field(job, "job");
     const r = await fetchOk(`/api/result?${who}&job=${encodeURIComponent(id)}`, {method: "POST", body: out,
                                                                                    headers: {"Content-Type": "text/plain"}});
-    say("job", {id, round, ms, reply: (await r.text()).trim()});
+    say("job", {id, round, ms, reply: (await r.text()).trim(), gpuCalls: mod ? mod.ternGPU.calls : 0});
   }
   say("status", {text: "stopped"});
 }
 
 onmessage = e => {
   if (e.data.type === "stop") { stopped = true; return; }
-  if (e.data.type === "start") loop(e.data.name).catch(err => say("error", {text: String(err && err.message || err)}));
+  if (e.data.type === "start") {
+    useGpu = e.data.gpu !== false;
+    if (e.data.gpuMin != null && /^\d+$/.test(e.data.gpuMin)) env.TERN_WEBGPU_MIN = e.data.gpuMin;
+    loop(e.data.name).catch(err => say("error", {text: String(err && err.message || err)}));
+  }
 };

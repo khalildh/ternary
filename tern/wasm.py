@@ -36,7 +36,8 @@ RUNTIME = ["rt.c", "rt_tvec.c", "rt_numbers.c", "rt_gc.c", "rt_train.c", "rt_int
 CFLAGS = ["-sMEMORY64=1", "-msimd128", "-O3", "-fsigned-char", "-pthread", "-Wno-pass-failed"]
 LINK_FLAGS = ["-sMEMORY64=1", "-pthread", "-sPTHREAD_POOL_SIZE=8", "-sDEFAULT_PTHREAD_STACK_SIZE=2MB", "-sINITIAL_MEMORY=64MB", "-sALLOW_MEMORY_GROWTH=1", "-sMAXIMUM_MEMORY=16GB", "-sSTACK_SIZE=8MB",
               "-sEXIT_RUNTIME=1", "-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE=$ENV",
-              "--pre-js", str(HERE / "wasm_pre.js"), "-lm"]
+              "-sJSPI=1", "--pre-js", str(HERE / "wasm_pre.js"), "--pre-js", str(HERE / "wasm_webgpu.js"), "-lm"]
+# (JSPI: the runtime waits for WebGPU's promises, tern/wasm_webgpu.js; Chrome 137+, Node 24)
 
 
 def node():

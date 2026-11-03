@@ -164,36 +164,49 @@ once, and each job calls `main` again. Headless Chromium, as the only worker, tr
 - **Tern code on one thread.** No `spawn`, and `parallel for` bodies run in order. The runtime's kernels use
   threads, which need a cross-origin isolated page.
 - **The C foreign-function interface (`extern`) isn't supported.**
-- **No GPU.** `gpu kernel`s and the trainer's GPU batches have Metal and CUDA back ends only. A WebGPU one is the
-  section below.
+- **GPU: integer matmuls of 1-byte operands only** (WebGPU, below). `gpu kernel`s and the trainer's GPU batches have
+  Metal and CUDA back ends only.
 - **Heap.** A collection waits for the next safepoint, so a single runtime call that allocates a lot grows the heap
   instead of collecting. The heap is 512 MB.
 - **Speed.** About 1.6× native for the training job, on the same cores (above).
 - **Tested** on the programs of `tests/test_wasm.py` and the crowd-training tool, not yet on the whole differential
   suite of the compilers.
 
-## GPUs in the browser (not built)
+## WebGPU
 
-tern's GPU code is `gpu kernel`s, written in tern. `tern/gpuk_msl.py` emits them as Metal and `tern/gpuk_ptx.py` as
-PTX for CUDA, and the runtime launches them (`rt_metal.m`, `rt_cuda.c`). A browser's GPU is WebGPU, with WGSL
-shaders, so it needs:
-- **A WGSL emitter**, `gpuk_wgsl.py`, from the same checked kernel AST as the Metal and PTX ones.
-- **64-bit integers.** WGSL has none: no i64 or u64, only i32 and u32. The integer kernels sum int8 products into
-  int64 (and some into int128) to stay exact. In WGSL every int64 becomes a pair of u32s, with carries, which is
-  correct but slower. Many kernels can keep int32 partial sums that are proved not to overflow, and add them into
-  int64 on the CPU.
-- **No shared-memory matrix units.** WGSL has nothing like Metal's simdgroup matrices or CUDA's tensor cores
-  (`mat_*` intrinsics). Subgroups are an extension, so those kernels need plain loops.
-- **Asynchrony.** WebGPU's API is JavaScript and asynchronous (mapping a buffer back is a promise). The runtime calls
-  a kernel and waits for it, and WebAssembly code can't wait on a promise. That needs JSPI (JavaScript Promise
-  Integration, in Chrome) or Asyncify (Emscripten's rewriting, slower and larger), or a design where tern queues GPU
-  work and returns to JavaScript between steps.
-- **Bit-exactness** holds for integer kernels on any GPU, so a WebGPU result could be checked by native replay like
-  the CPU's. Float kernels are used only by non-exact paths.
+The runtime's big integer matmuls can run on the browser's GPU (`tern/wasm_webgpu.js`, `rt_wasm_mm_gpu` in
+`tern/rt_wasm.c`). The results stay exact, so a GPU-trained job is still verified by native replay.
 
-For the MNIST model the CPU kernels are enough; the GPU matters for the language model. The trainer's hot kernels
-(BitLinear forward and backward, attention, the trit update) are about a dozen `gpu kernel`s, so a WebGPU back end
-for them is a project of its own, of the size of the CUDA one (docs/porting_plan.md step 2).
+- **What runs on the GPU.** Products whose operands are both 1-byte (int8, trits, and packed trits, which are
+  decoded first) and whose size is at least `TERN_WEBGPU_MIN` multiply-adds (default 2^22).
+  - The runtime packs the operands into contiguous int8 rows (any strides and batch axes), with B transposed.
+  - A WGSL kernel sums 4 int8 lanes per u32 into i32, and the runtime widens the result to int64.
+  - It is exact: |a·b| ≤ 2^14 and K < 2^17, so no i32 sum overflows. Larger K, int64 operands, and floats stay on
+    the CPU.
+- **WebAssembly waits for the GPU through JSPI.** The call is an `EM_ASYNC_JS` import, and the build links with
+  `-sJSPI` (Chrome 137+, Node 24). Without a device the call returns "not done" at once, and the CPU computes the
+  product.
+- **A page turns it on** with `await mod.ternGPU.init()`. That runs a self-test, a random int8 product checked
+  against JavaScript, and keeps the GPU only if every sum is right. A GPU or driver that got integers wrong would
+  have its results rejected by the coordinator's replay, and the volunteer banned.
+- **The crowd model keeps its small operands int8** (`examples/crowd_net.tern`: images, trit activations, the output
+  error in [−9, 1]). Those products are the same integers, so checkpoints are byte-identical to before. The first
+  layer's forward product (128×784 by 784×128) is the one above the threshold.
+- **Tested:**
+  - `tests/test_wasm.py test_webgpu_matmuls`: `tests/wasm_gpu_mm.tern`'s products in headless Chromium on
+    SwiftShader (a software Vulkan, so no GPU is needed) equal the CPU's and the interpreter's.
+  - `/train` in Chromium on SwiftShader trained jobs on WebGPU, and the coordinator verified them by native replay
+    (`tests/test_crowd.py`).
+- **Not measured: speed on a real GPU.** This container has none, and SwiftShader runs on the CPU. Each product
+  allocates its buffers and copies its operands, which is overhead on top of the GPU's work. For this small model,
+  the CPU kernels are about as fast. The GPU pays off for large products (the language model's).
+
+What isn't done:
+- **Other GPU kernels.** WGSL has no 64-bit integers, so the int64 products (the backward pass's large errors)
+  need u32-pair arithmetic or limb splits.
+- **tern's `gpu kernel`s and the trainer's GPU batches** have no WGSL back end. A `gpuk_wgsl.py` beside
+  `gpuk_msl.py` / `gpuk_ptx.py` would be the next step for them.
+- **No matrix units or subgroups** are used (WGSL has neither in core).
 
 ## Running the tests
 

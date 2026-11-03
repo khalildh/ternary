@@ -1,0 +1,26 @@
+# tests/test_wasm.py test_webgpu_matmuls: int8 / trit matmuls of many shapes (batches, transposed and sliced views, packed
+# trits, a rank-1 operand, K not a multiple of 4, int64 operands that stay on the CPU): the same output on WebGPU, on
+# the CPU and in the interpreter.
+fn i8(t) { return cast(cast(t, "int64") / 16777216 - 128, "int8") }
+fn tr(t) { return cast(cast(t, "int64") / 1431655766 - 1, "trit") }
+let a = i8(rand32([37, 101], 1, 0))
+let b = i8(rand32([101, 29], 2, 0))
+print(tsum(tsum(a @ b)), (a @ b)[5])
+let w = tr(rand32([101, 64], 3, 0))
+print(tsum(tsum(a @ w)), (a @ w)[36][63])
+let pw = cast(w, "ptrit")
+print(tsum(tsum(a @ pw)), (a @ pw)[0])
+let bt = i8(rand32([29, 101], 4, 0))
+print(tsum(tsum(a @ transpose(bt))))
+let c = i8(rand32([3, 17, 50], 5, 0))
+let d = i8(rand32([3, 50, 7], 6, 0))
+print(c @ d)
+let big = i8(rand32([128, 784], 7, 0))
+let wb = tr(rand32([784, 128], 8, 0))
+let y = big @ cast(wb, "ptrit")
+print(tsum(tsum(y)), y[127][127], tsum(tsum(transpose(big) @ i8(rand32([128, 64], 9, 0)))))
+let v = i8(rand32([101], 10, 0))
+print(a @ v)
+let sl = a[3..20]
+print(tsum(tsum(sl @ b)))
+print(tsum(tsum(cast(a, "int64") @ cast(b, "int64"))))

@@ -19,9 +19,11 @@ volunteer worker, and the coordinator's checks).
   (95.6%). At an **equal number of examples**, 4 workers syncing every 16 steps are 0.5 points below per-step
   gradient exchange. Merging in λ space beats merging trits, and the finer accumulator (F = 5) is required, as in
   [Q6](research_q6_ternary_merging.md).
-- **Volunteers can train in the browser.** The coordinator's `/train` page runs the same tern program compiled to
-  WebAssembly ([wasm.md](wasm.md)). Its results are the native tool's bytes: headless Chromium trained a run, and the
-  coordinator verified its jobs by native replay.
+- **Volunteers can train in the browser: send them a link.** The coordinator's `/train` page runs the same tern
+  program compiled to WebAssembly, with its big integer matmuls on WebGPU when the browser has a GPU
+  ([wasm.md](wasm.md)). Its results are the native tool's bytes: headless Chromium trained runs (also on WebGPU), and
+  the coordinator verified its jobs by native replay. To put it online, see
+  [Putting it online](#putting-it-online-a-link-anyone-can-open).
 - **The prototype runs:** `crowd/server.py` (coordinator, status page) and `examples/crowd_worker.tern` (volunteer).
   In a test run three volunteers trained the model over HTTP for four rounds while the coordinator caught and
   banned a fourth that sent back untrained checkpoints.
@@ -319,6 +321,42 @@ client handles text bodies.
 of running jobs (`--duplicate`), so one slow volunteer doesn't hold the round. After `--round-timeout` the round
 merges what it has, if that is at least half the jobs. An assignment expires after `--job-timeout`.
 
+## Putting it online: a link anyone can open
+
+A volunteer only needs the coordinator's `/train` link and a current Chrome, Edge or Firefox. The browser trains with
+the WebAssembly build, and on WebGPU when there is one. Browsers allow threads and WebGPU only on a secure page:
+HTTPS, or `localhost` for testing. So the coordinator has to be reachable over HTTPS.
+
+1. **On a machine with the toolchain** (Emscripten, SIMDe, Node 24: [wasm.md](wasm.md)), the coordinator builds the
+   browser program at startup.
+2. **Give it an HTTPS address**, one of:
+   - **A tunnel, the quickest.** `cloudflared tunnel --url http://localhost:8765` prints a public
+     `https://….trycloudflare.com` address that forwards to the coordinator. Nothing to configure, and the
+     coordinator stays on localhost.
+   - **A server with a domain.** Run with `--host 0.0.0.0 --tls-cert fullchain.pem --tls-key privkey.pem` (for
+     example Let's Encrypt's), or put it behind a reverse proxy that does HTTPS (Caddy: `reverse_proxy
+     localhost:8765`).
+3. **Start it with its public address**, which goes into the torrents' web seeds and magnets:
+
+   ```sh
+   uv run python -m crowd.server --public-url https://THE-ADDRESS --workers-per-round 16 --local 16 --rounds 200
+   ```
+
+4. **Send people `https://THE-ADDRESS/train`.** The status page is at `https://THE-ADDRESS/`.
+
+What to expect:
+- **Downloads:** a volunteer downloads the program (about 1 MB) and the training data (43 MB, once per visit).
+- **Jobs:** each job is a few seconds.
+- **Checks:** results are checked by native replay on the coordinator (`--verify`, `--probation`).
+- **Bad workers:** a worker that sends a wrong result is banned, so a broken browser or GPU can't damage the model.
+
+What isn't covered yet:
+- **No accounts:** a name is all a volunteer gives.
+- **One process:** the coordinator keeps its state in memory, so a restart starts training over. Checkpoints are on
+  disk, but rounds aren't resumed.
+- **Tested only locally:** browsers in this cloud container, with SwiftShader standing in for the GPU. It hasn't
+  run with many real browsers or real GPUs.
+
 ## Limitations and next steps
 
 - **Scale.** The simulation is a 118k-weight MNIST net. Whether local steps cost as little on the integer hybrid LLM
@@ -326,8 +364,9 @@ merges what it has, if that is at least half the jobs. An assignment expires aft
 - **Accumulators dominate the traffic.** Keeping them on the worker (persistent volunteers) or sending them sparse
   would cut it.
 - **Verification cost** grows with the model (see Trust).
-- **Browser workers are CPU-only** (WebAssembly, [wasm.md](wasm.md)): about 1.6× slower than native on the same
-  cores. They download the whole training set (43 MB) once per session.
+- **Browser workers** run on WebAssembly ([wasm.md](wasm.md)): about 1.6× slower than native on the same cores. Their
+  big int8 / trit matmuls run on WebGPU when the browser has it, exactly; speed on real GPUs isn't measured yet. They
+  download the whole training set (43 MB) once per visit.
 - **Verification by volunteers** (see Scaling) isn't built. Sub-coordinators exist only as `--group-size` inside
   one coordinator, not as separate servers.
 - **Torrents were tested locally only** (web seed, aria2c, two browsers with a local tracker), not over the
