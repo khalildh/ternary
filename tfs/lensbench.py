@@ -696,12 +696,13 @@ def main():
     ap.add_argument("--sessions", type=int, default=40, help="sessions of the hybrid benchmark")
     ap.add_argument("--net-sessions", type=int, default=30, help="sessions of the net benchmark")
     ap.add_argument("--patch-every", type=int, default=3, help="activation patching on every n-th probe")
+    ap.add_argument("--seed", type=int, default=1, help="the hybrid benchmark's sessions")
     ap.add_argument("--only", choices=("hybrid", "net"), default=None)
     ap.add_argument("--out", default=None, help="the report (JSON)")
     a = ap.parse_args()
     rep = {}
     if a.only != "net":
-        rep["hybrid"] = hybrid_bench(a.step, a.sessions, patch_every=a.patch_every)
+        rep["hybrid"] = hybrid_bench(a.step, a.sessions, a.seed, patch_every=a.patch_every)
     if a.only != "hybrid":
         rep["net"] = net_bench(a.step, a.net_sessions)
         rep["decompose"] = decompose_stats(a.step)
