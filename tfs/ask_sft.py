@@ -4,12 +4,12 @@ and the evaluation through the real runtime (tfs/ask_rt.py: fresh conversations 
 budget), with and without the nets; then the depth limit and the budget, demonstrated.
 
     <|user|> what is the color of the pet of sam ? <|end|>
-    <|assistant|> <|ask1|> what is the pet of sam ? <|ask_end|> [<|ask_ans1|> max . <|ask_done1|>]
-                  <|ask1|> what is the color of max ? <|ask_end|> [<|ask_ans1|> black . <|ask_done1|>] black . <|end|>
+    <|assistant|> <|ask1|> what is the pet of sam ? <|ask_end|> [<|ask_ans1|> buddy . <|ask_done1|>]
+                  <|ask1|> what is the color of buddy ? <|ask_end|> [<|ask_ans1|> white . <|ask_done1|>] white . <|end|>
 
 and every sub-question is itself a training conversation, at its depth (`<|ask_ctx{d}|>` after BOS):
 
-    <|ask_ctx1|> <|user|> what is the pet of sam ? <|end|> <|assistant|> max . <|end|>
+    <|ask_ctx1|> <|user|> what is the pet of sam ? <|end|> <|assistant|> buddy . <|end|>
 
 A question of n > 1 hops: ask its inner (n - 1)-hop question, then the last hop on that answer; one hop: the fact.
 So a 3-hop question nests to depth 2, and a 4-hop one would need depth 3: the depth-2 conversation's call is answered

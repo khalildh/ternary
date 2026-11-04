@@ -387,7 +387,7 @@ def test_prefill_from_context(merged):
         if i + 1 < len(ctx) and d2.outs["ask_copy"][1] == 1:
             assert int(np.argmax(lg)) == ctx[i + 1], i
     assert a2.records == [] and d2.asked[0]["from_context"] and d2.asked[0]["answer"] == got[1:-1]
-    assert AR.usage(lay, ctx)[0] == 1
+    assert AR.usage(lay, ctx)[0] == sum(t in lay.ANS.values() for t in ctx)      # (nested calls in the answer too)
 
 
 def test_chat_backend(merged):

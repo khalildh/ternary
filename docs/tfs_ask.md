@@ -109,10 +109,14 @@ whose text holds a call) is not run (`test_quoted_by_the_filesystem`), as for th
 are every token but the openers (never denied) and each opener `<|ask{t}|>`, denied unless t = k + 1. So at depth k the
 model can write only `<|ask{k+1}|>`: at the top `<|ask1|>`, at depth D only `<|ask{D+1}|>`, which is answered
 `<|ask_deep|>`. Where any tool forces the mask is off, as every mask is. Without the mask the toy model sometimes wrote
-a depth-1 opener at the top (it has to tell from a token after BOS which depth it is at): 2 of 6 held-out 2-hop
-questions went to `<|ask_err|>` on the first fine-tune. With it that error is impossible.
+a depth-1 opener at the top (it has to tell from a token after BOS which depth it is at): 2 of the first 5 held-out
+2-hop questions went to `<|ask_err|>` on the first fine-tune. With it that error is impossible.
 
 ### Checked against the spec
+
+The tests (`tests/test_tfs_ask.py`) were written but not run in the container this was written in (testing is
+left to the Mac's `scripts/check.py`); the same checks were run as scratch scripts while writing, with the counts
+below.
 
 - Edge cases (`test_examples`, `test_answer_with_calls_is_quoted`): a call at each depth (ans or deep), a wrong tag
   (every other one), an empty prompt, 129 tokens (128 is fine), a stray end, a marker inside the prompt; an answer
@@ -168,8 +172,8 @@ pet; each pet with a color and a food: 20 facts) by asking itself:
 
 ```text
 <|user|> what is the color of the pet of sam ? <|end|>
-<|assistant|> <|ask1|> what is the pet of sam ? <|ask_end|> [<|ask_ans1|> max . <|ask_done1|>]
-              <|ask1|> what is the color of max ? <|ask_end|> [<|ask_ans1|> black . <|ask_done1|>] black . <|end|>
+<|assistant|> <|ask1|> what is the pet of sam ? <|ask_end|> [<|ask_ans1|> buddy . <|ask_done1|>]
+              <|ask1|> what is the color of buddy ? <|ask_end|> [<|ask_ans1|> white . <|ask_done1|>] white . <|end|>
 ```
 
 The rule: a question of n > 1 hops asks its inner (n − 1)-hop question, then the last hop on that answer; one hop is
@@ -194,8 +198,11 @@ uv run python -m tfs.ask_sft tokenizer --src build/tfs_ask/merged3/tokenizer.jso
 uv run python -m tfs.ask_sft data --tokenizer build/tfs_ask/tokenizer.json --out build/tfs_ask/sft_data --sessions 6000
 TERN_THREADS=2 TERN_DEVICE=cpu nice -n 10 taskset -c 2,3 build/bin/hybrid_int_train train build/tfs_ask/tuned \
     eval_tokens=8192 sources=build/tfs_ask/sft_data:0.75,build/tfs_ask/fs_data:0.25 data=build/tfs_ask/sft_data \
-    from=build/tfs_ask/merged/step_01465 tokens=650000          # then from=tuned/step_00159 into tuned2, 650k more
+    from=build/tfs_ask/merged3/step_01465 tokens=650000         # then from=tuned/step_00159 into tuned2, 650k more
 # fs_data: build/tfs_toy2/sft_data with this tokenizer; copy tools.json, tfs/, ask*/ into the tuned step (copy_tools)
+# (The run trained from a merge made before the mask part existed, build/tfs_ask/merged: the same E, the same ids;
+# merged3's nets, which depend only on LO, V and D, were copied in afterwards. The training data does not depend on
+# the nets.)
 uv run python -m tfs.ask_sft score build/tfs_ask/tuned2/step_00159 [--no-tools] [--which train] [--temp 1.0]
 uv run python -m tfs.ask_sft demo build/tfs_ask/tuned2/step_00159
 ```
@@ -204,7 +211,60 @@ The data: 6,000 top-level sessions (1-2 turns: 25% one-hop, 60% multi-hop, 15% s
 sub-conversations under them, 734k tokens (250k trained). The fine-tune: 75% this data, 25% the filesystem's own SFT
 data, 2 × 650k tokens (159 + 159 steps, 5.3 min each on 2 cores at ~2,050 tok/s), masked val loss 0.029, then 0.022.
 
-RESULTS
+Before the fine-tune the merged model answers a question with a filesystem call or words (its only tool): no call.
+After it, every one-hop fact (20) and the multi-hop questions at the top level, through the runtime (each fresh
+conversation a new decoder of the same model; a budget of 16 calls and 1,024 tokens per question). *answer* = the
+reply's last words are the true value (for 4 hops: "i can not tell ."):
+
+| questions | with the tool, greedy | the same model alone (`--no-tools`) | with the tool, T = 1 |
+|---|---|---|---|
+| 1 hop (20, all trained) | 100% (20 / 20) | 100% (20 / 20) | 100% |
+| 2 hops, held out (6) | 83% (5 / 6) | 0% | 83% (5 / 6) |
+| 3 hops, held out (6): nested to depth 2 | 83% (5 / 6) | 0% | 83% (5 / 6) |
+| 4 hops, held out (6): needs depth 3 | 100% (6 / 6) say they can't tell | 0% | 100% |
+| 2 / 3 / 4 hops, trained (14 each) | 100% / 100% / 100% | 0% / 0% / 0% | 93% / 93% / 93% |
+| forced tokens = the composite spec's | 100% (468 held out; 1,092 trained) | n/a | 100% (484; 1,068) |
+| positions where no tool fires, logits = the base's (reserved tokens and other depths' openers B · nb below) | 100% (944; 1,856) | n/a | 100% (938; 1,832) |
+| calls run per question: 2 / 3 / 4 hops | 2 / 4 / 2 | 0 | 2 / 3.8 / 2 |
+| deepest conversation run | 2 (never 3) | | 2 |
+| calls answered `<\|ask_deep\|>` | 6 / 6 and 14 / 14 4-hop questions | | |
+
+The two held-out misses are the model's restatement at the top: every sub-call was right and the last answer was
+copied in exactly (`<|ask_ans1|> mom . <|ask_done1|>`), and the model then wrote "kim ." (`friend of the friend of
+alex`, `friend of the friend of the friend of kim`). Alone, the model writes the same first call and then, with
+nothing answering it, continues the call's text ("friend of dad .").
+
+Before the mask existed (the first fine-tune, 159 steps, no mask): 2 of the first 5 held-out 2-hop questions opened a
+call with the wrong tag (`<|ask2|>` at the top, `<|ask3|>`), which the call part answered `<|ask_err|>`; the same
+checkpoint with the mask added (no retraining): 2-hop 5 / 6, 3-hop 3 / 6, 4-hop 6 / 6. The second fine-tune fixed the
+3-hop sub-conversations that had answered a 2-hop question directly instead of splitting it.
+
+### The depth limit and the budget, held
+
+`tfs.ask_sft demo` (build/tfs_ask/tuned2/step_00159):
+
+- **Depth.** "what is the color of the pet of the friend of the friend of mom ?" (4 hops):
+  `<|ask1|> what is the pet of the friend of the friend of mom ? <|ask_end|> <|ask_ans1|> <|ask2|> what is the friend
+  of the friend of mom ? <|ask_end|> <|ask_ans2|> <|ask3|> what is the friend of mom ? <|ask_end|> <|ask_deep|> i can
+  not tell . <|ask_done2|> i can not tell . <|ask_done1|> i can not tell .` Conversations run: one at depth 1, one at
+  depth 2; the depth-2 one's call got `<|ask_deep|>` from the net and nothing ran at depth 3.
+- **Teacher-forced**, whatever the model would write: in a depth-2 conversation `<|ask3|> ... <|ask_end|>` →
+  `<|ask_deep|>`; at depth 0 `<|ask2|>` or `<|ask3|>` → `<|ask_err|>`; at depth 1 `<|ask1|>` → `<|ask_err|>`. The
+  runtime was asked 0 times in all four.
+- **Calls.** "what is the color of the pet of the friend of kim ?" (3 hops, 4 calls) with a budget of 16 calls: 4 run,
+  28 tokens generated, "white ." (right). With 2 calls: the third call (the depth-1 conversation's second) is answered
+  `<|ask_fail|>`, 2 run, and "i can not tell ." goes up to the top. With 0 calls (the chat's default): the first call
+  is `<|ask_fail|>`, nothing runs.
+- **Tokens.** With 3 tokens: the first call's reply is cut after 3 tokens (`<|ask_ans1|> <|ask2|> what is <|ask_cut|>
+  <|ask_done1|>`: the reply had begun its own call), the second call starts with none left and is cut empty; 3 tokens
+  generated in all. The model has never seen a cut answer in training and guesses at the top ("blue .": wrong), but the
+  budget held.
+- **Quoting.** In the 3-hop context, 4 `<|ask_end|>` tokens: 2 written at the top (2 calls run from there) and 2 inside
+  the copied depth-1 answer (the depth-1 conversation's own calls, already run there): 4 runs in the whole tree, none
+  for the quoted ends.
+- **The chat backend** (`TfsBackend`, two turns): without `--ask` every call is answered `<|ask_fail|>`; with
+  `--ask` (8 calls, 512 tokens) the calls run, and in the second turn the first turn's two answers are taken from the
+  context at the prefill (`from_context`), nothing re-run, and the budget charged for them.
 
 ## Limits and next steps
 
