@@ -171,6 +171,9 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   allowlist and depth limit in the weights, replies copied fully quoted; signed spool transport, budgets, SHA-256 log):
   `examples/wire/msg_net.tern` (spec `tfs/msg.py`, runtime + transport `tfs/msg_rt.py`, SFT `tfs/msg_sft.py`, agents
   scored / demo `tfs/msg_eval.py`; chat `--msg-spool`, off by default; `docs/tfs_msg.md`).
+  The echo (the model writes `<|result|>`, a net forces an exact copy of the latest tool result's answer span, declared
+  per tool in `tfs/tools.py` `Span` / `SPANS`; first in priority): `examples/wire/echo_net.tern` (spec `tfs/echo.py`,
+  `--tools echo`; the SFT drivers restate through it; `docs/tfs_echo.md`).
   In-forward I/O ops (a second I/O option: an abs head as a memory-mapped port served by a capability, `DiskRead` /
   `NetPipe`, in the same forward pass; hash-chained I/O log + replay, training guard; `decoder(io=)`, off by default):
   `tfs/io_ops.py`, `scripts/research_tfs_io/measure.py`; `docs/tfs_io_ops.md`.

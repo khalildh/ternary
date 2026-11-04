@@ -205,6 +205,9 @@ writes "3 2"). So the 99.2% in range is not evidence that the model learned to c
 it has learned is to write the template with the question's digits for inputs it saw (and gcd's operands, which it
 copies at 95%). Making the restatement a copy needs data whose results it cannot memorize (wide input ranges, random
 programs given by the user), and runs longer than the toy's 256-token training windows; not done here.
+[tfs_echo.md](tfs_echo.md) makes it a copy by construction instead: the model writes `<|result|>` and a net forces
+the digits after halt. On the same 88 unseen questions the echo-tuned toy answers 79.5% (every one of its 70 template
+programs right; the other 18 programs miscopy the input), against 0% for the same fine-tune without the echo.
 
 **The program score.** `judge` runs the model's program with `tfs.vm.execute` on the session's input and, with the
 input's `set` / `dig` prefix replaced, on 7 other inputs, against the template's results: the same tokens, the same

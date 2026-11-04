@@ -35,6 +35,7 @@ from pathlib import Path
 import numpy as np
 
 from . import disk as DK
+from . import echo as EC
 from . import msg as M
 from . import ref, sft
 from . import tools as TL
@@ -149,6 +150,7 @@ class Conv:
 
     def __init__(self, g, lay, fslay, disk, allow, pages):
         self.g, self.lay = g, lay
+        self.elay = g.elay
         self.cache = {}
 
         def once(to, kind, body):            # both msg parts ask for the page at the same <|msg_ans|>: run it once
@@ -158,6 +160,8 @@ class Conv:
             return self.cache[k]
         self.specs = [M.Spec(lay, allow, once, "copy"), ref.Spec(fslay, disk, strict=False),
                       M.Spec(lay, allow, once, "call")]
+        if g.echo is not None:           # the echo first (docs/tfs_echo.md)
+            self.specs.insert(0, EC.Spec(g.echo))
         self.ids, self.mask, self.nxt = [], [], None
 
     def raw(self, ids, m=0):
@@ -189,8 +193,10 @@ class Conv:
 class Gen:
     """The data generator for one world: conversations at every agent, at every depth."""
 
-    def __init__(self, enc, inv, lay, fslay, tm, rng, fail=0.12):
+    def __init__(self, enc, inv, lay, fslay, tm, rng, fail=0.12, elay=None):
         self.enc, self.inv, self.lay, self.fslay, self.tm, self.rng = enc, inv, lay, fslay, tm, rng
+        self.elay = elay                 # the echo's layout: lists and looked-up values restated by <|result|>
+        self.echo = echo_decl(lay, elay) if elay is not None else None
         self.fail = fail
         self.docs = []
         self.sentences = sorted({tuple(enc(" " + x)) for x in reason_sentences()}, key=len, reverse=True)
@@ -359,7 +365,7 @@ class Gen:
                 res = c.response(lay.END)
                 if res[:2] == [lay.ANS, lay.ACK] and res[2] != lay.NONE:
                     c.text(f"the {x} of {p} is", 1)
-                    c.put(res[2:-1], 1)
+                    c.put([self.elay.RES] if self.elay else res[2:-1], 1)     # the echo forces the value
                     c.text(".", 1)
                 elif res[:2] == [lay.ANS, lay.ACK]:
                     c.text(f"i do not know the {x} of {p} .", 1)
@@ -372,8 +378,11 @@ class Gen:
                 res = c.response(lay.END)
                 if res[:2] == [lay.ANS, lay.ACK] and len(res) > 3:
                     c.text(f"{p} has", 1)
-                    for t2 in res[2:-1]:
-                        c.put(enc(" ,") if t2 == lay.SEP else [t2], 1)
+                    if self.elay is not None:                         # the echo forces the list (<|msg_sep|> kept)
+                        c.put([self.elay.RES], 1)
+                    else:
+                        for t2 in res[2:-1]:
+                            c.put(enc(" ,") if t2 == lay.SEP else [t2], 1)
                     c.text(".", 1)
                 elif res[:2] == [lay.ANS, lay.ACK]:
                     c.text(f"{p} has no files .", 1)
@@ -400,9 +409,19 @@ class Gen:
         self.docs.append((c.ids, c.mask))
 
 
-def build(tokenizer_path, out, sessions, valid, seed=0):
+def echo_decl(lay, elay):
+    """The echo's declarations for the toy agents' toolset (the filesystem, messaging, the echo)."""
+    V = elay.lo + EC.S
+    ts = TL.Toolset(lay.v0, [TL.FsTool(lay.v0, V), M.MsgTool(lay.lo, V, lay.P, lay.D, specials=lay.specials,
+                                                                v0=lay.v0, layout=lay.layout), EC.EchoTool(elay.lo, V)])
+    assert ts.V == V, "the echo's block is not right after messaging's"
+    return ts.get("echo").decl
+
+
+def build(tokenizer_path, out, sessions, valid, seed=0, echo=True):
     tok, enc = _tok(tokenizer_path)
     lay, tm = layout_of(tok), sft.template(tok)
+    elay = EC.layout_of(tok) if echo else None          # restate lists and values through the echo when merged
     fslay = TL.FsLayout(lay.v0)
     inv = {i: w for w, i in tok.get_vocab().items()}
     rng = np.random.default_rng(seed)
@@ -410,7 +429,7 @@ def build(tokenizer_path, out, sessions, valid, seed=0):
     out.mkdir(parents=True, exist_ok=True)
     stats = {}
     for name, n in (("train", sessions), ("valid", valid)):
-        g = Gen(enc, inv, lay, fslay, tm, rng)
+        g = Gen(enc, inv, lay, fslay, tm, rng, elay=elay)
         for _ in range(n):
             g.top()
         ids = [t for d, _ in g.docs for t in d]
@@ -437,11 +456,13 @@ def main():
     a1.add_argument("--out", required=True)
     a1.add_argument("--sessions", type=int, default=8000)
     a1.add_argument("--valid", type=int, default=200)
+    a1.add_argument("--no-echo", action="store_true", help="retype lists and values even if the tokenizer has "
+                    "<|result|>")
     a = ap.parse_args()
     if a.cmd == "tokenizer":
         print("added:", " ".join(grow_tokenizer(a.src, a.out)))
     else:
-        print(json.dumps(build(a.tokenizer, a.out, a.sessions, a.valid)))
+        print(json.dumps(build(a.tokenizer, a.out, a.sessions, a.valid, echo=not a.no_echo)))
 
 
 if __name__ == "__main__":
