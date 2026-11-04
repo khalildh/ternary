@@ -198,6 +198,8 @@ def test_end_to_end(tmp_path, data, monkeypatch):
          "--hidden", "16", "--batch", "32", "--dir", str(tmp_path / "srv"), "--data", str(data),
          "--group-size", "1", "--trackers", ""]
     co = server.Coordinator(server.parse_args(a))
+    import secrets
+    assert isinstance(co.verify_rng, secrets.SystemRandom) and co.a.probation == 2   # (the replay draw: not from --seed)
     httpd = server.ThreadingHTTPServer(("127.0.0.1", port), server.make_handler(co))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{port}"

@@ -46,13 +46,14 @@ a { color: var(--accent); }
     <div class="card tile"><div class="k">mode</div><div class="v" id="mode">–</div></div>
     <div class="card tile"><div class="k">validation loss</div><div class="v" id="val">–</div></div>
     <div class="card tile"><div class="k">volunteers</div><div class="v" id="nw">–</div></div>
+    <div class="card tile"><div class="k">GB down / up</div><div class="v" id="gb">–</div></div>
   </div>
   <div class="card"><h2>Rounds</h2><table><thead><tr><th>round</th><th>val (nats/token)</th><th>time (s)</th>
-    <th>contributors</th><th>state SHA-256</th></tr></thead><tbody id="rounds"></tbody></table></div>
+    <th>contributors</th><th>MB up / job</th><th>MB down (delta)</th><th>state SHA-256</th></tr></thead><tbody id="rounds"></tbody></table></div>
   <div class="card"><h2>This round's jobs</h2><table><thead><tr><th>job</th><th>assigned</th><th>results</th>
     <th>accepted from</th><th>verified</th></tr></thead><tbody id="jobs"></tbody></table></div>
   <div class="card"><h2>Volunteers</h2><table><thead><tr><th>name</th><th>jobs</th><th>verified</th><th>rejected</th>
-    <th>banned</th></tr></thead><tbody id="workers"></tbody></table></div>
+    <th>banned</th><th>device</th><th>last job (s)</th><th>tokens/s</th></tr></thead><tbody id="workers"></tbody></table></div>
   <div class="card"><h2>Events</h2><div id="events"></div></div>
 </main>
 <script>
@@ -67,9 +68,14 @@ async function refresh() {
     $("val").textContent = last ? last.val.toFixed(4) : "–";
     $("nw").textContent = Object.keys(s.workers).length;
     $("rounds").innerHTML = s.history.slice().reverse().map(h =>
-      row([h.round, h.val.toFixed(6), h.time, h.contributors.join(", "), h.sha256.slice(0, 16)])).join("");
+      row([h.round, h.val.toFixed(6), h.time, h.contributors.join(", "), h.traffic ? (h.traffic.upload_mean / 1e6).toFixed(1) : "",
+           h.traffic ? (h.traffic.delta_down / 1e6).toFixed(1) : "", h.sha256.slice(0, 16)])).join("");
+    const t = s.traffic;
+    $("gb").textContent = `${((t.state_full + t.state_delta + t.data + t.base) / 1e9).toFixed(2)} / ${(t.upload / 1e9).toFixed(2)}`;
     $("jobs").innerHTML = s.jobs.map(j => row([j.id, j.assigned.join(", "), j.results, j.accepted_by || "", j.verified ? "yes" : ""])).join("");
-    $("workers").innerHTML = Object.entries(s.workers).map(([n, w]) => row([n, w.jobs, w.verified, w.rejected, w.banned ? "yes" : ""])).join("");
+    $("workers").innerHTML = Object.entries(s.workers).map(([n, w]) => row([n, w.jobs, w.verified, w.rejected, w.banned ? "yes" : "",
+                                                                         (w.device + " " + (w.device === "webgpu" ? w.adapter : "")).trim(),
+                                                                         w.job_s || "", w.tok_s || ""])).join("");
     $("events").textContent = "";
     for (const e of s.events.slice().reverse()) { const d = document.createElement("div"); d.textContent = e; $("events").append(d); }
   } catch (e) { /* the next refresh */ }

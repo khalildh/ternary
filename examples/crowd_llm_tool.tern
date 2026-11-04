@@ -9,9 +9,11 @@
 #       OUT/starts.npy (the windows in order: the trainer's starts=), OUT/valid.bin / valid.mask.bin (the first
 #       VALTOK + 1 tokens of the token file VALID: the job's own val line) and OUT/windows.txt (the windows' starts in
 #       TRAIN, for audits)
-#   crowd_llm_tool merge OUT NAMES ROUND R1 [R2 ...]
+#   crowd_llm_tool merge OUT NAMES ROUND [momentum=mean|zero|first] R1 [R2 ...]
 #       the round's next state: the integer average of the results R1.. (state dirs: a trainer's RUN/step_NNNNN), file by
-#       file over the names in NAMES (one per line); ROUND is the round's state (trit E's base lambdas)
+#       file over the names in NAMES (one per line); ROUND is the round's state (trit E's base lambdas). momentum=: the
+#       next state's momentum, the results' mean (the default), zero (the crowd's traffic mode that never sends it:
+#       docs/crowd_training.md "Traffic"), or the first result's
 #   crowd_llm_tool check NAMES ROUND RESULT STEPS
 #       "ok" when RESULT has every file of NAMES with ROUND's shapes, value ranges and the step counts of STEPS more steps;
 #       else it stops with the reason
@@ -20,7 +22,8 @@
 #   - an int16 master matrix P with Q32 row scales e (NAME.npy, NAME.e.npy; the adapters too): per row the real values
 #     P e averaged exactly (int64), requantized to the largest of the results' row scales (the rule only grows a scale
 #     past 32512; where the scales agree this is the rounded mean of the masters), clipped at +-32512
-#   - momentum (NAME.m.npy, int16 in units of the normalized gradient, not of e): the rounded mean
+#   - momentum (NAME.m.npy, int16 in units of the normalized gradient, not of e): the rounded mean (or, momentum=, zero
+#     or the first result's)
 #   - rule states: the normalizers r2 (NAME.r2hi / r2lo.npy, int128) averaged (floor), the bias weight and step count
 #     (NAME.ct.npy) equal in every result (else it stops)
 #   - RMSNorm gains (int64 Q16, a NAME.ct.npy without a NAME.e.npy): the rounded mean, their momentum and rule as above
@@ -36,6 +39,7 @@ extern {
     fn mkdir(path: str, mode: int32) -> int32       # libc (an existing directory: -1, ignored)
 }
 let QMAX = 32512
+let MOMENTUM: list[str] = ["mean"]          # merge's momentum=: mean | zero | first
 let a = args()
 if len(a) == 0 { panic("crowd_llm_tool: jobdata | merge | check") }
 
@@ -138,17 +142,24 @@ fn same_ints(x: tensor[int64, 1], y: tensor[int64, 1]) -> logic {
 # the momentum and rule state of NAME (a matrix's or a gain's): mean momentum, mean normalizer, the step counts (equal)
 fn merge_opt(out, rs: list[str], name) {
     let K = len(rs)
-    let m = cast(ld16(rs[0] + "/" + name + ".m.npy"), "int64")
     let r2 = r2_of(rs[0] + "/" + name)
     let ct = ld64(rs[0] + "/" + name + ".ct.npy")
     for i in 1..K {
-        m = m + cast(ld16(rs[i] + "/" + name + ".m.npy"), "int64")
         r2 = r2 + r2_of(rs[i] + "/" + name)
         if -same_ints(ct, ld64(rs[i] + "/" + name + ".ct.npy")) {
             panic(format("merge: {}: {} and {} differ in the rule's step counts", name, rs[0], rs[i]))
         }
     }
-    save_tensor(out + "/" + name + ".m.npy", cast(clamp(m / K, -32767, 32767), "int16"))
+    let m0 = ld16(rs[0] + "/" + name + ".m.npy")
+    if MOMENTUM[0] == "zero" {
+        save_tensor(out + "/" + name + ".m.npy", zeros("int16", [shape(m0)[0], shape(m0)[1]]))
+    } else if MOMENTUM[0] == "first" | K == 1 {
+        save_tensor(out + "/" + name + ".m.npy", m0)
+    } else {
+        let m = cast(m0, "int64")
+        for i in 1..K { m = m + cast(ld16(rs[i] + "/" + name + ".m.npy"), "int64") }
+        save_tensor(out + "/" + name + ".m.npy", cast(clamp(m / K, -32767, 32767), "int16"))
+    }
     save_r2(out + "/" + name, floordiv(r2, K))
     save_tensor(out + "/" + name + ".ct.npy", ct)
 }
@@ -334,7 +345,8 @@ fn check_rule(res, base, name, steps) {
     if len(ld64(p + ".r2hi.npy")) != len(ld64(q + ".r2hi.npy")) | len(ld64(p + ".r2lo.npy")) != len(ld64(q + ".r2lo.npy")) {
         bad(format("{}: normalizers of another length", p))
     }
-    if tmin(r2_of(p)) < 0 { bad(format("{}: a negative normalizer", p)) }
+    # (not tmin: it gives an int, and a normalizer past 2^63 would wrap)
+    if tsum(cast(lt(r2_of(p), 0), "int64")) > 0 { bad(format("{}: a negative normalizer", p)) }
     let ct = ld64(p + ".ct.npy")
     let cb = ld64(q + ".ct.npy")
     if len(ct) != 2 { bad(format("{}.ct.npy: not [c, t]", p)) }
@@ -387,8 +399,14 @@ if cmd == "jobdata" {
     jobdata(a[1], a[2], parse_int(a[3]), parse_int(a[4]), parse_int(a[5]), a[6], parse_int(a[7]))
 } else if cmd == "merge" {
     let rs: list[str] = []
-    for i in 4..len(a) { push(rs, a[i]) }
-    if len(rs) == 0 { panic("merge OUT NAMES ROUND R1 [R2 ...]") }
+    let i0 = 4
+    if len(a) > 4 & starts_with(a[4], "momentum=") {
+        MOMENTUM[0] = substr(a[4], 9, len(a[4]))
+        if MOMENTUM[0] != "mean" & MOMENTUM[0] != "zero" & MOMENTUM[0] != "first" { panic("merge: momentum=mean|zero|first") }
+        i0 = 5
+    }
+    for i in i0..len(a) { push(rs, a[i]) }
+    if len(rs) == 0 { panic("merge OUT NAMES ROUND [momentum=MODE] R1 [R2 ...]") }
     merge(a[1], names_of(a[2]), a[3], rs)
 } else if cmd == "check" {
     check(names_of(a[1]), a[2], a[3], parse_int(a[4]))
