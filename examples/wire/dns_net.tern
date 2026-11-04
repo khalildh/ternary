@@ -14,7 +14,7 @@
 # The spec is tfs/dns.py (Spec); tfs/dns_rt.py is the runtime (UDP to the configured resolver, the connect to the
 # chosen address).
 #
-#     uv run python -m tern examples/wire/dns_net.tern LO FETCH_LO V ALLOW [OUT_DIR]
+#     uv run python -m tern examples/wire/dns_net.tern LO FETCH_LO V ALLOW [FETCH2_LO [OUT_DIR]]   (FETCH2_LO -1: none)
 #
 # LO: the first of the S = 337 DNS ids (256 byte tokens, 13 markers, 68 states); FETCH_LO: v1's block; V: the merged
 # vocabulary; ALLOW: comma-separated origins or "-" (their hosts must be names).
@@ -38,6 +38,30 @@ let RMAX = 32
 let CMAX = 4
 let HOPS = 4
 let CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-_~/:?=&%"
+# with fetch v2 merged (FLO2 >= 0): v2's URL characters (tfs/fetch2.py URLCH: upper case and '#' are v2 TEXT tokens)
+# and v2's verdict (the fragment from the first '#' never checked), so this net answers exactly the calls v2 sends
+let UCH2 = "abcdefghijklmnopqrstuvwxyz0123456789.-_~/:?=&%ABCDEFGHIJKLMNOPQRSTUVWXYZ#"
+
+# v2's <|b_XX|> index of a TEXT byte that is not a v1 URL character (tfs/fetch2.py EXTRA)
+fn extra_index(b: int) -> int {
+    let k = 0
+    for v in [9, 10, 13] {
+        if v == b { return k }
+        k = k + 1
+    }
+    for v in 32..127 {
+        let isc = false
+        for ch in CHARS {
+            if ch == v { isc = true }
+        }
+        if isc == false {
+            if v == b { return k }
+            k = k + 1
+        }
+    }
+    panic(format("dns_net: no v2 TEXT token for byte {}", b))
+    return -1
+}
 let MARKS = ["q4", "q6", "send", "ip4", "ip6", "go", "nx", "priv", "bad", "none", "tc", "t4", "t6"]
 
 fn states() -> list[str] {
@@ -263,7 +287,9 @@ fn force(o: Out, bit: int, id: int) {
     push(o.fire, (bit, 1))
 }
 
-fn build(lo: int, flo: int, V: int, allow: list[str]) -> toolnet.Built {
+fn build(lo: int, flo: int, V: int, allow: list[str], flo2: int) -> toolnet.Built {
+    let UCH = CHARS
+    if flo2 >= 0 { UCH = UCH2 }
     let nb = toolnet.bitlen_of(V - 1)
     let st = states()
     let offs: list[int] = [-1]
@@ -334,15 +360,27 @@ fn build(lo: int, flo: int, V: int, allow: list[str]) -> toolnet.Built {
     let own = gt_w(c, anyf, us)                         # the latest <|fetch|> is this net's copy
     let e = latest(g, "last_end", andb(c, [cur_end], [own]), [pos])[0]    # the call's end (not the copy's)
     let L = w_lin(c, [(e, 1), (us, -1)], -1)
+    # the fragment (v2's rule): Le, the length up to the first '#' (L without one); always L with v1's characters
+    let hsh: list[int] = []
+    let fhh: list[(int, int)] = []
+    let anyhh: list[(int, int)] = []
+    for j in 0..UMAX {
+        let hj = andb(c, [eqm(x, sv[j], 35), geb(c, w_lin(c, [(L, 1)], -j), 1)], [])
+        let first = andb(c, [hj], hsh)
+        push(fhh, (first, j))
+        push(anyhh, (first, 1))
+        push(hsh, hj)
+    }
+    let Le = w_lin(c, [(w_lin(c, fhh, 0), 1), (gate_by(c, L, notb(c, w_lin(c, anyhh, 0))), 1)], 0)
     let ccnt: list[(int, int)] = [(L, -1)]
     for j in 0..UMAX { push(ccnt, (gate_by(c, sc[j], geb(c, L, j + 1)), 1)) }
     let chars_ok = eqb(c, w_lin(c, ccnt, 0), 0)
     let len_ok = andb(c, [geb(c, L, 1), leb(c, L, UMAX)], [])
-    let hsp: list[int] = [geb(c, L, 8)]
+    let hsp: list[int] = [geb(c, Le, 8)]
     let hs0 = "https://"
     for j in 0..len(hs0) { push(hsp, eqm(x, sv[j], hs0[j])) }
     let is_https = andb(c, hsp, [])
-    let hp: list[int] = [geb(c, L, 7)]
+    let hp: list[int] = [geb(c, Le, 7)]
     let h0 = "http://"
     for j in 0..len(h0) { push(hp, eqm(x, sv[j], h0[j])) }
     let is_http = andb(c, hp, [])
@@ -351,15 +389,15 @@ fn build(lo: int, flo: int, V: int, allow: list[str]) -> toolnet.Built {
     for org in allow {
         check_origin(org)
         let n = len(org)
-        let m: list[int] = [geb(c, L, n)]
+        let m: list[int] = [geb(c, Le, n)]
         for j in 0..n { push(m, eqm(x, sv[j], org[j])) }
-        push(m, w_lin(c, [(eqb(c, L, n), 1), (andb(c, [geb(c, L, n + 1), eqm(x, sv[n], 47)], []), 1)], 0))
+        push(m, w_lin(c, [(eqb(c, Le, n), 1), (andb(c, [geb(c, Le, n + 1), eqm(x, sv[n], 47)], []), 1)], 0))
         push(al, (andb(c, m, []), 1))
     }
     let allowed = w_lin(c, al, 0)
     let c_q4 = andb(c, [cur_end, len_ok, chars_ok, scheme, allowed, geb(c, us, 1)], [own])
     force(o, c_q4, MLO + 0)
-    # the host: slots s0 .. hs - 1 (hs: the first ':' or '/' from slot 8, or L)
+    # the host: slots s0 .. hs - 1 (hs: the first ':' or '/' from slot 8, or Le)
     let s0 = w_lin(c, [(is_https, 1)], 7)
     let fh: list[(int, int)] = []
     let fany: list[int] = []
@@ -367,12 +405,12 @@ fn build(lo: int, flo: int, V: int, allow: list[str]) -> toolnet.Built {
         let before: list[int] = []
         for t in 8..j { push(before, w_lin(c, [(eqm(x, sv[t], 47), 1), (eqm(x, sv[t], 58), 1)], 0)) }
         let ish = w_lin(c, [(eqm(x, sv[j], 47), 1), (eqm(x, sv[j], 58), 1)], 0)
-        let f = andb(c, [ish, geb(c, w_lin(c, [(L, 1)], -j), 1)], before)
+        let f = andb(c, [ish, geb(c, w_lin(c, [(Le, 1)], -j), 1)], before)
         push(fany, f)
         push(fh, (f, j))
     }
     let anyh = sumw(c, fany)
-    let hs = w_lin(c, [(w_lin(c, fh, 0), 1), (gate_by(c, L, notb(c, anyh)), 1)], 0)
+    let hs = w_lin(c, [(w_lin(c, fh, 0), 1), (gate_by(c, Le, notb(c, anyh)), 1)], 0)
     let HL = diff(c, hs, s0)
     # labels: B_j (a '.' in the host, or past it); LL_j = the length of the label after slot j
     let Bw: list[int] = []
@@ -710,7 +748,11 @@ fn build(lo: int, flo: int, V: int, allow: list[str]) -> toolnet.Built {
     let cis: list[(int, int)] = []
     for j in 0..UMAX { push(cis, (gate_by(c, sci[j], eqm(x, goff, j + 1)), 1)) }
     let CI = w_lin(c, cis, 0)
-    for k in 0..len(CHARS) { force(o, andb(c, [in_copy, eqm(x, CI, k)], []), flo + 2 + k) }
+    for k in 0..len(UCH) {
+        let tk = flo + 2 + k
+        if k >= len(CHARS) { tk = flo2 + extra_index(UCH[k]) }
+        force(o, andb(c, [in_copy, eqm(x, CI, k)], []), tk)
+    }
     force(o, andb(c, [ph_go, eq_w(c, goff, w_lin(c, [(L, 1)], 1))], []), FEND)
 
     let fire = w_lin(c, o.fire, 0)
@@ -767,15 +809,17 @@ let lo0 = 592
 let flo0 = 395
 let vv = 909
 let allow: list[str] = []
+let flo20 = -1
 if len(argv) > 3 {
     lo0 = unwrap(try_parse_int(argv[0]))
     flo0 = unwrap(try_parse_int(argv[1]))
     vv = unwrap(try_parse_int(argv[2]))
     if argv[3] != "-" { allow = split(argv[3], ",") }
 }
-let bt = build(lo0, flo0, vv, allow)
+if len(argv) > 4 { flo20 = unwrap(try_parse_int(argv[4])) }
+let bt = build(lo0, flo0, vv, allow, flo20)
 print(toolnet.summary(bt), format("({} allowed origins)", len(allow)))
-if len(argv) > 4 {
-    toolnet.export(bt, argv[4])
-    print("exported to", argv[4])
+if len(argv) > 5 {
+    toolnet.export(bt, argv[5])
+    print("exported to", argv[5])
 }

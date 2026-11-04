@@ -58,14 +58,14 @@ DELIM = (9, 10, 13, 32, 47, 62)       # after a tag name: whitespace, '/', '>'
 BLOCK = ["p", "br", "hr", "li", "ul", "ol", "dl", "dt", "dd", "tr", "div", "pre", "nav", "table", "title", "form",
          "main", "body", "header", "footer", "section", "article", "aside", "h1", "h2", "h3", "h4", "h5", "h6"]
 NET = ROOT / "examples/wire/fetch3_net.tern"
-URLB = frozenset(ord(c) for c in F.CHARS)
+URLB = frozenset(ord(c) for c in F2.URLCH)     # an href's bytes: v2's URL characters (upper case included)
 
 
 class Layout(F2.Layout):
     """lo3: v3's first id; lo2: v2's (tfs/fetch2.py Layout), fetch_lo: v1's."""
 
-    def __init__(self, lo3, lo2, fetch_lo, words=()):
-        super().__init__(lo2, fetch_lo, words)
+    def __init__(self, lo3, lo2, fetch_lo, words=(), agent=F2.AGENT):
+        super().__init__(lo2, fetch_lo, words, agent)
         self.lo3 = lo3
         for i, n in enumerate(STATES):
             setattr(self, n.upper(), lo3 + i)
@@ -144,12 +144,14 @@ def host_end(url):
 
 
 def resolve(base, href):
-    """An href (its part before '#', every character a URL character) against the page's URL: None for '//host'
-    (network-path references are not links). The net's rule (no dot segments: they pass through to the server)."""
+    """An href (its part before '#', every character a URL character) against the page's URL (its fragment dropped):
+    None for '//host' (network-path references are not links). The net's rule (no dot segments: they pass through to
+    the server)."""
     if href.startswith("https://") or href.startswith("http://"):
         return href
     if href.startswith("//"):
         return None
+    base = F2.base_url(base)
     he = host_end(base)
     if href.startswith("/"):
         return base[:he] + href
@@ -240,7 +242,7 @@ class Spec:
             return self._follow(p, t)
         if self.fol is not None and mk == f.FETCH and self.mark[0] == self.fol[0] + 1:
             k, url = p - self.fol[0] - 1, self.fol[1]
-            return f.chars[url[k]] if k < len(url) else (f.END if k == len(url) else None)
+            return lay.utok[url[k]] if k < len(url) else (f.END if k == len(url) else None)
         if mk in (lay.TCP, lay.TLS, lay.REQ) or mk in lay.REDIR:
             if mk in lay.REDIR and t == mk:
                 self.blk = F2.block(lay, self.cur)
@@ -320,8 +322,8 @@ class Spec:
         pm = self.prev_mark
         if pm is None or pm[1] != f.FETCH:
             return f.ERR
-        url = f.text(self.toks[pm[0] + 1:p])
-        v = F.verdict(url, self.allow)
+        url = lay.url_text(self.toks[pm[0] + 1:p])
+        v = F2.verdict(url, self.allow)
         if v != "ok":
             return f.ERR if v == "err" else f.DENY
         self.cur, self.nred = url, 0
@@ -386,8 +388,10 @@ class Spec:
         i = p - self.D
         x = self.tape(i)
         if p == h:
+            if F2.encoding_refused(self.r, p - self.d - 1) is not None:     # compressed: refused (v2's rule)
+                return f.FAIL
             if st in F2.REDIRS:
-                if loc is None or F.verdict(loc, self.allow) != "ok" or self.nred >= F2.MAXREDIR:
+                if loc is None or F2.verdict(loc, self.allow) != "ok" or self.nred >= F2.MAXREDIR:
                     return f.FAIL
                 self.nred += 1
                 self.cur = loc
@@ -557,14 +561,15 @@ def forced(lay, allow, respond, toks, page=PAGE):
 
 # ---- the mask part's meaning ---------------------------------------------------------------------------------
 
-NCLS = K + 50             # 0 other, 1..K links, then the 46 URL characters, <|fetch_end|>, <|follow|>, <|fetch|>
-C_END, C_FOL, C_FETCH = K + 47, K + 48, K + 49
+NU = len(F2.URLCH)        # 73 URL characters
+NCLS = K + NU + 4         # 0 other, 1..K links, then the URL characters (v2's), <|fetch_end|>, <|follow|>, <|fetch|>
+C_END, C_FOL, C_FETCH = K + NU + 1, K + NU + 2, K + NU + 3
 
 
 def check_starts(starts, allow):
     out = []
     for s in starts or []:
-        if F.verdict(s, allow) != "ok" or len(s) > UMAX or any(c not in F.CHARS for c in s):
+        if F2.verdict(s, allow) != "ok" or len(s) > UMAX or any(c not in F2.URLCH for c in s):
             raise ValueError(f"fetch3: a start point must be an allowed URL of <= {UMAX} URL characters: {s!r}")
         if s not in out:
             out.append(s)
@@ -577,8 +582,8 @@ def classes(lay, V):
     cls = np.zeros(V, I64)
     for k, t in enumerate(lay.LN):
         cls[t] = 1 + k
-    for i, c in enumerate(F.CHARS):
-        cls[lay.f.chars[c]] = K + 1 + i
+    for i, c in enumerate(F2.URLCH):
+        cls[lay.utok[c]] = K + 1 + i
     cls[lay.f.END], cls[lay.FOLLOW], cls[lay.f.FETCH] = C_END, C_FOL, C_FETCH
     Mk[np.arange(V), cls] = 1
     return Mk
@@ -616,8 +621,8 @@ class MaskSpec:
             written = self.toks[self.mark[0] + 1:p + 1]
             ok = set()
             for s in self.starts:
-                if len(s) >= m and [f.chars.get(c) for c in s[:m]] == written:
-                    ok.add(K + 1 + F.CHARS.index(s[m]) if m < len(s) else C_END)
+                if len(s) >= m and [lay.utok[c] for c in s[:m]] == written:
+                    ok.add(K + 1 + F2.URLCH.index(s[m]) if m < len(s) else C_END)
             return set(range(NCLS)) - ok, 1
         return ({C_FOL} if n == 0 else set()), 0
 
@@ -660,8 +665,8 @@ def features(lay):
         for t in [*lay.word_of, *lay.LN, lay.HEAD]:
             Ft[t, col["TEXTISH"]] = 1
         Ft[lay.HEAD, col["ISWH"]] = Ft[lay.HEAD, col["ISNL"]] = 1
-        for i, c in enumerate(F.CHARS):
-            Ft[lay.f.chars[c], col["CHI"]] = i + 1
+        for i, c in enumerate(F2.URLCH):
+            Ft[lay.utok[c], col["CHI"]] = i + 1
         return Ft
     return table
 
@@ -678,11 +683,12 @@ def export(out_dir, lay, V, allow, part="force", starts=(), page=PAGE):
     (out_dir / "words.txt").write_text(words + "\n")
     r = subprocess.run([sys.executable, "-m", "tern", str(NET), str(lay.lo3), str(lay.lo), str(lay.f.lo), str(V),
                         ",".join(allow) or "-", str(out_dir / "words.txt"), part, ",".join(starts) or "-", str(page),
-                        str(out_dir)], capture_output=True, text=True, cwd=ROOT, timeout=3600)
+                        lay.agent, str(out_dir)], capture_output=True, text=True, cwd=ROOT, timeout=3600)
     if r.returncode != 0:
         raise RuntimeError(r.stderr[-4000:] + r.stdout[-2000:])
     (out_dir / "allow.txt").write_text("".join(o + "\n" for o in allow))
     (out_dir / "starts.txt").write_text("".join(o + "\n" for o in starts))
+    F2.write_meta(out_dir, lay.agent)
     (out_dir / "layout.json").write_text(json.dumps([lay.lo3, lay.lo, lay.f.lo, V, page, part]) + "\n")
     return r.stdout
 
@@ -695,6 +701,7 @@ class Fetch3Net(F2.Fetch2Net):
         self.lay = lay
         p = Path(d) / "allow.txt"
         self.allow = p.read_text().split() if p.exists() else []
+        self.agent = F2.read_agent(d)
         self.win = [self.fnames.index(f"W{o - WIN0}") for o in range(WIN0, WIN1 + 1)]
         self.wt = self.fnames.index("TAPE")
 
@@ -752,7 +759,8 @@ def tape_entries(r):
 
 class Fetch3Tool:
     """tfs/tools.py's entry (the force part). Config: allow, fetch_lo / fetch2_lo (the blocks v3 extends), words (the
-    dictionary, as v2's), page (positions per page segment), starts (the mask part's start points; [] = off)."""
+    dictionary, as v2's), page (positions per page segment), starts (the mask part's start points; [] = off), agent
+    (the request's User-Agent, as v2's)."""
     kind, priority, dirname = "fetch3", 4.5, "fetch3"        # before v2 (5) and v1 (6): it answers all they answer
     part, mode = "force", "force"
     companions = ("fetch3_mask",)
@@ -762,11 +770,12 @@ class Fetch3Tool:
     def size(**_):
         return S
 
-    def __init__(self, lo, V, allow=None, fetch_lo=None, fetch2_lo=None, words=None, page=PAGE, starts=None, **_):
+    def __init__(self, lo, V, allow=None, fetch_lo=None, fetch2_lo=None, words=None, page=PAGE, starts=None,
+                 agent=F2.AGENT, **_):
         if fetch_lo is None or fetch2_lo is None:
             raise ValueError("fetch3 extends fetch and fetch2: merge with --tools fetch,fetch2,fetch3")
         self.lo, self.V = lo, V
-        self.lay = Layout(lo, fetch2_lo, fetch_lo, [tuple(x) for x in (words or [])])
+        self.lay = Layout(lo, fetch2_lo, fetch_lo, [tuple(x) for x in (words or [])], agent or F2.AGENT)
         self.allow = F.parse_allow(allow)
         self.page = int(page)
         self.starts = check_starts(starts, self.allow)
@@ -774,8 +783,11 @@ class Fetch3Tool:
         self.respond = lambda sch, target, req: ([], F2.CFAIL)
 
     def config(self):
-        return {"allow": self.allow, "fetch_lo": self.lay.f.lo, "fetch2_lo": self.lay.lo, "page": self.page,
-                "starts": self.starts, "words": sorted([w, t] for w, t in self.lay.words.items())}
+        c = {"allow": self.allow, "fetch_lo": self.lay.f.lo, "fetch2_lo": self.lay.lo, "page": self.page,
+             "starts": self.starts, "words": sorted([w, t] for w, t in self.lay.words.items())}
+        if self.lay.agent != F2.AGENT:
+            c["agent"] = self.lay.agent
+        return c
 
     def tokens(self):
         return self.lay.tokens()
@@ -787,6 +799,8 @@ class Fetch3Tool:
         return export(d, self.lay, self.V, self.allow, self.part, self.starts, self.page)
 
     def load(self, d):
+        if not F2.current(d, self.lay.agent):
+            d = F2.reexport(self, d)
         self.net = Fetch3Net(d, self.lay, self.V)
         if self.net.allow != self.allow:
             raise ValueError(f"{d}: the net allows {self.net.allow}, tools.json {self.allow}")
@@ -820,6 +834,8 @@ class Fetch3MaskTool(Fetch3Tool):
 
     def load(self, d):
         from .tools import MaskCircuit
+        if not F2.current(d, self.lay.agent):           # an older mask (46 URL-character classes): again
+            d = F2.reexport(self, d)
         self.net = MaskCircuit(d, features(self.lay), self.V)
         st = (Path(d) / "starts.txt")
         got = st.read_text().split() if st.exists() else []

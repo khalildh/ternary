@@ -21,6 +21,7 @@ from tfs import dns_fuzz as DZ
 
 LO, FLO = 592, 395
 V = LO + D.S                             # 929: still 10 code bits
+LO2 = 449                                # fetch v2's block in the v3 toy
 ALLOW = ["https://wx.test", "http://a-b.example.org:8080"]
 
 
@@ -175,6 +176,35 @@ def test_tc_retries_over_tcp():
         toks.append(nxt)
         nxt = sp.feed(nxt)
     assert toks[-2:] == [lay.TC, lay.f.FAIL] and toks.count(lay.TC) == 2
+@pytest.fixture(scope="module")
+def net2(tmp_path_factory):
+    """The net with fetch v2's block (LO2: the v3 toy's): v2's URL characters and verdict."""
+    d = tmp_path_factory.mktemp("dns2") / "net"
+    D.export(d, D.Layout(LO, FLO, LO2), V, ALLOW)
+    return d
+
+
+def test_v2_url_characters():
+    """With fetch v2 merged: a call with upper case, escapes and a fragment is resolved (its host lower case, the
+    fragment not part of it), the copy of the call is the call; scheme and host are compared as written."""
+    lay = D.Layout(LO, FLO, LO2)
+    url = "https://wx.test/Oslo%2Fnow#Top"
+    sp = D.Spec(lay, ALLOW, lambda q: (b"", D.CFAIL))
+    assert [sp.feed(t) for t in [0, *lay.call(url)]][-1] == lay.Q4
+    assert D.host_of(url) == "wx.test" and D.host_of("https://wx.test#x") == "wx.test"
+    for u, want in [("https://wx.test#x", True), ("https://wx.test.evil#x", False), ("https://WX.test/a", False),
+                    ("HTTPS://wx.test/a", False)]:
+        sp = D.Spec(lay, ALLOW, lambda q: (b"", D.CFAIL))
+        assert ([sp.feed(t) for t in [0, *lay.call(u)]][-1] == lay.Q4) == want, u
+    v1 = D.Layout(LO, FLO)                       # without fetch v2: v1's characters (upper case is not a URL char)
+    assert v1.url_text(lay.call(url)[1:-1]) is None
+
+
+def test_v2_url_net(net2):
+    tot, fail = DZ.run(net2, sessions=4, seed=9, n_calls=3, log=lambda *a: None)
+    assert fail is None and tot["bad"] == 0 and tot["inexact"] == 0 and tot["sends"] >= 4
+    tot = DZ.live(net2, sessions=2, seed=2, n_calls=2, log=lambda *a: None)
+    assert tot["wrong"] == 0 and tot["inexact"] == 0 and tot["queries_equal"] == tot["sessions"]
 
 
 def test_net_cases(net):
@@ -208,10 +238,10 @@ def test_dnsudp_guard_and_allowlist():
         b, t, rec = udp.exchange(D.query("evil.test", 1, 5))
         assert t == D.CFAIL and "allowlist" in rec["error"] and rec["status"] == "refused" and len(srv.got) == 1
         assert udp.records[0]["status"] == "ok"
-        # through tfs/io_ops.py's IO: a refusal is logged "denied" with its reason, an answer "ok"
+        # through tfs/io_ops.py's IO: a refusal is logged with its status ("refused") and reason, an answer "ok"
         io = IO.IO(udp)
         assert io.call(0, "dns", "dns.udp", [D.query("evil.test", 1, 5).hex()]) is None
-        assert io.entries[-1]["status"] == "denied" and io.entries[-1]["why"].startswith("refused")
+        assert io.entries[-1]["status"] == "refused" and io.entries[-1]["why"].startswith("refused")
         assert io.call(1, "dns", "dns.udp", [D.query("wx.test", 1, 5).hex()])["status"] == "ok"
         assert io.entries[-1]["status"] == "ok" and IO.verify(io.entries) == 2
         assert len(srv.got) == 2

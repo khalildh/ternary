@@ -114,11 +114,11 @@ class DnsUdp(IO.Capability):
         return list(body), term, rec
 
     def run(self, op, args):
-        """Through tfs/io_ops.py's IO: a refused / timed-out / failed exchange is an IO "denied" entry with its status
-        in `why` (the I/O log's status says it, not only the result), an answer an "ok" entry."""
+        """Through tfs/io_ops.py's IO: a refused / timed-out / failed exchange is an entry with that status (IO.Failed:
+        refused / timeout / error, the reason in `why`), an answer an "ok" entry."""
         body, term, rec = self.exchange(bytes.fromhex(args[0]))
         if rec["status"] not in ("ok", "cut"):
-            raise IO.Denied(f"{rec['status']}: {rec.get('error')}")
+            raise IO.Failed(rec["status"], f"{rec['status']}: {rec.get('error')}")
         return {"body": bytes(body).hex(), "term": int(term), "status": rec["status"]}
 
     def describe(self):
@@ -213,7 +213,7 @@ class DnsTcp(DnsUdp):
         """Through tfs/io_ops.py's IO, as DnsUdp's (a short answer is an answer: the net refuses it)."""
         body, term, rec = self.exchange(bytes.fromhex(args[0]))
         if rec["status"] not in ("ok", "cut", "short"):
-            raise IO.Denied(f"{rec['status']}: {rec.get('error')}")
+            raise IO.Failed(rec["status"], f"{rec['status']}: {rec.get('error')}")
         return {"body": bytes(body).hex(), "term": int(term), "status": rec["status"]}
 
     def describe(self):
@@ -308,7 +308,7 @@ class Pager:
         return self.inner.after(fdec, outs)
 
 
-def enable(model, allow, udp, pipe=None, starts=None, net_dir=None, dns=True, tcp=None):
+def enable(model, allow, udp, pipe=None, starts=None, net_dir=None, dns=True, agent=None, tcp=None):
     """A merged model with the dns tool: the DNS net rebuilt for `allow` (or for none, dns=False: it never fires and
     the fetch runtime resolves, as without the tool), the fetch nets via fetch3_rt / fetch2_rt, and the Pager (pipe:
     a DnsPipe, or any fetch v2 Pipe with dns=False; None: no fetch runtime)."""
@@ -324,9 +324,9 @@ def enable(model, allow, udp, pipe=None, starts=None, net_dir=None, dns=True, tc
         t.load(base / "dns")
     if model.tools.get("fetch3") is not None:
         from . import fetch3_rt
-        inner = fetch3_rt.enable(model, allow, pipe, starts, net_dir=base)
+        inner = fetch3_rt.enable(model, allow, pipe, starts, net_dir=base, agent=agent)
     else:
-        inner = FR2.enable(model, allow, pipe, net_dir=base / "fetch2")
+        inner = FR2.enable(model, allow, pipe, net_dir=base / "fetch2", agent=agent)
     if not dns:
         return inner
     return Pager(model.tools, udp, inner, tcp)
@@ -344,7 +344,7 @@ def system_resolver():
     return None
 
 
-def for_chat(model, tok, allow=None, cache=None, log=None, starts=None, resolver=None, **caps):
+def for_chat(model, tok, allow=None, cache=None, log=None, starts=None, resolver=None, agent=None, **caps):
     """The chat backend's runtime for a model with the dns tool (tfs/fetch_rt.py for_chat hands over): DNS in the net
     when a resolver is configured (resolver=, or TFS_DNS_RESOLVER=HOST[:PORT]; 'system': /etc/resolv.conf), else the
     DNS net is off and the fetch runtime resolves. Never the tests' loopback mapping."""
@@ -356,11 +356,11 @@ def for_chat(model, tok, allow=None, cache=None, log=None, starts=None, resolver
         h, _, p = res.rpartition(":") if res.count(":") == 1 else (res, "", "53")
         res = (h or res, int(p or 53))
     if not allow:
-        enable(model, [], None, None, dns=False)
+        enable(model, [], None, None, dns=False, agent=agent)
         return None, []
     if not res:
         pipe = FR2.Pipe(allow, cache=cache, log=log, v0=model.tools.v0, **caps)
-        return enable(model, allow, None, pipe, starts, dns=False), allow
+        return enable(model, allow, None, pipe, starts, dns=False, agent=agent), allow
     udp = DnsUdp(res, allow=allow, log=(str(log) + ".dns") if log else None)
     pipe = DnsPipe(allow, cache=cache, log=log, v0=model.tools.v0, **caps)
-    return enable(model, allow, udp, pipe, starts), allow
+    return enable(model, allow, udp, pipe, starts, agent=agent), allow

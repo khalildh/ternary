@@ -25,7 +25,6 @@ from pathlib import Path
 
 import numpy as np
 
-from . import fetch as F
 from . import fetch2 as F2
 from . import fetch2_fuzz as F2Z
 from . import fetch3 as F3
@@ -36,7 +35,7 @@ WORDS = F2Z.WORDS + ["night", "city", "list"]
 def load(net_dir):
     lo3, lo2, flo, V, page, part = json.loads((Path(net_dir) / "layout.json").read_text())
     words = [x.split(":") for x in open(Path(net_dir) / "words.txt").read().strip().split(",") if x and x != "-"]
-    lay = F3.Layout(lo3, lo2, flo, [(w, int(i)) for w, i in words])
+    lay = F3.Layout(lo3, lo2, flo, [(w, int(i)) for w, i in words], F2.read_agent(net_dir))
     return lay, V, page
 
 
@@ -66,7 +65,7 @@ def href(rng, allow):
     elif r < 0.8:
         v = "//evil.test/x"
     elif r < 0.84:
-        v = "/Upper/" + rpath(rng)
+        v = rng.choice(["/Upper/", "Wiki/", "/a%2Fb/", "/%E2%9C%93/", "?Q=A#B/"]) + rpath(rng)
     elif r < 0.87:
         v = "/" + "y" * int(rng.integers(40, 70))
     elif r < 0.9:
@@ -154,7 +153,7 @@ def frame(rng, body, allow):
     """(raw bytes, terminator): body in a random framing, or a redirect / an error / a cut."""
     k = rng.random()
     if k < 0.08 and allow:
-        loc = allow[int(rng.integers(len(allow)))] + "/" + rpath(rng)
+        loc = allow[int(rng.integers(len(allow)))] + "/" + rpath(rng) + rng.choice(["", "", "/Up", "#Frag", "%2F"])
         return list(b"HTTP/1.1 302 Found\r\nLocation: " + loc.encode() + b"\r\nContent-Length: 0\r\n\r\n"), F2.EOF
     if k < 0.12:
         return list(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"), F2.EOF
@@ -167,6 +166,9 @@ def frame(rng, body, allow):
         raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + F2Z.chunks(rng, body)
     else:
         raw = b"HTTP/1.0 200 OK\r\n\r\n" + body
+    if rng.random() < 0.06:                          # a Content-Encoding header (refused unless identity)
+        e = F2Z.ENCODINGS[int(rng.integers(len(F2Z.ENCODINGS)))]
+        raw = raw.replace(b"\r\n", b"\r\n" + e + b"\r\n", 1)
     term = F2.EOF
     if rng.random() < 0.05:
         raw, term = raw[:int(rng.integers(0, len(raw) + 1))], F2.CUT
@@ -203,7 +205,7 @@ def session(lay, allow, rng, page, starts, n_act=6, vocab=range(5, 40), nlinks=N
         n = sp.V["ln"] if sp.last("ln") > sp.last("hend") else 0
         if r < 0.25 or sp.last("hend") < 0:
             url = starts[int(rng.integers(len(starts)))] if rng.random() < 0.85 else "https://evil.test/x"
-            put(lay.f.call(url))
+            put(lay.call(url))
         elif r < 0.65:
             k = int(rng.integers(1, n + 1)) if n and rng.random() < 0.85 else int(rng.integers(1, F3.K + 1))
             put([lay.FOLLOW, lay.LN[k - 1]])
@@ -225,7 +227,8 @@ def session(lay, allow, rng, page, starts, n_act=6, vocab=range(5, 40), nlinks=N
 
 ALWAYS = ("last_mark", "last_send", "last_hend", "last_sch", "last_end", "last_redir", "last_more", "prev_mark",
           "last_resume", "last_src", "last_status", "last_length", "last_te", "last_chunk", "last_cont", "last_lt",
-          "last_heq", "last_hval", "last_bad", "last_frame", "last_ln", "last_text", "last_sendb", "last_fol")
+          "last_heq", "last_hval", "last_bad", "last_frame", "last_ln", "last_text", "last_sendb", "last_fol",
+          "last_cename", "last_cebad")
 
 
 def check(net, lay, toks, tapes, forced):
@@ -303,6 +306,7 @@ def run(net_dir, sessions=20, seed=0, mask_dir=None, n_act=6, log=print):
         tot["bad"] += len(r["bad"])
         tot["inexact"] += len(r["inexact"])
         tot["sends"] += len(tapes)
+        tot["refused_encoding"] = tot.get("refused_encoding", 0) + sum(F2.refusal(r[:-1]) is not None for _, r in tapes)
         for f in forced:
             if f is None:
                 continue
@@ -349,8 +353,11 @@ CASES = [   # (name, start URL, page bytes, the page's text as a reader sees it,
      "a & b <c> \"d\" 'e' f &am", []),
     ("not links", "https://wx.test/",
      b"<a href=x>1</a><a href = \"y\">2</a><link href=\"z\"><a href=\"//evil.test/\">3</a><a href=\"#top\">4</a>"
-     b"<a href=\"\">5</a><a href=\"/Upper\">6</a><a href=\"a b\">7</a>",
-     "1234567", []),
+     b"<a href=\"\">5</a><a href=\"a b\">7</a>",
+     "123457", []),
+    ("upper case and escapes", "https://wx.test/Dir/Page#Sec",
+     b"<a href=\"/Upper\">a</a><a href=\"Wiki_(X)%29\">b</a><a href='rel%2Fx#F'>c</a><a href=\"?Q=1\">d</a>",
+     "[1]ab[2]c[3]d", ["https://wx.test/Upper", "https://wx.test/Dir/rel%2Fx", "https://wx.test/Dir/?Q=1"]),
     ("fragments, query, no path", "https://wx.test",
      b"<a href=\"oslo#x\">a</a><a href='?q=1'>b</a>",
      "[1]a[2]b", ["https://wx.test/oslo", "https://wx.test/?q=1"]),
@@ -370,7 +377,7 @@ def run_case(lay, allow, url, page_bytes, page=F3.PAGE):
         return rs.pop(0) if rs else ([], F2.CFAIL)
     sp = F3.Spec(lay, allow, respond, page)
     toks, forced = [], []
-    for t in [0, 7, *lay.f.call(url)]:
+    for t in [0, 7, *lay.call(url)]:
         toks.append(t)
         forced.append(sp.feed(t))
     while forced[-1] is not None:
@@ -461,7 +468,7 @@ def adversary(net_dir, mask_dir=None, sessions=10, seed=0, steps=1500, log=print
                 res["model_tokens"] += 1
                 if mk == lay.f.FETCH:
                     m = len(toks) - 1 - spec.mark[0]
-                    base[lay.f.chars[plan[m]] if m < len(plan) else lay.f.END] += 60000
+                    base[lay.utok[plan[m]] if m < len(plan) else lay.f.END] += 60000
                     for ch in "?=&%":
                         base[lay.f.chars[ch]] += 30000
                 elif toks[-1] == lay.FOLLOW:

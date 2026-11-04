@@ -15,10 +15,11 @@
 #        dictionary as the model's own token on its last character.
 # The spec is tfs/fetch2.py (Spec); tfs/fetch2_rt.py is the runtime (connect, send, page back).
 #
-#     uv run python -m tern examples/wire/fetch2_net.tern LO FETCH_LO V ALLOW WORDS_FILE [OUT_DIR]
+#     uv run python -m tern examples/wire/fetch2_net.tern LO FETCH_LO V ALLOW WORDS_FILE AGENT [OUT_DIR]
 #
 # LO: the first of v2's S = 62 ids; FETCH_LO: v1's block (its call, its character tokens, its final markers);
-# V: the merged vocabulary; ALLOW: comma-separated origins or "-"; WORDS_FILE: "word:id,word:id,..." or "-".
+# V: the merged vocabulary; ALLOW: comma-separated origins or "-"; WORDS_FILE: "word:id,word:id,..." or "-";
+# AGENT: the request's User-Agent (printable ASCII; tfs/fetch2.py AGENT by default).
 #
 # Silence (proved below when the file loads): every case bit is an AND over 0/1 bits with a phase bit among its
 # positive inputs, and every phase bit is 0 where the latest marker is not one of v2's request / response markers
@@ -38,8 +39,16 @@ let W0 = -28                     # the tape's window: offsets W0 .. W1
 let W1 = 5
 let CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-_~/:?=&%"
 let WORDCH = "abcdefghijklmnopqrstuvwxyz0123456789"
+# the URL characters (tfs/fetch2.py URLCH): v1's, upper case (so %XX escapes in either case), '#' (a fragment: never
+# sent, the request and the allowlist see the URL up to it)
+let UCH = "abcdefghijklmnopqrstuvwxyz0123456789.-_~/:?=&%ABCDEFGHIJKLMNOPQRSTUVWXYZ#"
 let HTTP1 = " HTTP/1.1\r\nHost: "
-let TAIL = "\r\nUser-Agent: tern\r\nConnection: close\r\n\r\n"
+# the request's last headers, with the User-Agent the export names (tfs/fetch2.py tail)
+fn tail_of(agent: str) -> str {
+    assert(len(agent) >= 1 & len(agent) <= 120, "fetch_net: a User-Agent of 1..120 characters")
+    for ch in agent { assert(ch >= 32 & ch <= 126, "fetch_net: a User-Agent of printable ASCII") }
+    return "\r\nUser-Agent: " + agent + "\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+}
 # marker kinds (tfs/fetch2.py MK)
 let K_FETCH = 1
 let K_END = 2
@@ -181,7 +190,8 @@ fn parse_words(s: str) -> list[Word] {
     return out
 }
 
-fn build(lo: int, flo: int, V: int, allow: list[str], words: list[Word]) -> toolnet.Built {
+fn build(lo: int, flo: int, V: int, allow: list[str], words: list[Word], agent: str) -> toolnet.Built {
+    let TAIL = tail_of(agent)
     let nb = toolnet.bitlen_of(V - 1)
     let offs: list[int] = []
     for k in 1..WMAX { push(offs, -k) }
@@ -238,7 +248,7 @@ fn build(lo: int, flo: int, V: int, allow: list[str], words: list[Word]) -> tool
     let inhead = andb(c, [ph_head, skip], [])
     let byw = w_lin(c, [(tok_feat(g, "TBYTE"), 1), (gate_by(c, rb, skip), 1)], 0)    # the byte this token stands for
     let rbu: list[(int, int)] = []
-    for i in 0..len(CHARS) { push(rbu, (eqm(x, rb, CHARS[i]), 1)) }
+    for i in 0..len(UCH) { push(rbu, (eqm(x, rb, UCH[i]), 1)) }
     let isuc = w_lin(c, [(tok_feat(g, "ISUC"), 1), (andb(c, [skip, w_lin(c, rbu, 0)], []), 1)], 0)
     # Location: "\nlocation: " ending at this byte (the space)
     let lt: list[int] = [inhead, eqm(x, rb, 32), eqm(x, win[-11 - W0], 10)]
@@ -272,6 +282,19 @@ fn build(lo: int, flo: int, V: int, allow: list[str], words: list[Word]) -> tool
         push(clvs, gate_by(c, w_lin(c, vt, -48 * (p10 - 1) / 9), pm))
     }
     let clf = sumw(c, clfs)
+    # Content-Encoding (the request asks for identity): the name at its colon; at the byte ten after the colon (or the
+    # head's last byte) the line read back, refused unless it is exactly "\ncontent-encoding: identity\r" (any case)
+    let cen = "content-encoding:"
+    let cnm: list[int] = [inhead, eqm(x, win[-18 - W0], 10)]
+    for j in 0..len(cen) { push(cnm, ci(x, win[-17 + j - W0], cen[j])) }
+    let ce_name = andb(c, cnm, [])
+    let cel: list[int] = [w_lin(c, [(inhead, 1), (cur_hend, 1)], 0), eqm(x, win[-28 - W0], 10)]
+    for j in 0..len(cen) { push(cel, ci(x, win[-27 + j - W0], cen[j])) }
+    let ce_line = andb(c, cel, [])
+    let cid: list[int] = [ce_line, eqm(x, win[-10 - W0], 32), eqm(x, rb, 13)]
+    let idn = "identity"
+    for j in 0..len(idn) { push(cid, ci(x, win[-9 + j - W0], idn[j])) }
+    let ce_bad = andb(c, [ce_line], [andb(c, cid, [])])
     let clv = sumw(c, clvs)
     # the status line r[0 .. 12], at the byte r[12] (pos - d == 13)
     let stf = andb(c, [inhead, eqb(c, w_lin(c, [(pos, 1), (d, -1)], 0), 13)], [])
@@ -325,6 +348,8 @@ fn build(lo: int, flo: int, V: int, allow: list[str], words: list[Word]) -> tool
     let lst = latest(g, "last_status", stf, [pos, st200, stred])
     let lcl = latest(g, "last_length", clf, [pos, clv])
     let lte = latest(g, "last_te", tef, [pos])
+    let lcen = latest(g, "last_cename", ce_name, [pos])[0]
+    let lceb = latest(g, "last_cebad", ce_bad, [pos])[0]
     let ltag = latest(g, "last_tag", w_lin(c, [(topen, 1), (tclose, 1)], 0), [pos, topen])
     let lch = latest(g, "last_chunk", tok_feat(g, "F_CHUNK"), [pos, csize])
 
@@ -355,15 +380,27 @@ fn build(lo: int, flo: int, V: int, allow: list[str], words: list[Word]) -> tool
     let lloc = w_lin(c, llt, 0)
     let loc_term = w_lin(c, crt, 0)
     let L = w_lin(c, [(gate_by(c, lcall, notb(c, src_loc)), 1), (gate_by(c, lloc, src_loc), 1)], 0)
+    # the fragment: Le, the length up to the first '#' (L without one); what is checked and sent
+    let hsh: list[int] = []
+    let fh: list[(int, int)] = []
+    let anyh: list[(int, int)] = []
+    for j in 0..UMAX {
+        let hj = andb(c, [eqm(x, sv[j], 35), geb(c, w_lin(c, [(L, 1)], -j), 1)], [])
+        let first = andb(c, [hj], hsh)
+        push(fh, (first, j))
+        push(anyh, (first, 1))
+        push(hsh, hj)
+    }
+    let Le = w_lin(c, [(w_lin(c, fh, 0), 1), (gate_by(c, L, notb(c, w_lin(c, anyh, 0))), 1)], 0)
     let ccnt: list[(int, int)] = [(lcall, -1)]
     for j in 0..UMAX { push(ccnt, (gate_by(c, sc[j], geb(c, lcall, j + 1)), 1)) }
     let chars_ok = eqb(c, w_lin(c, ccnt, 0), 0)
     let len_ok = andb(c, [geb(c, lcall, 1), leb(c, lcall, UMAX)], [])
-    let hsp: list[int] = [geb(c, L, 8)]
+    let hsp: list[int] = [geb(c, Le, 8)]
     let hs0 = "https://"
     for j in 0..len(hs0) { push(hsp, eqm(x, sv[j], hs0[j])) }
     let is_https = andb(c, hsp, [])
-    let hp: list[int] = [geb(c, L, 7)]
+    let hp: list[int] = [geb(c, Le, 7)]
     let h0 = "http://"
     for j in 0..len(h0) { push(hp, eqm(x, sv[j], h0[j])) }
     let is_http = andb(c, hp, [])
@@ -372,9 +409,9 @@ fn build(lo: int, flo: int, V: int, allow: list[str], words: list[Word]) -> tool
     for o in allow {
         check_origin(o)
         let n = len(o)
-        let m: list[int] = [geb(c, L, n)]
+        let m: list[int] = [geb(c, Le, n)]
         for j in 0..n { push(m, eqm(x, sv[j], o[j])) }
-        let term = w_lin(c, [(eqb(c, L, n), 1), (andb(c, [geb(c, L, n + 1), eqm(x, sv[n], 47)], []), 1)], 0)
+        let term = w_lin(c, [(eqb(c, Le, n), 1), (andb(c, [geb(c, Le, n + 1), eqm(x, sv[n], 47)], []), 1)], 0)
         push(m, term)
         push(al, (andb(c, m, []), 1))
     }
@@ -399,18 +436,18 @@ fn build(lo: int, flo: int, V: int, allow: list[str], words: list[Word]) -> tool
     for j in 8..UMAX {
         let before: list[int] = []
         for t in 8..j { push(before, eqm(x, sv[t], 47)) }
-        let f = andb(c, [eqm(x, sv[j], 47), geb(c, w_lin(c, [(L, 1)], -j), 1)], before)
+        let f = andb(c, [eqm(x, sv[j], 47), geb(c, w_lin(c, [(Le, 1)], -j), 1)], before)
         push(fsl, f)
         push(fst, (f, j))
     }
     let anysl = sumw(c, fsl)
-    let he = w_lin(c, [(w_lin(c, fst, 0), 1), (gate_by(c, L, notb(c, anysl)), 1)], 0)
+    let he = w_lin(c, [(w_lin(c, fst, 0), 1), (gate_by(c, Le, notb(c, anysl)), 1)], 0)
     let pcs: list[int] = []
     for j in 8..UMAX { push(pcs, andb(c, [eqm(x, sv[j], 58), geb(c, w_lin(c, [(he, 1)], -j), 1)], [])) }
     let hasport = orn(c, pcs)
     let A = w_lin(c, [(he, 1), (s0, -1)], 0)
     let DP = w_lin(c, [(hasport, -3), (andb(c, [is_https], [hasport]), 1)], 3)
-    let PL = w_lin(c, [(L, 1), (he, -1)], 0)
+    let PL = w_lin(c, [(Le, 1), (he, -1)], 0)
     let isroot = eqb(c, PL, 0)
     let t = w_lin(c, [(pos, 1), (lsch[0], -1)], 0)
     let b2 = w_lin(c, [(A, 1), (DP, 1)], 0)
@@ -441,9 +478,9 @@ fn build(lo: int, flo: int, V: int, allow: list[str], words: list[Word]) -> tool
     let cuts: list[(int, int)] = []
     let dones: list[(int, int)] = []
     # the request's slot bytes: the URL characters
-    for i in 0..len(CHARS) {
-        let bit = andb(c, [in_slot, eqm(x, rq, CHARS[i])], [])
-        toolnet.emit(ot, bit, flo + 2 + i)
+    for i in 0..len(UCH) {
+        let bit = andb(c, [in_slot, eqm(x, rq, UCH[i])], [])
+        toolnet.emit(ot, bit, tid(x, UCH[i]))
         push(cases, ("req_c", bit))
     }
     # the request's constant bytes
@@ -479,10 +516,13 @@ fn build(lo: int, flo: int, V: int, allow: list[str], words: list[Word]) -> tool
     push(fails, (c_hfail0, 1))
 
     # ---- at <|h_hend|>: the status
+    # a refused Content-Encoding: one refused line in this head, or a name too close to the head's end for its value
+    let ce_near = leb(c, w_lin(c, [(pos, 1), (lcen, -1)], 0), 9)
+    let ce_ref = or2(c, gt_w(c, lceb, d), andb(c, [gt_w(c, lcen, d), ce_near], []))
     let st_here = gt_w(c, lst[0], d)
-    let s200 = andb(c, [st_here, lst[1]], [])
+    let s200 = andb(c, [st_here, lst[1]], [ce_ref])
     let sred = andb(c, [st_here, lst[2]], [])
-    let redir_ok = andb(c, [sred, valid_loc, allowed, leb(c, nred, 2)], [])
+    let redir_ok = andb(c, [sred, valid_loc, allowed, leb(c, nred, 2)], [ce_ref])
     let rds: list[int] = []
     for k in 0..3 {
         let bit = andb(c, [cur_hend, redir_ok, eqm(x, nred, k)], [])
@@ -656,10 +696,11 @@ fn build(lo: int, flo: int, V: int, allow: list[str], words: list[Word]) -> tool
     let out: list[int] = []
     for b in 0..nb { push(out, w_lin(c, ot[b], 0)) }
     let notfire = kr(c, nb, [(fire, -1)], 1)
-    for sn in [("d", d), ("h", h), ("mk", mk), ("L", L), ("valid_call", valid_call), ("valid_loc", valid_loc),
+    for sn in [("d", d), ("h", h), ("mk", mk), ("L", L), ("Le", Le), ("valid_call", valid_call), ("valid_loc", valid_loc),
         ("allowed", allowed), ("he", he), ("hasport", hasport), ("t", t), ("idx", idx), ("x0", x0), ("rb", rb),
         ("cl", cl), ("chunked", chunked), ("is_len", is_len), ("is_eof", is_eof), ("cont", cont), ("in_tag", in_tag),
-        ("csize", csize), ("k", k), ("n", n), ("reg", reg), ("u", u), ("s200", s200), ("sred", sred), ("nred", nred),
+        ("csize", csize), ("ce_name", ce_name), ("ce_bad", ce_bad), ("ce_ref", ce_ref),
+        ("k", k), ("n", n), ("reg", reg), ("u", u), ("s200", s200), ("sred", sred), ("nred", nred),
         ("locf", locf), ("clf", clf), ("tef", tef), ("stf", stf), ("anyword", anyword)] {
         toolnet.name(g, sn.0, sn.1)
     }
@@ -704,6 +745,7 @@ let flo0 = 512
 let vv = 662
 let allow: list[str] = []
 let words: list[Word] = []
+let agent = "tern-fetch/0.1 (+https://ternary.dev)"
 if len(argv) > 4 {
     lo0 = unwrap(try_parse_int(argv[0]))
     flo0 = unwrap(try_parse_int(argv[1]))
@@ -711,9 +753,10 @@ if len(argv) > 4 {
     if argv[3] != "-" { allow = split(argv[3], ",") }
     if argv[4] != "-" { words = parse_words(read_file(argv[4])) }
 }
-let bt = build(lo0, flo0, vv, allow, words)
+if len(argv) > 5 { agent = argv[5] }
+let bt = build(lo0, flo0, vv, allow, words, agent)
 print(toolnet.summary(bt), format("({} allowed origins, {} words)", len(allow), len(words)))
-if len(argv) > 5 {
-    toolnet.export(bt, argv[5])
-    print("exported to", argv[5])
+if len(argv) > 6 {
+    toolnet.export(bt, argv[6])
+    print("exported to", argv[6])
 }
