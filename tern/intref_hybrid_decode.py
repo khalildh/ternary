@@ -29,6 +29,7 @@ from . import intref as R
 from . import intref_bwd as B
 from . import intref_hybrid as H
 from . import intref_train as RT
+from . import intref_sparse as SP
 
 I64 = np.int64
 
@@ -186,8 +187,9 @@ class Decoder:
     layer l at the positions fed while it is set."""
 
     def __init__(self, cfg, par, rows=1, tmax=None, thr=None, yarn=None, qlevels=0, yarn_t0=0, window=None,
-                 ropeint=None, pbits=H.PBITS, rope_glob=None):
+                 ropeint=None, pbits=H.PBITS, rope_glob=None, sparse=None):
         self.tmax = tmax or cfg.T
+        self.sparse = sparse                # (win, nsel): the block-sparse prefill (tern/intref_sparse.py)
         if yarn is None:
             yarn, yarn_t0 = H.yarn_at(getattr(cfg, "yarn", (0, 0)), self.tmax)
         if ropeint is None:
@@ -282,6 +284,11 @@ class Decoder:
                 dist = np.abs((p0 + np.arange(C))[:, None] - np.arange(L)[None, :])    # (C, L)
                 keep = (w == 0) | (dist[:, None, None, :] < w) | (np.arange(L) < self.win[1])[None, None, None, :]
                 mask = mask & keep
+            if self.sparse is not None and not bidir and C >= 8:
+                # the block-sparse prefill: each query block of a global head reads its selected key blocks only
+                qe = qn * qs[..., None] if self.qlevels else qh.astype(I64)
+                glob = np.ones(Hh, bool) if self.win is None else self.win[0][l] == 0
+                mask = mask & SP.keep(qe, kt * ks[..., None], p0, C, self.sparse[0], self.sparse[1], glob)
             S = np.where(mask, H.rshr(d * H.isq(DH), 23), np.iinfo(I64).min // 4)
             mx = S.max(axis=-1, keepdims=True)
             e = np.where(mask, R.iexp(np.where(mask, S - mx, 0)), 0)

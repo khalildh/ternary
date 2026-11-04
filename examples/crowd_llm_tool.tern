@@ -9,18 +9,25 @@
 #       OUT/starts.npy (the windows in order: the trainer's starts=), OUT/valid.bin / valid.mask.bin (the first
 #       VALTOK + 1 tokens of the token file VALID: the job's own val line) and OUT/windows.txt (the windows' starts in
 #       TRAIN, for audits)
-#   crowd_llm_tool merge OUT NAMES ROUND R1 [R2 ...]
+#   crowd_llm_tool merge OUT NAMES ROUND [momentum=mean|zero|first] [from=DIR] [outer=nesterov outer_lr=N/D
+#                        outer_beta=N/D om_in=DIR om_out=DIR] [clip=N/D] R1 [R2 ...]
 #       the round's next state: the integer average of the results R1.. (state dirs: a trainer's RUN/step_NNNNN), file by
-#       file over the names in NAMES (one per line); ROUND is the round's state (trit E's base lambdas)
-#   crowd_llm_tool check NAMES ROUND RESULT STEPS
-#       "ok" when RESULT has every file of NAMES with ROUND's shapes, value ranges and the step counts of STEPS more steps;
-#       else it stops with the reason
+#       file over the names in NAMES (one per line); ROUND is the round's state (trit E's base lambdas). momentum=: the
+#       next state's momentum, the results' mean (the default), zero (the crowd's traffic mode that never sends it:
+#       docs/crowd_training.md "Traffic"), or the first result's. The other options (listed above OUTER below):
+#       from= the results' base when it isn't ROUND, outer= DiLoCo's outer Nesterov step, clip= a cap on each result's
+#       change. It prints the results' norms (their master changes, in the base's row scales) either way.
+#   crowd_llm_tool check NAMES ROUND RESULT STEPS [REF]
+#       "ok" when RESULT has every file of NAMES with ROUND's shapes, value ranges and the step counts of STEPS more steps
+#       (with REF, a verified result of the same round: the rule's step counts and bias weights REF's, as every job of
+#       the round has them); else it stops with the reason
 #
 # The merge (one result alone returns it bit for bit):
 #   - an int16 master matrix P with Q32 row scales e (NAME.npy, NAME.e.npy; the adapters too): per row the real values
 #     P e averaged exactly (int64), requantized to the largest of the results' row scales (the rule only grows a scale
 #     past 32512; where the scales agree this is the rounded mean of the masters), clipped at +-32512
-#   - momentum (NAME.m.npy, int16 in units of the normalized gradient, not of e): the rounded mean
+#   - momentum (NAME.m.npy, int16 in units of the normalized gradient, not of e): the rounded mean (or, momentum=, zero
+#     or the first result's)
 #   - rule states: the normalizers r2 (NAME.r2hi / r2lo.npy, int128) averaged (floor), the bias weight and step count
 #     (NAME.ct.npy) equal in every result (else it stops)
 #   - RMSNorm gains (int64 Q16, a NAME.ct.npy without a NAME.e.npy): the rounded mean, their momentum and rule as above
@@ -36,6 +43,7 @@ extern {
     fn mkdir(path: str, mode: int32) -> int32       # libc (an existing directory: -1, ignored)
 }
 let QMAX = 32512
+let MOMENTUM: list[str] = ["mean"]          # merge's momentum=: mean | zero | first
 let a = args()
 if len(a) == 0 { panic("crowd_llm_tool: jobdata | merge | check") }
 
@@ -65,6 +73,15 @@ fn ints_list(l: list[int]) -> tensor[int64, 1] {
     let t = zeros("int64", [len(l)])
     for i in 0..len(l) { t[i] = l[i] }
     return t
+}
+# "N/D" or "N" as [N, D], D > 0
+fn rat(v) -> list[int] {
+    let p = split(v, "/")
+    let n = parse_int(p[0])
+    let d = 1
+    if len(p) > 1 { d = parse_int(p[1]) }
+    if d <= 0 | n < 0 { panic(format("crowd_llm_tool: {}: a fraction N/D with N >= 0, D > 0", v)) }
+    return [n, d]
 }
 
 # ---------------------------------------------------------------- the job's windows
@@ -123,6 +140,21 @@ fn mkdir_p(d) {
 
 # ---------------------------------------------------------------- merging
 
+# merge's options (key=value arguments before the results; crowd/llm.py and scripts/research_crowd/llm_dynamics.py
+# pass them):
+#   momentum=mean|zero|first    the next state's momentum
+#   from=DIR                    the results' base, when it isn't ROUND (jobs handed out a round early train from the
+#                               round before): each result is applied as its change from DIR onto ROUND
+#   outer=nesterov outer_lr=N/D outer_beta=N/D om_in=DIR om_out=DIR
+#                               DiLoCo's outer Nesterov step on the masters' averaged change (merge_mat); om_in: the
+#                               outer momentum so far (NAME.om.npy; none: zero), om_out: where the new one goes
+#   clip=N/D                    each result's change of the masters scaled down to at most N/D x the median result's
+#                               norm (0: off)
+let OUTER: list[int] = [0, 1, 1, 0, 1]      # [on, lr num, lr den, beta num, beta den]
+let OMDIR: list[str] = ["", ""]             # [om_in, om_out]
+let CLIPQ: list[int] = [0, 1]               # [num, den]: num 0 is off
+let FROMD: list[str] = [""]
+
 fn r2_of(p) -> tensor[int128, 1] {
     return shl(cast(ld64(p + ".r2hi.npy"), "int128"), 62) + cast(ld64(p + ".r2lo.npy"), "int128")
 }
@@ -135,54 +167,153 @@ fn same_ints(x: tensor[int64, 1], y: tensor[int64, 1]) -> logic {
     if len(x) != len(y) { return false }
     return tsum(cast(ne(x, y), "int64")) == 0
 }
-# the momentum and rule state of NAME (a matrix's or a gain's): mean momentum, mean normalizer, the step counts (equal)
-fn merge_opt(out, rs: list[str], name) {
+# the momentum and rule state of NAME (a matrix's or a gain's): mean momentum, mean normalizer, the step counts (equal);
+# with a base old other than cur, the normalizers and step counts are cur's plus the results' changes from old's
+fn merge_opt(out, cur, old, rs: list[str], name) {
     let K = len(rs)
-    let m = cast(ld16(rs[0] + "/" + name + ".m.npy"), "int64")
     let r2 = r2_of(rs[0] + "/" + name)
     let ct = ld64(rs[0] + "/" + name + ".ct.npy")
     for i in 1..K {
-        m = m + cast(ld16(rs[i] + "/" + name + ".m.npy"), "int64")
         r2 = r2 + r2_of(rs[i] + "/" + name)
         if -same_ints(ct, ld64(rs[i] + "/" + name + ".ct.npy")) {
             panic(format("merge: {}: {} and {} differ in the rule's step counts", name, rs[0], rs[i]))
         }
     }
-    save_tensor(out + "/" + name + ".m.npy", cast(clamp(m / K, -32767, 32767), "int16"))
+    let m0 = ld16(rs[0] + "/" + name + ".m.npy")
+    if MOMENTUM[0] == "zero" {
+        save_tensor(out + "/" + name + ".m.npy", zeros("int16", [shape(m0)[0], shape(m0)[1]]))
+    } else if MOMENTUM[0] == "first" | K == 1 {
+        save_tensor(out + "/" + name + ".m.npy", m0)
+    } else {
+        let m = cast(m0, "int64")
+        for i in 1..K { m = m + cast(ld16(rs[i] + "/" + name + ".m.npy"), "int64") }
+        save_tensor(out + "/" + name + ".m.npy", cast(clamp(m / K, -32767, 32767), "int16"))
+    }
+    if cur != old {
+        r2 = max(r2 + (r2_of(cur + "/" + name) - r2_of(old + "/" + name)) * K, 0)
+        ct = ct + ld64(cur + "/" + name + ".ct.npy") - ld64(old + "/" + name + ".ct.npy")
+    }
     save_r2(out + "/" + name, floordiv(r2, K))
     save_tensor(out + "/" + name + ".ct.npy", ct)
 }
-# an int16 master matrix: P e averaged, requantized to the largest row scale; returns [rows whose scales differ, clipped]
-fn merge_mat(out, rs: list[str], name) -> list[int] {
+# master matrix NAME of state dir d in real values: P e (int64; |P e| < 2^15 x 2^40)
+fn master_real(d, name) -> tensor[int64, 2] {
+    return cast(ld16(d + "/" + name + ".npy"), "int64") * col(ld64(d + "/" + name + ".e.npy"))
+}
+# the squared norms of the results' changes of the masters from old (every matrix but trit E), in units of old's
+# row scales (int64: at most 2^32 per entry)
+fn norms2(old, rs: list[str], mats: list[str], et: logic) -> list[int] {
+    let n2: list[int] = []
+    for r in rs { push(n2, 0) }
+    for s in mats {
+        if -(et & s == "E") {
+            let eo = col(ld64(old + "/" + s + ".e.npy"))
+            let bo = master_real(old, s)
+            for i in 0..len(rs) {
+                let d = (master_real(rs[i], s) - bo) / eo
+                n2[i] = n2[i] + tsum(tsum(d * d))
+            }
+        }
+    }
+    return n2
+}
+fn isqrt_int(x) { return isqrt(tensor([x], "int64"))[0] }
+# per result its scale in Q16 (65536: as it is): a norm above CLIPQ x the lower median norm is scaled down to it
+# (rounded down); prints the norms
+fn clip_scales(n2: list[int]) -> list[int] {
+    let K = len(n2)
+    let nm: list[int] = []
+    for x in n2 { push(nm, isqrt_int(x)) }
+    let srt = sorted(nm)
+    let med = srt[ifloor(K - 1, 2)]
+    let sc: list[int] = []
+    let norms: list[str] = []
+    let ratios: list[str] = []
+    let nclip = 0
+    for i in 0..K {
+        let s = 65536
+        if CLIPQ[0] > 0 & CLIPQ[1] * nm[i] > CLIPQ[0] * med {
+            s = ifloor(CLIPQ[0] * med * 65536, CLIPQ[1] * nm[i])
+            nclip = nclip + 1
+        }
+        push(sc, s)
+        push(norms, str(nm[i]))
+        if med > 0 { push(ratios, str(nm[i] * 1000 / med)) } else { push(ratios, "-") }
+    }
+    let how = "off"
+    if CLIPQ[0] > 0 { how = format("at {}/{} x the median", CLIPQ[0], CLIPQ[1]) }
+    print(format("norms of the results' master changes: {} (to the median, x1000: {}); clip {}: {} scaled down",
+                 join(norms, " "), join(ratios, " "), how, nclip))
+    return sc
+}
+# an int16 master matrix: the results' changes from old (P e - P_old e_old, each scaled by its clip factor) summed
+# exactly (int64) into S, then the new real values cur + S / K (or with outer=nesterov the outer step below),
+# requantized to the largest row scale (rounded to nearest), clipped at +-QMAX; returns [rows whose scales differ,
+# entries clipped]. Without from=, clip= and outer= this is the rounded mean of the results' real values, as before.
+fn merge_mat(out, cur, old, rs: list[str], name, sc: list[int]) -> list[int] {
     let K = len(rs)
-    let e0 = ld64(rs[0] + "/" + name + ".e.npy")
-    let e = e0
+    let ec = ld64(cur + "/" + name + ".e.npy")
+    let bc = cast(ld16(cur + "/" + name + ".npy"), "int64") * col(ec)
+    let bo = bc
+    if old != cur { bo = master_real(old, name) }
+    # (the results' largest scales; from another base also cur's, whose scales may have grown past the results')
+    let e = ld64(rs[0] + "/" + name + ".e.npy")
     for i in 1..K { e = max(e, ld64(rs[i] + "/" + name + ".e.npy")) }
-    let num = cast(ld16(rs[0] + "/" + name + ".npy"), "int64") * col(e0)
-    let diff = cast(ne(e0, e), "int64")
-    for i in 1..K {
+    if old != cur { e = max(e, ec) }
+    let S = zeros("int64", [shape(bc)[0], shape(bc)[1]])
+    let diff = zeros("int64", [len(ec)])
+    for i in 0..K {
         let ei = ld64(rs[i] + "/" + name + ".e.npy")
-        num = num + cast(ld16(rs[i] + "/" + name + ".npy"), "int64") * col(ei)
+        let d = cast(ld16(rs[i] + "/" + name + ".npy"), "int64") * col(ei) - bo
+        if sc[i] != 65536 { d = d * sc[i] / 65536 }
+        S = S + d
         diff = max(diff, cast(ne(ei, e), "int64"))
     }
-    let q = num / col(e * K)                                     # rounded to nearest
+    let q = S
+    if OUTER[0] == 0 {
+        q = (bc * K + S) / col(e * K)
+    } else {
+        # the outer momentum m' = beta m + S / K and the new state cur + lr (beta m' + S / K), over the common
+        # denominator lrd bd K and rounded once to the largest row scale; m' is kept rounded to an integer real value
+        let lrn = OUTER[1]
+        let lrd = OUTER[2]
+        let bn = OUTER[3]
+        let bd = OUTER[4]
+        let m = zeros("int64", [shape(bc)[0], shape(bc)[1]])
+        let mp = OMDIR[0] + "/" + name + ".om.npy"
+        if OMDIR[0] != "" {
+            if file_exists(mp) { m = load_tensor(mp, "int64", 2) }
+        }
+        let mn = (m * (bn * K) + S * bd) / (bd * K)
+        save_tensor(OMDIR[1] + "/" + name + ".om.npy", mn)
+        q = (bc * (lrd * bd * K) + (mn * (bn * K) + S * bd) * lrn) / col(e * (lrd * bd * K))
+    }
     let clipped = tsum(tsum(cast(gt(abs(q), QMAX), "int64")))
     save_tensor(out + "/" + name + ".npy", cast(clamp(q, -QMAX, QMAX), "int16"))
     save_tensor(out + "/" + name + ".e.npy", e)
-    merge_opt(out, rs, name)
+    merge_opt(out, cur, old, rs, name)
     return [tsum(diff), clipped]
 }
-fn merge_gain(out, rs: list[str], name) {
+fn merge_gain(out, cur, old, rs: list[str], name) {
     let K = len(rs)
     let g = ld64(rs[0] + "/" + name + ".npy")
     for i in 1..K { g = g + ld64(rs[i] + "/" + name + ".npy") }
+    if cur != old { g = g + (ld64(cur + "/" + name + ".npy") - ld64(old + "/" + name + ".npy")) * K }
     save_tensor(out + "/" + name + ".npy", g / K)
-    merge_opt(out, rs, name)
+    merge_opt(out, cur, old, rs, name)
 }
 fn sgn(x: tensor[int64, 2]) -> tensor[int64, 2] { return cast(gt(x, 0), "int64") - cast(lt(x, 0), "int64") }
+fn lam(P: tensor[int16, 2], A: tensor[int8, 2], U1) -> tensor[int64, 2] {
+    return floordiv(cast(P, "int64"), 256) * U1 - cast(A, "int64")
+}
+fn r2e_of(d) -> tensor[int128, 1] {
+    return shl(cast(ld64(d + "/E.tr2hi.npy"), "int128"), 62) + cast(ld64(d + "/E.tr2lo.npy"), "int128")
+}
 # trit E: lambda merge (examples/crowd_net.tern finish, outer 100), in blocks of rows; returns the trits moved
-# against the first result
-fn merge_etrit(out, base, rs: list[str]) -> int {
+# against the first result. With a base old other than cur: lambda is cur's plus the results' mean change from old's,
+# the vote's trits are each result's change applied to cur's, and the step counts and the normalizer cur's plus the
+# results' changes
+fn merge_etrit(out, cur, old, rs: list[str]) -> int {
     let K = len(rs)
     let tst = ld64(rs[0] + "/E.tst.npy")
     let F = tst[6]
@@ -190,12 +321,12 @@ fn merge_etrit(out, base, rs: list[str]) -> int {
     let lo = -4 * bit_shl(1, F)
     let hi = min(4 * bit_shl(1, F), 127)
     let e = ld64(rs[0] + "/E.e.npy")
-    let r2 = shl(cast(ld64(rs[0] + "/E.tr2hi.npy"), "int128"), 62) + cast(ld64(rs[0] + "/E.tr2lo.npy"), "int128")
+    let r2 = r2e_of(rs[0])
     for i in 1..K {
         if -same_ints(e, ld64(rs[i] + "/E.e.npy")) { panic("merge: trit E with row scales that differ (elr > 0)") }
         let t = ld64(rs[i] + "/E.tst.npy")
         if t[0] != tst[0] | t[5] != tst[5] | t[6] != tst[6] { panic(format("merge: E.tst.npy of {} and {} differ", rs[0], rs[i])) }
-        r2 = r2 + shl(cast(ld64(rs[i] + "/E.tr2hi.npy"), "int128"), 62) + cast(ld64(rs[i] + "/E.tr2lo.npy"), "int128")
+        r2 = r2 + r2e_of(rs[i])
     }
     let Ps: list[tensor[int16, 2]] = []
     let As: list[tensor[int8, 2]] = []
@@ -203,8 +334,15 @@ fn merge_etrit(out, base, rs: list[str]) -> int {
         push(Ps, ld16(r + "/E.npy"))
         push(As, ld8(r + "/E.tacc.npy"))
     }
-    let Pb = ld16(base + "/E.npy")
-    let Ab = ld8(base + "/E.tacc.npy")
+    let stale = cur != old
+    let Pb = ld16(cur + "/E.npy")
+    let Ab = ld8(cur + "/E.tacc.npy")
+    let Pf = Pb
+    let Af = Ab
+    if stale {
+        Pf = ld16(old + "/E.npy")
+        Af = ld8(old + "/E.tacc.npy")
+    }
     let R = shape(Pb)[0]
     let C = shape(Pb)[1]
     let Po = zeros("int16", [R, C])
@@ -221,9 +359,14 @@ fn merge_etrit(out, base, rs: list[str]) -> int {
             ws = ws + w
             ls = ls + w * U1 - cast(As[k][r0..r1], "int64")
         }
-        let lb = floordiv(cast(Pb[r0..r1], "int64"), 256) * U1 - cast(Ab[r0..r1], "int64")
+        let lb = lam(Pb[r0..r1], Ab[r0..r1], U1)
+        let lf = lb
+        if stale {
+            lf = lam(Pf[r0..r1], Af[r0..r1], U1)
+            ws = ws + (floordiv(cast(Pb[r0..r1], "int64"), 256) - floordiv(cast(Pf[r0..r1], "int64"), 256)) * K
+        }
         let wt = sgn(ws) * cast(ge(abs(ws) * 2, K), "int64")
-        let lm = lb + (ls - lb * K) / K                             # rounded to nearest
+        let lm = lb + (ls - lf * K) / K                             # rounded to nearest
         let d = lm - wt * U1
         let mv = floordiv(max(abs(d) - 1, 0), U1)
         let wn = clamp(wt + sgn(d) * mv, -1, 1)
@@ -235,13 +378,19 @@ fn merge_etrit(out, base, rs: list[str]) -> int {
     save_tensor(out + "/E.npy", Po)
     save_tensor(out + "/E.tacc.npy", Ao)
     save_tensor(out + "/E.e.npy", e)
+    if stale {
+        let tc = ld64(cur + "/E.tst.npy")
+        let tf = ld64(old + "/E.tst.npy")
+        for i in 0..6 { tst[i] = tst[i] + tc[i] - tf[i] }
+        r2 = max(r2 + (r2e_of(cur) - r2e_of(old)) * K, 0)
+    }
     save_tensor(out + "/E.tst.npy", tst)
     let r2m = floordiv(r2, K)
     let rh = floordiv(r2m, 4611686018427387904)
     save_tensor(out + "/E.tr2hi.npy", cast(rh, "int64"))
     save_tensor(out + "/E.tr2lo.npy", cast(r2m - rh * 4611686018427387904, "int64"))
     write_file(out + "/E.tset.txt", read_file(rs[0] + "/E.tset.txt"))
-    merge_opt(out, rs, "E")
+    merge_opt(out, cur, old, rs, "E")
     return moved
 }
 
@@ -272,22 +421,36 @@ fn claimed(names: list[str]) -> set[str] {
     return c
 }
 
-fn merge(out, names: list[str], base, rs: list[str]) {
+fn merge(out, names: list[str], cur, rs: list[str]) {
     mkdir_p(out)
+    let old = cur
+    if FROMD[0] != "" { old = FROMD[0] }
     let (mats, gains, et) = stems(names)
+    if OUTER[0] != 0 {
+        mkdir_p(OMDIR[1])
+        # (int64 is enough: |cur|, |S| / K and |m'| are at most 32512 e_max x 1, 2 and 2 bd / (bd - bn), so the
+        # numerator lrd bd K |cur| + lrn (bn K |m'| + bd |S|) stays below 32512 e_max K f)
+        let f = OUTER[2] * OUTER[4] + OUTER[1] * OUTER[3] * 2 * OUTER[4] / max(OUTER[4] - OUTER[3], 1) + 2 * OUTER[1] * OUTER[4] + 1
+        let emax = 1
+        for s in mats { emax = max(emax, tmax(ld64(cur + "/" + s + ".e.npy"))) }
+        if emax > 4611686018427387904 / (QMAX * len(rs) * f) {
+            panic(format("merge: outer=nesterov: row scales up to {} could overflow int64 with {} results", emax, len(rs)))
+        }
+    }
+    let sc = clip_scales(norms2(old, rs, mats, et))
     let diff = 0
     let clipped = 0
     let moved = 0
     for s in mats {
         if et & s == "E" {
-            moved = merge_etrit(out, base, rs)
+            moved = merge_etrit(out, cur, old, rs)
         } else {
-            let v = merge_mat(out, rs, s)
+            let v = merge_mat(out, cur, old, rs, s, sc)
             diff = diff + v[0]
             clipped = clipped + v[1]
         }
     }
-    for s in gains { merge_gain(out, rs, s) }
+    for s in gains { merge_gain(out, cur, old, rs, s) }
     let c = claimed(names)
     let copied = 0
     for n in names {
@@ -296,8 +459,11 @@ fn merge(out, names: list[str], base, rs: list[str]) {
             copied = copied + 1
         }
     }
-    print(format("merged {} results into {}: {} matrices ({} rows requantized to a larger scale, {} entries clipped), {} gains, trit E {} ({} trits differ from the first result), {} files copied",
-                 len(rs), out, len(mats), diff, clipped, len(gains), if_str(et, "lambda-merged", "none"), moved, copied))
+    let how = "averaged"
+    if OUTER[0] != 0 { how = format("outer Nesterov lr {}/{} beta {}/{}", OUTER[1], OUTER[2], OUTER[3], OUTER[4]) }
+    if old != cur { how = how + format(", the results' changes from {}", old) }
+    print(format("merged {} results into {} ({}): {} matrices ({} rows requantized to a larger scale, {} entries clipped), {} gains, trit E {} ({} trits differ from the first result), {} files copied",
+                 len(rs), out, how, len(mats), diff, clipped, len(gains), if_str(et, "lambda-merged", "none"), moved, copied))
 }
 fn if_str(c: logic, x: str, y: str) -> str {
     if c { return x }
@@ -334,7 +500,8 @@ fn check_rule(res, base, name, steps) {
     if len(ld64(p + ".r2hi.npy")) != len(ld64(q + ".r2hi.npy")) | len(ld64(p + ".r2lo.npy")) != len(ld64(q + ".r2lo.npy")) {
         bad(format("{}: normalizers of another length", p))
     }
-    if tmin(r2_of(p)) < 0 { bad(format("{}: a negative normalizer", p)) }
+    # (not tmin: it gives an int, and a normalizer past 2^63 would wrap)
+    if tsum(cast(lt(r2_of(p), 0), "int64")) > 0 { bad(format("{}: a negative normalizer", p)) }
     let ct = ld64(p + ".ct.npy")
     let cb = ld64(q + ".ct.npy")
     if len(ct) != 2 { bad(format("{}.ct.npy: not [c, t]", p)) }
@@ -381,16 +548,69 @@ fn check(names: list[str], base, res, steps) {
     }
     print("ok")
 }
+# every job of a round takes its S steps from one state, so the rule's step counts and bias weights are the same in all
+# of its results: RESULT's against REF's (a verified result of the round). The merge stops on results that differ
+# there, so one bad result accepted unverified would stall the round.
+fn check_ref(names: list[str], res, ref) {
+    let (mats, gains, et) = stems(names)
+    let all: list[str] = []
+    for s in mats { push(all, s) }
+    for s in gains { push(all, s) }
+    for s in all {
+        if -same_ints(ld64(res + "/" + s + ".ct.npy"), ld64(ref + "/" + s + ".ct.npy")) {
+            bad(format("{}.ct.npy: the rule's step counts differ from the round's verified result", s))
+        }
+    }
+    if et {
+        let t = ld64(res + "/E.tst.npy")
+        let u = ld64(ref + "/E.tst.npy")
+        if t[0] != u[0] | t[5] != u[5] | t[6] != u[6] { bad("E.tst.npy: the step counts differ from the round's verified result") }
+    }
+}
 
 let cmd = a[0]
 if cmd == "jobdata" {
     jobdata(a[1], a[2], parse_int(a[3]), parse_int(a[4]), parse_int(a[5]), a[6], parse_int(a[7]))
 } else if cmd == "merge" {
     let rs: list[str] = []
-    for i in 4..len(a) { push(rs, a[i]) }
-    if len(rs) == 0 { panic("merge OUT NAMES ROUND R1 [R2 ...]") }
+    let i = 4
+    let keys = ["momentum", "from", "outer", "outer_lr", "outer_beta", "om_in", "om_out", "clip"]
+    while i < len(a) && has(keys, split(a[i], "=")[0]) && contains(a[i], "=") {
+        let k = split(a[i], "=")[0]
+        let v = substr(a[i], len(k) + 1, len(a[i]))
+        if k == "momentum" {
+            MOMENTUM[0] = v
+            if v != "mean" & v != "zero" & v != "first" { panic("merge: momentum=mean|zero|first") }
+        } else if k == "from" {
+            FROMD[0] = v
+        } else if k == "outer" {
+            if v == "nesterov" { OUTER[0] = 1 } else if v != "none" { panic("merge: outer=none|nesterov") }
+        } else if k == "outer_lr" {
+            let q = rat(v)
+            OUTER[1] = q[0]
+            OUTER[2] = q[1]
+        } else if k == "outer_beta" {
+            let q = rat(v)
+            if q[0] >= q[1] { panic("merge: outer_beta in [0, 1)") }
+            OUTER[3] = q[0]
+            OUTER[4] = q[1]
+        } else if k == "om_in" {
+            OMDIR[0] = v
+        } else if k == "om_out" {
+            OMDIR[1] = v
+        } else {
+            let q = rat(v)
+            CLIPQ[0] = q[0]
+            CLIPQ[1] = q[1]
+        }
+        i = i + 1
+    }
+    if OUTER[0] != 0 & OMDIR[1] == "" { panic("merge: outer=nesterov needs om_out=DIR") }
+    for j in i..len(a) { push(rs, a[j]) }
+    if len(rs) == 0 { panic("merge OUT NAMES ROUND [momentum= from= outer= outer_lr= outer_beta= om_in= om_out= clip=] R1 [R2 ...]") }
     merge(a[1], names_of(a[2]), a[3], rs)
 } else if cmd == "check" {
+    if len(a) > 5 { check_ref(names_of(a[1]), a[3], a[5]) }
     check(names_of(a[1]), a[2], a[3], parse_int(a[4]))
 } else {
     panic(format("crowd_llm_tool: no command {} (jobdata | merge | check)", cmd))

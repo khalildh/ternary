@@ -117,6 +117,12 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `crowd/static/train.html`, the tool compiled to WebAssembly) (`docs/crowd_training.md`).
   `ecoc/` — ternary Golay codewords as error-correcting output codes on MNIST (`docs/golay_ecoc.md`).
   `wire_patch/` — a compiled, checked patch (an adder) inside the integer model (`docs/wire_patch.md`).
+  `tfs/` — a filesystem compiled into exact ternary-weight layers beside the integer hybrid (qwenFS's idea, tables in
+  attention): the net `examples/wire/fs_net.tern`, spec `tfs/ref.py`, runner `tfs/net.py`, merge (vocab growth)
+  `tfs/merge.py`, tool-use SFT `tfs/sft.py`, eval `tfs/evaluate.py`, toy pipeline `tfs/toy.py`, disk images
+  `tfs/disk.py`, chat backend + panel `tfs/chat.py` (`--fs-image`; `docs/tfs.md`); shared images (image tools and
+  three-way merge in tern `examples/tfsimg.tern` + `tfs_image.tern`, merge on save `tfs/shared.py`, agents `tfs/agents.py`);
+  the lens tools benchmarked on it `tfs/lensbench.py` (`docs/tfs_lens.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
   `tts/` + `examples/tts_*.tern` — a ternary voice: text-to-speech distilled from PiVo-1.4M (its ONNX graphs as the
   teacher and vocoder, `tts/teacher.py`; front end, ternary acoustic student and synthesis in tern; Whisper WER
