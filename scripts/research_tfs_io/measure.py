@@ -133,7 +133,8 @@ def net_level(net, out, sessions, rng, n_files=8, tlen=(20, 300), n_calls=10):
         tot["disk_reads_io"] += cap.im.reads
         tot["io_ops"] += len(io.entries)
         tot["denied"] += sum(e["status"] != "ok" for e in io.entries)
-        tot["replay_identical"] += int(t3 == t2 and o3 == o2 and rp.head == io.head and IO.verify(log) == len(io.entries))
+        same = t3 == t2 and o3 == o2 and rp.head == io.head
+        tot["replay_identical"] += int(same and IO.verify(log) == len(io.entries))
         tot["t_token"] += dt1
         tot["t_io"] += dt2
         tot["t_replay"] += dt3
@@ -276,8 +277,9 @@ def fetch2_level(out):
         srv.close()
     return dict(positions=len(t1), tokens_equal=t1 == t2, fetch_done=lay.f.DONE in t2,
                 requests_equal=srv.requests[0] == srv.requests[1], ops=len(io.entries), replay_equal=t3 == t2,
-                replay_connections=len(srv.requests) - n, inert_fails=lay.f.FAIL in t4, virtual_kv_token=len(d1.virtual),
-                virtual_kv_io=len(d2.virtual), ms_per_step_token=round(1000 * s1, 2), ms_per_step_io=round(1000 * s2, 2),
+                replay_connections=len(srv.requests) - n, inert_fails=lay.f.FAIL in t4,
+                virtual_kv_token=len(d1.virtual), virtual_kv_io=len(d2.virtual),
+                ms_per_step_token=round(1000 * s1, 2), ms_per_step_io=round(1000 * s2, 2),
                 chain=IO.verify(log))
 
 

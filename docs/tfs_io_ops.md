@@ -112,7 +112,20 @@ mounted files (one in ten an overwrite, one a delete, one a missing path), each 
 tokens twice, every forced token followed: token-level (tfs/disk.py `Mount`, page-ins into the copy head) and
 in-forward (`DiskRead` through the port), then once more replayed from the log.
 
-MEASURED_TABLE
+| | small image (8 files, 20..300 tokens) | large image (32 files, 400..510 tokens) | merged decoder (4 files) | fetch v2 net op (local server) |
+|---|---|---|---|---|
+| sessions / positions | 6 / 7,116 | 2 / 17,052 | 3 / 1,921 | 1 call / 164 |
+| forced tokens + fire bits equal to token-level | 6 / 6 sessions (and = the spec) | 2 / 2 (and = the spec) | tokens 3 / 3, logits bit for bit 3 / 3 | yes (the server got identical request bytes) |
+| context positions | equal | equal | equal | equal |
+| copy-head virtual KV entries, token-level / in-forward | 3,828 / 0 | 13,181 / 0 | | 59 / 0 |
+| files read from disk, token-level / in-forward | 23 / 23 | 29 / 29 | | |
+| ops logged (denied) | 6,410 (0) | 16,325 (0) | | 1 (0) |
+| ms per step, token-level / in-forward / replay | 9.15 / 9.49 / 9.43 | 22.4 / 21.9 / 21.4 | 10.6 / 10.8 / | 16.4 / 18.9 / |
+| replay identical (tokens, codes or logits, chain head) | 6 / 6 | 2 / 2 | 3 / 3 | yes, 0 connections |
+| log size | 322 bytes per op | 325 bytes per op | | |
+
+Commands: `measure.py --sessions 6 --merged`, `measure.py --sessions 2 --files 32 --text 400,510 --calls 24`,
+`measure.py --sessions 1 --fetch2` (results in build/tfs_io/measure*.json).
 
 - **Exactness**: in every session the in-forward run forces the same token with the same fire bit at every position as
   the token-level run, and both equal tfs/ref.py's spec. Through the merged decoder (a small hybrid checkpoint, the
@@ -120,8 +133,11 @@ MEASURED_TABLE
 - **Context positions**: the same. A read's text is its answer: the model has to see it, so it is forced into the
   context either way. What goes away is the copy head's virtual KV (the paged text of every file read, kept for the
   rest of the session) and the page-in step between positions.
-- **Decode time**: within noise at these sizes for the net alone; the head's softmax runs over the context only
-  instead of the context plus every paged file, and the op costs a JSON line and two SHA-256s per token read.
+- **Decode time**: no measurable gain. The copy head's softmax over a few thousand extra keys is small next to the
+  net's ReGLU levels and its 50 other heads, and the op adds a JSON line and two SHA-256s per token read; the
+  differences above (a few percent either way) are within this machine's noise. The fetch op was ~15% slower on its
+  one 164-position call (a single short run, not a stable figure). The gain is structural (no virtual KV that grows
+  with every file read, no page-in step), not speed, at these sizes.
 - **Log / replay**: every replay was identical (tokens, codes, the chain head) with no capability.
 
 ## Trade-offs
@@ -131,7 +147,7 @@ MEASURED_TABLE
 | audit trail | in the transcript: the call, the request (fetch v2) and the response are tokens anyone reading it sees | in the I/O log: every op with its args and result, hash-chained; the transcript shows only what the net forced from the results |
 | purity / reproducibility | the transcript is the record: re-running it with the same paged entries reproduces the run | the forward pass is impure (it reads the world); reproducible offline only by replaying the log, which is therefore mandatory |
 | training risk | none from the runtime (it is outside the forward; training data holds the tokens) | a training forward could do I/O: needs the guard (`training()`, `TFS_IO_TRAINING`), and nets with ports must never be trained through |
-| speed / context | a page-in between positions; the paged text stays in the copy head's KV for the session | no page-in, no virtual KV; the same context positions for reads (the answer is forced either way); per-op logging cost |
+| speed / context | a page-in between positions; the paged text stays in the copy head's KV for the session | no page-in, no virtual KV; the same context positions for reads (the answer is forced either way); per-op logging cost; decode time measured the same within noise |
 | where the safety boundary lives | the net (compiled allowlist, silence proofs) and the runtime's checks between positions | the capability object (`DiskRead`, `NetPipe`): the only code that touches the disk or the network |
 | failure modes | visible: a refused call is a token (`<|fetch_deny|>`, `<|fs_none|>`) | silent in the transcript: a denied op reads as empty / refused; only the log says why |
 
