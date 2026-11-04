@@ -41,6 +41,7 @@ import numpy as np
 
 from tern import intref as R
 
+from . import bignum as BG
 from . import calc as C
 from . import circuit as CI
 from . import jsonmask as JM
@@ -282,7 +283,7 @@ class JsonTool:
         return Mk
 
 
-KINDS = {"fs": FsTool, "calc": CalcTool, "json": JsonTool, "spell": SpellTool, "sort": SortTool}
+KINDS = {"fs": FsTool, "calc": CalcTool, "json": JsonTool, "spell": SpellTool, "big": BG.BigTool, "sort": SortTool}
 
 
 def mode(t):
