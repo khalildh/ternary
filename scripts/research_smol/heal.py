@@ -9,7 +9,7 @@ float SmolLM2 as teacher (computed on the fly). Every --eval-every tokens: bits 
 windows of data/mix-next/valid.bin (the stage-1 eval set; disjoint from the training text). Checkpoints in
 runs/smol/RUN/ (masters + optimizer state; a rerun resumes). Log: runs/smol/RUN/log.jsonl.
 
-Run it under scripts/research_smol/guard.sh (the memory watchdog); MLX is capped (--mem-gb)."""
+Run it under scripts/research_smol/memguard.sh (the memory watchdog); MLX is capped (--mem-gb)."""
 
 import argparse
 import json

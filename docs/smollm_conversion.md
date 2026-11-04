@@ -20,7 +20,7 @@ integer reference is a spec in the style of `tern/intref*.py`). Results: `runs/s
 | `prep_data.py` | the healing text: our training mix re-tokenized for SmolLM2 (`data/smol-heal/train.bin`) |
 | `heal.py` | stage 2: quantization-aware continued training (the float QAT proxy) with CE and / or KL to the float teacher |
 | `intref_smol.py` | stage 3: the integer forward of the converted model and the conversion to int16 masters + row scales |
-| `guard.sh` | the memory watchdog every run went through (memory_pressure every 2 s, kill below 25 % free) |
+| `memguard.sh` | the memory watchdog every run went through (memory_pressure every 2 s, kill below 25 % free) |
 | `tables.py` | the tables below from `runs/smol/` |
 
 ## Setup
@@ -299,7 +299,7 @@ GROW_VERDICT
 ```sh
 uv run python -c "from huggingface_hub import snapshot_download; snapshot_download('HuggingFaceTB/SmolLM2-135M', local_dir='data/smollm2-135m', allow_patterns=['*.json','*.safetensors','*.txt'])"
 uv run --with torch --with transformers python scripts/research_smol/check_ref.py
-G=scripts/research_smol/guard.sh; L=runs/smol/log
+G=scripts/research_smol/memguard.sh; L=runs/smol/log
 $G $L uv run python scripts/research_smol/stage1.py                       # runs/smol/stage1.jsonl (~16 min)
 $G $L uv run python scripts/research_smol/prep_data.py --tokens 250000000  # data/smol-heal (~1 min, 5 GB RSS)
 $G $L uv run python scripts/research_smol/init.py --save rot_gptq          # runs/smol/stage1b.jsonl (~35 min)
@@ -307,6 +307,6 @@ $G $L uv run python scripts/research_smol/heal.py RUN --variant ours_full --rot 
 uv run python scripts/research_smol/tables.py
 ```
 
-Every run goes through `guard.sh` alone (one heavy process at a time on the shared 24 GB machine: a stage-1 run beside a
+Every run goes through `memguard.sh` alone (one heavy process at a time on the shared 24 GB machine: a stage-1 run beside a
 modelbench eval once exhausted it), and MLX is capped (`smol.setup_memory`: the default cache limit is the whole
 working set, ~17.8 GB).

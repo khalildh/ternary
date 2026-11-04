@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Run a command under a memory watchdog: poll memory_pressure every 2 s, kill the command (by its PID only) when the
-# system-wide free memory drops below MIN_FREE percent (default 25). Usage: guard.sh LOG cmd args...
+# system-wide free memory drops below MIN_FREE percent (default 25). Usage: memguard.sh LOG cmd args...
 # The machine is shared (24 GB); a stage-1 run plus a concurrent eval once exhausted it and the kernel panicked.
 MIN_FREE=${MIN_FREE:-25}
 LOG=$1; shift
