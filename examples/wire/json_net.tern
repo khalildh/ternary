@@ -1,0 +1,252 @@
+# A grammar the model can't break, compiled into exact ternary-weight layers beside the integer hybrid
+# (docs/tfs_json.md): a *masking* tool (examples/wire/toolnet.tern). It never forces a token. Inside a region
+# <|json|> ... <|json_end|> it lowers every token that would break the grammar by B nb (the reserved-token mask's
+# margin, tfs/tools.py), so the model still chooses, but only among valid continuations, and the logits of the valid
+# tokens are the base model's. Outside the regions its outputs are exactly 0. No training: every weight is set by
+# construction.
+#
+# The grammar (a JSON subset, nesting depth at most D):
+#
+#   value  = object | array | string | true | false | null
+#   object = {_d [ key : value { , key : value } ] }_d          d = the depth of the bracket, 1 .. D
+#   array  = [_d [ value { , value } ] ]_d
+#   key    = "k word { word } "        string = "s word { word } "        word: a base-vocabulary token
+#   region = <|json|> value <|json_end|>
+#
+# A pushdown language needs a stack, and hard attention can't count brackets. So the state is written into the
+# tokens: every bracket carries its depth (<|json_obj2|> opens an object at depth 2, <|json_obj2_end|> closes it), the
+# opening quote its role (<|json_key|> / <|json_str|>, the closing one is <|json_q|>). The mask itself keeps the tags
+# right (only the bracket of the right depth is ever allowed), so in everything the model writes they are consistent
+# and the state is a handful of latest-position reads:
+#   1. heads: the latest <|json|> / <|json_end|> (active: inside a region), the latest structural token (its kind),
+#      the latest bracket or <|json|> (the depth d after it), the latest opening quote (key or string);
+#   2. the latest opening bracket at depth d (an index head on the one-hot of d): is the open container an object;
+#   3. the allow bits: an AND per token class over those bits, each with `active` among its inputs; deny = active -
+#      allow. All of a JSON token renders as text: <|json_obj2|> is "{", the three quotes are '"'.
+#
+# The classes are the S tokens of the block, then WORD (every base token but the specials) and REST (everything else:
+# the base specials, other tools' tokens). Silence (proved below): with active = 0 every allow bit and so every deny
+# bit is 0. And in a region, in every state some class is allowed (`check_some_allowed`, over every combination of the
+# reads, checked when the file runs), so the mask never leaves the model nothing to say.
+#
+#     uv run python -m tern examples/wire/json_net.tern LO V [D [OUT_DIR]]
+import wire
+import toolnet
+from wire import w_lin, w_reglu
+from toolnet import tok_feat, pos_feat, latest, index_head, eqb, onehot, andb
+
+let NK = 10            # the fixed tokens; then D obj opens, D obj closes, D arr opens, D arr closes
+let T_BEGIN = 0
+let T_END = 1
+let T_COLON = 2
+let T_COMMA = 3
+let T_QK = 4
+let T_QV = 5
+let T_QC = 6
+let T_TRUE = 7
+let T_FALSE = 8
+let T_NULL = 9
+let KINDS = ["kB", "kCOLON", "kCOMMA", "kQK", "kQV", "kQC", "kSCAL", "kOO", "kOC", "kAO", "kAC"]
+
+fn n_tokens(D: int) -> int { return NK + 4 * D }
+fn t_oo(D: int, i: int) -> int { return NK + i - 1 }               # i = 1 .. D
+fn t_oc(D: int, i: int) -> int { return NK + D + i - 1 }
+fn t_ao(D: int, i: int) -> int { return NK + 2 * D + i - 1 }
+fn t_ac(D: int, i: int) -> int { return NK + 3 * D + i - 1 }
+
+fn flags(D: int) -> list[str] {
+    let fs = ["REG", "BEGIN", "J", "BR", "BDEP", "OBJ", "QO", "ISKEY", "WORD"]
+    for k in KINDS { push(fs, k) }
+    for i in 0..D { push(fs, format("OPEN{}", i)) }
+    return fs
+}
+
+type Built = { bt: toolnet.Built, deny: list[int], active: int }
+
+fn build(lo: int, V: int, D: int) -> Built {
+    let nb = toolnet.bitlen_of(V - 1)
+    let S = n_tokens(D)
+    let g = toolnet.new_graph(nb, flags(D), [])
+    let c = g.c
+
+    # level 1: the reads
+    let a = latest(g, "region", tok_feat(g, "REG"), [tok_feat(g, "BEGIN")])[0]
+    let kv: list[int] = []
+    for k in KINDS { push(kv, tok_feat(g, k)) }
+    let jk = latest(g, "last_j", tok_feat(g, "J"), kv)
+    let d = latest(g, "last_br", tok_feat(g, "BR"), [tok_feat(g, "BDEP")])[0]
+    let iskey = latest(g, "last_quote", tok_feat(g, "QO"), [tok_feat(g, "ISKEY")])[0]
+    let cw = tok_feat(g, "WORD")
+    let jB = jk[0]
+    let jCOLON = jk[1]
+    let jCOMMA = jk[2]
+    let jQK = jk[3]
+    let jQV = jk[4]
+    let jQC = jk[5]
+    let jSCAL = jk[6]
+    let jOO = jk[7]
+    let jOC = jk[8]
+    let jAO = jk[9]
+    let jAC = jk[10]
+
+    # level 2: the container at depth d
+    let oh = onehot(c, d, D + 1)
+    let qoh: list[int] = []
+    for i in 1..D + 1 { push(qoh, oh[i]) }
+    let cobj = index_head(g, "container", qoh, "OPEN", [tok_feat(g, "OBJ")])[0]
+    let top = oh[0]
+    let notop = w_lin(c, [(top, -1)], 1)
+    let obj = andb(c, [notop, cobj], [])
+    let arr = andb(c, [notop], [cobj])
+
+    # level 3: the states (0 / 1: the kinds are one-hot) and the allow bits
+    let in_str = w_lin(c, [(jQK, 1), (jQV, 1)], 0)
+    let vstart = w_lin(c, [(jB, 1), (jCOLON, 1), (jAO, 1), (andb(c, [jCOMMA, arr], []), 1)], 0)
+    let kstart = w_lin(c, [(jOO, 1), (andb(c, [jCOMMA, obj], []), 1)], 0)
+    let kdone = andb(c, [jQC, iskey], [])
+    let vdone = w_lin(c, [(andb(c, [jQC], [iskey]), 1), (jSCAL, 1), (jOC, 1), (jAC, 1)], 0)
+    let ocl = w_lin(c, [(jOO, 1), (vdone, 1)], 0)                   # a close may follow: {_d } or a value
+    let acl = w_lin(c, [(jAO, 1), (vdone, 1)], 0)
+    let allow: list[int] = []
+    for _ in 0..S + 2 { push(allow, -1) }
+    allow[T_BEGIN] = w_lin(c, [], 0)                                 # no region inside a region
+    allow[T_END] = andb(c, [a, vdone, top], [])
+    allow[T_COLON] = andb(c, [a, kdone], [])
+    allow[T_COMMA] = andb(c, [a, vdone, notop], [])
+    allow[T_QK] = andb(c, [a, kstart], [])
+    let v_ok = andb(c, [a, vstart], [])
+    for t in [T_QV, T_TRUE, T_FALSE, T_NULL] { allow[t] = v_ok }
+    allow[T_QC] = andb(c, [a, in_str, cw], [])
+    for i in 1..D + 1 {
+        let op = andb(c, [a, vstart, oh[i - 1]], [])                # a value at depth i - 1 opens depth i
+        allow[t_oo(D, i)] = op
+        allow[t_ao(D, i)] = op
+        allow[t_oc(D, i)] = andb(c, [a, oh[i], obj, ocl], [])
+        allow[t_ac(D, i)] = andb(c, [a, oh[i], arr, acl], [])
+    }
+    allow[S] = andb(c, [a, in_str], [])                              # WORD
+    allow[S + 1] = w_lin(c, [], 0)                                   # REST
+    let deny: list[int] = []
+    for w in allow { push(deny, w_lin(c, [(a, 1), (w, -1)], 0)) }
+    let n_ok: list[(int, int)] = []
+    for w in allow { push(n_ok, (w, 1)) }
+    name(g, "active", a)
+    name(g, "depth", d)
+    name(g, "obj", obj)
+    name(g, "iskey", iskey)
+    name(g, "n_allowed", w_lin(c, n_ok, 0))
+    for s in [("in_str", in_str), ("vstart", vstart), ("kstart", kstart), ("kdone", kdone), ("vdone", vdone)] {
+        name(g, s.0, s.1)
+    }
+    # the forcing outputs, constant 0: a masking tool never fires
+    let zero = w_lin(c, [], 0)
+    let out: list[int] = []
+    for b in 0..nb { push(out, zero) }
+    return Built { bt: toolnet.built(g, "json", nb, lo, S, out, zero, zero), deny: deny, active: a }
+}
+
+fn name(g: toolnet.G, n: str, w: int) { toolnet.name(g, n, w) }
+
+# ---- why the mask is right (proved when this file loads) -------------------------------------------------------
+# Every allow bit is andb(pos, neg) = relu(sum pos - sum neg - n + 1) over 0/1 bits, `active` among pos. With
+# active = 0, sum pos <= n - 1, so the bit is 0 (`and_off`) and deny = active - allow = 0 (`deny_off`): outside a
+# region the tool adds nothing, and the merged logits are the forcing tools' alone. With 0/1 inputs an AND is 0/1
+# (`and_bit`) and allow <= active, so deny is 0/1 (`deny_bit`): an allowed token is not touched, a denied one is
+# lowered by exactly B nb.
+fn relu(x) {
+    if x > 0 { return x }
+    return 0
+}
+fn eq_ref(d, v) {
+    if d == v { return 1 }
+    return 0
+}
+theorem and_off(s, z, n) {
+    requires 1 <= n & n <= 100
+    requires 0 <= s & s <= n - 1
+    requires 0 <= z & z <= 100
+    ensures relu(s - z - n + 1) == 0
+}
+theorem and_bit(s, z, n) {
+    requires 1 <= n & n <= 100
+    requires 0 <= s & s <= n
+    requires 0 <= z & z <= 100
+    ensures relu(s - z - n + 1) * relu(s - z - n + 1) == relu(s - z - n + 1)
+}
+theorem deny_off(x) {
+    requires x == 0
+    ensures 0 - x == 0
+}
+theorem deny_bit(a, x) {
+    requires a == 0 | a == 1
+    requires x == 0 | x == 1
+    requires x <= a
+    ensures (a - x) * (a - x) == a - x
+}
+
+# Some class is always allowed in a region. The model of the circuit's level 3 over its reads: k the latest
+# structural token's kind (KINDS' index: in a region the latest one is <|json|> or later, so it has a kind), d the
+# depth, o the container's object bit, q the latest quote's key bit, w the current token is a word. Every combination
+# but one: a comma at depth 0, which no stream the mask allowed has (a comma needs depth >= 1; only fed tokens, e.g. a
+# broken region in a prompt, get there, and then every token is lowered alike). This is checked exhaustively when the
+# file runs (11 * 5 * 8 cases for D = 4; as a `theorem` the prover's case split takes too long), and the circuit is
+# checked against the same formulas (tfs/jsonmask.py allowed_classes), position by position, by
+# tests/test_tfs_json.py.
+fn and2(x, y) { return relu(x + y - 1) }
+fn and3(x, y, z) { return relu(x + y + z - 2) }
+fn n_allowed(k, d, o, q, w, D) {
+    let top = eq_ref(d, 0)
+    let obj = and2(1 - top, o)
+    let arr = relu(1 - top - o)
+    let in_str = eq_ref(k, 3) + eq_ref(k, 4)
+    let vstart = eq_ref(k, 0) + eq_ref(k, 1) + eq_ref(k, 9) + and2(eq_ref(k, 2), arr)
+    let kstart = eq_ref(k, 7) + and2(eq_ref(k, 2), obj)
+    let kdone = and2(eq_ref(k, 5), q)
+    let vdone = relu(eq_ref(k, 5) - q) + eq_ref(k, 6) + eq_ref(k, 8) + eq_ref(k, 10)
+    let n = and2(vdone, top) + kdone + and2(vdone, 1 - top) + kstart + 4 * vstart + and2(in_str, w) + in_str
+    let opens = 2 * vstart * relu(1 - eq_ref(d, D))
+    let closes = and3(1 - top, obj, eq_ref(k, 7) + vdone) + and3(1 - top, arr, eq_ref(k, 9) + vdone)
+    return n + opens + closes
+}
+fn check_some_allowed(D: int) -> int {
+    let n = 0
+    for k in 0..11 {
+        for d in 0..D + 1 {
+            for bits in 0..8 {
+                if k != 2 | d >= 1 {
+                    let o = bits % 2
+                    if o < 0 { o = o + 2 }
+                    let q = 0
+                    if bits >= 4 { q = 1 }
+                    let w = 0
+                    if bits == 2 | bits == 3 | bits == 6 | bits == 7 { w = 1 }
+                    assert(n_allowed(k, d, o, q, w, D) >= 1, format("json_net: nothing allowed at k {} d {}", k, d))
+                    n = n + 1
+                }
+            }
+        }
+    }
+    return n
+}
+
+let argv = args()
+let lo0 = 512
+let vv = 512 + n_tokens(4)
+let dd = 4
+if len(argv) > 1 {
+    lo0 = unwrap(try_parse_int(argv[0]))
+    vv = unwrap(try_parse_int(argv[1]))
+}
+if len(argv) > 2 { dd = unwrap(try_parse_int(argv[2])) }
+let n_cases = check_some_allowed(dd)
+let b = build(lo0, vv, dd)
+print(toolnet.summary(b.bt) + format(", {} mask classes; some class allowed in all {} region states", len(b.deny), n_cases))
+if len(argv) > 3 {
+    toolnet.export(b.bt, argv[3])
+    let mw: list[int] = []
+    for w in b.deny { push(mw, w) }
+    push(mw, b.active)
+    save_ints(argv[3] + "/mask_w.npy", mw)
+    write_file(argv[3] + "/depth.txt", format("{}\n", dd))
+    print("exported to", argv[3])
+}
