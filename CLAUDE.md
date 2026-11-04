@@ -226,50 +226,26 @@ in `docs/LANGUAGE.md` first; the syntax is not Python's.
 
 ## What the experiments have shown (2026-11)
 
-Before quoting any result, check `docs/research_status.md`: many headlines are one seed or toy scale, and several
-small-scale wins reversed at larger scale. The ones to build on:
+Lessons that should steer new work. Numbers and details live in the linked docs; before quoting any result, check
+`docs/research_status.md`: many headlines are one seed or toy scale, and several small-scale wins reversed.
 
-**Training and models**
-- The integer hybrid trains as well as its float twin (TinyStories, d192 / d384, 2M and 10M tokens), but trails a
-  matched transformer there by 0.19-0.21 nats (`docs/modelbench.md`). Don't claim the triadic architecture wins on
-  real text.
-- Training is bit-identical across Metal, CPU, wasm64, wasm32 and WebGPU on NVIDIA and Apple (16 steps of next6-l8:
-  437 / 437 files identical, `docs/wasm.md`). Run-to-run noise is zero; seed noise is not: at d768 two seeds were
-  0.0015-0.006 nats apart over 6 crowd rounds. Judge changes over several seeds, on tokens and bits, not seconds.
-- Growth is function-preserving (d768 L12 grown to L24 / d960: logits equal); continued training of a grown model is
-  not yet measured at scale (`docs/grow.md`).
-- next6 (d768 L12, from scratch) is the reference: 1.078 bpb on its 64 modelbench windows of `data/mix-next/valid.bin`.
-- Converting an open-weight model (SmolLM2-135M, `docs/smollm_conversion.md`): naive ternary conversion destroys it
-  (5-7 bpb); healing by KL to the float teacher works, and random ±1 Hadamard rotations before the quantizers cut the
-  healing tokens ~2.7x. In next6's format it beats next6 after 1.5M tokens; fully ternary it reaches 1.151 at 20M
-  (fit: passes next6 at ~60-110M). All in a float simulation (MLX fake-quant), not the integer trainer, and
-  SmolLM2's training data overlaps our held-out text's sources.
-- Fact editing into the triadic cubes works only for the exact phrasing (`docs/fact_editing.md`).
-
-**Crowd and WebGPU**
-- Merging volunteers' copies in the trit update's λ space works; merging one copy returns it bit for bit, and group
-  sub-coordinators give the same bytes as one central merge. At d768, resetting momentum per job (`--momentum zero`)
-  removed the averaging penalty; outer Nesterov (DiLoCo) did not beat seed noise and stays off; overlapped rounds
-  matched plain quality within noise (their ~2x tokens per volunteer-hour is estimated, not yet measured).
-- Verification by replay is cheap (5-9 s per d768 job on a GPU; ~25 MB up, 28 MB down per job). Replay draws must be
-  unpredictable (`secrets.SystemRandom`), and each round's first accepted result is replayed: an unverified
-  untrained upload once blocked a round for good.
-- WebGPU kernels need 32-lane subgroups (SwiftShader's 4 lanes fail). next6-l8 needs a 12 GB wasm heap
-  (`TERN_WASM_HEAP_MB=12288`) and resident device buffers (`TERN_GPU_RESIDENT=1`). `--wasm32` (Safari, iPhones) has
-  no GPU path. The wasm translator emits one C function per tern function, so `-O1` builds take seconds.
-
-**Exact circuits in the weights**
-- The integer softmax gives attention weights of exactly 0 and 1 once a score gap passes ~11 + ln(keys), so heads can
-  copy exactly. `wire` compiles tern programs into trit-weight nets; the filesystem (`tfs/`) and the calculator
-  (`examples/wire/calc_net.tern`) are such nets merged into a model, proved silent outside their calls. The
-  calculator's digits were right on every tested call; the model restating them was right 80% of the time. Both
-  run only in the reference decoder on the toy model so far.
-- Naive sleep (training hot files into the weights) answered stale values 83% of the time after a file changed
-  (`docs/tfs.md`, "Sleep"): keep the filesystem as the source of truth.
-
-**This machine (M4 Pro, 24 GB)**
-- One heavy process at a time: an MLX job beside a modelbench eval kernel-panicked the Mac on 2026-11-03. Cap MLX
-  (`mx.set_memory_limit`, `set_cache_limit`), and stop jobs below 25% free memory.
-- Under load, check.py can hit its 900 s / 1800 s caps; then run the selected test files directly and report that.
-  Known to flake under load (pass on rerun, on `main` too): `test_data_parallel::test_compiled_matches_interpreter_and_errors`,
+- **Don't overclaim the architecture.** The integer hybrid trains as well as its float twin but trails a matched
+  transformer on TinyStories (`docs/modelbench.md`).
+- **Exactness is the project's lever.** Training is bit-identical across Metal, CPU, wasm and WebGPU (NVIDIA, Apple),
+  so run-to-run noise is zero, but seed noise isn't: judge changes over several seeds, on tokens and bits, not
+  seconds. The integer softmax gives attention weights of exactly 0 and 1 once a score gap is large enough, so
+  circuits compiled by `wire` (`docs/wire.md`) run exactly inside a model: the filesystem (`tfs/`) and the tools of
+  `docs/tfs_tools.md`, proved silent outside their calls (so far only in the reference decoder on the toy model).
+- **Converting open-weight models works by healing, not by conversion alone** (`docs/smollm_conversion.md`): distil
+  from the float teacher (KL), with random Hadamard rotations before the quantizers. Measured in a float simulation
+  only; watch contamination of the held-out text.
+- **Crowd training** (`docs/crowd_training.md`): merge in λ space; reset momentum per job (`--momentum zero`); outer
+  Nesterov didn't beat seed noise, so don't re-add it without a longer test; replay draws must be unpredictable
+  (`secrets.SystemRandom`). WebGPU needs 32-lane subgroups; `--wasm32` has no GPU path (`docs/wasm.md`).
+- **When training knowledge into the weights (sleep), keep the filesystem as the source of truth** (`docs/tfs.md`,
+  "Sleep").
+- **This Mac (M4 Pro, 24 GB): one heavy process at a time.** An MLX job beside a modelbench eval kernel-panicked it on
+  2026-11-03. Cap MLX (`mx.set_memory_limit`, `set_cache_limit`) and stop jobs below 25% free memory. Under load
+  check.py can hit its time caps: run the selected test files directly and say so. Known to flake under load (pass
+  on rerun, on `main` too): `test_data_parallel::test_compiled_matches_interpreter_and_errors`,
   `test_crowd_llm::test_end_to_end_full`, `test_chat::test_compiled_equals_interpreter`, `test_mcp_tern::test_tern_compiled`.
