@@ -25,6 +25,9 @@ A compiled tool has four parts:
 | `tfs/calc_sft.py` | SFT data and the evaluation for calculator calls |
 | `tests/test_tfs_tools.py` | the tests |
 
+Other tools on this pattern: the speller (letter counting, spelling, reversal and indexing over the model's own
+tokens, its letter table built from the tokenizer: [tfs_spell.md](tfs_spell.md), `--tools spell`).
+
 ```sh
 uv run python -m tern examples/wire/calc_net.tern 70 89 own own build/calc   # theorems, stats, export (LO V DIGITS MINUS DIR)
 uv run pytest -q tests/test_tfs_tools.py                                      # the net vs the spec, N tools merged exactly
