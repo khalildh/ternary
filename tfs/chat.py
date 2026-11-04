@@ -79,7 +79,7 @@ class TfsBackend:
     name = "reference-numpy-hybrid+tfs"
     steers = False
 
-    def __init__(self, ckpt, image=None, rule="both", persist=False, image_dir=None, fetch=None):
+    def __init__(self, ckpt, image=None, rule="both", persist=False, image_dir=None, fetch=None, ask=None):
         from tern import intref_hybrid_decode as HD
         assert not (image and image_dir), "--fs-image or --fs-dir, not both"
         assert not persist or image or image_dir, "--fs-persist needs --fs-image or --fs-dir"
@@ -104,6 +104,13 @@ class TfsBackend:
         # the fetch tool (docs/tfs_fetch.md): off (every call denied) unless fetch = {"allow": origins, ...}
         from . import fetch_rt
         self.pager, self.info["fetch_allow"] = fetch_rt.for_chat(self.m, self.tok, **(fetch or {}))
+        # the self-call tool (docs/tfs_ask.md): off (every call answered <|ask_fail|>, nothing run) unless ask = {"calls":
+        # N, "tokens": N, ...}, the per-conversation budget the runtime enforces
+        from . import ask_rt
+        self.asker = ask_rt.for_chat(self.m, self.tok, **(ask or {}))
+        self.info["ask"] = None if self.asker is None else {"calls": self.asker.budget.max_calls,
+                                                             "tokens": self.asker.budget.max_tokens,
+                                                             "depth": self.asker.lay.D}
         # a shared image per user (docs/tfs.md "Shared images"): each conversation mounts a pinned snapshot, saves merge
         self.stores = {}                # image path -> (SharedImage, Conversations)
         self.last = {}                  # user -> the user's last conversation (the panel and Save use it)
@@ -186,6 +193,9 @@ class TfsBackend:
         seed = hybrid_seed(params)
         dec = self.m.decoder(mount=mount, tmax=min(T, len(ids) + params.max_new + 1 + 64))   # 64: room for deletes
         dec.fetch = self.pager
+        if self.asker is not None:      # this conversation's calls: the budget less what its context already used
+            from . import ask_rt
+            dec.ask = ask_rt.for_conversation(self.asker, own, ids, HD.sample, tq, params.top_k, seed, self.pager)
         with self.lock:
             self.dec = dec              # (set first: the server closes the generator at a stop token)
             if conv is not None:
@@ -194,6 +204,8 @@ class TfsBackend:
         try:
             t0 = time.perf_counter()
             logits = dec.feed(ids)
+            if dec.ask is not None:
+                dec.ask.known = None     # past the prefill: new calls are run
             yield {"type": "prefill", "tokens": len(ids), "ms": int((time.perf_counter() - t0) * 1000)}
             t1 = time.perf_counter()
             n, reason = 0, "max"
@@ -260,7 +272,9 @@ class TfsBackend:
                "inexact": len(dec.fs.inexact), "paged": [k for _, k in dec.paged],
                "disk_reads": dec.mount.im.reads if dec.mount else 0,
                "fetched": [{k: r.get(k) for k in ("pos", "url", "final", "status", "tokens", "sha256", "cached", "error")}
-                           for r in dec.fetched]}
+                           for r in dec.fetched],
+               "asked": [{k: r.get(k) for k in ("pos", "depth", "tokens", "generated", "calls", "cut", "error",
+                                                 "from_context", "sha256")} for r in dec.asked]}
         if conv is not None:            # the shared image: the snapshot mounted, and whether others saved since
             disk = SH.version(sh.read())
             out["shared"] = {"mounted": conv.snap.version, "base": SH.version(conv.base), "disk": disk,

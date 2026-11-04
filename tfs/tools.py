@@ -41,6 +41,7 @@ import numpy as np
 
 from tern import intref as R
 
+from . import ask as AK
 from . import bignum as BG
 from . import calc as C
 from . import circuit as CI
@@ -288,6 +289,11 @@ class JsonTool:
 KINDS = {"fs": FsTool, "calc": CalcTool, "json": JsonTool, "spell": SpellTool, "big": BG.BigTool, "sort": SortTool}
 KINDS["vm"] = VM.VmTool                  # the interpreter (tfs/vm.py, docs/tfs_vm.md)
 KINDS["fetch"] = F.FetchTool       # the fetch tool (docs/tfs_fetch.md): its block, spec and net are in tfs/fetch.py
+# the self-call tool (docs/tfs_ask.md): three parts on one block, the call last in priority, the copy first, the mask
+# (ask_copy and ask_mask have no tokens of their own; Toolset.plan adds them with ask: its `companions`)
+KINDS["ask"] = AK.AskTool
+KINDS["ask_copy"] = AK.AskCopyTool
+KINDS["ask_mask"] = AK.AskMaskTool          # (its mask: only the depth's own call opener)
 
 
 def mode(t):
@@ -347,6 +353,8 @@ class Toolset:
         out = [KINDS[e["kind"]](e["lo"], V, **_cfg(e), v0=v0) for e in have]
         for k in kinds:
             out.append(KINDS[k](lo, V, **configs.get(k, {}), v0=v0))
+            for c in getattr(KINDS[k], "companions", ()):     # parts on the same block (no tokens of their own)
+                out.append(KINDS[c](lo, V, **configs.get(k, {}), v0=v0))
             lo += _size(k, configs.get(k, {}))
         return Toolset(v0, out)
 
