@@ -20,6 +20,12 @@ estimators), not our integer trainer; the rotations, the SwiGLU block and GQA do
 ternary matrices would need the trit update on every matrix; and SmolLM2's training data overlaps our held-out
 sources, so its lead on this text is an upper bound. Recommendation below ("Recommendation").
 
+**And in next6's own format it is already better after 1.5M tokens.** With int8 matrices instead of ternary ones
+(next6's format: int8 matrices, trit E, int8 activations, two-trit q / k / v; what the hybrid trainer trains today),
+the rotated, distilled SmolLM2 reaches **1.063 bpb after 1.5M tokens** (10 minutes here), past next6's 1.078, and its
+multiple choice is above next6's on every task (HellaSwag 37.4, ARC-E 47.6, ARC-C 22.3, PIQA 60.3, WinoGrande 52.4).
+That variant needs no new update rule in the integer trainer, only the Llama block and the rotations.
+
 Scripts: `scripts/research_smol/` (Python: MLX simulation and training, Hugging Face downloads and tokenizers; the
 integer reference is a spec in the style of `tern/intref*.py`). Results: `runs/smol/` (local, not committed).
 
@@ -181,10 +187,14 @@ with the rotations and the teacher.
 | KL only, GPTQ init | 2.046 | 1.770 | 1.716 | 29.2 | 29.8 | 54.5 | 50.4 |
 | KL only, **rotated**, GPTQ init | 1.648 | 1.492 | 1.452 | 34.2 | 32.9 | 56.0 | 52.6 |
 | KL only, **rotated**, float masters | 1.682 | 1.482 | **1.411** | 31.6 | 33.5 | 54.4 | 52.0 |
+| next6's format (int8 matrices), KL only, rotated, float masters | 1.242 | 1.126 | **1.063** | 37.4 | 47.6 | 60.3 | 52.4 |
 
 (HS: HellaSwag acc_norm on 2000 items; ARC-E, PIQA, WinoGrande acc. Starting points: 6.887 naive, 5.452 GPTQ, 5.224
-rotated GPTQ, 6.412 rotated float.)
+rotated GPTQ, 6.412 rotated float, 5.423 next6's format rotated. The last row: `heal_next6fmt_rot`, micro-batches
+2 × 512 accumulated twice; ARC-C 22.3.)
 
+- **Ternary matrices are most of the healing cost**: with int8 matrices (all else equal: trit E, int8 activations,
+  two-trit q / k / v, rotations, KL) the 1.5M-token bpb is 1.063 instead of 1.411, past next6.
 - lr 1e-3 is best (3e-3 overshoots). **Distillation helps**: KL only < CE + KL < CE only (1.676 / 1.734 / 1.875).
 - **The rotations are the lever for healing**: 1.676 → 1.41-1.45 at 1.5M tokens. Both rotated runs pass the naive
   init's 1.5M-token bpb (1.676) at about **0.55M tokens, ~2.7× fewer**. GPTQ's better start (5.2 vs 6.4) is gone
@@ -363,8 +373,10 @@ its 2T tokens of training.
 1. **GO for stage 3, int8 matrices first.** The exact path that needs the least new trainer code: SmolLM2 in the
    hybrid trainer's own format (int8 matrices via `srm` with int16 masters, trit E, two-trit q / k / v, int8
    activations: `next6fmt`) with a Llama block (SwiGLU forward / backward from the first-generation specs, GQA, θ 1e5
-   tables, the flat tied head) and the online rotations. NEXT6FMT_TBD Ternary matrices are a second step: they need
-   the trit update on every matrix (a trainer change).
+   tables, the flat tied head) and the online rotations. In the proxy this format passes next6 after 1.5M tokens
+   (1.063 bpb, every multiple-choice task above next6's), so the exact run can be short. Ternary matrices are a second
+   step: they need the trit update on every matrix (a trainer change), and they cost far more healing (1.151 after
+   20M tokens; ~60-110M to pass next6).
 2. Before that, in the proxy: confirm the curve with a longer, WSD-scheduled run (100M tokens, ~11 h) so the 60-110M
    crossing is measured, not fitted; and run the same healing with an integer-faithful latent (trit update on the
    matrices instead of float latent masters) to see how much the float latent flatters the curve.
@@ -381,7 +393,9 @@ G=scripts/research_smol/memguard.sh; L=runs/smol/log
 $G $L uv run python scripts/research_smol/stage1.py                       # runs/smol/stage1.jsonl (~16 min)
 $G $L uv run python scripts/research_smol/prep_data.py --tokens 250000000  # data/smol-heal (~1 min, 5 GB RSS)
 $G $L uv run python scripts/research_smol/init.py --save rot_gptq          # runs/smol/stage1b.jsonl (~35 min)
-$G $L uv run python scripts/research_smol/heal.py RUN --variant ours_full --rot --init rotfloat --ce 0 --kl 1 --lr 1e-3 --tokens 20e6
+$G $L uv run python scripts/research_smol/heal.py RUN --variant ours_full --rot --init rotfloat --ce 0 --kl 1 --lr 1e-3 --tokens 20e6 --batch 2 --accum 2
+$G $L uv run python scripts/research_smol/heal.py RUN2 --variant next6fmt --rot --init rotfloat --ce 0 --kl 1 --lr 1e-3 --tokens 1.5e6 --batch 2 --accum 2
+uv run python scripts/research_smol/extrapolate.py RUN
 uv run python scripts/research_smol/tables.py
 ```
 
