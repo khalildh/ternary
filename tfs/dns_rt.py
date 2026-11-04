@@ -116,11 +116,11 @@ class DnsUdp(IO.Capability):
         return list(body), term, rec
 
     def run(self, op, args):
-        """Through tfs/io_ops.py's IO: a refused / timed-out / failed exchange is an IO "denied" entry with its status
-        in `why` (the I/O log's status says it, not only the result), an answer an "ok" entry."""
+        """Through tfs/io_ops.py's IO: a refused / timed-out / failed exchange is an entry with that status (IO.Failed:
+        refused / timeout / error, the reason in `why`), an answer an "ok" entry."""
         body, term, rec = self.exchange(bytes.fromhex(args[0]))
         if rec["status"] not in ("ok", "cut"):
-            raise IO.Denied(f"{rec['status']}: {rec.get('error')}")
+            raise IO.Failed(rec["status"], f"{rec['status']}: {rec.get('error')}")
         return {"body": bytes(body).hex(), "term": int(term), "status": rec["status"]}
 
     def describe(self):

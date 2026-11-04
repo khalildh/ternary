@@ -165,10 +165,10 @@ def test_dnsudp_guard_and_allowlist():
         b, t, rec = udp.exchange(D.query("evil.test", 1, 5))
         assert t == D.CFAIL and "allowlist" in rec["error"] and rec["status"] == "refused" and len(srv.got) == 1
         assert udp.records[0]["status"] == "ok"
-        # through tfs/io_ops.py's IO: a refusal is logged "denied" with its reason, an answer "ok"
+        # through tfs/io_ops.py's IO: a refusal is logged with its status ("refused") and reason, an answer "ok"
         io = IO.IO(udp)
         assert io.call(0, "dns", "dns.udp", [D.query("evil.test", 1, 5).hex()]) is None
-        assert io.entries[-1]["status"] == "denied" and io.entries[-1]["why"].startswith("refused")
+        assert io.entries[-1]["status"] == "refused" and io.entries[-1]["why"].startswith("refused")
         assert io.call(1, "dns", "dns.udp", [D.query("wx.test", 1, 5).hex()])["status"] == "ok"
         assert io.entries[-1]["status"] == "ok" and IO.verify(io.entries) == 2
         assert len(srv.got) == 2

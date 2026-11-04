@@ -100,7 +100,9 @@ tokens. So it takes over exactly the calls fetch v2 / v3 would send; with v1's 4
 in its path would be malformed to this net, silent, and fetch v2 would send it through the runtime's DNS instead. The
 host needs no case folding: a call is allowed only if its scheme and host equal an allowed origin's character for
 character, and origins are lower case (`check_origin`), so the host this net splits into labels is always lower case
-(`https://WX.test/` is denied by both nets). A DNS block without `fetch2_lo` (merged before) keeps v1's characters. The labels are split in the circuit: for
+(`https://WX.test/` is denied by both nets). A DNS block without `fetch2_lo` (merged before) keeps v1's characters.
+
+The labels are split in the circuit: for
 every slot j, the length of the label after it is Σ_k relu(1 − Σ_{m=j+1..k} B_m) (B_m: slot m is a `.` or past the
 host); a query byte is that length at a `.` (and before the first label), the slot's character elsewhere. Allowed
 origins must name hosts (labels of 1..63 characters, not an IP literal): `tfs.dns.check_allow`, at the merge.
@@ -212,7 +214,8 @@ the name that address was resolved for, else refused (CFAIL; documented limit).
   `io_ops.training()` / `TFS_IO_TRAINING=1` (`IOGuardError`): no training forward reaches the network (the tern
   trainer never runs tool nets anyway). Every exchange is a JSON line: resolver, host, qtype, the query's and the
   answer's size and SHA-256, the terminator and a real **status** (`ok`, `cut`, `refused`, `timeout`, `error`; through
-  `io_ops.IO` a non-answer is a `denied` entry with the status in `why`, not an `ok` with an error inside).
+  `io_ops.IO` a non-answer is an entry with that status (`io_ops.Failed`: `refused`, `timeout` or `error`, the
+  reason in `why`), not an `ok` with an error inside).
 - `DnsPipe(allow, ...)`: fetch v2's pipe (allowlist again, caps, cache, log) whose `_connect` uses the chosen address
   for the block's host and never resolves; the address is checked public again with `ipaddress` (defense in depth);
   through an HTTPS proxy the tunnel is `CONNECT ADDRESS:PORT` (the proxy does not resolve either); TLS checks the

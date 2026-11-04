@@ -19,7 +19,9 @@ headers, redirects, framing, text). It parses nothing of HTTP. What it still doe
   limit, both within the tape's 16,381 bytes (then CUT; a cut in the head makes the net fail), timeout seconds per
   connect / send / receive and for the whole exchange;
 - the log (one JSON line per exchange: target, the SHA-256 of the request and of the response bytes, sizes, the
-  terminator, cached, error) and the cache: complete (EOF) responses kept in a TFS1 image (tfs/fetch_rt.py PageCache,
+  terminator, cached, error, and a status: ok (ended by the server), cut (a cap), refused (a check said no: the
+  allowlist, a non-public address, not a target), timeout (the time cap before any byte), error (the network
+  failed: DNS, a refused or reset connection, TLS)) and the cache: complete (EOF) responses kept in a TFS1 image (tfs/fetch_rt.py PageCache,
   keyed by scheme, target and the request's SHA-256), so a page persists, is deleted exactly and is shared as in v1.
 
     pipe = Pipe(allow, cache="pages.tfs", log="fetch2.jsonl")
@@ -46,7 +48,22 @@ from . import fetch_rt as FR
 
 
 class Refused(Exception):
-    pass
+    """The exchange did not happen: status "refused" (the pipe's checks), "timeout" or "error" (the network)."""
+
+    def __init__(self, msg, status="refused"):
+        super().__init__(msg)
+        self.status = status
+
+
+def status_of(e):
+    """refused / timeout / error for an exception before the first byte."""
+    if isinstance(e, Refused):
+        return e.status
+    if isinstance(e, TimeoutError):
+        return "timeout"
+    if isinstance(e, FR.Refused):            # the public-address check refuses; a failed lookup is the network's
+        return "error" if str(e).startswith(("cannot resolve", "no address")) else "refused"
+    return "error"
 
 
 def sha(b):
@@ -125,10 +142,10 @@ class Pipe:
             head = b""
             while b"\r\n\r\n" not in head:
                 if time.time() > deadline or len(head) > 65536:
-                    raise Refused("proxy: no answer")
+                    raise Refused("proxy: no answer", "timeout")
                 x = s.recv(4096)
                 if not x:
-                    raise Refused("proxy closed")
+                    raise Refused("proxy closed", "error")
                 head += x
             line = head.split(b"\r\n", 1)[0]
             if b" 200" not in line:
@@ -152,7 +169,7 @@ class Pipe:
         try:
             s, addr = self._connect(scheme, host, int(port), deadline)
         except (OSError, ssl.SSLError, FR.Refused) as e:
-            raise Refused(str(e)[:300]) from e
+            raise Refused(str(e)[:300] or type(e).__name__, status_of(e)) from e
         out, term = bytearray(), F2.EOF
         with s:
             try:
@@ -170,11 +187,13 @@ class Pipe:
                     if lim is not None:
                         out, term = out[:lim], F2.CUT
                         break
-            except TimeoutError:
+            except TimeoutError as e:
+                if not out:                      # no byte before the time cap: no response at all
+                    raise Refused("timeout: no response", "timeout") from e
                 term = F2.CUT
             except (OSError, ssl.SSLError) as e:
                 if not out:
-                    raise Refused(str(e)[:300]) from e
+                    raise Refused(str(e)[:300] or type(e).__name__, "error") from e
                 term = F2.CUT
         return bytes(out), term, addr
 
@@ -186,15 +205,16 @@ class Pipe:
             if self.cache is not None:
                 hit = self.cache.get(key)
                 if hit is not None:
-                    rec.update(cached=True, term="eof", bytes=len(hit), sha256=sha(hit))
+                    rec.update(cached=True, term="eof", bytes=len(hit), sha256=sha(hit), status="ok")
                     return self._done(list(hit), F2.EOF, rec)
             body, term, addr = self.exchange(scheme, target, req)
-            rec.update(address=addr, bytes=len(body), sha256=sha(body), term={F2.EOF: "eof", F2.CUT: "cut"}[term])
+            rec.update(address=addr, bytes=len(body), sha256=sha(body), term={F2.EOF: "eof", F2.CUT: "cut"}[term],
+                       status="ok" if term == F2.EOF else "cut")
             if self.cache is not None and term == F2.EOF:
                 self.cache.put(key, list(body), target)
             return self._done(list(body), term, rec)
         except Refused as e:
-            rec.update(error=str(e), term="cfail", bytes=0, sha256=sha(b""))
+            rec.update(error=str(e), term="cfail", bytes=0, sha256=sha(b""), status=e.status)
             return self._done([], F2.CFAIL, rec)
 
     def _done(self, body, term, rec):

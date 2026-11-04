@@ -309,7 +309,83 @@ def test_fetch2_net_op(fetch2, tmp_path):
         assert lay.f.FAIL in t4 and len(srv.requests) == n
     finally:
         srv.close()
-    p = IO.NetPipe(["https://wx.test"])                           # no loopback: private addresses refused
-    r = p.run("net.send", ["http", "127.0.0.1:8000", b"GET / HTTP/1.1\r\n\r\n".hex()])
-    assert r["term"] == 258 and r["error"]
+    p = IO.NetPipe(["http://127.0.0.1:8000"])                     # no loopback: private addresses refused
+    with pytest.raises(IO.Failed) as x:
+        p.run("net.send", ["http", "127.0.0.1:8000", b"GET / HTTP/1.1\r\n\r\n".hex()])
+    assert x.value.status == "refused" and "non-public" in str(x.value)
     assert json.loads(log.read_text().splitlines()[0])["tool"] == "fetch2"
+
+
+def test_net_statuses(fetch2, tmp_path):
+    """Network-layer outcomes get real statuses in the pipe's records and the I/O log: refused (a check: a private
+    address, off the allowlist), error (a refused connection), timeout (no byte in time), cut (a cap), ok; through the
+    port a failure reads as a refused connection (<|fetch_fail|>), and the log says why."""
+    import socket
+    from tfs import fetch2_fuzz as FZ
+    from tfs import fetch2_rt as FR2
+    net, lay = fetch2
+    dead = socket.socket()
+    dead.bind(("127.0.0.1", 0))
+    dead_port = dead.getsockname()[1]
+    dead.close()                                                  # nothing listens: connection refused
+    mute = socket.socket()
+    mute.bind(("127.0.0.1", 0))
+    mute.listen(1)                                                # accepts, never answers: a timeout
+    srv = FZ.Server()
+    try:
+        req = b"GET / HTTP/1.1\r\n\r\n"
+        pipe = FR2.Pipe(FZ.LIVE_ALLOW, allow_private=True, timeout=0.5, max_bytes=10,
+                        resolve={"wx.test:443": ("127.0.0.1", srv.port), "dead.test:80": ("127.0.0.1", dead_port),
+                                 "127.0.0.1:8000": ("127.0.0.1", mute.getsockname()[1])})
+        srv.queue.append(b"HTTP/1.1 200 OK\r\n\r\n" + b"x" * 50)
+        assert pipe.send("https", "wx.test:443", req)[2]["status"] == "cut"
+        srv.queue.append(b"HTTP/1.1 200 OK\r\n\r\nx")
+        assert pipe.send("https", "wx.test:443", req)[2]["status"] == "ok"
+        assert pipe.send("http", "dead.test:80", req)[2]["status"] == "error"
+        assert pipe.send("http", "127.0.0.1:8000", req)[1:] == (F2_CFAIL, pipe.records[-1])
+        assert pipe.records[-1]["status"] == "timeout"
+        assert pipe.send("https", "evil.test:443", req)[2]["status"] == "refused"
+        assert FR2.Pipe(["http://127.0.0.1:8000"]).send("http", "127.0.0.1:8000", req)[2]["status"] == "refused"
+        log = tmp_path / "io.jsonl"
+        io = IO.IO(IO.NetPipe(FZ.LIVE_ALLOW, loopback={"dead.test:80": dead_port}, timeout=0.5), log=log)
+        toks = fetch_drive(net, lay, "http://dead.test/a", io=io)
+        assert lay.f.FAIL in toks and io.entries[-1]["status"] == "error" and io.entries[-1]["result"] is None
+        assert IO.verify(log) == len(io.entries)
+        rp = IO.IO(replay=log)
+        assert fetch_drive(net, lay, "http://dead.test/a", io=rp) == toks and rp.head == io.head
+    finally:
+        srv.close()
+        mute.close()
+
+
+F2_CFAIL = 258
+
+
+def test_hash_only_export(net, img, tmp_path):
+    """export_hashes drops every raw arg and result, keeps their SHA-256s, the statuses and the chain: verify accepts
+    it with the same chain head, a changed hash fails it; logs from before args_sha256 still verify."""
+    log = tmp_path / "io.jsonl"
+    io = IO.IO(IO.DiskRead(img), log=log)
+    in_forward(net, img, io)
+    out = tmp_path / "io.hashes.jsonl"
+    assert IO.export_hashes(log, out) == len(io.entries) == IO.verify(out)
+    ents = IO.read_log(out)
+    assert all("result" not in e and "args" not in e and len(e["result_sha256"]) == 64 for e in ents)
+    assert ents[-1]["sha256"] == io.head and ents[0]["status"] == "ok"
+    bad = [dict(e) for e in ents]
+    bad[3]["result_sha256"] = IO.sha("x")
+    with pytest.raises(ValueError):
+        IO.verify(bad)
+    bad = [dict(e) for e in IO.read_log(log)]
+    bad[3]["args"] = [9, 9]                                       # raw args no longer match their hash
+    with pytest.raises(ValueError):
+        IO.verify(bad)
+    old, prev = [], IO.GENESIS                                    # the format before: the chain over raw values
+    for i, e in enumerate(IO.read_log(log)[:5]):
+        o = {k: v for k, v in e.items() if k not in ("args_sha256", "sha256")}
+        o["prev"] = prev
+        o["sha256"] = prev = IO.sha(prev + IO.canon(o))
+        old.append(o)
+    assert IO.verify(old) == 5
+    with pytest.raises(ValueError):
+        IO.export_hashes(old, tmp_path / "old.jsonl")
