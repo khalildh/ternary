@@ -1,6 +1,10 @@
 """Fit a healing curve bpb(T) = c + a T^-b (T in tokens) to a run's evals and extrapolate.
 
     uv run python scripts/research_smol/extrapolate.py RUN [--target 1.0783] [--skip-before 1e6]
+    uv run python scripts/research_smol/extrapolate.py runs/smol-int/RUN --int [--floor 0.954]   # the integer trainer
+
+--int: RUN is a hybrid_int_train run; its RUN/log.txt `val STEP TOKENS NATS SECS` lines on data/smol-int (next6's 64
+windows, int_data.py: 17862 scored tokens, 70158 bytes) as bpb.
 
 The fit is by least squares in a over a grid of (b, c); the evals of a cosine schedule before its end are
 pessimistic (higher lr), so the extrapolation of the intermediate points is conservative, and the final point is shown
@@ -44,11 +48,18 @@ def main():
     ap.add_argument("--skip-before", type=float, default=1e6)
     ap.add_argument("--floor", type=float, default=FLOAT64,
                     help="c fixed (KL-only distillation cannot pass its teacher: the float model's bpb); -1: free")
+    ap.add_argument("--int", action="store_true", help="a hybrid_int_train run (its log.txt)")
     a = ap.parse_args()
-    recs = [json.loads(x) for x in open(smol.RUNS / "smol" / a.run / "log.jsonl")]
-    ev = [r for r in recs if r.get("eval") and r["tokens"] >= a.skip_before]
-    T = np.array([r["tokens"] for r in ev], dtype=np.float64)
-    y = np.array([r.get("bpb64", r["bpb"]) for r in ev])
+    if a.int:
+        ev = [ln.split() for ln in open(Path(a.run) / "log.txt") if ln.startswith("val ")]
+        ev = [(float(t), float(v) * 17862 / np.log(2) / 70158) for _, _, t, v, _ in ev if float(t) >= a.skip_before]
+        T = np.array([t for t, _ in ev])
+        y = np.array([v for _, v in ev])
+    else:
+        recs = [json.loads(x) for x in open(smol.RUNS / "smol" / a.run / "log.jsonl")]
+        ev = [r for r in recs if r.get("eval") and r["tokens"] >= a.skip_before]
+        T = np.array([r["tokens"] for r in ev], dtype=np.float64)
+        y = np.array([r.get("bpb64", r["bpb"]) for r in ev])
     print("points:", ", ".join(f"{t / 1e6:.1f}M {v:.3f}" for t, v in zip(T, y)))
     for name, sel in (("all points", slice(None)), ("without the last point", slice(0, -1))):
         r, A, B, C = fit(T[sel], y[sel], None if a.floor < 0 else a.floor)
