@@ -204,6 +204,7 @@ class Fetcher:
         scheme, host = cu.scheme, cu.hostname
         port = cu.port or (443 if scheme == "https" else 80)
         path = (u.path or "/") + (f"?{u.query}" if u.query else "")
+        path = urllib.parse.quote(path, safe="/?=&%:~.-_+,;@!$'()*")     # a redirect's path: no spaces, no CR / LF
         if scheme == "http":
             addr = public_address(host, port, self.allow_private)
             cmd = [*tool_cmd(), addr, str(port), u.hostname, path, str(self.max_bytes), str(int(self.timeout * 1000))]
