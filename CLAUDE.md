@@ -120,7 +120,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `tfs/` — a filesystem compiled into exact ternary-weight layers beside the integer hybrid (qwenFS's idea, tables in
   attention): the net `examples/wire/fs_net.tern`, spec `tfs/ref.py`, runner `tfs/net.py`, merge (vocab growth)
   `tfs/merge.py`, tool-use SFT `tfs/sft.py`, eval `tfs/evaluate.py`, toy pipeline `tfs/toy.py`, disk images
-  `tfs/disk.py`, chat backend + panel `tfs/chat.py` (`--fs-image`; `docs/tfs.md`). Compiled tools in general, several
+  `tfs/disk.py`, chat backend + panel `tfs/chat.py` (`--fs-image`; `docs/tfs.md`); shared images (image tools and
+  three-way merge in tern `examples/tfsimg.tern` + `tfs_image.tern`, merge on save `tfs/shared.py`, agents `tfs/agents.py`). Compiled tools in general, several
   in one model (`tfs/tools.py`: blocks, arbiter, readout; `merge --tools calc,fs`), the in-weights calculator
   `examples/wire/calc_net.tern` on `examples/wire/toolnet.tern` (spec `tfs/calc.py`, runner `tfs/circuit.py`, SFT / eval
   `tfs/calc_sft.py`; `docs/tfs_tools.md`).

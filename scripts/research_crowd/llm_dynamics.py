@@ -4,6 +4,11 @@ the crowd's order) and synchronous data parallelism (batch K, step s of a round 
 loss of each arm on a fixed valid slice after every round's worth of tokens.
 
     uv run python scripts/research_crowd/llm_dynamics.py --out runs/crowd_llm_dyn --rounds 4 --workers 4 --steps 16
+        [--device gpu] [--momentum zero --zero-base] [--outer nesterov --outer-lr 0.7 --outer-momentum 0.9]
+        [--clip C] [--delta-size] [--arms crowd,seq,sync]
+
+The crowd arm's key in results.json names its settings (crowd_mzero_nesterov0.7_0.9, ...); each round records the
+merge's output, the results' norms and (--delta-size) the gzip'd delta a returning worker would download.
 
 Python because it spawns the trainer and the tool; the arms run one after another (a full-weight job at seq 256 peaks
 at ~11 GB). Writes OUT/results.json and OUT/log.txt.
@@ -23,6 +28,26 @@ from crowd import llm_jobs as J  # noqa: E402
 from ternary.paths import ROOT  # noqa: E402
 
 
+def delta_stats(new, old):
+    """The gzip'd delta bundle of state dir new from old (what a returning worker downloads), and the share of the
+    int16 masters' entries (NAME.npy beside a NAME.e.npy; not trit E) that changed."""
+    import gzip
+    from crowd.llm import delta_bundle
+    new, old = Path(new), Path(old)
+    names = sorted(p.name for p in new.iterdir() if p.is_file())
+    gz = len(gzip.compress(delta_bundle(new, old, names), 1))
+    ch = tot = 0
+    for n in names:
+        stem = n[:-4]
+        if not n.endswith(".npy") or not (new / f"{stem}.e.npy").exists() or (stem == "E" and (new / "E.tacc.npy").exists()):
+            continue
+        x, y = np.load(new / n), np.load(old / n)
+        if x.shape == y.shape:
+            ch += int((x != y).sum())
+            tot += x.size
+    return dict(delta_gz=gz, masters_changed=ch / max(tot, 1))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default=str(ROOT / "runs/next6-l8/step_03973"))
@@ -37,6 +62,20 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--arms", default="crowd,seq,sync")
     ap.add_argument("--threads", type=int, default=2)
+    ap.add_argument("--device", default="cpu", help="TERN_DEVICE of the jobs, merges' evals and the seq/sync runs "
+                    "(gpu: the same integers, ~20x faster here)")
+    ap.add_argument("--momentum", default="mean", choices=["mean", "zero", "zero-after", "first"],
+                    help="the crowd's merged momentum: the mean, zero (every round, round 0 too: nothing to send), "
+                    "zero-after (round 0 keeps the base's), the first job's")
+    ap.add_argument("--zero-base", action="store_true", help="every arm (seq, sync too) from the base with its "
+                    "momentum zeroed")
+    ap.add_argument("--outer", default="none", choices=["none", "nesterov"],
+                    help="the crowd's outer optimizer on the masters' averaged change (crowd_llm_tool merge outer=)")
+    ap.add_argument("--outer-lr", default="0.7")
+    ap.add_argument("--outer-momentum", default="0.9")
+    ap.add_argument("--clip", default="0", help="the merge's clip= (each result's change at most CLIP x the median's)")
+    ap.add_argument("--delta-size", action="store_true", help="per crowd round, the gzip'd delta a returning worker "
+                    "downloads (crowd/llm.py's delta_bundle, gzip -1) and the share of master entries it changes")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -64,8 +103,16 @@ def main():
             sys.exit(2)
 
     R, K, S, T = a.rounds, a.workers, a.steps, a.seq
-    base = J.complete_state(a.base, out / "round_0")
+    base = J.complete_state(a.base, out / "base")
     names = J.state_files(a.base)
+    if a.zero_base:                       # the base merged alone with momentum=zero, its run files beside
+        z = out / "base0"
+        if not z.exists():
+            J.merge(tool, z, names, base, [base], momentum="zero")
+            for p in base.iterdir():
+                if p.is_file() and not (z / p.name).exists():
+                    J.link_or_copy(p, z / p.name)
+        base = z
     # the windows: job (r, k)'s data dir, and its windows' starts in train.bin
     starts = {}
     for r in range(R):
@@ -75,14 +122,33 @@ def main():
             if not (jd / "windows.txt").exists():
                 J.run([tool, "jobdata", f"{a.data}/train.bin", jd, S, T, J.mix(a.seed, r, k), f"{a.data}/valid.bin", T])
             starts[r, k] = [int(x) for x in (jd / "windows.txt").read_text().split()[3:]]
+    dev = a.device
     if "val0" not in res:
         guard()
-        res["val0"] = J.evaluate(tr, base, a.data, a.eval_tokens, T, threads=a.threads)
+        res["val0"] = J.evaluate(tr, base, a.data, a.eval_tokens, T, threads=a.threads, device=dev)
         log(f"base: val {res['val0']}")
         save()
 
     if "crowd" in a.arms.split(","):
-        cr = res.setdefault("crowd", [])
+        key = "crowd" if a.momentum == "mean" else f"crowd_m{a.momentum}"
+        if a.outer != "none":
+            key += f"_{a.outer}{a.outer_lr}_{a.outer_momentum}"
+        if a.clip != "0":
+            key += f"_clip{a.clip}"
+        om = out / f"om_{key}"
+        cr = res.setdefault(key, [])
+        mom = "zero" if a.momentum == "zero-after" else a.momentum
+        if not cr:
+            z = out / "round_0"
+            if z.exists():
+                shutil.rmtree(z)
+            if a.momentum == "zero":        # round 0 without momentum too: the base merged alone, momentum zeroed
+                J.merge(tool, z, names, base, [base], momentum="zero")
+                for f in J.RUN_FILES:
+                    if not (z / f).exists() and (base / f).exists():
+                        J.link_or_copy(base / f, z / f)
+            else:
+                J.complete_state(base, z)
         state = out / f"round_{len(cr)}"
         for r in range(len(cr), R):
             t0 = time.time()
@@ -90,23 +156,37 @@ def main():
             for k in range(K):
                 guard()
                 rd, o = J.run_job(tr, out / "work" / f"{r}-{k}", state, out / "jobs" / f"{r}-{k}", S, T,
-                                  J.mix(a.seed + 7, r, k), a.opts, threads=a.threads)
+                                  J.mix(a.seed + 7, r, k), a.opts, threads=a.threads, device=dev)
                 results.append(rd)
                 log(f"round {r} job {k}: {[ln for ln in o.splitlines() if ln.startswith('val ')]}")
             nxt = out / f"round_{r + 1}"
-            mo = J.merge(tool, nxt, names, state, results)
-            log(mo.strip())
+            outer = None
+            if a.outer != "none":
+                outer = dict(lr=a.outer_lr, beta=a.outer_momentum, om_in=om / f"r{r}" if r > 0 else None,
+                             om_out=om / f"r{r + 1}")
+            t_m = time.time()
+            mo = J.merge(tool, nxt, names, state, results, momentum=mom, outer=outer, clip=a.clip)
+            t_m = round(time.time() - t_m, 1)
+            log(mo.strip() + f" ({t_m} s)")
             for f in J.RUN_FILES:
                 if not (nxt / f).exists() and (state / f).exists():
                     J.link_or_copy(state / f, nxt / f)
             guard()
-            v = J.evaluate(tr, nxt, a.data, a.eval_tokens, T, threads=a.threads)
-            cr.append(dict(round=r + 1, val=v, seconds=round(time.time() - t0, 1), merge=mo.strip()))
+            v = J.evaluate(tr, nxt, a.data, a.eval_tokens, T, threads=a.threads, device=dev)
+            row = dict(round=r + 1, val=v, seconds=round(time.time() - t0, 1), merge=mo.strip(), norms=J.merge_norms(mo),
+                       merge_s=t_m)
+            if a.delta_size:
+                row.update(delta_stats(nxt, state))
+                log(f"crowd round {r + 1}: the delta {row['delta_gz'] / 1e6:.1f} MB gzip'd, "
+                    f"{row['masters_changed']:.2%} of the masters' entries changed")
+            cr.append(row)
             log(f"crowd round {r + 1}: val {v}")
             save()
             shutil.rmtree(out / "work")
-            if r > 0 and (out / f"round_{r}").exists():
-                shutil.rmtree(out / f"round_{r}")     # (keep the base's links and the newest)
+            if (out / f"round_{r}").exists():
+                shutil.rmtree(out / f"round_{r}")     # (keep the newest)
+            if (om / f"r{r}").exists():
+                shutil.rmtree(om / f"r{r}")
             state = nxt
 
     for arm, B in (("seq", 1), ("sync", K)):
@@ -131,7 +211,7 @@ def main():
         o = J.run([tr, "train", rd, f"from={base}", "from_opt=1", f"data={a.data}", f"starts={out}/{arm}_starts.npy",
                    f"batch={B}", f"seq={T}", f"tokens={steps * B * T}", "sched=wsd", "warmup_tokens=0",
                    f"ckpt_every={every}", f"eval_tokens={a.eval_tokens}", "resume_dir=0", f"seed={a.seed + 7}"]
-                  + a.opts.split(), log=out / f"{arm}.out", threads=a.threads)
+                  + a.opts.split(), log=out / f"{arm}.out", threads=a.threads, device=dev)
         vals = [dict(round=i + 1, val=float(ln.split()[6])) for i, ln in
                 enumerate(x for x in o.splitlines() if x.startswith("val "))]
         res[arm] = dict(vals=vals, seconds=round(time.time() - t0, 1), batch=B, steps=steps)
