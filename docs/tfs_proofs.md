@@ -62,8 +62,8 @@ Three options were on the table.
 **(a) Prove the fs net's whole evaluation over the transcript** with wire_stark ([wire_stark.md](wire_stark.md)):
 "the net with hash H, run on τ with the image's pages, forces these tokens". Its ReGLU part fits wire_stark's AIR
 as is, measured below: **6,049 trace rows per position**, about 0.9 s of one core per position (16 positions:
-96,784 rows, 13.2 s, 412 KB, 43 ms to verify). A 90-position toy session would take ~80 s, and the 16,384-position
-limit ~4 hours and ~300 GB of prover memory with this prover. The 19 attention heads are not in that figure. They are
+96,784 rows, 13.2 s, 412 KB, 43 ms to verify). A 90-position toy session would take ~100 s (544k rows, padded to
+2^20), and the 16,384-position limit ~4 hours and ~300 GB of prover memory with this prover. The 19 attention heads are not in that figure. They are
 exact hard reads, but a sound proof must show the winner of each read, and attending to all previous keys is
 quadratic (16k positions × 19 heads: ~2.5 · 10^9 score checks). A linear proof is possible because each head is one
 of four kinds (docs/tfs.md "head kind"). A latest(flag) head is a running "latest flagged position" column, and an
@@ -149,10 +149,10 @@ and tool-tuned toy model of docs/tfs.md (`build/tfs_toy2/tuned/step_01465`, d128
 with the net beside it, 1..3 files mounted from a real image. Each transcript is proved and verified with the
 compiled tool (wall time per process, including its start; x86-64, shared machine):
 
-| | sessions | accepted | positions (mean) | certificate | prove | verify |
+| | sessions | accepted | positions (mean) | certificate (mean) | prove (median) | verify (median) |
 |---|---|---|---|---|---|---|
-| with the net | 100 | TOY_FS_ACC | TOY_FS_POS | TOY_FS_CERT B | TOY_FS_PROVE ms | TOY_FS_VERIFY ms |
-| the same model alone (`--no-fs`) | 100 | TOY_NOFS_ACC | TOY_NOFS_POS | | | TOY_NOFS_VERIFY ms |
+| with the net | 100 | 100 | 92 | 177 B | 4.1 ms | 3.7 ms |
+| the same model alone (`--no-fs`) | 100 | 0 | 87 | | | 3.5 ms |
 
 Without the net the model makes the same calls but cannot produce the forced tokens. Every such transcript is
 rejected, at the first forced token the model got wrong (an ack, or the `<|fs_data|>` of a read). That is exactly the
