@@ -156,7 +156,13 @@ fn build(lo: int, V: int) -> toolnet.Built {
     let E = cr[5]
     let nbk = cr[6]
     let nb10 = cr[7..17]
-    let ok = andb(c, [am, valid], [])
+    # the guard (a call another tool quotes: a stored text read back, a copied page): the response goes on only while
+    # every token since the go is one it forced, i.e. the latest non-byte at p is the go itself (rows, o <= E) or the
+    # <|sha_ans|> at e + 1 + E (the digest). A quoted call is followed by the copier's own non-byte tokens (its close
+    # at the latest), so the tool is silent after the copy instead of taking over the reply. The two are exclusive.
+    let gd = lin(c, [(eqb(c, lin(c, [(lnb, 1), (e, -1)], 0), 0), 1),
+        (eqb(c, lin(c, [(lnb, 1), (e, -1), (E, -1)], -1), 0), 1)], 0)
+    let ok = andb(c, [am, valid, gd], [])
 
     # ---- where in the response: o = p - e, block b, row r, slot z ----
     let o = lin(c, [(pos, 1), (e, -1)], 0)

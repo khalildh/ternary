@@ -54,6 +54,7 @@ from . import jsonmask as JM
 from . import msg as MS
 from . import net as N
 from . import ref
+from . import sha_tool as SH
 from . import vm as VM
 from . import spell as SP
 
@@ -316,6 +317,9 @@ KINDS["msg_mask"] = MS.MsgMaskTool
 # the echo (docs/tfs_echo.md): <|result|> forces an exact copy of the latest tool result's answer span (`Span`, below);
 # first in priority, its net built from the other tools' spans
 KINDS["echo"] = EC.EchoTool
+# SHA-256 round-serial through the context (docs/wire_sha256.md "Calling it from a model"): after the filesystem in
+# priority; its net's guard silences it after a quoted call
+KINDS["sha"] = SH.ShaTool
 
 
 class Span:
@@ -354,6 +358,8 @@ SPANS = {
                                                                t.lay.DEEP], lead=[t.lay.ACK], quotes=True)],
     # the self-call: the copied answer, one span per depth tag (an answer's own calls are tagged deeper)
     "ask": lambda t, kinds: [Span([t.lay.ANS[k]], [t.lay.DONE[k]], quotes=True) for k in sorted(t.lay.ANS)],
+    # SHA-256: the 32 digest bytes after <|sha_ans|>, never the rows
+    "sha": lambda t, kinds: [_marked(t.lay, [t.lay.ANS], [t.lay.DONE])],
     # fetch v1: the page text; not declared beside fetch v2, v3 or dns (they extend its block: no span)
     "fetch": lambda t, kinds: None if kinds & {"fetch2", "fetch3", "dns"} else [
         Span([t.lay.DATA], [t.lay.DONE], [t.lay.FETCH, t.lay.END, t.lay.ERR, t.lay.DENY], quotes=True)],

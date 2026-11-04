@@ -101,8 +101,9 @@ def _word(bs):
     return (bs[0] << 24) | (bs[1] << 16) | (bs[2] << 8) | bs[3]
 
 
-def step(lay, toks):
-    """The token forced after the last position of toks, or None."""
+def step(lay, toks, idx=None):
+    """The token forced after the last position of toks, or None. idx: (latest marker, latest call, latest non-byte)
+    at or before the last position, if the caller keeps them (Spec), else found by scanning."""
     p = len(toks) - 1
 
     def latest(pred, x):
@@ -111,7 +112,11 @@ def step(lay, toks):
                 return j
         return None
 
-    e = latest(lambda t: t in lay.markers, p)
+    if idx is None:
+        e = latest(lambda t: t in lay.markers, p)
+        lnb_p = latest(lambda t: not lay.is_byte(t), p) or 0
+    else:
+        e, _, lnb_p = idx
     if e is None or toks[e] != lay.GO:
         return None
     o = p - e
@@ -123,6 +128,10 @@ def step(lay, toks):
         return lay.ERR if o == 0 else None
     nb = 1 + (n + 8) // 64
     E = BLK * nb
+    # the guard: every token since the go is one the tool forced (the latest non-byte is the go, or the <|sha_ans|>
+    # at e + 1 + E): a call another tool quotes is followed by that tool's non-byte tokens, and the tool stays silent
+    if lnb_p != e and lnb_p != e + 1 + E:
+        return None
     at = lambda x: lay.byte(toks[min(max(x, 0), p)])
     word = lambda x: _word([at(x + y) for y in range(4)])
     if o == E:
@@ -181,9 +190,33 @@ def step(lay, toks):
     return lay.lo + ((w >> (8 * (3 - y))) & 255)
 
 
+class Spec:
+    """The spec fed one token at a time (tfs/tools.py's interface): feed(t) -> the forced token after t, or None."""
+
+    def __init__(self, lay):
+        self.lay, self.toks = lay, []
+        self.e = self.c = None
+        self.lnb = 0
+
+    def feed(self, t):
+        lay, p = self.lay, len(self.toks)
+        self.toks.append(int(t))
+        if p > 0:                                       # position 0 (BOS) is never a marker (the net's latest heads)
+            if t in lay.markers:
+                self.e = p
+            if t == lay.CALL:
+                self.c = p
+            if not lay.is_byte(t):
+                self.lnb = p
+        if self.e is None or self.toks[self.e] != lay.GO:
+            return None
+        return step(lay, self.toks, (self.e, self.c, self.lnb))
+
+
 def forced(lay, toks):
     """The forced token after every position of toks (None: none)."""
-    return [step(lay, toks[:p + 1]) for p in range(len(toks))]
+    sp = Spec(lay)
+    return [sp.feed(t) for t in toks]
 
 
 def run(lay, toks):
@@ -253,3 +286,76 @@ def net_of(d, lay, V):
     net = CI.Circuit(d, features(lay), V)
     net.decoder = lambda: BG.fast_decoder(net)
     return net
+
+
+# ---- in a merged model (tfs/tools.py KINDS["sha"], docs/wire_sha256.md "Calling it from a model") ----------------
+
+class ShaTool:
+    """The tool in a toolset: right after the filesystem in priority (a quoted call is the copier's: the arbiter, and
+    the net's own guard after the copy). Its answer span for the echo is the digest (tfs/tools.py SPANS["sha"])."""
+    kind, priority, dirname = "sha", 0.5, "sha"
+    S = S
+
+    @staticmethod
+    def size(**_):
+        return S
+
+    def __init__(self, lo, V, **_):
+        self.lo, self.V = lo, V
+        self.lay = Layout(lo)
+        self.net = None
+
+    def config(self):
+        return {}
+
+    def tokens(self):
+        return self.lay.tokens()
+
+    def reserved(self):
+        return list(self.lay.reserved())
+
+    def export(self, d):
+        return export(d, self.lay, self.V)
+
+    def load(self, d):
+        self.net = net_of(d, self.lay, self.V)
+        return self.net
+
+    def spec(self):
+        return Spec(self.lay)
+
+
+def layout_of(tok):
+    """The layout from a merged run's tokenizer (None without the tool)."""
+    lo = tok.token_to_id("<|sha_00|>")
+    return None if lo is None else Layout(lo)
+
+
+def render(lay, ids, decode):
+    """A reply for display: every run of byte tokens as hex (a digest reads 'ba7816bf...'), a call's message as
+    "ascii" when every byte is printable; a response's rows (between <|sha_go|> and <|sha_ans|>) as '[N rows]'.
+    decode(list of ids) -> str: the tokenizer's, for every other token."""
+    out, i, n = [], 0, len(ids)
+    while i < n:
+        t = ids[i]
+        if t == lay.GO and lay.ANS in ids[i:]:          # the rows: working state, not shown
+            j = ids.index(lay.ANS, i)
+            out.append(f"<|sha_go|> [{j - i - 1} rows] <|sha_ans|>")
+            i = j + 1
+            continue
+        if lay.is_byte(t):
+            j = i
+            while j < n and lay.is_byte(ids[j]):
+                j += 1
+            bs = bytes(lay.byte(x) for x in ids[i:j])
+            prev = ids[i - 1] if i else None
+            out.append(f'"{bs.decode()}"' if prev == lay.CALL and all(32 <= b < 127 for b in bs) else bs.hex())
+            i = j
+            continue
+        j = i
+        while j < n and not lay.is_byte(ids[j]) and ids[j] != lay.GO:
+            j += 1
+        j = max(j, i + 1)
+        out.append(decode(ids[i:j]).strip())
+        i = j
+    return " ".join(x for x in out if x)
