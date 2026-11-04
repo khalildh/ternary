@@ -21,6 +21,7 @@ import numpy as np
 from ternary.paths import ROOT
 
 from . import sft
+from . import tools as TL
 
 SPECIAL = ["<|endoftext|>", "<|system|>", "<|user|>", "<|assistant|>", "<|end|>"]
 
@@ -137,9 +138,7 @@ def main():
         out, dt = trainer(a.exe, tuned, *kv, *([f"lr={a.lr}"] if a.lr else []), log=d / "sft.log")
         print(f"sft: {a.sft_tokens} tokens in {dt:.0f} s; {out.strip().splitlines()[-1]}")
     step = last_step(tuned)
-    for f in ("tfs",):
-        if not (step / f).exists():
-            shutil.copytree(merged / f, step / f)
+    TL.copy_tools(merged, step)
     shutil.copyfile(merged.parent / "tokenizer.json", tuned / "tokenizer.json")
     from . import evaluate as EV
     res = EV.evaluate(step, n=a.eval, forget=0.15)
