@@ -4,7 +4,8 @@ Merged models (agents) message each other directly. The protocol is tokens: a mo
 framing, `<|msg|> TO KIND BODY <|msg_end|>`, and a compiled net beside it (exact ternary-weight layers, as for every tool
 in [tfs_tools.md](tfs_tools.md)) decides whether the message leaves at all: it checks the framing, checks TO against
 an allowlist of agent ids compiled into its weights, and enforces the depth limit. A runtime delivers the message to
-the peer agent over a dumb pipe (a spool directory), signed with a key the runtime holds; the peer's model answers
+the peer agent over a dumb pipe (a spool directory), signed (Ed25519 by default) with a key the runtime holds; the
+peer's model answers
 it; the reply is paged back, and the net copies it into the sender's context **fully quoted**: every tool token in it
 is forced as `<|msg_q|>`, so nothing in an incoming reply can run a tool or write a file in the receiver.
 
@@ -18,7 +19,7 @@ The protocol as a standard someone could implement independently: [ttl_spec.md](
 |---|---|
 | the net: three parts on one token block (call, copy, mask); silence theorems | `examples/wire/msg_net.tern` |
 | the spec, token layout, the net's embedding, the net with one page at a time, the tools' entries | `tfs/msg.py` |
-| the runtime: envelopes, HMAC keys, the spool and in-process transports, sending, serving, budgets, the log, `certify` | `tfs/msg_rt.py` |
+| the runtime: TTL 0.1 envelopes, Ed25519 keys and cards (HMAC pair keys optional), the spool and in-process transports, sending, serving, replay window, budgets, page derivation, the hash-chained log, `certify` | `tfs/msg_rt.py` |
 | the toy run's SFT data | `tfs/msg_sft.py` |
 | five toy agents through the runtime: the score, the demonstrations | `tfs/msg_eval.py` |
 | the hook in the merged decoder, the entries, the merge flags, the chat flags | `tfs/model.py`, `tfs/tools.py`, `tfs/merge.py`, `tfs/chat.py`, `chat/__main__.py`, `chat/engine.py` |
@@ -28,18 +29,19 @@ The protocol as a standard someone could implement independently: [ttl_spec.md](
 uv run python -m tern examples/wire/msg_net.tern LO V P D ALLOW PART [OUT]   # theorems, stats, export (ALLOW: 1,3 or -)
 uv run pytest -q tests/test_tfs_msg.py
 uv run python -m tfs.merge RUN/step_N RUN-m/step_N --tools msg [--msg-agents 8 --msg-depth 2] --check 3
-uv run python -m tfs.msg_rt keys keys.json --agents 5                        # one HMAC key per pair of agents
+uv run python -m tfs.msg_rt keys keys.json --agents 5 [--profile hmac-pair]  # an Ed25519 key pair per agent
 uv run python -m tfs.msg_rt serve --model STEP --agent 4 --allow 0,1,2,3 --spool spool/ --keys keys.json \
     --image kim.tfs --log kim.jsonl                                          # an agent answering its inbox
 uv run python -m chat --model STEP --backend ref --msg-spool spool/ --msg-agent 2 --msg-allow 3,4 \
     --msg-keys keys.json [--msg-image sam.tfs --msg-serve --msg-log sam.jsonl]   # off without --msg-spool
-uv run python -m tfs.msg_eval score STEP --root build/tfs_msg/eval [--no-msg]
+uv run python -m tfs.msg_eval score STEP --root build/tfs_msg/eval [--no-msg] [--kinds fail] [--profile hmac-pair]
 uv run python -m tfs.msg_eval demo STEP --root build/tfs_msg/demo
 ```
 
 ## The protocol
 
-The block is S = P + D + 19 tokens (P agent ids, 8 by default; D the depth limit, 2 by default: 29 tokens):
+The block is S = P + D + 27 tokens (layout 2; P agent ids, 8 by default; D the depth limit, 2 by default: 37 tokens;
+layout 1, merged before the reasons, is P + D + 19):
 
 | tokens | who writes them |
 |---|---|
@@ -48,6 +50,7 @@ The block is S = P + D + 19 tokens (P agent ids, 8 by default; D the depth limit
 | `<\|msg_ack\|>` `<\|msg_fail\|>` `<\|msg_cut\|>` `<\|msg_none\|>` `<\|msg_sep\|>` | the runtime, in a page (reserved; the net copies them) |
 | `<\|msg_ctx1\|>` .. `<\|msg_ctx{D}\|>` | the runtime: the first token after BOS of a received conversation of that depth |
 | `<\|msg_eot\|>` | the end of a paged reply in the copy head (never in a context) |
+| `<\|msg_r_peer\|>` `<\|msg_r_refused\|>` `<\|msg_r_budget\|>` `<\|msg_r_timeout\|>` `<\|msg_r_sig\|>` `<\|msg_r_missing\|>` `<\|msg_r_deep\|>` `<\|msg_r_error\|>` | the runtime: a failed page's reason, right after `<\|msg_fail\|>` (layout 2; header tokens, copied unquoted) |
 
 ```text
 in a conversation of depth k (the tag of its <|msg_ctx{k}|>; 0 without one: the user's own conversation):
@@ -60,8 +63,8 @@ KIND   BODY                                 PAGE (the runtime's)
 ask    1..128 tokens                        <|msg_ack|> REPLY [<|msg_cut|>]   the peer's model's reply
 get    PATH, 1..8 tokens                    <|msg_ack|> TEXT | <|msg_ack|> <|msg_none|>   a file of the peer's image
 list   (empty)                              <|msg_ack|> PATH <|msg_sep|> PATH ...
-put    PATH <|msg_text|> TEXT (0..128)      <|msg_ack|>                       stored in the peer's image
-any                                         <|msg_fail|>                      not delivered / refused / budget
+put    PATH (1..7) <|msg_text|> TEXT (0..128)  <|msg_ack|>                   stored in the peer's image
+any                                         <|msg_fail|> REASON               not delivered / refused / budget ...
 ```
 
 The fields are at fixed places the net finds with exact lookups: TO is the token after the opener, KIND the one after
@@ -95,19 +98,21 @@ quote(page[p − a]), and `<|msg_done|>` at p − a = len(page).
 |---|---|---|---|
 | framing: TO, KIND, body lengths, put's separator | `<|msg_err|>` | checked again (`call_fields`) | |
 | only allowlisted peers | `<|msg_deny|>` (agent indices are constants of the net); the mask: other agents B · nb lower | refuses again; serves only its accept list | |
-| who a peer *is* | no | which key signs | HMAC-SHA256 per pair of agents |
+| who a peer *is* | no | which key signs; the agent table (index ↔ agent id) | Ed25519 signatures (default); HMAC-SHA256 per pair (optional) |
 | the depth limit | `<|msg_deep|>` at depth D: no `<|msg_ans|>`, so the runtime is never asked | refuses depth > D; the depth travels in the envelope and becomes the received conversation's ctx token | (signed with the envelope) |
 | budgets (calls, tokens) | no | per conversation, carried in the envelope, the subtree's use charged back; each receiver's own serving budget | |
 | a reply is copied exactly | the copy part (first in priority: no tool runs inside a page) | pages what it received | |
 | a reply can't act in the receiver | every tool token quoted (`<|msg_q|>`) | header tokens quoted; puts / gets / lists are base-vocabulary text only | |
 | a peer can't overwrite the receiver's files | | puts are namespaced: "SENDER 's PATH" | |
-| replays | | an id is served once | |
-| what was received | | the log: the envelope, its SHA-256, the page and its SHA-256; `certify` | the spool keeps every file |
+| replays, freshness | | an id is served once within `ts` .. `exp` (a persistent seen-set) | |
+| why it failed | `<\|msg_fail\|>` REASON copied | the error code's reason token | |
+| what was received | | the hash-chained log: envelopes, pages, their SHA-256; `certify` recomputes each page from the signed reply | the spool keeps every file |
 
 **Identity is the transport's, not the weights'.** The net knows agent *indices*. That `<|agent_4|>` is kim is a
-mapping the person running each agent sets up (the keyring and the spool directory); the net enforces only that a
-message goes to an index on its list. A runtime that holds a pair key can speak for that pair, so each agent's
-runtime should hold only its own pairs' keys (`Keyring.only`).
+mapping the person running each agent sets up (the agent table: index → agent id, by default the keyring's pinned
+public keys); the net enforces only that a message goes to an index on its list. Each runtime holds only its own
+private key (`keys.only(me)`). In the optional HMAC profile a runtime that holds a pair key can speak for that pair,
+so each holds only its own pairs' keys.
 
 **Depth with dishonest peers.** Each agent's net enforces the limit on what *its* conversations send, given the
 depth its runtime wrote into the received conversation's ctx token. A peer runtime that lied about the depth in its
@@ -176,37 +181,63 @@ the Mac's `scripts/check.py`); the counts above are from scratch runs of the sam
 its keys, its shared image and its budgets. Its `Pager` sits on a decoder (`dec.msg`): after a step at which the call
 part's `<|msg_ans|>` survived the arbiter, it reads TO, KIND and BODY from the context and calls `Agent.send`.
 
-**Sending.** The runtime checks again (the agent on the list, the depth below the limit, the body base-vocabulary
-text), takes a call from the budget, signs an envelope
+**Sending.** The runtime checks again (the agent on the list and pinned, the depth below the limit, the body
+base-vocabulary text, a put's path at most 7 tokens), takes a call from the budget, signs an envelope (TTL 0.1,
+[ttl_spec.md](ttl_spec.md) §3)
 
 ```text
-{proto: "tern-msg/1", id, from, to, kind, depth, budget: {calls, tokens}, body: [ids], text, vocab, reply_to,
- status, cut, used, error, time, mac}        mac = HMAC-SHA256(key of the pair, canonical JSON of the rest)
+{ttl: "0.1", id, from, to (agent ids: "ed25519:<public key>"), kid, kind, depth, budget: {calls, tokens}, body: [ids],
+ text, vocab, ts, exp (ms), [put: path, put_text, path_text], sig}
+                 sig = Ed25519 over "TTL-0.1 envelope\n" + the RFC 8785 (JCS) serialization of the rest
 ```
 
-hands it to the transport and waits for the reply, **serving its own inbox while it waits** (so a cycle of agents,
-sam → kim → sam, does not deadlock). A reply that is late (`timeout`), unsigned, from the wrong agent or not
-`reply_to` this id is a `<|msg_fail|>` page. The subtree's `used` calls and tokens are charged to the sender's budget.
+hands it to the transport and waits for the reply until `exp`, **serving its own inbox while it waits** (so a cycle
+of agents, sam → kim → sam, does not deadlock). The first reply that verifies, from the addressee, to this agent and
+`reply_to` this id is the one; any other reply is logged (`rejected`) and ignored, so a forger cannot make a message
+fail. No verified reply in time is a `<|msg_fail|> <|msg_r_timeout|>` page (`<|msg_r_sig|>` if only bad replies came).
+The subtree's `used` calls and tokens are charged to the sender's budget, never more than the envelope offered (an
+over-report is logged).
 
-**Serving.** `handle` checks the signature, the addressee, the sender (the accept list, default the allowlist), the
-kind (`accept`), the id (no replays), the depth (1..D) and the serving budget, then: an ask runs the agent's model on
+**Serving.** `handle` checks the fields' types and the signature first: an envelope that does not verify gets **no
+reply at all** (logged `rejected`; signing a refusal would hand a forger a signed reply to an id it chose). Then, with a
+signed refusal for each: the version and the addressee, the freshness (`ts` at most 60 s ahead, `exp` not passed, a
+lifetime of at most 120 s), the id (no replays: a seen-set in a file next to the log, kept until each id's `exp`, so a
+restart does not reopen it; an id is recorded only once its envelope verified), the sender (the accept list, default
+the allowlist), the kind (`accept`), the depth (1..D) and the serving budget. Then: an ask runs the agent's model on
 a fresh conversation at that depth (the image's pinned snapshot mounted, its own messages under the smaller of the
 envelope's budget and its serving budget, greedy or the caller's sampler, at most `max_answer` tokens, cut there);
 get, list and put read or commit the image (`tfs/shared.py`: a put is merged with concurrent saves under the image's
-lock, at path "SENDER 's PATH", so a peer can never overwrite the receiver's own files). Every reply is signed; a
-refusal is a `fail` reply with the reason.
+lock, at path "SENDER 's PATH", so a peer can never overwrite the receiver's own files). A get reply carries `found`, a
+list reply `items` (the paths): the structure travels in fields, never as block ids. Refusals carry an error code
+(ttl_spec.md §2.4), which the sender's page turns into a reason token.
 
-**Transports.** `Spool(root)`: one JSON file per envelope in `root/<agent>/in/`, written atomically, taken in arrival
-order and moved to `root/<agent>/done/` (the transport keeps everything). It reads nothing and signs nothing: a dumb
-pipe that several processes on one machine share. `Local()`: the same envelopes and checks in one process (the
+**The page** (`derive_page`) is a function of the request's kind, the signed reply and the receiver's block and
+vocabulary: `<|msg_ack|>` + the reply's content (every header token in it quoted) [+ `<|msg_cut|>`], a get's
+`<|msg_ack|> <|msg_none|>` when `found` is false, a list's paths joined by `<|msg_sep|>`, or `<|msg_fail|> REASON`. A
+page longer than 16,382 tokens is cut to 16,381 and ends with `<|msg_cut|>`.
+
+**Keys.** `create_keys(path, agents)` writes an Ed25519 key pair per agent (the `cryptography` package; nothing
+hand-rolled); an agent id is `ed25519:` + its public key, and `keys.only(me)` keeps one private key. Each agent
+publishes a signed card in the spool (`cards/`; `verify_card` checks its signature, validity and that its id is
+pinned); key rotation and revocation are not built. `profile="hmac-pair"` keeps the earlier HMAC-SHA256 per-pair keys
+as an option for one machine: there both ends of a pair hold its key, so a log certifies only to someone trusted with
+the pair keys.
+
+**Transports.** `Spool(root)`: one JSON file per envelope in `root/<name>/in/` (`<name>`: 16 hex of the agent id's
+SHA-256), written atomically, taken in arrival order and moved to `root/<name>/done/` (the transport keeps everything;
+replies to messages no longer awaited are moved there too, logged `expired`). It reads nothing and signs nothing: a
+dumb pipe that several processes on one machine share. `Local()`: the same envelopes and checks in one process (the
 scoring), its `pump` running the other agents' inboxes inside a waiting agent's loop. A socket or HTTP transport
-would be the same three methods.
+would be the same methods.
 
-**The log.** Every event (sent, delivered, replied, received, rejected) is a JSONL line with the envelope as signed
-and its SHA-256; a received reply also has the page as paged in and its SHA-256 (3-byte ids, as `ask_rt.page_hash`).
-`certify(layout, transcript, log, keys)` finds every page in a transcript (an `<|msg_ans|>` after a `<|msg_end|>`) and
-checks that it is the quoted page of a logged reply whose page hash matches and whose signature verifies. On the
-demo's two-hop transcript: 1 page, 1 certified; the same transcript with one word of the page changed: 0 certified.
+**The log.** One JCS object per line, each with `seq` and `prev` (the SHA-256 of the line before: a hash chain): a
+`start` record (the agent table, the block id, the profile), then every event (sent, delivered, replied, received,
+rejected, expired, failed) with the envelope as signed and its SHA-256; a received reply also has the page as paged in
+and its SHA-256 (3-byte ids, as `ask_rt.page_hash`). `certify(layout, transcript, log, keys)` finds every page in a
+transcript (an `<|msg_ans|>` after a `<|msg_end|>`) and checks that it is the quoted page of a logged reply that
+verifies, that the page is the one `derive_page` computes from that reply, that the reply answers a logged message
+this agent signed with exactly the transcript's TO, KIND and BODY, and that the chain is intact. With Ed25519 the
+verifier needs only the public keys (`keys.public()`).
 
 **Budgets.** `Budget(calls, tokens)` per user conversation (default 8, 512; the chat charges the messages already in
 the context). The envelope carries what is left after this call; the receiver runs under min(that, its serving
@@ -214,16 +245,18 @@ budget); the reply says what the subtree used and the sender pays it. Honest run
 the whole tree of agents; a dishonest one is still bounded by every receiver's serving budget.
 
 **Off by default.** The chat backend of a model with the tool builds its nets with an empty allowlist unless
-`--msg-spool`, `--msg-agent` and `--msg-keys` are given: every message is `<|msg_deny|>` and nothing is sent.
+`--msg-spool`, `--msg-agent` and `--msg-keys` (either profile's key file) are given: every message is `<|msg_deny|>` and nothing is sent.
 `--msg-serve` also answers peers' messages in a thread; puts are accepted only by `tfs.msg_rt serve` (`--accept`), not
 by the chat's default.
 
-**Different tokenizers.** Agents pass token ids when their tokenizers are the same (the envelope's `vocab`, a hash
-of the vocabulary) and text otherwise: every envelope carries its body decoded (`text`), and a receiver with another
-tokenizer encodes that text with its own. That is the byte-level fallback: text (UTF-8 bytes) is the common ground,
-and a tool token in a peer's reply cannot survive it as a tool token (special tokens are dropped from `text`, and
-anything that re-encodes into the receiver's block is quoted by its net anyway). Only the same-tokenizer path was run
-here (the toy agents share one).
+**Different tokenizers.** Agents pass token ids when their base vocabularies are the same (the envelope's `vocab`,
+a hash of the ids below V0 only, so another tool block does not change it) and text otherwise: every envelope
+carries its body decoded (`text`, NFC), a put its path and text in separate fields, a get reply `found`, a list reply
+`items_text`, and a receiver with another tokenizer encodes those texts with its own. That is the byte-level fallback:
+text (UTF-8 bytes) is the common ground, and a tool token in a peer's reply cannot survive it as a tool token (special
+tokens are dropped from `text`, and anything that re-encodes into the receiver's block is quoted by its net anyway).
+The fallback was run with one word-level tokenizer under two vocab ids (the tests); no real pair of different
+tokenizers was tried.
 
 ## The self-call tool's copies are quoted too
 

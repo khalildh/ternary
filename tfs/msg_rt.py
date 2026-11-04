@@ -77,6 +77,13 @@ import time
 import unicodedata
 from pathlib import Path
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization as S
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
+
 from . import ask_rt as AR
 from . import disk as DK
 from . import msg as M
@@ -142,7 +149,6 @@ class Ed25519Keys:
     profile = "ed25519"
 
     def __init__(self, keys):
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
         self.pub, self.sk = {}, {}
         for j, k in keys.items():
             j = int(j)
@@ -155,8 +161,6 @@ class Ed25519Keys:
 
     @classmethod
     def generate(cls, agents):
-        from cryptography.hazmat.primitives import serialization as S
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         out = {}
         for j in agents:
             sk = Ed25519PrivateKey.generate()
@@ -188,7 +192,6 @@ class Ed25519Keys:
         return {**env, "sig": b64u(self.sk[j].sign(signing_input(env)))}
 
     def verify(self, env):
-        from cryptography.exceptions import InvalidSignature
         j = self.index_of.get(env.get("from")) if isinstance(env, dict) else None
         if j is None or env.get("kid") != "k1" or not isinstance(env.get("sig"), str):
             return False
@@ -215,8 +218,6 @@ class Ed25519Keys:
 def verify_card(card, pinned=None, now=None):
     """A card's signature under its own agent_id, its validity window, and (with `pinned`) that its agent_id is one a
     person pinned. Returns None if valid, else the reason."""
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     now = now_ms() if now is None else now
     aid = card.get("agent_id", "")
     if not aid.startswith("ed25519:"):

@@ -3,6 +3,10 @@ merged model, each with its own files) answer questions about facts that only an
 that agent; and the peer's side of every exchange (a received conversation at depth k, its files mounted), which is the
 same model answering at that depth.
 
+A failed page says why (layout 2, docs/tfs_msg.md "Why a message failed"): <|msg_fail|> REASON, and the model says the
+reason about the agent it messaged ("kim 's agent refused .", "i am out of budget .", "kim did not answer in time .");
+a peer's reply that is such a sentence is passed on as it is ("alex 's agent refused ." from kim reaches sam's user).
+
     (agent sam, its user)  <|user|> what is the pet of kim ? <|end|>
     <|assistant|> <|msg|> <|agent_4|> <|msg_ask|> what is your pet ? <|msg_end|>
                   [<|msg_ans|> <|msg_ack|> <|msg_q|> pet <|msg_q|> <|msg_q|> max <|msg_q|> my pet is max . <|msg_done|>]
@@ -37,9 +41,35 @@ from . import tools as TL
 
 AGENTS = ["mom", "dad", "sam", "alex", "kim"]              # agent j is <|agent_j|>
 ATTRS = ["color", "pet", "city", "food", "car", "book", "song", "game", "drink", "sport", "job", "team"]
-NEW_WORDS = ["of", "tell", "that", "told", "look", "up", "does", "has", "no", "could"]
+NEW_WORDS = ["of", "tell", "that", "told", "look", "up", "does", "has", "no", "could",
+             "agent", "refused", "out", "budget", "did", "answer", "in", "time", "reply", "had", "bad", "signature",
+             "reach", "keep", "too", "deep", "failed"]
 FAIL_TEXT = "i can not tell ."
 DONT = "i do not know ."
+# what the model says when a page is <|msg_fail|> REASON (P: the agent it messaged)
+REASON_TEXT = {
+    "peer": "i can not reach {p} .",
+    "refused": "{p} 's agent refused .",
+    "budget": "i am out of budget .",
+    "timeout": "{p} did not answer in time .",
+    "sig": "{p} 's reply had a bad signature .",
+    "missing": "{p} can not keep files .",
+    "deep": "that is too deep .",
+    "error": "{p} 's agent failed .",
+}
+# the error code a toy failure of each reason stands for (the runtime's codes, tfs/msg.py REASON_OF)
+REASON_CODE = {"peer": "peer_unknown", "refused": "sender_not_accepted", "budget": "budget_exhausted",
+               "timeout": "timeout", "sig": "bad_reply", "missing": "not_found_store", "deep": "depth_exceeded",
+               "error": "internal"}
+
+
+def reason_text(reason, p):
+    return REASON_TEXT[reason].format(p=p)
+
+
+def reason_sentences():
+    """Every reason sentence about every agent (a reply that ends with one passes it on)."""
+    return {reason_text(r, a) for r in REASON_TEXT for a in AGENTS}
 
 
 def grow_tokenizer(src, out):
@@ -78,7 +108,8 @@ def layout_of(tok, specials=(0, 1, 2, 3, 4)):
     D = 0
     while tok.token_to_id(f"<|msg_ctx{D + 1}|>") is not None:
         D += 1
-    return M.Layout(lo, P, D, v0=tok.token_to_id("<|fs_write|>"), specials=specials)
+    layout = 2 if tok.token_to_id("<|msg_r_peer|>") is not None else 1
+    return M.Layout(lo, P, D, v0=tok.token_to_id("<|fs_write|>"), specials=specials, layout=layout)
 
 
 def phrase(chain, subj):
@@ -158,10 +189,11 @@ class Conv:
 class Gen:
     """The data generator for one world: conversations at every agent, at every depth."""
 
-    def __init__(self, enc, inv, lay, fslay, tm, rng, fail=0.04):
+    def __init__(self, enc, inv, lay, fslay, tm, rng, fail=0.12):
         self.enc, self.inv, self.lay, self.fslay, self.tm, self.rng = enc, inv, lay, fslay, tm, rng
         self.fail = fail
         self.docs = []
+        self.sentences = sorted({tuple(enc(" " + x)) for x in reason_sentences()}, key=len, reverse=True)
 
     def new_world(self):
         self.w = world(self.rng)
@@ -187,8 +219,11 @@ class Gen:
     # ---- a peer's side: the page the runtime pages in
     def page(self, me, depth, to, kind, body):
         lay, enc = self.lay, self.enc
-        if self.rng.random() < self.fail:
-            return [lay.FAIL]
+        if self.rng.random() < self.fail * (2 if kind == "put" else 1):     # a failure, with its reason (layout 2)
+            rs = [r for r in M.REASONS if r != "missing"]
+            if kind == "put" and self.rng.random() < 0.5:   # (only a put meets a peer without a store)
+                rs = ["missing"]
+            return lay.fail(REASON_CODE[rs[int(self.rng.integers(len(rs)))]])
         peer = AGENTS[to]
         f = self.w[peer]
         if kind == "ask":
@@ -212,6 +247,22 @@ class Gen:
         return [lay.ACK]                                   # put: stored (the runtime's job)
 
     # ---- the model's side
+    def failed(self, c, res, to, other):
+        """After a response res that is not <|msg_ans|> <|msg_ack|>: the reason's sentence for a failed page that has
+        one, else `other`."""
+        lay = self.lay
+        if res[:2] == [lay.ANS, lay.FAIL] and len(res) > 3 and res[2] in lay.reason_of:
+            c.text(reason_text(lay.reason_of[res[2]], AGENTS[to]), 1)
+        else:
+            c.text(other, 1)
+
+    def passed_on(self, page):
+        """The reason sentence a page (a peer's reply) ends with, as its ids, or None."""
+        for sn in self.sentences:
+            if len(page) >= len(sn) and tuple(page[-len(sn):]) == sn:
+                return list(sn)
+        return None
+
     def ask_and_restate(self, c, to, chain, say, dont=None):
         """Message `to` the question about chain (in 'your' form), then restate the answer about `say`."""
         lay = self.lay
@@ -219,11 +270,14 @@ class Gen:
         c.put(lay.call(to, "ask", self.enc(" " + q)), 1)
         res = c.response(lay.END)
         if res[:2] != [lay.ANS, lay.ACK]:
-            c.text(FAIL_TEXT, 1)
+            self.failed(c, res, to, FAIL_TEXT)
             return
         page = res[2:-1]
         dot = self.enc(" .")[0]
-        if len(page) >= 3 and page[-1] == dot and self.word(page[-3]) == "is":
+        tail = self.passed_on(page)
+        if tail is not None:                             # the peer's own failure, passed on
+            c.put(tail, 1)
+        elif len(page) >= 3 and page[-1] == dot and self.word(page[-3]) == "is":
             c.text(f"{say} is", 1)
             c.put([page[-2]], 1)
             c.text(".", 1)
@@ -294,7 +348,10 @@ class Gen:
                 c.put([tm["end"], tm["assistant"]], 0)
                 c.put(lay.call(to, "put", enc(" " + x), enc(" " + v)), 1)
                 res = c.response(lay.END)
-                c.text(f"ok , i told {p} ." if res[:2] == [lay.ANS, lay.ACK] else f"i could not tell {p} .", 1)
+                if res[:2] == [lay.ANS, lay.ACK]:
+                    c.text(f"ok , i told {p} .", 1)
+                else:
+                    self.failed(c, res, to, f"i could not tell {p} .")
             elif r < 0.84:                                # get
                 c.text(f"look up the {x} of {p} .", 0)
                 c.put([tm["end"], tm["assistant"]], 0)
@@ -307,7 +364,7 @@ class Gen:
                 elif res[:2] == [lay.ANS, lay.ACK]:
                     c.text(f"i do not know the {x} of {p} .", 1)
                 else:
-                    c.text(FAIL_TEXT, 1)
+                    self.failed(c, res, to, FAIL_TEXT)
             elif r < 0.9:                                 # list
                 c.text(f"what files does {p} have ?", 0)
                 c.put([tm["end"], tm["assistant"]], 0)
@@ -321,7 +378,7 @@ class Gen:
                 elif res[:2] == [lay.ANS, lay.ACK]:
                     c.text(f"{p} has no files .", 1)
                 else:
-                    c.text(FAIL_TEXT, 1)
+                    self.failed(c, res, to, FAIL_TEXT)
             elif r < 0.96:                                # its own file
                 x = str(rng.choice(list(self.w[me]) if rng.random() < 0.8 else ATTRS))
                 c.text(f"what is my {x} ?", 0)

@@ -5,6 +5,7 @@
 | **Status** | Draft. This document's content is open for comment; it is not stable. |
 | **Version** | 0.1 (wire value `"0.1"`) |
 | **Generalizes** | the repo's agent messaging ([tfs_msg.md](tfs_msg.md), PR #243): `tfs/msg.py`, `tfs/msg_rt.py`, `examples/wire/msg_net.tern` |
+| **Implementation** | the repo follows this draft since the PR after #246 (Ed25519 by default, reason tokens: block layout 2, the mismatches of [§10.2](#102-mismatches-between-this-spec-and-the-repos-implementation) fixed or listed as remaining) |
 | **Builds on** | [tfs_ask.md](tfs_ask.md) (self-calls: depth tags, copy parts), [tfs_tools.md](tfs_tools.md) (compiled tools, masks), [tfs_proofs.md](tfs_proofs.md) (certificates), [rsi.md](rsi.md) (people set the budgets and allowlists) |
 
 **The name.** TTL here means *Token Transport Layer*. It has nothing to do with "time to live" (DNS, IP, cache
@@ -12,10 +13,11 @@ lifetimes; MCP's `ttlMs` and its task TTLs are also that other meaning). This pr
 called **depth** everywhere in this document, never "TTL".
 
 **Implemented today vs new.** Every section says which parts the repo implements now. The tag **[impl]** marks
-behaviour that `tfs/msg.py` / `tfs/msg_rt.py` / `msg_net.tern` have (the "legacy profile", wire value
-`proto: "tern-msg/1"`). The tag **[new]** marks behaviour this spec adds, which nothing in the repo implements yet. Where
-the implementation differs from this spec, the difference is listed in [§10 Open questions](#10-open-questions),
-under "Mismatches". The code was not changed for this document.
+behaviour that `tfs/msg.py` / `tfs/msg_rt.py` / `msg_net.tern` have (wire value `ttl: "0.1"`; before the update the
+repo spoke a "legacy profile", `proto: "tern-msg/1"`, which it no longer produces). The tag **[new]** marks behaviour
+this spec adds, which nothing in the repo implements yet. The mismatches found when this draft was written, and what
+became of each, are in [§10.2](#102-mismatches-between-this-spec-and-the-repos-implementation). The user's decisions on
+the draft's open questions are in [§10.1](#101-decisions-for-the-user).
 
 The key words MUST, MUST NOT, REQUIRED, SHOULD, SHOULD NOT, MAY and OPTIONAL are to be read as in BCP 14 (RFC 2119,
 RFC 8174) when, and only when, they appear in capitals.
@@ -59,17 +61,18 @@ guarantee for that row.
 |---|---|---|---|---|
 | framing: TO, KIND, body lengths, put's separator | `<\|msg_err\|>` | MUST check again | | [impl] |
 | only allowlisted peers | `<\|msg_deny\|>`, with the allowlist as constants of the block; optional mask: other agent tokens unwritable | MUST refuse again; serves only its accept list | | [impl] |
-| who a peer *is* | no | which key signs; the agent table maps index ↔ agent id | carries the signature; authenticates the channel if it can | [impl] HMAC; [new] Ed25519 ([§5.4](#54-authentication-keys-and-rotation)) |
+| who a peer *is* | no | which key signs; the agent table maps index ↔ agent id | carries the signature; authenticates the channel if it can | [impl] Ed25519 (the default), HMAC pair keys (optional); [new] rotation ([§5.4](#54-authentication-keys-and-rotation)) |
 | the depth limit | `<\|msg_deep\|>` at depth D: no `<\|msg_ans\|>`, so the runtime is never asked | MUST refuse depth > D; writes the received depth as the conversation's ctx token | (the depth is signed in the envelope) | [impl] |
 | budgets (calls, generated tokens) | no | per conversation; carried in the envelope; the subtree's use charged back; each receiver's own serving budget | | [impl] |
 | a reply is copied exactly | the copy part, first in priority: no tool runs inside a page | pages exactly what it received ([§2.6](#26-pages)) | | [impl] |
 | a reply cannot act in the receiver | every tool token and chat-template token quoted (`<\|msg_q\|>`) | header tokens in content quoted; bodies are base-vocabulary text | | [impl] |
 | a peer cannot overwrite the receiver's files | | puts namespaced by the authenticated sender | | [impl] |
-| replays | | an id is served once, inside a time window | | [impl] once per process; [new] window, persistence ([§3.4](#34-replay-protection)) |
-| freshness | | rejects envelopes outside `ts` .. `exp` | | [new] |
+| replays | | an id is served once, inside a time window | | [impl] window, persistent seen-set ([§3.4](#34-replay-protection)) |
+| freshness | | rejects envelopes outside `ts` .. `exp` | | [impl] |
+| why a message failed | `<\|msg_fail\|>` REASON copied like any header token | maps the error code to a reason token | | [impl] (layout 2) |
 | confidentiality of bodies | | | TLS 1.3 (HTTP, sockets); none on a spool | [new] |
-| what was received | | the log: envelopes, pages, hashes, a hash chain | the spool keeps every file | [impl] log, `certify`; [new] chain, page derivation ([§6](#6-certification)) |
-| who the peers are, which versions and limits | | the TTL card ([§4](#4-discovery-and-capabilities)), pinned by a person | serves cards | [new] |
+| what was received | | the log: envelopes, pages, hashes, a hash chain | the spool keeps every file | [impl] log, chain, page derivation, `certify` ([§6](#6-certification)) |
+| who the peers are, which versions and limits | | the TTL card ([§4](#4-discovery-and-capabilities)), pinned by a person | serves cards | [impl] signed cards on the spool; [new] rotation, refresh |
 
 **Identity is the transport's (and the person's), not the weights'.** The block knows agent *indices*. That
 `<|agent_4|>` is a particular agent is a mapping set by the person running each agent: they choose which cards to
@@ -89,8 +92,9 @@ self-call tool ([tfs_ask.md](tfs_ask.md)), which has its own block.
 
 ### 2.1 The block
 
-A **block** is S = P + D + 19 consecutive vocabulary ids starting at an offset LO. P (1 ≤ P ≤ 32) is the number of
-agent slots. D (1 ≤ D ≤ 8) is the depth limit. **V0** is the first id that is not base vocabulary: every id ≥ V0
+A **block** is S = P + D + 27 consecutive vocabulary ids starting at an offset LO (block **layout 2**; layout 1, the
+layout before the reason tokens, is S = P + D + 19: the same ids without the last eight). P (1 ≤ P ≤ 32) is the number
+of agent slots. D (1 ≤ D ≤ 8) is the depth limit. **V0** is the first id that is not base vocabulary: every id ≥ V0
 belongs to some tool's block, this one included. **specials** is the set of the base vocabulary's chat-template ids
 (BOS, the role markers, the end-of-turn marker). The order of ids in a block is normative [impl]:
 
@@ -110,16 +114,22 @@ belongs to some tool's block, this one included. **specials** is the set of the 
 | P + 13 .. P + 17 | `<\|msg_ack\|>` `<\|msg_fail\|>` `<\|msg_cut\|>` `<\|msg_none\|>` `<\|msg_sep\|>` | runtime, inside a page | reserved, header |
 | P + 18 .. P + D + 17 | `<\|msg_ctx1\|>` .. `<\|msg_ctx{D}\|>` | runtime, the first token after BOS of a received conversation | reserved |
 | P + D + 18 | `<\|msg_eot\|>` (EOT) | runtime: the terminator of a page in the copy head; MUST NEVER appear in a context | reserved |
+| P + D + 19 .. P + D + 26 | `<\|msg_r_peer\|>` `<\|msg_r_refused\|>` `<\|msg_r_budget\|>` `<\|msg_r_timeout\|>` `<\|msg_r_sig\|>` `<\|msg_r_missing\|>` `<\|msg_r_deep\|>` `<\|msg_r_error\|>` (the **reasons**, layout 2) | runtime, inside a page: right after FAIL ([§2.4](#24-error-codes)) | reserved, header |
+
+The reasons come after EOT so that a block of layout 1 grows into layout 2 in place: every older id keeps its value
+(the repo: `tfs.merge STEP OUT --tools msg` on a step whose messaging block is the last one; the base model's logits on
+the older tokens stay equal bit for bit, and the nets are exported again) [impl].
 
 "Reserved" tokens MUST NOT be produced by the model unless forced: where the block is silent, a conforming
 in-weights block lowers their logits below every unreserved token's (the repo: by B · nb). The **markers** are OPEN,
 END, ANS, DONE, ERR, DENY and DEEP.
 
-**Block descriptor and block id [new].** A block is identified by its descriptor:
+**Block descriptor and block id [impl].** A block is identified by its descriptor (`Layout.descriptor`, `block_id`):
 
 ```json
-{"ttl": "0.1", "lo": 285, "P": 8, "D": 2, "v0": 285, "specials": [0, 1, 2, 3, 4],
- "qmax": 128, "pmax": 8, "pagemax": 16382, "names": ["msg", "msg_end", "agent_0", "...", "msg_eot"]}
+{"ttl": "0.1", "layout": 2, "lo": 285, "P": 8, "D": 2, "v0": 285, "specials": [0, 1, 2, 3, 4],
+ "qmax": 128, "pmax": 8, "put_pmax": 7, "pagemax": 16382,
+ "names": ["msg", "msg_end", "agent_0", "...", "msg_eot", "msg_r_peer", "...", "msg_r_error"]}
 ```
 
 `block_id` = lowercase hex SHA-256 of the RFC 8785 (JCS) serialization of the descriptor. The descriptor is local to
@@ -145,9 +155,12 @@ A message is
 | `<\|msg_ask\|>` | a question | 1 ≤ \|BODY\| ≤ QMAX, no TEXT |
 | `<\|msg_get\|>` | a PATH in the peer's files | 1 ≤ \|BODY\| ≤ PMAX, no TEXT |
 | `<\|msg_list\|>` | empty | \|BODY\| = 0 |
-| `<\|msg_put\|>` | PATH `<\|msg_text\|>` TEXT, split at the latest TEXT | 1 ≤ \|PATH\| ≤ PMAX, 0 ≤ \|TEXT\| ≤ QMAX, at least one TEXT |
+| `<\|msg_put\|>` | PATH `<\|msg_text\|>` TEXT, split at the latest TEXT | 1 ≤ \|PATH\| ≤ PUT_PMAX, 0 ≤ \|TEXT\| ≤ QMAX, at least one TEXT |
 
-QMAX = 128 and PMAX = 8 in 0.1 [impl]. A block MAY advertise other values in its descriptor. A sender's runtime MUST
+QMAX = 128 and PMAX = 8 in 0.1 [impl]. PUT_PMAX = PMAX − NS, where NS is the number of path tokens the receiver's store
+uses for the sender's namespace ([§7.6](#76-data-exfiltration-via-message-bodies)); NS = 1 in layout 2 (PUT_PMAX = 7:
+"SENDER PATH" then fits the filesystem's 8-token paths, so a put the block lets out is never refused for its length by
+a receiver whose agent names are one token), NS = 0 in layout 1 [impl]. A block MAY advertise other values in its descriptor. A sender's runtime MUST
 NOT send a body that exceeds the receiver's advertised limits ([§4.1](#41-the-ttl-card) `limits`).
 
 **Well framed.** Let c be the position of the latest marker before an END at position p. The message is well framed
@@ -181,41 +194,46 @@ everywhere except in the TO slot (right after OPEN). With it, the model cannot a
 
 ### 2.4 Error codes
 
-The token layer has four outcomes the model can see: ERR, DENY, DEEP and a FAIL page. The **reason** for a FAIL travels
-in the reply envelope's `error` field, and in the sender's log, as one of these codes [new]. Today the implementation
-writes free-text strings, listed in the third column.
+The token layer has four outcomes the model can see: ERR, DENY, DEEP and a FAIL page. The **reason** for a FAIL
+travels in the reply envelope's `error` field (receiver side) or comes from the sender's runtime (sender side), as one
+of these codes, and in the sender's log [impl]. **The model sees it** (layout 2): the runtime maps the code to one of
+eight reason tokens and pages `<|msg_fail|> REASON` [impl]. A layout 1 block pages `<|msg_fail|>` alone. A code this
+table does not list maps to `<|msg_r_error|>`.
 
-| code | meaning | today's string (`msg_rt.py`) |
+| code | meaning | reason token |
 |---|---|---|
-| `bad_signature` | signature missing or wrong, or no key for the claimed sender | "bad signature" |
-| `not_addressed` | `to` is not this agent, or `ttl` / `proto` unknown | "not addressed to this agent" |
-| `version_unsupported` | the envelope's `ttl` version is not served | (part of the above) |
-| `sender_not_accepted` | sender not on the accept list | "sender not accepted" |
-| `kind_not_accepted` | kind not served | "kind 'x' not accepted" |
-| `replayed` | id already seen | "replayed" |
-| `stale` | `ts` / `exp` outside the window ([§3.4](#34-replay-protection)) | [new] |
-| `depth_exceeded` | depth not in 1 .. D | "depth N beyond the limit D" |
-| `budget_exhausted` | the sender's own budget has no calls left (sender side, never on the wire) | "budget: no calls left" |
-| `serving_budget_exhausted` | the receiver's serving budget is spent | "serving budget: no calls left" |
-| `bad_body` | body or put not base-vocabulary text, or a length out of range | "a bad question", "a body / put of other than base-vocabulary text" |
-| `not_found_store` | a put / get / list with no file store at the receiver | "puts: no image here" |
-| `limits` | the put exceeds the store's limits | "a put beyond the filesystem's limits" |
-| `timeout` | no reply before `exp` (sender side) | "no reply in time" |
-| `bad_reply` | a reply with a bad signature, wrong `from`, `to`, `kind` or `reply_to` (sender side) | "a reply with a bad signature or fields" |
-| `rate_limited` | refused for load; MAY carry `retry_after_ms` | [new] |
-| `internal` | an exception while serving | "error: ..." |
+| `peer_unknown` | the sender has no pinned key or agent-table entry for TO, or TO is off its allowlist (sender side; the block's DENY catches the latter first) | `<\|msg_r_peer\|>` |
+| `not_addressed` | `to` is not this agent | `<\|msg_r_peer\|>` |
+| `version_unsupported` | the envelope's `ttl` version is not served | `<\|msg_r_peer\|>` |
+| `sender_not_accepted` | sender not on the accept list | `<\|msg_r_refused\|>` |
+| `kind_not_accepted` | kind not served | `<\|msg_r_refused\|>` |
+| `bad_body` | a required field missing or mistyped; body or put not base-vocabulary text, or a length out of range | `<\|msg_r_refused\|>` |
+| `limits` | the put exceeds the store's limits | `<\|msg_r_refused\|>` |
+| `budget_exhausted` | the sender's own budget has no calls left (sender side, never on the wire) | `<\|msg_r_budget\|>` |
+| `serving_budget_exhausted` | the receiver's serving budget is spent | `<\|msg_r_budget\|>` |
+| `rate_limited` | refused for load; MAY carry `retry_after_ms` [new] | `<\|msg_r_budget\|>` |
+| `timeout` | no verified reply before `exp` (sender side) | `<\|msg_r_timeout\|>` |
+| `stale` | `ts` / `exp` outside the window ([§3.4](#34-replay-protection)) | `<\|msg_r_timeout\|>` |
+| `bad_signature` | signature missing or wrong, or no key for the claimed sender (receiver side: logged, never answered, [§7.4](#74-replay-and-reflection)) | `<\|msg_r_sig\|>` |
+| `bad_reply` | no reply verified before `exp`, but replies with a bad signature or wrong `from`, `to`, `kind` or `reply_to` came (sender side) | `<\|msg_r_sig\|>` |
+| `replayed` | id already seen | `<\|msg_r_sig\|>` |
+| `not_found_store` | a put with no file store at the receiver | `<\|msg_r_missing\|>` |
+| `depth_exceeded` | depth not in 1 .. the receiver's limit | `<\|msg_r_deep\|>` |
+| `internal` | an exception while serving | `<\|msg_r_error\|>` |
+
+A cut reply is not a failure: it is an ok page that ends with `<|msg_cut|>` ([§2.6](#26-pages)).
 
 A get of a path that does not exist is **not** an error. It is an ok reply whose page is `<|msg_ack|> <|msg_none|>`.
 
 ### 2.5 Quoting
 
-quote(t) = `<|msg_q|>` if t ≥ V0 or t ∈ specials, **except** for the five header tokens (ACK, FAIL, CUT, NONE, SEP);
-otherwise t [impl]. The block MUST force quote(page[i]) at the i-th position of a page. EOT MUST NOT occur in a page.
+quote(t) = `<|msg_q|>` if t ≥ V0 or t ∈ specials, **except** for the header tokens (ACK, FAIL, CUT, NONE, SEP, and in
+layout 2 the eight reasons); otherwise t [impl]. The block MUST force quote(page[i]) at the i-th position of a page. EOT MUST NOT occur in a page.
 
 The runtime MUST build the page's content so that the only header tokens in it are the ones it put there itself
 (content(): any of the receiver's own header ids in the peer's reply become Q, [impl] `Layout.content`). In 0.1 core
 the structural NONE and SEP come from structured reply fields ([§3.2](#32-fields)), so every header id inside reply
-content becomes Q [new].
+content becomes Q [impl].
 
 **Why.** A page is text written by another party. If it could contain live tool tokens, a peer's reply
 `<|fs_write|> color <|fs_text|> red <|fs_end|> <|fs_new_0|>` would write a file in the receiver, and a reply containing
@@ -233,15 +251,17 @@ DONE [impl]:
 
 | KIND | ok reply | any refusal or failure |
 |---|---|---|
-| ask | `<\|msg_ack\|>` REPLY [`<\|msg_cut\|>`] | `<\|msg_fail\|>` |
-| get | `<\|msg_ack\|>` TEXT, or `<\|msg_ack\|>` `<\|msg_none\|>` if absent | `<\|msg_fail\|>` |
-| list | `<\|msg_ack\|>` PATH₁ `<\|msg_sep\|>` PATH₂ ... (empty after ACK if none) | `<\|msg_fail\|>` |
-| put | `<\|msg_ack\|>` | `<\|msg_fail\|>` |
+| ask | `<\|msg_ack\|>` REPLY [`<\|msg_cut\|>`] | `<\|msg_fail\|>` REASON |
+| get | `<\|msg_ack\|>` TEXT, or `<\|msg_ack\|>` `<\|msg_none\|>` if `found` is false | `<\|msg_fail\|>` REASON |
+| list | `<\|msg_ack\|>` PATH₁ `<\|msg_sep\|>` PATH₂ ... from `items` (empty after ACK if none) | `<\|msg_fail\|>` REASON |
+| put | `<\|msg_ack\|>` | `<\|msg_fail\|>` REASON |
 
-CUT is last when the reply was cut (the receiver's `max_answer`, a budget, or a turn ended by a token other than
-end-of-turn), or [new] when the page was truncated to PAGEMAX. |page| ≤ PAGEMAX = 16382 tokens [impl]. **Page
-derivation** is a deterministic function `page(kind, reply envelope, receiver's block, receiver's vocab)`. A verifier
-MUST be able to recompute it ([§6](#6-certification)) [new as a requirement; the function exists as `Agent.send`].
+REASON is the reason token of the failure's code ([§2.4](#24-error-codes)); a layout 1 block pages FAIL alone. CUT is
+last when the reply was cut (the receiver's `max_answer`, a budget, or a turn ended by a token other than end-of-turn),
+or when the page was truncated to PAGEMAX (the first PAGEMAX − 1 tokens, then CUT) [impl]. |page| ≤ PAGEMAX = 16382
+tokens [impl]. **Page derivation** is a deterministic function `page(kind, reply envelope, receiver's block,
+receiver's vocab)`. A verifier MUST be able to recompute it ([§6](#6-certification)) [impl: `msg_rt.derive_page`].
+A failure on the sender's side (timeout, budget, an unknown peer) has no signed reply, so its page is not certifiable.
 
 In the copy head, the page occupies virtual positions VB + i (VB = 16384, above every real position), with EOT at
 VB + |page| [impl]. This is the repo's mechanism, and an implementation detail of an in-weights block.
@@ -255,7 +275,7 @@ BOS <|msg_ctx{d}|> <|agent_FROM|> [the receiver's mounted file stubs] <|user|> B
 ```
 
 d is the envelope's `depth`. FROM is the sender's index in the **receiver's** agent table ([§4.3](#43-compiling-the-allowlist-from-cards)).
-If the sender has no index there, the runtime MUST omit the FROM token [new; today indices are global]. The role tokens
+If the sender has no index there, the runtime MUST omit the FROM token [impl: each agent has its own table]. The role tokens
 are the receiver's chat template. REPLY is the generated text up to the end-of-turn token, excluded. Inside it, the
 receiver's own messages, with their pages, appear as the receiver's model wrote and copied them. The sender's quoting
 neutralizes them.
@@ -309,14 +329,14 @@ Defaults in the repo: a conversation (8, 512), a serving budget (64, 4096) over 
 
 Two agents pass **ids** only when their `vocab_id`s are equal. Otherwise they pass **text** [impl]:
 
-- `vocab_id` [new definition] = the first 16 bytes of SHA-256 over JCS of `{"v0": V0, "vocab": [[piece, id], ...]}`
-  for ids < V0, written as lowercase hex. Only the base vocabulary counts, so adding a tool block does not change
-  it. Today it is a hash of the whole tokenizer vocabulary, tool tokens included.
+- `vocab_id` [impl] = the first 16 bytes of SHA-256 over JCS of `{"v0": V0, "vocab": [[piece, id], ...]}` for ids
+  < V0 (sorted by id), written as lowercase hex. Only the base vocabulary counts, so adding a tool block does not
+  change it.
 - Every envelope MUST carry `text`: the body decoded as UTF-8 (NFC), with every special token dropped. A receiver
   whose `vocab_id` differs MUST encode `text` with its own tokenizer (no special tokens) and use those ids.
-- Structure MUST NOT be carried by block tokens on the wire [new]. A put carries `path` and `text` as separate fields.
-  A get reply carries `found`. A list reply carries `items`, an array of paths ([§3.2](#32-fields)). The receiver's
-  runtime rebuilds NONE and SEP from those fields in its own block.
+- Structure MUST NOT be carried by block tokens on the wire [impl]. A put carries `path` / `path_text` and `put_text` /
+  `text` as separate fields. A get reply carries `found`. A list reply carries `items` and `items_text` ([§3.2](#32-fields)).
+  The receiver's runtime rebuilds NONE and SEP from those fields in its own block.
 
 Text is the common ground. A tool token in a peer's reply cannot survive the fallback as a tool token: specials are
 dropped from `text`, and whatever re-encodes into the receiver's block is quoted by its block anyway.
@@ -327,8 +347,8 @@ dropped from `text`, and whatever re-encodes into the receiver's block is quoted
 
 ### 3.1 Shape
 
-An envelope is a JSON object (RFC 8259). The 0.1 core envelope [new], with the legacy field names in the last column
-[impl]:
+An envelope is a JSON object (RFC 8259). The 0.1 core envelope [impl], with the legacy (`tern-msg/1`, no longer
+produced) field names in the last column:
 
 ```json
 {"ttl": "0.1", "id": "9f1c...32 hex", "from": "ed25519:Hk3...", "to": "ed25519:p0Q...", "kid": "k2",
@@ -346,34 +366,34 @@ A reply has `kind: "answer"`, plus `reply_to`, `status`, `cut`, `used` and (if `
 | `ttl` | string | all | protocol version, `"0.1"` | `proto: "tern-msg/1"` |
 | `id` | string, 32 lowercase hex | all | 128 random bits from a CSPRNG; the nonce | same (uuid4 hex) |
 | `from`, `to` | string | all | agent ids ([§4.1](#41-the-ttl-card)) | integers: indices shared by the group |
-| `kid` | string | all | which of the sender's keys signed | (none) |
+| `kid` | string | all | which of the sender's keys signed (the repo: `k1`, the identity key; `pair` in the hmac-pair profile) | (none) |
 | `kind` | `ask` `get` `list` `put` `answer` | all | | same |
 | `depth` | int 1 .. 8 | requests | the depth the receiver's conversation runs at | same |
 | `budget` | {calls, tokens}: ints ≥ 0 | requests | what is left after this call | same |
-| `body` | array of ints | all | base-vocabulary ids (`[]` for list) | same; a put's body holds PATH TEXT-separator TEXT |
-| `path`, `put_text` | arrays of ints | put | the put's fields, base-vocabulary ids [new] | inside `body` |
-| `text` | string or null | all | the body (or reply) as UTF-8 text, specials dropped | same |
-| `path_text` | string | put | the path as text, for the fallback [new] | |
+| `body` | array of ints | all | base-vocabulary ids (`[]` for list and put; a get reply's file text) | same; a put's body held PATH TEXT-separator TEXT |
+| `path`, `put_text` | arrays of ints | put | the put's fields, base-vocabulary ids | inside `body` |
+| `text` | string or null | all | the body (a put: `put_text`; a reply: its body) as UTF-8 text (NFC), specials dropped | same |
+| `path_text` | string or null | put | the path as text, for the fallback | |
 | `vocab` | string | all | the sender's `vocab_id` | same |
-| `ts`, `exp` | int, ms since the Unix epoch, UTC | all | created at; the time after which the envelope MUST be ignored [new] | `time`: float seconds, no expiry |
+| `ts`, `exp` | int, ms since the Unix epoch, UTC | all | created at; the time after which the envelope MUST be ignored | `time`: float seconds, no expiry |
 | `reply_to` | string | answer | the request's `id` | same |
 | `status` | `ok` `fail` | answer | | same |
 | `cut` | bool | answer | the reply was cut | same |
 | `used` | {calls, tokens} | answer | the subtree's use | same |
 | `error` | string ([§2.4](#24-error-codes)) | answer, fail | the reason | free text |
-| `found` | bool | answer to get | false: the page is ACK NONE [new] | the reply body is `[NONE]`, a block id |
-| `items` | array of arrays of ints | answer to list | the paths [new] | the body joins paths with SEP, a block id |
-| `items_text` | array of strings | answer to list | the same, as text [new] | |
+| `found` | bool | answer to get | false: the page is ACK NONE | the reply body was `[NONE]`, a block id |
+| `items` | array of arrays of ints | answer to list | the paths | the body joined paths with SEP, a block id |
+| `items_text` | array of strings | answer to list | the same, as text | |
 | `sig` | string | all | the signature ([§3.3](#33-canonical-serialization-signatures-and-hashes)) | `mac`: HMAC hex |
-| `ext` | object | any | extensions: keys are URIs or reverse-DNS names; receivers MUST ignore unknown ones | (none) |
+| `ext` | object | any | extensions: keys are URIs or reverse-DNS names (this project's: under `https://ternary.dev/ttl/` / `dev.ternary.ttl`, placeholders, [§8](#8-bridges-a2a-and-mcp)); receivers MUST ignore unknown ones | (none) |
 
 Receivers MUST reject an envelope whose required fields are missing or of the wrong type (`bad_body`), and MUST
 ignore unknown top-level fields only if they are inside `ext` (strict otherwise, so that the signed meaning stays
-unambiguous).
+unambiguous) [impl: `msg_rt.check_fields`, after the signature verifies]. `depth` and `budget` are in requests only.
 
 ### 3.3 Canonical serialization, signatures and hashes
 
-- **Canonical form [new]:** RFC 8785 (JCS). In 0.1 every number in an envelope is an integer with |n| < 2^53, so JCS's
+- **Canonical form [impl, `msg.canonical`]:** RFC 8785 (JCS). In 0.1 every number in an envelope is an integer with |n| < 2^53, so JCS's
   number rules are never exercised beyond integers. Strings are UTF-8 with JCS escaping (no `\u` escaping of non-ASCII).
 - **Signing input:** the ASCII bytes `"TTL-0.1 envelope\n"` followed by JCS(envelope without `sig`). The prefix
   separates domains: a card signature can never verify as an envelope signature.
@@ -381,12 +401,11 @@ unambiguous).
 
 | profile | `sig` | who can verify | status |
 |---|---|---|---|
-| `ed25519` (REQUIRED) | base64url (no padding) of the RFC 8032 Ed25519 signature by the sender's key `kid` | anyone holding the sender's card | [new] |
-| `hmac-pair` (OPTIONAL) | hex HMAC-SHA256 under a per-pair key distributed out of band | only the pair | [impl] as `mac`, over Python `json.dumps(sort_keys, separators)` |
+| `ed25519` (REQUIRED; the default) | base64url (no padding) of the RFC 8032 Ed25519 signature by the sender's key `kid` | anyone holding the sender's card | [impl] (Python `cryptography`) |
+| `hmac-pair` (OPTIONAL) | hex HMAC-SHA256 under a per-pair key distributed out of band | only the pair | [impl] over the same signing input (`create_keys(..., profile="hmac-pair")`, `--profile hmac-pair`) |
 | `x25519-pair` (OPTIONAL) | hex HMAC-SHA256 under K = HKDF-SHA256(X25519(sk_a, pk_b), salt = "TTL-0.1 pair", info = JCS([id_a, id_b]) with the ids sorted) | only the pair | [new] |
 
-- **Envelope hash (for the log):** `env_sha256` = lowercase hex SHA-256 of JCS(envelope **with** `sig`) [impl, with
-  Python's JSON instead of JCS].
+- **Envelope hash (for the log):** `env_sha256` = lowercase hex SHA-256 of JCS(envelope **with** `sig`) [impl].
 - **Page hash:** `page_sha256` = SHA-256 over the page's ids, 3 bytes little-endian each, concatenated [impl,
   `ask_rt.page_hash`].
 
@@ -395,12 +414,14 @@ envelopes. A log of MAC'd envelopes therefore proves nothing to a third party, a
 key, so the auditor must be trusted as much as the agents. Ed25519 signatures are non-repudiable and small (64 bytes),
 public keys are 32 bytes, verification is fast, and it is one of the most widely implemented signature schemes. It is
 also what A2A card signatures can carry (JWS `EdDSA`, RFC 8037). The pair-MAC profiles stay for one-machine deployments
-like the repo's spool, where the agents' operator is the auditor. X25519 is used for key agreement only: the
+like the repo's spool, where the agents' operator is the auditor: **a log signed under `hmac-pair` cannot be certified
+to a third party** (the verifier needs the pair key, and with it could forge either side). X25519 is used for key
+agreement only: the
 `x25519-pair` profile, and TLS 1.3 on the network bindings.
 
 ### 3.4 Replay protection
 
-A receiver MUST [new, except "once" which is impl]:
+A receiver MUST [impl: `msg_rt.SeenSet`, a JSONL file next to the log]:
 
 1. reject an envelope with `exp` < now, or `ts` > now + skew (skew ≤ 60 s RECOMMENDED), or `exp` − `ts` > the card's
    `limits.max_lifetime_ms` (`stale`);
@@ -418,7 +439,9 @@ A sender MUST accept at most one reply per request `id`: the first one that veri
 
 ### 4.1 The TTL card
 
-A **TTL card** [new] describes one agent. It is the TTL equivalent of an A2A AgentCard, and maps onto one ([§8.1](#81-a2a)).
+A **TTL card** describes one agent [impl in part: `Ed25519Keys.card` writes a signed card with one key (the identity
+key as `k1`), `verify_card` checks it and the pinning, the spool binding publishes it; [new]: rotation, `revoked`,
+refresh, `card_version` ordering, the card's limits enforced by senders]. It is the TTL equivalent of an A2A AgentCard, and maps onto one ([§8.1](#81-a2a)).
 
 ```json
 {"ttl_card": "0.1",
@@ -504,14 +527,15 @@ envelopes and need not understand them. It MAY authenticate channels; the envelo
 ```text
 ROOT/<name>/in/<ts_ns, 20 digits>-<id>.json     one envelope per file, written to a temp file, fsynced, renamed
 ROOT/<name>/done/                               taken envelopes are moved here (the transport's record)
-ROOT/cards/<name>.json                          [new] the agents' cards
+ROOT/cards/<name>.json                          [impl] the agents' cards
 ```
 
-`<name>` is the endpoint's `name` in the card (today: the agent index). A receiver takes files in filename order and
+`<name>` is the endpoint's `name` in the card (the repo: 16 hex of SHA-256 of the agent id, or J for `pair:J`). A receiver takes files in filename order and
 moves each one atomically to `done/`. If the move fails, another process took the file, and the receiver MUST skip it.
 A spool gives no confidentiality, and every writer can write to every inbox. Directory permissions SHOULD restrict
 writers to the agents' group. Receivers MUST treat file contents as untrusted until verified. Replies to timed-out
-requests SHOULD be moved to `done/` once their `exp` has passed [new; today they stay in `in/`].
+requests SHOULD be moved to `done/` once their `exp` has passed [impl: a reply to a request no longer awaited is moved
+there and logged `expired` at the next serve].
 
 ### 5.2 HTTP binding [new]
 
@@ -571,45 +595,49 @@ be disconnected.
 
 ### 6.1 The log
 
-Each runtime keeps an append-only JSONL log. One JCS object per line [impl, without `seq` / `prev`]:
+Each runtime keeps an append-only JSONL log. One JCS object per line [impl]:
 
 | field | meaning |
 |---|---|
-| `seq` | 0, 1, 2, ... [new] |
-| `prev` | hex SHA-256 of the previous line's bytes (64 zeros for `seq` 0): a hash chain [new] |
-| `event` | `start` [new: the agent table, `block_id`, the card], `sent`, `delivered`, `replied`, `received`, `rejected`, `expired` [new] |
+| `seq` | 0, 1, 2, ... (continued across restarts) |
+| `prev` | hex SHA-256 of the previous line's bytes (64 zeros for `seq` 0): a hash chain |
+| `event` | `start` (the agent table, `block_id`, layout, profile, `vocab_id`), `sent`, `delivered`, `replied`, `received`, `rejected`, `expired`, `failed` (a sender-side failure: code and page), `error` |
 | `agent` | this agent's id |
 | `time` | ms since the epoch |
 | `env`, `env_sha256` | the envelope as signed and its hash ([§3.3](#33-canonical-serialization-signatures-and-hashes)) |
 | `accepted`, `error` | for `delivered`: whether it was served, and the code |
 | `page`, `page_sha256` | for `received`: the page as paged in, and its hash |
 | `conv`, `pos` | for `sent` / `received`: the conversation id and the position of its `<|msg_ans|>` [new] |
+| `used_claimed`, `overreport` | for `received`: a peer's `used` beyond what the request offered, and that it was capped |
 
 Logs contain message bodies. See [§7.7](#77-logging-privacy).
 
 ### 6.2 What a verifier checks
 
-`certify(transcript, log, cards)` [impl in part as `msg_rt.certify`]. A verifier holds a transcript (the token ids of
+`certify(transcript, log, cards)` [impl: `msg_rt.certify(layout, transcript, log, keys)`, `keys.public()` for a third
+party]. A verifier holds a transcript (the token ids of
 one conversation), the agent's log, and the cards of the agent and its peers. For every page of the transcript (an
 ANS directly after an END, outside any copied page, up to the next DONE), it MUST check that:
 
 1. **[impl]** a `received` record exists, used for no other page, with `page_sha256` = hash(`page`) and
    quote(`page`) = the page in the transcript;
-2. **[impl, with the pair key; new: Ed25519]** that record's `env` verifies under the peer's card;
-3. **[new]** `page` = page(kind, `env`, the receiver's block, its vocab) recomputed ([§2.6](#26-pages)). This binds the
+2. **[impl]** that record's `env` verifies under the peer's key (Ed25519: public keys suffice);
+3. **[impl]** `page` = page(kind, `env`, the receiver's block, its vocab) recomputed ([§2.6](#26-pages)). This binds the
    page to what the peer signed. Without this check, a log holding any genuine signed reply and a made-up page
-   certifies.
-4. **[new]** a `sent` record, signed by the agent itself, has `id` = `env.reply_to`, and its `to`, `kind` and body
+   certifies (the repo's demo checks that it no longer does);
+4. **[impl]** a `sent` record, signed by the agent itself, has `id` = `env.reply_to`, and its `to`, `kind` and body
    are the message just before the ANS in the transcript (TO through the agent table of the log's `start` record);
-5. **[new]** the log's hash chain is intact, and, if the verifier holds an anchored chain head (published or signed
-   elsewhere), the records used lie before it.
+5. **[impl]** the log's hash chain is intact, and, if the verifier holds an anchored chain head (published or signed
+   elsewhere: `anchor=(seq, line hash)`), the chain reaches it. Without an anchor the chain shows only that the log is
+   internally consistent: whoever writes the log can rewrite all of it.
 
 The output is {pages, certified, failures: [page index, reason]}. **Accepting means:** every page in the transcript is
 the correctly quoted page of a reply that the named peer signed, to a message this agent signed with exactly the
 transcript's TO, KIND and BODY. **It does not mean:** that the reply is true, that the peer's model or runtime behaved,
 or that the transcript's other tokens were generated by any particular model. This is the narrow, checkable kind of
-statement of [tfs_proofs.md](tfs_proofs.md), applied to messages instead of file reads. The repo's demo: 1 page,
-1 certified; one word of the page changed, 0 certified.
+statement of [tfs_proofs.md](tfs_proofs.md), applied to messages instead of file reads. The repo's demo
+(build/tfs_msg2): 1 page, 1 certified by a verifier holding only public keys; one word of the page changed, 0; a
+fabricated page beside the genuine signed reply (its hash and the chain recomputed), 0; a log line removed, 0.
 
 ---
 
@@ -646,7 +674,7 @@ Replay is handled by ids, `exp` and persistent seen-sets ([§3.4](#34-replay-pro
 that answers a forged envelope with a signed `fail` reply (the legacy behaviour) produces a valid signed reply to an
 id an attacker chose. If the attacker knows an outstanding request id (a spool is world-readable to its writers), it
 can make that request fail. 0.1 forbids signing replies to envelopes that do not verify, and requires senders to accept
-only the first **verified** reply.
+only the first **verified** reply [impl].
 
 ### 7.5 Denial of service
 
@@ -688,13 +716,18 @@ MCP on the other. **Guarantees survive a bridge only on the TTL side**:
 |---|---|
 | the receiving TTL agent's quoting, allowlist, depth limit on its own conversations, budgets | yes: they are the receiver's own |
 | end-to-end signatures | no: the bridge signs, and the far side's identity is whatever A2A / MCP authentication established; certification stops at the bridge |
-| depth across the far side | no: A2A and MCP carry no depth. A bridge MUST give inbound asks depth = its configured `inbound_depth` (default D: the TTL agent may not message further). Outbound, it MUST refuse depth > its D |
+| depth across the far side | no: A2A and MCP carry no depth. A bridge MUST give inbound asks depth D, the receiving TTL agent's depth limit: the agent answering a bridged ask may not message further (its block forces DEEP). A bridge MAY be configured with a smaller `inbound_depth` only by the person running the receiving agent. Outbound, it MUST refuse depth > its D |
 | budgets across the far side | partly: the bridge maps the TTL budget to its own serving budget and the far side's own limits. The far side reports no `used`, so the bridge reports what it measured (calls = 1, tokens = the reply's length) |
 | the reply cannot act in a TTL receiver | yes: quoting is the receiver's |
 
 ### 8.1 A2A
 
 Mapping against A2A 1.0.0 (the [sources](#sources) give the exact text read).
+
+**Extension URIs.** This document uses `https://ternary.dev/ttl/0.1` (A2A binding and extension URIs) and
+`dev.ternary/ttl` (MCP's reverse-DNS extension key). **The domain `ternary.dev` is not owned by the project yet**: these
+are placeholders, and the URIs MUST be revisited (a domain the project controls, or another registered name) before any
+public release of this specification or of an implementation that sends them.
 
 **Cards.**
 
@@ -729,7 +762,7 @@ Mapping against A2A 1.0.0 (the [sources](#sources) give the exact text read).
 `internal`.
 
 **Inbound (A2A → TTL).** An A2A client's `SendMessage` to the bridge becomes a TTL ask from the bridge's agent id at
-`inbound_depth`, body = the text parts, with a budget from the bridge's config. The bridge answers with a `Message`
+depth D (no further hops, above), body = the text parts, with a budget from the bridge's config. The bridge answers with a `Message`
 (`role: ROLE_AGENT`, one text part: the reply's `text`), or, if the client asked for a task, a `Task` in
 `TASK_STATE_COMPLETED` with one `Artifact` (`artifactId` = the reply's `id`, one text part). A TTL FAIL becomes
 `TASK_STATE_FAILED` with the code in `status.message` metadata. `contextId` is the bridge's, and has no TTL meaning.
@@ -772,9 +805,11 @@ An implementation claims conformance for one or more roles:
 | **Verifier** | §6.2 checks 1 to 5 |
 | **Bridge** | §8 for the bridged protocol, `enforcement: "none"`, inbound depth |
 
-The legacy implementation in this repo (`tern-msg/1`) conforms to the Block role, and to the Runtime role's
-**legacy profile** (HMAC pair keys, integer agent ids, no `exp`, Python JSON canonicalization). It does not conform to
-0.1 core until the mismatches of §10 are resolved.
+The implementation in this repo conforms to the Block role (layouts 1 and 2), and to most of the Runtime and
+Verifier roles of 0.1 core: Ed25519 envelopes, JCS, `ts` / `exp`, the persistent replay window, no signed refusals of
+forged envelopes, structured fields, page derivation, the hash-chained log and certify checks 1 to 5. What it lacks is
+listed as "remaining" in §10.2 (key rotation, the HTTP and socket bindings, card limits enforced by senders, concurrency).
+Its spool binding conforms to §5.1. It no longer produces the legacy profile (`tern-msg/1`).
 
 ### 9.2 Test cases
 
@@ -783,13 +818,13 @@ descriptions, not implementations.
 
 | id | role | case | expected | today |
 |---|---|---|---|---|
-| L1 | block | layout: S = P + D + 19 distinct names, reserved = ANS .. EOT | exact ids per §2.1 | `test_layout` |
-| L2 | block | quote() on every class (block, other tool, specials, header, base) | Q for ≥ V0 and specials except header | `test_layout` |
+| L1 | block | layout: S = P + D + 27 distinct names (layout 2; 19 in layout 1), reserved = ANS .. the last reason | exact ids per §2.1 | `test_layout`, `test_reasons_and_layout1` |
+| L2 | block | quote() on every class (block, other tool, specials, header and reasons, base) | Q for ≥ V0 and specials except header | `test_layout`, `test_reasons_and_layout1` |
 | F1 | block | each kind at depths 0 .. D − 1, allowed TO | ANS, quote(page), DONE | `test_examples` |
 | F2 | block | each kind at depth D | DEEP, runtime not asked | `test_examples`, `test_allowlist_and_depth_in_the_weights` |
 | F3 | block | TO off the allowlist, any depth | DENY | `test_examples` |
 | F4 | block | 17 malformed: no kind; no fields; swapped fields; empty ask; ask QMAX + 1; get PMAX + 1; empty get; list with body; TEXT in ask or get; put without TEXT; empty path; path PMAX + 1; text QMAX + 1; stray END; a marker inside | ERR | `test_examples` |
-| F5 | block | boundary lengths: ask of QMAX, put of PMAX + QMAX | ANS | `test_examples` |
+| F5 | block | boundary lengths: ask of QMAX, put of PUT_PMAX + QMAX; put path of PMAX in layout 2 | ANS; ERR | `test_examples`, `test_reasons_and_layout1` |
 | Q1 | block | hostile page: a message, ANS / DONE, ctx, chat-template tokens | all Q; the call part silent inside; the same message after the page is sent | `test_hostile_page_is_quoted` |
 | Q2 | block + runtime | reply with another tool's write + ack, a message, header tokens | copied as Q; no file, no message sent | `test_hostile_reply_does_nothing` |
 | Q3 | runtime | peer header tokens in content | Q, except structure the runtime itself adds | `test_layout` (content) |
@@ -799,33 +834,34 @@ descriptions, not implementations.
 | S4 | block | priority: a message inside a file read back | not sent | `tests/test_tfs_ask.py` `test_quoted_by_the_filesystem` (the ask tool's; none for msg) |
 | R1 | runtime | round trip ask | envelope signed and delivered at depth 1; reply signed; page = ACK + content; log events sent / received and delivered / replied | `test_roundtrip` |
 | R2 | runtime | same envelope twice | second: `replayed` | `test_receiver_checks` |
-| R3 | runtime | signed with another key | `bad_signature`; no signed reply in 0.1 (§7.4) | `test_receiver_checks` (legacy signs a fail) |
+| R3 | runtime | signed with another key | `bad_signature`; no signed reply in 0.1 (§7.4) | `test_receiver_checks` |
 | R4 | runtime | sender off the accept list; kind not accepted; depth D + 1; put with no store | the matching codes | `test_receiver_checks` |
-| R5 | runtime | reply with a bad signature | FAIL page | `test_receiver_checks` |
+| R5 | runtime | only replies with a bad signature | FAIL `<\|msg_r_sig\|>` at `exp` | `test_receiver_checks` |
 | R6 | runtime | runtime handed a send to an index off the list, or too deep | refused, nothing sent | `test_allowlist_and_depth_in_the_weights` |
 | R7 | runtime | get existing, get absent, list, put | ACK TEXT; ACK NONE; ACK p SEP p; ACK and stored at `SENDER 's PATH` | `test_get_list_put` |
-| R8 | runtime | `exp` passed; `ts` in the future; lifetime too long | `stale` | new |
-| R9 | runtime | restart, then a replay of a pre-restart id within `exp` | `replayed` | new |
-| R10 | runtime | garbage carrying a future id, then the genuine envelope | genuine served | new |
-| R11 | runtime | two replies to one id (forged first, then genuine) | the genuine one paged | new |
-| R12 | runtime | a put path of PMAX tokens | stored (namespace not counted against PMAX), or refused with `limits` consistently with the card | new (today: refused, §10 M6) |
+| R7b | runtime | each failure code | FAIL and its reason token (§2.4) | `test_derive_page`, `test_budget_across_agents`, `test_receiver_checks`; the toy's `fail` questions |
+| R8 | runtime | `exp` passed; `ts` in the future; lifetime too long | `stale` | `test_receiver_checks` |
+| R9 | runtime | restart, then a replay of a pre-restart id within `exp` | `replayed` | `test_replay_after_restart` |
+| R10 | runtime | garbage carrying a future id, then the genuine envelope | genuine served | `test_receiver_checks` |
+| R11 | runtime | two replies to one id (forged first, then genuine) | the genuine one paged | `test_receiver_checks` |
+| R12 | runtime | a put path of PUT_PMAX tokens | stored at `SENDER PATH` | `test_get_list_put` |
 | B1 | runtime | budget of 1 call | the peer's envelope carries 0; the peer's messages FAIL; `used` charged | `test_budget_across_agents` |
 | B2 | runtime | receiver's serving budget 0 | FAIL whatever the envelope says | `test_budget_across_agents` |
 | B3 | runtime | tokens budget 3 | reply cut after 3 generated tokens, CUT | demo (`tfs.msg_eval demo`) |
-| B4 | runtime | peer over-reports `used` | charge ≤ remaining; logged | new |
+| B4 | runtime | peer over-reports `used` | charge ≤ the offer; logged | `test_budget_across_agents` |
 | D1 | runtime | 3-hop chain with D = 2 | no delivery at depth 3; DEEP at depth 2 | demo, eval table |
 | D2 | runtime | a cycle a → b → a | no deadlock (sender serves while waiting) | demo (scored runs) |
 | X1 | binding | spool, two processes | one file in each `done/`; reply paged | `test_spool_two_agents`, demo |
 | X2 | binding | HTTP: 202 then poll; `Prefer: wait`; unsigned request | 202 / 200 / 4xx unsigned | new |
 | X3 | binding | socket with raw public keys; a wrong key | connect; reject | new |
-| Y1 | runtime | different `vocab_id`s | text re-encoded; put, get-none and list survive via structured fields | new (legacy path written, not run) |
+| Y1 | runtime | different `vocab_id`s | text re-encoded; put, get-none and list survive via structured fields | `test_get_list_put[cross]` (one word-level tokenizer under two vocab ids; no real BPE pair) |
 | K1 | runtime | card with a rotated key; an envelope signed by a revoked `kid` | accepted; rejected | new |
-| K2 | runtime | card with a bad signature, expired, or lower `card_version` | not used, peer gets no slot | new |
-| C1 | verifier | honest transcript and log | all pages certified | `test_roundtrip` |
+| K2 | runtime | card with a bad signature, expired, or lower `card_version` | not used, peer gets no slot | `test_cards` (signature, expiry, pinning; not `card_version`) |
+| C1 | verifier | honest transcript and log | all pages certified (Ed25519: with public keys only) | `test_roundtrip` |
 | C2 | verifier | tampered envelope in the log | not certified | `test_roundtrip` |
-| C3 | verifier | genuine signed reply + a made-up page with its own correct hash | not certified (check 3) | new (legacy certifies it, §10 M1) |
-| C4 | verifier | page matched to a reply whose request had another body | not certified (check 4) | new |
-| C5 | verifier | a line removed from the log | chain broken | new |
+| C3 | verifier | genuine signed reply + a made-up page with its own correct hash | not certified (check 3) | `test_roundtrip`, demo |
+| C4 | verifier | page matched to a reply whose request had another body | not certified (check 4) | `test_roundtrip` |
+| C5 | verifier | a line removed from the log | chain broken | `test_roundtrip`, demo |
 | O1 | runtime | chat default: no spool / keys | empty allowlist, DENY, nothing sent | `test_chat_off_by_default` |
 
 ---
@@ -834,13 +870,25 @@ descriptions, not implementations.
 
 ### 10.1 Decisions for the user
 
-1. **Signature default.** Ed25519 everywhere (this draft), or keep the HMAC pair profile as the default on one machine
-   and make Ed25519 required only on network bindings?
-2. **Agent ids.** Self-certifying public keys (this draft), or names under a registry? Should index assignment be
-   standardized (sorted by `agent_id`), or stay the person's per-agent choice (this draft: stable because the model is
-   trained on name ↔ token)?
-3. **Can the model see why a message failed?** Add reason tokens (`<|msg_fail_budget|>`, `<|msg_fail_refused|>`,
-   `<|msg_fail_timeout|>`) to the header, at the cost of a new block layout?
+Resolved by the user (and implemented in the PR after #246):
+
+1. **Signature default: resolved, Ed25519 everywhere by default** (cards, envelopes, replies), so that certification
+   is third-party verifiable. The HMAC per-pair code stays as the optional `hmac-pair` profile (`create_keys(...,
+   profile="hmac-pair")`, `tfs.msg_rt keys --profile hmac-pair`, `tfs.msg_eval score --profile hmac-pair`); under it a
+   log certifies only to a holder of the pair keys.
+3. **Can the model see why a message failed: resolved, yes.** Block layout 2 appends eight reason tokens; a failed page
+   is `<|msg_fail|> REASON` ([§2.1](#21-the-block), [§2.4](#24-error-codes), [§2.6](#26-pages)). Layout 1 stays
+   loadable and grows in place (older ids unchanged, the older tokens' logits equal bit for bit). The toy model was
+   fine-tuned to say the reason ([tfs_msg.md](tfs_msg.md) "Why a message failed").
+8. **Inbound bridge depth: resolved, D** (no further hops) is normative ([§8](#8-bridges-a2a-and-mcp)).
+12. **Extension URIs: resolved, `ternary.dev`** (`https://ternary.dev/ttl/0.1`, `dev.ternary/ttl`), with the note that
+    the domain is not owned yet and the URIs must be revisited before any public release ([§8.1](#81-a2a)).
+
+Still open:
+
+2. **Agent ids.** Self-certifying public keys (this draft, and the repo now), or names under a registry? Should index
+   assignment be standardized (sorted by `agent_id`), or stay the person's per-agent choice (this draft: stable because
+   the model is trained on name ↔ token)?
 4. **The allowlist in the context.** Write the allowed agents into the conversation head (as the sender's token already
    is), so that the model can say "I can't reach X" instead of improvising (tfs_msg.md "Limits")?
 5. **Streaming pages.** Allow the copy to start before the page is complete (the block copies at decode speed, and the
@@ -849,34 +897,37 @@ descriptions, not implementations.
    permissions (this draft)?
 7. **Identity recovery.** A rotation statement signed by the old identity key, or re-pinning by a person only (this
    draft)?
-8. **Inbound bridge depth.** D (no further hops, this draft) or 1?
 9. **Put acceptance.** Should a put require a capability per path or prefix granted by the receiver's person, beyond
    the accept list?
 10. **Log privacy vs certification.** A standard redacted log format (hashes in place of bodies for unneeded events)?
 11. **Namespacing.** Is `SENDER 's PATH` (a token-level convention of the repo's filesystem) part of TTL, or the store's
-    business? This draft leaves the separator to the store, but requires namespacing by the authenticated sender.
-12. **Name of the A2A / MCP extension URIs.** This draft uses placeholder URIs (`https://ternary.dev/ttl/0.1`,
-    `dev.ternary/ttl`). The project needs a domain it controls.
+    business? This draft leaves the separator to the store, but requires namespacing by the authenticated sender, and
+    (layout 2) reserves NS path tokens for it in the block.
 
 ### 10.2 Mismatches between this spec and the repo's implementation
 
-Found while writing this document. The code was not changed. Each one is an issue to file or a decision to make.
+Found while writing this document (#246); the status is after the update that followed it.
 
-| | mismatch | where | effect |
+| | mismatch (as found) | where | status |
 |---|---|---|---|
-| M1 | `certify` does not recompute the page from the signed reply, and does not tie the reply to a sent message with the transcript's TO / KIND / BODY | `msg_rt.certify` | a log with any genuine signed reply plus a fabricated page (and its own correct hash) certifies a transcript that contains that page |
-| M2 | HMAC per pair: certification needs the pair key, and the receiver could forge the peer's reply | `Keyring` | certification is not third-party verifiable |
-| M3 | replay set in memory only; `time` never checked; no expiry | `Agent.seen`, `handle` | after a restart, old envelopes are served again |
-| M4 | `seen.add(id)` happens before the signature check result is acted on (ids of bad-signature envelopes are burned) | `Agent.handle` | anyone who learns a future id can block it (low risk: ids are random) |
-| M5 | a forged envelope gets a **signed** `fail` reply to the claimed sender, with `reply_to` = the forged id; `wait` takes the first answer whose `reply_to` matches, verifies it afterwards, and fails the message if it is bad | `Agent.handle`, `Agent.wait` / `send` | a spool writer who sees an outstanding id can make that message FAIL (reflection / first-reply DoS) |
-| M6 | the block accepts put paths of up to PMAX = 8 tokens, but the runtime refuses when the sender's name tokens plus the path exceed 8 | `Agent._serve` | a well-framed put the model was allowed to send fails at the receiver |
-| M7 | the byte-level fallback drops structure: a put's `<|msg_text|>` separator, a get's `<|msg_none|>` and a list's `<|msg_sep|>` are block ids, lost in `decode(skip_special_tokens=True)` and meaningless to a peer with another layout | `Agent._ids_of`, `_text`, `_serve` | across tokenizers, puts always fail, and get / list replies lose their structure |
-| M8 | `vocab_id` hashes the whole tokenizer vocabulary, tool tokens included | `vocab_id` | two agents with one base tokenizer but different tool sets fall back to text |
-| M9 | canonical JSON is Python's (`ensure_ascii`, float `time`), not RFC 8785 | `canon`, `env_hash` | other implementations cannot reproduce MACs or hashes of non-ASCII text or floats |
-| M10 | a page truncated to PAGEMAX does not end with `<|msg_cut|>` | `Agent.send` | the model cannot tell the page was truncated |
-| M11 | agent ids are integers shared across the group; the FROM token assumes the sender's index is the same in the receiver's table | `envelope`, `Layout.head` | each person cannot choose their own table |
-| M12 | replies to timed-out messages stay in `in/` forever | `Spool` | inbox growth (documented in tfs_msg.md) |
-| M13 | the sender charges the peer's reported `used` with no cap beyond what is left | `Agent.send` | a peer can drain the conversation's budget (local effect only) |
+| M1 | `certify` did not recompute the page from the signed reply, nor tie the reply to a sent message with the transcript's TO / KIND / BODY: a genuine signed reply plus a fabricated page certified | `msg_rt.certify` | **fixed**: checks 1 to 5 of §6.2 (`derive_page`, the `sent` record through the `start` record's agent table, the hash chain); the demo's fabricated page fails |
+| M2 | HMAC per pair: certification needed the pair key, and the receiver could forge the peer's reply | `Keyring` | **moot under Ed25519** (the default: certify with public keys only). The `hmac-pair` profile keeps the limitation by construction, and §3.3 says so |
+| M3 | replay set in memory only; `time` never checked; no expiry | `Agent.seen`, `handle` | **fixed**: `ts` / `exp` (integer ms), skew 60 s, maximum lifetime 120 s; a persistent seen-set (`SeenSet`, a JSONL file next to the log) kept until `exp` + skew |
+| M4 | ids of bad-signature envelopes were recorded as seen | `Agent.handle` | **fixed**: an id is recorded only after the signature verifies and the envelope is fresh and addressed here |
+| M5 | a forged envelope got a signed `fail` reply; `wait` took the first reply by `reply_to` and failed on a bad one | `Agent.handle`, `Agent.wait` / `send` | **fixed**: no reply at all to an envelope that does not verify (logged `rejected`); the sender takes the first verified reply and logs and ignores the others; only bad replies until `exp` is `bad_reply` |
+| M6 | the block let put paths of PMAX = 8 tokens out, the runtime refused name + path > 8 | `Agent._serve` | **fixed** in layout 2: the block's put path limit is PUT_PMAX = PMAX − NS = 7. **Remaining:** agent names longer than NS = 1 token still get `limits` at the receiver (a sender cannot know the receiver's namespace length without the card's limits, which senders do not read yet) |
+| M7 | the byte-level fallback dropped structure (put's separator, get's NONE, list's SEP were block ids) | `Agent._ids_of`, `_text`, `_serve` | **fixed**: `path` / `put_text` / `path_text`, `found`, `items` / `items_text`; the receiver rebuilds NONE and SEP; every header id inside reply content is quoted. Exercised with one tokenizer under two vocab ids, not with a real pair of tokenizers |
+| M8 | `vocab_id` hashed the whole vocabulary, tool tokens included | `vocab_id` | **fixed**: the base vocabulary only (ids < V0), JCS, 16 bytes |
+| M9 | canonical JSON was Python's | `canon`, `env_hash` | **fixed**: RFC 8785 for the integer-only JSON the protocol uses (`msg.canonical`; floats are rejected, not serialized); signing input with the `TTL-0.1 envelope` prefix. Checked against RFC 8785's key-ordering example, not against an independent JCS implementation |
+| M10 | a page truncated to PAGEMAX did not end with `<\|msg_cut\|>` | `Agent.send` | **fixed** in `derive_page` |
+| M11 | agent ids were integers shared by the group; FROM assumed the sender's index was the same in the receiver's table | `envelope`, `Layout.head` | **fixed**: ids are `ed25519:<public key>` (or `pair:J`); each agent has its own table (`table=`, default the keyring's) and omits FROM for a sender with no index. **Remaining:** the toy's tables are all the same (the SFT ties names to tokens), and there is no configuration format for a person's table beyond the keyring |
+| M12 | replies to timed-out messages stayed in `in/` | `Spool` | **fixed**: a reply to a request no longer awaited is taken (moved to `done/`) and logged `expired` |
+| M13 | the sender charged the peer's `used` with no cap | `Agent.send` | **fixed**: charged at most what the envelope offered, the claim logged (`used_claimed`, `overreport`). **Remaining by design:** a peer can still claim up to the offer |
+
+Also remaining (not mismatches, new parts of this draft the repo does not have): key rotation and revocation in cards
+(K1), `card_version` ordering, senders reading a peer's card limits, the HTTP and socket bindings (X2, X3), `conv` /
+`pos` in the log, `rate_limited`, concurrent outstanding messages per agent, and log anchoring beyond the `anchor`
+argument.
 
 ---
 
