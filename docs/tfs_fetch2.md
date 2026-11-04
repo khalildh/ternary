@@ -283,28 +283,58 @@ The model is v1's tuned toy (`build/tfs_fetch/tuned/step_00171`: d128 L4, the wo
 v1's fetch). It already writes `<|fetch|> https://wx.test/CITY <|fetch_end|>` for weather questions; it has to learn
 to read v2's block. `tfs/fetch2_sft.py` makes one-turn sessions: the question, the call, the block forced by the spec
 on the bytes the local server would send, and "the web says ..." (or "i could not get the weather in CITY ." when the
-response fails). The server's responses: Content-Length (70%), chunked in two chunks split at a space (12%), a 302 to
-`/w/CITY` first (8%, two request blocks), or a 404 (10%). One weather fetch is ~200 forced tokens (88 of request, ~40
-of head, ~35 of body, ...), within the model's 256-token training window.
+response fails). The server's responses: Content-Length (55%), chunked in two chunks split at a space (12%), a 302 to
+`/w/CITY` first (8%, two request blocks), or a 404 (25%). One weather fetch is ~165 forced tokens (88 of request, ~40
+of head, ~35 of body; 183 positions with the call), within the model's 256-token training window.
 
 ```sh
 uv run python -m tfs.merge build/tfs_fetch/tuned/step_00171 build/tfs_fetch2/merged/step_00171 --tools fetch2 \
     --fetch-allow https://wx.test --check 3                   # V 449 -> 511, old tokens' logits bit for bit
 uv run python -m tfs.fetch2_sft data --tokenizer build/tfs_fetch2/merged/tokenizer.json \
-    --step build/tfs_fetch2/merged/step_00171 --out build/tfs_fetch2/sft_data --sessions 5000 --valid 200
+    --step build/tfs_fetch2/merged/step_00171 --out build/tfs_fetch2/sft_data --sessions 6000 --valid 200
 # fs_data: build/tfs_fetch/fs_data with the merged tokenizer.json (the ids are unchanged)
 TERN_DEVICE=cpu taskset -c 2,3 build/bin/hybrid_int_train train build/tfs_fetch2/tuned eval_tokens=8192 \
     sources=build/tfs_fetch2/sft_data:0.8,build/tfs_fetch2/fs_data:0.2 data=build/tfs_fetch2/sft_data \
-    from=build/tfs_fetch2/merged/step_00171 tokens=600000
+    from=build/tfs_fetch2/merged/step_00171 tokens=900000
 # copy tools.json, tfs/, fetch/, fetch2/ into the tuned step (tfs.tools.copy_tools)
-uv run python -m tfs.fetch2_sft score build/tfs_fetch2/tuned/step_00147 --n 150
+uv run python -m tfs.fetch2_sft score build/tfs_fetch2/tuned/step_00220 --n 150
 ```
 
-The fine-tune: 600k tokens (5,000 sessions are 944k tokens, 146k of them trained), 147 steps, 5.6 minutes on 2 CPU
-cores, masked val loss 0.25 (step 15) → 0.036. Before it, the merged model writes the call (3 / 3 right), the net
-speaks HTTP through the pipe, and the model then answers from nothing ("i know foggy ."): answer 0 / 2.
+Before the fine-tune, the merged model writes the call (3 / 3), the net speaks HTTP through the pipe, and the model
+then answers from nothing ("i know foggy ."): answer 0 / 2 (a 4-session smoke run). Two fine-tunes, both from the
+merged step, 80% this data and 20% the filesystem's SFT data:
 
-TOY_RESULTS
+- **A**: 404s at 10%, 5,000 sessions (944k tokens, 146k trained), 600k tokens: 147 steps, 5.6 minutes on 2 CPU cores,
+  masked val loss 0.25 (step 15) → 0.036;
+- **B** (the one kept, `build/tfs_fetch2/tuned/step_00220`): 404s at 25%, 6,000 sessions (1.12M tokens, 175k
+  trained), 900k tokens: 220 steps, 7.7 minutes, masked val loss 0.18 (step 22) → 0.044.
+
+Then 150 held-out one-turn sessions each, greedy, through the whole runtime: the tool's net built for
+`https://wx.test`, `Pipe` (TLS replaced by the tests' plain-TCP mapping of `wx.test:443` to the local socket server),
+`parse_block`, the paging; the server answering with the same bytes as in the data:
+
+| | A | B |
+|---|---|---|
+| call right (v1's call, unchanged) | 100% (122 / 122) | 100% (122 / 122) |
+| answer right (the restatement, on the fetches that worked) | 96.3% (103 / 107) | 96.9% (94 / 97) |
+| whole reply right | 88.0% (132 / 150) | 82.7% (124 / 150) |
+| ... Content-Length / chunked / redirect / 404 | 93/93, 8/8, 2/6, 1/15 | 76/76, 13/13, 5/8, 2/25 |
+| forced tokens = the spec's | 100% (20,418) | 100% (20,618) |
+| positions where no tool fires, logits = the base's (reserved tokens B · nb below) | 100% (5,746) | 100% (5,744) |
+| sessions whose requests at the server = the spec's request bytes | 150 / 150 (128 requests) | 150 / 150 (130 requests) |
+
+The net never forced a wrong token, and every byte the server received was the net's. The misses are the model's:
+
+- **404s**: the net forces `<|fetch_fail|>` right after the head, ~140 tokens after the question, and the model has to
+  say which city failed; it names a frequent one ("i could not get the weather in rome .") in 23 of 25. In v1 the
+  failed block was three tokens long and the city close by. The city is in the context three times (the question,
+  the call, the request's path in TEXT bytes), but this toy, in 8 minutes, did not learn to fetch it from that far.
+- **Redirects**: two request blocks make the transcript ~370 tokens, past the 256-token windows the model was trained
+  on; 5 of 8 right in B.
+- Everything with a single response that worked (Content-Length and chunked: 89 / 89 in B) was right.
+
+The filesystem still works in B (`tfs.evaluate`, 30 held-out sessions, 108 turns): call 100%, reply 99.1%, recall
+100% (50 / 50), forced 100% (347), state decoded from the net 30 / 30 — v1's numbers.
 
 ## Limits and next steps
 
@@ -316,8 +346,10 @@ TOY_RESULTS
   per response; the model's own window is the binding limit). A real page is mostly markup: v2 is for small,
   text-like responses (APIs returning text, plain pages), or needs a bigger context.
 - DNS is still the runtime's (above). TLS is the runtime's on purpose.
-- Like every tool here, the net runs in numpy beside the reference decoder (about 12 s per one-turn session for the
-  toy, the 13k-wire net included), not in the compiled decoder.
+- Like every tool here, the net runs in numpy beside the reference decoder, not in the compiled decoder: 29.5 ms per
+  step for the toy's net in the incremental decoder (one core), 0.28 s for the teacher-forced forward of a
+  183-position fetch; about 12 s per one-turn session with the hybrid and the other nets.
 - Not verified here: the test file (`tests/test_tfs_fetch2.py`) was written but not run (testing is deferred to the
-  user's Mac); the net builder was not compiled with ternc; no fetch went to the real internet (the container's proxy
-  blocks most hosts, and every exchange above is with a local server).
+  user's Mac); the net builder was not compiled with ternc (its bootstrap fails in this container), so the compiled
+  export being byte-identical to the interpreter's (true for v1) is unchecked; no fetch went to the real internet (the
+  container's proxy blocks most hosts, and every exchange above is with a local server).
