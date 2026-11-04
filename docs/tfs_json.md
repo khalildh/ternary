@@ -120,4 +120,63 @@ without a masking tool has no `Mk` and the decoder's `d.masks` is empty, and old
 
 ## A toy run
 
-RESULTS
+The toy filesystem model (`build/tfs_toy3/tuned/step_01465`: d128 L4, a 256-token word-level tokenizer, the
+139-token filesystem) gets the mask (`tfs.merge --tools json`: V 395 → 421, the old tokens' logits bit for bit on 3
+windows) and a short SFT on facts → JSON (`tfs/json_sft.py`): `list sam color red blue and kim pet nothing .` →
+`{"sam": {"color": ["red", "blue"]}, "kim": {"pet": null}}`, 1-3 pairs, 1-2 people, 1-3 list items, 20% small talk.
+600k tokens on 2 contended CPU cores (147 steps, 14 min, masked val loss 0.235). No filesystem data was mixed in, so
+the filesystem calls of the old SFT are not kept up (not measured).
+
+```sh
+uv run python -m tfs.merge build/tfs_toy3/tuned/step_01465 build/json_mask/merged/step_01465 --tools json --check 3
+uv run python -m tfs.json_sft data --tokenizer build/json_mask/merged/tokenizer.json \
+    --step build/json_mask/merged/step_01465 --out build/json_mask/sft_data --sessions 12000
+TERN_THREADS=2 TERN_DEVICE=cpu build/bin/hybrid_int_train train build/json_mask/tuned eval_tokens=8192 \
+    data=build/json_mask/sft_data from=build/json_mask/merged/step_01465 tokens=600000
+# copy tools.json, tfs/, json/ into the tuned step (tools.copy_tools)
+uv run python -m tfs.json_sft score build/json_mask/tuned/step_00147 --n 200 [--temp 1.0] [--ood]
+```
+
+Each prompt is answered twice from the same sampling seed: with the mask (the merged model's logits) and without it
+(the same model, the JSON tokens lifted out of the reserved mask, nothing denied). *valid* = the region is closed
+within 96 tokens and the grammar (with the depth tags) accepts it; *JSON text* = the rendered text parses with
+`json.loads`; *content* = the parsed value is the facts. OOD prompts: 3-5 pairs, 3 people, up to 4 list items.
+
+| run | valid with / without | JSON text with / without | content with / without |
+|---|---|---|---|
+| greedy, 200 prompts | 100% / 100% | 100% / 100% | 58.5% / 58.5% |
+| T = 1, 200 prompts | **100% / 95.0%** | 100% / 95.0% | 33.0% / 32.0% |
+| OOD greedy, 100 prompts | **100% / 99%** | 100% / 99% | 9% / 9% |
+| OOD T = 1, 100 prompts | **100% / 80%** | 100% / 82% | 4% / 4% |
+| T = 1.5, 100 prompts | **98% / 53%** (every region opened is valid; 2 replies opened none) | 98% / 53% | 15% / 11% |
+| step 45 (184k tokens), greedy, 60 prompts | **100% / 91.7%** | 100% / 91.7% | 16.7% / 16.7% |
+
+- **The mask never changed a greedy answer the model got right on its own**: where the unmasked greedy reply was
+  valid, the masked one is the same token for token (200 / 200, 99 / 99), as it must be (the allowed tokens' logits
+  are the base's, so the argmax is unchanged whenever it was allowed). Sampled, the two runs share the seed but not
+  the distribution (the denied tokens' mass is gone), so they can diverge after any denied token had some mass
+  (188 / 190, 72 / 80 and 42 / 53 identical). At step 45, 55 / 55 greedy.
+- **Every logit check held**: at every position where the mask was active (4,512 greedy, 4,870 at T = 1, 2,496 at
+  T = 1.5, 3,478 and 4,018 OOD, 1,384 at step 45) the allowed tokens' logits were the base decoder's, bit for bit.
+- **Content is the model's**: the mask doesn't make it better or worse (58.5% both ways greedy; 33% / 32% at T = 1).
+  The errors are miscopied or invented values, keys and people, which a grammar can't catch. Out of distribution the
+  toy model mostly drops or repeats facts (9%).
+- **Early in the fine-tune** (step 15 of 147, 61k tokens, greedy, 100 prompts) neither run closes a region within 96
+  tokens: unmasked the model writes structural garbage (`: {` after a value, stray `]`), masked it writes a valid
+  prefix that loops (`{"pet": "lake", "pet": "lake", ...`). The mask guarantees every prefix is valid, not that the
+  value ends: see below.
+
+## Limits
+
+- **Termination is not guaranteed.** The grammar has no length bound, so a model can keep a valid region open forever
+  (the early checkpoint does). A bound on the number of items or words would need counting again, so it would go
+  into the tokens the same way (an item index in the comma's tag) or into a forced close after a budget.
+- Depth at most D (4), and four bracket tokens per level. Strings are base-vocabulary words; no numbers (the toy
+  tokenizer has no digits; the calculator's digit tokens or a real tokenizer's would slot in as a NUMBER class), no
+  escapes, duplicate keys allowed (JSON allows them; a no-duplicates rule needs a set per object).
+- The grammar is built by hand. A general compiler from a grammar (a regular language: a DFA's
+  state is one latest-read; a bounded-depth CFG: the tag trick above) to a mask net is the next step, as is a board
+  game's legal moves (a position is the latest move per square: an index head per square).
+- With a real tokenizer, BPE tokens mix punctuation and letters (`"},`): the JSON text would have to be spelled in the
+  block's tokens, as here, or the word class split further. Not tried: no trained checkpoint with a real tokenizer in
+  this container.
