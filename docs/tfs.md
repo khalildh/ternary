@@ -153,7 +153,16 @@ listing names one file per item, and a deleted file, whose live bit is 0, is nev
   the spec's token or is silent (code and fire exactly 0). That includes 194 creations, 314 overwrites, 231 data
   responses with 2,351 copied text tokens, 452 list items, 148 not-found answers and 345 errors.
 - 34 files: the 33rd and 34th writes give `<|fs_err|>`, and the listing shows all 32.
-- Mounted files (below): stubs in the context, text paged into the copy head.
+- Deletes (`test_delete_examples`, `test_fuzz_deletes`, `test_fuzz_cap`, `test_full_with_deletes`, and a larger run
+  of the same generators): 40 sessions with a quarter of the calls deletes, 14,255 positions and 2,842 forced tokens,
+  among them 114 deletes, 52 re-creates of deleted files (`<|fs_ok_k|>`), 229 not-found answers and 431 listed items
+  with deleted files skipped. Then 6 runs of 150 calls on 40 paths, 8,990 positions, where the 32 indices fill up: 100
+  deletes, 39 re-creates and 21 writes of new paths refused at the cap although files had been deleted. The net
+  matches the spec at every position, and every read is exact.
+- Mounted files (below): stubs in the context, text paged into the copy head. A deleted mounted file is never paged
+  in, and a re-created one reads its new text from the context (`test_mount_delete`).
+- Images saved from the net's state leave deleted files out, and mounted again they list and read the same
+  (`test_save_after_delete`).
 - The incremental decoder (KV caches per head) equals the teacher-forced forward, wire for wire.
 - The compiled program (ternc on x86-64) exports byte-identical files to the interpreter's.
 
