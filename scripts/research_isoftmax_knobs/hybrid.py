@@ -20,7 +20,13 @@ Task: multi-query associative recall as next-token prediction: P (key, value) pa
 only the queried values are targets (the rest IGNORE). Trained at T = 64, evaluated at T = 64, 128, 256 (RoPE past
 its training window, as the decoders would run it). Accuracy: argmax of the logits at the queried positions.
 
+Corpus mode (--corpus DIR): next-token loss on TinyStories (its validation file, 22 MB: 90% trains a 512-token BPE
+and the model, the last 10% is held out), windows of T = 64 sampled at random; evaluated as the mean held-out loss
+(nats per token) over windows of 64, 128, 256, and over the positions past 64 alone.
+
 usage: python scripts/research_isoftmax_knobs/hybrid.py --variants base,temp --seeds 3 --steps 3000 [--out f.jsonl]
+       python scripts/research_isoftmax_knobs/hybrid.py prep TinyStoriesV2-GPT4-valid.txt DIR   (the corpus files)
+       python scripts/research_isoftmax_knobs/hybrid.py --corpus DIR --variants ...
 """
 import argparse
 import copy
@@ -188,6 +194,52 @@ def evaluate(tr, T, B, n_batches, seed):
     return out
 
 
+def prep(txt, out, vocab=512):
+    """DIR/tokenizer.json, DIR/train.npy, DIR/val.npy (uint16) from the TinyStories text: documents split on
+    <|endoftext|>, the last 10% held out."""
+    from phase0.data import bpe_tokenizer
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    docs = [d.strip() for d in Path(txt).read_text(encoding="utf-8").split("<|endoftext|>") if d.strip()]
+    cut = int(len(docs) * 0.9)
+    tok = bpe_tokenizer(iter(docs[:cut]), vocab, out / "tokenizer.json")
+    for name, part in (("train", docs[:cut]), ("val", docs[cut:])):
+        ids = []
+        for enc in tok.encode_batch(part):
+            ids += [0] + enc.ids
+        np.save(out / f"{name}.npy", np.asarray(ids, np.uint16))
+        print(name, len(part), "docs", len(ids), "tokens")
+
+
+def lm_batch(rng, toks, B, T):
+    st = rng.integers(0, len(toks) - T - 1, B)
+    w = np.stack([toks[s:s + T + 1] for s in st]).astype(I64)
+    return w[:, :T], w[:, 1:]
+
+
+def evaluate_lm(tr, toks, T, B, n_batches, seed, T0):
+    cfg = IH.Cfg(tr.cfg.V, tr.cfg.D, tr.cfg.NL, tr.cfg.H, tr.cfg.F, tr.cfg.KVQ, B, T)
+    gains = {l: st.P.reshape(-1) for l, st in tr.gs.items()} if tr.learn else None
+    out = {}
+    for length in (False, True):
+        if length and T <= T0:
+            out["len"] = out["plain"]
+            continue
+        ev = KTrainer(cfg, tr.params(), v=tr.v, T0=tr.T0, cut=tr.cut, length=length, gains=gains)
+        r = np.random.default_rng(seed)
+        tot = far = nf = n = 0
+        for _ in range(n_batches):
+            tok, tgt = lm_batch(r, toks, B, T)
+            lv = ev.forward(tok.reshape(-1), tgt.reshape(-1))["loss"].reshape(B, T)
+            tot += int(lv.sum())
+            n += lv.size
+            if T > T0:
+                far += int(lv[:, T0:].sum())
+                nf += lv[:, T0:].size
+        out["len" if length else "plain"] = dict(loss=tot / n / 65536, far=(far / nf / 65536) if nf else None)
+    return out
+
+
 def float_params(cfg, rng):
     """Random float parameters in the float trainer's flat layout (as tests/test_grow.py)."""
     V, D, NL, H, F = cfg[:5]
@@ -201,6 +253,8 @@ def float_params(cfg, rng):
 
 
 def run(v, seed, a):
+    if a.corpus:
+        return run_lm(v, seed, a)
     cut = float(v.split("=")[1]) if v.startswith("cut=") else 0.0
     kind = "base" if cut else v
     shape = [VOCAB, a.dim, a.layers, a.heads, a.ffn, 1, a.batch, a.T]
@@ -223,7 +277,35 @@ def run(v, seed, a):
     return row
 
 
+def run_lm(v, seed, a):
+    cut = float(v.split("=")[1]) if v.startswith("cut=") else 0.0
+    kind = "base" if cut else v
+    train_t = np.load(Path(a.corpus) / "train.npy")
+    val_t = np.load(Path(a.corpus) / "val.npy")
+    V = int(max(train_t.max(), val_t.max())) + 1
+    shape = [V, a.dim, a.layers, a.heads, a.ffn, 1, a.batch, a.T]
+    cfg = IH.Cfg(*shape)
+    rng = np.random.default_rng(seed)
+    tr = KTrainer(cfg, IH.from_float(cfg, float_params(shape, rng)), v=kind, T0=a.T, cut=cut, seed=seed,
+                  steps=a.steps, warmup=a.steps // 20, lr=a.lr)
+    data = np.random.default_rng(1000 + seed)
+    t0 = time.time()
+    curve = []
+    for s in range(1, a.steps + 1):
+        tok, tgt = lm_batch(data, train_t, a.batch, a.T)
+        info = tr.step(tok.reshape(-1), tgt.reshape(-1))
+        if s % max(1, a.steps // 10) == 0:
+            curve.append(round(info["loss"] / max(info["n"], 1) / 65536, 4))
+    res = {T: evaluate_lm(tr, val_t, T, max(1, 512 // T), a.eval_batches, 50_000, a.T) for T in a.lengths}
+    row = dict(variant=v, seed=seed, task="lm", curve=curve, eval=res, secs=round(time.time() - t0, 1))
+    if tr.learn:
+        row["g"] = [[round(int(x) / 65536, 3) for x in tr.gs[l].P.reshape(-1)] for l in range(cfg.NL)]
+    return row
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "prep":
+        return prep(sys.argv[2], sys.argv[3])
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--variants", default="base,temp,ssmax,logn,cut=3,cut=6")
     ap.add_argument("--seeds", type=int, default=3)
@@ -238,6 +320,7 @@ def main():
     ap.add_argument("--T", type=int, default=64)
     ap.add_argument("--lengths", default="64,128,256")
     ap.add_argument("--eval-batches", type=int, default=25)
+    ap.add_argument("--corpus", default="", help="a prep'd TinyStories dir: next-token loss instead of recall")
     ap.add_argument("--out", default="")
     a = ap.parse_args()
     a.lengths = [int(x) for x in a.lengths.split(",")]
