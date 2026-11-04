@@ -16,7 +16,7 @@
 #
 #     uv run python -m tern examples/wire/dns_net.tern LO FETCH_LO V ALLOW [OUT_DIR]
 #
-# LO: the first of the S = 317 DNS ids (256 byte tokens, 11 markers, 50 states); FETCH_LO: v1's block; V: the merged
+# LO: the first of the S = 337 DNS ids (256 byte tokens, 13 markers, 68 states); FETCH_LO: v1's block; V: the merged
 # vocabulary; ALLOW: comma-separated origins or "-" (their hosts must be names).
 #
 # Silence (proved below when the file loads): every case bit is an AND over 0/1 bits with a phase bit among its
@@ -25,20 +25,20 @@
 import wire
 import toolnet
 from wire import w_lin, w_reglu
-from toolnet import tok_feat, pos_feat, latest, abs_head, kr, eqb, geb, leb, andb, gate_by
+from toolnet import tok_feat, pos_feat, latest, abs_head, kr, eqb, geb, leb, andb, gate_by, onehot
 
-let S = 317
+let S = 337
 let NBYTE = 256
 let UMAX = 64
 let OMAX = 48
 let VB = 16384
 let W0 = -16                     # the tape's window: offsets W0 .. W1
 let W1 = 0
-let RMAX = 16
+let RMAX = 32
 let CMAX = 4
 let HOPS = 4
 let CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-_~/:?=&%"
-let MARKS = ["q4", "q6", "send", "ip4", "ip6", "go", "nx", "priv", "bad", "none", "tc"]
+let MARKS = ["q4", "q6", "send", "ip4", "ip6", "go", "nx", "priv", "bad", "none", "tc", "t4", "t6"]
 
 fn states() -> list[str] {
     let out = ["hdr", "hend", "ql", "qc", "qz", "qt", "nl0", "nl", "nc", "nz0", "nz", "np0", "np", "nq",
@@ -46,7 +46,7 @@ fn states() -> list[str] {
     for k in 1..RMAX + 1 { push(out, format("rr{}", k)) }
     for n in ["f", "ra", "r6"] { push(out, n) }
     for k in 1..CMAX + 1 { push(out, format("rc{}", k)) }
-    for n in ["rx", "a", "ap", "aq", "av", "x"] { push(out, n) }
+    for n in ["rx", "a", "ap", "aq", "av", "x", "ru", "au"] { push(out, n) }
     return out
 }
 
@@ -67,7 +67,7 @@ fn wnames() -> list[str] {
 fn flags() -> list[str] {
     let out = ["F_FETCH", "F_END", "ISUC", "UCI", "UCB", "XB", "MARK", "MK", "F_GO", "F_SEND", "F_Q", "Q6", "ST",
         "ISST", "LK", "PK", "NST", "CEND", "RR", "RRI", "RC", "RCI", "RD", "RD6", "RDA", "F_AP", "F_AV", "F_HEND",
-        "F_QZ", "TAPE"]
+        "F_QZ", "TAPE", "NT", "ZK", "OB", "TCPQ"]
     for n in wnames() { push(out, n) }
     return out
 }
@@ -110,6 +110,55 @@ fn notb(c: wire.Circuit, a: int) -> int { return w_lin(c, [(a, -1)], 1) }
 fn inr(c: wire.Circuit, x: int, lo: int, hi: int) -> int { return andb(c, [geb(c, x, lo), leb(c, x, hi)], []) }
 fn plus(c: wire.Circuit, a: int, k: int) -> int { return w_lin(c, [(a, 1)], k) }
 fn diff(c: wire.Circuit, a: int, b: int) -> int { return w_lin(c, [(a, 1), (b, -1)], 0) }
+
+# a name byte as DNS compares it: x + 32 for an ASCII upper-case letter
+fn fold(c: wire.Circuit, x: int) -> int { return w_lin(c, [(x, 1), (inr(c, x, 65, 90), 32)], 0) }
+
+# the one-hot base-64 digits of 0 <= x < 4096 (128 bits; all 0 for x outside)
+fn hot64(c: wire.Circuit, x: int) -> list[int] {
+    let hs: list[(int, int)] = []
+    for m in 1..64 { push(hs, (geb(c, x, 64 * m), 1)) }
+    let hi = w_lin(c, hs, 0)
+    let lo = w_lin(c, [(x, 1), (hi, -64)], 0)
+    return concat(onehot(c, hi, 64), onehot(c, lo, 64))
+}
+
+# The latest position whose key one-hot (khot, two digits) equals the query's (qhot) and whose `kflag` is 1: WM per
+# digit equal and for the flag (2 WM + WM beats every other key by >= WM > the recency range), recency RG, BOS last.
+let WM = 68719476736              # 2^36
+fn match_head(g: toolnet.G, nm: str, qhot: list[int], khot: list[int], kflag: int, v: list[int]) -> list[int] {
+    let q: list[list[(int, int)]] = []
+    let k: list[list[(int, int)]] = []
+    for j in 0..len(qhot) {
+        push(q, [(qhot[j], WM)])
+        push(k, [(khot[j], 1)])
+    }
+    push(q, [(toolnet.one(), WM)])
+    push(k, [(kflag, 1)])
+    push(q, [(toolnet.one(), toolnet.RG)])
+    push(k, [(pos_feat(g, "pos"), 1)])
+    push(q, [(toolnet.one(), toolnet.MBOS)])
+    push(k, [(pos_feat(g, "bos"), 1)])
+    return toolnet.head(g, nm, q, k, v, [])
+}
+
+fn lt_w(c: wire.Circuit, a: int, b: int) -> int { return gt_w(c, b, a) }
+
+# the offset of byte j of a name with runs starting at st[k] and ending (as indices) before cum[k]
+fn map_pos(c: wire.Circuit, st: list[int], cum: list[int], j: int) -> int {
+    let ts: list[(int, int)] = []
+    for k in 0..len(st) {
+        let inr_k = lt_w(c, j, cum[k])
+        let rel = w_lin(c, [(st[k], 1), (j, 1)], 0)
+        if k > 0 {
+            inr_k = andb(c, [ge_w(c, j, cum[k - 1]), inr_k], [])
+            rel = w_lin(c, [(st[k], 1), (j, 1), (cum[k - 1], -1)], 0)
+        }
+        push(ts, (gate_by(c, rel, andb(c, [inr_k, geb(c, j, 0)], [])), 1))
+    }
+    return w_lin(c, ts, 0)
+}
+
 
 # base-32 digits of 0 <= x < 32768 and the sum of their squares (terms); fetch_net.tern's
 fn digits(c: wire.Circuit, x: int) -> (int, int, int, list[(int, int)]) {
@@ -241,9 +290,10 @@ fn build(lo: int, flo: int, V: int, allow: list[str]) -> toolnet.Built {
     let mk = lm[0]
     let mpos = lm[1]
     let d = latest(g, "last_send", cur_send, [pos])[0]
-    let lq = latest(g, "last_q", tok_feat(g, "F_Q"), [pos, tok_feat(g, "Q6")])
+    let lq = latest(g, "last_q", tok_feat(g, "F_Q"), [pos, tok_feat(g, "Q6"), tok_feat(g, "TCPQ")])
     let q0 = lq[0]
     let isq6 = lq[1]
+    let istcp = lq[2]
     let (pa, pb, pc, pss) = toolnet.off_digits(g, -1)
     let pgo = abs_head(g, "prev_go", pa, pb, pc, [(pss, 1)], [tok_feat(g, "F_GO")])[0]
     let anyf = latest(g, "last_fetch", tok_feat(g, "F_FETCH"), [pos])[0]
@@ -266,14 +316,19 @@ fn build(lo: int, flo: int, V: int, allow: list[str]) -> toolnet.Built {
     }
 
     # phases (exact: the latest-marker head reads a token feature)
-    let ph_q = w_lin(c, [(eqm(x, mk, 1), 1), (eqm(x, mk, 2), 1)], 0)
+    let ph_q = w_lin(c, [(eqm(x, mk, 1), 1), (eqm(x, mk, 2), 1), (eqm(x, mk, 12), 1), (eqm(x, mk, 13), 1)], 0)
     let ph_ans = eqm(x, mk, 3)
     let ph_ip = w_lin(c, [(eqm(x, mk, 4), 1), (eqm(x, mk, 5), 1)], 0)
     let is_ip6 = eqm(x, mk, 5)
     let ph_go = eqm(x, mk, 6)
+    # a reason ends the fetch (<|fetch_fail|> next), but <|d_tc|> after a UDP answer: the same query over TCP next
+    let at_mark = eqm(x, diff(c, pos, mpos), 0)
     let reason: list[(int, int)] = []
-    for k in 7..12 { push(reason, (eqm(x, mk, k), 1)) }
-    let cur_reason = andb(c, [w_lin(c, reason, 0), eqm(x, diff(c, pos, mpos), 0)], [])
+    for k in 7..11 { push(reason, (eqm(x, mk, k), 1)) }
+    let is_tc = eqm(x, mk, 11)
+    push(reason, (andb(c, [is_tc, istcp], []), 1))
+    let cur_reason = andb(c, [w_lin(c, reason, 0), at_mark], [])
+    let cur_retry = andb(c, [is_tc, at_mark], [istcp])
 
     # ---- the call: its length, its checks, the allowlist (fetch v2's verdict), its host
     let own = gt_w(c, anyf, us)                         # the latest <|fetch|> is this net's copy
@@ -381,35 +436,82 @@ fn build(lo: int, flo: int, V: int, allow: list[str]) -> toolnet.Built {
     let lap = latest(g, "last_ap", tok_feat(g, "F_AP"), apv)
     let lav = latest(g, "last_av", tok_feat(g, "F_AV"), [pos])[0]
     let lhe = latest(g, "last_hend", tok_feat(g, "F_HEND"), [pos, W(win, -5)])
-    let isp0 = andb(c, [tok_feat(g, "NST"), tok_feat(g, "PK")], [])
-    let lns = latest(g, "last_nst", tok_feat(g, "NST"), [pos, pv, isp0])
+    let lns = latest(g, "last_nst", tok_feat(g, "NST"), [pos])
     let qb = read_at(g, "qbyte", w_lin(c, [(q0, 1), (i, 1)], 1), [tok_feat(g, "XB")])[0]
 
-    # ---- the canonical offset of the latest name start (owner or CNAME target): pointers followed
+    # ---- names (tfs/dns.py Spec.name_map / name_match). A name is read as runs of bytes in place, each ended by a
+    # zero byte or a pointer (the run's terminator, NT); after a pointer, the run at its target. rsv: the run start of
+    # this position's name (the latest name start's offset, else the question's, 12), and its one-hot digits (base
+    # 64): the key by which a later head finds a run's terminator.
     let ns = lns[0]
+    let has_ns = gt_w(c, ns, d)
     let own0 = w_lin(c, [(ns, 1), (d, -1)], -1)
-    let act = lns[2]
-    let T = gate_by(c, lns[1], act)
-    let prevo = own0
-    let canon_t: list[(int, int)] = [(gate_by(c, own0, notb(c, act)), 1)]
+    let rsv = w_lin(c, [(gate_by(c, own0, has_ns), 1), (notb(c, has_ns), 12)], 0)
+    let hot = hot64(c, rsv)
+    let lnt = latest(g, "last_nt", tok_feat(g, "NT"), [pos, pv, tok_feat(g, "ZK")])
+    # the latest name's map: run 0 from its start to the latest terminator, then up to HOPS pointers followed (each
+    # strictly backward, onto a label's length byte or a pointer the net parsed; the run there found by its start)
+    let e0 = w_lin(c, [(lnt[0], 1), (d, -1)], -1)
+    let zk0 = lnt[2]
+    let len0 = w_lin(c, [(e0, 1), (rsv, -1), (zk0, 1)], 0)
+    let sts: list[int] = [rsv]
+    let lens: list[int] = [len0]
     let inval: list[(int, int)] = []
-    for h in 0..HOPS {
-        let r = read_at(g, format("hop{}", h), w_lin(c, [(d, 1), (T, 1)], 1), [tok_feat(g, "LK"), tok_feat(g, "PK"), pv])
-        let lt = gt_w(c, prevo, T)
-        let rok = andb(c, [act, lt], [])
-        push(inval, (andb(c, [act], [lt]), 1))
-        let done = andb(c, [rok, r[0]], [])
-        push(canon_t, (gate_by(c, T, done), 1))
-        push(inval, (andb(c, [rok], [r[0], r[1]]), 1))
-        let nact = andb(c, [rok, r[1]], [r[0]])
-        prevo = T
-        T = gate_by(c, r[2], nact)
-        act = nact
+    let act = notb(c, zk0)
+    let T = gate_by(c, lnt[1], act)
+    let eprev = e0
+    for h in 1..HOPS + 1 {
+        let rv: list[int] = [tok_feat(g, "LK"), tok_feat(g, "PK"), rsv]
+        for w in hot { push(rv, w) }
+        let r = read_at(g, format("hop{}", h), w_lin(c, [(d, 1), (T, 1)], 1), rv)
+        let qh: list[int] = []
+        for k in 0..len(hot) { push(qh, r[3 + k]) }
+        let tm = match_head(g, format("term{}", h), qh, hot, tok_feat(g, "NT"), [pos, pv, tok_feat(g, "ZK"), rsv])
+        let lt = gt_w(c, eprev, T)
+        let found = andb(c, [gt_w(c, tm[0], d), eq_w(c, tm[3], r[2]), ge_w(c, tm[0], w_lin(c, [(d, 1), (T, 1)], 1))],
+            [])
+        let okh = andb(c, [lt, w_lin(c, [(r[0], 1), (r[1], 1)], 0), found], [])
+        push(inval, (andb(c, [act], [okh]), 1))
+        let eh = w_lin(c, [(tm[0], 1), (d, -1)], -1)
+        let live = andb(c, [act, okh], [])
+        push(sts, T)
+        push(lens, gate_by(c, w_lin(c, [(eh, 1), (T, -1), (tm[2], 1)], 0), live))
+        act = andb(c, [live], [tm[2]])
+        T = gate_by(c, tm[1], act)
+        eprev = eh
     }
-    push(inval, (act, 1))
-    let canon = w_lin(c, canon_t, 0)
-    let cvalid = notb(c, w_lin(c, inval, 0))
-    let lce = latest(g, "last_cend", tok_feat(g, "CEND"), [pos, canon])
+    push(inval, (act, 1))                                       # still a pointer after HOPS of them
+    let valid = notb(c, geb(c, w_lin(c, inval, 0), 1))
+    let cums: list[int] = [len0]                                 # cums[k]: the index after run k
+    for h in 1..HOPS + 1 { push(cums, w_lin(c, [(cums[h - 1], 1), (lens[h], 1)], 0)) }
+    # the first non-empty run after run 0: where the name's first pointer leads
+    let tst: list[(int, int)] = []
+    for h in 1..HOPS + 1 { push(tst, (gate_by(c, sts[h], andb(c, [geb(c, lens[h], 1), eq_w(c, cums[h - 1], len0)], [])), 1)) }
+    let tstar = w_lin(c, tst, 0)
+    # the chain's current name: the latest CNAME target's map (at its end), else the question's (12, QE - 16)
+    let cev: list[int] = [pos]
+    for w in sts { push(cev, w) }
+    for w in cums { push(cev, w) }
+    let lce = latest(g, "last_cend", tok_feat(g, "CEND"), cev)
+    let has_ce = gt_w(c, lce[0], d)
+    let qlen = w_lin(c, [(QE, 1)], -16)
+    let cst: list[int] = [w_lin(c, [(gate_by(c, lce[1], has_ce), 1), (notb(c, has_ce), 12)], 0)]
+    for h in 1..HOPS + 1 { push(cst, gate_by(c, lce[1 + h], has_ce)) }
+    let ccum: list[int] = []
+    for h in 0..HOPS + 1 {
+        push(ccum, w_lin(c, [(gate_by(c, lce[2 + HOPS + h], has_ce), 1), (gate_by(c, qlen, notb(c, has_ce)), 1)], 0))
+    }
+    # an owner byte in place against the chain name's byte at the same index (case-insensitively)
+    let jo = w_lin(c, [(i, 1), (rsv, -1)], -1)
+    let pcb = map_pos(c, cst, ccum, jo)
+    let cb = read_at(g, "cbyte", w_lin(c, [(d, 1), (pcb, 1)], 1), [rb])[0]
+    let mis = andb(c, [tok_feat(g, "OB")], [eq_w(c, fold(c, rb), fold(c, cb))])
+    let lmis = latest(g, "last_mis", mis, [pos])[0]
+    # the owner (the latest name) is the chain's name: no byte differed, and it ended in place, or its first pointer
+    # leads to the chain name's offset at the same index
+    let nomis = notb(c, ge_w(c, lmis, ns))
+    let nm = andb(c, [valid, nomis, or2(c, zk0, eq_w(c, tstar, map_pos(c, cst, ccum, len0)))], [])
+
 
     # ---- the answer: what the token after this one is
     let term = geb(c, x0, 256)
@@ -421,7 +523,7 @@ fn build(lo: int, flo: int, V: int, allow: list[str]) -> toolnet.Built {
     let rde = w_lin(c, [(lrd[0], 1), (lrd[1], 1)], 0)            # the latest record's last RDATA byte's position
     let in_rd = gt_w(c, rde, pos)
     let endish = w_lin(c, [(sb(x, stf, st, "ap"), 1), (sb(x, stf, st, "aq"), 1), (sb(x, stf, st, "av"), 1),
-        (sb(x, stf, st, "cz"), 1), (sb(x, stf, st, "cq"), 1)], 0)
+        (sb(x, stf, st, "au"), 1), (sb(x, stf, st, "cz"), 1), (sb(x, stf, st, "cq"), 1)], 0)
     let rxish = w_lin(c, [(sb(x, stf, st, "rx"), 1), (sb(x, stf, st, "x"), 1)], 0)
     let qtish = sb(x, stf, st, "qt")
     let qt_more = gt_w(c, w_lin(c, [(lqz, 1)], 4), pos)         # pos - lqz < 4
@@ -506,10 +608,8 @@ fn build(lo: int, flo: int, V: int, allow: list[str]) -> toolnet.Built {
     let rdl4 = andb(c, [rdhi0, eqm(x, x0, 4)], [])
     let rdl16 = andb(c, [rdhi0, eqm(x, x0, 16)], [])
     let rdl0 = andb(c, [rdhi0, xz], [])
-    let has_ce = gt_w(c, lce[0], d)
-    let cur = w_lin(c, [(gate_by(c, lce[1], has_ce), 1), (notb(c, has_ce), 12)], 0)
-    let mt = andb(c, [cvalid, eq_w(c, canon, cur), cIN], [])
-    push(bads, (andb(c, [rdd], [cvalid]), 1))
+    let mt = andb(c, [nm, cIN], [])
+    push(bads, (andb(c, [rdd], [valid]), 1))
     let qA = notb(c, isq6)
     let mA = andb(c, [rdd, mt, tA, qA], [])
     force(o, andb(c, [mA, rdl4], []), sid(SLO, st, "ra"))
@@ -523,12 +623,16 @@ fn build(lo: int, flo: int, V: int, allow: list[str]) -> toolnet.Built {
     for k in 0..CMAX { force(o, andb(c, [m5, eqm(x, nrc, k)], [rdl0]), sid(SLO, st, format("rc{}", k + 1))) }
     push(bads, (andb(c, [m5, or2(c, rdl0, geb(c, nrc, CMAX))], []), 1))
     let anym = w_lin(c, [(andb(c, [mt, tA, qA], []), 1), (andb(c, [mt, t6, isq6], []), 1), (andb(c, [mt, t5], []), 1)], 0)
-    force(o, andb(c, [rdd, cvalid], [anym]), sid(SLO, st, "rx"))
+    # an address record of another name (IN, the query's type and length): its address is checked too
+    let ruc = andb(c, [cIN, w_lin(c, [(andb(c, [tA, qA, rdl4], []), 1), (andb(c, [t6, isq6, rdl16], []), 1)], 0)], [nm])
+    force(o, andb(c, [rdd, valid, ruc], []), sid(SLO, st, "ru"))
+    force(o, andb(c, [rdd, valid], [anym, ruc]), sid(SLO, st, "rx"))
 
     # RDATA: an address, a CNAME target, skipped bytes
-    let in_a = w_lin(c, [(sb(x, stf, st, "ra"), 1), (sb(x, stf, st, "r6"), 1), (sb(x, stf, st, "a"), 1)], 0)
+    let in_a = w_lin(c, [(sb(x, stf, st, "ra"), 1), (sb(x, stf, st, "r6"), 1), (sb(x, stf, st, "ru"), 1),
+        (sb(x, stf, st, "a"), 1)], 0)
     let roff = diff(c, pos, lrd[0])
-    let rd6 = lrd[2]
+    let rd6 = isq6
     let nlast = w_lin(c, [(rd6, 12)], 3)                       # n - 1: 3 (A) or 15 (AAAA)
     force(o, andb(c, [ok, in_a, gt_w(c, nlast, roff)], []), sid(SLO, st, "a"))
     let afin = andb(c, [ok, in_a, eq_w(c, roff, nlast)], [])
@@ -539,8 +643,10 @@ fn build(lo: int, flo: int, V: int, allow: list[str]) -> toolnet.Built {
     let pub = w_lin(c, [(andb(c, [public4(x, a4)], [rd6]), 1), (andb(c, [public6(x, a16), rd6], []), 1)], 0)
     let has_ap = gt_w(c, lap[0], d)
     force(o, andb(c, [afin], [pub]), sid(SLO, st, "av"))
-    force(o, andb(c, [afin, pub, has_ap], []), sid(SLO, st, "aq"))
-    force(o, andb(c, [afin, pub], [has_ap]), sid(SLO, st, "ap"))
+    let rda = lrd[3]                                           # the record is the name's (else <|d_ru|>)
+    force(o, andb(c, [afin, pub, rda, has_ap], []), sid(SLO, st, "aq"))
+    force(o, andb(c, [afin, pub, rda], [has_ap]), sid(SLO, st, "ap"))
+    force(o, andb(c, [afin, pub], [rda]), sid(SLO, st, "au"))
     force(o, andb(c, [ok, rxish, in_rd], []), sid(SLO, st, "x"))
     # a CNAME target: a name that must end exactly at the RDATA's end
     let last = eqm(x, diff(c, rde, pos), 1)                    # the next byte is the RDATA's last
@@ -558,7 +664,7 @@ fn build(lo: int, flo: int, V: int, allow: list[str]) -> toolnet.Built {
     push(bads, (andb(c, [ok, in_c, last], [inlab, xz]), 1))
     push(bads, (andb(c, [ok, in_c, xo], [inlab, last]), 1))
     let in_cp = w_lin(c, [(sb(x, stf, st, "cp0"), 1), (sb(x, stf, st, "cp"), 1)], 0)
-    let cq_bad = w_lin(c, [(notb(c, last), 1), (andb(c, [lns[2]], [cvalid]), 1)], 0)   # not the end; a bad pointer
+    let cq_bad = w_lin(c, [(notb(c, last), 1), (notb(c, valid), 1)], 0)       # not the end; a bad pointer
     force(o, andb(c, [ok, in_cp], [cq_bad]), sid(SLO, st, "cq"))
     push(bads, (andb(c, [ok, in_cp, geb(c, cq_bad, 1)], []), 1))
 
@@ -575,6 +681,8 @@ fn build(lo: int, flo: int, V: int, allow: list[str]) -> toolnet.Built {
     force(o, c_bad, MLO + 8)
     force(o, c_none, MLO + 9)
     force(o, cur_reason, FFAIL)
+    force(o, andb(c, [cur_retry], [isq6]), MLO + 11)
+    force(o, andb(c, [cur_retry, isq6], []), MLO + 12)
 
     # ---- the chosen address's bytes, then <|d_go|>
     let ioff = diff(c, pos, mpos)
@@ -611,8 +719,8 @@ fn build(lo: int, flo: int, V: int, allow: list[str]) -> toolnet.Built {
     for b in 0..nb { push(out, w_lin(c, o.ot[b], 0)) }
     let notfire = kr(c, nb, [(fire, -1)], 1)
     for sn in [("d", d), ("mk", mk), ("mpos", mpos), ("q0", q0), ("L", L), ("us", us), ("hs", hs), ("HL", HL),
-        ("QB", QB), ("QOUT", QOUT), ("x0", x0), ("rb", rb), ("i", i), ("QE", QE), ("qb", qb), ("canon", canon),
-        ("cvalid", cvalid), ("cur", cur), ("nrec", nrec), ("AN", AN), ("rde", rde), ("reads", reads), ("ok", ok),
+        ("QB", QB), ("QOUT", QOUT), ("x0", x0), ("rb", rb), ("i", i), ("QE", QE), ("qb", qb), ("rsv", rsv),
+        ("valid", valid), ("nm", nm), ("tstar", tstar), ("lmis", lmis), ("pcb", pcb), ("cb", cb), ("nrec", nrec), ("AN", AN), ("rde", rde), ("reads", reads), ("ok", ok),
         ("dec_here", dec_here), ("c_bad", c_bad), ("c_none", c_none), ("allowed", allowed), ("c_q4", c_q4),
         ("match", mt), ("pub", pub), ("BOUT", BOUT), ("CI", CI), ("echo_bad", echo_bad), ("inlab", inlab)] {
         toolnet.name(g, sn.0, sn.1)
