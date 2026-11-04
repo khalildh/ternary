@@ -466,6 +466,8 @@ def test_chat_delete(merged, tmp_path):
     assert b.ctx[-5:] == r["ids"]
     b.save(tmp_path / "b.tfs")
     assert disk.load(tmp_path / "b.tfs") == (V0, [((7,), (13,)), ((8,), (14,))])
+    b.save()                                                         # the shared image: a merge with the deletion
+    assert disk.load(img) == (V0, [((7,), (13,)), ((8,), (14,))])
     nxt = list(b.ctx) + [lay.READ, 5, 6, lay.END]                        # the next turn: the file is gone
     got = [e["id"] for e in b.generate(nxt, Params(max_new=1, temp=0.0, top_k=0, stop=())) if e["type"] == "token"]
     assert got == [lay.NONE] and [f["index"] for f in b.state()["files"]] == [1, 2]
