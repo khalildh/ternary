@@ -93,6 +93,10 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
             if e["lo"] + e["S"] != cur:
                 raise ValueError(f"{src}: a filesystem block of {e['S']} tokens that is not the last block")
             e["S"] = ref.S
+    if "spell" in tools and G.run_file(src, "tokenizer.json") is not None:    # the speller's letter table
+        from . import spell as SP
+        configs = dict(configs or {})
+        configs["spell"] = {"texts": SP.token_texts(G.run_file(src, "tokenizer.json"))[:v0], **configs.get("spell", {})}
     ts = TL.Toolset.plan(v0, list(tools), configs, have)
     if ts.V == cur:
         raise ValueError(f"{src}: already merged with the tools {[e['kind'] for e in have]} (current layouts)")
@@ -144,7 +148,7 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--force", action="store_true")
-    ap.add_argument("--tools", default="fs", help="comma-separated tool kinds (fs, calc)")
+    ap.add_argument("--tools", default="fs", help="comma-separated tool kinds (fs, calc, spell)")
     ap.add_argument("--calc-digits", default=None, help="ten token ids for the calculator's digits (default: its own)")
     ap.add_argument("--calc-minus", type=int, default=None)
     ap.add_argument("--check", type=int, default=0, help="K random windows compared bit for bit")

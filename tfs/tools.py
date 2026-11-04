@@ -34,6 +34,7 @@ from . import calc as C
 from . import circuit as CI
 from . import net as N
 from . import ref
+from . import spell as SP
 
 I64 = np.int64
 B = N.B
@@ -136,7 +137,43 @@ class CalcTool:
         return C.Spec(self.lay)
 
 
-KINDS = {"fs": FsTool, "calc": CalcTool}
+class SpellTool:
+    """The speller (tfs/spell.py, docs/tfs_spell.md). Its letter table comes from the tokenizer (texts=, at the merge)
+    and is saved beside its net (spell.json)."""
+    kind, priority, dirname = "spell", 2, "spell"
+    S = SP.S
+
+    @staticmethod
+    def size():
+        return SP.S
+
+    def __init__(self, lo, V, texts=None, letters=None, digits=None, M=SP.M, K=None, **_):
+        self.lo, self.V = lo, V
+        self.lay = SP.Layout(lo, texts or (), letters, digits, M, K)
+        self.net = None
+
+    def config(self):
+        return self.lay.config()
+
+    def tokens(self):
+        return self.lay.tokens()
+
+    def reserved(self):
+        return self.lay.reserved()
+
+    def export(self, d):
+        return SP.export(d, self.lay, self.V)
+
+    def load(self, d):
+        self.lay = SP.load_layout(self.lo, d)
+        self.net = CI.Circuit(d, SP.features(self.lay), self.V)
+        return self.net
+
+    def spec(self):
+        return SP.Spec(self.lay)
+
+
+KINDS = {"fs": FsTool, "calc": CalcTool, "spell": SpellTool}
 
 
 def _cfg(e):
