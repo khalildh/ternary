@@ -57,6 +57,8 @@ def main():
     ap.add_argument("--max-steps", type=int, default=0, help="stop after this many steps this session (tests)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
+    ap.add_argument("--init", default="", help="masters from this safetensors (init.py --save), else SmolLM2's")
+    ap.add_argument("--rot", action="store_true", help="the rotated forward (the --init must be rotate_weights')")
     ap.add_argument("--mem-gb", type=float, default=9.0)
     a = ap.parse_args()
     smol.setup_memory(a.mem_gb, 1.5)
@@ -64,10 +66,11 @@ def main():
     out = smol.RUNS / "smol" / a.run
     out.mkdir(parents=True, exist_ok=True)
     cfg = smol.load_config()
-    qc = smol.VARIANTS[a.variant]
+    qc = smol.replace(smol.VARIANTS[a.variant], rot=a.rot)
     cdt = mx.bfloat16 if a.dtype == "bfloat16" else mx.float32
     W0 = smol.load_weights()
-    params = {k.replace(".", "/"): v for k, v in W0.items()}  # flat names (mlx trees split on ".")
+    Wi = W0 if not a.init else {k: v.astype(mx.float32) for k, v in mx.load(a.init).items()}
+    params = {k.replace(".", "/"): v for k, v in Wi.items()}  # flat names (mlx trees split on ".")
     teacher = None
     if a.kl > 0:
         teacher = smol.quantize_weights({k: v.astype(cdt) for k, v in W0.items()}, smol.VARIANTS["float"], cfg)

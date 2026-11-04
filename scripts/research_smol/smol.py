@@ -59,6 +59,7 @@ class QCfg:
     emb: str = "f"
     act8: bool = False
     kvq: int = 0
+    rot: bool = False   # online randomized Hadamard rotations (QuaRot / QuIP#): masters live in the rotated basis
     name: str = "float"
 
     def tag(self):
@@ -99,7 +100,85 @@ def q_tern_ours(w):
     return mx.sign(w) * keep * s
 
 
-WQ = {"f": None, "int8": q_int8_rows, "tern_bitnet": q_tern_bitnet, "tern_ours": q_tern_ours}
+def q_tern2(w):
+    """two trits per weight: s1 T1 + s2 T2 (our rule on w, then on the residual), 9 levels."""
+    t1 = q_tern_ours(w)
+    return t1 + q_tern_ours(w - t1)
+
+
+WQ = {"f": None, "given": None, "int8": q_int8_rows, "tern_bitnet": q_tern_bitnet, "tern_ours": q_tern_ours,
+      "tern2": q_tern2}
+
+
+# ---- Hadamard rotations ----
+
+def _paley12():
+    q = 11
+    res = {(i * i) % q for i in range(1, q)}
+    chi = lambda a: 0 if a % q == 0 else (1 if a % q in res else -1)  # noqa: E731
+    Q = np.array([[chi(j - i) for j in range(q)] for i in range(q)], dtype=np.float64)
+    S = np.zeros((12, 12))
+    S[0, 1:] = 1
+    S[1:, 0] = -1
+    S[1:, 1:] = Q
+    return np.eye(12) + S
+
+
+def hadamard(n):
+    """an n x n +-1 Hadamard matrix (Sylvester x Paley 12), n = 2^k or 12^a 2^k."""
+    H = np.ones((1, 1))
+    m = n
+    while m % 12 == 0:
+        H = np.kron(H, _paley12())
+        m //= 12
+    assert m & (m - 1) == 0, n
+    S = np.ones((1, 1))
+    while S.shape[0] < m:
+        S = np.block([[S, S], [S, -S]])
+    H = np.kron(H, S)
+    assert np.allclose(H @ H.T, n * np.eye(n))
+    return H
+
+
+_ROT = {}
+
+
+def rotation(n, seed=0):
+    """the orthogonal randomized Hadamard diag(signs) H / sqrt(n) (float32), cached."""
+    if n not in _ROT:
+        sg = np.random.default_rng(1000 + n + seed).choice([-1.0, 1.0], size=n)
+        _ROT[n] = mx.array((sg[:, None] * hadamard(n) / math.sqrt(n)).astype(np.float32))
+    return _ROT[n]
+
+
+def head_rot(dh, H):
+    """block-diagonal per-head rotation (H heads of dh), symmetric Sylvester / sqrt(dh): its own inverse."""
+    h = hadamard(dh) / math.sqrt(dh)
+    return mx.array(np.kron(np.eye(H), h).astype(np.float32))
+
+
+def rotate_weights(W, cfg):
+    """SmolLM2's float weights in the rotated basis of a rot=True forward (the same function in float):
+    every linear reads its input through an online rotation R_n (W -> W R_n); the attention's v and q, k (after
+    RoPE) are rotated per head by the symmetric B = blockdiag(H_64 / 8), which W_o's input folds back (W_o -> W_o B)."""
+    D = cfg["hidden_size"]
+    H = cfg["num_attention_heads"]
+    dh = D // H
+    R = rotation(D)
+    Rf = rotation(cfg["intermediate_size"])
+    B = head_rot(dh, H)
+    Bkv = head_rot(dh, cfg["num_key_value_heads"])
+    out = dict(W)
+    for l in range(cfg["num_hidden_layers"]):
+        p = f"model.layers.{l}."
+        for n in ("q_proj", "k_proj"):
+            out[p + "self_attn." + n + ".weight"] = W[p + "self_attn." + n + ".weight"] @ R
+        out[p + "self_attn.v_proj.weight"] = Bkv @ W[p + "self_attn.v_proj.weight"] @ R
+        out[p + "self_attn.o_proj.weight"] = W[p + "self_attn.o_proj.weight"] @ B @ R
+        for n in ("gate_proj", "up_proj"):
+            out[p + "mlp." + n + ".weight"] = W[p + "mlp." + n + ".weight"] @ R
+        out[p + "mlp.down_proj.weight"] = W[p + "mlp.down_proj.weight"] @ Rf
+    return out
 
 
 def qw(w, kind):
@@ -135,7 +214,13 @@ def quantize_weights(W, qc: QCfg, cfg):
     return out
 
 
-def forward(Q, ids, qc: QCfg, cfg, return_hidden=False):
+def _cap(cap, key, z):
+    if cap is not None:
+        z = z.reshape(-1, z.shape[-1]).astype(mx.float32)
+        cap[key] = cap.get(key, 0) + z.T @ z
+
+
+def forward(Q, ids, qc: QCfg, cfg, return_hidden=False, cap=None):
     """Logits (B, T, V) of ids (B, T) from quantized weights Q (quantize_weights)."""
     D = cfg["hidden_size"]
     H = cfg["num_attention_heads"]
@@ -145,22 +230,34 @@ def forward(Q, ids, qc: QCfg, cfg, return_hidden=False):
     theta = cfg["rope_theta"]
     B, T = ids.shape
     act = q_act8 if qc.act8 else (lambda x: x)
+    if qc.rot:
+        R, Rf, Bh = rotation(D), rotation(cfg["intermediate_size"]), mx.array(hadamard(dh) / math.sqrt(dh), mx.float32)
+        R, Rf, Bh = R.astype(Q["E"].dtype), Rf.astype(Q["E"].dtype), Bh.astype(Q["E"].dtype)
+        rin, rf = (lambda z: z @ R), (lambda z: z @ Rf)
+    else:
+        rin = rf = (lambda z: z)
     x = Q["E"][ids]
     for l in range(cfg["num_hidden_layers"]):
         p = f"model.layers.{l}."
-        h = act(mx.fast.rms_norm(x, Q[p + "ln1"], eps))
+        h = act(rin(mx.fast.rms_norm(x, Q[p + "ln1"], eps)))
+        _cap(cap, p + "attn_in", h)
         q = (h @ Q[p + "q_proj"].T).reshape(B, T, H, dh).transpose(0, 2, 1, 3)
         k = (h @ Q[p + "k_proj"].T).reshape(B, T, KV, dh).transpose(0, 2, 1, 3)
         v = (h @ Q[p + "v_proj"].T).reshape(B, T, KV, dh).transpose(0, 2, 1, 3)
         q = mx.fast.rope(q, dh, traditional=False, base=theta, scale=1.0, offset=0)
         k = mx.fast.rope(k, dh, traditional=False, base=theta, scale=1.0, offset=0)
+        if qc.rot:   # per head: q.k unchanged (B orthogonal); v's rotation is folded into W_o
+            q, k = q @ Bh, k @ Bh
         if qc.kvq:
             q, k, v = q_levels(q, qc.kvq), q_levels(k, qc.kvq), q_levels(v, qc.kvq)
         o = mx.fast.scaled_dot_product_attention(q, k, v, scale=1.0 / math.sqrt(dh), mask="causal")
-        o = act(o.transpose(0, 2, 1, 3).reshape(B, T, D))
+        o = act(rin(o.transpose(0, 2, 1, 3).reshape(B, T, D)))
+        _cap(cap, p + "o_in", o)
         x = x + o @ Q[p + "o_proj"].T
-        h = act(mx.fast.rms_norm(x, Q[p + "ln2"], eps))
-        m = act(mx.sigmoid(g := h @ Q[p + "gate_proj"].T) * g * (h @ Q[p + "up_proj"].T))
+        h = act(rin(mx.fast.rms_norm(x, Q[p + "ln2"], eps)))
+        _cap(cap, p + "ffn_in", h)
+        m = act(rf(mx.sigmoid(g := h @ Q[p + "gate_proj"].T) * g * (h @ Q[p + "up_proj"].T)))
+        _cap(cap, p + "down_in", m)
         x = x + m @ Q[p + "down_proj"].T
     x = act(mx.fast.rms_norm(x, Q["lnf"], eps))
     if return_hidden:
