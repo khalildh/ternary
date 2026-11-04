@@ -427,7 +427,7 @@ def session(lay, rng, n_runs=4, vocab=range(1, 20), limit=120, bad=0.2):
 class VmTool:
     """The interpreter as a tool of tfs/tools.py (KINDS["vm"]): last in priority (a
     program quoted from a file is copied, not run)."""
-    kind, priority, dirname, mode = "vm", 4, "vm", "force"
+    kind, priority, dirname, mode = "vm", 5, "vm", "force"
     S = S
 
     @staticmethod
