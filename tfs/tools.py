@@ -1,0 +1,317 @@
+"""Compiled tools side by side (docs/tfs_tools.md): several tool nets beside one integer hybrid, each with its own block
+of special tokens, the reserved-token masks and the readout composed.
+
+A tool is a token block (S ids from `lo`: the ones the model writes, then the reserved ones the tool only forces), a
+spec (`spec().feed(t)` -> the forced token after t, or None), and a net exported by a tern program
+(examples/wire/fs_net.tern, examples/wire/calc_net.tern on toolnet.tern) that computes, at every position, an output
+code (the forced token's id as nb bits of +-1) and a fire bit, both exactly 0 where the tool is silent.
+
+The merged vocabulary is V0 base tokens, then each tool's block; the filesystem's block is the last one (its net's
+code width comes from its own layout, which must reach V). With nb = bitlen(V - 1) bits for every tool's code:
+
+    fire'_i = fire_i relu(1 - sum_{j before i} fire_j)              the arbiter: tools in priority order
+    code'_i = code_i relu(1 - sum_{j before i} fire_j)              (ReGLUs with trit weights)
+    logits  = sat(base + B (Rc @ sum_i code'_i + nb M (1 - sum_i fire'_i)), 32)
+
+Rc (V, nb): every token's code; M (V,): -1 on every tool's reserved tokens. Where every tool is silent the logits are
+the base's on the base vocabulary and on every token a model writes, and B nb lower on the reserved ones; where a tool
+fires (after the arbiter: at most one) the forced token leads every other by at least 2B minus the base range, with
+the masks off. Priority: the filesystem first (its copy of a stored text may contain another tool's call, which is then
+quoted, not run), then the rest in their order.
+
+tools.json in a merged step directory: {"v0": V0, "V": V, "tools": [{"kind", "lo", "S", "dir", ...}, ...]} in
+priority order. A step with only tfs/ (tfs/merge.py before tools.json) is the filesystem alone.
+"""
+
+import json
+from pathlib import Path
+
+import numpy as np
+
+from tern import intref as R
+
+from . import calc as C
+from . import circuit as CI
+from . import net as N
+from . import ref
+
+I64 = np.int64
+B = N.B
+
+
+class FsLayout(ref.Layout):
+    """tfs/ref.py's layout in a vocabulary that goes on past the filesystem's block: the later tools' tokens are
+    ordinary tokens to the filesystem."""
+
+    def kind(self, t):
+        return None if t >= self.v0 + ref.S else super().kind(t)
+
+    def is_special(self, t):
+        return self.v0 <= t < self.v0 + ref.S
+
+    def reserved(self, t):
+        return self.v0 + ref.EMIT <= t < self.v0 + ref.S
+
+
+class FsTool:
+    kind, priority, dirname = "fs", 0, "tfs"
+    S = ref.S
+
+    def __init__(self, lo, V, **_):
+        self.lo, self.V = lo, V
+        self.lay = FsLayout(lo)
+        if self.lay.nb != (V - 1).bit_length():
+            raise ValueError(f"the filesystem net's code has {self.lay.nb} bits, the vocabulary {V} needs "
+                             f"{(V - 1).bit_length()}: put its block last")
+        self.net = None
+
+    def config(self):
+        return {}
+
+    def tokens(self):
+        return self.lay.tokens()
+
+    def reserved(self):
+        return range(self.lo + ref.EMIT, self.lo + self.S)
+
+    def export(self, d):
+        return N.export(d, self.lo)
+
+    def load(self, d):
+        self.net = adopt(N.Net(d), self.lay, self.V)
+        return self.net
+
+    def spec(self):
+        return ref.Spec(self.lay)
+
+
+def adopt(net, lay, V):
+    """The filesystem's net in vocabulary V: the bounded layout, and embedding rows (code bits only, as for every
+    ordinary token) for the tokens after its block."""
+    assert net.nb == (V - 1).bit_length()
+    net.lay = lay
+    if len(net.ftable) < V:
+        ids = np.arange(len(net.ftable), V)
+        extra = np.zeros((len(ids), net.ftable.shape[1]), I64)
+        for b in range(net.nb):
+            extra[:, net.fnames.index(f"code{b}")] = 2 * ((ids >> b) & 1) - 1
+        net.ftable = np.concatenate([net.ftable, extra])
+    return net
+
+
+class CalcTool:
+    kind, priority, dirname = "calc", 1, "calc"
+    S = C.S
+
+    def __init__(self, lo, V, digits=None, minus=None, **_):
+        self.lo, self.V = lo, V
+        self.lay = C.Layout(lo, digits, minus)
+        self.net = None
+
+    def config(self):
+        return {"digits": None if self.lay.digits == self.lay.own else self.lay.digits,
+                "minus": None if self.lay.minus == self.lay.MINUS else self.lay.minus}
+
+    def tokens(self):
+        return self.lay.tokens()
+
+    def reserved(self):
+        return self.lay.reserved()
+
+    def export(self, d):
+        return C.export(d, self.lay, self.V)
+
+    def load(self, d):
+        self.net = CI.Circuit(d, C.features(self.lay), self.V)
+        return self.net
+
+    def spec(self):
+        return C.Spec(self.lay)
+
+
+KINDS = {"fs": FsTool, "calc": CalcTool}
+
+
+def _cfg(e):
+    return {k: v for k, v in e.items() if k not in ("kind", "lo", "S", "dir")}
+
+
+def entries(step):
+    """A merged step's tools as tools.json entries ([] for a plain hybrid step; the filesystem for a step with tfs/
+    only)."""
+    step = Path(step)
+    if (step / "tools.json").exists():
+        return json.loads((step / "tools.json").read_text())["tools"], json.loads((step / "tools.json").read_text())["v0"]
+    if (step / "tfs").is_dir():
+        v0 = int(np.load(step / "tfs" / "meta.npy")[2])
+        return [{"kind": "fs", "lo": v0, "S": ref.S, "dir": "tfs"}], v0
+    return [], None
+
+
+class Toolset:
+    """The tools of one merged model, in priority order, with the composed readout."""
+
+    def __init__(self, v0, tools):
+        self.v0 = v0
+        self.tools = sorted(tools, key=lambda t: t.priority)
+        self.V = v0 + sum(t.S for t in tools)
+        self.nb = (self.V - 1).bit_length()
+        self.Rc = CI.code_columns(self.V, self.nb)
+        self.M = np.zeros(self.V, I64)
+        for t in self.tools:
+            self.M[list(t.reserved())] = -1
+
+    @staticmethod
+    def plan(v0, kinds, configs=None, have=None):
+        """Token blocks for tool kinds, in the given order after the blocks of `have` (a merged step's tools.json
+        entries, kept at their ids: a tool added to a merged, tuned model leaves the others' ids alone)."""
+        configs = configs or {}
+        have = list(have or [])
+        kinds = [k for k in kinds if k not in {e["kind"] for e in have}]
+        assert len(set(kinds)) == len(kinds), "a tool kind twice"
+        lo = v0 + sum(e["S"] for e in have)
+        V = lo + sum(KINDS[k].S for k in kinds)
+        out = [KINDS[e["kind"]](e["lo"], V, **_cfg(e)) for e in have]
+        for k in kinds:
+            out.append(KINDS[k](lo, V, **configs.get(k, {})))
+            lo += KINDS[k].S
+        return Toolset(v0, out)
+
+    def blocks(self):
+        """The tools in token order."""
+        return sorted(self.tools, key=lambda t: t.lo)
+
+    def tokens(self):
+        return [s for t in self.blocks() for s in t.tokens()]
+
+    def get(self, kind):
+        return next((t for t in self.tools if t.kind == kind), None)
+
+    def meta(self):
+        return {"v0": self.v0, "V": self.V, "tools": [{"kind": t.kind, "lo": t.lo, "S": t.S, "dir": t.dirname,
+                                                       **t.config()} for t in self.tools]}
+
+    @staticmethod
+    def load(step):
+        """The tools of a merged step directory (nets loaded)."""
+        step = Path(step)
+        p = step / "tools.json"
+        if not p.exists():
+            assert (step / "tfs").is_dir(), f"{step}: no tools.json and no tfs/"
+            net = N.Net(step / "tfs")
+            t = FsTool(net.v0, net.lay.V)
+            t.net = adopt(net, t.lay, t.V)
+            return Toolset(net.v0, [t])
+        m = json.loads(p.read_text())
+        tools = []
+        for e in m["tools"]:
+            t = KINDS[e["kind"]](e["lo"], m["V"], **_cfg(e))
+            t.load(step / e["dir"])
+            tools.append(t)
+        ts = Toolset(m["v0"], tools)
+        assert ts.V == m["V"]
+        return ts
+
+    def export(self, step, log=print):
+        step = Path(step)
+        for t in self.tools:
+            info = t.export(step / t.dirname)
+            log(info.splitlines()[0])
+            t.load(step / t.dirname)
+        (step / "tools.json").write_text(json.dumps(self.meta(), indent=1) + "\n")
+
+    # ---- the composition --------------------------------------------------------------------------------------
+
+    def arbitrate(self, outs):
+        """outs: [(code (nb,), fire)] per tool in priority order -> the gated [(code', fire')]: the first firing tool
+        keeps its code, every later one is gated off (code relu(1 - sum of earlier fires))."""
+        res, before = [], 0
+        for code, fire in outs:
+            g = max(1 - before, 0)
+            res.append((np.asarray(code, I64) * g, int(fire) * g))
+            before += int(fire)
+        return res
+
+    def bump(self, outs):
+        """The logit change (V,) Q16 at one position from the tools' raw (code, fire)."""
+        g = self.arbitrate(outs)
+        code = sum(c for c, _ in g)
+        fire = sum(f for _, f in g)
+        return B * (self.Rc @ code + self.nb * self.M * (1 - fire))
+
+    def forced(self, toks):
+        """The composite spec: per position the forced token of the first tool (priority order) that forces one."""
+        specs = [t.spec() for t in self.tools]
+        out = []
+        for x in toks:
+            got = [s.feed(x) for s in specs]
+            out.append(next((g for g in got if g is not None), None))
+        return out
+
+    def logits(self, base, outs):
+        return R.sat(base + self.bump(outs), 32)
+
+
+def copy_tools(src, dst):
+    """A merged step's tool nets and tools.json into another step directory (a fine-tuned one: the trainer writes the
+    hybrid's weights only)."""
+    import shutil
+    src, dst = Path(src), Path(dst)
+    dirs = [e["dir"] for e in json.loads((src / "tools.json").read_text())["tools"]] if (src / "tools.json").exists() \
+        else ["tfs"]
+    for d in dirs:
+        if not (dst / d).exists():
+            shutil.copytree(src / d, dst / d)
+    if (src / "tools.json").exists():
+        shutil.copyfile(src / "tools.json", dst / "tools.json")
+
+
+def mixed_session(ts, rng, n_calls=10, vocab=range(1, 12), follow=True):
+    """A random transcript for a toolset with the filesystem and the calculator: calculator calls (some malformed),
+    filesystem writes (some of whose texts hold a calculator call: read back, the copy quotes it, the arbiter keeps the
+    calculator out), reads and lists; every forced token followed."""
+    fs, ca = ts.get("fs"), ts.get("calc")
+    vocab = list(vocab)
+    specs = [t.spec() for t in ts.tools]
+    toks, nxt = [], None
+
+    def put(xs):
+        nonlocal nxt
+        for x in xs:
+            while follow and nxt is not None:
+                emit(nxt)
+            emit(x)
+
+    def emit(x):
+        nonlocal nxt
+        toks.append(x)
+        got = [s.feed(x) for s in specs]
+        nxt = next((g for g in got if g is not None), None)
+
+    def calc_call():
+        lay = ca.lay
+        a, b = C.operand(rng, int(rng.integers(1, 4))), C.operand(rng, int(rng.integers(1, 4)))
+        call = lay.call(a, ["add", "sub", "mul", "div"][int(rng.integers(4))], b)
+        return call if rng.random() > 0.15 else call[:2] + [lay.EQ]
+
+    paths = [[int(x) for x in rng.choice(vocab, int(rng.integers(1, 3)))] for _ in range(4)]
+    put([0])
+    for _ in range(n_calls):
+        put([int(x) for x in rng.choice(vocab, int(rng.integers(0, 3)))])
+        r = rng.random()
+        if ca is not None and (fs is None or r < 0.4):
+            put(calc_call())
+        elif fs is not None:
+            lay, p = fs.lay, paths[int(rng.integers(len(paths)))]
+            if r < 0.7:
+                text = [int(x) for x in rng.choice(vocab, int(rng.integers(0, 4)))]
+                if ca is not None and rng.random() < 0.5:
+                    text += calc_call()
+                put([lay.WRITE, *p, lay.TEXT, *text, lay.END])
+            elif r < 0.9:
+                put([lay.READ, *p, lay.END])
+            else:
+                put([lay.LIST, lay.END])
+        while follow and nxt is not None:
+            emit(nxt)
+    return toks
