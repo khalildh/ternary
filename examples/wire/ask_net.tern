@@ -31,7 +31,7 @@
 #      (call) L = pos - c - 1, the checks;
 #   4. case bits, ANDs over 0/1 bits with the token's <|ask_end|> flag (call) or copy mode (copy) among their inputs.
 #
-#     uv run python -m tern examples/wire/ask_net.tern LO V D PART [OUT_DIR]
+#     uv run python -m tern examples/wire/ask_net.tern LO V D PART [OUT_DIR [QUOTE]]
 #
 # LO: the first id of the tool's S = 4 D + 7 tokens, V: the merged vocabulary, D: the depth limit (1..8), PART: call,
 # copy or mask.
@@ -55,7 +55,7 @@ fn t_deep(D: int) -> int { return 3 * D + 3 }
 fn t_eot(D: int) -> int { return 4 * D + 6 }
 
 fn flags(D: int) -> list[str] {
-    let out = ["MARK", "OPEN", "OTAG", "AEND", "CTX", "CTAG", "ISANS", "TERM"]
+    let out = ["MARK", "OPEN", "OTAG", "AEND", "CTX", "CTAG", "ISANS", "TERM", "QUOTE"]
     for i in 0..D + 2 { push(out, format("AD{}", i)) }
     return out
 }
@@ -89,7 +89,9 @@ fn digits(c: wire.Circuit, x: int) -> (int, int, int, list[(int, int)]) {
 
 type Out = { bt: toolnet.Built, deny: list[int], active: int }
 
-fn build(lo: int, V: int, D: int, part: str) -> Out {
+# quote (1: the layout with <|ask_q|> at LO + 4 D + 7, docs/tfs_ask.md "Quoting"): in the copy, a token of another
+# tool's block (its QUOTE flag) is forced as <|ask_q|>, so a copied answer holds no other tool's call, ack or write
+fn build(lo: int, V: int, D: int, part: str, quote: int) -> Out {
     assert(1 <= D & D <= 8, "ask_net: D is 1..8")
     assert(part == "call" | part == "copy" | part == "mask", "ask_net: PART is call, copy or mask")
     let nb = toolnet.bitlen_of(V - 1)
@@ -150,9 +152,18 @@ fn build(lo: int, V: int, D: int, part: str) -> Out {
         let cp: list[int] = []
         for b in 0..nb { push(cp, tok_feat(g, format("code{}", b))) }
         push(cp, tok_feat(g, "TERM"))
+        if quote == 1 { push(cp, tok_feat(g, "QUOTE")) }
         let cpy = abs_head(g, "copy", sa, sb, sc, ssq, cp)
         let src_term = cpy[nb]
         let c_copy = andb(c, [copy], [src_term])
+        if quote == 1 {
+            let src_quote = cpy[nb + 1]
+            c_copy = andb(c, [copy], [src_term, src_quote])
+            let c_quote = andb(c, [copy, src_quote], [src_term])
+            toolnet.emit(ot, c_quote, lo + 4 * D + 7)
+            push(cases, ("c_quote", c_quote))
+            toolnet.name(g, "src_quote", src_quote)
+        }
         for b in 0..nb { push(ot[b], (w_reglu(c, [(cpy[b], 1)], 0, [(c_copy, 1)], 0), 1)) }
         push(cases, ("c_copy", c_copy))
         for t in 1..D + 1 {
@@ -174,7 +185,7 @@ fn build(lo: int, V: int, D: int, part: str) -> Out {
     for b in 0..nb { push(out, w_lin(c, ot[b], 0)) }
     let notfire = kr(c, nb, [(fire, -1)], 1)                         # nb * (1 - fire)
     for s in [("k", k), ("want", want), ("copy", copy), ("a_pos", a_pos)] { toolnet.name(g, s.0, s.1) }
-    return Out { bt: toolnet.built(g, "ask_" + part, nb, lo, n_tokens(D), out, fire, notfire), deny: deny,
+    return Out { bt: toolnet.built(g, "ask_" + part, nb, lo, n_tokens(D) + quote, out, fire, notfire), deny: deny,
         active: active }
 }
 
@@ -235,13 +246,15 @@ let lo0 = 512
 let vv = 512 + n_tokens(2)
 let dd = 2
 let part = "call"
+let qq = 0
+if len(argv) > 5 { qq = unwrap(try_parse_int(argv[5])) }
 if len(argv) > 3 {
     lo0 = unwrap(try_parse_int(argv[0]))
     vv = unwrap(try_parse_int(argv[1]))
     dd = unwrap(try_parse_int(argv[2]))
     part = argv[3]
 }
-let b = build(lo0, vv, dd, part)
+let b = build(lo0, vv, dd, part, qq)
 print(toolnet.summary(b.bt), format("(depth limit {})", dd))
 if len(argv) > 4 {
     toolnet.export(b.bt, argv[4])

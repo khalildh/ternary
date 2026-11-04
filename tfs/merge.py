@@ -104,8 +104,22 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
                 raise ValueError(f"{src}: a filesystem block of {e['S']} tokens that is not the last block")
             e["S"] = ref.S
     configs = dict(configs or {})
+    ask_have = [e for e in have if e["kind"] in ("ask", "ask_copy", "ask_mask")]
+    if "ask" in tools and ask_have and not any(e.get("quote") for e in ask_have) and configs.get("ask", {}).get(
+            "quote", True):
+        # a self-call block merged before quoting (docs/tfs_ask.md "Quoting") grows by <|ask_q|> in place
+        blk = next(e for e in ask_have if e["kind"] == "ask")
+        if blk["lo"] + blk["S"] != cur:
+            raise ValueError(f"{src}: a self-call block without <|ask_q|> that is not the last block")
+        blk["S"] += 1
+        for e in ask_have:
+            e["quote"] = True
+    elif "ask" in tools and not ask_have:       # a new self-call block quotes by default
+        configs["ask"] = {"quote": True, **configs.get("ask", {})}
     if "json" in tools and "specials" not in configs.get("json", {}):
         configs["json"] = {**configs.get("json", {}), "specials": base_specials(src, v0)}
+    if "msg" in tools and "specials" not in configs.get("msg", {}):   # quoted in a page (docs/tfs_msg.md)
+        configs["msg"] = {**configs.get("msg", {}), "specials": base_specials(src, v0)}
     if "spell" in tools and G.run_file(src, "tokenizer.json") is not None:    # the speller's letter table
         from . import spell as SP
         configs["spell"] = {"texts": SP.token_texts(G.run_file(src, "tokenizer.json"))[:v0], **configs.get("spell", {})}
@@ -161,7 +175,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--tools", default="fs", help="comma-separated tool kinds (fs, calc, json, spell, big, sort, vm, "
-                    "fetch, ask)")
+                    "fetch, ask, msg)")
     ap.add_argument("--calc-digits", default=None, help="ten token ids for the calculator's digits (default: its own)")
     ap.add_argument("--calc-minus", type=int, default=None)
     ap.add_argument("--fetch-allow", default=None, help="the fetch tool's allowed origins, comma-separated "
@@ -169,6 +183,12 @@ def main():
     ap.add_argument("--json-depth", type=int, default=None, help="the JSON mask's nesting limit (default 4)")
     ap.add_argument("--ask-depth", type=int, default=None, help="the self-call tool's depth limit, compiled into its "
                     "net (docs/tfs_ask.md; default 2)")
+    ap.add_argument("--msg-agents", type=int, default=None, help="agent messaging (docs/tfs_msg.md): the number of "
+                    "agent ids <|agent_j|> in its block (default 8)")
+    ap.add_argument("--msg-depth", type=int, default=None, help="agent messaging: the depth limit, compiled into its "
+                    "net (default 2); the allowlist is set per agent at run time (tfs/msg_rt.py), none by default")
+    ap.add_argument("--ask-no-quote", action="store_true", help="the self-call tool without <|ask_q|> (a copied "
+                    "answer's other-tool tokens copied as they are: the layout before quoting)")
     ap.add_argument("--check", type=int, default=0, help="K random windows compared bit for bit")
     a = ap.parse_args()
     cc = {}
@@ -179,7 +199,9 @@ def main():
     jc = {} if a.json_depth is None else {"depth": a.json_depth}
     merge(a.src, a.out, a.seed, a.force, tools=a.tools.split(","),
           configs={"calc": cc, "json": jc, "fetch": {"allow": a.fetch_allow},
-                   "ask": {} if a.ask_depth is None else {"depth": a.ask_depth}})
+                   "ask": {**({} if a.ask_depth is None else {"depth": a.ask_depth}),
+                           **({"quote": False} if a.ask_no_quote else {})},
+                   "msg": {k: v for k, v in (("agents", a.msg_agents), ("depth", a.msg_depth)) if v is not None}})
     if a.check:
         mx = check(a.src, a.out, a.check)
         print(f"check: {a.check} windows, logits of the old tokens equal (max |logit| {mx}, B = {N.B})")
