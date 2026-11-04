@@ -150,6 +150,42 @@ class CalcTool:
         return C.Spec(self.lay)
 
 
+class SortTool:
+    """Exact list operations (tfs/sort.py, examples/wire/sort_net.tern, docs/tfs_sort.md)."""
+    kind, priority, dirname = "sort", 4, "sort"
+
+    @staticmethod
+    def size(**_):
+        from . import sort as SO
+        return SO.S
+
+    def __init__(self, lo, V, digits=None, **_):
+        from . import sort as SO
+        self.SO = SO
+        self.lo, self.V, self.S = lo, V, SO.S
+        self.lay = SO.Layout(lo, digits)
+        self.net = None
+
+    def config(self):
+        return {"digits": None if self.lay.digits == self.lay.own else self.lay.digits}
+
+    def tokens(self):
+        return self.lay.tokens()
+
+    def reserved(self):
+        return self.lay.reserved()
+
+    def export(self, d):
+        return self.SO.export(d, self.lay, self.V)
+
+    def load(self, d):
+        self.net = CI.Circuit(d, self.SO.features(self.lay), self.V)
+        return self.net
+
+    def spec(self):
+        return self.SO.Spec(self.lay)
+
+
 class SpellTool:
     """The speller (tfs/spell.py, docs/tfs_spell.md). Its letter table comes from the tokenizer (texts=, at the merge)
     and is saved beside its net (spell.json)."""
@@ -247,7 +283,7 @@ class JsonTool:
         return Mk
 
 
-KINDS = {"fs": FsTool, "calc": CalcTool, "json": JsonTool, "spell": SpellTool, "big": BG.BigTool}
+KINDS = {"fs": FsTool, "calc": CalcTool, "json": JsonTool, "spell": SpellTool, "big": BG.BigTool, "sort": SortTool}
 
 
 def mode(t):

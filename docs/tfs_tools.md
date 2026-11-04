@@ -5,6 +5,9 @@ into a pattern for **compiled tools**, composes several of them in one merged mo
 in-weights **calculator** that does the job of the chat server's text calculator (`chat/server.py` `calculate`), with
 no code outside the weights.
 
+More tools on this pattern: [tfs_sort.md](tfs_sort.md) (exact list operations: sort, distinct, reverse, min / max,
+k-th largest, count; each next item one hard-attention lookup).
+
 A compiled tool has four parts:
 
 | part | what it is | filesystem | calculator |
