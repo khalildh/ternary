@@ -34,6 +34,7 @@ from . import calc as C
 from . import circuit as CI
 from . import net as N
 from . import ref
+from . import vm as VM
 
 I64 = np.int64
 B = N.B
@@ -137,6 +138,7 @@ class CalcTool:
 
 
 KINDS = {"fs": FsTool, "calc": CalcTool}
+KINDS["vm"] = VM.VmTool                  # the interpreter (tfs/vm.py, docs/tfs_vm.md)
 
 
 def _cfg(e):
