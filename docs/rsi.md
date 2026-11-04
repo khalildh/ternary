@@ -134,7 +134,7 @@ This connects to the fetch tool, in progress:
 
 Rules for training on fetched data:
 
-- **The filesystem stays the source of truth** and the weights are a cache of it. Use the safer kind of sleep: the
+- **The filesystem stays the source of truth** and the weights are a cache of it (built for the toy, with these boundaries, as the always-on loop: [tfs_loop.md](tfs_loop.md)). Use the safer kind of sleep: the
   model keeps making the read call and the weights only learn to predict the paged text, so an updated page always
   wins. The naive version answered stale values 83% of the time after an overwrite (`docs/tfs.md`, "Sleep").
 - **Train only on pages from allowlisted hosts that are read often,** each logged by its certificate hash in the

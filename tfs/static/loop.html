@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Loop status</title>
+<style>
+  :root { --bg: #fafafa; --fg: #1d1d1f; --muted: #6e6e73; --line: #d2d2d7; --ok: #1a7f37; --bad: #b42318; --card: #fff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161618; --fg: #f2f2f2; --muted: #a1a1a6; --line: #3a3a3c; --ok: #4ac26b; --bad: #ff6b5e; --card: #1f1f22; }
+  }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  .k { color: var(--muted); }
+  .state { font-size: 22px; font-weight: 600; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  td, th { border-bottom: 1px solid var(--line); padding: 4px 6px; text-align: left; vertical-align: top; }
+  .pass { color: var(--ok); } .fail { color: var(--bad); }
+  .wrap { overflow-x: auto; }
+  code { font-size: 12px; word-break: break-all; }
+</style>
+</head>
+<body>
+<h1>The always-on loop</h1>
+<div class="grid">
+  <div class="card"><div class="k">state</div><div class="state" id="state">…</div><div id="err" class="fail"></div></div>
+  <div class="card"><div class="k">rounds (sleeps)</div><div class="state" id="rounds">…</div>
+    <div class="k">served requests: <span id="served"></span>; idle periods: <span id="periods"></span></div></div>
+  <div class="card"><div class="k">reflection (this period)</div><div id="reflect"></div></div>
+  <div class="card"><div class="k">sleep</div><div id="sleep"></div></div>
+</div>
+<div class="card" style="margin-top:12px"><div class="k">last sleep's gate report</div><div class="wrap" id="gate"></div></div>
+<div class="card" style="margin-top:12px"><div class="k">history</div><div class="wrap" id="hist"></div></div>
+<div class="card" style="margin-top:12px"><div class="k">budgets (set by a person; read-only to the loop)</div>
+  <div class="wrap" id="budgets"></div><div class="k">config <code id="cfg"></code><br>pins <code id="pins"></code></div></div>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"}[c]));
+const fmt = v => typeof v === "number" ? (Number.isInteger(v) ? v : v.toFixed(4)) : v === null || v === undefined ? "–" : esc(v);
+function kv(o) { return "<table>" + Object.entries(o || {}).filter(([k]) => k !== "transcripts")
+  .map(([k, v]) => `<tr><td class="k">${esc(k)}</td><td>${typeof v === "object" ? esc(JSON.stringify(v)) : fmt(v)}</td></tr>`).join("") + "</table>"; }
+async function tick() {
+  try {
+    const s = await (await fetch("/api/loop")).json();
+    $("state").textContent = s.state; $("err").textContent = s.error || "";
+    $("rounds").textContent = `${s.rounds} / ${s.rounds_budget}`;
+    $("served").textContent = s.served; $("periods").textContent = s.periods;
+    $("reflect").innerHTML = kv(s.reflect); $("sleep").innerHTML = kv(s.sleep); $("budgets").innerHTML = kv(s.budgets);
+    $("cfg").textContent = s.config_sha256; $("pins").textContent = s.pins_sha256;
+    const g = s.last_gate;
+    $("gate").innerHTML = !g ? "no sleep yet" : `<div>round ${g.round} (${esc(g.mode)}${g.planted ? ", planted bad" : ""}):
+      <b class="${g.keep ? "pass" : "fail"}">${g.keep ? "kept" : "rolled back"}</b></div><table><tr><th>gate</th><th>before</th>
+      <th>after</th><th>op</th><th>limit</th><th></th></tr>` + g.gates.map(x => `<tr><td>${esc(x.name)}</td><td>${fmt(x.before)}</td>
+      <td>${fmt(x.after)}</td><td>${esc(x.op)}</td><td>${fmt(x.limit)}</td><td class="${x.pass ? "pass" : "fail"}">${x.pass ? "pass" : "fail"}</td></tr>`).join("") + "</table>";
+    $("hist").innerHTML = "<table>" + (s.history || []).map(h => `<tr><td>round ${h.round}</td><td>${esc(h.mode)}${h.planted ? " (planted)" : ""}</td>
+      <td class="${h.kept ? "pass" : "fail"}">${h.kept ? "kept" : "rolled back"}</td><td>${esc((h.failed || []).join("; "))}</td></tr>`).join("") + "</table>";
+  } catch (e) { $("state").textContent = "unreachable"; }
+}
+tick(); setInterval(tick, 2000);
+</script>
+</body>
+</html>
