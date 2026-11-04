@@ -33,7 +33,6 @@ import numpy as np
 from . import dns as D
 from . import fetch as F
 
-
 # ---- an answer encoder (independent of the spec: names written with a compression table) --------------------------
 
 def labels(name):
@@ -601,7 +600,7 @@ class StubDNS:
         while not self.stop:
             try:
                 q, peer = self.s.recvfrom(4096)
-            except (TimeoutError, socket.timeout):
+            except TimeoutError:
                 continue
             except OSError:
                 return
@@ -649,25 +648,20 @@ def live(net_dir, sessions=10, seed=0, n_calls=3, log=print):
             toks, nxt = [], None
             sent = []
 
-            def step(t):
+            forced_at = set()
+
+            def emit(t):
+                """One decoder step; the runtime's step after it: a <|d_send|> forced by the net -> the query read
+                from the context, exchanged with the stub, the tape paged in."""
                 nonlocal nxt
                 code, fire, _ = dec.step(t)
                 got = net.decode_code(code) if fire == 1 else None
                 toks.append(t)
-                if t == lay.SEND:
-                    pass
-                return got
-
-            def emit(t):
-                nonlocal nxt
-                # the runtime's step: a <|d_send|> forced by the net -> exchange, page the tape
-                got = step(t)
-                if got == lay.SEND:
-                    pass
-                want = sp_feed(t)
+                want = sp.feed(t)
                 tot["positions"] += 1
                 if want is not None:
                     tot["forced"] += 1
+                    forced_at.add(len(toks) - 1)
                 if got != want:
                     tot["wrong"] += 1
                 nxt = got
@@ -678,9 +672,6 @@ def live(net_dir, sessions=10, seed=0, n_calls=3, log=print):
                     sp_answers[qq[1]] = (body, term)
                     net.page(dec, body[:D.PMAX] + [term])
                     tot["sends"] += 1
-
-            def sp_feed(t):
-                return sp.feed(t)
 
             def put(ts):
                 for t in ts:
@@ -694,7 +685,8 @@ def live(net_dir, sessions=10, seed=0, n_calls=3, log=print):
                 put([lay.f.FETCH, *lay.f.url(url), lay.f.END])
                 while nxt is not None:
                     emit(nxt)
-            tot["inexact"] += len(dec.inexact)
+            # the reads the forced tokens depend on (abs heads aimed past the position are unused there)
+            tot["inexact"] += sum(1 for p, h in dec.inexact if p in forced_at and h in USED)
             tot["queries_equal"] += int(srv.got[-len(sent):] == sent if sent else True)
             tot["sessions"] += 1
     finally:

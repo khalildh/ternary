@@ -140,9 +140,8 @@ def test_dnsudp_guard_and_allowlist():
         assert io.call(1, "dns", "dns.udp", [D.query("wx.test", 1, 5).hex()])["status"] == "ok"
         assert io.entries[-1]["status"] == "ok" and IO.verify(io.entries) == 2
         assert len(srv.got) == 2
-        with IO.training():
-            with pytest.raises(IO.IOGuardError):
-                udp.exchange(D.query("wx.test", 1, 5))
+        with IO.training(), pytest.raises(IO.IOGuardError):
+            udp.exchange(D.query("wx.test", 1, 5))
         assert len(srv.got) == 2
     finally:
         srv.close()
@@ -207,8 +206,9 @@ def merged(tmp_path_factory):
 
 def _fetch(m, url, udp, pipe, steps=500):
     from tfs import dns_rt as DR
+    pager = DR.enable(m, ["https://wx.test"], udp, pipe)          # the nets rebuilt first: then the decoder
     d = m.decoder(tmax=1200)
-    d.fetch = DR.enable(m, ["https://wx.test"], udp, pipe)
+    d.fetch = pager
     lay = m.tools.get("fetch2").lay
     lg = d.feed([0, 9, *lay.f.call(url)])
     for _ in range(steps):
@@ -284,8 +284,8 @@ def test_dns_off_is_runtime_dns(merged):
     """enable(..., dns=False): the DNS net is rebuilt with no origins and never fires; fetch v2 runs as without it."""
     from tfs import dns_rt as DR
     from tfs import fetch2 as F2
-    from tfs import fetch2_rt as FR2
     from tfs import fetch2_fuzz as F2Z
+    from tfs import fetch2_rt as FR2
     from tfs import model as FM
     _, out = merged
     m = FM.ToolModel(out)
@@ -293,8 +293,9 @@ def test_dns_off_is_runtime_dns(merged):
     try:
         srv.queue.append(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
         pipe = FR2.Pipe(["https://wx.test"], allow_private=True, resolve={"wx.test:443": ("127.0.0.1", srv.port)})
+        pager = DR.enable(m, ["https://wx.test"], None, pipe, dns=False)    # the nets rebuilt first
         d = m.decoder(tmax=800)
-        d.fetch = DR.enable(m, ["https://wx.test"], None, pipe, dns=False)
+        d.fetch = pager
         lay = m.tools.get("fetch2").lay
         lg = d.feed([0, 9, *lay.f.call("https://wx.test/oslo")])
         for _ in range(300):

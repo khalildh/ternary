@@ -55,7 +55,7 @@ def evaluate(step, mode="dns", n=12, seed=12345, tmax=2048, partial=None, log=pr
     E = tm["end"]
     web = S3.Web()
     addr = PRIVATE if mode == "private" else PUBLIC
-    zone_ans = lambda q: DZ.answer(q, [("wx.test", 1, 1, 300, bytes(int(x) for x in addr.split(".")))]  # noqa: E731
+    zone_ans = lambda q: DZ.answer(q, [("wx.test", 1, 1, 300, bytes(int(x) for x in addr.split(".")))]
                                    if q[-3] == 1 else [])
     stub = DZ.StubDNS(fn=zone_ans)
     if mode == "runtime":

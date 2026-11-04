@@ -100,7 +100,7 @@ class DnsUdp(IO.Capability):
                 s.send(q)
                 x = s.recv(65535)
                 body, term = x[:self.max_bytes], (D.CUT if len(x) > self.max_bytes else D.EOF)
-            except (TimeoutError, socket.timeout):
+            except TimeoutError:
                 rec.update(error="timeout", status="timeout")
             except OSError as e:
                 rec.update(error=str(e)[:200], status="error")
