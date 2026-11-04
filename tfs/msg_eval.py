@@ -155,7 +155,7 @@ class Agents:
             if t in stops or (fs.is_special(t) and fs.reserved(t)):
                 last = i
         tail = [t for t in reply[last + 1:] if t != self.tm["end"]]
-        if self.elay is not None:        # an echoed list or value as text: the echo's markers dropped, <|msg_sep|> a comma
+        if self.elay is not None:        # an echoed list or value as text: markers dropped, <|msg_sep|> a comma
             sep = self.enc(" ,")
             tail = [x for t in EC.strip(self.elay, tail) for x in (sep if t == lay.SEP else [t])]
         return self.show(tail).strip()

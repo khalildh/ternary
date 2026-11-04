@@ -74,7 +74,7 @@ first token skipped) and whether the span quotes text copied from elsewhere.
 | messaging | between `<\|msg_ans\|>` and `<\|msg_done\|>`, `<\|msg_ack\|>` skipped: the page (quoted) | call, end, err, deny, deep | yes |
 | self-call | between `<\|ask_ans{t}\|>` and `<\|ask_done{t}\|>`, one span per depth tag | none (tags) | yes |
 | fetch (v1) | between `<\|fetch_data\|>` and `<\|fetch_done\|>`: the page text | call, end, err, deny | yes |
-| fetch v2 / v3, the JSON mask | not declared (fetch is not declared beside them: they extend its block) | | |
+| fetch v2 / v3, dns, the JSON mask | not declared (fetch is not declared beside them: they extend its block) | | |
 
 A tool without a declared span **can't be echoed**: its reserved tokens are result markers, so after its output
 `<|result|>` forces `<|result_none|>`. The echo's net is built from the toolset's declarations at the merge

@@ -203,8 +203,9 @@ def evaluate(step, n=200, use_tools=True, seed=12345, direct=False):
                 tot["call"] += int(got[:k] == want[:k])
                 tot["answer"] += int(ok)
                 if elay is not None and not ok:
-                    c = EC.classify(elay, got, _span(lay, want), _span(lay, got), got[:k] == want[:k]) if lay.DONE in want else \
-                        "no_answer_wanted"
+                    c = "no_answer_wanted"
+                    if lay.DONE in want:
+                        c = EC.classify(elay, got, _span(lay, want), _span(lay, got), got[:k] == want[:k])
                     why[c] = why.get(c, 0) + 1
                 bk = by_kind.setdefault(kind, [0, 0])
                 bk[0] += int(ok)

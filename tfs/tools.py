@@ -354,8 +354,8 @@ SPANS = {
                                                                t.lay.DEEP], lead=[t.lay.ACK], quotes=True)],
     # the self-call: the copied answer, one span per depth tag (an answer's own calls are tagged deeper)
     "ask": lambda t, kinds: [Span([t.lay.ANS[k]], [t.lay.DONE[k]], quotes=True) for k in sorted(t.lay.ANS)],
-    # fetch v1: the page text; not declared beside fetch v2 / v3 (they extend its block: their results have no span)
-    "fetch": lambda t, kinds: None if kinds & {"fetch2", "fetch3"} else [
+    # fetch v1: the page text; not declared beside fetch v2, v3 or dns (they extend its block: no span)
+    "fetch": lambda t, kinds: None if kinds & {"fetch2", "fetch3", "dns"} else [
         Span([t.lay.DATA], [t.lay.DONE], [t.lay.FETCH, t.lay.END, t.lay.ERR, t.lay.DENY], quotes=True)],
 }
 
