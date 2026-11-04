@@ -8,6 +8,7 @@ docs/tfs.md, docs/tfs_tools.md).
     logits = d.step(tok)                # Q16 (V,)
     d.last                              # (base logits, fire, output code) of that step: the filesystem's
     d.outs                              # {kind: (code, fire)} of every tool at that step
+    d.masks                             # {kind: (deny, active)} of every masking tool at that step (docs/tfs_json.md)
 """
 
 import numpy as np
@@ -52,6 +53,7 @@ class FSDecoder:
         self.mount = mount
         self.last = None
         self.outs = {}
+        self.masks = {}
         self.paged = []                            # (position, file) of every page-in
 
     @property
@@ -71,10 +73,13 @@ class FSDecoder:
                 if k is not None:
                     self.paged.append((self.fs.pos - 1, k))
             outs.append((code, fire))
-        self.outs = {t.kind: o for t, o in zip(self.m.tools.tools, outs)}
+        ts = self.m.tools
+        self.outs = {t.kind: o for t, o in zip(ts.tools, outs)}
+        masks = ts.masks_of([d.cols[-1] for d in self.decs]) if ts.Mk else None
+        self.masks = {t.kind: mk for t, mk in zip(ts.tools, masks or []) if mk is not None}
         fs = self.outs.get("fs")
         self.last = (base, fs[1], fs[0]) if fs else (base, sum(f for _, f in outs), None)
-        return self.m.tools.logits(base, outs)
+        return ts.logits(base, outs, masks)
 
     def feed(self, toks):
         lg = None

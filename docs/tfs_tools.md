@@ -25,6 +25,10 @@ A compiled tool has four parts:
 | `tfs/calc_sft.py` | SFT data and the evaluation for calculator calls |
 | `tests/test_tfs_tools.py` | the tests |
 
+Tools can also **mask** instead of forcing: [tfs_json.md](tfs_json.md) adds a masking output mode to `tfs/tools.py`
+(a net's deny bits per token class, B · nb on every denied token, allowed tokens untouched, off wherever a forcing tool
+fires) and a JSON grammar mask built on it (`examples/wire/json_net.tern`, `tfs/jsonmask.py`).
+
 Other tools on this pattern: the speller (letter counting, spelling, reversal and indexing over the model's own
 tokens, its letter table built from the tokenizer: [tfs_spell.md](tfs_spell.md), `--tools spell`).
 

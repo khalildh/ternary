@@ -77,6 +77,16 @@ def extend_tokenizer(src_json, out_json, v0, have=0, tokens=None):
     tk.save(str(out_json))
 
 
+def base_specials(src, v0):
+    """The base vocabulary's special tokens (the chat template's, BOS): never a word in a JSON string."""
+    tj = G.run_file(src, "tokenizer.json")
+    if tj is None:
+        return [0]
+    import json
+    return sorted(int(a["id"]) for a in json.loads(Path(tj).read_text())["added_tokens"]
+                  if a.get("special") and a["id"] < v0)
+
+
 def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None):
     """tools: the kinds (tfs/tools.py KINDS); configs: {kind: keyword arguments} (e.g. calc digits / minus)."""
     src, out = str(src), str(out)
@@ -93,9 +103,11 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
             if e["lo"] + e["S"] != cur:
                 raise ValueError(f"{src}: a filesystem block of {e['S']} tokens that is not the last block")
             e["S"] = ref.S
+    configs = dict(configs or {})
+    if "json" in tools and "specials" not in configs.get("json", {}):
+        configs["json"] = {**configs.get("json", {}), "specials": base_specials(src, v0)}
     if "spell" in tools and G.run_file(src, "tokenizer.json") is not None:    # the speller's letter table
         from . import spell as SP
-        configs = dict(configs or {})
         configs["spell"] = {"texts": SP.token_texts(G.run_file(src, "tokenizer.json"))[:v0], **configs.get("spell", {})}
     ts = TL.Toolset.plan(v0, list(tools), configs, have)
     if ts.V == cur:
@@ -148,9 +160,10 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--force", action="store_true")
-    ap.add_argument("--tools", default="fs", help="comma-separated tool kinds (fs, calc, spell)")
+    ap.add_argument("--tools", default="fs", help="comma-separated tool kinds (fs, calc, json, spell)")
     ap.add_argument("--calc-digits", default=None, help="ten token ids for the calculator's digits (default: its own)")
     ap.add_argument("--calc-minus", type=int, default=None)
+    ap.add_argument("--json-depth", type=int, default=None, help="the JSON mask's nesting limit (default 4)")
     ap.add_argument("--check", type=int, default=0, help="K random windows compared bit for bit")
     a = ap.parse_args()
     cc = {}
@@ -158,7 +171,8 @@ def main():
         cc["digits"] = [int(x) for x in a.calc_digits.split(",")]
     if a.calc_minus is not None:
         cc["minus"] = a.calc_minus
-    merge(a.src, a.out, a.seed, a.force, tools=a.tools.split(","), configs={"calc": cc})
+    jc = {} if a.json_depth is None else {"depth": a.json_depth}
+    merge(a.src, a.out, a.seed, a.force, tools=a.tools.split(","), configs={"calc": cc, "json": jc})
     if a.check:
         mx = check(a.src, a.out, a.check)
         print(f"check: {a.check} windows, logits of the old tokens equal (max |logit| {mx}, B = {N.B})")
