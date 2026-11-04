@@ -28,11 +28,13 @@ I64 = np.int64
 B = 1 << 24          # the readout's scale (Q16 logits): a forced token leads every other token by >= 2B
 
 
-def export(out_dir, v0):
-    """Build and export the net for base vocabulary v0 (runs fs_net.tern in the interpreter, a few seconds)."""
+def export(out_dir, v0, nb=None):
+    """Build and export the net for base vocabulary v0 (runs fs_net.tern in the interpreter, a few seconds); nb: a
+    wider code than the block's own (a merged vocabulary that goes past it, docs/tfs_fetch3.md)."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    r = subprocess.run([sys.executable, "-m", "tern", str(ROOT / "examples/wire/fs_net.tern"), str(v0), str(out_dir)],
+    r = subprocess.run([sys.executable, "-m", "tern", str(ROOT / "examples/wire/fs_net.tern"), str(v0), str(out_dir),
+                        *([str(nb)] if nb else [])],
                        capture_output=True, text=True, cwd=ROOT, timeout=600)
     if r.returncode != 0:
         raise RuntimeError(r.stderr[-4000:])
@@ -71,7 +73,7 @@ class Net:
         meta = np.load(d / "meta.npy")
         (self.n, self.nb, self.v0, self.S, nh, self.VB, self.VSTRIDE, self.TREAL, self.GAP, self.NF,
          self.NS) = (int(x) for x in meta)
-        self.lay = ref.Layout(self.v0)
+        self.lay = ref.Layout(self.v0, self.nb)
         assert self.lay.nb == self.nb and self.S == ref.S
         self.fnames = (d / "feat.txt").read_text().split()
         self.fw = np.load(d / "feat_w.npy")
@@ -264,15 +266,26 @@ class Decoder:
         self.K = {h.name: [] for h in net.heads}
         self.V = {h.name: [] for h in net.heads}
         self.inexact = []                          # (position, head) reads that were not exact
+        self._vver = 0
         self.virtual = []
         if virtual:
             self.add_virtual(virtual)
+
+    @property
+    def virtual(self):
+        return self._virtual
+
+    @virtual.setter
+    def virtual(self, entries):
+        self._virtual = entries
+        self._vver += 1
 
     def add_virtual(self, entries):
         """Page in copy-head entries (position, token): a mounted file's text (disk.py)."""
         h = next(h for h in self.net.heads if h.name == "copy")
         K2, V2 = self.net.virtual_kv(h, entries)
-        self.virtual += [(K2[i], V2[i]) for i in range(len(K2))]
+        self._virtual += [(K2[i], V2[i]) for i in range(len(K2))]
+        self._vver += 1
 
     @property
     def pos(self):
@@ -285,13 +298,11 @@ class Decoder:
         for dd in range(1, net.depth + 1):
             for h in net.by_depth[dd][3]:
                 k = h.form(h.k, v)[0]
-                self.K[h.name].append(k)
-                self.V[h.name].append(v[h.v, 0].copy())
-                K = np.stack(self.K[h.name])
-                Vv = np.stack(self.V[h.name])
+                K, Vv = self._push(h.name, k, v[h.v, 0])
                 if h.name == "copy" and self.virtual:
-                    K = np.concatenate([K, np.stack([x for x, _ in self.virtual])])
-                    Vv = np.concatenate([Vv, np.stack([y for _, y in self.virtual])])
+                    vk, vv = self._virtual_arrays()
+                    K = np.concatenate([K, vk])
+                    Vv = np.concatenate([Vv, vv])
                 o, ex = net.attend(h, h.form(h.q, v), K, Vv, None)
                 v[h.o, 0] = o[0]
                 if not ex[0]:
@@ -300,6 +311,31 @@ class Decoder:
         self.cols.append(v[:, 0])
         self.tokens.append(int(tok))
         return v[net.out_w, 0], int(v[net.fire_w, 0]), int(v[net.notfire_w, 0])
+
+    def _virtual_arrays(self):
+        """The copy head's virtual keys / values stacked, kept until the entries change (a new page, a new tape)."""
+        key = self._vver
+        if getattr(self, "_vkey", None) != key:
+            self._vkey = key
+            self._varr = (np.stack([x for x, _ in self.virtual]), np.stack([y for _, y in self.virtual]))
+        return self._varr
+
+    def _push(self, name, k, val):
+        """Append a head's key and value at this position; (keys, values) of every position so far. The caches are
+        arrays that grow by doubling (re-stacking lists at every step made a long decode quadratic)."""
+        t = len(self.cols)
+        K, Vv = self.K[name], self.V[name]
+        if isinstance(K, list):                     # first use (or a list from before): an array with room
+            K0, V0 = (np.stack(K), np.stack(Vv)) if K else (np.zeros((0, len(k)), I64), np.zeros((0, len(val)), I64))
+            K = np.zeros((max(64, 2 * len(K0)), len(k)), I64)
+            Vv = np.zeros((K.shape[0], len(val)), I64)
+            K[:len(K0)], Vv[:len(V0)] = K0, V0
+        if t >= K.shape[0]:
+            K = np.concatenate([K, np.zeros_like(K)])
+            Vv = np.concatenate([Vv, np.zeros_like(Vv)])
+        K[t], Vv[t] = k, val
+        self.K[name], self.V[name] = K, Vv
+        return K[:t + 1], Vv[:t + 1]
 
     def _col(self, tok, t):
         net = self.net

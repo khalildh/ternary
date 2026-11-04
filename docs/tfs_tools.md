@@ -209,6 +209,10 @@ filesystem's 6M). Alone, the same model makes the same calls but has to guess th
   request bytes (built from the URL it checked), the runtime is a pipe (connect, send those bytes, page back the raw
   response), and the net parses the response as it copies it (status, Content-Length / chunked, redirects re-checked
   against the allowlist, the body's text with markup stripped and entities decoded, words as the model's tokens).
+  [tfs_fetch3.md](tfs_fetch3.md): **fetch v3**, a text-mode browser: HTML parsed by a state machine whose state is
+  the token each byte becomes, numbered links followed with `<|follow|> <|ln_k|>` (the net resolves and requests
+  them), paging, and a navigation mask (calls only to start points, follows only to the page's links); its 81 tokens
+  take the toy past 512 ids, so every tool's code widens to 10 bits (the filesystem's net gets an optional width).
 - [tfs_ask.md](tfs_ask.md): **ask**, self-calls. The model writes `<|ask1|> PROMPT <|ask_end|>`; a runtime runs the
   same model on PROMPT in a fresh conversation and pages the reply in, and the net copies it exactly. Every call token
   carries its depth, so the depth limit is in the weights (`<|ask_deep|>` beyond it); the runtime holds a

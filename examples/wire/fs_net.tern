@@ -27,7 +27,9 @@
 #     live(i)        the latest event (ack or delete) of file i, one head per file: is file i live;
 # - ReGLU circuits (wire.tern) between them: the parse, the cases, the output code.
 #
-#     uv run python -m tern examples/wire/fs_net.tern [V0] [OUT_DIR]     # V0: the base vocabulary (default 512)
+#     uv run python -m tern examples/wire/fs_net.tern [V0] [OUT_DIR] [NB]  # V0: the base vocabulary (default 512)
+#     NB: the code width, when the merged vocabulary goes past the filesystem's block (other tools after it, e.g.
+#     fetch v3 widening a 9-bit model to 10 bits: docs/tfs_fetch3.md); default bitlen(V0 + S - 1)
 import wire
 from wire import w_new, w_input, w_const, w_lin, w_reglu
 
@@ -291,8 +293,8 @@ fn bitlen_of(n: int) -> int {
 
 type Built = { g: G, nb: int, v0: int, out: list[int], fire: int, notfire: int }
 
-fn build(v0: int) -> Built {
-    let nb = bitlen_of(v0 + S - 1)
+fn build(v0: int, nbmin: int) -> Built {
+    let nb = max(bitlen_of(v0 + S - 1), nbmin)
     let g = new_graph(nb)
     let c = g.c
     let pos = pos_feat(g, "pos")
@@ -655,7 +657,9 @@ fn export(bt: Built, d: str) {
 let argv = args()
 let v0 = 512
 if len(argv) > 0 { v0 = unwrap(try_parse_int(argv[0])) }
-let bt = build(v0)
+let nbmin = 0
+if len(argv) > 2 { nbmin = unwrap(try_parse_int(argv[2])) }
+let bt = build(v0, nbmin)
 let nops = 0
 for k in bt.g.c.kind {
     if k == 2 { nops = nops + 1 }
