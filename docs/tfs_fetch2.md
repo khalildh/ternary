@@ -206,10 +206,15 @@ latest `<|h_send|>` is its own; the incremental decoder with the pager equals it
   good (Content-Length right or wrong, chunked with random splits and hex case, to EOF), redirects (allowed, off the
   list, relative, too long, upper case, chains), bad statuses, broken heads, broken chunking, random bytes, truncated
   and cut tapes, refused connections; bodies of words, tags, entities (and broken ones), whitespace, punctuation,
-  upper case, non-ASCII and control bytes. FUZZ_RESULTS **every forced token the spec's, every other position exactly silent, every read used exact**.
+  upper case, non-ASCII and control bytes. Three runs (30, 40 and 60 sessions of 3-4 calls): 87,428 positions,
+  76,264 of them forced, 397 request blocks; in the 60-session run alone 18,370 `<|h_skip|>`, 19,347 TEXT bytes,
+  196 words, 226 chunk lines, 159 heads ended, 20 redirects followed, 94 fails, 4 cuts, 85 dones, 36 errs and 21
+  denials. **Every forced token the spec's, every other position exactly silent, every read used exact.**
 - Live (`fetch2_fuzz.live`): the net's incremental decoder, the runtime's `parse_block` and `Pipe` and the paging,
   against a local socket server answering with random responses, random byte caps (64 .. 8192: CUT), and an
-  allowlisted origin that refuses connections (CFAIL). LIVE_RESULTS
+  allowlisted origin that refuses connections (CFAIL). 20 sessions: 8,577 positions, 7,250 forced, 47 sends (28
+  answered, 19 refused, 4 cut at a cap): every decoder token the spec's, every read used exact, and in every
+  session the bytes the server read were exactly the net's request blocks.
 - Through the merged toy model and the chat's pager (below): every forced token the spec's, and the requests the
   server received byte-identical to the spec's.
 

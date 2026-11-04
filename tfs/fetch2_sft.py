@@ -37,7 +37,7 @@ from . import tools as TL
 
 ORIGIN = FS.ORIGIN
 TARGET = "wx.test:443"
-KINDS = (("length", 0.7), ("chunked", 0.12), ("redirect", 0.08), ("missing", 0.1))
+KINDS = (("length", 0.55), ("chunked", 0.12), ("redirect", 0.08), ("missing", 0.25))
 
 
 def page_html(text):
@@ -194,7 +194,7 @@ def evaluate(step, n=100, use_tools=True, seed=12345):
     pager = FR2.enable(m, [ORIGIN], pipe) if use_tools else None
     rng = np.random.default_rng(seed)
     res = ts.M == -1
-    samples = []
+    samples, misses = [], []
     tot = dict(turns=0, wx_turns=0, ok_turns=0, call=0, reply=0, answer=0, forced=0, forced_ok=0, silent=0,
                silent_exact=0, sends=0, request_exact=0, by_kind={})
     try:
@@ -249,6 +249,11 @@ def evaluate(step, n=100, use_tools=True, seed=12345):
                     break
             tot["turns"] += 1
             tot["reply"] += int(got == want)
+            if got != want and len(misses) < 8:
+                show = lambda ids: lay.show(ids, words=lambda i: tok.id_to_token(i) + " ")  # noqa: E731
+                k0 = (got.index(lay.f.DONE) + 1) if lay.f.DONE in got else \
+                    ((got.index(lay.f.FAIL) + 1) if lay.f.FAIL in got else 0)
+                misses.append({"kind": kind, "got": show(got[k0:]), "want": show(want[k0:]), "len": len(d.decs[0].tokens)})
             if city is not None:
                 tot["wx_turns"] += 1
                 k = want.index(lay.f.END) + 1
@@ -275,7 +280,7 @@ def evaluate(step, n=100, use_tools=True, seed=12345):
     summ.update(forced_exact=tot["forced_ok"] / max(tot["forced"], 1),
                 silent_exact=tot["silent_exact"] / max(tot["silent"], 1) if use_tools else None,
                 sessions=n, tools=use_tools, server_requests=len(web.requests))
-    return {"summary": summ, "totals": tot, "samples": samples}
+    return {"summary": summ, "totals": tot, "samples": samples, "misses": misses}
 
 
 def answer_of(lay, reply):
@@ -297,12 +302,13 @@ def main():
     a2.add_argument("step")
     a2.add_argument("--n", type=int, default=100)
     a2.add_argument("--no-tools", action="store_true")
+    a2.add_argument("--seed", type=int, default=12345)
     a2.add_argument("--out", default=None)
     a = ap.parse_args()
     if a.cmd == "data":
         print(json.dumps(build(a.tokenizer, a.step, a.out, a.sessions, a.valid)))
     else:
-        r = evaluate(a.step, a.n, not a.no_tools)
+        r = evaluate(a.step, a.n, not a.no_tools, seed=a.seed)
         print(json.dumps(r, indent=1))
         if a.out:
             Path(a.out).write_text(json.dumps(r, indent=1))
