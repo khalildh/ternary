@@ -277,9 +277,17 @@ pages the tape (the bytes and the terminator) into the net's copy head. It parse
    refuses without `allow_private`).
 4. **The connection**: TCP; for `<|h_tls|>` a TLS tunnel (Python's `ssl` default context: certificates and host name
    checked), through the environment's HTTPS proxy with `CONNECT` when one is set (then the proxy resolves).
-5. **Send exactly the net's bytes**, then receive until the server closes (EOF), `max_bytes` (8192 by default, at
-   most 16,381: the tape's range; then CUT) or `timeout` seconds (10, for connect, each send / receive and the whole
-   exchange; then CUT). Any failure before the first byte: CFAIL (the net forces `<|fetch_fail|>`).
+5. **Send exactly the net's bytes**, then receive until the server closes (EOF), a cap (then CUT) or `timeout`
+   seconds (10, for connect, each send / receive and the whole exchange; then CUT). The head and the body have
+   **separate caps**: `max_head` (8192 by default) bytes up to and including the head's CRLF CRLF, then `max_bytes`
+   (8192) bytes of body after it, the whole tape at most 16,381 bytes (positions VB + i must stay below 32768, three
+   base-32 digits). A head over its cap is cut, and the net fails there (no `<|h_hend|>`). Any failure before the
+   first byte: CFAIL (the net forces `<|fetch_fail|>`). `fetch2_rt.caps(raw)` is the same rule on a whole response.
+   **The context cost**: one position per response byte, head included (the head is `<|h_skip|>` tokens). With the
+   defaults a response costs up to 8,192 + 8,192 positions (16,381 at most): GitHub's front page (a 5,681-byte head)
+   is 5,681 + 8,192 = 13,873 positions, where the single 8,192-byte cap gave 8,192 with 2,511 of body. A model whose
+   context is shorter must lower the caps (`Pipe(max_head=, max_bytes=)`, `NetPipe(...)`, the chat's caps) or use v3's
+   paging, which bounds what is read per segment but not the head.
 6. **The log**: one JSON line per exchange: target, address, the request's size and SHA-256, the response's size and
    SHA-256, the terminator, cached, error.
 

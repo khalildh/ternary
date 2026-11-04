@@ -66,10 +66,10 @@ The op can only do what its capability allows, and a decoder holds none unless g
 - `DiskRead(image, files=None, max_tokens=2^20)`: read-only and bounded. It reads tokens of one TFS1 image's files:
   no other path, no write, no offset past the end of a file, only the indices in `files`, at most `max_tokens` tokens
   per run. A file's text is read from disk once, on its first token (counted in the image's `reads`, as page-ins are).
-- `NetPipe(allow, max_bytes=8192, timeout=10, loopback=None)`: fetch v2's pipe (tfs/fetch2_rt.py), so its runtime
+- `NetPipe(allow, max_bytes=8192, timeout=10, loopback=None, max_head=8192)`: fetch v2's pipe (tfs/fetch2_rt.py), so its runtime
   checks are reused, not rewritten: an explicit non-empty allowlist (the constructor refuses an empty one), the target's
   origin on it, every resolved address public (no loopback, private, link-local, multicast, reserved), the connection
-  to the checked address, a byte cap (then CUT) and a time cap. `loopback={target: port}` maps targets to 127.0.0.1
+  to the checked address, a head cap and a body cap (then CUT) and a time cap. `loopback={target: port}` maps targets to 127.0.0.1
   and lifts the address check: the tests' flag, never set by the chat or any runtime. Off by default: nothing creates
   a NetPipe unless asked.
 
@@ -226,7 +226,10 @@ In every row:
   case letter, outside the URL characters, and the net's rule is `<|fetch_fail|>`, not a follow.
 - **Chunked even with `Connection: close`** (Cloudflare, HN, GitHub, httpbin's stream), and **chunk boundaries that
   change between two identical requests** (httpbin's stream): the token streams differ while the text is the same.
-- **Huge heads**: GitHub's 5.7 KB of headers (cookies, CSP) leave 2.5 KB of the 8,192-byte cap for the body. Cookies
+- **Huge heads**: GitHub's 5.7 KB of headers (cookies, CSP) leave 2.5 KB of the 8,192-byte cap for the body.
+  **Fixed since**: the head has its own cap (`max_head`, 8192 by default) apart from the body's (`max_bytes`), so
+  GitHub's page now delivers 8,192 bytes of body, at a context cost of one position per byte, head included
+  ([tfs_fetch2.md](tfs_fetch2.md) "The runtime"). Cookies
   (Wikipedia 2, GitHub 3) were set and never sent back: the net's request has a fixed shape with no Cookie header.
 - **Connection: close was honoured everywhere.** Every response ended by EOF or by the byte cap; none hit the time
   cap. Two of three TLS handshakes to www.gnu.org timed out at 10 s, a real CFAIL: the net forced `<|fetch_fail|>`.

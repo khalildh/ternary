@@ -154,6 +154,30 @@ def test_pipe_refuses():
     assert term == F2.CFAIL and "non-public" in rec["error"]
 
 
+def test_head_cap():
+    """The head has its own cap (max_head), apart from the body's (max_bytes), both within the tape: a 5.7 KB head
+    (GitHub's) still leaves the body its 8192 bytes; a head over the cap is cut (the net then fails)."""
+    big = b"HTTP/1.1 200 OK\r\nSet-Cookie: " + b"c" * 5650 + b"\r\n\r\n"
+    body, term = FR2.caps(big + b"x" * 20000)
+    assert term == F2.CUT and len(body) == len(big) + 8192
+    assert FR2.caps(big + b"x" * 10) == (big + b"x" * 10, F2.EOF)
+    body, term = FR2.caps(b"HTTP/1.1 200 OK\r\nX: " + b"y" * 9000 + b"\r\n\r\nz")
+    assert term == F2.CUT and len(body) == FR2.MAX_HEAD
+    body, term = FR2.caps(big + b"x" * 20000, max_head=1024)
+    assert term == F2.CUT and len(body) == 1024                     # the CRLF CRLF past the cap: cut in the head
+    worst = b"HTTP/1.1 200 OK\r\nX: " + b"y" * 8160 + b"\r\n\r\n"
+    body, term = FR2.caps(worst + b"x" * 9000)
+    assert term == F2.CUT and len(body) == min(len(worst) + 8192, F2.PMAX)
+    srv = FZ.Server()
+    try:
+        srv.queue.append(big + b"x" * 20000)
+        p = FR2.Pipe(["https://wx.test"], allow_private=True, resolve={"wx.test:443": ("127.0.0.1", srv.port)})
+        body, term, rec = p.send("https", "wx.test:443", b"GET / HTTP/1.1\r\n\r\n")
+        assert term == F2.CUT and bytes(body) == big + b"x" * 8192
+    finally:
+        srv.close()
+
+
 def test_pipe_caps_and_cache(tmp_path):
     srv = FZ.Server()
     try:
@@ -162,7 +186,8 @@ def test_pipe_caps_and_cache(tmp_path):
                      max_bytes=100, log=tmp_path / "log.jsonl")
         srv.queue.append(resp)
         body, term, rec = p.send("https", "wx.test:443", b"GET /a HTTP/1.1\r\n\r\n")
-        assert term == F2.CUT and len(body) == 100 and srv.requests[-1] == b"GET /a HTTP/1.1\r\n\r\n"
+        head = resp.index(b"\r\n\r\n") + 4                 # max_bytes caps the body: the head is apart
+        assert term == F2.CUT and len(body) == head + 100 and srv.requests[-1] == b"GET /a HTTP/1.1\r\n\r\n"
         p = FR2.Pipe(["https://wx.test"], allow_private=True, resolve={"wx.test:443": ("127.0.0.1", srv.port)},
                      cache=tmp_path / "pages.tfs")
         srv.queue.append(resp)

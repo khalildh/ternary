@@ -15,7 +15,9 @@ headers, redirects, framing, text). It parses nothing of HTTP. What it still doe
   multicast or reserved addresses), the connection going to the address that was checked. Only tests turn the address
   check off (allow_private=True) and map a target to a local server (resolve={"wx.test:443": ("127.0.0.1", PORT)},
   plain TCP: the tests' stand-in for the web);
-- caps: max_bytes received (then CUT), timeout seconds per connect / send / receive and for the whole exchange;
+- caps: max_head bytes of head (until CRLF CRLF; 8192 by default) and max_bytes of body after it (8192), each its own
+  limit, both within the tape's 16,381 bytes (then CUT; a cut in the head makes the net fail), timeout seconds per
+  connect / send / receive and for the whole exchange;
 - the log (one JSON line per exchange: target, the SHA-256 of the request and of the response bytes, sizes, the
   terminator, cached, error) and the cache: complete (EOF) responses kept in a TFS1 image (tfs/fetch_rt.py PageCache,
   keyed by scheme, target and the request's SHA-256), so a page persists, is deleted exactly and is shared as in v1.
@@ -60,6 +62,24 @@ def origins_of(scheme, target):
     return out
 
 
+MAX_HEAD = 8192
+
+
+def cut_at(buf, max_head=MAX_HEAD, max_bytes=8192):
+    """Where the pipe cuts a response whose first len(buf) bytes it has (None: not yet). The head (through its CRLF
+    CRLF) has its own cap, max_head, apart from the body's, max_bytes: a site with a large head (GitHub's 5.7 KB of
+    cookies and CSP) still delivers max_bytes of body. Both within the tape (F2.PMAX)."""
+    k = buf[:max_head].find(b"\r\n\r\n")
+    lim = max_head if k < 0 else min(k + 4 + max_bytes, F2.PMAX)
+    return lim if len(buf) >= lim else None
+
+
+def caps(raw, max_head=MAX_HEAD, max_bytes=8192):
+    """A whole response (bytes, ended by the server) as the pipe would page it: (bytes, EOF) or (cut bytes, CUT)."""
+    lim = cut_at(bytes(raw), max_head, max_bytes)
+    return (bytes(raw), F2.EOF) if lim is None else (bytes(raw[:lim]), F2.CUT)
+
+
 def parse_block(lay, toks):
     """(scheme, target, request bytes) of the request block at the end of toks (after its latest scheme marker), or
     None if toks do not end in one."""
@@ -79,9 +99,10 @@ class Pipe:
     """send(scheme, target, request) -> (response bytes, terminator, record). Never raises."""
 
     def __init__(self, allow, cache=None, log=None, max_bytes=8192, timeout=10.0, allow_private=False, resolve=None,
-                 v0=256):
+                 v0=256, max_head=MAX_HEAD):
         self.allow = F.parse_allow(allow)
-        self.max_bytes = min(int(max_bytes), F2.PMAX)
+        self.max_bytes = min(int(max_bytes), F2.PMAX)        # the body's cap (bytes after the head)
+        self.max_head = min(int(max_head), F2.PMAX)          # the head's cap (through CRLF CRLF)
         self.timeout = float(timeout)
         self.allow_private = bool(allow_private)
         self.resolve = dict(resolve or {})
@@ -145,8 +166,9 @@ class Pipe:
                     if not x:
                         break
                     out += x
-                    if len(out) >= self.max_bytes:
-                        out, term = out[:self.max_bytes], F2.CUT
+                    lim = cut_at(out, self.max_head, self.max_bytes)
+                    if lim is not None:
+                        out, term = out[:lim], F2.CUT
                         break
             except TimeoutError:
                 term = F2.CUT

@@ -145,7 +145,7 @@ class NetPipe(Capability):
     public-address check: the tests' local server, never the chat."""
     ops = ("net.send",)
 
-    def __init__(self, allow, max_bytes=8192, timeout=10.0, loopback=None, cache=None, log=None):
+    def __init__(self, allow, max_bytes=8192, timeout=10.0, loopback=None, cache=None, log=None, max_head=8192):
         from . import fetch as F
         from . import fetch2_rt as FR2
         allow = F.parse_allow(allow)
@@ -154,7 +154,7 @@ class NetPipe(Capability):
         resolve = {t: ("127.0.0.1", int(p)) for t, p in (loopback or {}).items()}
         self.allow = allow
         self.pipe = FR2.Pipe(allow, cache=cache, log=log, max_bytes=max_bytes, timeout=timeout,
-                             allow_private=bool(loopback), resolve=resolve)
+                             allow_private=bool(loopback), resolve=resolve, max_head=max_head)
 
     def run(self, op, args):
         scheme, target, req = args
@@ -162,7 +162,8 @@ class NetPipe(Capability):
         return {"body": bytes(body).hex(), "term": int(term), "error": rec.get("error")}
 
     def describe(self):
-        return {"kind": "NetPipe", "allow": self.allow, "max_bytes": self.pipe.max_bytes, "timeout": self.pipe.timeout,
+        return {"kind": "NetPipe", "allow": self.allow, "max_bytes": self.pipe.max_bytes,
+                "max_head": self.pipe.max_head, "timeout": self.pipe.timeout,
                 "loopback": bool(self.pipe.resolve)}
 
 
