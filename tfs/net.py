@@ -135,6 +135,8 @@ class Net:
                 F[t, col[f"ACKOH{kx}"]] = 1
             if k == "new":
                 F[t, col[f"NEWOH{kx}"]] = 1
+            if k == "del":
+                F[t, col[f"DELOH{kx}"]] = 1
             flags.add(k.upper())
             for f in flags:
                 F[t, col[f]] = 1
@@ -167,7 +169,7 @@ class Net:
         Rm = np.zeros((V, self.nb + 1), I64)
         for b in range(self.nb):
             Rm[:, b] = 2 * ((ids >> b) & 1) - 1
-        Rm[ids >= self.v0 + ref.EMIT, self.nb] = -1
+        Rm[[t for t in ids if self.lay.reserved(t)], self.nb] = -1
         return Rm
 
     def bump(self, out_code, notfire):

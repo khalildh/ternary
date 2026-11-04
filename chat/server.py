@@ -2,7 +2,9 @@
 
     GET  /                       the client
     GET  /api/fs[?model=NAME]    a merged checkpoint's filesystem (tfs/chat.py): the files decoded from the net's state
-                                 after the last reply; POST /api/fs/save {model, path?} writes them as an image
+                                 after the last reply; POST /api/fs/save {model, path?} writes them as an image;
+                                 POST /api/fs/delete {model, index} appends the delete call for file `index` to the
+                                 last conversation's context ({ids, text: to append to the last reply, state})
     GET  /api/info[?model=NAME]  model, backend, tokenizer, default settings, the models to choose from (`models`),
                                  the model's latest evaluations (`evals`, chat/evals.py)
     POST /api/generate           {messages: [{role, content}], mode: chat | complete, system, params: {...},
@@ -724,6 +726,15 @@ def make_handler(chat: Chat):
                     else:
                         try:
                             self._json(b.save(body.get("path")))
+                        except ValueError as e:
+                            self._json({"error": str(e)}, 400)
+                elif path == "/api/fs/delete":                   # tfs: a delete call appended to the transcript
+                    b = chat.get(body.get("model"))
+                    if not b.info.get("fs"):
+                        self._json({"error": "no filesystem"}, 404)
+                    else:
+                        try:
+                            self._json(b.delete(int(body.get("index", -1))))
                         except ValueError as e:
                             self._json({"error": str(e)}, 400)
                 elif path in ("/api/steer", "/api/steer/extract"):

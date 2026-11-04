@@ -11,7 +11,7 @@ dimensions, padded rails, very negative inactive keys).
 | the net: wire circuits plus hard attention heads, the silence theorems, export | `examples/wire/fs_net.tern` |
 | the spec (the filesystem's meaning, token layout) | `tfs/ref.py` |
 | the net run on token streams, with the model's integer softmax (teacher-forced and incremental) | `tfs/net.py` |
-| the merge: a hybrid checkpoint grown by the 106 filesystem tokens, plus the net | `tfs/merge.py` |
+| the merge: a hybrid checkpoint grown by the 139 filesystem tokens, plus the net (and the upgrade of one merged with 106) | `tfs/merge.py` |
 | the merged decoder (hybrid + net, summed at the head) | `tfs/model.py` |
 | tool-use SFT data | `tfs/sft.py` |
 | scenario evaluation (`--no-fs` baseline) | `tfs/evaluate.py` |
@@ -36,13 +36,18 @@ uv run python -m tfs.toy --dir build/tfs_toy                            # everyt
 
 ## The protocol
 
-The base vocabulary is 0 .. V0 − 1. The filesystem's S = 106 tokens come after it (`tfs/ref.py` Layout):
+The base vocabulary is 0 .. V0 − 1. The filesystem's S = 139 tokens come after it (`tfs/ref.py` Layout):
 
 | ids | tokens | who writes them |
 |---|---|---|
 | V0 + 0..4 | `<\|fs_write\|>` `<\|fs_read\|>` `<\|fs_list\|>` `<\|fs_text\|>` `<\|fs_end\|>` | the model |
 | V0 + 5..9 | `<\|fs_mount\|>` `<\|fs_data\|>` `<\|fs_done\|>` `<\|fs_none\|>` `<\|fs_err\|>` | the net (mount: the runtime) |
 | V0 + 10..105 | `<\|fs_new_k\|>`, `<\|fs_ok_k\|>`, `<\|fs_item_k\|>`, k = 0..31 | the net |
+| V0 + 106 | `<\|fs_delete\|>` | the model |
+| V0 + 107..138 | `<\|fs_del_k\|>`, k = 0..31 | the net |
+
+Delete came after the first 106 tokens. Its 33 tokens are appended, so the older ids are unchanged, and a checkpoint
+merged with 106 tokens (with its SFT data and tokenizer) is upgraded by `tfs.merge` without remapping anything.
 
 ```text
 <|fs_write|> PATH <|fs_text|> TEXT <|fs_end|>   ->  <|fs_new_k|>      a new file, k = the files so far
@@ -50,9 +55,28 @@ The base vocabulary is 0 .. V0 − 1. The filesystem's S = 106 tokens come after
                                                     <|fs_err|>        path not 1..8 tokens, or 32 files already
 <|fs_read|> PATH <|fs_end|>                     ->  <|fs_data|> TEXT <|fs_done|>   the latest text written there
                                                     <|fs_none|> | <|fs_err|>
-<|fs_list|> <|fs_end|>                          ->  <|fs_item_0|> PATH0 <|fs_item_1|> PATH1 ... <|fs_done|>
+<|fs_list|> <|fs_end|>                          ->  <|fs_item_i|> PATHi <|fs_item_j|> PATHj ... <|fs_done|>   live files
+<|fs_delete|> PATH <|fs_end|>                   ->  <|fs_del_k|>      file k deleted
+                                                    <|fs_none|>       no such file, or deleted already
+                                                    <|fs_err|>        path not 1..8 tokens
 any other <|fs_end|>                            ->  <|fs_err|>
 ```
+
+After a delete, reads of the path give `<|fs_none|>` and listings skip it (the items keep their indices:
+`<|fs_item_0|> a <|fs_item_2|> c` after b is deleted). **A file's index belongs to its path for the whole session.**
+Deleting the file leaves the index, and its slot of the 32, taken. Writing the path again re-creates the file under
+the same index and is acknowledged as `<|fs_ok_k|>`. Saving an image keeps only the live files, renumbered from 0, so
+the slots come back when the image is mounted in the next session. The reasons:
+
+- Every ack already in the context stays true. `<|fs_new_3|>` at position 200 names one path for the whole session,
+  for the model reading its own transcript and for the net (a listing finds path k at the record `<|fs_new_k|>`).
+  Reusing index 3 for another path would make the earlier acks name two files.
+- Reuse would need recency in the path lookup. With reuse, one path can have several records (created at 3, deleted,
+  created again at 5), and an old record can carry a reused index. The lookup would then have to pick the latest
+  matching record whose index is still its own. Breaking ties by recency costs 2^21 per position over 16384
+  positions, so the path distance would have to be scaled to about 2^33, and the scores would pass the 2^42 bound
+  (below). With one record per path, the lookup stays as it was, and a delete only changes whether the file is live.
+- Compaction happens where it is free: at save time, outside the context.
 
 PATH is 1..8 ordinary tokens. TEXT is any number of ordinary tokens. There are at most 32 files, and the context holds
 at most 16384 positions. The acks carry the file index in the token itself, as qwenFS's do: a later call reads
@@ -61,11 +85,12 @@ token stream, with no recurrence, so a fixed depth of attention computes them.
 
 ## The net
 
-The net is examples/wire/fs_net.tern. It has 2282 wires, 1465 ReGLU operations, 19 attention heads and 22 levels for
+The net is examples/wire/fs_net.tern. It has 2637 wires, 1752 ReGLU operations, 51 attention heads and 22 levels for
 V0 = 32768 (16 code bits). Every ReGLU weight is a trit (`wire.tern`, docs/wire.md). It reads two tables:
 
 - **A token embedding** (`tfs/net.py` `_features`). Each token's id is a 16-bit code of ±1. A special token also gets
-  flags (marker, call, text, ack, and so on), its index k, and one-hots of k for acks and new files.
+  flags (marker, call, text, ack, delete, and so on), its index k, and one-hots of k for acks, new files and
+  deletes.
 - **A position table**. Each position's base-32 digits and their squares, for the position itself and for −1 and
   +1..+8 around it.
 
@@ -82,25 +107,46 @@ shifting, and the product must fit in int64. That bound shaped the design:
 | abs(target) | −2^21 · ((j_a − t_a)² + (j_b − t_b)² + (j_c − t_c)²), base-32 digits | the previous position, the 8 path tokens, the copy |
 | lookup(path) | −2^21 · \|a − b\|² on 8 × 16 path codes; −2^32 off records; BOS −2^22 | path → file index (none: BOS) |
 | index(k) | 2^37 · [k = k_j] + 2^21 · j + 2^36 · [j = 0] | file k's path for a listing; the latest write of file k |
+| live(i), i = 0..31 | 2^37 · [ack or delete of file i at j] + 2^21 · j + 2^36 · [j = 0] | file i is live: its latest event is an ack |
 
 Absolute position uses three base-32 digits, not a quadratic in j, because −c(j − t)² over 16k positions would pass
 2^42. A path lookup only finds the file index; the "latest write" is a separate recency head on the acks of that
 index, so the path match needs no recency term on top of its distance.
 
+Deletion adds the 32 live(i) heads, one per file, each with one value (the ACK flag of the latest ack or delete of
+file i; 0 at BOS). They are the only per-file state. A listing needs all 32 bits at every item, because the next item
+is the next live file after the current one. That is not a property of any single key, so one head cannot find it
+(a head that took the latest event of the smallest index above k would stop at a deleted file). From the bits, ReGLUs
+compute the first live file, fl_i = relu(live_i − Σ_{j<i} live_j), and the next live one after the listed file k,
+the same over live_i ∧ [i > k]. A read or delete of found file k reads live_k through Σ_i [k = i] ∧ live_i.
+
 The circuit, in order of depth:
 
-1. latest marker, latest call, latest new file (n = k + 1);
+1. latest marker, latest call, latest new file (n = k + 1), and which files are live (the 32 live heads);
 2. the previous position's marker; the 8 path tokens after the call, masked past the path's length;
 3. at every position, the latest text marker's path, validity and text position (at an ack that is the file record);
-4. the read's and the write's lookups, and a listing's path;
+4. the read's and the write's lookups (a delete uses the read's), and a listing's path;
 5. the read's source (the latest write of the found file), carried to the data positions by the latest `<|fs_end|>`;
 6. the copy: the source token at `x + 1 + (t − d)` (copying `<|fs_end|>` emits `<|fs_done|>`);
-7. 15 case bits (`w_new`, `w_ok`, `w_err`, `r_data`, …, `i_done`), each an AND of 0/1 bits, and the output code
-   Σ case · code(token).
+7. 18 case bits (`w_new`, `w_ok`, `w_err`, `r_data`, …, `i_done`, `x_del`, `x_none`, `x_err`), each an AND of 0/1
+   bits or a difference of such ANDs, and the output code Σ case · code(token).
+
+| case | when (at `<\|fs_end\|>` unless said) | forces |
+|---|---|---|
+| `w_new` / `w_ok` / `w_err` | after a text marker: no record and fewer than 32 / a record (live or deleted) / otherwise | `<\|fs_new_n\|>` / `<\|fs_ok_k\|>` / `<\|fs_err\|>` |
+| `r_data` / `r_none` / `r_err` | after a read: path 1..8 and the file live / not live / bad path | `<\|fs_data\|>` / `<\|fs_none\|>` / `<\|fs_err\|>` |
+| `x_del` / `x_none` / `x_err` | after a delete: path 1..8 and the file live / not live / bad path | `<\|fs_del_k\|>` / `<\|fs_none\|>` / `<\|fs_err\|>` |
+| `l_first` / `l_empty` / `l_err` | after a list: no path and a live file / none / a path | `<\|fs_item_f\|>` (f the first live file) / `<\|fs_done\|>` / `<\|fs_err\|>` |
+| `stray` | any other `<\|fs_end\|>` | `<\|fs_err\|>` |
+| `d_copy` / `d_done` | latest marker `<\|fs_data\|>`: inside the text / at its end | the source token / `<\|fs_done\|>` |
+| `i_tok` / `i_next` / `i_done` | latest marker an item: inside its path / at its end, a live file after it / none | the path token / `<\|fs_item_j\|>` (j the next live file) / `<\|fs_done\|>` |
 
 **Silence.** The file proves, when it loads, that every case bit is 0 at a position whose token is not `<|fs_end|>`
 and whose latest marker is neither `<|fs_data|>` nor an item marker. The theorems are `and_n`, `and_zero`,
-`eq_bit`, `and2` and `gated`. In that case the output code and the fire bit are exactly 0.
+`eq_bit`, `and2` and `gated`. In that case the output code and the fire bit are exactly 0. The delete cases are
+ANDs that include `<|fs_end|>`, as the other calls' are. `first_bit` proves relu(l − s) = l · [s = 0] for a bit l and a
+count s ≥ 0, so fl_i is "file i is live and no earlier file is". At most one fl_i (and one next-file bit) is then 1, a
+listing names one file per item, and a deleted file, whose live bit is 0, is never named.
 
 ## Results (stage 1: the net against the spec)
 
@@ -111,15 +157,27 @@ and whose latest marker is neither `<|fs_data|>` nor an item marker. The theorem
   the spec's token or is silent (code and fire exactly 0). That includes 194 creations, 314 overwrites, 231 data
   responses with 2,351 copied text tokens, 452 list items, 148 not-found answers and 345 errors.
 - 34 files: the 33rd and 34th writes give `<|fs_err|>`, and the listing shows all 32.
-- Mounted files (below): stubs in the context, text paged into the copy head.
+- Deletes (`test_delete_examples`, `test_fuzz_deletes`, `test_fuzz_cap`, `test_full_with_deletes`, and a larger run
+  of the same generators): 40 sessions with a quarter of the calls deletes, 14,255 positions and 2,842 forced tokens,
+  among them 114 deletes, 52 re-creates of deleted files (`<|fs_ok_k|>`), 229 not-found answers and 431 listed items
+  with deleted files skipped. Then 6 runs of 150 calls on 40 paths, 8,990 positions, where the 32 indices fill up: 100
+  deletes, 39 re-creates and 21 writes of new paths refused at the cap although files had been deleted. The net
+  matches the spec at every position, and every read is exact.
+- Mounted files (below): stubs in the context, text paged into the copy head. A deleted mounted file is never paged
+  in, and a re-created one reads its new text from the context (`test_mount_delete`).
+- Images saved from the net's state leave deleted files out, and mounted again they list and read the same
+  (`test_save_after_delete`).
 - The incremental decoder (KV caches per head) equals the teacher-forced forward, wire for wire.
 - The compiled program (ternc on x86-64) exports byte-identical files to the interpreter's.
 
 ## The merged model (stage 2)
 
-`tfs/merge.py` grows a hybrid checkpoint's vocabulary by the 106 tokens. E gets 106 rows, each a random old row with
+`tfs/merge.py` grows a hybrid checkpoint's vocabulary by the 139 tokens. E gets 139 rows, each a random old row with
 its entries shuffled and its row scale kept (`grow/core.py` regrid "copy"). Momentum starts at 0 and r2 at the mean. A
-trit E's accumulators get zero rows, `cfg.V` becomes V0 + 106, and `tokenizer.json` gets the tokens as special tokens.
+trit E's accumulators get zero rows, `cfg.V` becomes V0 + 139, and `tokenizer.json` gets the tokens as special tokens.
+A checkpoint merged with the 106 tokens before delete (its tokenizer has `<|fs_write|>` at V0, `cfg.V` = V0 + 106) is
+upgraded the same way: E grows by the 33 new rows, every older row, the trained filesystem tokens' included, stays as it
+is, and its logits stay bit for bit (`test_merge_upgrade`).
 Nothing else in the hybrid reads V, so the old tokens' logits are the source's integer for integer (`merge.check`, and
 `test_merge_exact` through the training forward). A two-level head (`cfg NG > 0`) is refused, because the new tokens
 would need groups.
@@ -130,8 +188,8 @@ The net goes into `STEP/tfs/`. At each position, `tfs/model.py` computes
 
 R holds every token's code, plus −1 on the reserved tokens in the last column. So:
 
-- where the net is silent, the 5 tokens the model writes and every base token keep the base logit bit for bit, and
-  the reserved tokens drop by B · nb, so they appear only when forced;
+- where the net is silent, the 6 tokens the model writes (`<|fs_delete|>` with the five call tokens) and every base
+  token keep the base logit bit for bit, and the reserved tokens drop by B · nb, so they appear only when forced;
 - where it fires, the forced token leads every other token by at least 2B minus the base logits' range. With a base
   range around 6 × 10^5 in Q16, that is more than 2^24, about 256 nats, so any sampling temperature picks the forced
   token.
@@ -193,12 +251,36 @@ the run's own tokenizer: merge, `tfs.sft` (mixed with the usual SFT data through
 `hybrid_int_train train ... from=RUN-fs/step_N data=...`. That run has not been done (no trained checkpoint or Metal
 in the container this was written in).
 
+### Teaching it to forget (toy)
+
+`tfs/sft.py` adds "forget" turns (`--forget`, default 0.15 of the turns, taken from the reads): `forget my color .` →
+`<|fs_delete|> color <|fs_end|> [<|fs_del_k|>] ok , i forgot your color .`, or `[<|fs_none|>] i do not know your
+color .` when there is no such file. Later reads of the path answer from `<|fs_none|>`, and listings name only live
+files. `tfs/evaluate.py --forget 0.15` scores the delete calls, and the reads of forgotten files after them.
+
+Starting from a copy of the tuned toy model above, upgraded to the 139 tokens by `tfs.merge` (old tokens' logits
+bit for bit, max |logit| 981,047), with two of the toy tokenizer's unused word ids renamed to "forget" and "forgot"
+(`sft.words()` has them for new toy runs). It was fine-tuned on 600k tokens of the new SFT data (20,000 sessions, 2.4M
+tokens) in 1,254 s on 2 contended CPU threads, to a masked val loss of 0.033. On 100 held-out sessions each:
+
+| | upgraded, before | after 600k tokens |
+|---|---|---|
+| turns (forget turns) | 359 (55) | 361 (46) |
+| call right (all turns) | 84.7% (all 304 other turns right) | 100% |
+| whole reply right | 84.7% | 99.4% |
+| delete call right (kind, path) | 0% (never calls delete) | 100% (46 / 46) |
+| forget reply right | 0% | 100% |
+| reads of a forgotten file answered "i do not know" | n/a | 100% (11 / 11) |
+| recall of live files / forced tokens = the spec's / state | 100% / 100% / 100 of 100 | 100% / 100% / 100 of 100 |
+
 ## Disk images (stage 4)
 
 `tfs/disk.py` stores an image as `b"TFS1"`, V0, then per file the path and its latest text as 3-byte token ids (ids
 < 2^24). Saving decodes the files **from the net's state**, not from a separate copy: the paths come from the record
-wires at each `<|fs_new_k|>` (the `last_text` head's path slots), and the text from each file's latest write (the
-`x_val` wire at its latest ack).
+wires at each `<|fs_new_k|>` (the `last_text` head's path slots), the text from each file's latest write (the
+`x_val` wire at its latest ack), and which files are live from the `live_k` wires at the last position. A deleted file
+is not saved. The live files are written in index order and get indices 0.. when the image is mounted, which gives
+their slots back (`test_save_after_delete`).
 
 Mounting puts one stub per file at the start of the context: `<|fs_write|> PATH <|fs_mount|> <|fs_end|>`. The net
 forces `<|fs_new_k|>` after it, so lookups, listings and overwrites behave as for written files. `<|fs_mount|>` is a
@@ -215,6 +297,31 @@ with `tfs/chat.py`'s backend: the hybrid reference decoder, the net, and the ima
 conversation. The chat page's settings gain a **Filesystem** panel. It shows the files, decoded by the server from the
 net's state after the last reply, says which files were paged in, and has **Save image**, which writes the files back
 (`POST /api/fs/save`). `GET /api/fs` returns the same state as JSON.
+
+Each file in the panel has a **Delete** button. It deletes the file the way the model would, in the transcript. The
+server (`TfsBackend.delete`, `POST /api/fs/delete {model, index}`) appends `<|fs_delete|> PATH <|fs_end|>` to the last
+conversation's context and runs it through the decoder, where the net forces `<|fs_del_k|>`. The client appends the
+call's text to the last reply, so the next prompt carries the call at the same place (`keep_ids` keeps its ids), and
+the model sees that the file was deleted. The alternative, editing the image, would leave the context's earlier
+writes in place, and the net would go on reading them. With the call, the transcript stays the whole state.
+Regenerating that reply drops the call with it, and the image on disk changes only with **Save image**
+(`test_chat_delete`).
+
+## Why exact deletion matters
+
+A fact the model learned in training, or one written into its weights by an edit (docs/fact_editing.md: ROME / MEMIT
+style writes into the triadic FFN cubes), is spread over parameters that also carry other facts. Removing it is
+unlearning. Unlearning is approximate, has side effects on nearby facts, can often be undone by a few steps of
+fine-tuning or by a paraphrased prompt, and is hard to check: there is no place to look to see that the fact is gone.
+
+A tfs file is a record in the context, and whether it is live is one bit that attention computes from the transcript.
+After `<|fs_del_k|>`, every read of the path gives `<|fs_none|>` and every listing skips it. That is not measured on a
+sample of prompts. The silence theorems and the spec, checked position by position, say what the net forces, and the
+same live bits decide what an image keeps. The delete itself is a token in the transcript, so it can be audited, and it
+can be undone only by writing the file again, which is another visible call. What remains is the context. A file's
+earlier text can still sit at earlier positions, where the model can quote it. Saving the image and starting a new
+session from it removes that too: the image has no trace of the file, and the new context does not either. A mounted
+file is never in the context, so deleting one before it is read leaves nothing behind at all.
 
 ## Shared images
 
@@ -242,8 +349,8 @@ paths. A merge whose result breaks one fails and writes nothing, rather than dro
 
 Two images derived from a common base B: "ours" O (saved first) and "theirs" T. Files are matched by path:
 
-- A path changed on one side only takes that side's text, or its deletion. Delete is not a net operation yet,
-  but an image edited with `rm` can lack a file.
+- A path changed on one side only takes that side's text, or its deletion. A conversation that deleted a file
+  (`<|fs_delete|>`) saves without it, so that is a deletion here, as is an image edited with `rm`.
 - A path changed on both sides merges its texts. Each side's edit is one hunk: its text against B with the common
   prefix and suffix cut off. If the hunks don't overlap, both are applied. Two insertions at one place are also
   both applied, ours first. That covers the common case of a shared note that both sides append to, a log or a
@@ -360,7 +467,15 @@ and the head survey on the toy model and on the net (`python -m tfs.lensbench`),
 ## Limits
 
 - 32 files, paths of 1..8 tokens, 16384 positions in a session, mounted files of at most 510 tokens. No search inside
-  files, no partial edits, no delete, and no links (qwenFS has `link_files` and backlinks; tfs leaves them out).
+  files, no partial edits, and no links (qwenFS has `link_files` and backlinks; tfs leaves them out).
+- Deleting does not free a slot within a session: 32 paths per session, deleted ones included. Saving and mounting
+  the image compacts them.
+- A delete removes the file from the filesystem, not from the context. The text written before is still in earlier
+  positions, and the model can still quote it from there (the net never reads it again). A mounted file's text is
+  never in the context, so deleting a mounted file that has not been read leaves nothing behind.
+- A checkpoint merged before delete (V0 + 106, such as `build/tfs_toy2`'s) no longer loads with the current net
+  (`Net` and `FSModel` check the layout). `uv run python -m tfs.merge OLD_STEP NEW_RUN/step_N --check 3` upgrades it
+  exactly. Its SFT data and images stay valid, because no id moved.
 - Calls are matched on token ids. The chat client sends text, and a BPE tokenizer may encode an earlier call's path
   differently when it is re-encoded, which the net would see as another file. The chat backend therefore reuses the
   last conversation's own ids for the part of the prompt that repeats it (`TfsBackend.keep_ids`). Another client

@@ -3,7 +3,7 @@ filesystem net's (tfs/net.py) side by side, one token per step, the logits summe
 
     m = FSModel(step)
     d = m.decoder(mount=None)           # mount: a disk image (tfs/disk.py), its stubs fed first
-    logits = d.step(tok)                # Q16 (V,), V = V0 + 106
+    logits = d.step(tok)                # Q16 (V,), V = V0 + 139
     d.last                              # (base logits, fire, output code) of that step
 """
 
@@ -64,5 +64,9 @@ class FSDecoder:
         return lg
 
     def files(self):
-        """The filesystem as the net's state holds it: [(path ids, text ids)]."""
+        """The filesystem as the net's state holds it: [(path ids, text ids)] of the live files."""
         return DK.files_of(self.net, self.fs, self.mount)
+
+    def entries(self):
+        """The live files with their indices: [(k, path ids, text ids)]."""
+        return DK.entries_of(self.net, self.fs, self.mount)

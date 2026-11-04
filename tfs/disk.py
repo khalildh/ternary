@@ -6,7 +6,9 @@ The image holds each file's path and its latest text as token ids, 3 bytes each 
     b"TFS1"  u32 V0  u32 n     then per file:  u8 path length, path ids, u32 text length, text ids
 
 Saving decodes the files from the net's own state (`files_of`: the new-file records' paths, read from the wires of
-the decoder, and the latest write of each, located through the net's last_write head), not from a separate copy.
+the decoder, the latest write of each, located through the net's last_write head, and which files are live, from the
+live heads at the last position), not from a separate copy. Deleted files are left out, so the image holds the live
+files only, renumbered 0.. in index order: mounting it gives them back their slots of the 32.
 
 Mounting (`Mount`): the context gets a stub per file, `<|fs_write|> PATH <|fs_mount|> <|fs_end|>` (the net forces
 `<|fs_new_k|>` after it, as for a write), so path lookups, listings and overwrites work as for written files. A stub's
@@ -126,13 +128,16 @@ class Mount:
         return dec.wire("x_src") >= self.net.VB if "x_src" in self.net.names else True
 
 
-def files_of(net, dec, mount=None):
-    """The filesystem decoded from a net decoder's state: [(path ids, text ids)] in file order. Paths: the new-file
-    records' path slots (the last_text head's outputs at the ack); texts: from each file's latest write, located by the
-    x_val wire at its latest ack: the context's tokens after that text marker up to its <|fs_end|>, or for a mounted
-    stub the image's text (mount)."""
+def entries_of(net, dec, mount=None):
+    """The filesystem decoded from a net decoder's state: [(k, path ids, text ids)] of the live files, by index k.
+    Paths: the new-file records' path slots (the last_text head's outputs at the ack); texts: from each file's latest
+    write, located by the x_val wire at its latest ack: the context's tokens after that text marker up to its
+    <|fs_end|>, or for a mounted stub the image's text (mount); live: the live_k wires at the last position (the
+    latest event of file k is an ack, not a delete)."""
     lay = net.lay
     toks = dec.tokens
+    if not toks:
+        return []
     files, latest = [], {}
     for a, t in enumerate(toks):
         k = lay.kind(t)
@@ -146,7 +151,12 @@ def files_of(net, dec, mount=None):
         else:
             e = toks.index(lay.END, xv + 1)
             files[i][1] = tuple(toks[xv + 1:e])
-    return [(p, t) for p, t in files]
+    return [(k, p, t) for k, (p, t) in enumerate(files) if dec.wire(f"live{k}") == 1]
+
+
+def files_of(net, dec, mount=None):
+    """The live files as [(path ids, text ids)] in index order (what an image saves)."""
+    return [(p, t) for _, p, t in entries_of(net, dec, mount)]
 
 
 def path_at(net, dec, a):

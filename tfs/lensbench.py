@@ -533,7 +533,7 @@ class NetModel:
 NET_RULES = {"last_mark": "set", "last_call": "set", "last_new": "set", "last_text": "set", "last_end": "set",
              "prev": "prev", **{f"slot{i}": f"call+{i + 1}" for i in range(8)}, "lookup_read": "path match",
              "lookup_write": "path match", "item_path": "index k (listing)", "last_write": "index k (latest ack)",
-             "copy": "src position"}
+             "copy": "src position", **{f"live{i}": "set" for i in range(32)}}   # live(i): latest ack / delete of i
 
 
 def net_survey(net, toy, n_windows=48, T=64, ncal=8, seed=4):

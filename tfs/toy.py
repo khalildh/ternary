@@ -142,7 +142,7 @@ def main():
             shutil.copytree(merged / f, step / f)
     shutil.copyfile(merged.parent / "tokenizer.json", tuned / "tokenizer.json")
     from . import evaluate as EV
-    res = EV.evaluate(step, n=a.eval)
+    res = EV.evaluate(step, n=a.eval, forget=0.15)
     (d / "eval.json").write_text(json.dumps(res, indent=1))
     print("eval:", json.dumps(res["summary"], indent=1))
 
