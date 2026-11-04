@@ -136,7 +136,92 @@ starts), checked by the tests rather than proved.
 
 ## A toy run: teaching the model to write programs
 
-RESULTS
+`tfs/vm_sft.py` writes sessions of 1-3 turns, 80% of them a question about one of four functions and the rest small
+talk. The reply is the program for the question (a template per task with the question's digits copied into its
+`set` / `dig` instructions: two per operand, a leading 0 for one digit), the forced run (mask 0), and the result
+restated from the context:
+
+```text
+<|user|> what is sum 1 2 ? <|end|>
+<|assistant|> <|run|> set b 1 dig b 2 add a b sub b 1 jnz b 2 <|go|> [0 =b @1 1 2 =b @2 ... halt 7 8 done] is 7 8 . <|end|>
+```
+
+| task | program | inputs in the data |
+|---|---|---|
+| `sum N` | `two(b, N)`, `add a b`, `sub b 1`, `jnz b 2` | N 1..12 |
+| `factorial N` | `two(b, N)`, `set a 1`, `mul a b`, `sub b 1`, `jnz b 3` | N 1..11 (10! and 11! overflow: `<|vm_err|>`, "i do not know .") |
+| `fib N` | `two(b, N)`, `set c 1`, `jz b 9`, then (a, c) = (c, a + c) N times | N 0..10 |
+| `gcd X and Y` | `two(a, X)`, `two(b, Y)`, Euclid with `mod`, the result a + b | multiples of g 1..9, up to 99 |
+
+(The toy word-level tokenizer has no digits and no task words: numbers are written in the tool's digit tokens, and
+`sum`, `factorial`, `fib`, `gcd` are four unused base slots renamed, `vm_sft.name_words`.)
+
+The run starts from the toy filesystem model `build/tfs_toy3/tuned/step_01465` (d128 L4, V 395), adds the interpreter
+(`tfs.merge --tools vm`: V 395 -> 447, the filesystem's ids unchanged, the old tokens' logits bit for bit on 4 windows)
+and fine-tunes 800k tokens (196 steps) with `sources=` 80% interpreter data, 20% the filesystem's own SFT data
+(`tfs.sft`, regenerated for this tokenizer): 18 min on 2 contended CPU cores, masked val loss 0.040. The baseline is
+the same model fine-tuned the same way (same step, 800k tokens, same mix, 24 min, val 0.106) on `--direct` data: the
+same questions answered with the result only, no program.
+
+```sh
+uv run python -m tfs.merge build/tfs_toy3/tuned/step_01465 build/tfs_vm/merged/step_01465 --tools vm --check 4
+uv run python -m tfs.vm_sft data --tokenizer build/tfs_vm/merged/tokenizer.json --out build/tfs_vm/sft_data --sessions 6000 --valid 200
+uv run python -m tfs.vm_sft data ... --out build/tfs_vm/direct_data --direct
+uv run python -m tfs.sft --tokenizer build/tfs_vm/merged/tokenizer.json --out build/tfs_vm/fs_data --sessions 4000 --valid 100
+# copy sft_data/tokenizer.json (the task words named) over fs_data's and merged's
+TERN_THREADS=2 TERN_DEVICE=cpu build/bin/hybrid_int_train train build/tfs_vm/tuned eval_tokens=8192 \
+    sources=build/tfs_vm/sft_data:0.8,build/tfs_vm/fs_data:0.2 data=build/tfs_vm/sft_data \
+    from=build/tfs_vm/merged/step_01465 tokens=800000          # the baseline: direct_data, build/tfs_vm/direct
+# copy tools.json, tfs/, vm/ into the tuned step (tools.copy_tools)
+uv run python -m tfs.vm_sft score build/tfs_vm/tuned/step_00196 --n 200 --tokenizer build/tfs_vm/sft_data/tokenizer.json [--no-tools] [--unseen]
+uv run python -m tfs.vm_sft score build/tfs_vm/direct/step_00196 --direct --n 200 ... [--unseen]
+```
+
+On 200 held-out sessions (302 turns, 263 questions; inputs from the data's ranges):
+
+| | with the net | the same model, net off (`--no-tools`) | direct baseline (no program) |
+|---|---|---|---|
+| answer right (the restated result is the true one) | **99.2%** (261 / 263) | 2.7% (7 / 263, all factorial) | 79.5% (209 / 263) |
+| by task: sum, factorial, fib, gcd | 76/76, 53/53, 63/63, 69/71 | 0/76, 7/53, 0/63, 0/71 | 76/76, 53/53, 63/63, 17/71 |
+| program = the template's tokens | 95.4% (251 / 263) | 95.4% | n/a |
+| program, semantically (below) | 251 template, 0 same function, 8 right on this input only, 4 wrong | | |
+| whole reply right | 96.0% | 12.9% | 82.1% |
+| forced tokens = the spec's | 100% (14,578) | n/a | (none fire) |
+| positions where no tool fires, logits = the base's (masks B · nb below on reserved tokens) | 100% (10,515) | n/a | 100% (4,267) |
+
+On inputs past the training range (`--unseen`: sum N for N 13..60, fib N for N 11..25; 60 sessions, 88 questions)
+the toy model does not generalize, with the net or without it:
+
+| | with the net | direct baseline |
+|---|---|---|
+| answer right | 1.1% (1 / 88) | 0% |
+| program = the template's tokens | 44% (39 / 88): every other one miscopies the two-digit input | n/a |
+| forced tokens = the spec's | 100% (18,993) | n/a |
+
+The interpreter ran every program exactly (18,993 forced tokens, all the spec's; up to fib 25 = 75,025), but the model
+restates a wrong number even after a template program's run (`sum 50`: the run ends `halt 1 2 7 5 done`, the model
+writes "3 2"). So the 99.2% in range is not evidence that the model learned to copy the result out of the context: with
+34 possible results for sum / factorial / fib, it can have learned question -> answer, as the direct baseline did. What
+it has learned is to write the template with the question's digits for inputs it saw (and gcd's operands, which it
+copies at 95%). Making the restatement a copy needs data whose results it cannot memorize (wide input ranges, random
+programs given by the user), and runs longer than the toy's 256-token training windows; not done here.
+
+**The program score.** `judge` runs the model's program with `tfs.vm.execute` on the session's input and, with the
+input's `set` / `dig` prefix replaced, on 7 other inputs, against the template's results: the same tokens, the same
+function (no case here), the right result on this input only, or wrong. All 12 non-template programs are gcd
+questions, and all are operand copy errors: for a one-digit operand the model writes the digit twice instead of the
+leading 0 (`set a 9 dig a 9` for 9), or miscopies one digit (57 -> 77, 51 -> 52). The interpreter then runs the wrong
+program exactly. 8 of them give the right gcd by coincidence (gcd(44, 48) = gcd(4, 48)); in 2 more (gcd(9, 99) run as
+gcd(99, 99) = 99) the model restated 9, not its own run's 99: the restatement is not always a copy. So the 99.2% is
+251 template programs, 8 lucky wrong programs and 2 restatements that ignored the run; on the in-range inputs the
+interpreter itself never erred.
+
+**The baseline.** Trained to answer directly, the same model learns sum, factorial and fib completely: with inputs
+1..12 they are 34 answers, a table it memorizes. It cannot memorize gcd over the pairs up to 99: 24%. The net-off
+column shows the trace is not learned either: the model, its program written, cannot produce the run itself.
+
+The filesystem still works in the same model (`tfs.evaluate`, 60 held-out sessions, 216 turns): call 100%, reply
+99.5%, recall 100% (97 / 97), forced 100% (672), state decoded from the net 60 / 60.
 
 ## Limits and next steps
 
@@ -148,6 +233,7 @@ RESULTS
   attention.
 - Lazy validation: an ill-formed instruction is an error only when executed.
 - The model's job is to write the program and restate the result. In the toy run it fills four templates with the
-  question's digits; writing new programs from a description is not learned (nor tested).
+  question's digits for the inputs it was trained on, and does not generalize past them (above); writing new programs
+  from a description is not learned (nor tested).
 - The toy tokenizer has no digits or task words: the questions use the tool's digit tokens, and the four task words
   are unused base slots renamed (`vm_sft.name_words`).
