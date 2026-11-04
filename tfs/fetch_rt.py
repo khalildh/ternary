@@ -374,7 +374,11 @@ def enable(model, allow, fetcher=None, net_dir=None):
 def for_chat(model, tok, allow=None, cache=None, log=None, **caps):
     """The chat backend's fetch runtime (tfs/chat.py): (Pager or None, the allowed origins). Off unless origins are
     given: a model with the fetch tool then gets a net that denies every call, and nothing is fetched. Never the
-    tests' loopback exception: only public addresses are fetched from the chat."""
+    tests' loopback exception: only public addresses are fetched from the chat. A model with fetch v2 (fetch2,
+    docs/tfs_fetch2.md) gets v2's runtime (tfs/fetch2_rt.py) instead."""
+    if model.tools.get("fetch2") is not None:
+        from . import fetch2_rt
+        return fetch2_rt.for_chat(model, tok, allow, cache=cache, log=log, **caps)
     if model.tools.get("fetch") is None:
         if allow:
             raise ValueError("--fetch-allow: the model has no fetch tool (tfs.merge --tools fetch)")
