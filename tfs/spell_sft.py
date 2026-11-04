@@ -51,13 +51,16 @@ def problem(rng, lay, words, nw=3):
     return kind, w, arg
 
 
-def turn(lay, enc, tm, kind, w, arg):
-    """(user ids, reply ids, reply mask) of one speller turn (the forced tokens from the spec)."""
+def turn(lay, enc, tm, kind, w, arg, direct=False):
+    """(user ids, reply ids, reply mask) of one speller turn (the forced tokens from the spec). direct: the baseline
+    without the tool, the reply is the answer itself (` is ANSWER .`), every token trained."""
     U, A, E = tm["user"], tm["assistant"], tm["end"]
     call = lay.call(kind, w, arg)
     user = [U, *enc(" what is"), *call[:-1], *enc(" ?"), E, A]
     resp = SP.respond(lay, [0, *call], len(call))
     tail = enc(" i do not know .") if resp == [lay.ERR] else [*enc(" is"), *resp[:-1], *enc(" .")]
+    if direct:
+        return user, tail + [E], [1] * (len(tail) + 1)
     reply = call + resp + tail + [E]
     mask = [1] * len(call) + [0] * len(resp) + [1] * (len(tail) + 1)
     return user, reply, mask
@@ -67,11 +70,11 @@ def word_tokens(lay):
     return sorted(t for t in lay.lets if t < lay.lo and lay.texts[t] is not None)
 
 
-def session(rng, lay, enc, tm, words):
+def session(rng, lay, enc, tm, words, direct=False):
     ids, mask = [0], [0]
     for _ in range(int(rng.integers(1, 5))):
         if rng.random() < 0.8:
-            u, r, m = turn(lay, enc, tm, *problem(rng, lay, words))
+            u, r, m = turn(lay, enc, tm, *problem(rng, lay, words), direct=direct)
         else:
             q, a = sft.CHAT[int(rng.integers(len(sft.CHAT)))]
             u = [tm["user"], *enc(" " + q), tm["end"], tm["assistant"]]
@@ -97,7 +100,7 @@ def layout_of(step_or_tokenizer):
     raise FileNotFoundError(f"{p}: no merged step with the speller")
 
 
-def build(step, tokenizer_path, out, sessions, valid, seed=0):
+def build(step, tokenizer_path, out, sessions, valid, seed=0, direct=False):
     tok, enc = _tok(tokenizer_path)
     lay, tm = layout_of(step), sft.template(tok)
     assert tok.token_to_id("<|spell|>") == lay.lo
@@ -109,18 +112,18 @@ def build(step, tokenizer_path, out, sessions, valid, seed=0):
     for split, n in (("train", sessions), ("valid", valid)):
         ids, mask = [], []
         for _ in range(n):
-            a, m = session(rng, lay, enc, tm, words)
+            a, m = session(rng, lay, enc, tm, words, direct)
             ids += a
             mask += m
         np.asarray(ids, np.uint16).tofile(out / f"{split}.bin")
         np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
         stats[split] = {"sessions": n, "tokens": len(ids), "trained": int(np.sum(mask))}
     shutil.copyfile(tokenizer_path, out / "tokenizer.json")
-    (out / "meta.json").write_text(json.dumps({"kind": "spell-sft", "lo": lay.lo, **stats}, indent=1))
+    (out / "meta.json").write_text(json.dumps({"kind": "spell-direct" if direct else "spell-sft", "lo": lay.lo, **stats}, indent=1))
     return stats
 
 
-def evaluate(step, n=200, use_tools=True, seed=12345):
+def evaluate(step, n=200, use_tools=True, seed=12345, direct=False):
     from .model import ToolModel
     step = Path(step)
     tj = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
@@ -159,7 +162,7 @@ def evaluate(step, n=200, use_tools=True, seed=12345):
             kind = None
             if rng.random() < 0.85:
                 kind, w, arg = problem(rng, lay, words)
-                u, want, _ = turn(lay, enc, tm, kind, w, arg)
+                u, want, _ = turn(lay, enc, tm, kind, w, arg, direct)
             else:
                 q, ans = sft.CHAT[int(rng.integers(len(sft.CHAT)))]
                 u = [tm["user"], *enc(" " + q), E, tm["assistant"]]
@@ -181,7 +184,7 @@ def evaluate(step, n=200, use_tools=True, seed=12345):
             tot["reply"] += int(got == want)
             if kind is not None:
                 tot["tool_turns"] += 1
-                k = want.index(lay.EQ) + 1
+                k = want.index(lay.EQ) + 1 if lay.EQ in want else 0
                 ok = answer_of(enc, got) == answer_of(enc, want)
                 tot["call"] += int(got[:k] == want[:k])
                 tot["answer"] += int(ok)
@@ -252,10 +255,12 @@ def main():
     a1.add_argument("--out", required=True)
     a1.add_argument("--sessions", type=int, default=12000)
     a1.add_argument("--valid", type=int, default=300)
+    a1.add_argument("--direct", action="store_true", help="the baseline: answers trained directly, no calls")
     a2 = sub.add_parser("score")
     a2.add_argument("step")
     a2.add_argument("--n", type=int, default=200)
     a2.add_argument("--no-tools", action="store_true")
+    a2.add_argument("--direct", action="store_true", help="score a --direct baseline (no calls expected)")
     a2.add_argument("--out", default=None)
     a3 = sub.add_parser("demo")
     a3.add_argument("step")
@@ -269,9 +274,9 @@ def main():
         for row in demo(a.step, qs):
             print("\n".join(f"{k:>13}: {v}" for k, v in row.items()) + "\n")
     elif a.cmd == "data":
-        print(json.dumps(build(a.step, a.tokenizer, a.out, a.sessions, a.valid)))
+        print(json.dumps(build(a.step, a.tokenizer, a.out, a.sessions, a.valid, direct=a.direct)))
     else:
-        r = evaluate(a.step, a.n, not a.no_tools)
+        r = evaluate(a.step, a.n, not a.no_tools, direct=a.direct)
         print(json.dumps(r, indent=1))
         if a.out:
             Path(a.out).write_text(json.dumps(r, indent=1))
