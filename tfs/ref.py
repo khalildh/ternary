@@ -1,30 +1,42 @@
 """The filesystem's meaning (the spec the compiled net is checked against; docs/tfs.md).
 
-Token layout: the base vocabulary 0 .. V0 - 1 and S = 106 special tokens after it, in this order (the same table as
+Token layout: the base vocabulary 0 .. V0 - 1 and S = 139 special tokens after it, in this order (the same table as
 examples/wire/fs_net.tern):
 
     V0 + 0..4    <|fs_write|> <|fs_read|> <|fs_list|> <|fs_text|> <|fs_end|>      the model writes these
     V0 + 5..9    <|fs_mount|> <|fs_data|> <|fs_done|> <|fs_none|> <|fs_err|>      reserved: only forced (mount: runtime)
     V0 + 10..41  <|fs_new_k|>    V0 + 42..73 <|fs_ok_k|>    V0 + 74..105 <|fs_item_k|>        reserved
+    V0 + 106     <|fs_delete|>                                                    the model writes it
+    V0 + 107..138 <|fs_del_k|>                                                    reserved
+
+(delete came after the first 106 tokens and is appended, so the older ids are unchanged: `upgrade` in tfs/merge.py
+grows a checkpoint merged with 106 tokens by the 33 new ones.)
 
 `Spec` reads a transcript one token at a time and says which token the filesystem forces next (or None):
 
-    WRITE path TEXT text END    ->  NEW_k (a new file, k = the number of files so far) | OK_k (file k overwritten)
-                                    | ERR (path not 1..8 tokens, or 32 files already)
-    READ path END               ->  DATA text DONE (the latest text written to that path) | NONE | ERR
-    LIST END                    ->  ITEM_0 path_0 ITEM_1 path_1 ... DONE    (files in creation order; none: DONE)
+    WRITE path TEXT text END    ->  NEW_k (a new file, k = the number of files so far) | OK_k (file k written: it
+                                    existed, or was deleted and is re-created) | ERR (path not 1..8 tokens, or 32 files)
+    READ path END               ->  DATA text DONE (the latest text written to that path) | NONE (none, or deleted) | ERR
+    LIST END                    ->  ITEM_k path_k ... DONE   (the live files in index order; none: DONE)
+    DELETE path END             ->  DEL_k (file k deleted) | NONE (no such live file) | ERR (path not 1..8 tokens)
     any other END               ->  ERR
+
+A file's index belongs to its path for the whole session: deleting the file leaves the index (and its slot of the 32)
+taken, and writing the path again brings the file back under the same index. Saving an image keeps only the live
+files, so a mounted image starts with the indices compacted.
 
 A forced response runs to its end (the transcript must follow it: the model's logits make it the argmax). The paths
 and texts are any non-special tokens. A mounted file (MOUNT in place of TEXT, disk.py) reads its text from the image.
 """
 
-S = 106
+S = 139
 NF = 32
 NS = 8
-CALLS = ("write", "read", "list")
+CALLS = ("write", "read", "list", "delete")
 NAMES = ["write", "read", "list", "text", "end", "mount", "data", "done", "none", "err"]
-EMIT = 5          # ids V0 + 0 .. V0 + 4: the model may write them; V0 + 5 on: reserved
+EMIT = 5          # ids V0 + 0 .. V0 + 4 and V0 + DELETE: the model may write them; the others are reserved
+DELETE = 106      # V0 + 106: <|fs_delete|>; V0 + 107 + k: <|fs_del_k|>
+KIDX = ("new", "ok", "item", "del")     # the tokens that carry a file index
 
 
 class Layout:
@@ -35,6 +47,7 @@ class Layout:
         for i, n in enumerate(NAMES):
             setattr(self, n.upper(), v0 + i)
         self.NEW0, self.OK0, self.ITEM0 = v0 + 10, v0 + 42, v0 + 74
+        self.DELETE, self.DEL0 = v0 + DELETE, v0 + DELETE + 1
 
     def new(self, k):
         return self.NEW0 + k
@@ -45,30 +58,37 @@ class Layout:
     def item(self, k):
         return self.ITEM0 + k
 
+    def dele(self, k):
+        return self.DEL0 + k
+
+    def emits(self):
+        """The special tokens the model writes (it gets the others only when the net forces them)."""
+        return list(range(self.v0, self.v0 + EMIT)) + [self.DELETE]
+
     def is_special(self, t):
         return t >= self.v0
 
     def reserved(self, t):
-        return t >= self.v0 + EMIT
+        return t >= self.v0 + EMIT and t != self.DELETE
 
     def kind(self, t):
-        """'write' .. 'err', 'new', 'ok', 'item', or None for an ordinary token."""
+        """'write' .. 'err', 'new', 'ok', 'item', 'delete', 'del', or None for an ordinary token."""
         if t < self.v0:
             return None
         i = t - self.v0
         if i < len(NAMES):
             return NAMES[i]
-        return "new" if i < 42 else "ok" if i < 74 else "item"
+        return "new" if i < 42 else "ok" if i < 74 else "item" if i < DELETE else "delete" if i == DELETE else "del"
 
     def kidx(self, t):
         k = self.kind(t)
-        return t - {"new": self.NEW0, "ok": self.OK0, "item": self.ITEM0}[k] if k in ("new", "ok", "item") else 0
+        return t - {"new": self.NEW0, "ok": self.OK0, "item": self.ITEM0, "del": self.DEL0}[k] if k in KIDX else 0
 
     def name(self, t):
         k = self.kind(t)
         if k is None:
             return None
-        return f"<|fs_{k}_{self.kidx(t)}|>" if k in ("new", "ok", "item") else f"<|fs_{k}|>"
+        return f"<|fs_{k}_{self.kidx(t)}|>" if k in KIDX else f"<|fs_{k}|>"
 
     def tokens(self):
         """The special tokens' strings, in id order (for a tokenizer)."""
@@ -77,7 +97,8 @@ class Layout:
 
 class Spec:
     """The filesystem state machine over a transcript. feed(t) takes the token at the next position and returns the
-    token the filesystem forces at the position after it, or None. files: [(path, text)] in creation order."""
+    token the filesystem forces at the position after it, or None. files: [[path, text]] by index (every file ever
+    created, deleted ones too); live[k]: file k is not deleted; live_files(): [(k, path, text)] of the live ones."""
 
     def __init__(self, lay, disk=None, strict=True):
         self.lay = lay
@@ -86,6 +107,7 @@ class Spec:
         self.toks = []
         self.files = []                  # [path tuple, text tuple]
         self.index = {}                  # path -> k
+        self.live = []                   # per index: not deleted
         self.disk = dict(disk or {})     # path -> text for mounted files
         self.last = None                 # latest special token: (kind, position)
         self.call = 0                    # latest call marker's position (0: BOS)
@@ -126,27 +148,37 @@ class Spec:
             if path in self.index:
                 k = self.index[path]
                 self.files[k][1] = text
+                self.live[k] = True
                 return [lay.ok(k)]
             if len(self.files) >= NF:
                 return [lay.ERR]
             self.index[path] = len(self.files)
             self.files.append([path, text])
+            self.live.append(True)
             return [lay.new(len(self.files) - 1)]
-        if pk == "read":
+        if pk in ("read", "delete"):
             path = tuple(self.toks[self.call + 1:e])
             if not 1 <= len(path) <= NS:
                 return [lay.ERR]
-            if path not in self.index:
+            k = self.index.get(path)
+            if k is None or not self.live[k]:
                 return [lay.NONE]
-            return [lay.DATA, *self.files[self.index[path]][1], lay.DONE]
+            if pk == "delete":
+                self.live[k] = False
+                return [lay.dele(k)]
+            return [lay.DATA, *self.files[k][1], lay.DONE]
         if pk == "list":
             if e != self.call + 1:
                 return [lay.ERR]
             out = []
-            for k, (p, _) in enumerate(self.files):
+            for k, p, _ in self.live_files():
                 out += [lay.item(k), *p]
             return out + [lay.DONE]
         return [lay.ERR]
+
+    def live_files(self):
+        """[(k, path, text)] of the files not deleted, by index."""
+        return [(k, p, t) for k, (p, t) in enumerate(self.files) if self.live[k]]
 
 
 def forced(lay, toks, disk=None):
@@ -155,9 +187,10 @@ def forced(lay, toks, disk=None):
     return [sp.feed(t) for t in toks]
 
 
-def session(lay, rng, n_calls=12, max_text=12, bad=0.15, paths=None, vocab=None):
-    """A random transcript: ordinary tokens and calls (write / read / list, some malformed), every forced response
-    followed. vocab: the ordinary tokens to draw from (default 1 .. V0 - 1). Returns the tokens."""
+def session(lay, rng, n_calls=12, max_text=12, bad=0.15, paths=None, vocab=None, delete=0.15):
+    """A random transcript: ordinary tokens and calls (write / read / delete / list, some malformed), every forced
+    response followed. vocab: the ordinary tokens to draw from (default 1 .. V0 - 1); delete: the share of deletes
+    (taken from the reads'). Returns the tokens."""
     vocab = list(vocab) if vocab is not None else list(range(1, lay.v0))
     paths = paths or [tuple(int(x) for x in rng.choice(vocab, int(rng.integers(1, 4)))) for _ in range(6)]
     sp = Spec(lay)
@@ -184,15 +217,17 @@ def session(lay, rng, n_calls=12, max_text=12, bad=0.15, paths=None, vocab=None)
         p = list(paths[int(rng.integers(len(paths)))])
         if rng.random() < bad:                   # malformed: empty / too long paths, stray markers
             p = [] if rng.random() < 0.5 else [int(x) for x in rng.choice(vocab, NS + 1 + int(rng.integers(3)))]
-        if r < 0.45:
+        if r < 0.4:
             text = [int(x) for x in rng.choice(vocab, int(rng.integers(0, max_text + 1)))]
             put([lay.WRITE, *p, lay.TEXT, *text, lay.END])
-        elif r < 0.8:
+        elif r < 0.75 - delete:
             put([lay.READ, *p, lay.END])
+        elif r < 0.75:
+            put([lay.DELETE, *p, lay.END])
         elif r < 0.9:
             put([lay.LIST, lay.END] if rng.random() > bad else [lay.LIST, *p, lay.END])
         else:
-            put([[lay.END], [lay.TEXT, lay.END], [lay.WRITE, lay.END], [lay.READ, lay.TEXT, *p, lay.END]][
-                int(rng.integers(4))])
+            put([[lay.END], [lay.TEXT, lay.END], [lay.WRITE, lay.END], [lay.READ, lay.TEXT, *p, lay.END],
+                 [lay.DELETE, lay.END], [lay.DELETE, lay.TEXT, *p, lay.END]][int(rng.integers(6))])
         flush()
     return toks

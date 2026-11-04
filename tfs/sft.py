@@ -11,6 +11,8 @@ is to read it. Then user / assistant turns:
     what is my color ?                  ->  <|fs_read|> color <|fs_end|> [<|fs_data|> red <|fs_done|>] your color is red .
                                             (not found: [<|fs_none|>] i do not know your color .)
     what do you know ?                  ->  <|fs_list|> <|fs_end|> [<|fs_item_0|> color ... <|fs_done|>] i know your color , ...
+    forget my color .                   ->  <|fs_delete|> color <|fs_end|> [<|fs_del_k|>] ok , i forgot your color .
+                                            (not found: [<|fs_none|>] i do not know your color .)
     hello .                             ->  hello ! how can i help ?
 
 The bracketed tokens are what the net forces (tfs/ref.py Spec, run over the session as it is written): their mask is
@@ -46,7 +48,7 @@ def words():
     """Every word the sessions use (for the toy tokenizer)."""
     out = set(ATTRS + PEOPLE + VALUES)
     for t in ("remember my is . ? 's what do you know and ok , i saved your updated is do not nothing "
-              "the file says files have list").split():
+              "the file says files have list forget forgot").split():
         out.add(t)
     for a, b in CHAT:
         out.update(a.split() + b.split())
@@ -93,8 +95,10 @@ def path_of(rng, enc):
     return f"my {a}", enc(" " + a)
 
 
-def session(rng, enc, lay, tmpl, max_turns=8):
-    """One session: (ids, mask). tmpl: the chat template's ids {user, assistant, end}."""
+def session(rng, enc, lay, tmpl, max_turns=8, forget=0.0, info=None):
+    """One session: (ids, mask). tmpl: the chat template's ids {user, assistant, end}. forget: the share of "forget"
+    turns (deletes), taken from the reads'. info (a dict): gets "mounted", the mounted files [(path, text)] in stub
+    order (the net's virtual blocks, disk.virtual_entries)."""
     U, A, E = tmpl["user"], tmpl["assistant"], tmpl["end"]
     mounted = {}
     names = {}
@@ -105,6 +109,8 @@ def session(rng, enc, lay, tmpl, max_turns=8):
         val = [VALUES[int(rng.integers(len(VALUES)))] for _ in range(int(rng.integers(1, 3)))]
         mounted[tuple(p)] = tuple(enc(" " + " and ".join(val)))
         names[tuple(p)] = say
+    if info is not None:
+        info["mounted"] = [(list(p), list(t)) for p, t in mounted.items()]
     w = Writer(enc, lay, tmpl, mounted)
     w.put([0], 0)
     for p in mounted:
@@ -129,7 +135,7 @@ def session(rng, enc, lay, tmpl, max_turns=8):
             else:
                 w.text(f"ok , i saved {say.replace('my ', 'your ')} .", 1)
                 known[tuple(p)] = say
-        elif r < 0.7:                                 # recall: a known file most of the time
+        elif r < 0.7 - forget:                        # recall: a known file most of the time
             if known and rng.random() < 0.8:
                 p = list(list(known)[int(rng.integers(len(known)))])
                 say = known[tuple(p)]
@@ -146,13 +152,29 @@ def session(rng, enc, lay, tmpl, max_turns=8):
                 w.text(".", 1)
             else:
                 w.text(f"i do not know {yours} .", 1)
+        elif r < 0.7:                                 # forget: a known file most of the time
+            if known and rng.random() < 0.8:
+                p = list(list(known)[int(rng.integers(len(known)))])
+                say = known[tuple(p)]
+            else:
+                say, p = path_of(rng, enc)
+            w.text(f"forget {say} .", 0)
+            w.put([E, A], 0)
+            w.put([lay.DELETE, *p, lay.END], 1)
+            yours = say.replace("my ", "your ")
+            if lay.kind(w.response()[0]) == "del":
+                w.text(f"ok , i forgot {yours} .", 1)
+            else:
+                w.text(f"i do not know {yours} .", 1)
+            known.pop(tuple(p), None)
         elif r < 0.85:                                # list
             w.text("what do you know ?", 0)
             w.put([E, A], 0)
             w.put([lay.LIST, lay.END], 1)
-            if w.sp.files:
+            live = [(p, t) for _, p, t in w.sp.live_files()]
+            if live:
                 w.text("i know", 1)
-                for i, (p, _) in enumerate(w.sp.files):
+                for i, (p, _) in enumerate(live):
                     if i:
                         w.text(",", 1)
                     w.put(list(p), 1)
@@ -179,7 +201,7 @@ def template(tok):
     return ids
 
 
-def build(tokenizer_path, out, sessions, valid, seed=0, max_turns=8):
+def build(tokenizer_path, out, sessions, valid, seed=0, max_turns=8, forget=0.15):
     from tokenizers import Tokenizer
     tok = Tokenizer.from_file(str(tokenizer_path))
     v0 = tok.token_to_id("<|fs_write|>")
@@ -198,7 +220,7 @@ def build(tokenizer_path, out, sessions, valid, seed=0, max_turns=8):
     for split, n in (("train", sessions), ("valid", valid)):
         ids, mask = [], []
         for _ in range(n):
-            a, m = session(rng, enc, lay, tm, max_turns)
+            a, m = session(rng, enc, lay, tm, max_turns, forget)
             ids += a
             mask += m
         np.asarray(ids, np.uint16).tofile(out / f"{split}.bin")
@@ -217,8 +239,9 @@ def main():
     ap.add_argument("--sessions", type=int, default=20000)
     ap.add_argument("--valid", type=int, default=500)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--forget", type=float, default=0.15, help="the share of forget (delete) turns")
     a = ap.parse_args()
-    print(build(a.tokenizer, a.out, a.sessions, a.valid, a.seed))
+    print(build(a.tokenizer, a.out, a.sessions, a.valid, a.seed, forget=a.forget))
 
 
 if __name__ == "__main__":

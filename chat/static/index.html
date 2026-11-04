@@ -555,9 +555,27 @@ async function fsRefresh() {
       const p = document.createElement("div"); p.className = "path";
       p.textContent = `${f.index}  ${f.path}` + (f.reads ? `  (read ${f.reads}x)` : "");
       const t = document.createElement("div"); t.className = "text"; t.textContent = f.text || "(empty)";
-      d.append(p, t); return d;
+      const x = document.createElement("button"); x.className = "btn ghost small"; x.type = "button";
+      x.textContent = "Delete"; x.title = "append <|fs_delete|> PATH <|fs_end|> to the conversation";
+      x.onclick = () => fsDelete(f.index);
+      d.append(p, t, x); return d;
     }));
   } catch (e) { $("fs-note").textContent = "filesystem: " + e.message; }
+}
+// Delete: the server appends the delete call to the conversation's context (the net forces <|fs_del_k|>); its text
+// goes at the end of the last reply, so the next prompt carries it and the model sees the file was deleted.
+async function fsDelete(index) {
+  const r = await fetch("/api/fs/delete", { method: "POST", headers: { "Content-Type": "application/json" },
+                                            body: JSON.stringify({ model: info.id, index, fs_user: fsUser() }) });
+  const s = await r.json();
+  if (!r.ok) { $("fs-note").textContent = "delete: " + s.error; return; }
+  let k = -1;
+  messages.forEach((m, i) => { if (m.role === "assistant" && !m.error && (m.mode || "chat") === mode) k = i; });
+  if (k >= 0 && s.text) {
+    messages[k].content += s.text;
+    store.set("messages", messages.map(({ streaming, ...m }) => m)); render();
+  }
+  fsRefresh();
 }
 $("fs-save").onclick = async () => {
   const r = await fetch("/api/fs/save", { method: "POST", headers: { "Content-Type": "application/json" },
