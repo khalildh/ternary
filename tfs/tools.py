@@ -45,6 +45,7 @@ from . import ask as AK
 from . import bignum as BG
 from . import calc as C
 from . import circuit as CI
+from . import echo as EC
 from . import fetch as F
 from . import fetch2 as F2
 from . import fetch3 as F3
@@ -308,6 +309,60 @@ KINDS["ask_mask"] = AK.AskMaskTool          # (its mask: only the depth's own ca
 KINDS["msg"] = MS.MsgTool
 KINDS["msg_copy"] = MS.MsgCopyTool
 KINDS["msg_mask"] = MS.MsgMaskTool
+# the echo (docs/tfs_echo.md): <|result|> forces an exact copy of the latest tool result's answer span (`Span`, below);
+# first in priority, its net built from the other tools' spans
+KINDS["echo"] = EC.EchoTool
+
+
+class Span:
+    """A tool's answer span, for the echo (docs/tfs_echo.md): the tokens strictly between an open (one of `opens`) and
+    the close (one of `closes`) after it, when no break (`breaks`) came between; a first token in `lead` is skipped.
+    quotes: the span holds text copied from elsewhere (a stored file, an answer, a page), where a <|result|> is quoted,
+    not run. A tool declares its spans with a method `echo_spans()` -> [Span], or an entry in SPANS; a tool with none
+    can't be echoed (after its output <|result|> forces <|result_none|>)."""
+
+    def __init__(self, opens, closes, breaks=(), lead=(), quotes=False):
+        self.opens, self.closes = {int(x) for x in opens}, {int(x) for x in closes}
+        self.breaks = {int(x) for x in breaks} - self.opens - self.closes
+        self.lead = {int(x) for x in lead}
+        self.quotes = bool(quotes)
+
+
+def _marked(lay, opens, closes, extra=()):
+    """A span over a layout's markers: every marker but the open and the close breaks it."""
+    return Span(opens, closes, set(lay.markers) | set(extra))
+
+
+SPANS = {
+    # the filesystem's read: the text between <|fs_data|> and <|fs_done|> (its list also ends with done: a break)
+    "fs": lambda t, kinds: [Span([t.lay.DATA], [t.lay.DONE],
+                                 [x for x in range(t.lo, t.lo + t.S) if x not in (t.lay.DATA, t.lay.DONE)],
+                                 quotes=True)],
+    "calc": lambda t, kinds: [_marked(t.lay, [t.lay.EQ], [t.lay.DONE])],                   # [minus] digits
+    "sort": lambda t, kinds: [_marked(t.lay, [t.lay.GO], [t.lay.DONE], [t.lay.ARG])],       # the answer list
+    "spell": lambda t, kinds: [_marked(t.lay, [t.lay.EQ], [t.lay.DONE])],                  # the letters / number
+    # bignum: only the answer after <|big_ans|>, never the scratch rows
+    "big": lambda t, kinds: [_marked(t.lay, [t.lay.ANS], [t.lay.DONE], [t.lay.ROW, *t.lay.carries])],
+    # the interpreter: the digits after <|vm_halt|>
+    "vm": lambda t, kinds: [Span([t.lay.HALT], [t.lay.DONE], [t.lay.ERR, t.lay.RUN, t.lay.GO, *t.lay.at, *t.lay.wr])],
+    # messaging: the page between <|msg_ans|> and <|msg_done|>, its <|msg_ack|> header skipped
+    "msg": lambda t, kinds: [Span([t.lay.ANS], [t.lay.DONE], [t.lay.OPEN, t.lay.END, t.lay.ERR, t.lay.DENY,
+                                                               t.lay.DEEP], lead=[t.lay.ACK], quotes=True)],
+    # the self-call: the copied answer, one span per depth tag (an answer's own calls are tagged deeper)
+    "ask": lambda t, kinds: [Span([t.lay.ANS[k]], [t.lay.DONE[k]], quotes=True) for k in sorted(t.lay.ANS)],
+    # fetch v1: the page text; not declared beside fetch v2 / v3 (they extend its block: their results have no span)
+    "fetch": lambda t, kinds: None if kinds & {"fetch2", "fetch3"} else [
+        Span([t.lay.DATA], [t.lay.DONE], [t.lay.FETCH, t.lay.END, t.lay.ERR, t.lay.DENY], quotes=True)],
+}
+
+
+def spans_of(t, kinds=()):
+    """A tool's declared answer spans ([Span]), or None (it can't be echoed). kinds: the toolset's kinds."""
+    f = getattr(t, "echo_spans", None)
+    if f is not None:
+        return f()
+    f = SPANS.get(t.kind)
+    return f(t, set(kinds)) if f is not None else None
 
 
 def mode(t):
@@ -353,6 +408,9 @@ class Toolset:
                 self.Mk[t.kind] = t.classes()
                 self.U[t.kind] = np.zeros(self.V, I64)
                 self.U[t.kind][list(t.reserved())] = 1
+        for t in self.tools:             # a tool built from the others (the echo: their spans)
+            if hasattr(t, "bind"):
+                t.bind(self)
 
     @staticmethod
     def plan(v0, kinds, configs=None, have=None):

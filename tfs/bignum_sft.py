@@ -30,6 +30,7 @@ import numpy as np
 from tern import intref as R
 
 from . import bignum as BG
+from . import echo as EC
 from . import sft
 from . import tools as TL
 
@@ -56,22 +57,29 @@ def problem(rng, nd=24, nmul=6, lens=None, ops=BG.OPS[:4]):
     return a, op, b
 
 
-def turn(lay, enc, tm, a, op, b):
-    """(user ids, reply ids, forced flags) of one turn (the forced tokens from the spec)."""
+def turn(lay, enc, tm, a, op, b, elay=None):
+    """(user ids, reply ids, forced flags) of one turn (the forced tokens from the spec). elay: the echo's layout
+    (docs/tfs_echo.md): after the tool's response the answer is restated, " is <|result|> [ANSWER <|result_end|>] ."
+    (the echo copies only the answer after <|big_ans|>, never the rows)."""
     U, A, E = tm["user"], tm["assistant"], tm["end"]
     call = lay.call(a, op, b)
     user = [U, *enc(" what is"), *call[1:-1], *enc(" ?"), E, A]
     _, resp = BG.run(lay, [0, *call])
-    reply = call + resp + [E]
-    forced = [0] * len(call) + [1] * len(resp) + [0]
+    tail, tf = [], []
+    if elay is not None and resp[-1:] == [lay.DONE]:
+        ei, em = EC.restate(elay, resp[resp.index(lay.ANS) + 1:-1])
+        tail = [*enc(" is"), *ei, *enc(" .")]
+        tf = [0] * len(enc(" is")) + [1 - x for x in em] + [0] * len(enc(" ."))
+    reply = call + resp + tail + [E]
+    forced = [0] * len(call) + [1] * len(resp) + tf + [0]
     return user, reply, forced
 
 
-def session(rng, lay, enc, tm, nd=24, nmul=6, train_forced=True):
+def session(rng, lay, enc, tm, nd=24, nmul=6, train_forced=True, elay=None):
     ids, mask = [0], [0]
     for _ in range(int(rng.integers(1, 4))):
         if rng.random() < 0.85:
-            u, r, f = turn(lay, enc, tm, *problem(rng, nd, nmul))
+            u, r, f = turn(lay, enc, tm, *problem(rng, nd, nmul), elay=elay)
             m = [1 if (train_forced or not x) else 0 for x in f]
         else:
             q, a = sft.CHAT[int(rng.integers(len(sft.CHAT)))]
@@ -95,9 +103,10 @@ def layout_of(tok):
     return BG.Layout(lo)
 
 
-def build(tokenizer_path, out, sessions, valid, seed=0, nd=24, nmul=6, train_forced=True):
+def build(tokenizer_path, out, sessions, valid, seed=0, nd=24, nmul=6, train_forced=True, echo=True):
     tok, enc = _tok(tokenizer_path)
     lay, tm = layout_of(tok), sft.template(tok)
+    elay = EC.layout_of(tok) if echo else None          # restate through the echo when the tokenizer has it
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
@@ -105,7 +114,7 @@ def build(tokenizer_path, out, sessions, valid, seed=0, nd=24, nmul=6, train_for
     for split, n in (("train", sessions), ("valid", valid)):
         ids, mask = [], []
         for _ in range(n):
-            a, m = session(rng, lay, enc, tm, nd, nmul, train_forced)
+            a, m = session(rng, lay, enc, tm, nd, nmul, train_forced, elay)
             ids += a
             mask += m
         np.asarray(ids, np.uint16).tofile(out / f"{split}.bin")
@@ -113,7 +122,8 @@ def build(tokenizer_path, out, sessions, valid, seed=0, nd=24, nmul=6, train_for
         stats[split] = {"sessions": n, "tokens": len(ids), "trained": int(np.sum(mask))}
     shutil.copyfile(tokenizer_path, out / "tokenizer.json")
     (out / "meta.json").write_text(json.dumps({"kind": "big-sft", "lo": lay.lo, "nd": nd, "nmul": nmul,
-                                               "train_forced": train_forced, **stats}, indent=1))
+                                               "train_forced": train_forced, "echo": elay is not None, **stats},
+                                              indent=1))
     return stats
 
 
@@ -131,6 +141,8 @@ def evaluate(step, n=100, use_tools=True, seed=12345, nd=24, nmul=6, lens=None, 
     for t in ts.tools:                     # no mounted files here: every net decodes with preallocated caches
         t.net.decoder = (lambda net=t.net: BG.fast_decoder(net))
     lay = ts.get("big").lay
+    elay = ts.get("echo").lay if ts.get("echo") is not None else None
+    why = {}                               # the echo's breakdown (EC.classify) of the restatements
     tm = sft.template(tok)
     E = tm["end"]
     rng = np.random.default_rng(seed)
@@ -141,7 +153,7 @@ def evaluate(step, n=100, use_tools=True, seed=12345, nd=24, nmul=6, lens=None, 
     t0 = time.time()
     for s in range(n):
         a, op, b = problem(rng, nd, nmul, lens, ops)
-        u, want, _ = turn(lay, enc, tm, a, op, b)
+        u, want, _ = turn(lay, enc, tm, a, op, b, elay)
         d = m.decoder(tmax=len(u) + len(want) + 64)
         specs = [t.spec() for t in ts.tools]
         lg = None
@@ -181,6 +193,13 @@ def evaluate(step, n=100, use_tools=True, seed=12345, nd=24, nmul=6, lens=None, 
         tot["answer"] += int(ok_ans)
         tot["reply"] += int(got == want)
         tot["end"] += int(got[-1:] == [E])
+        if elay is not None:                         # the restatement: the echoed answer is the true one
+            true = want[want.index(lay.ANS) + 1:want.index(lay.DONE)] if lay.DONE in want else None
+            span = got[got.index(lay.ANS) + 1:got.index(lay.DONE, got.index(lay.ANS))] \
+                if lay.ANS in got and lay.DONE in got[got.index(lay.ANS):] else None
+            c = EC.classify(elay, got, true, span) if true is not None else "no_answer_wanted"
+            why[c] = why.get(c, 0) + 1
+            tot["restated"] = tot.get("restated", 0) + int(c == "ok")
         by_op[op][0] += 1
         by_op[op][1] += int(ok_ans)
         if len(samples) < 3:
@@ -194,6 +213,8 @@ def evaluate(step, n=100, use_tools=True, seed=12345, nd=24, nmul=6, lens=None, 
                 silent_exact=tot["silent_exact"] / max(tot["silent"], 1) if use_tools and check_silent else None,
                 by_op={k: v[1] / max(v[0], 1) for k, v in by_op.items() if v[0]}, sessions=n, tools=use_tools,
                 given_call=given_call, lens=lens)
+    if elay is not None:
+        summ.update(restated=tot.get("restated", 0) / max(tot["calls"], 1), echo=why)
     return {"summary": summ, "totals": tot, "samples": samples}
 
 
@@ -208,6 +229,7 @@ def main():
     a1.add_argument("--digits", type=int, default=24, help="add / sub / cmp operand digits at most")
     a1.add_argument("--mul-digits", type=int, default=6, help="the shorter multiplication operand's digits at most")
     a1.add_argument("--mask-forced", action="store_true", help="mask 0 on the forced tokens (as tfs/calc_sft.py)")
+    a1.add_argument("--no-echo", action="store_true", help="no restatement even if the tokenizer has <|result|>")
     a2 = sub.add_parser("score")
     a2.add_argument("step")
     a2.add_argument("--n", type=int, default=100)
@@ -222,7 +244,7 @@ def main():
     a = ap.parse_args()
     if a.cmd == "data":
         print(json.dumps(build(a.tokenizer, a.out, a.sessions, a.valid, nd=a.digits, nmul=a.mul_digits,
-                               train_forced=not a.mask_forced)))
+                               train_forced=not a.mask_forced, echo=not a.no_echo)))
     else:
         lens = tuple(int(x) for x in a.lens.split(",")) if a.lens else None
         r = evaluate(a.step, a.n, not a.no_tools, nd=a.digits, nmul=a.mul_digits, lens=lens,
