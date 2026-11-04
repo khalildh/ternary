@@ -16,7 +16,9 @@ ids from the image and pages them into the copy head's keys / values at those po
 token by token as it copies written text. Nothing else reads the text, so nothing else needs it.
 """
 
+import os
 import struct
+import tempfile
 from pathlib import Path
 
 from . import ref
@@ -34,39 +36,60 @@ def _bytes(ids):
 
 
 def save(path, v0, files):
-    """files: [(path ids, text ids)] in file-index order."""
+    """files: [(path ids, text ids)] in file-index order. Atomic: written to a temporary file in the same directory, then
+    renamed over the image, so a reader sees the old image or the new one, never a part (and an Image already open on
+    the old one keeps reading it: the conversation's snapshot, tfs/chat.py)."""
     out = [MAGIC, struct.pack("<II", v0, len(files))]
     for p, text in files:
         assert 1 <= len(p) <= ref.NS
         out += [struct.pack("<B", len(p)), _bytes(p), struct.pack("<I", len(text)), _bytes(text)]
-    Path(path).write_bytes(b"".join(out))
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(b"".join(out))
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 class Image:
-    """An image opened for mounting: paths read at once, each text read from the file only when paged."""
+    """An image opened for mounting: paths read at once, each text read from the file only when paged. The file stays
+    open, so the texts paged in later are this version's even after `save` has replaced the image (a snapshot)."""
 
     def __init__(self, path):
         self.path = Path(path)
-        b = self.path.read_bytes()[:12]
+        self.f = open(self.path, "rb")
+        b = self.f.read(12)
         assert b[:4] == MAGIC, f"{path}: not a tfs image"
         self.v0, n = struct.unpack("<II", b[4:12])
         self.paths, self.where = [], []
-        with open(self.path, "rb") as f:
-            f.seek(12)
-            for _ in range(n):
-                pl = f.read(1)[0]
-                self.paths.append(_ids(f.read(3 * pl), pl))
-                (tl,) = struct.unpack("<I", f.read(4))
-                self.where.append((f.tell(), tl))
-                f.seek(3 * tl, 1)
+        f = self.f
+        for _ in range(n):
+            pl = f.read(1)[0]
+            self.paths.append(_ids(f.read(3 * pl), pl))
+            (tl,) = struct.unpack("<I", f.read(4))
+            self.where.append((f.tell(), tl))
+            f.seek(3 * tl, 1)
         self.reads = 0                            # texts read from disk so far (paging)
 
     def text(self, k, count=True):
         off, n = self.where[k]
         self.reads += int(count)
-        with open(self.path, "rb") as f:
-            f.seek(off)
-            return _ids(f.read(3 * n), n)
+        self.f.seek(off)
+        return _ids(self.f.read(3 * n), n)
+
+    def close(self):
+        self.f.close()
+
+    def __del__(self):
+        f = getattr(self, "f", None)
+        if f is not None:
+            f.close()
 
     def files(self):
         return [(p, self.text(k)) for k, p in enumerate(self.paths)]
@@ -74,7 +97,10 @@ class Image:
 
 def load(path):
     im = Image(path)
-    return im.v0, im.files()
+    try:
+        return im.v0, im.files()
+    finally:
+        im.close()
 
 
 def mount_prefix(lay, files):
