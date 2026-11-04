@@ -18,7 +18,8 @@ dimensions, padded rails, very negative inactive keys).
 | the toy pipeline on the CPU: tokenizer, base, merge, SFT, eval | `tfs/toy.py` |
 | disk images, mounting, paging | `tfs/disk.py` |
 | chat backend and the Filesystem panel (`--fs-image`, `/api/fs`) | `tfs/chat.py`, `chat/server.py`, `chat/static/index.html` |
-| tests | `tests/test_tfs.py` |
+| the planted filesystem as ground truth for the lens tools ([tfs_lens.md](tfs_lens.md)) | `tfs/lensbench.py` |
+| tests | `tests/test_tfs.py`, `tests/test_tfs_lens.py` |
 
 ```sh
 uv run python -m tern examples/wire/fs_net.tern 32768 build/tfs/net   # build + export the net for base vocab 32768
@@ -211,6 +212,13 @@ with `tfs/chat.py`'s backend: the hybrid reference decoder, the net, and the ima
 conversation. The chat page's settings gain a **Filesystem** panel. It shows the files, decoded by the server from the
 net's state after the last reply, says which files were paged in, and has **Save image**, which writes the files back
 (`POST /api/fs/save`). `GET /api/fs` returns the same state as JSON.
+
+## Interpretability
+
+The net is a circuit whose every head and case wire is known, and the toy model's copies have known sources, so tfs
+is a benchmark for `lens/`. [tfs_lens.md](tfs_lens.md) scores attribution graphs, attention, DLA, activation patching
+and the head survey on the toy model and on the net (`python -m tfs.lensbench`), and adds a net-aware logit split
+(logit = base + bump).
 
 ## Limits
 

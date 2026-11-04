@@ -204,12 +204,14 @@ def rank_corr(a, b):
 
 
 def score_positions(score, src, truth):
-    """One tool's per-position scores (positions 1..pos; index 0 = BOS, ignored) against the true sources and the
-    ablation ground truth (its drops, max(effect, 0)): top-1 in the sources, top-1 = the ablation's top-1, the |score|
-    mass on the sources, rho with the ablation's drops."""
-    s = np.abs(np.asarray(score, np.float64))[1:]
-    t = np.clip(np.asarray(truth, np.float64), 0, None)[1:]
-    src = [j - 1 for j in src]
+    """One tool's per-position scores (positions 0..pos) against the true sources and the ablation ground truth (its
+    drops, max(effect, 0)), over the context positions 1..pos - 1: BOS and the probe's own token are left out (the
+    current token is a cause of every prediction, and every tool sees it). -> top-1 in the sources, top-1 = the
+    ablation's top-1, the |score| mass on the sources, rho with the ablation's drops."""
+    n = len(truth) - 1
+    s = np.abs(np.asarray(score, np.float64))[1:n]
+    t = np.clip(np.asarray(truth, np.float64), 0, None)[1:n]
+    src = [j - 1 for j in src if 0 < j < n]
     top = int(np.argmax(s))
     return {"top_src": top in src, "top_truth": top == int(np.argmax(t)),
             "mass_src": float(s[src].sum() / s.sum()) if s.sum() > 0 else 0.0, "rho": rank_corr(s, t)}
@@ -309,9 +311,14 @@ def hybrid_bench(step, n_sessions=40, seed=1, patch_every=4, log=lambda s: print
             al, ah = np.unravel_index(int(np.argmax(abl_h)), abl_h.shape)
             row = dict(session=si, kind=p["kind"], call=p["call"], pos=pos, target=int(target), src=p["src"],
                        correct=pred == target, p_target=float(np.exp(lp[target])),
-                       truth_top_src=int(np.argmax(truth[1:])) + 1 in p["src"],
+                       truth_top_src=int(np.argmax(truth[1:pos])) + 1 in p["src"],
                        truth_mass_src=float(np.clip(truth, 0, None)[p["src"]].sum() /
-                                            max(np.clip(truth, 0, None)[1:].sum(), 1e-12)),
+                                            max(np.clip(truth, 0, None)[1:pos].sum(), 1e-12)),
+                       truth_self_top=bool(truth[pos] >= truth[1:pos].max()),
+                       vec={"truth": np.round(truth, 4).tolist(), "attribution": np.round(emb, 4).tolist(),
+                            "attn_sum": np.round(attn.sum((0, 1)), 4).tolist(),
+                            "attn_dla_head": np.round(attn[hl, hh], 4).tolist(),
+                            "dla_heads": np.round(dla_h, 4).tolist(), "abl_heads": np.round(abl_h, 4).tolist()},
                        truth_src_flip=None,
                        attribution=score_positions(emb, p["src"], truth),
                        attn_sum=score_positions(attn.sum((0, 1)), p["src"], truth),
@@ -379,7 +386,8 @@ def summarize(rows):
         s = {"n": len(rs), "correct": _mean(r["correct"] for r in rs),
              "truth_top_src": _mean(r["truth_top_src"] for r in rs),
              "truth_mass_src": _mean(r["truth_mass_src"] for r in rs),
-             "truth_src_flip": _mean(r["truth_src_flip"] for r in rs)}
+             "truth_src_flip": _mean(r["truth_src_flip"] for r in rs),
+             "truth_self_top": _mean(r["truth_self_top"] for r in rs)}
         for tool in ("attribution", "attn_sum", "attn_dla_head", "attn_abl_head"):
             for m in ("top_src", "top_truth", "mass_src", "rho"):
                 s[f"{tool}.{m}"] = _mean(r[tool][m] for r in rs)
