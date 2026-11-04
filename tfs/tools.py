@@ -30,6 +30,7 @@ import numpy as np
 
 from tern import intref as R
 
+from . import bignum as BG
 from . import calc as C
 from . import circuit as CI
 from . import net as N
@@ -136,7 +137,7 @@ class CalcTool:
         return C.Spec(self.lay)
 
 
-KINDS = {"fs": FsTool, "calc": CalcTool}
+KINDS = {"fs": FsTool, "calc": CalcTool, "big": BG.BigTool}
 
 
 def _cfg(e):

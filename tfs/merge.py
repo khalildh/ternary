@@ -144,7 +144,7 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--force", action="store_true")
-    ap.add_argument("--tools", default="fs", help="comma-separated tool kinds (fs, calc)")
+    ap.add_argument("--tools", default="fs", help="comma-separated tool kinds (fs, calc, big)")
     ap.add_argument("--calc-digits", default=None, help="ten token ids for the calculator's digits (default: its own)")
     ap.add_argument("--calc-minus", type=int, default=None)
     ap.add_argument("--check", type=int, default=0, help="K random windows compared bit for bit")

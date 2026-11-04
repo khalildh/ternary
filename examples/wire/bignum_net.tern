@@ -1,0 +1,352 @@
+# Arithmetic on numbers of any length, compiled into exact ternary-weight layers beside the integer hybrid
+# (docs/tfs_bignum.md): a compiled tool on toolnet.tern, like the calculator (calc_net.tern), but digit-serial. The
+# calculator computes a whole answer at one position, so its operands stop at 8 digits and its net is 87 levels deep.
+# Here every forced token is one digit (or one carry) of a schoolbook computation that the net writes into the context
+# and reads back, so each step is a few hard attention reads and a little arithmetic, and the length of the numbers is
+# bounded by the position range only (multiplication: the multiplier has at most NJ digits).
+#
+#   <|big|> A OP B <|big_eq|>  ->  rows  <|big_ans|>  answer  <|big_done|>        A, B: decimal, no leading zeros
+#                              ->  <|big_err|>                                     malformed
+#
+# OP is <|big_add|> <|big_sub|> <|big_mul|> <|big_cmp|> (<|big_div|> is reserved: it answers <|big_err|>).
+# A row is <|big_row|> C_0 .. C_{n-1} D_0 .. D_{n-1}: step i (least significant first) computes
+#     s_i = X_i + m Y_i + C_{i-1} + kappa        (sub: X_i - Y_i + C_{i-1} + 9; C_{-1} = 1 for sub, 0 otherwise)
+# and writes the carry C_i = s_i div 10 (a carry token <|big_cK|>) and the digit D_i = s_i mod 10 (a digit token):
+#     add  1 row,  n = max(la, lb) + 1, X = a, Y = b, m = 1
+#     sub  2 rows, n = max(la, lb): row 0 a - b, row 1 b - a (C_{n-1} = 1: no borrow)    cmp: the same rows
+#     mul  lb rows, n = la + 1: row j is S_j = S_{j-1} + a b_j 10^j from place j up: X = row j-1's D_{i+1}, Y = a_i,
+#          m = b_j (the carries are 0..9)
+# The answer is written most significant digit first, read back from the rows: add row 0, sub the row that did not
+# borrow (with <|big_minus|> if it is row 1), mul the last row and, below place lb - 1, the first digit of each row;
+# the length is the most significant nonzero digit of that row (a `latest` head on nonzero digits). cmp answers
+# <|big_lt|>, <|big_same|> or <|big_gt|> from the two rows' last carries.
+#
+# Everything is positional from the latest <|big_eq|> at e (Q = p - e): row j = Q div R (R = 2n + 1, by NJ
+# comparisons), the step and phase from Q - jR. A transcript that follows the forced tokens computes the true result;
+# the spec (tfs/bignum.py) reads the context exactly as the net does, so it also says what the net forces when it
+# does not.
+#
+# Silence (proved below when the file loads): every case bit is an AND that includes answer mode (the latest call
+# marker is <|big_eq|>), so where it is not, the output code and the fire bit are exactly 0.
+#
+#     uv run python -m tern examples/wire/bignum_net.tern LO V [OUT_DIR]
+import wire
+import toolnet
+from wire import w_lin, w_reglu, w_mul
+from toolnet import tok_feat, pos_feat, latest, abs_head, kr, eq_terms, eqb, geb, leb, andb, and_eq, gate_by
+
+let S = 36
+let T_CALL = 0
+let T_ADD = 1
+let T_SUB = 2
+let T_MUL = 3
+let T_CMP = 4
+let T_DIV = 5
+let T_EQ = 6
+let T_D0 = 7           # .. 16: digits (the model writes 0 .. 16)
+let T_ROW = 17         # reserved from here on: only forced
+let T_C0 = 18          # .. 27: carries
+let T_ANS = 28
+let T_DONE = 29
+let T_ERR = 30
+let T_MINUS = 31
+let T_LT = 32
+let T_SAME = 33
+let T_GT = 34
+let T_REM = 35
+let NJ = 128           # multiplication: at most NJ multiplier digits (rows)
+let FLAGS = ["MARK", "CALL", "OP", "ADD", "SUB", "MUL", "CMP", "DIV", "EQ", "DIG", "DVAL", "NZ", "NONDIG", "CAR",
+    "CVAL", "ROW"]
+
+# base-32 digits of 0 <= x < 32768 and the sum of their squares (terms), as in fs_net.tern
+fn digits(c: wire.Circuit, x: int) -> (int, int, int, list[(int, int)]) {
+    let au: list[(int, int)] = []
+    let rs: list[(int, int)] = [(x, 1)]
+    for m in 1..32 {
+        push(au, (kr(c, 1, [(x, 1)], 1 - 1024 * m), 1))
+        push(au, (kr(c, 1, [(x, 1)], -1024 * m), -1))
+        push(rs, (kr(c, 1024, [(x, 1)], 1 - 1024 * m), -1))
+        push(rs, (kr(c, 1024, [(x, 1)], -1024 * m), 1))
+    }
+    let a = w_lin(c, au, 0)
+    let r = w_lin(c, rs, 0)
+    let bu: list[(int, int)] = []
+    let cs: list[(int, int)] = [(r, 1)]
+    for m in 1..32 {
+        push(bu, (kr(c, 1, [(r, 1)], 1 - 32 * m), 1))
+        push(bu, (kr(c, 1, [(r, 1)], -32 * m), -1))
+        push(cs, (kr(c, 32, [(r, 1)], 1 - 32 * m), -1))
+        push(cs, (kr(c, 32, [(r, 1)], -32 * m), 1))
+    }
+    let b = w_lin(c, bu, 0)
+    let cc = w_lin(c, cs, 0)
+    let sq: list[(int, int)] = []
+    for d in [a, b, cc] { push(sq, (w_reglu(c, [(d, 1)], 0, [(d, 1)], 0), 1)) }   # d relu(d) = d^2 (d >= 0)
+    return (a, b, cc, sq)
+}
+
+# min(max(x, 0), p): a target at or before the current position, so every read is exact
+fn clamp(c: wire.Circuit, x: int, p: int) -> int {
+    let r1 = kr(c, 1, [(x, 1)], 0)
+    let r2 = kr(c, 1, [(p, 1), (r1, -1)], 0)
+    return w_lin(c, [(p, 1), (r2, -1)], 0)
+}
+
+# the values `v` at the position given by the wire x (clamped to 0 .. p)
+fn read(g: toolnet.G, nm: str, x: int, v: list[int]) -> list[int] {
+    let (a, b, cc, sq) = digits(g.c, clamp(g.c, x, pos_feat(g, "pos")))
+    return abs_head(g, nm, a, b, cc, sq, v)
+}
+
+# toolnet.latest for a flag that BOS may have (a non-digit): the key's flag is flag - bos, so BOS keeps only its
+# 2^36 and loses to every flagged position after it
+fn latest_nonbos(g: toolnet.G, nm: str, flag: int, v: list[int]) -> list[int] {
+    let q = [[(0, toolnet.MFLAG)], [(0, toolnet.RG)], [(0, toolnet.MBOS)]]
+    let k = [[(flag, 1), (pos_feat(g, "bos"), -1)], [(pos_feat(g, "pos"), 1)], [(pos_feat(g, "bos"), 1)]]
+    return toolnet.head(g, nm, q, k, v, [])
+}
+
+fn lin(c: wire.Circuit, ts: list[(int, int)], k: int) -> int { return w_lin(c, ts, k) }
+fn eq0(c: wire.Circuit, ts: list[(int, int)], k: int) -> int { return eqb(c, w_lin(c, ts, k), 0) }
+fn ge0(c: wire.Circuit, ts: list[(int, int)], k: int) -> int { return geb(c, w_lin(c, ts, k), 0) }
+
+fn build(lo: int, V: int) -> toolnet.Built {
+    let nb = toolnet.bitlen_of(V - 1)
+    let g = toolnet.new_graph(nb, FLAGS, [-1])
+    let c = g.c
+    let pos = pos_feat(g, "pos")
+    let (m1a, m1b, m1c, m1s) = toolnet.off_digits(g, -1)
+    let dval = tok_feat(g, "DVAL")
+
+    # ---- the call, parsed at every position (used at the <|big_eq|>) ----
+    let lm = latest(g, "last_mark", tok_feat(g, "MARK"), [tok_feat(g, "EQ")])
+    let am = lm[0]                                                      # answer mode
+    let lop = latest(g, "last_op", tok_feat(g, "OP"), [tok_feat(g, "OP"), tok_feat(g, "ADD"), tok_feat(g, "SUB"),
+        tok_feat(g, "MUL"), tok_feat(g, "CMP"), pos, m1a, m1b, m1c, m1s])
+    let o_found = lop[0]
+    let is_add = lop[1]
+    let is_sub = lop[2]
+    let is_mul = lop[3]
+    let is_cmp = lop[4]
+    let o_pos = lop[5]
+    let lc = latest(g, "last_call", tok_feat(g, "CALL"), [tok_feat(g, "CALL"), pos])
+    let c_found = lc[0]
+    let c_pos = lc[1]
+    let lnd = latest_nonbos(g, "last_nondig", tok_feat(g, "NONDIG"), [pos])[0]
+    let lnz = latest(g, "last_nz", tok_feat(g, "NZ"), [pos])[0]
+    let lnd_p = abs_head(g, "nondig_prev", m1a, m1b, m1c, [(m1s, 1)], [lnd])[0]          # latest non-digit < p
+    let lnd_o = abs_head(g, "nondig_op", lop[6], lop[7], lop[8], [(lop[9], 1)], [lnd])[0]  # .. < the operator
+    let fa = read(g, "first_a", lin(c, [(c_pos, 1)], 1), [dval])[0]
+    let fb = read(g, "first_b", lin(c, [(o_pos, 1)], 1), [dval])[0]
+    let la = lin(c, [(o_pos, 1), (c_pos, -1)], -1)
+    let lb = lin(c, [(pos, 1), (o_pos, -1)], -1)
+    let bad_a = andb(c, [geb(c, la, 2), eqb(c, fa, 0)], [])                  # a leading zero
+    let bad_b = andb(c, [geb(c, lb, 2), eqb(c, fb, 0)], [])
+    let bad_m = andb(c, [is_mul, geb(c, lb, NJ + 1)], [])
+    let op_ok = lin(c, [(is_add, 1), (is_sub, 1), (is_mul, 1), (is_cmp, 1)], 0)
+    let valid = andb(c, [c_found, o_found, op_ok, eq0(c, [(lnd_p, 1), (o_pos, -1)], 0),
+        eq0(c, [(lnd_o, 1), (c_pos, -1)], 0), geb(c, la, 1), geb(c, lb, 1)], [bad_a, bad_b, bad_m])
+    let rs = lin(c, [(is_sub, 1), (is_cmp, 1)], 0)                           # the subtraction rows
+    let mx = wire.w_max(c, la, lb)
+    let n = lin(c, [(gate_by(c, lin(c, [(mx, 1)], 1), is_add), 1), (gate_by(c, mx, rs), 1),
+        (gate_by(c, lin(c, [(la, 1)], 1), is_mul), 1)], 0)
+    let R = lin(c, [(n, 2)], 1)
+    let nr = lin(c, [(is_add, 1), (rs, 2), (gate_by(c, lb, is_mul), 1)], 0)  # rows
+    let E = w_mul(c, nr, R)
+    let base = gate_by(c, lin(c, [(lb, 1)], -1), is_mul)                       # the last row's lowest place
+
+    # ---- the latest <|big_eq|> carries the call to the response positions ----
+    let carry: list[int] = [valid]
+    for x in [is_add, is_sub, is_mul, is_cmp, rs, la, lb, n, R, E, base, o_pos] { push(carry, gate_by(c, x, valid)) }
+    push(carry, pos)
+    let an = latest(g, "answer", tok_feat(g, "EQ"), carry)
+    let a_valid = an[0]
+    let a_add = an[1]
+    let a_sub = an[2]
+    let a_mul = an[3]
+    let a_cmp = an[4]
+    let a_rs = an[5]
+    let a_la = an[6]
+    let a_lb = an[7]
+    let a_n = an[8]
+    let a_R = an[9]
+    let a_E = an[10]
+    let a_base = an[11]
+    let a_op = an[12]
+    let e = an[13]
+    let Q = lin(c, [(pos, 1), (e, -1)], 0)
+    let w = lin(c, [(Q, 1), (a_E, -1)], 0)                                  # offset in the answer (0: <|big_ans|>)
+
+    # ---- the rows: row j = Q div R, step i, carry or digit ----
+    let jt: list[(int, int)] = []
+    for t in 1..NJ + 1 {
+        push(jt, (kr(c, 1, [(Q, 1), (a_R, -t)], 1), 1))
+        push(jt, (kr(c, 1, [(Q, 1), (a_R, -t)], 0), -1))
+    }
+    let j = lin(c, jt, 0)
+    let jR = w_mul(c, j, a_R)
+    let v = lin(c, [(Q, 1), (jR, -1)], 0)
+    let is_r = eqb(c, v, 0)
+    let is_c = andb(c, [geb(c, v, 1), ge0(c, [(a_n, 1), (v, -1)], 0)], [])
+    let is_d = ge0(c, [(v, 1), (a_n, -1)], -1)
+    let i = lin(c, [(v, 1), (gate_by(c, a_n, is_d), -1)], -1)
+    let rj = lin(c, [(e, 1), (jR, 1)], 1)
+    let i0 = geb(c, i, 0)
+    let ma = andb(c, [i0, ge0(c, [(a_la, 1), (i, -1)], -1)], [])
+    let mb = andb(c, [i0, ge0(c, [(a_lb, 1), (i, -1)], -1)], [])
+    let mxp = andb(c, [i0, geb(c, j, 1), ge0(c, [(a_n, 1), (i, -1)], -2)], [])
+    let mbj = ge0(c, [(a_lb, 1), (j, -1)], -1)
+    let ra = read(g, "a_i", lin(c, [(a_op, 1), (i, -1)], -1), [dval])[0]
+    let rb = read(g, "b_i", lin(c, [(e, 1), (i, -1)], -1), [dval])[0]
+    let rx = read(g, "prev_row", lin(c, [(rj, 1), (a_n, -1), (i, 1)], 1), [dval])[0]
+    let rbj = read(g, "b_j", lin(c, [(e, 1), (j, -1)], -1), [dval])[0]
+    let rc = read(g, "carry_in", lin(c, [(rj, 1), (i, 1)], 0), [tok_feat(g, "CVAL"), tok_feat(g, "CAR")])
+    let a = gate_by(c, ra, ma)
+    let b = gate_by(c, rb, mb)
+    let xp = gate_by(c, rx, mxp)
+    let bj = gate_by(c, rbj, mbj)
+    let cin = lin(c, [(rc[0], 1), (andb(c, [a_rs], [rc[1]]), 1)], 0)
+    let amb = lin(c, [(a, 1), (b, -1)], 0)
+    let s = lin(c, [(gate_by(c, lin(c, [(a, 1), (b, 1)], 0), a_add), 1),
+        (gate_by(c, lin(c, [(amb, 1), (gate_by(c, amb, geb(c, j, 1)), -2)], 9), a_rs), 1),
+        (gate_by(c, lin(c, [(xp, 1), (w_mul(c, a, bj), 1)], 0), a_mul), 1), (cin, 1)], 0)
+    let ct: list[(int, int)] = []
+    for t in 1..10 {
+        push(ct, (kr(c, 1, [(s, 1)], 1 - 10 * t), 1))
+        push(ct, (kr(c, 1, [(s, 1)], -10 * t), -1))
+    }
+    let cv = lin(c, ct, 0)
+    let dv = lin(c, [(s, 1), (cv, -10)], 0)
+
+    # ---- the answer, read back from the rows ----
+    let t0 = geb(c, read(g, "last_c0", lin(c, [(e, 1), (a_n, 1)], 1), [tok_feat(g, "CVAL")])[0], 1)  # a >= b
+    let t1 = geb(c, read(g, "last_c1", lin(c, [(e, 1), (a_R, 1), (a_n, 1)], 1), [tok_feat(g, "CVAL")])[0], 1)
+    let neg = andb(c, [a_sub], [t0])
+    let rjo = lin(c, [(gate_by(c, a_R, neg), 1), (gate_by(c, lin(c, [(a_E, 1), (a_R, -1)], 0), a_mul), 1)], 0)
+    let dst = lin(c, [(e, 1), (rjo, 1), (a_n, 1)], 2)                       # the chosen row's D_0
+    let nzp = read(g, "top_nz", lin(c, [(dst, 1), (a_n, 1)], -1), [lnz])[0]
+    let zero = ge0(c, [(dst, 1), (nzp, -1)], -1)                             # no nonzero digit in the row
+    let L = lin(c, [(w_reglu(c, [(a_base, 1), (nzp, 1), (dst, -1)], 0, [(zero, -1)], 1), 1)], 1)
+    let z = lin(c, [(w, 1), (neg, -1)], -1)                                  # digit index, most significant first
+    let k = lin(c, [(L, 1), (z, -1)], -1)                                     # its place
+    let kb = lin(c, [(k, 1), (a_base, -1)], 0)
+    let dpos = wire.w_select(c, geb(c, kb, 0), lin(c, [(dst, 1), (kb, 1)], 0),
+        lin(c, [(e, 1), (a_n, 1), (w_mul(c, k, a_R), 1)], 2))
+    let dr = read(g, "digit", dpos, [dval])[0]
+
+    # ---- the cases (0 / 1 bits, at most one is 1) and the output code ----
+    let inrows = leb(c, w, -1)
+    let is_num = lin(c, [(a_add, 1), (a_sub, 1), (a_mul, 1)], 0)
+    let w1 = eqb(c, w, 1)
+    # the response was taken up: past its first token, the position after the eq holds <|big_row|> (a call quoted by
+    # a higher-priority tool, a stored text copied by the filesystem, is followed by something else: silence)
+    let started = lin(c, [(eqb(c, Q, 0), 1), (read(g, "started", lin(c, [(e, 1)], 1), [tok_feat(g, "ROW")])[0], 1)], 0)
+    let c_err = andb(c, [am, eqb(c, Q, 0)], [a_valid])
+    let c_row = andb(c, [am, a_valid, started, inrows, is_r], [])
+    let c_car = andb(c, [am, a_valid, started, inrows, is_c], [])
+    let c_dig = andb(c, [am, a_valid, started, inrows, is_d], [])
+    let c_ans = andb(c, [am, a_valid, started, eqb(c, w, 0)], [])
+    let c_minus = andb(c, [am, a_valid, started, neg, w1], [])
+    let c_out = andb(c, [am, a_valid, started, is_num, geb(c, z, 0), ge0(c, [(L, 1), (z, -1)], -1)], [])
+    let c_lt = andb(c, [am, a_valid, started, a_cmp, w1], [t0])
+    let c_same = andb(c, [am, a_valid, started, a_cmp, w1, t0, t1], [])
+    let c_gt = andb(c, [am, a_valid, started, a_cmp, w1, t0], [t1])
+    let c_done = andb(c, [am, a_valid, started, is_num, eq0(c, [(z, 1), (L, -1)], 0)], [])
+    let c_cdone = andb(c, [am, a_valid, started, a_cmp, eqb(c, w, 2)], [])
+    let ot: list[list[(int, int)]] = []
+    for bb in 0..nb { push(ot, []) }
+    toolnet.emit(ot, c_err, lo + T_ERR)
+    toolnet.emit(ot, c_row, lo + T_ROW)
+    toolnet.emit(ot, c_ans, lo + T_ANS)
+    toolnet.emit(ot, c_minus, lo + T_MINUS)
+    toolnet.emit(ot, c_lt, lo + T_LT)
+    toolnet.emit(ot, c_same, lo + T_SAME)
+    toolnet.emit(ot, c_gt, lo + T_GT)
+    toolnet.emit(ot, c_done, lo + T_DONE)
+    toolnet.emit(ot, c_cdone, lo + T_DONE)
+    for x in 0..10 {
+        toolnet.emit(ot, and_eq(c, c_car, eq_terms(c, cv, x)), lo + T_C0 + x)
+        toolnet.emit(ot, and_eq(c, c_dig, eq_terms(c, dv, x)), lo + T_D0 + x)
+        toolnet.emit(ot, and_eq(c, c_out, eq_terms(c, dr, x)), lo + T_D0 + x)
+    }
+    let cases = [("c_err", c_err), ("c_row", c_row), ("c_car", c_car), ("c_dig", c_dig), ("c_ans", c_ans),
+        ("c_minus", c_minus), ("c_out", c_out), ("c_lt", c_lt), ("c_same", c_same), ("c_gt", c_gt),
+        ("c_done", c_done), ("c_cdone", c_cdone)]
+    let fts: list[(int, int)] = []
+    for cs in cases {
+        name(g, cs.0, cs.1)
+        push(fts, (cs.1, 1))
+    }
+    let fire = w_lin(c, fts, 0)
+    name(g, "fire", fire)
+    let out: list[int] = []
+    for bb in 0..nb { push(out, w_lin(c, ot[bb], 0)) }
+    let notfire = kr(c, nb, [(fire, -1)], 1)                                 # nb * (1 - fire)
+    for x in [("am", am), ("valid", valid), ("la", la), ("lb", lb), ("n", n), ("E", E), ("Q", Q), ("w", w),
+        ("j", j), ("v", v), ("i", i), ("s", s), ("cv", cv), ("dv", dv), ("L", L), ("z", z), ("dpos", dpos),
+        ("nzp", nzp), ("neg", neg), ("lnd_p", lnd_p), ("lnd_o", lnd_o), ("o_pos", o_pos), ("c_pos", c_pos), ("fa", fa), ("fb", fb), ("op_ok", op_ok), ("c_found", c_found), ("o_found", o_found), ("lnd", lnd), ("bad_a", bad_a), ("bad_b", bad_b), ("bad_m", bad_m)] { name(g, x.0, x.1) }
+    return toolnet.built(g, "big", nb, lo, S, out, fire, notfire)
+}
+
+fn name(g: toolnet.G, n: str, w: int) { toolnet.name(g, n, w) }
+
+# ---- why the net is silent (proved when this file loads) -------------------------------------------------------
+# Every case bit is andb(pos, neg) = relu(sum pos - sum neg - n + 1) over 0/1 bits with am (the latest call marker is
+# <|big_eq|>) among pos. With am = 0, sum pos <= n - 1 and sum neg >= 0, so the bit is 0 (`and_off`). The carry and
+# digit outputs are relu(case + e - 1) with e = [x == v] a 0/1 bit (`eq_bit`), so 0 when the case is (`and_eq_off`).
+# The output code and fire are sums of those bits times constants: exactly 0; notfire = nb relu(1 - 0) = nb.
+# The emitted digit and carry are always tokens: s = X + m Y + C + kappa lies in 0 .. 99 for digit reads in 0 .. 9
+# (`step_range`), so C = s div 10 (nine threshold bits) and D = s - 10 C are both in 0 .. 9 (checked for every s by
+# tests/test_tfs_bignum.py).
+fn relu(x) {
+    if x > 0 { return x }
+    return 0
+}
+fn eq_ref(d, v) {
+    if d == v { return 1 }
+    return 0
+}
+fn inr(x, lo, hi) {
+    if lo <= x & x <= hi { return 1 }
+    return 0
+}
+theorem and_off(s, z, n) {
+    requires 1 <= n & n <= 100
+    requires 0 <= s & s <= n - 1
+    requires 0 <= z & z <= 100
+    ensures relu(s - z - n + 1) == 0
+}
+theorem eq_bit(d, v) {
+    requires -1000000 <= d & d <= 1000000
+    requires -1000000 <= v & v <= 1000000
+    ensures relu(d - v + 1) - relu(d - v) + relu(v - d + 1) - relu(v - d) - 1 == eq_ref(d, v)
+}
+theorem and_eq_off(e) {
+    requires e == 0 | e == 1
+    ensures relu(0 + e - 1) == 0
+}
+theorem not_fired(nb) {
+    requires 1 <= nb & nb <= 64
+    ensures nb * relu(0 - 0 + 1) == nb
+}
+theorem step_range(x, y, my, ci) {
+    requires 0 <= x & x <= 9
+    requires 0 <= y & y <= 9
+    requires 0 <= my & my <= 81
+    requires 0 <= ci & ci <= 9
+    ensures inr(x + my + ci, 0, 99) + inr(x - y + ci + 9, 0, 99) == 2
+}
+
+let argv = args()
+let lo0 = 512
+let vv = 512 + S
+if len(argv) > 1 {
+    lo0 = unwrap(try_parse_int(argv[0]))
+    vv = unwrap(try_parse_int(argv[1]))
+}
+let bt = build(lo0, vv)
+print(toolnet.summary(bt))
+if len(argv) > 2 {
+    toolnet.export(bt, argv[2])
+    print("exported to", argv[2])
+}
