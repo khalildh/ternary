@@ -103,6 +103,10 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `sam/` — the Self-Assembling Motif (Liao et al. 2026: learning with no weight transport, four plastic pathways
   under one local rule) in tern, `examples/sam.tern`, numpy reference `sam/ref.py`; integer-only `examples/sam_int.tern` (spec `sam/intref.py`);
   HTM detectors `htm/sam_ae.py`; triadic memory `triadic/sam_mqar.py` (`docs/sam.md`, `docs/htm.md`).
+  `lol/` — Library of Layers (Rahmani, McLeish et al. 2026: a router picks each window's next block from a shared library;
+  strided windows, top-1 routing scaled by its probability, loss-free balancing, FiLM per depth, growing, path forcing)
+  integer-only in tern `examples/lol_int.tern`, numpy spec `lol/intref.py`, backward vs JAX autodiff `lol/gradcheck.py`
+  (`docs/lol.md`).
   `edit/` — fact editing: writing facts into the triadic FFN cubes of the integer hybrid (`python -m edit`;
   `docs/fact_editing.md`, `docs/research_q4_fact_editing_v3.md`); sleep: edits consolidated into slots of a grown
   layer by distillation (`python -m edit.run_sleep`, `edit/sleep.py`; `docs/sleep.md`).
