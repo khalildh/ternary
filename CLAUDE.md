@@ -145,6 +145,8 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   Fetch (internet access): the net checks the URL against an allowlist compiled into it and copies the page the runtime
   pages in, `examples/wire/fetch_net.tern` (spec `tfs/fetch.py`, runtime `tfs/fetch_rt.py`, fetcher
   `examples/fetch_page.tern`, SFT `tfs/fetch_sft.py`; chat `--fetch-allow`, off by default; `docs/tfs_fetch.md`).
+  Masking tools (a grammar the model can't break: denied tokens B nb lower, allowed ones untouched): the JSON mask
+  `examples/wire/json_net.tern` (spec + reference grammar `tfs/jsonmask.py`, SFT / eval `tfs/json_sft.py`; `docs/tfs_json.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
   `tts/` + `examples/tts_*.tern` — a ternary voice: text-to-speech distilled from PiVo-1.4M (its ONNX graphs as the
   teacher and vocoder, `tts/teacher.py`; front end, ternary acoustic student and synthesis in tern; Whisper WER
