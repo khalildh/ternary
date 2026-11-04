@@ -94,7 +94,9 @@ silent by the offsets, checked by the tests rather than proved.
 - Edge cases (`test_spec_examples`): 99999999 + 99999999, 99999999 · 99999999 = 9999999800000001, 12345678 ·
   87654321, 5 − 17 = −12, 0 / 5, 100 / 7 and 100 / 0 (err), and 13 malformed calls (`test_malformed`).
 - Every operator at every operand length (`test_fuzz_arithmetic`), and the base-digits variant (`test_base_digits`).
-- A larger fuzz run, 10,000 random 1..8-digit calls (FUZZ_LINE).
+- A larger fuzz run (not in the tests: 22 minutes): 10,000 random calls with 1..8-digit operands, 2,529 add, 2,458 sub,
+  2,434 mul, 1,828 exact div and 751 errors; 67,144 forced and 126,367 silent positions, all the spec's.
+- The compiled program (ternc on x86-64) exports files byte-identical to the interpreter's.
 - The incremental decoder (KV caches) equals the teacher-forced forward.
 
 ## Several tools in one model
@@ -139,7 +141,51 @@ by more than B. `test_merge_exact` checks the old tokens' logits through the tra
 
 ## A toy run: teaching the model to call it
 
-TOY_SECTION
+The tool answers calls; the model has to learn to make them. `tfs/calc_sft.py` writes SFT data like tfs/sft.py's:
+sessions of 1..4 turns, 80% of them `what is A op B ?` with 1..4-digit operands (20% of the divisions inexact) and the
+rest small talk. The reply is the call, the forced answer (mask 0), then a restatement that copies the answer out of
+the context:
+
+```text
+<|user|> what is 5 1 <|calc_add|> 3 3 ? <|end|>
+<|assistant|> <|calc|> 5 1 <|calc_add|> 3 3 <|calc_eq|> [8 4 <|calc_done|>] 5 1 <|calc_add|> 3 3 is 8 4 . <|end|>
+```
+
+(the digits are `<|calc_d|>` tokens: the toy word-level tokenizer has no digits or operators.) The run starts from the
+toy filesystem model (`build/tfs_toy2/tuned`, docs/tfs.md "A toy run", d128 L4), adds the calculator to it
+(`tfs.merge --tools calc`: V 362 -> 381, the filesystem's ids unchanged, the old tokens' logits bit for bit on 4
+windows) and fine-tunes with `sources=` 75% calculator data, 25% the filesystem's own SFT data (so it keeps its calls).
+On 2 contended CPU cores: 500k tokens (16 min, masked val loss 0.34), then 600k more from there (17 min, val 0.100).
+
+Before the fine-tune the merged model answers `what is ...` with a filesystem read (its only tool): call 0% (4
+sessions).
+
+```sh
+uv run python -m tfs.merge build/tfs_toy2/tuned/step_01465 build/tfs_calc_toy/merged/step_01465 --tools calc --check 4
+uv run python -m tfs.calc_sft data --tokenizer build/tfs_calc_toy/merged/tokenizer.json --out build/tfs_calc_toy/sft_data \
+    --sessions 12000 --valid 300
+TERN_DEVICE=cpu build/bin/hybrid_int_train train build/tfs_calc_toy/tuned eval_tokens=8192 \
+    sources=build/tfs_calc_toy/sft_data:0.75,build/tfs_calc_toy/fs_data:0.25 data=build/tfs_calc_toy/sft_data \
+    from=build/tfs_calc_toy/merged/step_01465 tokens=500000       # then from=tuned/step_00123 tokens=600000
+# fs_data: build/tfs_toy2/sft_data with the grown tokenizer.json; copy tools.json, tfs/, calc/ into the tuned step
+uv run python -m tfs.calc_sft score build/tfs_calc_toy/tuned2/step_00147 --n 200 [--no-tools]
+```
+After it, on 200 held-out sessions (409 turns, 342 calculator questions):
+
+| | with the nets | the same model alone (`--no-tools`) |
+|---|---|---|
+| call right (operands, operator) | 98.8% (338 / 342) | 98.2% |
+| answer right (the restated result is the true one) | 80.1% (274 / 342) | 2.9% (10 / 342) |
+| whole reply right | 81.7% | 16.4% (the small-talk turns) |
+| forced tokens = the spec's | 100% (1,435) | n/a |
+| positions where no tool fires, logits = the base's (masks B · nb below on reserved tokens) | 100% (12,133) | n/a |
+
+The filesystem still works in the same model (`tfs.evaluate`, 60 held-out sessions, 216 turns): call 100%, reply
+99.1%, recall 100% (97 / 97), forced 100% (672), state decoded from the net 60 / 60.
+
+The calculator is never wrong (every forced token is the spec's). The answer errors are the model's: it makes the right
+call and then miscopies the forced digits into its restatement (a short undertrained run: 1.1M tokens, against the
+filesystem's 6M). Alone, the same model makes the same calls but has to guess the result, and almost never gets it.
 
 ## Limits and next steps
 
