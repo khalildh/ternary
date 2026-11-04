@@ -204,6 +204,8 @@ filesystem's 6M). Alone, the same model makes the same calls but has to guess th
   would learn to spell numbers into digit tokens for the call (a BPE number token is several digits). That run has
   not been done: there is no trained checkpoint in the container this was written in.
 - Operands are non-negative integers of at most 8 digits; one operator per call, no parentheses, no decimals.
+  Numbers of any length: [tfs_bignum.md](tfs_bignum.md), a digit-serial tool (`--tools big`) that writes its carries
+  and digits into the context and reads them back, so its depth does not grow with the operands.
   Chaining is the model's job (it can call again with a result).
 - The chat server's text calculator is skipped for a backend whose model has the calculator in its weights
   (`TfsBackend.calc_in_weights`); the model still decides when to call.
