@@ -67,6 +67,7 @@ Costs are the docs' own estimates where they give one ("~" otherwise rough), on 
 | ternary codes beat binary at equal shortlist | ternary_search.md | 100k MiniLM sentence embeddings |
 | Golay codes add nothing over random spaced codes | golay_ecoc.md | MNIST |
 | energy models, Datalog as trit tensors, wire compile / decompile / VM / merge / proofs | energy.md, tensor_logic.md, wire*.md | exact results on their own (small) problems; nothing scale-dependent is claimed |
+| a ternary-converted SmolLM2-135M heals past next6 (1.078 bpb) within ~0.1B tokens | smollm_conversion.md | float proxy only (fit: 57-110M). In the integer trainer (fully ternary, rotated, trit update, KL to an int8 teacher at 0.954) **not reached**: 1.214 bpb at 37.5M tokens (constant lr, run stopped); next6's own format (int8 matrices) passes it in the proxy at 1.5M but the integer CE heal reaches 1.205 there |
 | the self-hosted compiler reaches its fixed point | selfhost.md | on x86-64 Linux and the Mac (`scripts/bootstrap.py`) |
 
 ## Checks run for this audit
