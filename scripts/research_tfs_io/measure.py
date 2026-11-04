@@ -1,6 +1,6 @@
 """In-forward I/O ops vs token-level paging (docs/tfs_io_ops.md "Measured"): the filesystem's mounted-file reads.
 
-    uv run python scripts/research_tfs_io/measure.py [--out build/tfs_io] [--sessions 6] [--merged]
+    uv run python scripts/research_tfs_io/measure.py [--out build/tfs_io] [--sessions 6] [--merged] [--fetch2]
 
 1. The fs net alone (examples/wire/fs_net.tern exported for V0 = 70): an image of mounted files, random sessions of
    reads (mounted files, overwritten ones, written ones, deletes, missing paths), each driven twice from the same
@@ -11,6 +11,7 @@
    the same tokens and a log with the same chain head.
 2. --merged: the same through tfs/model.py's merged decoder on a small hybrid checkpoint (tests/test_tfs.py's fixture
    recipe), where a step is the hybrid's forward plus the net's.
+3. --fetch2: fetch v2's pipe as an in-forward network op (NetPipe), to a local test server only.
 
 Python: the decoders are Python (tfs/net.py, tfs/model.py); the net itself is tern's.
 """
@@ -228,6 +229,58 @@ def merged_level(step, out, sessions, rng):
     return tot
 
 
+def fetch2_level(out):
+    """Fetch v2's pipe as an in-forward network op (NetPipe through the tape port), to a local server only (the tests'
+    loopback mapping): token-level (Pipe + page) vs in-forward vs replayed vs no capability."""
+    from tfs import fetch2 as F2
+    from tfs import fetch2_fuzz as FZ
+    from tfs import fetch2_rt as FR2
+    nd = out / "fetch2_net"
+    lay = F2.Layout(449, 395, [(w, 100 + i) for i, w in enumerate(FZ.WORDS)])
+    if not (nd / "meta.npy").exists():
+        F2.export(nd, lay, 511, FZ.LIVE_ALLOW)
+    net = F2.Fetch2Net(nd, lay, 511)
+
+    def drive(url, pipe=None, io=None):
+        dec = net.decoder()
+        if io is not None:
+            dec.ports["copy"] = IO.fetch2_port(net, io)
+        q, toks = [0, 7, *lay.f.call(url)], []
+        t0 = time.perf_counter()
+        while q and len(toks) < 4000:
+            t = q.pop(0)
+            code, fire, _ = dec.step(t)
+            toks.append(t)
+            if fire == 1:
+                f = net.decode_code(code)
+                if f == lay.SEND and pipe is not None:
+                    body, term, _ = pipe.send(*FR2.parse_block(lay, dec.tokens))
+                    net.page(dec, body[:F2.PMAX] + [term])
+                q.insert(0, f)
+        return toks, (time.perf_counter() - t0) / len(toks), dec
+
+    srv = FZ.Server()
+    page = b"HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\noslo is rainy now."
+    try:
+        srv.queue.append(page)
+        pipe = FR2.Pipe(FZ.LIVE_ALLOW, allow_private=True, resolve={"wx.test:443": ("127.0.0.1", srv.port)})
+        t1, s1, d1 = drive("https://wx.test/w", pipe=pipe)
+        srv.queue.append(page)
+        log = out / "fetch2_io.jsonl"
+        io = IO.IO(IO.NetPipe(FZ.LIVE_ALLOW, loopback={"wx.test:443": srv.port}), log=log)
+        t2, s2, d2 = drive("https://wx.test/w", io=io)
+        n = len(srv.requests)
+        t3, s3, _ = drive("https://wx.test/w", io=IO.IO(replay=log))
+        t4, _, _ = drive("https://wx.test/w", io=IO.IO(tools=("fetch2",)))
+    finally:
+        srv.close()
+    return dict(positions=len(t1), tokens_equal=t1 == t2, fetch_done=lay.f.DONE in t2,
+                requests_equal=srv.requests[0] == srv.requests[1], ops=len(io.entries), replay_equal=t3 == t2,
+                replay_connections=len(srv.requests) - n, inert_fails=lay.f.FAIL in t4, virtual_kv_token=len(d1.virtual),
+                virtual_kv_io=len(d2.virtual), ms_per_step_token=round(1000 * s1, 2), ms_per_step_io=round(1000 * s2, 2),
+                chain=IO.verify(log))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "build" / "tfs_io"))
@@ -238,6 +291,7 @@ def main():
     ap.add_argument("--text", default="20,300", help="file lengths: lo,hi tokens (hi <= 511)")
     ap.add_argument("--calls", type=int, default=10)
     ap.add_argument("--tag", default="")
+    ap.add_argument("--fetch2", action="store_true", help="also the network op (local server only)")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -253,6 +307,9 @@ def main():
     if a.merged:
         res["merged"] = merged_level(merged_step(out / "merged"), out / f"s{a.tag}", max(1, a.sessions // 2), rng)
         print(json.dumps(res["merged"], indent=1), flush=True)
+    if a.fetch2:
+        res["fetch2"] = fetch2_level(out)
+        print(json.dumps(res["fetch2"], indent=1), flush=True)
     (out / f"measure{a.tag}.json").write_text(json.dumps(res, indent=1) + "\n")
 
 
