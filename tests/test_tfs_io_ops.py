@@ -91,7 +91,13 @@ def test_disk_read_equals_paging(net, img, tmp_path):
     ok = [e for e in io.entries if e["status"] == "ok"]
     assert len(ok) == len(io.entries) == 120 + 1 + 40 + 1 + 0 + 1 + 120 + 1    # tokens and ends of the mounted reads
     assert {e["op"] for e in io.entries} == {"disk.read"} and all(e["tool"] == "fs" for e in io.entries)
-    assert not [x for x in d2.inexact if x[1] != "copy"]
+    # Inexact reads: an abs head whose target is past the current position (a path slot beyond the path's length)
+    # reads inexactly by design, and the cases never use that read (fs_net.tern; tests/test_tfs.py `check` counts
+    # only target <= position). The port changes none of them: the same as token-level, and none of them used.
+    other = [x for x in d2.inexact if x[1] != "copy"]
+    assert other == [x for x in d1.inexact if x[1] != "copy"]
+    heads, vals = {h.name: h for h in net.heads}, np.stack(d2.cols, axis=1)
+    assert all(heads[n].tgt is not None and net.target(heads[n], vals[:, p]) > p for p, n in other)
 
 
 def test_log_chain_and_replay(net, img, tmp_path):
