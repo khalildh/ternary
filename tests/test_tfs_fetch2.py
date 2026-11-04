@@ -28,7 +28,7 @@ def net(tmp_path_factory):
     d = tmp_path_factory.mktemp("fetch2_net")
     lay = F2.Layout(LO, FLO, WORDS)
     out = F2.export(d, lay, V, FZ.LIVE_ALLOW)
-    assert "91 attention heads" in out and "(3 allowed origins, 12 words)" in out
+    assert "93 attention heads" in out and "(3 allowed origins, 12 words)" in out
     return F2.Fetch2Net(d, lay, V), lay, d
 
 
@@ -46,10 +46,30 @@ def test_request_bytes():
     assert F2.connect_line("https://wx.test/a?b=1") == "wx.test:443"
     assert F2.connect_line("http://127.0.0.1:8000") == "127.0.0.1:8000"
     assert F2.request("http://127.0.0.1:8000") == "GET / HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nUser-Agent: tern\r\n" \
-        "Connection: close\r\n\r\n"
+        "Accept-Encoding: identity\r\nConnection: close\r\n\r\n"
     toks, tapes, forced = run_call(lay, "https://wx.test/a/b?q=1", [ok(b"x")])
     sch, target, req = FR2.parse_block(lay, toks[:toks.index(lay.SEND)])
     assert (sch, target) == ("https", "wx.test:443") and req.startswith(b"GET /a/b?q=1 HTTP/1.1\r\nHost: wx.test\r\n")
+
+
+def test_encodings():
+    """Content-Encoding: refused unless exactly ' identity' then CR (the request asks for identity)."""
+    def head(*hs):
+        b = b"HTTP/1.1 200 OK\r\n" + b"".join(h + b"\r\n" for h in hs) + b"\r\n"
+        return list(b), len(b) - 1
+    for h, want in [(b"Content-Encoding: gzip", b"gzip"), (b"content-encoding: br", b"br"),
+                    (b"Content-Encoding:deflate", b"deflate"), (b"Content-Encoding: identity, gzip", b"identity, gzip"),
+                    (b"Content-Encoding: identity", None), (b"CONTENT-ENCODING: IDENTITY", None),
+                    (b"X-Content-Encoding: gzip", None), (b"Content-Encoding: ", b"(empty)")]:
+        for pos in (0, 1):
+            hs = [h, b"Content-Length: 0"] if pos == 0 else [b"Content-Length: 0", h]
+            assert F2.encoding_refused(*head(*hs)) == want, (h, pos)
+    assert F2.encoding_refused(*head(b"Content-Encoding: identity", b"Content-Encoding: gzip")) == b"gzip"
+    assert F2.refusal(b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n\x1f\x8b") == "content-encoding: gzip"
+    assert F2.refusal(b"HTTP/1.1 200 OK\r\n\r\nx") is None
+    lay = F2.Layout(LO, FLO, WORDS)
+    toks, _, forced = run_call(lay, "https://wx.test/g", [FZ.encoded(b"Content-Encoding: gzip")])
+    assert forced[toks.index(lay.HEND)] == lay.f.FAIL                  # right after the head: no body byte read
 
 
 def test_words_and_entities():

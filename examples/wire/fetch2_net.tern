@@ -39,7 +39,7 @@ let W1 = 5
 let CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-_~/:?=&%"
 let WORDCH = "abcdefghijklmnopqrstuvwxyz0123456789"
 let HTTP1 = " HTTP/1.1\r\nHost: "
-let TAIL = "\r\nUser-Agent: tern\r\nConnection: close\r\n\r\n"
+let TAIL = "\r\nUser-Agent: tern\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
 # marker kinds (tfs/fetch2.py MK)
 let K_FETCH = 1
 let K_END = 2
@@ -272,6 +272,19 @@ fn build(lo: int, flo: int, V: int, allow: list[str], words: list[Word]) -> tool
         push(clvs, gate_by(c, w_lin(c, vt, -48 * (p10 - 1) / 9), pm))
     }
     let clf = sumw(c, clfs)
+    # Content-Encoding (the request asks for identity): the name at its colon; at the byte ten after the colon (or the
+    # head's last byte) the line read back, refused unless it is exactly "\ncontent-encoding: identity\r" (any case)
+    let cen = "content-encoding:"
+    let cnm: list[int] = [inhead, eqm(x, win[-18 - W0], 10)]
+    for j in 0..len(cen) { push(cnm, ci(x, win[-17 + j - W0], cen[j])) }
+    let ce_name = andb(c, cnm, [])
+    let cel: list[int] = [w_lin(c, [(inhead, 1), (cur_hend, 1)], 0), eqm(x, win[-28 - W0], 10)]
+    for j in 0..len(cen) { push(cel, ci(x, win[-27 + j - W0], cen[j])) }
+    let ce_line = andb(c, cel, [])
+    let cid: list[int] = [ce_line, eqm(x, win[-10 - W0], 32), eqm(x, rb, 13)]
+    let idn = "identity"
+    for j in 0..len(idn) { push(cid, ci(x, win[-9 + j - W0], idn[j])) }
+    let ce_bad = andb(c, [ce_line], [andb(c, cid, [])])
     let clv = sumw(c, clvs)
     # the status line r[0 .. 12], at the byte r[12] (pos - d == 13)
     let stf = andb(c, [inhead, eqb(c, w_lin(c, [(pos, 1), (d, -1)], 0), 13)], [])
@@ -325,6 +338,8 @@ fn build(lo: int, flo: int, V: int, allow: list[str], words: list[Word]) -> tool
     let lst = latest(g, "last_status", stf, [pos, st200, stred])
     let lcl = latest(g, "last_length", clf, [pos, clv])
     let lte = latest(g, "last_te", tef, [pos])
+    let lcen = latest(g, "last_cename", ce_name, [pos])[0]
+    let lceb = latest(g, "last_cebad", ce_bad, [pos])[0]
     let ltag = latest(g, "last_tag", w_lin(c, [(topen, 1), (tclose, 1)], 0), [pos, topen])
     let lch = latest(g, "last_chunk", tok_feat(g, "F_CHUNK"), [pos, csize])
 
@@ -479,10 +494,13 @@ fn build(lo: int, flo: int, V: int, allow: list[str], words: list[Word]) -> tool
     push(fails, (c_hfail0, 1))
 
     # ---- at <|h_hend|>: the status
+    # a refused Content-Encoding: one refused line in this head, or a name too close to the head's end for its value
+    let ce_near = leb(c, w_lin(c, [(pos, 1), (lcen, -1)], 0), 9)
+    let ce_ref = or2(c, gt_w(c, lceb, d), andb(c, [gt_w(c, lcen, d), ce_near], []))
     let st_here = gt_w(c, lst[0], d)
-    let s200 = andb(c, [st_here, lst[1]], [])
+    let s200 = andb(c, [st_here, lst[1]], [ce_ref])
     let sred = andb(c, [st_here, lst[2]], [])
-    let redir_ok = andb(c, [sred, valid_loc, allowed, leb(c, nred, 2)], [])
+    let redir_ok = andb(c, [sred, valid_loc, allowed, leb(c, nred, 2)], [ce_ref])
     let rds: list[int] = []
     for k in 0..3 {
         let bit = andb(c, [cur_hend, redir_ok, eqm(x, nred, k)], [])
@@ -659,7 +677,8 @@ fn build(lo: int, flo: int, V: int, allow: list[str], words: list[Word]) -> tool
     for sn in [("d", d), ("h", h), ("mk", mk), ("L", L), ("valid_call", valid_call), ("valid_loc", valid_loc),
         ("allowed", allowed), ("he", he), ("hasport", hasport), ("t", t), ("idx", idx), ("x0", x0), ("rb", rb),
         ("cl", cl), ("chunked", chunked), ("is_len", is_len), ("is_eof", is_eof), ("cont", cont), ("in_tag", in_tag),
-        ("csize", csize), ("k", k), ("n", n), ("reg", reg), ("u", u), ("s200", s200), ("sred", sred), ("nred", nred),
+        ("csize", csize), ("ce_name", ce_name), ("ce_bad", ce_bad), ("ce_ref", ce_ref),
+        ("k", k), ("n", n), ("reg", reg), ("u", u), ("s200", s200), ("sred", sred), ("nred", nred),
         ("locf", locf), ("clf", clf), ("tef", tef), ("stf", stf), ("anyword", anyword)] {
         toolnet.name(g, sn.0, sn.1)
     }

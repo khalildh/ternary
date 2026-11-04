@@ -84,7 +84,8 @@ are in the runtime's log (SHA-256) and in the cache, not in the context.
 ```text
 <|fetch|> https://wx.test/oslo <|fetch_end|>                                   the model (v1's call)
 <|h_tls|> wx.test:443 <|h_req|> GET /oslo HTTP/1.1\r\nHost: wx.test\r\n
-          User-Agent: tern\r\nConnection: close\r\n\r\n <|h_send|>            forced: the request
+          User-Agent: tern\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n <|h_send|>
+                                                                               forced: the request
 ·································<|h_hend|>                                   forced: the head, one token a byte
 ···o s l [oslo] ␠ i [is] ␠ r a i n [rainy] ␠ a n [and] ␠ c o l [cold] ␠ .····    forced: the body
 <|fetch_done|>                                                                 forced: the end
@@ -103,7 +104,7 @@ v1's net, read by abs heads):
 
 ```text
 <|h_tcp|> | <|h_tls|>   AUTHORITY [":80" | ":443" when the URL has no port]   <|h_req|>
-GET PATH HTTP/1.1\r\nHost: AUTHORITY\r\nUser-Agent: tern\r\nConnection: close\r\n\r\n   <|h_send|>
+GET PATH HTTP/1.1\r\nHost: AUTHORITY\r\nUser-Agent: tern\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n   <|h_send|>
 ```
 
 PATH is the URL from the first `/` after the host (or `/`), AUTHORITY the host with its port as written. The net finds
@@ -111,7 +112,8 @@ the host's end (the first `/` from slot 8), whether there is a port (a `:` befor
 each request position its segment and offset; slot bytes are read by one more abs head at a computed position. So
 **the allowlist applies to exactly what is sent**: the connect target and the Host header are the checked URL's
 authority, and the path is the rest of the checked URL, byte for byte. The request is one fixed shape: `GET`, HTTP/1.1,
-those three headers, `Connection: close` (so the response ends with the connection; no keep-alive, no compression asked).
+those four headers: `Accept-Encoding: identity` (no compression, see below) and `Connection: close` (the response ends
+with the connection; no keep-alive).
 
 ## The response, as the net parses it
 
@@ -134,6 +136,21 @@ ending at a CR, start with http(s)://, and **match the allowlist** (the same com
 Location's slots); with fewer than three redirects so far (the latest of `<|fetch|>` / `<|h_redirN|>` gives the count)
 the net forces `<|h_redir(N+1)|>` and the next request from the Location's slots; anything else (another status, no
 or a bad Location, off the allowlist, relative, a fourth redirect): `<|fetch_fail|>`.
+
+**Compressed responses are refused, not decoded.** The request asks `Accept-Encoding: identity`, but servers compress
+anyway (httpbin.org/gzip sends gzip to a request without the header; [tfs_io_ops.md](tfs_io_ops.md) "Real network").
+So at `<|h_hend|>`, whatever the status, a response with a `Content-Encoding` header whose value is not `identity` is
+`<|fetch_fail|>`, before any body byte is read: no compressed bytes reach the model as text. The rule, exactly: every
+`\ncontent-encoding:` in the head (the name in any case; `X-Content-Encoding` is another header) must be followed by
+one space, `identity` (any case) and CR; anything else (`gzip`, `deflate`, `br`, `zstd`, `identity, gzip`, no space, an
+empty value, a value the head ends in) refuses the response. In the net: a flag at the name's colon, a second flag ten
+bytes later (or on the head's last byte) that reads the line back through the window (`\n` at r[i − 28]: it just
+fits), two `latest` heads (`last_cename`, `last_cebad`), and at `<|h_hend|>` `ce_ref` = a refused line in this head, or
+a name within nine bytes of the head's end; `ce_ref` gates both the 200 and the redirect case. The transcript shows
+`<|h_hend|> <|fetch_fail|>` as for a 404; the reason is in the runtime's log: `Pager` adds `"refused":
+"content-encoding: gzip"` to the exchange's record (`fetch2.refusal(body)`), and the spec has `encodings` /
+`encoding_refused`. Decoding gzip in the net is not attempted (DEFLATE's Huffman tables and back-references are a
+stateful decoder over the whole stream, far outside one-position-per-byte hard attention).
 
 **Framing.** Transfer-Encoding: chunked wins over Content-Length; else Content-Length; else to EOF.
 
@@ -163,8 +180,8 @@ tokenizer the same rule gives its whole-word tokens; text that is not a dictiona
 tokens.
 
 What the parser does not do: comments, `<script>` / `<style>` contents (kept as text), `>` inside a quoted attribute
-(it closes the tag), numeric entities other than `&#39;`, upper-case words as words, non-ASCII text, gzip (never
-asked for), HTTP/1.1 keep-alive, `100 Continue`, header folding, relative Locations, Locations with upper case.
+(it closes the tag), numeric entities other than `&#39;`, upper-case words as words, non-ASCII text, gzip (refused,
+above), HTTP/1.1 keep-alive, `100 Continue`, header folding, relative Locations, Locations with upper case.
 
 ## The net
 
@@ -342,7 +359,7 @@ The filesystem still works in B (`tfs.evaluate`, 30 held-out sessions, 108 turns
 
 
 - The parser's gaps (above): comments and script / style text, quoted `>`, most numeric entities, relative
-  Locations, keep-alive, compression, header folding. Each is more circuit (a comment is a three-byte lookahead and a
+  Locations, keep-alive, header folding (compression is refused, not decoded). Each is more circuit (a comment is a three-byte lookahead and a
   state token; script needs the tag's name at its `<`), not a different design.
 - Text is ASCII only; non-ASCII bytes are skipped. Words are matched in lower case a-z 0-9 only.
 - Context: the whole response is in the context, head and markup too (one position per byte, at most 16,381 bytes

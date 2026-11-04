@@ -218,8 +218,9 @@ In every row:
 - **Compression without being asked.** httpbin.org/gzip sends `Content-Encoding: gzip` even though the request has no
   `Accept-Encoding`. The net frames the response right (`done`), but reads the compressed bytes as text: 68 non-ASCII
   and 41 control bytes skipped, 41 printable characters of noise given to the model. The net neither decodes nor
-  refuses `Content-Encoding`. That is a gap, matching the spec; the fix would be a head flag for
-  `Content-Encoding:` other than identity, giving `<|fetch_fail|>`.
+  refuses `Content-Encoding`. That was a gap, matching the spec. **Fixed since**: the request now asks
+  `Accept-Encoding: identity`, and a `Content-Encoding` other than identity is `<|fetch_fail|>` at the head's end
+  ([tfs_fetch2.md](tfs_fetch2.md) "Compressed responses are refused"); measure_live.py checks it on httpbin.org/gzip.
 - **The fixed User-Agent gets refused.** Wikipedia answers `User-Agent: tern` with 429 (its policy wants a descriptive
   agent), so the `/wiki/ternary` → `/wiki/Ternary` redirect was never served. Had it been, its Location has an upper
   case letter, outside the URL characters, and the net's rule is `<|fetch_fail|>`, not a follow.

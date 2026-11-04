@@ -59,6 +59,24 @@ def chunks(rng, body):
     return b"".join(out)
 
 
+ENCODINGS = [b"Content-Encoding: gzip", b"content-encoding: deflate", b"Content-Encoding: br",
+             b"Content-Encoding: identity", b"CONTENT-ENCODING: IDENTITY", b"Content-Encoding:gzip",
+             b"Content-Encoding:  identity", b"Content-Encoding: identity, gzip", b"Content-Encoding: x-gzip",
+             b"Content-Encoding: ", b"Content-Encoding: identityx", b"Content-Encoding: zstd",
+             b"X-Content-Encoding: gzip", b"Content-Encodings: gzip"]
+
+
+def compress(rng, body, enc):
+    """body compressed as `enc` would be (gzip / deflate; br: random bytes, as brotli is not in the stdlib)."""
+    import gzip
+    import zlib
+    if enc == b"gzip":
+        return gzip.compress(body, mtime=0)
+    if enc == b"deflate":
+        return zlib.compress(body)
+    return bytes([int(x) for x in rng.integers(0, 256, max(1, len(body) // 2))])
+
+
 def response(rng, allow, words):
     """(raw bytes, terminator) of a random response."""
     body = html_text(rng, words)
@@ -104,6 +122,12 @@ def response(rng, allow, words):
     elif k < 0.37:
         st = rng.choice([b"HTTP/1.1 404 Not Found", b"HTTP/1.1 500 X", b"HTTP/2 200 OK", b"HTTP/1.1 20 OK",
                          b"HTTP/1.1 200", b"http/1.1 200 OK", b"HTTP/1.1 3O2 X"])
+    if rng.random() < 0.18:                          # Content-Encoding: refused unless exactly identity
+        e = ENCODINGS[int(rng.integers(len(ENCODINGS)))]
+        hdrs.append(e)
+        v = e.split(b":", 1)[1].strip().lower()
+        if v in (b"gzip", b"deflate", b"br") and rng.random() < 0.7 and payload:
+            payload = compress(rng, payload, v)
     rng.shuffle(hdrs)
     head = st + b"\r\n" + b"".join(h + b"\r\n" for h in hdrs) + b"\r\n"
     if rng.random() < 0.05:
@@ -178,7 +202,7 @@ def session(lay, allow, rng, n_calls=3, vocab=range(5, 40), words=WORDS):
 # the heads every forced token depends on (with the copy head inside a response; the URL slot heads are exact where
 # the URL is, the lookback heads at the positions they read)
 USED = ("last_mark", "last_send", "last_hend", "last_sch", "last_end", "last_redir", "last_text", "last_src",
-        "last_status", "last_length", "last_te", "last_tag", "last_chunk", "prev_mark")
+        "last_status", "last_length", "last_te", "last_tag", "last_chunk", "prev_mark", "last_cename", "last_cebad")
 
 
 def check(net, lay, toks, tapes, forced):
@@ -234,6 +258,7 @@ def run(net_dir, sessions=20, seed=0, allow=None, n_calls=3, log=print):
         tot["bad"] += len(r["bad"])
         tot["inexact"] += len(r["inexact"])
         tot["sends"] += len(tapes)
+        tot["refused_encoding"] = tot.get("refused_encoding", 0) + sum(F2.refusal(r[:-1]) is not None for _, r in tapes)
         for f in forced:
             if f is not None:
                 nm = "text" if f in lay.byte_of else ("word" if f in lay.word_of else lay.name(f))
@@ -416,6 +441,19 @@ def chunked(parts, tail=b"0\r\n\r\n"):
     return list(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + enc), F2.EOF
 
 
+def encoded(enc, body=b"oslo is rainy", last=False):
+    """A 200 response with a Content-Encoding header (gzip / deflate bodies really compressed); last: the header is
+    the head's last line."""
+    import gzip
+    import zlib
+    v = enc.split(b":", 1)[1].strip().lower() if enc.lower().startswith(b"content-encoding:") else b""
+    data = gzip.compress(body, mtime=0) if v == b"gzip" else zlib.compress(body) if v == b"deflate" else body
+    hs = [b"Content-Length: %d" % len(data), enc]
+    if not last:
+        hs.reverse()
+    return list(b"HTTP/1.1 200 OK\r\n" + b"".join(h + b"\r\n" for h in hs) + b"\r\n" + data), F2.EOF
+
+
 def redirect(loc, code=302, name=b"Location: "):
     return list(b"HTTP/1.1 %d Found\r\n" % code + name + loc.encode() + b"\r\nContent-Length: 0\r\n\r\n"), F2.EOF
 
@@ -450,6 +488,17 @@ CASES = [   # (name, url, responses, the response's last forced token: done / fa
     ("lf only", "https://wx.test/a", [(list(b"HTTP/1.1 200 OK\n\nx"), F2.EOF)], "fail", None),
     ("cut in head", "https://wx.test/a", [(list(b"HTTP/1.1 200 OK\r\nCon"), F2.CUT)], "fail", None),
     ("cut in body", "https://wx.test/a", [(ok(b"abcdef")[0][:-3], F2.CUT)], "cut", None),
+    ("gzip", "https://wx.test/g", [encoded(b"Content-Encoding: gzip")], "fail", None),
+    ("deflate", "https://wx.test/g", [encoded(b"content-encoding: deflate")], "fail", None),
+    ("br, the head's last line", "https://wx.test/g", [encoded(b"Content-Encoding: br", last=True)], "fail", None),
+    ("gzip, no space", "https://wx.test/g", [encoded(b"Content-Encoding:gzip", last=True)], "fail", None),
+    ("identity, gzip", "https://wx.test/g", [encoded(b"Content-Encoding: identity, gzip")], "fail", None),
+    ("encoding empty", "https://wx.test/g", [encoded(b"Content-Encoding: ", last=True)], "fail", None),
+    ("identity", "https://wx.test/g", [encoded(b"Content-Encoding: identity")], "done", "oslo is rainy"),
+    ("IDENTITY", "https://wx.test/g", [encoded(b"CONTENT-ENCODING: IDENTITY", last=True)], "done", "oslo is rainy"),
+    ("x-content-encoding", "https://wx.test/g", [encoded(b"X-Content-Encoding: gzip")], "done", "oslo is rainy"),
+    ("gzip on a redirect", "https://wx.test/a", [(list(b"HTTP/1.1 302 Found\r\nContent-Encoding: gzip\r\n"
+                                                       b"Location: https://wx.test/b\r\n\r\n"), F2.EOF)], "fail", None),
     ("refused", "http://dead.test/a", [([], F2.CFAIL)], "fail", None),
     ("denied", "https://evil.test/a", [], "deny", None),
     ("malformed", "ftp://wx.test/a", [], "err", None),

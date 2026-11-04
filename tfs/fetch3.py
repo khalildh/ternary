@@ -386,6 +386,8 @@ class Spec:
         i = p - self.D
         x = self.tape(i)
         if p == h:
+            if F2.encoding_refused(self.r, p - self.d - 1) is not None:     # compressed: refused (v2's rule)
+                return f.FAIL
             if st in F2.REDIRS:
                 if loc is None or F.verdict(loc, self.allow) != "ok" or self.nred >= F2.MAXREDIR:
                     return f.FAIL

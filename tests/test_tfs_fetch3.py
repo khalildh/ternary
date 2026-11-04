@@ -65,6 +65,35 @@ def test_net_cases(nets):
     assert n == len(FZ.CASES) and bad == 0
 
 
+def encoded_call(lay, enc):
+    """One call answered by a page with a Content-Encoding header: (tokens, tapes, forced)."""
+    rs = [F2Z.encoded(enc, b"<p>oslo</p>")]
+    tapes = []
+    sp = F3.Spec(lay, ALLOW, lambda *a: rs.pop(0) if rs else ([], F2.CFAIL))
+    toks, forced = [], []
+    for t in [0, 7, *lay.f.call("https://wx.test/g")]:
+        toks.append(t)
+        forced.append(sp.feed(t))
+    while forced[-1] is not None:
+        toks.append(forced[-1])
+        forced.append(sp.feed(toks[-1]))
+        if toks[-1] == lay.SEND:
+            tapes.append((len(toks) - 1, list(sp.r)))
+    return toks, tapes, forced
+
+
+def test_encoding_refused(nets):
+    """v2's rule in v3: a compressed page is <|fetch_fail|> right after its head; identity is read."""
+    lay = layout()
+    net = F3.Fetch3Net(nets / "net", lay, V)
+    for enc, fails in [(b"Content-Encoding: gzip", True), (b"content-encoding: br", True),
+                       (b"Content-Encoding: identity", False)]:
+        toks, tapes, forced = encoded_call(lay, enc)
+        assert (forced[toks.index(lay.HEND)] == lay.f.FAIL) == fails, enc
+        r = FZ.check(net, lay, toks, tapes, forced)
+        assert not r["bad"] and not r["inexact"], (enc, r["bad"][:3], r["inexact"][:3])
+
+
 def test_sessions(nets):
     tot, fail = FZ.run(nets / "net", sessions=4, seed=3, mask_dir=nets / "mask", n_act=6, log=lambda s: None)
     assert fail is None and tot["bad"] == 0 and tot["inexact"] == 0 and tot["mask_bad"] == 0

@@ -204,6 +204,9 @@ class Pager:
             body, term, rec = [], F2.CFAIL, {"error": "no request block"}
         else:
             body, term, rec = self.pipe.send(*blk)
+            why = F2.refusal(body)
+            if why is not None:                       # the net forces <|fetch_fail|> at the head's end
+                rec = {**rec, "refused": why}
         net.page(d, body[:F2.PMAX] + [term])
         e = max(i for i, t in enumerate(d.tokens) if t == lay.f.END)
         c = max(i for i, t in enumerate(d.tokens[:e]) if t == lay.f.FETCH)

@@ -167,6 +167,9 @@ def frame(rng, body, allow):
         raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + F2Z.chunks(rng, body)
     else:
         raw = b"HTTP/1.0 200 OK\r\n\r\n" + body
+    if rng.random() < 0.06:                          # a Content-Encoding header (refused unless identity)
+        e = F2Z.ENCODINGS[int(rng.integers(len(F2Z.ENCODINGS)))]
+        raw = raw.replace(b"\r\n", b"\r\n" + e + b"\r\n", 1)
     term = F2.EOF
     if rng.random() < 0.05:
         raw, term = raw[:int(rng.integers(0, len(raw) + 1))], F2.CUT
@@ -225,7 +228,8 @@ def session(lay, allow, rng, page, starts, n_act=6, vocab=range(5, 40), nlinks=N
 
 ALWAYS = ("last_mark", "last_send", "last_hend", "last_sch", "last_end", "last_redir", "last_more", "prev_mark",
           "last_resume", "last_src", "last_status", "last_length", "last_te", "last_chunk", "last_cont", "last_lt",
-          "last_heq", "last_hval", "last_bad", "last_frame", "last_ln", "last_text", "last_sendb", "last_fol")
+          "last_heq", "last_hval", "last_bad", "last_frame", "last_ln", "last_text", "last_sendb", "last_fol",
+          "last_cename", "last_cebad")
 
 
 def check(net, lay, toks, tapes, forced):
@@ -303,6 +307,7 @@ def run(net_dir, sessions=20, seed=0, mask_dir=None, n_act=6, log=print):
         tot["bad"] += len(r["bad"])
         tot["inexact"] += len(r["inexact"])
         tot["sends"] += len(tapes)
+        tot["refused_encoding"] = tot.get("refused_encoding", 0) + sum(F2.refusal(r[:-1]) is not None for _, r in tapes)
         for f in forced:
             if f is None:
                 continue

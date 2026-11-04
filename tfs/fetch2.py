@@ -71,7 +71,7 @@ WORDCH = "abcdefghijklmnopqrstuvwxyz0123456789"
 WS = (9, 10, 13, 32)
 REDIRS = (301, 302, 303, 307, 308)
 ENTS = [("&amp;", 38), ("&lt;", 60), ("&gt;", 62), ("&quot;", 34), ("&#39;", 39), ("&apos;", 39), ("&nbsp;", 32)]
-TAIL = "\r\nUser-Agent: tern\r\nConnection: close\r\n\r\n"
+TAIL = "\r\nUser-Agent: tern\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
 HTTP1 = " HTTP/1.1\r\nHost: "
 NET = ROOT / "examples/wire/fetch2_net.tern"
 # marker kinds (the net's MK feature)
@@ -206,6 +206,46 @@ def head_info(r, nh):
     return st, ("chunked" if te else ("length" if cl is not None else "eof")), cl, location(head)
 
 
+CE_NAME = b"content-encoding:"
+
+
+def encodings(r, nh):
+    """The Content-Encoding headers of the head r[0 .. nh] as the net reads them: [(colon index, refused)] for every
+    '\\ncontent-encoding:' (name in any case) in the head. Refused unless the value is exactly ' identity' (one space,
+    either case) then CR; a value the head ends within ten bytes of the colon is refused too. Any refused one makes
+    the response fail at its head's end (the request asks Accept-Encoding: identity; compressed bytes are never read)."""
+    head = bytes(r[:nh + 1])
+    out = []
+    for m in re.finditer(rb"\n" + _ci(CE_NAME.decode()), head):
+        c = m.end() - 1
+        if c >= nh:
+            continue
+        ok = c + 10 <= nh and head[c + 1] == 32 and head[c + 2:c + 10].lower() == b"identity" and head[c + 10] == 13
+        out.append((c, not ok))
+    return out
+
+
+def encoding_refused(r, nh):
+    """The Content-Encoding value that makes the net refuse the response (bytes), or None."""
+    for c, bad in encodings(r, nh):
+        if bad:
+            e = bytes(r[c + 1:nh + 1]).split(b"\r", 1)[0].strip()
+            return e or b"(empty)"
+    return None
+
+
+def refusal(body):
+    """Why the net will refuse a response the runtime received (bytes), as text for the runtime's log, or None: the
+    reasons the net decides at the head's end that a reader of the transcript cannot see (the head is <|h_skip|>
+    tokens). Today one: a Content-Encoding other than identity ("content-encoding: gzip")."""
+    b = bytes(body[:PMAX])
+    e = b.find(b"\r\n\r\n")
+    if e < 0:
+        return None
+    enc = encoding_refused(list(b), e + 3)
+    return None if enc is None else "content-encoding: " + enc.decode("ascii", "replace")[:40]
+
+
 # ---- the spec --------------------------------------------------------------------------------------------------
 
 def is_hex(b):
@@ -320,6 +360,8 @@ class Spec:
         i = p - d
         x = self.tape(i)
         if p == h:
+            if encoding_refused(self.r, p - d - 1) is not None:     # compressed (or unknown) encoding: refused
+                return f.FAIL
             if st in REDIRS:
                 if loc is None or F.verdict(loc, self.allow) != "ok" or self.nred >= MAXREDIR:
                     return f.FAIL
