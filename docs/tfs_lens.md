@@ -21,14 +21,15 @@ uv run pytest -q tests/test_tfs_lens.py
 ```
 
 Each hybrid run took ~25 min on one loaded core (the ablation ground truth is one forward per position per probe),
-the net run ~13 min. The model is the toy run of [tfs.md](tfs.md#a-toy-run): `build/tfs_toy2/tuned` (d128, 4 layers, 4 heads, the
-256-token word-level tokenizer, 100% on `tfs.evaluate`). Sessions are drawn as `tfs/sft.py` draws them, with other
+the net run ~13 min. The model is the toy run of [tfs.md](tfs.md#a-toy-run): `build/tfs_toy2/tuned` (d128, 4
+layers, 4 heads, the 256-token word-level tokenizer, 100% on `tfs.evaluate`). Its last step is there only as
+`resume_01465`, which was copied to a step directory with the merged checkpoint's `tfs/`. Sessions are drawn as `tfs/sft.py` draws them, with other
 seeds than its training data. Everything runs on the numpy engine (`LENS_ENGINE=numpy`) on a CPU.
 
 **Summary.** On the toy model (340 probes), the tools mostly find the copy sources. The DLA-chosen head's
 attention points at the true source for 95-100% of path, write-text and listing copies and 84% of answer copies.
-The embedding attribution's top position is the source for 100% of path copies. The model always predicts these
-tokens correctly. One "known" cause was wrong: the choice of read vs write does not come from the verb ("remember",
+The embedding attribution's top position is the source for 100% of path copies. The model predicts 339 of
+the 340 targets. One "known" cause was wrong: the choice of read vs write does not come from the verb ("remember",
 "what is"). Replacing the verb changes the call 17% of the time. The ablation points at the question's final "." or
 "?" (52 of 82 probes), and attribution's top position agrees with the ablation's on 82%. Head-level agreement is
 weaker. DLA's top head is the ablation's top head 80-89% of the time for answer and write-text copies, and only
@@ -39,7 +40,8 @@ On the net, which is fully known, the survey gives the right rule to 4 of the 19
 160-token windows), although every head is a hard rule. It calls 11 "opaque" and misnames 3 content heads as
 recency heads. The frozen linearization finds 43% of the positions that matter and 55% of the heads
 that matter, with no false positives on positions. What it misses is exactly the query-key routing: which file a path
-names, which position a head reads. Knockouts and following the hard attention recover that.
+names, which position a head reads. Knockouts recover it. Following the hard attention gives a copy's source, but
+not why that source was chosen.
 
 ## 1. The toy model: copies and decisions with known sources
 
@@ -137,7 +139,8 @@ DLA names sit in those layers (L1h0 / L1h3, L2h2). For text and answer copies ev
 ablation's, DLA's and patching's top head, and its attention points at the source. It is this model's copy head.
 
 **What the construction got wrong.** The `kind` probes assumed the call kind comes from the question's verb. It does
-not. Replacing "remember" or "is" with a random word leaves the call unchanged 83% of the time. The largest single
+not. Replacing the cue words ("remember", "is", "do you know") with random words leaves the call unchanged 83% of
+the time. The largest single
 drop is at the question's final "." or "?" for 52 of the 82 probes. The model keys on statement vs question, and the
 verbs are redundant. Attribution (0.82) and summed attention (0.80) find the same position as the ablation, so the
 tools recovered a shortcut that the "known cause" missed. A planted behaviour is only ground truth where it is
@@ -145,8 +148,8 @@ planted. A learned decision on top of it has to be checked by ablation.
 
 **Where the tools disagree.** For path copies the head whose ablation hurts most is L0h3, a layer-0 head, and its
 attention points at the source only 37% of the time. DLA and patching name the layer-1 movers instead (L1h0, L1h3).
-Ablation measures total effect, so a head that builds what the mover needs (a positional or "which word follows
-'my'" signal) can matter more than the mover itself. DLA measures the direct write. Both are correct about different
+Ablation measures total effect, so a head that builds something the mover needs can matter more than the mover
+itself. What L0h3 builds was not identified here. DLA measures the direct write. Both are correct about different
 questions. "The most important head" is not "the head that moves the token", and the copy benchmark shows how
 often they differ (62-70% of path probes). Per-position correlation with the ablation is low everywhere (rho
 0.06-0.4). The tools agree on the top position but not on the long tail of small effects. The attribution graph has
