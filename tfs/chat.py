@@ -90,6 +90,8 @@ class TfsBackend:
         self.info = {**hybrid_info(str(ckpt)), "fs": True, "fs_image": str(image) if image else None,
                      "fs_dir": str(image_dir) if image_dir else None, "fs_persist": self.persist}
         self.info["model"] += " + tfs"
+        self.info["tools"] = [t.kind for t in self.m.tools.tools]
+        self.calc_in_weights = "calc" in self.info["tools"]   # the server's text calculator stays off (docs/tfs_tools.md)
         self.lock = threading.Lock()
         self.dec = None                 # the last conversation's decoder (the panel reads it)
         self.ctx = []

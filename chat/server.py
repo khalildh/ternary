@@ -499,7 +499,8 @@ class Chat:
                         if stream.stopped:
                             yield self._done("stop", n, t_gen, ctx=ctx)
                             return
-                        if p.calc and (result := calculate(self.tok.decode(stream.ids).rstrip())):
+                        if p.calc and not getattr(backend, "calc_in_weights", False) and \
+                                (result := calculate(self.tok.decode(stream.ids).rstrip())):
                             forced = result
                             break
                     elif ev["type"] == "prefill" and part == 0:

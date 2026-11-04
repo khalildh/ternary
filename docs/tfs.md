@@ -25,6 +25,9 @@ dimensions, padded rails, very negative inactive keys).
 | sleep: the most-read files consolidated into the weights, and what it costs | `tfs/sleep.py` |
 | tests | `tests/test_tfs.py`, `tests/test_tfs_lens.py`, `tests/test_tfs_shared.py`, `tests/tfsimg_test.tern` |
 
+More tools on the same pattern, several in one merged model (an in-weights calculator, the arbiter, the composed
+readout, `tfs.merge --tools calc,fs`): [tfs_tools.md](tfs_tools.md).
+
 ```sh
 uv run python -m tern examples/wire/fs_net.tern 32768 build/tfs/net   # build + export the net for base vocab 32768
 uv run pytest -q tests/test_tfs.py                                     # the net vs the spec, merge exactness
