@@ -399,3 +399,58 @@ def test_quoted_call_not_fetched(merged, server, tmp_path):
         lg = d.step(t)
     assert got == [fs.DATA, *body]
     assert int(np.argmax(lg)) == fs.DONE and d.fetched == [] and f.records == []
+
+
+class WordTok:
+    """A stand-in for the run's Hugging Face tokenizer (encode().ids, get_added_tokens_decoder)."""
+
+    class Enc:
+        def __init__(self, ids):
+            self.ids = ids
+
+    def encode(self, s, add_special_tokens=False):
+        return WordTok.Enc(words(s))
+
+    def get_added_tokens_decoder(self):
+        return {0: "<|end|>", 1: "<|user|>"}
+
+
+def test_chat_backend(merged, server):
+    """The chat backend: off by default (the net denies every call, no runtime); with origins, the Pager; never the
+    loopback exception (a local origin is refused by the address check)."""
+    from tfs import model as FM
+    from tfs.chat import TfsBackend
+    b = TfsBackend(merged)
+    assert b.pager is None and b.info["fetch_allow"] == [] and b.m.tools.get("fetch").allow == []
+    m = FM.ToolModel(merged)
+    o = f"http://127.0.0.1:{server}"
+    pager, allow = FR.for_chat(m, WordTok(), allow=o)
+    assert allow == [o] and pager is not None and not pager.fetcher.allow_private
+    lay = m.tools.get("fetch").lay
+    d = m.decoder(tmax=200)
+    d.fetch = pager
+    lg = d.feed([0, *lay.call(o + "/plain")])
+    assert int(np.argmax(lg)) == lay.DATA
+    lg = d.step(lay.DATA)
+    assert int(np.argmax(lg)) == lay.FAIL and "non-public" in d.fetched[0]["error"]
+
+
+HTML = ["<p>a &amp; b &lt;c&gt; &#233; &#x263a; &#0; &bogus; &</p>", "<HTML><HEAD><TITLE>x</TITLE></HEAD><Body>"
+        "one<br>two<SCRIPT type='x'>no</SCRIPT> <scriptx>yes</scriptx><!-- no --> three\n\n  four</body>",
+        "<style>no</style>café — <p\nclass='a'>x</p><unclosed", "plain < text & more"]
+
+
+@pytest.mark.skipif(not __import__("tern.target", fromlist=["x"]).RUNS_COMPILED, reason="compiled programs don't run")
+def test_extract_interp_compiled(tmp_path):
+    """examples/fetch_page.tern's text extraction: the same in the interpreter and compiled."""
+    import subprocess
+    import sys
+    cmd = FR.tool_cmd()
+    for i, h in enumerate(HTML):
+        p = tmp_path / f"{i}.html"
+        p.write_text(h)
+        a = subprocess.run([sys.executable, "-m", "tern", str(FR.TOOL), "--text", str(p), "html"], capture_output=True,
+                           text=True, check=True).stdout
+        b = subprocess.run([*cmd, "--text", str(p), "html"], capture_output=True, text=True, check=True).stdout
+        assert a == b, (h, a, b)
+        assert "no" not in a.split() and "<" not in a.replace("<c>", ""), a

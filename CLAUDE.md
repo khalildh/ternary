@@ -128,6 +128,9 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   (`tfs/tools.py`: blocks, arbiter, readout; `merge --tools calc,fs`), the in-weights calculator
   `examples/wire/calc_net.tern` on `examples/wire/toolnet.tern` (spec `tfs/calc.py`, runner `tfs/circuit.py`, SFT / eval
   `tfs/calc_sft.py`; `docs/tfs_tools.md`); sleep (hot files consolidated into the weights, `tfs/sleep.py`).
+  Fetch (internet access): the net checks the URL against an allowlist compiled into it and copies the page the runtime
+  pages in, `examples/wire/fetch_net.tern` (spec `tfs/fetch.py`, runtime `tfs/fetch_rt.py`, fetcher
+  `examples/fetch_page.tern`, SFT `tfs/fetch_sft.py`; chat `--fetch-allow`, off by default; `docs/tfs_fetch.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
   `tts/` + `examples/tts_*.tern` — a ternary voice: text-to-speech distilled from PiVo-1.4M (its ONNX graphs as the
   teacher and vocoder, `tts/teacher.py`; front end, ternary acoustic student and synthesis in tern; Whisper WER

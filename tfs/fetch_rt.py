@@ -368,3 +368,21 @@ def enable(model, allow, fetcher=None, net_dir=None):
         t.export(d)
         t.load(d)
     return Pager(model.tools, fetcher) if fetcher is not None else None
+
+
+def for_chat(model, tok, allow=None, cache=None, log=None, **caps):
+    """The chat backend's fetch runtime (tfs/chat.py): (Pager or None, the allowed origins). Off unless origins are
+    given: a model with the fetch tool then gets a net that denies every call, and nothing is fetched. Never the
+    tests' loopback exception: only public addresses are fetched from the chat."""
+    if model.tools.get("fetch") is None:
+        if allow:
+            raise ValueError("--fetch-allow: the model has no fetch tool (tfs.merge --tools fetch)")
+        return None, []
+    allow = F.parse_allow(allow)
+    if not allow or tok is None:
+        enable(model, [])
+        return None, []
+    special = list(tok.get_added_tokens_decoder())
+    f = Fetcher(allow, lambda s: tok.encode(s, add_special_tokens=False).ids, model.tools.v0,
+                lay=model.tools.get("fetch").lay, special=special, cache=cache, log=log, **caps)
+    return enable(model, allow, fetcher=f), allow
