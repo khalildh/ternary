@@ -141,8 +141,9 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   certificates that the forced reads are its files' text) `examples/tfs_proof.tern` (`docs/tfs_proofs.md`). Compiled tools in general, several in one model
   (`tfs/tools.py`: blocks, arbiter, readout; `merge --tools calc,fs`), the in-weights calculator
   `examples/wire/calc_net.tern` on `examples/wire/toolnet.tern` (spec `tfs/calc.py`, runner `tfs/circuit.py`, SFT / eval
-  `tfs/calc_sft.py`; `docs/tfs_tools.md`); arithmetic on numbers of any length, digit-serial (`examples/wire/bignum_net.tern`,
-  `tfs/bignum.py`, `tfs/bignum_sft.py`; `docs/tfs_bignum.md`); sleep (hot files consolidated into the weights, `tfs/sleep.py`).
+  `tfs/calc_sft.py`; `docs/tfs_tools.md`); the speller (letter count / spell / index, table from the tokenizer:
+  `examples/wire/spell_net.tern`, `tfs/spell.py`, `tfs/spell_sft.py`; `docs/tfs_spell.md`); arithmetic on numbers of any length, digit-serial
+  (`examples/wire/bignum_net.tern`, `tfs/bignum.py`, `tfs/bignum_sft.py`; `docs/tfs_bignum.md`); sleep (hot files consolidated into the weights, `tfs/sleep.py`).
   Masking tools (a grammar the model can't break: denied tokens B nb lower, allowed ones untouched): the JSON mask
   `examples/wire/json_net.tern` (spec + reference grammar `tfs/jsonmask.py`, SFT / eval `tfs/json_sft.py`; `docs/tfs_json.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
