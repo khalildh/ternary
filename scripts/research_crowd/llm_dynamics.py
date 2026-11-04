@@ -37,6 +37,13 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--arms", default="crowd,seq,sync")
     ap.add_argument("--threads", type=int, default=2)
+    ap.add_argument("--device", default="cpu", help="TERN_DEVICE of the jobs, merges' evals and the seq/sync runs "
+                    "(gpu: the same integers, ~20x faster here)")
+    ap.add_argument("--momentum", default="mean", choices=["mean", "zero", "zero-after", "first"],
+                    help="the crowd's merged momentum: the mean, zero (every round, round 0 too: nothing to send), "
+                    "zero-after (round 0 keeps the base's), the first job's")
+    ap.add_argument("--zero-base", action="store_true", help="every arm (seq, sync too) from the base with its "
+                    "momentum zeroed")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -64,8 +71,16 @@ def main():
             sys.exit(2)
 
     R, K, S, T = a.rounds, a.workers, a.steps, a.seq
-    base = J.complete_state(a.base, out / "round_0")
+    base = J.complete_state(a.base, out / "base")
     names = J.state_files(a.base)
+    if a.zero_base:                       # the base merged alone with momentum=zero, its run files beside
+        z = out / "base0"
+        if not z.exists():
+            J.merge(tool, z, names, base, [base], momentum="zero")
+            for p in base.iterdir():
+                if p.is_file() and not (z / p.name).exists():
+                    J.link_or_copy(p, z / p.name)
+        base = z
     # the windows: job (r, k)'s data dir, and its windows' starts in train.bin
     starts = {}
     for r in range(R):
@@ -75,14 +90,28 @@ def main():
             if not (jd / "windows.txt").exists():
                 J.run([tool, "jobdata", f"{a.data}/train.bin", jd, S, T, J.mix(a.seed, r, k), f"{a.data}/valid.bin", T])
             starts[r, k] = [int(x) for x in (jd / "windows.txt").read_text().split()[3:]]
+    dev = a.device
     if "val0" not in res:
         guard()
-        res["val0"] = J.evaluate(tr, base, a.data, a.eval_tokens, T, threads=a.threads)
+        res["val0"] = J.evaluate(tr, base, a.data, a.eval_tokens, T, threads=a.threads, device=dev)
         log(f"base: val {res['val0']}")
         save()
 
     if "crowd" in a.arms.split(","):
-        cr = res.setdefault("crowd", [])
+        key = "crowd" if a.momentum == "mean" else f"crowd_m{a.momentum}"
+        cr = res.setdefault(key, [])
+        mom = "zero" if a.momentum == "zero-after" else a.momentum
+        if not cr:
+            z = out / "round_0"
+            if z.exists():
+                shutil.rmtree(z)
+            if a.momentum == "zero":        # round 0 without momentum too: the base merged alone, momentum zeroed
+                J.merge(tool, z, names, base, [base], momentum="zero")
+                for f in J.RUN_FILES:
+                    if not (z / f).exists() and (base / f).exists():
+                        J.link_or_copy(base / f, z / f)
+            else:
+                J.complete_state(base, z)
         state = out / f"round_{len(cr)}"
         for r in range(len(cr), R):
             t0 = time.time()
@@ -90,23 +119,23 @@ def main():
             for k in range(K):
                 guard()
                 rd, o = J.run_job(tr, out / "work" / f"{r}-{k}", state, out / "jobs" / f"{r}-{k}", S, T,
-                                  J.mix(a.seed + 7, r, k), a.opts, threads=a.threads)
+                                  J.mix(a.seed + 7, r, k), a.opts, threads=a.threads, device=dev)
                 results.append(rd)
                 log(f"round {r} job {k}: {[ln for ln in o.splitlines() if ln.startswith('val ')]}")
             nxt = out / f"round_{r + 1}"
-            mo = J.merge(tool, nxt, names, state, results)
+            mo = J.merge(tool, nxt, names, state, results, momentum=mom)
             log(mo.strip())
             for f in J.RUN_FILES:
                 if not (nxt / f).exists() and (state / f).exists():
                     J.link_or_copy(state / f, nxt / f)
             guard()
-            v = J.evaluate(tr, nxt, a.data, a.eval_tokens, T, threads=a.threads)
+            v = J.evaluate(tr, nxt, a.data, a.eval_tokens, T, threads=a.threads, device=dev)
             cr.append(dict(round=r + 1, val=v, seconds=round(time.time() - t0, 1), merge=mo.strip()))
             log(f"crowd round {r + 1}: val {v}")
             save()
             shutil.rmtree(out / "work")
-            if r > 0 and (out / f"round_{r}").exists():
-                shutil.rmtree(out / f"round_{r}")     # (keep the base's links and the newest)
+            if (out / f"round_{r}").exists():
+                shutil.rmtree(out / f"round_{r}")     # (keep the newest)
             state = nxt
 
     for arm, B in (("seq", 1), ("sync", K)):
@@ -131,7 +160,7 @@ def main():
         o = J.run([tr, "train", rd, f"from={base}", "from_opt=1", f"data={a.data}", f"starts={out}/{arm}_starts.npy",
                    f"batch={B}", f"seq={T}", f"tokens={steps * B * T}", "sched=wsd", "warmup_tokens=0",
                    f"ckpt_every={every}", f"eval_tokens={a.eval_tokens}", "resume_dir=0", f"seed={a.seed + 7}"]
-                  + a.opts.split(), log=out / f"{arm}.out", threads=a.threads)
+                  + a.opts.split(), log=out / f"{arm}.out", threads=a.threads, device=dev)
         vals = [dict(round=i + 1, val=float(ln.split()[6])) for i, ln in
                 enumerate(x for x in o.splitlines() if x.startswith("val "))]
         res[arm] = dict(vals=vals, seconds=round(time.time() - t0, 1), batch=B, steps=steps)
