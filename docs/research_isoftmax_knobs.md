@@ -76,4 +76,4 @@ python scripts/research_isoftmax_knobs/run.py --dim 12 --keys 4096 --lengths 32,
 ```
 
 About 25 s per run on one core of the container (4 cores in parallel: ~25 minutes for the whole table). The raw rows:
-`scripts/research_isoftmax_knobs/results/runs.jsonl`.
+`scripts/research_isoftmax_knobs/results/knobs.jsonl`.
