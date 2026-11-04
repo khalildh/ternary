@@ -30,6 +30,7 @@ import numpy as np
 
 from tern import intref as R
 
+from . import echo as EC
 from . import sft
 from . import spell as SP
 from . import tools as TL
@@ -51,18 +52,24 @@ def problem(rng, lay, words, nw=3):
     return kind, w, arg
 
 
-def turn(lay, enc, tm, kind, w, arg, direct=False):
+def turn(lay, enc, tm, kind, w, arg, direct=False, elay=None):
     """(user ids, reply ids, reply mask) of one speller turn (the forced tokens from the spec). direct: the baseline
-    without the tool, the reply is the answer itself (` is ANSWER .`), every token trained."""
+    without the tool, the reply is the answer itself (` is ANSWER .`), every token trained. elay: the echo's layout
+    (docs/tfs_echo.md): the answer is restated as ` is <|result|> [ANSWER <|result_end|>] .` (forced), not retyped."""
     U, A, E = tm["user"], tm["assistant"], tm["end"]
     call = lay.call(kind, w, arg)
     user = [U, *enc(" what is"), *call[:-1], *enc(" ?"), E, A]
     resp = SP.respond(lay, [0, *call], len(call))
     tail = enc(" i do not know .") if resp == [lay.ERR] else [*enc(" is"), *resp[:-1], *enc(" .")]
+    tmask = [1] * len(tail)
+    if elay is not None and resp != [lay.ERR] and not direct:
+        ei, em = EC.restate(elay, resp[:-1])
+        tail = [*enc(" is"), *ei, *enc(" .")]
+        tmask = [1] * len(enc(" is")) + em + [1] * len(enc(" ."))
     if direct:
         return user, tail + [E], [1] * (len(tail) + 1)
     reply = call + resp + tail + [E]
-    mask = [1] * len(call) + [0] * len(resp) + [1] * (len(tail) + 1)
+    mask = [1] * len(call) + [0] * len(resp) + tmask + [1]
     return user, reply, mask
 
 
@@ -70,11 +77,11 @@ def word_tokens(lay):
     return sorted(t for t in lay.lets if t < lay.lo and lay.texts[t] is not None)
 
 
-def session(rng, lay, enc, tm, words, direct=False):
+def session(rng, lay, enc, tm, words, direct=False, elay=None):
     ids, mask = [0], [0]
     for _ in range(int(rng.integers(1, 5))):
         if rng.random() < 0.8:
-            u, r, m = turn(lay, enc, tm, *problem(rng, lay, words), direct=direct)
+            u, r, m = turn(lay, enc, tm, *problem(rng, lay, words), direct=direct, elay=elay)
         else:
             q, a = sft.CHAT[int(rng.integers(len(sft.CHAT)))]
             u = [tm["user"], *enc(" " + q), tm["end"], tm["assistant"]]
@@ -100,9 +107,10 @@ def layout_of(step_or_tokenizer):
     raise FileNotFoundError(f"{p}: no merged step with the speller")
 
 
-def build(step, tokenizer_path, out, sessions, valid, seed=0, direct=False):
+def build(step, tokenizer_path, out, sessions, valid, seed=0, direct=False, echo=True):
     tok, enc = _tok(tokenizer_path)
     lay, tm = layout_of(step), sft.template(tok)
+    elay = EC.layout_of(tok) if echo and not direct else None       # restate through the echo when merged with it
     assert tok.token_to_id("<|spell|>") == lay.lo
     words = word_tokens(lay)
     out = Path(out)
@@ -112,14 +120,15 @@ def build(step, tokenizer_path, out, sessions, valid, seed=0, direct=False):
     for split, n in (("train", sessions), ("valid", valid)):
         ids, mask = [], []
         for _ in range(n):
-            a, m = session(rng, lay, enc, tm, words, direct)
+            a, m = session(rng, lay, enc, tm, words, direct, elay)
             ids += a
             mask += m
         np.asarray(ids, np.uint16).tofile(out / f"{split}.bin")
         np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
         stats[split] = {"sessions": n, "tokens": len(ids), "trained": int(np.sum(mask))}
     shutil.copyfile(tokenizer_path, out / "tokenizer.json")
-    (out / "meta.json").write_text(json.dumps({"kind": "spell-direct" if direct else "spell-sft", "lo": lay.lo, **stats}, indent=1))
+    (out / "meta.json").write_text(json.dumps({"kind": "spell-direct" if direct else "spell-sft", "lo": lay.lo,
+                                               "echo": elay is not None, **stats}, indent=1))
     return stats
 
 
@@ -131,9 +140,11 @@ def evaluate(step, n=200, use_tools=True, seed=12345, direct=False):
     m = ToolModel(step)
     ts = m.tools
     lay = ts.get("spell").lay
+    elay = ts.get("echo").lay if ts.get("echo") is not None and not direct else None
     words = word_tokens(lay)
     tm = sft.template(tok)
     E = tm["end"]
+    why = {}                                       # the echo's error breakdown (EC.classify) of wrong answers
     rng = np.random.default_rng(seed)
     res = ts.M == -1
     samples = []
@@ -165,7 +176,7 @@ def evaluate(step, n=200, use_tools=True, seed=12345, direct=False):
             kind = None
             if rng.random() < 0.85:
                 kind, w, arg = problem(rng, lay, words)
-                u, want, _ = turn(lay, enc, tm, kind, w, arg, direct)
+                u, want, _ = turn(lay, enc, tm, kind, w, arg, direct, elay)
             else:
                 q, ans = sft.CHAT[int(rng.integers(len(sft.CHAT)))]
                 u = [tm["user"], *enc(" " + q), E, tm["assistant"]]
@@ -191,6 +202,11 @@ def evaluate(step, n=200, use_tools=True, seed=12345, direct=False):
                 ok = answer_of(enc, got) == answer_of(enc, want)
                 tot["call"] += int(got[:k] == want[:k])
                 tot["answer"] += int(ok)
+                if elay is not None and not ok:
+                    c = "no_answer_wanted"
+                    if lay.DONE in want:
+                        c = EC.classify(elay, got, _span(lay, want), _span(lay, got), got[:k] == want[:k])
+                    why[c] = why.get(c, 0) + 1
                 bk = by_kind.setdefault(kind, [0, 0])
                 bk[0] += int(ok)
                 bk[1] += 1
@@ -201,7 +217,17 @@ def evaluate(step, n=200, use_tools=True, seed=12345, direct=False):
     summ.update(forced_exact=tot["forced_ok"] / max(tot["forced"], 1),
                 silent_exact=tot["silent_exact"] / max(tot["silent"], 1) if use_tools else None,
                 sessions=n, tools=use_tools, answer_by_kind={k: f"{a}/{b}" for k, (a, b) in sorted(by_kind.items())})
+    if elay is not None:
+        summ["echo_errors"] = why
     return {"summary": summ, "totals": tot, "samples": samples}
+
+
+def _span(lay, reply):
+    """The speller's answer in a reply (between <|spell_eq|> and <|spell_done|>), or None."""
+    if lay.EQ not in reply:
+        return None
+    e = reply.index(lay.EQ)
+    return reply[e + 1:reply.index(lay.DONE, e)] if lay.DONE in reply[e:] else None
 
 
 def demo(step, questions):
@@ -259,6 +285,7 @@ def main():
     a1.add_argument("--sessions", type=int, default=12000)
     a1.add_argument("--valid", type=int, default=300)
     a1.add_argument("--direct", action="store_true", help="the baseline: answers trained directly, no calls")
+    a1.add_argument("--no-echo", action="store_true", help="retype the answer even if the tokenizer has <|result|>")
     a2 = sub.add_parser("score")
     a2.add_argument("step")
     a2.add_argument("--n", type=int, default=200)
@@ -277,7 +304,7 @@ def main():
         for row in demo(a.step, qs):
             print("\n".join(f"{k:>13}: {v}" for k, v in row.items()) + "\n")
     elif a.cmd == "data":
-        print(json.dumps(build(a.step, a.tokenizer, a.out, a.sessions, a.valid, direct=a.direct)))
+        print(json.dumps(build(a.step, a.tokenizer, a.out, a.sessions, a.valid, direct=a.direct, echo=not a.no_echo)))
     else:
         r = evaluate(a.step, a.n, not a.no_tools, direct=a.direct)
         print(json.dumps(r, indent=1))

@@ -105,8 +105,13 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
             if e["lo"] + e["S"] != cur:
                 raise ValueError(f"{src}: a filesystem block of {e['S']} tokens that is not the last block")
             e["S"] = ref.S
+    for e in have:                       # the speller's letter table is beside its net, not in tools.json: kept
+        sj = Path(src) / e["dir"] / "spell.json"
+        if e["kind"] == "spell" and "texts" not in e and sj.exists():
+            import json
+            e["texts"] = json.loads(sj.read_text())["texts"]
     configs = dict(configs or {})
-    ask_have = [e for e in have if e["kind"] in ("ask", "ask_copy", "ask_mask")]
+    ask_have =[e for e in have if e["kind"] in ("ask", "ask_copy", "ask_mask")]
     if "ask" in tools and ask_have and not any(e.get("quote") for e in ask_have) and configs.get("ask", {}).get(
             "quote", True):
         # a self-call block merged before quoting (docs/tfs_ask.md "Quoting") grows by <|ask_q|> in place
