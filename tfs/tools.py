@@ -47,6 +47,7 @@ from . import circuit as CI
 from . import jsonmask as JM
 from . import net as N
 from . import ref
+from . import vm as VM
 from . import spell as SP
 
 I64 = np.int64
@@ -284,6 +285,7 @@ class JsonTool:
 
 
 KINDS = {"fs": FsTool, "calc": CalcTool, "json": JsonTool, "spell": SpellTool, "big": BG.BigTool, "sort": SortTool}
+KINDS["vm"] = VM.VmTool                  # the interpreter (tfs/vm.py, docs/tfs_vm.md)
 
 
 def mode(t):

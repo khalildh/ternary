@@ -214,5 +214,6 @@ filesystem's 6M). Alone, the same model makes the same calls but has to guess th
   (`TfsBackend.calc_in_weights`); the model still decides when to call.
 - `fs_net.tern` keeps its own copy of the helpers that are now in `toolnet.tern` (it was left alone while other work on
   it was in flight); moving it onto the module is mechanical.
-- More tools on the same pattern: a VM call (`examples/wire/vm*.tern` as the step net, its memory as attention over
-  the history of writes) would make the model's tools general programs.
+- More tools on the same pattern: an interpreter that runs a program written in the context step by step, its
+  registers read back from the trace by latest-write heads: [tfs_vm.md](tfs_vm.md) (`examples/wire/vm_net.tern`,
+  `tfs/vm.py`, `--tools vm`).
