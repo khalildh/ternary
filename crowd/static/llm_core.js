@@ -236,9 +236,12 @@
   async function run(root, name, io, dirs, opts = {}) {
     const dv = io.device || {device: "unknown", adapter: ""};
     const who = "worker=" + encodeURIComponent(name);
-    const devq = `&device=${encodeURIComponent(dv.device)}&adapter=${encodeURIComponent((dv.adapter || "").slice(0, 120))}`;
+    const devq = `&device=${encodeURIComponent(dv.device)}&adapter=${encodeURIComponent((dv.adapter || "").slice(0, 120))}` +
+      (opts.token ? `&token=${encodeURIComponent(opts.token)}` : "");
     const look = io.view || io.readFile;
-    let state = null, stateRound = null, base = null, jobs = 0, down = 0;
+    // (a state is the round's number and its SHA-256: a coordinator that rebuilt a round after a ban, crowd/llm.py
+    // rollback, publishes another state under the same number)
+    let state = null, stateRound = null, stateSha = null, base = null, jobs = 0, down = 0;
     const writeDir = async (dir, files) => {
       await io.mkdir(dir);
       for (const [n, b] of files) await io.writeFile(`${dir}/${n}`, b);
@@ -275,10 +278,11 @@
         base = unbundle(b);
         await writeDir(dirs.base, base);
       }
-      if (round !== stateRound) {
-        const want = field(job, "state_sha"), d0 = down, t0 = Date.now();
+      const want = field(job, "state_sha");
+      if (round !== stateRound || want !== stateSha) {
+        const d0 = down, t0 = Date.now();
         let next = null;
-        if (state && stateRound !== null) {
+        if (state && stateRound !== null && stateRound !== round) {
           try {
             io.say("status", {text: `round ${round}: the state as a delta from round ${stateRound}`});
             next = await fetchState(round, stateRound, want);
@@ -290,7 +294,7 @@
           await io.rmrf(dirs.state);
           next = await fetchState(round, null, want);
         }
-        state = next, stateRound = round;
+        state = next, stateRound = round, stateSha = want;
         io.say("status", {text: `round ${round}: the state, ${((down - d0) / 1e6).toFixed(1)} MB in ${((Date.now() - t0) / 1000).toFixed(1)} s`});
       }
       const data = await bytes(`${root}${field(job, "data")}`);

@@ -299,7 +299,10 @@ Ordered by payoff per cost. "Cost" is a rough guess of the work to try it.
      - a `momentum` mode in `crowd_llm_tool merge` (tern);
      - an arm in `scripts/research_crowd/llm_dynamics.py`;
      - ~40 s a round on Metal, so 3 settings × 8 rounds ≈ 20 GPU-minutes, when the GPU is free.
-3. **Contain post-probation cheaters.**
+3. **Contain post-probation cheaters.** *Built (docs/crowd_training.md "Containing cheaters"): rollback of the kept
+   rounds, a clip at 2x the median norm (honest d768 results: at most 1.029x), per-address limits, a new-name hook
+   with a no-op default and an invite-token check; also each round's first result replayed, since an unverified
+   result with the wrong step counts stalled the merge.*
    - Sources: Sarmenta (backtracking), DeDLOC (rollback), Covenant (median-norm), Turnstile / ALTCHA (new-name cost).
    - Changes:
      - (a) Record which names fed each round. On a ban, rebuild from the last round with none of that name's
@@ -314,7 +317,8 @@ Ordered by payoff per cost. "Cost" is a rough guess of the work to try it.
    - Effect: (a) bounds the damage to rounds since the ban, (b) bounds each bad result's push, and (c, d) raise the
      price of a name.
    - Cost: (b–d) a day; (a) a few days with tests.
-4. **Make the coordinator survive a restart.**
+4. **Make the coordinator survive a restart.** *Built: DIR/coord.json after every change; tested by SIGKILL mid-round
+   and mid-merge (docs/crowd_training.md "Restarts").*
    - Source: BOINC's database-backed server; OPEN-1B's hash-validated restart.
    - Change: persist round number, state dir, jobs, results (manifest hashes) and the worker table, e.g. a JSON or
      SQLite file per round. On start, load the newest state whose manifest hash matches the record and reissue open

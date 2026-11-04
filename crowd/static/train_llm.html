@@ -125,7 +125,9 @@ $("start").onclick = () => {
     window.events.push({type: "error", text: t});
     $("state").textContent = t; log(t, "bad"); stop();
   };
-  worker.postMessage({type: "start", name, threads: $("threads").value, device: $("device").value});
+  // (?token=...: what the coordinator's --name-check hook reads on a new name's first job, e.g. an invite token)
+  worker.postMessage({type: "start", name, threads: $("threads").value, device: $("device").value,
+                      token: new URLSearchParams(location.search).get("token") || ""});
   $("start").disabled = true;
   $("stop").disabled = false;
 };
@@ -137,7 +139,7 @@ function stop() {
 }
 $("stop").onclick = stop;
 window.events = [];
-// ?name=NAME&auto=1 starts at once (&device=cpu: the CPU)
+// ?name=NAME&auto=1 starts at once (&device=cpu: the CPU; &token=T: the coordinator's new-name check)
 const qp = new URLSearchParams(location.search);
 if (qp.get("device")) $("device").value = qp.get("device");
 if (qp.get("name")) $("name").value = qp.get("name");
