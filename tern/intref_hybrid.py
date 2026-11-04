@@ -1455,6 +1455,113 @@ def glu_bwd(dh, p, F):
     return np.concatenate([dg, du], axis=-1)
 
 
+# ------------------------------------------------------------------ online Hadamard rotations (rot; the Llama block)
+#
+# QuaRot / QuIP#'s randomized Hadamard rotations before the quantizers (docs/smollm_conversion.md "Stage 3"), with
+# additions only: H_n is the +-1 Hadamard matrix kron(Paley-12, ..., Paley-12, Sylvester 2^k) (n = 12^a 2^k: 576 =
+# 12 12 4, 1536 = 12 128), s_n a +-1 sign vector (the run's rot.npy: [s_D | s_F]). A rotated input u = s (.) (H v)
+# (int64 sums, |u| <= n max |v|, clamped to +-(2^31 - 1), counted as a forward clamp): R = diag(s) H / sqrt(n) is
+# orthogonal and u = sqrt(n) R v, so a weight W of the unrotated model is stored as W R^T / sqrt(n) (the conversion's:
+# no sqrt anywhere in the integers). Sites (as smol.py's rot forward): the attention and mlp norms' outputs
+# (inorm_rot: v = rshr(x g, 16), u, then the int8 levels of u with inorm's unit (m_u << 31) // (127 rms)), the
+# attention output O before W_o and SwiGLU's h before W_down (rot_in, then quant); q and k after RoPE per head by the
+# symmetric Sylvester H_DH with rshr(., log2(DH) / 2) (q' = B q, B = H / sqrt(DH) orthogonal: q' . k' = q . k; v's B
+# is folded into W_v and W_o); the final norm is not rotated. Backward (straight through the quantizers): dv =
+# satc(H^T (s (.) du)), dq = satc(rshr(H dq', log2(DH) / 2)). Integer sums: the order of the factors is free.
+
+def paley12():
+    """The 12 x 12 Paley Hadamard matrix (smol.py _paley12)."""
+    q = 11
+    res = {(i * i) % q for i in range(1, q)}
+    chi = [[0 if (j - i) % q == 0 else (1 if (j - i) % q in res else -1) for j in range(q)] for i in range(q)]
+    S = np.zeros((12, 12), I64)
+    S[0, 1:] = 1
+    S[1:, 0] = -1
+    S[1:, 1:] = np.array(chi, I64)
+    return np.eye(12, dtype=I64) + S
+
+
+def sylvester(m):
+    S = np.ones((1, 1), I64)
+    while S.shape[0] < m:
+        S = np.block([[S, S], [S, -S]])
+    assert S.shape[0] == m, m
+    return S
+
+
+def had_blocks(n):
+    """H_n's kron factors, outermost first: Paley-12 while 12 divides n, then Sylvester 2^k."""
+    out = []
+    while n % 12 == 0:
+        out.append(paley12())
+        n //= 12
+    assert n & (n - 1) == 0, f"Hadamard size: 12^a 2^k, not {n}"
+    if n > 1:
+        out.append(sylvester(n))
+    return out
+
+
+def hmul(v, n, transpose=False):
+    """H_n v (H_n^T v) for every row of v (..., n), exact int64."""
+    v = np.asarray(v, I64)
+    bl = had_blocks(n)
+    sh = v.shape[:-1]
+    z = v.reshape(sh + tuple(b.shape[0] for b in bl))
+    k = len(sh)
+    for i, b in enumerate(bl):
+        z = np.moveaxis(np.tensordot(z, b.T if not transpose else b, axes=([k + i], [0])), -1, k + i)
+    return z.reshape(sh + (n,))
+
+
+def rot_in(v, sg):
+    """u = clamp(s (.) H v) per row (counted)."""
+    return clampc(np.asarray(sg, I64) * hmul(v, len(sg)), I32MAX)
+
+
+def rot_bwd(du, sg):
+    """dv = satc(H^T (s (.) du)) per row."""
+    return satc(hmul(np.asarray(sg, I64) * np.asarray(du, I64), len(sg), transpose=True))
+
+
+def inorm_rot(x, g, n, sg):
+    """inorm on the rotated row: v = rshr(x g, 16), u = rot_in(v), int8 levels of u, unit (m_u << 31) // (127 rms)."""
+    _, _, rms = RT.inorm(x, g, n)
+    v = R.sat(R.rshr(np.asarray(x, I64) * np.asarray(g, I64), 16), 32)
+    u = rot_in(v, sg)
+    m = np.abs(u).max(axis=-1)
+    a = np.where(m > 0, (m << 31) // (127 * rms), 0)
+    Rq = np.where(m > 0, (I64(127) << 32) // np.maximum(m, 1), 0)
+    q = np.sign(u) * ((np.abs(u) * Rq[..., None] + (I64(1) << 31)) >> 32)
+    return q, a
+
+
+def head_shift(DH):
+    k = DH.bit_length() - 1
+    assert DH == 1 << k and k % 2 == 0, f"rot: the per-head rotation needs DH = 4^k, not {DH}"
+    return k // 2
+
+
+def rot_heads(z, nh, DH):
+    """q' = clamp(rshr(H_DH q, log2(DH) / 2)) per head vector (counted)."""
+    N = z.shape[0]
+    y = rshr(hmul(np.asarray(z, I64).reshape(N, nh, DH), DH), head_shift(DH))
+    return clampc(y.reshape(N, nh * DH), QKV_MAX)
+
+
+def rot_heads_bwd(dz, nh, DH):
+    N = dz.shape[0]
+    return satc(rshr(hmul(np.asarray(dz, I64).reshape(N, nh, DH), DH), head_shift(DH)).reshape(N, nh * DH))
+
+
+def rot_signs(n, seed):
+    """A +-1 sign vector for the rotations (the conversion's; any is exact): splitmix-style integer hash bits."""
+    i = np.arange(n, dtype=np.uint64) + np.uint64((seed * 0x9E3779B97F4A7C15) % (1 << 64))
+    z = (i ^ (i >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+    z = z ^ (z >> np.uint64(31))
+    return np.where((z & np.uint64(1)) == 1, 1, -1).astype(I64)
+
+
 def gqa_expand(qkv, cfg):
     """(N, D + 2 KV DH) -> (N, 3D): k's and v's head j copied to the query heads j R .. j R + R - 1."""
     if cfg.KV == cfg.H:
@@ -1851,7 +1958,7 @@ class Trainer:
                  efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0, mixed=0, mask_id=MASK_ID, dcap=DIFF_CAP,
                  dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0, groups=None, teacher_flat=False,
                  elazy=0, lr_mult=None, window=None, ropeint=1, pbits=PBITS, rope_glob=ROPE_GLOB_DEFAULT,
-                 codegate=None, lora=0, lora_sites=SITES, lora_par=None, codegate_ramp=None):
+                 codegate=None, lora=0, lora_sites=SITES, lora_par=None, codegate_ramp=None, rot=None):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -1905,6 +2012,12 @@ class Trainer:
         as they are, as freeze; the clipping norm is the adapters'); lr_mult["lora"] scales every adapter's lr (an
         adapter's own name wins)."""
         self.win = window_split(window, cfg.NL, cfg.H)
+        # rot = (s_D, s_F): the online Hadamard rotations (inorm_rot, rot_in, rot_heads; the run's rot.npy), a Llama
+        # block only (SwiGLU: s_F rotates h before W_down)
+        self.rot = None
+        if rot is not None:
+            assert getattr(cfg, "FK", 0) and len(rot[0]) == cfg.D and len(rot[1]) == cfg.F, "rot: (s_D, s_F) of SwiGLU"
+            self.rot = (np.asarray(rot[0], I64), np.asarray(rot[1], I64))
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.rule, self.gain_wd = rule, gain_wd
         # freeze: the LM's parameters stay as they are (no gradients of its matrices, no update of any of its
@@ -1959,7 +2072,7 @@ class Trainer:
                 teacher = dict(teacher, **init_gates(cfg))
             self.teacher = Trainer(tc, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0,
                                    qlevels=qlevels, groups=tg, window=window, ropeint=ropeint, rope_glob=rope_glob,
-                                   codegate=codegate)  # (its forward as the student's: the trainer's)
+                                   codegate=codegate, rot=rot)  # (its forward as the student's: the trainer's)
         assert 0 <= teacher_topk <= min(cfg.V, 256), "teacher_topk: K in 0..min(V, 256)"
         self.teacher_topk = teacher_topk
         assert mixed >= 0 and dmode in ("full", "bd3")
@@ -2096,9 +2209,13 @@ class Trainer:
             F8, FA = img if img is not None else (np.zeros((cfg.N, cfg.DI), I64), np.zeros(cfg.N, I64))
             x = lin(F8, FA, self.W8("proj"), self.e("proj"), 16, I32MAX, res=x)
         tape = []
+        rot = getattr(self, "rot", None)          # (rot: the online rotations, (s_D, s_F); None: none)
         for l in range(cfg.NL):
             L = {"x": x}
-            hq, ha, _ = RT.inorm(x, self.g(f"{l}.ga"), cfg.D0)
+            if rot is not None:
+                hq, ha = inorm_rot(x, self.g(f"{l}.ga"), cfg.D0, rot[0])
+            else:
+                hq, ha, _ = RT.inorm(x, self.g(f"{l}.ga"), cfg.D0)
             L["hq"], L["ha"] = hq, ha
             if self.has_lora(l, "qkv"):
                 self.lora_z(L, l, "qkv", hq, ha)
@@ -2107,8 +2224,11 @@ class Trainer:
             else:
                 qkv = lin(hq, ha, self.W8(f"{l}.qkv"), self.e(f"{l}.qkv"), 20, QKV_MAX)
             qkv = gqa_expand(qkv, cfg)
-            q = q_quant(rope(qkv[:, :D], cfg, self.ltab(l, True)), cfg, getattr(self, "qlevels", 0))
-            k = kv_quant(rope(qkv[:, D:2 * D], cfg, self.ltab(l)), cfg)
+            q, k = rope(qkv[:, :D], cfg, self.ltab(l, True)), rope(qkv[:, D:2 * D], cfg, self.ltab(l))
+            if rot is not None:
+                q, k = rot_heads(q, cfg.H, cfg.DH), rot_heads(k, cfg.H, cfg.DH)
+            q = q_quant(q, cfg, getattr(self, "qlevels", 0))
+            k = kv_quant(k, cfg)
             v = kv_quant(qkv[:, 2 * D:], cfg)
             L["q"], L["k"], L["v"] = q, k, v
             lc = self.lcfg(l)
@@ -2120,19 +2240,23 @@ class Trainer:
                 L["gz"] = lin(hq, ha, self.W8(f"{l}.g"), self.e(f"{l}.g"), 16, Z_MAX)
                 L["gm"], L["O"] = gate_mul(L["gz"]), O
                 O = gate_apply(O, L["gm"], cfg.H)
-            o8, ao = quant(O)
+            o8, ao = quant(O if rot is None else rot_in(O, rot[0]))
             L["o8"], L["ao"] = o8, ao
             xm = lin(o8, ao, self.W8(f"{l}.o"), self.e(f"{l}.o"), 16, I32MAX, res=x)
             if self.has_lora(l, "o"):
                 self.lora_z(L, l, "o", o8, ao)
                 xm = self.lora_y(L, l, "o", 16, res=xm)
             L["xm"] = xm
-            mq, ma, _ = RT.inorm(xm, self.g(f"{l}.gm"), cfg.D0)
+            if rot is not None:
+                mq, ma = inorm_rot(xm, self.g(f"{l}.gm"), cfg.D0, rot[0])
+            else:
+                mq, ma, _ = RT.inorm(xm, self.g(f"{l}.gm"), cfg.D0)
             L["mq"], L["ma"] = mq, ma
             if getattr(cfg, "FK", 0):           # SwiGLU (glu_fwd): x' = satc(xm + lin(quant(h), W_down))
                 assert not self.has_lora(l, "xy") and not self.has_lora(l, "C") and self.codegate is None
                 p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 20, QKV_MAX)
-                h8, ah = quant(glu_fwd(p, F))
+                h = glu_fwd(p, F)
+                h8, ah = quant(h if rot is None else rot_in(h, rot[1]))
                 L.update(p=p, h8=h8, ah=ah)
                 x = lin(h8, ah, self.W8(f"{l}.C"), self.e(f"{l}.C"), 16, I32MAX, res=xm)
                 tape.append(L)
@@ -2204,6 +2328,7 @@ class Trainer:
         if f.get("dxin") is not None:   # the final residual stream's gradient from a later reader (an MTP block)
             dx = satc(dx + f["dxin"])
         S = sqd(cfg.D0)
+        rot = getattr(self, "rot", None)
         for l in reversed(range(cfg.NL)):
             L = f["layers"][l]
             j = 4 * l
@@ -2211,12 +2336,16 @@ class Trainer:
                 dh = lin_dx(dx, self.e(f"{l}.C"), self.W8(f"{l}.C"), se, ctr(j + 3, 0))
                 if tr:
                     G[f"{l}.C"] = lin_dw(dx, L["ah"], L["h8"], 24, se, ctr(j + 3, 1))
+                if rot is not None:
+                    dh = rot_bwd(dh, rot[1])
                 dp = glu_bwd(dh, L["p"], cfg.F)
                 dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
                 if tr:
                     G[f"{l}.xy"] = lin_dw(dp, L["ma"], L["mq"], 24, se, ctr(j + 2, 1))
             else:
                 dhm = self._tri_bwd(G, L, l, dx, se, ctr, tr, sl, t, S)
+            if rot is not None:
+                dhm = rot_bwd(dhm, rot[0])
             dxb, dg = B.inorm_bwd(L["xm"], self.g(f"{l}.gm"), dhm, cfg.D0)
             G[f"{l}.gm"] = satc(dg)
             dx = satc(dx + dxb)
@@ -2226,6 +2355,8 @@ class Trainer:
                 dO = satc(dO + self.lora_bwd(G, L, l, "o", dx, L["o8"], L["ao"], 24, sl, t))
             if tr:
                 G[f"{l}.o"] = lin_dw(dx, L["ao"], L["o8"], 24, se, ctr(j + 1, 1))
+            if rot is not None:
+                dO = rot_bwd(dO, rot[0])
             dz = None
             if getattr(self, "gate", 0):            # through the gate: dO of the ungated O, dz of z
                 dO, dz = gate_bwd(dO, L["O"], L["gm"], cfg.H)
@@ -2234,6 +2365,8 @@ class Trainer:
                                                 self.attn_chunk)
             else:
                 dq, dk, dv = attn_bwd(L["q"], L["k"], L["v"], dO, self.lcfg(l))
+            if rot is not None:
+                dq, dk = rot_heads_bwd(dq, cfg.H, cfg.DH), rot_heads_bwd(dk, cfg.H, cfg.DH)
             dq, dk = rope_bwd(dq, cfg, self.ltab(l, True)), rope_bwd(dk, cfg, self.ltab(l))
             dqkv = gqa_reduce(np.concatenate([dq, dk, dv], axis=-1), cfg)
             dha = lin_dx(dqkv, self.e(f"{l}.qkv"), self.W8(f"{l}.qkv"), se, ctr(j, 0))
@@ -2246,6 +2379,8 @@ class Trainer:
                 dha = satc(dha + lin_dx(dz, self.e(f"{l}.g"), self.W8(f"{l}.g"), sg, CTR_STRIDE * t + 2 * l))
                 if tr:
                     G[f"{l}.g"] = lin_dw(dz, L["ha"], L["hq"], 24, sg, CTR_STRIDE * t + 2 * l + 1)
+            if rot is not None:
+                dha = rot_bwd(dha, rot[0])
             dxb, dg = B.inorm_bwd(L["x"], self.g(f"{l}.ga"), dha, cfg.D0)
             G[f"{l}.ga"] = satc(dg)
             dx = satc(dx + dxb)

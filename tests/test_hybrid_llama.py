@@ -22,10 +22,11 @@ needs_metal = pytest.mark.skipif(not target.METAL, reason="needs clang and Metal
 
 #       V   D  NL H  F  KVQ B  T   CQ DI D0 NG NE GT KV FK
 LLAMA = [70, 32, 2, 4, 12, 4, 2, 20, 127, 0, 0, 0, 0, 0, 2, 1]
+ROTC = [70, 48, 2, 3, 24, 4, 2, 20, 127, 0, 0, 0, 0, 0, 1, 1]   # (the rotations: D = 12 4, F = 12 2, DH = 16)
 OPTS = ["0", str(IH.LR), "qlevels=4", "rope_glob_theta=100000"]
 
 
-def make_dir(d, cfg=LLAMA, batches=3, seed=0):
+def make_dir(d, cfg=LLAMA, batches=3, seed=0, rot=False):
     """cfg.npy, random float parameters in from_float's Llama layout (per layer ga, qkv (D + 2 KV DH) x D, o, gm,
     xy = [gate; up] (2F x D), C = W_down (D x F)), random batches."""
     d.mkdir(parents=True, exist_ok=True)
@@ -44,13 +45,19 @@ def make_dir(d, cfg=LLAMA, batches=3, seed=0):
     w = rng.integers(0, V, size=(batches, B * T + 1))
     np.save(d / "tok.npy", w[:, :-1].astype(np.int64))
     np.save(d / "tgt.npy", w[:, 1:].astype(np.int64))
+    if rot:
+        np.save(d / "rot.npy", np.concatenate([IH.rot_signs(D, 1), IH.rot_signs(F, 2)]))
     return d
 
 
 def reference(d, steps, total, warmup):
     cfg = IH.Cfg.load(d)
+    rot = None
+    if (d / "rot.npy").exists():
+        r = np.load(d / "rot.npy")
+        rot = (r[:cfg.D], r[cfg.D:])
     tr = IH.Trainer(cfg, IH.from_float(cfg, np.load(d / "params.npy")), seed=0, steps=total, warmup=warmup,
-                    qlevels=4, rope_glob=(0, 100000))
+                    qlevels=4, rope_glob=(0, 100000), rot=rot)
     toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
     lines = []
     for s in range(steps):
@@ -88,11 +95,16 @@ def test_spec_tables_and_gqa():
     a = rng.integers(-1000, 1000, (5, cfg.D + 2 * cfg.KVD))
     b = rng.integers(-1000, 1000, (5, 3 * cfg.D))
     assert (IH.gqa_expand(a, cfg) * b).sum() == (a * IH.gqa_reduce(b, cfg)).sum()
+    for n in (576, 1536, 64, 24):           # H H^T = n I, and hmul's transpose
+        H = IH.hmul(np.eye(n, dtype=np.int64), n)
+        assert (H @ H.T == n * np.eye(n, dtype=np.int64)).all()
+        assert (IH.hmul(np.eye(n, dtype=np.int64), n, transpose=True) == H.T).all()
 
 
+@pytest.mark.parametrize("rot", [False, True], ids=["plain", "rot"])
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
-def test_interpreter_matches_reference(tmp_path, device):
-    d = make_dir(tmp_path / "m")
+def test_interpreter_matches_reference(tmp_path, device, rot):
+    d = make_dir(tmp_path / "m", ROTC if rot else LLAMA, rot=rot)
     lines, state = reference(d, 3, 10, 2)
     out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "3", "10", "2"] + OPTS, {"TERN_DEVICE": device})
     assert lines_of(out) == lines
@@ -109,9 +121,10 @@ def exe(tmp_path_factory):
 
 
 @needs_metal
+@pytest.mark.parametrize("rot", [False, True], ids=["plain", "rot"])
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
-def test_compiled_matches_reference(tmp_path, exe, device):
-    d = make_dir(tmp_path / "m", seed=3)
+def test_compiled_matches_reference(tmp_path, exe, device, rot):
+    d = make_dir(tmp_path / "m", ROTC if rot else LLAMA, seed=3, rot=rot)
     lines, state = reference(d, 3, 10, 2)
     out = run(["perl", "-e", "alarm 600; exec @ARGV", str(exe), "steps", str(d), "3", "10", "2"] + OPTS,
               {"TERN_DEVICE": device})

@@ -1649,6 +1649,146 @@ gpu kernel gqa_reduce(DQKV: buf[int32], RAWG: buf[int32], N: uint32, D: uint32, 
     add_cnt(SAT, 0, ns)
 }
 
+# ---------------------------------------------------------------- online Hadamard rotations (hybrid_int_model.tern
+# hrot; tern/intref_hybrid.py rot_in, rot_bwd, rot_heads, inorm_rot)
+#
+# A rotation of rows of n elements, each row at SRC[(r / hpr) ld + off + (r mod hpr) n] (hpr vectors per buffer row:
+# 1 for whole rows, H for the heads of q or k): hin into int64 A (times the signs SG when sg = 1), one hstage per kron
+# factor of H_n (a b x b block of +-1, BLK, along the factor's axis: stride = the product of the factors after it; tr:
+# its transpose), hout back into DST (times SG when sg = 1, then rshr sh, clamped to +-lim, counted in SAT[k]). Integer
+# sums: exact in any order.
+gpu kernel hin(SRC: buf[int32], A: buf[int64], SG: buf[int64], rows: uint32, n: uint32, ld: uint32, off: uint32,
+               hpr: uint32, sg: uint32) group 256 {
+    let i = global_id()
+    if i >= rows * n { return }
+    let r = floordiv(i, n)
+    let j = floormod(i, n)
+    let v = int64(SRC[uint64(floordiv(r, hpr)) * uint64(ld) + uint64(off + floormod(r, hpr) * n + j)])
+    if sg == 1 { v = v * SG[j] }
+    A[i] = v
+}
+gpu kernel hstage(A: buf[int64], B: buf[int64], BLK: buf[int64], rows: uint32, n: uint32, b: uint32, stride: uint32,
+                  tr: uint32) group 256 {
+    let i = global_id()
+    if i >= rows * n { return }
+    let j = floormod(i, n)
+    let it = floormod(floordiv(j, stride), b)
+    let base = i - it * stride
+    let acc = int64(0)
+    for k in uint32(0)..b {
+        let w = select(tr == 1, BLK[k * b + it], BLK[it * b + k])
+        acc = acc + w * A[base + k * stride]
+    }
+    B[i] = acc
+}
+gpu kernel hout(A: buf[int64], DST: buf[int32], SG: buf[int64], rows: uint32, n: uint32, ld: uint32, off: uint32,
+                hpr: uint32, sg: uint32, sh: int64, lim: int64, SAT: buf[atomic_uint32], k: uint32) group 256 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < rows * n {
+        let r = floordiv(i, n)
+        let j = floormod(i, n)
+        let v = A[i]
+        if sg == 1 { v = v * SG[j] }
+        v = rshr(v, sh)
+        ns = clampn(v, lim)
+        DST[uint64(floordiv(r, hpr)) * uint64(ld) + uint64(off + floormod(r, hpr) * n + j)] = int32(clamp(v, 0 - lim, lim))
+    }
+    add_cnt(SAT, k, ns)
+}
+
+# inorm's v = clamp(rshr(x g, 16)) (int32) and the row's rms (norm_fwd's) of each row of X (one simdgroup per row)
+gpu kernel norm_v(X: buf[int32], g: buf[int64], V: buf[int32], RMS: buf[int64], n: uint32, nd: uint32, rows: uint32)
+                  group 256 {
+    let row = floordiv(global_id(), 32)
+    if row >= rows { return }
+    let o = uint64(row) * uint64(n)
+    let lane = lane_id()
+    let mx = int64(0)
+    let i = lane
+    while i < n {
+        let xi = int64(X[o + uint64(i)])
+        V[o + uint64(i)] = int32(clamp(rshr(xi * g[i], 16), -2147483648, 2147483647))
+        mx = max(mx, abs(xi))
+        i = i + 32
+    }
+    mx = simd_max(mx)
+    let s = max(bitlen(uint64(mx)) - 24, 0)
+    let ss = int64(0)
+    i = lane
+    while i < n {
+        let z = rshr(int64(X[o + uint64(i)]), s)
+        ss = ss + z * z
+        i = i + 32
+    }
+    ss = simd_sum(ss)
+    let ms = udiv(ss, int64(nd)) + bit_shr(int64(42950), 2 * s)
+    if lane == 0 { RMS[row] = bit_shl(isqrt64(bit_shl(ms, 14)), s) }
+}
+
+# the int8 levels of each row of U (absmax, as quant) with inorm's unit (m << 31) // (127 rms) (inorm_rot)
+gpu kernel quant_rms(U: buf[int32], RMS: buf[int64], Q: buf[float16], A: buf[int64], n: uint32, rows: uint32, ld: uint32)
+                     group 256 {
+    let row = floordiv(global_id(), 32)
+    if row >= rows { return }
+    let o = uint64(row) * uint64(n)
+    let m = int64(0)
+    let i = lane_id()
+    while i < n {
+        m = max(m, abs(int64(U[o + uint64(i)])))
+        i = i + 32
+    }
+    m = simd_max(m)
+    if lane_id() == 0 { A[row] = select(m != 0, udiv(bit_shl(m, 31), 127 * RMS[row]), 0) }
+    let R = select(m != 0, udiv(bit_shl(int64(127), 32), m), 0)
+    i = lane_id()
+    while i < n {
+        let v = int64(U[o + uint64(i)])
+        let a = int32(bit_shr(abs(v) * R + bit_shl(int64(1), 31), 32))
+        Q[row * ld + i] = float16(select(v < 0, 0 - a, a))
+        i = i + 32
+    }
+}
+
+# RoPE of RAW's q and k parts (N x 3D, Q12) in place, clamped to +-(2^20 - 1) (counted in SAT[1]): rope_tern's
+# integers, for the rotation between RoPE and the levels (rope_tern_sg then runs on identity tables)
+gpu kernel rope_only(RAW: buf[int32], tab: buf[int64], tabq: buf[int64], GF: buf[int64], N: uint32, T: uint32,
+                     H: uint32, DH: uint32, SAT: buf[atomic_uint32]) group 64 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < N * H {
+        let n = floordiv(i, H)
+        let h = floormod(i, H)
+        let D = H * DH
+        let hd = floordiv(DH, 2)
+        let pos = floormod(n, T)
+        let base = uint64(n) * uint64(3 * D) + uint64(h * DH)
+        let tb = (uint64(GF[h]) * uint64(T) + uint64(pos)) * uint64(hd) * 2
+        for part in uint32(0)..2 {
+            let o = base + uint64(part * D)
+            for j in uint32(0)..hd {
+                let c = int64(0)
+                let sn = int64(0)
+                if part == 0 {
+                    c = tabq[tb + uint64(2 * j)]
+                    sn = tabq[tb + uint64(2 * j + 1)]
+                } else {
+                    c = tab[tb + uint64(2 * j)]
+                    sn = tab[tb + uint64(2 * j + 1)]
+                }
+                let x1 = int64(RAW[o + uint64(j)])
+                let x2 = int64(RAW[o + uint64(j + hd)])
+                let y1 = rshr(x1 * c - x2 * sn, 14)
+                let y2 = rshr(x1 * sn + x2 * c, 14)
+                ns = ns + clampn(y1, 1048575) + clampn(y2, 1048575)
+                RAW[o + uint64(j)] = int32(clamp(y1, -1048575, 1048575))
+                RAW[o + uint64(j + hd)] = int32(clamp(y2, -1048575, 1048575))
+            }
+        }
+    }
+    add_cnt(SAT, 1, ns)
+}
+
 # SwiGLU's h = rshr(silu(g) u, 8) (Q16) of a gate g and an up u (Q12): silu(g) = rshr(g SIG[clamp(rshr(g, 4), +-4096) +
 # 4096], 16) (SIG: the Q16 sigmoid table, 8193 entries)
 gpu fn glu_h(g: int64, u: int64, SIG: buf[int64]) -> int64 {
@@ -1707,6 +1847,20 @@ gpu kernel glu_bwd(DH: buf[int32], PC: buf[int32], DP: buf[int32], SIG: buf[int6
         DP[o + uint64(f)] = int32(clamp(dg, -2147483647, 2147483647))
     }
     add_cnt(SAT, 0, ns)
+}
+
+# SwiGLU's h = satc(glu_h) (Q16 int32, N x F) of PC, counted in SAT[1] (the rotated path: h is rotated before quant)
+gpu kernel glu_h32(PC: buf[int32], SIG: buf[int64], Hb: buf[int32], N: uint32, F: uint32, SAT: buf[atomic_uint32])
+                   group 256 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < N * F {
+        let o = uint64(floordiv(i, F)) * uint64(2 * F) + uint64(floormod(i, F))
+        let h = glu_h(int64(PC[o]), int64(PC[o + uint64(F)]), SIG)
+        ns = clampn(h, 2147483647)
+        Hb[i] = int32(clamp(h, -2147483647, 2147483647))
+    }
+    add_cnt(SAT, 1, ns)
 }
 
 # absmax int8 of each row of a Q16 tensor (one simdgroup per row): q (as halves at Q[row ld + i]), the unit (max << 8)

@@ -1964,9 +1964,15 @@ fn rope_tern(X: Ctx, l) {
     let out = X.QKV[l]
     let (rcq, rsq, nq) = lrope(X, l, true)
     let (rck, rsk, nk) = lrope(X, l, false)
-    let q = q_quant(rope_part(contiguous(cols(raw, 0, D)), X, rcq, rsq), ATT[4], X)
+    let qr = rope_part(contiguous(cols(raw, 0, D)), X, rcq, rsq)
+    let kr = rope_part(contiguous(cols(raw, D, 2 * D)), X, rck, rsk)
+    if rot_on() {                                     # (the per-head rotation after RoPE)
+        qr = rot_heads(qr, X)
+        kr = rot_heads(kr, X)
+    }
+    let q = q_quant(qr, ATT[4], X)
     assign(cols(out, 0, D), cast(q, "int32"))
-    assign(cols(out, D, 2 * D), cast(kv_quant(rope_part(contiguous(cols(raw, D, 2 * D)), X, rck, rsk), X), "int32"))
+    assign(cols(out, D, 2 * D), cast(kv_quant(kr, X), "int32"))
     assign(cols(out, 2 * D, 3 * D), cast(kv_quant(cast(contiguous(cols(raw, 2 * D, 3 * D)), "int64"), X), "int32"))
 }
 
@@ -2005,6 +2011,7 @@ fn attend(X: Ctx, P: Params, l) {
         O = clampc(unheads(rshr(p @ heads(cols(X.QKV[l], 2 * D, 3 * D), X), 11), X), HI32, 1)
     }
     if X.cfg.GT > 0 { O = gate_fwd(X, P, l, O) }
+    if rot_on() { O = rot_in(O, ROT[0]) }
     quant(O, X.O8[l], X.OA[l])
 }
 # attend by chunks of X.TC query rows (a forward-only context of set_infer_attn): per window b and chunk r0..r1 - 1
@@ -2855,7 +2862,7 @@ fn cpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
         if c.DI > 0 { lin(X.IMG8[0], X.IMGA[0], P.mats[pi(c)], X.X[0], 16, HI32, X.X[0], true) }
     }
     for l in 0..c.NL {
-        inorm(X.X[l], P.gains[gi(l, 0)].g[0], X.HQ[l], X.HA[l], c.D0)
+        norm_in(X.X[l], P.gains[gi(l, 0)].g[0], X.HQ[l], X.HA[l], c.D0)
         if lora_has(l, 0) {                           # (adapters: the base's output and B quant(A x), then the clamp)
             lin(X.HQ[l], X.HA[l], P.mats[mi(l, 0)], X.RAW, 20, HI32, none, false)
             lora_z(l, 0, X.HQ[l], X.HA[l])
@@ -2873,7 +2880,7 @@ fn cpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
             lora_z(l, 1, X.O8[l], X.OA[l])
             assign(X.XM[l], cast(clampc(cast(X.XM[l], "int64") + lora_y(l, 1, 16), HI32, 1), "int32"))
         }
-        inorm(X.XM[l], P.gains[gi(l, 1)].g[0], X.MQ[l], X.MA[l], c.D0)
+        norm_in(X.XM[l], P.gains[gi(l, 1)].g[0], X.MQ[l], X.MA[l], c.D0)
         if c.FK > 0 {                                 # (SwiGLU: gate | up, h, W_down)
             lin(X.MQ[l], X.MA[l], P.mats[mi(l, 2)], X.PC[l], 20, QKV_MAX, none, false)
             glu_fwd(X, l)
@@ -2973,7 +2980,9 @@ fn glu_fwd(X: Ctx, l) {
     let g = cast(contiguous(cols(X.PC[l], 0, F)), "int64")
     let u = cast(contiguous(cols(X.PC[l], F, 2 * F)), "int64")
     let s = rshr(g * take(t[0], sig_ix(g)), 16)
-    quant(clampc(rshr(s * u, 8), HI32, 1), X.C8[l], X.AXY[l])
+    let h = clampc(rshr(s * u, 8), HI32, 1)
+    if rot_on() { h = rot_in(h, ROT[1]) }
+    quant(h, X.C8[l], X.AXY[l])
 }
 fn glu_bwd(X: Ctx, l, DH: tensor[int32, 2], DP: tensor[int32, 2]) {
     let F = X.cfg.F
@@ -2985,6 +2994,126 @@ fn glu_bwd(X: Ctx, l, DH: tensor[int32, 2], DP: tensor[int32, 2]) {
     let dh = cast(DH, "int64")
     assign(cols(DP, F, 2 * F), satc(rshr(dh * s, 12)))
     assign(cols(DP, 0, F), satc(rshr(rshr(dh * u, 12) * take(t[1], ix), 14)))
+}
+
+# ---------------------------------------------------------------- online Hadamard rotations (the run's rot.npy;
+# tern/intref_hybrid.py inorm_rot, rot_in, rot_bwd, rot_heads, rot_heads_bwd; docs/smollm_conversion.md "Stage 3")
+#
+# H_n = kron(Paley-12, ..., Sylvester 2^k), s_n +-1 signs (ROT = [s_D, s_F]): u = clamp(s (.) H v) before the int8
+# levels of the attention / mlp norms' outputs (inorm_rot: inorm's unit over u), of O and of SwiGLU's h; q, k after RoPE
+# per head by H_DH with rshr(., log2(DH) / 2); backward dv = satc(H^T (s (.) du)), dq = satc(rshr(H dq', .)).
+let ROT: list[tensor[int64, 1]] = []
+fn set_rot(sd: tensor[int64, 1], sf: tensor[int64, 1]) {
+    while len(ROT) > 0 { let a = pop(ROT) }
+    push(ROT, sd)
+    push(ROT, sf)
+}
+fn rot_on() -> logic { return len(ROT) > 0 }
+fn paley12() -> tensor[int64, 2] {
+    let v: list[int] = []
+    for i in 0..12 {
+        for j in 0..12 {
+            let x = 0
+            if i == j { x = 1 }
+            if i == 0 & j > 0 { x = x + 1 }
+            if i > 0 & j == 0 { x = x - 1 }
+            if i > 0 & j > 0 {
+                let d = j - i
+                if d < 0 { d = d + 11 }
+                if d == 1 | d == 3 | d == 4 | d == 5 | d == 9 { x = x + 1 } else if d != 0 { x = x - 1 }
+            }
+            push(v, x)
+        }
+    }
+    return reshape(tensor(v, "int64"), [12, 12])
+}
+fn sylvester(m) -> tensor[int64, 2] {
+    let v: list[int] = []
+    for i in 0..m {
+        for j in 0..m {
+            let a = bit_and(i, j)
+            let par = 0
+            while a > 0 {
+                par = par + bit_and(a, 1)
+                a = fdiv(a, 2)
+            }
+            if par % 2 == 0 { push(v, 1) } else { push(v, -1) }
+        }
+    }
+    return reshape(tensor(v, "int64"), [m, m])
+}
+let HBN: list[int] = []
+let HBL: list[list[tensor[int64, 2]]] = []
+fn had_blocks(n) -> list[tensor[int64, 2]] {
+    for i in 0..len(HBN) { if HBN[i] == n { return HBL[i] } }
+    let out: list[tensor[int64, 2]] = []
+    let m = n
+    while m % 12 == 0 {
+        push(out, paley12())
+        m = fdiv(m, 12)
+    }
+    if bit_and(m, m - 1) != 0 { panic(format("rot: Hadamard size {} is not 12^a 2^k", n)) }
+    if m > 1 { push(out, sylvester(m)) }
+    push(HBN, n)
+    push(HBL, out)
+    return out
+}
+# H_n v (tr: H_n^T v) of every row of v (rows x n), exact int64
+fn hmul(v: tensor[int64, 2], n, tr: logic) -> tensor[int64, 2] {
+    let rows = shape(v)[0]
+    let z = v
+    let pre = 1
+    let post = n
+    for b in had_blocks(n) {
+        let k = shape(b)[0]
+        post = fdiv(post, k)
+        let zt = reshape(contiguous(transpose(reshape(z, [rows * pre, k, post]), [0, 2, 1])), [rows * pre * post, k])
+        let y = zt @ b
+        if -tr { y = zt @ transpose(b) }
+        z = reshape(contiguous(transpose(reshape(y, [rows * pre, post, k]), [0, 2, 1])), [rows, n])
+        pre = pre * k
+    }
+    return z
+}
+fn rot_in(v: tensor[int64, 2], sg: tensor[int64, 1]) -> tensor[int64, 2] {
+    return clampc(hmul(v, len(sg), false) * sg, HI32, 1)
+}
+fn rot_bwd(du: tensor[int32, 2], sg: tensor[int64, 1]) {
+    assign(du, satc(hmul(cast(du, "int64") * sg, len(sg), true)))
+}
+fn head_shift(DH) {
+    let k = ibitlen(DH) - 1
+    if pow2(k) != DH | k % 2 != 0 { panic(format("rot: the per-head rotation needs DH = 4^k, not {}", DH)) }
+    return fdiv(k, 2)
+}
+fn rot_heads(z, X: Ctx) -> tensor[int64, 2] {
+    let DH = X.DH
+    return reshape(clampc(rshr(hmul(reshape(cast(contiguous(z), "int64"), [X.N * X.cfg.H, DH]), DH, false), head_shift(DH)), QKV_MAX, 1),
+                   [X.N, X.cfg.D])
+}
+fn rot_heads_bwd(dz: tensor[int32, 2], X: Ctx) -> tensor[int32, 2] {
+    let DH = X.DH
+    return reshape(satc(rshr(hmul(reshape(cast(contiguous(dz), "int64"), [X.N * X.cfg.H, DH]), DH, false), head_shift(DH))),
+                   [X.N, X.cfg.D])
+}
+# inorm over the rotated row (tern/intref_hybrid.py inorm_rot): v = rshr(x g, 16) (int32), u = rot_in(v), the int8
+# levels of u, unit (m_u << 31) // (127 rms) with inorm's rms
+fn inorm_rot(x: tensor[int32, 2], g: tensor[int64, 1], q: tensor[int8, 2], a: tensor[int64, 1], nd, sg: tensor[int64, 1]) {
+    let n = nd
+    let s = max(bitlen(tmax(abs(cast(x, "int64")))) - 24, 0)
+    let cs = col(s)
+    let ss = tsum(rshr(cast(x, "int64"), cs) * rshr(cast(x, "int64"), cs))
+    let r: tensor[int64, 1] = isqrt((floordiv(ss, n) + floordiv(EPS2, pow2t(s * 2))) * 16384)
+    let rms = shl(r, s)
+    let u = rot_in(clamp(rshr(cast(x, "int64") * g, 16), LO32, HI32), sg)
+    let m = tmax(abs(u))
+    let pos = gt(m, 0)
+    let R = col(where(pos, floordiv(545460846592, max(m, 1)), 0))
+    assign(q, cast(sign(u) * rshr(abs(u) * R, 32), "int8"))
+    assign(a, where(pos, floordiv(shl(m, 31), rms * 127), 0))
+}
+fn norm_in(x: tensor[int32, 2], g: tensor[int64, 1], q: tensor[int8, 2], a: tensor[int64, 1], nd) {
+    if rot_on() { inorm_rot(x, g, q, a, nd, ROT[0]) } else { inorm(x, g, q, a, nd) }
 }
 
 # ---------------------------------------------------------------- backward ops (CPU: tensor code)
@@ -3213,6 +3342,7 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         if c.FK > 0 {                                 # (SwiGLU: dh through W_down, [dg | du])
             lin_dx(Bw.DX, MC, Bw.DXY, se, 256 * t + 2 * (j + 3), 0)
             if fr { lin_dw(Bw.DX, X.AXY[l], X.C8[l], 24, MC, se, 256 * t + 2 * (j + 3) + 1, 0) }
+            if rot_on() { rot_bwd(Bw.DXY, ROT[1]) }
             glu_bwd(X, l, Bw.DXY, Bw.DP)
         } else {
         lin_dx(Bw.DX, MC, Bw.DXY, se, 256 * t + 2 * (j + 3), X.sqd)
@@ -3224,14 +3354,19 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         lin_dx(Bw.DP, MXY, Bw.DH, se, 256 * t + 2 * (j + 2), 0)
         if lora_has(l, 2) { add_into(Bw.DH, lora_bwd(l, 2, Bw.DP, X.MQ[l], X.MA[l], 24, seed, t)) }
         if fr { lin_dw(Bw.DP, X.MA[l], X.MQ[l], 24, MXY, se, 256 * t + 2 * (j + 2) + 1, 0) }
+        if rot_on() { rot_bwd(Bw.DH, ROT[0]) }
         norm_bwd(X.XM[l], P.gains[gi(l, 1)].g[0], Bw.DH, Bw.DX2, Bw.DX, true, P.gains[gi(l, 1)].G[0], c.D0)
         # attention
         let MO = P.mats[mi(l, 1)]
         lin_dx(Bw.DX2, MO, Bw.DO, se, 256 * t + 2 * (j + 1), 0)
         if lora_has(l, 1) { add_into(Bw.DO, lora_bwd(l, 1, Bw.DX2, X.O8[l], X.OA[l], 24, seed, t)) }
         if fr { lin_dw(Bw.DX2, X.OA[l], X.O8[l], 24, MO, se, 256 * t + 2 * (j + 1) + 1, 0) }
+        if rot_on() { rot_bwd(Bw.DO, ROT[0]) }
         if c.GT > 0 { gate_bwd(X, l, Bw.DO, Bw.DZ) }     # (the ungated O's gradient, dz)
         attn_bwd(X, l, Bw.DO, Bw.DQKV)
+        if rot_on() {                                 # (the per-head rotations of q, k after RoPE)
+            for part in 0..2 { assign(cols(Bw.DQKV, part * c.D, part * c.D + c.D), rot_heads_bwd(cols(Bw.DQKV, part * c.D, part * c.D + c.D), X)) }
+        }
         rope_bwd(X, l, Bw.DQKV)
         let MQKV = P.mats[mi(l, 0)]
         let DQ = Bw.DQKV
@@ -3242,6 +3377,7 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         lin_dx(DQ, MQKV, Bw.DH, se, 256 * t + 2 * j, 0)
         if lora_has(l, 0) { add_into(Bw.DH, lora_bwd(l, 0, Bw.DQKV, X.HQ[l], X.HA[l], 24, seed, t)) }
         if fr { lin_dw(DQ, X.HA[l], X.HQ[l], 24, MQKV, se, 256 * t + 2 * j + 1, 0) }
+        if rot_on() { rot_bwd(Bw.DH, ROT[0]) }
         if c.GT > 0 {                                     # the gate's lin: h's gradient through L.g, L.g's gradient
             let MG = P.mats[gti(c, l)]
             let sg = seed + 5 * 4294967296
@@ -3805,6 +3941,77 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     if head { gpu_head(X, P) }
 }
 
+# The rotations on the GPU (examples/hybrid_int_kernels.tern hin, hstage, hout; the CPU's rot_in / rot_bwd /
+# rot_heads): RG64 two int64 ping-pong rows, RG32 [V (N x D: inorm's v; SwiGLU's h, N x F), U (N x max(D, F))], RGR the
+# rows' rms, the kron factors flattened (RGB, per n), identity RoPE tables RGI (for rope_tern_sg after rope_only and the
+# per-head rotation), sized on first use
+let RG64: list[tensor[int64, 1]] = []
+let RG32: list[tensor[int32, 1]] = []
+let RGR: list[tensor[int64, 1]] = []
+let RGI: list[tensor[int64, 1]] = []
+let RGBN: list[int] = []
+let RGB: list[list[tensor[int64, 1]]] = []
+fn rot_gbufs(X: Ctx) {
+    let c = X.cfg
+    let w = X.N * max(c.D, c.F)
+    if len(RG64) > 0 { if len(RG64[0]) >= w & len(RGI[0]) >= c.T * X.DH { return () } }
+    while len(RG64) > 0 { let a = pop(RG64) }
+    while len(RG32) > 0 { let b = pop(RG32) }
+    while len(RGR) > 0 { let r = pop(RGR) }
+    while len(RGI) > 0 { let q = pop(RGI) }
+    push(RG64, zeros("int64", [w]))
+    push(RG64, zeros("int64", [w]))
+    push(RG32, zeros("int32", [w]))
+    push(RG32, zeros("int32", [w]))
+    push(RGR, zeros("int64", [X.N]))
+    let id = zeros("int64", [c.T * X.DH])
+    for i in 0..fdiv(c.T * X.DH, 2) { id[2 * i] = 16384 }
+    push(RGI, id)
+    push(RGI, zeros("int64", [c.H]))
+}
+fn rgblocks(n) -> list[tensor[int64, 1]] {
+    for i in 0..len(RGBN) { if RGBN[i] == n { return RGB[i] } }
+    let out: list[tensor[int64, 1]] = []
+    for b in had_blocks(n) { push(out, contiguous(reshape(b, [-1]))) }
+    push(RGBN, n)
+    push(RGB, out)
+    return out
+}
+# rows vectors of n at SRC[(r / hpr) ld + off + (r mod hpr) n]: DST = clamp(rshr(so (.) H^(T if tr) (si (.) v), sh))
+# (si = 1, so = 0: the backward's sign first; si = 0, so = 1: the forward's u = s (.) H v), counted in SAT[k]
+fn ghrot(X: Ctx, SRC: tensor[int32, 2], DST: tensor[int32, 2], sg: tensor[int64, 1], g: list[int], sh, lim, k) {
+    let rows = g[0]
+    let n = g[1]
+    let A = RG64[0]
+    let B = RG64[1]
+    launch(K.hin, cdiv(rows * n, 256), SRC, A, sg, rows, n, g[2], g[3], g[4], g[5])
+    let post = n
+    let blk = rgblocks(n)
+    let hb = had_blocks(n)
+    for i in 0..len(hb) {
+        let kb = shape(hb[i])[0]
+        post = fdiv(post, kb)
+        launch(K.hstage, cdiv(rows * n, 256), A, B, blk[i], rows, n, kb, post, g[7])
+        let t = A
+        A = B
+        B = t
+    }
+    launch(K.hout, cdiv(rows * n, 256), A, DST, sg, rows, n, g[2], g[3], g[4], g[6], sh, lim, X.G.SAT, k)
+}
+# forward u = clamp(s (.) H v) of N rows of n (src / dst row stride n), backward dv = satc(H^T (s (.) du)) in place
+fn grot_f(X: Ctx, SRC: tensor[int32, 2], DST: tensor[int32, 2], sg: tensor[int64, 1]) {
+    ghrot(X, SRC, DST, sg, [X.N, len(sg), len(sg), 0, 1, 0, 1, 0], 0, HI32, 1)
+}
+fn grot_b(X: Ctx, D: tensor[int32, 2], sg: tensor[int64, 1]) {
+    ghrot(X, D, D, sg, [X.N, len(sg), len(sg), 0, 1, 1, 0, 1], 0, HI32, 0)
+}
+# q (part 0) or k (part 1) of a (N x 3D) buffer per head: rshr(H_DH z, log2(DH) / 2), clamped to lim (counted in k)
+fn grot_heads(X: Ctx, Q: tensor[int32, 2], part, lim, k) {
+    let c = X.cfg
+    ghrot(X, Q, Q, RGI[1], [X.N * c.H, X.DH, 3 * c.D, part * c.D, c.H, 0, 0, 0], head_shift(X.DH), lim, k)
+}
+fn r32(i) -> tensor[int32, 2] { return reshape(RG32[i], [1, -1]) }
+
 # layer l's forward (gpu_run's; the backward's recompute under set_layer_recompute) from X.X[l] into X.X[l + 1]
 fn gpu_layer(X: Ctx, P: Params, l) {
     let c = X.cfg
@@ -3819,7 +4026,14 @@ fn gpu_layer(X: Ctx, P: Params, l) {
     let ld = p64(D)
     let WB = win_buf(c)                               # (local / global attention: set_window)
     let wo = win_off(c, l)                        # (local / global attention: the windows of layer l)
-    launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
+    if rot_on() {                                 # (the rotated norm output: v, u = s (.) H v, the levels of u)
+        rot_gbufs(X)
+        launch(K.norm_v, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, r32(0), RGR[0], D, c.D0, N)
+        grot_f(X, r32(0), r32(1), ROT[0])
+        launch(K.quant_rms, cdiv(N * 32, 256), r32(1), RGR[0], G.AH[3 * l], X.HA[l], D, N, ld)
+    } else {
+        launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
+    }
     if lora_has(l, 0) {                           # (adapters: W's output, + B z, then the clamp)
         glin(X, G.AH[3 * l], X.HA[l], mi(l, 0), P.mats[mi(l, 0)], X.RAW, none, [20, HI32, 0])
         lora_gz(X, l, 0, G.AH[3 * l], X.HA[l])
@@ -3830,8 +4044,16 @@ fn gpu_layer(X: Ctx, P: Params, l) {
     } else {
         glin(X, G.AH[3 * l], X.HA[l], mi(l, 0), P.mats[mi(l, 0)], X.RAW, none, [20, QKV_MAX, 0])
     }
+    if rot_on() {                                 # (RoPE, the per-head rotation of q and k, then the levels)
+        launch(K.rope_only, cdiv(N * c.H, 64), X.RAW, X.rope.tab, X.rope.tabq, X.rope.gf[l], N, T, c.H, X.DH, G.SAT)
+        grot_heads(X, X.RAW, 0, QKV_MAX, 1)
+        grot_heads(X, X.RAW, 1, QKV_MAX, 1)
+        launch(K.rope_tern_sg, cdiv(N * c.H * 32, 256), X.RAW, X.QKV[l], RGI[0], RGI[0], RGI[1], G.SKV[l], G.KN[l], N,
+               T, c.H, X.DH, c.KVQ, ATT[4], G.SAT)
+    } else {
     launch(K.rope_tern_sg, cdiv(N * c.H * 32, 256), X.RAW, X.QKV[l], X.rope.tab, X.rope.tabq, X.rope.gf[l], G.SKV[l], G.KN[l], N,
            T, c.H, X.DH, c.KVQ, ATT[4], G.SAT)
+    }
     if X.rc == 1 {
         # the recomputed attention: by chunks of TC query rows (scores, softmax keeping m and Ss, P v^)
         let r0 = 0
@@ -3858,16 +4080,33 @@ fn gpu_layer(X: Ctx, P: Params, l) {
         glin(X, G.AH[3 * l], X.HA[l], gti(c, l), P.mats[gti(c, l)], X.GZ[l], none, [16, Z_MAX, 0])
         launch(K.gate_fwd, cdiv(N * D, 256), G.O32, X.GZ[l], X.GM[l], X.OG[l], N, c.H, X.DH, G.SAT)
     }
-    launch(K.quant, cdiv(N * 32, 256), G.O32, G.AH[3 * l + 1], X.OA[l], D, N, ld)
+    if rot_on() {
+        grot_f(X, G.O32, r32(1), ROT[0])
+        launch(K.quant, cdiv(N * 32, 256), r32(1), G.AH[3 * l + 1], X.OA[l], D, N, ld)
+    } else {
+        launch(K.quant, cdiv(N * 32, 256), G.O32, G.AH[3 * l + 1], X.OA[l], D, N, ld)
+    }
     glin(X, G.AH[3 * l + 1], X.OA[l], mi(l, 1), P.mats[mi(l, 1)], X.XM[l], X.X[l], [16, HI32, 1])
     if lora_has(l, 1) {
         lora_gz(X, l, 1, G.AH[3 * l + 1], X.OA[l])
         lora_gy(X, l, 1, X.XM[l], 16, 0)
     }
-    launch(K.norm_fwd, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, G.AH[3 * l + 2], X.MA[l], D, c.D0, N, ld)
+    if rot_on() {
+        launch(K.norm_v, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, r32(0), RGR[0], D, c.D0, N)
+        grot_f(X, r32(0), r32(1), ROT[0])
+        launch(K.quant_rms, cdiv(N * 32, 256), r32(1), RGR[0], G.AH[3 * l + 2], X.MA[l], D, N, ld)
+    } else {
+        launch(K.norm_fwd, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, G.AH[3 * l + 2], X.MA[l], D, c.D0, N, ld)
+    }
     if c.FK > 0 {                                 # (SwiGLU: gate | up, h quantized into XH[l] / AXY[l], W_down)
         glin(X, G.AH[3 * l + 2], X.MA[l], mi(l, 2), P.mats[mi(l, 2)], X.PC[l], none, [20, QKV_MAX, 0])
-        launch(K.glu_q, cdiv(N * 32, 256), X.PC[l], sig_tabs()[0], G.XH[l], X.AXY[l], F, N, p64(F), G.SAT)
+        if rot_on() {                             # (h, rotated, then its levels)
+            launch(K.glu_h32, cdiv(N * F, 256), X.PC[l], sig_tabs()[0], r32(0), N, F, G.SAT)
+            grot_f(X, r32(0), r32(1), ROT[1])
+            launch(K.quant, cdiv(N * 32, 256), r32(1), G.XH[l], X.AXY[l], F, N, p64(F))
+        } else {
+            launch(K.glu_q, cdiv(N * 32, 256), X.PC[l], sig_tabs()[0], G.XH[l], X.AXY[l], F, N, p64(F), G.SAT)
+        }
         glin(X, G.XH[l], X.AXY[l], mi(l, 3), P.mats[mi(l, 3)], X.X[l + 1], X.XM[l], [16, HI32, 1])
         return ()
     }
@@ -4010,6 +4249,7 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         if c.FK > 0 {                                 # (SwiGLU: dh through W_down into DXY, W_down's dW, [dg | du])
             gdx(X, Bw.DX, mi(l, 3), MC, Bw.DXY, prng_key(se, 256 * t + 2 * (j + 3)), 0)
             if fr { gdw(X, Bw.DX, X.AXY[l], G.XH[l], [c.F, 24], MC, prng_key(se, 256 * t + 2 * (j + 3) + 1), 0) }
+            if rot_on() { grot_b(X, Bw.DXY, ROT[1]) }
             launch(K.glu_bwd, cdiv(N * c.F, 256), Bw.DXY, X.PC[l], Bw.DP, sig_tabs()[0], sig_tabs()[1], N, c.F, G.SAT)
         } else {
         if c.NE > 1 {
@@ -4064,11 +4304,13 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         }
         let MXY = P.mats[mi(l, 2)]
         gdx(X, Bw.DP, mi(l, 2), MXY, Bw.DH, prng_key(se, 256 * t + 2 * (j + 2)), 0)
+        if rot_on() { grot_b(X, Bw.DH, ROT[0]) }
         if lora_has(l, 2) { lora_gbwd(X, [l, 2, seed, t], Bw.DP, G.AH[3 * l + 2], X.MA[l], [D, 24], Bw.DH) }
         if fr { gdw(X, Bw.DP, X.MA[l], G.AH[3 * l + 2], [D, 24], MXY, prng_key(se, 256 * t + 2 * (j + 2) + 1), 0) }
         gnorm_bwd(X, X.XM[l], P.gains[gi(l, 1)], Bw.DH, Bw.DX2, Bw.DX, 1)
         let MO = P.mats[mi(l, 1)]
         gdx(X, Bw.DX2, mi(l, 1), MO, Bw.DO, prng_key(se, 256 * t + 2 * (j + 1)), 0)
+        if rot_on() { grot_b(X, Bw.DO, ROT[0]) }
         if lora_has(l, 1) { lora_gbwd(X, [l, 1, seed, t], Bw.DX2, G.AH[3 * l + 1], X.OA[l], [D, 24], Bw.DO) }
         if fr { gdw(X, Bw.DX2, X.OA[l], G.AH[3 * l + 1], [D, 24], MO, prng_key(se, 256 * t + 2 * (j + 1) + 1), 0) }
         if c.GT > 0 {                                 # through the gate: the ungated O's gradient, dz (gate_bwd)
@@ -4112,6 +4354,10 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
             launch(K.attn_r, ag, PRf, G.Z64, Bw.DO, G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 3, 0, T, G.Z64, G.Z64,
                    0, X.mk, X.blk, X.L, WB, wo)
         }
+        if rot_on() {                                 # (the per-head rotations of q and k: H_DH is symmetric)
+            grot_heads(X, Bw.DQKV, 0, HI32, 0)
+            grot_heads(X, Bw.DQKV, 1, HI32, 0)
+        }
         launch(K.rope_bwd, cdiv(N * c.H, 64), Bw.DQKV, X.rope.tab, X.rope.tabq, X.rope.gf[l], N, T, c.H, X.DH, G.SAT)
         let MQKV = P.mats[mi(l, 0)]
         let DQ = Bw.DQKV
@@ -4120,6 +4366,7 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
             DQ = X.RAWG
         }
         gdx(X, DQ, mi(l, 0), MQKV, Bw.DH, prng_key(se, 256 * t + 2 * j), 0)
+        if rot_on() { grot_b(X, Bw.DH, ROT[0]) }
         if lora_has(l, 0) { lora_gbwd(X, [l, 0, seed, t], Bw.DQKV, G.AH[3 * l], X.HA[l], [D, 24], Bw.DH) }
         if fr { gdw(X, DQ, X.HA[l], G.AH[3 * l], [D, 24], MQKV, prng_key(se, 256 * t + 2 * j + 1), 0) }
         if c.GT > 0 {                                 # the gate's lin: h's gradient through L.g, L.g's gradient

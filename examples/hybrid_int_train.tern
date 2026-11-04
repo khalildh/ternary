@@ -364,6 +364,14 @@ fn setup_teacher(c: HM.Cfg, seed) {
         let gt = load_tensor(groups_file(TEACHER), "int64", 1)
         if -(gt == HM.groups()) { panic(format("teacher={}: a two-level teacher with another map", TEACHER)) }
     }
+    let trk = run_file(TEACHER, "rot.npy")
+    if (trk != "") != HM.rot_on() { panic(format("teacher={}: rotations (rot.npy) must match the student's", TEACHER)) }
+    if trk != "" {
+        let tr = load_tensor(trk, "int64", 1)
+        if -(contiguous(tr[0..c.D]) == HM.ROT[0]) | -(contiguous(tr[c.D..c.D + c.F]) == HM.ROT[1]) {
+            panic(format("teacher={}: another rotation basis (rot.npy) than the student's", TEACHER))
+        }
+    }
     push(TP, load_params(ct, TEACHER, seed, false))
     push(TX, HM.teacher_ctx(ct, GPU))
     if k < 0 | k > min(256, c.V) { panic(format("teacher_topk={}: K in 0..{}", k, min(256, c.V))) }
@@ -1253,6 +1261,16 @@ fn run_file(dir, name) {
     return ""
 }
 
+# Online Hadamard rotations (a Llama block's; HM.set_rot, docs/smollm_conversion.md "Stage 3"): a run keeps the signs
+# [s_D | s_F] in RUN/rot.npy (written by the conversion, scripts/research_smol/intref_smol.py --rot), read on a resume,
+# a branch, from=, eval and by the teacher (which must be in the same basis)
+fn rot_setup(c: HM.Cfg, kept) {
+    if kept == "" { return () }
+    let r = load_tensor(kept, "int64", 1)
+    if len(r) != c.D + c.F | c.FK == 0 { panic(format("{}: rot.npy of {} signs, the model needs D + F = {} (SwiGLU)", kept, len(r), c.D + c.F)) }
+    HM.set_rot(contiguous(r[0..c.D]), contiguous(r[c.D..c.D + c.F]))
+}
+
 # Quantized queries (qlevels=L; docs/integer_hybrid.md "Trit queries"): q after RoPE quantized per head vector as K is
 # with KVQ = L (4: two trits, 1: ternary; 0: int32 q, the default), in the forward of every path (the teacher's too)
 # and trained straight through (HM.set_qlevels; tern/intref_hybrid.py Trainer qlevels). A run keeps L in
@@ -1557,6 +1575,7 @@ if mode == "steps" {
     let rgl = rope_glob_of("")
     let _cg = codegate_train("", false, 0, c.B * c.T)
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
+    if file_exists(dir + "/rot.npy") { rot_setup(c, dir + "/rot.npy") }
     set_freeze(c)
     setup_lora(c, lora_of([]), seed, "", false)
     set_gains(c, P, opt("set_gain", ""), seed)
@@ -2155,6 +2174,15 @@ fn train(run) {
     } else if file_exists(run + "/rope_glob.npy") {
         remove(run + "/rope_glob.npy")
     }
+    let rk2 = ""
+    if have { rk2 = run_file(run, "rot.npy") } else if branch != "" { rk2 = run_file(branch, "rot.npy") } else if opt("from", "") != "" {
+        rk2 = run_file(opt("from", ""), "rot.npy")
+    }
+    rot_setup(c, rk2)
+    if rk2 != "" {
+        if rk2 != run + "/rot.npy" { save_tensor(run + "/rot.npy", load_tensor(rk2, "int64", 1)) }
+        print("rotations: online Hadamard rotations before the quantizers (rot.npy)")
+    }
     let ck = ""
     if have { ck = run_file(run, "codegate.npy") } else if branch != "" { ck = run_file(branch, "codegate.npy") } else if opt("from", "") != "" {
         ck = run_file(opt("from", ""), "codegate.npy")
@@ -2685,6 +2713,7 @@ if mode == "eval" {
     let _cg = codegate_of(run_file(dir, "codegate.npy"))          # (a run with gated codes: its codegate.npy)
     HM.set_window(c, window_of(c, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)
     let rgl = rope_glob_of(run_file(dir, "rope_glob.npy"))         # (the global heads' RoPE: its rope_glob.npy)
+    rot_setup(c, run_file(dir, "rot.npy"))                        # (the online rotations: its rot.npy)
     mixed_rows(c)
     let X = HM.ctx(c, GPU)
     # valid=FILE[,FILE...]: each file (token files, with their .mask.bin) evaluated in turn by the one loaded state, an
