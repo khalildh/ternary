@@ -121,6 +121,8 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   strided windows, top-1 routing scaled by its probability, loss-free balancing, FiLM per depth, growing, path forcing)
   integer-only in tern `examples/lol_int.tern`, numpy spec `lol/intref.py`, backward vs JAX autodiff `lol/gradcheck.py`
   (`docs/lol.md`).
+  The always-on loop (awake / reflect / sleep on a merged toy, gates on a pinned judge, a hash-chained ledger): `tfs/loop.py`,
+  `tfs/loop_judge.py`, `examples/tfs_loop_gate.tern`, `examples/tfs_loop_day.tern` (`docs/tfs_loop.md`).
   `edit/` — fact editing: writing facts into the triadic FFN cubes of the integer hybrid (`python -m edit`;
   `docs/fact_editing.md`, `docs/research_q4_fact_editing_v3.md`); sleep: edits consolidated into slots of a grown
   layer by distillation (`python -m edit.run_sleep`, `edit/sleep.py`; `docs/sleep.md`).
