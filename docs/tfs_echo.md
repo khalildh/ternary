@@ -153,11 +153,64 @@ Each driver restates through the echo when its tokenizer has `<|result|>` (`--no
 
 The scorers add `echo_errors`: every wrong answer classified (`tfs/echo.py` `classify`): `no_result` (no
 `<|result|>`: the model said something else), `none` (it wrote `<|result|>` where no span was), `wrong_span` (the echo
-copied another span than the tool's latest answer: a misplaced `<|result|>`), `tool_input` (the echo copied the
-tool's answer exactly, but the tool computed another result: the model's call or program was not the question's),
-`ok`. A wrong digit or letter inside an echo cannot happen (every forced token is checked against the spec).
+copied another span than the tool's latest answer: a misplaced `<|result|>`), `tool_input` (the model's call or
+program was not the question's, so the tool answered another question; whatever the restatement did), `ok`. A wrong
+digit or letter inside an echo cannot happen (every forced token is checked against the spec).
 
-RESULTS_PLACEHOLDER
+## The toy runs: before and after
+
+Each toy checkpoint got the echo merged (`tfs.merge STEP OUT --tools echo --check 3`: V + 3, the old tokens' logits
+bit for bit on 3 windows, every other tool's net byte-identical) and a short fine-tune from there on its driver's data
+regenerated with the echo (the sizes of the tool's own run, the filesystem's SFT data mixed in as before; 2 threads,
+`nice -n 10`, about 1,600 tokens/s: 500k tokens in 5 minutes, 1.0M in 11), then the tool's own scorer with the same
+seed. "Before" is the tool's documented score. A fine-tune also sharpens the calls, so two controls were trained the
+same way from the same echo-merged step on retyping data (`--no-echo`, same budget): the calculator and the
+interpreter. (There was no calculator toy on the current filesystem layout, so the calculator's run starts from
+`build/tfs_toy3/tuned/step_01465` merged with `--tools calc,echo`, 1.0M tokens; its "before" is the control.)
+
+| tool (scorer) | before | after (echo) | errors after |
+|---|---|---|---|
+| calculator (`calc_sft score --n 200`, 342 questions) | 80.1% (old run); control (retyping, same step and budget): **77.8%** (266), calls right 95.0% | **97.4%** (333) = the calls right | 9 wrong calls |
+| list tool (`sort_sft score --n 200`, 264 questions) | 75.0%; restatement = what the tool forced 86.2% (219 / 254) | **91.3%** (241); restatement = forced **100%** (257 / 257) | 23 wrong calls |
+| speller (`spell_sft score --n 200`, 340 questions) | 90.6%; spell 32 / 46, reverse 59 / 75 | **99.7%** (339); spell **46 / 46**, reverse **74 / 75** | 1 wrong call |
+| interpreter, in range (`vm_sft score --n 200`, 263) | 99.2% (261) | 99.2% (261); template programs 251 -> 260 | 2 wrong programs (gcd operands) |
+| **interpreter, unseen inputs** (`vm_sft score --unseen`, 88) | **1.1%** (1); control: **0%** (0) with 72 / 88 template programs | **79.5%** (70), every one of the 70 template programs | 18 wrong programs (9 never halt or err) |
+| bignum (`bignum_sft score --n 80 --digits 16 --mul-digits 3`) | no restatement (the answer was read from the forced part) | restated **88.8%** (71 / 80) = every right call | 9 wrong calls |
+| bignum, the call given, 60-digit operands | (no restatement) | add / sub / cmp **12 / 12**, 60 x 20 mul **3 / 3**, echoed exactly (3,320 and 7,867 forced tokens) | none |
+| messaging (`msg_eval score --worlds 20`, 120 questions) | lists 66.7% (14 / 21), all 92.5% | lists **95.2%** (20 / 21), get 14 / 14, all **96.7%** | the list: copied exactly, but the page held a file an earlier put had stored, which the scorer's expectation omits |
+
+In every scorer every forced token was the spec's (calculator 2,845, list tool 3,969, speller 3,360, interpreter
+15,224 and 24,734 unseen, bignum 3,628, messaging 2,314) and every position where no tool fired had the base logits
+(reserved tokens B · nb lower). So **no answer was wrong by a digit or a letter**, and none was a missing or misplaced
+`<|result|>`: every remaining error is a call or program the model wrote wrong (the tool answered another question, and
+the echo copied that answer exactly). In messaging only lists and looked-up values are echoed; the 1-hop and 3-hop
+answers (one word, or "i do not know ...") are still retyped, and their misses (1-hop 8 / 9, 3-hop 13 / 15, before 8 / 9
+and 14 / 15) are the toy's sentences about the wrong agent, as before.
+
+**The interpreter's unseen inputs**, the key case. Before, the toy restated a number of its own after the right
+program's run (39 template programs, 1 right answer). The retyping control, trained further on the same data without
+the echo, writes more template programs (72 / 88) and restates **none** of their results right: it learned the
+in-range answers, not to copy. With the echo, every one of its 70 template programs ends in the right result (sum
+13..60, fib 11..25, up to 75,025): the restatement is a copy by construction. The other 18 are programs with a
+miscopied two-digit input, which the interpreter runs exactly.
+
+The controls show the gains are not the extra fine-tune: the same budget without the echo leaves the calculator at
+77.8% (59 right calls restated wrong) and the interpreter's unseen inputs at 0%.
+
+```sh
+uv run python -m tfs.merge build/sort/tuned2/step_00147 build/tfs_echo/sort/merged/step_00147 --tools echo --check 3
+uv run python -m tfs.sort_sft data --tokenizer build/tfs_echo/sort/merged/tokenizer.json \
+    --out build/tfs_echo/sort/sft_data --sessions 12000 --valid 300      # and fs_data with this tokenizer.json
+TERN_THREADS=2 TERN_DEVICE=cpu nice -n 10 build/bin/hybrid_int_train train build/tfs_echo/sort/tuned eval_tokens=8192 \
+    sources=build/tfs_echo/sort/sft_data:0.75,build/tfs_echo/sort/fs_data:0.25 data=build/tfs_echo/sort/sft_data \
+    from=build/tfs_echo/sort/merged/step_00147 tokens=500000
+# copy the nets (tfs.tools.copy_tools) and the tokenizer into the run
+uv run python -m tfs.sort_sft score build/tfs_echo/sort/tuned/step_00123 --n 200
+# the same for spell (from build/tfs_spell/tuned2/step_00220, 500k), vm (build/tfs_vm/tuned/step_00196, 500k; score
+# --unseen --tokenizer the data's), bignum (build/bignum/tuned2/step_00147, 600k; data --digits 16 --mul-digits 3
+# --mask-forced), msg (build/tfs_msg2/tuned2/step_00147, 600k; tfs.msg_eval score --worlds 20); the controls: data
+# --no-echo, score --no-echo
+```
 
 ## A second mode: formatting under a mask (not built)
 

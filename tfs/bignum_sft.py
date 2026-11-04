@@ -197,7 +197,7 @@ def evaluate(step, n=100, use_tools=True, seed=12345, nd=24, nmul=6, lens=None, 
             true = want[want.index(lay.ANS) + 1:want.index(lay.DONE)] if lay.DONE in want else None
             span = got[got.index(lay.ANS) + 1:got.index(lay.DONE, got.index(lay.ANS))] \
                 if lay.ANS in got and lay.DONE in got[got.index(lay.ANS):] else None
-            c = EC.classify(elay, got, true, span) if true is not None else "no_answer_wanted"
+            c = EC.classify(elay, got, true, span, got[:k] == want[:k]) if true is not None else "no_answer_wanted"
             why[c] = why.get(c, 0) + 1
             tot["restated"] = tot.get("restated", 0) + int(c == "ok")
         by_op[op][0] += 1
