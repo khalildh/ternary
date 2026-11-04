@@ -13,19 +13,31 @@ are known. This page reports two benchmarks built on it (`tfs/lensbench.py`, tes
    (logit = base + bump) shows what base-only tools miss.
 
 ```sh
-uv run python -m tfs.lensbench RUN/step_N --only hybrid --sessions 12 --seed 1 --out build/tfs_lens/hybrid_s1.json
-uv run python -m tfs.lensbench RUN/step_N --only net --net-sessions 30 --out build/tfs_lens/net.json
+uv run python -m tfs.lensbench RUN/step_N --only hybrid --sessions 10 --seed 1 --patch-every 4 --out build/tfs_lens/hybrid_s1.json
+uv run python -m tfs.lensbench RUN/step_N --only hybrid --sessions 10 --seed 2 --patch-every 4 --out build/tfs_lens/hybrid_s2.json
+uv run python -m tfs.lensbench --merge build/tfs_lens/hybrid_s1.json build/tfs_lens/hybrid_s2.json --out build/tfs_lens/hybrid.json
+uv run python -m tfs.lensbench RUN/step_N --only net --net-sessions 30 --out build/tfs_lens/net.json   # + decompose_stats
 uv run pytest -q tests/test_tfs_lens.py
 ```
 
-The model is the toy run of [tfs.md](tfs.md#a-toy-run): `build/tfs_toy2/tuned` (d128, 4 layers, 4 heads, the
+Each hybrid run took ~25 min on one loaded core (the ablation ground truth is one forward per position per probe),
+the net run ~13 min. The model is the toy run of [tfs.md](tfs.md#a-toy-run): `build/tfs_toy2/tuned` (d128, 4 layers, 4 heads, the
 256-token word-level tokenizer, 100% on `tfs.evaluate`). Sessions are drawn as `tfs/sft.py` draws them, with other
 seeds than its training data. Everything runs on the numpy engine (`LENS_ENGINE=numpy`) on a CPU.
 
-**Summary.** HYBRID_SUMMARY
+**Summary.** On the toy model (340 probes), the tools mostly find the copy sources. The DLA-chosen head's
+attention points at the true source for 95-100% of path, write-text and listing copies and 84% of answer copies.
+The embedding attribution's top position is the source for 100% of path copies. The model always predicts these
+tokens correctly. One "known" cause was wrong: the choice of read vs write does not come from the verb ("remember",
+"what is"). Replacing the verb changes the call 17% of the time. The ablation points at the question's final "." or
+"?" (52 of 82 probes), and attribution's top position agrees with the ablation's on 82%. Head-level agreement is
+weaker. DLA's top head is the ablation's top head 80-89% of the time for answer and write-text copies, and only
+30-38% for path copies, where the head that hurts most when ablated is an upstream layer-0 head, not the head that
+moves the token. The head survey calls all 16 hybrid heads "opaque".
 
-On the net, which is fully known, the survey labels 7 of the 19 heads correctly. It calls 8 hard, rule-following heads
-"opaque" and misnames 4 more. The frozen linearization finds 43% of the positions that matter and 55% of the heads
+On the net, which is fully known, the survey gives the right rule to 4 of the 19 heads on 64-token windows (5 on
+160-token windows), although every head is a hard rule. It calls 11 "opaque" and misnames 3 content heads as
+recency heads. The frozen linearization finds 43% of the positions that matter and 55% of the heads
 that matter, with no false positives on positions. What it misses is exactly the query-key routing: which file a path
 names, which position a head reads. Knockouts and following the hard attention recover that.
 
@@ -70,9 +82,81 @@ agree, the top head is among the ablation's top 2, and rho over the 16 heads.
 
 ### Results
 
-HYBRID_TABLE
+340 probes in 20 sessions (`--seed 1` and `--seed 2`, 10 sessions each, merged). Activation patching ran on every
+4th probe (86). The model predicts the target at 339 of 340 probes, and one listing word is wrong. Scores are means
+over probes:
 
-HYBRID_NOTES
+| | kind | path_read | path_write | text_write | answer | list_copy | all |
+|---|---|---|---|---|---|---|---|
+| probes | 82 | 46 | 42 | 62 | 50 | 58 | 340 |
+| **ground truth** | | | | | | | |
+| ablation's top position is a true source | 0.20 | 0.80 | 0.81 | 0.66 | 0.66 | 0.95 | 0.64 |
+| ablation's drop mass on the sources | 0.19 | 0.71 | 0.70 | 0.62 | 0.53 | 0.77 | 0.55 |
+| replacing the sources flips the prediction | 0.17 | 0.74 | 0.81 | 1.00 | 1.00 | 0.95 | 0.73 |
+| **attribution graph (embedding nodes)** | | | | | | | |
+| top position is a true source | 0.21 | 1.00 | 1.00 | 0.82 | 0.88 | 0.98 | 0.76 |
+| top position = the ablation's top | 0.82 | 0.80 | 0.81 | 0.48 | 0.54 | 0.93 | 0.73 |
+| \|score\| mass on the sources | 0.10 | 0.48 | 0.48 | 0.39 | 0.39 | 0.35 | 0.34 |
+| rho with the ablation | 0.20 | 0.06 | 0.10 | 0.09 | 0.09 | 0.12 | 0.12 |
+| **attention, summed over heads** | | | | | | | |
+| top position is a true source | 0.21 | 0.96 | 0.88 | 0.74 | 0.78 | 0.81 | 0.68 |
+| top position = the ablation's top | 0.80 | 0.78 | 0.76 | 0.40 | 0.44 | 0.76 | 0.66 |
+| mass on the sources | 0.09 | 0.19 | 0.19 | 0.13 | 0.13 | 0.21 | 0.15 |
+| **attention of DLA's top head** | | | | | | | |
+| top position is a true source | 0.21 | 0.98 | 0.95 | 1.00 | 0.84 | 0.98 | 0.77 |
+| top position = the ablation's top | 0.33 | 0.78 | 0.81 | 0.66 | 0.50 | 0.95 | 0.64 |
+| mass on the sources | 0.20 | 0.98 | 0.93 | 1.00 | 0.84 | 0.96 | 0.76 |
+| **attention of the ablation's top head** (an oracle choice) | | | | | | | |
+| top position is a true source | 0.21 | 0.37 | 0.36 | 1.00 | 1.00 | 0.34 | 0.53 |
+| **heads: DLA vs per-head ablation** | | | | | | | |
+| same top head | 0.38 | 0.30 | 0.38 | 0.89 | 0.80 | 0.36 | 0.52 |
+| DLA's top head in the ablation's top 2 | 0.98 | 0.76 | 0.79 | 1.00 | 1.00 | 0.66 | 0.88 |
+| rho over the 16 heads | 0.45 | 0.47 | 0.38 | 0.30 | 0.28 | 0.41 | 0.38 |
+| **heads: activation patching vs per-head ablation** (86 probes) | | | | | | | |
+| same top head | 0.19 | 0.29 | 0.27 | 0.76 | 0.92 | 0.41 | 0.48 |
+| patching's top head in the ablation's top 2 | 0.43 | 0.71 | 0.73 | 1.00 | 1.00 | 0.65 | 0.73 |
+
+The top heads by kind (counts over probes):
+
+| kind | per-head ablation | DLA | patching | residual patching: where the information is |
+|---|---|---|---|---|
+| path_read / path_write | L0h3 (41), L3h3 (23), L3h2 (11) | L1h3 (29), L1h0 (30), L3h3 (23) | L1h0 (11), L3h3 (4) | at the source through L0, at the probe from L1 (0.61-0.76 restored) |
+| text_write / answer | L2h2 (73), L3h0 (27), L2h1 (12) | L2h2 (80), L3h0 (19), L3h1 (8) | L2h2 (20), L3h0 (9) | at the source through L1, at the probe from L2 (0.62-0.76) |
+| list_copy | L0h0 (28), L3h3 (14) | L3h2 (24), L3h3 (21) | L3h3 (7), L1h0 (5) | spread: the source keeps 0.59 at L2 |
+| kind | L1h3 (38), L3h1 (27), L0h0 (13) | L3h1 (65), L2h2 (17) | L2h0 (7), L3h1 (5) | at the question through L1, at the probe from L2 |
+
+The residual-stream patching columns give, for each layer's residual, the restored logit-difference fraction at the
+source position against the probe position. Its top position is the source for 95% of probes after layer 0, 77%
+after layer 1, 30% after layer 2 and 0% after layer 3.
+
+**What the tools got right.** For the copies, the tools agree with the construction and with each other. The
+attention of the head that DLA ranks first lands on the source token (0.84-1.00, almost all its mass there), even
+when the same word appears earlier in the context. The embedding attribution's top position is the source for every
+path copy. Residual patching places the move in one layer (L1 for paths, L2 for text and answers), and the movers
+DLA names sit in those layers (L1h0 / L1h3, L2h2). For text and answer copies everything lines up. L2h2 is the
+ablation's, DLA's and patching's top head, and its attention points at the source. It is this model's copy head.
+
+**What the construction got wrong.** The `kind` probes assumed the call kind comes from the question's verb. It does
+not. Replacing "remember" or "is" with a random word leaves the call unchanged 83% of the time. The largest single
+drop is at the question's final "." or "?" for 52 of the 82 probes. The model keys on statement vs question, and the
+verbs are redundant. Attribution (0.82) and summed attention (0.80) find the same position as the ablation, so the
+tools recovered a shortcut that the "known cause" missed. A planted behaviour is only ground truth where it is
+planted. A learned decision on top of it has to be checked by ablation.
+
+**Where the tools disagree.** For path copies the head whose ablation hurts most is L0h3, a layer-0 head, and its
+attention points at the source only 37% of the time. DLA and patching name the layer-1 movers instead (L1h0, L1h3).
+Ablation measures total effect, so a head that builds what the mover needs (a positional or "which word follows
+'my'" signal) can matter more than the mover itself. DLA measures the direct write. Both are correct about different
+questions. "The most important head" is not "the head that moves the token", and the copy benchmark shows how
+often they differ (62-70% of path probes). Per-position correlation with the ablation is low everywhere (rho
+0.06-0.4). The tools agree on the top position but not on the long tail of small effects. The attribution graph has
+no transcoders, so the FFNs are error nodes, and it sees only attention and residual paths.
+
+**The head survey on the hybrid.** lens/head_survey.py on 40 windows of 128 tokens of tool-use sessions labels all 16
+heads "opaque". Their best rule fidelities are 0.08-0.32, and the copy head L2h2 gets 0.19. The survey's rules (sink,
+prev, self, offset, same-token, induction, token set) are query-independent or exact-repeat rules. A copy by content
+from the question (find "color" after "my") is none of these, and a head that does that at a few positions and
+something diffuse elsewhere is "opaque" by construction. The survey is no help in finding the copy circuit here.
 
 ## 2. The net: a fully known circuit
 
@@ -101,8 +185,8 @@ vocabulary has words for some of the rules (prev, set) and none for others:
 | slot0..slot7 | the position i + 1 after the latest call marker | opaque | 0.10-0.31 | opaque | hard but unnamed: no rule relative to a marker |
 | copy | the source x + 1 + (t - d) of the text being copied | opaque | 0.18 | opaque | hard but unnamed |
 
-7 heads (prev, last_text, last_end, last_new, and last_call at T = 160) get the right rule. lookup_read gets the right
-attention pattern, "sink", for the wrong reason: a content match that fails at almost every query. Three content
+Five heads get the right rule: prev, last_text, last_end and last_new, plus last_call at T = 160. lookup_read gets
+the right attention pattern, "sink", for the wrong reason: a content match that fails at almost every query. Three content
 heads (lookup_write, item_path, last_write) are labelled "rule:set {`<|fs_new_0|>`}" on short windows. On those
 windows the latest new-file record is usually the only record, so recency and the content match coincide. On longer
 windows two of them fall to "opaque". lookup_write keeps the wrong label, since the record it matches is usually the
@@ -178,7 +262,15 @@ model. Where the net is silent the split is exact, and the hybrid's tools apply 
 
 ## Which angle yields more
 
-ANGLE_JUDGEMENT
+The net (angle 2) yields more, and more reliable, results. Its ground truth is exact, so every number is a
+property of the tool and not of a guess about the model. It produced three concrete results: the frozen-attention
+blindness to query-key routing, measured (57% of the causal positions, 45% of the causal heads); the survey's
+vocabulary gaps and its distribution-dependent mislabels; and a bug in the survey, fixed. Angle 1 confirms that the
+tools work on clean copy circuits (DLA plus attention find the source token 84-100% of the time), and it shows the
+limit of "known causes" in a learned model: one of the three planted causes turned out to be a shortcut. That is a
+finding about the model, and the tools found it before we did. As a benchmark, angle 1 needs ablations to check its
+own labels, while angle 2's labels are free and exact. Turning angle 2 into a benchmark for the hybrid's own tools
+needs the circuit planted inside the hybrid's residual stream (below).
 
 ## What is left
 

@@ -698,9 +698,20 @@ def decompose_stats(step, n_sessions=20, seed=5):
     return st
 
 
+def merge_reports(paths):
+    """The hybrid benchmarks of several reports (other seeds: runs in parallel) as one: their probes, summarized."""
+    probes, survey = [], None
+    for p in paths:
+        h = json.loads(Path(p).read_text())["hybrid"]
+        probes += h["probes"]
+        survey = survey or h["survey"]
+    return {"hybrid": {"summary": summarize(probes), "probes": probes, "survey": survey}}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step", help="a merged, tool-tuned checkpoint (STEP/tfs beside its parameters)")
+    ap.add_argument("step", nargs="?", help="a merged, tool-tuned checkpoint (STEP/tfs beside its parameters)")
+    ap.add_argument("--merge", nargs="+", default=None, help="reports to merge into --out (no step)")
     ap.add_argument("--sessions", type=int, default=40, help="sessions of the hybrid benchmark")
     ap.add_argument("--net-sessions", type=int, default=30, help="sessions of the net benchmark")
     ap.add_argument("--patch-every", type=int, default=3, help="activation patching on every n-th probe")
@@ -708,12 +719,17 @@ def main():
     ap.add_argument("--only", choices=("hybrid", "net"), default=None)
     ap.add_argument("--out", default=None, help="the report (JSON)")
     a = ap.parse_args()
-    rep = {}
-    if a.only != "net":
-        rep["hybrid"] = hybrid_bench(a.step, a.sessions, a.seed, patch_every=a.patch_every)
-    if a.only != "hybrid":
-        rep["net"] = net_bench(a.step, a.net_sessions)
-        rep["decompose"] = decompose_stats(a.step)
+    if a.merge:
+        rep = merge_reports(a.merge)
+    elif not a.step:
+        ap.error("a step, or --merge")
+    else:
+        rep = {}
+        if a.only != "net":
+            rep["hybrid"] = hybrid_bench(a.step, a.sessions, a.seed, patch_every=a.patch_every)
+        if a.only != "hybrid":
+            rep["net"] = net_bench(a.step, a.net_sessions)
+            rep["decompose"] = decompose_stats(a.step)
     if a.out:
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
         Path(a.out).write_text(json.dumps(rep, indent=1))
