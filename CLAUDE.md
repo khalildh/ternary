@@ -160,6 +160,10 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   Fetch v3 (a text-mode browser: HTML parsed by a state machine in token identity, numbered links, `<|follow|>`,
   paging, a navigation mask): `examples/wire/fetch3_net.tern` (spec `tfs/fetch3.py`, runtime `tfs/fetch3_rt.py`, fuzz
   `tfs/fetch3_fuzz.py`, toy site + SFT `tfs/fetch3_sft.py`; `--tools fetch3 --fetch-starts URL`; `docs/tfs_fetch3.md`).
+  DNS in the net (the query, the answer's parse with compression pointers and CNAMEs, the address choice and the
+  public-address check in the weights; UDP outside, a logged capability): `examples/wire/dns_net.tern` (spec + reference
+  resolver `tfs/dns.py`, runtime `tfs/dns_rt.py` `DnsUdp` / `DnsPipe`, fuzz + stub server `tfs/dns_fuzz.py`, toy eval
+  `tfs/dns_eval.py`; `--tools dns`, on only with a resolver; `docs/tfs_dns.md`).
   Self-calls (the model asks itself in a fresh conversation, the answer copied back; depth limit in the weights,
   budget in the runtime): `examples/wire/ask_net.tern` (spec `tfs/ask.py`, runtime `tfs/ask_rt.py`, SFT
   `tfs/ask_sft.py`; chat `--ask`, off by default; `docs/tfs_ask.md`).

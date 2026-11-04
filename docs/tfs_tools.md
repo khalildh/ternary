@@ -213,6 +213,9 @@ filesystem's 6M). Alone, the same model makes the same calls but has to guess th
   the token each byte becomes, numbered links followed with `<|follow|> <|ln_k|>` (the net resolves and requests
   them), paging, and a navigation mask (calls only to start points, follows only to the page's links); its 81 tokens
   take the toy past 512 ids, so every tool's code widens to 10 bits (the filesystem's net gets an optional width).
+  [tfs_dns.md](tfs_dns.md): **DNS in the net**: at an allowed call the `dns` tool's net builds the DNS query (byte
+  tokens `<|x_00|>` .. `<|x_ff|>`), parses the answer (compression pointers, CNAMEs), chooses the address and checks
+  that it is public in the weights; the runtime only exchanges UDP datagrams and connects to that address.
 - [tfs_io_ops.md](tfs_io_ops.md): **in-forward I/O ops**, a second I/O option beside the token-level paging above: an
   abs head of a tool net is a memory-mapped port, and an address in its region is served by a capability (`DiskRead`
   over a disk image, fetch v2's pipe as `NetPipe`) in the same forward pass, with no virtual KV and no page-in. Every

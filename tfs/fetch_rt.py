@@ -376,6 +376,9 @@ def for_chat(model, tok, allow=None, cache=None, log=None, **caps):
     given: a model with the fetch tool then gets a net that denies every call, and nothing is fetched. Never the
     tests' loopback exception: only public addresses are fetched from the chat. A model with fetch v2 (fetch2,
     docs/tfs_fetch2.md) gets v2's runtime (tfs/fetch2_rt.py) instead, one with fetch v3 (docs/tfs_fetch3.md) v3's."""
+    if model.tools.get("dns") is not None:          # DNS in the net (docs/tfs_dns.md): on with a resolver only
+        from . import dns_rt
+        return dns_rt.for_chat(model, tok, allow, cache=cache, log=log, **caps)
     if model.tools.get("fetch3") is not None:
         from . import fetch3_rt
         return fetch3_rt.for_chat(model, tok, allow, cache=cache, log=log, **caps)
