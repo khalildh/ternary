@@ -337,6 +337,9 @@ def test_chat_persist(merged, tmp_path, monkeypatch, tool):  # noqa: F811
     assert next(g)["type"] == "prefill" and next(g)["id"] == lay.new(1)
     g.close()
     assert disk.load(d / "alice.tfs") == (NET_V0, [((5, 6), (11, 12)), ((7,), (14,))])
+    # the panel's delete, in alice's last conversation, is saved at once too
+    assert b.delete(1, user="alice")["ids"] == [lay.DELETE, 7, lay.END, lay.dele(1)]
+    assert disk.load(d / "alice.tfs") == (NET_V0, [((5, 6), (11, 12))])
     with pytest.raises(ValueError):
         b.bind("../x")
 
