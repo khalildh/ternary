@@ -385,6 +385,7 @@ def for_chat(model, tok, allow=None, cache=None, log=None, **caps):
     if model.tools.get("fetch2") is not None:
         from . import fetch2_rt
         return fetch2_rt.for_chat(model, tok, allow, cache=cache, log=log, **caps)
+    caps.pop("agent", None)                         # v1's fetcher sends its own User-Agent (tern-fetch)
     if model.tools.get("fetch") is None:
         if allow:
             raise ValueError("--fetch-allow: the model has no fetch tool (tfs.merge --tools fetch)")

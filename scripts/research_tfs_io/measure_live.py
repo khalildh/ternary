@@ -1,6 +1,16 @@
 """Fetch v2's network op against the real internet (docs/tfs_io_ops.md "Real network").
 
-    uv run python scripts/research_tfs_io/measure_live.py [--out build/tfs_io_live] [--only N,...] [--negative]
+    uv run python scripts/research_tfs_io/measure_live.py [--out build/tfs_io_live2] [--only N,...] [--negative]
+        [--agent "my-bot/1.0 (+https://example.org/bot; ops@example.org)"]
+
+Since the first run (results in build/tfs_io_live, docs/tfs_io_ops.md "Real network") the nets ask for
+Accept-Encoding: identity and refuse other encodings, read upper case / %XX / fragments in URLs, send a configurable
+User-Agent, the pipe caps the head apart from the body, and failures have real statuses. The new checks (each URL's
+"checks" in its result.json, and NEW_URLS): httpbin.org/gzip refused right after its head (and the reason the
+runtime names); Wikipedia's /wiki/ternary -> /wiki/Ternary redirect followed (an upper-case Location; needs a
+User-Agent Wikipedia accepts: pass --agent with a working contact, the default is a placeholder); an escaped path
+and a fragment that is not sent; GitHub's 5.7 KB head with a full 8,192-byte body (the head cap); every I/O log
+exported hash-only and verified; the negative checks' statuses (refused, not ok).
 
 measure.py's `fetch2_level` drives the fetch v2 net (examples/wire/fetch2_net.tern) against a local server through the
 tests' loopback mapping. This does the same with no mapping, against real sites (the approved list below), for each
@@ -47,7 +57,6 @@ for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from tfs import fetch as F  # noqa: E402
 from tfs import fetch2 as F2  # noqa: E402
 from tfs import fetch2_fuzz as FZ  # noqa: E402
 from tfs import fetch2_rt as FR2  # noqa: E402
@@ -60,15 +69,19 @@ URLS = ["https://example.com", "http://example.com", "https://www.iana.org", "ht
         "https://news.ycombinator.com", "https://www.gnu.org", "https://github.com", "https://httpbin.org/get",
         "https://httpbin.org/redirect-to?url=https://example.com", "https://httpbin.org/stream/3",
         "https://httpbin.org/gzip"]
+NEW_URLS = ["https://en.wikipedia.org/wiki/Ternary_%28disambiguation%29", "https://example.com/#Section-2"]
 PRIVATE = ["http://localhost", "http://127.0.0.1"]
 DENY_URL = "https://notallowed.invalid/x"          # never contacted: the net denies it at the call
-BUDGET = 50
+BUDGET = 80
 TIMEOUT = 10.0                                    # the pipe's default (<= 20 s): connect, each send / recv, the whole
 MAXTOK = 40000
 
 
+AGENT = F2.AGENT                                  # --agent sets it (baked into the nets)
+
+
 def layout():
-    return F2.Layout(449, 395, [(w, 100 + i) for i, w in enumerate(FZ.WORDS)])    # measure.py's
+    return F2.Layout(449, 395, [(w, 100 + i) for i, w in enumerate(FZ.WORDS)], AGENT)    # measure.py's
 
 
 # ---- the wire: what crossed it --------------------------------------------------------------------------------------
@@ -169,7 +182,7 @@ def drive(net, url, pipe=None, io=None):
     dec = net.decoder()
     if io is not None:
         dec.ports["copy"] = IO.fetch2_port(net, io)
-    q, toks, tapes = [0, 7, *lay.f.call(url)], [], []
+    q, toks, tapes = [0, 7, *lay.call(url)], [], []
     t0 = time.perf_counter()
     while q and len(toks) < MAXTOK:
         t = q.pop(0)
@@ -197,7 +210,7 @@ def spec_run(lay, allow, url, tapes):
         b, term = tapes.pop(0)
         return list(b), term
     sp = F2.Spec(lay, allow, respond)
-    q, toks = [0, 7, *lay.f.call(url)], []
+    q, toks = [0, 7, *lay.call(url)], []
     while q and len(toks) < MAXTOK:
         t = q.pop(0)
         toks.append(t)
@@ -226,8 +239,9 @@ def text_of(lay, toks):
     return lay.show(body)
 
 
-def capped(raw, max_bytes=8192):
-    return (raw[:max_bytes], F2.CUT) if len(raw) >= max_bytes else (raw, F2.EOF)
+def capped(raw):
+    """curl's whole response as the pipe would page it (the head cap and the body cap, fetch2_rt.caps)."""
+    return FR2.caps(raw)
 
 
 # ---- an independent reading of a raw response (http.client) -----------------------------------------------------
@@ -283,9 +297,11 @@ def expected_end(o, allow):
     if "status" not in o:
         return "fail"
     st = o["status"]
+    if any(e.strip().lower() != "identity" for e in o.get("content_encoding") or []):
+        return "fail"                                 # refused at the head's end, whatever the status
     if st in F2.REDIRS:
         loc = o["location"][-1] if o["location"] else None
-        ok = loc and F.verdict(loc, allow) == "ok" and F2.location(f"\nlocation: {loc}\r".encode())
+        ok = loc and F2.verdict(loc, allow) == "ok" and F2.location(f"\nlocation: {loc}\r".encode())
         return "redirect" if ok else "fail"
     if st != 200 or o.get("version") != 11 and o.get("version") != 10:
         return "fail"
@@ -340,14 +356,16 @@ def ranges(xs):
 
 def curl(wire, scheme, target, req, path_out):
     """curl's raw response (headers and the undecoded body) for the same request: --http1.1 --raw, the net's headers
-    (User-Agent: tern, Connection: close, no Accept), no redirects followed, no cookies, no proxy."""
+    (User-Agent: AGENT, Accept-Encoding: identity, Connection: close, no Accept), no redirects followed, no cookies,
+    no proxy."""
     host, _, port = target.rpartition(":")
     line = req.split(b"\r\n", 1)[0].decode()
     path = line.split(" ")[1]
     url = f"{scheme}://{host}{'' if port == ('443' if scheme == 'https' else '80') else ':' + port}{path}"
     wire.spend(f"curl {url}")
     cmd = ["curl", "-sS", "-i", "--max-time", "20", "--http1.1", "--raw", "--noproxy", "*", "--proto", "=http,https",
-           "-H", "User-Agent: tern", "-H", "Connection: close", "-H", "Accept:", "-v", url]
+           "-H", f"User-Agent: {AGENT}", "-H", "Accept-Encoding: identity", "-H", "Connection: close", "-H", "Accept:",
+           "-v", url]
     r = subprocess.run(cmd, capture_output=True, timeout=30)
     Path(path_out).write_bytes(r.stdout)
     sent = [s.rstrip("\r")[2:] for s in r.stderr.decode("latin-1").splitlines() if s.startswith(">")]
@@ -495,7 +513,48 @@ def one(net, wire, url, d):
     except ValueError as e:
         tamper = f"refused: {e}"
     res["log"] = {"entries": n, "verify": n == len(io.entries), "tamper": tamper, "bytes": log.stat().st_size}
+    hl = d / "io.hashes.jsonl"
+    IO.export_hashes(log, hl)
+    he = IO.read_log(hl)
+    res["log"]["hash_only"] = {"verify": IO.verify(hl) == n, "chain_head_equal": he[-1]["sha256"] == io.head if he
+                               else True, "raw_dropped": all("result" not in e and "args" not in e for e in he),
+                               "bytes": hl.stat().st_size, "statuses": sorted({e["status"] for e in he})}
+    res["checks"] = new_checks(lay, url, tb, tapes_b, hops, io)
     return res
+
+
+def new_checks(lay, url, toks, tapes, hops, io):
+    """The checks of the fixes since the first run: encodings, upper-case / escaped / fragment URLs, the head cap,
+    the statuses."""
+    out = {}
+    h = [p for p, t in enumerate(toks) if t == lay.HEND]
+    refusals = [F2.refusal(b) for b, _ in tapes]
+    out["refusal_reasons"] = refusals
+    if any(refusals):
+        out["encoding_refused_right_after_head"] = bool(h) and toks[h[-1] + 1] == lay.f.FAIL and \
+            ending(lay, toks) == "fail"
+    sent = sends(lay, toks)
+    out["request_paths"] = [r[2].split(b" ", 2)[1].decode("latin-1") for r in sent]
+    if "#" in url:
+        out["fragment_not_sent"] = all("#" not in p for p in out["request_paths"])
+    if "%" in url or any(c.isupper() for c in url):
+        out["path_sent_as_written"] = bool(out["request_paths"]) and \
+            out["request_paths"][0] == F2.url_parts(url)[2]
+    locs = [o.get("location", [None])[-1] if o.get("location") else None for o in hops]
+    out["locations"] = locs
+    if any(loc and any(c.isupper() for c in loc) for loc in locs):
+        out["upper_case_redirect_followed"] = sum(1 for t in toks if t in lay.REDIR) >= 1 and \
+            len(sent) == len(tapes) and ending(lay, toks) in ("done", "cut")
+    caps = []
+    for (b, term), o in zip(tapes, hops):
+        hb = o.get("head_bytes")
+        if hb:
+            caps.append({"head_bytes": hb, "body_bytes_in_tape": len(b) - hb, "term": term,
+                         "body_cap_reached": len(b) - hb >= min(8192, F2.PMAX - hb)})
+    out["head_and_body"] = caps
+    out["io_statuses"] = [e["status"] for e in io.entries]
+    out["pipe_statuses"] = [r.get("status") for r in io.caps["net.send"].pipe.records]
+    return out
 
 
 def wire_only(net, wire, url, d):
@@ -553,7 +612,9 @@ def negative(net, pnet, wire):
         t, *_ = drive(pnet, u, io=io)
         e = io.entries[-1] if io.entries else {}
         r["b"] = {"ending": ending(lay, t), "sends": len(sends(lay, t)), "status": e.get("status"),
-                  "error": (e.get("result") or {}).get("error")}
+                  "error": e.get("why") or (e.get("result") or {}).get("error"),
+                  "pipe_status": pipe.records[-1].get("status") if pipe.records else None}
+        r["status_is_refused"] = e.get("status") == "refused" and r["b"]["pipe_status"] == "refused"
         r["connects"] = len(wire.of("connect"))
         r["dns"] = [{k: x[k] for k in ("host", "addrs")} for x in wire.of("dns")]
         err = (r["a"]["error"] or "") + " " + (r["b"]["error"] or "")
@@ -588,30 +649,37 @@ def env_report():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=str(ROOT / "build" / "tfs_io_live"))
+    ap.add_argument("--out", default=str(ROOT / "build" / "tfs_io_live2"))
+    ap.add_argument("--agent", default=None, help="the User-Agent baked into the nets (default tfs/fetch2.py AGENT, a "
+                    "placeholder; Wikipedia wants a working contact)")
+    ap.add_argument("--new", action="store_true", help="also the NEW_URLS (an escaped path, a fragment)")
     ap.add_argument("--only", default="", help="indices into URLS, comma-separated (default: all; none: no site)")
     ap.add_argument("--negative", action="store_true", help="the negative checks (no outbound request)")
     ap.add_argument("--wire", action="store_true", help="only (b) and (c) again for --only: the request on the wire")
     a = ap.parse_args()
+    global AGENT
+    if a.agent:
+        AGENT = F2.check_agent(a.agent)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     env = env_report()
     assert not env["proxy_env"] and not env["urllib_getproxies"], f"a proxy is configured: {env}"
     lay = layout()
     nd, pd = out / "net", out / "net_private"
-    if not (nd / "meta.npy").exists():
+    if not (nd / "meta.npy").exists() or not F2.current(nd, AGENT):
         F2.export(nd, lay, 511, ALLOW)
-    if not (pd / "meta.npy").exists():
+    if not (pd / "meta.npy").exists() or not F2.current(pd, AGENT):
         F2.export(pd, lay, 511, ALLOW + PRIVATE)
     net, pnet = F2.Fetch2Net(nd, lay, 511), F2.Fetch2Net(pd, lay, 511)
     assert net.allow == ALLOW and pnet.allow == ALLOW + PRIVATE
-    for u in URLS:
-        assert F.verdict(u, ALLOW) == "ok", u
+    urls = URLS + (NEW_URLS if a.new else [])
+    for u in urls:
+        assert F2.verdict(u, ALLOW) == "ok", u
     wire = Wire(out / "requests.jsonl")
     wire.install()
-    idx = [] if a.only == "none" else [int(x) for x in a.only.split(",")] if a.only else range(len(URLS))
+    idx = [] if a.only == "none" else [int(x) for x in a.only.split(",")] if a.only else range(len(urls))
     for i in idx:
-        u = URLS[i]
+        u = urls[i]
         slug = re.sub(r"[^a-z0-9]+", "_", u.split("://", 1)[1] + "_" + u.split(":")[0]).strip("_")
         rf = out / "sites" / slug / "result.json"
         if a.wire:
@@ -632,7 +700,8 @@ def main():
         r["wall_s"] = round(time.time() - t0, 1)
         rf.write_text(json.dumps(r, indent=1, default=str) + "\n")
         print(json.dumps({k: r[k] for k in ("url", "tokens_b_eq_c", "a_eq_spec_on_a_bytes", "b_eq_spec_on_b_bytes",
-                                            "net", "parse_agrees_with_http_client", "text", "log", "ms_per_step")},
+                                            "net", "parse_agrees_with_http_client", "text", "log", "ms_per_step",
+                                            "checks")},
                          default=str)[:1500], flush=True)
         print(f"  outbound so far: {wire.used()}", flush=True)
     if a.negative:

@@ -66,10 +66,10 @@ The op can only do what its capability allows, and a decoder holds none unless g
 - `DiskRead(image, files=None, max_tokens=2^20)`: read-only and bounded. It reads tokens of one TFS1 image's files:
   no other path, no write, no offset past the end of a file, only the indices in `files`, at most `max_tokens` tokens
   per run. A file's text is read from disk once, on its first token (counted in the image's `reads`, as page-ins are).
-- `NetPipe(allow, max_bytes=8192, timeout=10, loopback=None)`: fetch v2's pipe (tfs/fetch2_rt.py), so its runtime
+- `NetPipe(allow, max_bytes=8192, timeout=10, loopback=None, max_head=8192)`: fetch v2's pipe (tfs/fetch2_rt.py), so its runtime
   checks are reused, not rewritten: an explicit non-empty allowlist (the constructor refuses an empty one), the target's
   origin on it, every resolved address public (no loopback, private, link-local, multicast, reserved), the connection
-  to the checked address, a byte cap (then CUT) and a time cap. `loopback={target: port}` maps targets to 127.0.0.1
+  to the checked address, a head cap and a body cap (then CUT) and a time cap. `loopback={target: port}` maps targets to 127.0.0.1
   and lifts the address check: the tests' flag, never set by the chat or any runtime. Off by default: nothing creates
   a NetPipe unless asked.
 
@@ -81,14 +81,38 @@ matters is the capability: it is the only code that touches the disk or the netw
 There are no tokens in the transcript for an in-forward op, so **every invocation is logged**, denied ones too. One
 JSON line per op:
 
-    {"i", "pos", "tool", "op", "args", "status": "ok" | "denied", "why"?, "result", "result_sha256", "prev", "sha256"}
+    {"i", "pos", "tool", "op", "args", "args_sha256", "status", "why"?, "result", "result_sha256", "prev", "sha256"}
 
-`sha256 = SHA-256(prev + canonical JSON of the entry without it)`, `prev` the entry before's (64 zeros first): a hash
-chain, so an edited, dropped or reordered entry breaks `verify`. The result itself is logged (a token id; a response's
+**Status** says what happened, not only whether the capability was there: `ok` (the op ran; for `net.send` the
+result's own `status` is `ok`, ended by the server, or `cut`, a cap), `denied` (no capability, or outside what it
+allows: `why: no capability`, a file not in `files`, the token budget), and for the network the three ways an
+exchange does not happen: `refused` (the pipe's checks said no: a non-public address, off the allowlist, not a
+target), `timeout` (no byte before the time cap) and `error` (the network failed: DNS, a refused or reset
+connection, TLS). A non-`ok` entry has no result (`null`) and its reason in `why`; the port then reads the device's
+"nothing" (a tape `[CFAIL]`: `<|fetch_fail|>`, as token-level). The capability raises `io_ops.Failed(status, why)`;
+`fetch2_rt.Pipe`'s records carry the same `status` (and `ok` / `cut` for answers). Before this, a NetPipe op the
+pipe refused was logged `ok` with the refusal inside its result (found in the real-network run).
+
+`sha256 = SHA-256(prev + canonical JSON of the entry without sha256, args and result)`, `prev` the entry before's (64
+zeros first): a hash chain over the args' and the result's SHA-256s (`args_sha256`, `result_sha256`), which `verify`
+recomputes from the raw values when they are present. So an edited, dropped or reordered entry breaks `verify`, and so
+does a raw value that no longer matches its hash. (Logs written before `args_sha256` chained the raw values; `verify`
+still accepts them.) The result itself is logged (a token id; a response's
 bytes in hex), which makes **replay** possible: `IO(replay=log)` holds no capability, re-feeds the logged results in
 order, and refuses (`ReplayMismatch`) any op whose position, op or args differ from the log's. A replayed run does no
 I/O, needs neither the image nor the network, and gives the same tokens, the same logits and a log with the same chain
 head.
+
+**Raw logs are private.** A raw log holds whatever the servers sent, byte for byte: cookies and request ids in heads,
+and whatever a page echoes back (httpbin's bodies hold the client's public IP address), as well as what the model
+asked (paths, queries). Treat it like the token-level page cache: keep it with the run, do not publish it. To share
+or archive the audit trail, export it hash-only:
+
+    IO.export_hashes("io.jsonl", "io.hashes.jsonl")      # args and results dropped; their SHA-256s, statuses, chain kept
+    IO.verify("io.hashes.jsonl")                         # accepted, same chain head as the raw log
+
+The hash-only log proves which ops ran, at which positions, with which status, and commits to every argument and
+result (anyone holding the raw bytes can check them against it), but it cannot be replayed.
 
 ## Never during training
 
@@ -218,14 +242,21 @@ In every row:
 - **Compression without being asked.** httpbin.org/gzip sends `Content-Encoding: gzip` even though the request has no
   `Accept-Encoding`. The net frames the response right (`done`), but reads the compressed bytes as text: 68 non-ASCII
   and 41 control bytes skipped, 41 printable characters of noise given to the model. The net neither decodes nor
-  refuses `Content-Encoding`. That is a gap, matching the spec; the fix would be a head flag for
-  `Content-Encoding:` other than identity, giving `<|fetch_fail|>`.
+  refuses `Content-Encoding`. That was a gap, matching the spec. **Fixed since**: the request now asks
+  `Accept-Encoding: identity`, and a `Content-Encoding` other than identity is `<|fetch_fail|>` at the head's end
+  ([tfs_fetch2.md](tfs_fetch2.md) "Compressed responses are refused"); measure_live.py checks it on httpbin.org/gzip.
 - **The fixed User-Agent gets refused.** Wikipedia answers `User-Agent: tern` with 429 (its policy wants a descriptive
   agent), so the `/wiki/ternary` → `/wiki/Ternary` redirect was never served. Had it been, its Location has an upper
-  case letter, outside the URL characters, and the net's rule is `<|fetch_fail|>`, not a follow.
+  case letter, outside the URL characters, and the net's rule is `<|fetch_fail|>`, not a follow. **Fixed since**:
+  the User-Agent is configurable and baked into the net (`--fetch-agent`; the default `tern-fetch/0.1
+  (+https://ternary.dev)` is a placeholder: ternary.dev is not owned yet, and Wikipedia wants a working contact), and
+  upper case, `%XX` escapes and fragments are URL characters ([tfs_fetch2.md](tfs_fetch2.md) "User-Agent", "URLs").
 - **Chunked even with `Connection: close`** (Cloudflare, HN, GitHub, httpbin's stream), and **chunk boundaries that
   change between two identical requests** (httpbin's stream): the token streams differ while the text is the same.
-- **Huge heads**: GitHub's 5.7 KB of headers (cookies, CSP) leave 2.5 KB of the 8,192-byte cap for the body. Cookies
+- **Huge heads**: GitHub's 5.7 KB of headers (cookies, CSP) leave 2.5 KB of the 8,192-byte cap for the body.
+  **Fixed since**: the head has its own cap (`max_head`, 8192 by default) apart from the body's (`max_bytes`), so
+  GitHub's page now delivers 8,192 bytes of body, at a context cost of one position per byte, head included
+  ([tfs_fetch2.md](tfs_fetch2.md) "The runtime"). Cookies
   (Wikipedia 2, GitHub 3) were set and never sent back: the net's request has a fixed shape with no Cookie header.
 - **Connection: close was honoured everywhere.** Every response ended by EOF or by the byte cap; none hit the time
   cap. Two of three TLS handshakes to www.gnu.org timed out at 10 s, a real CFAIL: the net forced `<|fetch_fail|>`.
@@ -236,7 +267,9 @@ In every row:
   (like the token-level cache) is as sensitive as the responses themselves.
 - **Runtime refusals are logged as `"status": "ok"`.** A NetPipe op the pipe refused (a private address, a timeout)
   is logged with `status: ok`, the refusal in `result.error` and `term` CFAIL. Only a missing capability logs
-  `denied`. The audit trail is complete, but a reader filtering on `status` misses refusals.
+  `denied`. The audit trail is complete, but a reader filtering on `status` misses refusals. **Fixed since**: such an
+  op is logged `refused`, `timeout` or `error` ("The I/O log"), and `IO.export_hashes` writes a log without the raw
+  bytes.
 
 **Timing** (noisy: shared machine). In-forward runs at 8.7..17.6 ms per step against 7.3..15.5 for token-level,
 about 1..2 ms slower on every URL. Replay costs the same as in-forward. Per step, the port builds the tape window's

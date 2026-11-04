@@ -21,10 +21,12 @@ public addresses only, byte and time caps), and the loopback mapping exists for 
 is absent is denied: it is logged and its result is the device's "nothing" (a file reads as empty, a tape as a
 refused connection), so a net with ports but no capabilities is inert.
 
-Every invocation is logged (position, tool, op, args, status, result, the result's SHA-256, and a SHA-256 chain over
-the entries): there are no request / response tokens in the transcript to audit. `IO(replay=log)` re-feeds the
-logged results in order (each call must match the log's position, op and args, or ReplayMismatch), so a run is
-bit-reproducible offline.
+Every invocation is logged (position, tool, op, args and their SHA-256, status: ok / denied / refused / timeout / error,
+result and its SHA-256, and a SHA-256 chain over the entries): there are no request / response tokens in the
+transcript to audit. `IO(replay=log)` re-feeds the logged results in order (each call must match the log's position,
+op and args, or ReplayMismatch), so a run is bit-reproducible offline. A raw log holds what servers sent (the
+client's public IP echoed back, cookies): keep it private; `export_hashes` writes a copy without the raw args and
+results that `verify` still accepts.
 
 Never during training: `with training():` (and TFS_IO_TRAINING=1 in the environment, for subprocesses) makes every
 live capability refuse (IOGuardError) and refuses to attach one; only replay works there. The teacher-forced
@@ -56,7 +58,21 @@ class ReplayMismatch(RuntimeError):
 
 
 class Denied(Exception):
-    """A capability refused an op (outside what it allows)."""
+    """A capability refused an op (outside what it allows). Logged with status "denied"."""
+    status = "denied"
+
+
+class Failed(Denied):
+    """An op that did not happen for a reason of the outside world or the capability's own checks: logged with its
+    status (NetPipe: "refused" (the allowlist, a non-public address), "timeout", "error" (DNS, a refused or reset
+    connection, TLS)), its result None (the device's "nothing": a tape [CFAIL])."""
+
+    def __init__(self, status, why):
+        super().__init__(why)
+        self.status = status
+
+
+STATUSES = ("ok", "denied", "refused", "timeout", "error")
 
 
 # ---- the training guard -------------------------------------------------------------------------------------------
@@ -145,7 +161,7 @@ class NetPipe(Capability):
     public-address check: the tests' local server, never the chat."""
     ops = ("net.send",)
 
-    def __init__(self, allow, max_bytes=8192, timeout=10.0, loopback=None, cache=None, log=None):
+    def __init__(self, allow, max_bytes=8192, timeout=10.0, loopback=None, cache=None, log=None, max_head=8192):
         from . import fetch as F
         from . import fetch2_rt as FR2
         allow = F.parse_allow(allow)
@@ -154,15 +170,20 @@ class NetPipe(Capability):
         resolve = {t: ("127.0.0.1", int(p)) for t, p in (loopback or {}).items()}
         self.allow = allow
         self.pipe = FR2.Pipe(allow, cache=cache, log=log, max_bytes=max_bytes, timeout=timeout,
-                             allow_private=bool(loopback), resolve=resolve)
+                             allow_private=bool(loopback), resolve=resolve, max_head=max_head)
 
     def run(self, op, args):
+        """The response {body, term, status: ok | cut}; an exchange that did not happen raises Failed (refused /
+        timeout / error: the log's status says which, not "ok")."""
         scheme, target, req = args
         body, term, rec = self.pipe.send(scheme, target, bytes.fromhex(req))
-        return {"body": bytes(body).hex(), "term": int(term), "error": rec.get("error")}
+        if rec.get("status") in ("refused", "timeout", "error"):
+            raise Failed(rec["status"], rec.get("error") or rec["status"])
+        return {"body": bytes(body).hex(), "term": int(term), "status": rec.get("status", "ok")}
 
     def describe(self):
-        return {"kind": "NetPipe", "allow": self.allow, "max_bytes": self.pipe.max_bytes, "timeout": self.pipe.timeout,
+        return {"kind": "NetPipe", "allow": self.allow, "max_bytes": self.pipe.max_bytes,
+                "max_head": self.pipe.max_head, "timeout": self.pipe.timeout,
                 "loopback": bool(self.pipe.resolve)}
 
 
@@ -177,8 +198,11 @@ def sha(s):
 
 
 def entry_hash(prev, e):
-    body = {k: v for k, v in e.items() if k != "sha256"}
-    return sha(prev + canon(body))
+    """The chain hash of an entry. Since the hash-only export, it covers the args and the result through their
+    SHA-256s (args_sha256, result_sha256), not their raw values, so an entry without them still verifies. An entry of
+    an older log (no args_sha256) is hashed whole, as it was written."""
+    drop = ("sha256", "args", "result") if "args_sha256" in e else ("sha256",)
+    return sha(prev + canon({k: v for k, v in e.items() if k not in drop}))
 
 
 def read_log(path):
@@ -193,11 +217,31 @@ def verify(log):
     for i, e in enumerate(ents):
         if e.get("i") != i or e.get("prev") != prev:
             raise ValueError(f"io log: entry {i} out of the chain")
-        if e.get("result_sha256") != sha(canon(e.get("result"))):
+        new = "args_sha256" in e
+        if (not new or "result" in e) and e.get("result_sha256") != sha(canon(e.get("result"))):
             raise ValueError(f"io log: entry {i}: result hash")
+        if new and "args" in e and e["args_sha256"] != sha(canon(e["args"])):
+            raise ValueError(f"io log: entry {i}: args hash")
+        if not new and ("args" not in e or "result" not in e):
+            raise ValueError(f"io log: entry {i}: an old-format entry without its raw args / result")
         if e.get("sha256") != entry_hash(prev, e):
             raise ValueError(f"io log: entry {i}: chain hash")
         prev = e["sha256"]
+    return len(ents)
+
+
+def export_hashes(log, out):
+    """A hash-only copy of an I/O log: every entry with its args and result dropped, their SHA-256s, the statuses and
+    the chain kept. `verify` accepts it (and gives the same chain head); it cannot be replayed. A raw log holds
+    whatever the servers sent (cookies, request ids, the client's public IP echoed back) and what was asked: keep raw
+    logs private, share this. Returns the number of entries."""
+    ents = read_log(log) if isinstance(log, (str, Path)) else list(log)
+    if any("args_sha256" not in e for e in ents):
+        raise ValueError("io log: an old-format log (before args_sha256): its chain covers the raw values")
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("".join(canon({k: v for k, v in e.items() if k not in ("args", "result")}) + "\n" for e in ents))
+    verify(out)
     return len(ents)
 
 
@@ -261,9 +305,10 @@ class IO:
                 try:
                     status, result = "ok", cap.run(op, args)
                 except Denied as x:
-                    status, result, why = "denied", None, str(x)
-        e = {"i": len(self.entries), "pos": int(pos), "tool": tool, "op": op, "args": args, "status": status,
-             "result": result, "result_sha256": sha(canon(result)), "prev": self.head}
+                    status, result, why = x.status, None, str(x)
+        e = {"i": len(self.entries), "pos": int(pos), "tool": tool, "op": op, "args": args,
+             "args_sha256": sha(canon(args)), "status": status, "result": result, "result_sha256": sha(canon(result)),
+             "prev": self.head}
         if why:
             e["why"] = why
         e["sha256"] = entry_hash(self.head, e)
