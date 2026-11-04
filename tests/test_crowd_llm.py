@@ -9,6 +9,8 @@ docs/wasm.md)."""
 import gzip
 import json
 import os
+import random
+import secrets
 import shutil
 import socket
 import subprocess
@@ -351,6 +353,28 @@ def test_end_to_end_zero_momentum(tiny, tmp_path):
         assert st["history"][1]["traffic"]["upload_mean"] > 0
     finally:
         httpd.shutdown()
+
+
+def test_replay_draw_is_not_reproducible(tiny, tmp_path):
+    """Which uploads get replayed is drawn from the OS's generator: two coordinators with the same --seed draw
+    different sequences, and neither is random.Random(seed)'s (a cheater who could compute the draw would cheat only
+    on the unchecked uploads). The jobs' seeds stay a function of --seed. A new worker's first 2 results are replayed."""
+    cos = []
+    for k in range(2):
+        a = L.parse_args(["--dir", str(tmp_path / f"co{k}"), "--base", str(tiny["base"]), "--data", str(tiny["data"]),
+                          "--opts", OPTS, "--seq", str(T), "--steps", str(S), "--workers-per-round", "2",
+                          "--eval-tokens", "128", "--trainer", str(tiny["tr"]), "--tool", str(tiny["tool"]),
+                          "--seed", "1"])
+        cos.append(L.LLMCoordinator(a))
+    assert cos[0].a.probation == 2
+    draws = []
+    for co in cos:
+        assert isinstance(co.verify_rng, secrets.SystemRandom)
+        co.verify_rng.seed(1)                   # (ignored by SystemRandom)
+        draws.append([co.verify_rng.random() for _ in range(64)])
+    r = random.Random(1)
+    assert draws[0] != draws[1] and draws[0] != [r.random() for _ in range(64)]
+    assert [j["seed"] for j in cos[0].jobs] == [j["seed"] for j in cos[1].jobs]
 
 
 def test_end_to_end_lora(tiny, tmp_path):

@@ -32,7 +32,7 @@ results in the open round are dropped.
 import argparse
 import gzip
 import json
-import random
+import secrets
 import shutil
 import threading
 import time
@@ -134,7 +134,10 @@ class LLMCoordinator:
         self.trainer, self.tool = exe["hybrid_int_train"], exe["crowd_llm_tool"]
         self.lock = threading.Lock()
         self.replay_lock = threading.Lock()
-        self.rng = random.Random(a.seed)
+        # the replay draw: from the OS's generator, so which uploads get checked can't be computed from the code and
+        # --seed (a cheater who could would cheat only on the unchecked ones). --seed stays for what must be
+        # reproducible: the jobs' windows and trainer seeds (llm_jobs.mix), the LoRA init
+        self.verify_rng = secrets.SystemRandom()
         self.workers, self.history, self.events = {}, [], []
         # bytes served and received (the status page's traffic): state downloads whole / as deltas, uploads, job data
         self.traffic = dict(state_full=0, state_full_n=0, state_delta=0, state_delta_n=0, upload=0, upload_n=0,
@@ -339,7 +342,7 @@ class LLMCoordinator:
             reason = f"malformed: {str(e)[-200:]}"
         with self.lock:
             others = [(n, hh) for n, (hh, _) in j["results"].items() if n != name]
-            replay = (w["jobs"] < self.a.probation or self.rng.random() < self.a.verify or
+            replay = (w["jobs"] < self.a.probation or self.verify_rng.random() < self.a.verify or
                       any(hh != h for _, hh in others))
             if reason is None:
                 j["results"][name] = (h, path)
@@ -571,9 +574,10 @@ def parse_args(argv=None):
     ap.add_argument("--seq", type=int, default=256)
     ap.add_argument("--rounds", type=int, default=10)
     ap.add_argument("--eval-tokens", type=int, default=8192)
-    ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--verify", type=float, default=0.25)
-    ap.add_argument("--probation", type=int, default=1)
+    ap.add_argument("--seed", type=int, default=1, help="the jobs' windows and trainer seeds (not the replay draw)")
+    ap.add_argument("--verify", type=float, default=0.25, help="the probability of replaying a result past probation "
+                    "(drawn by secrets.SystemRandom: not reproducible from --seed)")
+    ap.add_argument("--probation", type=int, default=2, help="a new worker's first results are always replayed")
     ap.add_argument("--strikes", type=int, default=1)
     ap.add_argument("--duplicate", type=int, default=1)
     ap.add_argument("--job-timeout", type=float, default=1800)

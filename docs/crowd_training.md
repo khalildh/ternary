@@ -118,6 +118,12 @@ What a volunteer could do, and what catches it:
 | Sybil identities agreeing on a fake hash | agreement between workers doesn't count as verification unless `--trust-agreement` is on (for known workers only) |
 | two workers disagree on one job | the coordinator always replays, and the one that differs from the replay gets a strike |
 
+Which results past probation get replayed is drawn from the operating system's generator (`secrets.SystemRandom`),
+not from `--seed`: with a seeded generator the sequence of checked uploads follows from the code and the seed, and a
+cheater who reconstructed it would cheat only on the unchecked uploads and never be caught. `--seed` still fixes what
+must be reproducible: the jobs' data and update seeds (and in the LLM coordinator the jobs' windows, trainer seeds
+and the LoRA init).
+
 A worker who cheats on a fraction q of jobs after probation is caught within about 1/(p·q) jobs. Their
 contributions in earlier rounds are already merged; with p = 25% a single bad job has a 75% chance of landing in one
 round's merge. At K workers a round, one bad copy moves the merge by 1/K of its delta, and the merge is checked on
@@ -415,7 +421,8 @@ worker holds one file beside the state at a time, not a second copy of the state
   used `tmin` of the int128 r2, which returns an int, wrapping: a gain's r2 past 2^63 read as negative and a correct
   browser result was rejected on round 2 of a real run. It counts the negative entries now.)
 - **Replay.** The coordinator runs the job natively and compares SHA-256s: always for a worker's first `--probation`
-  results and when two results of a job differ, else with probability `--verify`. One mismatch bans the worker
+  (2) results and when two results of a job differ, else with probability `--verify` (drawn by `secrets.SystemRandom`,
+  so not predictable from the code and `--seed`: [Trust](#trust)). One mismatch bans the worker
   (`--strikes 1`) and drops its unverified results in the open round. The trainer is exact (the same bytes interpreted,
   compiled, on any thread count, in WebAssembly, on WebGPU), so there is no tolerance to hide in.
   `--replay-device gpu` replays on the coordinator's GPU: the trainer's GPU path gives the CPU's integers, and a
@@ -724,7 +731,8 @@ where they could be on this Mac.
   round: each unverified or verified result unpacked (~0.8 GB with the momentum linked from the round) and each replay
   (~1 GB), deleted after the merge. Keep every Nth round's state elsewhere for the record (the coordinator doesn't).
 - **Abuse.** What exists: names only (no accounts), a ban at the first mismatch with a replay (`--strikes 1`),
-  replays of every new worker's first `--probation` jobs and of a `--verify` share, duplicate jobs compared, jobs only
+  replays of every new worker's first `--probation` (2) jobs and of a `--verify` share drawn unpredictably
+  (`secrets.SystemRandom`), duplicate jobs compared, jobs only
   from assigned workers, an upload cap (`--max-upload`, 4 GB by default: ~100 MB is plenty with `--momentum zero`).
   What doesn't: rate limits per address (one upload costs the coordinator ~10 s of checking, a replay more), a guard
   against a worker who behaves through probation and then sends an unverified bad result (the merge would take it
