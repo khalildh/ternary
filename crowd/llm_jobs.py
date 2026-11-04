@@ -168,9 +168,10 @@ def merge_norms(out):
     return []
 
 
-def check(tool, names, round_state, result, steps, nfile):
+def check(tool, names, round_state, result, steps, nfile, ref=None):
+    """crowd_llm_tool check; ref: a verified result of the round (its rule step counts are every result's)."""
     Path(nfile).write_text("".join(n + "\n" for n in names))
-    return run([tool, "check", nfile, round_state, result, steps]).strip()
+    return run([tool, "check", nfile, round_state, result, steps] + ([ref] if ref else [])).strip()
 
 
 def mix(a, b, c):

@@ -25,13 +25,17 @@ Protocol (all bodies are bundles, crowd/llm_jobs.py bundle(): `NAME SIZE\\n` + b
 
 The result's identity is the SHA-256 of its full bundle (reconstructed from the delta). Replay: the coordinator runs
 the job natively and compares hashes (a worker's first --probation results, a share --verify of the rest, any two
-results of one job that differ). A mismatch is a strike; at --strikes the worker is banned and its unverified
-results in the open round are dropped.
+results of one job that differ, each round's first result). A mismatch is a strike; at --strikes the worker is banned,
+its unverified results in the open round are dropped, and (--rollback) the kept rounds merged from them are rebuilt
+without them. Per-address limits (--rate-jobs, --rate-uploads, --new-names) and a new-name hook (--name-check; the job
+request's token=) price a name; --clip caps each result's change. The state is in DIR/coord.json, written after every
+change: a restart on the same --dir resumes the round (docs/crowd_training.md "Containing cheaters", "Restarts").
 """
 
 import argparse
 import gzip
 import json
+import os
 import secrets
 import shutil
 import threading
@@ -123,6 +127,41 @@ def apply_delta(data, old_dir, out_dir):
 
 # ------------------------------------------------------------------ the coordinator
 
+class RateLimit:
+    """Per-address token buckets: at most `n` events per `per` seconds per key (0: no limit)."""
+
+    def __init__(self, n, per):
+        self.n, self.per, self.b = n, per, {}
+
+    def take(self, key, now=None):
+        if self.n <= 0:
+            return True
+        now = time.time() if now is None else now
+        tokens, t = self.b.get(key, (self.n, now))
+        tokens = min(self.n, tokens + (now - t) * self.n / self.per)
+        if tokens < 1:
+            self.b[key] = (tokens, now)
+            return False
+        self.b[key] = (tokens - 1, now)
+        if len(self.b) > 100000:            # (forget the oldest keys: a bounded table)
+            for k in sorted(self.b, key=lambda k: self.b[k][1])[:50000]:
+                del self.b[k]
+        return True
+
+
+def load_hook(spec):
+    """--name-check MODULE:FUNC: the callable a new name's first job request goes through (crowd/name_check.py)."""
+    import importlib
+    mod, _, fn = spec.partition(":")
+    return getattr(importlib.import_module(mod), fn or "check")
+
+
+STATE_FILE = "coord.json"
+# the settings a run's state depends on: a restart with other values starts over only with --fresh
+RUN_KEYS = ["base", "data", "mode", "lora", "lora_sites", "lr_lora", "opts", "workers_per_round", "steps", "seq",
+            "seed", "momentum", "outer", "outer_lr", "outer_momentum", "clip"]
+
+
 class LLMCoordinator:
     def __init__(self, a):
         self.a = a
@@ -132,22 +171,38 @@ class LLMCoordinator:
         (self.dir / "results").mkdir(parents=True, exist_ok=True)
         exe = J.build_native() if not a.trainer else {"hybrid_int_train": Path(a.trainer), "crowd_llm_tool": Path(a.tool)}
         self.trainer, self.tool = exe["hybrid_int_train"], exe["crowd_llm_tool"]
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.replay_lock = threading.Lock()
         # the replay draw: from the OS's generator, so which uploads get checked can't be computed from the code and
         # --seed (a cheater who could would cheat only on the unchecked ones). --seed stays for what must be
         # reproducible: the jobs' windows and trainer seeds (llm_jobs.mix), the LoRA init
         self.verify_rng = secrets.SystemRandom()
-        self.workers, self.history, self.events = {}, [], []
+        # abuse limits per address: job requests, uploads, new names; the new-name hook (default: allow all)
+        self.limits = dict(job=RateLimit(a.rate_jobs, 60), upload=RateLimit(a.rate_uploads, 3600),
+                           name=RateLimit(a.new_names, 3600))
+        self.name_check = load_hook(a.name_check)
+        self.skip = [".m.npy"] if a.momentum == "zero" else []   # (what a result's upload leaves out)
+        self.merging, self.base = False, self.dir / "base"
+        if (self.dir / STATE_FILE).exists():
+            self.load()
+        else:
+            self.start()
+
+    # ---------------------------------------------------------------- starting, saving, resuming
+
+    def start(self):
+        a = self.a
+        self.workers, self.history, self.events, self.replays = {}, [], [], []
         # bytes served and received (the status page's traffic): state downloads whole / as deltas, uploads, job data
         self.traffic = dict(state_full=0, state_full_n=0, state_delta=0, state_delta_n=0, upload=0, upload_n=0,
                             data=0, data_n=0, base=0, base_n=0)
-        self.skip = [".m.npy"] if a.momentum == "zero" else []   # (what a result's upload leaves out)
-        self.round, self.merging, self.done = 0, False, False
+        self.round, self.done, self.gen, self.uploads = 0, False, 0, 0
+        self.rule_ref = None     # a verified result of the open round (every result's rule step counts are its)
+        self.merged = {}         # round r -> the results its state was merged from: [{job, name, verified, path}]
         self.t_start = time.time()
         # the checkpoint, self-contained, as copies (nothing here can write into the original); round 0's state links
         # to these copies
-        self.base = J.complete_state(a.base, self.dir / "base", copy=True)
+        J.complete_state(a.base, self.base, copy=True)
         if a.mode == "full":
             self.names = J.state_files(a.base)                          # what a result holds: the step dir's files
             if a.momentum == "zero":    # (no momentum in any round: the base merged alone, its momentum zeroed)
@@ -158,18 +213,86 @@ class LLMCoordinator:
             else:
                 J.complete_state(self.base, self.state(0))
         else:
-            self.names = None
             J.run([self.trainer, "lora_init", self.base, self.state(0), f"lora={a.lora}", f"lora_sites={a.lora_sites}",
                    f"seed={a.seed}"])
             self.names = sorted(p.name for p in self.state(0).iterdir())
-            self.base_names = [n for n in sorted(p.name for p in self.base.iterdir()) if self.base_file(n)]
-            self.base_gz = gzip.compress(J.bundle(self.base, self.base_names), 1)
-            self.base_sha = J.sha256_bytes(J.bundle(self.base, self.base_names))
+        self.lora_base()
         self.state_names = sorted(p.name for p in self.state(0).iterdir() if p.is_file())   # (what a worker downloads)
         self.published = {}
         self.publish(0)
         self.evaluate(0, [])
-        self.new_round()
+        with self.lock:
+            self.new_round()
+            self.save()
+
+    def lora_base(self):
+        if self.a.mode == "lora":
+            self.base_names = [n for n in sorted(p.name for p in self.base.iterdir()) if self.base_file(n)]
+            self.base_gz = gzip.compress(J.bundle(self.base, self.base_names), 1)
+            self.base_sha = J.sha256_bytes(J.bundle(self.base, self.base_names))
+
+    def settings(self):
+        return {k: str(getattr(self.a, k)) for k in RUN_KEYS}
+
+    def save(self):
+        """The coordinator's state (rounds, jobs, assignments, results by manifest hash, workers and bans, history,
+        traffic) written atomically to DIR/coord.json: a restart resumes from it (load). Called with the lock held,
+        after every change."""
+        jobs = [{**j, "accepted": str(j["accepted"]) if j["accepted"] else None,
+                 "results": {n: [h, str(p)] for n, (h, p) in j["results"].items()}} for j in self.jobs]
+        d = dict(version=1, settings=self.settings(), round=self.round, done=self.done, gen=self.gen,
+                 uploads=self.uploads, rule_ref=self.rule_ref, names=self.names, state_names=self.state_names, jobs=jobs,
+                 workers=self.workers, history=self.history, published={str(k): v for k, v in self.published.items()},
+                 merged={str(k): v for k, v in self.merged.items()}, traffic=self.traffic, replays=self.replays[-200:],
+                 events=self.events[-200:], elapsed=time.time() - self.t_start, round_start=self.round_start)
+        tmp = self.dir / f".{STATE_FILE}.tmp"
+        with open(tmp, "w") as f:
+            json.dump(d, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.dir / STATE_FILE)
+
+    def load(self):
+        """Resume from DIR/coord.json: the current round's state checked against its published manifest hash, every
+        recorded result against its own; a round whose jobs were all in (a merge cut short) is merged again (the merge
+        is exact: the same state)."""
+        d = json.loads((self.dir / STATE_FILE).read_text())
+        if d["settings"] != self.settings():
+            diff = {k: (d["settings"].get(k), v) for k, v in self.settings().items() if d["settings"].get(k) != v}
+            raise SystemExit(f"{self.dir}: a run with other settings {diff}: start over with --fresh, or another --dir")
+        self.round, self.done, self.gen, self.uploads = d["round"], d["done"], d["gen"], d["uploads"]
+        self.rule_ref = d["rule_ref"] if d["rule_ref"] and Path(d["rule_ref"]).exists() else None
+        self.names, self.state_names = d["names"], d["state_names"]
+        self.workers, self.history, self.traffic = d["workers"], d["history"], d["traffic"]
+        self.published = {int(k): v for k, v in d["published"].items()}
+        self.merged = {int(k): v for k, v in d["merged"].items()}
+        self.replays, self.events = d["replays"], d["events"]
+        self.t_start, self.round_start = time.time() - d["elapsed"], d["round_start"]
+        self.lora_base()
+        st = self.state(self.round)
+        if not st.exists() or J.manifest_sha(st, self.state_names) != self.published[self.round]["sha256"]:
+            raise SystemExit(f"{st}: missing or not the state published for round {self.round}: start over with --fresh")
+        self.jobs = []
+        for j in d["jobs"]:
+            j["results"] = {n: (h, Path(p)) for n, (h, p) in j["results"].items()}
+            for n, (h, p) in list(j["results"].items()):        # (a result must still be there, with its hash)
+                if not p.exists() or J.manifest_sha(p, self.names) != h:
+                    del j["results"][n]
+            if j["accepted"] and j["accepted_by"] not in j["results"]:
+                j["accepted"] = j["accepted_by"] = None
+                j["verified"] = False
+            elif j["accepted"]:
+                j["accepted"] = Path(j["accepted"])
+            self.jobs.append(j)
+        self.log(f"resumed round {self.round} from {self.dir / STATE_FILE}: "
+                 f"{sum(j['accepted'] is not None for j in self.jobs)} of {len(self.jobs)} jobs in")
+        with self.lock:
+            self.save()
+            if not self.done and self.jobs and all(j["accepted"] is not None for j in self.jobs):
+                self.merging = True
+                threading.Thread(target=self.merge, daemon=True).start()
+
+    # ---------------------------------------------------------------- rounds
 
     def base_file(self, n):
         """(lora) the base's files a job reads: no momentum or rule state (from= without from_opt: fresh, frozen)."""
@@ -188,11 +311,11 @@ class LLMCoordinator:
         """Round r's state as a gzip'd bundle (and as a delta from round r - 1's), and its SHA-256 (its manifest's)."""
         b = J.bundle(self.state(r), self.state_names)
         d = dict(sha256=J.manifest_sha(self.state(r), self.state_names), bytes=len(b))
-        (self.dir / f"round_{r}.bundle.gz").write_bytes(gzip.compress(b, 1))
+        J.write_new(self.dir / f"round_{r}.bundle.gz", gzip.compress(b, 1))
         d["gz_bytes"] = (self.dir / f"round_{r}.bundle.gz").stat().st_size
         if r > 0:
             db = delta_bundle(self.state(r), self.state(r - 1), self.state_names)
-            (self.dir / f"round_{r}.from_{r - 1}.gz").write_bytes(gzip.compress(db, 1))
+            J.write_new(self.dir / f"round_{r}.from_{r - 1}.gz", gzip.compress(db, 1))
             d["delta_gz_bytes"] = (self.dir / f"round_{r}.from_{r - 1}.gz").stat().st_size
         self.published[r] = d
         for old in range(0, r - self.a.keep + 1):        # keep the last --keep rounds' states (replays, deltas)
@@ -202,8 +325,12 @@ class LLMCoordinator:
                     f.unlink()
             if (self.dir / "outer" / f"round_{old}").exists():
                 shutil.rmtree(self.dir / "outer" / f"round_{old}")
+            # (the results round old + 1 was merged from: only a rollback reads them, and it needs round old's state)
+            for e in self.merged.get(old + 1, []) if old > 0 else []:
+                if Path(e["path"]).exists():
+                    shutil.rmtree(e["path"])
 
-    def evaluate(self, r, contributors):
+    def evaluate(self, r, contributors, note=None):
         a = self.a
         if a.mode == "full":
             v = J.evaluate(self.trainer, self.state(r), a.data, a.eval_tokens, a.seq, threads=a.threads,
@@ -211,11 +338,15 @@ class LLMCoordinator:
         else:
             v = J.evaluate(self.trainer, self.base, a.data, a.eval_tokens, a.seq, lora_from=self.state(r),
                            threads=a.threads, device=a.eval_device)
-        self.history.append(dict(round=r, val=v, time=round(time.time() - self.t_start, 1), contributors=contributors,
-                                 sha256=self.published[r]["sha256"]))
-        self.log(f"round {r}: val {v:.6f}")
-        with open(self.dir / "val.txt", "a") as f:
-            f.write(f"{r} {v} {self.published[r]['sha256']}\n")
+        h = dict(round=r, val=v, time=round(time.time() - self.t_start, 1), contributors=contributors,
+                 sha256=self.published[r]["sha256"])
+        if note:
+            h["note"] = note
+        with self.lock:
+            self.history = [x for x in self.history if x["round"] != r] + [h]
+            J.write_new(self.dir / "val.txt", "".join(f"{x['round']} {x['val']} {x['sha256']}\n"
+                                                      for x in self.history).encode())
+        self.log(f"round {r}: val {v:.6f}" + (f" ({note})" if note else ""))
 
     def job_args(self):
         """The job's trainer command line with placeholders (the worker's and the replay's)."""
@@ -228,10 +359,12 @@ class LLMCoordinator:
         return ["train", "{run}"] + args
 
     def new_round(self):
+        """The round's jobs (lock held). After a rollback (gen > 0) the jobs' ids carry the generation, so an upload
+        for a job of the discarded rounds can't pass for one of the new jobs; their windows and seeds are the same."""
         r, a = self.round, self.a
         self.jobs = []
         for k in range(a.workers_per_round):
-            jid = f"{r}-{k}"
+            jid = f"{r}-{k}" + (f"g{self.gen}" if self.gen else "")
             jd = self.dir / "jobs" / jid
             jd.parent.mkdir(parents=True, exist_ok=True)
             J.run([self.tool, "jobdata", f"{a.data}/train.bin", jd, a.steps, a.seq, J.mix(a.seed, r, k),
@@ -242,6 +375,7 @@ class LLMCoordinator:
             self.jobs.append(dict(id=jid, k=k, round=r, seed=J.mix(a.seed + 7, r, k), data_sha=J.sha256_bytes(data),
                                   assigned={}, results={}, accepted=None, accepted_by=None, verified=False))
         self.round_start = time.time()
+        self.rule_ref = None
 
     def job_text(self, j):
         r, a = self.round, self.a
@@ -259,8 +393,19 @@ class LLMCoordinator:
                                                   seconds=0.0, last=0.0, device="", adapter="", job_s=0.0, tok_s=0,
                                                   up_bytes=0))
 
-    def next_job(self, name, device="", adapter=""):
+    def allow(self, kind, addr):
+        """A job request / an upload from address addr within --rate-jobs / --rate-uploads."""
         with self.lock:
+            return self.limits[kind].take(addr)
+
+    def next_job(self, name, device="", adapter="", addr="", token=""):
+        with self.lock:
+            if name not in self.workers:       # a new name: the address's limit, then the hook (--name-check)
+                if not self.limits["name"].take(addr):
+                    return "done 1\nreason too many new names from this address: try again later\n"
+                why = self.name_check(name, addr, token)
+                if why:
+                    return f"done 1\nreason {why}\n"
             w = self.worker(name)
             w["last"] = time.time()
             if device:
@@ -281,6 +426,7 @@ class LLMCoordinator:
             if pick is None:
                 return "wait 2000\n"
             pick["assigned"][name] = now
+            self.save()
             return self.job_text(pick)
 
     def replay(self, j):
@@ -290,7 +436,7 @@ class LLMCoordinator:
         done = ref / "step_done"
         with self.replay_lock:
             if not done.exists():
-                sub = {"{run}": str(ref), "{state}": str(self.state(self.round)),
+                sub = {"{run}": str(ref), "{state}": str(self.state(j["round"])),
                        "{data}": str(self.dir / "jobs" / j["id"]), "{base}": str(self.base), "{seed}": str(j["seed"])}
                 args = []
                 for x in self.job_args():
@@ -301,9 +447,123 @@ class LLMCoordinator:
                     shutil.rmtree(ref)
                 t0 = time.time()
                 J.run([self.trainer] + args, threads=self.a.threads, device=self.a.replay_device)
-                self.replays = getattr(self, "replays", []) + [round(time.time() - t0, 1)]
+                self.replays.append(round(time.time() - t0, 1))
                 done.write_text("")
         return ref / f"step_{self.a.steps:05d}"
+
+    def strike(self, name, jid, reason):
+        """A rejected result (lock held): a strike, and at --strikes a ban: its unverified results in the open round
+        dropped, and (--rollback) the published rounds merged from its unverified results rebuilt without them."""
+        w = self.worker(name)
+        w["rejected"] += 1
+        w["strikes"] += 1
+        self.log(f"{name}: job {jid} rejected ({reason})")
+        if w["strikes"] >= self.a.strikes and not w["banned"]:
+            w["banned"] = True
+            self.log(f"{name}: banned")
+            for jj in self.jobs:
+                if jj["accepted_by"] == name and not jj["verified"]:
+                    jj["accepted"] = jj["accepted_by"] = None
+                    jj["verified"] = False
+                jj["results"].pop(name, None)
+            self.maybe_rollback()
+
+    def tainted(self):
+        """The published rounds merged from an unverified result of a banned name, that can be rebuilt (the round
+        before is still on disk, and so are the other results it was merged from): [(round, its kept results)]."""
+        banned = {n for n, w in self.workers.items() if w["banned"]}
+        out = []
+        for r in sorted(self.merged):
+            es = self.merged[r]
+            bad = [e for e in es if e["name"] in banned and not e["verified"]]
+            if not bad or r > self.round:
+                continue
+            kept = [e for e in es if e not in bad]
+            if self.state(r - 1).exists() and all(Path(e["path"]).exists() for e in kept):
+                out.append((r, kept))
+            elif not any(e.get("lost") for e in bad):
+                for e in bad:
+                    e["lost"] = True
+                self.log(f"round {r}: merged from {len(bad)} unverified result(s) of a banned name, beyond --keep: "
+                         "it can't be rebuilt here (docs/crowd_training.md \"Containing cheaters\")")
+        return out
+
+    def maybe_rollback(self):
+        if self.a.rollback and not self.merging:
+            t = self.tainted()
+            if t:
+                self.merging = True
+                threading.Thread(target=self.rollback, args=t[0], daemon=True).start()
+
+    def rollback(self, r0, kept):
+        """Rebuild round r0's state from round r0 - 1's and the results it was merged from, less a banned name's
+        unverified ones (the merge is exact: the same state as if they had never come). The rounds after r0 trained
+        from the bad state: they are discarded, and round r0's jobs handed out again (ids of a new generation)."""
+        try:
+            with self.lock:
+                old_round = self.round
+                self.log(f"rollback: round {r0} rebuilt from round {r0 - 1} with {len(kept)} result(s), "
+                         f"rounds {r0 + 1}..{old_round} discarded")
+            tmp = self.dir / f".rebuild_{r0}"
+            if tmp.exists():
+                shutil.rmtree(tmp)
+            if kept:
+                outer = self.outer(r0 - 1)
+                if outer:
+                    outer["om_out"] = self.dir / "outer" / f".rebuild_{r0}"
+                out = J.merge(self.tool, tmp, self.names, self.state(r0 - 1), [e["path"] for e in kept],
+                              momentum="zero" if self.skip else "mean", outer=outer, clip=self.a.clip)
+                self.log(out.strip())
+                for f in self.state_names:
+                    if not (tmp / f).exists() and (self.state(r0 - 1) / f).exists():
+                        J.link_or_copy(self.state(r0 - 1) / f, tmp / f)
+            else:                                   # (nothing kept: round r0 is round r0 - 1's state)
+                J.complete_state(self.state(r0 - 1), tmp)
+                outer = self.outer(r0 - 1)
+                if outer:
+                    om = self.dir / "outer" / f".rebuild_{r0}"
+                    if om.exists():
+                        shutil.rmtree(om)
+                    shutil.copytree(outer["om_in"], om) if outer.get("om_in") else om.mkdir(parents=True)
+            with self.lock:
+                for r in range(r0, old_round + 1):  # the discarded rounds' states, files, results
+                    if self.state(r).exists():
+                        shutil.rmtree(self.state(r))
+                    for f in self.dir.glob(f"round_{r}.*"):
+                        f.unlink()
+                    if (self.dir / "outer" / f"round_{r}").exists():
+                        shutil.rmtree(self.dir / "outer" / f"round_{r}")
+                    if r > r0:
+                        for e in self.merged.pop(r, []):
+                            if Path(e["path"]).exists():
+                                shutil.rmtree(e["path"])
+                    self.published.pop(r, None)
+                for e in self.merged.get(r0, []):
+                    if e not in kept and Path(e["path"]).exists():
+                        shutil.rmtree(e["path"])
+                for p in (self.dir / "results").iterdir():          # (the open round's uploads and replays)
+                    if any(p.name.startswith(f"{r}-") for r in range(r0, old_round + 1)) and \
+                            str(p) not in {e["path"] for e in kept}:
+                        shutil.rmtree(p) if p.is_dir() else p.unlink()
+                os.replace(tmp, self.state(r0))
+                if (self.dir / "outer" / f".rebuild_{r0}").exists():
+                    os.replace(self.dir / "outer" / f".rebuild_{r0}", self.dir / "outer" / f"round_{r0}")
+                self.merged[r0] = kept
+                self.history = [h for h in self.history if h["round"] < r0]
+                self.jobs = []
+            self.publish(r0)
+            self.evaluate(r0, sorted({e["name"] for e in kept}), note="rebuilt without a banned name's results")
+            with self.lock:
+                self.gen += 1
+                self.round, self.done = r0, False
+                self.new_round()
+                self.merging = False
+                self.save()
+                self.maybe_rollback()
+        except Exception as e:   # noqa: BLE001 (keep serving; a later ban retries)
+            self.log(f"rollback of round {r0} failed: {e}")
+            with self.lock:
+                self.merging = False
 
     def submit(self, name, jid, body, ms=0, tok_s=0):
         with self.lock:
@@ -318,9 +578,10 @@ class LLMCoordinator:
             if name in j["results"]:
                 return "rejected: already submitted"
             t_assigned = j["assigned"][name]
-            self.uploads = getattr(self, "uploads", 0) + 1
+            self.uploads += 1
             path = self.dir / "results" / f"{jid}_{self.uploads}"
             round_dir = self.state(self.round)
+            gen, ref = self.gen, self.rule_ref
         reason, h, t_in = None, None, time.time()
         try:
             names, man = apply_delta(gzip.decompress(body), round_dir, path)
@@ -339,13 +600,16 @@ class LLMCoordinator:
             for n in missing:           # (left out: the round's, which the merge doesn't use: --momentum zero)
                 J.link_or_copy(round_dir / n, path / n)
             h = J.sha256_bytes(man.encode())
-            J.check(self.tool, self.names, round_dir, path, self.a.steps, path.with_suffix(".names.txt"))
+            J.check(self.tool, self.names, round_dir, path, self.a.steps, path.with_suffix(".names.txt"), ref)
         except Exception as e:      # noqa: BLE001 (any malformed upload)
             reason = f"malformed: {str(e)[-200:]}"
         with self.lock:
+            if self.gen != gen or j not in self.jobs:       # (a rollback came in between)
+                return "rejected: stale job (the round has moved on)"
             others = [(n, hh) for n, (hh, _) in j["results"].items() if n != name]
+            # (and the round's first result: it becomes the round's reference for the rule's step counts)
             replay = (w["jobs"] < self.a.probation or self.verify_rng.random() < self.a.verify or
-                      any(hh != h for _, hh in others))
+                      any(hh != h for _, hh in others) or ref is None)
             if reason is None:
                 j["results"][name] = (h, path)
         verified, t_ck = False, time.time() - t_in
@@ -356,35 +620,26 @@ class LLMCoordinator:
             else:
                 verified = True
         with self.lock:
+            if self.gen != gen or j not in self.jobs:
+                return "rejected: stale job (the round has moved on)"
             if reason is not None:
                 j["results"].pop(name, None)
-                w["rejected"] += 1
-                w["strikes"] += 1
-                self.log(f"{name}: job {jid} rejected ({reason})")
-                if w["strikes"] >= self.a.strikes:
-                    w["banned"] = True
-                    self.log(f"{name}: banned")
-                    for jj in self.jobs:
-                        if jj["accepted_by"] == name and not jj["verified"]:
-                            jj["accepted"] = jj["accepted_by"] = None
+                self.strike(name, jid, reason)
+                self.save()
                 return f"rejected: {reason}"
             if verified:
                 for n2, (h2, _) in list(j["results"].items()):
                     if h2 != h:
                         del j["results"][n2]
-                        w2 = self.worker(n2)
-                        w2["rejected"] += 1
-                        w2["strikes"] += 1
-                        self.log(f"{n2}: job {jid} rejected (differs from a verified result)")
-                        if w2["strikes"] >= self.a.strikes:
-                            w2["banned"] = True
-                            self.log(f"{n2}: banned")
+                        self.strike(n2, jid, "differs from a verified result")
             w["jobs"] += 1
             w["seconds"] += time.time() - t_assigned
             w["job_s"], w["tok_s"], w["up_bytes"] = round(ms / 1000, 1), int(tok_s), len(body)
             j["up_bytes"] = len(body)
             if verified:
                 w["verified"] += 1
+                if self.rule_ref is None:
+                    self.rule_ref = str(path)
             if j["accepted"] is None or (verified and not j["verified"]):
                 j["accepted"], j["accepted_by"], j["verified"] = path, name, verified
             self.log(f"{name}: job {jid} accepted{' (verified)' if verified else ''} sha256 {h[:12]} "
@@ -394,50 +649,8 @@ class LLMCoordinator:
             if ready and not self.merging:
                 self.merging = True
                 threading.Thread(target=self.merge, daemon=True).start()
+            self.save()
             return "accepted" + (" (verified)" if verified else "")
-
-    def merge(self):
-        r = self.round
-        acc = [j for j in self.jobs if j["accepted"] is not None]
-        try:
-            nxt, t0 = self.state(r + 1), time.time()
-            if nxt.exists():
-                shutil.rmtree(nxt)
-            out = J.merge(self.tool, nxt, self.names, self.state(r), [j["accepted"] for j in acc],
-                          momentum="zero" if self.skip else "mean", outer=self.outer(r))
-            self.log(out.strip())
-            if self.a.mode == "full":
-                for f in self.state_names:      # (the run's files beside the step dir's)
-                    if not (nxt / f).exists() and (self.state(r) / f).exists():
-                        J.link_or_copy(self.state(r) / f, nxt / f)
-            t1 = time.time()
-            self.publish(r + 1)
-            pb = self.published[r + 1]
-            self.log(f"round {r + 1} published in {time.time() - t1:.1f} s (the merge {t1 - t0:.1f} s): "
-                     f"{pb['gz_bytes'] / 1e6:.1f} MB whole, {pb.get('delta_gz_bytes', 0) / 1e6:.1f} MB as a delta")
-            with self.lock:
-                self.round = r + 1
-            ups = [j.get("up_bytes", 0) for j in acc]
-            traffic = dict(upload_mean=int(sum(ups) / max(1, len(ups))),
-                           delta_down=self.published[r + 1].get("delta_gz_bytes", 0),
-                           full_down=self.published[r + 1]["gz_bytes"], seconds=round(time.time() - self.round_start, 1))
-            self.evaluate(r + 1, sorted({j["accepted_by"] for j in acc}))
-            self.history[-1]["traffic"] = traffic
-            for p in (self.dir / "results").iterdir():
-                if p.name.startswith(f"{r}-"):
-                    shutil.rmtree(p) if p.is_dir() else p.unlink()
-        except Exception as e:   # noqa: BLE001 (keep serving; the round is retried)
-            self.log(f"merge of round {r} failed: {e}")
-            with self.lock:
-                self.merging = False
-            return
-        with self.lock:
-            if self.round >= self.a.rounds:
-                self.done = True
-                self.log("training finished")
-            else:
-                self.new_round()
-            self.merging = False
 
     def outer(self, r):
         """(--outer nesterov) the merge's outer step from round r to r + 1: the outer momentum after round r (none
@@ -448,6 +661,55 @@ class LLMCoordinator:
         return dict(lr=self.a.outer_lr, beta=self.a.outer_momentum,
                     om_in=om / f"round_{r}" if (om / f"round_{r}").exists() else None, om_out=om / f"round_{r + 1}")
 
+    def merge(self):
+        r = self.round
+        acc = [j for j in self.jobs if j["accepted"] is not None]
+        try:
+            nxt, t0 = self.state(r + 1), time.time()
+            if nxt.exists():
+                shutil.rmtree(nxt)
+            out = J.merge(self.tool, nxt, self.names, self.state(r), [j["accepted"] for j in acc],
+                          momentum="zero" if self.skip else "mean", outer=self.outer(r), clip=self.a.clip)
+            self.log(out.strip())
+            if self.a.mode == "full":
+                for f in self.state_names:      # (the run's files beside the step dir's)
+                    if not (nxt / f).exists() and (self.state(r) / f).exists():
+                        J.link_or_copy(self.state(r) / f, nxt / f)
+            t1 = time.time()
+            with self.lock:
+                self.merged[r + 1] = [dict(job=j["id"], name=j["accepted_by"], verified=j["verified"],
+                                           path=str(j["accepted"])) for j in acc]
+            self.publish(r + 1)
+            pb = self.published[r + 1]
+            self.log(f"round {r + 1} published in {time.time() - t1:.1f} s (the merge {t1 - t0:.1f} s): "
+                     f"{pb['gz_bytes'] / 1e6:.1f} MB whole, {pb.get('delta_gz_bytes', 0) / 1e6:.1f} MB as a delta")
+            ups = [j.get("up_bytes", 0) for j in acc]
+            traffic = dict(upload_mean=int(sum(ups) / max(1, len(ups))),
+                           delta_down=self.published[r + 1].get("delta_gz_bytes", 0),
+                           full_down=self.published[r + 1]["gz_bytes"], seconds=round(time.time() - self.round_start, 1))
+            self.evaluate(r + 1, sorted({j["accepted_by"] for j in acc}))
+            with self.lock:
+                self.history[-1]["traffic"] = traffic
+                kept = {str(j["accepted"]) for j in acc} if self.a.rollback else set()
+                for p in (self.dir / "results").iterdir():       # (kept: the merged results, for a rollback)
+                    if p.name.startswith(f"{r}-") and str(p) not in kept:
+                        shutil.rmtree(p) if p.is_dir() else p.unlink()
+        except Exception as e:   # noqa: BLE001 (keep serving; the round is retried)
+            self.log(f"merge of round {r} failed: {e}")
+            with self.lock:
+                self.merging = False
+            return
+        with self.lock:
+            self.round = r + 1
+            if self.round >= self.a.rounds:
+                self.done = True
+                self.log("training finished")
+            else:
+                self.new_round()
+            self.merging = False
+            self.save()
+            self.maybe_rollback()
+
     def count(self, kind, n):
         with self.lock:
             self.traffic[kind] += n
@@ -457,15 +719,17 @@ class LLMCoordinator:
         with self.lock:
             a = self.a
             return dict(
-                round=self.round, rounds=a.rounds, done=self.done, merging=self.merging, mode=a.mode,
+                round=self.round, rounds=a.rounds, done=self.done, merging=self.merging, mode=a.mode, gen=self.gen,
                 settings=dict(workers_per_round=a.workers_per_round, steps=a.steps, seq=a.seq, opts=a.opts,
-                              verify=a.verify, base=str(a.base), lora=a.lora if a.mode == "lora" else 0),
+                              verify=a.verify, probation=a.probation, base=str(a.base),
+                              lora=a.lora if a.mode == "lora" else 0, clip=str(a.clip), rollback=a.rollback,
+                              rate_jobs=a.rate_jobs, rate_uploads=a.rate_uploads, new_names=a.new_names),
                 jobs=[dict(id=j["id"], assigned=sorted(j["assigned"]), results=len(j["results"]),
                            accepted_by=j["accepted_by"], verified=j["verified"]) for j in self.jobs],
                 workers={n: {k: (round(v, 1) if isinstance(v, float) else v) for k, v in w.items()}
                          for n, w in self.workers.items()},
                 history=self.history, events=self.events[-40:], published=self.published.get(self.round),
-                traffic=self.traffic, replays=getattr(self, "replays", [])[-20:], momentum=a.momentum,
+                traffic=self.traffic, replays=self.replays[-20:], momentum=a.momentum,
                 outer=None if a.outer == "none" else dict(kind=a.outer, lr=str(a.outer_lr), beta=str(a.outer_momentum)),
             )
 
@@ -497,6 +761,15 @@ def make_handler(co):
             n = q.get("worker", [""])[0]
             return n if 0 < len(n) <= 40 and all(c.isalnum() or c in "-_." for c in n) else None
 
+        def addr(self):
+            """The client's address: the socket's, or behind a proxy (--trust-proxy) the one it forwards."""
+            if co.a.trust_proxy:
+                for h in ("CF-Connecting-IP", "X-Forwarded-For"):
+                    v = self.headers.get(h, "")
+                    if v:
+                        return v.split(",")[0].strip()[:64]
+            return self.client_address[0]
+
         def do_GET(self):
             u = urlparse(self.path)
             q = parse_qs(u.query)
@@ -520,7 +793,11 @@ def make_handler(co):
                 n = self.name(q)
                 if n is None:
                     return self.send(400, "worker: 1-40 letters, digits, - _ .\n")
-                return self.send(200, co.next_job(n, q.get("device", [""])[0], q.get("adapter", [""])[0]))
+                ad = self.addr()
+                if not co.allow("job", ad):         # (a polite wait: a worker over the limit polls too often)
+                    return self.send(200, "wait 10000\n")
+                return self.send(200, co.next_job(n, q.get("device", [""])[0], q.get("adapter", [""])[0], ad,
+                                                  q.get("token", [""])[0][:2048]))
             if u.path == "/llm/base" and co.a.mode == "lora":
                 co.count("base", len(co.base_gz))
                 return self.send(200, co.base_gz, bin_t)
@@ -555,6 +832,8 @@ def make_handler(co):
             size = int(self.headers.get("Content-Length", "0"))
             if size <= 0 or size > co.a.max_upload:
                 return self.send(413, "rejected: size\n")
+            if not co.allow("upload", self.addr()):     # (before reading it: an upload costs ~10 s of checking)
+                return self.send(429, "rejected: too many uploads from this address (--rate-uploads)\n")
             body = bytearray()
             while len(body) < size:
                 chunk = self.rfile.read(min(1 << 24, size - len(body)))
@@ -573,7 +852,8 @@ def parse_args(argv=None):
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--dir", default=str(ROOT / "runs" / "crowd_llm"))
-    ap.add_argument("--fresh", action="store_true", help="start over: remove --dir first")
+    ap.add_argument("--fresh", action="store_true", help="start over: remove --dir first (without it a coordinator "
+                    "resumes the run in --dir from its coord.json, when there is one)")
     ap.add_argument("--base", default=str(ROOT / "runs/next6-l8/step_03973"))
     ap.add_argument("--data", default=str(ROOT / "data/next-pile2c"))
     ap.add_argument("--mode", default="full", choices=["full", "lora"])
@@ -608,6 +888,20 @@ def parse_args(argv=None):
                     "masters' averaged change, exact in integers (docs/crowd_training.md \"The outer optimizer\")")
     ap.add_argument("--outer-lr", default="0.7", help="(--outer nesterov) the outer lr, as a fraction (0.7 or 7/10)")
     ap.add_argument("--outer-momentum", default="0.9", help="(--outer nesterov) the outer momentum beta, in [0, 1)")
+    ap.add_argument("--clip", default="2", help="each result's change of the masters scaled down to at most CLIP x "
+                    "the round's lower-median result's norm before the merge (0: off; honest d768 results came within "
+                    "1.03x: docs/crowd_training.md \"Containing cheaters\")")
+    ap.add_argument("--rollback", type=int, default=1, help="1: on a ban, rebuild the kept rounds merged from the "
+                    "banned name's unverified results without them, and discard the rounds after (--keep rounds back)")
+    ap.add_argument("--rate-jobs", type=int, default=600, help="job requests per minute per address (0: no limit; "
+                    "over it a worker is told to wait)")
+    ap.add_argument("--rate-uploads", type=int, default=600, help="uploads per hour per address (0: no limit)")
+    ap.add_argument("--new-names", type=int, default=30, help="new worker names per hour per address (0: no limit)")
+    ap.add_argument("--name-check", default="crowd.name_check:allow",
+                    help="MODULE:FUNC called as FUNC(name, address, token) on a new name's first job request: None to "
+                    "let it in, else the reason (crowd/name_check.py: allow, the default; signed_names)")
+    ap.add_argument("--trust-proxy", action="store_true", help="take the address from CF-Connecting-IP / "
+                    "X-Forwarded-For (only behind a proxy that sets them: anyone else can forge them)")
     ap.add_argument("--trainer", default="", help="a built trainer (default: build it)")
     ap.add_argument("--tool", default="", help="a built crowd_llm_tool (with --trainer)")
     ap.add_argument("--web", default="", help="a dir with the browser build hybrid_int_train.{js,wasm} (env web)")

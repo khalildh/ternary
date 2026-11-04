@@ -364,8 +364,8 @@ What to expect:
 
 What isn't covered yet:
 - **No accounts:** a name is all a volunteer gives.
-- **One process:** the coordinator keeps its state in memory, so a restart starts training over. Checkpoints are on
-  disk, but rounds aren't resumed.
+- **One process:** this (MNIST) coordinator keeps its state in memory, so a restart starts training over. Checkpoints
+  are on disk, but rounds aren't resumed (the LLM coordinator resumes: [Restarts](#restarts)).
 - **Tested only locally:** browsers in this cloud container, with SwiftShader standing in for the GPU. It hasn't
   run with many real browsers or real GPUs.
 
@@ -759,6 +759,64 @@ Chrome on the Mac's GPU (`crowd/headless_worker.js`) doing both jobs of each rou
 
 LoRA mode in the browser is as before (the tiny model's run: 3 rounds of 2 jobs, rounds 1 and 2 as deltas).
 
+### Containing cheaters
+
+Replay catches a bad result only when it is drawn (`--probation` 2, then `--verify`). A name that behaves through
+probation and then cheats on unverified jobs gets its bad results merged until a replay catches it. What limits the
+damage (`crowd/llm.py`, `examples/crowd_llm_tool.tern`; tests in `tests/test_crowd_llm.py`):
+
+- **Every round's first accepted result is replayed**, and every later unverified result must have that result's
+  rule step counts and bias weights (`crowd_llm_tool check ... REF`: all `.ct.npy`, `E.tst.npy`'s steps, bias weight
+  and fraction bits; every job of a round takes S steps from one state, so they are the same in all of its results).
+  Without it an untrained upload accepted unverified passed the format check (it allows 0..S steps) and stopped the
+  merge (`differ in the rule's step counts`) for good: the round never closed. One extra replay a round (5–9 s on the
+  GPU).
+- **Rollback** (`--rollback 1`, the default). The coordinator records which results (job, name, verified or not) each
+  round's state was merged from, and keeps the merged results of the last `--keep` rounds on disk. When a name is
+  banned, the earliest published round merged from one of its unverified results is rebuilt from the round before
+  with the other results (the merge is exact, so this is the state those results alone give: tested bit for bit),
+  re-published and re-evaluated; the rounds after it trained from the bad state, so they are discarded and that
+  round's jobs are handed out again under new ids (`R-Kg1`: an upload for a discarded job is stale, not mistaken for
+  a new one). Workers notice by the state's SHA-256 (a rebuilt round has the same number and another hash:
+  `llm_core.js` downloads it again). Verified results of the banned name stay: a replay showed they are the job's.
+  - Rounds older than `--keep` can't be rebuilt here (their inputs are deleted): the coordinator logs them. What is
+    possible: keep more rounds (`--keep N`: per round ~1 GB of state and ~0.4 GB per merged result, d768 at
+    `--momentum zero`), or rebuild from the last clean state by replaying every later round's jobs natively (exact, so
+    the honest results come out bit for bit), at the cost of a replay per job. Not built.
+- **Clipping** (`--clip C`, default 2; 0 turns it off). Each result's change of the master matrices, in units of the
+  round's row scales, has an integer norm (`isqrt` of the exact sum of squares); a result above C × the round's
+  lower-median norm is scaled down to it before the average (a Q16 factor, rounded down; trit E's vote and the gains
+  are not clipped: one result moves E's λ mean by at most 1/K of its own change). The merge prints every result's norm
+  and its ratio to the median whether clipping is on or not. Honest d768 results came within 1.029× their round's
+  median over 168 results ([The outer optimizer](#the-outer-optimizer)), so the default never touches one there; the
+  lower median is the honest side when fewer than half the results are bad. A poisoned result in the tests is scaled
+  down; replay still decides whether it is the job's.
+- **Per-address limits** (`--rate-jobs` per minute, default 600; `--rate-uploads` per hour, default 600;
+  `--new-names` per hour, default 30; 0 turns one off). Over the job limit a worker is told to wait; an upload over
+  its limit gets HTTP 429 before its body is read (one upload costs ~10 s of checking). Behind a proxy or tunnel the
+  socket's address is the proxy's: `--trust-proxy` reads `CF-Connecting-IP` / `X-Forwarded-For` (only behind a proxy
+  that sets them: anyone can send them).
+- **A new-name check** (`--name-check MODULE:FUNC`): `FUNC(name, address, token)` runs on a name's first job request
+  and returns None to let it in or the reason to refuse it. The default, `crowd.name_check:allow`, lets every name in;
+  `crowd.name_check:signed_names` takes only names with an invite token (HMAC-SHA256 of the name under
+  `CROWD_NAME_SECRET`; `python -m crowd.name_check NAME` prints it). The page passes `?token=` (the Node worker
+  `--token`). A Turnstile or ALTCHA check plugs in the same way (the hook would verify the token with the service);
+  none is set up here (no third-party account).
+
+### Restarts
+
+The coordinator writes its state to `DIR/coord.json` after every change: the round, the open round's jobs and who
+holds them, every result's manifest hash and path, the workers (strikes, bans), the history, the published rounds'
+hashes, the rounds' merge records (rollback) and the traffic counters; atomically (a temporary file, fsync'd, then
+renamed). Started again on the same `--dir` without `--fresh`, it resumes: it checks the round's state against the
+manifest hash it published, re-hashes every recorded result (one that changed or went missing is dropped and its job
+handed out again), and if the round's jobs were all in (the merge was cut short) merges the round again: the merge is
+exact, so it gives the same state. Settings that change the run (`--base`, `--data`, `--steps`, `--opts`, `--seed`,
+`--momentum`, ...) must match, else it stops and asks for `--fresh` or another `--dir`. Tested: the coordinator killed
+with SIGKILL right after a round's last upload and again in the middle of the next round, restarted each time, ends
+with the same rounds' manifest hashes and losses (`val.txt`) as a run never interrupted. A crash costs the jobs in
+flight (their uploads fail; workers ask again), not the round.
+
 ### Hosting it online: what it needs
 
 Nothing here is deployed (the coordinator binds 127.0.0.1 unless told otherwise); these are the requirements, measured
@@ -792,11 +850,13 @@ where they could be on this Mac.
 - **Abuse.** What exists: names only (no accounts), a ban at the first mismatch with a replay (`--strikes 1`),
   replays of every new worker's first `--probation` (2) jobs and of a `--verify` share drawn unpredictably
   (`secrets.SystemRandom`), duplicate jobs compared, jobs only
-  from assigned workers, an upload cap (`--max-upload`, 4 GB by default: ~100 MB is plenty with `--momentum zero`).
-  What doesn't: rate limits per address (one upload costs the coordinator ~10 s of checking, a replay more), a guard
-  against a worker who behaves through probation and then sends an unverified bad result (the merge would take it
-  with probability 1 − verify: a robust merge, or a check of the round's val against the last, would catch it), and
-  surviving a restart (the coordinator holds the rounds in memory).
+  from assigned workers, an upload cap (`--max-upload`, 4 GB by default: ~100 MB is plenty with `--momentum zero`),
+  and since [Containing cheaters](#containing-cheaters): each round's first result replayed and the others' rule state
+  checked against it, a rollback of the kept rounds merged from a banned name's unverified results, a clip of each
+  result's change at 2× the median's, per-address limits on job requests, uploads and new names, and a new-name hook
+  (no CAPTCHA service is set up). A restart resumes the round ([Restarts](#restarts)). What doesn't: rounds older
+  than `--keep` can't be rolled back, and a worker who behaves through probation still gets about 1 − verify of its
+  bad results merged until a replay catches it (each one capped by the clip, and undone by the rollback if kept).
 
 ## Limitations and next steps
 
@@ -814,5 +874,6 @@ where they could be on this Mac.
   one coordinator, not as separate servers.
 - **Torrents were tested locally only** (web seed, aria2c, two browsers with a local tracker), not over the
   internet with public trackers and NATs.
-- **Prototype gaps.** Rounds close only when a result arrives (no timer). There is no authentication beyond names,
-  and the coordinator is a single process holding all state in memory. Data is local to each worker.
+- **Prototype gaps.** Rounds close only when a result arrives (no timer). There is no authentication beyond names
+  (the LLM coordinator has a new-name hook), and the MNIST coordinator is a single process holding all state in memory
+  (the LLM coordinator persists its state and resumes). Data is local to each worker.
