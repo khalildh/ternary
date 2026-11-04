@@ -265,7 +265,7 @@ def evaluate(step, n=200, use_tools=True, seed=12345, nmax=6):
                         tot["copied"] += int(said == tuple(got[g + 1:end]))
                 a = int(answer_of(enc, got) == answer_of(enc, want))
                 if elay is not None and not a and lay.DONE in want:
-                    c = EC.classify(elay, got, _span(lay, want), _span(lay, got))
+                    c = EC.classify(elay, got, _span(lay, want), _span(lay, got), got[:k] == want[:k])
                     why[c] = why.get(c, 0) + 1
                 elif elay is not None and not a:
                     why["no_answer_wanted"] = why.get("no_answer_wanted", 0) + 1

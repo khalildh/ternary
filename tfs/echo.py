@@ -264,17 +264,21 @@ def strip(elay, ids):
     return [t for t in ids if t not in (elay.RES, elay.END)]
 
 
-def classify(elay, got, want_span, forced_span=None):
+def classify(elay, got, want_span, forced_span=None, call_ok=None):
     """Why an echoed restatement is not the wanted answer (or "ok"):
+      tool_input    (with call_ok=False) the model's call or program was not the question's, so the tool answered
+                    another question (whatever the restatement then did)
       no_result     the reply has no <|result|> (the model retyped, or said something else)
       none          the echo forced <|result_none|> (the model wrote <|result|> where no span was)
       wrong_span    the echo copied a span that is not the tool's latest answer in this reply (a misplaced <|result|>)
       tool_input    the echo copied the tool's answer exactly, but the tool computed another result (the model's call
                     or program differed)
-      echo_differs  the echoed tokens are not the span they copy: must never happen (the net is exact)
       ok            the echoed tokens are the wanted answer
+    (An echoed token that is not the span's cannot happen: the scorers check every forced token against the spec.)
     got: the reply ids; want_span: the true answer's span; forced_span: the tool's forced answer span in got (None if
     the tool gave none)."""
+    if call_ok is False:
+        return "tool_input"
     if elay.RES not in got:
         return "no_result"
     r = len(got) - 1 - got[::-1].index(elay.RES)

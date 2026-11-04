@@ -185,7 +185,7 @@ def evaluate(step, n=200, use_tools=True, seed=12345, nd=4, echo=None):
                 ok = answer_of(lay, enc, got) == answer_of(lay, enc, want)
                 tot["answer"] += int(ok)
                 if elay is not None and not ok:
-                    c = EC.classify(elay, got, _span(lay, want), _span(lay, got)) if lay.DONE in want else \
+                    c = EC.classify(elay, got, _span(lay, want), _span(lay, got), got[:k] == want[:k]) if lay.DONE in want else \
                         "no_answer_wanted"
                     why[c] = why.get(c, 0) + 1
         if len(samples) < 3:

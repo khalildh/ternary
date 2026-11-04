@@ -208,7 +208,7 @@ def judge(lay, k, args, got, rng):
     return "same function"
 
 
-def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None, direct=False, held_out=False):
+def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None, direct=False, held_out=False, echo=True):
     """Greedy replies to held-out questions. direct: the model was trained to answer with no program (the baseline):
     the reply is scored against the direct reply. held_out: every question is `unseen` (inputs past the training
     range)."""
@@ -219,7 +219,7 @@ def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None, direct=Fals
     m = ToolModel(step)
     ts = m.tools
     lay = ts.get("vm").lay
-    elay = ts.get("echo").lay if ts.get("echo") is not None and not direct else None
+    elay = ts.get("echo").lay if ts.get("echo") is not None and not direct and echo else None
     tm = sft.template(tok)
     E = tm["end"]
     rng = np.random.default_rng(seed)
@@ -286,7 +286,7 @@ def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None, direct=Fals
                                   "want": lay.show(want[:want.index(lay.GO) + 1] if lay.GO in want else want),
                                   "got": lay.show(g), "restated": lay.show(list(restated(enc, got) or []))})
                 if elay is not None and not ok:
-                    c = EC.classify(elay, got, _span(lay, want), _span(lay, got))
+                    c = EC.classify(elay, got, _span(lay, want), _span(lay, got), cls == "template")
                     why[c] = why.get(c, 0) + 1
                 tot["answer"] += ok
                 by_task[k][0] += ok
@@ -342,6 +342,8 @@ def main():
     a2.add_argument("--no-tools", action="store_true")
     a2.add_argument("--direct", action="store_true", help="score a model trained on --direct data")
     a2.add_argument("--unseen", action="store_true", help="questions with inputs past the training range")
+    a2.add_argument("--no-echo", action="store_true", help="score retyped restatements (a model trained without "
+                    "the echo, merged with it)")
     a2.add_argument("--tokenizer", default=None, help="the data's tokenizer.json (the task words named)")
     a2.add_argument("--out", default=None)
     a = ap.parse_args()
@@ -350,7 +352,7 @@ def main():
                                limits=WIDE if a.wide else LIMITS)))
     else:
         r = evaluate(a.step, a.n, not a.no_tools, tok_path=a.tokenizer, direct=a.direct,
-                     held_out=a.unseen)
+                     held_out=a.unseen, echo=not a.no_echo)
         print(json.dumps(r, indent=1))
         if a.out:
             Path(a.out).write_text(json.dumps(r, indent=1))
