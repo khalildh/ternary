@@ -148,9 +148,23 @@ def region_of(lay, reply):
     return reply[i + 1:reply.index(lay.END, i)]
 
 
+def prefix_valid(lay, reply):
+    """The reply's region so far (from <|json|>, closed or not) is a prefix the grammar allows."""
+    if lay.BEGIN not in reply:
+        return False
+    g = JM.Grammar(lay)
+    for t in reply[reply.index(lay.BEGIN) + 1:]:
+        if g.expect == "done":
+            break
+        if not g.feed_cls(lay.cls(t)):
+            return False
+    return True
+
+
 def score_reply(lay, tok, reply, want):
     r = region_of(lay, reply)
-    out = dict(closed=r is not None, text_valid=False, tags_valid=False, content=False)
+    out = dict(opened=lay.BEGIN in reply, prefix_valid=prefix_valid(lay, reply), closed=r is not None,
+               text_valid=False, tags_valid=False, content=False)
     if r is None:
         return out
     out["tags_valid"] = JM.valid_region(lay, r + [lay.END])
@@ -176,7 +190,7 @@ def evaluate(step, n=200, temp=0.0, ood=False, seed=12345, budget=96):
     E = tm["end"]
     U = ts.U["json"]
     rng = np.random.default_rng(seed)
-    keys = ("closed", "text_valid", "tags_valid", "content")
+    keys = ("opened", "prefix_valid", "closed", "text_valid", "tags_valid", "content")
     tot = {mode: dict.fromkeys(keys, 0) for mode in ("mask", "nomask")}
     tot.update(prompts=0, same_when_valid=0, valid_nomask=0, active=0, active_exact=0, tokens={"mask": 0, "nomask": 0})
     samples = []
