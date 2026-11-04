@@ -213,6 +213,11 @@ filesystem's 6M). Alone, the same model makes the same calls but has to guess th
   the token each byte becomes, numbered links followed with `<|follow|> <|ln_k|>` (the net resolves and requests
   them), paging, and a navigation mask (calls only to start points, follows only to the page's links); its 81 tokens
   take the toy past 512 ids, so every tool's code widens to 10 bits (the filesystem's net gets an optional width).
+- [tfs_io_ops.md](tfs_io_ops.md): **in-forward I/O ops**, a second I/O option beside the token-level paging above: an
+  abs head of a tool net is a memory-mapped port, and an address in its region is served by a capability (`DiskRead`
+  over a disk image, fetch v2's pipe as `NetPipe`) in the same forward pass, with no virtual KV and no page-in. Every
+  op is logged in a SHA-256 chain and replayable offline; a training guard keeps live I/O out of training; off by
+  default (`decoder(io=)`). Recommended for local reads only.
 - [tfs_ask.md](tfs_ask.md): **ask**, self-calls. The model writes `<|ask1|> PROMPT <|ask_end|>`; a runtime runs the
   same model on PROMPT in a fresh conversation and pages the reply in, and the net copies it exactly. Every call token
   carries its depth, so the depth limit is in the weights (`<|ask_deep|>` beyond it); the runtime holds a

@@ -167,6 +167,9 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   allowlist and depth limit in the weights, replies copied fully quoted; signed spool transport, budgets, SHA-256 log):
   `examples/wire/msg_net.tern` (spec `tfs/msg.py`, runtime + transport `tfs/msg_rt.py`, SFT `tfs/msg_sft.py`, agents
   scored / demo `tfs/msg_eval.py`; chat `--msg-spool`, off by default; `docs/tfs_msg.md`).
+  In-forward I/O ops (a second I/O option: an abs head as a memory-mapped port served by a capability, `DiskRead` /
+  `NetPipe`, in the same forward pass; hash-chained I/O log + replay, training guard; `decoder(io=)`, off by default):
+  `tfs/io_ops.py`, `scripts/research_tfs_io/measure.py`; `docs/tfs_io_ops.md`.
   The protocol written as a standard: `docs/ttl_spec.md` (TTL, Token Transport Layer 0.1, draft; bridges to A2A / MCP).
   Masking tools (a grammar the model can't break: denied tokens B nb lower, allowed ones untouched): the JSON mask
   `examples/wire/json_net.tern` (spec + reference grammar `tfs/jsonmask.py`, SFT / eval `tfs/json_sft.py`; `docs/tfs_json.md`).

@@ -38,6 +38,7 @@ from ternary.paths import BUILD, ROOT
 
 from . import chat as TC
 from . import disk as DK
+from . import io_ops as IO
 from . import ref
 from . import sft
 from .model import FSModel
@@ -259,6 +260,7 @@ def cache_session(rng, tok, lay, files, hot, weights=None, max_turns=4, stale=0.
     return w.ids, w.mask
 
 
+@IO.guarded  # training data: no live in-forward I/O (docs/tfs_io_ops.md)
 def build(tok_path, image, hot, out, sessions, replay=0.5, valid=200, seed=0, stale=0.0, mode="naive", weights=None):
     """The sleep data dir: user sessions and, a `replay` share of them, tfs/sft.py's generic sessions. mode: "naive"
     (user_session: hot files answered from the weights, no read call) or "cache" (cache_session: the read call
@@ -295,9 +297,12 @@ def build(tok_path, image, hot, out, sessions, replay=0.5, valid=200, seed=0, st
 # ---------------------------------------------------------------- training and the costs
 
 def trainer(exe, *args, log=None, threads=2):
-    env = {**os.environ, "TERN_DEVICE": os.environ.get("TERN_DEVICE", "cpu"), "TERN_THREADS": str(threads)}
+    # the I/O-op training guard (docs/tfs_io_ops.md): no live in-forward I/O here or in the trainer's process
+    env = {**IO.guard_env(), "TERN_DEVICE": os.environ.get("TERN_DEVICE", "cpu"), "TERN_THREADS": str(threads)}
     t0 = time.time()
-    r = subprocess.run(["nice", "-n", "10", str(exe), *map(str, args)], capture_output=True, text=True, cwd=ROOT, env=env)
+    with IO.training():
+        r = subprocess.run(["nice", "-n", "10", str(exe), *map(str, args)], capture_output=True, text=True, cwd=ROOT,
+                           env=env)
     if log:
         Path(log).write_text(r.stdout + r.stderr)
     if r.returncode != 0:

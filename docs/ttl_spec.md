@@ -849,80 +849,125 @@ L0. L0 protects the agent that runs it.
 ## 8. Bridges: A2A and MCP
 
 A bridge is an agent with `block.enforcement: "none"`. It holds a TTL identity and speaks TTL on one side and A2A or
-MCP on the other. **Guarantees survive a bridge only on the TTL side**:
+MCP on the other. **[impl]** `tfs/ttl_bridge.py` (the TTL side: a model-free `Peer` with its own Ed25519 key and a seat
+in the TTL agents' tables), `tfs/ttl_a2a.py` (A2A, both directions), `tfs/ttl_mcp.py` (MCP: a server, and a client for
+resources), on the protocols' official Python SDKs (`a2a-sdk` 1.3.0, A2A 1.0; `mcp` 2.3.0, MCP 2026-07-28 and the
+2025-11-25 handshake), an optional extra (`uv sync --extra bridge`). The demonstration is `tfs/ttl_bridge_demo.py`
+([tfs_msg.md](tfs_msg.md) "Bridges"); the tests are `tests/test_ttl_bridge.py`.
+
+A bridge sends TTL `text` with `body: []` and `vocab: null` (it has no tokenizer), so the TTL receiver re-encodes the
+text with its own tokenizer ([§2.12](#212-different-tokenizers-the-byte-level-fallback)), and whatever re-encodes into
+its tool blocks is quoted by its own block. **Guarantees survive a bridge only on the TTL side**:
 
 | guarantee | survives? |
 |---|---|
-| the receiving TTL agent's quoting, allowlist, depth limit on its own conversations, budgets | yes: they are the receiver's own |
+| the receiving TTL agent's quoting, allowlist, accept list, kinds, depth limit on its own conversations, budgets | yes: they are the receiver's own. A bridge is a peer like any other: the TTL agent serves it only if the bridge's seat is on its accept list, and kinds it does not serve are refused by its runtime **[impl]** |
 | end-to-end signatures | no: the bridge signs, and the far side's identity is whatever A2A / MCP authentication established; certification stops at the bridge |
-| depth across the far side | no: A2A and MCP carry no depth. A bridge MUST give inbound asks depth D, the receiving TTL agent's depth limit: the agent answering a bridged ask may not message further (its block forces DEEP). A bridge MAY be configured with a smaller `inbound_depth` only by the person running the receiving agent. Outbound, it MUST refuse depth > its D |
-| budgets across the far side | partly: the bridge maps the TTL budget to its own serving budget and the far side's own limits. The far side reports no `used`, so the bridge reports what it measured (calls = 1, tokens = the reply's length) |
-| the reply cannot act in a TTL receiver | yes: quoting is the receiver's |
+| depth across the far side | no: A2A and MCP carry no depth. A bridge MUST give inbound requests depth D, the receiving TTL agent's depth limit: the agent answering a bridged ask may not message further (its block forces DEEP). A bridge MAY be configured with a smaller `inbound_depth` only by the person running the receiving agent. Outbound, it MUST refuse depth > its D **[impl]** |
+| budgets across the far side | partly: inbound, every request offers the bridge's per-request budget and is charged to the bridge's own serving budget (for all A2A or MCP clients together; spent: REJECTED / an error). Outbound, the far side reports no `used`, so the bridge reports what it measured: calls = 1, tokens = the reply's length (in the receiver's tokens when the bridge holds its tokenizer, else words) **[impl]** |
+| the reply cannot act in a TTL receiver | yes: quoting is the receiver's **[impl]**: a far-side reply holding tool tokens, a message with its own ack, and chat-template tokens is paged and copied as `<\|msg_q\|>` (the demo: no file written, no message sent) |
+| what was exchanged with the far side | logged, not certified: each far-side exchange is a `bridged` record in the bridge's log (msg_rt's format: JCS lines, a hash chain) with the protocol, direction, far endpoint, the TTL envelope id, and SHA-256 of the far-side request and response (their JSON, RFC 8785 after integral floats become integers; `ttl_bridge.far_hash`) **[impl]** |
+
+**Certifying a bridged page.** `certify` on the TTL receiver's log accepts a bridged page exactly as any other: the
+reply envelope was signed by the bridge, to a message the receiver signed. It needs the receiver's tokenizer (`tok=`),
+because the bridge sent text and the page is its re-encoding. What it proves ends at the bridge: the bridge's log then
+ties that envelope id to hashes of what the far side sent, which nobody can check against the far side (it signs
+nothing TTL can verify). An auditor holding the bridge's log can check the hash chain, not the far side's honesty.
 
 ### 8.1 A2A
 
-Mapping against A2A 1.0.0 (the [sources](#sources) give the exact text read).
+Mapping against A2A 1.0.0, as `a2a-sdk` 1.3.0 implements it (the [sources](#sources) give the exact text read). The
+JSON-RPC method names `SendMessage`, `GetTask`, `CancelTask` are the SDK's (client and server).
 
 **Extension URIs.** This document uses `https://ternary.dev/ttl/0.1` (A2A binding and extension URIs) and
 `dev.ternary/ttl` (MCP's reverse-DNS extension key). **The domain `ternary.dev` is not owned by the project yet**: these
 are placeholders, and the URIs MUST be revisited (a domain the project controls, or another registered name) before any
-public release of this specification or of an implementation that sends them.
+public release of this specification or of an implementation that sends them. Two URIs are used: the TTL extension
+`https://ternary.dev/ttl/0.1` (request and reply data, keyed by it) and the TTL card extension
+`https://ternary.dev/ttl/0.1/card` (the cards, in an AgentCard's extension params).
 
-**Cards.**
+**Cards [impl].**
 
 | TTL card | A2A `AgentCard` |
 |---|---|
 | `name`, `description` | `name`, `description` |
 | `card_version` | `version` (string) |
-| `endpoints[http]` | `supportedInterfaces[]`: `{url, protocolBinding: "https://ternary.dev/ttl/0.1" (a custom binding URI, §5.8), protocolVersion: "0.1"}` for TTL; and `{url, protocolBinding: "JSONRPC" \| "HTTP+JSON" \| "GRPC", protocolVersion: "1.0"}` for the bridge's A2A side |
-| the whole TTL card | `capabilities.extensions[]`: `{uri: "https://ternary.dev/ttl/0.1/card", required: false, params: <the TTL card>}` |
-| `kinds`, `topics`, `files` | `skills[]`: one `AgentSkill` per kind, e.g. `{id: "ttl.ask", name, description, tags: topics, inputModes: ["text/plain"], outputModes: ["text/plain"]}`; `ttl.get` / `ttl.list` / `ttl.put` with `application/json` |
+| `endpoints` | `supportedInterfaces[]`: `{url, protocolBinding: "JSONRPC", protocolVersion: "1.0"}`, the bridge's A2A side. A TTL HTTP endpoint ([§5.2](#52-http-binding-new)) MAY be listed as `{url, protocolBinding: "https://ternary.dev/ttl/0.1", protocolVersion: "0.1"}` (a custom binding URI, A2A §5.8); the bridge lists none, since the repo's agents have no TTL HTTP endpoint |
+| the TTL cards | `capabilities.extensions[]`: `{uri: "https://ternary.dev/ttl/0.1/card", required: false, params: {card: <the agent's TTL card>, bridge: <the bridge's TTL card>}}`. Both stay signed by their own identity keys. **Params are a protobuf `Struct`, whose numbers are doubles**: a verifier MUST turn integral floats back into integers (`ttl_bridge.intify`) before checking a TTL card's signature |
+| `kinds`, `topics`, `files` | `skills[]`: one `AgentSkill` per kind: `{id: "ttl.ask", name, description, tags: topics, inputModes: ["text/plain"], outputModes: ["text/plain"]}`; `ttl.get` / `ttl.list` / `ttl.put` with `application/json` |
 | (no streaming into a context) | `capabilities.streaming: false`, `pushNotifications: false` (a bridge MAY offer them on its A2A side) |
-| identity key | `signatures[]`: a JWS (RFC 7515) over the RFC 8785 canonical card, `alg: "EdDSA"` (RFC 8037) with the identity key; the TTL `agent_id` in the protected header as `kid` |
-| `securitySchemes` | the bridge's own A2A authentication (A2A requires HTTPS; mTLS, OAuth 2.0, API keys); not TTL's |
+| identity | `signatures[]`: a JWS (RFC 7515) over the A2A-canonical card (RFC 8785, `signatures` removed, empty values removed: A2A §8.4.1), protected header `{alg: "EdDSA", typ: "JOSE", kid: <the bridge's agent id>}`, signed by the **bridge's** identity key: the AgentCard is the bridge's statement (the agent's own signature is on its TTL card in the params). Verified by the SDK's verifier with a key provider that maps a pinned `kid` (`"ed25519:" + key`) to its Ed25519 key, `algorithms: ["EdDSA"]` **[impl; EdDSA works in the SDK's signer and verifier through PyJWT]** |
+| `securitySchemes` | the bridge's own A2A authentication (A2A requires HTTPS; mTLS, OAuth 2.0, API keys); not TTL's. The demo serves plain HTTP on 127.0.0.1 only |
 
-**Requests and results (TTL → A2A, outbound).**
+**Requests and results (TTL → A2A, outbound) [impl].**
 
 | TTL | A2A |
 |---|---|
-| ask | `SendMessage` (JSON-RPC method; REST `POST /message:send`) with `message: {messageId: env.id, role: ROLE_USER, parts: [{text: env.text}], metadata: {"ttl": {depth, budget, from}}}`, `configuration.returnImmediately: false` (blocking), header `A2A-Version: 1.0` |
-| ok reply ← direct `Message` | page `<\|msg_ack\|>` + the text of its `parts` (concatenated, re-encoded with the TTL receiver's tokenizer) |
-| ok reply ← `Task` in `TASK_STATE_COMPLETED` | `<\|msg_ack\|>` + the text parts of its `artifacts` in order (else of `status.message`); `cut` if the bridge truncated to `max_answer` |
-| `TASK_STATE_FAILED`, `TASK_STATE_REJECTED`, `TASK_STATE_CANCELED` | FAIL (`internal`, `sender_not_accepted`, `internal`) |
-| `TASK_STATE_INPUT_REQUIRED`, `TASK_STATE_AUTH_REQUIRED` | FAIL (`bad_body` / `bad_signature`), with `CancelTask` sent; TTL has no multi-turn inside one message ([§5.5](#55-long-running-asks-and-streaming)) |
-| non-terminal at `exp` (`SUBMITTED`, `WORKING`) | FAIL (`timeout`) and `CancelTask` |
-| `FilePart` (`raw` / `url`), `DataPart` (`data`) in a result | not paged; the bridge MAY append their `filename` / media type as text. Bytes never enter a context |
-| get / list / put | only if the A2A agent advertises the TTL card extension: `SendMessage` to skill `ttl.get` / `ttl.list` / `ttl.put` with one `data` part `{"ttl": {kind, path_text, text}}`; otherwise FAIL `kind_not_accepted` |
+| ask | `SendMessage` with `message: {messageId: env.id, role: ROLE_USER, parts: [{text: env.text}], extensions: ["https://ternary.dev/ttl/0.1"], metadata: {"https://ternary.dev/ttl/0.1": {depth, budget, from, kind}}}`, header `A2A-Extensions: https://ternary.dev/ttl/0.1` (and the SDK's `A2A-Version: 1.0`), `configuration.returnImmediately: true`; then `GetTask` polling (`historyLength: 0`) until a terminal or interrupted state, or `exp` less a margin (1.5 s: the bridge must still sign and send its reply) |
+| ok reply ← direct `Message` | `<\|msg_ack\|>` + the text of its parts (joined by spaces, re-encoded by the TTL receiver), `cut` if the bridge truncated to `max_answer` |
+| ok reply ← `Task` in `TASK_STATE_COMPLETED` | `<\|msg_ack\|>` + the text parts of its `artifacts` in order (else of `status.message`) |
+| `TASK_STATE_FAILED`, `TASK_STATE_REJECTED`, `TASK_STATE_CANCELED` | FAIL (`internal`, `sender_not_accepted`, `internal`): `<\|msg_r_error\|>`, `<\|msg_r_refused\|>`, `<\|msg_r_error\|>` |
+| `TASK_STATE_INPUT_REQUIRED`, `TASK_STATE_AUTH_REQUIRED` | FAIL (`bad_body`, `sender_not_accepted`: both `<\|msg_r_refused\|>`), with `CancelTask` sent; TTL has no multi-turn inside one message ([§5.5](#55-long-running-asks-and-streaming)) |
+| non-terminal at `exp` (`SUBMITTED`, `WORKING`) | FAIL (`timeout`: `<\|msg_r_timeout\|>`) and `CancelTask` |
+| file parts (`raw` / `url`) in a result | not paged; the bridge appends `[file NAME MEDIA-TYPE]` as text. Bytes never enter a context. Data parts other than the TTL one are dropped |
+| get / list / put | only if the A2A agent's card advertises the TTL card extension: `SendMessage` with one data part `{"https://ternary.dev/ttl/0.1": {kind, path_text, text}}`, answered by a data part `{"https://ternary.dev/ttl/0.1": {status, kind, found, text, items_text}}`; otherwise FAIL `kind_not_accepted`, nothing sent |
 
-**Errors (A2A → TTL `error`).** `TaskNotFoundError` (−32001) → `internal`; `UnsupportedOperationError` (−32004) and
-`ContentTypeNotSupportedError` (−32005) → `kind_not_accepted`; `VersionNotSupportedError` (−32009) →
-`version_unsupported`; `ExtensionSupportRequiredError` (−32008) → `kind_not_accepted`; `InvalidAgentResponseError`
-(−32006) → `bad_reply`; HTTP 401 / 403 → `sender_not_accepted`; 429 / 503 → `rate_limited`; anything else →
+**Errors (A2A → TTL `error`) [impl].** `TaskNotFoundError` (−32001) → `internal`; `UnsupportedOperationError` (−32004),
+`ContentTypeNotSupportedError` (−32005) and `ExtensionSupportRequiredError` (−32008) → `kind_not_accepted`;
+`VersionNotSupportedError` (−32009) → `version_unsupported`; `InvalidAgentResponseError` (−32006) → `bad_reply`; HTTP
+401 / 403 → `sender_not_accepted`; 429 / 503 → `rate_limited`; a client timeout → `timeout`; anything else →
 `internal`.
 
-**Inbound (A2A → TTL).** An A2A client's `SendMessage` to the bridge becomes a TTL ask from the bridge's agent id at
-depth D (no further hops, above), body = the text parts, with a budget from the bridge's config. The bridge answers with a `Message`
-(`role: ROLE_AGENT`, one text part: the reply's `text`), or, if the client asked for a task, a `Task` in
-`TASK_STATE_COMPLETED` with one `Artifact` (`artifactId` = the reply's `id`, one text part). A TTL FAIL becomes
-`TASK_STATE_FAILED` with the code in `status.message` metadata. `contextId` is the bridge's, and has no TTL meaning.
+**Corrections the real protocol forced** (against the draft of this section):
+
+1. Extension data goes in `metadata` **keyed by the extension URI**, with the URI in the message's `extensions` and the
+   `A2A-Extensions` header (A2A §4.6), not under a `"ttl"` key.
+2. Not blocking: a blocking `SendMessage` returns only at a terminal or interrupted state, so a bridge bounded by `exp`
+   that gave up would hold no task id to cancel. The bridge sends `returnImmediately: true` and polls instead.
+3. A2A 1.0's `SendMessage` has no skill selector: get / list / put carry their kind in the TTL data part, and the
+   receiving agent dispatches on it.
+4. `TASK_STATE_AUTH_REQUIRED` maps to `sender_not_accepted` (the far side wants credentials the bridge lacks), not
+   `bad_signature`: the reason token `<|msg_r_sig|>` tells the model that a reply had a bad signature, which would be
+   false.
+5. Numbers in metadata, data parts and extension params come back as doubles (protobuf `Struct`): the bridge reads them
+   through `intify`.
+6. The AgentCard signature is the bridge's (see Cards), and the TTL card is carried with the bridge's card, both
+   signed by their own keys.
+
+**Inbound (A2A → TTL) [impl].** `A2AInbound` serves the AgentCard (`/.well-known/agent-card.json`) and JSON-RPC. A text
+message becomes a TTL ask from the bridge's agent id **at depth D** (the agent's block D from its card, else the
+configured depth), body = the text parts; a TTL data part becomes a get / list / put. Each request offers the bridge's
+per-request budget and takes a call from the bridge's serving budget. An ok reply is a `Message` (`role: ROLE_AGENT`, a
+text part: the reply's `text`; get and list add the TTL data part), or, configured `reply="task"` (an A2A client cannot
+ask for a task: the server decides), a `Task` in `TASK_STATE_COMPLETED` with one `Artifact` (`artifactId` = the reply's
+`id`). A TTL FAIL becomes `TASK_STATE_FAILED` whose `status.message` says `ttl: CODE` and carries
+`metadata: {"https://ternary.dev/ttl/0.1": {error: CODE, agent, via}}`; the bridge's own serving budget spent is
+`TASK_STATE_REJECTED`. Every reply's metadata names the TTL reply envelope (`id`, `env_sha256`, `from`). `CancelTask`
+is unsupported (a TTL request ends at its `exp`). `contextId` is the bridge's, and has no TTL meaning.
+
+The reply `text` is the TTL reply decoded with special tokens dropped ([§2.12](#212-different-tokenizers-the-byte-level-fallback)):
+the words of the agent's own tool calls and pages are in it (the toy agent's "what is your pet ?" comes back as
+`pet bella my pet is bella .`: its file read's path and data, then its answer). An A2A message whose text holds a
+tool token's spelling is re-encoded by the TTL agent into that tool token, and refused as `bad_body` by its runtime.
 
 ### 8.2 MCP
 
 Mapping against MCP revision 2026-07-28 (stateless: no `initialize`, a per-request `_meta` protocol version,
-`server/discover`; sampling deprecated in that revision).
+`server/discover`; sampling deprecated in that revision), as `mcp` 2.3.0 implements it; the same server also answers
+2025-11-25 clients (the `initialize` handshake) **[impl, both exercised]**.
 
-A bridge exposes a TTL agent as an **MCP server** (an MCP host's model reaches TTL agents), or consumes an MCP server
-as a TTL agent (a TTL model reaches MCP resources and tools).
+A bridge exposes a TTL agent as an **MCP server** (`MCPInbound`: an MCP host's model reaches TTL agents), or consumes
+an MCP server for a TTL agent (`MCPOutbound`: a TTL model reads MCP resources).
 
 | TTL | MCP | notes |
 |---|---|---|
-| card | `server/discover` result (`serverInfo`, capabilities `resources`, `tools`) | the TTL card MAY go under `capabilities.extensions["dev.ternary/ttl"]` |
-| list | `resources/list` | each path → `{uri: "ttl://<agent_id>/<path_text>", name: path_text, mimeType: "text/plain"}` |
-| get | `resources/read` `{uri}` | `contents[0].text` → `<\|msg_ack\|>` TEXT; not found (−32602 in 2026-07-28; −32002 before) → `<\|msg_ack\|>` `<\|msg_none\|>` |
-| put | `tools/call` of a tool `ttl_put` `{path, text}` | MCP resources are read-only; a write is a tool |
-| ask | `tools/call` of a tool `ttl_ask` `{question: string}` → `content: [{type: "text", text}]`; `isError: true` → FAIL | a tool, not sampling: `sampling/createMessage` runs in the opposite direction (the server borrows the client's model), and 2026-07-28 deprecates it |
-| long ask | the `io.modelcontextprotocol/tasks` extension (`tasks/get` polling, `tasks/cancel`), bounded by `exp` | `input_required` → FAIL, as for A2A |
-| errors | JSON-RPC errors → `internal`; `UnsupportedProtocolVersionError` (−32022) → `version_unsupported`; HTTP 401 / 403 → `sender_not_accepted` | |
+| card | `server/discover` result (`serverInfo`, capabilities `resources`, `tools`) | the TTL cards under `capabilities.extensions["dev.ternary/ttl"]` = `{card, bridge}` **[impl]** |
+| list | `resources/list` | each path → `{uri: "ttl://<fingerprint>/<path_text, %-encoded>", name: path_text, mimeType: "text/plain"}`. The fingerprint is the first 16 hex digits of SHA-256(agent id) (`msg_rt.spool_name`): **correction**, `ttl://ed25519:<key>/...` is not a valid URI (the colon would read as a port) **[impl]** |
+| get | `resources/read` `{uri}` | server: found → `contents[0].text`; not found → error −32602 "Resource not found" (2026-07-28); a TTL FAIL → −32603 with `data: {"dev.ternary/ttl": {error}}`. Client: `contents` text → `<\|msg_ack\|>` TEXT; a name not listed, or −32602 / −32002 → `<\|msg_ack\|>` `<\|msg_none\|>` **[impl]** |
+| put | `tools/call` of a tool `ttl_put` `{path, text}` | listed only if the agent serves put. MCP resources are read-only; a write is a tool **[impl, server side]** |
+| ask | `tools/call` of a tool `ttl_ask` `{question: string}` → `content: [{type: "text", text}]`; a TTL FAIL → `isError: true`, text `ttl: CODE`, `structuredContent: {error: CODE}` | a tool, not sampling: `sampling/createMessage` runs in the opposite direction (the server borrows the client's model), and 2026-07-28 deprecates it **[impl, server side]**. The client side does not bridge ask or put to MCP tools (`kind_not_accepted`) |
+| long ask | the `io.modelcontextprotocol/tasks` extension (`tasks/get` polling, `tasks/cancel`), bounded by `exp` | **not implemented**: the SDK has no implementation of the extension. A `ttl_ask` is bounded by the bridge's timeout and fails `timeout` |
+| errors | JSON-RPC errors → `internal`; `UnsupportedProtocolVersionError` (−32022) → `version_unsupported`; HTTP 401 / 403 → `sender_not_accepted`; 429 / 503 → `rate_limited` | **[impl; −32022 and the HTTP statuses not exercised]** |
 | identity | MCP's (OAuth 2.1 on HTTP, or the local process) | the bridge's TTL key signs. Certification stops at the bridge |
 
 An MCP tool result or resource is text from a server. Through the bridge it becomes a page, and the TTL receiver
@@ -942,7 +987,7 @@ An implementation claims conformance for one or more roles:
 | **Runtime** (L1) | act only on surviving ANS; re-check framing, allowlist, depth, base-vocabulary bodies; §2.6 page derivation; §2.7 received head; §2.9 budgets; §3 envelopes with the `ed25519` profile; §3.4 replay; §2.12 fallback; namespaced puts; §6.1 log |
 | **Binding** (L2) | at least one of §5.1, §5.2 or §5.3, unmodified envelopes, §5.5 timeouts |
 | **Verifier** | §6.2 checks 1 to 5 |
-| **Bridge** | §8 for the bridged protocol, `enforcement: "none"`, inbound depth |
+| **Bridge** | §8 for the bridged protocol, `enforcement: "none"`, inbound depth [impl: `tfs/ttl_a2a.py`, `tfs/ttl_mcp.py`] |
 
 The implementation in this repo conforms to the Block role (layouts 1 and 2), and to most of the Runtime and
 Verifier roles of 0.1 core: Ed25519 envelopes, JCS, `ts` / `exp`, the persistent replay window, no signed refusals of
@@ -1009,6 +1054,12 @@ descriptions, not implementations.
 | C5 | verifier | a line removed from the log | chain broken | `test_roundtrip`, demo |
 | C6 | verifier | transcripts signed before and after a rotation, a key revoked since | all certified with the latest cards only; with the cards before the rotation, the later ones not | `test_rotation_over_the_network`, demo |
 | O1 | runtime | chat default: no spool / keys | empty allowlist, DENY, nothing sent | `test_chat_off_by_default` |
+| G1 | bridge | outbound A2A: a Message, a completed Task, each of FAILED / REJECTED / CANCELED / INPUT_REQUIRED / AUTH_REQUIRED, a task left WORKING past `exp`, the JSON-RPC errors, HTTP 401 / 403 / 429 / 503 / 500 | ok pages; the §8.1 codes; `CancelTask` for interrupted and timed-out tasks; the timeout before `exp` | `tests/test_ttl_bridge.py` `test_a2a_outbound_every_state_and_error`, `_http_status`, `test_bridge_timeout_is_bounded_by_exp` |
+| G2 | bridge | outbound get / list / put to an A2A agent with and without the TTL card extension | served through the data part; `kind_not_accepted`, nothing sent | `test_a2a_outbound_ttl_extension_kinds`, `test_a2a_outbound_every_state_and_error` |
+| G3 | bridge | inbound A2A: ask, get, list, a kind the agent does not serve, the bridge's budget spent, a bridge seat the agent does not accept | Message / data part; FAILED with the code; REJECTED; FAILED `sender_not_accepted`; every request at depth D | `test_a2a_inbound`, `test_a2a_inbound_ttl_side_refuses` |
+| G4 | bridge | the AgentCard's JWS EdDSA signature: the pinned bridge key, another key, a changed card; the embedded TTL cards | verifies; fails; fails; both verify after `intify` | `test_a2a_card_signature` |
+| G5 | bridge | MCP server (2026-07-28 and 2025-11-25 clients): list, read, a missing resource, `ttl_ask`, a TTL fail; MCP client: list, get, get absent, ask | resources; text; −32602; the reply; `isError`; pages ACK paths, ACK TEXT, ACK NONE, `kind_not_accepted` | `test_mcp_server_and_client`, `test_mcp_ask_failure_is_a_tool_error` |
+| G6 | bridge + runtime | a far-side reply with tool tokens, a message and its ack, chat-template tokens | the receiver's page quotes all of them | `test_hostile_far_reply_is_quoted_by_the_receiver`; with the toy model: the demo |
 
 ---
 
@@ -1119,3 +1170,16 @@ git proxy:
 - the field names inside MCP's `server/discover` result and the tasks extension's result shapes (only their overview
   was read);
 - that `EdDSA` JWS signatures are accepted by A2A SDKs (the spec allows any JWS algorithm; none was tested).
+  **Since confirmed** for `a2a-sdk` 1.3.0 (its signer and verifier, through PyJWT 2.15): the bridges' cards are signed
+  and verified that way.
+
+**The bridges (§8), read and run on 2026-11-04.** The official Python SDKs, installed from PyPI: `a2a-sdk` 1.3.0
+(A2A protocol 1.0; JSON-RPC method names `SendMessage`, `GetTask`, `CancelTask` as its client and server spell them;
+`returnImmediately`; the error classes and codes −32001 .. −32009; `create_agent_card_signer` /
+`create_signature_verifier`, which canonicalize with RFC 8785 after removing empty values) and `mcp` 2.3.0 (protocol
+2026-07-28 through `server/discover`, and the 2025-11-25 handshake; `ServerCapabilities.extensions`; no implementation
+of the tasks extension). Read again in the spec repositories above: A2A `docs/specification.md` §4.6 (extensions:
+metadata keyed by the extension URI, the `A2A-Extensions` header), §3.2.2 and the blocking semantics of
+`returnImmediately`, §8.4 (card signing); MCP 2026-07-28 `server/resources.mdx` (−32602, −32002 accepted by clients).
+Every mapping in §8 marked [impl] ran against those SDKs on 127.0.0.1 (the demo, [tfs_msg.md](tfs_msg.md)
+"Bridges"); none ran against a third-party A2A agent or MCP server, or over TLS.
