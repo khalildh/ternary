@@ -17,7 +17,8 @@ dimensions, padded rails, very negative inactive keys).
 | scenario evaluation (`--no-fs` baseline) | `tfs/evaluate.py` |
 | the toy pipeline on the CPU: tokenizer, base, merge, SFT, eval | `tfs/toy.py` |
 | disk images, mounting, paging | `tfs/disk.py` |
-| chat backend and the Filesystem panel (`--fs-image`, `/api/fs`) | `tfs/chat.py`, `chat/server.py`, `chat/static/index.html` |
+| chat backend and the Filesystem panel (`--fs-image`, `/api/fs`), persistent per-user memory (`--fs-dir`, `--fs-persist`) | `tfs/chat.py`, `chat/server.py`, `chat/static/index.html` |
+| sleep: the most-read files consolidated into the weights, and what it costs | `tfs/sleep.py` |
 | tests | `tests/test_tfs.py` |
 
 ```sh
@@ -211,6 +212,47 @@ with `tfs/chat.py`'s backend: the hybrid reference decoder, the net, and the ima
 conversation. The chat page's settings gain a **Filesystem** panel. It shows the files, decoded by the server from the
 net's state after the last reply, says which files were paged in, and has **Save image**, which writes the files back
 (`POST /api/fs/save`). `GET /api/fs` returns the same state as JSON.
+
+### Persistent memory
+
+```sh
+uv run python -m chat --model STEP --backend ref --fs-dir users/ --fs-persist     # one image per user, kept up to date
+uv run python -m chat --model STEP --backend ref --fs-image notes.tfs --fs-persist  # one image for everyone
+```
+
+With `--fs-persist`, after every reply the backend decodes the files from the net's state (as Save does) and writes
+them back to the image. `tfs/disk.py` `save` is atomic: it writes a temporary file in the same directory, fsyncs it
+and renames it over the image, so a crash leaves the old image or the new one, never a part. The next conversation
+mounts what the last one wrote. Nothing is kept beside the net's state: a file is in the image because the net
+acknowledged its write (`<|fs_new_k|>` or `<|fs_ok_k|>` in the context).
+
+- **Users.** `--fs-dir DIR` keeps one image per user, `DIR/USER.tfs`, created at the user's first reply. The client
+  sends `fs_user` with `/api/generate` (the Filesystem panel has a User field when the server runs with `--fs-dir`).
+  Without it, the user is `default`. `GET /api/fs?user=U` and `POST /api/fs/save {fs_user}` take the same user. A user
+  name is 1..64 of `A-Z a-z 0-9 . _ -`, not starting with a dot. There is no authentication: the user name chooses
+  the image, so this is for one person's server or a trusted group.
+- **Conversations and snapshots.** The chat client re-sends the whole conversation each turn. A conversation's
+  history already holds its own writes (the calls and the acks the net forced), so mounting the image as it is now
+  would list those files twice, once as stubs and once as writes. The second write would be acked as an overwrite
+  while the context holds `<|fs_new_k|>`, and the file count would be wrong. Each conversation therefore mounts a
+  **snapshot**, the image as it was when the conversation began, for all its turns. `disk.Image` keeps the file open,
+  so after a rename the snapshot still pages in its own version. The client sends `fs_session`, a new id per
+  conversation (Clear conversation makes a new one). Without an id, a prompt that continues the last conversation's
+  tokens continues it, and any other prompt starts a new conversation on a fresh snapshot.
+- **Read counts.** After every reply, the reads that found a file are counted in `USER.tfs.reads.json` (path ids →
+  reads). The panel shows them, and they are what sleep (below) chooses its files by.
+- The reply's last sampled token is stepped through the decoder before the files are decoded. When generation stops
+  at `max_new` right after a forced ack, that ack is what makes the write count.
+
+`tests/test_tfs.py` `test_chat_persist` covers two users, a new conversation that mounts the previous one's write and
+pages it in, an overwrite in a continued conversation (the image updated, the snapshot kept, no duplicate stub), an
+`Image` opened before a save still reading its own version, a generator closed early (as the server does at a stop)
+still writing back, and a bad user name. `test_chat_continuation_by_text` covers the fallback without session ids.
+Run against the toy model through the HTTP server, "remember my color is red ." as alice in one conversation, then
+"what is my color ?" in a new one, gives `<|fs_read|> color <|fs_end|> <|fs_data|> red <|fs_done|> your color is red
+.`, with the text paged in from `alice.tfs`. Bob asking the same thing gets `<|fs_none|> i do not know your color .`.
+
+SLEEP_SECTION
 
 ## Limits
 
