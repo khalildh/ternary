@@ -270,6 +270,7 @@ class Decoder:
         self.virtual = []
         if virtual:
             self.add_virtual(virtual)
+        self.ports = {}                            # head name -> an in-forward I/O op (tfs/io_ops.py Port); {}: off
 
     @property
     def virtual(self):
@@ -299,6 +300,11 @@ class Decoder:
             for h in net.by_depth[dd][3]:
                 k = h.form(h.k, v)[0]
                 K, Vv = self._push(h.name, k, v[h.v, 0])
+                if self.ports and h.name in self.ports:   # in-forward I/O: an address in the port's region is read
+                    io = self.ports[h.name].serve(self, h, v, t, tok)   # through its capability, not the cache
+                    if io is not None:
+                        v[h.o, 0] = io
+                        continue
                 if h.name == "copy" and self.virtual:
                     vk, vv = self._virtual_arrays()
                     K = np.concatenate([K, vk])
