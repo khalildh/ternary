@@ -122,6 +122,8 @@ def evaluate(step, n=100, use_tools=True, seed=12345, nd=24, nmul=6, lens=None, 
     tok, enc = _tok(tj)
     m = ToolModel(step)
     ts = m.tools
+    for t in ts.tools:                     # no mounted files here: every net decodes with preallocated caches
+        t.net.decoder = (lambda net=t.net: BG.fast_decoder(net))
     lay = ts.get("big").lay
     tm = sft.template(tok)
     E = tm["end"]
@@ -176,7 +178,8 @@ def evaluate(step, n=100, use_tools=True, seed=12345, nd=24, nmul=6, lens=None, 
         by_op[op][1] += int(ok_ans)
         if len(samples) < 3:
             samples.append({"a": a, "op": op, "b": b, "true": BG.true_result(a, op, b),
-                            "got": lay.text(BG.answer_of(lay, got) or []), "tokens": len(got)})
+                            "got": lay.text(BG.answer_of(lay, got) or []), "tokens": len(got),
+                            "reply": tok.decode(got[:48], skip_special_tokens=False)})
         if log:
             log(f"{s + 1}/{n} {op} {len(str(a))}x{len(str(b))} answer {ok_ans} ({time.time() - t0:.0f}s)")
     summ = {k: tot[k] / max(tot["calls"], 1) for k in ("call", "answer", "reply", "end")}

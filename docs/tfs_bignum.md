@@ -96,21 +96,27 @@ others exactly 0):
    well formed when the one before the eq is the operator and the one before the operator is `<|big|>` (so A and B
    are all digits, of any length), A and B have at least one digit and no leading zero (two reads at the call + 1 and
    the operator + 1), and a multiplier has at most NJ digits;
-3. at the eq, n, R, the rows' extent E = rows · R and the answer's lowest place, carried (gated by validity, so every
-   value through a head stays below 2^26) by the latest `<|big_eq|>` to the response;
-4. the step: j, v, i and five reads at computed positions (a_i, b_i, the previous row's digit, b_j, the carry in);
-   s, then C = Σ_t [s ≥ 10t] and D = s − 10C;
-5. the answer: the two last carries, the latest nonzero digit at the chosen row's end, the length L, and the digit at
-   the place L − 1 − (offset), read back;
+3. at the eq, n, R, the rows' extent E = rows · R, the answer's lowest place and the multiples t · R (t = 1..NJ, for
+   the row index), carried (gated by validity, so every value through a head stays below 2^26) by the latest
+   `<|big_eq|>` to the response;
+4. the step: j = Σ_t [Q ≥ tR], jR = Σ_t R · [Q ≥ tR] (one level each), v, i and five reads at computed positions
+   (a_i, b_i, the previous row's digit, b_j, the carry in); s, then C = Σ_t [s ≥ 10t] and D = s − 10C (the 10 on
+   constant cells, no ladder);
+5. the answer: the two last carries and, in parallel, the latest nonzero digit at the end of both candidate rows
+   (the first, and sub's row 1), selected by the borrow; the length L, and the digit at the place L − 1 − (offset),
+   read back;
 6. 12 case bits (err, row, carry, digit, ans, minus, out, lt, same, gt, done, cmp done), each an AND that includes
    answer mode, and the output code Σ case · code(token).
 
-A computed target goes through `digits()` (fs_net.tern's base-32 decomposition), clamped to 0..p first, so every
-read is at or before the position and is exact at every position, also where its value is not used. Products of two
-run-time values (j · R, k · R, a · b_j) are `wire.w_mul`, two ReGLUs.
+A computed target, given as terms (no wire of its own), is clamped to 0..p and goes through `digits()` (fs_net.tern's
+base-32 decomposition), so every read is at or before the position and is exact at every position, also where its
+value is not used. Products of two run-time values (k · R, a · b_j) are `wire.w_mul`, two ReGLUs.
 
-The depth, 66 levels, is a constant: the reads, the clamps and the digit decompositions of their targets. It does not
-depend on the numbers (the calculator's 87 levels compute 8-digit operands; these 66 compute any length).
+The depth, 51 levels, is a constant: three reads in sequence (the call's carried values, a step's operands, the
+answer's digit), each a clamp, a digit decomposition and a head, with the arithmetic between. It does not depend on the
+numbers: the calculator's 87 levels compute 8-digit operands, these 51 compute any length. (A first version was 66
+levels; carrying t · R instead of comparing against ladders of R, reading targets as terms and reading both candidate
+rows at once took off 15.)
 
 **Silence.** The file proves `and_off`, `eq_bit`, `and_eq_off` and `not_fired` (as calc_net.tern) and `step_range`.
 Every case bit has answer mode among its inputs, so where the latest call marker is not `<|big_eq|>`, the output code

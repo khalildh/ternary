@@ -19,7 +19,7 @@ def big(tmp_path_factory):
     d = tmp_path_factory.mktemp("bignum_net")
     lay = BG.Layout(V0)
     out = BG.export(d, lay, V0 + BG.S)
-    assert "20 attention heads" in out
+    assert "21 attention heads" in out
     return BG.net_of(d, lay, V0 + BG.S), lay
 
 

@@ -58,18 +58,20 @@ let NJ = 128           # multiplication: at most NJ multiplier digits (rows)
 let FLAGS = ["MARK", "CALL", "OP", "ADD", "SUB", "MUL", "CMP", "DIV", "EQ", "DIG", "DVAL", "NZ", "NONDIG", "CAR",
     "CVAL", "ROW"]
 
-# base-32 digits of 0 <= x < 32768 and the sum of their squares (terms), as in fs_net.tern
-fn digits(c: wire.Circuit, x: int) -> (int, int, int, list[(int, int)]) {
+# base-32 digits of 0 <= x < 32768 and the sum of their squares (terms), as in fs_net.tern, for x given as terms plus
+# a constant (the first relus read the terms: one level less than a wire for x)
+fn digits(c: wire.Circuit, xt: list[(int, int)], xk: int) -> (int, int, int, list[(int, int)]) {
     let au: list[(int, int)] = []
-    let rs: list[(int, int)] = [(x, 1)]
+    let rs: list[(int, int)] = []
+    for t in xt { push(rs, t) }
     for m in 1..32 {
-        push(au, (kr(c, 1, [(x, 1)], 1 - 1024 * m), 1))
-        push(au, (kr(c, 1, [(x, 1)], -1024 * m), -1))
-        push(rs, (kr(c, 1024, [(x, 1)], 1 - 1024 * m), -1))
-        push(rs, (kr(c, 1024, [(x, 1)], -1024 * m), 1))
+        push(au, (kr(c, 1, xt, xk + 1 - 1024 * m), 1))
+        push(au, (kr(c, 1, xt, xk - 1024 * m), -1))
+        push(rs, (kr(c, 1024, xt, xk + 1 - 1024 * m), -1))
+        push(rs, (kr(c, 1024, xt, xk - 1024 * m), 1))
     }
     let a = w_lin(c, au, 0)
-    let r = w_lin(c, rs, 0)
+    let r = w_lin(c, rs, xk)
     let bu: list[(int, int)] = []
     let cs: list[(int, int)] = [(r, 1)]
     for m in 1..32 {
@@ -85,16 +87,14 @@ fn digits(c: wire.Circuit, x: int) -> (int, int, int, list[(int, int)]) {
     return (a, b, cc, sq)
 }
 
-# min(max(x, 0), p): a target at or before the current position, so every read is exact
-fn clamp(c: wire.Circuit, x: int, p: int) -> int {
-    let r1 = kr(c, 1, [(x, 1)], 0)
+# the values `v` at the position x = sum of terms + k, clamped to min(max(x, 0), p): a target at or before the current
+# position, so every read is exact
+fn read(g: toolnet.G, nm: str, xt: list[(int, int)], xk: int, v: list[int]) -> list[int] {
+    let c = g.c
+    let p = pos_feat(g, "pos")
+    let r1 = kr(c, 1, xt, xk)
     let r2 = kr(c, 1, [(p, 1), (r1, -1)], 0)
-    return w_lin(c, [(p, 1), (r2, -1)], 0)
-}
-
-# the values `v` at the position given by the wire x (clamped to 0 .. p)
-fn read(g: toolnet.G, nm: str, x: int, v: list[int]) -> list[int] {
-    let (a, b, cc, sq) = digits(g.c, clamp(g.c, x, pos_feat(g, "pos")))
+    let (a, b, cc, sq) = digits(c, [(p, 1), (r2, -1)], 0)
     return abs_head(g, nm, a, b, cc, sq, v)
 }
 
@@ -136,8 +136,8 @@ fn build(lo: int, V: int) -> toolnet.Built {
     let lnz = latest(g, "last_nz", tok_feat(g, "NZ"), [pos])[0]
     let lnd_p = abs_head(g, "nondig_prev", m1a, m1b, m1c, [(m1s, 1)], [lnd])[0]          # latest non-digit < p
     let lnd_o = abs_head(g, "nondig_op", lop[6], lop[7], lop[8], [(lop[9], 1)], [lnd])[0]  # .. < the operator
-    let fa = read(g, "first_a", lin(c, [(c_pos, 1)], 1), [dval])[0]
-    let fb = read(g, "first_b", lin(c, [(o_pos, 1)], 1), [dval])[0]
+    let fa = read(g, "first_a", [(c_pos, 1)], 1, [dval])[0]
+    let fb = read(g, "first_b", [(o_pos, 1)], 1, [dval])[0]
     let la = lin(c, [(o_pos, 1), (c_pos, -1)], -1)
     let lb = lin(c, [(pos, 1), (o_pos, -1)], -1)
     let bad_a = andb(c, [geb(c, la, 2), eqb(c, fa, 0)], [])                  # a leading zero
@@ -159,6 +159,8 @@ fn build(lo: int, V: int) -> toolnet.Built {
     let carry: list[int] = [valid]
     for x in [is_add, is_sub, is_mul, is_cmp, rs, la, lb, n, R, E, base, o_pos] { push(carry, gate_by(c, x, valid)) }
     push(carry, pos)
+    let Rg = gate_by(c, R, valid)
+    for t in 1..NJ + 1 { push(carry, kr(c, t, [(Rg, 1)], 0)) }                 # t R, for the row j = Q div R
     let an = latest(g, "answer", tok_feat(g, "EQ"), carry)
     let a_valid = an[0]
     let a_add = an[1]
@@ -179,28 +181,31 @@ fn build(lo: int, V: int) -> toolnet.Built {
 
     # ---- the rows: row j = Q div R, step i, carry or digit ----
     let jt: list[(int, int)] = []
+    let jrt: list[(int, int)] = []
     for t in 1..NJ + 1 {
-        push(jt, (kr(c, 1, [(Q, 1), (a_R, -t)], 1), 1))
-        push(jt, (kr(c, 1, [(Q, 1), (a_R, -t)], 0), -1))
+        let qt = [(pos, 1), (e, -1), (an[13 + t], -1)]                        # Q - t R
+        push(jt, (kr(c, 1, qt, 1), 1))
+        push(jt, (kr(c, 1, qt, 0), -1))
+        push(jrt, (w_reglu(c, [(a_R, 1)], 0, qt, 1), 1))                      # R [Q >= t R]
+        push(jrt, (w_reglu(c, [(a_R, 1)], 0, qt, 0), -1))
     }
     let j = lin(c, jt, 0)
-    let jR = w_mul(c, j, a_R)
+    let jR = lin(c, jrt, 0)
     let v = lin(c, [(Q, 1), (jR, -1)], 0)
     let is_r = eqb(c, v, 0)
     let is_c = andb(c, [geb(c, v, 1), ge0(c, [(a_n, 1), (v, -1)], 0)], [])
     let is_d = ge0(c, [(v, 1), (a_n, -1)], -1)
     let i = lin(c, [(v, 1), (gate_by(c, a_n, is_d), -1)], -1)
-    let rj = lin(c, [(e, 1), (jR, 1)], 1)
     let i0 = geb(c, i, 0)
     let ma = andb(c, [i0, ge0(c, [(a_la, 1), (i, -1)], -1)], [])
     let mb = andb(c, [i0, ge0(c, [(a_lb, 1), (i, -1)], -1)], [])
     let mxp = andb(c, [i0, geb(c, j, 1), ge0(c, [(a_n, 1), (i, -1)], -2)], [])
     let mbj = ge0(c, [(a_lb, 1), (j, -1)], -1)
-    let ra = read(g, "a_i", lin(c, [(a_op, 1), (i, -1)], -1), [dval])[0]
-    let rb = read(g, "b_i", lin(c, [(e, 1), (i, -1)], -1), [dval])[0]
-    let rx = read(g, "prev_row", lin(c, [(rj, 1), (a_n, -1), (i, 1)], 1), [dval])[0]
-    let rbj = read(g, "b_j", lin(c, [(e, 1), (j, -1)], -1), [dval])[0]
-    let rc = read(g, "carry_in", lin(c, [(rj, 1), (i, 1)], 0), [tok_feat(g, "CVAL"), tok_feat(g, "CAR")])
+    let ra = read(g, "a_i", [(a_op, 1), (i, -1)], -1, [dval])[0]
+    let rb = read(g, "b_i", [(e, 1), (i, -1)], -1, [dval])[0]
+    let rx = read(g, "prev_row", [(e, 1), (jR, 1), (a_n, -1), (i, 1)], 2, [dval])[0]
+    let rbj = read(g, "b_j", [(e, 1), (j, -1)], -1, [dval])[0]
+    let rc = read(g, "carry_in", [(e, 1), (jR, 1), (i, 1)], 1, [tok_feat(g, "CVAL"), tok_feat(g, "CAR")])
     let a = gate_by(c, ra, ma)
     let b = gate_by(c, rb, mb)
     let xp = gate_by(c, rx, mxp)
@@ -216,15 +221,25 @@ fn build(lo: int, V: int) -> toolnet.Built {
         push(ct, (kr(c, 1, [(s, 1)], -10 * t), -1))
     }
     let cv = lin(c, ct, 0)
-    let dv = lin(c, [(s, 1), (cv, -10)], 0)
+    let dt: list[(int, int)] = [(s, 1)]
+    for t in 1..10 {
+        push(dt, (kr(c, 10, [(s, 1)], 1 - 10 * t), -1))
+        push(dt, (kr(c, 10, [(s, 1)], -10 * t), 1))
+    }
+    let dv = lin(c, dt, 0)                                                   # s - 10 C
 
     # ---- the answer, read back from the rows ----
-    let t0 = geb(c, read(g, "last_c0", lin(c, [(e, 1), (a_n, 1)], 1), [tok_feat(g, "CVAL")])[0], 1)  # a >= b
-    let t1 = geb(c, read(g, "last_c1", lin(c, [(e, 1), (a_R, 1), (a_n, 1)], 1), [tok_feat(g, "CVAL")])[0], 1)
+    let t0 = geb(c, read(g, "last_c0", [(e, 1), (a_n, 1)], 1, [tok_feat(g, "CVAL")])[0], 1)  # a >= b
+    let t1 = geb(c, read(g, "last_c1", [(e, 1), (a_R, 1), (a_n, 1)], 1, [tok_feat(g, "CVAL")])[0], 1)
     let neg = andb(c, [a_sub], [t0])
-    let rjo = lin(c, [(gate_by(c, a_R, neg), 1), (gate_by(c, lin(c, [(a_E, 1), (a_R, -1)], 0), a_mul), 1)], 0)
-    let dst = lin(c, [(e, 1), (rjo, 1), (a_n, 1)], 2)                       # the chosen row's D_0
-    let nzp = read(g, "top_nz", lin(c, [(dst, 1), (a_n, 1)], -1), [lnz])[0]
+    # both candidate rows' top nonzero digit at once: the first (add: row 0, sub: row 0, mul: the last row), the second
+    # (sub: row 1), then the one that did not borrow
+    let off_a = gate_by(c, lin(c, [(a_E, 1), (a_R, -1)], 0), a_mul)
+    let nza = read(g, "top_nz", [(e, 1), (off_a, 1), (a_R, 1)], 0, [lnz])[0]
+    let nzb = read(g, "top_nz1", [(e, 1), (an[15], 1)], 0, [lnz])[0]
+    let dsta = lin(c, [(e, 1), (off_a, 1), (a_n, 1)], 2)                    # the chosen row's D_0
+    let dst = wire.w_select(c, neg, lin(c, [(e, 1), (a_R, 1), (a_n, 1)], 2), dsta)
+    let nzp = wire.w_select(c, neg, nzb, nza)
     let zero = ge0(c, [(dst, 1), (nzp, -1)], -1)                             # no nonzero digit in the row
     let L = lin(c, [(w_reglu(c, [(a_base, 1), (nzp, 1), (dst, -1)], 0, [(zero, -1)], 1), 1)], 1)
     let z = lin(c, [(w, 1), (neg, -1)], -1)                                  # digit index, most significant first
@@ -232,7 +247,7 @@ fn build(lo: int, V: int) -> toolnet.Built {
     let kb = lin(c, [(k, 1), (a_base, -1)], 0)
     let dpos = wire.w_select(c, geb(c, kb, 0), lin(c, [(dst, 1), (kb, 1)], 0),
         lin(c, [(e, 1), (a_n, 1), (w_mul(c, k, a_R), 1)], 2))
-    let dr = read(g, "digit", dpos, [dval])[0]
+    let dr = read(g, "digit", [(dpos, 1)], 0, [dval])[0]
 
     # ---- the cases (0 / 1 bits, at most one is 1) and the output code ----
     let inrows = leb(c, w, -1)
@@ -240,7 +255,7 @@ fn build(lo: int, V: int) -> toolnet.Built {
     let w1 = eqb(c, w, 1)
     # the response was taken up: past its first token, the position after the eq holds <|big_row|> (a call quoted by
     # a higher-priority tool, a stored text copied by the filesystem, is followed by something else: silence)
-    let started = lin(c, [(eqb(c, Q, 0), 1), (read(g, "started", lin(c, [(e, 1)], 1), [tok_feat(g, "ROW")])[0], 1)], 0)
+    let started = lin(c, [(eqb(c, Q, 0), 1), (read(g, "started", [(e, 1)], 1, [tok_feat(g, "ROW")])[0], 1)], 0)
     let c_err = andb(c, [am, eqb(c, Q, 0)], [a_valid])
     let c_row = andb(c, [am, a_valid, started, inrows, is_r], [])
     let c_car = andb(c, [am, a_valid, started, inrows, is_c], [])

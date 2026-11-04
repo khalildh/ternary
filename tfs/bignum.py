@@ -270,11 +270,10 @@ def export(out_dir, lay, V):
     return r.stdout
 
 
-def net_of(d, lay, V):
-    """The exported net (tfs/circuit.py), with an incremental decoder whose key / value caches are preallocated: a
-    response of thousands of positions (a long product) decodes in linear time per step, not with a copy of every
-    cache per head per step."""
-    from . import circuit as CI
+def fast_decoder(net):
+    """An incremental decoder for a tool net (tfs/net.py's Decoder, without a mounted file's virtual keys) whose key /
+    value caches are preallocated: a response of thousands of positions (a long product) costs each step one pass
+    over the caches, not a copy of every cache per head."""
     from . import net as N
 
     class Decoder(N.Decoder):
@@ -297,7 +296,7 @@ def net_of(d, lay, V):
             t = len(self.cols)
             if t >= self.cap:
                 self._grow()
-            v =self._col(tok, t)
+            v = self._col(tok, t)
             for dd in range(1, net.depth + 1):
                 for h in net.by_depth[dd][3]:
                     self.K[h.name][t] = h.form(h.k, v)[0]
@@ -311,8 +310,14 @@ def net_of(d, lay, V):
             self.tokens.append(int(tok))
             return v[net.out_w, 0], int(v[net.fire_w, 0]), int(v[net.notfire_w, 0])
 
+    return Decoder(net)
+
+
+def net_of(d, lay, V):
+    """The exported net (tfs/circuit.py), its decoder the preallocated one."""
+    from . import circuit as CI
     net = CI.Circuit(d, features(lay), V)
-    net.decoder = lambda: Decoder(net)
+    net.decoder = lambda: fast_decoder(net)
     return net
 
 
