@@ -287,3 +287,19 @@ def test_merged_silent_and_forced(merged):
             n_forced[next(k for k, (_, f) in d.outs.items() if f)] += 1
             both += d.outs["fs"][1] and d.outs["vm"][1]
     assert min(n_forced.values()) > 5 and both > 0
+
+
+def test_judge():
+    """vm_sft's semantic program score: a program is judged by running it (execute) on the input and on others."""
+    from tfs import vm_sft as S
+    lay = M.Layout(V0)
+    rng = np.random.default_rng(0)
+    ref = lay.program(M.PROGRAMS["sum"](7))
+    assert S.judge(lay, "sum", (7,), ref + [1], rng) == "template"
+    other = M.two("b", 7) + [("add", "a", "b"), ("sub", "b", 1), ("jgt", "b", 2)]      # jgt for jnz: the same sums
+    assert S.judge(lay, "sum", (7,), lay.program(other), rng) == "same function"
+    assert S.judge(lay, "sum", (7,), lay.program(M.two("a", 28)), rng) == "this input only"   # the answer, set
+    assert S.judge(lay, "sum", (7,), lay.program(M.two("a", 27)), rng) == "wrong"
+    assert S.judge(lay, "sum", (7,), [1, 2, 3], rng) == "wrong"
+    loop = M.two("b", 7) + [("jz", 0, 2)]
+    assert S.judge(lay, "sum", (7,), lay.program(loop), rng) == "wrong"

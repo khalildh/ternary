@@ -15,6 +15,11 @@ Python because it encodes with the run's Hugging Face tokenizer and runs the num
 
     uv run python -m tfs.vm_sft data --tokenizer RUN/tokenizer.json --out DIR --sessions 8000
     uv run python -m tfs.vm_sft score RUN/step_N --n 100 [--no-tools]
+    uv run python -m tfs.vm_sft data ... --direct; score RUN-direct/step_N --direct     # the no-tool baseline
+
+The score: the program (the template's tokens, and semantically: `judge` runs the model's program and the reference
+with tfs.vm.execute on the session's input and on 7 others), the answer (the restated result is the true one), the
+whole reply; with the nets, every forced token the spec's and the logits where no tool fires the base's.
 """
 
 import argparse
@@ -55,8 +60,9 @@ def _fib(n):
     return a
 
 
-def turn(lay, enc, tm, k, args):
-    """(user ids, reply ids, reply mask) of one interpreter turn (the forced run from the spec)."""
+def turn(lay, enc, tm, k, args, direct=False):
+    """(user ids, reply ids, reply mask) of one interpreter turn (the forced run from the spec). direct: the baseline's
+    reply, the result with no program (" is R ." / " i do not know .")."""
     U, A, E = tm["user"], tm["assistant"], tm["end"]
     num = [lay.digits[int(ch)] for ch in str(args[0])]
     q = [*enc(" what is " + WORDS[k]), *num]
@@ -70,16 +76,18 @@ def turn(lay, enc, tm, k, args):
         tail = [*enc(" is"), *trace[h + 1:-1], *enc(" .")]
     else:
         tail = enc(" i do not know .")
+    if direct:
+        return user, tail + [E], [1] * (len(tail) + 1)
     reply = call + trace + tail + [E]
     mask = [1] * len(call) + [0] * len(trace) + [1] * (len(tail) + 1)
     return user, reply, mask
 
 
-def session(rng, lay, enc, tm):
+def session(rng, lay, enc, tm, direct=False):
     ids, mask = [0], [0]
     for _ in range(int(rng.integers(1, 4))):
         if rng.random() < 0.8:
-            u, r, m = turn(lay, enc, tm, *problem(rng))
+            u, r, m = turn(lay, enc, tm, *problem(rng), direct=direct)
         else:
             q, a = sft.CHAT[int(rng.integers(len(sft.CHAT)))]
             u = [tm["user"], *enc(" " + q), tm["end"], tm["assistant"]]
@@ -116,7 +124,7 @@ def layout_of(tok):
     return M.Layout(lo)
 
 
-def build(tokenizer_path, out, sessions, valid, seed=0):
+def build(tokenizer_path, out, sessions, valid, seed=0, direct=False):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     name_words(tokenizer_path, out / "tokenizer.json")
@@ -127,17 +135,62 @@ def build(tokenizer_path, out, sessions, valid, seed=0):
     for split, n in (("train", sessions), ("valid", valid)):
         ids, mask = [], []
         for _ in range(n):
-            a, m = session(rng, lay, enc, tm)
+            a, m = session(rng, lay, enc, tm, direct)
             ids += a
             mask += m
         np.asarray(ids, np.uint16).tofile(out / f"{split}.bin")
         np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
         stats[split] = {"sessions": n, "tokens": len(ids), "trained": int(np.sum(mask))}
-    (out / "meta.json").write_text(json.dumps({"kind": "vm-sft", "lo": lay.lo, **stats}, indent=1))
+    (out / "meta.json").write_text(json.dumps({"kind": "vm-sft-direct" if direct else "vm-sft", "lo": lay.lo, **stats}, indent=1))
     return stats
 
 
-def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None):
+def _value(lay, body, cap=4000):
+    """The result of a program's tokens (execute), "err", or "loops" (no halt within cap steps)."""
+    tr = M.execute(lay, body, cap)
+    if tr and tr[-1] == lay.DONE:
+        h = len(tr) - 1 - tr[::-1].index(lay.HALT)
+        return lay.show(tr[h + 1:-1])
+    return "err" if tr and tr[-1] == lay.ERR else "loops"
+
+
+def inputs(rng, k, args, n=8):
+    """The session's input of task k, then n - 1 random others."""
+    out = [tuple(args)]
+    while len(out) < n:
+        kk, a = problem(rng)
+        if kk == k:
+            out.append(a)
+    return out
+
+
+def judge(lay, k, args, got, rng):
+    """The model's program (tokens of a reply, up to its <|go|>) against the reference on the session's input and on
+    other inputs: "template" (the reference's tokens), "same function" (the same results on every input: its
+    constant prefix, the template's set / dig of the input, replaced by each input's), "this input only" (the right
+    result here, not on another input or not comparable), "wrong" (the wrong result, an error, a loop, or no program)."""
+    ref = lay.program(M.PROGRAMS[k](*args))
+    if got[:len(ref)] == ref:
+        return "template"
+    if lay.RUN not in got or lay.GO not in got:
+        return "wrong"
+    body = got[got.index(lay.RUN) + 1:got.index(lay.GO)]
+    if _value(lay, body) != _value(lay, ref[1:-1]):
+        return "wrong"
+    npre = 6 * len(args)                      # two instructions per operand
+    pre = lay.program(M.PROGRAMS[k](*args))[1:1 + npre]
+    if body[:npre] != pre:
+        return "this input only"
+    for a in inputs(rng, k, args)[1:]:
+        r = lay.program(M.PROGRAMS[k](*a))[1:-1]
+        if _value(lay, r[:npre] + body[npre:]) != _value(lay, r):
+            return "this input only"
+    return "same function"
+
+
+def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None, direct=False):
+    """Greedy replies to held-out questions. direct: the model was trained to answer with no program (the baseline):
+    the reply is scored against the direct reply."""
     from .model import ToolModel
     step = Path(step)
     tj = tok_path or next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
@@ -149,8 +202,10 @@ def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None):
     E = tm["end"]
     rng = np.random.default_rng(seed)
     res = ts.M == -1
-    samples = []
+    samples, fails = [], []
     tot = dict(turns=0, vm_turns=0, program=0, reply=0, answer=0, forced=0, forced_ok=0, silent=0, silent_exact=0)
+    sem = {c: 0 for c in ("template", "same function", "this input only", "wrong")}
+    jrng = np.random.default_rng(seed + 1)
     by_task = {k: [0, 0] for k in TASKS}
     for s in range(n):
         d = m.decoder(tmax=4096)
@@ -173,7 +228,7 @@ def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None):
         for _ in range(int(rng.integers(1, 3))):
             if rng.random() < 0.85:
                 k, args = problem(rng)
-                u, want, _ = turn(lay, enc, tm, k, args)
+                u, want, _ = turn(lay, enc, tm, k, args, direct)
             else:
                 q, ans = sft.CHAT[int(rng.integers(len(sft.CHAT)))]
                 u = [tm["user"], *enc(" " + q), E, tm["assistant"]]
@@ -195,9 +250,18 @@ def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None):
             tot["reply"] += int(got == want)
             if k is not None:
                 tot["vm_turns"] += 1
-                j = want.index(lay.GO) + 1
-                tot["program"] += int(got[:j] == want[:j])
                 ok = int(restated(enc, got) == restated(enc, want))
+                cls = None
+                if not direct:
+                    j = want.index(lay.GO) + 1
+                    tot["program"] += int(got[:j] == want[:j])
+                    cls = judge(lay, k, args, got, jrng)
+                    sem[cls] += 1
+                if (cls not in (None, "template") or not ok) and len(fails) < 40:
+                    g = got[:got.index(lay.GO) + 1] if lay.GO in got else got
+                    fails.append({"task": k, "args": list(args), "program": cls, "answer_ok": bool(ok),
+                                  "want": lay.show(want[:want.index(lay.GO) + 1] if lay.GO in want else want),
+                                  "got": lay.show(g), "restated": tok.decode(list(restated(enc, got) or []))})
                 tot["answer"] += ok
                 by_task[k][0] += ok
                 by_task[k][1] += 1
@@ -207,8 +271,11 @@ def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None):
             for k in ("program", "reply", "answer")}
     summ.update(forced_exact=tot["forced_ok"] / max(tot["forced"], 1),
                 silent_exact=tot["silent_exact"] / max(tot["silent"], 1) if use_tools else None,
-                by_task={k: f"{a}/{b}" for k, (a, b) in by_task.items()}, sessions=n, tools=use_tools)
-    return {"summary": summ, "totals": tot, "samples": samples}
+                by_task={k: f"{a}/{b}" for k, (a, b) in by_task.items()}, sessions=n, tools=use_tools,
+                direct=direct)
+    if not direct:
+        summ["program_semantic"] = {c: f"{v}/{tot['vm_turns']}" for c, v in sem.items()}
+    return {"summary": summ, "totals": tot, "fails": fails, "samples": samples}
 
 
 def restated(enc, reply):
@@ -229,17 +296,19 @@ def main():
     a1.add_argument("--out", required=True)
     a1.add_argument("--sessions", type=int, default=8000)
     a1.add_argument("--valid", type=int, default=300)
+    a1.add_argument("--direct", action="store_true", help="the baseline: answers with no program")
     a2 = sub.add_parser("score")
     a2.add_argument("step")
     a2.add_argument("--n", type=int, default=100)
     a2.add_argument("--no-tools", action="store_true")
+    a2.add_argument("--direct", action="store_true", help="score a model trained on --direct data")
     a2.add_argument("--tokenizer", default=None, help="the data's tokenizer.json (the task words named)")
     a2.add_argument("--out", default=None)
     a = ap.parse_args()
     if a.cmd == "data":
-        print(json.dumps(build(a.tokenizer, a.out, a.sessions, a.valid)))
+        print(json.dumps(build(a.tokenizer, a.out, a.sessions, a.valid, direct=a.direct)))
     else:
-        r = evaluate(a.step, a.n, not a.no_tools, tok_path=a.tokenizer)
+        r = evaluate(a.step, a.n, not a.no_tools, tok_path=a.tokenizer, direct=a.direct)
         print(json.dumps(r, indent=1))
         if a.out:
             Path(a.out).write_text(json.dumps(r, indent=1))
