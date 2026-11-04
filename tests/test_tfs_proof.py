@@ -37,7 +37,8 @@ def run(exe, *args, ok=True):
 
 def mounted_session(lay, rng, files, n_calls, vocab, extra_paths=()):
     """A transcript with the image's stubs after BOS, then chat and calls (reads of mounted and written files,
-    overwrites, new files, listings, missing paths); every forced response followed (the spec, with the image)."""
+    overwrites, new files, deletes, listings, missing paths); every forced response followed (the spec, with the
+    image)."""
     sp = ref.Spec(lay, {p: t for p, t in files})
     toks = []
 
@@ -65,8 +66,10 @@ def mounted_session(lay, rng, files, n_calls, vocab, extra_paths=()):
         p = list(paths[int(rng.integers(len(paths)))])
         if r < 0.55:
             put([lay.READ, *p, lay.END])
-        elif r < 0.8:
+        elif r < 0.75:
             put([lay.WRITE, *p, lay.TEXT, *[int(x) for x in rng.choice(vocab, int(rng.integers(0, 6)))], lay.END])
+        elif r < 0.82:
+            put([lay.DELETE, *p, lay.END])
         elif r < 0.9:
             put([lay.LIST, lay.END])
         else:
@@ -227,6 +230,9 @@ def test_tampered(tool, tmp_path):
     d0 = next(x for x in c1.read_text().splitlines() if x.startswith("digest 0"))
     lines[3] = d0
     assert "does not open" in rejects(cert_text="\n".join(lines) + "\n")
+    # a deleted file read back: the filesystem forces <|fs_none|>
+    bad = toks + [lay.DELETE, 5, 6, lay.END, lay.dele(0), lay.READ, 5, 6, lay.END, lay.DATA, 11, 12, 13, lay.DONE]
+    assert f"forces {lay.NONE}, the transcript has {lay.DATA}" in rejects(bad)
     # a mount after the stubs
     bad = toks + [lay.WRITE, 9, lay.MOUNT, lay.END]
     assert "REJECT" in rejects(bad)

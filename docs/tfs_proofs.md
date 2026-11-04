@@ -28,12 +28,12 @@ that salts the commitment (below).
 in order and with their paths (`<|fs_write|> PATH <|fs_mount|> <|fs_end|> <|fs_new_k|>`, `tfs/disk.py`), and then, at
 every position of τ:
 
-1. where the filesystem's semantics (`tfs/ref.py`: write / read / list, acks, errors, the 32-file limit) force a
-   token, given τ so far and the committed image, τ has that token. In particular every read's response is
-   `<|fs_data|> TEXT <|fs_done|>` with TEXT the latest text of the path read: **the committed text of file k** when
+1. where the filesystem's semantics (`tfs/ref.py`: write / read / list / delete, acks, errors, the 32-file limit)
+   force a token, given τ so far and the committed image, τ has that token. In particular every read's response is
+   `<|fs_data|> TEXT <|fs_done|>` with TEXT the latest text of the path read (`<|fs_none|>` once it is deleted): **the committed text of file k** when
    the file's latest write is its mount stub, or the text of the latest write of it earlier in τ;
 2. where nothing is forced, τ has no reserved token (`<|fs_data|>`, `<|fs_done|>`, `<|fs_none|>`, `<|fs_err|>`, the
-   acks, the list items, `<|fs_mount|>`). So **every data block in τ is a real read**: a block the model (or anyone)
+   acks, the list items, the delete acks `<|fs_del_k|>`, `<|fs_mount|>`). So **every data block in τ is a real read**: a block the model (or anyone)
    wrote on its own is rejected, and a client can mark each block's span as verified.
 
 The verifier also prints each read (its position, path, file index, and whether the text came from the image or
@@ -61,15 +61,15 @@ Three options were on the table.
 
 **(a) Prove the fs net's whole evaluation over the transcript** with wire_stark ([wire_stark.md](wire_stark.md)):
 "the net with hash H, run on τ with the image's pages, forces these tokens". Its ReGLU part fits wire_stark's AIR
-as is, measured below: **6,049 trace rows per position**, about 0.9 s of one core per position (16 positions:
-96,784 rows, 13.2 s, 412 KB, 43 ms to verify). A 90-position toy session would take ~100 s (544k rows, padded to
-2^20), and the 16,384-position limit ~4 hours and ~300 GB of prover memory with this prover. The 19 attention heads are not in that figure. They are
-exact hard reads, but a sound proof must show the winner of each read, and attending to all previous keys is
-quadratic (16k positions × 19 heads: ~2.5 · 10^9 score checks). A linear proof is possible because each head is one
-of four kinds (docs/tfs.md "head kind"). A latest(flag) head is a running "latest flagged position" column, and an
-abs(target) head is a LogUp read of the target position's values. A lookup(path) head is a membership read into the
-records table, plus a non-membership argument for "not found". An index(k) head is 32 per-file "latest ack" columns.
-Each kind also needs a one-time check of the exported head's scores (the GAP), and the lemma that `iexp` of a score
+as is, measured below: **8,756 trace rows per position**, about 1 s of one core per position (16 positions:
+140,096 rows, 16.9 s, 452 KB, 29 ms to verify). A 90-position toy session would take ~70 s (788k rows, padded to
+2^20), and the 16,384-position limit ~5 hours and ~400 GB of prover memory with this prover. The 51 attention heads
+are not in that figure. They are exact hard reads, but a sound proof must show the winner of each read, and
+attending to all previous keys is quadratic (16k positions × 51 heads: ~7 · 10^9 score checks). A linear proof is
+possible because each head is one of five kinds (docs/tfs.md "head kind"). A latest(flag) head is a running "latest
+flagged position" column, and an abs(target) head is a LogUp read of the target position's values. A lookup(path)
+head is a membership read into the records table, plus a non-membership argument for "not found". An index(k) or
+live(i) head is a set of per-file "latest event" columns. Each kind also needs a one-time check of the exported head's scores (the GAP), and the lemma that `iexp` of a score
 32 nats down is exactly 0. That is a multi-table AIR that wire_stark does not have yet. Even done, (a) proves
 less about the meaning: its statement is "the net computed this", and that net = spec is only fuzzed.
 
@@ -144,15 +144,17 @@ are not hidden: the stubs put them in the context.
 | a mount after the stubs; stubs missing | rejected (a reserved `<|fs_mount|>` unforced; the stub check) |
 | a salted commitment checked as unsalted | the roots differ (and the salted one verifies) |
 
-**Toy sessions with the real model** (`measure.py toy --n 100`): `tfs/evaluate.py`'s held-out sessions, the merged
+**Toy sessions with the real model** (`measure.py toy OUT/step_01465 --n 100`): `tfs/evaluate.py`'s held-out sessions, the merged
 and tool-tuned toy model of docs/tfs.md (`build/tfs_toy2/tuned/step_01465`, d128 L4, V0 = 256) generating greedily
 with the net beside it, 1..3 files mounted from a real image. Each transcript is proved and verified with the
-compiled tool (wall time per process, including its start; x86-64, shared machine):
+compiled tool (wall time per process, including its start; x86-64, shared machine). The toy model was merged
+before delete landed (#224), so it is first upgraded to the 139 tokens (`python -m tfs.merge STEP OUT/step_01465`,
+into a scratch directory), which keeps its old tokens' logits bit for bit:
 
 | | sessions | accepted | positions (mean) | certificate (mean) | prove (median) | verify (median) |
 |---|---|---|---|---|---|---|
-| with the net | 100 | 100 | 92 | 177 B | 4.1 ms | 3.7 ms |
-| the same model alone (`--no-fs`) | 100 | 0 | 87 | | | 3.5 ms |
+| with the net | 100 | 100 | 92 | 177 B | 5.7 ms | 4.3 ms |
+| the same model alone (`--no-fs`) | 100 | 0 | 87 | | | 5.3 ms |
 
 Without the net the model makes the same calls but cannot produce the forced tokens. Every such transcript is
 rejected, at the first forced token the model got wrong (an ack, or the `<|fs_data|>` of a read). That is exactly the
@@ -162,23 +164,22 @@ case the proof exists to catch: a reply that looks like a read but did not come 
 
 | positions | files × text tokens | certificate | prove | verify |
 |---|---|---|---|---|
-| 1,000 | 4 × 100 | 2.0 KB | 5 ms | 3 ms |
-| 4,000 | 32 × 100 | 14.9 KB | 15 ms | 18 ms |
-| 16,000 | 32 × 510 | 60.3 KB | 16 ms | 21 ms |
+| 1,000 | 4 × 100 | 1.5 KB | 5 ms | 6 ms |
+| 4,000 | 32 × 100 | 14.9 KB | 5 ms | 5 ms |
+| 16,000 | 32 × 510 | 57.4 KB | 11 ms | 12 ms |
 
 The certificate is up to 32 digests plus the texts read from the image. Proving and verifying are linear in the
 transcript, and at the context limit they cost less than one model step.
 
-**Option (a)'s wire part** (`measure.py stark 1 4 16`): the fs net's ReGLU circuit (V0 = 256: 1,974 wires, 1,339
-ReGLUs, 6,077 trit weights per position) over the last P positions of a session, with the heads' outputs, features,
-positions and constants as public inputs, proved by wire_stark (1 thread). This proves the case logic given the
-heads' reads, not the reads themselves:
+**Option (a)'s wire part** (`measure.py stark 1 4 16`): the fs net's ReGLU circuit (V0 = 256: 2,329 wires, 1,626
+ReGLUs, 8,784 trit weights per position) over the last P positions of a session, with the heads' outputs, features,
+positions and constants as public inputs, proved by wire_stark (1 thread). This proves the case logic given the heads' reads, not the reads themselves:
 
 | positions | rows (padded) | B | proof | prove | verify (+ setup) |
 |---|---|---|---|---|---|
-| 1 | 6,049 (8,192) | 15 | 246 KB | 0.87 s | 7 ms (+87 ms) |
-| 4 | 24,196 (32,768) | 15 | 310 KB | 3.7 s | 12 ms (+0.63 s) |
-| 16 | 96,784 (131,072) | 15 | 412 KB | 13.2 s | 43 ms (+1.7 s) |
+| 1 | 8,756 (16,384) | 15 | 273 KB | 1.0 s | 8 ms (+0.17 s) |
+| 4 | 35,024 (65,536) | 15 | 341 KB | 4.3 s | 12 ms (+0.67 s) |
+| 16 | 140,096 (262,144) | 15 | 452 KB | 16.9 s | 29 ms (+2.8 s) |
 
 ## Limits
 
@@ -210,7 +211,7 @@ heads' reads, not the reads themselves:
   verifying it (e.g. the tool compiled to WebAssembly, docs/wasm.md, not tried) and marking verified spans.
 - **Selective disclosure** (prove one read to someone who must not see the rest of the conversation) needs (c) with
   zero knowledge: τ committed, and the semantics' state machine proved over it. In AIR terms that is a
-  running-state table plus LogUp reads of the image, small next to (a) (tens of columns per position, not 6,049
+  running-state table plus LogUp reads of the image, small next to (a) (tens of columns per position, not 8,756
   rows).
 - **Binding the deployed net** (option a) if an audit needs it: the multi-table AIR with the four head kinds as
   linear arguments, sketched above.

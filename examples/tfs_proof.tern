@@ -1,7 +1,7 @@
 # tfs retrieval proofs (docs/tfs_proofs.md): a certificate that the tokens the filesystem forced in a transcript are
 # right for a committed disk image. Above all: every <|fs_data|> TEXT <|fs_done|> block is the latest text of the
-# path read, which is a committed file's text (or a write earlier in the same transcript), so no forced token can be
-# made up.
+# (live, not deleted) path read, which is a committed file's text (or a write earlier in the same transcript), so no
+# forced token can be made up.
 #
 #   commit IMAGE [SEED]                      the image's root (SHA-256), printed as `root HEX`
 #   prove  IMAGE TRANSCRIPT CERT [SEED]      write the certificate for a transcript (ids, whitespace separated)
@@ -180,15 +180,24 @@ fn read_ids(path: str) -> list[int] {
 
 # ---- the filesystem's semantics (tfs/ref.py Spec), checking a transcript --------------------------------------
 
-# token kinds: -1 ordinary, 0..9 write read list text end mount data done none err, 10 new, 11 ok, 12 item
+let S = 139          # special tokens after the base vocabulary (tfs/ref.py Layout)
+let DELETE = 106     # V0 + 106: <|fs_delete|> (the model writes it); V0 + 107 + k: <|fs_del_k|>
+
+# token kinds: -1 ordinary, 0..9 write read list text end mount data done none err, 10 new, 11 ok, 12 item,
+# 13 delete, 14 del
 fn kind(v0: int, t: int) -> int {
     if t < v0 { return -1 }
     let i = t - v0
     if i < 10 { return i }
     if i < 42 { return 10 }
     if i < 74 { return 11 }
-    return 12
+    if i < DELETE { return 12 }
+    if i == DELETE { return 13 }
+    return 14
 }
+
+# a token only the filesystem (or the runtime's mount stubs) may write
+fn reserved(v0: int, t: int) -> logic { return t >= v0 + 5 && t != v0 + DELETE }
 
 fn path_key(p: list[int]) -> str {
     let parts: list[str] = []
@@ -220,6 +229,7 @@ fn run(v0: int, toks: list[int], prefix_end: int, disk: map[int, list[int]], che
     let fpath: list[list[int]] = []
     let ftext: list[list[int]] = []
     let fsrc: list[int] = []                 # the latest write's text marker position (mounted: -1 - stub index)
+    let live: list[logic] = []               # per file index: not deleted (the index stays the path's)
     let index: map[str, int] = map_new()
     let last_kind = -1
     let has_last = false
@@ -232,7 +242,7 @@ fn run(v0: int, toks: list[int], prefix_end: int, disk: map[int, list[int]], che
     let queue: list[int] = []
     let qh = 0
     let nforced = 0
-    let V = v0 + 106
+    let V = v0 + S
     for pos in 0..len(toks) {
         let t = toks[pos]
         if t < 0 || t >= V { return fail(rep, format("position {}: token {} outside the vocabulary", pos, t)) }
@@ -244,7 +254,7 @@ fn run(v0: int, toks: list[int], prefix_end: int, disk: map[int, list[int]], che
                 if check { return fail(rep, format("position {}: the filesystem forces {}, the transcript has {}", pos, want, t)) }
             }
         } else {
-            if check && t >= v0 + 5 && pos >= prefix_end {
+            if check && reserved(v0, t) && pos >= prefix_end {
                 return fail(rep, format("position {}: reserved token {} where the filesystem forces nothing", pos, t))
             }
         }
@@ -255,7 +265,7 @@ fn run(v0: int, toks: list[int], prefix_end: int, disk: map[int, list[int]], che
             last_kind = k
             has_last = true
         }
-        if k >= 0 && k <= 2 { call = pos }
+        if (k >= 0 && k <= 2) || k == 13 { call = pos }
         if k == 3 || k == 5 {
             tpath = toks[call + 1..pos]
             tok_ok = prev_has && prev_kind == 0 && len(tpath) >= 1 && len(tpath) <= NS
@@ -286,6 +296,7 @@ fn run(v0: int, toks: list[int], prefix_end: int, disk: map[int, list[int]], che
                         Some(f) => {
                             ftext[f] = text
                             fsrc[f] = src
+                            live[f] = true
                             push(q, v0 + 42 + f)
                         }
                         None => {
@@ -297,19 +308,30 @@ fn run(v0: int, toks: list[int], prefix_end: int, disk: map[int, list[int]], che
                                 push(fpath, tpath)
                                 push(ftext, text)
                                 push(fsrc, src)
+                                push(live, true)
                             }
                         }
                     }
                 }
             } else {
-                if pk == 1 {
+                if pk == 1 || pk == 13 {
                     let path = toks[call + 1..pos]
+                    let found = -1
+                    match map_get(index, path_key(path)) {
+                        Some(f) => { if live[f] { found = f } }
+                        None => {}
+                    }
                     if len(path) < 1 || len(path) > NS {
                         push(q, v0 + 9)
                     } else {
-                        match map_get(index, path_key(path)) {
-                            None => { push(q, v0 + 8) }
-                            Some(f) => {
+                        if found < 0 {
+                            push(q, v0 + 8)
+                        } else {
+                            let f = found
+                            if pk == 13 {
+                                live[f] = false
+                                push(q, v0 + DELETE + 1 + f)
+                            } else {
                                 let text = ftext[f]
                                 let src_s = format("written at {}", fsrc[f])
                                 if fsrc[f] < 0 {
@@ -337,8 +359,10 @@ fn run(v0: int, toks: list[int], prefix_end: int, disk: map[int, list[int]], che
                             push(q, v0 + 9)
                         } else {
                             for f in 0..len(fpath) {
-                                push(q, v0 + 74 + f)
-                                for x in fpath[f] { push(q, x) }
+                                if live[f] {
+                                    push(q, v0 + 74 + f)
+                                    for x in fpath[f] { push(q, x) }
+                                }
                             }
                             push(q, v0 + 7)
                         }
@@ -410,7 +434,7 @@ fn parse_cert(text: str) -> Result[Cert, str] {
     if len(a) != 2 || a[0] != "v0" || len(b) != 2 || b[0] != "files" { return Err("bad certificate header") }
     let v0 = try_parse_int(a[1])?
     let n = try_parse_int(b[1])?
-    if v0 < 1 || v0 > 16777216 - 106 || n < 0 || n > NF { return Err("bad certificate header") }
+    if v0 < 1 || v0 > 16777216 - S || n < 0 || n > NF { return Err("bad certificate header") }
     let tdig: list[list[int]] = []
     let disk: map[int, list[int]] = map_new()
     for k in 0..n {
