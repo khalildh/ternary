@@ -2999,9 +2999,9 @@ fn glu_bwd(X: Ctx, l, DH: tensor[int32, 2], DP: tensor[int32, 2]) {
 # ---------------------------------------------------------------- online Hadamard rotations (the run's rot.npy;
 # tern/intref_hybrid.py inorm_rot, rot_in, rot_bwd, rot_heads, rot_heads_bwd; docs/smollm_conversion.md "Stage 3")
 #
-# H_n = kron(Paley-12, ..., Sylvester 2^k), s_n +-1 signs (ROT = [s_D, s_F]): u = clamp(s (.) H v) before the int8
-# levels of the attention / mlp norms' outputs (inorm_rot: inorm's unit over u), of O and of SwiGLU's h; q, k after RoPE
-# per head by H_DH with rshr(., log2(DH) / 2); backward dv = satc(H^T (s (.) du)), dq = satc(rshr(H dq', .)).
+# H_n = kron(Paley-12, ..., Sylvester 2^k), s_n +-1 signs (ROT = [s_D, s_F]): u = clamp(rshr(s (.) H v, r)), r =
+# bitlen(n) / 2 (rot_shift), before the int8 levels of the attention / mlp norms' outputs (as y = x^ g in Q16: norm_y),
+# of O and of SwiGLU's h; q, k after RoPE per head by rshr(H_DH z, 3); backward dv = satc(rshr(H^T (s (.) du), r)).
 let ROT: list[tensor[int64, 1]] = []
 fn set_rot(sd: tensor[int64, 1], sf: tensor[int64, 1]) {
     while len(ROT) > 0 { let a = pop(ROT) }
@@ -3075,11 +3075,12 @@ fn hmul(v: tensor[int64, 2], n, tr: logic) -> tensor[int64, 2] {
     }
     return z
 }
+fn rot_shift(n) { return fdiv(ibitlen(n), 2) }
 fn rot_in(v: tensor[int64, 2], sg: tensor[int64, 1]) -> tensor[int64, 2] {
-    return clampc(hmul(v, len(sg), false) * sg, HI32, 1)
+    return clampc(rshr(hmul(v, len(sg), false) * sg, rot_shift(len(sg))), HI32, 1)
 }
 fn rot_bwd(du: tensor[int32, 2], sg: tensor[int64, 1]) {
-    assign(du, satc(hmul(cast(du, "int64") * sg, len(sg), true)))
+    assign(du, satc(rshr(hmul(cast(du, "int64") * sg, len(sg), true), rot_shift(len(sg)))))
 }
 fn head_shift(DH) {
     let k = ibitlen(DH) - 1
@@ -3096,21 +3097,18 @@ fn rot_heads_bwd(dz: tensor[int32, 2], X: Ctx) -> tensor[int32, 2] {
     return reshape(satc(rshr(hmul(reshape(cast(contiguous(dz), "int64"), [X.N * X.cfg.H, DH]), DH, false), head_shift(DH))),
                    [X.N, X.cfg.D])
 }
-# inorm over the rotated row (tern/intref_hybrid.py inorm_rot): v = rshr(x g, 16) (int32), u = rot_in(v), the int8
-# levels of u, unit (m_u << 31) // (127 rms) with inorm's rms
+# the rotated norm output (tern/intref_hybrid.py inorm_rot): y = x^ g in Q16 (sign(x g) ((|x g| << 8) + rms) //
+# (2 rms), inorm's rms), u = rot_in(y), its int8 levels (quant)
 fn inorm_rot(x: tensor[int32, 2], g: tensor[int64, 1], q: tensor[int8, 2], a: tensor[int64, 1], nd, sg: tensor[int64, 1]) {
     let n = nd
     let s = max(bitlen(tmax(abs(cast(x, "int64")))) - 24, 0)
     let cs = col(s)
     let ss = tsum(rshr(cast(x, "int64"), cs) * rshr(cast(x, "int64"), cs))
     let r: tensor[int64, 1] = isqrt((floordiv(ss, n) + floordiv(EPS2, pow2t(s * 2))) * 16384)
-    let rms = shl(r, s)
-    let u = rot_in(clamp(rshr(cast(x, "int64") * g, 16), LO32, HI32), sg)
-    let m = tmax(abs(u))
-    let pos = gt(m, 0)
-    let R = col(where(pos, floordiv(545460846592, max(m, 1)), 0))
-    assign(q, cast(sign(u) * rshr(abs(u) * R, 32), "int8"))
-    assign(a, where(pos, floordiv(shl(m, 31), rms * 127), 0))
+    let rms = col(shl(r, s))
+    let xg = cast(x, "int64") * g
+    let y = sign(xg) * floordiv(shl(abs(xg), 8) + rms, rms * 2)
+    quant(rot_in(y, sg), q, a)
 }
 fn norm_in(x: tensor[int32, 2], g: tensor[int64, 1], q: tensor[int8, 2], a: tensor[int64, 1], nd) {
     if rot_on() { inorm_rot(x, g, q, a, nd, ROT[0]) } else { inorm(x, g, q, a, nd) }
@@ -3453,6 +3451,7 @@ fn update_result(X: Ctx, P: Params, lr, clip) -> list[int] {
     if X.gpu {
         let r = gpu_update_result(X)
         etrit_gpu(X, P, lr)
+        ttrit_gpu(X, P, lr)
         return r
     }
     return cpu_update(X, P, lr, clip)
@@ -3474,6 +3473,10 @@ fn cpu_update_g(X: Ctx, P: Params, lr0, gmul) -> list[int] {
         let lrwd = fdiv(lr, 10)
         if i == 0 & ETR[0] == 1 {
             etrit_step(X, P, lr, gmul)
+            continue
+        }
+        if is_tt(i) {
+            trit_step(X, P, i, lr, gmul)
             continue
         }
         let m = P.mats[i]
@@ -3697,6 +3700,112 @@ fn etrit_gpu(X: Ctx, P: Params, lr0) {
     gpu_batch_begin()
     launch(K.w2h, [cdiv(shape(W)[1], 256), shape(W)[0]], flat8(W), X.G.WH[0], X.G.WT[0], shape(W)[0], shape(W)[1],
            p64(shape(W)[1]), p64(shape(W)[0]))
+    gpu_batch_end()
+}
+
+# ---------------------------------------------------------------- ternary matrices (ttrit=1; tern/intref_hybrid.py
+# trit_step): every matrix but E ternary (its master t << 8, row scales e), stepped by the trit update as E is by
+# etrit (its own state: TTS[i], the CPU's ptrit view TPT[i], the GPU's per-row statistics TSB[i]; i = 0 a placeholder),
+# eta, gamma Q16 at the peak lr TTR[3] (scaled as efrac), TTR[4] the row scales' relative step (Q24, 0: frozen). On
+# the GPU each matrix's step runs in the batch (etrit_row, mode 0) from its update's second step on; the first one on
+# the CPU after the batch (its normalizer needs that step's own sum of squares), then the matrix's half copies remade.
+let TTR = ints_zeros(6)                               # [on, eta, gamma, lrpeak, tscale, queued]
+let TTS: list[U.TState] = []
+let TPT: list[tensor[ptrit, 2]] = []
+let TSB: list[tensor[int64, 1]] = []
+fn set_ttrit(P: Params, sts: list[U.TState], eta, gamma, tscale, lrpeak) {
+    for i in 1..len(P.mats) {
+        if -is_trit_mat(P.mats[i]) { panic(format("ttrit: matrix {} is not ternary (its master must be in {{-256, 0, 256}})", i)) }
+    }
+    TTR[0] = 1
+    TTR[1] = eta
+    TTR[2] = gamma
+    TTR[3] = lrpeak
+    TTR[4] = tscale
+    TTR[5] = 0
+    while len(TTS) > 0 { let a = pop(TTS) }
+    while len(TPT) > 0 { let b = pop(TPT) }
+    while len(TSB) > 0 { let c = pop(TSB) }
+    for i in 0..len(P.mats) {
+        push(TTS, sts[i])
+        push(TPT, cast(P.mats[i].W, "ptrit"))
+        push(TSB, zeros("int64", [3 * shape(P.mats[i].W)[0]]))
+    }
+}
+fn ttrit() -> logic { return TTR[0] == 1 }
+fn is_tt(i) -> logic { return TTR[0] == 1 & i > 0 }
+fn tfrac(v, lr) {
+    if TTR[3] <= 0 { return 0 }
+    return fdiv(v * lr, TTR[3])
+}
+
+# matrix i's trit step on the CPU (etrit_step's integers with TTS[i])
+fn trit_step(X: Ctx, P: Params, i, lr, gmul) {
+    let m = P.mats[i]
+    let g = cast(m.G, "int64")
+    if gmul != 65536 { g = rshr(g * gmul, 16) }
+    let es = tfrac(TTR[4], lr)
+    let gr = zeros("int64", [0])
+    if es > 0 { gr = tsum(g * cast(m.W, "int64")) }
+    TPT[i] = cast(m.W, "ptrit")                       # (from the int8 copy: the GPU may have stepped it)
+    let W = TPT[i]
+    let fl = U.update(W, TTS[i], g, tfrac(TTR[1], lr), tfrac(TTR[2], lr))
+    assign(m.W, cast(W, "int8"))
+    assign(m.P, cast(shl(cast(m.W, "int64"), 8), "int16"))
+    if es > 0 {
+        assign(m.e, max(m.e - sign(gr) * rshr(m.e * es, 24), 1))
+        if tmax(m.e) >= E_MAX { panic(format("matrix {}: a row scale reached 2^29", i)) }
+    }
+}
+
+# the GPU: every matrix's trit step queued in the step's batch (etrit_row mode 0), those past their first step
+fn ttrit_queue(X: Ctx, P: Params, lr0) {
+    TTR[5] = 0
+    if -ttrit() { return () }
+    for i in 1..len(P.mats) {
+        let st = TTS[i]
+        if -trains(X.cfg, i) | st.s[U.S_T] < 1 { continue }
+        let lr = lr_of(lr0, i)
+        let m = P.mats[i]
+        let s = st.s
+        s[U.S_T] = s[U.S_T] + 1
+        let gamma = tfrac(TTR[2], lr)
+        U.params(st, tfrac(TTR[1], lr), gamma)
+        let rows = shape(m.W)[0]
+        let n = shape(m.W)[1]
+        launch(K.etrit_row, rows, flat32(m.G), X.G.RB.GM, flat8(m.W), reshape(m.P, [-1]), reshape(st.acc[0], [-1]), m.e,
+               X.G.WH[i], X.G.WT[i], TSB[i], X.G.FL, n, s[U.S_K], s[U.S_S], prng_key(s[U.S_SEED], s[U.S_T]),
+               65536 - gamma, s[U.S_F], tfrac(TTR[4], lr), p64(n), p64(rows), X.G.FL, X.G.RB.GM, 0, X.G.FL, 0, WCAP[0])
+        TTR[5] = 1
+    }
+}
+
+# after the batch: the queued steps' statistics into their states; the first steps on the CPU, their copies remade
+fn ttrit_gpu(X: Ctx, P: Params, lr0) {
+    if -ttrit() { return () }
+    if TTR[5] == 1 & X.G.FL[1] != 0 { panic("a ternary matrix's row scale reached 2^29") }
+    let redo: list[int] = []
+    for i in 1..len(P.mats) {
+        if -trains(X.cfg, i) { continue }
+        let st = TTS[i]
+        if st.s[U.S_T] >= 2 {                         # (queued this step: ttrit_queue counted it)
+            let v = tsum(cast(transpose(reshape(TSB[i], [-1, 3])), "int128"))
+            U.ema(st, shl(v[1..2], 62) + v[0..1])
+            let s = st.s
+            s[U.S_FLIPS] = s[U.S_FLIPS] + cast(v[2..3], "int64")[0]
+        } else {
+            trit_step(X, P, i, lr_of(lr0, i), X.G.RB.GM[0])
+            push(redo, i)
+        }
+    }
+    TTR[5] = 0
+    if len(redo) == 0 { return () }
+    gpu_batch_begin()
+    for i in redo {
+        let W = P.mats[i].W
+        launch(K.w2h, [cdiv(shape(W)[1], 256), shape(W)[0]], flat8(W), X.G.WH[i], X.G.WT[i], shape(W)[0], shape(W)[1],
+               p64(shape(W)[1]), p64(shape(W)[0]))
+    }
     gpu_batch_end()
 }
 
@@ -3941,74 +4050,91 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     if head { gpu_head(X, P) }
 }
 
-# The rotations on the GPU (examples/hybrid_int_kernels.tern hin, hstage, hout; the CPU's rot_in / rot_bwd /
-# rot_heads): RG64 two int64 ping-pong rows, RG32 [V (N x D: inorm's v; SwiGLU's h, N x F), U (N x max(D, F))], RGR the
-# rows' rms, the kron factors flattened (RGB, per n), identity RoPE tables RGI (for rope_tern_sg after rope_only and the
-# per-head rotation), sized on first use
-let RG64: list[tensor[int64, 1]] = []
+# The rotations on the GPU (examples/hybrid_int_kernels.tern hrot: one threadgroup per vector, every kron factor in
+# threadgroup memory; norm_y): RG32 [Y (inorm's y, N x D; SwiGLU's h, N x F), U (N x max(D, F))], the stages
+# (RGS: [b, stride, offset into the flat blocks RGF] per stage, Sylvester 2^k as k butterflies), identity RoPE tables
+# RGI (rope_tern_sg after rope_only and the per-head rotation), sized on first use
 let RG32: list[tensor[int32, 1]] = []
-let RGR: list[tensor[int64, 1]] = []
 let RGI: list[tensor[int64, 1]] = []
-let RGBN: list[int] = []
-let RGB: list[list[tensor[int64, 1]]] = []
+let RGSN: list[int] = []
+let RGS: list[tensor[int64, 1]] = []
+let RGF: list[tensor[int64, 1]] = []
 fn rot_gbufs(X: Ctx) {
     let c = X.cfg
     let w = X.N * max(c.D, c.F)
-    if len(RG64) > 0 { if len(RG64[0]) >= w & len(RGI[0]) >= c.T * X.DH { return () } }
-    while len(RG64) > 0 { let a = pop(RG64) }
+    if len(RG32) > 0 { if len(RG32[0]) >= w & len(RGI[0]) >= c.T * X.DH { return () } }
     while len(RG32) > 0 { let b = pop(RG32) }
-    while len(RGR) > 0 { let r = pop(RGR) }
     while len(RGI) > 0 { let q = pop(RGI) }
-    push(RG64, zeros("int64", [w]))
-    push(RG64, zeros("int64", [w]))
     push(RG32, zeros("int32", [w]))
     push(RG32, zeros("int32", [w]))
-    push(RGR, zeros("int64", [X.N]))
     let id = zeros("int64", [c.T * X.DH])
     for i in 0..fdiv(c.T * X.DH, 2) { id[2 * i] = 16384 }
     push(RGI, id)
     push(RGI, zeros("int64", [c.H]))
 }
-fn rgblocks(n) -> list[tensor[int64, 1]] {
-    for i in 0..len(RGBN) { if RGBN[i] == n { return RGB[i] } }
-    let out: list[tensor[int64, 1]] = []
-    for b in had_blocks(n) { push(out, contiguous(reshape(b, [-1]))) }
-    push(RGBN, n)
-    push(RGB, out)
-    return out
-}
-# rows vectors of n at SRC[(r / hpr) ld + off + (r mod hpr) n]: DST = clamp(rshr(so (.) H^(T if tr) (si (.) v), sh))
-# (si = 1, so = 0: the backward's sign first; si = 0, so = 1: the forward's u = s (.) H v), counted in SAT[k]
-fn ghrot(X: Ctx, SRC: tensor[int32, 2], DST: tensor[int32, 2], sg: tensor[int64, 1], g: list[int], sh, lim, k) {
-    let rows = g[0]
-    let n = g[1]
-    let A = RG64[0]
-    let B = RG64[1]
-    launch(K.hin, cdiv(rows * n, 256), SRC, A, sg, rows, n, g[2], g[3], g[4], g[5])
+# the stages of H_n: [b, stride, offset] each (stride: the product of the factors after it), the blocks flat
+fn rgstages(n) -> list[tensor[int64, 1]] {
+    for i in 0..len(RGSN) { if RGSN[i] == n { return [RGS[i], RGF[i]] } }
+    let st: list[int] = []
+    let fl: list[int] = []
     let post = n
-    let blk = rgblocks(n)
-    let hb = had_blocks(n)
-    for i in 0..len(hb) {
-        let kb = shape(hb[i])[0]
-        post = fdiv(post, kb)
-        launch(K.hstage, cdiv(rows * n, 256), A, B, blk[i], rows, n, kb, post, g[7])
-        let t = A
-        A = B
-        B = t
+    for b in had_blocks(n) {
+        let k = shape(b)[0]
+        post = fdiv(post, k)
+        if k == 12 {
+            push(st, 12)
+            push(st, post)
+            push(st, len(fl))
+            for v in to_ints(reshape(b, [-1])) { push(fl, v) }
+        } else {
+            let m = k                                 # (Sylvester 2^j: j butterflies, strides post (k / 2), .., post)
+            let o = len(fl)
+            for v in [1, 1, 1, -1] { push(fl, v) }
+            while m > 1 {
+                m = fdiv(m, 2)
+                push(st, 2)
+                push(st, post * m)
+                push(st, o)
+            }
+        }
     }
-    launch(K.hout, cdiv(rows * n, 256), A, DST, sg, rows, n, g[2], g[3], g[4], g[6], sh, lim, X.G.SAT, k)
+    push(RGSN, n)
+    push(RGS, tensor(st, "int64"))
+    push(RGF, tensor(fl, "int64"))
+    return [RGS[len(RGS) - 1], RGF[len(RGF) - 1]]
 }
-# forward u = clamp(s (.) H v) of N rows of n (src / dst row stride n), backward dv = satc(H^T (s (.) du)) in place
+# rows vectors of n at SRC[(r / hpr) ld + off + (r mod hpr) n]: DST = clamp(rshr(H^(T if tr) (si (.) v) (.) so, sh))
+# (g = [rows, n, ld, off, hpr, si, so, tr]: the forward's si 0, so 1; the backward's si 1, so 0), counted in SAT[k]
+fn ghrot(X: Ctx, SRC: tensor[int32, 2], DST: tensor[int32, 2], sg: tensor[int64, 1], g: list[int], sh, lim, k) {
+    let ns = rgstages(g[1])
+    launch(K.hrot, g[0], SRC, DST, sg, ns[0], ns[1], g[1], g[2], g[3], g[4], g[5], g[6], g[7], fdiv(len(ns[0]), 3),
+           sh, lim, X.G.SAT, k)
+}
 fn grot_f(X: Ctx, SRC: tensor[int32, 2], DST: tensor[int32, 2], sg: tensor[int64, 1]) {
-    ghrot(X, SRC, DST, sg, [X.N, len(sg), len(sg), 0, 1, 0, 1, 0], 0, HI32, 1)
+    ghrot(X, SRC, DST, sg, [X.N, len(sg), len(sg), 0, 1, 0, 1, 0], rot_shift(len(sg)), HI32, 1)
 }
 fn grot_b(X: Ctx, D: tensor[int32, 2], sg: tensor[int64, 1]) {
-    ghrot(X, D, D, sg, [X.N, len(sg), len(sg), 0, 1, 1, 0, 1], 0, HI32, 0)
+    ghrot(X, D, D, sg, [X.N, len(sg), len(sg), 0, 1, 1, 0, 1], rot_shift(len(sg)), HI32, 0)
 }
-# q (part 0) or k (part 1) of a (N x 3D) buffer per head: rshr(H_DH z, log2(DH) / 2), clamped to lim (counted in k)
+# q (part 0) or k (part 1) of a (N x 3D) buffer per head: rshr(H_DH z, log2(DH) / 2), clamped to lim (counted in k);
+# one threadgroup per row: H_DH's butterflies over the whole row (kron(I_H, H_DH): the strides stay inside a head)
+let RGH: list[tensor[int64, 1]] = []
 fn grot_heads(X: Ctx, Q: tensor[int32, 2], part, lim, k) {
     let c = X.cfg
-    ghrot(X, Q, Q, RGI[1], [X.N * c.H, X.DH, 3 * c.D, part * c.D, c.H, 0, 0, 0], head_shift(X.DH), lim, k)
+    if len(RGH) == 0 {
+        let st: list[int] = []
+        let m = X.DH
+        while m > 1 {
+            m = fdiv(m, 2)
+            push(st, 2)
+            push(st, m)
+            push(st, 0)
+        }
+        push(RGH, tensor(st, "int64"))
+        push(RGH, tensor([1, 1, 1, -1], "int64"))
+    }
+    launch(K.hrot, X.N, Q, Q, RGI[1], RGH[0], RGH[1], c.D, 3 * c.D, part * c.D, 1, 0, 0, 0, fdiv(len(RGH[0]), 3),
+           head_shift(X.DH), lim, X.G.SAT, k)
 }
 fn r32(i) -> tensor[int32, 2] { return reshape(RG32[i], [1, -1]) }
 
@@ -4028,9 +4154,9 @@ fn gpu_layer(X: Ctx, P: Params, l) {
     let wo = win_off(c, l)                        # (local / global attention: the windows of layer l)
     if rot_on() {                                 # (the rotated norm output: v, u = s (.) H v, the levels of u)
         rot_gbufs(X)
-        launch(K.norm_v, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, r32(0), RGR[0], D, c.D0, N)
+        launch(K.norm_y, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, r32(0), D, c.D0, N)
         grot_f(X, r32(0), r32(1), ROT[0])
-        launch(K.quant_rms, cdiv(N * 32, 256), r32(1), RGR[0], G.AH[3 * l], X.HA[l], D, N, ld)
+        launch(K.quant, cdiv(N * 32, 256), r32(1), G.AH[3 * l], X.HA[l], D, N, ld)
     } else {
         launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
     }
@@ -4092,9 +4218,10 @@ fn gpu_layer(X: Ctx, P: Params, l) {
         lora_gy(X, l, 1, X.XM[l], 16, 0)
     }
     if rot_on() {
-        launch(K.norm_v, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, r32(0), RGR[0], D, c.D0, N)
+        rot_gbufs(X)
+        launch(K.norm_y, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, r32(0), D, c.D0, N)
         grot_f(X, r32(0), r32(1), ROT[0])
-        launch(K.quant_rms, cdiv(N * 32, 256), r32(1), RGR[0], G.AH[3 * l + 2], X.MA[l], D, N, ld)
+        launch(K.quant, cdiv(N * 32, 256), r32(1), G.AH[3 * l + 2], X.MA[l], D, N, ld)
     } else {
         launch(K.norm_fwd, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, G.AH[3 * l + 2], X.MA[l], D, c.D0, N, ld)
     }
@@ -4490,7 +4617,7 @@ fn rule_pull(X: Ctx, P: Params) {
     let nm = len(P.mats)
     for i in 0..nm + len(P.gains) {
         if (i < nm & -trains(X.cfg, i)) | (i >= nm & -trains_gains()) { continue }   # (frozen: the host's state)
-        if i == 0 & etrit() { continue }              # (trit E: its srm state is not used)
+        if (i == 0 & etrit()) | (i < nm & is_tt(i)) { continue }   # (trit E, ternary matrices: srm unused)
         let st = rule_state(P, i)
         let v = r2_limbs(X, i, len(st.r2))
         let r2 = shl(cast(contiguous(v[1]), "int128"), 62) + cast(contiguous(v[0]), "int128")
@@ -4520,7 +4647,7 @@ fn gpu_update_queue(X: Ctx, P: Params, lr0, clip) {
     let ng = len(P.gains)
     for i in 0..nm {
         let m = P.mats[i]
-        if trains(X.cfg, i) & (i > 0 | -etrit()) { P.mats[i] = Mat { st: rule_step(m.st), ..m } }
+        if trains(X.cfg, i) & (i > 0 | -etrit()) & -is_tt(i) { P.mats[i] = Mat { st: rule_step(m.st), ..m } }
     }
     for i in 0..ng {
         let g = P.gains[i]
@@ -4538,8 +4665,9 @@ fn gpu_update_queue(X: Ctx, P: Params, lr0, clip) {
     launch(K.rclip, 1, RB.SQ, RB.TB, RB.GM, G.FL, nm + ng, X.N * 256, cl)
     launch(K.rnorm, cdiv(RB.R, 64), RB.SQ, RB.R2, RB.KS, RB.RI, RB.TB, RB.GM, RB.R)
     etrit_queue(X, P, lr_of(lr0, 0))                  # (trit E: etrit_row, or after the batch: etrit_gpu)
+    ttrit_queue(X, P, lr0)                            # (ternary matrices: etrit_row each, or after the batch)
     for i in 0..nm {
-        if -trains(X.cfg, i) | (i == 0 & etrit()) { continue }
+        if -trains(X.cfg, i) | (i == 0 & etrit()) | is_tt(i) { continue }
         let lr = lr_of(lr0, i)
         let lrwd = fdiv(lr, 10)
         let m = P.mats[i]
@@ -4602,5 +4730,6 @@ fn gpu_update(X: Ctx, P: Params, lr, clip) -> list[int] {
     gpu_batch_end()
     let r = gpu_update_result(X)
     etrit_gpu(X, P, lr)
+    ttrit_gpu(X, P, lr)
     return r
 }

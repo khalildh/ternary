@@ -188,9 +188,9 @@ def residual_scale(W, emb):
 
 def rotate_float(W, cfg, sD, sF):
     """SmolLM2's float weights in the basis of the integer rotations (tern/intref_hybrid.py inorm_rot, rot_in,
-    rot_heads): an input rotated online to u = s (.) (H v) = sqrt(n) R v (R = diag(s) H / sqrt(n)) reads W R^T /
-    sqrt(n) = W H^T diag(s) / n; v's rows per KV head by B = H_DH / sqrt(DH) (symmetric), folded back by W_o B (q and
-    k are rotated online after RoPE by the same B). The same float function as W."""
+    rot_heads): an input rotated online to u = s (.) (H v) / 2^r = (sqrt(n) / 2^r) R v (R = diag(s) H / sqrt(n), r =
+    rot_shift(n)) reads W R^T 2^r / sqrt(n) = W H^T diag(s) 2^r / n; v's rows per KV head by B = H_DH / sqrt(DH)
+    (symmetric), folded back by W_o B (q and k are rotated online after RoPE by the same B). The same float function."""
     from tern import intref_hybrid as IH
     D, F = cfg["hidden_size"], cfg["intermediate_size"]
     H, KV = cfg["num_attention_heads"], cfg["num_key_value_heads"]
@@ -198,8 +198,8 @@ def rotate_float(W, cfg, sD, sF):
     HD = IH.hmul(np.eye(D, dtype=I64), D).T.astype(np.float64)      # (H_D itself: hmul's rows are H e_i)
     HF = IH.hmul(np.eye(F, dtype=I64), F).T.astype(np.float64)
     hh = IH.sylvester(dh).astype(np.float64) / math.sqrt(dh)
-    RD = HD.T * np.asarray(sD, np.float64)[None, :] / D             # W -> W RD
-    RF = HF.T * np.asarray(sF, np.float64)[None, :] / F
+    RD = HD.T * np.asarray(sD, np.float64)[None, :] * 2.0 ** IH.rot_shift(D) / D      # W -> W RD
+    RF = HF.T * np.asarray(sF, np.float64)[None, :] * 2.0 ** IH.rot_shift(F) / F
     Bq, Bkv = np.kron(np.eye(H), hh), np.kron(np.eye(KV), hh)
     out = dict(W)
     for l in range(cfg["num_hidden_layers"]):

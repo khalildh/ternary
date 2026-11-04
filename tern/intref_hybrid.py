@@ -1459,15 +1459,17 @@ def glu_bwd(dh, p, F):
 #
 # QuaRot / QuIP#'s randomized Hadamard rotations before the quantizers (docs/smollm_conversion.md "Stage 3"), with
 # additions only: H_n is the +-1 Hadamard matrix kron(Paley-12, ..., Paley-12, Sylvester 2^k) (n = 12^a 2^k: 576 =
-# 12 12 4, 1536 = 12 128), s_n a +-1 sign vector (the run's rot.npy: [s_D | s_F]). A rotated input u = s (.) (H v)
-# (int64 sums, |u| <= n max |v|, clamped to +-(2^31 - 1), counted as a forward clamp): R = diag(s) H / sqrt(n) is
-# orthogonal and u = sqrt(n) R v, so a weight W of the unrotated model is stored as W R^T / sqrt(n) (the conversion's:
-# no sqrt anywhere in the integers). Sites (as smol.py's rot forward): the attention and mlp norms' outputs
-# (inorm_rot: v = rshr(x g, 16), u, then the int8 levels of u with inorm's unit (m_u << 31) // (127 rms)), the
-# attention output O before W_o and SwiGLU's h before W_down (rot_in, then quant); q and k after RoPE per head by the
-# symmetric Sylvester H_DH with rshr(., log2(DH) / 2) (q' = B q, B = H / sqrt(DH) orthogonal: q' . k' = q . k; v's B
-# is folded into W_v and W_o); the final norm is not rotated. Backward (straight through the quantizers): dv =
-# satc(H^T (s (.) du)), dq = satc(rshr(H dq', log2(DH) / 2)). Integer sums: the order of the factors is free.
+# 12 12 4, 1536 = 12 128, 64), s_n a +-1 sign vector (the run's rot.npy: [s_D | s_F]). A rotated row is
+#     u = clamp(rshr(s (.) (H v), r)),  r = rot_shift(n) = bitlen(n) // 2   (5 at 576 and 1536, 3 at 64)
+# (Q16 in, Q16 out; counted as a forward clamp): u = (sqrt(n) / 2^r) R v with R = diag(s) H / sqrt(n) orthogonal, so
+# |u| <= sqrt(n) |v|_2 / 2^r, and a weight W of the unrotated model is stored as W R^T 2^r / sqrt(n) (the conversion's
+# rotate_float). Sites (smol.py's rot forward): the attention and mlp norms' outputs, as y = x^ g in Q16 (norm_y: the
+# row divided by its rms, so |y|_2 <= sqrt(D) max|g| 2^16 and |u| < 2^31 for every input when max|g| < 2^31 2^r /
+# (D 2^16): 1820 at D = 576, no clamp possible), the attention output O before W_o and SwiGLU's h before W_down (their
+# Q16 values; a clamp needs |v|_2 >= 2^(31 + r) / sqrt(n)); each u then to absmax int8 (quant). q and k after RoPE per
+# head: rshr(H_64 q, 3) (no signs: B = H_64 / 8 symmetric and orthogonal, q' . k' = q . k; v's B is folded into W_v
+# and W_o). The final norm is not rotated. Backward (straight through the quantizers): dv = satc(rshr(H^T (s (.)
+# du), r)) (dy for the norms: inorm_bwd's gradient of x^ g). Integer sums: the order of the factors is free.
 
 def paley12():
     """The 12 x 12 Paley Hadamard matrix (smol.py _paley12)."""
@@ -1513,26 +1515,33 @@ def hmul(v, n, transpose=False):
     return z.reshape(sh + (n,))
 
 
+def rot_shift(n):
+    return n.bit_length() // 2
+
+
 def rot_in(v, sg):
-    """u = clamp(s (.) H v) per row (counted)."""
-    return clampc(np.asarray(sg, I64) * hmul(v, len(sg)), I32MAX)
+    """u = clamp(rshr(s (.) H v, r)) per row (counted)."""
+    sg = np.asarray(sg, I64)
+    return clampc(rshr(sg * hmul(v, len(sg)), rot_shift(len(sg))), I32MAX)
 
 
 def rot_bwd(du, sg):
-    """dv = satc(H^T (s (.) du)) per row."""
-    return satc(hmul(np.asarray(sg, I64) * np.asarray(du, I64), len(sg), transpose=True))
+    """dv = satc(rshr(H^T (s (.) du), r)) per row."""
+    sg = np.asarray(sg, I64)
+    return satc(rshr(hmul(sg * np.asarray(du, I64), len(sg), transpose=True), rot_shift(len(sg))))
+
+
+def norm_y(x, g, n):
+    """y = x^ g in Q16 per row: sign(x g) ((|x g| << 8) + rms) // (2 rms), rms inorm's (Q23); |x g| < 2^51."""
+    _, _, rms = RT.inorm(x, g, n)
+    xg = np.asarray(x, I64) * np.asarray(g, I64)
+    r = np.asarray(rms, I64)[..., None]
+    return np.sign(xg) * (((np.abs(xg) << 8) + r) // (2 * r))
 
 
 def inorm_rot(x, g, n, sg):
-    """inorm on the rotated row: v = rshr(x g, 16), u = rot_in(v), int8 levels of u, unit (m_u << 31) // (127 rms)."""
-    _, _, rms = RT.inorm(x, g, n)
-    v = R.sat(R.rshr(np.asarray(x, I64) * np.asarray(g, I64), 16), 32)
-    u = rot_in(v, sg)
-    m = np.abs(u).max(axis=-1)
-    a = np.where(m > 0, (m << 31) // (127 * rms), 0)
-    Rq = np.where(m > 0, (I64(127) << 32) // np.maximum(m, 1), 0)
-    q = np.sign(u) * ((np.abs(u) * Rq[..., None] + (I64(1) << 31)) >> 32)
-    return q, a
+    """The rotated norm output's int8 levels and unit: quant(rot_in(norm_y(x, g)))."""
+    return quant(rot_in(norm_y(x, g, n), sg))
 
 
 def head_shift(DH):
@@ -1958,7 +1967,8 @@ class Trainer:
                  efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0, mixed=0, mask_id=MASK_ID, dcap=DIFF_CAP,
                  dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0, groups=None, teacher_flat=False,
                  elazy=0, lr_mult=None, window=None, ropeint=1, pbits=PBITS, rope_glob=ROPE_GLOB_DEFAULT,
-                 codegate=None, lora=0, lora_sites=SITES, lora_par=None, codegate_ramp=None, rot=None):
+                 codegate=None, lora=0, lora_sites=SITES, lora_par=None, codegate_ramp=None, rot=None, ttrit=0,
+                 teta=ETRIT_ETA, tgamma=ETRIT_GAMMA, tfrac=ETRIT_FRAC, tscale=0):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -2058,6 +2068,18 @@ class Trainer:
                 assert lp[n].shape == (rows, cols), f"{n}: shape {lp[n].shape}, want {(rows, cols)}"
                 self.st[n] = PR.ParamState(lp[n], self.rseed(n), rule, e=lp[n + ".e"], qmax=QMAX16, ebits=40)
         self.etrit, self.eeta, self.egamma, self.escale = etrit, eeta, egamma, escale
+        # ttrit=1: every matrix but E ternary (its master t << 8, row scales e), stepped by the trit update as E is by
+        # etrit (trit_step: per tensor normalizer, int8 accumulators at tfrac fractional bits, eta = teta lr // self.lr,
+        # gamma = tgamma lr // self.lr; tscale > 0 (Q24) also steps the row scales by sign) instead of srm; the
+        # gains keep srm. (docs/smollm_conversion.md "Stage 3": ternary matrices.)
+        self.ttrit, self.teta, self.tgamma, self.tscale = ttrit, teta, tgamma, tscale
+        self.tts = {}
+        if ttrit:
+            for n, rows, cols in self.mat_list():
+                if n == "E":
+                    continue
+                assert is_trit_master(par[n]), f"ttrit: {n} is not ternary (its master t << 8)"
+                self.tts[n] = TU.TrainState(rows, cols, self.rseed(n), frac=tfrac)
         self.tst = None
         if etrit:
             assert is_trit_master(par["E"]), "etrit: E is not ternary (ternarize_rows, scripts/trit_e_ckpt.py)"
@@ -2459,6 +2481,9 @@ class Trainer:
             if n == "E" and self.etrit:
                 self.etrit_step(G[n], ln, gmul)
                 continue
+            if n in self.tts:
+                self.trit_step(n, G[n], ln, gmul)
+                continue
             clips += PR.update(st, G[n], ln, wd, lag=False, gmul=gmul, lazy=erows if n == "E" else None)
             if (st.e >= E_MAX).any():
                 raise ValueError(f"{n}: row scale beyond 2^29 (a row of |w| >= 16)")
@@ -2486,6 +2511,23 @@ class Trainer:
             st.e = np.maximum(st.e - np.sign(g) * rshr(st.e * es, 24), 1)
             if (st.e >= E_MAX).any():
                 raise ValueError("E: row scale beyond 2^29")
+
+    def trit_step(self, n, G, lr, gmul):
+        """Matrix n's trit step (ttrit=1): etrit_step's integers with its own state, teta / tgamma / tscale."""
+        st, ts = self.st[n], self.tts[n]
+        G = np.asarray(G, I64)
+        if gmul != 1 << 16:
+            G = (G * gmul + (1 << 15)) >> 16
+        frac = (lambda v: (v * lr) // self.lr) if self.lr > 0 else (lambda v: 0)
+        t = (st.P >> 8).astype(np.int8)
+        g = (G * t).sum(axis=1)
+        TU.apply_update(t, ts, G, frac(self.teta), frac(self.tgamma))
+        st.P = t.astype(I64) << 8
+        es = frac(self.tscale)
+        if es > 0:
+            st.e = np.maximum(st.e - np.sign(g) * rshr(st.e * es, 24), 1)
+            if (st.e >= E_MAX).any():
+                raise ValueError(f"{n}: row scale beyond 2^29")
 
     def is_diff(self, t):
         return self.mixed > 0 and t % self.mixed == 0
@@ -2622,12 +2664,14 @@ class Trainer:
             out[n + ".ct"] = np.array([st.norm.c, st.t], I64)
             if st.rule == "srm":
                 out[n + ".m"] = st.m.reshape(-1).astype(I64)
+        tss = dict(self.tts)
         if self.tst is not None:                     # E's trit update (etrit): accumulators, [t flips rms K S c frac], r2
-            ts = self.tst
-            out["E.tacc"] = ts.acc.reshape(-1).astype(I64)
-            out["E.tst"] = np.array([ts.t, ts.flips, ts.rms_q, ts.K, ts.S, ts.c, ts.frac], I64)
-            out["E.tr2hi"] = np.array([ts.r2 >> 62], I64)
-            out["E.tr2lo"] = np.array([ts.r2 - ((ts.r2 >> 62) << 62)], I64)
+            tss["E"] = self.tst
+        for n, ts in tss.items():                    # (ttrit: every matrix's, the same files)
+            out[n + ".tacc"] = ts.acc.reshape(-1).astype(I64)
+            out[n + ".tst"] = np.array([ts.t, ts.flips, ts.rms_q, ts.K, ts.S, ts.c, ts.frac], I64)
+            out[n + ".tr2hi"] = np.array([ts.r2 >> 62], I64)
+            out[n + ".tr2lo"] = np.array([ts.r2 - ((ts.r2 >> 62) << 62)], I64)
         return out
 
 

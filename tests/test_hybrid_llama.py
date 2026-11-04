@@ -37,8 +37,8 @@ def make_dir(d, cfg=LLAMA, batches=3, seed=0, rot=False):
     rng = np.random.default_rng(seed)
     parts = [rng.normal(0, 0.05, V * D)]
     for _ in range(NL):
-        parts += [1 + rng.normal(0, 0.1, D), rng.normal(0, 0.08, WQ * D), rng.normal(0, 0.05, D * D),
-                  1 + rng.normal(0, 0.1, D), rng.normal(0, 0.15, 2 * F * D), rng.normal(0, 0.05, D * F)]
+        parts += [1 + rng.normal(0, 0.1, D), rng.normal(0, 0.06, WQ * D), rng.normal(0, 0.05, D * D),
+                  1 + rng.normal(0, 0.1, D), rng.normal(0, 0.08, 2 * F * D), rng.normal(0, 0.05, D * F)]
     parts.append(1 + rng.normal(0, 0.1, D))
     np.save(d / "cfg.npy", np.array(cfg, dtype=np.int64))
     np.save(d / "params.npy", np.concatenate(parts).astype(np.float32))
@@ -50,14 +50,19 @@ def make_dir(d, cfg=LLAMA, batches=3, seed=0, rot=False):
     return d
 
 
-def reference(d, steps, total, warmup):
+def reference(d, steps, total, warmup, ttrit=0):
     cfg = IH.Cfg.load(d)
     rot = None
     if (d / "rot.npy").exists():
         r = np.load(d / "rot.npy")
         rot = (r[:cfg.D], r[cfg.D:])
-    tr = IH.Trainer(cfg, IH.from_float(cfg, np.load(d / "params.npy")), seed=0, steps=total, warmup=warmup,
-                    qlevels=4, rope_glob=(0, 100000), rot=rot)
+    par = IH.from_float(cfg, np.load(d / "params.npy"))
+    if ttrit:                   # (the trainer's ttrit=1 ternarizes every matrix but E: HM.ternarize_mat)
+        for n, _, _ in IH.mat_names(cfg):
+            if n != "E":
+                par[n], par[n + ".e"] = IH.ternarize_rows(par[n], par[n + ".e"])
+    tr = IH.Trainer(cfg, par, seed=0, steps=total, warmup=warmup, qlevels=4, rope_glob=(0, 100000), rot=rot,
+                    ttrit=ttrit)
     toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
     lines = []
     for s in range(steps):
@@ -111,6 +116,18 @@ def test_interpreter_matches_reference(tmp_path, device, rot):
     check_state(state, d / "tern")
 
 
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_interpreter_ternary_matrices(tmp_path, device):
+    """ttrit=1: every matrix but E ternary, stepped by the trit update (trit_step), with the rotations; 4 steps (the
+    GPU's first step of each matrix on the CPU, then in the batch)."""
+    d = make_dir(tmp_path / "m", ROTC, rot=True, seed=7)
+    lines, state = reference(d, 4, 10, 2, ttrit=1)
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "4", "10", "2"] + OPTS + ["ttrit=1"],
+              {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
 @pytest.fixture(scope="module")
 def exe(tmp_path_factory):
     if not target.METAL:
@@ -121,12 +138,13 @@ def exe(tmp_path_factory):
 
 
 @needs_metal
-@pytest.mark.parametrize("rot", [False, True], ids=["plain", "rot"])
+@pytest.mark.parametrize("rot", [False, True, "ttrit"], ids=["plain", "rot", "rot-ttrit"])
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
 def test_compiled_matches_reference(tmp_path, exe, device, rot):
-    d = make_dir(tmp_path / "m", ROTC if rot else LLAMA, seed=3, rot=rot)
-    lines, state = reference(d, 3, 10, 2)
-    out = run(["perl", "-e", "alarm 600; exec @ARGV", str(exe), "steps", str(d), "3", "10", "2"] + OPTS,
-              {"TERN_DEVICE": device})
+    d = make_dir(tmp_path / "m", ROTC if rot else LLAMA, seed=3, rot=bool(rot))
+    tt = int(rot == "ttrit")
+    lines, state = reference(d, 4, 10, 2, ttrit=tt)
+    out = run(["perl", "-e", "alarm 600; exec @ARGV", str(exe), "steps", str(d), "4", "10", "2"] + OPTS +
+              ["ttrit=1"] * tt, {"TERN_DEVICE": device})
     assert lines_of(out) == lines
     check_state(state, d / "tern")

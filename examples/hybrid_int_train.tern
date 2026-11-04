@@ -312,6 +312,87 @@ fn setup_etrit(c: HM.Cfg, P: HM.Params, seed, lr, dir) {
     }
 }
 
+# Ternary matrices (ttrit=1; HM.set_ttrit, tern/intref_hybrid.py trit_step; docs/smollm_conversion.md "Stage 3"): every
+# matrix but E stepped by the trit update instead of srm (a matrix that is not ternary is ternarized as etrit does E:
+# HM.ternarize_mat), with tgamma= (default 0.0005), ttau= (0.05), tfrac= (5) and tlr= (the row scales' relative step,
+# 0: frozen), as egamma / etau / efrac / elr for E. Each matrix's update state is kept in a checkpoint as E's (NAME.tacc
+# / .tst / .tr2hi / .tr2lo .npy), the settings in RUN/ttrit.txt (given options win; a resume reads them back).
+let TT_KEYS = ["tgamma", "ttau", "tfrac", "tlr"]
+let TT_DEFS = ["0.0005", "0.05", "5", "0"]
+fn ttrit_on(run) -> logic {
+    if opt("ttrit", "") != "" { return opt("ttrit", "") == "1" }
+    return run != "" & file_exists(run + "/ttrit.txt")
+}
+fn ttrit_settings(run) -> list[str] {
+    let vals: list[str] = []
+    for i in 0..len(TT_KEYS) { push(vals, TT_DEFS[i]) }
+    if run != "" & file_exists(run + "/ttrit.txt") {
+        for ln in split(read_file(run + "/ttrit.txt"), "\n") {
+            for i in 0..len(TT_KEYS) {
+                if starts_with(ln, TT_KEYS[i] + "=") { vals[i] = substr(ln, len(TT_KEYS[i]) + 1, len(ln)) }
+            }
+        }
+    }
+    for i in 0..len(TT_KEYS) { if opt(TT_KEYS[i], "") != "" { vals[i] = opt(TT_KEYS[i], "") } }
+    return vals
+}
+# dir: the state to resume the matrices' update states from ("": fresh); run: where the settings are kept
+fn setup_ttrit(c: HM.Cfg, P: HM.Params, seed, lr, dir, run) {
+    if -ttrit_on(run) { return () }
+    let sv = ttrit_settings(run)
+    let g = parse_float(sv[0])
+    let tau = parse_float(sv[1])
+    let frac = parse_int(sv[2])
+    let eta = qround(g * 2.0 / tau * 65536.0)
+    let gamma = qround(g * 65536.0)
+    let tsc = qround(parse_float(sv[3]) * 16777216.0)
+    let sts: list[U.TState] = []
+    let nt = 0
+    for i in 0..HM.n_mats(c) {
+        if i > 0 & -HM.is_trit_mat(P.mats[i]) {
+            P.mats[i] = HM.ternarize_mat(P.mats[i], HM.rseed(seed, mat_k(c, i)))
+            nt = nt + 1
+        }
+        let st = U.state_frac(cast(P.mats[i].W, "ptrit"), HM.rseed(seed, mat_k(c, i)), frac)
+        let p = dir + "/" + mat_name(c, i)
+        if i > 0 & dir != "" & file_exists(p + ".tacc.npy") {
+            let v = to_ints(load_tensor(p + ".tst.npy", "int64", 1))
+            if v[6] != frac { panic(format("ttrit: {} has accumulators of {} fraction bits, tfrac={}", p, v[6], frac)) }
+            assign(st.acc[0], load_tensor(p + ".tacc.npy", "int8", 2))
+            let hi = cast(load_tensor(p + ".tr2hi.npy", "int64", 1), "int128")
+            let lo = cast(load_tensor(p + ".tr2lo.npy", "int64", 1), "int128")
+            let r2 = st.r2
+            r2[0] = hi * 4611686018427387904 + lo
+            let ss = st.s
+            for k in 0..5 { ss[k] = v[k] }
+            ss[U.S_C] = v[5]
+        }
+        push(sts, st)
+    }
+    HM.set_ttrit(P, sts, eta, gamma, tsc, lr)
+    let lines = ""
+    for i in 0..len(TT_KEYS) { lines = lines + TT_KEYS[i] + "=" + sv[i] + "\n" }
+    if run != "" { write_file(run + "/ttrit.txt", lines) }
+    print(format("ttrit: every matrix but E ternary ({} ternarized here), trit update tgamma={} ttau={} tfrac={} tlr={}: eta {} gamma {} (Q16)",
+                 nt, sv[0], sv[1], sv[2], sv[3], eta, gamma))
+}
+fn save_ttrit(c: HM.Cfg, dir) {
+    if -HM.ttrit() { return () }
+    for i in 1..len(HM.TTS) {
+        let st = HM.TTS[i]
+        let p = dir + "/" + mat_name(c, i)
+        save_tensor(p + ".tacc.npy", st.acc[0])
+        let v = zeros("int64", [7])
+        for k in 0..5 { v[k] = st.s[k] }
+        v[5] = st.s[U.S_C]
+        v[6] = st.s[U.S_F]
+        save_tensor(p + ".tst.npy", v)
+        let hi = floordiv(st.r2[0], 4611686018427387904)
+        save_tensor(p + ".tr2hi.npy", cast(hi, "int64"))
+        save_tensor(p + ".tr2lo.npy", cast(st.r2[0] - hi * 4611686018427387904, "int64"))
+    }
+}
+
 fn save_etrit(dir) {
     if -HM.etrit() { return () }
     let st = HM.ETS[0]
@@ -531,6 +612,7 @@ fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
         save_rule(p, m.st)
     }
     save_etrit(dir)
+    save_ttrit(c, dir)
     if HM.lora_on() { save_lora(c, dir) }
     for i in 0..len(P.gains) {
         let g = P.gains[i]
@@ -793,6 +875,9 @@ fn remove_state(c: HM.Cfg, dir) {
         for suf in [".npy", ".e.npy", ".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(p + suf) }
     }
     for suf in etrit_files() { remove(dir + "/E" + suf) }
+    for i in 1..HM.n_mats(c) {
+        for suf in [".tacc.npy", ".tst.npy", ".tr2hi.npy", ".tr2lo.npy"] { remove(dir + "/" + mat_name(c, i) + suf) }
+    }
     if HM.lora_on() {
         for n in HM.lora_names(c) {
             for suf in [".npy", ".e.npy", ".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(dir + "/" + n + suf) }
@@ -1580,6 +1665,7 @@ if mode == "steps" {
     setup_lora(c, lora_of([]), seed, "", false)
     set_gains(c, P, opt("set_gain", ""), seed)
     setup_etrit(c, P, seed, lr, "")
+    setup_ttrit(c, P, seed, lr, "", "")
     let lrv = setup_lr_mults(c, ["", "", "", "", ""])
     mixed_rows(c)
     let X = HM.with_gain_wd(HM.ctx(c, GPU), parse_int(opt("gain_wd", "0")))
@@ -2260,6 +2346,7 @@ fn train(run) {
     let edir = src
     if src == "" & opt("from", "") != "" & opt("from_opt", "0") == "1" { edir = opt("from", "") }
     setup_etrit(c, P, seed, lr, edir)
+    setup_ttrit(c, P, seed, lr, edir, run)
     setup_lora(c, rm, seed, lsrc, lopt)                # (the adapters: rm and their source above, before the base's load)
     if -SAVE_BASE & rm[0] == 0 { panic("save_base=0: with adapters (lora=, or a lora_from= / from= state with them)") }
     if rm[0] > 0 {
