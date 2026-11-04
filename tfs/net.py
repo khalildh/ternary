@@ -28,11 +28,13 @@ I64 = np.int64
 B = 1 << 24          # the readout's scale (Q16 logits): a forced token leads every other token by >= 2B
 
 
-def export(out_dir, v0):
-    """Build and export the net for base vocabulary v0 (runs fs_net.tern in the interpreter, a few seconds)."""
+def export(out_dir, v0, nb=None):
+    """Build and export the net for base vocabulary v0 (runs fs_net.tern in the interpreter, a few seconds); nb: a
+    wider code than the block's own (a merged vocabulary that goes past it, docs/tfs_fetch3.md)."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    r = subprocess.run([sys.executable, "-m", "tern", str(ROOT / "examples/wire/fs_net.tern"), str(v0), str(out_dir)],
+    r = subprocess.run([sys.executable, "-m", "tern", str(ROOT / "examples/wire/fs_net.tern"), str(v0), str(out_dir),
+                        *([str(nb)] if nb else [])],
                        capture_output=True, text=True, cwd=ROOT, timeout=600)
     if r.returncode != 0:
         raise RuntimeError(r.stderr[-4000:])
@@ -71,7 +73,7 @@ class Net:
         meta = np.load(d / "meta.npy")
         (self.n, self.nb, self.v0, self.S, nh, self.VB, self.VSTRIDE, self.TREAL, self.GAP, self.NF,
          self.NS) = (int(x) for x in meta)
-        self.lay = ref.Layout(self.v0)
+        self.lay = ref.Layout(self.v0, self.nb)
         assert self.lay.nb == self.nb and self.S == ref.S
         self.fnames = (d / "feat.txt").read_text().split()
         self.fw = np.load(d / "feat_w.npy")

@@ -47,6 +47,7 @@ from . import calc as C
 from . import circuit as CI
 from . import fetch as F
 from . import fetch2 as F2
+from . import fetch3 as F3
 from . import jsonmask as JM
 from . import msg as MS
 from . import net as N
@@ -81,10 +82,12 @@ class FsTool:
 
     def __init__(self, lo, V, **_):
         self.lo, self.V, self.S = lo, V, ref.S
-        self.lay = FsLayout(lo)
+        # the code is the merged vocabulary's width: a vocabulary that grows past 2^k (tools after the filesystem's
+        # block, e.g. fetch v3: docs/tfs_fetch3.md) widens it and the merge exports the net again at that width
+        self.lay = FsLayout(lo, (V - 1).bit_length())
         if self.lay.nb != (V - 1).bit_length():
             raise ValueError(f"the filesystem net's code has {self.lay.nb} bits, the vocabulary {V} needs "
-                             f"{(V - 1).bit_length()}: put its block last")
+                             f"{(V - 1).bit_length()}")
         self.net = None
 
     def config(self):
@@ -97,7 +100,7 @@ class FsTool:
         return [t for t in range(self.lo, self.lo + self.S) if self.lay.reserved(t)]
 
     def export(self, d):
-        return N.export(d, self.lo)
+        return N.export(d, self.lo, self.lay.nb if self.lay.nb != (self.lo + ref.S - 1).bit_length() else None)
 
     def load(self, d):
         self.net = adopt(N.Net(d), self.lay, self.V)
@@ -292,6 +295,10 @@ KINDS = {"fs": FsTool, "calc": CalcTool, "json": JsonTool, "spell": SpellTool, "
 KINDS["vm"] = VM.VmTool                  # the interpreter (tfs/vm.py, docs/tfs_vm.md)
 KINDS["fetch"] = F.FetchTool       # the fetch tool (docs/tfs_fetch.md): its block, spec and net are in tfs/fetch.py
 KINDS["fetch2"] = F2.Fetch2Tool    # fetch v2 (docs/tfs_fetch2.md): the protocol in the net, after fetch's block
+# fetch v3 (docs/tfs_fetch3.md): a text-mode browser (HTML, numbered links, follow, paging) after fetch2's block, and
+# its mask part (navigation masking: start points and the current page's links only; off without start points)
+KINDS["fetch3"] = F3.Fetch3Tool
+KINDS["fetch3_mask"] = F3.Fetch3MaskTool
 # the self-call tool (docs/tfs_ask.md): three parts on one block, the call last in priority, the copy first, the mask
 # (ask_copy and ask_mask have no tokens of their own; Toolset.plan adds them with ask: its `companions`)
 KINDS["ask"] = AK.AskTool
