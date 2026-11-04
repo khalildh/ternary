@@ -131,11 +131,19 @@ def test_dnsudp_guard_and_allowlist():
         b, t, rec = udp.exchange(D.query("wx.test", 1, 5))
         assert t == D.EOF and D.ref_resolve(bytes(b), D.query("wx.test", 1, 5), 1) == ("ip", bytes([1, 2, 3, 4]))
         b, t, rec = udp.exchange(D.query("evil.test", 1, 5))
-        assert t == D.CFAIL and "allowlist" in rec["error"] and len(srv.got) == 1
+        assert t == D.CFAIL and "allowlist" in rec["error"] and rec["status"] == "refused" and len(srv.got) == 1
+        assert udp.records[0]["status"] == "ok"
+        # through tfs/io_ops.py's IO: a refusal is logged "denied" with its reason, an answer "ok"
+        io = IO.IO(udp)
+        assert io.call(0, "dns", "dns.udp", [D.query("evil.test", 1, 5).hex()]) is None
+        assert io.entries[-1]["status"] == "denied" and io.entries[-1]["why"].startswith("refused")
+        assert io.call(1, "dns", "dns.udp", [D.query("wx.test", 1, 5).hex()])["status"] == "ok"
+        assert io.entries[-1]["status"] == "ok" and IO.verify(io.entries) == 2
+        assert len(srv.got) == 2
         with IO.training():
             with pytest.raises(IO.IOGuardError):
                 udp.exchange(D.query("wx.test", 1, 5))
-        assert len(srv.got) == 1
+        assert len(srv.got) == 2
     finally:
         srv.close()
 

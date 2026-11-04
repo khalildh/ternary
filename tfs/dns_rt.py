@@ -86,7 +86,7 @@ class DnsUdp(IO.Capability):
         why = self.check(q)
         body, term = b"", D.CFAIL
         if why is not None:
-            rec["error"] = why
+            rec.update(error=why, status="refused")
         else:
             fam = socket.AF_INET6 if ":" in self.resolver[0] else socket.AF_INET
             s = socket.socket(fam, socket.SOCK_DGRAM)
@@ -101,12 +101,13 @@ class DnsUdp(IO.Capability):
                 x = s.recv(65535)
                 body, term = x[:self.max_bytes], (D.CUT if len(x) > self.max_bytes else D.EOF)
             except (TimeoutError, socket.timeout):
-                rec["error"] = "timeout"
+                rec.update(error="timeout", status="timeout")
             except OSError as e:
-                rec["error"] = str(e)[:200]
+                rec.update(error=str(e)[:200], status="error")
             finally:
                 s.close()
-        rec.update(answer_bytes=len(body), answer_sha256=sha(body),
+        rec.setdefault("status", "ok" if term == D.EOF else "cut")     # real statuses: ok / cut / refused /
+        rec.update(answer_bytes=len(body), answer_sha256=sha(body),       # timeout / error (not "ok" for a refusal)
                    term={D.EOF: "eof", D.CUT: "cut", D.CFAIL: "cfail"}[term], loopback=self.loopback)
         self.records.append(rec)
         if self.log is not None:
@@ -115,8 +116,12 @@ class DnsUdp(IO.Capability):
         return list(body), term, rec
 
     def run(self, op, args):
+        """Through tfs/io_ops.py's IO: a refused / timed-out / failed exchange is an IO "denied" entry with its status
+        in `why` (the I/O log's status says it, not only the result), an answer an "ok" entry."""
         body, term, rec = self.exchange(bytes.fromhex(args[0]))
-        return {"body": bytes(body).hex(), "term": int(term), "error": rec.get("error")}
+        if rec["status"] not in ("ok", "cut"):
+            raise IO.Denied(f"{rec['status']}: {rec.get('error')}")
+        return {"body": bytes(body).hex(), "term": int(term), "status": rec["status"]}
 
     def describe(self):
         return {"kind": "DnsUdp", "resolver": list(self.resolver), "allow": self.allow, "timeout": self.timeout}
