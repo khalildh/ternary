@@ -270,6 +270,52 @@ def export(out_dir, lay, V):
     return r.stdout
 
 
+def net_of(d, lay, V):
+    """The exported net (tfs/circuit.py), with an incremental decoder whose key / value caches are preallocated: a
+    response of thousands of positions (a long product) decodes in linear time per step, not with a copy of every
+    cache per head per step."""
+    from . import circuit as CI
+    from . import net as N
+
+    class Decoder(N.Decoder):
+        def __init__(self, net):
+            super().__init__(net)
+            self.cap = 0
+
+        def _grow(self):
+            self.cap = max(256, 2 * self.cap)
+            for h in self.net.heads:
+                for store, m in ((self.K, h.hd), (self.V, len(h.v))):
+                    old = store[h.name]
+                    new = np.zeros((self.cap, m), np.int64)
+                    if len(old):
+                        new[:len(old)] = old
+                    store[h.name] = new
+
+        def step(self, tok):
+            net = self.net
+            t = len(self.cols)
+            if t >= self.cap:
+                self._grow()
+            v =self._col(tok, t)
+            for dd in range(1, net.depth + 1):
+                for h in net.by_depth[dd][3]:
+                    self.K[h.name][t] = h.form(h.k, v)[0]
+                    self.V[h.name][t] = v[h.v, 0]
+                    o, ex = net.attend(h, h.form(h.q, v), self.K[h.name][:t + 1], self.V[h.name][:t + 1], None)
+                    v[h.o, 0] = o[0]
+                    if not ex[0]:
+                        self.inexact.append((t, h.name))
+                net.ops(dd, v)
+            self.cols.append(v[:, 0])
+            self.tokens.append(int(tok))
+            return v[net.out_w, 0], int(v[net.fire_w, 0]), int(v[net.notfire_w, 0])
+
+    net = CI.Circuit(d, features(lay), V)
+    net.decoder = lambda: Decoder(net)
+    return net
+
+
 def operand(rng, nd):
     if nd == 1:
         return int(rng.integers(0, 10))
@@ -349,8 +395,7 @@ class BigTool:
         return export(d, self.lay, self.V)
 
     def load(self, d):
-        from . import circuit as CI
-        self.net = CI.Circuit(d, features(self.lay), self.V)
+        self.net = net_of(d, self.lay, self.V)
         return self.net
 
     def spec(self):

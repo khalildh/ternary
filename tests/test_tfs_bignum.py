@@ -20,7 +20,7 @@ def big(tmp_path_factory):
     lay = BG.Layout(V0)
     out = BG.export(d, lay, V0 + BG.S)
     assert "20 attention heads" in out
-    return CI.Circuit(d, BG.features(lay), V0 + BG.S), lay
+    return BG.net_of(d, lay, V0 + BG.S), lay
 
 
 def check(net, lay, toks, want=None):
@@ -149,12 +149,16 @@ def test_divmod10():
 def test_decoder(big):
     net, lay = big
     toks = BG.session(lay, np.random.default_rng(1), n_calls=3, nd=5)
+    from tfs import net as N
+    a = BG.operand(np.random.default_rng(2), 40)
+    toks = toks + BG.run(lay, [5, *lay.call(a, "mul", 987)])[0]
+    assert len(toks) > 300                 # past the fast decoder's first cache size
     f = net.forward(toks)
-    d = net.decoder()
-    for p, t in enumerate(toks):
-        code, fire, notfire = d.step(t)
-        assert np.array_equal(code, f["code"][p]) and fire == f["fire"][p] and notfire == f["notfire"][p]
-    assert not d.inexact
+    for d in (net.decoder(), N.Decoder(net)):     # the preallocated caches, and tfs/net.py's own decoder
+        for p, t in enumerate(toks):
+            code, fire, notfire = d.step(t)
+            assert np.array_equal(code, f["code"][p]) and fire == f["fire"][p] and notfire == f["notfire"][p]
+        assert not d.inexact
 
 
 # ------------------------------------------------------------------ in a merged model, beside the filesystem

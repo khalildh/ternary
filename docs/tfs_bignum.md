@@ -1,0 +1,149 @@
+# Arithmetic on numbers of any length: a digit-serial compiled tool
+
+The [calculator](tfs_tools.md) computes a whole answer at one position. Its operands stop at 8 digits, because every
+digit of A, B and the result is a wire of one net, and the net is 87 levels deep, because long division and the
+decimal digits are sequential. This tool does schoolbook arithmetic the way a person does on paper instead. Every
+forced token is one carry or one digit. The net writes it into the context and reads it back at the next step, so
+each step is a few hard attention reads and a little arithmetic, and the depth does not grow with the numbers. The
+length is bounded by the position range only (16384 positions). Multiplication also has a bound of its own: at most
+NJ = 128 multiplier digits.
+
+| file | what |
+|---|---|
+| `examples/wire/bignum_net.tern` | the net (on `toolnet.tern`), its theorems, the export |
+| `tfs/bignum.py` | the spec (the stream read the way the net reads it), token layout, embedding, sessions, `BigTool`, a decoder with preallocated caches |
+| `tfs/tools.py` | `KINDS["big"]` (one line: the class lives in `tfs/bignum.py`) |
+| `tfs/bignum_sft.py` | SFT data and the evaluation (`--no-tools`: the same model alone) |
+| `tests/test_tfs_bignum.py` | the tests |
+
+```sh
+uv run python -m tern examples/wire/bignum_net.tern 70 106 build/big        # theorems, stats, export (LO V DIR)
+uv run pytest -q tests/test_tfs_bignum.py                                  # the net vs the spec vs Python's ints
+uv run python -m tfs.merge RUN-fs/step_N RUN-big/step_N --tools big --check 4   # add it to a merged step
+uv run python -m tfs.bignum_sft data --tokenizer RUN-big/tokenizer.json --out DIR --sessions 8000
+uv run python -m tfs.bignum_sft score RUN-big-sft/step_M --n 100 [--no-tools] [--lens 60,60]
+```
+
+## The protocol
+
+```text
+<|big|> A OP B <|big_eq|>   ->   rows  <|big_ans|>  answer  <|big_done|>      A, B decimal, no leading zeros
+                            ->   <|big_err|>                                  malformed (and <|big_div|>)
+```
+
+OP is `<|big_add|>`, `<|big_sub|>`, `<|big_mul|>` or `<|big_cmp|>`. The block is 36 tokens. The model writes the
+call, the operators, `<|big_eq|>` and the digits `<|big_0|>` .. `<|big_9|>` (17 tokens). The other 19 are reserved
+(only forced): `<|big_row|>`, the carries `<|big_c0|>` .. `<|big_c9|>`, `<|big_ans|>`, `<|big_done|>`, `<|big_err|>`,
+`<|big_minus|>`, `<|big_lt|>`, `<|big_same|>`, `<|big_gt|>`, `<|big_rem|>`. `<|big_div|>` and `<|big_rem|>` are reserved
+for a division that is not built (below). The tool's ids come after the filesystem's, so 36 tokens keep a toy model's
+merged vocabulary (256 + 139 + 36 = 431) under 512 and its code width at 9 bits.
+
+**Rows.** A row is `<|big_row|> C_0 .. C_{n-1} D_0 .. D_{n-1}`, least significant step first: all the carries, then all
+the digits. Step i computes
+
+    s_i = X_i + m Y_i + C_{i-1} + kappa,     C_i = s_i div 10 (a carry token),  D_i = s_i mod 10 (a digit token)
+
+| op | rows | n | X_i, Y_i, m | kappa, C_{-1} |
+|---|---|---|---|---|
+| add | 1 | max(la, lb) + 1 | a_i, b_i, 1 | 0, 0 |
+| sub | 2: a − b, then b − a | max(la, lb) | a_i, −b_i, 1 (row 1: b_i, −a_i) | 9, 1 (C = 1: no borrow) |
+| cmp | the same 2 rows as sub | max(la, lb) | | |
+| mul | lb: row j is S_j = S_{j−1} + a · b_j · 10^j from place j up | la + 1 | row j−1's D_{i+1}, a_i, b_j | 0, 0 |
+
+With digit reads in 0..9, s is in 0..99 (`step_range`), so every carry is one token and the multiplication's carries
+(0..9) need no second row. The subtraction computes both differences rather than one and its negation, so that the
+sign and equality come from the two last carries with no comparison of long numbers.
+
+**The answer, and why its digits are not the rows' order.** Digits come out of a carry chain least significant first.
+The answer is written most significant first, because that is how the model (and a reader) uses a number, and it is
+copied out of the rows: add from row 0; sub from the row that did not borrow, after `<|big_minus|>` if that is row 1;
+mul from the last row and, below place lb − 1 (the last row starts there), from D_0 of row k for place k. Its length
+is that of the row's most significant nonzero digit, found by one hard attention read: the latest nonzero digit
+token at or before the row's end (no digit: the result is 0). cmp answers `<|big_lt|>`, `<|big_same|>` or
+`<|big_gt|>` from the two last carries (a ≥ b, b ≥ a). The rows stay in the context: they are the work that makes
+each step shallow, and they are as long as the arithmetic.
+
+| op | forced tokens |
+|---|---|
+| add | 2 max(la, lb) + 3, then the answer, + 2 |
+| sub / cmp | 2 (2 max(la, lb) + 1), then the answer, + 2 |
+| mul | lb (2 la + 3), then the answer, + 2 |
+
+So two 60-digit numbers add in at most 186 forced tokens and multiply in at most 7,502.
+
+**Positional.** Everything is a function of Q = p − e, the offset from the latest `<|big_eq|>` at e (while the latest
+call marker is that eq, as for the calculator). The row is j = Q div R (R = 2n + 1, from NJ comparisons
+[Q ≥ tR]), the phase from v = Q − jR (0 the row marker, 1..n a carry, n+1..2n a digit), the step from v. Every read
+is at a position computed from e, the call and Q: a_i at the operator − 1 − i, b_i at e − 1 − i, the previous
+row's digit at r_j − n + i + 1, b_j at e − 1 − j, the carry in at r_j + i (for step 0 that is the row marker: C_{−1}).
+The spec (`tfs/bignum.py` `step`) reads the stream at the same positions, so it says what the net forces also when a
+transcript does not follow the forced tokens. A transcript that does follow them computes the true result.
+
+One guard is not positional: past its first token, the response continues only if the position after the eq holds
+`<|big_row|>`. A call the filesystem quotes (a stored text read back, which the arbiter gives to the filesystem) is
+followed by the text's next token, so the tool stays silent after the copy instead of taking over the reply.
+
+## The net
+
+At V = 431 (the toy model with the filesystem): 4,054 wires, 3,806 ReGLU operations and 20 attention heads, 66 levels.
+Every head is one of docs/tfs.md's hard reads (the winner at least 2^21 above every other key, so `iexp` gives the
+others exactly 0):
+
+1. latest heads: the latest call marker (answer mode: is it `<|big_eq|>`), operator (kind, position), `<|big|>`,
+   non-digit token (`latest_nonbos`: a flag BOS also has is keyed flag − bos, so BOS loses to every flagged
+   position), nonzero digit;
+2. abs heads on fixed positions: the latest non-digit before this position and before the operator. The call is
+   well formed when the one before the eq is the operator and the one before the operator is `<|big|>` (so A and B
+   are all digits, of any length), A and B have at least one digit and no leading zero (two reads at the call + 1 and
+   the operator + 1), and a multiplier has at most NJ digits;
+3. at the eq, n, R, the rows' extent E = rows · R and the answer's lowest place, carried (gated by validity, so every
+   value through a head stays below 2^26) by the latest `<|big_eq|>` to the response;
+4. the step: j, v, i and five reads at computed positions (a_i, b_i, the previous row's digit, b_j, the carry in);
+   s, then C = Σ_t [s ≥ 10t] and D = s − 10C;
+5. the answer: the two last carries, the latest nonzero digit at the chosen row's end, the length L, and the digit at
+   the place L − 1 − (offset), read back;
+6. 12 case bits (err, row, carry, digit, ans, minus, out, lt, same, gt, done, cmp done), each an AND that includes
+   answer mode, and the output code Σ case · code(token).
+
+A computed target goes through `digits()` (fs_net.tern's base-32 decomposition), clamped to 0..p first, so every
+read is at or before the position and is exact at every position, also where its value is not used. Products of two
+run-time values (j · R, k · R, a · b_j) are `wire.w_mul`, two ReGLUs.
+
+The depth, 66 levels, is a constant: the reads, the clamps and the digit decompositions of their targets. It does not
+depend on the numbers (the calculator's 87 levels compute 8-digit operands; these 66 compute any length).
+
+**Silence.** The file proves `and_off`, `eq_bit`, `and_eq_off` and `not_fired` (as calc_net.tern) and `step_range`.
+Every case bit has answer mode among its inputs, so where the latest call marker is not `<|big_eq|>`, the output code
+and fire bit are exactly 0. That D and C are tokens for every s in 0..99 is checked by `test_divmod10` (a theorem over
+the nine threshold bits took the prover too long).
+
+### Checked
+
+- The spec followed, against Python's integers, for every operator at operand lengths 1..70 (`test_spec_against_integers`).
+- The net against the spec at every position (forced token or exact silence, every read exact): edge cases
+  (`test_spec_examples`: 99 + 1, 1000 − 999, 7 − 7, 0 − 9, 0 · 55, 999 · 999, 100 <=> 99, ...), 60-digit sums,
+  differences and comparisons and a 30 × 25-digit product (`test_long_operands`), malformed calls
+  (`test_malformed`: empty operands, leading zeros, stray markers, division, NJ + 1 multiplier digits), random sessions
+  with a fifth of the calls malformed (`test_sessions`), and transcripts that do not follow the forced tokens or have
+  noise written over them (`test_unfollowed`).
+- The incremental decoders (tfs/net.py's, and the one with preallocated caches) equal the teacher-forced forward.
+- Merged beside the filesystem (both layouts: one merge with both tools, and this tool added to a filesystem step):
+  the old tokens' logits bit for bit, the base's logits wherever no tool fires (B · nb lower on the reserved tokens),
+  the composite spec's token forced by more than B elsewhere, and a quoted call (`test_quoted_call`).
+
+## A toy run
+
+RESULTS
+
+## Limits and next steps
+
+- **Division** is not built. Long division by a divisor of any length needs a comparison of long numbers per
+  quotient digit, which here is a subtraction row, up to nine of them per digit: about 13,800 positions for 50 by 25
+  digits. A divisor of a few digits fits the pattern (each step writes the quotient digit and the remainder's digits,
+  reads the previous remainder back), and `<|big_div|>` and `<|big_rem|>` are reserved for it.
+- Operands are non-negative decimal integers without leading zeros, one operator per call.
+- Multiplication: at most NJ = 128 multiplier digits; the product's rows must fit the position range
+  (lb (2 la + 3) + la + lb + 4 positions after the eq), which for equal lengths is about 89 digits.
+- The rows are visible in the reply. A front end can fold everything between `<|big_eq|>` and `<|big_ans|>`.
+- The toy tokenizer has no digits, so the question is written in the tool's digit tokens. A real tokenizer's digits
+  would need the calculator's `--calc-digits` option here too.
