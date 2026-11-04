@@ -583,7 +583,7 @@ only safe with a filesystem that stays the source of truth, and with data that t
 write, and even then about 1 in 10 overwritten facts comes back stale. The image is never changed by sleep, so a
 deployment can always fall back to the net. A safer variant would keep the read call and let the weights only
 predict the paged text (a cache that the forced `<|fs_data|>` tokens check), or would invalidate a consolidated file
-at its first write. Neither is built. Every number here is one seed of one toy model (d128 L4) on one made-up user.
+at its first write. The first is now built (`--cache`: `cache_session`) and runs inside the always-on loop, [tfs_loop.md](tfs_loop.md), with its measurements there. Every number here is one seed of one toy model (d128 L4) on one made-up user.
 The results are in `build/tfs_sleep/results.json` (git-ignored).
 
 ## Interpretability
