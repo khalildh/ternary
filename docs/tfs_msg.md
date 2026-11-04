@@ -24,6 +24,7 @@ The protocol as a standard someone could implement independently: [ttl_spec.md](
 | five toy agents through the runtime: the score, the demonstrations | `tfs/msg_eval.py` |
 | the hook in the merged decoder, the entries, the merge flags, the chat flags | `tfs/model.py`, `tfs/tools.py`, `tfs/merge.py`, `tfs/chat.py`, `chat/__main__.py`, `chat/engine.py` |
 | tests (net vs spec, the mask, paging, the runtime on a small merged model, the self-call tool's quoting) | `tests/test_tfs_msg.py` |
+| the network bindings (HTTP, sockets: TLS 1.3), key rotation, concurrency, and their demo | `tfs/ttl_net.py`, `tfs/msg_rt.py`, `tfs/ttl_net_demo.py`, `tests/test_ttl_transport.py` |
 
 ```sh
 uv run python -m tern examples/wire/msg_net.tern LO V P D ALLOW PART [OUT]   # theorems, stats, export (ALLOW: 1,3 or -)
@@ -36,6 +37,13 @@ uv run python -m chat --model STEP --backend ref --msg-spool spool/ --msg-agent 
     --msg-keys keys.json [--msg-image sam.tfs --msg-serve --msg-log sam.jsonl]   # off without --msg-spool
 uv run python -m tfs.msg_eval score STEP --root build/tfs_msg/eval [--no-msg] [--kinds fail] [--profile hmac-pair]
 uv run python -m tfs.msg_eval demo STEP --root build/tfs_msg/demo
+uv run python -m tfs.msg_rt keys keys.json --agents 5 --signing           # identity keys + signing keys k1
+uv run python -m tfs.msg_rt keys runtime keys.json --agent 4 kim_rt.json  # kim's runtime keys: no identity key
+uv run python -m tfs.msg_rt serve --model STEP --agent 4 --allow 0,1,2,3 --transport http \
+    --directory peers.json --keys kim_rt.json --watch-keys --workers 2 --image kim.tfs --log kim.jsonl  # or socket
+uv run python -m tfs.msg_rt keys rotate keys.json --agent 4 --template kim_card.json --runtime kim_rt.json
+uv run python -m tfs.msg_rt keys revoke keys.json --agent 4 --kid k1 --reason compromised --runtime kim_rt.json
+uv run python -m tfs.ttl_net_demo STEP --root build/ttl_net [--bindings spool,http,socket --askers 3]
 ```
 
 ## The protocol
@@ -225,7 +233,13 @@ page longer than 16,382 tokens is cut to 16,381 and ends with `<|msg_cut|>`.
 **Keys.** `create_keys(path, agents)` writes an Ed25519 key pair per agent (the `cryptography` package; nothing
 hand-rolled); an agent id is `ed25519:` + its public key, and `keys.only(me)` keeps one private key. Each agent
 publishes a signed card in the spool (`cards/`; `verify_card` checks its signature, validity and that its id is
-pinned); key rotation and revocation are not built. `profile="hmac-pair"` keeps the earlier HMAC-SHA256 per-pair keys
+pinned). **Rotation** (ttl_spec.md §5.4): with `--signing` each agent has signing keys (`k1`, `k2`, ...) beside its
+identity key, which then signs cards only and can stay with the operator (`keys runtime` writes a key file without
+it). `keys rotate` adds a key and ends the older ones' windows after an overlap; `keys revoke` lists a key in the
+card's `revoked` with the time from which its signatures are void. Peers refetch a card at its `refresh_ms` and when
+an envelope names a kid they do not hold; certification accepts a revoked key's signatures made before that time, so
+old transcripts certify with the latest cards. Senders also read the peer's card limits (`qmax`, `pmax`, `put_pmax`,
+`max_envelope`, the lifetime) and refuse locally (`limits`) what the peer would refuse. `profile="hmac-pair"` keeps the earlier HMAC-SHA256 per-pair keys
 as an option for one machine: there both ends of a pair hold its key, so a log certifies only to someone trusted with
 the pair keys.
 
@@ -233,8 +247,20 @@ the pair keys.
 SHA-256), written atomically, taken in arrival order and moved to `root/<name>/done/` (the transport keeps everything;
 replies to messages no longer awaited are moved there too, logged `expired`). It reads nothing and signs nothing: a
 dumb pipe that several processes on one machine share. `Local()`: the same envelopes and checks in one process (the
-scoring), its `pump` running the other agents' inboxes inside a waiting agent's loop. A socket or HTTP transport
-would be the same methods.
+scoring), its `pump` running the other agents' inboxes inside a waiting agent's loop. `tfs/ttl_net.py`
+`HttpTransport` and `SocketTransport`: the same methods over TLS 1.3 (ttl_spec.md §5.2, §5.3; the standard library's
+`ssl`, `http.server`, `http.client`, `socket`; no new dependency). Each signing key carries a self-signed certificate
+in the card, because Python's `ssl` has no raw public keys; peers pin the key, never the certificate's names. HTTP:
+`POST /ttl/v0.1/inbox` (202, or 200 with `Prefer: wait`), replies polled or pushed, an SSE stream of progress, unsigned
+400 / 401 / 413 / 429 for what does not verify or does not fit, the card at `/.well-known/ttl-card.json`. Sockets:
+both sides authenticated by card keys, ALPN `ttl/0.1`, length-prefixed frames, a connection closed on a bad frame or an
+envelope from another agent than the channel's. The spool stays the default.
+
+**Concurrency.** Every runtime method may be called from several threads (the log's chain, the seen-set, the serving
+budget under locks). `Agent.start(workers, per_sender, queue)` serves with worker threads, at most `queue` messages at
+once and `per_sender` from one sender, refusing the rest with a signed `rate_limited` (with `retry_after_ms`) that the
+sender retries with a fresh envelope; several conversations of one agent may each have a message outstanding, each
+taking only its own reply.
 
 **The log.** One JCS object per line, each with `seq` and `prev` (the SHA-256 of the line before: a hash chain): a
 `start` record (the agent table, the block id, the profile), then every event (sent, delivered, replied, received,
@@ -533,6 +559,50 @@ know ." without its subject, one 3-hop "i do not know" about the wrong agent.
   kim's `done/`; kim's card in the spool verifies and is pinned; kim's log has the delivered ask and its reply with their
   SHA-256, its chain intact; sam's transcript certifies against sam's log with public keys only.
 
+## Over the network
+
+`tfs.ttl_net_demo` runs the five toy agents (build/tfs_msg2/tuned2/step_00147) three times, each agent with its own
+transport: a shared spool, HTTP, sockets (TLS 1.3, 127.0.0.1). Each agent serves with two worker threads (at most two
+messages at once from all senders, two per sender), holds only its signing keys; an "operator" holds the identity keys,
+signs the cards (refresh_ms 1 s, for the demo), rotates and revokes. One process (`nice -n 10`, one BLAS thread), this
+Linux container's 4 cores, noisy (build/ttl_net/full2):
+
+| | spool | HTTP | sockets |
+|---|---|---|---|
+| a `get` round trip (no model: the runtime and transport), median / p90 | 14.1 / 24.5 ms | 6.7 / 8.4 ms | 6.8 / 7.9 ms |
+| `get`s from 4 threads at once (two admitted per sender, the rest `rate_limited` and retried: 8 retries) | 87 / s | 132 / s | 113 / s |
+| a 1-hop question (two models decode), one at a time, median | 3.3 s | 2.3 s | 3.2 s |
+| 12 questions (1-hop, 2-hop, get, list), 3 askers at once | 48 s, 15 / min | 43 s, 17 / min | 57 s, 13 / min |
+| the same 12, one asker | 29 s, 25 / min | 18 s, 40 / min | 21 s, 35 / min |
+| right answers (of 12 + 12) | 20 | 20 | 20 |
+
+The four misses are the same in every run (the toy's lists: a word repeated or replaced). The spool's latency is its
+polling (10 ms sleeps on both sides); HTTP and sockets wake the waiting thread. **Concurrent asks in one process are
+slower, not faster:** the decoders are numpy on one Python interpreter, so three conversations at once share it and
+each takes longer than the three one after the other (and the first run of a question set warms caches the second uses,
+which flatters the one-asker row somewhat). What concurrency buys here is correctness under overlap (replies matched by
+id, budgets and the log's chain under locks, no deadlock in cycles) and bounded load (rate_limited); throughput needs
+agents in separate processes (`tfs.msg_rt serve --transport http --workers 2`), not measured here.
+
+In every binding:
+
+- **A rotation mid-run.** Half-way through the concurrent questions the operator rotates sam's key (k1 → k2, k1 valid
+  for its overlap), sam's runtime takes the new key file, and its later envelopes are signed by k2 (3 in each run). Its
+  peers meet k2, refetch the card, verify; on sockets sam's outgoing connections now present k2's certificate: two
+  handshakes failed at kim before kim refetched sam's card, and the retries went through.
+- **A revoked key.** A copy of sam's k1 signs a `get` to kim: inside the overlap, served. The operator then revokes k1
+  (`compromised`); 1.2 s later (past refresh_ms) the same thief's envelope is refused: spool, kim's runtime logs
+  `rejected` bad_signature and sends nothing; HTTP, `401` unsigned; sockets, dropped by kim's binding (nothing signed),
+  and a TLS connection presenting k1's certificate is refused in the handshake.
+- **Certification with cards only**, by a verifier built from the five latest cards (`Ed25519Keys.from_cards`): 28 of
+  28 transcripts (every question asked) certified against their askers' logs, across the rotation. With the cards from
+  before the rotation, 22 of 28 (the 6 whose envelopes sam signed with k2 fail); with sam's revoked-k1 entry removed from
+  the latest cards, 26 of 28 (the 2 signed with k1 before the rotation fail). Every log's hash chain is intact.
+- **HTTP's own cases:** malformed JSON 400, missing fields 400, a forged signature 401 (unsigned body), 1 MiB + 1 413,
+  `Prefer: wait=10` 200 with the signed reply, without it 202 then a poll 200, an SSE stream `progress` then `reply`, an
+  unknown id 404, the well-known card verifies. **Sockets':** a client key no card lists refused in the handshake, a
+  frame that does not parse and an envelope from another agent than the channel's each close the connection.
+
 ## Limits and next steps
 
 - **The toy model is the weak part.** The protocol's tokens are exact everywhere they were checked; the misses are the
@@ -543,14 +613,16 @@ know ." without its subject, one 3-hop "i do not know" about the wrong agent.
   sender's token) would let it say so.
 - **Agent names are a fixed table** (P tokens, the SFT's name ↔ token mapping). A real deployment would map names to
   indices at the runtime and keep the tokens opaque.
-- **Synchronous.** A message blocks its sender until the reply arrives (or `exp`); the waiting agent serves its
-  inbox meanwhile, so cycles work, but nothing is concurrent.
+- **One process, one interpreter.** A message blocks its conversation until the reply arrives (or `exp`); other
+  conversations and the serving threads go on meanwhile. In one Python process the decoders share the interpreter,
+  so concurrent asks overlap waiting, not decoding ("Over the network").
 - **Depth and budgets assume honest runtimes** for their across-agent totals (above); every receiver's own serving
   budget is the bound that does not.
 - **Different tokenizers** go through text and structured fields; the tests run that path with one word-level
   tokenizer under two vocab ids, not with a real pair of tokenizers, and a real BPE pair would need its own SFT.
-- The spool is for agents on one machine; sockets or HTTP (or A2A as the transport) are the same methods and were not
-  built. Keys are files; cards are signed and checked, but there is no key rotation or revocation (ttl_spec.md §10.2).
+- The spool is for agents on one machine; HTTP and sockets (TLS 1.3) were run on 127.0.0.1 only, never across
+  machines. Keys are files; rotation and revocation work through cards (ttl_spec.md §5.4), but a stolen signing key
+  can still sign backdated envelopes that certification cannot tell from old ones without an anchored log head.
 - **Cut pages and empty allowlists** are not in the SFT data, and the toy improvises there (above).
 - Like every tool here, the nets run in numpy beside the reference decoder, not in the compiled decoder; the compiled
   export of `msg_net.tern` was not compared with the interpreter's in this container.

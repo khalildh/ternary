@@ -60,6 +60,14 @@ transcript against such a log (docs/ttl_spec.md §6.2): each copied page is the 
 that verifies, to a logged message this agent signed with exactly the transcript's TO, KIND and BODY, and the chain is
 intact.
 
+Added since #248 (all backwards compatible; docs/ttl_spec.md §5): key rotation and revocation (`Ed25519Keys.rotate`,
+`revoke`, `sign_card`, `card_body`, `update_card`, `refresh`, `verify_history`, `from_cards`, `create_keys(...,
+signing=True)`, `only(me, identity=False)`; `Agent.rotate_key`, `revoke_key`, `reload_keys`, `set_card`,
+`refresh_cards`; the operator's `keys rotate | revoke | card | runtime`), senders reading the peer card's limits
+(`Agent.peer_limits`), concurrency (`Agent.start` / `stop`: serving threads with per-sender and global bounds, a signed
+`rate_limited` with `retry_after_ms` that senders retry; every method thread safe), the network bindings in
+tfs/ttl_net.py (`serve --transport http | socket`).
+
 Python here is glue: files, signatures (the `cryptography` package for Ed25519; never hand-rolled), the reference
 decoder (tfs/model.py) and the sampler; the decisions are the net's.
 """
@@ -874,7 +882,7 @@ class Local:
     def pump(self):
         did = False
         for a in list(self.agents.values()):
-            if not a.pooled():                  # (an agent with its own serving threads serves itself)
+            if not getattr(a, "pooled", lambda: False)():   # (an agent with serving threads serves itself)
                 did = a.serve_once() or did
         return did
 
