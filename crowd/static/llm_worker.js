@@ -82,7 +82,7 @@ function progress(t) {
 const files = new Map();
 const under = (p, d) => p === d || p.startsWith(d + "/");
 
-async function start(name, threads, want) {
+async function start(name, threads, want, token) {
   if (!self.crossOriginIsolated) throw new Error("this page is not cross-origin isolated: WebAssembly threads need it");
   await setup(threads, want);
   const io = {
@@ -106,7 +106,7 @@ async function start(name, threads, want) {
     say,
   };
   const dirs = {base: "/base", state: "/state", data: "/data", run: "/run"};
-  await CrowdLLM.run("", name, io, dirs, {stopped: () => stopped});
+  await CrowdLLM.run("", name, io, dirs, {stopped: () => stopped, token});
   say("status", {text: "stopped"});
 }
 
@@ -115,6 +115,6 @@ onmessage = e => {
   if (e.data.type === "start") {
     stopped = false;
     const threads = Math.max(1, Math.min(8, Number(e.data.threads) || 2));
-    start(e.data.name, threads, e.data.device || "auto").catch(err => say("error", {text: String(err && err.message || err)}));
+    start(e.data.name, threads, e.data.device || "auto", e.data.token || "").catch(err => say("error", {text: String(err && err.message || err)}));
   }
 };

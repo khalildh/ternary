@@ -5,7 +5,7 @@ loss of each arm on a fixed valid slice after every round's worth of tokens.
 
     uv run python scripts/research_crowd/llm_dynamics.py --out runs/crowd_llm_dyn --rounds 4 --workers 4 --steps 16
         [--device gpu] [--momentum zero --zero-base] [--outer nesterov --outer-lr 0.7 --outer-momentum 0.9]
-        [--clip C] [--delta-size] [--arms crowd,seq,sync]
+        [--clip C] [--stale 1] [--delta-size] [--arms crowd,seq,sync]
 
 The crowd arm's key in results.json names its settings (crowd_mzero_nesterov0.7_0.9, ...); each round records the
 merge's output, the results' norms and (--delta-size) the gzip'd delta a returning worker would download.
@@ -74,6 +74,9 @@ def main():
     ap.add_argument("--outer-lr", default="0.7")
     ap.add_argument("--outer-momentum", default="0.9")
     ap.add_argument("--clip", default="0", help="the merge's clip= (each result's change at most CLIP x the median's)")
+    ap.add_argument("--stale", type=int, default=0, choices=[0, 1],
+                    help="1: the jobs of round r >= 1 train from round r - 1's state (handed out a round early, as "
+                    "crowd/llm.py --overlap 1 does), each result merged as its change from there onto round r's")
     ap.add_argument("--delta-size", action="store_true", help="per crowd round, the gzip'd delta a returning worker "
                     "downloads (crowd/llm.py's delta_bundle, gzip -1) and the share of master entries it changes")
     a = ap.parse_args()
@@ -135,6 +138,8 @@ def main():
             key += f"_{a.outer}{a.outer_lr}_{a.outer_momentum}"
         if a.clip != "0":
             key += f"_clip{a.clip}"
+        if a.stale:
+            key += "_stale1"
         om = out / f"om_{key}"
         cr = res.setdefault(key, [])
         mom = "zero" if a.momentum == "zero-after" else a.momentum
@@ -153,9 +158,11 @@ def main():
         for r in range(len(cr), R):
             t0 = time.time()
             results = []
+            # (--stale 1: the jobs' base is the round before's state, kept on disk until this round is merged)
+            jb = out / f"round_{r - 1}" if a.stale and r > 0 else state
             for k in range(K):
                 guard()
-                rd, o = J.run_job(tr, out / "work" / f"{r}-{k}", state, out / "jobs" / f"{r}-{k}", S, T,
+                rd, o = J.run_job(tr, out / "work" / f"{r}-{k}", jb, out / "jobs" / f"{r}-{k}", S, T,
                                   J.mix(a.seed + 7, r, k), a.opts, threads=a.threads, device=dev)
                 results.append(rd)
                 log(f"round {r} job {k}: {[ln for ln in o.splitlines() if ln.startswith('val ')]}")
@@ -165,7 +172,7 @@ def main():
                 outer = dict(lr=a.outer_lr, beta=a.outer_momentum, om_in=om / f"r{r}" if r > 0 else None,
                              om_out=om / f"r{r + 1}")
             t_m = time.time()
-            mo = J.merge(tool, nxt, names, state, results, momentum=mom, outer=outer, clip=a.clip)
+            mo = J.merge(tool, nxt, names, state, results, momentum=mom, outer=outer, clip=a.clip, base=jb)
             t_m = round(time.time() - t_m, 1)
             log(mo.strip() + f" ({t_m} s)")
             for f in J.RUN_FILES:
@@ -183,8 +190,9 @@ def main():
             log(f"crowd round {r + 1}: val {v}")
             save()
             shutil.rmtree(out / "work")
-            if (out / f"round_{r}").exists():
-                shutil.rmtree(out / f"round_{r}")     # (keep the newest)
+            gone = r - 1 if a.stale else r                 # (keep the newest, with --stale the two newest)
+            if gone >= 0 and (out / f"round_{gone}").exists():
+                shutil.rmtree(out / f"round_{gone}")
             if (om / f"r{r}").exists():
                 shutil.rmtree(om / f"r{r}")
             state = nxt

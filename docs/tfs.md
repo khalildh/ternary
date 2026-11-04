@@ -18,10 +18,11 @@ dimensions, padded rails, very negative inactive keys).
 | the toy pipeline on the CPU: tokenizer, base, merge, SFT, eval | `tfs/toy.py` |
 | disk images, mounting, paging | `tfs/disk.py` |
 | chat backend and the Filesystem panel (`--fs-image`, `/api/fs`) | `tfs/chat.py`, `chat/server.py`, `chat/static/index.html` |
+| the planted filesystem as ground truth for the lens tools ([tfs_lens.md](tfs_lens.md)) | `tfs/lensbench.py` |
 | image tools in tern: read / write TFS1, list, diff, three-way merge; the command line | `examples/tfsimg.tern`, `examples/tfs_image.tern` |
 | shared images: pinned snapshots, merge on save under a lock | `tfs/shared.py` |
 | agents talking through a shared image (the demo) | `tfs/agents.py` |
-| tests | `tests/test_tfs.py`, `tests/test_tfs_shared.py`, `tests/tfsimg_test.tern` |
+| tests | `tests/test_tfs.py`, `tests/test_tfs_lens.py`, `tests/test_tfs_shared.py`, `tests/tfsimg_test.tern` |
 
 ```sh
 uv run python -m tern examples/wire/fs_net.tern 32768 build/tfs/net   # build + export the net for base vocab 32768
@@ -456,6 +457,13 @@ image would ride along the same way:
 - **Limits.** 32 files a round is a hard ceiling. A crowd memory would need several images by topic, or a larger
   net (more file slots: `examples/wire/fs_net.tern`'s NF).
 
+## Interpretability
+
+The net is a circuit whose every head and case wire is known, and the toy model's copies have known sources, so tfs
+is a benchmark for `lens/`. [tfs_lens.md](tfs_lens.md) scores attribution graphs, attention, DLA, activation patching
+and the head survey on the toy model and on the net (`python -m tfs.lensbench`), and adds a net-aware logit split
+(logit = base + bump).
+
 ## Limits
 
 - 32 files, paths of 1..8 tokens, 16384 positions in a session, mounted files of at most 510 tokens. No search inside
@@ -465,6 +473,9 @@ image would ride along the same way:
 - A delete removes the file from the filesystem, not from the context. The text written before is still in earlier
   positions, and the model can still quote it from there (the net never reads it again). A mounted file's text is
   never in the context, so deleting a mounted file that has not been read leaves nothing behind.
+- A checkpoint merged before delete (V0 + 106, such as `build/tfs_toy2`'s) no longer loads with the current net
+  (`Net` and `FSModel` check the layout). `uv run python -m tfs.merge OLD_STEP NEW_RUN/step_N --check 3` upgrades it
+  exactly. Its SFT data and images stay valid, because no id moved.
 - Calls are matched on token ids. The chat client sends text, and a BPE tokenizer may encode an earlier call's path
   differently when it is re-encoded, which the net would see as another file. The chat backend therefore reuses the
   last conversation's own ids for the part of the prompt that repeats it (`TfsBackend.keep_ids`). Another client

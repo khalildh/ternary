@@ -468,6 +468,293 @@ def wait_done(co, procs, timeout=600):
     return outs
 
 
+def get(url):
+    return urllib.request.urlopen(url, timeout=120).read()
+
+
+def post(url, body):
+    try:
+        return urllib.request.urlopen(urllib.request.Request(url, data=body, method="POST"), timeout=600).read().decode().strip()
+    except urllib.error.HTTPError as e:
+        return f"{e.code} {e.read().decode().strip()}"
+
+
+def take_job(url, name, extra=""):
+    """A job request: (its fields, the text)."""
+    t = get(f"{url}/api/llm/job?worker={name}{extra}").decode()
+    return {ln.split(" ", 1)[0]: ln.split(" ", 1)[1] for ln in t.splitlines() if " " in ln}, t
+
+
+def run_job_over_http(url, job, tiny, wd):
+    """An honest Python worker's job: the round's state and the job's data over HTTP, the trainer, and the upload (a
+    delta bundle from the state, gzip'd): (the result dir, the upload's body)."""
+    st = wd / f"state_{job['state']}_{job['state_sha'][:8]}"
+    if not st.exists():
+        J.unbundle(gzip.decompress(get(f"{url}/llm/state/{job['state']}")), st)
+    assert J.manifest_sha(st, [p.name for p in st.iterdir()]) == job["state_sha"]
+    dd, run = wd / f"data_{job['job']}", wd / f"run_{job['job']}"
+    for d in (dd, run):
+        if d.exists():
+            shutil.rmtree(d)
+    J.unbundle(get(url + job["data"]), dd)
+    sub = {"{run}": str(run), "{state}": str(st), "{data}": str(dd), "{base}": ""}
+    args = []
+    for x in job["args"].split(" "):
+        for k, v in sub.items():
+            x = x.replace(k, v)
+        args.append(x)
+    J.run([tiny["tr"]] + args)
+    res = run / f"step_{int(job['steps']):05d}"
+    return res, gzip.compress(L.delta_bundle(res, st, [p.name for p in res.iterdir()]), 1)
+
+
+def honest(url, name, tiny, wd, lazy=False, poison=False):
+    """One job of an honest worker over HTTP: (the job's id, the reply), or (None, the wait / done text). lazy=True:
+    the state sent back untrained; poison=True: the trained result with one master matrix pushed (its rule state and
+    every check's format as an honest result's)."""
+    job, t = take_job(url, name)
+    if "job" not in job:
+        return None, t
+    if lazy:
+        body = gzip.compress(b"".join(f"{n} 0 same\n".encode() for n in J.state_files(tiny["base"])))
+    else:
+        res, body = run_job_over_http(url, job, tiny, wd)
+        if poison:
+            for f in res.glob("*.e.npy"):
+                if f.name != "E.e.npy":
+                    m = f.with_name(f.name.replace(".e.npy", ".npy"))
+                    np.save(m, np.clip(np.load(m).astype(np.int64) + 3000, -32512, 32512).astype(np.int16))
+            st = wd / f"state_{job['state']}_{job['state_sha'][:8]}"
+            body = gzip.compress(L.delta_bundle(res, st, [p.name for p in res.iterdir()]), 1)
+    return job["job"], post(f"{url}/api/llm/result?worker={name}&job={job['job']}", body)
+
+
+def until(cond, timeout=300):
+    t0 = time.time()
+    while not cond():
+        assert time.time() - t0 < timeout, "timed out"
+        time.sleep(0.2)
+
+
+def test_rate_limit_and_name_hooks():
+    from crowd import name_check
+    rl = L.RateLimit(3, 60)
+    assert [rl.take("a", 0) for _ in range(4)] == [True, True, True, False] and rl.take("b", 0)
+    assert rl.take("a", 20) and not rl.take("a", 20)                  # (one token back every 20 s)
+    assert L.RateLimit(0, 60).take("a")
+    assert name_check.allow("x", "1.2.3.4", "") is None
+    os.environ["CROWD_NAME_SECRET"] = "s3cret"
+    try:
+        tok = name_check.name_token("alice")
+        assert name_check.signed_names("alice", "", tok) is None
+        assert "invite" in name_check.signed_names("alice", "", "0" * 64)
+        assert "invite" in name_check.signed_names("bob", "", tok)
+        assert L.load_hook("crowd.name_check:signed_names") is name_check.signed_names
+    finally:
+        del os.environ["CROWD_NAME_SECRET"]
+
+
+def test_limits_over_http(tiny, tmp_path, monkeypatch):
+    """Per address: new names (--new-names), job requests (--rate-jobs: a wait), uploads (--rate-uploads: 429, before
+    the body is read), and the new-name hook (--name-check crowd.name_check:signed_names: an invite token)."""
+    from crowd import name_check
+    monkeypatch.setenv("CROWD_NAME_SECRET", "s3cret")
+    co, httpd, url = coordinator(tiny, tmp_path, "--rate-jobs", "3", "--new-names", "2", "--rate-uploads", "1",
+                                 "--strikes", "9", "--name-check", "crowd.name_check:signed_names")
+    try:
+        tok = lambda n: f"&token={name_check.name_token(n)}"  # noqa: E731
+        job, _ = take_job(url, "alice", tok("alice"))
+        assert "job" in job
+        _, t = take_job(url, "bob")                                         # (no token: the hook)
+        assert t.startswith("done 1") and "invite" in t and "bob" not in co.workers
+        _, t = take_job(url, "carol", tok("carol"))                         # (a third new name from 127.0.0.1)
+        assert t.startswith("done 1") and "too many new names" in t
+        _, t = take_job(url, "alice")                                       # (the 4th request in a minute)
+        assert t == "wait 10000\n"
+        assert post(f"{url}/api/llm/result?worker=alice&job={job['job']}", b"garbage").startswith("rejected: malformed")
+        assert post(f"{url}/api/llm/result?worker=alice&job={job['job']}", b"garbage").startswith("429 ")
+        assert co.workers["alice"]["rejected"] == 1
+    finally:
+        httpd.shutdown()
+
+
+def test_rollback_after_a_ban(tiny, tmp_path):
+    """A cheater past probation whose bad result was merged unverified, caught later: its round is rebuilt from the
+    round before with the other results only (here: one, so the state is that result, bit for bit), the rounds after
+    are discarded, the round's jobs are handed out again under new ids (an old job's upload is stale), and the run
+    finishes. An unverified result whose rule step counts aren't the round's verified result's is malformed (it would
+    stall the merge). --clip 1.5: the poisoned result is scaled down, honest ones aren't."""
+    co, httpd, url = coordinator(tiny, tmp_path, "--rounds", "2", "--probation", "1", "--verify", "0", "--clip", "1.5",
+                                 "--strikes", "2")
+    wd = tmp_path / "w"
+    wd.mkdir()
+    try:
+        assert honest(url, "eve", tiny, wd)[1] == "accepted (verified)"      # (probation)
+        r = honest(url, "eve", tiny, wd, lazy=True)[1]                       # (untrained: the rule's counts differ)
+        assert r.startswith("rejected: malformed") and "step counts differ" in r, r
+        assert honest(url, "eve", tiny, wd, poison=True)[1] == "accepted"    # (unverified: --verify 0)
+        until(lambda: co.round == 1 and not co.merging)
+        good = co.merged[1][0]
+        assert co.merged[1][1]["name"] == "eve" and not co.merged[1][1]["verified"] and Path(good["path"]).exists()
+        bad_sha = co.published[1]["sha256"]
+        old_job, _ = take_job(url, "alice")                                  # (a job of the round to be discarded)
+        _, old_body = run_job_over_http(url, old_job, tiny, wd)
+        co.a.verify = 1.0
+        assert honest(url, "eve", tiny, wd, lazy=True)[1] == "rejected: replay mismatch"
+        until(lambda: co.gen == 1 and not co.merging)
+        assert co.round == 1 and co.workers["eve"]["banned"]
+        assert J.manifest_sha(co.state(1), co.names) == J.manifest_sha(Path(good["path"]), co.names) != bad_sha
+        assert co.published[1]["sha256"] != bad_sha and "rebuilt" in co.history[-1]["note"]
+        assert [j["id"] for j in co.jobs] == ["1-0g1", "1-1g1"]
+        assert post(f"{url}/api/llm/result?worker=alice&job={old_job['job']}", old_body).startswith("rejected: stale")
+        while not co.done:
+            jid, reply = honest(url, "alice", tiny, wd)
+            assert jid is None or reply.startswith("accepted"), reply
+            if jid is None:
+                time.sleep(0.3)
+        assert [h["round"] for h in co.history] == [0, 1, 2]
+        nl = [e for e in co.events if "norms of the results" in e]
+        assert "1 scaled down" in nl[0] and all("0 scaled down" in e for e in nl[1:]), nl   # (the poisoned one only)
+    finally:
+        httpd.shutdown()
+
+
+def coordinator_process(tiny, d, port, *extra):
+    cmd = [sys.executable, "-m", "crowd.llm", "--port", str(port), "--dir", str(d), "--base", str(tiny["base"]),
+           "--data", str(tiny["data"]), "--opts", OPTS, "--seq", str(T), "--steps", str(S), "--workers-per-round", "2",
+           "--eval-tokens", "128", "--trainer", str(tiny["tr"]), "--tool", str(tiny["tool"]), "--rounds", "3",
+           "--verify", "1"] + list(extra)
+    p = subprocess.Popen(cmd, cwd=ROOT, env=ENV, stdout=open(d.with_suffix(".log"), "a"), stderr=subprocess.STDOUT)
+    url = f"http://127.0.0.1:{port}"
+
+    def up():
+        assert p.poll() is None, d.with_suffix(".log").read_text()[-3000:]
+        try:
+            return json.loads(get(f"{url}/api/llm/status"))
+        except OSError:
+            return None
+    until(up, 120)
+    return p, url, up
+
+
+def test_restart_resumes_the_round(tiny, tmp_path):
+    """The coordinator killed (SIGKILL) and restarted, once right after a round's last upload (its merge cut short:
+    merged again on the restart) and once in the middle of a round (one job of two in): it resumes from coord.json,
+    and the run ends with the same rounds' manifest hashes and losses as a run never interrupted."""
+    runs = {}
+    for kind in ("straight", "killed"):
+        d, wd, port = tmp_path / kind, tmp_path / f"w_{kind}", free_port()
+        wd.mkdir()
+        p, url, up = coordinator_process(tiny, d, port)
+        try:
+            kills = 0
+            while True:
+                st = up()
+                if st["done"]:
+                    break
+                jid, reply = honest(url, "alice", tiny, wd)
+                if jid is None:
+                    time.sleep(0.2)
+                    continue
+                assert reply.startswith("accepted"), reply
+                if kind == "killed" and jid in ("0-1", "1-0") and kills < 2:
+                    p.kill()                     # (SIGKILL: no clean-up)
+                    p.wait()
+                    kills += 1
+                    p, url, up = coordinator_process(tiny, d, port)
+            assert kills == (2 if kind == "killed" else 0)
+            runs[kind] = (d / "val.txt").read_text()
+            hist = up()["history"]
+            assert [h["round"] for h in hist] == [0, 1, 2, 3]
+        finally:
+            p.kill()
+            p.wait()
+    assert runs["killed"] == runs["straight"], runs
+    assert "resumed round 1" in (tmp_path / "killed.log").read_text()
+
+
+def test_overlap_hands_out_the_next_round_early(tiny, tmp_path):
+    """--overlap 1: once every job of a round is out, the next round's jobs go out on that round's state (one round
+    stale) and are accepted while the round merges; each result is merged as its change from its base onto the newer
+    state (merge from=), and the run finishes with every result verified. Two honest workers in a fixed order give
+    the states of the dynamics harness's --stale 1 arm (merge from= is tested against numpy above)."""
+    co, httpd, url = coordinator(tiny, tmp_path, "--rounds", "3", "--verify", "1", "--overlap", "1")
+    wd = tmp_path / "w"
+    wd.mkdir()
+    try:
+        a, _ = take_job(url, "alice")
+        b, _ = take_job(url, "bob")
+        assert (a["job"], a["state"], b["job"], b["state"]) == ("0-0", "0", "0-1", "0")
+        c, _ = take_job(url, "carol")                 # (round 0 is all out: round 1's job, on round 0's state)
+        assert (c["job"], c["state"]) == ("1-0", "0") and "handed out early" in co.events[-1]
+        for who, j in (("alice", a), ("bob", b), ("carol", c)):
+            _, body = run_job_over_http(url, j, tiny, wd)
+            assert post(f"{url}/api/llm/result?worker={who}&job={j['job']}", body).startswith("accepted")
+        while not co.done:
+            for who in ("alice", "bob"):
+                jid, reply = honest(url, who, tiny, wd)
+                assert jid is None or reply.startswith("accepted"), reply
+            time.sleep(0.1)
+        assert [h["round"] for h in co.history] == [0, 1, 2, 3]
+        assert any("the results' changes from" in e for e in co.events)
+        assert all(w["rejected"] == 0 for w in co.workers.values())
+    finally:
+        httpd.shutdown()
+
+
+def static_server(root, log):
+    """A static file server on root (as a CDN would serve the coordinator's state files), logging the paths asked."""
+    import functools
+    from http.server import SimpleHTTPRequestHandler
+
+    class H(SimpleHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            log.append(self.path)
+
+        def end_headers(self):
+            self.send_header("Access-Control-Allow-Origin", "*")
+            super().end_headers()
+    port = free_port()
+    s = L.ThreadingHTTPServer(("127.0.0.1", port), functools.partial(H, directory=str(root)))
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return s, f"http://127.0.0.1:{port}"
+
+
+def test_state_from_a_static_host(tiny, tmp_path):
+    """--state-base-url + --publish-hook: each round's state files are copied to a static host before its jobs go
+    out, and the Node worker downloads them from there (none from the coordinator); a corrupted copy fails the
+    manifest hash, and the worker falls back to the coordinator's."""
+    if node() is None:
+        pytest.skip("no Node")
+    for corrupt in (False, True):
+        mirror, log = tmp_path / f"mirror{int(corrupt)}", []
+        mirror.mkdir()
+        hook = f"cp {{files}} {mirror}"
+        if corrupt:          # (round 1's files altered on the host: one byte of each)
+            (tmp_path / "corrupt.py").write_text(
+                "import sys, gzip, shutil\nfor f in sys.argv[2:]:\n    d = sys.argv[1] + '/' + f.split('/')[-1]\n"
+                "    shutil.copy(f, d)\n    if 'round_1.' in d:\n        b = bytearray(gzip.decompress(open(d, 'rb').read()))\n"
+                "        b[-1] ^= 1\n        open(d, 'wb').write(gzip.compress(bytes(b)))\n")
+            hook = f"{sys.executable} {tmp_path / 'corrupt.py'} {mirror} {{files}}"
+        srv, surl = static_server(mirror, log)
+        co, httpd, url = coordinator(tiny, tmp_path / f"c{int(corrupt)}", "--rounds", "2", "--verify", "1",
+                                     "--state-base-url", surl, "--publish-hook", hook)
+        try:
+            assert sorted(p.name for p in mirror.iterdir()) == ["round_0.bundle.gz"]
+            outs = wait_done(co, [node_worker(url, "dave", tiny, tmp_path / f"c{int(corrupt)}")])
+            assert co.done, outs
+            assert (mirror / "round_2.from_1.gz").exists() and "/round_0.bundle.gz" in log and "/round_1.from_0.gz" in log
+            t = co.traffic
+            if corrupt:      # (the delta and the whole state from the host fail their hash: the coordinator's)
+                assert "/round_1.bundle.gz" in log and t["state_full_n"] == 1 and "failed" in outs[0], (t, outs)
+            else:
+                assert t["state_full_n"] == t["state_delta_n"] == 0, t
+            assert co.workers["dave"]["rejected"] == 0
+        finally:
+            httpd.shutdown()
+            srv.shutdown()
+
+
 def test_end_to_end_full(tiny, tmp_path):
     """Two rounds of full-weight training over HTTP with two Node workers (the native trainer, and the WebAssembly one
     with TERN_CROWD_LLM_WASM), every result verified by replay; a lazy worker is rejected and banned."""

@@ -95,9 +95,10 @@ def path_of(rng, enc):
     return f"my {a}", enc(" " + a)
 
 
-def session(rng, enc, lay, tmpl, max_turns=8, forget=0.15):
+def session(rng, enc, lay, tmpl, max_turns=8, forget=0.0, info=None):
     """One session: (ids, mask). tmpl: the chat template's ids {user, assistant, end}. forget: the share of "forget"
-    turns (deletes), taken from the reads'."""
+    turns (deletes), taken from the reads'. info (a dict): gets "mounted", the mounted files [(path, text)] in stub
+    order (the net's virtual blocks, disk.virtual_entries)."""
     U, A, E = tmpl["user"], tmpl["assistant"], tmpl["end"]
     mounted = {}
     names = {}
@@ -108,6 +109,8 @@ def session(rng, enc, lay, tmpl, max_turns=8, forget=0.15):
         val = [VALUES[int(rng.integers(len(VALUES)))] for _ in range(int(rng.integers(1, 3)))]
         mounted[tuple(p)] = tuple(enc(" " + " and ".join(val)))
         names[tuple(p)] = say
+    if info is not None:
+        info["mounted"] = [(list(p), list(t)) for p, t in mounted.items()]
     w = Writer(enc, lay, tmpl, mounted)
     w.put([0], 0)
     for p in mounted:

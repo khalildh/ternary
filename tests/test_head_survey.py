@@ -127,6 +127,29 @@ def test_planted_rules(planted):
     assert h[0]["positional"]["tv_offset_sink"] < 1e-6 and h[1]["positional"]["score"] > 0.99
 
 
+def test_mostly_sink_is_not_a_far_offset():
+    """A head on position 0 but at every 20th query (there: the previous token) is a sink head, not offset-(T - 1):
+    the offset is the k with the most hits, not the best share of its few queries (docs/tfs_lens.md)."""
+    class MostlySink:
+        L, H, V, max_len = 1, 1, V, T
+        info = {"model": "mostly-sink"}
+
+        def attention(self, ids):
+            q = np.arange(len(ids))
+            return [onehot(np.where(q % 20 == 0, np.maximum(q - 1, 0), 0))[None]]
+
+    rng = np.random.default_rng(0)
+    m = MostlySink()
+    S = HS.Survey(1, 1, V, T)
+    W = [rng.integers(0, V, T) for _ in range(6)]
+    S.calibrate((w, m.attention(w)) for w in W[:2])
+    for w in W[2:]:
+        S.add(w, m.attention(w))
+    h = S.report()["heads"][0]
+    assert h["label"] == "rule:sink", (h["label"], h["rules"]["offset"])
+    assert h["best_fid"] == pytest.approx(60 / 63)
+
+
 def test_planted_blends_and_content(planted):
     h, h1 = heads(planted, 0), heads(planted, 1)
     w = h[5]                                         # uniform over the last 8 positions
