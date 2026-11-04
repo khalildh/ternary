@@ -235,6 +235,8 @@ the cost of next6's last run (1.3B tokens, 4 days in the integer trainer).
 
 ## Stage 3: the converted model in the integer trainer (design)
 
+(Built and measured: "Stage 3: measured in the integer trainer" below.)
+
 What the float proxy says to build, and what exists. The repo has **two integer trainers**, and SmolLM2 sits between
 them:
 
@@ -303,6 +305,84 @@ window), measured before a real run. Also to check before a real run: the gate /
 healed model against the Q12 clamp (±256: the reference counts clamps; none on the float model's windows above), the head's logits in Q16 (|ℓ| < 32768), RoPE at 8192 positions (the trainer's T_MAX is
 32768), and the attention probabilities' mass at T = 8192 (Corollary 2.6: ±T/2 units of 2^15 in the worst case; the
 decoders' `pbits` exists for that).
+
+## Stage 3: measured in the integer trainer
+
+The design above, built: SmolLM2 in the hybrid trainer (`examples/hybrid_int_train.tern`, spec `tern/intref_hybrid.py`)
+with the Llama block, the online rotations and ternary matrices, every integer the same in the spec, the tensor code and
+the Metal kernels (`tests/test_hybrid_llama.py`: 13 tests, interpreter CPU / GPU simulation and compiled CPU / Metal,
+4 training steps each, every parameter and optimizer integer compared). Results in `runs/smol-int/` (local).
+
+**What was added** (options of `hybrid_int_train`; cfg.npy entries 15-16):
+
+- **The Llama block** (cfg `KV`, `FK`): GQA (`KV` key / value heads; the projection `D + 2 KV DH` rows wide is copied to
+  the H-head layout, `gqa_expand`, and its gradient summed back per head, `gqa_reduce`, so the attention kernels are
+  unchanged), SwiGLU (`FK = 1`: `xy` = [gate; up], `C` = W_down; silu from a Q16 sigmoid and a Q14 silu' table over Q8
+  inputs in [-16, 16], built from `iexp` only: the same table on every machine), θ 1e5 by `rope_glob_theta=100000`
+  (the integer RoPE tables), the flat tied head, no subln.
+- **Rotations** (`RUN/rot.npy`, the signs [s_D | s_F]): u = clamp(rshr(s ⊙ H v, bitlen(n) / 2)) before the int8 levels
+  of the attention and mlp norms' outputs, of O and of SwiGLU's h (H = Paley-12 ⊗ Paley-12 ⊗ H_4 for 576, Paley-12 ⊗
+  H_128 for 1536: additions only, one threadgroup per row, `hrot`), q and k per head by H_64 / 8 after RoPE (v's H_64
+  is folded into W_v and W_o); the backward by H^T. The norms' outputs are rotated as x̂ g in Q16 (`norm_y`), which
+  bounds the rotated value for every input (|u| ≤ √D ‖y‖ / 32 < 2^31 while the gains stay below 1820). A first
+  version rotated rshr(x g, 16) (the residual's units, not normalized): as the residual grew during healing the
+  rotated rows clamped (10^9 forward clamps by step 100) and the heal diverged; with `norm_y` it never clamps. The
+  1 / √n lives in the converted weights (`intref_smol.py --rot`, `rotate_float`: W → W Hᵀ diag(s) 2^r / n).
+- **Ternary matrices** (`ttrit=1`, `tgamma=` / `ttau=` / `tfrac=` / `tlr=` as E's `egamma=` ...): every matrix but E
+  stepped by the trit update (per-tensor normalizer, int8 accumulators at 5 fractional bits: `etrit` generalized,
+  `trit_step`; on the GPU `etrit_row` per matrix in the step's batch), its state in every checkpoint (NAME.tacc / .tk
+  / .tst / .tr2hi / .tr2lo). SmolLM2's q / k / gate / up rows have trit scales up to 26× the trainer's row-scale bound
+  E_MAX (0.125 per trit): such a row keeps W8 = t 2^k (k ≤ 6; `trit_rows`), the update steps t. It stays ternary
+  (one scale per row: e 2^k).
+- **Conversion** (`scripts/research_smol/intref_smol.py --ckpt DIR [--variant V] [--rot] [--kvq L]`): a trainer state
+  (int16 masters `W8 << 8`, row scales, gains, qlevels.npy, rope_glob.npy, rot.npy). The residual is carried as x / 4
+  (E, W_o, W_down / 4, the final gain × 4: the same float function) so that a trit E fits E_MAX (85 % of SmolLM2's
+  embedding rows have trit scales above 0.125); it also moves the first-token sink 4× further from Q16's bound.
+  `int_data.py`: the trainer's data dir `data/smol-int` (the healing text, next6's 64 windows one per 512-token slot
+  with their loss mask: the trainer's val is smol.py's bpb exactly). `int_bounds.py`: a state's overflow margins.
+- A teacher's forward-only context keeps one set of per-layer activations (~2 GB less at this shape).
+
+**Forward checks.** `intref_smol.py`'s integer forward equals the hybrid spec's (`--hybrid`: equal logits); the
+compiled trainer on Metal equals the spec at the real shape (the 64 windows, 4 × 512 tokens per batch: the loss sums
+19,679,156,832 both, next6's format; the rotated format's first batch equal too). The converted models' bpb on the 64
+windows (no training), integer trainer vs the float fake-quant proxy:
+
+| converted (no training) | integer trainer | float proxy |
+|---|---:|---:|
+| next6's format (int8 matrices, trit E, int8 activations, two-trit q / k / v) | 6.12 | 6.16 |
+| the same, rotated | 5.35 | 5.42 |
+| ternary matrices + trit E, rotated | 5.02 | 5.22 (GPTQ init) |
+| teacher: int8 matrices and E, int8 activations, two-trit q / k / v, rotated | **0.954** | |
+
+**Throughput** (batch 4 × 512, M4 Pro, Metal): next6's format 3,070 tok/s; rotated 2,200; ternary + rotated +
+the integer teacher's forward (full KL) 1,730 (the proxy: 2,700 with rotations and its float teacher).
+
+**M1: does the integer trainer heal like the proxy?** Yes, in next6's format without rotations, CE only, 1.5M tokens
+(both: warmup 10 %, cosine to 10 %): integer 1.273 bpb at lr 6.7e-4 (the trainer's 2e-3 × 192 / D; 1.334 at 1e-3),
+the proxy 1.282 at its best lr 1e-3. Rotated (integer, CE): **1.205**.
+
+| tokens | 0.3M | 0.6M | 0.9M | 1.2M | 1.5M |
+|---|---:|---:|---:|---:|---:|
+| next6 format, CE, integer (lr 6.7e-4) | 1.827 | 1.603 | 1.443 | 1.328 | 1.273 |
+| the same, lr 1e-3 | 2.013 | 1.658 | 1.538 | 1.382 | 1.334 |
+| the same, rotated, integer | 1.750 | 1.565 | 1.368 | 1.252 | **1.205** |
+| next6 format, CE, float proxy (lr 1e-3) | | | | | 1.282 |
+| ternary + rotated, KL to the int8 teacher, integer (trit update) | 2.910 | 2.265 | 2.007 | 1.864 | **1.828** |
+| ternary + rotated, KL to float, float proxy (float masters, AdamW) | 1.682 (0.5M) | | 1.482 (1.0M) | | 1.411 |
+
+**M3: ternary matrices heal slower in the integer trainer than in the proxy.** The trit update (latent-free: a
+trit moves when its accumulator passes ±2 levels) reaches 1.828 bpb at 1.5M tokens where the proxy's float latent
+masters with AdamW reach 1.411. Its settings at 0.6M tokens (bpb): γ 5e-4 / τ 0.05 (E's defaults) 2.265, γ 2.5e-4 /
+τ 0.025 (the same pressure η, half the decay) 2.252, γ 2e-3 2.714, η × 4 (τ 0.0125) 2.655, η / 2 (τ 0.1) 2.435, γ
+2.5e-4 / τ 0.05 2.485: the defaults (or half the decay) are best; more pressure or more decay is worse.
+
+**Bounds (overflow).** `int_bounds.py` on 2 windows (the largest value before each clamp; Q16's int32 range is
+±32768 real): the converted model's first-token sink reaches 15 % of the residual's range (with the x / 4 carry);
+after 1.5M CE tokens unrotated it reaches **36 %** (2.3× in 1.5M tokens: the sink grows with training); in the
+rotated ternary heal 3.5 % (the sink shrank). q / k / v / gate / up peak at 2^18.0-2^18.3 of their Q12 clamp 2^20, the
+logits at 2^20.4-2^21.2 of 2^31, the rotated rows at 2^27.7 of 2^31. No forward clamp counted in any of these runs (the
+trainer's `sat` second counter stayed 0). Policy: keep the counted clamps (no Q15 residual), carry the residual as x /
+4, and watch `sat`'s forward count in the long run; an unrotated long heal would need a check every few M tokens.
 
 ## Next: grow it, distill from bigger teachers, or convert a bigger model (design note)
 

@@ -214,6 +214,10 @@ filesystem's 6M). Alone, the same model makes the same calls but has to guess th
   carries its depth, so the depth limit is in the weights (`<|ask_deep|>` beyond it); the runtime holds a
   per-conversation budget of calls and tokens. The tool has three parts on one token block: the call (last in
   priority), the copy (first: nothing runs inside a copied answer) and a mask (only the depth's own call opener).
+- [tfs_msg.md](tfs_msg.md): **msg**, agent messaging. Merged models (agents, each with its own files and runtime)
+  message each other in a token-native wire format, `<|msg|> TO KIND BODY <|msg_end|>`; the peer allowlist and the
+  depth limit are compiled into the net, the reply is copied fully quoted (no tool runs and nothing is written in the
+  receiver), and a runtime delivers HMAC-signed envelopes over a spool directory, with budgets and a SHA-256 log.
 
 ## Limits and next steps
 

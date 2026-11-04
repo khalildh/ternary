@@ -158,6 +158,10 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   Self-calls (the model asks itself in a fresh conversation, the answer copied back; depth limit in the weights,
   budget in the runtime): `examples/wire/ask_net.tern` (spec `tfs/ask.py`, runtime `tfs/ask_rt.py`, SFT
   `tfs/ask_sft.py`; chat `--ask`, off by default; `docs/tfs_ask.md`).
+  Agent messaging (a token-native wire format between merged models: `<|msg|> TO KIND BODY <|msg_end|>`, the
+  allowlist and depth limit in the weights, replies copied fully quoted; signed spool transport, budgets, SHA-256 log):
+  `examples/wire/msg_net.tern` (spec `tfs/msg.py`, runtime + transport `tfs/msg_rt.py`, SFT `tfs/msg_sft.py`, agents
+  scored / demo `tfs/msg_eval.py`; chat `--msg-spool`, off by default; `docs/tfs_msg.md`).
   Masking tools (a grammar the model can't break: denied tokens B nb lower, allowed ones untouched): the JSON mask
   `examples/wire/json_net.tern` (spec + reference grammar `tfs/jsonmask.py`, SFT / eval `tfs/json_sft.py`; `docs/tfs_json.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).

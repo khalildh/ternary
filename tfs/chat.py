@@ -79,7 +79,7 @@ class TfsBackend:
     name = "reference-numpy-hybrid+tfs"
     steers = False
 
-    def __init__(self, ckpt, image=None, rule="both", persist=False, image_dir=None, fetch=None, ask=None):
+    def __init__(self, ckpt, image=None, rule="both", persist=False, image_dir=None, fetch=None, ask=None, msg=None):
         from tern import intref_hybrid_decode as HD
         assert not (image and image_dir), "--fs-image or --fs-dir, not both"
         assert not persist or image or image_dir, "--fs-persist needs --fs-image or --fs-dir"
@@ -111,6 +111,17 @@ class TfsBackend:
         self.info["ask"] = None if self.asker is None else {"calls": self.asker.budget.max_calls,
                                                              "tokens": self.asker.budget.max_tokens,
                                                              "depth": self.asker.lay.D}
+        # agent messaging (docs/tfs_msg.md): off (the net rebuilt with an empty allowlist: every message denied, nothing
+        # sent) unless msg = {"me", "allow", "spool", "keys", ...}; "serve": answer peers' messages in a thread
+        from . import msg_rt
+        msg = dict(msg or {})
+        serve = msg.pop("serve", False)
+        self.msger = msg_rt.for_chat(self.m, self.tok, **msg)
+        self.info["msg"] = None if self.msger is None else {"agent": self.msger.me, "allow": self.msger.allow,
+                                                             "calls": self.msger.budget[0],
+                                                             "tokens": self.msger.budget[1]}
+        if self.msger is not None and serve:
+            threading.Thread(target=self.msger.serve_forever, daemon=True).start()
         # a shared image per user (docs/tfs.md "Shared images"): each conversation mounts a pinned snapshot, saves merge
         self.stores = {}                # image path -> (SharedImage, Conversations)
         self.last = {}                  # user -> the user's last conversation (the panel and Save use it)
@@ -196,6 +207,11 @@ class TfsBackend:
         if self.asker is not None:      # this conversation's calls: the budget less what its context already used
             from . import ask_rt
             dec.ask = ask_rt.for_conversation(self.asker, own, ids, HD.sample, tq, params.top_k, seed, self.pager)
+        if self.msger is not None:      # this conversation's messages: the budget less what its context already used
+            from . import msg_rt
+            used = sum(1 for t in own if t == self.msger.lay.ANS)
+            dec.msg = self.msger.pager(0, msg_rt.Budget(self.msger.budget[0] - used, self.msger.budget[1]),
+                                       known=list(ids))
         with self.lock:
             self.dec = dec              # (set first: the server closes the generator at a stop token)
             if conv is not None:
@@ -206,6 +222,8 @@ class TfsBackend:
             logits = dec.feed(ids)
             if dec.ask is not None:
                 dec.ask.known = None     # past the prefill: new calls are run
+            if dec.msg is not None:
+                dec.msg.known = None     # past the prefill: new messages are sent
             yield {"type": "prefill", "tokens": len(ids), "ms": int((time.perf_counter() - t0) * 1000)}
             t1 = time.perf_counter()
             n, reason = 0, "max"
@@ -274,7 +292,9 @@ class TfsBackend:
                "fetched": [{k: r.get(k) for k in ("pos", "url", "final", "status", "tokens", "sha256", "cached", "error")}
                            for r in dec.fetched],
                "asked": [{k: r.get(k) for k in ("pos", "depth", "tokens", "generated", "calls", "cut", "error",
-                                                 "from_context", "sha256")} for r in dec.asked]}
+                                                 "from_context", "sha256")} for r in dec.asked],
+               "msgs": [{k: r.get(k) for k in ("pos", "to", "kind", "depth", "status", "tokens", "error",
+                                                "from_context", "sha256")} for r in dec.msgs]}
         if conv is not None:            # the shared image: the snapshot mounted, and whether others saved since
             disk = SH.version(sh.read())
             out["shared"] = {"mounted": conv.snap.version, "base": SH.version(conv.base), "disk": disk,

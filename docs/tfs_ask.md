@@ -76,7 +76,7 @@ with it). For the toy layout (V = 410, D = 2):
 
 | part | priority | what it does | size |
 |---|---|---|---|
-| `ask_copy` | first (−1, before the filesystem) | inside the conversation's own answer: the copy, then `<\|ask_done{k+1}\|>` | 489 wires, 301 ReGLUs, 4 heads, 15 levels |
+| `ask_copy` | first (−1, before the filesystem) | inside the conversation's own answer: the copy, then `<\|ask_done{k+1}\|>` | 490 wires, 301 ReGLUs, 4 heads, 15 levels (493, 303 with quoting) |
 | `ask` | last (7) | at `<\|ask_end\|>`: ans / deep / err | 108 wires, 52 ReGLUs, 4 heads, 10 levels |
 | `ask_mask` | (a mask: off wherever a tool forces) | denies every opener but `<\|ask{k+1}\|>` | 89 wires, 38 ReGLUs, 3 heads, 5 levels |
 
@@ -266,14 +266,33 @@ checkpoint with the mask added (no retraining): 2-hop 5 / 6, 3-hop 3 / 6, 4-hop 
   `--ask` (8 calls, 512 tokens) the calls run, and in the second turn the first turn's two answers are taken from the
   context at the prefill (`from_context`), nothing re-run, and the budget charged for them.
 
+## Quoting
+
+The copy part outranks every tool, so nothing *runs* on a copied answer; but a tool whose state is a function of the
+whole context (the filesystem) used to see a copied `<|fs_write|> ... <|fs_end|> <|fs_new_k|>` as a write once it was
+in the context: a file a sub-conversation wrote appeared in the caller's filesystem after the copy. Since agent
+messaging ([tfs_msg.md](tfs_msg.md)), everything inside a copy is quoted, writes included: the block gains
+`<|ask_q|>` (after `<|ask_eot|>`, S = 4D + 8), and the copy part forces it in place of every token of another tool's
+block (an id ≥ V0 outside the ask block; its `QUOTE` flag read through the copy head, one more case bit, `c_quote`).
+The answer's own nested calls (deeper tags) are copied as they are, as before. The spec (`Spec`) and the runtime are
+unchanged otherwise.
+
+- **New merges quote** (`tfs.merge --tools ask`; `--ask-no-quote` for the old layout). A step merged before (tools.json
+  without `"quote"`) keeps the old behaviour until it is merged again with `--tools ask`: its block, if it is the last
+  one, grows by `<|ask_q|>` in place (the old ids and logits unchanged: E gets one row, `--check` passes), as the
+  filesystem's block grew for delete.
+- The toy run's checkpoint upgraded this way (build/tfs_ask/tuned2/step_00159 → build/tfs_msg/askq/step_00159, no
+  retraining; the model never writes `<|ask_q|>`, it is only forced) scores exactly as before on the held-out
+  questions (2 / 3 / 4 hops 5 / 6, 5 / 6, 6 / 6; forced 468 / 468 = the spec's, silent 944 / 944 = the base's).
+- Teacher-forced, a sub-call's answer `<|fs_write|> color <|fs_text|> red <|fs_end|> <|fs_new_0|> white .`: before,
+  copied as it is and the caller's filesystem holds `color = red`; after, copied as `<|ask_q|> color <|ask_q|> red
+  <|ask_q|> <|ask_q|> white .` and the caller has no file.
+- This is a change in behaviour: a sub-call can no longer leave notes in its caller's filesystem. If that is wanted
+  for some use (a helper sub-call that writes), it would have to be an explicit, separate tool action, not a side
+  effect of copied text.
+
 ## Limits and next steps
 
-- **Copied answers can still feed state-keeping tools.** The copy part outranks every tool, so nothing *runs* on a
-  copied answer; but a tool whose state is a function of the whole context (the filesystem) sees a copied
-  `<|fs_write|> ... <|fs_end|> <|fs_new_k|>` as a write once it is in the context. A sub-conversation starts with no
-  files and no mount, so a file it writes appears in the caller's filesystem after the copy. Whether that should be
-  allowed (a sub-call as a helper that leaves notes) or stripped by the runtime is not decided; the toy run has no
-  file writes in sub-calls.
 - **Fresh conversations are fresh**: no mount, no files, no history. A question has to carry everything the
   sub-conversation needs (here the facts are in the weights, so the question alone is enough).
 - The runtime runs calls one after the other, synchronously inside the decoder step; nothing is parallel, and a deep
