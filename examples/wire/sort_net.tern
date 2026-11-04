@@ -388,7 +388,7 @@ fn build(lo: int, V: int, digits: list[int]) -> toolnet.Built {
         if u + 1 < KMAX { kf = fsum(kf, [(ge_idx[u + 1], -1)]) }
         push(rc, (ohf(thr_, u), kf))
     }
-    let rv = lookup(g, "rev", mem, it, [rc], [], 0, feat)
+    let rv = lookup(g, "rev", mem, it, [rc], [([(one(), -GAP)], w1(cidx))], GAP * (KMAX + 1), feat)    # unique: idx
     let rvf = andb(c, [rv[4], eqb(c, w_lin(c, [(rv[3], 1), (tr, -1)], 0), 0)], [])
     # k-th largest: H = the largest h with #{h' >= H} >= k, then L the same within h = H
     let hh = w_lin(c, [], 0)

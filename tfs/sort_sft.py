@@ -186,7 +186,8 @@ def evaluate(step, n=200, use_tools=True, seed=12345, nmax=6):
     rng = np.random.default_rng(seed)
     res = ts.M == -1
     samples = []
-    tot = dict(turns=0, list_turns=0, call=0, reply=0, answer=0, forced=0, forced_ok=0, silent=0, silent_exact=0)
+    tot = dict(turns=0, list_turns=0, called=0, copied=0, call=0, reply=0, answer=0, forced=0, forced_ok=0, silent=0,
+               silent_exact=0)
     by_op = {o: [0, 0] for o in SO.OPS}
     for s in range(n):
         d = m.decoder(tmax=2048)
@@ -234,6 +235,12 @@ def evaluate(step, n=200, use_tools=True, seed=12345, nmax=6):
                 tot["list_turns"] += 1
                 k = want.index(lay.GO) + 1
                 tot["call"] += int(got[:k] == want[:k])
+                if lay.GO in got:            # the restatement copies the answer the tool forced (right or not)
+                    g = got.index(lay.GO)
+                    end = next((i for i in range(g + 1, len(got)) if got[i] in (lay.DONE, lay.ERR)), None)
+                    if end is not None and got[end] == lay.DONE:
+                        tot["called"] += 1
+                        tot["copied"] += int(answer_of(enc, got) == tuple(got[g + 1:end]))
                 a = int(answer_of(enc, got) == answer_of(enc, want))
                 tot["answer"] += a
                 by_op[op][0] += a
@@ -242,7 +249,8 @@ def evaluate(step, n=200, use_tools=True, seed=12345, nmax=6):
             samples.append(tok.decode(d.decs[0].tokens, skip_special_tokens=False))
     summ = {k: tot[k] / max(tot["list_turns" if k in ("call", "answer") else "turns"], 1)
             for k in ("call", "reply", "answer")}
-    summ.update(forced_exact=tot["forced_ok"] / max(tot["forced"], 1),
+    summ.update(copied=tot["copied"] / max(tot["called"], 1),
+                forced_exact=tot["forced_ok"] / max(tot["forced"], 1),
                 silent_exact=tot["silent_exact"] / max(tot["silent"], 1) if use_tools else None,
                 sessions=n, tools=use_tools, answer_by_op={o: f"{a}/{b}" for o, (a, b) in by_op.items()})
     return {"summary": summ, "totals": tot, "samples": samples}

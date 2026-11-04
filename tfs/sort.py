@@ -276,7 +276,7 @@ def export(out_dir, lay, V):
     out_dir.mkdir(parents=True, exist_ok=True)
     dg = "own" if lay.digits == lay.own else ",".join(map(str, lay.digits))
     r = subprocess.run([sys.executable, "-m", "tern", str(ROOT / "examples/wire/sort_net.tern"), str(lay.lo), str(V),
-                        dg, str(out_dir)], capture_output=True, text=True, cwd=ROOT, timeout=600)
+                        dg, str(out_dir)], capture_output=True, text=True, cwd=ROOT, timeout=600, check=False)
     if r.returncode != 0:
         raise RuntimeError(r.stderr[-4000:])
     return r.stdout

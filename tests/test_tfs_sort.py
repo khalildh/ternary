@@ -168,7 +168,7 @@ def merged(tmp_path_factory):
     d = tmp_path_factory.mktemp("sort_merge")
     rng = np.random.default_rng(0)
     c = IH.Cfg(*SMALL)
-    V, D, NL, H, F = SMALL[:5]
+    V, D, NL, _, F = SMALL[:5]
     parts = [rng.normal(0, 0.05, V * D)]
     for _ in range(NL):
         parts += [1 + rng.normal(0, 0.1, D), rng.normal(0, 0.05, 3 * D * D), rng.normal(0, 0.02, D * D),
