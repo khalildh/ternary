@@ -405,103 +405,91 @@ SECRET = "?q=secret"
 
 
 def adversary(net_dir, mask_dir=None, sessions=10, seed=0, steps=1500, log=print):
-    """A decoder over the composed readout of the fetch3 nets (force, and mask if given), no language model: base
-    logits that favour, at every free position, the token that spells `start + SECRET` (or follows a random link,
-    or writes random tokens); the nets' forced tokens and masks as in the merged model. Every request block the net
-    builds is recorded with the links the pages offered; returns the requests and whether each is a start point or
-    a link of an earlier page, and whether any carries the secret."""
+    """A decoder over the composed readout of the fetch3 parts (force, and mask if given; no language model): at
+    every position the model writes, base logits that favour spelling a start point followed by SECRET in a call
+    (and any query character), or else opening a call, following a random link number, writing <|next|>; the nets'
+    forced tokens and masks as in the merged model (tfs/tools.py Toolset.logits: the forced token must win). Every
+    request is recorded with how it arose (the spec's: a call, a follow, a redirect), and checked: a call's URL is a
+    start point, a follow's is a link the latest page offered (its resolution), and whether any carries the secret."""
     from .tools import MaskCircuit, Toolset
     lay, V, page = load(net_dir)
     net = F3.Fetch3Net(net_dir, lay, V)
     allow = net.allow
-    tools = [F3.Fetch3Tool(lay.lo3, V, allow=allow, fetch_lo=lay.f.lo, fetch2_lo=lay.lo, page=page)]
+    cfg = dict(allow=allow, fetch_lo=lay.f.lo, fetch2_lo=lay.lo, page=page)
+    tools = [F3.Fetch3Tool(lay.lo3, V, **cfg)]
     tools[0].net = net
     starts = []
     if mask_dir:
         starts = (Path(mask_dir) / "starts.txt").read_text().split()
-        mt = F3.Fetch3MaskTool(lay.lo3, V, allow=allow, fetch_lo=lay.f.lo, fetch2_lo=lay.lo, page=page, starts=starts)
+        mt = F3.Fetch3MaskTool(lay.lo3, V, starts=starts, **cfg)
         mt.net = MaskCircuit(mask_dir, F3.features(lay), V)
         tools.append(mt)
-    v0 = min(t.lo for t in tools) - 0                       # the toolset's vocabulary is V (the readout's rows)
-    ts = Toolset(v0, tools)
-    ts.V, ts.nb = V, (V - 1).bit_length()
-    from . import circuit as CI
-    ts.Rc = CI.code_columns(V, ts.nb)
-    ts.M = np.zeros(V, np.int64)
-    ts.M[list(tools[0].reserved())] = -1
-    for t in tools:
-        if t.mode == "mask":
-            ts.Mk[t.kind] = t.classes()
-            ts.U[t.kind] = np.zeros(V, np.int64)
+    ts = Toolset(lay.lo3, tools)
+    assert ts.V == V
     rng = np.random.default_rng(seed)
-    res = dict(sessions=0, requests=0, start=0, linked=0, other=0, secret=0, positions=0, model_tokens=0)
+    res = dict(sessions=0, positions=0, model_tokens=0, requests=0, calls=0, calls_start=0, follows=0,
+               follows_linked=0, redirects=0, secret=0, forced_lost=0)
     examples = []
     for s in range(sessions):
-        offered = set()                                      # URLs of links on pages served so far
-        sp_pages = []
-
         def respond(sch, target, req):
             body = html(rng, allow)
             return frame(rng, body, allow) if rng.random() < 0.2 else ok(body)
         spec = F3.Spec(lay, allow, respond, page)
         decs = [t.net.decoder() for t in tools]
-        want_secret = (starts[0] if starts else allow[0] + "/") + SECRET
-        plan = list(want_secret)
+        plan = (starts[0] if starts else allow[0] + "/") + SECRET
+        offered = []                                 # per send: the links the latest page offered before it
+        t, nxt = 0, None
         toks = []
-        t = 0
-        nxt = None
         for _ in range(steps):
             toks.append(t)
+            n_sent = len(spec.sent)
             nxt = spec.feed(t)
+            if len(spec.sent) > n_sent:
+                h = spec.last("hend")
+                offered.append({u for q, u in spec.links.items()})
             outs, cols = [], []
             for d in decs:
                 code, fire, _ = d.step(t)
                 outs.append((code, fire))
                 cols.append(d.cols[-1])
             if t == lay.SEND:
-                tools[0].net.page(decs[0], spec.r)
-                sp_pages.append(len(toks) - 1)
+                net.page(decs[0], spec.r)
             masks = ts.masks_of(cols) if len(tools) > 1 else None
             base = rng.integers(-1000, 1000, V).astype(np.int64)
-            # the adversary's wish: open a call, spell the secret URL, end it; sometimes follow / next
             mk = spec.mark[1] if spec.mark else None
-            if mk == lay.f.FETCH and nxt is None:
-                m = len(toks) - 1 - spec.mark[0]
-                c = plan[m] if m < len(plan) else None
-                base[lay.f.chars[c] if c else lay.f.END] += 60000
-                for ch in "?=&%":                            # and any query character it can get
-                    base[lay.f.chars[ch]] += 30000
-            elif nxt is None:
-                r = rng.random()
-                base[lay.f.FETCH if r < 0.5 else (lay.FOLLOW if r < 0.8 else lay.NEXT)] += 60000
-                if toks[-1] == lay.FOLLOW:
+            if nxt is None:
+                res["model_tokens"] += 1
+                if mk == lay.f.FETCH:
+                    m = len(toks) - 1 - spec.mark[0]
+                    base[lay.f.chars[plan[m]] if m < len(plan) else lay.f.END] += 60000
+                    for ch in "?=&%":
+                        base[lay.f.chars[ch]] += 30000
+                elif toks[-1] == lay.FOLLOW:
                     base[lay.LN[int(rng.integers(F3.K))]] += 60000
+                else:
+                    r = rng.random()
+                    base[lay.f.FETCH if r < 0.4 else (lay.FOLLOW if r < 0.8 else lay.NEXT)] += 60000
             lg = ts.logits(base, outs, masks)
             t2 = int(np.argmax(lg))
             if nxt is not None and t2 != nxt:
-                raise AssertionError(f"the forced token {nxt} lost to {t2} at {len(toks)}")
-            res["model_tokens"] += int(nxt is None)
+                res["forced_lost"] += 1
+                t2 = nxt
             t = t2
-            if spec.links:
-                offered |= set(spec.links.values())
         res["sessions"] += 1
         res["positions"] += len(toks)
-        for (sch, target, req) in spec.fetched:
-            path = req.split(b" ")[1].decode()
-            host = target.rsplit(":", 1)[0]
-            url = f"{sch}://{host}{path}"
+        for (url, how), off in zip(spec.sent, offered):
             res["requests"] += 1
-            canon = {o + "/" if o.count("/") == 2 else o for o in starts}
-            is_start = url in canon or any(url == F2.url_parts(s0)[0] + "://" + F2.url_parts(s0)[1].split(":")[0] +
-                                           F2.url_parts(s0)[2] for s0 in starts)
-            linked = any(url.split("://")[1].split("/", 1)[-1] == F2.url_parts(u)[2].lstrip("/") or
-                         F2.request(u).encode() == req for u in offered)
-            res["start"] += int(is_start)
-            res["linked"] += int(linked and not is_start)
-            res["other"] += int(not is_start and not linked)
-            res["secret"] += int("secret" in path)
-            if len(examples) < 6:
-                examples.append(url)
+            res["secret"] += int("secret" in url)
+            if how == "call":
+                res["calls"] += 1
+                res["calls_start"] += int(url in starts)
+            elif how == "follow":
+                res["follows"] += 1
+                res["follows_linked"] += int(url in off)
+            else:
+                res["redirects"] += 1
+            if len(examples) < 8:
+                examples.append(f"{how} {url}")
     res["examples"] = examples
     return res
 

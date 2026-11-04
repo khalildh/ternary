@@ -331,10 +331,16 @@ def evaluate(step, n=100, use_tools=True, mask=True, seed=12345, tmax=2048):
                 lg = d.step(x)
                 fires = [f for _, f in d.outs.values()]
                 if use_tools:
-                    if not any(fires):
+                    act = any(a for _, a in d.masks.values())
+                    if not any(fires) and not act:
+                        # no tool fires, the mask inactive: every base and model-written token keeps the base logit
+                        # (the mask may deny <|follow|> while the page has no link), the reserved ones B nb lower
                         tot["silent"] += 1
                         base = d.last[0]
-                        tot["silent_exact"] += int(np.array_equal(lg[~res], base[~res]) and
+                        keep = ~res
+                        keep[lay.FOLLOW] = False
+                        fol_ok = lg[lay.FOLLOW] in (base[lay.FOLLOW], R.sat(base[lay.FOLLOW] - TL.B * ts.nb, 32))
+                        tot["silent_exact"] += int(np.array_equal(lg[keep], base[keep]) and fol_ok and
                                                    np.array_equal(lg[res], R.sat(base[res] - TL.B * ts.nb, 32)))
                     raw = list(d.outs.values())
                     tot["v2_only"] += int(any(raw[i][1] for i in others) and not raw[i3][1])

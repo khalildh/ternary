@@ -198,6 +198,8 @@ class Spec:
         self.links = {}               # position of a page's <|ln_k|> -> the resolved URL
         self.fol = None               # (position, URL) of the latest valid follow
         self.fetched = []             # (scheme, target, request) of every send
+        self.sent = []                # (URL, how: call / follow / redirect) of every send
+        self.how = None
         self.follows = []             # (k, URL) of every valid follow
 
     def tape(self, i):
@@ -323,6 +325,7 @@ class Spec:
         if v != "ok":
             return f.ERR if v == "err" else f.DENY
         self.cur, self.nred = url, 0
+        self.how = "follow" if self.fol is not None and pm[0] == self.fol[0] + 1 else "call"
         self.blk = F2.block(lay, url)
         self.blk_at = p
         return self.blk[0]
@@ -347,6 +350,7 @@ class Spec:
         body, term = self.respond(sch, target, req)
         body = list(body)[:F2.PMAX]
         self.fetched.append((sch, target, req))
+        self.sent.append((self.cur, self.how))
         self.r = body + [term]
         self.d = self.D = p
         self.Dat[p] = p
@@ -387,6 +391,7 @@ class Spec:
                     return f.FAIL
                 self.nred += 1
                 self.cur = loc
+                self.how = "redirect"
                 return lay.REDIR[self.nred - 1]
             if st != 200:
                 return f.FAIL
