@@ -123,7 +123,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `tfs/disk.py`, chat backend + panel `tfs/chat.py` (`--fs-image`; `docs/tfs.md`); exact delete (`<|fs_delete|>`, live
   heads); shared images (image tools and
   three-way merge in tern `examples/tfsimg.tern` + `tfs_image.tern`, merge on save `tfs/shared.py`, agents `tfs/agents.py`);
-  the lens tools benchmarked on it `tfs/lensbench.py` (`docs/tfs_lens.md`).
+  the lens tools benchmarked on it `tfs/lensbench.py` (`docs/tfs_lens.md`); retrieval proofs (a committed image,
+  certificates that the forced reads are its files' text) `examples/tfs_proof.tern` (`docs/tfs_proofs.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
   `tts/` + `examples/tts_*.tern` — a ternary voice: text-to-speech distilled from PiVo-1.4M (its ONNX graphs as the
   teacher and vocoder, `tts/teacher.py`; front end, ternary acoustic student and synthesis in tern; Whisper WER
