@@ -5,7 +5,7 @@
 | **Status** | Draft. This document's content is open for comment; it is not stable. |
 | **Version** | 0.1 (wire value `"0.1"`) |
 | **Generalizes** | the repo's agent messaging ([tfs_msg.md](tfs_msg.md), PR #243): `tfs/msg.py`, `tfs/msg_rt.py`, `examples/wire/msg_net.tern` |
-| **Implementation** | the repo follows this draft since the PR after #246 (Ed25519 by default, reason tokens: block layout 2, the mismatches of [§10.2](#102-mismatches-between-this-spec-and-the-repos-implementation) fixed or listed as remaining) |
+| **Implementation** | the repo follows this draft since the PR after #246 (Ed25519 by default, reason tokens: block layout 2, the mismatches of [§10.2](#102-mismatches-between-this-spec-and-the-repos-implementation) fixed or listed as remaining); key rotation and revocation, the HTTP and socket bindings over TLS 1.3, card limits read by senders and concurrent serving and sending since the PR after #248 (`tfs/msg_rt.py`, `tfs/ttl_net.py`; [§5](#5-transports)) |
 | **Builds on** | [tfs_ask.md](tfs_ask.md) (self-calls: depth tags, copy parts), [tfs_tools.md](tfs_tools.md) (compiled tools, masks), [tfs_proofs.md](tfs_proofs.md) (certificates), [rsi.md](rsi.md) (people set the budgets and allowlists) |
 
 **The name.** TTL here means *Token Transport Layer*. It has nothing to do with "time to live" (DNS, IP, cache
@@ -61,7 +61,7 @@ guarantee for that row.
 |---|---|---|---|---|
 | framing: TO, KIND, body lengths, put's separator | `<\|msg_err\|>` | MUST check again | | [impl] |
 | only allowlisted peers | `<\|msg_deny\|>`, with the allowlist as constants of the block; optional mask: other agent tokens unwritable | MUST refuse again; serves only its accept list | | [impl] |
-| who a peer *is* | no | which key signs; the agent table maps index ↔ agent id | carries the signature; authenticates the channel if it can | [impl] Ed25519 (the default), HMAC pair keys (optional); [new] rotation ([§5.4](#54-authentication-keys-and-rotation)) |
+| who a peer *is* | no | which key signs; the agent table maps index ↔ agent id | carries the signature; authenticates the channel if it can | [impl] Ed25519 (the default), HMAC pair keys (optional), rotation and revocation ([§5.4](#54-authentication-keys-and-rotation-impl)); sockets authenticate the channel with the card's keys |
 | the depth limit | `<\|msg_deep\|>` at depth D: no `<\|msg_ans\|>`, so the runtime is never asked | MUST refuse depth > D; writes the received depth as the conversation's ctx token | (the depth is signed in the envelope) | [impl] |
 | budgets (calls, generated tokens) | no | per conversation; carried in the envelope; the subtree's use charged back; each receiver's own serving budget | | [impl] |
 | a reply is copied exactly | the copy part, first in priority: no tool runs inside a page | pages exactly what it received ([§2.6](#26-pages)) | | [impl] |
@@ -70,9 +70,9 @@ guarantee for that row.
 | replays | | an id is served once, inside a time window | | [impl] window, persistent seen-set ([§3.4](#34-replay-protection)) |
 | freshness | | rejects envelopes outside `ts` .. `exp` | | [impl] |
 | why a message failed | `<\|msg_fail\|>` REASON copied like any header token | maps the error code to a reason token | | [impl] (layout 2) |
-| confidentiality of bodies | | | TLS 1.3 (HTTP, sockets); none on a spool | [new] |
+| confidentiality of bodies | | | TLS 1.3 (HTTP, sockets); none on a spool | [impl] |
 | what was received | | the log: envelopes, pages, hashes, a hash chain | the spool keeps every file | [impl] log, chain, page derivation, `certify` ([§6](#6-certification)) |
-| who the peers are, which versions and limits | | the TTL card ([§4](#4-discovery-and-capabilities)), pinned by a person | serves cards | [impl] signed cards on the spool; [new] rotation, refresh |
+| who the peers are, which versions and limits | | the TTL card ([§4](#4-discovery-and-capabilities)), pinned by a person | serves cards | [impl] signed cards (spool, HTTP well-known path, socket card frame), rotation, refresh, `card_version` ordering, limits read by senders |
 
 **Identity is the transport's (and the person's), not the weights'.** The block knows agent *indices*. That
 `<|agent_4|>` is a particular agent is a mapping set by the person running each agent: they choose which cards to
@@ -211,7 +211,7 @@ table does not list maps to `<|msg_r_error|>`.
 | `limits` | the put exceeds the store's limits | `<\|msg_r_refused\|>` |
 | `budget_exhausted` | the sender's own budget has no calls left (sender side, never on the wire) | `<\|msg_r_budget\|>` |
 | `serving_budget_exhausted` | the receiver's serving budget is spent | `<\|msg_r_budget\|>` |
-| `rate_limited` | refused for load; MAY carry `retry_after_ms` [new] | `<\|msg_r_budget\|>` |
+| `rate_limited` | refused for load; MAY carry `retry_after_ms` [impl: the receiver's serving threads are full, globally or for this sender; the sender retries with a fresh envelope (a new `id`, no new call taken) after `retry_after_ms`, until its deadline, and pages the code only if no retry fits] | `<\|msg_r_budget\|>` |
 | `timeout` | no verified reply before `exp` (sender side) | `<\|msg_r_timeout\|>` |
 | `stale` | `ts` / `exp` outside the window ([§3.4](#34-replay-protection)) | `<\|msg_r_timeout\|>` |
 | `bad_signature` | signature missing or wrong, or no key for the claimed sender (receiver side: logged, never answered, [§7.4](#74-replay-and-reflection)) | `<\|msg_r_sig\|>` |
@@ -309,8 +309,17 @@ Defaults in the repo: a conversation (8, 512), a serving budget (64, 4096) over 
 - A runtime waiting for a reply MUST keep serving its own inbox, or cycles (a → b → a) deadlock [impl].
 - Envelopes carry no sequence numbers. Replies are matched by `reply_to`. Receivers SHOULD serve in arrival order
   (spool: filename order).
-- Several conversations of one agent MAY have messages outstanding at once [new; the implementation is sequential].
-  Puts from concurrent conversations merge into the store under its lock (the repo: `tfs/shared.py`).
+- Several conversations of one agent MAY have messages outstanding at once [impl]. Each waiting conversation takes
+  only the replies whose `reply_to` is its own message's id; the first one that verifies wins (§3.4). Puts from
+  concurrent conversations merge into the store under its lock (the repo: `tfs/shared.py`).
+- A receiver MAY serve several messages at once [impl: `Agent.start(workers, per_sender, queue)`]: a dispatcher
+  verifies and admits, worker threads serve. It SHOULD bound how many messages are queued or being served, in all and
+  per sender, and refuse the rest with `rate_limited` ([§7.3](#73-budgets-across-untrusted-peers)). A thread that waits
+  for a reply while the queue holds work SHOULD serve from it (the repo: the waiting thread takes one queued message),
+  so that a cycle cannot stall with every worker waiting.
+- Shared state is under locks [impl]: the log's hash chain (one writer at a time, so `seq` / `prev` stay a chain under
+  concurrency), the seen-set (an atomic test-and-add: one id is served once even when two threads receive it), the
+  serving budget, the outstanding set, and the network bindings' inboxes and reply stores.
 
 ### 2.11 Limits (0.1 defaults)
 
@@ -325,7 +334,7 @@ Defaults in the repo: a conversation (8, 512), a serving budget (64, 4096) over 
 | PAGEMAX | 16382 tokens | runtime |
 | ids | < 2^24 (3-byte hashing) | everywhere |
 | `max_answer` | receiver's choice (128 in the repo) | card |
-| envelope size | ≤ 1 MiB serialized [new] | transport |
+| envelope size | ≤ 1 MiB serialized [impl: `MAX_ENVELOPE`; senders keep within the card's `max_envelope`; HTTP 413, a socket frame longer is a disconnect] | transport |
 
 ### 2.12 Different tokenizers: the byte-level fallback
 
@@ -368,7 +377,7 @@ A reply has `kind: "answer"`, plus `reply_to`, `status`, `cut`, `used` and (if `
 | `ttl` | string | all | protocol version, `"0.1"` | `proto: "tern-msg/1"` |
 | `id` | string, 32 lowercase hex | all | 128 random bits from a CSPRNG; the nonce | same (uuid4 hex) |
 | `from`, `to` | string | all | agent ids ([§4.1](#41-the-ttl-card)) | integers: indices shared by the group |
-| `kid` | string | all | which of the sender's keys signed (the repo: `k1`, the identity key; `pair` in the hmac-pair profile) | (none) |
+| `kid` | string | all | which of the sender's keys signed: one of its card's signing keys (the repo: `k1`, `k2`, ... in order of creation; in a key file without signing keys, `k1` is the identity key; `pair` in the hmac-pair profile) | (none) |
 | `kind` | `ask` `get` `list` `put` `answer` | all | | same |
 | `depth` | int 1 .. 8 | requests | the depth the receiver's conversation runs at | same |
 | `budget` | {calls, tokens}: ints ≥ 0 | requests | what is left after this call | same |
@@ -386,6 +395,7 @@ A reply has `kind: "answer"`, plus `reply_to`, `status`, `cut`, `used` and (if `
 | `found` | bool | answer to get | false: the page is ACK NONE | the reply body was `[NONE]`, a block id |
 | `items` | array of arrays of ints | answer to list | the paths | the body joined paths with SEP, a block id |
 | `items_text` | array of strings | answer to list | the same, as text | |
+| `retry_after_ms` | int 0 .. 3,600,000 | answer, fail `rate_limited` (optional) | when the sender may try again, with a new envelope [impl] | |
 | `sig` | string | all | the signature ([§3.3](#33-canonical-serialization-signatures-and-hashes)) | `mac`: HMAC hex |
 | `ext` | object | any | extensions: keys are URIs or reverse-DNS names (this project's: under `https://ternary.dev/ttl/` / `dev.ternary.ttl`, placeholders, [§8](#8-bridges-a2a-and-mcp)); receivers MUST ignore unknown ones | (none) |
 
@@ -435,15 +445,23 @@ A receiver MUST [impl: `msg_rt.SeenSet`, a JSONL file next to the log]:
 A sender MUST accept at most one reply per request `id`: the first one that verifies, from `to`, with matching
 `reply_to`. It MUST ignore (and log) every other reply, including later duplicates.
 
+**Decision (implementation): a replayed id's refusal is not sent** [impl]. A receiver signs the `replayed` refusal
+(and logs it, event `withheld`) but does not transmit it. The first copy of that id is being answered or was answered
+already; a refusal sent to the same `reply_to` could reach the genuine sender first (on a spool anyone who can read an
+inbox can replay its files), and the sender would take it as the reply. A receiver of the network bindings also keeps
+only the **first** reply per id in its reply store (§5.2), so a replay cannot replace the reply a poller fetches.
+
 ---
 
 ## 4. Discovery and capabilities
 
 ### 4.1 The TTL card
 
-A **TTL card** describes one agent [impl in part: `Ed25519Keys.card` writes a signed card with one key (the identity
-key as `k1`), `verify_card` checks it and the pinning, the spool binding publishes it; [new]: rotation, `revoked`,
-refresh, `card_version` ordering, the card's limits enforced by senders]. It is the TTL equivalent of an A2A AgentCard, and maps onto one ([§8.1](#81-a2a)).
+A **TTL card** describes one agent [impl: `Ed25519Keys.card_body` / `sign_card` (the identity key signs), the
+operator's `tfs.msg_rt keys card | rotate | revoke`, `verify_card` (signature, window, key list, pinning),
+`Ed25519Keys.update_card` (`card_version` ordering, revocations kept), refresh at `refresh_ms` and on an unknown kid,
+published on every binding ([§4.2](#42-finding-and-verifying-peers)), its limits enforced by senders]. It is the TTL
+equivalent of an A2A AgentCard, and maps onto one ([§8.1](#81-a2a)).
 
 ```json
 {"ttl_card": "0.1",
@@ -486,13 +504,45 @@ refresh, `card_version` ordering, the card's limits enforced by senders]. It is 
 | `endpoints` | REQUIRED, at least one. |
 | `card_version` | REQUIRED, increasing. A peer MUST NOT replace a cached card by one with a lower or equal `card_version`. |
 
+**As implemented** [impl], decided where the draft was silent:
+
+- **Key entries** (`keys[]`): `kid`, `alg: "Ed25519"`, `pub` (base64url, 32 bytes), optional `not_before` /
+  `not_after` (ms; absent = unbounded), optional `x509` (base64url DER: a self-signed certificate for the key, the
+  carrier the TLS bindings need, [§5.3](#53-socket-binding-impl)). A key verifies an envelope iff the envelope's `ts`
+  lies in its window and it is not revoked.
+- **Revocation entries** (`revoked[]`) are objects `{kid, alg, pub, not_before, not_after, at, reason}`: they keep the
+  key's public part so that old transcripts still verify ([§6.2](#62-what-a-verifier-checks)); `at` (ms) is the time
+  from which the key's signatures are void; `reason` ∈ `retired`, `expired` (a key past `not_after`, moved here when the
+  next card is signed), `compromised`. A bare string (the draft's form) is read as revoked from the start (`at` =
+  −∞). A peer never re-activates a revoked kid, whatever a later card says (revocation is permanent).
+- **`card_version`** is the signing time in ms, or the previous version + 1 if that is larger: increasing for one
+  identity key without a counter to store.
+- **`limits`** also carries `put_pmax`: the longest put path the receiver's store takes from any sender (its filesystem's
+  path limit minus its longest namespace, [§7.6](#76-data-exfiltration-via-message-bodies)), so a sender can refuse a
+  put locally (`limits`) instead of sending it. Senders check `qmax`, `pmax`, `put_pmax`, `max_envelope` and
+  `max_lifetime_ms` (the envelope's lifetime is the smaller of its own and the card's).
+- **`endpoints[]`**: `{binding: "spool", name}`, `{binding: "http", url, reply: "poll" | "push"}`,
+  `{binding: "socket", host, port}`.
+- A card is valid for 30 days by default; an operator re-signs it (`keys card`) before `expires`. The runtime does not
+  renew its own card: with the identity key offline, it cannot.
+
 ### 4.2 Finding and verifying peers
 
-- **Where cards are [new]:** a spool's `ROOT/cards/<name>.json`; HTTP `GET https://host/.well-known/ttl-card.json`
-  (the A2A convention, `/.well-known/agent-card.json`, under TTL's own name); and out of band (a file a person hands
-  over).
+- **Where cards are [impl]:** a spool's `ROOT/cards/<name>.json`; HTTP `GET https://host/.well-known/ttl-card.json`
+  (the A2A convention, `/.well-known/agent-card.json`, under TTL's own name); on a socket, the frame
+  `{"ttl_card_get": "0.1"}`, answered with the card ([§5.3](#53-socket-binding-impl)); and out of band (a file a person
+  hands over). Fetching a card needs no authenticated channel (the card is signed by the pinned identity key): the HTTP
+  client does not pin the TLS key for the well-known path, and a socket client may connect without a certificate to
+  ask for it.
+- **Where peers listen, before a card is held:** a person's directory of endpoints per agent id (the repo:
+  `ttl_net.Directory`, a JSON file). It says where to connect, not whom to trust.
 - **Verification:** a runtime MUST check the card's `sig` under `agent_id`, `issued` ≤ now < `expires`, and that every
-  key used later is in `keys`, inside its validity, and not in `revoked`.
+  key used later is in `keys`, inside its validity, and not in `revoked` [impl; also: unique kids, no kid both active
+  and revoked, public keys that parse].
+- **Refresh [impl]:** a runtime refetches a pinned peer's card when `refresh_ms` has passed since it last fetched it
+  (checked before each verification, and every second by a serving agent), when an envelope names a kid it does not
+  hold (at most once a second per peer, so forged kids cannot make it fetch without bound), and when a TLS peer's key
+  is not one it holds. A revocation therefore reaches a peer within `refresh_ms` (plus the fetch).
 - **Trust is pinned, not discovered.** A valid card proves only that its key holder wrote it. Whether to message that
   agent is the person's decision. A runtime MUST NOT add a peer to its allowlist because it found a card. A person
   pins `agent_id`s (a config file of fingerprints), and the runtime refreshes only the cards of pinned ids. Trust on
@@ -521,8 +571,10 @@ A change of the allowlist is a change of a capability. It goes through a person,
 ## 5. Transports
 
 Every binding moves signed envelopes and gives four operations: `send(env)`, `take(agent, pred)`, `card(agent)`,
-`pump()` (the last only for in-process testing) [impl: the first two, as `send` / `take`]. A binding MUST NOT modify
-envelopes and need not understand them. It MAY authenticate channels; the envelope signature is still REQUIRED.
+`pump()` (the last only for in-process testing) [impl: all four; also `publish_card(card)`, and `take_wait(agent,
+pred, timeout)` on the bindings that can wake a waiter; a network binding is handed its agent (`attach`) for its TLS
+keys and its signature checks]. A binding MUST NOT modify envelopes and need not understand them. It MAY authenticate
+channels; the envelope signature is still REQUIRED.
 
 ### 5.1 Spool directory [impl]
 
@@ -537,11 +589,13 @@ moves each one atomically to `done/`. If the move fails, another process took th
 A spool gives no confidentiality, and every writer can write to every inbox. Directory permissions SHOULD restrict
 writers to the agents' group. Receivers MUST treat file contents as untrusted until verified. Replies to timed-out
 requests SHOULD be moved to `done/` once their `exp` has passed [impl: a reply to a request no longer awaited is moved
-there and logged `expired` at the next serve].
+there and logged `expired` at the next serve]. The spool stays the repo's default binding.
 
-### 5.2 HTTP binding [new]
+### 5.2 HTTP binding [impl]
 
 Base URL from the card (`endpoints[].url`). TLS 1.3 is REQUIRED (HTTPS). Media type: `application/ttl+json`.
+[impl: `tfs/ttl_net.py` `HttpTransport`, the standard library's `http.server` and `http.client` over `ssl`; base
+`/ttl/v0.1/`.]
 
 | method, path | request | responses |
 |---|---|---|
@@ -558,7 +612,29 @@ replies to forged requests ([§7.4](#74-replay-and-reflection)). The receiver's 
 against WebPKI, or against a raw public key pinned in the card. Client TLS authentication is OPTIONAL, because every
 envelope is signed.
 
-### 5.3 Socket binding [new]
+**Decisions (implementation)** [impl]:
+
+- **Status codes for what does not verify:** 400 for JSON that does not parse or fields missing or mistyped
+  (`check_fields`), 401 for a signature that does not verify (or a kid revoked, expired or unknown after a card
+  refetch), 411 without `Content-Length`, 413 above `max_envelope` (refused before the body is read). Their bodies are
+  plain `application/json` `{"error": ...}`, never signed.
+- **429 is the binding's back-pressure, before the runtime:** the inbox is bounded in all and per sender; a POST beyond
+  either bound gets 429 with `Retry-After`, and the envelope is **not** taken (not recorded as seen), so the client
+  POSTs the same envelope again after `Retry-After`, until its `exp`. The runtime's own load bound is the signed
+  `rate_limited` refusal ([§2.4](#24-error-codes)), which the sender retries with a new envelope.
+- **`Prefer: wait=N` also on `GET replies/{id}`** (a long poll, N ≤ 60), so a polling client needs one request per
+  reply rather than a loop. A client sends `Prefer: wait` on its POST (the repo: 10 s), then long-polls.
+- **The reply store keeps the first reply per id** (until `exp` + skew). A reply is visible to any client that knows
+  the id (128 random bits, sent only inside TLS); the binding does not authenticate clients.
+- **SSE progress states:** `queued` (in the inbox) and `serving` (taken by the runtime), then `reply`.
+- **Server authentication only.** The server presents a self-signed certificate for its current signing key
+  ([§5.3](#53-socket-binding-impl) on why a certificate); the client checks, after the handshake, that the key is one
+  of the pinned card's signing keys valid now (refetching the card once if it is not: the server may have rotated),
+  and disconnects otherwise. Card fetches (`/.well-known/ttl-card.json`) are not pinned: the card is self-signed.
+- TCP_NODELAY on both ends (a response's headers and body are separate writes: with Nagle and delayed ACKs a round
+  trip took 48 ms instead of 7 on 127.0.0.1).
+
+### 5.3 Socket binding [impl]
 
 TCP with TLS 1.3, ALPN `ttl/0.1`, both sides authenticated with **raw public keys** (RFC 7250): each side's TLS key is
 one of the `keys` of its card, so the channel's identity and the envelope's are the same key set. Key agreement is
@@ -567,7 +643,36 @@ Framing: a 4-byte big-endian length (≤ `max_envelope`) followed by the envelop
 time. Replies MAY come back on the same connection or on any other. A peer that sends a frame that does not parse MUST
 be disconnected.
 
-### 5.4 Authentication, keys and rotation [new]
+**Decisions (implementation)** [impl: `tfs/ttl_net.py` `SocketTransport`, the standard library's `socket` and `ssl`]:
+
+- **Certificates instead of raw public keys.** Python's `ssl` module cannot negotiate RFC 7250 raw public keys. Each
+  signing key therefore has a self-signed X.509 certificate (Ed25519, not a CA, valid 2000 .. 9999; `x509` in the
+  card's key entry, [§4.1](#41-the-ttl-card)), and the certificate is only a carrier: what is checked is that its key
+  is one of the pinned card's signing keys valid now, never its names, dates or issuer. TLS 1.3's CertificateVerify
+  proves possession of that key. A server verifies client certificates against the certificates in its pinned peers'
+  cards (they are its only trust anchors), then maps the key to the agent; a client checks the server's key after the
+  handshake. An implementation with RFC 7250 SHOULD use raw public keys; the card's `pub` is the same key either way.
+- **A ready frame.** In TLS 1.3 a client learns that the server rejected its certificate only when it next reads. The
+  server therefore sends one frame `{"ttl_ready": "0.1", "agent": <its agent id>}` after the handshake and its checks,
+  and the client reads it before it sends anything (the client also checks `agent`).
+- **One writer per connection.** Envelopes to a peer go on this side's own connection to the peer's listener; the
+  server side of a connection only reads (after the ready frame). A reply therefore comes back on the receiver's own
+  connection to the sender's listener. No TLS object is used by two threads at once.
+- **The channel binds the sender:** an envelope on a connection whose client authenticated as agent X must have
+  `from` = X, or the connection is closed; so is a connection whose key stops being valid (rotated out, revoked), when
+  its next frame arrives. An envelope that does not verify is dropped and logged, never answered.
+- **Cards:** a connection without a client certificate may send only `{"ttl_card_get": "0.1"}` and receives the card
+  as one frame. A server whose handshake failed for an unknown client certificate refetches its pinned peers' cards
+  (at most once a second), so a peer's new key is accepted on its retry; a sender retries a failed connection with
+  backoff until the envelope's `exp`.
+- **Back-pressure:** a full inbox (in all, or for that sender) stops the connection's reader, so TCP's flow control
+  pushes back on the sender. No 429 on sockets.
+- A peer that closed a connection is noticed before the next write (the socket is readable, and nothing else is ever
+  written to it). A frame written into a connection the peer closed meanwhile is lost; the sender's wait then ends at
+  `exp` (`timeout`).
+- Unix domain sockets are not implemented.
+
+### 5.4 Authentication, keys and rotation [impl]
 
 - **Identity key** (`agent_id`): long-term. It signs cards only and SHOULD be kept offline.
 - **Signing keys** (`keys[]`): sign envelopes, and are the TLS raw public keys. Rotation: publish a card with a higher
@@ -579,6 +684,32 @@ be disconnected.
 - **Identity compromise** has no in-band recovery in 0.1: a person re-pins a new `agent_id` (an open question).
 - **Pair keys** (`hmac-pair`, legacy): 256-bit random keys, one per unordered pair, distributed out of band. Each runtime
   MUST hold only its own pairs' keys [impl, `Keyring.only`].
+
+**As implemented** [impl: `msg_rt.Ed25519Keys` `rotate`, `revoke`, `sign_card`, `update_card`, `refresh`,
+`verify_history`, `from_cards`; `Agent.rotate_key`, `revoke_key`, `reload_keys`; the operator's command line
+`python -m tfs.msg_rt keys rotate | revoke | card | runtime`]:
+
+- `create_keys(..., signing=True)` (`keys OUT --signing`) gives each agent a signing key `k1` beside its identity key;
+  `keys runtime KEYS --agent J OUT` writes the runtime's key file without the identity key. A key file without signing
+  keys (the earlier format, still the default) signs envelopes with the identity key as `k1`.
+- The signing key used is the newest (by `not_before`) the runtime holds whose window contains now. `keys rotate`
+  adds `k{n+1}` valid from now and ends every older key's window `--overlap-ms` from now (default: the card's
+  `refresh_ms` plus `max_lifetime_ms`, as above), then re-signs the card; the runtime takes the new key file
+  (`serve --watch-keys`, or `Agent.reload_keys`) and publishes the card. Peers meet the new kid in an envelope (or a TLS
+  key they do not hold), refetch the card, and verify.
+- `keys revoke --kid K [--at T] [--reason compromised | retired]` moves K to `revoked` with `at` = T (default now) and
+  re-signs the card. A peer rejects K's envelopes as soon as it has refetched the card (within `refresh_ms`).
+- **Certification across a rotation:** a verifier (holding only cards: `Ed25519Keys.from_cards`) accepts a signature by
+  key K on an envelope iff the envelope's `ts` lies in K's window and, if K is revoked, `ts` < `at`. Revocation entries
+  keep the public key, so the latest card is enough to certify every older transcript of that agent.
+- **A compromised signing key, the story:** the identity key is offline, so the thief has a signing key only. The
+  operator revokes it (`reason: compromised`, `at` = the last time the key was known to be safe), with the identity
+  key, and publishes the card; peers refuse its envelopes within `refresh_ms`; on sockets its TLS channel is refused
+  too (its certificate is no longer a trust anchor). The operator rotates to a new key in the same step. **What
+  remains:** the thief can still sign envelopes with any `ts` before `at`; they are refused by receivers (stale: `ts`
+  must be fresh), but a verifier cannot tell them from genuine old ones. Old transcripts stay trustworthy only up to a
+  log chain head anchored before the compromise ([§6.2](#62-what-a-verifier-checks) check 5). In the window between
+  the compromise and the peers' refetch, envelopes signed by the thief are accepted: `refresh_ms` bounds it.
 
 ### 5.5 Long-running asks and streaming
 
@@ -603,7 +734,7 @@ Each runtime keeps an append-only JSONL log. One JCS object per line [impl]:
 |---|---|
 | `seq` | 0, 1, 2, ... (continued across restarts) |
 | `prev` | hex SHA-256 of the previous line's bytes (64 zeros for `seq` 0): a hash chain |
-| `event` | `start` (the agent table, `block_id`, layout, profile, `vocab_id`), `sent`, `delivered`, `replied`, `received`, `rejected`, `expired`, `failed` (a sender-side failure: code and page), `error` |
+| `event` | `start` (the agent table, `block_id`, layout, profile, `vocab_id`), `sent`, `delivered`, `replied`, `received`, `rejected`, `expired`, `failed` (a sender-side failure: code and page), `error`; [impl] `retry` (a `rate_limited` refusal, the message sent again with a new id), `withheld` (a signed `replayed` refusal not sent, §3.4) |
 | `agent` | this agent's id |
 | `time` | ms since the epoch |
 | `env`, `env_sha256` | the envelope as signed and its hash ([§3.3](#33-canonical-serialization-signatures-and-hashes)) |
@@ -629,6 +760,10 @@ ANS directly after an END, outside any copied page, up to the next DONE), it MUS
    certifies (the repo's demo checks that it no longer does);
 4. **[impl]** a `sent` record, signed by the agent itself, has `id` = `env.reply_to`, and its `to`, `kind` and body
    are the message just before the ANS in the transcript (TO through the agent table of the log's `start` record);
+   [impl] With rotated keys, "verifies" means: under the key `kid` of the signer's card whose window holds the
+   envelope's `ts`, and, for a revoked key, `ts` < its `at` ([§5.4](#54-authentication-keys-and-rotation-impl)). The
+   signer's latest card is enough (its `revoked` entries keep the old public keys). After a restart the log holds
+   several `start` records; a `sent` record is read with the agent table of the `start` record before it.
 5. **[impl]** the log's hash chain is intact, and, if the verifier holds an anchored chain head (published or signed
    elsewhere: `anchor=(seq, line hash)`), the chain reaches it. Without an anchor the chain shows only that the log is
    internally consistent: whoever writes the log can rewrite all of it.
@@ -668,7 +803,9 @@ fan out. The guarantee that holds is local: **every receiver's serving budget**,
 together can make it spend over its lifetime (calls and generated tokens). A sender's own budget bounds what one person's
 conversation can spend through it. A peer can also **over-report** `used` to drain a sender's budget. That only hurts the
 conversation that chose to message it, but senders SHOULD log the claimed `used` and MAY cap the charge at the sent
-budget. Receivers SHOULD also bound concurrency and queue length per sender (`rate_limited`).
+budget. Receivers SHOULD also bound concurrency and queue length per sender (`rate_limited`) [impl: `Agent.start(workers,
+per_sender, queue)`, a signed `rate_limited` refusal with `retry_after_ms`; and the network bindings' bounded inboxes:
+HTTP 429, sockets stop reading].
 
 ### 7.4 Replay and reflection
 
@@ -809,9 +946,11 @@ An implementation claims conformance for one or more roles:
 
 The implementation in this repo conforms to the Block role (layouts 1 and 2), and to most of the Runtime and
 Verifier roles of 0.1 core: Ed25519 envelopes, JCS, `ts` / `exp`, the persistent replay window, no signed refusals of
-forged envelopes, structured fields, page derivation, the hash-chained log and certify checks 1 to 5. What it lacks is
-listed as "remaining" in §10.2 (key rotation, the HTTP and socket bindings, card limits enforced by senders, concurrency).
-Its spool binding conforms to §5.1. It no longer produces the legacy profile (`tern-msg/1`).
+forged envelopes, structured fields, page derivation, the hash-chained log and certify checks 1 to 5, key rotation and
+revocation (§5.4), card refresh and `card_version` ordering, card limits enforced by senders, and concurrent serving and
+sending (§2.10). Its bindings conform to §5.1 (spool, the default), §5.2 (HTTP) and §5.3 (sockets, with self-signed
+certificates carrying the card keys in place of RFC 7250 raw public keys, as §5.3 records). What it lacks is listed as
+"remaining" in §10.2. It no longer produces the legacy profile (`tern-msg/1`).
 
 ### 9.2 Test cases
 
@@ -854,16 +993,21 @@ descriptions, not implementations.
 | D1 | runtime | 3-hop chain with D = 2 | no delivery at depth 3; DEEP at depth 2 | demo, eval table |
 | D2 | runtime | a cycle a → b → a | no deadlock (sender serves while waiting) | demo (scored runs) |
 | X1 | binding | spool, two processes | one file in each `done/`; reply paged | `test_spool_two_agents`, demo |
-| X2 | binding | HTTP: 202 then poll; `Prefer: wait`; unsigned request | 202 / 200 / 4xx unsigned | new |
-| X3 | binding | socket with raw public keys; a wrong key | connect; reject | new |
+| X2 | binding | HTTP: 202 then poll; `Prefer: wait`; unsigned request | 202 / 200 / 4xx unsigned | `tests/test_ttl_transport.py` `test_http_binding` (poll and push; 400, 401, 413, 429, SSE, the card); demo |
+| X3 | binding | socket with raw public keys; a wrong key | connect; reject | `test_socket_binding` (certificates carrying the card keys, §5.3; also a bad frame, another agent's envelope on the channel, no ALPN); demo |
+| X4 | binding | the same message over spool, HTTP and sockets | the same page; latency and throughput measured | demo (`tfs.ttl_net_demo`) |
 | Y1 | runtime | different `vocab_id`s | text re-encoded; put, get-none and list survive via structured fields | `test_get_list_put[cross]` (one word-level tokenizer under two vocab ids; no real BPE pair) |
-| K1 | runtime | card with a rotated key; an envelope signed by a revoked `kid` | accepted; rejected | new |
-| K2 | runtime | card with a bad signature, expired, or lower `card_version` | not used, peer gets no slot | `test_cards` (signature, expiry, pinning; not `card_version`) |
+| K1 | runtime | card with a rotated key; an envelope signed by a revoked `kid` | accepted; rejected | `test_rotation_and_revocation`, `test_rotation_over_the_network` (HTTP 401; sockets dropped), demo |
+| K2 | runtime | card with a bad signature, expired, or lower `card_version` | not used, peer gets no slot | `test_cards`, `test_card_versions_and_checks` (also: a later card cannot re-activate a revoked kid) |
+| K3 | operator | `keys rotate`, `revoke`, `card`, `runtime` | cards with increasing versions, a runtime key file without the identity key | `test_keys_cli` |
+| K4 | runtime | a sender and the receiver's card limits | a body beyond them not sent (`limits`) | `test_senders_keep_the_card_limits` |
+| T1 | runtime | several messages at once to a receiver with bounded serving threads | all answered (some after `rate_limited` and a retry), each reply matched by id, logs' chains intact | `test_concurrent_messages`, demo |
 | C1 | verifier | honest transcript and log | all pages certified (Ed25519: with public keys only) | `test_roundtrip` |
 | C2 | verifier | tampered envelope in the log | not certified | `test_roundtrip` |
 | C3 | verifier | genuine signed reply + a made-up page with its own correct hash | not certified (check 3) | `test_roundtrip`, demo |
 | C4 | verifier | page matched to a reply whose request had another body | not certified (check 4) | `test_roundtrip` |
 | C5 | verifier | a line removed from the log | chain broken | `test_roundtrip`, demo |
+| C6 | verifier | transcripts signed before and after a rotation, a key revoked since | all certified with the latest cards only; with the cards before the rotation, the later ones not | `test_rotation_over_the_network`, demo |
 | O1 | runtime | chat default: no spool / keys | empty allowlist, DENY, nothing sent | `test_chat_off_by_default` |
 
 ---
@@ -917,7 +1061,7 @@ Found while writing this document (#246); the status is after the update that fo
 | M3 | replay set in memory only; `time` never checked; no expiry | `Agent.seen`, `handle` | **fixed**: `ts` / `exp` (integer ms), skew 60 s, maximum lifetime 120 s; a persistent seen-set (`SeenSet`, a JSONL file next to the log) kept until `exp` + skew |
 | M4 | ids of bad-signature envelopes were recorded as seen | `Agent.handle` | **fixed**: an id is recorded only after the signature verifies and the envelope is fresh and addressed here |
 | M5 | a forged envelope got a signed `fail` reply; `wait` took the first reply by `reply_to` and failed on a bad one | `Agent.handle`, `Agent.wait` / `send` | **fixed**: no reply at all to an envelope that does not verify (logged `rejected`); the sender takes the first verified reply and logs and ignores the others; only bad replies until `exp` is `bad_reply` |
-| M6 | the block let put paths of PMAX = 8 tokens out, the runtime refused name + path > 8 | `Agent._serve` | **fixed** in layout 2: the block's put path limit is PUT_PMAX = PMAX − NS = 7. **Remaining:** agent names longer than NS = 1 token still get `limits` at the receiver (a sender cannot know the receiver's namespace length without the card's limits, which senders do not read yet) |
+| M6 | the block let put paths of PMAX = 8 tokens out, the runtime refused name + path > 8 | `Agent._serve` | **fixed** in layout 2: the block's put path limit is PUT_PMAX = PMAX − NS = 7; and since the PR after #248 senders read the receiver's card limits (`put_pmax`: its path limit minus its longest namespace), so a put a receiver with longer agent names would refuse is refused by the sender instead (`limits`), before anything is sent |
 | M7 | the byte-level fallback dropped structure (put's separator, get's NONE, list's SEP were block ids) | `Agent._ids_of`, `_text`, `_serve` | **fixed**: `path` / `put_text` / `path_text`, `found`, `items` / `items_text`; the receiver rebuilds NONE and SEP; every header id inside reply content is quoted. Exercised with one tokenizer under two vocab ids, not with a real pair of tokenizers |
 | M8 | `vocab_id` hashed the whole vocabulary, tool tokens included | `vocab_id` | **fixed**: the base vocabulary only (ids < V0), JCS, 16 bytes |
 | M9 | canonical JSON was Python's | `canon`, `env_hash` | **fixed**: RFC 8785 for the integer-only JSON the protocol uses (`msg.canonical`; floats are rejected, not serialized); signing input with the `TTL-0.1 envelope` prefix. Checked against RFC 8785's key-ordering example, not against an independent JCS implementation |
@@ -926,10 +1070,19 @@ Found while writing this document (#246); the status is after the update that fo
 | M12 | replies to timed-out messages stayed in `in/` | `Spool` | **fixed**: a reply to a request no longer awaited is taken (moved to `done/`) and logged `expired` |
 | M13 | the sender charged the peer's `used` with no cap | `Agent.send` | **fixed**: charged at most what the envelope offered, the claim logged (`used_claimed`, `overreport`). **Remaining by design:** a peer can still claim up to the offer |
 
-Also remaining (not mismatches, new parts of this draft the repo does not have): key rotation and revocation in cards
-(K1), `card_version` ordering, senders reading a peer's card limits, the HTTP and socket bindings (X2, X3), `conv` /
-`pos` in the log, `rate_limited`, concurrent outstanding messages per agent, and log anchoring beyond the `anchor`
-argument.
+Built in the PR after #248 (new parts of this draft): key rotation and revocation in cards (K1), `card_version`
+ordering (K2), the operator's key commands (K3), senders reading a peer's card limits (K4, M6), the HTTP and socket
+bindings over TLS 1.3 (X2, X3), `rate_limited` with `retry_after_ms`, concurrent serving and outstanding messages per
+agent (T1), certification across a rotation (C6). Measured over the toy's five agents in
+[tfs_msg.md](tfs_msg.md) "Over the network".
+
+Still remaining: RFC 7250 raw public keys (Python's `ssl` cannot; certificates carry the keys, §5.3); Unix domain
+sockets; the `x25519-pair` profile; `conv` / `pos` in the log; log anchoring beyond the `anchor` argument (which also
+bounds what a stolen signing key can backdate, §5.4); a configuration format for a person's agent table and pins
+(§4.3: the toy's tables are the key file's, its endpoints a `Directory` file); client authentication on HTTP;
+renewing a card before `expires` without the operator (by design the runtime cannot: the identity key is offline);
+the runtime serves the model in one process, so concurrent asks share one Python interpreter (the toy's numbers in
+tfs_msg.md: concurrency there buys overlap of waiting, not of decoding).
 
 ---
 
