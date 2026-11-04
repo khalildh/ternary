@@ -90,7 +90,17 @@ characters, scheme, origin), and whose `<|fetch|>` is not the net's own copy (th
 | 18 + HL | `<|d_send|>` |
 
 The host is the URL's slots from the scheme's end to the first `:` or `/` (HL characters): **the bytes sent are a
-function of the URL the allowlist checked**, as fetch v2's request is. The labels are split in the circuit: for
+function of the URL the allowlist checked**, as fetch v2's request is.
+
+**v2's URL characters.** In a merge with fetch v2 (its block's id is in the DNS config, `fetch2_lo`; tfs/merge.py
+sets it), the net reads the call in fetch v2's 73 URL characters (upper case and `#` are v2 TEXT tokens;
+[tfs_fetch2.md](tfs_fetch2.md) "URLs") and uses v2's verdict: the fragment from the first `#` is dropped (Le) before
+the scheme and origin checks and the host's end, and its copy of the call forces upper-case characters as v2's
+tokens. So it takes over exactly the calls fetch v2 / v3 would send; with v1's 46 characters a call with upper case
+in its path would be malformed to this net, silent, and fetch v2 would send it through the runtime's DNS instead. The
+host needs no case folding: a call is allowed only if its scheme and host equal an allowed origin's character for
+character, and origins are lower case (`check_origin`), so the host this net splits into labels is always lower case
+(`https://WX.test/` is denied by both nets). A DNS block without `fetch2_lo` (merged before) keeps v1's characters. The labels are split in the circuit: for
 every slot j, the length of the label after it is Σ_k relu(1 − Σ_{m=j+1..k} B_m) (B_m: slot m is a `.` or past the
 host); a query byte is that length at a `.` (and before the first label), the slot's character elsewhere. Allowed
 origins must name hosts (labels of 1..63 characters, not an IP literal): `tfs.dns.check_allow`, at the merge.

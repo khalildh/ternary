@@ -20,6 +20,7 @@ from tfs import dns as D
 from tfs import dns_fuzz as DZ
 
 LO, FLO, V = 592, 395, 909
+LO2 = 449                                # fetch v2's block in the v3 toy
 ALLOW = ["https://wx.test", "http://a-b.example.org:8080"]
 
 
@@ -100,6 +101,37 @@ def test_ref_resolve():
     assert D.ref_resolve(DZ.answer(q, [], rcode=3), q, 1) == ("nx",)
     assert D.ref_resolve(DZ.answer(q, []), q, 1) == ("next",)
     assert D.ref_resolve(DZ.answer(q, [(bytes([0xc0, len(q)]), 1, 1, 9, pub)]), q, 1)[0] == "bad"
+
+
+@pytest.fixture(scope="module")
+def net2(tmp_path_factory):
+    """The net with fetch v2's block (LO2: the v3 toy's): v2's URL characters and verdict."""
+    d = tmp_path_factory.mktemp("dns2") / "net"
+    D.export(d, D.Layout(LO, FLO, LO2), V, ALLOW)
+    return d
+
+
+def test_v2_url_characters():
+    """With fetch v2 merged: a call with upper case, escapes and a fragment is resolved (its host lower case, the
+    fragment not part of it), the copy of the call is the call; scheme and host are compared as written."""
+    lay = D.Layout(LO, FLO, LO2)
+    url = "https://wx.test/Oslo%2Fnow#Top"
+    sp = D.Spec(lay, ALLOW, lambda q: (b"", D.CFAIL))
+    assert [sp.feed(t) for t in [0, *lay.call(url)]][-1] == lay.Q4
+    assert D.host_of(url) == "wx.test" and D.host_of("https://wx.test#x") == "wx.test"
+    for u, want in [("https://wx.test#x", True), ("https://wx.test.evil#x", False), ("https://WX.test/a", False),
+                    ("HTTPS://wx.test/a", False)]:
+        sp = D.Spec(lay, ALLOW, lambda q: (b"", D.CFAIL))
+        assert ([sp.feed(t) for t in [0, *lay.call(u)]][-1] == lay.Q4) == want, u
+    v1 = D.Layout(LO, FLO)                       # without fetch v2: v1's characters (upper case is not a URL char)
+    assert v1.url_text(lay.call(url)[1:-1]) is None
+
+
+def test_v2_url_net(net2):
+    tot, fail = DZ.run(net2, sessions=4, seed=9, n_calls=3, log=lambda *a: None)
+    assert fail is None and tot["bad"] == 0 and tot["inexact"] == 0 and tot["sends"] >= 4
+    tot = DZ.live(net2, sessions=2, seed=2, n_calls=2, log=lambda *a: None)
+    assert tot["wrong"] == 0 and tot["inexact"] == 0 and tot["queries_equal"] == tot["sessions"]
 
 
 def test_net_cases(net):

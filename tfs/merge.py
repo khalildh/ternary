@@ -249,6 +249,8 @@ def dns_config(v0, tools, configs, have):
         if "fetch" not in los:
             raise ValueError("dns extends the fetch tool: --tools fetch,...,dns (or a step merged with fetch)")
         c["fetch_lo"] = los["fetch"]
+    if "fetch2_lo" not in c and "fetch2" in los:     # v2's URL characters and verdict (docs/tfs_fetch2.md "URLs")
+        c["fetch2_lo"] = los["fetch2"]
     if "allow" not in c:
         e = next((e for e in have if e["kind"] in ("fetch3", "fetch2", "fetch")), None)
         c["allow"] = e.get("allow", []) if e is not None else next(
