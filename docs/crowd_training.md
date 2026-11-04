@@ -817,6 +817,70 @@ with SIGKILL right after a round's last upload and again in the middle of the ne
 with the same rounds' manifest hashes and losses (`val.txt`) as a run never interrupted. A crash costs the jobs in
 flight (their uploads fail; workers ask again), not the round.
 
+### Overlapping rounds
+
+A round is the slowest job, its upload and check, then the merge, publish and eval, and a volunteer whose job is in
+waits for all of that. `--overlap 1` hands out the next round's jobs as soon as every job of the open round is out
+(assigned, or in), on the newest published state: the open round's. So:
+
+- **What each job trains from.** Round r's jobs train from round r's state when they are made after round r − 1 was
+  merged (the first round, and any round whose jobs weren't all out early), else from round r − 1's: one round stale,
+  never more (round r + 2's jobs can't open before round r is merged and published, because they need round r + 1's
+  state as their base). The job's `state` line says which; its `round` line is the round it counts for. Replays use
+  the job's own base.
+- **How the merge takes them.** Each result is applied as its change from its base onto the round's state
+  (`crowd_llm_tool merge from=BASE`): the masters' real values cur + Σᵢ (Pᵢeᵢ − P_b e_b) / K, requantized to the
+  largest of the results' and cur's row scales; the gains, the rule's normalizers r2 (floored, kept ≥ 0) and its step
+  counts and bias weights the same way (cur's plus the results' change); trit E's λ = cur's + the mean change, with the
+  vote's trits each result's change applied to cur's trits; the inner momentum the results' mean or zero as before.
+  With BASE = the round's own state this is the plain merge byte for byte (tested), and each formula is checked
+  against numpy on the tiny model. The outer step (`--outer`) and clipping apply to the same changes.
+- While a round merges, its next round's jobs are handed out and their uploads accepted; when the merge is done they
+  become the open round (merged at once if they are all in).
+
+**Quality** (the dynamics harness's `--stale 1`: round r ≥ 1's jobs train from round r − 1's state and merge from
+there onto round r's, as the coordinator does in steady state; d768, the peak lr, K 4, S 16, zero momentum, Metal,
+6 rounds, two seeds):
+
+| round | plain, seed 1 | one round stale, seed 1 | plain, seed 2 | one round stale, seed 2 |
+|---|---|---|---|---|
+| 1 | 3.63091 | 3.63091 | 3.63292 | 3.63292 |
+| 2 | 3.63217 | 3.62689 | 3.62600 | 3.62855 |
+| 3 | 3.62809 | 3.62790 | 3.62659 | 3.62858 |
+| 4 | 3.62928 | 3.62957 | 3.62565 | 3.62684 |
+| 5 | 3.62704 | 3.62456 | 3.62925 | 3.62746 |
+| 6 | 3.62520 | 3.62820 | 3.62742 | 3.63001 |
+
+Stale − plain over rounds 2–6: −0.0053, −0.0002, +0.0003, −0.0025, +0.0030 and +0.0026, +0.0020, +0.0012, −0.0018,
++0.0026: +0.0002 on average, inside the seeds' own spread (0.0015–0.006). One round of staleness costs nothing
+measurable here (round 1 is the same in both: its jobs are round 0's state either way). The delta a worker downloads
+is the same size (44.7–47.5 MB against 44.7–47.8).
+
+**Tokens per volunteer-hour** (an estimate from the measured stages, not an end-to-end run on the d768 model: the GPU
+was shared). A volunteer's job is 4096 tokens (16 × 256). Without overlap a worker with one job per round waits for
+the whole round: its job (15–23 s in Chrome on the M4 Pro), its upload and check (~10 s, with a replay ~20 s), then
+the merge (13.4–15.6 s for 4 results, measured here), publish (~10 s) and eval (~5–10 s), and the delta download:
+~65–80 s a job, ~180–230k tokens an hour. With `--overlap 1` it takes the next round's job as soon as its upload is
+answered: ~30–40 s a job, ~370–490k tokens an hour (~2×), as long as the coordinator's merge, publish and eval
+(~30–35 s a round) keep up with the slowest worker; past that the rounds are the coordinator's pace, and the jobs
+still never wait more than one round (the next round opens only when the open one's jobs are all out). The
+mechanics are tested on the tiny model over HTTP (`test_overlap_hands_out_the_next_round_early`).
+
+### Serving the state from a static host
+
+Every worker downloads the same files each round (the round's delta, ~28 MB at `--momentum zero`, or the whole state
+once). `--state-base-url URL` tells workers to fetch them from `URL/round_R.bundle.gz` and `URL/round_R.from_Q.gz`
+(a bucket or CDN: Cloudflare R2, a Hugging Face repo, any static server), and `--publish-hook CMD` copies each round's
+new files there before its jobs go out (`{files}`: the new files, `{dir}`, `{round}`; e.g. `rclone copy {files}
+r2:bucket/run1` or `cp {files} /srv/mirror`). The coordinator then only hands out jobs, receives uploads and serves
+the small job data. Integrity needs no trust in the host: the job names the state's manifest SHA-256 (`state_sha`),
+and the worker checks what it assembled against it. On a mismatch or an error it tries the host's whole state, then
+the coordinator's `/llm/state` (tested: with a host serving round 1's files altered, the worker falls back and the
+run finishes with no rejected result; with a correct host the coordinator serves no state at all). For browsers the
+host must allow CORS (`Access-Control-Allow-Origin` for the page's origin); the page is cross-origin isolated
+(COEP `require-corp`), and a CORS fetch satisfies that without a `Cross-Origin-Resource-Policy` header. Nothing is
+deployed: the owner picks the host.
+
 ### Hosting it online: what it needs
 
 Nothing here is deployed (the coordinator binds 127.0.0.1 unless told otherwise); these are the requirements, measured
@@ -835,8 +899,9 @@ where they could be on this Mac.
   up) per volunteer-hour at S = 16; S = 32 sends ~60% of that for the same tokens.
 - **Bandwidth at the coordinator.** N volunteers × 28 MB out and × 25 MB in per round: 16 volunteers at 40 rounds an
   hour are ~18 GB out and ~16 GB in an hour (~5 MB/s each way). The download is the same file for everyone (the
-  round's delta), so a CDN or the torrents of [Scaling](#scaling-to-hundreds-of-volunteers) can carry it; the
-  uploads can't be shared.
+  round's delta), so a CDN ([Serving the state from a static host](#serving-the-state-from-a-static-host):
+  `--state-base-url`, `--publish-hook`) or the torrents of [Scaling](#scaling-to-hundreds-of-volunteers) can carry
+  it; the uploads can't be shared.
 - **Coordinator compute per job:** unpacking, hashing and `check`: ~10 s (one thread per upload). A replay: 5–9 s
   and 4.4 GB on the Mac's GPU (`--replay-device gpu`), or 125–200 s and 12 GB on 2 CPU threads. So the GPU replays
   ~400–700 jobs an hour (the CPU 20–30), which at `--verify 0.25` (plus every new worker's probation job) checks
