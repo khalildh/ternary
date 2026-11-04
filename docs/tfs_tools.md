@@ -28,6 +28,10 @@ A compiled tool has four parts:
 | `tfs/calc_sft.py` | SFT data and the evaluation for calculator calls |
 | `tests/test_tfs_tools.py` | the tests |
 
+Tools can also **mask** instead of forcing: [tfs_json.md](tfs_json.md) adds a masking output mode to `tfs/tools.py`
+(a net's deny bits per token class, B · nb on every denied token, allowed tokens untouched, off wherever a forcing tool
+fires) and a JSON grammar mask built on it (`examples/wire/json_net.tern`, `tfs/jsonmask.py`).
+
 ```sh
 uv run python -m tern examples/wire/calc_net.tern 70 89 own own build/calc   # theorems, stats, export (LO V DIGITS MINUS DIR)
 uv run pytest -q tests/test_tfs_tools.py                                      # the net vs the spec, N tools merged exactly

@@ -19,6 +19,17 @@ fires (after the arbiter: at most one) the forced token leads every other by at 
 the masks off. Priority: the filesystem first (its copy of a stored text may contain another tool's call, which is then
 quoted, not run), then the rest in their order.
 
+A tool can instead *mask* (mode "mask": the JSON grammar, tfs/jsonmask.py, docs/tfs_json.md): it never fires, and
+its net outputs `active` and a deny bit per token class (Mk (V, ncls): every token's class, one-hot). With every
+forcing tool's raw fires gating it off (forcing wins, as over the reserved-token mask):
+
+    g        = relu(1 - sum_i fire_i)                                 0 / 1
+    logits  += B nb (g active U - Mk @ (g deny))                       U: +1 on the masking tool's reserved tokens
+
+Where it is inactive (active = 0, deny = 0: proved in its net) the logits are bit for bit the forcing tools' alone.
+Where it is active and nothing fires, its reserved tokens are lifted out of M, every token of a denied class is B nb
+lower and every allowed token keeps its logit exactly (allowed tokens' relative logits are the base's).
+
 tools.json in a merged step directory: {"v0": V0, "V": V, "tools": [{"kind", "lo", "S", "dir", ...}, ...]} in
 priority order. A step with only tfs/ (tfs/merge.py before tools.json) is the filesystem alone.
 """
@@ -32,6 +43,7 @@ from tern import intref as R
 
 from . import calc as C
 from . import circuit as CI
+from . import jsonmask as JM
 from . import net as N
 from . import ref
 
@@ -138,10 +150,10 @@ class CalcTool:
 
 class SortTool:
     """Exact list operations (tfs/sort.py, examples/wire/sort_net.tern, docs/tfs_sort.md)."""
-    kind, priority, dirname = "sort", 2, "sort"
+    kind, priority, dirname = "sort", 3, "sort"
 
     @staticmethod
-    def size():
+    def size(**_):
         from . import sort as SO
         return SO.S
 
@@ -172,7 +184,76 @@ class SortTool:
         return self.SO.Spec(self.lay)
 
 
-KINDS = {"fs": FsTool, "calc": CalcTool, "sort": SortTool}
+class MaskCircuit(CI.Circuit):
+    """A masking tool's net: tfs/circuit.py's runner, and mask_w.npy (the deny wires of its classes, then active)."""
+
+    def __init__(self, d, features, V):
+        super().__init__(d, features, V)
+        mw = np.load(Path(d) / "mask_w.npy")
+        self.deny_w, self.active_w = mw[:-1], int(mw[-1])
+
+    def mask(self, col):
+        """(deny (ncls,), active) from one position's wires (a decoder's cols[t], or vals[:, t])."""
+        return np.asarray(col[self.deny_w], I64), int(col[self.active_w])
+
+
+class _NoForce:
+    def feed(self, t):
+        return None
+
+
+class JsonTool:
+    """The JSON grammar as a mask (tfs/jsonmask.py, examples/wire/json_net.tern, docs/tfs_json.md)."""
+    kind, priority, dirname, mode = "json", 2, "json", "mask"
+
+    @staticmethod
+    def size(depth=JM.D_DEFAULT, **_):
+        return JM.n_tokens(depth)
+
+    def __init__(self, lo, V, depth=JM.D_DEFAULT, specials=(0, 1, 2, 3, 4), v0=None, **_):
+        self.lo, self.V = lo, V
+        self.lay = JM.Layout(lo, depth, specials, v0)
+        self.S = self.lay.S
+        self.net = None
+
+    def config(self):
+        return {"depth": self.lay.D, "specials": self.lay.specials}
+
+    def tokens(self):
+        return self.lay.tokens()
+
+    def reserved(self):
+        return self.lay.reserved()
+
+    def export(self, d):
+        return JM.export(d, self.lay, self.V)
+
+    def load(self, d):
+        self.net = MaskCircuit(d, JM.features(self.lay), self.V)
+        return self.net
+
+    def spec(self):
+        return _NoForce()                # it forces nothing
+
+    def mask_spec(self):
+        return JM.Spec(self.lay)
+
+    def classes(self):
+        """(V, ncls) 0/1: every token's class."""
+        Mk = np.zeros((self.V, self.lay.NCLS), I64)
+        Mk[np.arange(self.V), [self.lay.cls(t) for t in range(self.V)]] = 1
+        return Mk
+
+
+KINDS = {"fs": FsTool, "calc": CalcTool, "json": JsonTool, "sort": SortTool}
+
+
+def mode(t):
+    return getattr(t, "mode", "force")
+
+
+def _size(kind, cfg):
+    return KINDS[kind].size(**cfg) if cfg else KINDS[kind].size()
 
 
 def _cfg(e):
@@ -203,6 +284,13 @@ class Toolset:
         self.M = np.zeros(self.V, I64)
         for t in self.tools:
             self.M[list(t.reserved())] = -1
+        # masking tools: their classes and the lift of their reserved tokens out of M (docs/tfs_json.md)
+        self.Mk, self.U = {}, {}
+        for t in self.tools:
+            if mode(t) == "mask":
+                self.Mk[t.kind] = t.classes()
+                self.U[t.kind] = np.zeros(self.V, I64)
+                self.U[t.kind][list(t.reserved())] = 1
 
     @staticmethod
     def plan(v0, kinds, configs=None, have=None):
@@ -213,11 +301,11 @@ class Toolset:
         kinds = [k for k in kinds if k not in {e["kind"] for e in have}]
         assert len(set(kinds)) == len(kinds), "a tool kind twice"
         lo = v0 + sum(e["S"] for e in have)
-        V = lo + sum(KINDS[k].size() for k in kinds)
-        out = [KINDS[e["kind"]](e["lo"], V, **_cfg(e)) for e in have]
+        V = lo + sum(_size(k, configs.get(k, {})) for k in kinds)
+        out = [KINDS[e["kind"]](e["lo"], V, **_cfg(e), v0=v0) for e in have]
         for k in kinds:
-            out.append(KINDS[k](lo, V, **configs.get(k, {})))
-            lo += KINDS[k].size()
+            out.append(KINDS[k](lo, V, **configs.get(k, {}), v0=v0))
+            lo += _size(k, configs.get(k, {}))
         return Toolset(v0, out)
 
     def blocks(self):
@@ -248,7 +336,7 @@ class Toolset:
         m = json.loads(p.read_text())
         tools = []
         for e in m["tools"]:
-            t = KINDS[e["kind"]](e["lo"], m["V"], **_cfg(e))
+            t = KINDS[e["kind"]](e["lo"], m["V"], **_cfg(e), v0=m["v0"])
             t.load(step / e["dir"])
             tools.append(t)
         ts = Toolset(m["v0"], tools)
@@ -274,12 +362,22 @@ class Toolset:
             before += int(fire)
         return res
 
-    def bump(self, outs):
-        """The logit change (V,) Q16 at one position from the tools' raw (code, fire)."""
+    def bump(self, outs, masks=None):
+        """The logit change (V,) Q16 at one position from the tools' raw (code, fire), and for masking tools their
+        (deny, active) in `masks` (aligned with self.tools, None for a forcing tool; masks=None: none active)."""
         g = self.arbitrate(outs)
         code = sum(c for c, _ in g)
         fire = sum(f for _, f in g)
-        return B * (self.Rc @ code + self.nb * self.M * (1 - fire))
+        out = B * (self.Rc @ code + self.nb * self.M * (1 - fire))
+        if masks is not None:
+            gate = max(1 - sum(int(f) for _, f in outs), 0)          # any forcing tool's fire turns masks off
+            for t, mk in zip(self.tools, masks):
+                if mk is None or mode(t) != "mask":
+                    continue
+                deny, active = mk
+                out = out + B * self.nb * (gate * int(active) * self.U[t.kind] -
+                                           self.Mk[t.kind] @ (gate * np.asarray(deny, I64)))
+        return out
 
     def forced(self, toks):
         """The composite spec: per position the forced token of the first tool (priority order) that forces one."""
@@ -290,8 +388,22 @@ class Toolset:
             out.append(next((g for g in got if g is not None), None))
         return out
 
-    def logits(self, base, outs):
-        return R.sat(base + self.bump(outs), 32)
+    def logits(self, base, outs, masks=None):
+        return R.sat(base + self.bump(outs, masks), 32)
+
+    def masks_of(self, cols):
+        """Per tool (priority order): a masking tool's (deny, active) from its decoder's latest column, else None.
+        cols: per tool, its net's wires at this position."""
+        return [t.net.mask(c) if mode(t) == "mask" else None for t, c in zip(self.tools, cols)]
+
+    def allowed(self, masks):
+        """The tokens a masking tool leaves (a bool (V,)), None where no masking tool is active."""
+        ok = None
+        for t, mk in zip(self.tools, masks):
+            if mk is not None and mode(t) == "mask" and mk[1]:
+                a = self.Mk[t.kind] @ (1 - np.asarray(mk[0], I64)) > 0
+                ok = a if ok is None else ok & a
+        return ok
 
 
 def copy_tools(src, dst):
