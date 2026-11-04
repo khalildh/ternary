@@ -14,7 +14,7 @@
 #       the round's next state: the integer average of the results R1.. (state dirs: a trainer's RUN/step_NNNNN), file by
 #       file over the names in NAMES (one per line); ROUND is the round's state (trit E's base lambdas). momentum=: the
 #       next state's momentum, the results' mean (the default), zero (the crowd's traffic mode that never sends it:
-#       docs/crowd_training.md "Traffic"), or the first result's. The other options (the "merging" section below):
+#       docs/crowd_training.md "Traffic"), or the first result's. The other options (listed above OUTER below):
 #       from= the results' base when it isn't ROUND, outer= DiLoCo's outer Nesterov step, clip= a cap on each result's
 #       change. It prints the results' norms (their master changes, in the base's row scales) either way.
 #   crowd_llm_tool check NAMES ROUND RESULT STEPS
