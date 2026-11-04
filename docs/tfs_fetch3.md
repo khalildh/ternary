@@ -42,8 +42,9 @@ fires, and v3 fires wherever they do (measured below: no position where v1 or v2
 ending of a body is a marker v2 knows (`<|fetch_done|>`, `<|fetch_fail|>`, `<|fetch_cut|>`), so v2 is silent after
 it; the page break forces `<|fetch_cut|>` for that reason.
 
-v3 has every v2 rule of the protocol, including the later ones: the `Accept-Encoding: identity` request and the
-refusal of compressed responses ([tfs_fetch2.md](tfs_fetch2.md) "Compressed responses are refused"; the same flags and
+v3 has every v2 rule of the protocol, including the later ones: the configurable User-Agent (config `agent`, from
+fetch2's at the merge unless `--fetch-agent` is given), the `Accept-Encoding: identity` request and the refusal of
+compressed responses ([tfs_fetch2.md](tfs_fetch2.md) "Compressed responses are refused"; the same flags and
 heads in fetch3_net.tern).
 
 ## Tokens

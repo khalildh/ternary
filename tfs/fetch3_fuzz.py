@@ -25,7 +25,6 @@ from pathlib import Path
 
 import numpy as np
 
-from . import fetch as F
 from . import fetch2 as F2
 from . import fetch2_fuzz as F2Z
 from . import fetch3 as F3
@@ -36,7 +35,7 @@ WORDS = F2Z.WORDS + ["night", "city", "list"]
 def load(net_dir):
     lo3, lo2, flo, V, page, part = json.loads((Path(net_dir) / "layout.json").read_text())
     words = [x.split(":") for x in open(Path(net_dir) / "words.txt").read().strip().split(",") if x and x != "-"]
-    lay = F3.Layout(lo3, lo2, flo, [(w, int(i)) for w, i in words])
+    lay = F3.Layout(lo3, lo2, flo, [(w, int(i)) for w, i in words], F2.read_agent(net_dir))
     return lay, V, page
 
 

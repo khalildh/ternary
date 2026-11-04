@@ -21,7 +21,8 @@ headers, redirects, framing, text). It parses nothing of HTTP. What it still doe
 - the log (one JSON line per exchange: target, the SHA-256 of the request and of the response bytes, sizes, the
   terminator, cached, error, and a status: ok (ended by the server), cut (a cap), refused (a check said no: the
   allowlist, a non-public address, not a target), timeout (the time cap before any byte), error (the network
-  failed: DNS, a refused or reset connection, TLS)) and the cache: complete (EOF) responses kept in a TFS1 image (tfs/fetch_rt.py PageCache,
+  failed: DNS, a refused or reset connection, TLS)) and the cache:
+  complete (EOF) responses kept in a TFS1 image (tfs/fetch_rt.py PageCache,
   keyed by scheme, target and the request's SHA-256), so a page persists, is deleted exactly and is shared as in v1.
 
     pipe = Pipe(allow, cache="pages.tfs", log="fetch2.jsonl")
@@ -256,13 +257,17 @@ class Pager:
         return rec
 
 
-def enable(model, allow, pipe=None, net_dir=None):
+def enable(model, allow, pipe=None, net_dir=None, agent=None):
     """Give a merged model's fetch2 tool the allowlist `allow` (its net built again) and return the Pager for `pipe`
-    (None: no runtime; with an empty allowlist every call is denied and nothing is sent)."""
+    (None: no runtime; with an empty allowlist every call is denied and nothing is sent). agent: the request's
+    User-Agent (None: the tool's, tfs/fetch2.py AGENT unless the merge set one), baked into the net."""
     t = model.tools.get("fetch2")
     if t is None:
         raise ValueError("the model has no fetch2 tool (tfs.merge --tools fetch2)")
     allow = F.parse_allow(allow)
+    if agent is not None and F2.check_agent(agent) != t.lay.agent:
+        t.lay.agent = agent
+        t.net = None
     if allow != t.allow or t.net is None:
         d = Path(net_dir or tempfile.mkdtemp(prefix="tfs_fetch2_net_"))
         t.allow = allow
@@ -271,12 +276,12 @@ def enable(model, allow, pipe=None, net_dir=None):
     return Pager(model.tools, pipe) if pipe is not None else None
 
 
-def for_chat(model, tok, allow=None, cache=None, log=None, **caps):
+def for_chat(model, tok, allow=None, cache=None, log=None, agent=None, **caps):
     """The chat backend's runtime for a model with fetch2 (tfs/fetch_rt.py for_chat hands over): (Pager or None, the
     allowed origins). Off unless origins are given: the net then denies every call. Never the tests' exceptions."""
     allow = F.parse_allow(allow)
     if not allow:
-        enable(model, [])
+        enable(model, [], agent=agent)
         return None, []
     pipe = Pipe(allow, cache=cache, log=log, v0=model.tools.v0, **caps)
-    return enable(model, allow, pipe), allow
+    return enable(model, allow, pipe, agent=agent), allow

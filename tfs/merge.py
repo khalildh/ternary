@@ -203,6 +203,16 @@ def fetch2_config(src, v0, tools, configs, have):
     return c
 
 
+def agent_of(configs, have):
+    """The fetch nets' User-Agent: --fetch-agent, else fetch2's in tools.json, else the default (None)."""
+    for k in ("fetch3", "fetch2"):
+        a = configs.get(k, {}).get("agent")
+        if a:
+            return a
+    e2 = next((e for e in have if e["kind"] in ("fetch2", "fetch3") and e.get("agent")), None)
+    return e2["agent"] if e2 is not None else None
+
+
 def fetch3_config(src, v0, tools, configs, have):
     """fetch3's config: the blocks it extends (fetch_lo, fetch2_lo: merged before, or in this merge), the dictionary
     and the allowlist (fetch2's unless given), the start points and the page size."""
@@ -232,6 +242,8 @@ def fetch3_config(src, v0, tools, configs, have):
                 c["words"] = F2.words_of(tj, v0)
     if "allow" not in c and e2 is not None:
         c["allow"] = e2.get("allow", [])
+    if "agent" not in c and agent_of(configs, have):
+        c["agent"] = agent_of(configs, have)
     return c
 
 
@@ -282,6 +294,8 @@ def main():
     ap.add_argument("--fetch-starts", default=None, help="fetch v3's start points, comma-separated URLs on the "
                     "allowlist (docs/tfs_fetch3.md): with them its mask part is on (calls may spell only these)")
     ap.add_argument("--fetch-page", type=int, default=None, help="fetch v3: positions per page segment (1024)")
+    ap.add_argument("--fetch-agent", default=None, help="fetch v2 / v3: the request's User-Agent, baked into the nets "
+                    "(default tfs/fetch2.py AGENT, a placeholder: docs/tfs_fetch2.md \"User-Agent\")")
     ap.add_argument("--json-depth", type=int, default=None, help="the JSON mask's nesting limit (default 4)")
     ap.add_argument("--ask-depth", type=int, default=None, help="the self-call tool's depth limit, compiled into its "
                     "net (docs/tfs_ask.md; default 2)")
@@ -300,8 +314,9 @@ def main():
         cc["minus"] = a.calc_minus
     jc = {} if a.json_depth is None else {"depth": a.json_depth}
     merge(a.src, a.out, a.seed, a.force, tools=a.tools.split(","),
-          configs={"calc": cc, "json": jc, "fetch": {"allow": a.fetch_allow}, "fetch2": {"allow": a.fetch_allow},
-                   "fetch3": {"allow": a.fetch_allow, "page": a.fetch_page,
+          configs={"calc": cc, "json": jc, "fetch": {"allow": a.fetch_allow},
+                   "fetch2": {"allow": a.fetch_allow, "agent": a.fetch_agent},
+                   "fetch3": {"allow": a.fetch_allow, "page": a.fetch_page, "agent": a.fetch_agent,
                               "starts": a.fetch_starts.split(",") if a.fetch_starts else None},
                    "ask": {**({} if a.ask_depth is None else {"depth": a.ask_depth}),
                            **({"quote": False} if a.ask_no_quote else {})},

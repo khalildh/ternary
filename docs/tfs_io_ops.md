@@ -247,7 +247,10 @@ In every row:
   ([tfs_fetch2.md](tfs_fetch2.md) "Compressed responses are refused"); measure_live.py checks it on httpbin.org/gzip.
 - **The fixed User-Agent gets refused.** Wikipedia answers `User-Agent: tern` with 429 (its policy wants a descriptive
   agent), so the `/wiki/ternary` → `/wiki/Ternary` redirect was never served. Had it been, its Location has an upper
-  case letter, outside the URL characters, and the net's rule is `<|fetch_fail|>`, not a follow.
+  case letter, outside the URL characters, and the net's rule is `<|fetch_fail|>`, not a follow. **Fixed since**:
+  the User-Agent is configurable and baked into the net (`--fetch-agent`; the default `tern-fetch/0.1
+  (+https://ternary.dev)` is a placeholder: ternary.dev is not owned yet, and Wikipedia wants a working contact), and
+  upper case, `%XX` escapes and fragments are URL characters ([tfs_fetch2.md](tfs_fetch2.md) "User-Agent", "URLs").
 - **Chunked even with `Connection: close`** (Cloudflare, HN, GitHub, httpbin's stream), and **chunk boundaries that
   change between two identical requests** (httpbin's stream): the token streams differ while the text is the same.
 - **Huge heads**: GitHub's 5.7 KB of headers (cookies, CSP) leave 2.5 KB of the 8,192-byte cap for the body.

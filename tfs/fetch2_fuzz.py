@@ -107,8 +107,8 @@ def response(rng, allow, words):
         st = b"HTTP/1.1 %d Moved" % code
         r = rng.random()
         if r < 0.7 and allow:
-            loc = allow[int(rng.integers(len(allow)))] + "/" + rng.choice(["a", "b/c", "oslo", "r?x=1", "", "Wiki/Ternary",
-                                                                           "a%2Fb", "c#Frag", "#", "A%3a"])
+            loc = allow[int(rng.integers(len(allow)))] + "/" + rng.choice(
+                ["a", "b/c", "oslo", "r?x=1", "", "Wiki/Ternary", "a%2Fb", "c#Frag", "#", "A%3a"])
         elif r < 0.75:
             loc = "https://evil.test/x"
         elif r < 0.85:
@@ -257,7 +257,7 @@ def run(net_dir, sessions=20, seed=0, allow=None, n_calls=3, log=print):
     lo, flo, V = (int(x) for x in json.loads((__import__("pathlib").Path(net_dir) / "layout.json").read_text()))
     words = [(w, i) for w, i in (x.split(":") for x in open(f"{net_dir}/words.txt").read().strip().split(",")
                                   if x and x != "-")]
-    lay = F2.Layout(lo, flo, [(w, int(i)) for w, i in words])
+    lay = F2.Layout(lo, flo, [(w, int(i)) for w, i in words], F2.read_agent(net_dir))
     net = F2.Fetch2Net(net_dir, lay, V)
     allow = allow if allow is not None else net.allow
     rng = np.random.default_rng(seed)
@@ -336,7 +336,7 @@ def live(net_dir, sessions=10, seed=0, n_calls=3, log=print):
     from . import fetch2_rt as FR2
     lo, flo, V = (int(x) for x in json.loads((__import__("pathlib").Path(net_dir) / "layout.json").read_text()))
     words = [x.split(":") for x in open(f"{net_dir}/words.txt").read().strip().split(",") if x and x != "-"]
-    lay = F2.Layout(lo, flo, [(w, int(i)) for w, i in words])
+    lay = F2.Layout(lo, flo, [(w, int(i)) for w, i in words], F2.read_agent(net_dir))
     net = F2.Fetch2Net(net_dir, lay, V)
     assert net.allow == LIVE_ALLOW, f"the live fuzz needs a net built for {LIVE_ALLOW}"
     srv = Server()
@@ -556,7 +556,7 @@ def cases(net_dir, log=print):
     """The hand-made responses (CASES) through the spec and the net: (cases, wrong, inexact)."""
     lo, flo, V = (int(x) for x in json.loads((__import__("pathlib").Path(net_dir) / "layout.json").read_text()))
     words = [x.split(":") for x in open(f"{net_dir}/words.txt").read().strip().split(",") if x and x != "-"]
-    lay = F2.Layout(lo, flo, [(w, int(i)) for w, i in words])
+    lay = F2.Layout(lo, flo, [(w, int(i)) for w, i in words], F2.read_agent(net_dir))
     net = F2.Fetch2Net(net_dir, lay, V)
     n_bad = n_inexact = 0
     for name, url, rs, want, text in CASES:

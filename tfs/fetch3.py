@@ -64,8 +64,8 @@ URLB = frozenset(ord(c) for c in F2.URLCH)     # an href's bytes: v2's URL chara
 class Layout(F2.Layout):
     """lo3: v3's first id; lo2: v2's (tfs/fetch2.py Layout), fetch_lo: v1's."""
 
-    def __init__(self, lo3, lo2, fetch_lo, words=()):
-        super().__init__(lo2, fetch_lo, words)
+    def __init__(self, lo3, lo2, fetch_lo, words=(), agent=F2.AGENT):
+        super().__init__(lo2, fetch_lo, words, agent)
         self.lo3 = lo3
         for i, n in enumerate(STATES):
             setattr(self, n.upper(), lo3 + i)
@@ -683,11 +683,12 @@ def export(out_dir, lay, V, allow, part="force", starts=(), page=PAGE):
     (out_dir / "words.txt").write_text(words + "\n")
     r = subprocess.run([sys.executable, "-m", "tern", str(NET), str(lay.lo3), str(lay.lo), str(lay.f.lo), str(V),
                         ",".join(allow) or "-", str(out_dir / "words.txt"), part, ",".join(starts) or "-", str(page),
-                        str(out_dir)], capture_output=True, text=True, cwd=ROOT, timeout=3600)
+                        lay.agent, str(out_dir)], capture_output=True, text=True, cwd=ROOT, timeout=3600)
     if r.returncode != 0:
         raise RuntimeError(r.stderr[-4000:] + r.stdout[-2000:])
     (out_dir / "allow.txt").write_text("".join(o + "\n" for o in allow))
     (out_dir / "starts.txt").write_text("".join(o + "\n" for o in starts))
+    F2.write_meta(out_dir, lay.agent)
     (out_dir / "layout.json").write_text(json.dumps([lay.lo3, lay.lo, lay.f.lo, V, page, part]) + "\n")
     return r.stdout
 
@@ -700,6 +701,7 @@ class Fetch3Net(F2.Fetch2Net):
         self.lay = lay
         p = Path(d) / "allow.txt"
         self.allow = p.read_text().split() if p.exists() else []
+        self.agent = F2.read_agent(d)
         self.win = [self.fnames.index(f"W{o - WIN0}") for o in range(WIN0, WIN1 + 1)]
         self.wt = self.fnames.index("TAPE")
 
@@ -757,7 +759,8 @@ def tape_entries(r):
 
 class Fetch3Tool:
     """tfs/tools.py's entry (the force part). Config: allow, fetch_lo / fetch2_lo (the blocks v3 extends), words (the
-    dictionary, as v2's), page (positions per page segment), starts (the mask part's start points; [] = off)."""
+    dictionary, as v2's), page (positions per page segment), starts (the mask part's start points; [] = off), agent
+    (the request's User-Agent, as v2's)."""
     kind, priority, dirname = "fetch3", 4.5, "fetch3"        # before v2 (5) and v1 (6): it answers all they answer
     part, mode = "force", "force"
     companions = ("fetch3_mask",)
@@ -767,11 +770,12 @@ class Fetch3Tool:
     def size(**_):
         return S
 
-    def __init__(self, lo, V, allow=None, fetch_lo=None, fetch2_lo=None, words=None, page=PAGE, starts=None, **_):
+    def __init__(self, lo, V, allow=None, fetch_lo=None, fetch2_lo=None, words=None, page=PAGE, starts=None,
+                 agent=F2.AGENT, **_):
         if fetch_lo is None or fetch2_lo is None:
             raise ValueError("fetch3 extends fetch and fetch2: merge with --tools fetch,fetch2,fetch3")
         self.lo, self.V = lo, V
-        self.lay = Layout(lo, fetch2_lo, fetch_lo, [tuple(x) for x in (words or [])])
+        self.lay = Layout(lo, fetch2_lo, fetch_lo, [tuple(x) for x in (words or [])], agent or F2.AGENT)
         self.allow = F.parse_allow(allow)
         self.page = int(page)
         self.starts = check_starts(starts, self.allow)
@@ -779,8 +783,11 @@ class Fetch3Tool:
         self.respond = lambda sch, target, req: ([], F2.CFAIL)
 
     def config(self):
-        return {"allow": self.allow, "fetch_lo": self.lay.f.lo, "fetch2_lo": self.lay.lo, "page": self.page,
-                "starts": self.starts, "words": sorted([w, t] for w, t in self.lay.words.items())}
+        c = {"allow": self.allow, "fetch_lo": self.lay.f.lo, "fetch2_lo": self.lay.lo, "page": self.page,
+             "starts": self.starts, "words": sorted([w, t] for w, t in self.lay.words.items())}
+        if self.lay.agent != F2.AGENT:
+            c["agent"] = self.lay.agent
+        return c
 
     def tokens(self):
         return self.lay.tokens()
@@ -792,6 +799,8 @@ class Fetch3Tool:
         return export(d, self.lay, self.V, self.allow, self.part, self.starts, self.page)
 
     def load(self, d):
+        if not F2.current(d, self.lay.agent):
+            d = F2.reexport(self, d)
         self.net = Fetch3Net(d, self.lay, self.V)
         if self.net.allow != self.allow:
             raise ValueError(f"{d}: the net allows {self.net.allow}, tools.json {self.allow}")
@@ -825,6 +834,8 @@ class Fetch3MaskTool(Fetch3Tool):
 
     def load(self, d):
         from .tools import MaskCircuit
+        if not F2.current(d, self.lay.agent):           # an older mask (46 URL-character classes): again
+            d = F2.reexport(self, d)
         self.net = MaskCircuit(d, features(self.lay), self.V)
         st = (Path(d) / "starts.txt")
         got = st.read_text().split() if st.exists() else []

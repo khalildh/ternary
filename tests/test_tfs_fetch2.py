@@ -45,8 +45,8 @@ def test_request_bytes():
     lay = F2.Layout(LO, FLO, WORDS)
     assert F2.connect_line("https://wx.test/a?b=1") == "wx.test:443"
     assert F2.connect_line("http://127.0.0.1:8000") == "127.0.0.1:8000"
-    assert F2.request("http://127.0.0.1:8000") == "GET / HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nUser-Agent: tern\r\n" \
-        "Accept-Encoding: identity\r\nConnection: close\r\n\r\n"
+    assert F2.request("http://127.0.0.1:8000") == "GET / HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nUser-Agent: " \
+        "tern-fetch/0.1 (+https://ternary.dev)\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
     toks, tapes, forced = run_call(lay, "https://wx.test/a/b?q=1", [ok(b"x")])
     sch, target, req = FR2.parse_block(lay, toks[:toks.index(lay.SEND)])
     assert (sch, target) == ("https", "wx.test:443") and req.startswith(b"GET /a/b?q=1 HTTP/1.1\r\nHost: wx.test\r\n")
@@ -96,6 +96,31 @@ def test_encodings():
     lay = F2.Layout(LO, FLO, WORDS)
     toks, _, forced = run_call(lay, "https://wx.test/g", [FZ.encoded(b"Content-Encoding: gzip")])
     assert forced[toks.index(lay.HEND)] == lay.f.FAIL                  # right after the head: no body byte read
+
+
+def test_user_agent(tmp_path):
+    """The User-Agent is baked into the net at export (an agent config, --fetch-agent): the net forces exactly the
+    spec's request with it; CR / LF and non-ASCII are refused; a net exported before (no version.txt) is exported
+    again when a tool loads it."""
+    ua = "my-bot/1.0 (+mailto:ops@example.org)"
+    with pytest.raises(ValueError):
+        F2.check_agent("x\r\nX-Evil: 1")
+    with pytest.raises(ValueError):
+        F2.check_agent("")
+    lay = F2.Layout(LO, FLO, WORDS, ua)
+    d = tmp_path / "net"
+    F2.export(d, lay, V, FZ.LIVE_ALLOW)
+    assert F2.read_agent(d) == ua and F2.current(d, ua) and not F2.current(d, F2.AGENT)
+    n = F2.Fetch2Net(d, lay, V)
+    toks, tapes, forced = run_call(lay, "https://wx.test/a", [ok(b"x")])
+    check(n, toks, tapes, forced)
+    req = FR2.parse_block(lay, toks[:toks.index(lay.SEND)])[2]
+    assert b"\r\nUser-Agent: " + ua.encode() + b"\r\nAccept-Encoding: identity\r\n" in req
+    t = F2.Fetch2Tool(LO, V, allow=FZ.LIVE_ALLOW, fetch_lo=FLO, words=[list(w) for w in WORDS], agent=ua)
+    assert t.config()["agent"] == ua and "agent" not in F2.Fetch2Tool(LO, V, fetch_lo=FLO).config()
+    (d / "version.txt").unlink()                                  # as a step merged before this code
+    t.load(d)
+    assert t.net.agent == ua and not (d / "version.txt").exists()    # a fresh export loaded; the step untouched
 
 
 def test_words_and_entities():

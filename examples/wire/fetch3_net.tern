@@ -15,7 +15,7 @@
 # <|next|>: the net reads the offset back and continues on the same tape (positions mapped through D, the
 # effective send position).
 #
-#     uv run python -m tern examples/wire/fetch3_net.tern LO3 LO2 FETCH_LO V ALLOW WORDS PART STARTS PAGE [OUT_DIR]
+#     uv run python -m tern examples/wire/fetch3_net.tern LO3 LO2 FETCH_LO V ALLOW WORDS PART STARTS PAGE AGENT [OUT_DIR]
 #
 # PART: force (the browser) or mask (navigation masking: with STARTS, a model-written call may only spell a start
 # point and a follow may only name a link of the current page). The spec is tfs/fetch3.py.
@@ -45,7 +45,12 @@ let WORDCH = "abcdefghijklmnopqrstuvwxyz0123456789"
 # sent, the request and the allowlist see the URL up to it)
 let UCH = "abcdefghijklmnopqrstuvwxyz0123456789.-_~/:?=&%ABCDEFGHIJKLMNOPQRSTUVWXYZ#"
 let HTTP1 = " HTTP/1.1\r\nHost: "
-let TAIL = "\r\nUser-Agent: tern\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+# the request's last headers, with the User-Agent the export names (tfs/fetch2.py tail)
+fn tail_of(agent: str) -> str {
+    assert(len(agent) >= 1 & len(agent) <= 120, "fetch_net: a User-Agent of 1..120 characters")
+    for ch in agent { assert(ch >= 32 & ch <= 126, "fetch_net: a User-Agent of printable ASCII") }
+    return "\r\nUser-Agent: " + agent + "\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+}
 let BLOCK = ["p", "br", "hr", "li", "ul", "ol", "dl", "dt", "dd", "tr", "div", "pre", "nav", "table", "title", "form",
     "main", "body", "header", "footer", "section", "article", "aside", "h1", "h2", "h3", "h4", "h5", "h6"]
 # marker kinds (tfs/fetch2.py MK, tfs/fetch3.py MK3)
@@ -254,7 +259,9 @@ fn name_at(x: Ctx, win: list[int], nm: str, j0: int) -> int {
     return andb(x.c, ps, [])
 }
 
-fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word], page: int) -> toolnet.Built {
+fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word], page: int,
+    agent: str) -> toolnet.Built {
+    let TAIL = tail_of(agent)
     let nb = toolnet.bitlen_of(V - 1)
     let offs: list[int] = []
     for k in 1..WMAX { push(offs, -k) }
@@ -1138,6 +1145,7 @@ let words: list[Word] = []
 let part = "force"
 let starts: list[str] = []
 let page = 1024
+let agent = "tern-fetch/0.1 (+https://ternary.dev)"
 if len(argv) > 8 {
     lo30 = unwrap(try_parse_int(argv[0]))
     lo0 = unwrap(try_parse_int(argv[1]))
@@ -1149,23 +1157,24 @@ if len(argv) > 8 {
     if argv[7] != "-" { starts = split(argv[7], ",") }
     page = unwrap(try_parse_int(argv[8]))
 }
+if len(argv) > 9 { agent = argv[9] }
 assert(part == "force" | part == "mask", "fetch3_net: PART is force or mask")
 if part == "force" {
-    let bt = build(lo30, lo0, flo0, vv, allow, words, page)
+    let bt = build(lo30, lo0, flo0, vv, allow, words, page, agent)
     print(toolnet.summary(bt), format("({} allowed origins, {} words, page {})", len(allow), len(words), page))
-    if len(argv) > 9 {
-        toolnet.export(bt, argv[9])
-        print("exported to", argv[9])
+    if len(argv) > 10 {
+        toolnet.export(bt, argv[10])
+        print("exported to", argv[10])
     }
 } else {
     let mo = build_mask(lo30, flo0, vv, starts)
     print(toolnet.summary(mo.bt), format("({} start points)", len(starts)))
-    if len(argv) > 9 {
-        toolnet.export(mo.bt, argv[9])
+    if len(argv) > 10 {
+        toolnet.export(mo.bt, argv[10])
         let mw: list[int] = []
         for w in mo.deny { push(mw, w) }
         push(mw, mo.active)
-        save_ints(argv[9] + "/mask_w.npy", mw)
-        print("exported to", argv[9])
+        save_ints(argv[10] + "/mask_w.npy", mw)
+        print("exported to", argv[10])
     }
 }

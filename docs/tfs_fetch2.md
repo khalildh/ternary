@@ -109,7 +109,7 @@ are in the runtime's log (SHA-256) and in the cache, not in the context.
 ```text
 <|fetch|> https://wx.test/oslo <|fetch_end|>                                   the model (v1's call)
 <|h_tls|> wx.test:443 <|h_req|> GET /oslo HTTP/1.1\r\nHost: wx.test\r\n
-          User-Agent: tern\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n <|h_send|>
+          User-Agent: AGENT\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n <|h_send|>
                                                                                forced: the request
 ·································<|h_hend|>                                   forced: the head, one token a byte
 ···o s l [oslo] ␠ i [is] ␠ r a i n [rainy] ␠ a n [and] ␠ c o l [cold] ␠ .····    forced: the body
@@ -129,7 +129,7 @@ v1's net, read by abs heads):
 
 ```text
 <|h_tcp|> | <|h_tls|>   AUTHORITY [":80" | ":443" when the URL has no port]   <|h_req|>
-GET PATH HTTP/1.1\r\nHost: AUTHORITY\r\nUser-Agent: tern\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n   <|h_send|>
+GET PATH HTTP/1.1\r\nHost: AUTHORITY\r\nUser-Agent: AGENT\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n   <|h_send|>
 ```
 
 PATH is the URL from the first `/` after the host (or `/`), AUTHORITY the host with its port as written. The net finds
@@ -137,8 +137,25 @@ the host's end (the first `/` from slot 8), whether there is a port (a `:` befor
 each request position its segment and offset; slot bytes are read by one more abs head at a computed position. So
 **the allowlist applies to exactly what is sent**: the connect target and the Host header are the checked URL's
 authority, and the path is the rest of the checked URL, byte for byte. The request is one fixed shape: `GET`, HTTP/1.1,
-those four headers: `Accept-Encoding: identity` (no compression, see below) and `Connection: close` (the response ends
-with the connection; no keep-alive).
+those four headers: `User-Agent` (below), `Accept-Encoding: identity` (no compression, see below) and
+`Connection: close` (the response ends with the connection; no keep-alive).
+
+### User-Agent
+
+The agent string is **baked into the net at export**, as the allowlist is: the request's constant bytes are compiled
+in. It is configurable: `tfs.merge --fetch-agent "..."` (stored as the fetch2 / fetch3 config `agent`, so the chat
+rebuilds the nets with it), `fetch2_rt.enable(..., agent=)` / `fetch3_rt.enable(..., agent=)`, the chat's
+`--fetch-agent`, and for a bare net `Layout(..., agent=)` before `export` (the net program's AGENT argument). It must
+be 1..120 printable ASCII characters (no CR / LF: it cannot add a header). The default is
+`tern-fetch/0.1 (+https://ternary.dev)` (`tfs/fetch2.py AGENT`): **a placeholder**. The final string is not decided,
+and `ternary.dev` is not owned by this project yet, so the URL in it is not a working contact. Some sites require
+one: Wikipedia answered the old fixed `User-Agent: tern` with 429 (its User-Agent policy asks for a descriptive agent
+with a contact URL or e-mail), so a deployment that fetches from Wikipedia should pass its own, e.g.
+`--fetch-agent "my-bot/1.0 (+https://example.org/bot; ops@example.org)"`.
+
+Nets exported before this (no `version.txt` in their directory, or another agent) are exported again when a tool
+loads them (into a temporary directory; the step's files are left as they are), so a step merged before keeps
+working with today's request, encodings rule and URL characters.
 
 ## The response, as the net parses it
 

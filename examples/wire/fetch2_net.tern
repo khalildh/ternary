@@ -15,10 +15,11 @@
 #        dictionary as the model's own token on its last character.
 # The spec is tfs/fetch2.py (Spec); tfs/fetch2_rt.py is the runtime (connect, send, page back).
 #
-#     uv run python -m tern examples/wire/fetch2_net.tern LO FETCH_LO V ALLOW WORDS_FILE [OUT_DIR]
+#     uv run python -m tern examples/wire/fetch2_net.tern LO FETCH_LO V ALLOW WORDS_FILE AGENT [OUT_DIR]
 #
 # LO: the first of v2's S = 62 ids; FETCH_LO: v1's block (its call, its character tokens, its final markers);
-# V: the merged vocabulary; ALLOW: comma-separated origins or "-"; WORDS_FILE: "word:id,word:id,..." or "-".
+# V: the merged vocabulary; ALLOW: comma-separated origins or "-"; WORDS_FILE: "word:id,word:id,..." or "-";
+# AGENT: the request's User-Agent (printable ASCII; tfs/fetch2.py AGENT by default).
 #
 # Silence (proved below when the file loads): every case bit is an AND over 0/1 bits with a phase bit among its
 # positive inputs, and every phase bit is 0 where the latest marker is not one of v2's request / response markers
@@ -42,7 +43,12 @@ let WORDCH = "abcdefghijklmnopqrstuvwxyz0123456789"
 # sent, the request and the allowlist see the URL up to it)
 let UCH = "abcdefghijklmnopqrstuvwxyz0123456789.-_~/:?=&%ABCDEFGHIJKLMNOPQRSTUVWXYZ#"
 let HTTP1 = " HTTP/1.1\r\nHost: "
-let TAIL = "\r\nUser-Agent: tern\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+# the request's last headers, with the User-Agent the export names (tfs/fetch2.py tail)
+fn tail_of(agent: str) -> str {
+    assert(len(agent) >= 1 & len(agent) <= 120, "fetch_net: a User-Agent of 1..120 characters")
+    for ch in agent { assert(ch >= 32 & ch <= 126, "fetch_net: a User-Agent of printable ASCII") }
+    return "\r\nUser-Agent: " + agent + "\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+}
 # marker kinds (tfs/fetch2.py MK)
 let K_FETCH = 1
 let K_END = 2
@@ -184,7 +190,8 @@ fn parse_words(s: str) -> list[Word] {
     return out
 }
 
-fn build(lo: int, flo: int, V: int, allow: list[str], words: list[Word]) -> toolnet.Built {
+fn build(lo: int, flo: int, V: int, allow: list[str], words: list[Word], agent: str) -> toolnet.Built {
+    let TAIL = tail_of(agent)
     let nb = toolnet.bitlen_of(V - 1)
     let offs: list[int] = []
     for k in 1..WMAX { push(offs, -k) }
@@ -738,6 +745,7 @@ let flo0 = 512
 let vv = 662
 let allow: list[str] = []
 let words: list[Word] = []
+let agent = "tern-fetch/0.1 (+https://ternary.dev)"
 if len(argv) > 4 {
     lo0 = unwrap(try_parse_int(argv[0]))
     flo0 = unwrap(try_parse_int(argv[1]))
@@ -745,9 +753,10 @@ if len(argv) > 4 {
     if argv[3] != "-" { allow = split(argv[3], ",") }
     if argv[4] != "-" { words = parse_words(read_file(argv[4])) }
 }
-let bt = build(lo0, flo0, vv, allow, words)
+if len(argv) > 5 { agent = argv[5] }
+let bt = build(lo0, flo0, vv, allow, words, agent)
 print(toolnet.summary(bt), format("({} allowed origins, {} words)", len(allow), len(words)))
-if len(argv) > 5 {
-    toolnet.export(bt, argv[5])
-    print("exported to", argv[5])
+if len(argv) > 6 {
+    toolnet.export(bt, argv[6])
+    print("exported to", argv[6])
 }

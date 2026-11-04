@@ -74,7 +74,24 @@ WORDCH = "abcdefghijklmnopqrstuvwxyz0123456789"
 WS = (9, 10, 13, 32)
 REDIRS = (301, 302, 303, 307, 308)
 ENTS = [("&amp;", 38), ("&lt;", 60), ("&gt;", 62), ("&quot;", 34), ("&#39;", 39), ("&apos;", 39), ("&nbsp;", 32)]
-TAIL = "\r\nUser-Agent: tern\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+# The User-Agent the request sends, baked into the net at export (--fetch-agent, a tool config "agent"). A placeholder:
+# the final string is not decided, ternary.dev is not owned yet, and some sites (Wikipedia) want a working contact
+# (docs/tfs_fetch2.md "User-Agent").
+AGENT = "tern-fetch/0.1 (+https://ternary.dev)"
+NET_VERSION = "2"                   # the exported nets' behaviour (version.txt): 2 = encodings, URLs, the agent
+
+
+def check_agent(agent):
+    if not (1 <= len(agent) <= 120 and all(32 <= ord(c) <= 126 for c in agent)):
+        raise ValueError(f"fetch2: a User-Agent is 1..120 printable ASCII characters: {agent!r}")
+    return agent
+
+
+def tail(agent=AGENT):
+    return f"\r\nUser-Agent: {check_agent(agent)}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+
+
+TAIL = tail()
 HTTP1 = " HTTP/1.1\r\nHost: "
 NET = ROOT / "examples/wire/fetch2_net.tern"
 # marker kinds (the net's MK feature)
@@ -85,8 +102,9 @@ MK = {"fetch": 1, "fetch_end": 2, "err": 3, "deny": 4, "done": 5, "fail": 6, "cu
 class Layout:
     """lo: the first v2 id; flay: v1's layout (tfs/fetch.py Layout at fetch_lo)."""
 
-    def __init__(self, lo, fetch_lo, words=()):
+    def __init__(self, lo, fetch_lo, words=(), agent=AGENT):
         self.lo = lo
+        self.agent = check_agent(agent)
         self.f = F.Layout(fetch_lo)
         for i, n in enumerate(MARKS):
             setattr(self, n[2:].upper(), lo + NEXTRA + i)
@@ -189,16 +207,16 @@ def connect_line(url):
     return auth + ("" if hp else (":80" if scheme == "http" else ":443"))
 
 
-def request(url):
+def request(url, agent=AGENT):
     _, auth, path, _ = url_parts(url)
-    return f"GET {path}{HTTP1}{auth}{TAIL}"
+    return f"GET {path}{HTTP1}{auth}{tail(agent)}"
 
 
 def block(lay, url):
     """The forced tokens after the call / redirect: the scheme marker, the connect line, <|h_req|>, the request,
     <|h_send|>."""
     sch = lay.TCP if url.startswith("http://") else lay.TLS
-    return [sch, *lay.text_ids(connect_line(url)), lay.REQ, *lay.text_ids(request(url)), lay.SEND]
+    return [sch, *lay.text_ids(connect_line(url)), lay.REQ, *lay.text_ids(request(url, lay.agent)), lay.SEND]
 
 
 def location(head):
@@ -249,7 +267,8 @@ def encodings(r, nh):
     """The Content-Encoding headers of the head r[0 .. nh] as the net reads them: [(colon index, refused)] for every
     '\\ncontent-encoding:' (name in any case) in the head. Refused unless the value is exactly ' identity' (one space,
     either case) then CR; a value the head ends within ten bytes of the colon is refused too. Any refused one makes
-    the response fail at its head's end (the request asks Accept-Encoding: identity; compressed bytes are never read)."""
+    the response fail at its head's end (the request asks Accept-Encoding: identity; compressed bytes are never
+    read)."""
     head = bytes(r[:nh + 1])
     out = []
     for m in re.finditer(rb"\n" + _ci(CE_NAME.decode()), head):
@@ -557,13 +576,42 @@ def export(out_dir, lay, V, allow):
     words = ",".join(f"{w}:{t}" for w, t in sorted(lay.words.items())) or "-"
     (out_dir / "words.txt").write_text(words + "\n")
     r = subprocess.run([sys.executable, "-m", "tern", str(NET), str(lay.lo), str(lay.f.lo), str(V),
-                        ",".join(allow) or "-", str(out_dir / "words.txt"), str(out_dir)],
+                        ",".join(allow) or "-", str(out_dir / "words.txt"), lay.agent, str(out_dir)],
                        capture_output=True, text=True, cwd=ROOT, timeout=3600)
     if r.returncode != 0:
         raise RuntimeError(r.stderr[-4000:] + r.stdout[-2000:])
     (out_dir / "allow.txt").write_text("".join(o + "\n" for o in allow))
+    write_meta(out_dir, lay.agent)
     (out_dir / "layout.json").write_text(json.dumps([lay.lo, lay.f.lo, V]) + "\n")
     return r.stdout
+
+
+def write_meta(d, agent):
+    (Path(d) / "agent.txt").write_text(agent + "\n")
+    (Path(d) / "version.txt").write_text(NET_VERSION + "\n")
+
+
+def read_agent(d):
+    """The User-Agent an exported net sends ("tern" for a net exported before it was configurable)."""
+    p = Path(d) / "agent.txt"
+    return p.read_text().rstrip("\n") if p.exists() else "tern"
+
+
+def current(d, agent):
+    """Is the exported net in d this code's (NET_VERSION) with this agent? An older one is exported again at load."""
+    p = Path(d) / "version.txt"
+    return p.exists() and p.read_text().strip() == NET_VERSION and read_agent(d) == agent
+
+
+def reexport(tool, d, log=None):
+    """An exported net older than this code (a step merged before): export it again, into a temporary directory (the
+    step is left as it is). Returns that directory."""
+    import tempfile
+    nd = Path(tempfile.mkdtemp(prefix=f"tfs_{tool.kind}_net_"))
+    print(f"{tool.kind}: {d} is a net older than this code (version {NET_VERSION}, User-Agent {tool.lay.agent!r}); "
+          f"exported again into {nd}", file=log or sys.stderr)
+    tool.export(nd)
+    return nd
 
 
 class Fetch2Net(CI.Circuit):
@@ -576,6 +624,7 @@ class Fetch2Net(CI.Circuit):
         self.lay = lay
         p = Path(d) / "allow.txt"
         self.allow = p.read_text().split() if p.exists() else []
+        self.agent = read_agent(d)
         self.win = [self.fnames.index(f"W{o - WIN[0]}") for o in range(WIN[0], WIN[1] + 1)]
         self.wt = self.fnames.index("TAPE")
 
@@ -628,7 +677,8 @@ class Fetch2Tool:
     """tfs/tools.py's entry. Config: allow (the origins compiled into the net), fetch_lo (v1's block, whose call and
     final markers v2 uses), words ([[word, id]]: the dictionary of base-vocabulary words the net writes as tokens),
     url_upper (the model may write upper case and '#' in a call: those 27 TEXT tokens are not reserved; set by merges
-    since URLs took upper case, absent (False) in older steps, whose models never learned them)."""
+    since URLs took upper case, absent (False) in older steps, whose models never learned them), agent (the request's
+    User-Agent, baked into the net; AGENT when absent)."""
     kind, priority, dirname = "fetch2", 5, "fetch2"          # before v1 (6): v2 answers <|fetch_end|>
     S = S
 
@@ -636,12 +686,12 @@ class Fetch2Tool:
     def size(**_):
         return S
 
-    def __init__(self, lo, V, allow=None, fetch_lo=None, words=None, url_upper=False, **_):
+    def __init__(self, lo, V, allow=None, fetch_lo=None, words=None, url_upper=False, agent=AGENT, **_):
         if fetch_lo is None:
             raise ValueError("fetch2 extends the fetch tool: merge with --tools fetch,fetch2 (fetch_lo)")
         self.lo, self.V = lo, V
         self.url_upper = bool(url_upper)
-        self.lay = Layout(lo, fetch_lo, [tuple(x) for x in (words or [])])
+        self.lay = Layout(lo, fetch_lo, [tuple(x) for x in (words or [])], agent or AGENT)
         self.allow = F.parse_allow(allow)
         self.net = None
         self.respond = lambda sch, target, req: ([], CFAIL)       # the spec's runtime: set by the runtime / tests
@@ -650,6 +700,8 @@ class Fetch2Tool:
         c = {"allow": self.allow, "fetch_lo": self.lay.f.lo, "words": sorted([w, t] for w, t in self.lay.words.items())}
         if self.url_upper:
             c["url_upper"] = True
+        if self.lay.agent != AGENT:
+            c["agent"] = self.lay.agent
         return c
 
     def tokens(self):
@@ -665,6 +717,8 @@ class Fetch2Tool:
         return export(d, self.lay, self.V, self.allow)
 
     def load(self, d):
+        if not current(d, self.lay.agent):
+            d = reexport(self, d)
         self.net = Fetch2Net(d, self.lay, self.V)
         if self.net.allow != self.allow:
             raise ValueError(f"{d}: the net allows {self.net.allow}, tools.json {self.allow}")

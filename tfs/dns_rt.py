@@ -211,7 +211,7 @@ class Pager:
         return self.inner.after(fdec, outs)
 
 
-def enable(model, allow, udp, pipe=None, starts=None, net_dir=None, dns=True):
+def enable(model, allow, udp, pipe=None, starts=None, net_dir=None, dns=True, agent=None):
     """A merged model with the dns tool: the DNS net rebuilt for `allow` (or for none, dns=False: it never fires and
     the fetch runtime resolves, as without the tool), the fetch nets via fetch3_rt / fetch2_rt, and the Pager (pipe:
     a DnsPipe, or any fetch v2 Pipe with dns=False; None: no fetch runtime)."""
@@ -227,9 +227,9 @@ def enable(model, allow, udp, pipe=None, starts=None, net_dir=None, dns=True):
         t.load(base / "dns")
     if model.tools.get("fetch3") is not None:
         from . import fetch3_rt
-        inner = fetch3_rt.enable(model, allow, pipe, starts, net_dir=base)
+        inner = fetch3_rt.enable(model, allow, pipe, starts, net_dir=base, agent=agent)
     else:
-        inner = FR2.enable(model, allow, pipe, net_dir=base / "fetch2")
+        inner = FR2.enable(model, allow, pipe, net_dir=base / "fetch2", agent=agent)
     if not dns:
         return inner
     return Pager(model.tools, udp, inner)
@@ -247,7 +247,7 @@ def system_resolver():
     return None
 
 
-def for_chat(model, tok, allow=None, cache=None, log=None, starts=None, resolver=None, **caps):
+def for_chat(model, tok, allow=None, cache=None, log=None, starts=None, resolver=None, agent=None, **caps):
     """The chat backend's runtime for a model with the dns tool (tfs/fetch_rt.py for_chat hands over): DNS in the net
     when a resolver is configured (resolver=, or TFS_DNS_RESOLVER=HOST[:PORT]; 'system': /etc/resolv.conf), else the
     DNS net is off and the fetch runtime resolves. Never the tests' loopback mapping."""
@@ -259,11 +259,11 @@ def for_chat(model, tok, allow=None, cache=None, log=None, starts=None, resolver
         h, _, p = res.rpartition(":") if res.count(":") == 1 else (res, "", "53")
         res = (h or res, int(p or 53))
     if not allow:
-        enable(model, [], None, None, dns=False)
+        enable(model, [], None, None, dns=False, agent=agent)
         return None, []
     if not res:
         pipe = FR2.Pipe(allow, cache=cache, log=log, v0=model.tools.v0, **caps)
-        return enable(model, allow, None, pipe, starts, dns=False), allow
+        return enable(model, allow, None, pipe, starts, dns=False, agent=agent), allow
     udp = DnsUdp(res, allow=allow, log=(str(log) + ".dns") if log else None)
     pipe = DnsPipe(allow, cache=cache, log=log, v0=model.tools.v0, **caps)
-    return enable(model, allow, udp, pipe, starts), allow
+    return enable(model, allow, udp, pipe, starts, agent=agent), allow
