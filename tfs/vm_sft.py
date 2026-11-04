@@ -48,6 +48,15 @@ def problem(rng, limits=LIMITS):
     return k, (int(rng.integers(1 if k != "fib" else 0, limits[k] + 1)),)
 
 
+UNSEEN = {"sum": (13, 60), "fib": (11, 25)}      # inputs past the training range (results up to 1830, 75025)
+
+
+def unseen(rng):
+    """A question whose input is outside the SFT data's range (sum, fib): a direct answer cannot be memorized."""
+    k = ["sum", "fib"][int(rng.integers(2))]
+    return k, (int(rng.integers(UNSEEN[k][0], UNSEEN[k][1] + 1)),)
+
+
 def answer(k, args):
     return {"sum": lambda n: n * (n + 1) // 2, "fact": math.factorial, "fib": lambda n: _fib(n),
             "gcd": math.gcd}[k](*args)
@@ -188,9 +197,10 @@ def judge(lay, k, args, got, rng):
     return "same function"
 
 
-def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None, direct=False):
+def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None, direct=False, held_out=False):
     """Greedy replies to held-out questions. direct: the model was trained to answer with no program (the baseline):
-    the reply is scored against the direct reply."""
+    the reply is scored against the direct reply. held_out: every question is `unseen` (inputs past the training
+    range)."""
     from .model import ToolModel
     step = Path(step)
     tj = tok_path or next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
@@ -226,8 +236,8 @@ def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None, direct=Fals
 
         nxt = feed(0)
         for _ in range(int(rng.integers(1, 3))):
-            if rng.random() < 0.85:
-                k, args = problem(rng)
+            if held_out or rng.random() < 0.85:
+                k, args = unseen(rng) if held_out else problem(rng)
                 u, want, _ = turn(lay, enc, tm, k, args, direct)
             else:
                 q, ans = sft.CHAT[int(rng.integers(len(sft.CHAT)))]
@@ -261,7 +271,7 @@ def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None, direct=Fals
                     g = got[:got.index(lay.GO) + 1] if lay.GO in got else got
                     fails.append({"task": k, "args": list(args), "program": cls, "answer_ok": bool(ok),
                                   "want": lay.show(want[:want.index(lay.GO) + 1] if lay.GO in want else want),
-                                  "got": lay.show(g), "restated": tok.decode(list(restated(enc, got) or []))})
+                                  "got": lay.show(g), "restated": lay.show(list(restated(enc, got) or []))})
                 tot["answer"] += ok
                 by_task[k][0] += ok
                 by_task[k][1] += 1
@@ -302,13 +312,15 @@ def main():
     a2.add_argument("--n", type=int, default=100)
     a2.add_argument("--no-tools", action="store_true")
     a2.add_argument("--direct", action="store_true", help="score a model trained on --direct data")
+    a2.add_argument("--unseen", action="store_true", help="questions with inputs past the training range")
     a2.add_argument("--tokenizer", default=None, help="the data's tokenizer.json (the task words named)")
     a2.add_argument("--out", default=None)
     a = ap.parse_args()
     if a.cmd == "data":
         print(json.dumps(build(a.tokenizer, a.out, a.sessions, a.valid, direct=a.direct)))
     else:
-        r = evaluate(a.step, a.n, not a.no_tools, tok_path=a.tokenizer, direct=a.direct)
+        r = evaluate(a.step, a.n, not a.no_tools, tok_path=a.tokenizer, direct=a.direct,
+                     held_out=a.unseen)
         print(json.dumps(r, indent=1))
         if a.out:
             Path(a.out).write_text(json.dumps(r, indent=1))
