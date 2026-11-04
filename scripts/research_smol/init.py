@@ -159,6 +159,7 @@ def main():
                                                     "rot_gptq", "gptq_ffn2", "rot_gptq_ffn2"])
     ap.add_argument("--save", default="")
     ap.add_argument("--no-tasks", action="store_true")
+    ap.add_argument("--wonly", action="store_true", help="matrices only: E int8, float activations, no q/k/v levels")
     ap.add_argument("--out", default=str(OUT / "stage1b.jsonl"))
     a = ap.parse_args()
     smol.setup_memory(8.0, 1.0)
@@ -179,10 +180,13 @@ def main():
         G = build(m, Wm, cfg, Hs[rot])
         mx.eval(G)
         qc = smol.QCfg(w_attn="given", w_ffn="given", emb="given", act8=True, kvq=4, rot=rot, name=m)
+        if a.wonly:
+            G["model.embed_tokens.weight"] = Wm["model.embed_tokens.weight"]
+            qc = smol.QCfg(w_attn="given", w_ffn="given", emb="int8", rot=rot, name=m + "_wonly")
         Q = smol.quantize_weights(G, qc, cfg)
         r = smol.eval_bpb(Q, qc, cfg, ev)
         r.pop("per_window_bpb")
-        rec = {"method": m, "rot": rot, "bpb": r["bpb"], "bpb64": smol.eval_bpb(Q, qc, cfg, ev[:64])["bpb"]}
+        rec = {"method": m + ("_wonly" if a.wonly else ""), "rot": rot, "bpb": r["bpb"], "bpb64": smol.eval_bpb(Q, qc, cfg, ev[:64])["bpb"]}
         if not a.no_tasks:
             rec["tasks"] = smol.eval_tasks(Q, qc, cfg)
         rec["secs"] = time.time() - t0

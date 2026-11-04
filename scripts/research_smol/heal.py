@@ -69,7 +69,12 @@ def main():
     qc = smol.replace(smol.VARIANTS[a.variant], rot=a.rot)
     cdt = mx.bfloat16 if a.dtype == "bfloat16" else mx.float32
     W0 = smol.load_weights()
-    Wi = W0 if not a.init else {k: v.astype(mx.float32) for k, v in mx.load(a.init).items()}
+    if a.init == "rotfloat":     # SmolLM2's float weights in the rotated basis (the same function)
+        Wi = smol.rotate_weights(W0, cfg)
+    elif a.init:
+        Wi = {k: v.astype(mx.float32) for k, v in mx.load(a.init).items()}
+    else:
+        Wi = W0
     params = {k.replace(".", "/"): v for k, v in Wi.items()}  # flat names (mlx trees split on ".")
     teacher = None
     if a.kl > 0:
