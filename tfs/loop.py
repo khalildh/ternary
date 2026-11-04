@@ -68,8 +68,8 @@ DEFAULT_CONFIG = {
         "rounds": 2,                  # sleeps in all, kept or not
     },
     "sleep": {
-        "mode": "cache", "stale": 0.5, "sessions": 3000, "hot": 4, "min_reads": 1, "miss_weight": 3.0, "after_periods": 2,
-        "min_misses": 1, "user_share": 0.5,
+        "mode": "cache", "stale": 0.5, "sessions": 3000, "hot": 4, "min_reads": 1, "miss_weight": 3.0,
+        "after_periods": 2, "min_misses": 1, "user_share": 0.5,
         "replay": {"build/tfs_ask/sft_data": 0.3, "build/tfs_ask/fs_data": 0.2},
     },
     "reflect": {"world_questions": 3},
@@ -166,7 +166,7 @@ class Gate:
         return out
 
     def run(self, *args):
-        r = subprocess.run([*self.cmd, *map(str, args)], capture_output=True, text=True, cwd=ROOT)
+        r = subprocess.run([*self.cmd, *map(str, args)], capture_output=True, text=True, cwd=ROOT, check=False)
         return r.returncode, (r.stdout.strip() + ("\n" + r.stderr.strip() if r.returncode and r.stderr.strip() else ""))
 
     def pin(self, files):
@@ -210,7 +210,7 @@ class Job:
         self.loop, self.name, self.cmd, self.log, self.wall = loop, name, [str(c) for c in cmd], Path(log), wall
         self.env = {**os.environ, "TERN_DEVICE": "cpu", "TERN_THREADS": str(threads), "OMP_NUM_THREADS": "1",
                     "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "PYTHONPATH": str(ROOT)}
-        self.p, self.paused, self.ran, self.paused_s = None, False, 0.0, 0.0
+        self.p, self.paused, self.ran, self.paused_s, self.pauses = None, False, 0.0, 0.0, 0
         self.lock = threading.Lock()
 
     def pause(self):
@@ -218,6 +218,7 @@ class Job:
             if self.p is not None and self.p.poll() is None and not self.paused:
                 os.killpg(self.p.pid, signal.SIGSTOP)
                 self.paused = True
+                self.pauses += 1
 
     def resume(self):
         with self.lock:
@@ -258,7 +259,7 @@ class Job:
                     os.killpg(self.p.pid, signal.SIGKILL)
         if self.p.returncode != 0:
             raise Stop(f"{self.name} failed (exit {self.p.returncode}): {self.log.read_text()[-2000:]}")
-        return {"seconds": round(self.ran, 1), "paused_seconds": round(self.paused_s, 1)}
+        return {"seconds": round(self.ran, 1), "paused_seconds": round(self.paused_s, 1), "pauses": self.pauses}
 
 
 # ---------------------------------------------------------------- the chat side
@@ -581,7 +582,8 @@ class Loop:
         args = ["build-data", "--step", kept, "--image", snap, "--targets", rd / "targets.json", "--weights",
                 rd / "weights.json", "--out", data, "--sessions", s["sessions"], "--seed", seed, "--mode", mode,
                 "--stale", stale]
-        Job(self, "data", [sys.executable, "-m", "tfs.loop", *args], rd / "data.log", b["sleep_wall_seconds"]).run()
+        entry["data_job"] = Job(self, "data", [sys.executable, "-m", "tfs.loop", *args], rd / "data.log",
+                                b["sleep_wall_seconds"]).run()
         entry["data"] = {"train_sha256": sha_file(data / "train.bin"), "mask_sha256": sha_file(data / "train.mask.bin"),
                          **json.loads((data / "meta.json").read_text())}
         entry["data_args"] = [str(x) for x in args]
@@ -594,7 +596,7 @@ class Loop:
         job = Job(self, "train", [exe, *targs], rd / "train.log", b["sleep_wall_seconds"], b["sleep_threads"])
         entry["trainer"] = {"args": [str(x) for x in targs], "threads": b["sleep_threads"],
                             "exe_sha256": sha_file(exe), **job.run()}
-        last = sorted(p for p in (rd / "run").glob("step_*") if p.is_dir())[-1]
+        last = max(p for p in (rd / "run").glob("step_*") if p.is_dir())
         from .tools import copy_tools
         copy_tools(kept, last)
         shutil.copyfile(self.tokenizer(), rd / "run" / "tokenizer.json")
@@ -707,7 +709,7 @@ class Reflector:
         return False
 
     def conv(self, mode):
-        c = J.Conv(self.m, self.tok, self.snap, mode, files=self.files)
+        c = J.Conv(self.m, self.tok, self.snap, mode, files=self.files, stop=self.stop)
         self.used += c.steps
         return c
 
@@ -848,7 +850,6 @@ class Reflector:
     def world_question(self, q):
         """A multi-hop question over the self-call tool's world, answered through <|ask|> (the runtime, a budget per
         question), checked against the world's facts."""
-        from tern import intref as R  # noqa: F401
         from . import ask_rt as AR
         from . import ask_sft as AS
         chain, x = tuple(q["chain"]), q["x"]
@@ -1020,7 +1021,7 @@ def replay(d, rnd, train=False):
     i = args.index("--out")
     args[i + 1] = str(out / "data")
     r = subprocess.run([sys.executable, "-m", "tfs.loop", *args], capture_output=True, text=True, cwd=ROOT,
-                       env={**os.environ, "PYTHONPATH": str(ROOT)})
+                       env={**os.environ, "PYTHONPATH": str(ROOT)}, check=False)
     if r.returncode != 0:
         raise SystemExit(r.stderr[-2000:])
     rep = {"round": rnd, "train_sha256": sha_file(out / "data" / "train.bin") == e["data"]["train_sha256"],
@@ -1033,10 +1034,10 @@ def replay(d, rnd, train=False):
         targs = [t.replace(rd, str(out / "data")) for t in targs]
         env = {**os.environ, "TERN_DEVICE": "cpu", "TERN_THREADS": str(e["trainer"]["threads"])}
         r = subprocess.run(["nice", "-n", "10", str(BUILD / "bin" / "hybrid_int_train"), *targs], capture_output=True,
-                           text=True, cwd=ROOT, env=env)
+                           text=True, cwd=ROOT, env=env, check=False)
         if r.returncode != 0:
             raise SystemExit(r.stderr[-2000:])
-        last = sorted(p for p in (out / "run").glob("step_*") if p.is_dir())[-1]
+        last = max(p for p in (out / "run").glob("step_*") if p.is_dir())
         rep["weights_sha256"] = sha_weights(last) == e.get("candidate_weights_sha256")
     return rep
 
@@ -1074,7 +1075,11 @@ def main():
     elif a.cmd == "run":
         if not a.enable:
             raise SystemExit("the loop is off by default: pass --enable to run it (docs/tfs_loop.md)")
-        Loop(a.dir).run(port=a.port, host=a.host)
+        try:
+            lp = Loop(a.dir)
+        except Stop as e:
+            raise SystemExit(f"the loop refuses to start: {e}") from None
+        lp.run(port=a.port, host=a.host)
     elif a.cmd == "status":
         st = Path(a.dir) / "state" / "state.json"
         print(st.read_text() if st.exists() else "{}")

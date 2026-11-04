@@ -34,7 +34,6 @@ import numpy as np
 from ternary.paths import BUILD, ROOT
 
 from . import disk as DK
-from . import ref
 from . import sft
 from .model import FSModel
 
@@ -82,7 +81,7 @@ class Conv:
     """One conversation of a merged model on a user's image, greedy: mode fs (the net and the image) or nofs (the
     net's logits off, the stubs in the context). steps: decoder steps taken (the compute)."""
 
-    def __init__(self, m, tok, image, mode="fs", tmax=1024, files=None):
+    def __init__(self, m, tok, image, mode="fs", tmax=1024, files=None, stop=None):
         self.m, self.tok, self.mode = m, tok, mode
         self.lay = m.lay
         files = DK.load(image)[1] if files is None else files
@@ -91,6 +90,8 @@ class Conv:
         self.ids, self.steps = [], 0
         self.lg = self.step(0)
         for t in DK.mount_prefix(self.lay, [p for p, _ in files]):
+            if stop is not None:
+                stop()
             self.lg = self.step(t)
 
     def step(self, t):
@@ -188,7 +189,7 @@ def trainer_loss(exe, step, data, tokens):
     data = Path(data)
     env = {**os.environ, "TERN_DEVICE": "cpu", "TERN_THREADS": "1"}
     r = subprocess.run(["nice", "-n", "10", str(exe), "eval", str(step), f"data={data}", f"valid={data / 'valid.bin'}",
-                        f"eval_tokens={tokens}"], capture_output=True, text=True, cwd=ROOT, env=env)
+                        f"eval_tokens={tokens}"], capture_output=True, text=True, cwd=ROOT, env=env, check=False)
     if r.returncode != 0:
         raise RuntimeError(f"trainer eval failed: {r.stderr[-2000:]}")
     line = next(s for s in r.stdout.splitlines() if s.startswith("eval ") and str(data / "valid.bin") in s)

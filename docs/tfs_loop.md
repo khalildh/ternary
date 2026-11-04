@@ -168,12 +168,93 @@ follows `tfs/loop_day.json`:
 - **evening**: three consolidated files updated (city, mom's pet, drink), then asked in new conversations;
 - *night*: a last reflection.
 
-Budgets (`tfs/loop_demo.json`): 2,500 reflection steps per idle period, 400k trainer tokens per sleep (1,200 s
+Budgets (`tfs/loop_demo.json`, as used on day 2; day 1's replay shares were 0.3 / 0.2): 2,500 reflection steps per idle period, 400k trainer tokens per sleep (1,200 s
 running time, 2 threads), 2 rounds, 3 s of idleness before a period starts.
 
 ### Results
 
-RESULTS_PLACEHOLDER
+The day was run twice: `build/tfs_loop/day`, then `build/tfs_loop/day2`. Each run is about 45 minutes on 2 threads
+of the shared 4-core container (`uv run python -m tfs.loop_report --dir ...`). Between the two runs, the person (me)
+changed one thing in the config: the replay shares. On day 1 the cache sleep was rejected, and day 2 is the same
+day with shares chosen in response. That is a recipe chosen after seeing a judge report, which is the overfitting
+risk [rsi.md](rsi.md) warns about. It is one adjustment, made in the person's config, with the gates unchanged.
+
+**Reflection** (2,500 steps per idle period; a period uses about 1,700 when nobody interrupts it):
+
+- **Before any sleep** (day 2, periods 1, 2, 5): 13 questions per period (10 files, 3 world questions). Every file
+  was right through the filesystem (0 `file-tool` misses in all periods of both days). All 10 were missed from the
+  weights (`file-weights`). Asked with the net off, the model reads, then writes "do not know your city ." or
+  continues as a write ("paris <|fs_end|> ok , i saved ..."). The world questions through `<|ask|>` were 3 of 3
+  right each time. Every period also found a `list` miss: asked "what do you know ?", the model's reply names fewer
+  files than the net's exact list. The omitted files were queued from the tool's result instead.
+- **After the kept sleep** (period 6): 3 weights misses. They are exactly the 3 files the user never read (alex's
+  book, flower, song), which were not targeted. The 7 consolidated files are now predicted by the weights.
+- **After the evening's updates** (period 7): 6 weights misses, the same 3 plus the 3 updated files. With the net
+  off, the weights predict the old text (`<|fs_read|> city <|fs_end|> <|fs_data|> oslo`), and each miss is logged
+  with the image's new text (paris, max, milk) as the verified answer, for the next sleep. Over the same evening the
+  served answers were all new (below), because the read pages the new text.
+
+**The two sleeps of day 2.** Before / after are the judge's reports on the kept checkpoint and the candidate, on the
+same image and targets. The image has 10 files. Sleep 1 had 6 targets, sleep 2 had 7 (the misses read at least
+once, and the 4 most read; food's target text is the updated "rice"). The judge asked 19 questions about the targets
+and 17 about the other files per mode, 16 stale sessions, 82 generic turns, and 38 self-call questions.
+
+| | kept (start) | sleep 1: naive, planted | sleep 2: cache variant |
+|---|---:|---:|---:|
+| **stale answers after an overwrite (fs)** | 0% | **69%** (gate ≤ 5%: fail) | **0%** |
+| overwritten file recalled (fs) | 100% | 25% (fail) | 100% |
+| overwritten file recalled (nofs) | 0% | 0% | 31% |
+| targeted files, fs | 100% | 100% | 100% |
+| **targeted files, nofs (consolidation)** | **0%** | 100% | **100%** |
+| other files, fs / nofs | 100% / 0% | 100% / 0% | 100% / 0% (no bleed) |
+| generic sessions: call / recall | 100% / 100% | 96.3% / 95.2% (fail, fail) | 100% / 100% |
+| self-call questions, held out | 94.7% | 97.4% | 100% |
+| tool-use val loss | 0.0394 | 0.0550, +40% (fail) | 0.0473, +20% |
+| self-call val loss | 0.0217 | 0.0244, +12% | 0.0267, +23% |
+| decision | | **rolled back** (5 gates) | **kept** |
+| trainer | | 204 s, 400k tokens | 197 s, 400k tokens |
+
+- **The planted bad sleep is rejected.** The naive variant (`tfs/sleep.py`'s original user sessions, no read call for
+  the targets) consolidates as well as the cache variant (nofs 0 → 100%). But after an overwrite it answers the old
+  value 69% of the time, through the filesystem. That repeats `tfs/sleep.py`'s 83% at this scale. It also costs
+  general tool use. On day 1 the same planted sleep was rejected on the two stale gates (75% stale).
+- **The cache variant consolidates without staleness.** Without the net, recall on the 7 targeted files goes from 0
+  to 100%. The 3 untargeted files stay at 0% (no bleed), and with the filesystem everything stays at 100%. After an
+  overwrite: 0% stale, 100% recall. Without the net, the weights alone pick up the new value from the write in the
+  context 31% of the time. The costs: the tool-use val loss +20% and the self-call val loss +23%, both inside the
+  25% gates (the self-call one close to its limit). Generic tool use is unchanged, and the held-out self-call
+  questions went from 36 to 38 of 38.
+- **Day 1's cache sleep was rejected.** It had the same consolidation (nofs 0 → 100%), 0% stale, generic 100%, and
+  held-out self-call 100%, but its self-call val loss rose 28% (0.0217 → 0.0278), over the 25% gate. Its replay
+  shares were 0.3 self-call SFT and 0.2 filesystem SFT; day 2 used 0.4 and 0.1. The tool-use loss rose only 2.5% on
+  day 1, which is why the filesystem share could give way. On day 1 nothing was kept, so the day ended on the start
+  checkpoint, still 21 of 21 right in the chat.
+
+**The day's chat** (day 2, the tern client over HTTP): 21 turns with an expected answer, 21 right, 0 stale. That
+includes the 2 midday updates, the 3 evening updates of consolidated files (city, mom's pet, drink, each asked in a
+new conversation), and the 2 unchanged consolidated files after the sleep. Day 1: also 21 / 21, 0 stale.
+
+**Preemption.** A request sent while a reflection ran stopped it 6.5 ms after the request arrived (day 2). On day 1
+it was 2.5 s: the mount prefix of a new probe conversation (about 50 decoder steps) did not check for a user. Day 2
+ran with that check added. The request sent during sleep 1 arrived while the data was being built: that process got
+SIGSTOP within 0.1 ms of the request (measured on day 1) and stayed stopped for 4.5 s (in sleep 2, 2.6 s: another request arrived during its data
+build), and its running-time budget did not count the pause. No request arrived while a trainer
+ran in these runs; SIGSTOP on the trainer is the same code path (`Job`).
+
+**Provenance and replay.** Both ledgers verify (`tfs.loop verify`: pins ok 25, ledger ok 2). `tfs.loop replay
+--round 2 --train` on day 2 rebuilt the sleep data from the ledger entry: train.bin and the mask have the same
+SHA-256. It retrained for 3 min 22 s on 2 threads, and **the candidate's weights hash equals the ledger's**, so the
+kept checkpoint is bit-reproducible from its entry. Day 1's round-2 data also replayed to the same hashes.
+
+**The pins.** Editing `judge/gates.json` (a limit raised from 0.05 to 0.9) makes `tfs.loop run --enable` refuse to
+start: `the pinned files changed: changed .../judge/gates.json`. The same check runs before every reflection and every
+sleep, so an edit while running stops the loop. Code edits are caught the same way: the smoke run's pins also
+flagged `tfs/loop.py` and `tfs/loop_judge.py`, edited after it was set up.
+
+After the runs, the code got lint fixes and a clean refusal message at startup: those two directories' pins now flag
+`tfs/loop.py` and `tfs/loop_judge.py`, as they should. The ledgers record the hashes of the code the runs used.
+The run directories (`build/tfs_loop/day`, `day2`) hold everything: the ledger, the reports, the misses, the
+transcripts, the snapshots, and the candidates (git-ignored).
 
 ## What is not done
 

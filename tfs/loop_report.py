@@ -57,7 +57,7 @@ def summarize(d, day=None):
         a = json.loads(Path(e["judge"]["after"]).read_text())
         out["rounds"].append({"round": e["round"], "mode": e["mode"], "planted": e["planted"], "kept": e["kept"],
                               "targets": len(e["verified_examples"]), "train_s": e["trainer"]["seconds"],
-                              "paused_s": e["trainer"]["paused_seconds"],
+                              "paused_s": e["trainer"]["paused_seconds"], "data_job": e.get("data_job"),
                               "failed": [g["name"] for g in e["gate"]["gates"] if not g["pass"]],
                               "metrics": {k: (get(b, k), get(a, k)) for k, _ in ROWS}})
     if day and Path(day).exists():
@@ -95,7 +95,7 @@ def main():
             continue
         print(f"round {r['round']} ({r['mode']}{', planted' if r['planted'] else ''}): "
               f"{'KEPT' if r['kept'] else 'ROLLED BACK'}; {r['targets']} targets; train {r['train_s']} s "
-              f"(+{r['paused_s']} s paused); failed: {r['failed']}")
+              f"(+{r['paused_s']} s paused); data job {r['data_job']}; failed: {r['failed']}")
         for k, name in ROWS:
             b, a_ = r["metrics"][k]
             print(f"    {name:40s} {fmt(b):>8s} -> {fmt(a_):>8s}")

@@ -3,7 +3,8 @@
  "budgets": {"reflect_tokens": 2500, "reflect_ask_calls": 8, "reflect_ask_tokens": 256, "sleep_tokens": 400000,
              "sleep_wall_seconds": 1200, "sleep_threads": 2, "judge_wall_seconds": 1500, "rounds": 2},
  "sleep": {"mode": "cache", "stale": 0.5, "sessions": 3000, "hot": 4, "min_reads": 1, "miss_weight": 3.0,
-           "after_periods": 2, "min_misses": 1, "user_share": 0.5},
+           "after_periods": 2, "min_misses": 1, "user_share": 0.5,
+           "replay": {"build/tfs_ask/sft_data": 0.4, "build/tfs_ask/fs_data": 0.1}},
  "reflect": {"world_questions": 3},
  "plant": {"1": "naive"}
 }

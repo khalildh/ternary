@@ -21,7 +21,7 @@ GATE = [sys.executable, "-m", "tern", str(ROOT / "examples" / "tfs_loop_gate.ter
 
 
 def gate(*args):
-    r = subprocess.run([*GATE, *map(str, args)], capture_output=True, text=True, cwd=ROOT)
+    r = subprocess.run([*GATE, *map(str, args)], capture_output=True, text=True, cwd=ROOT, check=False)
     return r.returncode, r.stdout.strip()
 
 
@@ -56,11 +56,11 @@ def test_gate_keeps_a_good_candidate(tmp_path):
 
 
 @pytest.mark.parametrize("bad,failed", [
-    (dict(stale=0.4), "stale"),                    # the naive sleep: answers from the weights after an overwrite
-    (dict(recall=0.8), "recall"),
-    (dict(nofs=-0.1), "nofs"),                     # (a loss of consolidation; before is 0.0)
-    (dict(generic=0.9), "generic"),
-    (dict(loss=0.05), "loss"),                     # +67%
+    ({"stale": 0.4}, "stale"),                    # the naive sleep: answers from the weights after an overwrite
+    ({"recall": 0.8}, "recall"),
+    ({"nofs": -0.1}, "nofs"),                     # (a loss of consolidation; before is 0.0)
+    ({"generic": 0.9}, "generic"),
+    ({"loss": 0.05}, "loss"),                     # +67%
 ])
 def test_gate_rejects(tmp_path, bad, failed):
     rc, out = run_gate(tmp_path, report(), report(**bad))
@@ -139,7 +139,7 @@ def test_cache_session(toy):
     <|fs_data|> TEXT <|fs_done|> is a target too, and TEXT is the image's (or, after an overwrite in the session, the
     new text); for any other file the forced tokens stay untrained. Nothing is answered without the read."""
     from tfs import sleep as SL
-    v0, tok, img, files = toy
+    v0, tok, _, files = toy
     lay = ref.Layout(v0)
     paths = [p for p, _ in files]
     hot = {paths[0], paths[2]}
