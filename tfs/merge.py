@@ -19,7 +19,8 @@ The net keeps its own residual stream (its wires): a block of layers beside the 
 
 A checkpoint merged before delete (106 filesystem tokens: its tokenizer has <|fs_write|> at V0 and cfg V = V0 + 106) is
 upgraded the same way: E grows by the 33 tokens appended since (<|fs_delete|>, <|fs_del_k|>), the older ids keep their
-rows, and the net is exported again.
+rows, and the net is exported again. A messaging block merged before its reason tokens (layout 1: S = P + D + 19)
+grows the same way by the 8 reason tokens of layout 2 (`--tools msg`; it must be the last block; docs/tfs_msg.md).
 
     uv run python -m tfs.merge SRC_STEP OUT_RUN/step_NNNNN [--tools calc,fs] [--check 3]
 """
@@ -34,6 +35,7 @@ import numpy as np
 from grow import core as G
 from tern import intref_hybrid as H
 
+from . import msg as MS
 from . import net as N
 from . import ref
 from . import tools as TL
@@ -116,6 +118,18 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
             e["quote"] = True
     elif "ask" in tools and not ask_have:       # a new self-call block quotes by default
         configs["ask"] = {"quote": True, **configs.get("ask", {})}
+    msg_have = [e for e in have if e["kind"] in ("msg", "msg_copy", "msg_mask")]
+    if "msg" in tools and msg_have and msg_have[0].get("layout", 1) < MS.LAYOUT:
+        # a messaging block merged before the reason tokens (docs/tfs_msg.md "Why a message failed") grows by them in
+        # place: the older ids keep their rows, the nets are exported again for layout 2
+        blk = next(e for e in msg_have if e["kind"] == "msg")
+        if blk["lo"] + blk["S"] != cur:
+            raise ValueError(f"{src}: a messaging block without reason tokens that is not the last block")
+        blk["S"] = MS.n_tokens(blk.get("agents", MS.P_DEFAULT), blk.get("depth", MS.D_DEFAULT), MS.LAYOUT)
+        for e in msg_have:
+            e["layout"] = MS.LAYOUT
+    elif "msg" in tools and not msg_have:        # a new messaging block has the current layout
+        configs["msg"] = {"layout": MS.LAYOUT, **configs.get("msg", {})}
     if "json" in tools and "specials" not in configs.get("json", {}):
         configs["json"] = {**configs.get("json", {}), "specials": base_specials(src, v0)}
     if "msg" in tools and "specials" not in configs.get("msg", {}):   # quoted in a page (docs/tfs_msg.md)
