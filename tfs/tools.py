@@ -32,6 +32,7 @@ from tern import intref as R
 
 from . import calc as C
 from . import circuit as CI
+from . import fetch as F
 from . import net as N
 from . import ref
 
@@ -137,6 +138,7 @@ class CalcTool:
 
 
 KINDS = {"fs": FsTool, "calc": CalcTool}
+KINDS["fetch"] = F.FetchTool       # the fetch tool (docs/tfs_fetch.md): its block, spec and net are in tfs/fetch.py
 
 
 def _cfg(e):

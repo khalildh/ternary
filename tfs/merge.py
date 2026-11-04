@@ -147,6 +147,8 @@ def main():
     ap.add_argument("--tools", default="fs", help="comma-separated tool kinds (fs, calc)")
     ap.add_argument("--calc-digits", default=None, help="ten token ids for the calculator's digits (default: its own)")
     ap.add_argument("--calc-minus", type=int, default=None)
+    ap.add_argument("--fetch-allow", default=None, help="the fetch tool's allowed origins, comma-separated "
+                    "(docs/tfs_fetch.md; compiled into its net; default none: every call denied)")
     ap.add_argument("--check", type=int, default=0, help="K random windows compared bit for bit")
     a = ap.parse_args()
     cc = {}
@@ -154,7 +156,8 @@ def main():
         cc["digits"] = [int(x) for x in a.calc_digits.split(",")]
     if a.calc_minus is not None:
         cc["minus"] = a.calc_minus
-    merge(a.src, a.out, a.seed, a.force, tools=a.tools.split(","), configs={"calc": cc})
+    merge(a.src, a.out, a.seed, a.force, tools=a.tools.split(","), configs={"calc": cc,
+                                                                                 "fetch": {"allow": a.fetch_allow}})
     if a.check:
         mx = check(a.src, a.out, a.check)
         print(f"check: {a.check} windows, logits of the old tokens equal (max |logit| {mx}, B = {N.B})")
