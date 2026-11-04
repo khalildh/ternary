@@ -6,9 +6,12 @@
 #
 #   <|fs_write|> PATH <|fs_text|> TEXT <|fs_end|>   ->  <|fs_new_k|> (file k created) | <|fs_ok_k|> (overwritten) | <|fs_err|>
 #   <|fs_read|> PATH <|fs_end|>                    ->  <|fs_data|> TEXT <|fs_done|> | <|fs_none|> | <|fs_err|>
-#   <|fs_list|> <|fs_end|>                         ->  <|fs_item_0|> PATH0 <|fs_item_1|> PATH1 ... <|fs_done|>
+#   <|fs_list|> <|fs_end|>                         ->  <|fs_item_i|> PATHi <|fs_item_j|> PATHj ... <|fs_done|> (live files)
+#   <|fs_delete|> PATH <|fs_end|>                  ->  <|fs_del_k|> (file k deleted) | <|fs_none|> | <|fs_err|>
 #
-# PATH is 1..8 tokens, TEXT any number of ordinary tokens, at most 32 files. Everything else in the context leaves the
+# PATH is 1..8 tokens, TEXT any number of ordinary tokens, at most 32 files. A file's index k is the name of its path
+# for the whole session: a delete makes k dead (reads give none, listings skip it), and writing the path again
+# re-creates the file as k (<|fs_ok_k|>). Indices are not reused within a session; saving an image compacts them. Everything else in the context leaves the
 # net silent: its output code and fire bit are exactly 0, so the model's logits are the base model's.
 #
 # Parts, all integer:
@@ -21,13 +24,14 @@
 #     abs(target)    the position j = target: score -CPOS ((ja - ta)^2 + (jb - tb)^2 + (jc - tc)^2), base-32 digits;
 #     lookup(path)   the file record whose path equals the query's: score -CPATH |a - b|^2, non-records -CREC;
 #     index(k)       the record of file k: a one-hot match on the record's index;
+#     live(i)        the latest event (ack or delete) of file i, one head per file: is file i live;
 # - ReGLU circuits (wire.tern) between them: the parse, the cases, the output code.
 #
 #     uv run python -m tern examples/wire/fs_net.tern [V0] [OUT_DIR]     # V0: the base vocabulary (default 512)
 import wire
 from wire import w_new, w_input, w_const, w_lin, w_reglu
 
-let S = 106            # special tokens, ids V0 .. V0 + S - 1 (the layout of tfs/ref.py)
+let S = 139            # special tokens, ids V0 .. V0 + S - 1 (the layout of tfs/ref.py)
 let T_WRITE = 0
 let T_READ = 1
 let T_LIST = 2
@@ -41,6 +45,8 @@ let T_ERR = 9
 let T_NEW0 = 10
 let T_OK0 = 42
 let T_ITEM0 = 74
+let T_DELETE = 106     # the model writes it (appended after the first 106: older ids unchanged)
+let T_DEL0 = 107       # reserved
 let NF = 32            # files
 let NS = 8             # path slots (tokens)
 let TREAL = 16384      # real positions 0 .. TREAL - 1
@@ -56,7 +62,7 @@ let CPATH = GAP
 let CREC = 4294967296             # 2^32
 
 let FLAGS = ["WRITE", "READ", "LIST", "TEXT", "MOUNT", "END", "DATA", "DONE", "NONE", "ERR", "NEW", "OK", "ITEM",
-    "KIDX", "MARK", "CALL", "ACK"]
+    "KIDX", "MARK", "CALL", "ACK", "DELETE", "DEL"]
 let OFFS = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8]          # position table: digits of j + o
 let DIG = ["a", "aa", "b", "bb", "c", "cc", "ss"]
 
@@ -91,6 +97,7 @@ fn new_graph(nb: int) -> G {
     for f in FLAGS { add_feat(g, f) }
     for i in 0..NF { add_feat(g, format("NEWOH{}", i)) }
     for i in 0..NF { add_feat(g, format("ACKOH{}", i)) }
+    for i in 0..NF { add_feat(g, format("DELOH{}", i)) }
     for p in ["pos", "bos"] { add_pos(g, p) }
     for o in OFFS {
         for d in DIG { add_pos(g, format("p{}_{}", offname(o), d)) }
@@ -146,6 +153,15 @@ fn latest(g: G, nm: str, flag: int, v: list[int]) -> list[int] {
     let q = [[(one(), MFLAG)], [(one(), RG)], [(one(), MBOS)]]
     let k = [[(flag, 1)], [(pos_feat(g, "pos"), 1)], [(pos_feat(g, "bos"), 1)]]
     return head(g, nm, q, k, v, [])
+}
+
+# Is file i live: the latest event of file i (an ack <|fs_new_i|> / <|fs_ok_i|> or a delete <|fs_del_i|>) is an ack.
+# No event yet: BOS, whose ACK is 0.
+fn live_head(g: G, i: int) -> int {
+    let q = [[(one(), MFLAG)], [(one(), RG)], [(one(), MBOS)]]
+    let k = [[(tok_feat(g, format("ACKOH{}", i)), 1), (tok_feat(g, format("DELOH{}", i)), 1)], [(pos_feat(g, "pos"), 1)],
+        [(pos_feat(g, "bos"), 1)]]
+    return head(g, format("live{}", i), q, k, [tok_feat(g, "ACK")], [])[0]
 }
 
 # The position whose base-32 digits are (a, b, c); ss = a^2 + b^2 + c^2 as terms.
@@ -285,7 +301,8 @@ fn build(v0: int) -> Built {
 
     # level A: the latest marker, the latest call, the latest new file
     let lm = latest(g, "last_mark", tok_feat(g, "MARK"), [tok_feat(g, "WRITE"), tok_feat(g, "READ"),
-        tok_feat(g, "LIST"), tok_feat(g, "TEXT"), tok_feat(g, "DATA"), tok_feat(g, "ITEM"), tok_feat(g, "KIDX"), pos])
+        tok_feat(g, "LIST"), tok_feat(g, "TEXT"), tok_feat(g, "DATA"), tok_feat(g, "ITEM"), tok_feat(g, "KIDX"), pos,
+        tok_feat(g, "DELETE")])
     let lm_data = lm[4]
     let lm_item = lm[5]
     let lm_k = lm[6]
@@ -309,11 +326,19 @@ fn build(v0: int) -> Built {
 
     # level B: the previous position's latest marker; the path tokens after the call marker
     let pm = abs_head(g, "prev", pos_feat(g, "pm1_a"), pos_feat(g, "pm1_b"), pos_feat(g, "pm1_c"),
-        [(pos_feat(g, "pm1_ss"), 1)], [lm[0], lm[1], lm[2], lm[3]])
+        [(pos_feat(g, "pm1_ss"), 1)], [lm[0], lm[1], lm[2], lm[3], lm[8]])
     let pm_write = pm[0]
     let pm_read = pm[1]
     let pm_list = pm[2]
     let pm_text = pm[3]
+    let pm_del = pm[4]
+    # which files are live (level A: the flags are inputs)
+    let live: list[int] = []
+    for i in 0..NF {
+        let w = live_head(g, i)
+        name(g, format("live{}", i), w)
+        push(live, w)
+    }
     let pslot: list[int] = []
     for i in 0..NS {
         let sl = abs_head(g, format("slot{}", i), lc[1 + 4 * i], lc[2 + 4 * i], lc[3 + 4 * i], [(lc[4 + 4 * i], 1)], code)
@@ -353,6 +378,11 @@ fn build(v0: int) -> Built {
 
     # level E: the latest write of the file a read found; F: at a data position, that from the read's end
     let rk_oh = onehot(c, r_k, NF)
+    let rk_eq = eq_terms_list(c, r_k, NF)
+    let rl_live: list[(int, int)] = []
+    for i in 0..NF { push(rl_live, (and_eq(c, live[i], rk_eq[i]), 1)) }
+    let r_live = andb(c, [r_found, w_lin(c, rl_live, 0)], [])      # the path's file exists and is live
+    name(g, "r_live", r_live)
     let la = index_head(g, "last_write", rk_oh, "ACKOH", [x_val])
     name(g, "x_src", la[0])
     let fe = latest(g, "last_end", tok_feat(g, "END"), [la[0]])
@@ -373,28 +403,46 @@ fn build(v0: int) -> Built {
     let w_ok = andb(c, [fe_end, pm_text, x_wv, w_found], [])
     let w_err = w_lin(c, [(w_any, 1), (w_new, -1), (w_ok, -1)], 0)
     let r_any = andb(c, [fe_end, pm_read], [])
-    let r_data = andb(c, [fe_end, pm_read, pathok, r_found], [])
-    let r_none = andb(c, [fe_end, pm_read, pathok], [r_found])
+    let r_data = andb(c, [fe_end, pm_read, pathok, r_live], [])
+    let r_none = andb(c, [fe_end, pm_read, pathok], [r_live])
     let r_err = w_lin(c, [(r_any, 1), (r_data, -1), (r_none, -1)], 0)
     let l_any = andb(c, [fe_end, pm_list], [])
     let p0 = eqb(c, plen, 0)
-    let n0 = eqb(c, n, 0)
-    let l_first = andb(c, [fe_end, pm_list, p0], [n0])
-    let l_empty = andb(c, [fe_end, pm_list, p0, n0], [])
+    # the first live file (fl_i: live and no live file before it), and the next live file after the listed one lm_k
+    let fl: list[int] = []
+    let lg: list[int] = []
+    let nx: list[int] = []
+    for i in 0..NF { push(fl, andb(c, [live[i]], live[0..i])) }
+    for i in 0..NF { push(lg, andb(c, [live[i], leb(c, lm_k, i - 1)], [])) }       # live and after lm_k
+    for i in 0..NF { push(nx, andb(c, [lg[i]], lg[0..i])) }
+    let fl_t: list[(int, int)] = []
+    let nx_t: list[(int, int)] = []
+    for i in 0..NF {
+        push(fl_t, (fl[i], 1))
+        push(nx_t, (nx[i], 1))
+    }
+    let any_live = w_lin(c, fl_t, 0)
+    let l_first = andb(c, [fe_end, pm_list, p0, any_live], [])
+    let l_empty = andb(c, [fe_end, pm_list, p0], [any_live])
     let l_err = w_lin(c, [(l_any, 1), (l_first, -1), (l_empty, -1)], 0)
-    let stray = w_lin(c, [(fe_end, 1), (w_any, -1), (r_any, -1), (l_any, -1)], 0)
+    let x_any = andb(c, [fe_end, pm_del], [])
+    let x_del = andb(c, [fe_end, pm_del, pathok, r_live], [])
+    let x_none = andb(c, [fe_end, pm_del, pathok], [r_live])
+    let x_err = w_lin(c, [(x_any, 1), (x_del, -1), (x_none, -1)], 0)
+    let stray = w_lin(c, [(fe_end, 1), (w_any, -1), (r_any, -1), (l_any, -1), (x_any, -1)], 0)
     let d_copy = andb(c, [lm_data], [src_end])
     let d_done = andb(c, [lm_data, src_end], [])
     let o = w_lin(c, [(pos, 1), (lm_pos, -1)], 0)                    # offset in the current listed path
     let o_lt = andb(c, [geb(c, w_lin(c, [(it_plen, 1), (o, -1)], 0), 1)], [])
     let o_eq = eqb(c, w_lin(c, [(it_plen, 1), (o, -1)], 0), 0)
-    let more = geb(c, w_lin(c, [(n, 1), (lm_k, -1)], -1), 1)         # lm_k + 1 < n
+    let more = w_lin(c, nx_t, 0)                                     # a live file after lm_k
     let i_tok = andb(c, [lm_item, o_lt], [])
     let i_next = andb(c, [lm_item, o_eq, more], [])
     let i_done = andb(c, [lm_item, o_eq], [more])
     let cases = [("w_new", w_new), ("w_ok", w_ok), ("w_err", w_err), ("r_data", r_data), ("r_none", r_none),
         ("r_err", r_err), ("l_first", l_first), ("l_empty", l_empty), ("l_err", l_err), ("stray", stray),
-        ("d_copy", d_copy), ("d_done", d_done), ("i_tok", i_tok), ("i_next", i_next), ("i_done", i_done)]
+        ("d_copy", d_copy), ("d_done", d_done), ("i_tok", i_tok), ("i_next", i_next), ("i_done", i_done),
+        ("x_del", x_del), ("x_none", x_none), ("x_err", x_err)]
     let fts: list[(int, int)] = []
     for cs in cases {
         name(g, cs.0, cs.1)
@@ -407,21 +455,24 @@ fn build(v0: int) -> Built {
     let ot: list[list[(int, int)]] = []
     for b in 0..nb { push(ot, []) }
     let consts = [(w_err, T_ERR), (r_err, T_ERR), (l_err, T_ERR), (stray, T_ERR), (r_data, T_DATA), (r_none, T_NONE),
-        (l_empty, T_DONE), (d_done, T_DONE), (i_done, T_DONE), (l_first, T_ITEM0)]
+        (l_empty, T_DONE), (d_done, T_DONE), (i_done, T_DONE), (x_none, T_NONE), (x_err, T_ERR)]
     for cs in consts {
         for b in 0..nb { push(ot[b], (cs.0, code_bit(v0 + cs.1, b))) }
     }
     let n_eq = eq_terms_list(c, n, NF)
     let wk_eq = eq_terms_list(c, w_k, NF)
-    let lk_eq = eq_terms_list(c, lm_k, NF)
     for i in 0..NF {
         let a_new = and_eq(c, w_new, n_eq[i])
         let a_ok = and_eq(c, w_ok, wk_eq[i])
-        let a_next = and_eq(c, i_next, lk_eq[i])
+        let a_del = and_eq(c, x_del, rk_eq[i])
+        let a_first = andb(c, [l_first, fl[i]], [])
+        let a_next = andb(c, [i_next, nx[i]], [])
         for b in 0..nb {
             push(ot[b], (a_new, code_bit(v0 + T_NEW0 + i, b)))
             push(ot[b], (a_ok, code_bit(v0 + T_OK0 + i, b)))
-            if i + 1 < NF { push(ot[b], (a_next, code_bit(v0 + T_ITEM0 + i + 1, b))) }
+            push(ot[b], (a_del, code_bit(v0 + T_DEL0 + i, b)))
+            push(ot[b], (a_first, code_bit(v0 + T_ITEM0 + i, b)))
+            push(ot[b], (a_next, code_bit(v0 + T_ITEM0 + i, b)))
         }
     }
     for b in 0..nb { push(ot[b], (w_reglu(c, [(copy[b], 1)], 0, [(d_copy, 1)], 0), 1)) }
@@ -455,7 +506,8 @@ fn and_eq(c: wire.Circuit, bit: int, eqt: list[(int, int)]) -> int {
 
 # ---- why the net is silent (proved when this file loads) -------------------------------------------------------
 # Every case bit is an AND over 0/1 bits that includes fe_end (the token is <|fs_end|>), lm_data or lm_item (the latest
-# marker is <|fs_data|> / an item marker), or a difference of such ANDs (w_err = w_any - w_new - w_ok, ...) where the
+# marker is <|fs_data|> / an item marker), or a difference of such ANDs (w_err = w_any - w_new - w_ok, x_err = x_any -
+# x_del - x_none, ...) where the
 # subtracted ANDs imply the first. So at a position that is none of these, every case bit is 0 (`and_n`, `and_zero`),
 # and every term of the output code is a case bit times a code (`gated`): the code is 0 and fire is 0.
 fn relu(x) {
@@ -489,6 +541,14 @@ theorem and2(g, e) {
     requires g == 0 | g == 1
     requires e == 0 | e == 1
     ensures relu(g + e - 1) == g * e
+}
+# A listing names one file at a time: fl_i = relu(live_i - (live_0 + .. + live_{i-1})) is live_i AND no live file
+# before it (`first_bit`), so at most one fl_i is 1 (the first 1 makes every later prefix positive), and likewise nx_i
+# over lg_i = live_i AND [i > lm_k]. A deleted file's live bit is 0, so it is never first or next: listings skip it.
+theorem first_bit(l, s) {
+    requires l == 0 | l == 1
+    requires 0 <= s & s <= 100
+    ensures relu(l - s) == l * eq_ref(s, 0)
 }
 theorem gated(x, g) {
     requires -1000000 <= x & x <= 1000000

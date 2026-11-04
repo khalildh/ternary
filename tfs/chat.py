@@ -6,6 +6,12 @@ and the filesystem panel's state (GET /api/fs, POST /api/fs/save in chat/server.
 
 The state shown is decoded from the net's wires (tfs/disk.py files_of), not kept on the side. Forced tokens need no
 special sampling: they lead every other logit by more than 2^24 in Q16 (256 nats), so any temperature picks them.
+
+The panel's delete button (POST /api/fs/delete) deletes a file the way the model would: it appends the call
+`<|fs_delete|> PATH <|fs_end|>` to the last conversation's context and runs it through the decoder, where the net
+forces `<|fs_del_k|>`. The client appends the call's text to the last reply, so the next prompt carries the call at
+the same place (keep_ids keeps its ids) and the model sees that the file was deleted. Nothing outside the transcript
+changes: regenerating that reply drops the call with it, and the image on disk changes only with Save.
 """
 
 import threading
@@ -16,6 +22,7 @@ from chat.engine import hybrid_info, hybrid_seed
 from chat.sampling import Params
 
 from . import disk as DK
+from . import ref
 from . import shared as SH
 from .model import FSModel
 
@@ -78,7 +85,7 @@ class TfsBackend:
         T = 1 << 14
         tq = HD.q16(f"{float(params.temp):.6f}")
         seed = hybrid_seed(params)
-        dec = self.m.decoder(mount=mount, tmax=min(T, len(ids) + params.max_new + 1))
+        dec = self.m.decoder(mount=mount, tmax=min(T, len(ids) + params.max_new + 1 + 64))   # 64: room for deletes
         with self.lock:
             self.dec = dec              # (set first: the server closes the generator at a stop token)
             self.conv = conv
@@ -119,11 +126,10 @@ class TfsBackend:
         lay = self.m.lay
         pieces = (lambda ids: self.tok.decode(list(ids), skip_special_tokens=False)) if self.tok else str
         files = []
-        for k, (p, t) in enumerate(dec.files()):
+        for k, p, t in dec.entries():
             files.append({"index": k, "path": pieces(p), "text": pieces(t), "tokens": len(t),
                           "paged": any(f == k for _, f in dec.paged)})
-        calls = [{"pos": i, "token": lay.name(t)} for i, t in enumerate(dec.fs.tokens) if lay.kind(t) in
-                 ("write", "read", "list")]
+        calls = [{"pos": i, "token": lay.name(t)} for i, t in enumerate(dec.fs.tokens) if lay.kind(t) in ref.CALLS]
         out = {"files": files, "calls": calls, "image": self.info["fs_image"], "positions": dec.pos,
                "inexact": len(dec.fs.inexact), "paged": [k for _, k in dec.paged],
                "disk_reads": dec.mount.im.reads if dec.mount else 0}
@@ -133,6 +139,45 @@ class TfsBackend:
             out["shared"] = {"mounted": conv.snap.version, "base": SH.version(conv.base), "disk": disk,
                              "behind": disk != SH.version(conv.base)}
         return out
+
+    def delete(self, index):
+        """Delete live file `index` exactly: the call appended to the last conversation's context and fed to its
+        decoder (the net forces <|fs_del_k|>). Returns the call's ids and text (to append to the last reply) and the
+        new state."""
+        lay = self.m.lay
+        with self.lock:
+            dec, ctx, conv = self.dec, list(self.ctx), self.conv
+            if dec is None:
+                raise ValueError("no conversation yet: the files are shown after the first reply")
+            paths = {k: p for k, p, _ in dec.entries()}
+            if index not in paths:
+                raise ValueError(f"no live file {index}")
+            pre = len(dec.mount.prefix) if dec.mount else 0
+            missing = ctx[len(dec.fs.tokens) - pre:]      # the reply's last tokens, if generation stopped before them
+            call = [lay.DELETE, *paths[index], lay.END]
+            need = len(missing) + len(call) + 1
+            if dec.pos + need > dec.base.tmax:            # no room left in the decoder: the context again, longer
+                ids, mount = self.with_mount(ctx, conv)
+                dec = self.m.decoder(mount=mount, tmax=min(1 << 14, len(ids) + need + 64))
+                dec.feed(ids)
+                self.dec, missing = dec, []
+            for t in missing:
+                dec.step(t)
+            for t in call:
+                logits = dec.step(t)
+            ack = int(logits.argmax())                    # forced by the net: <|fs_del_k|>
+            assert dec.last[1] == 1 and ack == lay.dele(index), (dec.last[1], ack)
+            dec.step(ack)
+            call.append(ack)
+            self.ctx = ctx + call
+            if conv is not None:                          # the shared image's conversation: its context and decoder
+                conv.ctx, conv.dec = list(self.ctx), dec
+        text = None
+        if self.tok is not None:
+            dec_ = lambda ids: self.tok.decode(list(ids), skip_special_tokens=False)  # noqa: E731
+            old, new = dec_(ctx), dec_(ctx + call)
+            text = new[len(old):] if new.startswith(old) else dec_(call)
+        return {"deleted": index, "ids": call, "text": text, "state": self.state()}
 
     def save(self, path=None, rule=None):
         """Write the current files as an image. To the mounted image (the default): merged with what other

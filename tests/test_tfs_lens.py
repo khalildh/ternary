@@ -149,7 +149,7 @@ def test_net_survey(step, toy):
     net = N.Net(step / "tfs")
     rep, n = LB.net_survey(net, toy, n_windows=12, T=48, ncal=4)
     h = {e["name"]: e for e in rep["heads"]}
-    assert n == 12 and len(h) == 19
+    assert n == 12 and len(h) == 51                          # 19 heads + live0..live31 (delete)
     assert h["prev"]["label"] == "rule:prev" and h["last_end"]["label"] == "rule:set"
     assert h["lookup_read"]["label"] == "rule:sink"         # mostly the default (BOS), not "offset-47"
     assert all(e["sharp99"] > 0.9 for e in rep["heads"])     # every head reads one position

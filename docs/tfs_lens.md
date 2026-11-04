@@ -168,6 +168,10 @@ the attention probabilities recorded and head outputs that can be zeroed. It equ
 
 ### The head survey on the net's heads
 
+(These numbers are for the net before delete, with 19 heads and the 106-token layout on `build/tfs_toy2`. The net now
+has 32 more heads, `live0` .. `live31`, each a latest-event read with rule "set" in `NET_RULES` (tfs.md "The net").
+The old toy checkpoint needs `tfs.merge` to upgrade it before lensbench can run on it again.)
+
 `lensbench.NetModel` presents the 19 heads to lens/head_survey.py as 19 layers of one head each. The survey ran on
 48 windows of 64 tokens, the first 64 tokens of sessions without mounted files, so that every key is in the context.
 Every head is a hard read through the model's integer softmax: sharp99 (the share of queries whose top key has at

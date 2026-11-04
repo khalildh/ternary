@@ -6,6 +6,7 @@ Per assistant turn, the reference reply is what sft.py would write for it. Score
 - call: the reply's call tokens (or no call) are the reference's (kind, path, text);
 - reply: the whole reply is the reference's;
 - recall: on reads of an existing file, the answer has the file's text (mounted ones: never in the context);
+- forget: on forget turns, the delete call is the reference's (kind, path), split by whether the file existed;
 - forced: every token the net forced is the spec's (tfs/ref.py), and the transcript followed it;
 - state: the files decoded from the net's state at the end (disk.files_of) are the spec's.
 With --no-fs the same model runs alone (the net's logits off): the baseline that shows what the filesystem adds.
@@ -37,7 +38,7 @@ class Base:
         return self.d.last[0]
 
 
-def run_session(m, rng, enc, tm, use_fs=True, max_reply=48, img_dir=None):
+def run_session(m, rng, enc, tm, use_fs=True, max_reply=48, img_dir=None, forget=0.0):
     lay = m.lay
     U, A, E = tm["user"], tm["assistant"], tm["end"]
     files = []
@@ -56,7 +57,9 @@ def run_session(m, rng, enc, tm, use_fs=True, max_reply=48, img_dir=None):
     model = dec if use_fs else Base(dec)
     sp = ref.Spec(lay, {p: t for p, t, _ in files}, strict=use_fs)
     toks = []
-    stats = dict(turns=0, call=0, reply=0, recall=0, recall_n=0, forced=0, forced_ok=0)
+    stats = dict(turns=0, call=0, reply=0, recall=0, recall_n=0, forced=0, forced_ok=0, forget_n=0, forget_call=0,
+                 forget_reply=0, after_forget_n=0, after_forget=0)
+    forgotten, forgotten_say = set(), {}
     known = {p: say for p, _, say in files}
 
     def feed(ts):
@@ -79,14 +82,25 @@ def run_session(m, rng, enc, tm, use_fs=True, max_reply=48, img_dir=None):
             val = " and ".join(sft.VALUES[int(rng.integers(len(sft.VALUES)))] for _ in range(int(rng.integers(1, 3))))
             user = f"remember {say} is {val} ."
             kind = ("write", tuple(p), tuple(enc(" " + val)), say)
+        elif r < 0.85 - forget:
+            if known and rng.random() < 0.8:
+                p = list(known)[int(rng.integers(len(known)))]
+                say = known[p]
+            else:
+                say, p = sft.path_of(rng, enc)
+            if forgotten and rng.random() < 0.5:      # a read after a forget: must find nothing
+                p = list(forgotten)[int(rng.integers(len(forgotten)))]
+                say = forgotten_say[p]
+            user = f"what is {say} ?"
+            kind = ("read", tuple(p), None, say)
         elif r < 0.85:
             if known and rng.random() < 0.8:
                 p = list(known)[int(rng.integers(len(known)))]
                 say = known[p]
             else:
                 say, p = sft.path_of(rng, enc)
-            user = f"what is {say} ?"
-            kind = ("read", tuple(p), None, say)
+            user = f"forget {say} ."
+            kind = ("delete", tuple(p), None, say)
         else:
             user = "what do you know ?"
             kind = ("list", None, None, None)
@@ -109,35 +123,57 @@ def run_session(m, rng, enc, tm, use_fs=True, max_reply=48, img_dir=None):
         stats["turns"] += 1
         stats["reply"] += int(got == want)
         stats["call"] += int(call_of(lay, got) == call_of(lay, want))
-        if kind[0] == "read" and kind[1] in {tuple(p) for p, _ in sp.files}:
+        if kind[0] == "delete":
+            stats["forget_n"] += 1
+            stats["forget_call"] += int(call_of(lay, got) == call_of(lay, want))
+            stats["forget_reply"] += int(got == want)
+            if call_of(lay, got) == call_of(lay, want):
+                known.pop(kind[1], None)
+                forgotten.add(kind[1])
+                forgotten_say[kind[1]] = kind[3]
+        if kind[0] == "read" and kind[1] in forgotten and kind[1] not in live_paths(sp):
+            stats["after_forget_n"] += 1
+            stats["after_forget"] += int(got == want)
+        if kind[0] == "read" and kind[1] in live_paths(sp):
             stats["recall_n"] += 1
             text = dict((tuple(p), t) for p, t in sp_files_before(sp, kind[1]))
             stats["recall"] += int(contains(after_response(lay, got), text))
         if kind[0] == "write" and call_of(lay, got) == call_of(lay, want):
             known[kind[1]] = kind[3]
-    stats["state"] = int(not use_fs or [tuple(p) for p, _ in dec.files()] == [tuple(p) for p, _ in sp.files] and
-                         [tuple(t) for _, t in dec.files()] == [tuple(t) for _, t in sp.files])
+            forgotten.discard(kind[1])
+    live = [(tuple(p), tuple(t)) for _, p, t in sp.live_files()]
+    stats["state"] = int(not use_fs or [(tuple(p), tuple(t)) for p, t in dec.files()] == live)
     stats["paged"] = len(dec.paged)
     stats["disk_reads"] = mount.im.reads
     return stats, toks
 
 
 def sp_files_before(sp, path):
-    return [(p, t) for p, t in sp.files if tuple(p) == path]
+    return [(p, t) for _, p, t in sp.live_files() if tuple(p) == path]
+
+
+def live_paths(sp):
+    return {tuple(p) for _, p, _ in sp.live_files()}
 
 
 def reference(lay, enc, sp, kind, E):
     """The reply sft.session would write, given the files before the turn."""
-    files = {tuple(p): tuple(t) for p, t in sp.files}
+    files = {tuple(p): tuple(t) for _, p, t in sp.live_files()}
+    index = {tuple(p): k for k, (p, _) in enumerate(sp.files)}        # every index taken, deleted files' too
     k, p, text, say = kind
+    if k == "delete":
+        out = [lay.DELETE, *p, lay.END]
+        if p in files:
+            return out + [lay.dele(index[p])] + enc(f" ok , i forgot {say.replace('my ', 'your ')} .") + [E]
+        return out + [lay.NONE] + enc(f" i do not know {say.replace('my ', 'your ')} .") + [E]
     if k == "write":
         out = [lay.WRITE, *p, lay.TEXT, *text, lay.END]
-        if p in files:
-            out.append(lay.ok(list(files).index(p)))
-        elif len(files) >= ref.NF:
+        if p in index:
+            out.append(lay.ok(index[p]))
+        elif len(index) >= ref.NF:
             return out + [lay.ERR] + enc(" i could not save that .") + [E]
         else:
-            out.append(lay.new(len(files)))
+            out.append(lay.new(len(index)))
         return out + enc(f" ok , i saved {say.replace('my ', 'your ')} .") + [E]
     if k == "read":
         yours = say.replace("my ", "your ")
@@ -146,8 +182,8 @@ def reference(lay, enc, sp, kind, E):
             return out + [lay.DATA, *files[p], lay.DONE] + enc(f" {yours} is") + list(files[p]) + enc(" .") + [E]
         return out + [lay.NONE] + enc(f" i do not know {yours} .") + [E]
     out = [lay.LIST, lay.END]
-    for i, q in enumerate(files):
-        out += [lay.item(i), *q]
+    for q in files:
+        out += [lay.item(index[q]), *q]
     out.append(lay.DONE)
     if not files:
         return out + enc(" i know nothing .") + [E]
@@ -177,7 +213,7 @@ def contains(ids, text):
     return any(ids[i:i + len(t)] == t for i in range(len(ids) - len(t) + 1)) if t else False
 
 
-def evaluate(step, n=200, use_fs=True, seed=12345):
+def evaluate(step, n=200, use_fs=True, seed=12345, forget=0.0):
     from tokenizers import Tokenizer
     step = Path(step)
     tj = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
@@ -192,7 +228,7 @@ def evaluate(step, n=200, use_fs=True, seed=12345):
     tot = {}
     with tempfile.TemporaryDirectory() as td:
         for _ in range(n):
-            st, _ = run_session(m, rng, enc, tm, use_fs, img_dir=td)
+            st, _ = run_session(m, rng, enc, tm, use_fs, img_dir=td, forget=forget)
             for k, v in st.items():
                 tot[k] = tot.get(k, 0) + v
     s = {"sessions": n, "turns": tot["turns"], "fs": use_fs,
@@ -201,6 +237,10 @@ def evaluate(step, n=200, use_fs=True, seed=12345):
          "forced_exact": tot["forced_ok"] / max(1, tot["forced"]) if use_fs else None,
          "forced": tot["forced"] if use_fs else None,
          "state": tot["state"] / n, "paged": tot["paged"], "disk_reads": tot["disk_reads"]}
+    if forget:
+        s.update(forget_n=tot["forget_n"], forget_call=tot["forget_call"] / max(1, tot["forget_n"]),
+                 forget_reply=tot["forget_reply"] / max(1, tot["forget_n"]), after_forget_n=tot["after_forget_n"],
+                 after_forget=tot["after_forget"] / max(1, tot["after_forget_n"]))
     return {"summary": s, "totals": tot}
 
 
@@ -209,8 +249,9 @@ def main():
     ap.add_argument("step")
     ap.add_argument("--n", type=int, default=200)
     ap.add_argument("--no-fs", action="store_true")
+    ap.add_argument("--forget", type=float, default=0.0, help="the share of forget (delete) turns (from the reads')")
     a = ap.parse_args()
-    print(json.dumps(evaluate(a.step, a.n, not a.no_fs)["summary"], indent=1))
+    print(json.dumps(evaluate(a.step, a.n, not a.no_fs, forget=a.forget)["summary"], indent=1))
 
 
 if __name__ == "__main__":
