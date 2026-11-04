@@ -206,9 +206,13 @@ The rest of the model:
 | what is sent | a GET with the URL the model wrote: the path and query can carry anything the model writes, to an allowed origin only |
 | not covered | TLS details (urllib's defaults), the proxy's own resolution and policy, the truth of a page, content an allowed origin serves (an allowed origin that hosts user content is a channel for injection) |
 
-Masked decoding (another change in flight) can go further: with the allowlist as a mask over the URL characters, the
-model could not even write a disallowed URL. Here the enforcement is the forced `<|fetch_deny|>`; the masked variant
-can follow on the same net once that lands (its `[slot j = c]` bits are what the mask needs).
+Masking tools now exist (tfs/tools.py `mode = "mask"`, docs/tfs_json.md): a net that outputs an active bit and deny
+bits per token class, the denied classes B · nb lower. On that, a masked allowlist can be built: inside an open call,
+deny every character class that no allowed origin (or a well-formed path after one) continues with, so the model cannot
+even write a disallowed URL. Here the enforcement is the forced `<|fetch_deny|>` before any I/O; the masked variant is
+not built (it needs the allowlist as a trie over the slots, a per-position prefix match, which is a different circuit
+from this one's match at `<|fetch_end|>`). Both together would be belt and braces: the mask for the model's writing,
+the deny for anything that gets past it.
 
 ## A toy run: teaching the model to fetch
 
@@ -242,7 +246,28 @@ TERN_DEVICE=cpu taskset -c 2,3 build/bin/hybrid_int_train train build/tfs_fetch/
 uv run python -m tfs.fetch_sft score build/tfs_fetch/tuned/step_N --n 200 [--no-tools]
 ```
 
-TOY_RESULTS
+Before the fine-tune the merged model answers a weather question with a filesystem call (its only tool): call 0%
+(6 sessions, 13 weather turns). The fine-tune: 700k tokens, 171 steps, 75% fetch data and 25% the filesystem's own SFT
+data, 26 minutes on 2 contended CPU cores, masked val loss 1.20 → 0.029. Then, on 200 held-out sessions (412 turns, 356
+weather questions, 36 of them with a failed fetch), greedy:
+
+| | with the nets and the runtime | the same model alone (`--no-tools`) |
+|---|---|---|
+| call right (the whole URL, spelled in character tokens) | 96.9% (345 / 356) | 96.1% (342 / 356) |
+| answer right (the restatement after the page, on the 320 fetches that worked) | 97.2% (311 / 320) | 0% (0 / 320) |
+| whole reply right | 94.4% (389 / 412) | 13.6% (56 / 412: small talk) |
+| forced tokens = the spec's | 100% (2,623) | n/a |
+| positions where no tool fires, logits = the base's (reserved tokens B · nb below) | 100% (16,233) | n/a |
+| fetches made / requests the local server got | 356 / 356 | 0 |
+
+The fetches went through the whole runtime: the tern fetcher (compiled), the text extraction, the tokenizer, the
+special-token filter and the paging; a call to a city the user did not ask about got the server's 404, so
+`<|fetch_fail|>`. The misses are the model's: a wrong city spelled in the URL (11 calls), or a restatement that
+miscopies the page. The net never forced a wrong token. Alone, the model writes the same calls, but nothing answers
+them, and it cannot know the session's weather.
+
+The filesystem still works in the same model (`tfs.evaluate`, 30 held-out sessions, 108 turns): call 100%, reply
+99.1%, recall 100% (50 / 50), forced 100% (347), state decoded from the net 30 / 30.
 
 ## Limits and next steps
 
