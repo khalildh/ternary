@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "tern, a ternary-native programming language (interpreter, ARM64 compiler), and latent-free training of ternary-weight LLMs on Apple Silicon"
 requires-python = ">=3.11"
 dependencies = [
+    "cryptography>=46",
     "matplotlib>=3.11.2",
     "mlx>=0.32.3",
     "numpy>=2.4.6",

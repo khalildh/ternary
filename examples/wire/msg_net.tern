@@ -15,11 +15,15 @@
 #   ask   1..QMAX tokens, no <|msg_text|>             (a question; the peer's model answers it)
 #   get   1..PMAX tokens, no <|msg_text|>             (a path in the peer's shared image)
 #   list  empty
-#   put   PATH <|msg_text|> TEXT: PATH 1..PMAX tokens, TEXT 0..QMAX (a file the peer's runtime stores, if it accepts)
+#   put   PATH <|msg_text|> TEXT: PATH 1..PUT_PMAX tokens, TEXT 0..QMAX (a file the peer's runtime stores, if it
+#         accepts, as "SENDER 's PATH": layout 2 keeps one of the filesystem's 8 path tokens for the sender's name,
+#         PUT_PMAX = 7; layout 1, merged before, PUT_PMAX = PMAX)
 #
 # PAGE is the runtime's: <|msg_ack|> CONTENT (delivered; CONTENT the reply: the peer's answer, a file's text, a list,
 # nothing for a put), or <|msg_fail|> (not delivered: no reply in time, a bad signature, the peer refused, the budget),
-# with <|msg_cut|> last if the reply was cut. The copy is **fully quoted**: every token of any tool's block (ids >= V0:
+# with <|msg_cut|> last if the reply was cut; in layout 2 a failed page is <|msg_fail|> REASON, one of eight reason
+# tokens appended to the block (<|msg_r_peer|> .. <|msg_r_error|>: unknown peer, refused, budget, timeout, bad
+# signature, missing store, too deep, error), header tokens like the ack: copied as they are, so the model reads why. The copy is **fully quoted**: every token of any tool's block (ids >= V0:
 # the filesystem's, the calculator's, this tool's own) and the base vocabulary's chat-template tokens in the page are
 # forced as <|msg_q|>, except the header tokens the runtime writes (ack, fail, cut, none, sep). So nothing in an
 # incoming page is a call, an ack or a write to any tool of the receiver: a peer's reply that holds
@@ -32,10 +36,11 @@
 #   PART = mask   a masking part: an agent token not on the allowlist is denied everywhere, an allowed one everywhere
 #                 but in the TO slot, so with the mask the model cannot address anyone else.
 #
-#     uv run python -m tern examples/wire/msg_net.tern LO V P D ALLOW PART [OUT_DIR]
+#     uv run python -m tern examples/wire/msg_net.tern LO V P D ALLOW PART [OUT_DIR [LAYOUT]]
 #
-# LO: the first id of the block (S = P + D + 19 tokens), V: the merged vocabulary, P: agent ids (1..32), D: the depth
-# limit (1..8), ALLOW: the allowed agent indices, comma-separated ("-": none), PART: call, copy or mask.
+# LO: the first id of the block (S = P + D + 19 tokens, + 8 reasons in layout 2), V: the merged vocabulary, P: agent
+# ids (1..32), D: the depth limit (1..8), ALLOW: the allowed agent indices, comma-separated ("-": none), PART: call,
+# copy or mask, LAYOUT: 2 (the default) or 1 (the block merged before the reason tokens).
 import wire
 import toolnet
 from wire import w_lin, w_reglu
@@ -43,10 +48,18 @@ from toolnet import tok_feat, pos_feat, latest, abs_head, kr, eqb, geb, leb, and
 
 let QMAX = 128         # an ask's body, a put's text: tokens at most
 let PMAX = 8           # a path: tokens at most (the filesystem's)
+let NREASON = 8        # layout 2: the reason tokens after <|msg_eot|>
 let VB = 16384         # the page's first virtual position (real positions are below)
 
 # the block, from LO
-fn n_tokens(P: int, D: int) -> int { return P + D + 19 }
+fn n_tokens(P: int, D: int, layout: int) -> int {
+    if layout >= 2 { return P + D + 19 + NREASON }
+    return P + D + 19
+}
+fn put_pmax(layout: int) -> int {
+    if layout >= 2 { return PMAX - 1 }
+    return PMAX
+}
 fn t_end() -> int { return 1 }
 fn t_agent(j: int) -> int { return 2 + j }
 fn t_ans(P: int) -> int { return P + 7 }
@@ -95,10 +108,11 @@ fn parse_allow(s: str) -> list[int] {
 
 type Out = { bt: toolnet.Built, deny: list[int], active: int }
 
-fn build(lo: int, V: int, P: int, D: int, allow: list[int], part: str) -> Out {
+fn build(lo: int, V: int, P: int, D: int, allow: list[int], part: str, layout: int) -> Out {
     assert(1 <= P & P <= 32, "msg_net: P is 1..32")
     assert(1 <= D & D <= 8, "msg_net: D is 1..8")
     assert(part == "call" | part == "copy" | part == "mask", "msg_net: PART is call, copy or mask")
+    assert(layout == 1 | layout == 2, "msg_net: LAYOUT is 1 or 2")
     for j in allow { assert(0 <= j & j < P, "msg_net: an allowed agent index outside 0..P-1") }
     let nb = toolnet.bitlen_of(V - 1)
     let g = toolnet.new_graph(nb, FLAGS, [-1, 1, 2])
@@ -150,7 +164,7 @@ fn build(lo: int, V: int, P: int, D: int, allow: list[int], part: str) -> Out {
         let ask_ok = andb(c, [kk[1], geb(c, L, 1), leb(c, L, QMAX)], [has_text])
         let get_ok = andb(c, [kk[3], geb(c, L, 1), leb(c, L, PMAX)], [has_text])
         let list_ok = andb(c, [kk[4], geb(c, L, 0), leb(c, L, 0)], [has_text])
-        let put_ok = andb(c, [kk[2], has_text, geb(c, pl, 1), leb(c, pl, PMAX), geb(c, tl, 0), leb(c, tl, QMAX)], [])
+        let put_ok = andb(c, [kk[2], has_text, geb(c, pl, 1), leb(c, pl, put_pmax(layout)), geb(c, tl, 0), leb(c, tl, QMAX)], [])
         let frame = w_lin(c, [(ask_ok, 1), (get_ok, 1), (list_ok, 1), (put_ok, 1)], 0)
         let valid = andb(c, [cur_end, p_open, to[0], kd[0], frame], [copy])
         # the allowlist, in the weights: the TO index against constants
@@ -202,7 +216,7 @@ fn build(lo: int, V: int, P: int, D: int, allow: list[int], part: str) -> Out {
     for b in 0..nb { push(out, w_lin(c, ot[b], 0)) }
     let notfire = kr(c, nb, [(fire, -1)], 1)                         # nb * (1 - fire)
     for s in [("k", k), ("copy", copy), ("a_pos", a_pos)] { toolnet.name(g, s.0, s.1) }
-    return Out { bt: toolnet.built(g, "msg_" + part, nb, lo, n_tokens(P, D), out, fire, notfire), deny: deny,
+    return Out { bt: toolnet.built(g, "msg_" + part, nb, lo, n_tokens(P, D, layout), out, fire, notfire), deny: deny,
         active: active }
 }
 
@@ -269,7 +283,8 @@ let argv = args()
 let lo0 = 512
 let pp = 8
 let dd = 2
-let vv = 512 + n_tokens(8, 2)
+let lay0 = 2
+let vv = 512 + n_tokens(8, 2, lay0)
 let allow0: list[int] = [1]
 let part = "call"
 if len(argv) > 5 {
@@ -280,8 +295,9 @@ if len(argv) > 5 {
     allow0 = parse_allow(argv[4])
     part = argv[5]
 }
-let b = build(lo0, vv, pp, dd, allow0, part)
-print(toolnet.summary(b.bt), format("(agents {}, depth limit {}, allowed {})", pp, dd, allow0))
+if len(argv) > 7 { lay0 = unwrap(try_parse_int(argv[7])) }
+let b = build(lo0, vv, pp, dd, allow0, part, lay0)
+print(toolnet.summary(b.bt), format("(agents {}, depth limit {}, allowed {}, layout {})", pp, dd, allow0, lay0))
 if len(argv) > 6 {
     toolnet.export(b.bt, argv[6])
     if part == "mask" {

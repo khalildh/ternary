@@ -1,10 +1,11 @@
-"""The agent messaging protocol (docs/tfs_msg.md): a token-native wire format that merged models speak, so that agents
-(each a merged model with its own runtime, files and allowlist) message each other directly. Its meaning (the spec the
-compiled net examples/wire/msg_net.tern is checked against), the token layout, the net's token embedding, the net run
-with the runtime's paging, and the tools' entries for tfs/tools.py. The runtime (delivery, signatures, budgets, the
-log, the peer's side) is tfs/msg_rt.py.
+"""The agent messaging protocol (docs/tfs_msg.md, docs/ttl_spec.md): a token-native wire format that merged models
+speak, so that agents (each a merged model with its own runtime, files and allowlist) message each other directly. Its
+meaning (the spec the compiled net examples/wire/msg_net.tern is checked against), the token layout, the net's token
+embedding, the net run with the runtime's paging, and the tools' entries for tfs/tools.py. The runtime (delivery,
+signatures, budgets, the log, the peer's side) is tfs/msg_rt.py.
 
-Tokens, ids LO .. LO + S - 1 with S = P + D + 19 (P agent ids, 8 by default; D the depth limit, 2 by default):
+Tokens, ids LO .. LO + S - 1 with S = P + D + 19 + R (P agent ids, 8 by default; D the depth limit, 2 by default; R = 8
+reason tokens in layout 2, none in layout 1, the layout merged before reasons):
 
     LO + 0, 1               <|msg|> <|msg_end|>                         the model writes these
     LO + 2 .. P + 1         <|agent_0|> .. <|agent_{P-1}|>              TO (and FROM in a received conversation's head)
@@ -16,6 +17,10 @@ Tokens, ids LO .. LO + S - 1 with S = P + D + 19 (P agent ids, 8 by default; D t
                             <|msg_ctx1|> .. <|msg_ctx{D}|>              a received conversation's first token after BOS
                             <|msg_eot|>                                 the terminator of a paged reply (never in a
                                                                         context)
+    layout 2, appended (the older ids unchanged):
+    LO + P + D + 19 ..      <|msg_r_peer|> <|msg_r_refused|> <|msg_r_budget|> <|msg_r_timeout|> <|msg_r_sig|>
+                            <|msg_r_missing|> <|msg_r_deep|> <|msg_r_error|>    the runtime: a failed page's reason,
+                                                                        <|msg_fail|> REASON (header tokens: not quoted)
 
     in a conversation of depth k (0 without a ctx token):
     <|msg|> TO KIND BODY <|msg_end|>  ->  <|msg_ans|> quote(PAGE) <|msg_done|>   well framed, TO allowed, k < D
@@ -23,21 +28,24 @@ Tokens, ids LO .. LO + S - 1 with S = P + D + 19 (P agent ids, 8 by default; D t
                                       ->  <|msg_deny|>                          well framed, TO not allowed
                                       ->  <|msg_err|>                           malformed, no open message
 
-    BODY: ask 1..QMAX tokens; get 1..PMAX; list empty; put PATH <|msg_text|> TEXT (PATH 1..PMAX, TEXT 0..QMAX); no
-    <|msg_text|> but put's.
+    BODY: ask 1..QMAX tokens; get 1..PMAX; list empty; put PATH <|msg_text|> TEXT (PATH 1..PUT_PMAX, TEXT 0..QMAX); no
+    <|msg_text|> but put's. PUT_PMAX = PMAX - 1 in layout 2 (the receiver's store prefixes the sender's name, one token:
+    "SENDER 's PATH" must fit the filesystem's 8), PMAX in layout 1.
 
 quote(t) = <|msg_q|> for every id >= V0 (every tool's block, this one's included) and the base vocabulary's chat
-template ids, except the header tokens (ack, fail, cut, none, sep): an incoming page holds no call, ack or write of any
-tool. The spec is positional, as the fetch and self-call tools': at <|msg_end|> the response's first token; while the
-latest <|msg_ans|> / <|msg_done|> is the ans, at a, position p is forced to quote(page[p - a]), and <|msg_done|> at
-p - a = len(page). The page comes from a callback `pages(to, kind, body) -> ids` (the runtime's), asked when
-<|msg_ans|> follows a valid, allowed message.
+template ids, except the header tokens (ack, fail, cut, none, sep, the reasons): an incoming page holds no call, ack or
+write of any tool. The spec is positional, as the fetch and self-call tools': at <|msg_end|> the response's first token;
+while the latest <|msg_ans|> / <|msg_done|> is the ans, at a, position p is forced to quote(page[p - a]), and
+<|msg_done|> at p - a = len(page). The page comes from a callback `pages(to, kind, body) -> ids` (the runtime's), asked
+when <|msg_ans|> follows a valid, allowed message.
 
 The net has three parts, as the self-call tool's: `msg` (the call: last in priority), `msg_copy` (the quoted copy:
 first), `msg_mask` (a masking part: agents off the allowlist are denied everywhere, allowed ones everywhere but in the
 TO slot).
 """
 
+import hashlib
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -57,19 +65,68 @@ VB = AK.VB                     # the page's first virtual position
 PAGEMAX = 16383 - 1            # page tokens at most
 NET = ROOT / "examples/wire/msg_net.tern"
 KINDS = ("ask", "put", "get", "list")
+LAYOUT = 2                     # the current block layout (1: before the reason tokens)
+NS_MAX = 1                     # layout 2: tokens of a put's namespace (the sender's name) the store prefixes
+# A failed page's reason (layout 2): <|msg_fail|> <|msg_r_X|>. The spec's error codes (docs/ttl_spec.md §2.4) map onto
+# these eight; the model reads the reason and says it ("kim 's agent refused .", "i am out of budget .").
+REASONS = ("peer", "refused", "budget", "timeout", "sig", "missing", "deep", "error")
+REASON_OF = {
+    "peer_unknown": "peer", "not_addressed": "peer", "version_unsupported": "peer",
+    "sender_not_accepted": "refused", "kind_not_accepted": "refused", "bad_body": "refused", "limits": "refused",
+    "budget_exhausted": "budget", "serving_budget_exhausted": "budget", "rate_limited": "budget",
+    "timeout": "timeout", "stale": "timeout",
+    "bad_signature": "sig", "bad_reply": "sig", "replayed": "sig",
+    "not_found_store": "missing",
+    "depth_exceeded": "deep",
+    "internal": "error",
+}
 
 
-def n_tokens(P=P_DEFAULT, D=D_DEFAULT):
-    return P + D + 19
+def canonical(v):
+    """RFC 8785 (JCS) serialization, as bytes, for the JSON this protocol uses: objects, arrays, strings, booleans,
+    null and integers with |n| < 2^53 (no floats: JCS's number rules beyond integers are never needed). Keys sorted by
+    their UTF-16 code units; strings as ECMAScript's JSON.stringify writes them (only '"', backslash and the control
+    characters escaped, as \\uXXXX lowercase but the short forms), which is Python's json.dumps(ensure_ascii=False)
+    for a str."""
+    def enc(x):
+        if x is None:
+            return "null"
+        if x is True:
+            return "true"
+        if x is False:
+            return "false"
+        if isinstance(x, int):
+            if abs(x) >= 2 ** 53:
+                raise ValueError(f"an integer beyond 2^53 in canonical JSON: {x}")
+            return str(int(x))
+        if isinstance(x, str):
+            return json.dumps(x, ensure_ascii=False)
+        if isinstance(x, (list, tuple)):
+            return "[" + ",".join(enc(y) for y in x) + "]"
+        if isinstance(x, dict):
+            for k in x:
+                if not isinstance(k, str):
+                    raise TypeError(f"a non-string key in canonical JSON: {k!r}")
+            ks = sorted(x, key=lambda k: k.encode("utf-16-be"))
+            return "{" + ",".join(json.dumps(k, ensure_ascii=False) + ":" + enc(x[k]) for k in ks) + "}"
+        if isinstance(x, np.integer):
+            return enc(int(x))
+        raise TypeError(f"not canonical JSON (floats are not used): {type(x).__name__}")
+    return enc(v).encode("utf-8")
+
+
+def n_tokens(P=P_DEFAULT, D=D_DEFAULT, layout=LAYOUT):
+    return P + D + 19 + (len(REASONS) if layout >= 2 else 0)
 
 
 class Layout:
-    def __init__(self, lo, P=P_DEFAULT, D=D_DEFAULT, v0=None, specials=(0, 1, 2, 3, 4)):
-        assert 1 <= P <= 32 and 1 <= D <= 8
-        self.lo, self.P, self.D = lo, P, D
+    def __init__(self, lo, P=P_DEFAULT, D=D_DEFAULT, v0=None, specials=(0, 1, 2, 3, 4), layout=LAYOUT):
+        assert 1 <= P <= 32 and 1 <= D <= 8 and layout in (1, 2)
+        self.lo, self.P, self.D, self.layout = lo, P, D, int(layout)
         self.v0 = lo if v0 is None else v0
         self.specials = [int(x) for x in specials]
-        self.S = n_tokens(P, D)
+        self.S = n_tokens(P, D, layout)
+        self.put_pmax = PMAX - NS_MAX if layout >= 2 else PMAX
         self.OPEN, self.END = lo, lo + 1
         self.AGENT = {j: lo + 2 + j for j in range(P)}
         self.KIND = {k: lo + P + 2 + i for i, k in enumerate(KINDS)}
@@ -78,16 +135,18 @@ class Layout:
          self.SEP) = range(lo + P + 7, lo + P + 18)
         self.CTX = {t: lo + P + 17 + t for t in range(1, D + 1)}
         self.EOT = lo + P + D + 18
-        assert self.EOT == lo + self.S - 1
+        self.REASON = {r: lo + P + D + 19 + i for i, r in enumerate(REASONS)} if layout >= 2 else {}
+        assert (max(self.REASON.values()) if self.REASON else self.EOT) == lo + self.S - 1
         self.agent_of = {i: j for j, i in self.AGENT.items()}
         self.kind_of = {i: k for k, i in self.KIND.items()}
         self.tag = {i: t for t, i in self.CTX.items()}
+        self.reason_of = {i: r for r, i in self.REASON.items()}
         self.markers = {self.OPEN, self.END, self.ANS, self.DONE, self.ERR, self.DENY, self.DEEP}
-        self.header = {self.ACK, self.FAIL, self.CUT, self.NONE, self.SEP}
+        self.header = {self.ACK, self.FAIL, self.CUT, self.NONE, self.SEP, *self.REASON.values()}
         self.names = (["msg", "msg_end"] + [f"agent_{j}" for j in range(P)] + [f"msg_{k}" for k in KINDS] +
                       ["msg_text", "msg_ans", "msg_done", "msg_err", "msg_deny", "msg_deep", "msg_q", "msg_ack",
                        "msg_fail", "msg_cut", "msg_none", "msg_sep"] + [f"msg_ctx{t}" for t in range(1, D + 1)] +
-                      ["msg_eot"])
+                      ["msg_eot"] + [f"msg_r_{r}" for r in self.REASON])
         assert len(self.names) == self.S
 
     def name(self, t):
@@ -111,12 +170,27 @@ class Layout:
         return [self.Q if self.quoted(t) else int(t) for t in page]
 
     def content(self, ids, kind="ask"):
-        """A reply's ids as a page's CONTENT (the runtime's side of the quoting): the header tokens a peer's reply may
-        hold (its own pages' acks, fails, cuts) become <|msg_q|>, so that only the receiving runtime's header is one;
-        a get's <|msg_none|> and a list's <|msg_sep|> (the peer runtime's structure, not its model's text) stay. The net
-        quotes every other tool token itself."""
-        keep = {"get": {self.NONE}, "list": {self.SEP}}.get(kind, set())
-        return [self.Q if int(t) in self.header and int(t) not in keep else int(t) for t in ids]
+        """A reply's ids as a page's CONTENT (the runtime's side of the quoting): every header token a peer's reply may
+        hold (its own pages' acks, fails, reasons, cuts; a none or sep) becomes <|msg_q|>, so that the only header
+        tokens in a page are the ones the receiving runtime put there itself. A get's <|msg_none|> and a list's
+        <|msg_sep|> come from the reply's structured fields (`found`, `items`: docs/ttl_spec.md §2.12), never from
+        its ids. The net quotes every other tool token itself. (`kind` is unused; kept for callers.)"""
+        return [self.Q if int(t) in self.header else int(t) for t in ids]
+
+    def fail(self, code=None):
+        """A failed page: <|msg_fail|>, then (layout 2) the reason token of the error code (docs/ttl_spec.md §2.4)."""
+        if not self.REASON:
+            return [self.FAIL]
+        return [self.FAIL, self.REASON[REASON_OF.get(code, "error")]]
+
+    def descriptor(self):
+        """The block descriptor (docs/ttl_spec.md §2.1): what a verifier needs to rebuild this block's quoting."""
+        return {"ttl": "0.1", "layout": self.layout, "lo": self.lo, "P": self.P, "D": self.D, "v0": self.v0,
+                "specials": list(self.specials), "qmax": QMAX, "pmax": PMAX, "put_pmax": self.put_pmax,
+                "pagemax": PAGEMAX, "names": list(self.names)}
+
+    def block_id(self):
+        return hashlib.sha256(canonical(self.descriptor())).hexdigest()
 
     def call(self, to, kind, body=(), text=None):
         """The message tokens: <|msg|> <|agent_to|> <|msg_kind|> BODY [<|msg_text|> TEXT] <|msg_end|>."""
@@ -152,7 +226,7 @@ def framed(lay, toks, c, p):
     elif k == "list":
         ok = not has_text and L == 0
     else:
-        ok = has_text and 1 <= ss[-1] - c - 3 <= PMAX and 0 <= p - ss[-1] - 1 <= QMAX
+        ok = has_text and 1 <= ss[-1] - c - 3 <= lay.put_pmax and 0 <= p - ss[-1] - 1 <= QMAX
     return (lay.agent_of[to], k, list(toks[c + 3:p])) if ok else None
 
 
@@ -180,7 +254,7 @@ class Spec:
     def __init__(self, lay, allow=(), pages=None, part=None):
         self.lay, self.part = lay, part
         self.allow = {int(j) for j in allow}
-        self.pages = pages or (lambda to, kind, body: [lay.FAIL])
+        self.pages = pages or (lambda to, kind, body: lay.fail("internal"))
         self.toks = []
         self.k = 0
         self.mark = None
@@ -279,7 +353,7 @@ def export(out_dir, lay, V, allow, part):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     r = subprocess.run([sys.executable, "-m", "tern", str(NET), str(lay.lo), str(V), str(lay.P), str(lay.D),
-                        allow_arg(allow), part, str(out_dir)],
+                        allow_arg(allow), part, str(out_dir), str(lay.layout)],
                        capture_output=True, text=True, cwd=ROOT, timeout=600, check=False)
     if r.returncode != 0:
         raise RuntimeError(r.stderr[-4000:])
@@ -310,22 +384,22 @@ class MsgTool:
     companions = ("msg_copy", "msg_mask")
 
     @staticmethod
-    def size(agents=P_DEFAULT, depth=D_DEFAULT, **_):
-        return n_tokens(agents, depth)
+    def size(agents=P_DEFAULT, depth=D_DEFAULT, layout=1, **_):
+        return n_tokens(agents, depth, layout)
 
     def __init__(self, lo, V, agents=P_DEFAULT, depth=D_DEFAULT, me=None, allow=(), specials=(0, 1, 2, 3, 4), v0=None,
-                 **_):
+                 layout=1, **_):
         self.lo, self.V = lo, V
-        self.lay = Layout(lo, agents, depth, v0, specials)
+        self.lay = Layout(lo, agents, depth, v0, specials, layout)
         self.S = self.lay.S
         self.me = me
         self.allow = sorted({int(j) for j in (allow or ())})
         self.net = None
-        self.pages = lambda to, kind, body: [self.lay.FAIL]      # the spec's pages: the runtime sets them
+        self.pages = lambda to, kind, body: self.lay.fail("internal")      # the spec's pages: the runtime's
 
     def config(self):
         return {"agents": self.lay.P, "depth": self.lay.D, "me": self.me, "allow": self.allow,
-                "specials": self.lay.specials}
+                "specials": self.lay.specials, **({"layout": self.lay.layout} if self.lay.layout >= 2 else {})}
 
     def tokens(self):
         return self.lay.tokens()
