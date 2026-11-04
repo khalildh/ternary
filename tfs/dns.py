@@ -176,6 +176,13 @@ class Layout:
         self.RC = [getattr(self, f"RC{k}") for k in range(1, CMAX + 1)]
         self.marks = {getattr(self, n.upper()): n for n in MARKS}
         self.state = {getattr(self, n.upper()): n for n in STATES}
+        # fetch v2's markers a redirect's request starts with (the DNS net resolves its host, then copies them)
+        self.H_TCP = self.H_TLS = self.H_REQ = None
+        self.H_REDIR = ()
+        if fetch2_lo is not None:
+            m = {n: fetch2_lo + F2.NEXTRA + i for i, n in enumerate(F2.MARKS)}
+            self.H_TCP, self.H_TLS, self.H_REQ = m["h_tcp"], m["h_tls"], m["h_req"]
+            self.H_REDIR = (m["h_redir1"], m["h_redir2"], m["h_redir3"])
 
     def url_text(self, toks):
         if any(t not in self.uchar for t in toks):
@@ -202,6 +209,9 @@ class Layout:
             return f"<|{NAMES[t - self.lo]}|>"
         if t in self.uchar and t not in self.f.char_of:       # a v2 TEXT token in a URL (upper case, '#')
             return self.uchar[t]
+        if self.fetch2_lo is not None and t in (self.H_TCP, self.H_TLS, self.H_REQ, *self.H_REDIR):
+            return {self.H_TCP: "<|h_tcp|>", self.H_TLS: "<|h_tls|>", self.H_REQ: "<|h_req|>"}.get(
+                t, f"<|h_redir{self.H_REDIR.index(t) + 1 if t in self.H_REDIR else 0}|>")
         return self.f.name(t)
 
     def tokens(self):
@@ -215,9 +225,10 @@ class Layout:
         for t in toks:
             if t in self.byte_of:
                 out.append(f"{self.byte_of[t]:02x} ")
-            elif t in self.f.char_of:
-                out.append(self.f.char_of[t])
-            elif self.lo <= t < self.lo + S or self.f.lo <= t < self.f.lo + F.S:
+            elif t in self.uchar:
+                out.append(self.uchar[t])
+            elif self.lo <= t < self.lo + S or self.f.lo <= t < self.f.lo + F.S or \
+                    t in (self.H_TCP, self.H_TLS, self.H_REQ, *self.H_REDIR):
                 out.append(self.name(t) + " ")
             else:
                 out.append(f"<{t}> ")
@@ -298,6 +309,8 @@ class Spec:
         self.last = {}                  # state name -> its latest position
         self.rr_k = {}                  # latest rr / rc index (by position)
         self.chosen = []                # (version, address bytes) of every <|d_ipN|> block
+        self.rdr = False                # the source is a redirect's connect line (else a call)
+        self.tls = False
         self.cmap = None                # the chain's current name (the latest CNAME target's map), None: the question's
         self.nst = []                   # positions of name starts (NSTART) after the current send
         self.nts = []                   # positions of run terminators (NT) after the current send
@@ -312,7 +325,11 @@ class Spec:
         return best
 
     def url(self):
+        """The source's text: the call's URL, or a redirect's connect line (HOST:PORT)."""
         return self.lay.url_text(self.toks[self.src + 1:self.call_end])
+
+    def host(self):
+        return self.url().split(":")[0] if self.rdr else host_of(self.url())
 
     def feed(self, t):
         lay, p = self.lay, len(self.toks)
@@ -321,7 +338,13 @@ class Spec:
         if t == f.FETCH:
             self.anyf = p
             if not (p >= 1 and self.toks[p - 1] == lay.GO):
-                self.src = p
+                self.src, self.rdr = p, False
+        if t in (lay.H_TCP, lay.H_TLS) and t is not None:   # fetch v2's request starts (after a call, a redirect)
+            self.anyf = p
+            if p >= 1 and self.toks[p - 1] in lay.H_REDIR:    # a redirect's: its connect line is a source
+                self.src, self.rdr, self.tls = p, True, t == lay.H_TLS
+        if t == lay.H_REQ and t is not None:
+            return self._verdict_rdr(p)
         if t in lay.marks:
             self.mark = (p, lay.marks[t])
         k = lay.kind(t)
@@ -345,7 +368,7 @@ class Spec:
             if off == 0:
                 self.qtype = 1 if mk in ("q4", "t4") else 28
                 self.tcp = mk in ("t4", "t6")
-                self.q = query(host_of(self.url()), self.qtype, mp)
+                self.q = query(self.host(), self.qtype, mp)
             if off < len(self.q):
                 return lay.BYTE[self.q[off]]
             return lay.SEND if off == len(self.q) else None
@@ -372,12 +395,14 @@ class Spec:
         if mk == "go":
             u = self.url()
             if off == 0:
-                return f.FETCH
+                return (lay.H_TLS if self.tls else lay.H_TCP) if self.rdr else f.FETCH
             if u is None:                    # a later call that is no URL (not the one copied): nothing to copy
                 return None
             if off <= len(u):
                 return lay.utok[u[off - 1]]
-            return f.END if off == len(u) + 1 else None
+            if off == len(u) + 1:
+                return lay.H_REQ if self.rdr else f.END
+            return None
         if mk in REASONS:
             if off != 0:
                 return None
@@ -388,12 +413,25 @@ class Spec:
 
     def _verdict(self, p):
         """At a <|fetch_end|>: <|d_q4|> for an allowed call the model (or a follow) wrote, else silence."""
-        if self.src is None or self.anyf != self.src:
+        if self.src is None or self.anyf != self.src or self.rdr:
             return None
         self.call_end = p
         u = self.url()
         if self.lay.verdict(u, self.allow) != "ok":
             return None
+        return self.lay.Q4
+
+    def _verdict_rdr(self, p):
+        """At fetch v2's <|h_req|> after a redirect's connect line (not this net's copy): <|d_q4|> if it is the connect
+        line of an allowed origin (fetch v2 writes it from a Location it checked), else silence."""
+        if self.src is None or self.anyf != self.src or not self.rdr:
+            return None
+        u = self.lay.url_text(self.toks[self.src + 1:p])
+        from . import fetch2 as F2
+        ok = any(u == F2.connect_line(o) and self.tls == o.startswith("https://") for o in self.allow)
+        if not ok:
+            return None
+        self.call_end = p
         return self.lay.Q4
 
     def tape(self, i):
@@ -779,6 +817,11 @@ def features(lay):
         Ft[[lay.Q4, lay.Q6, lay.T4, lay.T6], col["F_Q"]] = 1
         Ft[[lay.Q6, lay.T6], col["Q6"]] = 1
         Ft[[lay.T4, lay.T6], col["TCPQ"]] = 1
+        if lay.fetch2_lo is not None:                  # fetch v2's request markers (a redirect's source)
+            Ft[[lay.H_TCP, lay.H_TLS], col["F_SCH"]] = 1
+            Ft[lay.H_TLS, col["F_TLS"]] = 1
+            Ft[lay.H_REQ, col["F_REQ"]] = 1
+            Ft[list(lay.H_REDIR), col["F_RDR"]] = 1
         for t, n in lay.state.items():
             k = lay.kind(t)
             Ft[t, col["ST"]] = ST[n] if k not in ("rr", "rc") else ST[n[:2] + "1"]

@@ -406,11 +406,53 @@ def session(lay, allow, rng, n_calls=3, vocab=range(5, 40), answers=None):
         put(call)
         while nxt is not None:
             emit(nxt)
+        if lay.fetch2_lo is not None and rng.random() < 0.7:
+            redirects(lay, allow, rng, put, emit, lambda: nxt)
         # after the copy, fetch v2 / v3 would answer: stand in a few model tokens
     put([int(x) for x in rng.choice(list(vocab), 2)])
     while nxt is not None:
         emit(nxt)
     return toks, tapes, forced, sp, exch
+
+
+def redirects(lay, allow, rng, put, emit, nxt):
+    """Stand in fetch v2's tokens after a call: its request block (the DNS net silent at its <|h_req|>), then a chain of
+    1..3 redirects, each <|h_redirN|> and the next request's scheme marker, connect line and <|h_req|>: to an allowed
+    origin on another host or the same one (the DNS net resolves it, then copies the marker, the line and <|h_req|>),
+    to a host off the allowlist, a wrong port or scheme, a malformed line (silent)."""
+    from . import fetch2 as F2
+
+    def line():
+        r = rng.random()
+        o = allow[int(rng.integers(len(allow)))] if allow else "https://x.test"
+        if r < 0.65:
+            return (lay.H_TLS if o.startswith("https://") else lay.H_TCP), F2.connect_line(o)
+        if r < 0.75:
+            return lay.H_TLS, "evil.test:443"
+        if r < 0.82:                                          # the right host, the wrong scheme or port
+            return (lay.H_TCP if o.startswith("https://") else lay.H_TLS), F2.connect_line(o)
+        if r < 0.88:
+            return lay.H_TLS, F2.connect_line(o).split(":")[0] + ":8443"
+        return lay.H_TLS, str(rng.choice(["", ":443", "wx.test", "a" * 70 + ":443", "wx.test:443:1"]))
+
+    def drain():
+        while nxt() is not None:
+            emit(nxt())
+
+    def req():                                                # a few request bytes, as fetch writes them
+        put([lay.utok[c] for c in "GET/"])
+
+    m, ln = line()
+    put([m, *[lay.utok[c] for c in ln[:D.UMAX + 2] if c in lay.utok], lay.H_REQ])
+    drain()
+    req()
+    for k in range(int(rng.integers(1, 4))):
+        m, ln = line()
+        put([lay.H_REDIR[k], m, *[lay.utok[c] for c in ln[:D.UMAX + 2] if c in lay.utok], lay.H_REQ])
+        drain()
+        req()
+        if rng.random() < 0.2:
+            break
 
 
 USED = ("last_mark", "last_send", "last_q", "last_src", "last_fetch", "last_lab", "last_qz", "last_rr", "last_rd",

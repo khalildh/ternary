@@ -41,6 +41,7 @@ let CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-_~/:?=&%"
 # with fetch v2 merged (FLO2 >= 0): v2's URL characters (tfs/fetch2.py URLCH: upper case and '#' are v2 TEXT tokens)
 # and v2's verdict (the fragment from the first '#' never checked), so this net answers exactly the calls v2 sends
 let UCH2 = "abcdefghijklmnopqrstuvwxyz0123456789.-_~/:?=&%ABCDEFGHIJKLMNOPQRSTUVWXYZ#"
+let NEXTRA2 = 52                  # v2's <|b_XX|> tokens; its markers follow: h_tcp, h_tls, h_req, ...
 
 # v2's <|b_XX|> index of a TEXT byte that is not a v1 URL character (tfs/fetch2.py EXTRA)
 fn extra_index(b: int) -> int {
@@ -91,7 +92,7 @@ fn wnames() -> list[str] {
 fn flags() -> list[str] {
     let out = ["F_FETCH", "F_END", "ISUC", "UCI", "UCB", "XB", "MARK", "MK", "F_GO", "F_SEND", "F_Q", "Q6", "ST",
         "ISST", "LK", "PK", "NST", "CEND", "RR", "RRI", "RC", "RCI", "RD", "RD6", "RDA", "F_AP", "F_AV", "F_HEND",
-        "F_QZ", "TAPE", "NT", "ZK", "OB", "TCPQ"]
+        "F_QZ", "TAPE", "NT", "ZK", "OB", "TCPQ", "F_SCH", "F_TLS", "F_REQ", "F_RDR"]
     for n in wnames() { push(out, n) }
     return out
 }
@@ -287,6 +288,16 @@ fn force(o: Out, bit: int, id: int) {
     push(o.fire, (bit, 1))
 }
 
+# fetch v2's connect line for an origin (tfs/fetch2.py connect_line): HOST[:PORT], the default port written out
+fn connect_line(org: str) -> str {
+    let s0 = 7
+    if starts_with(org, "https://") { s0 = 8 }
+    let auth = substr(org, s0, len(org))
+    if find(auth, ":") >= 0 { return auth }
+    if s0 == 8 { return auth + ":443" }
+    return auth + ":80"
+}
+
 fn build(lo: int, flo: int, V: int, allow: list[str], flo2: int) -> toolnet.Built {
     let UCH = CHARS
     if flo2 >= 0 { UCH = UCH2 }
@@ -321,15 +332,24 @@ fn build(lo: int, flo: int, V: int, allow: list[str], flo2: int) -> toolnet.Buil
     let isq6 = lq[1]
     let istcp = lq[2]
     let (pa, pb, pc, pss) = toolnet.off_digits(g, -1)
-    let pgo = abs_head(g, "prev_go", pa, pb, pc, [(pss, 1)], [tok_feat(g, "F_GO")])[0]
-    let anyf = latest(g, "last_fetch", tok_feat(g, "F_FETCH"), [pos])[0]
-    let uv: list[int] = [pos]
+    let prv = abs_head(g, "prev_go", pa, pb, pc, [(pss, 1)], [tok_feat(g, "F_GO"), tok_feat(g, "F_RDR")])
+    let pgo = prv[0]
+    # a source: the model's call (<|fetch|> not after <|d_go|>), or, with fetch v2 merged, a redirect's connect line
+    # (fetch's scheme marker right after <|h_redirN|>: <|h_tls|> HOST:PORT <|h_req|>); this net's copies are neither
+    let fsch = tok_feat(g, "F_SCH")
+    let anyf = latest(g, "last_fetch", w_lin(c, [(tok_feat(g, "F_FETCH"), 1), (fsch, 1)], 0), [pos])[0]
+    let uv: list[int] = [pos, fsch, tok_feat(g, "F_TLS")]
     for i in 1..UMAX + 1 {
         let (a, b, cc, ss) = toolnet.off_digits(g, i)
         for w in [a, b, cc, ss] { push(uv, w) }
     }
-    let lus = latest(g, "last_src", andb(c, [tok_feat(g, "F_FETCH")], [pgo]), uv)
-    let us = lus[0]
+    let rsrc = andb(c, [fsch, prv[1]], [])
+    let lus0 = latest(g, "last_src", w_lin(c, [(andb(c, [tok_feat(g, "F_FETCH")], [pgo]), 1), (rsrc, 1)], 0), uv)
+    let us = lus0[0]
+    let is_rdr = lus0[1]                                # the source is a redirect's connect line
+    let is_tls = lus0[2]
+    let lus: list[int] = [us]
+    for k in 3..len(lus0) { push(lus, lus0[k]) }
     let sv: list[int] = []
     let sc: list[int] = []
     let sci: list[int] = []
@@ -357,8 +377,9 @@ fn build(lo: int, flo: int, V: int, allow: list[str], flo2: int) -> toolnet.Buil
     let cur_retry = andb(c, [is_tc, at_mark], [istcp])
 
     # ---- the call: its length, its checks, the allowlist (fetch v2's verdict), its host
-    let own = gt_w(c, anyf, us)                         # the latest <|fetch|> is this net's copy
-    let e = latest(g, "last_end", andb(c, [cur_end], [own]), [pos])[0]    # the call's end (not the copy's)
+    let own = gt_w(c, anyf, us)                         # the latest <|fetch|> (scheme marker) is not the source's
+    let cur_req = tok_feat(g, "F_REQ")
+    let e = latest(g, "last_end", andb(c, [w_lin(c, [(cur_end, 1), (cur_req, 1)], 0)], [own]), [pos])[0]
     let L = w_lin(c, [(e, 1), (us, -1)], -1)
     # the fragment (v2's rule): Le, the length up to the first '#' (L without one); always L with v1's characters
     let hsh: list[int] = []
@@ -395,17 +416,34 @@ fn build(lo: int, flo: int, V: int, allow: list[str], flo2: int) -> toolnet.Buil
         push(al, (andb(c, m, []), 1))
     }
     let allowed = w_lin(c, al, 0)
-    let c_q4 = andb(c, [cur_end, len_ok, chars_ok, scheme, allowed, geb(c, us, 1)], [own])
-    force(o, c_q4, MLO + 0)
-    # the host: slots s0 .. hs - 1 (hs: the first ':' or '/' from slot 8, or Le)
-    let s0 = w_lin(c, [(is_https, 1)], 7)
+    # a redirect's connect line: an allowed origin's HOST:PORT (fetch v2's connect line for it), the marker's scheme
+    let ar: list[(int, int)] = []
+    for org in allow {
+        let cl = connect_line(org)
+        let n = len(cl)
+        let m: list[int] = [eqb(c, L, n)]
+        if starts_with(org, "https://") { push(m, is_tls) } else { push(m, notb(c, is_tls)) }
+        for j in 0..n { push(m, eqm(x, sv[j], cl[j])) }
+        push(ar, (andb(c, m, []), 1))
+    }
+    let rallowed = w_lin(c, ar, 0)
+    let c_call = andb(c, [cur_end, len_ok, chars_ok, scheme, allowed, geb(c, us, 1)], [own, is_rdr])
+    let c_rdr = andb(c, [cur_req, is_rdr, len_ok, chars_ok, rallowed], [own])
+    force(o, w_lin(c, [(c_call, 1), (c_rdr, 1)], 0), MLO + 0)
+    let c_q4 = w_lin(c, [(c_call, 1), (c_rdr, 1)], 0)
+    # the host: slots s0 .. hs - 1 (hs: the first ':' or '/' from slot 8, or Le; for a connect line s0 = 0 and hs its
+    # ':')
+    let https_c = andb(c, [is_https], [is_rdr])
+    let http_c = andb(c, [is_http], [is_rdr])
+    let s0 = w_lin(c, [(https_c, 8), (http_c, 7)], 0)
     let fh: list[(int, int)] = []
     let fany: list[int] = []
-    for j in 8..UMAX {
-        let before: list[int] = []
-        for t in 8..j { push(before, w_lin(c, [(eqm(x, sv[t], 47), 1), (eqm(x, sv[t], 58), 1)], 0)) }
+    let ishs: list[int] = []
+    for j in 0..UMAX {
         let ish = w_lin(c, [(eqm(x, sv[j], 47), 1), (eqm(x, sv[j], 58), 1)], 0)
-        let f = andb(c, [ish, geb(c, w_lin(c, [(Le, 1)], -j), 1)], before)
+        if j < 8 { ish = andb(c, [ish, is_rdr], []) }
+        let f = andb(c, [ish, geb(c, w_lin(c, [(Le, 1)], -j), 1)], ishs)
+        push(ishs, ish)
         push(fany, f)
         push(fh, (f, j))
     }
@@ -424,7 +462,9 @@ fn build(lo: int, flo: int, V: int, allow: list[str], flo2: int) -> toolnet.Buil
     let qbv: list[(int, int)] = []
     let tq = diff(c, pos, mpos)                                # the query's byte index at the next position
     let jsel = w_lin(c, [(tq, 1), (s0, 1)], -13)
-    for j in 6..UMAX {
+    for j in -1..UMAX {
+        # slot j's query byte: the length of the label after it at a '.' (or where the host starts: after "//",
+        # before a connect line's slot 0), else its character
         let ll: list[(int, int)] = []
         for k in j + 1..UMAX {
             let neg: list[int] = []
@@ -432,11 +472,15 @@ fn build(lo: int, flo: int, V: int, allow: list[str], flo2: int) -> toolnet.Buil
             push(ll, (andb(c, [], neg), 1))
         }
         let LLj = w_lin(c, ll, 0)
-        let Dj = dots[j]
-        if j == 6 { Dj = w_lin(c, [(dots[j], 1), (notb(c, is_https), 1)], 0) }
-        if j == 7 { Dj = w_lin(c, [(dots[j], 1), (is_https, 1)], 0) }
-        let v = w_lin(c, [(gate_by(c, LLj, Dj), 1), (gate_by(c, sv[j], notb(c, Dj)), 1)], 0)
-        push(qbv, (gate_by(c, v, eqm(x, jsel, j)), 1))
+        if j == -1 {
+            push(qbv, (gate_by(c, LLj, andb(c, [is_rdr, eqm(x, jsel, -1)], [])), 1))
+        } else {
+            let Dj = dots[j]
+            if j == 6 { Dj = w_lin(c, [(dots[j], 1), (http_c, 1)], 0) }
+            if j == 7 { Dj = w_lin(c, [(dots[j], 1), (https_c, 1)], 0) }
+            let v = w_lin(c, [(gate_by(c, LLj, Dj), 1), (gate_by(c, sv[j], notb(c, Dj)), 1)], 0)
+            push(qbv, (gate_by(c, v, eqm(x, jsel, j)), 1))
+        }
     }
     let QB = w_lin(c, qbv, 0)
 
@@ -743,7 +787,12 @@ fn build(lo: int, flo: int, V: int, allow: list[str], flo2: int) -> toolnet.Buil
 
     # ---- the call again: <|fetch|> URL <|fetch_end|> (the call's characters, slot by slot)
     let goff = ioff
-    force(o, andb(c, [ph_go, eqm(x, goff, 0)], []), FETCH)
+    force(o, andb(c, [ph_go, eqm(x, goff, 0)], [is_rdr]), FETCH)
+    if flo2 >= 0 {                                   # a redirect: fetch v2's scheme marker, the connect line, <|h_req|>
+        force(o, andb(c, [ph_go, eqm(x, goff, 0), is_rdr, is_tls], []), flo2 + NEXTRA2 + 1)
+        force(o, andb(c, [ph_go, eqm(x, goff, 0), is_rdr], [is_tls]), flo2 + NEXTRA2)
+        force(o, andb(c, [ph_go, is_rdr, eq_w(c, goff, w_lin(c, [(L, 1)], 1))], []), flo2 + NEXTRA2 + 2)
+    }
     let in_copy = andb(c, [ph_go, geb(c, goff, 1), ge_w(c, L, goff)], [])
     let cis: list[(int, int)] = []
     for j in 0..UMAX { push(cis, (gate_by(c, sci[j], eqm(x, goff, j + 1)), 1)) }
@@ -753,7 +802,7 @@ fn build(lo: int, flo: int, V: int, allow: list[str], flo2: int) -> toolnet.Buil
         if k >= len(CHARS) { tk = flo2 + extra_index(UCH[k]) }
         force(o, andb(c, [in_copy, eqm(x, CI, k)], []), tk)
     }
-    force(o, andb(c, [ph_go, eq_w(c, goff, w_lin(c, [(L, 1)], 1))], []), FEND)
+    force(o, andb(c, [ph_go, eq_w(c, goff, w_lin(c, [(L, 1)], 1))], [is_rdr]), FEND)
 
     let fire = w_lin(c, o.fire, 0)
     toolnet.name(g, "fire", fire)
