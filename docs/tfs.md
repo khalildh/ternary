@@ -18,10 +18,11 @@ dimensions, padded rails, very negative inactive keys).
 | the toy pipeline on the CPU: tokenizer, base, merge, SFT, eval | `tfs/toy.py` |
 | disk images, mounting, paging | `tfs/disk.py` |
 | chat backend and the Filesystem panel (`--fs-image`, `/api/fs`) | `tfs/chat.py`, `chat/server.py`, `chat/static/index.html` |
+| the planted filesystem as ground truth for the lens tools ([tfs_lens.md](tfs_lens.md)) | `tfs/lensbench.py` |
 | image tools in tern: read / write TFS1, list, diff, three-way merge; the command line | `examples/tfsimg.tern`, `examples/tfs_image.tern` |
 | shared images: pinned snapshots, merge on save under a lock | `tfs/shared.py` |
 | agents talking through a shared image (the demo) | `tfs/agents.py` |
-| tests | `tests/test_tfs.py`, `tests/test_tfs_shared.py`, `tests/tfsimg_test.tern` |
+| tests | `tests/test_tfs.py`, `tests/test_tfs_lens.py`, `tests/test_tfs_shared.py`, `tests/tfsimg_test.tern` |
 
 ```sh
 uv run python -m tern examples/wire/fs_net.tern 32768 build/tfs/net   # build + export the net for base vocab 32768
@@ -348,6 +349,13 @@ image would ride along the same way:
   wins conflicts) or kept per volunteer and mounted only by that volunteer.
 - **Limits.** 32 files a round is a hard ceiling. A crowd memory would need several images by topic, or a larger
   net (more file slots: `examples/wire/fs_net.tern`'s NF).
+
+## Interpretability
+
+The net is a circuit whose every head and case wire is known, and the toy model's copies have known sources, so tfs
+is a benchmark for `lens/`. [tfs_lens.md](tfs_lens.md) scores attribution graphs, attention, DLA, activation patching
+and the head survey on the toy model and on the net (`python -m tfs.lensbench`), and adds a net-aware logit split
+(logit = base + bump).
 
 ## Limits
 
