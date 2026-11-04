@@ -146,6 +146,8 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
         configs["fetch2"] = fetch2_config(src, v0, list(tools), configs, have)
     if "fetch3" in tools:                # fetch v3 extends fetch and fetch2 (docs/tfs_fetch3.md)
         configs["fetch3"] = fetch3_config(src, v0, list(tools), configs, have)
+    if "dns" in tools:                   # DNS in the net extends fetch (docs/tfs_dns.md)
+        configs["dns"] = dns_config(v0, list(tools), configs, have)
     ts = TL.Toolset.plan(v0, list(tools), configs, have)
     if ts.V == cur:
         raise ValueError(f"{src}: already merged with the tools {[e['kind'] for e in have]} (current layouts)")
@@ -237,6 +239,27 @@ def fetch3_config(src, v0, tools, configs, have):
     return c
 
 
+def dns_config(v0, tools, configs, have):
+    """dns's config: fetch_lo (the fetch block: merged before, or in this merge) and the allowlist (fetch v3's or v2's
+    unless given)."""
+    c = {k: v for k, v in configs.get("dns", {}).items() if v is not None}
+    los, lo = {e["kind"]: e["lo"] for e in have}, v0 + sum(e["S"] for e in have)
+    for k in tools:
+        if k in los:
+            continue
+        los[k] = lo
+        lo += TL._size(k, configs.get(k, {}))
+    if "fetch_lo" not in c:
+        if "fetch" not in los:
+            raise ValueError("dns extends the fetch tool: --tools fetch,...,dns (or a step merged with fetch)")
+        c["fetch_lo"] = los["fetch"]
+    if "allow" not in c:
+        e = next((e for e in have if e["kind"] in ("fetch3", "fetch2", "fetch")), None)
+        c["allow"] = e.get("allow", []) if e is not None else next(
+            (configs[k]["allow"] for k in ("fetch3", "fetch2", "fetch") if configs.get(k, {}).get("allow")), [])
+    return c
+
+
 def check(src, out, k=3, T=24, seed=1):
     """K random windows of old tokens through the training forward of both: the old tokens' logits, bit for bit."""
     v0 = G.load_cfg(src).V           # all of the source's tokens (an upgrade: its filesystem tokens too)
@@ -253,7 +276,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--tools", default="fs", help="comma-separated tool kinds (fs, calc, json, spell, big, sort, vm, "
-                    "fetch, fetch2, fetch3, ask, msg)")
+                    "fetch, fetch2, fetch3, dns, ask, msg)")
     ap.add_argument("--calc-digits", default=None, help="ten token ids for the calculator's digits (default: its own)")
     ap.add_argument("--calc-minus", type=int, default=None)
     ap.add_argument("--fetch-allow", default=None, help="the fetch tool's allowed origins, comma-separated "

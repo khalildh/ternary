@@ -49,6 +49,7 @@ from . import echo as EC
 from . import fetch as F
 from . import fetch2 as F2
 from . import fetch3 as F3
+from . import dns as DN
 from . import jsonmask as JM
 from . import msg as MS
 from . import net as N
@@ -300,6 +301,9 @@ KINDS["fetch2"] = F2.Fetch2Tool    # fetch v2 (docs/tfs_fetch2.md): the protocol
 # its mask part (navigation masking: start points and the current page's links only; off without start points)
 KINDS["fetch3"] = F3.Fetch3Tool
 KINDS["fetch3_mask"] = F3.Fetch3MaskTool
+# DNS in the net (docs/tfs_dns.md): the query, the answer's parse, the address choice and its public check in the
+# weights, before fetch v3 / v2 at an allowed call (an option: off unless merged with --tools dns and given a resolver)
+KINDS["dns"] = DN.DnsTool
 # the self-call tool (docs/tfs_ask.md): three parts on one block, the call last in priority, the copy first, the mask
 # (ask_copy and ask_mask have no tokens of their own; Toolset.plan adds them with ask: its `companions`)
 KINDS["ask"] = AK.AskTool

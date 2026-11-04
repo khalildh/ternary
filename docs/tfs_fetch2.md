@@ -264,7 +264,13 @@ check, the caps, the cache. And still not covered: the truth of a page, prompt i
 allowed origin that serves user content is a channel), and anything an allowed server does with the request (the path
 and query are the model's).
 
-## DNS (not done)
+## DNS (not done here; see [tfs_dns.md](tfs_dns.md))
+
+**Now built as an option**: [DNS in the net](tfs_dns.md) (`--tools dns`) takes the design below: a full block of 256
+byte tokens (which took the fetch v3 toy from 592 to 909 ids, still 10 bits), the query built from the checked URL,
+the answer parsed with compression pointers and CNAMEs, the address chosen and checked public in the weights, the
+runtime a logged UDP exchange and a pipe to the chosen address. Runtime DNS stays the default. What follows is the
+analysis as v2 left it.
 
 The stretch goal — the net building the DNS query and parsing the answer, choosing the address itself, so that the
 public-address check moves into the weights — is not built. What it needs: a DNS query is binary (a 16-bit id, flags,
