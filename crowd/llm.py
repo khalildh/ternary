@@ -200,6 +200,8 @@ class LLMCoordinator:
                 shutil.rmtree(self.state(old))
                 for f in self.dir.glob(f"round_{old}.*"):
                     f.unlink()
+            if (self.dir / "outer" / f"round_{old}").exists():
+                shutil.rmtree(self.dir / "outer" / f"round_{old}")
 
     def evaluate(self, r, contributors):
         a = self.a
@@ -402,7 +404,7 @@ class LLMCoordinator:
             if nxt.exists():
                 shutil.rmtree(nxt)
             out = J.merge(self.tool, nxt, self.names, self.state(r), [j["accepted"] for j in acc],
-                          momentum="zero" if self.skip else "mean")
+                          momentum="zero" if self.skip else "mean", outer=self.outer(r))
             self.log(out.strip())
             if self.a.mode == "full":
                 for f in self.state_names:      # (the run's files beside the step dir's)
@@ -437,6 +439,15 @@ class LLMCoordinator:
                 self.new_round()
             self.merging = False
 
+    def outer(self, r):
+        """(--outer nesterov) the merge's outer step from round r to r + 1: the outer momentum after round r (none
+        before round 1: zero) in DIR/outer/round_R, the coordinator's only (workers never see it)."""
+        if self.a.outer == "none":
+            return None
+        om = self.dir / "outer"
+        return dict(lr=self.a.outer_lr, beta=self.a.outer_momentum,
+                    om_in=om / f"round_{r}" if (om / f"round_{r}").exists() else None, om_out=om / f"round_{r + 1}")
+
     def count(self, kind, n):
         with self.lock:
             self.traffic[kind] += n
@@ -455,6 +466,7 @@ class LLMCoordinator:
                          for n, w in self.workers.items()},
                 history=self.history, events=self.events[-40:], published=self.published.get(self.round),
                 traffic=self.traffic, replays=getattr(self, "replays", [])[-20:], momentum=a.momentum,
+                outer=None if a.outer == "none" else dict(kind=a.outer, lr=str(a.outer_lr), beta=str(a.outer_momentum)),
             )
 
 
@@ -591,6 +603,11 @@ def parse_args(argv=None):
     ap.add_argument("--momentum", default="mean", choices=["mean", "zero"],
                     help="(full) the merged momentum: the results' mean (uploads carry it), or zero in every round "
                     "(no momentum up or down: ~1/3 of the traffic; docs/crowd_training.md \"Traffic\")")
+    ap.add_argument("--outer", default="none", choices=["none", "nesterov"],
+                    help="(full) the round's merge: the results' average (none), or DiLoCo's outer Nesterov step on the "
+                    "masters' averaged change, exact in integers (docs/crowd_training.md \"The outer optimizer\")")
+    ap.add_argument("--outer-lr", default="0.7", help="(--outer nesterov) the outer lr, as a fraction (0.7 or 7/10)")
+    ap.add_argument("--outer-momentum", default="0.9", help="(--outer nesterov) the outer momentum beta, in [0, 1)")
     ap.add_argument("--trainer", default="", help="a built trainer (default: build it)")
     ap.add_argument("--tool", default="", help="a built crowd_llm_tool (with --trainer)")
     ap.add_argument("--web", default="", help="a dir with the browser build hybrid_int_train.{js,wasm} (env web)")

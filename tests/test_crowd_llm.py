@@ -165,6 +165,167 @@ def test_merge_momentum_modes(tiny):
             assert np.array_equal(np.load(outs[mode] / n), want), (mode, n)
 
 
+def rdiv(a, b):
+    """tern's integer division: rounded to nearest, ties toward zero (b > 0, numpy int64 / Python ints)."""
+    return np.sign(a) * ((2 * np.abs(a) + b - 1) // (2 * b))
+
+
+def masters(names):
+    """The int16 master matrices' stems (not trit E)."""
+    return [n[:-7] for n in names if n.endswith(".ct.npy") and n[:-7] + ".e.npy" in names and n[:-7] != "E"]
+
+
+def real(d, s):
+    return np.load(d / f"{s}.npy").astype(np.int64) * np.load(d / f"{s}.e.npy")[:, None]
+
+
+def norms(base, rs, names):
+    """The merge's norms: per result sqrt(sum of (its change from base, in base's row scales)^2), floored."""
+    import math
+    out = []
+    for r in rs:
+        n2 = 0
+        for s in masters(names):
+            d = rdiv(real(r, s) - real(base, s), np.load(base / f"{s}.e.npy")[:, None])
+            n2 += int((d * d).sum())
+        out.append(math.isqrt(n2))
+    return out
+
+
+def test_merge_options_reduce_to_the_mean(tiny):
+    """merge outer=nesterov at lr 1, beta 0; from= the round itself; clip= far above every norm: the plain merge, byte
+    for byte. The merge prints the results' norms (as the reference computes them)."""
+    _, r1 = job(tiny, "a")
+    _, r2 = job(tiny, "b", seed=9)
+    names = J.state_files(tiny["base"])
+    st = J.complete_state(tiny["base"], tiny["dir"] / "round0")
+    plain = tiny["dir"] / "merged_plain"
+    o = J.merge(tiny["tool"], plain, names, st, [r1, r2])
+    assert J.merge_norms(o) == norms(st, [r1, r2], names)
+    for k, kw in (("outer", dict(outer=dict(lr=1, beta=0, om_out=tiny["dir"] / "om_x"))), ("from", dict(base=st)),
+                  ("clip", dict(clip=1000))):
+        out = tiny["dir"] / f"merged_{k}"
+        J.merge(tiny["tool"], out, names, st, [r1, r2], **kw)
+        assert files(out) == files(plain), k
+
+
+def test_merge_outer_nesterov(tiny):
+    """outer=nesterov: m' = beta m + mean change, the new masters cur + lr (beta m' + mean change) over one common
+    denominator, rounded once to the largest row scale (numpy reference, exact), two rounds through om_in / om_out;
+    trit E, the gains and the rule states as the plain merge's."""
+    _, r1 = job(tiny, "a")
+    _, r2 = job(tiny, "b", seed=9)
+    names = J.state_files(tiny["base"])
+    st = J.complete_state(tiny["base"], tiny["dir"] / "round0")
+    plain = tiny["dir"] / "merged_plain_n"
+    J.merge(tiny["tool"], plain, names, st, [r1, r2])
+    K, (ln, ld), (bn, bd) = 2, (7, 10), (9, 10)
+    m = {s: np.zeros_like(real(st, s)) for s in masters(names)}
+    for rnd in (1, 2):
+        out = tiny["dir"] / f"merged_nest{rnd}"
+        J.merge(tiny["tool"], out, names, st, [r1, r2], outer=dict(
+            lr="0.7", beta="9/10", om_in=tiny["dir"] / "om1" if rnd == 2 else None, om_out=tiny["dir"] / f"om{rnd}"))
+        for s in masters(names):
+            e = np.maximum.reduce([np.load(d / f"{s}.e.npy") for d in (r1, r2)])
+            S = sum(real(r, s) - real(st, s) for r in (r1, r2))
+            m[s] = rdiv(m[s] * bn * K + S * bd, bd * K)
+            q = rdiv(real(st, s) * ld * bd * K + (m[s] * bn * K + S * bd) * ln, (e * ld * bd * K)[:, None])
+            assert np.array_equal(np.load(tiny["dir"] / f"om{rnd}" / f"{s}.om.npy"), m[s]), (rnd, s)
+            assert np.array_equal(np.load(out / f"{s}.npy"), np.clip(q, -32512, 32512).astype(np.int16)), (rnd, s)
+        got, want = files(out), files(plain)
+        assert [n for n in names if got[n] != want[n]] == [f"{s}.npy" for s in sorted(masters(names))]
+    # (the second round moved further than the plain merge: the outer momentum)
+    s = masters(names)[0]
+    assert np.abs(np.load(tiny["dir"] / "merged_nest2" / f"{s}.npy").astype(np.int64) - np.load(st / f"{s}.npy")).sum() > \
+        np.abs(np.load(plain / f"{s}.npy").astype(np.int64) - np.load(st / f"{s}.npy")).sum()
+
+
+def test_merge_from_another_base(tiny):
+    """merge from=OLD: each result's change from OLD applied to the round's state (jobs handed out a round early):
+    masters cur + mean change, requantized to the largest scale; gains, normalizers and step counts cur's plus the
+    change; trit E's lambda the same way. A result merged from its own base onto that base is itself."""
+    _, r1 = job(tiny, "a")
+    _, r2 = job(tiny, "b", seed=9)
+    names = J.state_files(tiny["base"])
+    st = J.complete_state(tiny["base"], tiny["dir"] / "round0")
+    cur = tiny["dir"] / "merged_cur"
+    J.merge(tiny["tool"], cur, names, st, [r2])                    # (= r2: a state that isn't the base)
+    out = tiny["dir"] / "merged_stale"
+    o = J.merge(tiny["tool"], out, names, cur, [r1], base=st)
+    assert "changes from" in o
+    for s in masters(names):
+        e = np.maximum(np.load(cur / f"{s}.e.npy"), np.load(r1 / f"{s}.e.npy"))
+        q = rdiv(real(cur, s) + real(r1, s) - real(st, s), e[:, None])
+        assert np.array_equal(np.load(out / f"{s}.npy"), np.clip(q, -32512, 32512).astype(np.int16)), s
+        ct = np.load(cur / f"{s}.ct.npy") + np.load(r1 / f"{s}.ct.npy") - np.load(st / f"{s}.ct.npy")
+        assert np.array_equal(np.load(out / f"{s}.ct.npy"), ct), s
+    g = "gf"
+    assert np.array_equal(np.load(out / f"{g}.npy"), np.load(cur / f"{g}.npy") + np.load(r1 / f"{g}.npy") - np.load(st / f"{g}.npy"))
+    U1 = 1 << (int(np.load(st / "E.tst.npy")[6]) + 1)
+    lam = lambda d: np.load(d / "E.npy").astype(np.int64) // 256 * U1 - np.load(d / "E.tacc.npy")  # noqa: E731
+    assert np.array_equal(lam(out), lam(cur) + lam(r1) - lam(st))
+    same = tiny["dir"] / "merged_self"
+    J.merge(tiny["tool"], same, names, st, [r1], base=st)
+    assert files(same) == files(r1)
+
+
+def test_merge_clip(tiny):
+    """merge clip=2: a result whose change of the masters is above 2x the (lower) median norm is scaled down to it
+    (Q16, rounded down) before averaging; the others are as they are (numpy reference, exact)."""
+    _, r1 = job(tiny, "a")
+    _, r2 = job(tiny, "b", seed=9)
+    names = J.state_files(tiny["base"])
+    st = J.complete_state(tiny["base"], tiny["dir"] / "round0")
+    bad = tiny["dir"] / "bad_big"
+    if bad.exists():
+        shutil.rmtree(bad)
+    shutil.copytree(r1, bad)
+    for s in masters(names):                     # 4x r1's change, within the masters' range
+        P0 = np.load(st / f"{s}.npy").astype(np.int64)
+        np.save(bad / f"{s}.npy", np.clip(P0 + 4 * (np.load(r1 / f"{s}.npy") - P0), -32512, 32512).astype(np.int16))
+        np.save(bad / f"{s}.e.npy", np.load(st / f"{s}.e.npy"))
+    rs = [r1, r2, bad]
+    nm = norms(st, rs, names)
+    med = sorted(nm)[1]
+    assert nm[2] > 2 * med and max(nm[:2]) <= 2 * med
+    out = tiny["dir"] / "merged_clip"
+    o = J.merge(tiny["tool"], out, names, st, rs, clip=2)
+    assert J.merge_norms(o) == nm and "1 scaled down" in o
+    sc = [65536, 65536, 2 * med * 65536 // nm[2]]
+    for s in masters(names):
+        e = np.maximum.reduce([np.load(d / f"{s}.e.npy") for d in rs])
+        S = 0
+        for r, c in zip(rs, sc):
+            d = real(r, s) - real(st, s)
+            S = S + (rdiv(d * c, 65536) if c != 65536 else d)
+        q = rdiv(real(st, s) * 3 + S, (e * 3)[:, None])
+        assert np.array_equal(np.load(out / f"{s}.npy"), np.clip(q, -32512, 32512).astype(np.int16)), s
+
+
+def test_merge_interpreted_matches_compiled(tiny):
+    """crowd_llm_tool merge with every option (outer=, from=, clip=) gives the same bytes interpreted and compiled."""
+    _, r1 = job(tiny, "a")
+    _, r2 = job(tiny, "b", seed=9)
+    names = J.state_files(tiny["base"])
+    st = J.complete_state(tiny["base"], tiny["dir"] / "round0")
+    cur = tiny["dir"] / "merged_cur_i"
+    J.merge(tiny["tool"], cur, names, st, [r2])
+    outs = []
+    for k, tool in (("c", tiny["tool"]), ("i", None)):
+        out = tiny["dir"] / f"merged_all_{k}"
+        args = ["merge", out, tiny["dir"] / "names_all.txt", cur, "momentum=zero", f"from={st}", "outer=nesterov",
+                "outer_lr=7/10", "outer_beta=9/10", f"om_out={tiny['dir'] / f'om_all_{k}'}", "clip=1/2", r1, r2]
+        (tiny["dir"] / "names_all.txt").write_text("".join(n + "\n" for n in names))
+        if tool:
+            J.run([tool] + args)
+        else:
+            subprocess.run([sys.executable, "-m", "tern", str(J.TOOL_SRC)] + [str(x) for x in args], check=True,
+                           env=ENV, capture_output=True, cwd=ROOT, timeout=1800)
+        outs.append(out)
+    assert files(outs[0]) == files(outs[1])
+    assert files(tiny["dir"] / "om_all_c") == files(tiny["dir"] / "om_all_i")
+
+
 def test_manifest_js_equals_python(tiny):
     """A state's identity: the SHA-256 of its manifest (`NAME SIZE SHA256` per file), the same in llm_core.js."""
     if node() is None:

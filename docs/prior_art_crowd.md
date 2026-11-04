@@ -271,7 +271,7 @@ What the literature says about our three choices (outer step 1, no outer momentu
 
 Ordered by payoff per cost. "Cost" is a rough guess of the work to try it.
 
-1. **Draw replays unpredictably, and raise LLM probation.**
+1. **Draw replays unpredictably, and raise LLM probation.** *Done (PR #214): `secrets.SystemRandom()`, probation 2.*
    - Source: BTARD's MPRNG; Sarmenta's spot-checking assumes the worker can't predict checks.
    - Change: `secrets.SystemRandom()` for the replay draw, and keep `--seed` for job seeds only. Make `--probation 2`
      the LLM default, as `crowd/server.py` has.
@@ -279,7 +279,9 @@ Ordered by payoff per cost. "Cost" is a rough guess of the work to try it.
      uploads and is never caught.
    - Effect: closes that hole; the extra probation replay costs ~5–9 s of GPU per new worker.
    - Cost: minutes.
-2. **Try an outer Nesterov step on the masters' averaged delta.**
+2. **Try an outer Nesterov step on the masters' averaged delta.** *Built and measured (`--outer nesterov`,
+   docs/crowd_training.md "The outer optimizer"): over 6 rounds and two seeds at lr 0.7 / β 0.9 it leans better
+   (−0.0014 nats on average) but not beyond seed noise, and the delta grows 8–21%; not the default.*
    - Source: DiLoCo, SNOO, INTELLECT-1, Streaming DiLoCo.
    - Change: the coordinator keeps an integer buffer of the outer momentum over the masters' real values, ~90M int16
      masters → ~360 MB as int32. The new state is base + lr·(β·m + Δ̄), with m ← β·m + Δ̄.

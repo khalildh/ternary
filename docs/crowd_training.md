@@ -568,8 +568,64 @@ At the low lr (26843), 4 rounds:
 - **Longer jobs:** S = 32 with zero momentum (K 4, 2 rounds: the same tokens as rounds 2 and 4) gives 3.62406 and
   3.62693, no worse than S = 16.
 - So **the momentum need not travel at all**: `--momentum zero` starts every round's jobs with zero momentum, which
-  costs nothing measurable here and takes ~85% of the bytes out of a round ([Traffic](#traffic)). What remains
-  untested: more rounds, other seeds, an outer momentum on the round's averaged delta (DiLoCo's).
+  costs nothing measurable here and takes ~85% of the bytes out of a round ([Traffic](#traffic)). An outer momentum
+  on the round's averaged delta (DiLoCo's): next section.
+
+#### The outer optimizer
+
+DiLoCo and its successors don't average the copies: they treat the averaged change Δ̄ (the mean of the results minus
+the round's state) as an outer gradient and step with Nesterov momentum on it. `--outer nesterov --outer-lr 0.7
+--outer-momentum 0.9` (`crowd_llm_tool merge outer=nesterov outer_lr=7/10 outer_beta=9/10 om_in= om_out=`; default
+`--outer none`: the plain average) does that on the master matrices, exactly in integers:
+
+- Per entry, in real values P·e (int16 master × its row's Q32 scale, int64): S = Σᵢ (Pᵢeᵢ − P₀e₀) over the K results,
+  P₀e₀ the round's state. The outer momentum m is an int64 tensor per matrix in the same real units, kept by the
+  coordinator only (`DIR/outer/round_R/NAME.om.npy`, ~720 MB for d768's 90M masters; workers never see it).
+- With lr = a/b and β = c/d: m′ = round((c·K·m + d·S) / (d·K)), stored rounded; the new real value is
+  P₀e₀ + lr·(β·m′ + S/K), computed over the common denominator b·d·K as
+  (b·d·K·P₀e₀ + a·(c·K·m′ + d·S)) / (b·d·K·e) and rounded once (to nearest, ties toward zero: tern's `/`) to the
+  largest of the results' row scales e, then clipped at ±32512 like the plain merge. So lr 1, β 0 is the plain merge
+  byte for byte (tested), and the numerator stays in int64 for row scales below 2^62 / (32512·K·f), f = b·d +
+  2·a·c·d/(d − c) + 2·a·d (for lr 0.7, β 0.9 and K = 16: e < 2^32; d768's scales are below 2^27.4; the merge checks).
+- Requantization: when a result doubled a row's scale (the rule does past 32512), the new value is rounded to the
+  doubled scale like the plain merge's; the momentum is in real units, so a scale change needs no rescaling.
+- Trit E keeps its λ vote (no outer step: its masters are trits), and the gains, normalizers and step counts are
+  merged as before. The inner momentum is whatever `--momentum` says (zero here).
+- Replay is unaffected: the outer step is the coordinator's merge. A rollback rebuilds the outer momentum with the
+  round (`DIR/outer/round_R` per kept round).
+
+Measured with the dynamics harness on the Mac's GPU (`--device gpu --momentum zero --zero-base`, the true peak lr
+268435, K = 4, S = 16, 6 rounds, two window seeds; `runs/crowd_llm_outer{,_s2}/results.json`). The plain crowd's
+first four rounds at seed 1 reproduce the table above to the last digit (3.63091, 3.63217, 3.62809, 3.62928).
+
+| round (tokens) | crowd, plain | crowd, Nesterov 0.7 / 0.9 | crowd, Nesterov 0.4 / 0.9 | seq | sync | plain, seed 2 | Nesterov 0.7 / 0.9, seed 2 |
+|---|---|---|---|---|---|---|---|
+| 1 (16k) | 3.63091 | 3.62727 | 3.62920 | 3.62765 | 3.62972 | 3.63292 | 3.62985 |
+| 2 (33k) | 3.63217 | 3.62760 | 3.62910 | 3.62808 | 3.63092 | 3.62600 | 3.62772 |
+| 3 (49k) | 3.62809 | 3.62881 | 3.62938 | 3.62922 | 3.62780 | 3.62659 | 3.62819 |
+| 4 (66k) | 3.62928 | 3.62504 | 3.62777 | 3.62725 | 3.63275 | 3.62565 | 3.62550 |
+| 5 (82k) | 3.62704 | 3.62573 | 3.63017 | 3.63562 | 3.63398 | 3.62925 | 3.62763 |
+| 6 (98k) | 3.62520 | 3.62351 | 3.62799 | 3.64676 | 3.64242 | 3.62742 | 3.62674 |
+
+| the delta a returning worker downloads (gzip −1), MB | round 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| plain | 44.7 | 45.3 | 45.8 | 46.5 | 47.1 | 47.8 |
+| Nesterov 0.7 / 0.9 | 48.4 | 51.2 | 53.4 | 55.2 | 56.7 | 58.0 |
+| Nesterov 0.4 / 0.9 | 39.4 | 41.7 | 44.1 | 46.1 | 47.7 | 49.0 |
+
+- **Nesterov 0.7 / 0.9 against the plain average:** −0.0036, −0.0046, +0.0007, −0.0042, −0.0013, −0.0017 at seed
+  1 and −0.0031, +0.0017, +0.0016, −0.0002, −0.0016, −0.0007 at seed 2: a mean of −0.0014 over the 12 rounds, with
+  the two seeds' plain runs themselves 0.0015–0.006 apart at the same round. A lean towards Nesterov, not beyond
+  seed noise at this length, so the default stays `--outer none`. lr 0.4 is no better than plain.
+- **It costs download:** the outer momentum moves entries no job touched this round, so the delta grows from +8%
+  (round 1) to +21% (round 6, 58 vs 48 MB) and keeps growing as the momentum fills; lr 0.4 starts smaller (its first
+  step is 0.4 × 1.9 = 0.76 of the average change) and catches up by round 5. The merge takes 14.8–15.0 s against
+  13.4–13.9 s (4 results, the outer momentum read and written per matrix).
+- **seq and sync rise after round 4** at this lr (3.6468 / 3.6424 at round 6) while every crowd arm keeps falling;
+  one window order, so this may be those runs' windows rather than averaging helping. Worth a longer run before
+  reading anything into it.
+- The honest results' norms (the merge prints them, `clip=` or not): over these 42 rounds (168 results) the largest
+  was 1.029× its round's lower median (mean 1.011), so a clip at 2× the median never touches an honest result here.
 
 ### Sizes
 
@@ -746,7 +802,8 @@ where they could be on this Mac.
 
 - **Scale.** The simulation is a 118k-weight MNIST net. On the d768 LLM ([Training the LLM](#training-the-llm)) plain
   averaging of 4 × 16-step copies, with the momentum zeroed each round, tracks synchronous data parallelism within
-  one seed's noise over 4 rounds at both lrs; more rounds, seeds and an outer momentum are untested there.
+  one seed's noise over 4 rounds at both lrs; at the peak lr an outer Nesterov step leans better over 6 rounds and
+  two seeds but not beyond their noise ([The outer optimizer](#the-outer-optimizer)), and longer runs are untested.
 - **Traffic.** On the LLM `--momentum zero` takes a round to ~53 MB per worker ([Traffic](#traffic)); what's left is
   the masters' and E's accumulators' deltas, gzip'd.
 - **Verification cost** grows with the model (see Trust).
