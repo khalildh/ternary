@@ -1,0 +1,646 @@
+"""Fetch v2's network op against the real internet (docs/tfs_io_ops.md "Real network").
+
+    uv run python scripts/research_tfs_io/measure_live.py [--out build/tfs_io_live] [--only N,...] [--negative]
+
+measure.py's `fetch2_level` drives the fetch v2 net (examples/wire/fetch2_net.tern) against a local server through the
+tests' loopback mapping. This does the same with no mapping, against real sites (the approved list below), for each
+URL in four modes:
+
+  (a) token-level: tfs/fetch2_rt.py Pipe(ALLOW) (no allow_private, no resolve), the response paged into the copy head;
+  (b) in-forward: IO.IO(IO.NetPipe(ALLOW), log=...): the exchange inside the forward pass, every op in the log;
+  (c) replay: IO.IO(replay=log): must open no socket at all;
+  (d) no capability: IO.IO(tools=("fetch2",)): must end in <|fetch_fail|>.
+
+and checks: (b) = (c) token for token; (a) vs (b) (two live fetches: the raw responses compared, their differences
+listed, and each run's tokens = the spec tfs/fetch2.py on its own bytes, so token differences come only from the
+bytes); the request bytes the net wrote = the bytes sent on the socket (for https the plaintext into TLS); the status,
+framing and redirects against an independent parser (http.client); the net's text = the spec on curl's raw response
+(same caps); IO.verify(log), and a one-byte tamper failing it; ms per step; resolved addresses, TLS certificates, no
+proxy. Then the negative checks: a URL off the allowlist (<|fetch_deny|>, no connection), private addresses (a
+separate net that allows http://localhost and http://127.0.0.1: NetPipe and Pipe refuse both), and the training guard.
+
+Instrumentation, not changes: socket.connect / sendall / recv, socket.getaddrinfo and SSLContext.wrap_socket are
+wrapped at the class / module level to count connections and record what crossed the wire. Every outbound connection
+and every curl run is appended to OUT/requests.jsonl; the script refuses to go past BUDGET in total (across reruns: a
+URL whose result exists is skipped).
+
+Python: sockets, ssl, subprocess (curl) and the Python decoders (tfs/net.py); the net itself is tern's.
+"""
+
+import argparse
+import http.client
+import io as _io
+import ipaddress
+import json
+import os
+import re
+import socket
+import ssl
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
+    os.environ.setdefault(_v, "2")
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from tfs import fetch as F  # noqa: E402
+from tfs import fetch2 as F2  # noqa: E402
+from tfs import fetch2_fuzz as FZ  # noqa: E402
+from tfs import fetch2_rt as FR2  # noqa: E402
+from tfs import io_ops as IO  # noqa: E402
+from ternary.paths import ROOT  # noqa: E402
+
+ALLOW = ["https://example.com", "http://example.com", "https://www.iana.org", "https://en.wikipedia.org",
+         "https://news.ycombinator.com", "https://www.gnu.org", "https://github.com", "https://httpbin.org"]
+URLS = ["https://example.com", "http://example.com", "https://www.iana.org", "https://en.wikipedia.org/wiki/ternary",
+        "https://news.ycombinator.com", "https://www.gnu.org", "https://github.com", "https://httpbin.org/get",
+        "https://httpbin.org/redirect-to?url=https://example.com", "https://httpbin.org/stream/3",
+        "https://httpbin.org/gzip"]
+PRIVATE = ["http://localhost", "http://127.0.0.1"]
+DENY_URL = "https://notallowed.invalid/x"          # never contacted: the net denies it at the call
+BUDGET = 50
+TIMEOUT = 10.0                                    # the pipe's default (<= 20 s): connect, each send / recv, the whole
+MAXTOK = 40000
+
+
+def layout():
+    return F2.Layout(449, 395, [(w, 100 + i) for i, w in enumerate(FZ.WORDS)])    # measure.py's
+
+
+# ---- the wire: what crossed it --------------------------------------------------------------------------------------
+
+def loopback(addr):
+    try:
+        return ipaddress.ip_address(str(addr).split("%")[0]).is_loopback
+    except ValueError:
+        return False
+
+
+class Wire:
+    def __init__(self, ledger):
+        self.ledger = Path(ledger)
+        self.phase = None
+        self.ev = []
+
+    def used(self):
+        return sum(1 for s in self.ledger.read_text().splitlines() if s.strip()) if self.ledger.exists() else 0
+
+    def spend(self, what):
+        n = self.used()
+        if n >= BUDGET:
+            raise RuntimeError(f"outbound request budget ({BUDGET}) spent: refusing {what}")
+        with open(self.ledger, "a") as f:
+            f.write(json.dumps({"n": n + 1, "time": time.time(), "phase": self.phase, "what": what}) + "\n")
+
+    def of(self, kind, phase=None):
+        ph = self.phase if phase is None else phase
+        return [e for e in self.ev if e["kind"] == kind and e["phase"] == ph]
+
+    def install(self):
+        w = self
+        s_connect, s_sendall, s_recv = socket.socket.connect, socket.socket.sendall, socket.socket.recv
+        t_sendall, t_recv, wrap = ssl.SSLSocket.sendall, ssl.SSLSocket.recv, ssl.SSLContext.wrap_socket
+        gai = socket.getaddrinfo
+
+        def note(kind, **k):
+            e = {"t": time.perf_counter(), "kind": kind, "phase": w.phase, **k}
+            w.ev.append(e)
+            return e
+
+        def connect(self, address):
+            note("connect", addr=list(address)[:2])
+            if not loopback(address[0]):
+                w.spend(f"connect {address[0]}:{address[1]}")
+            return s_connect(self, address)
+
+        def sendall(self, data, *a):
+            if not isinstance(self, ssl.SSLSocket):
+                note("sent", tls=False, bytes=bytes(data))
+            return s_sendall(self, data, *a)
+
+        def recv(self, n, *a):
+            x = s_recv(self, n, *a)
+            if not isinstance(self, ssl.SSLSocket):
+                note("recv", tls=False, bytes=bytes(x))
+            return x
+
+        def tsendall(self, data, *a):
+            note("sent", tls=True, bytes=bytes(data))
+            return t_sendall(self, data, *a)
+
+        def trecv(self, n=1024, *a):
+            x = t_recv(self, n, *a)
+            note("recv", tls=True, bytes=bytes(x))
+            return x
+
+        def wrap_socket(self, sock, *a, **k):
+            rec = note("tls", server_hostname=k.get("server_hostname"), verify_mode=self.verify_mode.name,
+                       check_hostname=self.check_hostname)
+            try:
+                s = wrap(self, sock, *a, **k)
+            except Exception as e:
+                rec["error"] = str(e)[:300]
+                raise
+            c = s.getpeercert()
+            rec.update(version=s.version(), cipher=s.cipher()[0],
+                       subject=dict(x[0] for x in c.get("subject", ())), issuer=dict(x[0] for x in c.get("issuer", ())),
+                       notAfter=c.get("notAfter"), san=[v for _, v in c.get("subjectAltName", ())][:6])
+            return s
+
+        def getaddrinfo(host, port, *a, **k):
+            r = gai(host, port, *a, **k)
+            note("dns", host=host, addrs=sorted({i[4][0] for i in r}))
+            return r
+
+        socket.socket.connect, socket.socket.sendall, socket.socket.recv = connect, sendall, recv
+        ssl.SSLSocket.sendall, ssl.SSLSocket.recv, ssl.SSLContext.wrap_socket = tsendall, trecv, wrap_socket
+        socket.getaddrinfo = getaddrinfo
+
+
+# ---- driving the net and the spec -----------------------------------------------------------------------------------
+
+def drive(net, url, pipe=None, io=None):
+    """measure.py's drive: BOS, a token, the call; every forced token followed. (tokens, s/step, decoder, tapes)."""
+    lay = net.lay
+    dec = net.decoder()
+    if io is not None:
+        dec.ports["copy"] = IO.fetch2_port(net, io)
+    q, toks, tapes = [0, 7, *lay.f.call(url)], [], []
+    t0 = time.perf_counter()
+    while q and len(toks) < MAXTOK:
+        t = q.pop(0)
+        code, fire, _ = dec.step(t)
+        toks.append(t)
+        if fire == 1:
+            f = net.decode_code(code)
+            if f == lay.SEND and pipe is not None:
+                body, term, _ = pipe.send(*FR2.parse_block(lay, dec.tokens))
+                tapes.append((bytes(body), term))
+                net.page(dec, body[:F2.PMAX] + [term])
+            q.insert(0, f)
+    return toks, (time.perf_counter() - t0) / len(toks), dec, tapes
+
+
+def spec_run(lay, allow, url, tapes):
+    """The spec tfs/fetch2.py on given responses (consumed in order, one per send): the same loop as the net's."""
+    tapes = list(tapes)
+    sent = []
+
+    def respond(sch, target, req):
+        sent.append((sch, target, req))
+        if not tapes:
+            return [], F2.CFAIL
+        b, term = tapes.pop(0)
+        return list(b), term
+    sp = F2.Spec(lay, allow, respond)
+    q, toks = [0, 7, *lay.f.call(url)], []
+    while q and len(toks) < MAXTOK:
+        t = q.pop(0)
+        toks.append(t)
+        f = sp.feed(t)
+        if f is not None:
+            q.insert(0, f)
+    return toks, sent
+
+
+def sends(lay, toks):
+    """(scheme, target, request bytes, position of <|h_send|>) of every request block in a transcript."""
+    return [(*FR2.parse_block(lay, toks[:p]), p) for p, t in enumerate(toks) if t == lay.SEND]
+
+
+def ending(lay, toks):
+    names = {lay.f.DONE: "done", lay.f.FAIL: "fail", lay.f.CUT: "cut", lay.f.DENY: "deny", lay.f.ERR: "err"}
+    return next((names[t] for t in reversed(toks) if t in names), None)
+
+
+def text_of(lay, toks):
+    """The text the net gave the model: the tokens after the last <|h_hend|> up to the final marker, skips dropped."""
+    h = max((p for p, t in enumerate(toks) if t == lay.HEND), default=None)
+    if h is None:
+        return ""
+    body = [t for t in toks[h + 1:] if t != lay.SKIP and t not in (lay.CHUNK, lay.f.DONE, lay.f.FAIL, lay.f.CUT)]
+    return lay.show(body)
+
+
+def capped(raw, max_bytes=8192):
+    return (raw[:max_bytes], F2.CUT) if len(raw) >= max_bytes else (raw, F2.EOF)
+
+
+# ---- an independent reading of a raw response (http.client) -----------------------------------------------------
+
+class _Sock:
+    def __init__(self, b):
+        self.b = b
+
+    def makefile(self, *_a, **_k):
+        return _io.BytesIO(self.b)
+
+
+def oracle(raw, term):
+    """What http.client makes of the raw bytes: status, framing, headers of interest, and whether the body is complete
+    within the tape."""
+    out = {"bytes": len(raw), "term": {F2.EOF: "eof", F2.CUT: "cut", F2.CFAIL: "cfail"}.get(term, term)}
+    if not raw:
+        return out
+    r = http.client.HTTPResponse(_Sock(raw))
+    try:
+        r.begin()
+    except Exception as e:
+        out["error"] = f"head: {type(e).__name__} {str(e)[:100]}"
+        return out
+    hs = r.getheaders()
+    get = lambda n: [v for k, v in hs if k.lower() == n]  # noqa: E731
+    out.update(status=r.status, version=r.version, content_length=get("content-length"),
+               transfer_encoding=get("transfer-encoding"), content_encoding=get("content-encoding"),
+               location=get("location"), connection=get("connection"), keep_alive=get("keep-alive"),
+               set_cookie_names=[v.split("=", 1)[0] for v in get("set-cookie")],
+               framing="chunked" if r.chunked else ("length" if r.length is not None else "eof"),
+               head_bytes=raw.index(b"\r\n\r\n") + 4 if b"\r\n\r\n" in raw else None,
+               header_names=[k for k, _ in hs])
+    try:
+        body = r.read()
+        out["body_complete"] = True if out["framing"] != "eof" else term == F2.EOF
+        out["body_bytes"] = len(body)
+    except http.client.IncompleteRead as e:
+        out["body_complete"] = False
+        out["body_bytes"] = len(e.partial)
+    except Exception as e:
+        out["body_complete"] = False
+        out["body_error"] = f"{type(e).__name__} {str(e)[:100]}"
+        body = b""
+    if out.get("body_complete"):
+        out["body_non_ascii"] = sum(1 for c in body if c >= 128)
+        out["body_control"] = sum(1 for c in body if c < 32 and c not in (9, 10, 13))
+    return out
+
+
+def expected_end(o, allow):
+    """The ending an HTTP reading predicts for the net (its documented rules), from the oracle's reading."""
+    if "status" not in o:
+        return "fail"
+    st = o["status"]
+    if st in F2.REDIRS:
+        loc = o["location"][-1] if o["location"] else None
+        ok = loc and F.verdict(loc, allow) == "ok" and F2.location(f"\nlocation: {loc}\r".encode())
+        return "redirect" if ok else "fail"
+    if st != 200 or o.get("version") != 11 and o.get("version") != 10:
+        return "fail"
+    if o["framing"] == "chunked" and o["transfer_encoding"] and o["transfer_encoding"][-1].lower() != "chunked":
+        return "fail"
+    if o.get("body_complete"):
+        return "done"
+    return "cut" if o["term"] == "cut" else "fail"
+
+
+def header_diff(x, y):
+    """The header lines that differ between two raw responses, and whether / where the bodies differ."""
+    def split(r):
+        i = r.find(b"\r\n\r\n")
+        return (r, b"") if i < 0 else (r[:i], r[i + 4:])
+    hx, bx = split(x)
+    hy, by = split(y)
+    lx, ly = hx.split(b"\r\n"), hy.split(b"\r\n")
+    only_x = [s.decode("latin-1") for s in lx if s not in ly]
+    only_y = [s.decode("latin-1") for s in ly if s not in lx]
+    first = next((i for i in range(min(len(bx), len(by))) if bx[i] != by[i]), None)
+    if first is None and len(bx) != len(by):
+        first = min(len(bx), len(by))
+    return {"headers_only_first": only_x, "headers_only_second": only_y, "head_bytes": [len(hx) + 4, len(hy) + 4],
+            "body_bytes": [len(bx), len(by)], "body_equal": bx == by, "body_first_diff": first}
+
+
+def tok_diff(lay, ta, tb):
+    """Positions where two transcripts differ; with each response byte offset they fall on (the send before)."""
+    n = max(len(ta), len(tb))
+    diff = [p for p in range(n) if (ta[p] if p < len(ta) else None) != (tb[p] if p < len(tb) else None)]
+    sa = [p for p, t in enumerate(ta) if t == lay.SEND]
+    out = []
+    for p in diff[:2000]:
+        d = max((s for s in sa if s < p), default=None)
+        out.append((p, None if d is None else p - d - 1))
+    return {"positions": len(diff), "len": [len(ta), len(tb)], "first": out[:5],
+            "byte_ranges": ranges([b for _, b in out if b is not None])}
+
+
+def ranges(xs):
+    out = []
+    for x in sorted(set(xs)):
+        if out and x == out[-1][1] + 1:
+            out[-1][1] = x
+        else:
+            out.append([x, x])
+    return out[:40]
+
+
+# ---- curl --------------------------------------------------------------------------------------------------------
+
+def curl(wire, scheme, target, req, path_out):
+    """curl's raw response (headers and the undecoded body) for the same request: --http1.1 --raw, the net's headers
+    (User-Agent: tern, Connection: close, no Accept), no redirects followed, no cookies, no proxy."""
+    host, _, port = target.rpartition(":")
+    line = req.split(b"\r\n", 1)[0].decode()
+    path = line.split(" ")[1]
+    url = f"{scheme}://{host}{'' if port == ('443' if scheme == 'https' else '80') else ':' + port}{path}"
+    wire.spend(f"curl {url}")
+    cmd = ["curl", "-sS", "-i", "--max-time", "20", "--http1.1", "--raw", "--noproxy", "*", "--proto", "=http,https",
+           "-H", "User-Agent: tern", "-H", "Connection: close", "-H", "Accept:", "-v", url]
+    r = subprocess.run(cmd, capture_output=True, timeout=30)
+    Path(path_out).write_bytes(r.stdout)
+    sent = [s.rstrip("\r")[2:] for s in r.stderr.decode("latin-1").splitlines() if s.startswith(">")]
+    while sent and not sent[-1]:
+        sent.pop()
+    sent_req = ("\r\n".join(sent) + "\r\n\r\n").encode() if sent else b""
+    return r.stdout, {"url": url, "rc": r.returncode, "request_equal": sent_req == req,
+                      "request_lines": sent, "stderr_tail": r.stderr.decode("latin-1")[-300:] if r.returncode else ""}
+
+
+# ---- one URL -------------------------------------------------------------------------------------------------------
+
+def one(net, wire, url, d):
+    lay = net.lay
+    d.mkdir(parents=True, exist_ok=True)
+    res = {"url": url}
+    wire.ev = []                                  # this URL's events only
+
+    # (a) token-level
+    wire.phase = "a"
+    pipe = FR2.Pipe(ALLOW, timeout=TIMEOUT)
+    ta, sa, da, tapes_a = drive(net, url, pipe=pipe)
+    for k, (b, _) in enumerate(tapes_a):
+        (d / f"a_{k}.bin").write_bytes(b)
+    # (b) in-forward
+    wire.phase = "b"
+    log = d / "io.jsonl"
+    io = IO.IO(IO.NetPipe(ALLOW, timeout=TIMEOUT), log=log)
+    tb, sb, db, _ = drive(net, url, io=io)
+    tapes_b = [(bytes.fromhex(e["result"]["body"]), int(e["result"]["term"])) for e in io.entries
+               if e["status"] == "ok"]
+    for k, (b, _) in enumerate(tapes_b):
+        (d / f"b_{k}.bin").write_bytes(b)
+    # (c) replay
+    wire.phase = "c"
+    rp = IO.IO(replay=log)
+    tc, sc, _, _ = drive(net, url, io=rp)
+    # (d) no capability
+    wire.phase = "d"
+    iod = IO.IO(tools=("fetch2",))
+    td, sd, _, _ = drive(net, url, io=iod)
+
+    # the checks
+    res["tokens_b_eq_c"] = tb == tc
+    res["replay"] = {"done": rp.replay_done(), "chain_head_equal": rp.head == io.head,
+                     "connects": len(wire.of("connect", "c")), "dns": len(wire.of("dns", "c")),
+                     "sent": len(wire.of("sent", "c"))}
+    sd_ = sends(lay, td)
+    res["no_capability"] = {"ending": ending(lay, td), "fail_right_after_send": bool(sd_) and
+                            td[sd_[0][3] + 1] == lay.f.FAIL, "connects": len(wire.of("connect", "d")),
+                            "dns": len(wire.of("dns", "d")),
+                            "denied_ops": [e.get("why") for e in iod.entries if e["status"] == "denied"]}
+    res["positions"] = {"a": len(ta), "b": len(tb), "c": len(tc), "d": len(td)}
+    res["ms_per_step"] = {"a": round(1000 * sa, 2), "b": round(1000 * sb, 2), "c": round(1000 * sc, 2),
+                          "d": round(1000 * sd, 2)}
+    res["inexact_reads"] = {"a": len(da.inexact), "b": len(db.inexact)}
+    res["exchanges"] = {"a": pipe.records, "b": io.caps["net.send"].pipe.records}
+    for m in ("a", "b"):
+        for r in res["exchanges"][m]:
+            r.pop("time", None)
+
+    # request bytes: the net's blocks vs the socket's bytes
+    for m, toks in (("a", ta), ("b", tb)):
+        blocks = sends(lay, toks)
+        on_wire = b"".join(e["bytes"] for e in wire.of("sent", m))
+        res[f"request_{m}"] = {"sends": len(blocks), "net_bytes_equal_wire": b"".join(b[2] for b in blocks) == on_wire,
+                               "tls_plaintext": [e["tls"] for e in wire.of("sent", m)],
+                               "targets": [f"{b[0]}://{b[1]}" for b in blocks]}
+        # the bytes received on the socket vs the tape
+        got = b"".join(e["bytes"] for e in wire.of("recv", m))
+        tp = tapes_a if m == "a" else tapes_b
+        res[f"request_{m}"]["tape_is_prefix_of_wire"] = got.startswith(b"".join(b for b, _ in tp)) if len(tp) == 1 \
+            else None
+    res["request_blocks_a_eq_b"] = [b[:3] for b in sends(lay, ta)] == [b[:3] for b in sends(lay, tb)]
+    res["io_span_s"] = {}
+    for m in ("a", "b"):
+        ev = [e for e in wire.ev if e["phase"] == m and e["kind"] in ("connect", "recv")]
+        res["io_span_s"][m] = round(ev[-1]["t"] - ev[0]["t"], 3) if ev else None
+    res["dns"] = {m: [{k: e[k] for k in ("host", "addrs")} for e in wire.of("dns", m)] for m in ("a", "b")}
+    res["connects"] = {m: [e["addr"] for e in wire.of("connect", m)] for m in ("a", "b")}
+    res["tls"] = {m: [{k: v for k, v in e.items() if k not in ("kind", "phase", "t")} for e in wire.of("tls", m)]
+                  for m in ("a", "b")}
+
+    # each run's tokens = the spec on its own bytes; (a) vs (b)
+    spa, _ = spec_run(lay, ALLOW, url, tapes_a)
+    spb, _ = spec_run(lay, ALLOW, url, tapes_b)
+    res["a_eq_spec_on_a_bytes"] = spa == ta
+    res["b_eq_spec_on_b_bytes"] = spb == tb
+    raw_same = [x[0] == y[0] and x[1] == y[1] for x, y in zip(tapes_a, tapes_b)] + [False] * abs(len(tapes_a) -
+                                                                                                 len(tapes_b))
+    res["a_vs_b"] = {"tokens_identical": ta == tb, "raw_identical": raw_same,
+                     "hops": [header_diff(x[0], y[0]) for x, y in zip(tapes_a, tapes_b)]}
+    if ta != tb:
+        res["a_vs_b"]["token_diff"] = tok_diff(lay, ta, tb)
+
+    # status / framing / redirects: the net's reading vs http.client's
+    hops = []
+    for k, (b, term) in enumerate(tapes_b):
+        o = oracle(b, term)
+        st, mode, cl, loc = F2.head_info(list(b), b.find(b"\r\n\r\n") + 3) if b"\r\n\r\n" in b else (None,) * 4
+        o["spec_reading"] = {"status": st, "framing": mode, "content_length": cl, "location_as_net_reads": loc}
+        o["expected_end"] = expected_end(o, ALLOW)
+        hops.append(o)
+    nred = sum(1 for t in tb if t in lay.REDIR)
+    res["hops"] = hops
+    res["net"] = {"ending": ending(lay, tb), "redirects_followed": nred, "sends": len(sends(lay, tb))}
+    want = [h["expected_end"] for h in hops]
+    got = ["redirect"] * nred + [ending(lay, tb)]
+    res["parse_agrees_with_http_client"] = want == got[:len(want)] and len(want) == len(got)
+    res["parse_expected_vs_net"] = {"expected": want, "net": got}
+
+    # text vs curl (the spec on curl's raw bytes, the same caps)
+    wire.phase = "curl"
+    curls, cinfo = [], []
+    for k, (sch, target, req, _) in enumerate(sends(lay, tb)):
+        raw, info = curl(wire, sch, target, req, d / f"curl_{k}.bin")
+        curls.append(capped(raw))
+        info["raw_equal_b"] = k < len(tapes_b) and capped(raw)[0] == tapes_b[k][0]
+        if not info["raw_equal_b"] and k < len(tapes_b):
+            info["diff_vs_b"] = header_diff(capped(raw)[0], tapes_b[k][0])
+        cinfo.append(info)
+    spc, _ = spec_run(lay, ALLOW, url, curls)
+    tn, tcu = text_of(lay, tb), text_of(lay, spc)
+    res["curl"] = cinfo
+    res["text"] = {"net_chars": len(tn), "curl_spec_chars": len(tcu), "equal": tn == tcu,
+                   "tokens_equal": spc == tb, "net_text_head": tn[:300]}
+    if tn != tcu:
+        i = next((j for j in range(min(len(tn), len(tcu))) if tn[j] != tcu[j]), min(len(tn), len(tcu)))
+        res["text"]["first_diff"] = {"at": i, "net": tn[max(0, i - 40):i + 60], "curl_spec": tcu[max(0, i - 40):i + 60]}
+    (d / "net_text.txt").write_text(tn)
+    (d / "tokens.json").write_text(json.dumps({"a": ta, "b": tb, "c": tc, "d": td, "spec_on_curl": spc}) + "\n")
+    (d / "curl_spec_text.txt").write_text(tcu)
+
+    # the log
+    n = IO.verify(log)
+    lines = log.read_text().splitlines()
+    k = lines[0].index('"body":"') + len('"body":"') + 40 if '"body":"' in lines[0] else lines[0].index('"pos":') + 6
+    c = lines[0][k]
+    bad = lines[0][:k] + ("1" if c != "1" else "2") + lines[0][k + 1:]
+    tam = d / "io_tampered.jsonl"
+    tam.write_text("\n".join([bad] + lines[1:]) + "\n")
+    try:
+        IO.verify(tam)
+        tamper = "verified (BAD)"
+    except ValueError as e:
+        tamper = f"refused: {e}"
+    res["log"] = {"entries": n, "verify": n == len(io.entries), "tamper": tamper, "bytes": log.stat().st_size}
+    return res
+
+
+def wire_only(net, wire, url, d):
+    """(b) and (c) again, alone: the request bytes the net wrote vs the bytes on the socket (one live fetch)."""
+    lay = net.lay
+    wire.ev = []
+    wire.phase = "b2"
+    log = d / "io_wire.jsonl"
+    io = IO.IO(IO.NetPipe(ALLOW, timeout=TIMEOUT), log=log)
+    tb, sb, _, _ = drive(net, url, io=io)
+    wire.phase = "c2"
+    tc, *_ = drive(net, url, io=IO.IO(replay=log))
+    blocks = sends(lay, tb)
+    on_wire = [e["bytes"] for e in wire.of("sent", "b2")]
+    tapes = [bytes.fromhex(e["result"]["body"]) for e in io.entries if e["status"] == "ok"]
+    got = b"".join(e["bytes"] for e in wire.of("recv", "b2"))
+    return {"url": url, "sends": len(blocks), "sendall_calls": len(on_wire),
+            "net_bytes_equal_wire": [b[2] for b in blocks] == on_wire,
+            "tls_plaintext": [e["tls"] for e in wire.of("sent", "b2")],
+            "connects": [e["addr"] for e in wire.of("connect", "b2")],
+            "tapes_prefix_of_wire": got.startswith(tapes[0]) if len(tapes) == 1 else None,
+            "replay_equal": tb == tc, "replay_connects": len(wire.of("connect", "c2")),
+            "replay_dns": len(wire.of("dns", "c2")), "ending": ending(lay, tb), "positions": len(tb),
+            "terms": [e["result"]["term"] for e in io.entries], "verify": IO.verify(log),
+            "ms_per_step": round(1000 * sb, 2)}
+
+
+# ---- the negative checks ----------------------------------------------------------------------------------------
+
+def negative(net, pnet, wire):
+    lay = net.lay
+    out = {}
+    # off the allowlist: the net denies at the call; no DNS, no connection
+    wire.phase = "deny"
+    r = {}
+    for m in ("a", "b"):
+        if m == "a":
+            t, *_ = drive(net, DENY_URL, pipe=FR2.Pipe(ALLOW, timeout=TIMEOUT))
+        else:
+            io = IO.IO(IO.NetPipe(ALLOW, timeout=TIMEOUT))
+            t, *_ = drive(net, DENY_URL, io=io)
+        r[m] = {"ending": ending(lay, t), "sends": len(sends(lay, t))}
+    r["connects"], r["dns"] = len(wire.of("connect")), len(wire.of("dns"))
+    r["io_ops"] = len(io.entries)
+    out["off_allowlist"] = r
+    # private addresses: a net that allows them; the pipe must refuse
+    for u in PRIVATE:
+        wire.phase = "private " + u
+        r = {}
+        pipe = FR2.Pipe(pnet.allow, timeout=TIMEOUT)
+        t, *_ = drive(pnet, u, pipe=pipe)
+        r["a"] = {"ending": ending(lay, t), "sends": len(sends(lay, t)), "error": pipe.records[-1].get("error")
+                  if pipe.records else None}
+        io = IO.IO(IO.NetPipe(pnet.allow, timeout=TIMEOUT))
+        t, *_ = drive(pnet, u, io=io)
+        e = io.entries[-1] if io.entries else {}
+        r["b"] = {"ending": ending(lay, t), "sends": len(sends(lay, t)), "status": e.get("status"),
+                  "error": (e.get("result") or {}).get("error")}
+        r["connects"] = len(wire.of("connect"))
+        r["dns"] = [{k: x[k] for k in ("host", "addrs")} for x in wire.of("dns")]
+        err = (r["a"]["error"] or "") + " " + (r["b"]["error"] or "")
+        r["refused_by"] = ("the resolved address (getaddrinfo, then the public-address check)"
+                           if "non-public address" in err else "other: " + err)
+        out[u] = r
+    # the training guard
+    wire.phase = "guard"
+    r = {}
+    with IO.training():
+        try:
+            drive(net, "https://example.com", io=IO.IO(IO.NetPipe(ALLOW, timeout=TIMEOUT)))
+            r["drive"] = "ran (BAD)"
+        except IO.IOGuardError as e:
+            r["drive"] = f"IOGuardError: {e}"
+        try:
+            IO.IO(IO.NetPipe(ALLOW)).check_guard()
+            r["check_guard"] = "passed (BAD)"
+        except IO.IOGuardError as e:
+            r["check_guard"] = f"IOGuardError: {e}"
+    r["connects"], r["dns"] = len(wire.of("connect")), len(wire.of("dns"))
+    out["training_guard"] = r
+    return out
+
+
+def env_report():
+    keys = [k for k in os.environ if k.lower() in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")]
+    return {"proxy_env": {k: os.environ[k] for k in keys}, "urllib_getproxies": urllib.request.getproxies(),
+            "ssl": ssl.OPENSSL_VERSION, "cafile": ssl.get_default_verify_paths().cafile,
+            "ssl_cert_file_env": os.environ.get("SSL_CERT_FILE"), "python": sys.version.split()[0]}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default=str(ROOT / "build" / "tfs_io_live"))
+    ap.add_argument("--only", default="", help="indices into URLS, comma-separated (default: all; none: no site)")
+    ap.add_argument("--negative", action="store_true", help="the negative checks (no outbound request)")
+    ap.add_argument("--wire", action="store_true", help="only (b) and (c) again for --only: the request on the wire")
+    a = ap.parse_args()
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    env = env_report()
+    assert not env["proxy_env"] and not env["urllib_getproxies"], f"a proxy is configured: {env}"
+    lay = layout()
+    nd, pd = out / "net", out / "net_private"
+    if not (nd / "meta.npy").exists():
+        F2.export(nd, lay, 511, ALLOW)
+    if not (pd / "meta.npy").exists():
+        F2.export(pd, lay, 511, ALLOW + PRIVATE)
+    net, pnet = F2.Fetch2Net(nd, lay, 511), F2.Fetch2Net(pd, lay, 511)
+    assert net.allow == ALLOW and pnet.allow == ALLOW + PRIVATE
+    for u in URLS:
+        assert F.verdict(u, ALLOW) == "ok", u
+    wire = Wire(out / "requests.jsonl")
+    wire.install()
+    idx = [] if a.only == "none" else [int(x) for x in a.only.split(",")] if a.only else range(len(URLS))
+    for i in idx:
+        u = URLS[i]
+        slug = re.sub(r"[^a-z0-9]+", "_", u.split("://", 1)[1] + "_" + u.split(":")[0]).strip("_")
+        rf = out / "sites" / slug / "result.json"
+        if a.wire:
+            wf = rf.parent / "wire.json"
+            if wf.exists():
+                print(f"skip {u} (wire done)", flush=True)
+                continue
+            r = wire_only(net, wire, u, rf.parent)
+            wf.write_text(json.dumps(r, indent=1, default=str) + "\n")
+            print(json.dumps(r, default=str), f"outbound so far: {wire.used()}", flush=True)
+            continue
+        if rf.exists():
+            print(f"skip {u} (done)", flush=True)
+            continue
+        t0 = time.time()
+        r = one(net, wire, u, rf.parent)
+        r["env"] = env
+        r["wall_s"] = round(time.time() - t0, 1)
+        rf.write_text(json.dumps(r, indent=1, default=str) + "\n")
+        print(json.dumps({k: r[k] for k in ("url", "tokens_b_eq_c", "a_eq_spec_on_a_bytes", "b_eq_spec_on_b_bytes",
+                                            "net", "parse_agrees_with_http_client", "text", "log", "ms_per_step")},
+                         default=str)[:1500], flush=True)
+        print(f"  outbound so far: {wire.used()}", flush=True)
+    if a.negative:
+        r = negative(net, pnet, wire)
+        (out / "negative.json").write_text(json.dumps(r, indent=1, default=str) + "\n")
+        print(json.dumps(r, indent=1, default=str), flush=True)
+    print(f"outbound requests (ledger): {wire.used()}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -355,4 +355,6 @@ The filesystem still works in B (`tfs.evaluate`, 30 held-out sessions, 108 turns
 - Not verified here: the test file (`tests/test_tfs_fetch2.py`) was written but not run (testing is deferred to the
   user's Mac); the net builder was not compiled with ternc (its bootstrap fails in this container), so the compiled
   export being byte-identical to the interpreter's (true for v1) is unchecked; no fetch went to the real internet (the
-  container's proxy blocks most hosts, and every exchange above is with a local server).
+  container's proxy blocks most hosts, and every exchange above is with a local server). Since then the net and
+  the pipe have run against 11 real URLs, token-level and in-forward. On every response the net's tokens were the
+  spec's, and the bytes sent were the net's on the 10 URLs where sends were observed: [tfs_io_ops.md](tfs_io_ops.md) "Real network".
