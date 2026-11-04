@@ -7,6 +7,7 @@
                                  POST /api/fs/delete {model, index, fs_user?} appends the delete call for file `index`
                                  to the user's last conversation's context ({ids, text: to append to the last reply,
                                  state})
+    GET  /loop, /api/loop        the always-on loop's status page and JSON (tfs/loop.py, docs/tfs_loop.md; 404 without it)
     GET  /api/info[?model=NAME]  model, backend, tokenizer, default settings, the models to choose from (`models`),
                                  the model's latest evaluations (`evals`, chat/evals.py)
     POST /api/generate           {messages: [{role, content}], mode: chat | complete, system, params: {...},
@@ -93,6 +94,7 @@ from .sampling import Params
 NEURON_EDGE_THRESHOLD = 0.9   # the share of edge influence a neuron graph keeps (feature graphs: 0.98)
 STATIC = Path(__file__).resolve().parent / "static"
 LENS_STATIC = Path(__file__).resolve().parent.parent / "lens" / "static"  # inspect.html
+LOOP_PAGE = Path(__file__).resolve().parent.parent / "tfs" / "static" / "loop.html"   # tfs/loop.py's status
 DEFAULTS = {"max_new": 128, "temp": 0.8, "top_k": 40, "top_p": 0.95, "penalty": 0.3, "penalty_window": 64,
             "calc": False}
 EQUATION = re.compile(r"(\d+) ?([-+x×*/]) ?(\d+) ?=$")
@@ -606,8 +608,9 @@ def make_handler(chat: Chat):
         def do_GET(self):
             path, _, query = self.path.partition("?")
             q = dict(kv.split("=", 1) for kv in query.split("&") if "=" in kv)
-            if path in ("/", "/index.html", "/inspect"):
-                data = (LENS_STATIC / "inspect.html" if path == "/inspect" else STATIC / "index.html").read_bytes()
+            if path in ("/", "/index.html", "/inspect", "/loop"):
+                data = (LENS_STATIC / "inspect.html" if path == "/inspect" else LOOP_PAGE if path == "/loop"
+                        else STATIC / "index.html").read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
@@ -622,6 +625,9 @@ def make_handler(chat: Chat):
                         self._json(b.state(unquote(q.get("user", "")) or None))
                     except ValueError as e:
                         self._json({"error": str(e)}, 400)
+            elif path == "/api/loop":                        # ---- the always-on loop's status (tfs/loop.py)
+                lp = getattr(chat, "loop", None)
+                self._json(lp.status() if lp else {"error": "no loop here (python -m tfs.loop run)"}, 200 if lp else 404)
             elif path == "/api/info":
                 try:
                     self._json(chat.info(unquote(q.get("model", "")) or None))

@@ -121,6 +121,8 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   strided windows, top-1 routing scaled by its probability, loss-free balancing, FiLM per depth, growing, path forcing)
   integer-only in tern `examples/lol_int.tern`, numpy spec `lol/intref.py`, backward vs JAX autodiff `lol/gradcheck.py`
   (`docs/lol.md`).
+  The always-on loop (awake / reflect / sleep on a merged toy, gates on a pinned judge, a hash-chained ledger): `tfs/loop.py`,
+  `tfs/loop_judge.py`, `examples/tfs_loop_gate.tern`, `examples/tfs_loop_day.tern` (`docs/tfs_loop.md`).
   `edit/` — fact editing: writing facts into the triadic FFN cubes of the integer hybrid (`python -m edit`;
   `docs/fact_editing.md`, `docs/research_q4_fact_editing_v3.md`); sleep: edits consolidated into slots of a grown
   layer by distillation (`python -m edit.run_sleep`, `edit/sleep.py`; `docs/sleep.md`).
@@ -153,9 +155,19 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   Fetch (internet access): the net checks the URL against an allowlist compiled into it and copies the page the runtime
   pages in, `examples/wire/fetch_net.tern` (spec `tfs/fetch.py`, runtime `tfs/fetch_rt.py`, fetcher
   `examples/fetch_page.tern`, SFT `tfs/fetch_sft.py`; chat `--fetch-allow`, off by default; `docs/tfs_fetch.md`).
+  Fetch v2 (the HTTP protocol in the net, the runtime a pipe): `examples/wire/fetch2_net.tern` (spec `tfs/fetch2.py`,
+  runtime `tfs/fetch2_rt.py`, fuzz `tfs/fetch2_fuzz.py`, SFT `tfs/fetch2_sft.py`; `--tools fetch,fetch2`; `docs/tfs_fetch2.md`).
+  Fetch v3 (a text-mode browser: HTML parsed by a state machine in token identity, numbered links, `<|follow|>`,
+  paging, a navigation mask): `examples/wire/fetch3_net.tern` (spec `tfs/fetch3.py`, runtime `tfs/fetch3_rt.py`, fuzz
+  `tfs/fetch3_fuzz.py`, toy site + SFT `tfs/fetch3_sft.py`; `--tools fetch3 --fetch-starts URL`; `docs/tfs_fetch3.md`).
   Self-calls (the model asks itself in a fresh conversation, the answer copied back; depth limit in the weights,
   budget in the runtime): `examples/wire/ask_net.tern` (spec `tfs/ask.py`, runtime `tfs/ask_rt.py`, SFT
   `tfs/ask_sft.py`; chat `--ask`, off by default; `docs/tfs_ask.md`).
+  Agent messaging (a token-native wire format between merged models: `<|msg|> TO KIND BODY <|msg_end|>`, the
+  allowlist and depth limit in the weights, replies copied fully quoted; signed spool transport, budgets, SHA-256 log):
+  `examples/wire/msg_net.tern` (spec `tfs/msg.py`, runtime + transport `tfs/msg_rt.py`, SFT `tfs/msg_sft.py`, agents
+  scored / demo `tfs/msg_eval.py`; chat `--msg-spool`, off by default; `docs/tfs_msg.md`).
+  The protocol written as a standard: `docs/ttl_spec.md` (TTL, Token Transport Layer 0.1, draft; bridges to A2A / MCP).
   Masking tools (a grammar the model can't break: denied tokens B nb lower, allowed ones untouched): the JSON mask
   `examples/wire/json_net.tern` (spec + reference grammar `tfs/jsonmask.py`, SFT / eval `tfs/json_sft.py`; `docs/tfs_json.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).

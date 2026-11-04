@@ -49,15 +49,22 @@ PMAX = 16383 - 1               # answer tokens at most (VB + PMAX + 1 < 32768: t
 NET = ROOT / "examples/wire/ask_net.tern"
 
 
-def n_tokens(D=D_DEFAULT):
-    return 4 * D + 7
+def n_tokens(D=D_DEFAULT, quote=False):
+    return 4 * D + 7 + int(bool(quote))
 
 
 class Layout:
-    def __init__(self, lo, D=D_DEFAULT):
+    """quote (docs/tfs_ask.md "Quoting"): the block gains <|ask_q|> (after <|ask_eot|>), and the copy part forces it in
+    place of every token of another tool's block (ids >= v0 outside this block) in an answer, so that nothing in a
+    copied answer is a call, an ack or a write of any tool (a filesystem write copied from a sub-conversation would
+    otherwise count in the caller's filesystem). Off for layouts merged before it (tools.json without "quote")."""
+
+    def __init__(self, lo, D=D_DEFAULT, quote=False, v0=None):
         assert 1 <= D <= 8, "the depth limit is 1..8"
         self.lo, self.D = lo, D
-        self.S = n_tokens(D)
+        self.quote = bool(quote)
+        self.v0 = lo if v0 is None else v0
+        self.S = n_tokens(D, quote)
         self.OPEN = {t: lo + t - 1 for t in range(1, D + 2)}             # tag -> id
         self.END = lo + D + 1
         self.ANS = {t: lo + D + 1 + t for t in range(1, D + 1)}
@@ -65,7 +72,8 @@ class Layout:
         self.ERR, self.DEEP, self.FAIL, self.CUT = (lo + 3 * D + 2 + i for i in range(4))
         self.CTX = {t: lo + 3 * D + 5 + t for t in range(1, D + 1)}
         self.EOT = lo + 4 * D + 6
-        assert self.EOT == lo + self.S - 1
+        self.Q = lo + 4 * D + 7 if self.quote else None
+        assert self.EOT == lo + 4 * D + 6 and lo + self.S - 1 == (self.Q or self.EOT)
         self.tag = {}
         for m in (self.OPEN, self.ANS, self.DONE, self.CTX):
             for t, i in m.items():
@@ -74,7 +82,7 @@ class Layout:
             set(self.DONE.values())
         self.names = ([f"ask{t}" for t in range(1, D + 2)] + ["ask_end"] + [f"ask_ans{t}" for t in range(1, D + 1)] +
                       [f"ask_done{t}" for t in range(1, D + 1)] + ["ask_err", "ask_deep", "ask_fail", "ask_cut"] +
-                      [f"ask_ctx{t}" for t in range(1, D + 1)] + ["ask_eot"])
+                      [f"ask_ctx{t}" for t in range(1, D + 1)] + ["ask_eot"] + (["ask_q"] if self.quote else []))
 
     def name(self, t):
         return f"<|{self.names[t - self.lo]}|>"
@@ -87,6 +95,10 @@ class Layout:
 
     def block(self, t):
         return self.lo <= t < self.lo + self.S
+
+    def quoted(self, t):
+        """Whether an answer's token is copied as <|ask_q|> (with quote: another tool's token)."""
+        return self.quote and int(t) >= self.v0 and not self.block(int(t))
 
     def call(self, prompt, t=1):
         return [self.OPEN[t], *prompt, self.END]
@@ -156,7 +168,7 @@ class Spec:
         if self.copying() and self.part in (None, "copy"):
             o = p - self.ad[want][0]
             if o < len(self.page):
-                return self.page[o]
+                return lay.Q if lay.quoted(self.page[o]) else self.page[o]
             if o == len(self.page):
                 return lay.DONE[want]
         return None
@@ -197,6 +209,9 @@ def features(lay):
         for tg, t in lay.DONE.items():
             F[t, col[f"AD{tg}"]] = 1
         F[lay.EOT, col["TERM"]] = 1
+        if "QUOTE" in col:
+            for t in range(V):
+                F[t, col["QUOTE"]] = int(lay.quoted(t))
         return F
     return table
 
@@ -205,7 +220,8 @@ def export(out_dir, lay, V, part):
     """Build and export one part of the net (runs ask_net.tern in the interpreter, a few seconds)."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    r = subprocess.run([sys.executable, "-m", "tern", str(NET), str(lay.lo), str(V), str(lay.D), part, str(out_dir)],
+    r = subprocess.run([sys.executable, "-m", "tern", str(NET), str(lay.lo), str(V), str(lay.D), part, str(out_dir),
+                        str(int(lay.quote))],
                        capture_output=True, text=True, cwd=ROOT, timeout=600, check=False)
     if r.returncode != 0:
         raise RuntimeError(r.stderr[-4000:])
@@ -257,18 +273,18 @@ class AskTool:
     companions = ("ask_copy", "ask_mask")
 
     @staticmethod
-    def size(depth=D_DEFAULT, **_):
-        return n_tokens(depth)
+    def size(depth=D_DEFAULT, quote=False, **_):
+        return n_tokens(depth, quote)
 
-    def __init__(self, lo, V, depth=D_DEFAULT, **_):
+    def __init__(self, lo, V, depth=D_DEFAULT, quote=False, v0=None, **_):
         self.lo, self.V = lo, V
-        self.lay = Layout(lo, depth)
+        self.lay = Layout(lo, depth, quote, v0)
         self.S = self.lay.S
         self.net = None
         self.pages = lambda prompt, depth: [self.lay.FAIL]      # the spec's answers: the runtime sets them
 
     def config(self):
-        return {"depth": self.lay.D}
+        return {"depth": self.lay.D, **({"quote": True} if self.lay.quote else {})}
 
     def tokens(self):
         return self.lay.tokens()
@@ -298,8 +314,8 @@ class AskCopyTool(AskTool):
     def size(**_):
         return 0
 
-    def __init__(self, lo, V, depth=D_DEFAULT, **_):
-        super().__init__(lo, V, depth)
+    def __init__(self, lo, V, depth=D_DEFAULT, quote=False, v0=None, **_):
+        super().__init__(lo, V, depth, quote, v0)
         self.S = 0
 
     def tokens(self):

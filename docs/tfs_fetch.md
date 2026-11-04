@@ -1,5 +1,8 @@
 # The fetch tool: internet access as a compiled tool
 
+(Fetch v2, with the HTTP request and the response's parsing in the net and the runtime reduced to a pipe, is
+[tfs_fetch2.md](tfs_fetch2.md); it extends this tool's block and answers the same call.)
+
 The integer model gets a **fetch** tool on the pattern of [tfs_tools.md](tfs_tools.md): a block of special tokens, a
 spec, a compiled net of exact ternary-weight layers beside the hybrid, and a readout that forces the net's tokens.
 Weights cannot do I/O, so this tool has a fifth part, a **runtime**, as the filesystem has for mounted files

@@ -19,7 +19,8 @@ The net keeps its own residual stream (its wires): a block of layers beside the 
 
 A checkpoint merged before delete (106 filesystem tokens: its tokenizer has <|fs_write|> at V0 and cfg V = V0 + 106) is
 upgraded the same way: E grows by the 33 tokens appended since (<|fs_delete|>, <|fs_del_k|>), the older ids keep their
-rows, and the net is exported again.
+rows, and the net is exported again. A messaging block merged before its reason tokens (layout 1: S = P + D + 19)
+grows the same way by the 8 reason tokens of layout 2 (`--tools msg`; it must be the last block; docs/tfs_msg.md).
 
     uv run python -m tfs.merge SRC_STEP OUT_RUN/step_NNNNN [--tools calc,fs] [--check 3]
 """
@@ -34,6 +35,7 @@ import numpy as np
 from grow import core as G
 from tern import intref_hybrid as H
 
+from . import msg as MS
 from . import net as N
 from . import ref
 from . import tools as TL
@@ -104,11 +106,41 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
                 raise ValueError(f"{src}: a filesystem block of {e['S']} tokens that is not the last block")
             e["S"] = ref.S
     configs = dict(configs or {})
+    ask_have = [e for e in have if e["kind"] in ("ask", "ask_copy", "ask_mask")]
+    if "ask" in tools and ask_have and not any(e.get("quote") for e in ask_have) and configs.get("ask", {}).get(
+            "quote", True):
+        # a self-call block merged before quoting (docs/tfs_ask.md "Quoting") grows by <|ask_q|> in place
+        blk = next(e for e in ask_have if e["kind"] == "ask")
+        if blk["lo"] + blk["S"] != cur:
+            raise ValueError(f"{src}: a self-call block without <|ask_q|> that is not the last block")
+        blk["S"] += 1
+        for e in ask_have:
+            e["quote"] = True
+    elif "ask" in tools and not ask_have:       # a new self-call block quotes by default
+        configs["ask"] = {"quote": True, **configs.get("ask", {})}
+    msg_have = [e for e in have if e["kind"] in ("msg", "msg_copy", "msg_mask")]
+    if "msg" in tools and msg_have and msg_have[0].get("layout", 1) < MS.LAYOUT:
+        # a messaging block merged before the reason tokens (docs/tfs_msg.md "Why a message failed") grows by them in
+        # place: the older ids keep their rows, the nets are exported again for layout 2
+        blk = next(e for e in msg_have if e["kind"] == "msg")
+        if blk["lo"] + blk["S"] != cur:
+            raise ValueError(f"{src}: a messaging block without reason tokens that is not the last block")
+        blk["S"] = MS.n_tokens(blk.get("agents", MS.P_DEFAULT), blk.get("depth", MS.D_DEFAULT), MS.LAYOUT)
+        for e in msg_have:
+            e["layout"] = MS.LAYOUT
+    elif "msg" in tools and not msg_have:        # a new messaging block has the current layout
+        configs["msg"] = {"layout": MS.LAYOUT, **configs.get("msg", {})}
     if "json" in tools and "specials" not in configs.get("json", {}):
         configs["json"] = {**configs.get("json", {}), "specials": base_specials(src, v0)}
+    if "msg" in tools and "specials" not in configs.get("msg", {}):   # quoted in a page (docs/tfs_msg.md)
+        configs["msg"] = {**configs.get("msg", {}), "specials": base_specials(src, v0)}
     if "spell" in tools and G.run_file(src, "tokenizer.json") is not None:    # the speller's letter table
         from . import spell as SP
         configs["spell"] = {"texts": SP.token_texts(G.run_file(src, "tokenizer.json"))[:v0], **configs.get("spell", {})}
+    if "fetch2" in tools:                # fetch v2 extends fetch's block (docs/tfs_fetch2.md): its ids, the dictionary
+        configs["fetch2"] = fetch2_config(src, v0, list(tools), configs, have)
+    if "fetch3" in tools:                # fetch v3 extends fetch and fetch2 (docs/tfs_fetch3.md)
+        configs["fetch3"] = fetch3_config(src, v0, list(tools), configs, have)
     ts = TL.Toolset.plan(v0, list(tools), configs, have)
     if ts.V == cur:
         raise ValueError(f"{src}: already merged with the tools {[e['kind'] for e in have]} (current layouts)")
@@ -145,6 +177,61 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
     return cfg2
 
 
+def fetch2_config(src, v0, tools, configs, have):
+    """fetch2's config: fetch_lo (the fetch block's first id: merged before, or in this merge) and the dictionary of
+    base-vocabulary words from the run's tokenizer."""
+    from . import fetch2 as F2
+    c = {k: v for k, v in configs.get("fetch2", {}).items() if v is not None}
+    if "fetch_lo" not in c:
+        fl = next((e["lo"] for e in have if e["kind"] == "fetch"), None)
+        lo = v0 + sum(e["S"] for e in have)
+        for k in tools:
+            if fl is not None or k in {e["kind"] for e in have}:
+                continue
+            if k == "fetch":
+                fl = lo
+            lo += TL._size(k, configs.get(k, {}))
+        if fl is None:
+            raise ValueError("fetch2 extends the fetch tool: --tools fetch,fetch2 (or a step merged with fetch)")
+        c["fetch_lo"] = fl
+    tj = G.run_file(src, "tokenizer.json")
+    if "words" not in c and tj is not None:
+        c["words"] = F2.words_of(tj, v0)
+    return c
+
+
+def fetch3_config(src, v0, tools, configs, have):
+    """fetch3's config: the blocks it extends (fetch_lo, fetch2_lo: merged before, or in this merge), the dictionary
+    and the allowlist (fetch2's unless given), the start points and the page size."""
+    c = {k: v for k, v in configs.get("fetch3", {}).items() if v is not None}
+    los, lo = {e["kind"]: e["lo"] for e in have}, v0 + sum(e["S"] for e in have)
+    for k in tools:
+        if k in los:
+            continue
+        los[k] = lo
+        lo += TL._size(k, configs.get(k, {}))
+    for kind, key in (("fetch", "fetch_lo"), ("fetch2", "fetch2_lo")):
+        if key not in c:
+            if kind not in los:
+                raise ValueError("fetch3 extends fetch and fetch2: --tools fetch,fetch2,fetch3 (or a step merged "
+                                 "with them)")
+            c[key] = los[kind]
+    e2 = next((e for e in have if e["kind"] == "fetch2"), None)
+    if "words" not in c:
+        if e2 is not None and "words" in e2:
+            c["words"] = e2["words"]
+        elif "words" in configs.get("fetch2", {}):
+            c["words"] = configs["fetch2"]["words"]
+        else:
+            from . import fetch2 as F2
+            tj = G.run_file(src, "tokenizer.json")
+            if tj is not None:
+                c["words"] = F2.words_of(tj, v0)
+    if "allow" not in c and e2 is not None:
+        c["allow"] = e2.get("allow", [])
+    return c
+
+
 def check(src, out, k=3, T=24, seed=1):
     """K random windows of old tokens through the training forward of both: the old tokens' logits, bit for bit."""
     v0 = G.load_cfg(src).V           # all of the source's tokens (an upgrade: its filesystem tokens too)
@@ -161,14 +248,23 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--tools", default="fs", help="comma-separated tool kinds (fs, calc, json, spell, big, sort, vm, "
-                    "fetch, ask)")
+                    "fetch, fetch2, fetch3, ask, msg)")
     ap.add_argument("--calc-digits", default=None, help="ten token ids for the calculator's digits (default: its own)")
     ap.add_argument("--calc-minus", type=int, default=None)
     ap.add_argument("--fetch-allow", default=None, help="the fetch tool's allowed origins, comma-separated "
                     "(docs/tfs_fetch.md; compiled into its net; default none: every call denied)")
+    ap.add_argument("--fetch-starts", default=None, help="fetch v3's start points, comma-separated URLs on the "
+                    "allowlist (docs/tfs_fetch3.md): with them its mask part is on (calls may spell only these)")
+    ap.add_argument("--fetch-page", type=int, default=None, help="fetch v3: positions per page segment (1024)")
     ap.add_argument("--json-depth", type=int, default=None, help="the JSON mask's nesting limit (default 4)")
     ap.add_argument("--ask-depth", type=int, default=None, help="the self-call tool's depth limit, compiled into its "
                     "net (docs/tfs_ask.md; default 2)")
+    ap.add_argument("--msg-agents", type=int, default=None, help="agent messaging (docs/tfs_msg.md): the number of "
+                    "agent ids <|agent_j|> in its block (default 8)")
+    ap.add_argument("--msg-depth", type=int, default=None, help="agent messaging: the depth limit, compiled into its "
+                    "net (default 2); the allowlist is set per agent at run time (tfs/msg_rt.py), none by default")
+    ap.add_argument("--ask-no-quote", action="store_true", help="the self-call tool without <|ask_q|> (a copied "
+                    "answer's other-tool tokens copied as they are: the layout before quoting)")
     ap.add_argument("--check", type=int, default=0, help="K random windows compared bit for bit")
     a = ap.parse_args()
     cc = {}
@@ -178,8 +274,12 @@ def main():
         cc["minus"] = a.calc_minus
     jc = {} if a.json_depth is None else {"depth": a.json_depth}
     merge(a.src, a.out, a.seed, a.force, tools=a.tools.split(","),
-          configs={"calc": cc, "json": jc, "fetch": {"allow": a.fetch_allow},
-                   "ask": {} if a.ask_depth is None else {"depth": a.ask_depth}})
+          configs={"calc": cc, "json": jc, "fetch": {"allow": a.fetch_allow}, "fetch2": {"allow": a.fetch_allow},
+                   "fetch3": {"allow": a.fetch_allow, "page": a.fetch_page,
+                              "starts": a.fetch_starts.split(",") if a.fetch_starts else None},
+                   "ask": {**({} if a.ask_depth is None else {"depth": a.ask_depth}),
+                           **({"quote": False} if a.ask_no_quote else {})},
+                   "msg": {k: v for k, v in (("agents", a.msg_agents), ("depth", a.msg_depth)) if v is not None}})
     if a.check:
         mx = check(a.src, a.out, a.check)
         print(f"check: {a.check} windows, logits of the old tokens equal (max |logit| {mx}, B = {N.B})")

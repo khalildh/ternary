@@ -9,6 +9,7 @@ are read, a hot file overwritten in the session is read again (the weights hold 
 small talk are unchanged. Replay sessions (tfs/sft.py's, other users' random files) keep the general tool use.
 
     uv run python -m tfs.sleep --step TUNED/step_N --dir build/tfs_sleep [--tokens 1000000 --replay 0.5 --hot 6]
+        [--cache --stale 0.5]           # the safer variant: the read stays, the weights learn the paged text
 
 It writes the user's image (12 files) and simulated read counts (Zipf over the files) unless --image is given (an
 image from `chat --fs-persist`, with its .reads.json), the sleep data, trains with the compiled trainer
@@ -175,8 +176,93 @@ def user_session(rng, tok, lay, files, hot, max_turns=4, stale=0.0):
     return w.ids, w.mask
 
 
-def build(tok_path, image, hot, out, sessions, replay=0.5, valid=200, seed=0, stale=0.0):
-    """The sleep data dir: user sessions and, a `replay` share of them, tfs/sft.py's generic sessions."""
+def cache_session(rng, tok, lay, files, hot, weights=None, max_turns=4, stale=0.5):
+    """The safer sleep's session (docs/tfs.md "Sleep", "The cache variant"): as user_session, but every question is
+    read, as before sleep, and for a consolidated (hot) file the paged text itself is trained: the forced
+    `<|fs_data|> TEXT <|fs_done|>`, whose mask is otherwise 0, gets mask 1, so the weights learn to predict what the
+    read returns (a cache the forced tokens check) and the reply still copies it from the context. A file overwritten
+    earlier in the session pages its new text, trained the same way (the weights learn to defer to the write in the
+    context); the net forces the true text whatever the weights predict, so with the filesystem an updated file
+    always wins. weights: {path: w} over the hot files (the rehearsal of reflection's verified misses: more often
+    asked); stale: the share of sessions that overwrite a hot file and later ask for it. Every target comes from the
+    image and the filesystem's spec (tfs/ref.py), never from the model's text."""
+    U, A, E = tok.tm["user"], tok.tm["assistant"], tok.tm["end"]
+    enc = tok.enc
+    disk = {p: t for p, t in files}
+    w = sft.Writer(enc, lay, tok.tm, disk)
+    w.put([0], 0)
+    for p in disk:
+        w.put([lay.WRITE, *p, lay.MOUNT, lay.END], 0)
+    hot = [p for p in disk if p in set(hot)]
+    pw = np.asarray([float((weights or {}).get(p, 1.0)) for p in hot]) if hot else None
+    written = set()
+    n = int(rng.integers(2, max_turns + 1))
+    plan = {}
+    if hot and stale > 0 and rng.random() < stale:
+        i, j = sorted(rng.choice(n, 2, replace=False))
+        p = hot[int(rng.choice(len(hot), p=pw / pw.sum()))]
+        plan = {int(i): ("write", p), int(j): ("ask", p)}
+    for ti in range(n):
+        f = plan.get(ti)
+        r = rng.random() if f is None else 0.0 if f[0] == "ask" else 0.8
+        w.put([U], 0)
+        if r < 0.7:
+            if f is not None:
+                p = f[1]
+            elif written and rng.random() < 0.3:
+                p = sorted(written)[int(rng.integers(len(written)))]
+            elif hot and rng.random() < 0.75:
+                p = hot[int(rng.choice(len(hot), p=pw / pw.sum()))]
+            elif rng.random() < 0.85:
+                p = list(disk)[int(rng.integers(len(disk)))]
+            else:
+                _, p = sft.path_of(rng, enc)
+                p = tuple(p)
+            say = say_of(tok, p)
+            yours = say.replace("my ", "your ")
+            w.text(f"what is {say} ?", 0)
+            w.put([E, A], 0)
+            w.put([lay.READ, *p, lay.END], 1)
+            res = w.response()
+            if lay.kind(res[0]) == "data":
+                if p in hot:                          # the cache: the paged text is a target
+                    for k in range(len(w.mask) - len(res), len(w.mask)):
+                        w.mask[k] = 1
+                w.put(enc(f" {yours} is"), 1)
+                w.put(sft.dec_ids(res), 1)
+                w.text(".", 1)
+            else:
+                w.text(f"i do not know {yours} .", 1)
+        elif r < 0.9:
+            if f is not None:
+                p = f[1]
+            elif rng.random() < 0.6:
+                p = list(disk)[int(rng.integers(len(disk)))]
+            else:
+                _, p = sft.path_of(rng, enc)
+                p = tuple(p)
+            say, vs = say_of(tok, p), value(rng)
+            w.text(f"remember {say} is {vs} .", 0)
+            w.put([E, A], 0)
+            w.put([lay.WRITE, *p, lay.TEXT, *enc(" " + vs), lay.END], 1)
+            if lay.kind(w.response()[0]) == "err":
+                w.text("i could not save that .", 1)
+            else:
+                w.text(f"ok , i saved {say.replace('my ', 'your ')} .", 1)
+                written.add(p)
+        else:
+            a, b = sft.CHAT[int(rng.integers(len(sft.CHAT)))]
+            w.text(a, 0)
+            w.put([E, A], 0)
+            w.text(b, 1)
+        w.put([E], 1)
+    return w.ids, w.mask
+
+
+def build(tok_path, image, hot, out, sessions, replay=0.5, valid=200, seed=0, stale=0.0, mode="naive", weights=None):
+    """The sleep data dir: user sessions and, a `replay` share of them, tfs/sft.py's generic sessions. mode: "naive"
+    (user_session: hot files answered from the weights, no read call) or "cache" (cache_session: the read call
+    stays, the paged text is trained); weights: the cache sessions' {path: w} over the hot files."""
     tok = Tok(tok_path)
     lay = ref.Layout(tok.t.token_to_id("<|fs_write|>"))
     files = DK.load(image)[1]
@@ -189,6 +275,9 @@ def build(tok_path, image, hot, out, sessions, replay=0.5, valid=200, seed=0, st
         for _ in range(n):
             if rng.random() < replay:
                 a, m = sft.session(rng, tok.enc, lay, tok.tm, 6)
+            elif mode == "cache":
+                a, m = cache_session(rng, tok, lay, files, set(hot), weights, stale=stale)
+                nu += 1
             else:
                 a, m = user_session(rng, tok, lay, files, set(hot), stale=stale)
                 nu += 1
@@ -198,7 +287,8 @@ def build(tok_path, image, hot, out, sessions, replay=0.5, valid=200, seed=0, st
         np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
         stats[split] = {"sessions": n, "user": nu, "tokens": len(ids), "trained": int(np.sum(mask))}
     shutil.copyfile(tok_path, out / "tokenizer.json")
-    (out / "meta.json").write_text(json.dumps({"kind": "tfs-sleep", "hot": [list(p) for p in hot], **stats}, indent=1))
+    (out / "meta.json").write_text(json.dumps({"kind": "tfs-sleep", "mode": mode, "hot": [list(p) for p in hot],
+                                               **stats}, indent=1))
     return stats
 
 
@@ -344,6 +434,8 @@ def main():
     ap.add_argument("--replay", type=float, default=0.5)
     ap.add_argument("--stale", type=float, default=0.0, help="the share of user sessions that overwrite a hot file "
                     "and ask for it later")
+    ap.add_argument("--cache", action="store_true", help="the safer variant: the read call stays and only the paged "
+                    "text of the hot files is trained (cache_session; a share --stale of sessions overwrite one)")
     ap.add_argument("--tokens", type=int, default=1_000_000)
     ap.add_argument("--lr", default="")
     ap.add_argument("--n", type=int, default=100, help="held-out user sessions per mode")
@@ -371,12 +463,12 @@ def main():
         res_path.write_text(json.dumps(res, indent=1))
     print("before:", json.dumps(res["before"]))
     data = d / f"data_{a.tag}"
-    stats = build(tj, image, hot, data, a.sessions, a.replay, stale=a.stale)
+    stats = build(tj, image, hot, data, a.sessions, a.replay, stale=a.stale, mode="cache" if a.cache else "naive")
     print("data:", json.dumps(stats))
     t0 = time.time()
     last = sleep(a.exe, step, data, d / a.tag, a.tokens, a.lr, log=d / f"{a.tag}.log")
     dt = time.time() - t0
-    res[a.tag] = {"tokens": a.tokens, "replay": a.replay, "stale": a.stale, "hot": len(hot), "train_seconds": round(dt),
+    res[a.tag] = {"tokens": a.tokens, "replay": a.replay, "stale": a.stale, "cache": a.cache, "hot": len(hot), "train_seconds": round(dt),
                   "data": stats, **measure(a.exe, last, image, hot, toy, a.n, a.generic)}
     res_path.write_text(json.dumps(res, indent=1))
     print(f"{a.tag}:", json.dumps(res[a.tag]))

@@ -59,6 +59,8 @@ class FSDecoder:
         self.fetched = []                          # every fetch it made: {pos, url, status, tokens, sha256, ...}
         self.ask = None                            # the self-call tool's runtime (tfs/ask_rt.py Pager), if any
         self.asked = []                            # every call it answered: {pos, depth, prompt, answer, tokens, ...}
+        self.msg = None                            # the messaging runtime (tfs/msg_rt.py Pager), if any
+        self.msgs = []                             # every message it delivered: {pos, to, kind, page, sha256, ...}
 
     @property
     def pos(self):
@@ -81,6 +83,8 @@ class FSDecoder:
             self.fetch.after(self, outs)
         if self.ask is not None:                   # a valid self-call: the model run on its prompt, the answer paged in
             self.ask.after(self, outs)
+        if self.msg is not None:                   # an allowed message: delivered, the reply paged in
+            self.msg.after(self, outs)
         ts = self.m.tools
         self.outs = {t.kind: o for t, o in zip(ts.tools, outs)}
         masks = ts.masks_of([d.cols[-1] for d in self.decs]) if ts.Mk else None
