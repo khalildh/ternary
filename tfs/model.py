@@ -55,6 +55,8 @@ class FSDecoder:
         self.outs = {}
         self.masks = {}
         self.paged = []                            # (position, file) of every page-in
+        self.fetch = None                          # the fetch tool's runtime (tfs/fetch_rt.py Pager), if enabled
+        self.fetched = []                          # every fetch it made: {pos, url, status, tokens, sha256, ...}
 
     @property
     def pos(self):
@@ -73,6 +75,8 @@ class FSDecoder:
                 if k is not None:
                     self.paged.append((self.fs.pos - 1, k))
             outs.append((code, fire))
+        if self.fetch is not None:                 # an allowed fetch call: the page fetched and paged in
+            self.fetch.after(self, outs)
         ts = self.m.tools
         self.outs = {t.kind: o for t, o in zip(ts.tools, outs)}
         masks = ts.masks_of([d.cols[-1] for d in self.decs]) if ts.Mk else None

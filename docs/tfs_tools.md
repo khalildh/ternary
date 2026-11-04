@@ -5,6 +5,9 @@ into a pattern for **compiled tools**, composes several of them in one merged mo
 in-weights **calculator** that does the job of the chat server's text calculator (`chat/server.py` `calculate`), with
 no code outside the weights.
 
+More tools on this pattern: [tfs_sort.md](tfs_sort.md) (exact list operations: sort, distinct, reverse, min / max,
+k-th largest, count; each next item one hard-attention lookup).
+
 A compiled tool has four parts:
 
 | part | what it is | filesystem | calculator |
@@ -28,6 +31,9 @@ A compiled tool has four parts:
 Tools can also **mask** instead of forcing: [tfs_json.md](tfs_json.md) adds a masking output mode to `tfs/tools.py`
 (a net's deny bits per token class, B · nb on every denied token, allowed tokens untouched, off wherever a forcing tool
 fires) and a JSON grammar mask built on it (`examples/wire/json_net.tern`, `tfs/jsonmask.py`).
+
+Other tools on this pattern: the speller (letter counting, spelling, reversal and indexing over the model's own
+tokens, its letter table built from the tokenizer: [tfs_spell.md](tfs_spell.md), `--tools spell`).
 
 ```sh
 uv run python -m tern examples/wire/calc_net.tern 70 89 own own build/calc   # theorems, stats, export (LO V DIGITS MINUS DIR)
@@ -194,6 +200,12 @@ The calculator is never wrong (every forced token is the spec's). The answer err
 call and then miscopies the forced digits into its restatement (a short undertrained run: 1.1M tokens, against the
 filesystem's 6M). Alone, the same model makes the same calls but has to guess the result, and almost never gets it.
 
+## More tools
+
+- [tfs_fetch.md](tfs_fetch.md): **fetch**, internet access. The net checks `<|fetch|> URL <|fetch_end|>` against an
+  allowlist compiled into it and forces `<|fetch_err|>` / `<|fetch_deny|>` / `<|fetch_data|>`; a runtime fetches and
+  pages the response into the net's copy head (as mounted files are paged in), and the net copies it exactly.
+
 ## Limits and next steps
 
 - The toy tokenizer has no digits or operators, so in the toy run the user's question is written in the tool's own
@@ -201,10 +213,13 @@ filesystem's 6M). Alone, the same model makes the same calls but has to guess th
   would learn to spell numbers into digit tokens for the call (a BPE number token is several digits). That run has
   not been done: there is no trained checkpoint in the container this was written in.
 - Operands are non-negative integers of at most 8 digits; one operator per call, no parentheses, no decimals.
+  Numbers of any length: [tfs_bignum.md](tfs_bignum.md), a digit-serial tool (`--tools big`) that writes its carries
+  and digits into the context and reads them back, so its depth does not grow with the operands.
   Chaining is the model's job (it can call again with a result).
 - The chat server's text calculator is skipped for a backend whose model has the calculator in its weights
   (`TfsBackend.calc_in_weights`); the model still decides when to call.
 - `fs_net.tern` keeps its own copy of the helpers that are now in `toolnet.tern` (it was left alone while other work on
   it was in flight); moving it onto the module is mechanical.
-- More tools on the same pattern: a VM call (`examples/wire/vm*.tern` as the step net, its memory as attention over
-  the history of writes) would make the model's tools general programs.
+- More tools on the same pattern: an interpreter that runs a program written in the context step by step, its
+  registers read back from the trace by latest-write heads: [tfs_vm.md](tfs_vm.md) (`examples/wire/vm_net.tern`,
+  `tfs/vm.py`, `--tools vm`).

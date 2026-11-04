@@ -79,7 +79,7 @@ class TfsBackend:
     name = "reference-numpy-hybrid+tfs"
     steers = False
 
-    def __init__(self, ckpt, image=None, rule="both", persist=False, image_dir=None):
+    def __init__(self, ckpt, image=None, rule="both", persist=False, image_dir=None, fetch=None):
         from tern import intref_hybrid_decode as HD
         assert not (image and image_dir), "--fs-image or --fs-dir, not both"
         assert not persist or image or image_dir, "--fs-persist needs --fs-image or --fs-dir"
@@ -101,6 +101,9 @@ class TfsBackend:
             from tokenizers import Tokenizer
             self.tok = Tokenizer.from_file(str(tj))
         self.decode = (lambda ids: self.tok.decode(list(ids), skip_special_tokens=False)) if self.tok else None
+        # the fetch tool (docs/tfs_fetch.md): off (every call denied) unless fetch = {"allow": origins, ...}
+        from . import fetch_rt
+        self.pager, self.info["fetch_allow"] = fetch_rt.for_chat(self.m, self.tok, **(fetch or {}))
         # a shared image per user (docs/tfs.md "Shared images"): each conversation mounts a pinned snapshot, saves merge
         self.stores = {}                # image path -> (SharedImage, Conversations)
         self.last = {}                  # user -> the user's last conversation (the panel and Save use it)
@@ -182,6 +185,7 @@ class TfsBackend:
         tq = HD.q16(f"{float(params.temp):.6f}")
         seed = hybrid_seed(params)
         dec = self.m.decoder(mount=mount, tmax=min(T, len(ids) + params.max_new + 1 + 64))   # 64: room for deletes
+        dec.fetch = self.pager
         with self.lock:
             self.dec = dec              # (set first: the server closes the generator at a stop token)
             if conv is not None:
@@ -254,7 +258,9 @@ class TfsBackend:
         calls = [{"pos": i, "token": lay.name(t)} for i, t in enumerate(dec.fs.tokens) if lay.kind(t) in ref.CALLS]
         out = {"files": files, "calls": calls, "positions": dec.pos, **head,
                "inexact": len(dec.fs.inexact), "paged": [k for _, k in dec.paged],
-               "disk_reads": dec.mount.im.reads if dec.mount else 0}
+               "disk_reads": dec.mount.im.reads if dec.mount else 0,
+               "fetched": [{k: r.get(k) for k in ("pos", "url", "final", "status", "tokens", "sha256", "cached", "error")}
+                           for r in dec.fetched]}
         if conv is not None:            # the shared image: the snapshot mounted, and whether others saved since
             disk = SH.version(sh.read())
             out["shared"] = {"mounted": conv.snap.version, "base": SH.version(conv.base), "disk": disk,

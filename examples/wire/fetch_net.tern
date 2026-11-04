@@ -1,0 +1,263 @@
+# A fetch tool compiled into exact ternary-weight layers beside the integer hybrid (docs/tfs_fetch.md): a compiled
+# tool (examples/wire/toolnet.tern) that checks a URL the model writes against an allowlist compiled into the net, and
+# copies the fetched page into the context. Weights cannot do I/O, so the runtime fetches; the net decides whether a
+# call is answered, and what the answer's tokens are: an exact copy of the page the runtime paged in.
+#
+#   <|fetch|> URL <|fetch_end|>  ->  <|fetch_err|>                             malformed
+#                                ->  <|fetch_deny|>                            well formed, origin not allowed
+#                                ->  <|fetch_data|> PAGE <|fetch_done|>        allowed: PAGE copied exactly
+#
+# URL is 1..UMAX = 64 character tokens <|url_c|> (c in CHARS: a-z 0-9 . - _ ~ / : ? = & %) and starts with
+# "https://" or "http://". It is allowed when it is an origin of the allowlist (scheme://host[:port], fixed when the net
+# is built) or starts with an origin followed by "/". PAGE is what the runtime paged in (tfs/fetch.py): the text's
+# tokens, or <|fetch_fail|> (the fetch failed), with <|fetch_cut|> at the end of a truncated page. The spec is
+# tfs/fetch.py.
+#
+# The circuit:
+#   1. heads on the inputs: the latest fetch marker (is it <|fetch|>, is it <|fetch_data|>, its position); the latest
+#      <|fetch|> (its position, and the position table of its UMAX right neighbours);
+#   2. the marker before this position (an abs head on pos - 1: is it <|fetch|>, the call is open); the URL's UMAX
+#      character slots (abs heads on the positions after the call); the copy (an abs head on VB + (pos - d), d the
+#      latest <|fetch_data|>: the paged-in page's token, and whether it is the page's end);
+#   3. at <|fetch_end|>: the length L, every in-range slot a character, the scheme, and per allowed origin o the
+#      match [slots 0 .. |o| - 1 spell o] AND [L = |o| or slot |o| is "/"];
+#   4. five case bits: err / deny / data at <|fetch_end|> (ANDs with the token's flag), copy / done while the latest
+#      marker is <|fetch_data|> (ANDs with that bit); the output code is the sum of case * code(token), the copy's
+#      code bits gated by its case.
+#
+# Silence (proved below when the file loads): at a position whose token is not <|fetch_end|> and whose latest fetch
+# marker is not <|fetch_data|> every case bit is 0, so the output code and the fire bit are exactly 0.
+#
+#     uv run python -m tern examples/wire/fetch_net.tern LO V ALLOW [OUT_DIR]
+#
+# LO: the first id of the tool's S = 54 tokens, V: the merged vocabulary, ALLOW: comma-separated origins
+# (https://example.org,http://127.0.0.1:8000) or "-" for none (every well-formed call is denied: the tool is off).
+import wire
+import toolnet
+from wire import w_lin, w_reglu
+from toolnet import tok_feat, pos_feat, latest, abs_head, kr, eqb, geb, leb, andb, gate_by
+
+let S = 54
+let T_FETCH = 0
+let T_END = 1
+let T_C0 = 2           # .. 47: the URL characters (the model writes 0 .. 47)
+let NC = 46
+let T_DATA = 48        # reserved from here on: only forced (fail / cut: only paged in, then copied)
+let T_DONE = 49
+let T_ERR = 50
+let T_DENY = 51
+let T_FAIL = 52
+let T_CUT = 53
+let UMAX = 64          # URL characters at most
+let OMAX = 48          # an allowed origin's characters at most
+let VB = 16384         # the page's first virtual position (real positions are below)
+let CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-_~/:?=&%"
+let FLAGS = ["MARK", "FETCH", "FEND", "DATA", "ISCHAR", "CVAL"]
+
+fn cidx(ch: int) -> int {
+    for i in 0..len(CHARS) {
+        if CHARS[i] == ch { return i }
+    }
+    return -1
+}
+
+# base-32 digits of 0 <= x < 32768 and the sum of their squares (terms); fs_net.tern's
+fn digits(c: wire.Circuit, x: int) -> (int, int, int, list[(int, int)]) {
+    let au: list[(int, int)] = []
+    let rs: list[(int, int)] = [(x, 1)]
+    for m in 1..32 {
+        push(au, (kr(c, 1, [(x, 1)], 1 - 1024 * m), 1))
+        push(au, (kr(c, 1, [(x, 1)], -1024 * m), -1))
+        push(rs, (kr(c, 1024, [(x, 1)], 1 - 1024 * m), -1))
+        push(rs, (kr(c, 1024, [(x, 1)], -1024 * m), 1))
+    }
+    let a = w_lin(c, au, 0)
+    let r = w_lin(c, rs, 0)
+    let bu: list[(int, int)] = []
+    let cs: list[(int, int)] = [(r, 1)]
+    for m in 1..32 {
+        push(bu, (kr(c, 1, [(r, 1)], 1 - 32 * m), 1))
+        push(bu, (kr(c, 1, [(r, 1)], -32 * m), -1))
+        push(cs, (kr(c, 32, [(r, 1)], 1 - 32 * m), -1))
+        push(cs, (kr(c, 32, [(r, 1)], -32 * m), 1))
+    }
+    let b = w_lin(c, bu, 0)
+    let cc = w_lin(c, cs, 0)
+    let sq: list[(int, int)] = []
+    for d in [a, b, cc] { push(sq, (w_reglu(c, [(d, 1)], 0, [(d, 1)], 0), 1)) }   # d relu(d) = d^2 (d >= 0)
+    return (a, b, cc, sq)
+}
+
+# [slot j holds character ch], one wire per (j, ch), shared by the scheme and every origin
+fn slot_is(c: wire.Circuit, memo: map[str, int], cv: list[int], j: int, ch: int) -> int {
+    let key = format("{}:{}", j, ch)
+    match map_get(memo, key) {
+        Some(w) => { return w }
+        None => {}
+    }
+    let w = eqb(c, cv[j], cidx(ch))
+    map_set(memo, key, w)
+    return w
+}
+
+# [slots 0 .. len(s) - 1 spell s] (needs L >= len(s), given separately)
+fn spells(c: wire.Circuit, memo: map[str, int], cv: list[int], s: str) -> list[int] {
+    let out: list[int] = []
+    for j in 0..len(s) { push(out, slot_is(c, memo, cv, j, s[j])) }
+    return out
+}
+
+fn check_origin(o: str) {
+    assert(len(o) <= OMAX, "fetch_net: an origin longer than OMAX")
+    assert(starts_with(o, "https://") | starts_with(o, "http://"), "fetch_net: an origin is not http(s)://")
+    for ch in o { assert(cidx(ch) >= 0, "fetch_net: an origin character outside CHARS") }
+    let rest = substr(o, find(o, "://") + 3, len(o))
+    assert(len(rest) > 0 & find(rest, "/") < 0, "fetch_net: an origin is scheme://host[:port]")
+}
+
+fn build(lo: int, V: int, allow: list[str]) -> toolnet.Built {
+    let nb = toolnet.bitlen_of(V - 1)
+    let offs: list[int] = [-1]
+    for i in 1..UMAX + 1 { push(offs, i) }
+    let g = toolnet.new_graph(nb, FLAGS, offs)
+    let c = g.c
+    let pos = pos_feat(g, "pos")
+    let cur_end = tok_feat(g, "FEND")
+
+    # level 1: the latest marker, the latest call (and the digits of the URL's positions)
+    let lm = latest(g, "last_mark", tok_feat(g, "MARK"), [tok_feat(g, "FETCH"), tok_feat(g, "DATA"), pos])
+    let lm_data = lm[1]
+    let d_pos = lm[2]
+    let fv: list[int] = [pos]
+    for i in 1..UMAX + 1 {
+        let (a, b, cc, ss) = toolnet.off_digits(g, i)
+        for w in [a, b, cc, ss] { push(fv, w) }
+    }
+    let lf = latest(g, "last_fetch", tok_feat(g, "FETCH"), fv)
+    let c_pos = lf[0]
+
+    # level 2: is the call open (the marker before this position is <|fetch|>); the URL's slots; the copy
+    let (pa, pb, pc, pss) = toolnet.off_digits(g, -1)
+    let p_open = abs_head(g, "prev_mark", pa, pb, pc, [(pss, 1)], [lm[0]])[0]
+    let isc: list[int] = []
+    let cv: list[int] = []
+    for j in 0..UMAX {
+        let r = abs_head(g, format("u{}", j), lf[1 + 4 * j], lf[2 + 4 * j], lf[3 + 4 * j], [(lf[4 + 4 * j], 1)],
+            [tok_feat(g, "ISCHAR"), tok_feat(g, "CVAL")])
+        push(isc, r[0])
+        push(cv, r[1])
+    }
+    let x = w_lin(c, [(pos, 1), (d_pos, -1)], VB)                     # the page's position to copy
+    let (sa, sb, sc, ssq) = digits(c, x)
+    let cp: list[int] = []
+    for b in 0..nb { push(cp, tok_feat(g, format("code{}", b))) }
+    push(cp, cur_end)
+    let copy = abs_head(g, "copy", sa, sb, sc, ssq, cp)
+    let src_end = copy[nb]
+
+    # level 3: the URL's checks at <|fetch_end|>
+    let L = w_lin(c, [(pos, 1), (c_pos, -1)], -1)
+    let cnt: list[(int, int)] = [(L, -1)]
+    for j in 0..UMAX { push(cnt, (gate_by(c, isc[j], geb(c, L, j + 1)), 1)) }
+    let chars_ok = eqb(c, w_lin(c, cnt, 0), 0)                       # every in-range slot is a character
+    let len_ok = andb(c, [geb(c, L, 1), leb(c, L, UMAX)], [])
+    let memo: map[str, int] = map_new()
+    let hs = spells(c, memo, cv, "https://")
+    push(hs, geb(c, L, 8))
+    let h = spells(c, memo, cv, "http://")
+    push(h, geb(c, L, 7))
+    let scheme = w_lin(c, [(andb(c, hs, []), 1), (andb(c, h, []), 1)], 0)     # exclusive: slot 4 is "s" or ":"
+    let valid = andb(c, [cur_end, p_open, len_ok, chars_ok, scheme], [])
+    let al: list[(int, int)] = []
+    for o in allow {
+        check_origin(o)
+        let n = len(o)
+        let m = spells(c, memo, cv, o)
+        push(m, geb(c, L, n))
+        let term = w_lin(c, [(eqb(c, L, n), 1), (andb(c, [geb(c, L, n + 1), slot_is(c, memo, cv, n, "/"[0])], []), 1)], 0)
+        push(m, term)
+        push(al, (andb(c, m, []), 1))                                 # origins are distinct: at most one matches
+    }
+    let allowed = w_lin(c, al, 0)
+
+    # level 4: the cases (0 / 1 bits, at most one is 1) and the output code
+    let c_err = andb(c, [cur_end], [valid])
+    let c_deny = andb(c, [valid], [allowed])
+    let c_data = andb(c, [valid, allowed], [])
+    let c_copy = andb(c, [lm_data], [src_end])
+    let c_done = andb(c, [lm_data, src_end], [])
+    let ot: list[list[(int, int)]] = []
+    for b in 0..nb { push(ot, []) }
+    toolnet.emit(ot, c_err, lo + T_ERR)
+    toolnet.emit(ot, c_deny, lo + T_DENY)
+    toolnet.emit(ot, c_data, lo + T_DATA)
+    toolnet.emit(ot, c_done, lo + T_DONE)
+    for b in 0..nb { push(ot[b], (w_reglu(c, [(copy[b], 1)], 0, [(c_copy, 1)], 0), 1)) }
+    let cases = [("c_err", c_err), ("c_deny", c_deny), ("c_data", c_data), ("c_copy", c_copy), ("c_done", c_done)]
+    let fts: list[(int, int)] = []
+    for cs in cases {
+        toolnet.name(g, cs.0, cs.1)
+        push(fts, (cs.1, 1))
+    }
+    let fire = w_lin(c, fts, 0)
+    toolnet.name(g, "fire", fire)
+    let out: list[int] = []
+    for b in 0..nb { push(out, w_lin(c, ot[b], 0)) }
+    let notfire = kr(c, nb, [(fire, -1)], 1)                         # nb * (1 - fire)
+    for s in [("c_pos", c_pos), ("d_pos", d_pos), ("lm_data", lm_data), ("p_open", p_open), ("L", L),
+        ("chars_ok", chars_ok), ("len_ok", len_ok), ("scheme", scheme), ("valid", valid), ("allowed", allowed),
+        ("src", x), ("src_end", src_end)] { toolnet.name(g, s.0, s.1) }
+    return toolnet.built(g, "fetch", nb, lo, S, out, fire, notfire)
+}
+
+# ---- why the net is silent (proved when this file loads) -------------------------------------------------------
+# err / deny / data are andb(pos, neg) = relu(sum pos - sum neg - n + 1) over 0/1 bits with cur_end (the token is
+# <|fetch_end|>) among pos (valid is an AND that includes it); copy / done have lm_data (the latest marker is
+# <|fetch_data|>) among pos. A head's output is a convex combination of its keys' values, so the 0/1 flags it reads
+# (src_end, p_open, ...) are 0/1 even where the read is not exact. With cur_end = 0 and lm_data = 0, sum pos <= n - 1
+# and sum neg >= 0, so every case bit is 0 (`and_off`); the copied code bits are x relu(c_copy) = 0 (`gated`). The
+# output code and fire are sums of those: exactly 0; notfire = nb relu(1 - 0) = nb.
+fn relu(x) {
+    if x > 0 { return x }
+    return 0
+}
+fn eq_ref(d, v) {
+    if d == v { return 1 }
+    return 0
+}
+theorem and_off(s, z, n) {
+    requires 1 <= n & n <= 100
+    requires 0 <= s & s <= n - 1
+    requires 0 <= z & z <= 100
+    ensures relu(s - z - n + 1) == 0
+}
+theorem eq_bit(d, v) {
+    requires -1000000 <= d & d <= 1000000
+    requires -1000000 <= v & v <= 1000000
+    ensures relu(d - v + 1) - relu(d - v) + relu(v - d + 1) - relu(v - d) - 1 == eq_ref(d, v)
+}
+theorem gated(x, g) {
+    requires -1000000 <= x & x <= 1000000
+    requires g == 0
+    ensures x * relu(g) == 0
+}
+theorem not_fired(nb) {
+    requires 1 <= nb & nb <= 64
+    ensures nb * relu(0 - 0 + 1) == nb
+}
+
+let argv = args()
+let lo0 = 512
+let vv = 512 + S
+let allow: list[str] = []
+if len(argv) > 2 {
+    lo0 = unwrap(try_parse_int(argv[0]))
+    vv = unwrap(try_parse_int(argv[1]))
+    if argv[2] != "-" { allow = split(argv[2], ",") }
+}
+let bt = build(lo0, vv, allow)
+print(toolnet.summary(bt), format("({} allowed origins)", len(allow)))
+if len(argv) > 3 {
+    toolnet.export(bt, argv[3])
+    print("exported to", argv[3])
+}

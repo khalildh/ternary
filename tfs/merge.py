@@ -106,6 +106,9 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
     configs = dict(configs or {})
     if "json" in tools and "specials" not in configs.get("json", {}):
         configs["json"] = {**configs.get("json", {}), "specials": base_specials(src, v0)}
+    if "spell" in tools and G.run_file(src, "tokenizer.json") is not None:    # the speller's letter table
+        from . import spell as SP
+        configs["spell"] = {"texts": SP.token_texts(G.run_file(src, "tokenizer.json"))[:v0], **configs.get("spell", {})}
     ts = TL.Toolset.plan(v0, list(tools), configs, have)
     if ts.V == cur:
         raise ValueError(f"{src}: already merged with the tools {[e['kind'] for e in have]} (current layouts)")
@@ -157,9 +160,11 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--force", action="store_true")
-    ap.add_argument("--tools", default="fs", help="comma-separated tool kinds (fs, calc, json)")
+    ap.add_argument("--tools", default="fs", help="comma-separated tool kinds (fs, calc, json, spell, big, sort, vm)")
     ap.add_argument("--calc-digits", default=None, help="ten token ids for the calculator's digits (default: its own)")
     ap.add_argument("--calc-minus", type=int, default=None)
+    ap.add_argument("--fetch-allow", default=None, help="the fetch tool's allowed origins, comma-separated "
+                    "(docs/tfs_fetch.md; compiled into its net; default none: every call denied)")
     ap.add_argument("--json-depth", type=int, default=None, help="the JSON mask's nesting limit (default 4)")
     ap.add_argument("--check", type=int, default=0, help="K random windows compared bit for bit")
     a = ap.parse_args()
@@ -169,7 +174,8 @@ def main():
     if a.calc_minus is not None:
         cc["minus"] = a.calc_minus
     jc = {} if a.json_depth is None else {"depth": a.json_depth}
-    merge(a.src, a.out, a.seed, a.force, tools=a.tools.split(","), configs={"calc": cc, "json": jc})
+    merge(a.src, a.out, a.seed, a.force, tools=a.tools.split(","),
+          configs={"calc": cc, "json": jc, "fetch": {"allow": a.fetch_allow}})
     if a.check:
         mx = check(a.src, a.out, a.check)
         print(f"check: {a.check} windows, logits of the old tokens equal (max |logit| {mx}, B = {N.B})")

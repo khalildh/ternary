@@ -41,11 +41,15 @@ import numpy as np
 
 from tern import intref as R
 
+from . import bignum as BG
 from . import calc as C
 from . import circuit as CI
+from . import fetch as F
 from . import jsonmask as JM
 from . import net as N
 from . import ref
+from . import vm as VM
+from . import spell as SP
 
 I64 = np.int64
 B = N.B
@@ -148,6 +152,78 @@ class CalcTool:
         return C.Spec(self.lay)
 
 
+class SortTool:
+    """Exact list operations (tfs/sort.py, examples/wire/sort_net.tern, docs/tfs_sort.md)."""
+    kind, priority, dirname = "sort", 4, "sort"
+
+    @staticmethod
+    def size(**_):
+        from . import sort as SO
+        return SO.S
+
+    def __init__(self, lo, V, digits=None, **_):
+        from . import sort as SO
+        self.SO = SO
+        self.lo, self.V, self.S = lo, V, SO.S
+        self.lay = SO.Layout(lo, digits)
+        self.net = None
+
+    def config(self):
+        return {"digits": None if self.lay.digits == self.lay.own else self.lay.digits}
+
+    def tokens(self):
+        return self.lay.tokens()
+
+    def reserved(self):
+        return self.lay.reserved()
+
+    def export(self, d):
+        return self.SO.export(d, self.lay, self.V)
+
+    def load(self, d):
+        self.net = CI.Circuit(d, self.SO.features(self.lay), self.V)
+        return self.net
+
+    def spec(self):
+        return self.SO.Spec(self.lay)
+
+
+class SpellTool:
+    """The speller (tfs/spell.py, docs/tfs_spell.md). Its letter table comes from the tokenizer (texts=, at the merge)
+    and is saved beside its net (spell.json)."""
+    kind, priority, dirname = "spell", 3, "spell"
+    S = SP.S
+
+    @staticmethod
+    def size(**_):
+        return SP.S
+
+    def __init__(self, lo, V, texts=None, letters=None, digits=None, M=SP.M, K=None, **_):
+        self.lo, self.V = lo, V
+        self.lay = SP.Layout(lo, texts or (), letters, digits, M, K)
+        self.net = None
+
+    def config(self):
+        return self.lay.config()
+
+    def tokens(self):
+        return self.lay.tokens()
+
+    def reserved(self):
+        return self.lay.reserved()
+
+    def export(self, d):
+        return SP.export(d, self.lay, self.V)
+
+    def load(self, d):
+        self.lay = SP.load_layout(self.lo, d)
+        self.net = CI.Circuit(d, SP.features(self.lay), self.V)
+        return self.net
+
+    def spec(self):
+        return SP.Spec(self.lay)
+
+
 class MaskCircuit(CI.Circuit):
     """A masking tool's net: tfs/circuit.py's runner, and mask_w.npy (the deny wires of its classes, then active)."""
 
@@ -209,7 +285,9 @@ class JsonTool:
         return Mk
 
 
-KINDS = {"fs": FsTool, "calc": CalcTool, "json": JsonTool}
+KINDS = {"fs": FsTool, "calc": CalcTool, "json": JsonTool, "spell": SpellTool, "big": BG.BigTool, "sort": SortTool}
+KINDS["vm"] = VM.VmTool                  # the interpreter (tfs/vm.py, docs/tfs_vm.md)
+KINDS["fetch"] = F.FetchTool       # the fetch tool (docs/tfs_fetch.md): its block, spec and net are in tfs/fetch.py
 
 
 def mode(t):
