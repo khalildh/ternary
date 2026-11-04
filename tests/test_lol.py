@@ -43,6 +43,7 @@ def run_spec(steps, every, neval, **kw):
     dict(SMALL, grow=3, NP=0, NC=2, S=3),                    # growing, no prelude, another stride
     dict(SMALL, LIB=1, DEPTH=2, noise=0),                   # a looped core: one block reused
     dict(SMALL, fixed=1),                                   # the baseline: a plain stack, no router
+    dict(SMALL, fixed=1, falpha=16384),                     # ... with the updates halved
 ])
 def test_matches_spec(kw):
     want = run_spec(4, 2, 1, **kw)

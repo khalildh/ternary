@@ -6,7 +6,7 @@
 #
 # keys: steps every neval D H F NP (prelude blocks) NC (coda blocks) DEPTH (routed depth) LIB (library size) W S
 #       (window, stride) n M (task: n digits 0..M-1) B emb AS ZS RZ noise brate eta gamma gstep estep grow seed
-#       fixed (1: a plain stack, depth d runs block d mod LIB with alpha 1, no router: the baseline)
+#       fixed (1: a plain stack, depth d runs block d mod LIB with alpha 1, no router: the baseline) falpha (its alpha, Q15)
 #
 # A prelude and a coda with full causal attention around a routed core: at routed depth d the sequence is cut into
 # windows of W tokens shifted by (d S) mod W; a top-1 router picks one block per window from a library of LIB
@@ -57,6 +57,7 @@ let GSTEP = 1
 let ESTEP = 3
 let GROW = 0
 let FIXED = 0
+let FALPHA = 32768
 let SEED = 1
 for a in args() {
     let kv = split(a, "=")
@@ -71,7 +72,7 @@ for a in args() {
     } else if k == "RZ" { RZ = v } else if k == "noise" { NOISE = v } else if k == "brate" { BRATE = v
     } else if k == "eta" { ETA = v } else if k == "gamma" { GAMMA = v } else if k == "gstep" { GSTEP = v
     } else if k == "estep" { ESTEP = v } else if k == "grow" { GROW = v } else if k == "seed" { SEED = v
-    } else if k == "fixed" { FIXED = v
+    } else if k == "fixed" { FIXED = v } else if k == "falpha" { FALPHA = v
     } else { panic(format("lol_int: unknown key {}", k)) }
 }
 let V = M + NOPS + 1
@@ -440,7 +441,7 @@ fn forward(tok: tensor[int64, 2], train: logic, force: list[int]) -> Tape {
         }
         let oh = cast(eq(reshape(trange(LIB), [1, LIB]), col(sel)), "int64")
         let alpha = tsum(A * oh)
-        if FIXED != 0 { alpha = zeros("int64", [nb * K]) + 32768 }        # a plain stack: no router
+        if FIXED != 0 { alpha = zeros("int64", [nb * K]) + FALPHA }       # a plain stack: no router, alpha constant (Q15)
         push(sels, sel)
         let upd = zeros("int64", [N + 1, D])
         let exps: list[Exp] = []
@@ -598,8 +599,8 @@ fn train_step(bt: Batch) -> (int, int, int) {
 
 # ---------------------------------------------------------------- the run
 
-print(format("lol_int: D {} H {} F {} prelude {} core {} library {} coda {} W {} S {} T {} V {} B {} fixed {}", D, H,
-             F, NP, DEPTH, LIB, NC, W, S, T, V, B, FIXED))
+print(format("lol_int: D {} H {} F {} prelude {} core {} library {} coda {} W {} S {} T {} V {} B {} fixed {} falpha {}",
+             D, H, F, NP, DEPTH, LIB, NC, W, S, T, V, B, FIXED, FALPHA))
 let EV: list[Batch] = []
 for i in 0..NEVAL { push(EV, batch(B, SEED, 9000000 + i)) }
 

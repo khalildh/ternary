@@ -160,11 +160,12 @@ def transform(a, op, M):
 
 class Config:
     def __init__(self, D=32, H=4, F=64, NP=1, NC=1, DEPTH=4, LIB=4, W=8, S=4, n=7, M=8, B=32, emb=256, AS=4,
-                 ZS=9, RZ=8, noise=256, brate=32, eta=20000, gamma=100, gstep=1, estep=3, grow=0, fixed=0, seed=1):
+                 ZS=9, RZ=8, noise=256, brate=32, eta=20000, gamma=100, gstep=1, estep=3, grow=0, fixed=0, falpha=32768, seed=1):
         self.D, self.H, self.F, self.NP, self.NC, self.DEPTH, self.LIB = D, H, F, NP, NC, DEPTH, LIB
         self.W, self.S, self.n, self.M, self.B, self.emb, self.AS, self.ZS, self.RZ = W, S, n, M, B, emb, AS, ZS, RZ
         self.noise, self.brate, self.eta, self.gamma = noise, brate, eta, gamma
         self.gstep, self.estep, self.grow, self.fixed, self.seed = gstep, estep, grow, fixed, seed
+        self.falpha = falpha
         self.V = M + NOPS + 1
         self.T = 2 * n + 1
 
@@ -368,7 +369,7 @@ class IntLoL:
                 sel = np.argmax(A + self.bias, axis=-1)
             alpha = np.take_along_axis(A, sel[..., None], -1)[..., 0]
             if c.fixed:
-                alpha = np.full((B, K), 32768, I64)          # a plain stack: no router
+                alpha = np.full((B, K), c.falpha, I64)        # a plain stack: no router, a constant alpha (Q15)
             sels.append(sel)
             upd = np.zeros((N + 1, D), I64)
             exps = []
@@ -496,7 +497,7 @@ def fmt_list(v):
 def run(c, steps, every, neval=4, log=print):
     net = IntLoL(c)
     log(f"lol_int: D {c.D} H {c.H} F {c.F} prelude {c.NP} core {c.DEPTH} library {c.LIB} coda {c.NC} "
-        f"W {c.W} S {c.S} T {c.T} V {c.V} B {c.B} fixed {c.fixed}")
+        f"W {c.W} S {c.S} T {c.T} V {c.V} B {c.B} fixed {c.fixed} falpha {c.falpha}")
     ev = [batch(c.B, c.n, c.M, c.seed, 9000000 + i) for i in range(neval)]
     cor = pts = cnt = 0
     for t in range(steps):
