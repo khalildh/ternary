@@ -32,6 +32,9 @@ Tools can also **mask** instead of forcing: [tfs_json.md](tfs_json.md) adds a ma
 (a net's deny bits per token class, B · nb on every denied token, allowed tokens untouched, off wherever a forcing tool
 fires) and a JSON grammar mask built on it (`examples/wire/json_net.tern`, `tfs/jsonmask.py`).
 
+Other tools on this pattern: the speller (letter counting, spelling, reversal and indexing over the model's own
+tokens, its letter table built from the tokenizer: [tfs_spell.md](tfs_spell.md), `--tools spell`).
+
 ```sh
 uv run python -m tern examples/wire/calc_net.tern 70 89 own own build/calc   # theorems, stats, export (LO V DIGITS MINUS DIR)
 uv run pytest -q tests/test_tfs_tools.py                                      # the net vs the spec, N tools merged exactly
