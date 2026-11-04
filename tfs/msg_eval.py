@@ -205,7 +205,7 @@ def inject(ag, j, pj, reason):
         budget = (0, 512)
     elif reason in ("timeout", "sig"):         # pj never answers; or its replies' signatures are broken
         t0 = a.timeout
-        a.timeout = 1.0
+        a.timeout = 5.0                        # (longer than the peer's model takes to answer)
         undo.append(lambda: setattr(a, "timeout", t0))
         if reason == "timeout":
             h = b.handle
@@ -441,7 +441,7 @@ def demo(step, root):
             fl.READ, *ag.enc(" pet"), fl.END, *ag.enc(" my pet is max .")]
     ka = ag.agents[kim]
     real = ka._serve
-    ka._serve = lambda env: (list(evil), False, {"calls": 0, "tokens": 0}, None)
+    ka._serve = lambda env: (list(evil), False, {"calls": 0, "tokens": 0}, {}, None)
     clear()
     got, dec = ag.turn(sam, "what is the pet of kim ?")
     ka._serve = real

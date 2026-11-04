@@ -320,6 +320,8 @@ Defaults in the repo: a conversation (8, 512), a serving budget (64, 4096) over 
 | depth limit, D | 1 .. 8 (2 default) | block |
 | QMAX (ask body, put text) | 128 tokens | block, runtime |
 | PMAX (path) | 8 tokens | block, runtime |
+| PUT_PMAX (a put's path) | PMAX − NS = 7 tokens (layout 2; 8 in layout 1) | block, runtime |
+| skew, lifetime (`exp` − `ts`) | ≤ 60 s, ≤ 120 s | runtime |
 | PAGEMAX | 16382 tokens | runtime |
 | ids | < 2^24 (3-byte hashing) | everywhere |
 | `max_answer` | receiver's choice (128 in the repo) | card |

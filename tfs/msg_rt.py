@@ -614,10 +614,8 @@ class Agent:
         self._log("start", None, table={str(j): a for j, a in sorted(self.table.items())},
                   block_id=self.lay.block_id(), layout=self.lay.layout, profile=keys.profile, vocab=self.vocab)
         if keys.profile == "ed25519" and hasattr(transport, "publish_card") and self.me in getattr(keys, "sk", {}):
-            transport.publish_card(keys.card(self.me, (self.names or {}).get(self.me) if isinstance(self.names, dict)
-                                             else (self.names[self.me] if self.names and self.me < len(self.names)
-                                                   else str(self.me)),
-                                             self.lay.block_id(), self.vocab, self.accept,
+            name = self.names[self.me] if self.names and self.me < len(self.names) else str(self.me)
+            transport.publish_card(keys.card(self.me, name, self.lay.block_id(), self.vocab, self.accept,
                                              [{"binding": type(transport).__name__.lower(),
                                                "name": spool_name(self.id)}]))
 

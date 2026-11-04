@@ -466,7 +466,7 @@ def test_receiver_checks(merged, tmp_path):
     dec, got = send(a0, lay.call(1, "ask", [7]))
     tr.send = real
     assert dec.msgs[0]["status"] == "ok" and got[1] == lay.ACK
-    assert [r["event"] for r in a0.records[-3:]] == ["sent", "rejected", "received"]
+    assert [r["event"] for r in a0.records if r["event"] != "expired"][-3:] == ["sent", "rejected", "received"]
     # only bad replies: the message fails at the timeout, with the reason "bad signature" (sig)
     a0.timeout = 1.0
 
@@ -593,6 +593,7 @@ def test_get_list_put(merged, tmp_path, cross):
     ag[1].image, ag[1].names = SH.SharedImage(img), ["w30", "w31"]
     for a in ag.values():
         a.tok = tk
+        a.ids = MR.field_ids(a.vocab, tk)
     if cross:                                       # another tokenizer (here: the same words, another identity)
         ag[1].vocab = "another"
         ag[1].ids = MR.field_ids("another", tk)
