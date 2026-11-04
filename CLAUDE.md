@@ -167,6 +167,7 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   allowlist and depth limit in the weights, replies copied fully quoted; signed spool transport, budgets, SHA-256 log):
   `examples/wire/msg_net.tern` (spec `tfs/msg.py`, runtime + transport `tfs/msg_rt.py`, SFT `tfs/msg_sft.py`, agents
   scored / demo `tfs/msg_eval.py`; chat `--msg-spool`, off by default; `docs/tfs_msg.md`).
+  The protocol written as a standard: `docs/ttl_spec.md` (TTL, Token Transport Layer 0.1, draft; bridges to A2A / MCP).
   Masking tools (a grammar the model can't break: denied tokens B nb lower, allowed ones untouched): the JSON mask
   `examples/wire/json_net.tern` (spec + reference grammar `tfs/jsonmask.py`, SFT / eval `tfs/json_sft.py`; `docs/tfs_json.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
