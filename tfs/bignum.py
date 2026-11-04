@@ -10,7 +10,8 @@ Tokens, ids LO .. LO + 35:
     LO + 28..35   <|big_ans|> <|big_done|> <|big_err|> <|big_minus|> <|big_lt|> <|big_same|> <|big_gt|> <|big_rem|>
 
     <|big|> A OP B <|big_eq|>  ->  rows <|big_ans|> answer <|big_done|>       A, B decimal without leading zeros
-                               ->  <|big_err|>                                anything else (<|big_div|> included)
+                               ->  <|big_err|>                                anything else
+    <|big|> A <|big_div|> B <|big_eq|>  ->  <|big_row|> steps <|big_ans|> Q <|big_rem|> R <|big_done|>   B: 1 .. DB digits
 
 A row is <|big_row|> C_0 .. C_{n-1} D_0 .. D_{n-1} (least significant step first; carries, then digits); the answer is
 the result most significant digit first (cmp: <|big_lt|> / <|big_same|> / <|big_gt|>). bignum_net.tern's header has the
@@ -33,15 +34,18 @@ from ternary.paths import ROOT
 
 S = 36
 NJ = 128
+DB = 6
 EMIT = 17
 NAMES = (["", "add", "sub", "mul", "cmp", "div", "eq"] + [str(v) for v in range(10)] + ["row"] +
          [f"c{v}" for v in range(10)] + ["ans", "done", "err", "minus", "lt", "same", "gt", "rem"])
-OPS = ("add", "sub", "mul", "cmp")
+OPS = ("add", "sub", "mul", "cmp", "div")
 SYM = {"add": "+", "sub": "-", "mul": "*", "cmp": "<=>", "div": "/"}
 
 
 def true_result(a, op, b):
-    """The answer as text: the decimal result, or lt / same / gt."""
+    """The answer as text: the decimal result, lt / same / gt, or quotient r remainder."""
+    if op == "div":
+        return f"{a // b}r{a % b}"
     if op == "cmp":
         return "lt" if a < b else "same" if a == b else "gt"
     return str({"add": a + b, "sub": a - b, "mul": a * b}[op])
@@ -79,7 +83,7 @@ class Layout:
 
     def text(self, toks):
         """The answer tokens as text ('-123', 'lt', ...)."""
-        m = {self.MINUS: "-", self.LT: "lt", self.SAME: "same", self.GT: "gt"}
+        m = {self.MINUS: "-", self.LT: "lt", self.SAME: "same", self.GT: "gt", self.REM: "r"}
         return "".join(m.get(t, str(self.dval.get(t, "?"))) for t in toks)
 
 
@@ -100,7 +104,7 @@ class Call:
         o = latest(lambda t: t in lay.ops, e)
         c = latest(lambda t: t == lay.CALL, e)
         self.valid = False
-        if o is None or c is None or lay.ops[toks[o]] == "div":
+        if o is None or c is None:
             return
         la, lb = o - c - 1, e - o - 1
         if lnd(e - 1) != o or lnd(o - 1) != c or la < 1 or lb < 1:
@@ -111,9 +115,15 @@ class Call:
         op = lay.ops[toks[o]]
         if op == "mul" and lb > NJ:
             return
-        self.valid, self.op, self.o, self.la, self.lb = True, op, o, la, lb
+        if op == "div" and (lb > DB or la > NJ or all(lay.dval[t] == 0 for t in B)):
+            return
+        self.valid, self.op, self.o, self.c, self.la, self.lb = True, op, o, c, la, lb
         self.a, self.b = int("".join(str(lay.dval[t]) for t in A)), int("".join(str(lay.dval[t]) for t in B))
         mx = max(la, lb)
+        self.P = lb + 1                   # division: a step is the quotient digit and lb remainder digits
+        if op == "div":
+            self.n, self.R, self.nr, self.E, self.base = 0, 1, 0, 0, 0
+            return
         self.n = {"add": mx + 1, "sub": mx, "cmp": mx, "mul": la + 1}[op]
         self.R = 2 * self.n + 1
         self.nr = {"add": 1, "sub": 2, "cmp": 2, "mul": lb}[op]
@@ -133,6 +143,8 @@ def step(lay, toks, call):
     e, n, R, op = call.e, call.n, call.R, call.op
     if Q >= 1 and at(e + 1) != lay.ROW:   # not taken up (a call quoted by another tool): silence
         return None
+    if op == "div":
+        return div_step(lay, call, Q, dv, cv)
     rs = op in ("sub", "cmp")
     w = Q - call.E
     if w < 0:                             # the rows
@@ -179,6 +191,41 @@ def step(lay, toks, call):
         kb = k - call.base
         return lay.digits[dv(dst + kb if kb >= 0 else e + 2 + n + k * R)]
     return lay.DONE if z == L else None
+
+
+def div_step(lay, call, Q, dv, cv):
+    """Division by a divisor of at most DB digits: one row, step i (at e + 2 + iP, P = lb + 1) holds q_i = s div B and
+    the lb digits of r_i = s - q_i B (carry tokens, most significant first), s = 10 r_{i-1} + a_i; then the quotient
+    (from step la - lq), <|big_rem|>, the remainder."""
+    e, P, la, lb, B = call.e, call.P, call.la, call.lb, call.b
+    if Q == 0:
+        return lay.ROW
+    i = (Q - 1) // P
+    die = min(i, la)
+    rprev = sum(10 ** k * cv(e + 1 + die * P - k) for k in range(lb)) if die >= 1 else 0
+    dw = Q - (la * P + 1)
+    if dw < 0:
+        u = Q - 1 - i * P
+        s = 10 * rprev + (dv(call.c + 1 + i) if i < la else 0)
+        q = min(s // B, 9)
+        rem, dig = s - q * B, [0] * DB
+        for k in range(DB - 1, -1, -1):
+            dig[k] = min(max(rem // 10 ** k, 0), 9)
+            rem -= dig[k] * 10 ** k
+        return lay.digits[q] if u == 0 else lay.carries[dig[lb - u]]
+    qtop = dv(e + 2 + (lb - 1) * P)
+    lq = max(la - lb + (qtop >= 1), 1)
+    lr = 1 + sum(rprev >= 10 ** k for k in range(1, DB))
+    zq, zr = dw - 1, dw - lq - 2
+    if dw == 0:
+        return lay.ANS
+    if 0 <= zq < lq:
+        return lay.digits[dv(e + 2 + (la - lq + zq) * P)]
+    if zr == -1:
+        return lay.REM
+    if 0 <= zr < lr:
+        return lay.digits[cv(e + 2 + die * P - lr + zr)]
+    return lay.DONE if zr == lr else None
 
 
 class Spec:
@@ -230,6 +277,8 @@ def answer_of(lay, out):
 def response_len(la, op, lb):
     """Forced tokens of a well-formed call (rows, <|big_ans|>, the answer at most, <|big_done|>)."""
     mx = max(la, lb)
+    if op == "div":
+        return 1 + la * (lb + 1) + 2 + la + 1 + lb
     n = {"add": mx + 1, "sub": mx, "cmp": mx, "mul": la + 1}[op]
     nr = {"add": 1, "sub": 2, "cmp": 2, "mul": lb}[op]
     return nr * (2 * n + 1) + 2 + (1 if op == "cmp" else la + lb + 1)
@@ -346,10 +395,12 @@ def session(lay, rng, n_calls=6, vocab=range(1, 20), bad=0.2, follow=True, nd=12
     put([0])
     for _ in range(n_calls):
         put([int(x) for x in rng.choice(vocab, int(rng.integers(0, 4)))])
-        op = OPS[int(rng.integers(4))]
+        op = OPS[int(rng.integers(len(OPS)))]
         a, b = operand(rng, int(rng.integers(1, nd + 1))), operand(rng, int(rng.integers(1, nd + 1)))
         if rng.random() < 0.15:
             b = a
+        if op == "div":
+            b = operand(rng, int(rng.integers(1, min(nd, DB) + 1))) or 7
         call = lay.call(a, op, b)
         if rng.random() < bad:
             k = int(rng.integers(6))
@@ -361,8 +412,8 @@ def session(lay, rng, n_calls=6, vocab=range(1, 20), bad=0.2, follow=True, nd=12
                 call = call[:-1] + [int(rng.choice(vocab)), lay.EQ]
             elif k == 3:
                 call = [lay.EQ]
-            elif k == 4:
-                call = [lay.CALL, *lay.number(a), lay.DIV, *lay.number(b), lay.EQ]
+            elif k == 4:                                                          # by 0, or by DB + 1 digits
+                call = [lay.CALL, *lay.number(a), lay.DIV, *lay.number(0 if rng.random() < 0.5 else 10 ** DB), lay.EQ]
             else:
                 call = [lay.CALL, *lay.number(a), lay.EQ]
         put(call)
@@ -431,7 +482,10 @@ def mixed_session(ts, rng, n_calls=8, vocab=range(1, 12), nd=6):
     def call():
         lay = big.lay
         a, b = operand(rng, int(rng.integers(1, nd + 1))), operand(rng, int(rng.integers(1, nd + 1)))
-        c = lay.call(a, OPS[int(rng.integers(4))], b)
+        op = OPS[int(rng.integers(len(OPS)))]
+        if op == "div":
+            b = operand(rng, int(rng.integers(1, min(nd, DB) + 1))) or 3
+        c = lay.call(a, op, b)
         return c if rng.random() > 0.15 else c[:2] + [lay.EQ]
 
     paths = [[int(x) for x in rng.choice(vocab, int(rng.integers(1, 3)))] for _ in range(3)]

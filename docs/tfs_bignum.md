@@ -6,7 +6,7 @@ decimal digits are sequential. This tool does schoolbook arithmetic the way a pe
 forced token is one carry or one digit. The net writes it into the context and reads it back at the next step, so
 each step is a few hard attention reads and a little arithmetic, and the depth does not grow with the numbers. The
 length is bounded by the position range only (16384 positions). Multiplication also has a bound of its own: at most
-NJ = 128 multiplier digits.
+NJ = 128 multiplier digits. Division (with remainder) takes a dividend of up to NJ digits and a divisor of up to DB = 6.
 
 | file | what |
 |---|---|
@@ -28,14 +28,14 @@ uv run python -m tfs.bignum_sft score RUN-big-sft/step_M --n 100 [--no-tools] [-
 
 ```text
 <|big|> A OP B <|big_eq|>   ->   rows  <|big_ans|>  answer  <|big_done|>      A, B decimal, no leading zeros
-                            ->   <|big_err|>                                  malformed (and <|big_div|>)
+<|big|> A <|big_div|> B <|big_eq|>  ->  row <|big_ans|> Q <|big_rem|> R <|big_done|>     B: 1 .. DB digits, B > 0
+                            ->   <|big_err|>                                  malformed
 ```
 
-OP is `<|big_add|>`, `<|big_sub|>`, `<|big_mul|>` or `<|big_cmp|>`. The block is 36 tokens. The model writes the
+OP is `<|big_add|>`, `<|big_sub|>`, `<|big_mul|>`, `<|big_cmp|>` or `<|big_div|>`. The block is 36 tokens. The model writes the
 call, the operators, `<|big_eq|>` and the digits `<|big_0|>` .. `<|big_9|>` (17 tokens). The other 19 are reserved
 (only forced): `<|big_row|>`, the carries `<|big_c0|>` .. `<|big_c9|>`, `<|big_ans|>`, `<|big_done|>`, `<|big_err|>`,
-`<|big_minus|>`, `<|big_lt|>`, `<|big_same|>`, `<|big_gt|>`, `<|big_rem|>`. `<|big_div|>` and `<|big_rem|>` are reserved
-for a division that is not built (below). The tool's ids come after the filesystem's, so 36 tokens keep a toy model's
+`<|big_minus|>`, `<|big_lt|>`, `<|big_same|>`, `<|big_gt|>`, `<|big_rem|>`. The tool's ids come after the filesystem's, so 36 tokens keep a toy model's
 merged vocabulary (256 + 139 + 36 = 431) under 512 and its code width at 9 bits.
 
 **Rows.** A row is `<|big_row|> C_0 .. C_{n-1} D_0 .. D_{n-1}`, least significant step first: all the carries, then all
@@ -71,6 +71,17 @@ each step shallow, and they are as long as the arithmetic.
 
 So two 60-digit numbers add in at most 186 forced tokens and multiply in at most 7,502.
 
+**Division** by a divisor of at most DB = 6 digits is the other direction: most significant digit first, with the
+remainder as the state. One row, a step per dividend digit: step i (P = lb + 1 tokens) writes
+q_i = s div B and the lb digits of r_i = s − q_i B (as carry tokens, most significant first), where s = 10 r_{i−1} +
+a_i and r_{i−1} is read back from the previous step's lb tokens. q_i = Σ_t [s ≥ tB] and r_i = s − Σ_t B [s ≥ tB]
+(the nine multiples tB are carried from the eq, so no ladder), and r_i's digits come from a top-down decomposition
+(DB digits, nine threshold bits each). The answer is the quotient from its first nonzero step (its length is
+la − lb + [q_{lb−1} ≠ 0], at least 1: one read), `<|big_rem|>`, and the final remainder without leading zeros. A
+60-digit dividend by a 6-digit divisor is 1 + 60 · 7 = 421 row tokens. A divisor of any length would need a
+comparison of long numbers per quotient digit, a subtraction row each, up to nine per digit (about 13,800 positions
+for 50 by 25 digits); that is not built.
+
 **Positional.** Everything is a function of Q = p − e, the offset from the latest `<|big_eq|>` at e (while the latest
 call marker is that eq, as for the calculator). The row is j = Q div R (R = 2n + 1, from NJ comparisons
 [Q ≥ tR]), the phase from v = Q − jR (0 the row marker, 1..n a carry, n+1..2n a digit), the step from v. Every read
@@ -85,7 +96,8 @@ followed by the text's next token, so the tool stays silent after the copy inste
 
 ## The net
 
-At V = 431 (the toy model with the filesystem): 4,054 wires, 3,806 ReGLU operations and 20 attention heads, 66 levels.
+At V = 431 (the toy model with the filesystem): 10,307 wires, 9,581 ReGLU operations, 36 attention heads, 58 levels
+(without division: 4,916 wires, 21 heads, 51 levels).
 Every head is one of docs/tfs.md's hard reads (the winner at least 2^21 above every other key, so `iexp` gives the
 others exactly 0):
 
@@ -95,7 +107,8 @@ others exactly 0):
 2. abs heads on fixed positions: the latest non-digit before this position and before the operator. The call is
    well formed when the one before the eq is the operator and the one before the operator is `<|big|>` (so A and B
    are all digits, of any length), A and B have at least one digit and no leading zero (two reads at the call + 1 and
-   the operator + 1), and a multiplier has at most NJ digits;
+   the operator + 1), a multiplier has at most NJ digits, and a divisor (DB reads of its digits at the eq: its value)
+   is 1 .. DB digits and not 0;
 3. at the eq, n, R, the rows' extent E = rows · R, the answer's lowest place and the multiples t · R (t = 1..NJ, for
    the row index), carried (gated by validity, so every value through a head stays below 2^26) by the latest
    `<|big_eq|>` to the response;
@@ -105,18 +118,24 @@ others exactly 0):
 5. the answer: the two last carries and, in parallel, the latest nonzero digit at the end of both candidate rows
    (the first, and sub's row 1), selected by the borrow; the length L, and the digit at the place L − 1 − (offset),
    read back;
-6. 12 case bits (err, row, carry, digit, ans, minus, out, lt, same, gt, done, cmp done), each an AND that includes
-   answer mode, and the output code Σ case · code(token).
+6. division (its own cases): the step i = Σ_t [Q − 1 ≥ tP], DB reads of the previous remainder's digits (past the
+   row, the same reads at i = la give the final remainder), the dividend digit, q, r and r's digits; in the answer
+   the read of q_{lb−1} for the quotient's length and one read for the output digit (a quotient digit, or a remainder
+   digit from its carry token);
+7. 20 case bits (err, row, carry, digit, ans, minus, out, lt, same, gt, done, cmp done, and division's row, q, r,
+   ans, out, rem, remainder out, done), each an AND that includes answer mode, and the output code
+   Σ case · code(token).
 
 A computed target, given as terms (no wire of its own), is clamped to 0..p and goes through `digits()` (fs_net.tern's
 base-32 decomposition), so every read is at or before the position and is exact at every position, also where its
 value is not used. Products of two run-time values (k · R, a · b_j) are `wire.w_mul`, two ReGLUs.
 
-The depth, 51 levels, is a constant: three reads in sequence (the call's carried values, a step's operands, the
-answer's digit), each a clamp, a digit decomposition and a head, with the arithmetic between. It does not depend on the
-numbers: the calculator's 87 levels compute 8-digit operands, these 51 compute any length. (A first version was 66
-levels; carrying t · R instead of comparing against ladders of R, reading targets as terms and reading both candidate
-rows at once took off 15.)
+The depth, 58 levels (51 without division, whose remainder decomposition into six digits is sequential), is a
+constant: three reads in sequence (the call's carried values, a step's operands, the answer's digit), each a clamp, a
+digit decomposition and a head, with the arithmetic between. It does not depend on the numbers: the calculator's 87
+levels compute 8-digit operands, these compute any length. (A first version was 66 levels without division; carrying
+t · R instead of comparing against ladders of R, reading targets as terms and reading both candidate rows at once took
+off 15.)
 
 **Silence.** The file proves `and_off`, `eq_bit`, `and_eq_off` and `not_fired` (as calc_net.tern) and `step_range`.
 Every case bit has answer mode among its inputs, so where the latest call marker is not `<|big_eq|>`, the output code
@@ -127,9 +146,10 @@ the nine threshold bits took the prover too long).
 
 - The spec followed, against Python's integers, for every operator at operand lengths 1..70 (`test_spec_against_integers`).
 - The net against the spec at every position (forced token or exact silence, every read exact): edge cases
-  (`test_spec_examples`: 99 + 1, 1000 − 999, 7 − 7, 0 − 9, 0 · 55, 999 · 999, 100 <=> 99, ...), 60-digit sums,
-  differences and comparisons and a 30 × 25-digit product (`test_long_operands`), malformed calls
-  (`test_malformed`: empty operands, leading zeros, stray markers, division, NJ + 1 multiplier digits), random sessions
+  (`test_spec_examples`: 99 + 1, 1000 − 999, 7 − 7, 0 − 9, 0 · 55, 999 · 999, 100 <=> 99, 100 / 7 = 14 r 2,
+  7 / 100, 0 / 9, ...), 60-digit sums, differences and comparisons, a 30 × 25-digit product and 60 / 6-digit divisions
+  (`test_long_operands`), malformed calls (`test_malformed`: empty operands, leading zeros, stray markers, division
+  by 0 and by DB + 1 digits, NJ + 1 multiplier digits), random sessions
   with a fifth of the calls malformed (`test_sessions`), and transcripts that do not follow the forced tokens or have
   noise written over them (`test_unfollowed`).
 - The incremental decoders (tfs/net.py's, and the one with preallocated caches) equal the teacher-forced forward.
@@ -143,10 +163,9 @@ RESULTS
 
 ## Limits and next steps
 
-- **Division** is not built. Long division by a divisor of any length needs a comparison of long numbers per
-  quotient digit, which here is a subtraction row, up to nine of them per digit: about 13,800 positions for 50 by 25
-  digits. A divisor of a few digits fits the pattern (each step writes the quotient digit and the remainder's digits,
-  reads the previous remainder back), and `<|big_div|>` and `<|big_rem|>` are reserved for it.
+- Division: the divisor has at most DB = 6 digits and the dividend at most NJ = 128 (the step index uses the carried
+  multiples t · P). A long divisor is not built (above). The toy run below did not train division calls (its SFT data
+  were made before division was added); the net and spec are tested.
 - Operands are non-negative decimal integers without leading zeros, one operator per call.
 - Multiplication: at most NJ = 128 multiplier digits; the product's rows must fit the position range
   (lb (2 la + 3) + la + lb + 4 positions after the eq), which for equal lengths is about 89 digits.

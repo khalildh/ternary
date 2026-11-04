@@ -34,10 +34,10 @@ from . import sft
 from . import tools as TL
 
 
-def problem(rng, nd=24, nmul=6, lens=None):
+def problem(rng, nd=24, nmul=6, lens=None, ops=BG.OPS[:4]):
     """(a, op, b): add / sub / cmp with 1..nd-digit operands (half of them 1..8), mul with a 1..nd and a 1..nmul-digit
     operand; lens = (la, lb) fixes the lengths."""
-    op = BG.OPS[int(rng.integers(4))]
+    op = ops[int(rng.integers(len(ops)))]
     if lens is not None:
         la, lb = lens
     else:
@@ -46,7 +46,11 @@ def problem(rng, nd=24, nmul=6, lens=None):
         lb = int(rng.integers(1, (nmul if op == "mul" else top) + 1))
     if op == "mul" and lens is None and rng.random() < 0.5:
         la, lb = lb, la
+    if op == "div":
+        lb = min(lb, BG.DB)
     a, b = BG.operand(rng, la), BG.operand(rng, lb)
+    if op == "div" and b == 0:
+        b = 7
     if op in ("sub", "cmp") and rng.random() < 0.15:
         b = a
     return a, op, b
@@ -113,9 +117,11 @@ def build(tokenizer_path, out, sessions, valid, seed=0, nd=24, nmul=6, train_for
     return stats
 
 
-def evaluate(step, n=100, use_tools=True, seed=12345, nd=24, nmul=6, lens=None, check_silent=True, log=None):
+def evaluate(step, n=100, use_tools=True, seed=12345, nd=24, nmul=6, lens=None, check_silent=True, log=None,
+             given_call=False, ops=BG.OPS[:4]):
     """Held-out turns, generated greedily (with the nets, or the same model alone). lens = (la, lb): every problem at
-    those operand lengths (the long-number demo)."""
+    those operand lengths (the long-number demo). given_call: the call is fed (teacher-forced), the rest generated:
+    the tool's part, and the model's <|end|> after it, without the model's copying of the operands."""
     from .model import ToolModel
     step = Path(step)
     tj = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
@@ -134,7 +140,7 @@ def evaluate(step, n=100, use_tools=True, seed=12345, nd=24, nmul=6, lens=None, 
     by_op = {op: [0, 0] for op in BG.OPS}
     t0 = time.time()
     for s in range(n):
-        a, op, b = problem(rng, nd, nmul, lens)
+        a, op, b = problem(rng, nd, nmul, lens, ops)
         u, want, _ = turn(lay, enc, tm, a, op, b)
         d = m.decoder(tmax=len(u) + len(want) + 64)
         specs = [t.spec() for t in ts.tools]
@@ -156,9 +162,10 @@ def evaluate(step, n=100, use_tools=True, seed=12345, nd=24, nmul=6, lens=None, 
         for x in [0, *u]:
             nxt = feed(x)
         got = []
+        k = want.index(lay.EQ) + 1
         while len(got) < len(want) + 16:
             logits = lg if use_tools else d.last[0]
-            t = int(np.argmax(logits))
+            t = want[len(got)] if given_call and len(got) < k else int(np.argmax(logits))
             if nxt is not None and use_tools:
                 tot["forced"] += 1
                 tot["forced_ok"] += int(t == nxt)
@@ -166,7 +173,6 @@ def evaluate(step, n=100, use_tools=True, seed=12345, nd=24, nmul=6, lens=None, 
             nxt = feed(t)
             if t == E:
                 break
-        k = want.index(lay.EQ) + 1
         ok_ans = BG.answer_of(lay, got) == BG.answer_of(lay, want)
         tot["turns"] += 1
         tot["calls"] += 1
@@ -185,7 +191,8 @@ def evaluate(step, n=100, use_tools=True, seed=12345, nd=24, nmul=6, lens=None, 
     summ = {k: tot[k] / max(tot["calls"], 1) for k in ("call", "answer", "reply", "end")}
     summ.update(forced_exact=tot["forced_ok"] / max(tot["forced"], 1) if use_tools else None,
                 silent_exact=tot["silent_exact"] / max(tot["silent"], 1) if use_tools and check_silent else None,
-                by_op={k: v[1] / max(v[0], 1) for k, v in by_op.items()}, sessions=n, tools=use_tools)
+                by_op={k: v[1] / max(v[0], 1) for k, v in by_op.items() if v[0]}, sessions=n, tools=use_tools,
+                given_call=given_call, lens=lens)
     return {"summary": summ, "totals": tot, "samples": samples}
 
 
@@ -208,6 +215,8 @@ def main():
     a2.add_argument("--mul-digits", type=int, default=6)
     a2.add_argument("--lens", default=None, help="LA,LB: every problem at these operand lengths")
     a2.add_argument("--no-silent-check", action="store_true")
+    a2.add_argument("--given-call", action="store_true", help="feed the call; generate the rest")
+    a2.add_argument("--ops", default="add,sub,mul,cmp")
     a2.add_argument("--out", default=None)
     a = ap.parse_args()
     if a.cmd == "data":
@@ -216,7 +225,8 @@ def main():
     else:
         lens = tuple(int(x) for x in a.lens.split(",")) if a.lens else None
         r = evaluate(a.step, a.n, not a.no_tools, nd=a.digits, nmul=a.mul_digits, lens=lens,
-                     check_silent=not a.no_silent_check, log=lambda s: print(s, flush=True))
+                     check_silent=not a.no_silent_check, log=lambda s: print(s, flush=True),
+                     given_call=a.given_call, ops=tuple(a.ops.split(",")))
         print(json.dumps(r, indent=1))
         if a.out:
             Path(a.out).write_text(json.dumps(r, indent=1))

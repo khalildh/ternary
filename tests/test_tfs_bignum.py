@@ -19,7 +19,7 @@ def big(tmp_path_factory):
     d = tmp_path_factory.mktemp("bignum_net")
     lay = BG.Layout(V0)
     out = BG.export(d, lay, V0 + BG.S)
-    assert "21 attention heads" in out
+    assert "36 attention heads" in out
     return BG.net_of(d, lay, V0 + BG.S), lay
 
 
@@ -50,7 +50,9 @@ def test_spec_examples(big):
     net, lay = big
     cases = [(12, "add", 34), (99, "add", 1), (0, "add", 0), (5, "sub", 17), (1000, "sub", 999), (7, "sub", 7),
              (0, "sub", 9), (12, "mul", 34), (0, "mul", 55), (55, "mul", 0), (999, "mul", 999), (1, "mul", 1),
-             (12, "cmp", 13), (13, "cmp", 13), (14, "cmp", 13), (100, "cmp", 99), (9, "cmp", 10)]
+             (12, "cmp", 13), (13, "cmp", 13), (14, "cmp", 13), (100, "cmp", 99), (9, "cmp", 10),
+             (100, "div", 7), (7, "div", 100), (0, "div", 9), (5, "div", 5), (999999, "div", 999999), (1000, "div", 10),
+             (42, "div", 1), (123456789, "div", 3)]
     toks = [0]
     for a, op, b in cases:
         t, out, ans = solve(lay, a, op, b, pre=(5,))
@@ -61,12 +63,13 @@ def test_spec_examples(big):
 
 
 def test_long_operands(big):
-    """60-digit sums, differences and comparisons; a 30 x 25-digit product (exact, through the net)."""
+    """60-digit sums, differences and comparisons; a 30 x 25-digit product; 60 digits by 6 (exact, through the
+    net)."""
     net, lay = big
     rng = np.random.default_rng(7)
     toks = [0]
     for op, na, nb in [("add", 60, 60), ("add", 61, 3), ("sub", 60, 60), ("sub", 2, 62), ("cmp", 60, 60),
-                       ("mul", 30, 25)]:
+                       ("mul", 30, 25), ("div", 60, 6), ("div", 61, 1), ("div", 3, 6)]:
         a, b = BG.operand(rng, na), BG.operand(rng, nb)
         t, out, ans = solve(lay, a, op, b, pre=(5,))
         assert ans == BG.true_result(a, op, b)
@@ -83,9 +86,11 @@ def test_spec_against_integers():
     rng = np.random.default_rng(11)
     for op in BG.OPS:
         for na in range(1, 71, 3):
-            nb = int(rng.integers(1, 71 if op != "mul" else 25))
+            nb = int(rng.integers(1, {"mul": 25, "div": BG.DB + 1}.get(op, 71)))
             a, b = BG.operand(rng, na), BG.operand(rng, nb)
-            if rng.random() < 0.3:
+            if op == "div":
+                b = b or 1
+            elif rng.random() < 0.3:
                 a, b = b, a
             assert solve(lay, a, op, b)[2] == BG.true_result(a, op, b), (a, op, b)
 
@@ -98,7 +103,8 @@ def test_malformed(big):
            [lay.CALL, d[1], lay.MUL, d[0], d[2], lay.EQ], [lay.CALL, d[1], 7, lay.ADD, d[2], lay.EQ],
            [lay.CALL, d[1], lay.ADD, lay.SUB, d[2], lay.EQ], [lay.CALL, d[1], lay.EQ, lay.ADD, d[2], lay.EQ],
            [lay.ADD, d[2], lay.EQ], [lay.CALL, d[1], lay.CALL, lay.ADD, d[2], lay.EQ],
-           [lay.CALL, d[1], lay.ADD, d[2], lay.DONE, lay.EQ], [lay.CALL, d[4], lay.DIV, d[2], lay.EQ],
+           [lay.CALL, d[1], lay.ADD, d[2], lay.DONE, lay.EQ], [lay.CALL, d[4], lay.DIV, d[0], lay.EQ],
+           [lay.CALL, d[4], lay.DIV, d[1], *[d[0]] * BG.DB, lay.EQ],
            [lay.CALL, d[1], lay.MUL, *[d[1]] * (BG.NJ + 1), lay.EQ]]
     toks = [0]
     for b in bad:

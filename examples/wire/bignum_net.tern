@@ -8,7 +8,7 @@
 #   <|big|> A OP B <|big_eq|>  ->  rows  <|big_ans|>  answer  <|big_done|>        A, B: decimal, no leading zeros
 #                              ->  <|big_err|>                                     malformed
 #
-# OP is <|big_add|> <|big_sub|> <|big_mul|> <|big_cmp|> (<|big_div|> is reserved: it answers <|big_err|>).
+# OP is <|big_add|> <|big_sub|> <|big_mul|> <|big_cmp|> <|big_div|> (a divisor of at most DB digits: below).
 # A row is <|big_row|> C_0 .. C_{n-1} D_0 .. D_{n-1}: step i (least significant first) computes
 #     s_i = X_i + m Y_i + C_{i-1} + kappa        (sub: X_i - Y_i + C_{i-1} + 9; C_{-1} = 1 for sub, 0 otherwise)
 # and writes the carry C_i = s_i div 10 (a carry token <|big_cK|>) and the digit D_i = s_i mod 10 (a digit token):
@@ -54,7 +54,8 @@ let T_LT = 32
 let T_SAME = 33
 let T_GT = 34
 let T_REM = 35
-let NJ = 128           # multiplication: at most NJ multiplier digits (rows)
+let NJ = 128           # multiplication: at most NJ multiplier digits (rows); division: at most NJ dividend digits
+let DB = 6             # division: at most DB divisor digits
 let FLAGS = ["MARK", "CALL", "OP", "ADD", "SUB", "MUL", "CMP", "DIV", "EQ", "DIG", "DVAL", "NZ", "NONDIG", "CAR",
     "CVAL", "ROW"]
 
@@ -122,13 +123,14 @@ fn build(lo: int, V: int) -> toolnet.Built {
     let lm = latest(g, "last_mark", tok_feat(g, "MARK"), [tok_feat(g, "EQ")])
     let am = lm[0]                                                      # answer mode
     let lop = latest(g, "last_op", tok_feat(g, "OP"), [tok_feat(g, "OP"), tok_feat(g, "ADD"), tok_feat(g, "SUB"),
-        tok_feat(g, "MUL"), tok_feat(g, "CMP"), pos, m1a, m1b, m1c, m1s])
+        tok_feat(g, "MUL"), tok_feat(g, "CMP"), pos, m1a, m1b, m1c, m1s, tok_feat(g, "DIV")])
     let o_found = lop[0]
     let is_add = lop[1]
     let is_sub = lop[2]
     let is_mul = lop[3]
     let is_cmp = lop[4]
     let o_pos = lop[5]
+    let is_div = lop[10]
     let lc = latest(g, "last_call", tok_feat(g, "CALL"), [tok_feat(g, "CALL"), pos])
     let c_found = lc[0]
     let c_pos = lc[1]
@@ -143,9 +145,17 @@ fn build(lo: int, V: int) -> toolnet.Built {
     let bad_a = andb(c, [geb(c, la, 2), eqb(c, fa, 0)], [])                  # a leading zero
     let bad_b = andb(c, [geb(c, lb, 2), eqb(c, fb, 0)], [])
     let bad_m = andb(c, [is_mul, geb(c, lb, NJ + 1)], [])
-    let op_ok = lin(c, [(is_add, 1), (is_sub, 1), (is_mul, 1), (is_cmp, 1)], 0)
+    # division: the divisor B (at most DB digits, B >= 1; reads of its digits at the eq) and the dividend's length
+    let bt: list[(int, int)] = []
+    for k in 0..DB {
+        let dk = read(g, format("div_b{}", k), [(pos, 1)], -1 - k, [dval])[0]
+        push(bt, (kr(c, toolnet_pow10(k), [(gate_by(c, dk, geb(c, lb, k + 1)), 1)], 0), 1))
+    }
+    let Bv = lin(c, bt, 0)
+    let bad_d = andb(c, [is_div], [andb(c, [leb(c, lb, DB), leb(c, la, NJ), geb(c, Bv, 1)], [])])
+    let op_ok = lin(c, [(is_add, 1), (is_sub, 1), (is_mul, 1), (is_cmp, 1), (is_div, 1)], 0)
     let valid = andb(c, [c_found, o_found, op_ok, eq0(c, [(lnd_p, 1), (o_pos, -1)], 0),
-        eq0(c, [(lnd_o, 1), (c_pos, -1)], 0), geb(c, la, 1), geb(c, lb, 1)], [bad_a, bad_b, bad_m])
+        eq0(c, [(lnd_o, 1), (c_pos, -1)], 0), geb(c, la, 1), geb(c, lb, 1)], [bad_a, bad_b, bad_m, bad_d])
     let rs = lin(c, [(is_sub, 1), (is_cmp, 1)], 0)                           # the subtraction rows
     let mx = wire.w_max(c, la, lb)
     let n = lin(c, [(gate_by(c, lin(c, [(mx, 1)], 1), is_add), 1), (gate_by(c, mx, rs), 1),
@@ -161,6 +171,12 @@ fn build(lo: int, V: int) -> toolnet.Built {
     push(carry, pos)
     let Rg = gate_by(c, R, valid)
     for t in 1..NJ + 1 { push(carry, kr(c, t, [(Rg, 1)], 0)) }                 # t R, for the row j = Q div R
+    let DC = len(carry)                                                       # division's values from here
+    let Pg = gate_by(c, lin(c, [(lb, 1)], 1), valid)                           # a division step: q and lb digits
+    let Bg = gate_by(c, Bv, valid)
+    for x in [gate_by(c, is_div, valid), Pg, Bg, gate_by(c, c_pos, valid)] { push(carry, x) }
+    for t in 1..10 { push(carry, kr(c, t, [(Bg, 1)], 0)) }                    # t B
+    for t in 1..NJ + 1 { push(carry, kr(c, t, [(Pg, 1)], 0)) }                # t P
     let an = latest(g, "answer", tok_feat(g, "EQ"), carry)
     let a_valid = an[0]
     let a_add = an[1]
@@ -176,6 +192,7 @@ fn build(lo: int, V: int) -> toolnet.Built {
     let a_base = an[11]
     let a_op = an[12]
     let e = an[13]
+    let a_div = an[DC]
     let Q = lin(c, [(pos, 1), (e, -1)], 0)
     let w = lin(c, [(Q, 1), (a_E, -1)], 0)                                  # offset in the answer (0: <|big_ans|>)
 
@@ -257,10 +274,10 @@ fn build(lo: int, V: int) -> toolnet.Built {
     # a higher-priority tool, a stored text copied by the filesystem, is followed by something else: silence)
     let started = lin(c, [(eqb(c, Q, 0), 1), (read(g, "started", [(e, 1)], 1, [tok_feat(g, "ROW")])[0], 1)], 0)
     let c_err = andb(c, [am, eqb(c, Q, 0)], [a_valid])
-    let c_row = andb(c, [am, a_valid, started, inrows, is_r], [])
-    let c_car = andb(c, [am, a_valid, started, inrows, is_c], [])
-    let c_dig = andb(c, [am, a_valid, started, inrows, is_d], [])
-    let c_ans = andb(c, [am, a_valid, started, eqb(c, w, 0)], [])
+    let c_row = andb(c, [am, a_valid, started, inrows, is_r], [a_div])
+    let c_car = andb(c, [am, a_valid, started, inrows, is_c], [a_div])
+    let c_dig = andb(c, [am, a_valid, started, inrows, is_d], [a_div])
+    let c_ans = andb(c, [am, a_valid, started, eqb(c, w, 0)], [a_div])
     let c_minus = andb(c, [am, a_valid, started, neg, w1], [])
     let c_out = andb(c, [am, a_valid, started, is_num, geb(c, z, 0), ge0(c, [(L, 1), (z, -1)], -1)], [])
     let c_lt = andb(c, [am, a_valid, started, a_cmp, w1], [t0])
@@ -268,8 +285,106 @@ fn build(lo: int, V: int) -> toolnet.Built {
     let c_gt = andb(c, [am, a_valid, started, a_cmp, w1, t0], [t1])
     let c_done = andb(c, [am, a_valid, started, is_num, eq0(c, [(z, 1), (L, -1)], 0)], [])
     let c_cdone = andb(c, [am, a_valid, started, a_cmp, eqb(c, w, 2)], [])
+    # ---- division by a divisor of at most DB digits: one row, a step per dividend digit, most significant first ----
+    # step i (at e + 2 + iP, P = lb + 1) writes q_i = s div B and the lb digits of r_i = s - q_i B (as carry tokens, most
+    # significant first), s = 10 r_{i-1} + a_i; r_{i-1}'s digit of place k is at e + 1 + iP - k
+    let d_P = an[DC + 1]
+    let d_B = an[DC + 2]
+    let d_c = an[DC + 3]
+    let it: list[(int, int)] = []
+    let ipt: list[(int, int)] = []
+    for t in 1..NJ + 1 {
+        let qt = [(pos, 1), (e, -1), (an[DC + 12 + t], -1)]                  # Q - t P
+        push(it, (kr(c, 1, qt, 0), 1))
+        push(it, (kr(c, 1, qt, -1), -1))
+        push(ipt, (w_reglu(c, [(d_P, 1)], 0, qt, 0), 1))
+        push(ipt, (w_reglu(c, [(d_P, 1)], 0, qt, -1), -1))
+    }
+    let di = lin(c, it, 0)                                                   # the step (a_la past the row)
+    let diP = lin(c, ipt, 0)
+    let du = lin(c, [(Q, 1), (diP, -1)], -1)                                 # 0: q, 1 .. lb: r's digits
+    let die = lin(c, [(di, 1), (kr(c, 1, [(di, 1), (a_la, -1)], 0), -1)], 0)      # min(i, la): the last step's r
+    let dieP = lin(c, [(diP, 1), (w_reglu(c, [(d_P, 1)], 0, [(di, 1), (a_la, -1)], 0), -1)], 0)
+    let rpt: list[(int, int)] = []
+    let ige1 = geb(c, die, 1)
+    for k in 0..DB {
+        let rk = read(g, format("div_r{}", k), [(e, 1), (dieP, 1)], 1 - k, [tok_feat(g, "CVAL")])[0]
+        push(rpt, (kr(c, toolnet_pow10(k), [(gate_by(c, rk, andb(c, [ige1, geb(c, a_lb, k + 1)], [])), 1)], 0), 1))
+    }
+    let rprev = lin(c, rpt, 0)                                               # r_{i-1}; past the row, the final r
+    let dai = read(g, "div_a", [(d_c, 1), (di, 1)], 1, [dval])[0]
+    let ds = lin(c, [(rprev, 10), (gate_by(c, dai, leb(c, w_lin(c, [(di, 1), (a_la, -1)], 0), -1)), 1)], 0)
+    let qt2: list[(int, int)] = []
+    let rt2: list[(int, int)] = [(ds, 1)]
+    for t in 1..10 {
+        let st = [(ds, 1), (an[DC + 3 + t], -1)]                               # s - t B
+        push(qt2, (kr(c, 1, st, 1), 1))
+        push(qt2, (kr(c, 1, st, 0), -1))
+        push(rt2, (w_reglu(c, [(d_B, 1)], 0, st, 1), -1))
+        push(rt2, (w_reglu(c, [(d_B, 1)], 0, st, 0), 1))
+    }
+    let dq = lin(c, qt2, 0)
+    let d_rem = lin(c, rt2, 0)
+    # r's decimal digits, top down (each the count of nine threshold bits)
+    let rdig: list[int] = []
+    for k in 0..DB { push(rdig, 0) }
+    let rem = d_rem
+    for kk in 0..DB {
+        let k = DB - 1 - kk
+        let dt2: list[(int, int)] = []
+        let sub: list[(int, int)] = [(rem, 1)]
+        for t in 1..10 {
+            for x in toolnet.geb_k(c, rem, t * toolnet_pow10(k), 1) { push(dt2, x) }
+            for x in toolnet.geb_k(c, rem, t * toolnet_pow10(k), toolnet_pow10(k)) { push(sub, (x.0, -x.1)) }
+        }
+        rdig[k] = lin(c, dt2, 0)
+        rem = lin(c, sub, 0)
+    }
+    let rpl = lin(c, [(a_lb, 1), (du, -1)], 0)                               # the place of the digit at du
+    let rsel: list[(int, int)] = []
+    for k in 0..DB { push(rsel, (w_reglu(c, [(rdig[k], 1)], 0, eq_terms(c, rpl, k), -1), 1)) }
+    let rd = lin(c, rsel, 0)
+    # the answer: the quotient (lq digits from step la - lq), <|big_rem|>, the remainder (lr digits)
+    let d_E = lin(c, [(w_mul(c, a_la, d_P), 1)], 1)
+    let dw = lin(c, [(Q, 1), (d_E, -1)], 0)
+    let qtop = read(g, "div_qtop", [(e, 1), (w_mul(c, lin(c, [(a_lb, 1)], -1), d_P), 1)], 2, [dval])[0]
+    let lq0 = lin(c, [(a_la, 1), (a_lb, -1), (geb(c, qtop, 1), 1)], 0)
+    let lq = lin(c, [(lq0, 1), (kr(c, 1, [(lq0, -1)], 1), 1)], 0)            # max(lq0, 1)
+    let lrt: list[(int, int)] = []
+    for k in 1..DB {
+        for x in toolnet.geb_k(c, rprev, toolnet_pow10(k), 1) { push(lrt, x) }
+    }
+    let lr = lin(c, lrt, 1)
+    let zq = lin(c, [(dw, 1)], -1)                                          # quotient digit index
+    let zr = lin(c, [(dw, 1), (lq, -1)], -2)                                 # remainder digit index
+    let in_q = andb(c, [geb(c, zq, 0), ge0(c, [(lq, 1), (zq, -1)], -1)], [])
+    let qpos = lin(c, [(e, 1), (w_mul(c, lin(c, [(a_la, 1), (lq, -1), (zq, 1)], 0), d_P), 1)], 2)
+    let rpos = lin(c, [(e, 1), (dieP, 1), (lr, -1), (zr, 1)], 2)             # place lr - 1 - zr of the final r
+    let opos = wire.w_select(c, in_q, qpos, rpos)
+    let od = read(g, "div_out", [(opos, 1)], 0, [dval, tok_feat(g, "CVAL")])
+    let ov = lin(c, [(gate_by(c, od[0], in_q), 1), (od[1], 1), (gate_by(c, od[1], in_q), -1)], 0)
+    let dinrows = leb(c, dw, -1)
+    let dq0 = eqb(c, du, 0)
+    let x_row = andb(c, [am, a_valid, started, a_div, eqb(c, Q, 0)], [])
+    let x_q = andb(c, [am, a_valid, started, a_div, dinrows, geb(c, Q, 1), dq0], [])
+    let x_r = andb(c, [am, a_valid, started, a_div, dinrows, geb(c, Q, 1), geb(c, du, 1)], [])
+    let x_ans = andb(c, [am, a_valid, started, a_div, eqb(c, dw, 0)], [])
+    let x_out = andb(c, [am, a_valid, started, a_div, in_q], [])
+    let x_rem = andb(c, [am, a_valid, started, a_div, eqb(c, zr, -1)], [])
+    let x_rout = andb(c, [am, a_valid, started, a_div, geb(c, zr, 0), ge0(c, [(lr, 1), (zr, -1)], -1)], [])
+    let x_done = andb(c, [am, a_valid, started, a_div, eq0(c, [(zr, 1), (lr, -1)], 0)], [])
     let ot: list[list[(int, int)]] = []
     for bb in 0..nb { push(ot, []) }
+    toolnet.emit(ot, x_row, lo + T_ROW)
+    toolnet.emit(ot, x_ans, lo + T_ANS)
+    toolnet.emit(ot, x_rem, lo + T_REM)
+    toolnet.emit(ot, x_done, lo + T_DONE)
+    let xout = lin(c, [(x_out, 1), (x_rout, 1)], 0)
+    for x in 0..10 {
+        toolnet.emit(ot, and_eq(c, x_q, eq_terms(c, dq, x)), lo + T_D0 + x)
+        toolnet.emit(ot, and_eq(c, x_r, eq_terms(c, rd, x)), lo + T_C0 + x)
+        toolnet.emit(ot, and_eq(c, xout, eq_terms(c, ov, x)), lo + T_D0 + x)
+    }
     toolnet.emit(ot, c_err, lo + T_ERR)
     toolnet.emit(ot, c_row, lo + T_ROW)
     toolnet.emit(ot, c_ans, lo + T_ANS)
@@ -286,7 +401,8 @@ fn build(lo: int, V: int) -> toolnet.Built {
     }
     let cases = [("c_err", c_err), ("c_row", c_row), ("c_car", c_car), ("c_dig", c_dig), ("c_ans", c_ans),
         ("c_minus", c_minus), ("c_out", c_out), ("c_lt", c_lt), ("c_same", c_same), ("c_gt", c_gt),
-        ("c_done", c_done), ("c_cdone", c_cdone)]
+        ("c_done", c_done), ("c_cdone", c_cdone), ("x_row", x_row), ("x_q", x_q), ("x_r", x_r), ("x_ans", x_ans),
+        ("x_out", x_out), ("x_rem", x_rem), ("x_rout", x_rout), ("x_done", x_done)]
     let fts: list[(int, int)] = []
     for cs in cases {
         name(g, cs.0, cs.1)
@@ -304,6 +420,12 @@ fn build(lo: int, V: int) -> toolnet.Built {
 }
 
 fn name(g: toolnet.G, n: str, w: int) { toolnet.name(g, n, w) }
+
+fn toolnet_pow10(k: int) -> int {
+    let x = 1
+    for _ in 0..k { x = x * 10 }
+    return x
+}
 
 # ---- why the net is silent (proved when this file loads) -------------------------------------------------------
 # Every case bit is andb(pos, neg) = relu(sum pos - sum neg - n + 1) over 0/1 bits with am (the latest call marker is
