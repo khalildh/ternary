@@ -200,6 +200,12 @@ The calculator is never wrong (every forced token is the spec's). The answer err
 call and then miscopies the forced digits into its restatement (a short undertrained run: 1.1M tokens, against the
 filesystem's 6M). Alone, the same model makes the same calls but has to guess the result, and almost never gets it.
 
+## More tools
+
+- [tfs_fetch.md](tfs_fetch.md): **fetch**, internet access. The net checks `<|fetch|> URL <|fetch_end|>` against an
+  allowlist compiled into it and forces `<|fetch_err|>` / `<|fetch_deny|>` / `<|fetch_data|>`; a runtime fetches and
+  pages the response into the net's copy head (as mounted files are paged in), and the net copies it exactly.
+
 ## Limits and next steps
 
 - The toy tokenizer has no digits or operators, so in the toy run the user's question is written in the tool's own

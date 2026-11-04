@@ -44,6 +44,7 @@ from tern import intref as R
 from . import bignum as BG
 from . import calc as C
 from . import circuit as CI
+from . import fetch as F
 from . import jsonmask as JM
 from . import net as N
 from . import ref
@@ -286,6 +287,7 @@ class JsonTool:
 
 KINDS = {"fs": FsTool, "calc": CalcTool, "json": JsonTool, "spell": SpellTool, "big": BG.BigTool, "sort": SortTool}
 KINDS["vm"] = VM.VmTool                  # the interpreter (tfs/vm.py, docs/tfs_vm.md)
+KINDS["fetch"] = F.FetchTool       # the fetch tool (docs/tfs_fetch.md): its block, spec and net are in tfs/fetch.py
 
 
 def mode(t):

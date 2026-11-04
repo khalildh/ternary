@@ -39,6 +39,10 @@ def main(argv=None):
                    "instead of --fs-image)")
     p.add_argument("--fs-persist", action="store_true", help="write the files back to the image after every reply, so "
                    "the next conversation mounts what the last one wrote (needs --fs-image or --fs-dir)")
+    p.add_argument("--fetch-allow", default=None, help="turn the fetch tool on (a model merged with it, docs/tfs_fetch.md) "
+                   "for these origins, comma-separated (https://en.wikipedia.org,...); off by default: every call denied")
+    p.add_argument("--fetch-cache", default=None, help="the fetch tool's page cache, a TFS1 image (default: none)")
+    p.add_argument("--fetch-log", default=None, help="a JSONL log of every fetch with its page's SHA-256")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--bench", default=str(RUNS / "bench.jsonl"),
@@ -70,6 +74,8 @@ def main(argv=None):
     if a.fs_persist and not (a.fs_image or a.fs_dir):
         sys.exit("--fs-persist needs --fs-image or --fs-dir")
     fs = dict(fs_image=a.fs_image, fs_persist=a.fs_persist, fs_dir=a.fs_dir)
+    if a.fetch_allow:
+        fs["fetch"] = dict(allow=a.fetch_allow, cache=a.fetch_cache, log=a.fetch_log)
     chat = Chat(open_backend(a.backend, path0, **fs), Tokenizer(a.tokenizer), name=first,
                 models={n: (lambda m=m: open_backend(a.backend, m, **fs)) for n, m in rest},
                 bench_files=[a.bench])
