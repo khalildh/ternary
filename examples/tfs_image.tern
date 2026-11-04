@@ -1,0 +1,166 @@
+# tfs disk images from the command line (docs/tfs.md "Shared images"): the TFS1 images of tfs/disk.py, through
+# examples/tfsimg.tern. tfs/shared.py runs `merge` for the chat's concurrent saves (it spawns processes and takes the
+# file lock, which tern can't).
+#
+#   tfs_image ls IMG [tok=tokenizer.json]                  # V0, then per file: index, path, tokens[, text]
+#   tfs_image cat IMG PATH [tok=]                           # a file's text ids (words with tok=)
+#   tfs_image check IMG                                     # "ok", or the limits it breaks (exit 1)
+#   tfs_image diff A B                                      # what changed from A to B, by path
+#   tfs_image merge BASE OURS THEIRS OUT [rule=both]        # three-way merge (rules: both ours theirs fail)
+#   tfs_image new OUT V0                                    # an empty image
+#   tfs_image put IMG OUT PATH TEXT [tok=]                  # IMG with PATH's text set (a new file if needed)
+#   tfs_image rm IMG OUT PATH [tok=]                        # IMG without PATH
+#   tfs_image copy IMG OUT                                  # decode and encode again (byte-identical)
+#
+# PATH and TEXT are token ids, "ids:12,7,3" (TEXT "ids:" is empty), or with tok= words of a word-level tokenizer
+# ("my notes" -> the ids of "my" and "notes"). merge prints one line per conflict ("conflict edit/edit 12.7") and
+# per error, then "RESULT files=N conflicts=C errors=E"; with errors (a limit, or rule=fail with conflicts) it writes
+# nothing and exits 1.
+import tfsimg as T
+import json
+from json import JNull, JArr
+
+fn fail(msg) {
+    print("error " + msg)
+    exit(1)
+}
+
+fn opt(a, key, dflt) {
+    for x in a {
+        if starts_with(x, key + "=") { return substr(x, len(key) + 1, len(x)) }
+    }
+    return dflt
+}
+
+fn positional(a) {
+    let out: list[str] = []
+    for x in a {
+        if find(x, "=") < 0 { push(out, x) }
+    }
+    return out
+}
+
+fn load(p) {
+    return match T.read(p) {
+        Ok(im) => im
+        Err(e) => {
+            fail(e)
+            T.empty(0)
+        }
+    }
+}
+
+type Vocab = { ok: logic, ids: map[str, int], words: map[int, str] }
+
+fn vocab(path) {
+    let ids: map[str, int] = map_new()
+    let words: map[int, str] = map_new()
+    if path == "" { return Vocab { ok: false, ids: ids, words: words } }
+    let v = match json.read(path) {
+        Ok(v) => v
+        Err(e) => {
+            fail(e)
+            JNull
+        }
+    }
+    let model = unwrap(json.get(v, "model"))
+    for (w, id) in unwrap_or(json.as_members(unwrap(json.get(model, "vocab"))), []) {
+        let n = unwrap(json.as_int(id))
+        map_set(ids, w, n)
+        map_set(words, n, w)
+    }
+    for t in unwrap_or(json.as_list(unwrap_or(json.get(v, "added_tokens"), JArr([]))), []) {
+        let n = unwrap(json.as_int(unwrap(json.get(t, "id"))))
+        let w = unwrap(json.as_str(unwrap(json.get(t, "content"))))
+        map_set(ids, w, n)
+        map_set(words, n, w)
+    }
+    return Vocab { ok: true, ids: ids, words: words }
+}
+
+fn parse_ids(s, voc) {
+    let out: list[int] = []
+    if starts_with(s, "ids:") {
+        let body = substr(s, 4, len(s))
+        if body == "" { return out }
+        for x in split(body, ",") {
+            match try_parse_int(x) {
+                Ok(n) => push(out, n)
+                Err(e) => fail(format("bad id {}", x))
+            }
+        }
+        return out
+    }
+    if voc.ok == false { fail(format("{}: give ids:N,N,... or tok=tokenizer.json", s)) }
+    for w in split(s, " ") {
+        if w != "" {
+            match map_get(voc.ids, w) {
+                Some(n) => push(out, n)
+                None => fail(format("{}: not a token", w))
+            }
+        }
+    }
+    return out
+}
+
+fn words(ids, voc) {
+    if voc.ok == false { return "ids:" + join(T.strs(ids), ",") }
+    let ws: list[str] = []
+    for t in ids { push(ws, map_get_or(voc.words, t, format("<{}>", t))) }
+    return join(ws, " ")
+}
+
+let a = args()
+if len(a) == 0 { fail("tfs_image: ls | cat | check | diff | merge | new | put | rm | copy") }
+let p = positional(a)
+let cmd = p[0]
+let voc = vocab(opt(a, "tok", ""))
+if cmd == "ls" {
+    let im = load(p[1])
+    print(format("V0 {} files {}", im.v0, len(im.files)))
+    for k in 0..len(im.files) {
+        let f = im.files[k]
+        if voc.ok {
+            print(format("{} {} ({} tokens): {}", k, words(f.path, voc), len(f.text), words(f.text, voc)))
+        } else {
+            print(format("{} {} ({} tokens)", k, T.show(f.path), len(f.text)))
+        }
+    }
+} else if cmd == "cat" {
+    let im = load(p[1])
+    match T.get(im, parse_ids(p[2], voc)) {
+        Some(t) => print(words(t, voc))
+        None => fail("no such file " + p[2])
+    }
+} else if cmd == "check" {
+    let errs = T.check(load(p[1]))
+    for e in errs { print("error " + e) }
+    if len(errs) > 0 { exit(1) }
+    print("ok")
+} else if cmd == "diff" {
+    for line in T.diff(load(p[1]), load(p[2])) { print(line) }
+} else if cmd == "merge" {
+    let m = T.merge3(load(p[1]), load(p[2]), load(p[3]), opt(a, "rule", "both"))
+    for c in m.conflicts { print("conflict " + c) }
+    for e in m.errors { print("error " + e) }
+    print(format("RESULT files={} conflicts={} errors={}", len(m.image.files), len(m.conflicts), len(m.errors)))
+    if len(m.errors) > 0 { exit(1) }
+    T.write(p[4], m.image)
+} else if cmd == "new" {
+    T.write(p[1], T.empty(parse_int(p[2])))
+} else if cmd == "put" {
+    let im = T.put(load(p[1]), parse_ids(p[3], voc), parse_ids(p[4], voc))
+    let errs = T.check(im)
+    for e in errs { print("error " + e) }
+    if len(errs) > 0 { exit(1) }
+    T.write(p[2], im)
+} else if cmd == "rm" {
+    let im = load(p[1])
+    let path = parse_ids(p[3], voc)
+    if is_none(T.find(im, path)) { fail("no such file " + p[3]) }
+    T.write(p[2], T.remove(im, path))
+} else if cmd == "copy" {
+    T.write(p[2], load(p[1]))
+} else {
+    fail("unknown command " + cmd)
+}

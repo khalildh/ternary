@@ -18,8 +18,11 @@ dimensions, padded rails, very negative inactive keys).
 | the toy pipeline on the CPU: tokenizer, base, merge, SFT, eval | `tfs/toy.py` |
 | disk images, mounting, paging | `tfs/disk.py` |
 | chat backend and the Filesystem panel (`--fs-image`, `/api/fs`), persistent per-user memory (`--fs-dir`, `--fs-persist`) | `tfs/chat.py`, `chat/server.py`, `chat/static/index.html` |
+| image tools in tern: read / write TFS1, list, diff, three-way merge; the command line | `examples/tfsimg.tern`, `examples/tfs_image.tern` |
+| shared images: pinned snapshots, merge on save under a lock | `tfs/shared.py` |
+| agents talking through a shared image (the demo) | `tfs/agents.py` |
 | sleep: the most-read files consolidated into the weights, and what it costs | `tfs/sleep.py` |
-| tests | `tests/test_tfs.py` |
+| tests | `tests/test_tfs.py`, `tests/test_tfs_shared.py`, `tests/tfsimg_test.tern` |
 
 ```sh
 uv run python -m tern examples/wire/fs_net.tern 32768 build/tfs/net   # build + export the net for base vocab 32768
@@ -213,44 +216,178 @@ conversation. The chat page's settings gain a **Filesystem** panel. It shows the
 net's state after the last reply, says which files were paged in, and has **Save image**, which writes the files back
 (`POST /api/fs/save`). `GET /api/fs` returns the same state as JSON.
 
-### Persistent memory
+## Shared images
+
+An image is a small memory that can outlive a conversation, so it can also be shared: several conversations, users
+or agents mount one image, and each save merges with the saves made since. Agents need nothing else to talk. One
+writes a note and saves, and the other mounts the image and reads it.
+
+### The tools (tern)
+
+`examples/tfsimg.tern` reads and writes the TFS1 format (`read_bytes` / `write_bytes`, the same bytes as
+`tfs/disk.py`), checks the net's limits, and lists, diffs and merges images. `examples/tfs_image.tern` is its command
+line:
+
+```sh
+uv run python -m tern examples/tfs_image.tern ls notes.tfs tok=RUN-fs/tokenizer.json   # (or compiled: tern.compiler ... --run)
+tfs_image cat IMG PATH | check IMG | diff A B | new OUT V0 | put IMG OUT PATH TEXT | rm IMG OUT PATH | copy IMG OUT
+tfs_image merge BASE OURS THEIRS OUT [rule=both|ours|theirs|fail]
+```
+
+PATH and TEXT are ids (`ids:12,7`) or, with `tok=` and a word-level tokenizer, words. `check` enforces the net's
+limits: at most 32 files, paths of 1..8 tokens, mounted texts of at most 510 tokens, ids below V0, no repeated
+paths. A merge whose result breaks one fails and writes nothing, rather than dropping a file or truncating a note.
+
+### Three-way merge
+
+Two images derived from a common base B: "ours" O (saved first) and "theirs" T. Files are matched by path:
+
+- A path changed on one side only takes that side's text, or its deletion. Delete is not a net operation yet,
+  but an image edited with `rm` can lack a file.
+- A path changed on both sides merges its texts. Each side's edit is one hunk: its text against B with the common
+  prefix and suffix cut off. If the hunks don't overlap, both are applied. Two insertions at one place are also
+  both applied, ours first. That covers the common case of a shared note that both sides append to, a log or a
+  list. Anything else is a conflict.
+- Conflicts are overlapping edits, an edit against a deletion, or two different new files at one path. Each is
+  reported (`conflict edit/edit 12.7`) and then resolved by the rule. **`both`** is the default. It keeps
+  P + O' + T' + S: the two texts with their common prefix P and suffix S kept once, ours first, and an edit wins
+  over a deletion. `ours` and `theirs` take one side, and `fail` writes nothing.
+- Order: B's surviving files in B's order, then O's new files, then T's. A merge of one side with an unchanged other
+  side is that side, byte for byte.
+
+**Why `both` is the default.** Text is token ids, with no lines to align and no meaning to reconcile. That leaves
+three choices for two rewrites of one note: pick one, refuse, or keep both. Picking one loses a write silently.
+Refusing fails a chat save that nobody is watching. Keeping both loses nothing: each side's text is a subsequence
+of the result. The report names the conflict, and a reader (a model or a person) sees both versions in save order.
+A memory that agents share should lean towards remembering too much. Where it must not, `rule=fail` makes the
+caller decide.
+
+### Concurrent saves
+
+`tfs/shared.py` (Python, because it spawns the tool and takes a file lock, which tern has neither of):
+
+- **Pinned snapshots.** A conversation mounts the image as it was when the conversation started. The bytes are
+  copied to `IMG.snap/<sha>.tfs` and mounted from there, page-ins included, for the conversation's life. Its file
+  indices (the k of `<|fs_new_k|>` in its context) never shift, whatever others save. A later conversation mounts
+  the image as it is then.
+- **Merge on save** (optimistic versioning). A save carries its base, the bytes the conversation mounted or last
+  saved. Under an exclusive `fcntl` lock on `IMG.lock` (so separate processes and servers coordinate too), it
+  runs `tfs_image merge BASE DISK MINE`, compiled once into `build/tfs_image/`, and replaces the image atomically
+  (a temporary file, then `os.replace`). The conversation's next base is what it saved. A save with no
+  intervening saves is the same merge with an unchanged side, so it writes the conversation's files exactly.
+
+`tfs/chat.py` uses it when the chat runs with `--fs-image`. Conversations are told apart by their text: a prompt
+continues the conversation whose context it extends. **Save image** merges, and the reply lists any conflicts. The
+panel's state (`GET /api/fs`) gains `shared: {mounted, base, disk, behind}`, where `behind` means another
+conversation has saved since. Saving to another path still writes the files as they are.
+
+A merge of two full images (32 files of 500 tokens) takes 9 ms compiled and 9 s interpreted. Both write the same
+bytes.
+
+### Agents talking through an image
+
+`uv run python -m tfs.agents` (defaults: the toy run's `build/tfs_toy2/tuned/step_01465`, output in
+`build/tfs_agents/agents.json`) runs two agents, each its own chat backend, as two servers would be. They share the
+tool-tuned toy model from "A toy run" and one image, and nothing else passes between them. Greedy decoding makes
+the transcript reproducible:
+
+```text
+[A] remember my color is red .   -> <|fs_write|> color <|fs_text|> red <|fs_end|> <|fs_new_0|> ok , i saved your color .
+[B] remember my pet is max .     -> <|fs_write|> pet <|fs_text|> max <|fs_end|> <|fs_new_0|> ok , i saved your pet .
+[A] save: files=1 merged=False      [B] save: files=2 merged=True conflicts=[]
+[A] what is my pet ?  (the same conversation: pinned to the empty image)
+                                 -> <|fs_read|> pet <|fs_end|> <|fs_none|> i do not know your pet .
+[A] what is my pet ?  (a new conversation)
+                                 -> <|fs_read|> pet <|fs_end|> <|fs_data|> max <|fs_done|> your pet is max .
+[B] what is my color ?  (new)    -> <|fs_read|> color <|fs_end|> <|fs_data|> red <|fs_done|> your color is red .
+[B] what do you know ?           -> <|fs_list|> <|fs_end|> <|fs_item_0|> color <|fs_item_1|> pet <|fs_done|> i know color , pet .
+[A] remember my color is green . [B] remember my color is blue .   (both from the merged image)
+[A] save: merged=False           [B] save: merged=True conflicts=['edit/edit 30']
+[A] what is my color ?  (new)    -> <|fs_read|> color <|fs_end|> <|fs_data|> green blue <|fs_done|> your color is green .
+RESULT ok=True checks=8/8 secs=3.0
+```
+
+All 8 checks pass. Both notes survive concurrent saves. A pinned conversation does not see later saves. Each agent
+reads the other's note, paged in from disk. A listing shows both notes. The conflict is reported, and rule `both`
+keeps both writes. In the last turn the net pages in "green blue" exactly, but the toy model's answer repeats only
+"green". It was tuned on one or two values joined by "and", and the net's work ends at `<|fs_done|>`. A model tuned
+on merged notes would need such texts in its SFT data.
+
+### Tests
+
+`tests/test_tfs_shared.py`:
+
+- `tests/tfsimg_test.tern` (format, limits, diff, every merge case and rule) passes interpreted and compiled.
+- Images from `disk.save` re-encode to the same bytes, and images from the tool load in `disk.load`, in both
+  implementations, up to an 8-token path and a 510-token text. Both implementations print the same `ls` and the
+  same merge report and write the same merged bytes.
+- 30 random three-way merges with appends, overwrites, deletions and colliding new files, conflicts included: every
+  edit of either side is a subsequence of the merged text, appends on both sides give base + ours' + theirs', and
+  the files come in the stated order. Merging with an unchanged side returns the other side exactly.
+- Eight writers commit one image at once from one base, each with its own lock handle. All 8 new files and all 8
+  appends to a shared log survive, 7 saves merge, and a conflicting save with `rule=fail` leaves the image
+  unchanged.
+- Two chat backends on one image (`test_chat_shared`): forced acks, a pinned conversation answering `<|fs_none|>`
+  for a file the other saved later, a new conversation paging it in, and repeated saves from one conversation
+  merging with the other's.
+
+### Images beside crowd checkpoints (design notes, not built)
+
+The crowd system (docs/crowd_training.md) ships a checkpoint per round by torrent, with its SHA-256 in each job. An
+image would ride along the same way:
+
+- **Ship.** A merged checkpoint's round carries `STEP/tfs/` (the net, the same for every round of one V0) and
+  optionally a `memory.tfs`. The image is small (at most 32 × (8 + 510) × 3 bytes, about 50 KB), so it can go
+  inline in the job or as a second file in the round's torrent, with its SHA-256 next to the checkpoint's.
+- **Merge.** Volunteers who change the image (agents running on the checkpoint) return it with their result. The
+  coordinator folds the returned images into the round's image one by one, each against the round's image as
+  base, with `tfs_image merge`, the same tool as the chat's save. By groups, a sub-coordinator folds its group's
+  images first. The fold is order-dependent only in conflicts, and rule `both` keeps every write. The round's
+  report lists the conflicts.
+- **Trust.** Training results are verified by replay. Image edits can't be replayed without the agent's
+  conversation, so an image from an untrusted volunteer should be merged under `rule=ours` (the coordinator's text
+  wins conflicts) or kept per volunteer and mounted only by that volunteer.
+- **Limits.** 32 files a round is a hard ceiling. A crowd memory would need several images by topic, or a larger
+  net (more file slots: `examples/wire/fs_net.tern`'s NF).
+
+## Persistent memory
 
 ```sh
 uv run python -m chat --model STEP --backend ref --fs-dir users/ --fs-persist     # one image per user, kept up to date
 uv run python -m chat --model STEP --backend ref --fs-image notes.tfs --fs-persist  # one image for everyone
 ```
 
-With `--fs-persist`, after every reply the backend decodes the files from the net's state (as Save does) and writes
-them back to the image. `tfs/disk.py` `save` is atomic: it writes a temporary file in the same directory, fsyncs it
-and renames it over the image, so a crash leaves the old image or the new one, never a part. The next conversation
-mounts what the last one wrote. Nothing is kept beside the net's state: a file is in the image because the net
-acknowledged its write (`<|fs_new_k|>` or `<|fs_ok_k|>` in the context).
+Shared images make memory last across conversations when someone presses Save. With `--fs-persist`, every reply
+ends with that save. The backend decodes the files from the net's state and commits them to the image through
+`tfs/shared.py` (merged with whatever other conversations saved since this one's base, under the image's lock, and
+renamed into place atomically). The next conversation mounts what the last one wrote. Nothing is kept beside the net's
+state: a file is in the image because the net acknowledged its write (`<|fs_new_k|>` or `<|fs_ok_k|>` in the
+context). `tfs/disk.py` `save`, used by Save to another path, is atomic too.
 
-- **Users.** `--fs-dir DIR` keeps one image per user, `DIR/USER.tfs`, created at the user's first reply. The client
-  sends `fs_user` with `/api/generate` (the Filesystem panel has a User field when the server runs with `--fs-dir`).
-  Without it, the user is `default`. `GET /api/fs?user=U` and `POST /api/fs/save {fs_user}` take the same user. A user
-  name is 1..64 of `A-Z a-z 0-9 . _ -`, not starting with a dot. There is no authentication: the user name chooses
-  the image, so this is for one person's server or a trusted group.
-- **Conversations and snapshots.** The chat client re-sends the whole conversation each turn. A conversation's
-  history already holds its own writes (the calls and the acks the net forced), so mounting the image as it is now
-  would list those files twice, once as stubs and once as writes. The second write would be acked as an overwrite
-  while the context holds `<|fs_new_k|>`, and the file count would be wrong. Each conversation therefore mounts a
-  **snapshot**, the image as it was when the conversation began, for all its turns. `disk.Image` keeps the file open,
-  so after a rename the snapshot still pages in its own version. The client sends `fs_session`, a new id per
-  conversation (Clear conversation makes a new one). Without an id, a prompt that continues the last conversation's
-  tokens continues it, and any other prompt starts a new conversation on a fresh snapshot.
+- **Users.** `--fs-dir DIR` keeps one shared image per user, `DIR/USER.tfs`, created empty at the user's first
+  conversation. The client sends `fs_user` with `/api/generate` (the Filesystem panel has a User field when the server
+  runs with `--fs-dir`). Without it, the user is `default`. `GET /api/fs?user=U` and `POST /api/fs/save {fs_user}`
+  take the same user. A user name is 1..64 of `A-Z a-z 0-9 . _ -`, not starting with a dot. There is no
+  authentication: the name chooses the image, so this is for one person's server or a trusted group.
+- **Conversations.** A conversation mounts its pinned snapshot for all its turns (above), because its re-sent history
+  already holds its own writes. Mounting the newer image would list those files twice, once as stubs and once as
+  writes, and the file indices in the context would be wrong. The client sends `fs_session`, a new id per
+  conversation (Clear conversation makes a new one). With an id, a regenerated or edited turn stays on the
+  conversation's snapshot. Its reply's save then drops what the cut turns wrote, as a three-way merge against the
+  conversation's last save, since those turns are no longer in the conversation. Writes other conversations made
+  stay. Without an id, `shared.Conversations` matches by text, as before.
 - **Read counts.** After every reply, the reads that found a file are counted in `USER.tfs.reads.json` (path ids →
   reads). The panel shows them, and they are what sleep (below) chooses its files by.
-- The reply's last sampled token is stepped through the decoder before the files are decoded. When generation stops
-  at `max_new` right after a forced ack, that ack is what makes the write count.
+- The reply's last sampled token is now stepped through the decoder before the files are decoded. When generation
+  stops at `max_new` right after a forced ack, that ack is what makes the write count.
 
 `tests/test_tfs.py` `test_chat_persist` covers two users, a new conversation that mounts the previous one's write and
-pages it in, an overwrite in a continued conversation (the image updated, the snapshot kept, no duplicate stub), an
-`Image` opened before a save still reading its own version, a generator closed early (as the server does at a stop)
-still writing back, and a bad user name. `test_chat_continuation_by_text` covers the fallback without session ids.
-Run against the toy model through the HTTP server, "remember my color is red ." as alice in one conversation, then
-"what is my color ?" in a new one, gives `<|fs_read|> color <|fs_end|> <|fs_data|> red <|fs_done|> your color is red
-.`, with the text paged in from `alice.tfs`. Bob asking the same thing gets `<|fs_none|> i do not know your color .`.
+pages it in, an overwrite in a continued conversation (the image updated, the snapshot kept, no duplicate stub), a
+generator closed early (as the server does at a stop) still writing back, and a bad user name.
+`test_chat_continuation_by_text` covers the fallback without session ids. Through the HTTP server with the toy model,
+alice saying "remember my color is red ." in one conversation and "what is my color ?" in a new one gets
+`<|fs_read|> color <|fs_end|> <|fs_data|> red <|fs_done|> your color is red .`, with the text paged in from
+`alice.tfs`. Bob asking the same thing gets `<|fs_none|> i do not know your color .`.
 
 SLEEP_SECTION
 

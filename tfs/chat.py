@@ -7,13 +7,12 @@ and the filesystem panel's state (GET /api/fs, POST /api/fs/save in chat/server.
 The state shown is decoded from the net's wires (tfs/disk.py files_of), not kept on the side. Forced tokens need no
 special sampling: they lead every other logit by more than 2^24 in Q16 (256 nats), so any temperature picks them.
 
-Persistent memory (docs/tfs.md "Persistent memory"). --fs-dir DIR keeps one image per user, DIR/USER.tfs (the client
-sends `fs_user`; "default" without). A conversation mounts a snapshot of its user's image as it was when the
-conversation began (the client sends `fs_session`, a new id per conversation; without one, a prompt that does not
-continue the last conversation's text starts a new one) and keeps that snapshot for all its turns, since its history
-already holds what it wrote. With --fs-persist, after every reply the files decoded from the net's state are written
-back to the image (atomically: tfs/disk.py save), so the next conversation mounts what the last one wrote; the reads
-of each file are counted beside it in USER.tfs.reads.json (what tfs/sleep.py consolidates).
+An image is shared (tfs/shared.py, docs/tfs.md "Shared images"): each conversation mounts a pinned snapshot of it, and
+a save merges with what other conversations saved since. Persistent memory (docs/tfs.md "Persistent memory"):
+--fs-dir DIR keeps one image per user, DIR/USER.tfs (the client sends `fs_user`; "default" without), and the client's
+`fs_session` names the conversation (without one, a prompt continues the conversation whose text it extends). With
+--fs-persist, every reply ends with that save, so the next conversation mounts what the last one wrote; the reads of
+each file are counted beside the image in USER.tfs.reads.json (what tfs/sleep.py consolidates).
 """
 
 import json
@@ -27,17 +26,10 @@ from chat.engine import hybrid_info, hybrid_seed
 from chat.sampling import Params
 
 from . import disk as DK
+from . import shared as SH
 from .model import FSModel
 
 USER = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}")
-
-
-class Conv:
-    """A user's current conversation: its id, the image snapshot it mounts, its own token ids, its last decoder."""
-
-    def __init__(self, session, image):
-        self.session, self.im = session, image
-        self.ctx, self.dec = [], None
 
 
 def reads_in(lay, toks, start=0):
@@ -79,26 +71,34 @@ class TfsBackend:
     name = "reference-numpy-hybrid+tfs"
     steers = False
 
-    def __init__(self, ckpt, image=None, persist=False, image_dir=None):
+    def __init__(self, ckpt, image=None, rule="both", persist=False, image_dir=None):
         from tern import intref_hybrid_decode as HD
         assert not (image and image_dir), "--fs-image or --fs-dir, not both"
         assert not persist or image or image_dir, "--fs-persist needs --fs-image or --fs-dir"
         self.HD = HD
         self.m = FSModel(ckpt)
         self.image, self.image_dir, self.persist = image, image_dir, bool(persist)
+        self.rule = rule
         self.info = {**hybrid_info(str(ckpt)), "fs": True, "fs_image": str(image) if image else None,
                      "fs_dir": str(image_dir) if image_dir else None, "fs_persist": self.persist}
         self.info["model"] += " + tfs"
         self.lock = threading.Lock()
-        self.convs = {}                 # user -> Conv (the panel reads its decoder)
-        self.user, self.session = "default", None   # bound for the next generate (bind)
+        self.dec = None                 # the last conversation's decoder (the panel reads it)
+        self.ctx = []
         self.tok = None
         tj = next((p for p in (Path(ckpt) / "tokenizer.json", Path(ckpt).parent / "tokenizer.json") if p.exists()), None)
         if tj is not None:
             from tokenizers import Tokenizer
             self.tok = Tokenizer.from_file(str(tj))
+        self.decode = (lambda ids: self.tok.decode(list(ids), skip_special_tokens=False)) if self.tok else None
+        # a shared image per user (docs/tfs.md "Shared images"): each conversation mounts a pinned snapshot, saves merge
+        self.stores = {}                # image path -> (SharedImage, Conversations)
+        self.last = {}                  # user -> the user's last conversation (the panel and Save use it)
+        self.user, self.session = "default", None   # bound for the next generate (bind)
+        if image:
+            self.store("default")
 
-    # ---- users and conversations
+    # ---- users and their images
     def check_user(self, user):
         user = user or "default"
         if not USER.fullmatch(user):
@@ -110,74 +110,73 @@ class TfsBackend:
             return Path(self.image_dir) / f"{self.check_user(user)}.tfs"
         return Path(self.image) if self.image else None
 
+    def store(self, user):
+        """(the user's shared image, its conversations), opened on first use (an empty image created for a new
+        user)."""
+        path = self.image_path(user)
+        if path is None:
+            return None, None
+        key = str(path)
+        with self.lock:
+            if key not in self.stores:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                sh = SH.SharedImage(path, v0=self.m.lay.v0, rule=self.rule)
+                self.stores[key] = (sh, SH.Conversations(sh, self.decode))
+            return self.stores[key]
+
+    @property
+    def shared(self):                   # (the bound user's image)
+        return self.store(self.user)[0]
+
+    @property
+    def conv(self):                     # (the bound user's last conversation)
+        return self.last.get(self.user)
+
     def bind(self, user=None, session=None):
         """The user and conversation of the next generate (chat/server.py sets them from the request)."""
         self.user = self.check_user(user)
         self.session = str(session) if session else None
 
-    @property
-    def dec(self):                      # (the default user's last decoder)
-        c = self.convs.get(self.user)
-        return c.dec if c else None
-
-    def open_image(self, user):
-        path = self.image_path(user)
-        if path is None:
-            return None
-        if not path.exists() and (self.persist or self.image_dir):
-            return None                 # a user's first conversation: no files yet (persist creates the image)
-        return DK.Image(path)
-
-    def begin(self, prompt):
-        """(the conversation, the prompt with kept ids) for a generate: the bound user's conversation if the prompt
-        continues it, else a new one on a fresh snapshot of the user's image."""
-        user, session = self.user, self.session
-        c = self.convs.get(user)
-        ids, cont = self.keep_ids(prompt, c.ctx if c else [])
-        if c is None or (c.session != session if session or c.session else not cont):
-            c = Conv(session, self.open_image(user))
-            ids = list(prompt)
-            with self.lock:
-                self.convs[user] = c
-        return c, ids
-
-    def with_mount(self, prompt, im=None):
-        """The prompt with the image's stubs after BOS (the conversation's first files)."""
-        if im is None:
+    def with_mount(self, prompt, conv=None):
+        """The prompt with the image's stubs after BOS (the conversation's first files): the conversation's pinned
+        snapshot of the shared image."""
+        if conv is None:
             return list(prompt), None
-        mount = DK.Mount(im, self.m.net)
+        mount = DK.Mount(conv.snap.path, self.m.net)
         p = list(prompt)
         head = p[:1] if p and p[0] == 0 else []
         return head + mount.prefix + p[len(head):], mount
 
-    def keep_ids(self, prompt, ctx):
-        """(the prompt with the last conversation's own token ids for the part it shares with it, whether it continues
-        it): the client sends text, and a BPE tokenizer may encode an earlier call's path or text differently the
-        second time, which the net (it matches token ids) would see as another file."""
-        if not ctx:
-            return list(prompt), False
-        if list(prompt[:len(ctx)]) == list(ctx):
-            return list(prompt), True
-        if self.tok is None:
-            return list(prompt), False
-        dec = lambda ids: self.tok.decode(list(ids), skip_special_tokens=False)  # noqa: E731
-        old, new = dec(ctx), dec(prompt)
+    def keep_ids(self, prompt, ctx=None):
+        """The prompt with the last conversation's own token ids for the part it shares with it: the client sends
+        text, and a BPE tokenizer may encode an earlier call's path or text differently the second time, which the net
+        (it matches token ids) would see as another file."""
+        ctx = self.ctx if ctx is None else ctx
+        if self.tok is None or not ctx:
+            return list(prompt)
+        old, new = self.decode(ctx), self.decode(prompt)
         if not new.startswith(old) or new == old:
-            return list(prompt), False
-        return list(ctx) + self.tok.encode(new[len(old):], add_special_tokens=False).ids, True
+            return list(prompt)
+        return list(ctx) + self.tok.encode(new[len(old):], add_special_tokens=False).ids
 
     # ---- generation
     def generate(self, prompt, params: Params, cancel=None, steer=None):
         HD = self.HD
-        conv, prompt = self.begin(prompt)
+        user = self.user
+        sh, convs = self.store(user)
+        conv = convs.find(prompt, self.session) if convs else None
+        prompt = self.keep_ids(prompt, conv.ctx if conv else None)
         own = list(prompt)
-        ids, mount = self.with_mount(prompt, conv.im)
+        ids, mount = self.with_mount(prompt, conv)
         T = 1 << 14
         tq = HD.q16(f"{float(params.temp):.6f}")
         seed = hybrid_seed(params)
         dec = self.m.decoder(mount=mount, tmax=min(T, len(ids) + params.max_new + 1))
         with self.lock:
-            conv.dec = dec              # (set first: the server closes the generator at a stop token)
+            self.dec = dec              # (set first: the server closes the generator at a stop token)
+            if conv is not None:
+                self.last[user] = conv
+                conv.dec, conv.ctx = dec, list(own)
         try:
             t0 = time.perf_counter()
             logits = dec.feed(ids)
@@ -194,7 +193,9 @@ class TfsBackend:
                     break
                 own.append(tok)
                 with self.lock:
-                    conv.ctx = list(own)
+                    self.ctx = list(own)
+                    if conv is not None:
+                        conv.ctx = list(own)
                 yield {"type": "token", "id": tok}
                 n += 1
                 if n == params.max_new or dec.pos >= dec.base.tmax:
@@ -203,61 +204,76 @@ class TfsBackend:
                 logits = dec.step(tok)
             yield {"type": "end", "reason": reason, "tokens": n, "ms": int((time.perf_counter() - t1) * 1000)}
         finally:                        # (also when the server closes the generator at a stop)
-            with self.lock:
-                conv.ctx = list(own)
             # the reply's last token is not in the decoder yet (sampled, never stepped); when it is a forced ack, it
-            # is what makes a write count (disk.files_of), so step it before the panel or the image decodes the files
+            # is what makes a write count (disk.files_of), so step it before the panel or a save decodes the files
             if dec.pos >= len(ids):
                 for t in own[len(prompt) + dec.pos - len(ids):]:
                     if dec.pos < dec.base.tmax:
                         dec.step(t)
-            if self.persist and dec.pos >= len(ids):
-                try:
-                    self.write_back(dec, own, len(prompt))
-                except Exception as e:  # noqa: BLE001 - the reply stands; the image keeps its last version
-                    print(f"tfs: could not write the image back: {e}", file=sys.stderr)
+                if self.persist and conv is not None:
+                    try:
+                        self.write_back(sh, conv, dec, own, len(prompt))
+                    except Exception as e:  # noqa: BLE001 - the reply stands; the image keeps its last version
+                        print(f"tfs: could not write the image back: {e}", file=sys.stderr)
 
-    def write_back(self, dec, toks, start):
-        """After a reply: the files decoded from the net's state written to the user's image (atomically), and the
-        reply's reads counted beside it."""
-        path = self.image_path(self.user)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        DK.save(path, self.m.lay.v0, dec.files())
-        add_reads(path, reads_in(self.m.lay, list(toks), start))
+    def write_back(self, sh, conv, dec, toks, start):
+        """After a reply: the files decoded from the net's state saved to the user's image, merged with what other
+        conversations saved (tfs/shared.py commit), and the reply's reads counted beside it."""
+        rep, conv.base = sh.commit(conv.base, self.m.lay.v0, dec.files())
+        add_reads(sh.path, reads_in(self.m.lay, list(toks), start))
+        return rep
 
     # ---- the panel
     def state(self, user=None):
         """The filesystem panel: files decoded from the net's state after the user's last reply."""
         user = self.check_user(user or self.user)
-        img = self.image_path(user)
+        sh, _ = self.store(user)
         with self.lock:
-            c = self.convs.get(user)
-            dec = c.dec if c else None
-        head = {"image": str(img) if img else None, "user": user, "persist": self.persist}
+            conv = self.last.get(user)
+            dec = conv.dec if conv else None if sh else self.dec
+        head = {"image": str(sh.path) if sh else None, "user": user, "persist": self.persist}
         if dec is None:
             return {"files": [], "positions": 0, **head}
         lay = self.m.lay
-        pieces = (lambda ids: self.tok.decode(list(ids), skip_special_tokens=False)) if self.tok else str
-        reads = load_reads(img) if img and self.persist else {}
+        pieces = self.decode or str
+        reads = load_reads(sh.path) if sh else {}
         files = []
         for k, (p, t) in enumerate(dec.files()):
             files.append({"index": k, "path": pieces(p), "text": pieces(t), "tokens": len(t),
                           "paged": any(f == k for _, f in dec.paged), "reads": reads.get(tuple(p), 0)})
         calls = [{"pos": i, "token": lay.name(t)} for i, t in enumerate(dec.fs.tokens) if lay.kind(t) in
                  ("write", "read", "list")]
-        return {"files": files, "calls": calls, "positions": dec.pos, **head,
-                "inexact": len(dec.fs.inexact), "paged": [k for _, k in dec.paged],
-                "disk_reads": dec.mount.im.reads if dec.mount else 0}
+        out = {"files": files, "calls": calls, "positions": dec.pos, **head,
+               "inexact": len(dec.fs.inexact), "paged": [k for _, k in dec.paged],
+               "disk_reads": dec.mount.im.reads if dec.mount else 0}
+        if conv is not None:            # the shared image: the snapshot mounted, and whether others saved since
+            disk = SH.version(sh.read())
+            out["shared"] = {"mounted": conv.snap.version, "base": SH.version(conv.base), "disk": disk,
+                             "behind": disk != SH.version(conv.base)}
+        return out
 
-    def save(self, path=None, user=None):
-        """Write the current files as an image (default: the user's image)."""
+    def save(self, path=None, rule=None, user=None):
+        """Write the current files as an image. To the user's image (the default): merged with what other
+        conversations saved since this one mounted or last saved (tfs/shared.py commit; the report lists any
+        conflicts). To another path: the files as they are."""
         user = self.check_user(user or self.user)
-        path = path or self.image_path(user)
+        sh, _ = self.store(user)
+        path = path or (sh.path if sh else None)
         if not path:
             raise ValueError("no image path (start the chat with --fs-image or --fs-dir, or pass path)")
         with self.lock:
-            c = self.convs.get(user)
-            dec = c.dec if c else None
+            conv = self.last.get(user)
+            dec = conv.dec if conv else None if sh else self.dec
         files = dec.files() if dec else []
+        if sh is not None and Path(path).resolve() == sh.path.resolve():
+            if conv is None:
+                return {"saved": str(path), "files": len(SH.decode(sh.read())[1]), "merged": False,
+                        "conflicts": []}
+            try:
+                rep, mine = sh.commit(conv.base, self.m.lay.v0, files, rule)
+            except SH.MergeError as e:
+                raise ValueError(str(e)) from e
+            conv.base = mine
+            return rep
         DK.save(path, self.m.lay.v0, files)
         return {"saved": str(path), "files": len(files)}

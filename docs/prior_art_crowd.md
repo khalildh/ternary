@@ -271,7 +271,7 @@ What the literature says about our three choices (outer step 1, no outer momentu
 
 Ordered by payoff per cost. "Cost" is a rough guess of the work to try it.
 
-1. **Draw replays unpredictably, and raise LLM probation.**
+1. **Draw replays unpredictably, and raise LLM probation.** *Done (PR #214): `secrets.SystemRandom()`, probation 2.*
    - Source: BTARD's MPRNG; Sarmenta's spot-checking assumes the worker can't predict checks.
    - Change: `secrets.SystemRandom()` for the replay draw, and keep `--seed` for job seeds only. Make `--probation 2`
      the LLM default, as `crowd/server.py` has.
@@ -279,7 +279,9 @@ Ordered by payoff per cost. "Cost" is a rough guess of the work to try it.
      uploads and is never caught.
    - Effect: closes that hole; the extra probation replay costs ~5–9 s of GPU per new worker.
    - Cost: minutes.
-2. **Try an outer Nesterov step on the masters' averaged delta.**
+2. **Try an outer Nesterov step on the masters' averaged delta.** *Built and measured (`--outer nesterov`,
+   docs/crowd_training.md "The outer optimizer"): over 6 rounds and two seeds at lr 0.7 / β 0.9 it leans better
+   (−0.0014 nats on average) but not beyond seed noise, and the delta grows 8–21%; not the default.*
    - Source: DiLoCo, SNOO, INTELLECT-1, Streaming DiLoCo.
    - Change: the coordinator keeps an integer buffer of the outer momentum over the masters' real values, ~90M int16
      masters → ~360 MB as int32. The new state is base + lr·(β·m + Δ̄), with m ← β·m + Δ̄.
@@ -297,7 +299,10 @@ Ordered by payoff per cost. "Cost" is a rough guess of the work to try it.
      - a `momentum` mode in `crowd_llm_tool merge` (tern);
      - an arm in `scripts/research_crowd/llm_dynamics.py`;
      - ~40 s a round on Metal, so 3 settings × 8 rounds ≈ 20 GPU-minutes, when the GPU is free.
-3. **Contain post-probation cheaters.**
+3. **Contain post-probation cheaters.** *Built (docs/crowd_training.md "Containing cheaters"): rollback of the kept
+   rounds, a clip at 2x the median norm (honest d768 results: at most 1.029x), per-address limits, a new-name hook
+   with a no-op default and an invite-token check; also each round's first result replayed, since an unverified
+   result with the wrong step counts stalled the merge.*
    - Sources: Sarmenta (backtracking), DeDLOC (rollback), Covenant (median-norm), Turnstile / ALTCHA (new-name cost).
    - Changes:
      - (a) Record which names fed each round. On a ban, rebuild from the last round with none of that name's
@@ -312,7 +317,8 @@ Ordered by payoff per cost. "Cost" is a rough guess of the work to try it.
    - Effect: (a) bounds the damage to rounds since the ban, (b) bounds each bad result's push, and (c, d) raise the
      price of a name.
    - Cost: (b–d) a day; (a) a few days with tests.
-4. **Make the coordinator survive a restart.**
+4. **Make the coordinator survive a restart.** *Built: DIR/coord.json after every change; tested by SIGKILL mid-round
+   and mid-merge (docs/crowd_training.md "Restarts").*
    - Source: BOINC's database-backed server; OPEN-1B's hash-validated restart.
    - Change: persist round number, state dir, jobs, results (manifest hashes) and the worker table, e.g. a JSON or
      SQLite file per round. On start, load the newest state whose manifest hash matches the record and reissue open
@@ -321,14 +327,17 @@ Ordered by payoff per cost. "Cost" is a rough guess of the work to try it.
    - Effect: a crash costs one round.
    - Cost: a day.
 5. **Overlap rounds** (Streaming DiLoCo; one-round-delayed updates as in eager updates / async local-SGD; INTELLECT-2's
-   off-policy lag).
+   off-policy lag). *Built (`--overlap 1`, docs/crowd_training.md "Overlapping rounds"): one round of staleness costs
+   nothing measurable on d768 (+0.0002 nats on average over 10 rounds, two seeds); ~2x tokens per volunteer-hour,
+   estimated from the measured stages.*
    - The problem: a ~1.5 min round is ~20 s of the slowest job, ~20 s of upload and check, and 25–35 s of merge,
      publish and eval. A volunteer's GPU idles for most of it.
    - Change: hand out round r + 1's jobs on round r − 1's state (or at once, on the newest published state), and
      merge each result as a delta onto the current base.
    - Effect: up to ~2–3× more tokens per volunteer-hour, at one round of staleness.
    - Cost: coordinator changes plus an `llm_dynamics.py` arm with a stale base; the dynamics test decides.
-6. **Serve the round's state from a CDN or bucket** (SHARDCAST; Covenant's R2; BEP 19 web seeds).
+6. **Serve the round's state from a CDN or bucket** (SHARDCAST; Covenant's R2; BEP 19 web seeds). *Built
+   (`--state-base-url`, `--publish-hook`, the manifest hash checked, the coordinator the fallback); no host is set up.*
    - Change: publish each round's delta and state to R2 (or the Hugging Face Hub) with CORS / CORP headers, and keep
      the coordinator as a fallback web seed.
    - Why: the download is the same ~28 MB for everyone. 16 volunteers already make ~18 GB/h out of the coordinator.

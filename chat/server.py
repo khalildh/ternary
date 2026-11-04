@@ -731,7 +731,7 @@ def make_handler(chat: Chat):
                         self._json({"error": "no filesystem"}, 404)
                     else:
                         try:
-                            self._json(b.save(body.get("path"), body.get("fs_user")))
+                            self._json(b.save(body.get("path"), user=body.get("fs_user")))
                         except ValueError as e:
                             self._json({"error": str(e)}, 400)
                 elif path in ("/api/steer", "/api/steer/extract"):

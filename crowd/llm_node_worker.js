@@ -2,7 +2,7 @@
 // logic (crowd/static/llm_core.js) with the trainer compiled to WebAssembly for Node (tern.wasm, env "node": the
 // same .wasm.o as the page's build), on the real file system.
 //
-//   node crowd/llm_node_worker.js http://HOST:8770 NAME build/wasm/hybrid_int_train.js [WORKDIR] [--jobs N]
+//   node crowd/llm_node_worker.js http://HOST:8770 NAME build/wasm/hybrid_int_train.js [WORKDIR] [--jobs N] [--token T]
 //
 // Node 24+ (wasm64). TERN_THREADS etc. pass through to the trainer.
 "use strict";
@@ -13,15 +13,18 @@ const core = require("./static/llm_core.js");
 
 const argv = process.argv.slice(2);
 const maxJobs = argv.includes("--jobs") ? Number(argv[argv.indexOf("--jobs") + 1]) : Infinity;
-const pos = argv.filter((a, i) => !a.startsWith("--") && argv[i - 1] !== "--jobs");
+const token = argv.includes("--token") ? argv[argv.indexOf("--token") + 1] : "";   // (the coordinator's --name-check)
+const pos = argv.filter((a, i) => !a.startsWith("--") && argv[i - 1] !== "--jobs" && argv[i - 1] !== "--token");
 const [root, name, trainer] = pos;
 const work = path.resolve(pos[3] || fs.mkdtempSync(path.join(require("os").tmpdir(), "crowd-llm-")));
 if (!root || !name || !trainer) {
-  console.error("usage: node crowd/llm_node_worker.js URL NAME TRAINER.js [WORKDIR] [--jobs N]");
+  console.error("usage: node crowd/llm_node_worker.js URL NAME TRAINER.js [WORKDIR] [--jobs N] [--token T]");
   process.exit(2);
 }
 let done = 0;
 const io = {
+  // (what the coordinator's status shows: the WebAssembly trainer under Node, or a native one and its TERN_DEVICE)
+  device: {device: trainer.endsWith(".js") ? "node-wasm" : `native-${process.env.TERN_DEVICE || "cpu"}`, adapter: ""},
   writeFile: async (p, b) => fs.promises.writeFile(p, b),
   readFile: async p => new Uint8Array(await fs.promises.readFile(p)),
   listDir: async p => (await fs.promises.readdir(p, {withFileTypes: true})).filter(e => e.isFile()).map(e => e.name),
@@ -59,6 +62,6 @@ const io = {
   },
 };
 const dirs = {base: `${work}/base`, state: `${work}/state`, data: `${work}/data`, run: `${work}/run`};
-core.run(root.replace(/\/$/, ""), name, io, dirs, {stopped: () => done >= maxJobs})
+core.run(root.replace(/\/$/, ""), name, io, dirs, {stopped: () => done >= maxJobs, token})
   .then(n => { console.log(`${name}: ${n} jobs`); process.exit(0); })
   .catch(e => { console.error(`${name}: ${e && e.stack || e}`); process.exit(1); });
