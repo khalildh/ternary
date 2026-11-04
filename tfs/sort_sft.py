@@ -31,6 +31,7 @@ import numpy as np
 
 from tern import intref as R
 
+from . import echo as EC
 from . import sft
 from . import sort as SO
 from . import tools as TL
@@ -87,8 +88,9 @@ def listed(lay, xs):
     return out
 
 
-def turn(lay, enc, tm, op, items, arg):
-    """(user ids, reply ids, reply mask) of one list turn (the forced tokens from the spec)."""
+def turn(lay, enc, tm, op, items, arg, elay=None):
+    """(user ids, reply ids, reply mask) of one list turn (the forced tokens from the spec). elay: the echo's layout
+    (docs/tfs_echo.md): the answer is restated as "SAY <|result|> [answer <|result_end|>] ." (forced), not retyped."""
     U, A, E = tm["user"], tm["assistant"], tm["end"]
     user = [U]
     pre, post = PROMPT[op].split("{L}")
@@ -104,20 +106,25 @@ def turn(lay, enc, tm, op, items, arg):
     while nxt is not None:
         resp.append(nxt)
         nxt = sp.feed(nxt)
+    tmask = None
     if resp == [lay.ERR]:
         tail = enc(" i do not know .")
+    elif elay is not None:
+        ei, em = EC.restate(elay, resp[:-1])
+        tail = enc(" " + SAY[op]) + ei + enc(" .")
+        tmask = [1] * len(enc(" " + SAY[op])) + em + [1] * len(enc(" ."))
     else:
         tail = enc(" " + SAY[op]) + resp[:-1] + enc(" .")
     reply = call + resp + tail + [E]
-    mask = [1] * len(call) + [0] * len(resp) + [1] * (len(tail) + 1)
+    mask = [1] * len(call) + [0] * len(resp) + (tmask or [1] * len(tail)) + [1]
     return user, reply, mask
 
 
-def session(rng, lay, enc, tm, nmax=6):
+def session(rng, lay, enc, tm, nmax=6, elay=None):
     ids, mask = [0], [0]
     for _ in range(int(rng.integers(1, 4))):
         if rng.random() < 0.8:
-            u, r, m = turn(lay, enc, tm, *problem(rng, nmax))
+            u, r, m = turn(lay, enc, tm, *problem(rng, nmax), elay=elay)
         else:
             q, a = sft.CHAT[int(rng.integers(len(sft.CHAT)))]
             u = [tm["user"], *enc(" " + q), tm["end"], tm["assistant"]]
@@ -140,11 +147,12 @@ def layout_of(tok):
     return SO.Layout(lo)
 
 
-def build(tokenizer_path, out, sessions, valid, seed=0, nmax=6):
+def build(tokenizer_path, out, sessions, valid, seed=0, nmax=6, echo=True):
     tok, enc = _tok(tokenizer_path)
     for w in WORDS:
         assert tok.token_to_id(w) is not None, f"the tokenizer has no {w!r} (--add-words)"
     lay, tm = layout_of(tok), sft.template(tok)
+    elay = EC.layout_of(tok) if echo else None          # restate through the echo when the tokenizer has it
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
@@ -152,14 +160,15 @@ def build(tokenizer_path, out, sessions, valid, seed=0, nmax=6):
     for split, n in (("train", sessions), ("valid", valid)):
         ids, mask = [], []
         for _ in range(n):
-            a, m = session(rng, lay, enc, tm, nmax)
+            a, m = session(rng, lay, enc, tm, nmax, elay)
             ids += a
             mask += m
         np.asarray(ids, np.uint16).tofile(out / f"{split}.bin")
         np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
         stats[split] = {"sessions": n, "tokens": len(ids), "trained": int(np.sum(mask))}
     shutil.copyfile(tokenizer_path, out / "tokenizer.json")
-    (out / "meta.json").write_text(json.dumps({"kind": "sort-sft", "lo": lay.lo, **stats}, indent=1))
+    (out / "meta.json").write_text(json.dumps({"kind": "sort-sft", "lo": lay.lo, "echo": elay is not None, **stats},
+                                              indent=1))
     return stats
 
 
@@ -173,6 +182,14 @@ def answer_of(enc, reply):
         return None
 
 
+def _span(lay, reply):
+    """The tool's answer in a reply (between <|sort_go|> and <|sort_done|>), or None."""
+    if lay.GO not in reply:
+        return None
+    g = reply.index(lay.GO)
+    return reply[g + 1:reply.index(lay.DONE, g)] if lay.DONE in reply[g:] else None
+
+
 def evaluate(step, n=200, use_tools=True, seed=12345, nmax=6):
     from .model import ToolModel
     step = Path(step)
@@ -181,6 +198,7 @@ def evaluate(step, n=200, use_tools=True, seed=12345, nmax=6):
     m = ToolModel(step)
     ts = m.tools
     lay = ts.get("sort").lay
+    elay = ts.get("echo").lay if ts.get("echo") is not None else None
     tm = sft.template(tok)
     E = tm["end"]
     rng = np.random.default_rng(seed)
@@ -189,6 +207,7 @@ def evaluate(step, n=200, use_tools=True, seed=12345, nmax=6):
     tot = dict(turns=0, list_turns=0, called=0, copied=0, call=0, reply=0, answer=0, forced=0, forced_ok=0, silent=0,
                silent_exact=0)
     by_op = {o: [0, 0] for o in SO.OPS}
+    why = {}                                       # the echo's error breakdown (EC.classify) of wrong answers
     for s in range(n):
         d = m.decoder(tmax=2048)
         specs = [t.spec() for t in ts.tools]
@@ -211,7 +230,7 @@ def evaluate(step, n=200, use_tools=True, seed=12345, nmax=6):
         for _ in range(int(rng.integers(1, 3))):
             if rng.random() < 0.85:
                 op, items, arg = problem(rng, nmax)
-                u, want, _ = turn(lay, enc, tm, op, items, arg)
+                u, want, _ = turn(lay, enc, tm, op, items, arg, elay)
             else:
                 q, ans = sft.CHAT[int(rng.integers(len(sft.CHAT)))]
                 u = [tm["user"], *enc(" " + q), E, tm["assistant"]]
@@ -240,8 +259,16 @@ def evaluate(step, n=200, use_tools=True, seed=12345, nmax=6):
                     end = next((i for i in range(g + 1, len(got)) if got[i] in (lay.DONE, lay.ERR)), None)
                     if end is not None and got[end] == lay.DONE:
                         tot["called"] += 1
-                        tot["copied"] += int(answer_of(enc, got) == tuple(got[g + 1:end]))
+                        said = answer_of(enc, got)
+                        if elay is not None and said is not None:
+                            said = tuple(EC.strip(elay, said))
+                        tot["copied"] += int(said == tuple(got[g + 1:end]))
                 a = int(answer_of(enc, got) == answer_of(enc, want))
+                if elay is not None and not a and lay.DONE in want:
+                    c = EC.classify(elay, got, _span(lay, want), _span(lay, got), got[:k] == want[:k])
+                    why[c] = why.get(c, 0) + 1
+                elif elay is not None and not a:
+                    why["no_answer_wanted"] = why.get("no_answer_wanted", 0) + 1
                 tot["answer"] += a
                 by_op[op][0] += a
                 by_op[op][1] += 1
@@ -253,6 +280,8 @@ def evaluate(step, n=200, use_tools=True, seed=12345, nmax=6):
                 forced_exact=tot["forced_ok"] / max(tot["forced"], 1),
                 silent_exact=tot["silent_exact"] / max(tot["silent"], 1) if use_tools else None,
                 sessions=n, tools=use_tools, answer_by_op={o: f"{a}/{b}" for o, (a, b) in by_op.items()})
+    if elay is not None:
+        summ["echo_errors"] = why
     return {"summary": summ, "totals": tot, "samples": samples}
 
 
@@ -266,6 +295,7 @@ def main():
     a1.add_argument("--valid", type=int, default=300)
     a1.add_argument("--items", type=int, default=6, help="items per list at most")
     a1.add_argument("--add-words", action="store_true", help="rename unused ids of the tokenizer to the prompt words")
+    a1.add_argument("--no-echo", action="store_true", help="retype the answer even if the tokenizer has <|result|>")
     a2 = sub.add_parser("score")
     a2.add_argument("step")
     a2.add_argument("--n", type=int, default=200)
@@ -276,7 +306,7 @@ def main():
     if a.cmd == "data":
         if a.add_words:
             print("added", add_words(a.tokenizer))
-        print(json.dumps(build(a.tokenizer, a.out, a.sessions, a.valid, nmax=a.items)))
+        print(json.dumps(build(a.tokenizer, a.out, a.sessions, a.valid, nmax=a.items, echo=not a.no_echo)))
     else:
         r = evaluate(a.step, a.n, not a.no_tools, nmax=a.items)
         print(json.dumps(r, indent=1))
