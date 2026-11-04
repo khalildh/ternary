@@ -327,14 +327,17 @@ Ordered by payoff per cost. "Cost" is a rough guess of the work to try it.
    - Effect: a crash costs one round.
    - Cost: a day.
 5. **Overlap rounds** (Streaming DiLoCo; one-round-delayed updates as in eager updates / async local-SGD; INTELLECT-2's
-   off-policy lag).
+   off-policy lag). *Built (`--overlap 1`, docs/crowd_training.md "Overlapping rounds"): one round of staleness costs
+   nothing measurable on d768 (+0.0002 nats on average over 10 rounds, two seeds); ~2x tokens per volunteer-hour,
+   estimated from the measured stages.*
    - The problem: a ~1.5 min round is ~20 s of the slowest job, ~20 s of upload and check, and 25–35 s of merge,
      publish and eval. A volunteer's GPU idles for most of it.
    - Change: hand out round r + 1's jobs on round r − 1's state (or at once, on the newest published state), and
      merge each result as a delta onto the current base.
    - Effect: up to ~2–3× more tokens per volunteer-hour, at one round of staleness.
    - Cost: coordinator changes plus an `llm_dynamics.py` arm with a stale base; the dynamics test decides.
-6. **Serve the round's state from a CDN or bucket** (SHARDCAST; Covenant's R2; BEP 19 web seeds).
+6. **Serve the round's state from a CDN or bucket** (SHARDCAST; Covenant's R2; BEP 19 web seeds). *Built
+   (`--state-base-url`, `--publish-hook`, the manifest hash checked, the coordinator the fallback); no host is set up.*
    - Change: publish each round's delta and state to R2 (or the Hugging Face Hub) with CORS / CORP headers, and keep
      the coordinator as a fallback web seed.
    - Why: the download is the same ~28 MB for everyone. 16 volunteers already make ~18 GB/h out of the coordinator.
