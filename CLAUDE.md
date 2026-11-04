@@ -120,7 +120,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `tfs/` — a filesystem compiled into exact ternary-weight layers beside the integer hybrid (qwenFS's idea, tables in
   attention): the net `examples/wire/fs_net.tern`, spec `tfs/ref.py`, runner `tfs/net.py`, merge (vocab growth)
   `tfs/merge.py`, tool-use SFT `tfs/sft.py`, eval `tfs/evaluate.py`, toy pipeline `tfs/toy.py`, disk images
-  `tfs/disk.py`, chat backend + panel `tfs/chat.py` (`--fs-image`; `docs/tfs.md`).
+  `tfs/disk.py`, chat backend + panel `tfs/chat.py` (`--fs-image`; `docs/tfs.md`); retrieval proofs (a committed
+  image, certificates that the forced reads are its files' text) `examples/tfs_proof.tern` (`docs/tfs_proofs.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
   `tts/` + `examples/tts_*.tern` — a ternary voice: text-to-speech distilled from PiVo-1.4M (its ONNX graphs as the
   teacher and vocoder, `tts/teacher.py`; front end, ternary acoustic student and synthesis in tern; Whisper WER

@@ -212,6 +212,14 @@ conversation. The chat page's settings gain a **Filesystem** panel. It shows the
 net's state after the last reply, says which files were paged in, and has **Save image**, which writes the files back
 (`POST /api/fs/save`). `GET /api/fs` returns the same state as JSON.
 
+## Proofs of retrieval
+
+[tfs_proofs.md](tfs_proofs.md): an image's owner publishes a SHA-256 root of it (`examples/tfs_proof.tern commit`),
+and the server gives a certificate with each transcript. The verifier re-runs the filesystem's semantics over the
+transcript, with the texts that were read opened against the root. It accepts only if every forced token is right
+for that image and no reserved token appears unforced, so every `<|fs_data|>` block is a committed file's text (or
+an earlier write's). It trusts neither the model, the net nor the runtime, and takes milliseconds at 16k positions.
+
 ## Limits
 
 - 32 files, paths of 1..8 tokens, 16384 positions in a session, mounted files of at most 510 tokens. No search inside

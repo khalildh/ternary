@@ -1,0 +1,513 @@
+# tfs retrieval proofs (docs/tfs_proofs.md): a certificate that the tokens the filesystem forced in a transcript are
+# right for a committed disk image. Above all: every <|fs_data|> TEXT <|fs_done|> block is the latest text of the
+# path read, which is a committed file's text (or a write earlier in the same transcript), so no forced token can be
+# made up.
+#
+#   commit IMAGE [SEED]                      the image's root (SHA-256), printed as `root HEX`
+#   prove  IMAGE TRANSCRIPT CERT [SEED]      write the certificate for a transcript (ids, whitespace separated)
+#   verify ROOT TRANSCRIPT CERT              ACCEPT (exit 0) or REJECT: reason (exit 1); one line per read
+#   forced V0 TRANSCRIPT                     the forced token after each position (-1: none), for tests
+#
+# The verifier trusts the root (published by the image's owner), SHA-256 and the filesystem's semantics, which it
+# re-runs here (an implementation independent of tfs/ref.py; tests/test_tfs_proof.py checks the two agree). It does
+# not trust the model, the net, the runtime that paged the files in, or the prover.
+#
+# Commitment (b"..." are ASCII tags, each followed by a zero byte; u32: 4 bytes little-endian; ids: 3 bytes each):
+#   salt_k = SHA256("tfs-salt" 0 || SEED || u32 k)          32 zero bytes without a seed (binding, not hiding)
+#   text_k = SHA256("tfs-text" 0 || salt_k || u32 len || text ids)
+#   leaf_k = SHA256("tfs-leaf" 0 || u32 k || u8 plen || path ids || text_k)
+#   root   = SHA256("tfs-root" 0 || u32 V0 || u32 n || leaf_0 || .. || leaf_{n-1})
+# The certificate gives text_k for every file the transcript does not read, and salt_k with the text for every file
+# it reads from the image. The paths come from the transcript's mount stubs, so they are checked too.
+
+import sha256
+
+let NF = 32
+let NS = 8
+let HEXD = "0123456789abcdef"
+
+# ---- bytes and hashing ---------------------------------------------------------------------------------------
+
+fn put_tag(out: list[int], s: str) {
+    for c in str_bytes(s) { push(out, c) }
+    push(out, 0)
+}
+
+fn put_u32(out: list[int], x: int) {
+    for i in 0..4 { push(out, bit_and(bit_shr(x, 8 * i), 255)) }
+}
+
+fn put_ids(out: list[int], ids: list[int]) {
+    for t in ids {
+        for i in 0..3 { push(out, bit_and(bit_shr(t, 8 * i), 255)) }
+    }
+}
+
+fn put_all(out: list[int], b: list[int]) {
+    for x in b { push(out, x) }
+}
+
+fn hexval(c: int) -> int {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    return -1
+}
+
+# a hex string as bytes (None: not lowercase hex of even length)
+fn unhex(h: str) -> Option[list[int]] {
+    if len(h) % 2 != 0 { return None }
+    let out: list[int] = []
+    let i = 0
+    while i < len(h) {
+        let a = hexval(h[i])
+        let b = hexval(h[i + 1])
+        if a < 0 || b < 0 { return None }
+        push(out, 16 * a + b)
+        i = i + 2
+    }
+    return Some(out)
+}
+
+fn hex(b: list[int]) -> str {
+    let parts: list[str] = []
+    for x in b {
+        let hi = bit_shr(x, 4)
+        let lo = bit_and(x, 15)
+        push(parts, substr(HEXD, hi, hi + 1) + substr(HEXD, lo, lo + 1))
+    }
+    return join(parts, "")
+}
+
+fn sha(b: list[int]) -> list[int] {
+    let v = ints_zeros(len(b))
+    for i in 0..len(b) { v[i] = b[i] }
+    return unwrap(unhex(sha256.hex_bytes(v)))
+}
+
+fn salt(seed: list[int], k: int) -> list[int] {
+    if len(seed) == 0 {
+        let z: list[int] = []
+        for i in 0..32 { push(z, 0) }
+        return z
+    }
+    let b: list[int] = []
+    put_tag(b, "tfs-salt")
+    put_all(b, seed)
+    put_u32(b, k)
+    return sha(b)
+}
+
+fn text_digest(salt_k: list[int], text: list[int]) -> list[int] {
+    let b: list[int] = []
+    put_tag(b, "tfs-text")
+    put_all(b, salt_k)
+    put_u32(b, len(text))
+    put_ids(b, text)
+    return sha(b)
+}
+
+fn leaf(k: int, path: list[int], tdig: list[int]) -> list[int] {
+    let b: list[int] = []
+    put_tag(b, "tfs-leaf")
+    put_u32(b, k)
+    push(b, len(path))
+    put_ids(b, path)
+    put_all(b, tdig)
+    return sha(b)
+}
+
+fn root_of(v0: int, leaves: list[list[int]]) -> list[int] {
+    let b: list[int] = []
+    put_tag(b, "tfs-root")
+    put_u32(b, v0)
+    put_u32(b, len(leaves))
+    for l in leaves { put_all(b, l) }
+    return sha(b)
+}
+
+# ---- disk images (tfs/disk.py: b"TFS1", u32 V0, u32 n, per file u8 plen, path ids, u32 tlen, text ids) -------
+
+type Image = { v0: int, paths: list[list[int]], texts: list[list[int]] }
+
+fn get_u32(b: ints, at: int) -> int {
+    let x = 0
+    for i in 0..4 { x = bit_or(x, bit_shl(b[at + i], 8 * i)) }
+    return x
+}
+
+fn get_ids(b: ints, at: int, n: int) -> list[int] {
+    let out: list[int] = []
+    for i in 0..n {
+        let j = at + 3 * i
+        push(out, bit_or(b[j], bit_or(bit_shl(b[j + 1], 8), bit_shl(b[j + 2], 16))))
+    }
+    return out
+}
+
+fn read_image(path: str) -> Image {
+    let b = read_bytes(path)
+    if len(b) < 12 || b[0] != 84 || b[1] != 70 || b[2] != 83 || b[3] != 49 { panic(path + ": not a tfs image") }
+    let v0 = get_u32(b, 4)
+    let n = get_u32(b, 8)
+    let paths: list[list[int]] = []
+    let texts: list[list[int]] = []
+    let at = 12
+    for k in 0..n {
+        let pl = b[at]
+        push(paths, get_ids(b, at + 1, pl))
+        at = at + 1 + 3 * pl
+        let tl = get_u32(b, at)
+        push(texts, get_ids(b, at + 4, tl))
+        at = at + 4 + 3 * tl
+    }
+    if at != len(b) { panic(path + ": trailing bytes") }
+    return Image { v0: v0, paths: paths, texts: texts }
+}
+
+fn image_root(im: Image, seed: list[int]) -> list[int] {
+    let leaves: list[list[int]] = []
+    for k in 0..len(im.paths) { push(leaves, leaf(k, im.paths[k], text_digest(salt(seed, k), im.texts[k]))) }
+    return root_of(im.v0, leaves)
+}
+
+fn read_ids(path: str) -> list[int] {
+    let out: list[int] = []
+    for w in split(replace(replace(read_file(path), "\n", " "), "\t", " "), " ") {
+        if len(w) > 0 { push(out, parse_int(w)) }
+    }
+    return out
+}
+
+# ---- the filesystem's semantics (tfs/ref.py Spec), checking a transcript --------------------------------------
+
+# token kinds: -1 ordinary, 0..9 write read list text end mount data done none err, 10 new, 11 ok, 12 item
+fn kind(v0: int, t: int) -> int {
+    if t < v0 { return -1 }
+    let i = t - v0
+    if i < 10 { return i }
+    if i < 42 { return 10 }
+    if i < 74 { return 11 }
+    return 12
+}
+
+fn path_key(p: list[int]) -> str {
+    let parts: list[str] = []
+    for t in p { push(parts, str(t)) }
+    return join(parts, ",")
+}
+
+type Report = {
+    ok: logic,                  # every forced token followed, no reserved token unforced, every read file opened
+    err: str,
+    forced: list[int],          # the forced token after each position (-1: none)
+    nforced: int,
+    reads: list[str],           # one line per data response
+    leaves_read: list[int],     # the image files whose committed text a response copied
+    left: int,                  # forced tokens after the transcript's end (it stopped inside a response)
+}
+
+fn fail(r: Report, msg: str) -> Report { return Report { ok: false, err: msg, ..r } }
+
+# Runs the semantics over toks. prefix_end: the end of the mount stubs at the start (positions 1 .. prefix_end - 1:
+# WRITE path MOUNT END NEW_k; the k-th stub mounts image file k); disk: the image texts by file index (only those
+# opened). check: reject a transcript that leaves a forced response, has a reserved token (<|fs_mount|> on) where
+# nothing forces one, or a mount after the stubs.
+fn run(v0: int, toks: list[int], prefix_end: int, disk: map[int, list[int]], check: logic) -> Report {
+    let rep = Report { ok: true, err: "", forced: [], nforced: 0, reads: [], leaves_read: [], left: 0 }
+    let reads: list[str] = []
+    let leaves_read: list[int] = []
+    let forced: list[int] = []
+    let fpath: list[list[int]] = []
+    let ftext: list[list[int]] = []
+    let fsrc: list[int] = []                 # the latest write's text marker position (mounted: -1 - stub index)
+    let index: map[str, int] = map_new()
+    let last_kind = -1
+    let has_last = false
+    let call = 0
+    let tx = 0
+    let tpath: list[int] = []
+    let tok_ok = false
+    let tmounted = false
+    let stubs = 0
+    let queue: list[int] = []
+    let qh = 0
+    let nforced = 0
+    let V = v0 + 106
+    for pos in 0..len(toks) {
+        let t = toks[pos]
+        if t < 0 || t >= V { return fail(rep, format("position {}: token {} outside the vocabulary", pos, t)) }
+        if qh < len(queue) {
+            let want = queue[qh]
+            qh = qh + 1
+            nforced = nforced + 1
+            if t != want {
+                if check { return fail(rep, format("position {}: the filesystem forces {}, the transcript has {}", pos, want, t)) }
+            }
+        } else {
+            if check && t >= v0 + 5 && pos >= prefix_end {
+                return fail(rep, format("position {}: reserved token {} where the filesystem forces nothing", pos, t))
+            }
+        }
+        let prev_kind = last_kind
+        let prev_has = has_last
+        let k = kind(v0, t)
+        if k >= 0 {
+            last_kind = k
+            has_last = true
+        }
+        if k >= 0 && k <= 2 { call = pos }
+        if k == 3 || k == 5 {
+            tpath = toks[call + 1..pos]
+            tok_ok = prev_has && prev_kind == 0 && len(tpath) >= 1 && len(tpath) <= NS
+            tx = pos
+            tmounted = k == 5
+            if tmounted {
+                if pos >= prefix_end && check { return fail(rep, format("position {}: a mount outside the stubs", pos)) }
+            }
+        }
+        if k == 4 {
+            let q: list[int] = []
+            let pk = -1
+            if prev_has { pk = prev_kind }
+            if pk == 3 || pk == 5 {
+                if tok_ok == false {
+                    push(q, v0 + 9)
+                } else {
+                    let text: list[int] = []
+                    let src = tx
+                    if tmounted {
+                        src = -1 - stubs
+                        stubs = stubs + 1
+                    } else {
+                        text = toks[tx + 1..pos]
+                    }
+                    let key = path_key(tpath)
+                    match map_get(index, key) {
+                        Some(f) => {
+                            ftext[f] = text
+                            fsrc[f] = src
+                            push(q, v0 + 42 + f)
+                        }
+                        None => {
+                            if len(fpath) >= NF {
+                                push(q, v0 + 9)
+                            } else {
+                                map_set(index, key, len(fpath))
+                                push(q, v0 + 10 + len(fpath))
+                                push(fpath, tpath)
+                                push(ftext, text)
+                                push(fsrc, src)
+                            }
+                        }
+                    }
+                }
+            } else {
+                if pk == 1 {
+                    let path = toks[call + 1..pos]
+                    if len(path) < 1 || len(path) > NS {
+                        push(q, v0 + 9)
+                    } else {
+                        match map_get(index, path_key(path)) {
+                            None => { push(q, v0 + 8) }
+                            Some(f) => {
+                                let text = ftext[f]
+                                let src_s = format("written at {}", fsrc[f])
+                                if fsrc[f] < 0 {
+                                    let s = -1 - fsrc[f]
+                                    src_s = format("image file {}", s)
+                                    match map_get(disk, s) {
+                                        Some(d) => { text = d }
+                                        None => {
+                                            if check { return fail(rep, format("position {}: reads image file {}, which the certificate does not open", pos, s)) }
+                                        }
+                                    }
+                                    if has(leaves_read, s) == false { push(leaves_read, s) }
+                                }
+                                push(q, v0 + 6)
+                                for x in text { push(q, x) }
+                                push(q, v0 + 7)
+                                push(reads, format("read at {}: path [{}] -> file {} ({}), {} tokens forced at {}..{}",
+                                                   pos, path_key(path), f, src_s, len(text) + 2, pos + 1, pos + len(text) + 2))
+                            }
+                        }
+                    }
+                } else {
+                    if pk == 2 {
+                        if pos != call + 1 {
+                            push(q, v0 + 9)
+                        } else {
+                            for f in 0..len(fpath) {
+                                push(q, v0 + 74 + f)
+                                for x in fpath[f] { push(q, x) }
+                            }
+                            push(q, v0 + 7)
+                        }
+                    } else {
+                        push(q, v0 + 9)
+                    }
+                }
+            }
+            queue = q
+            qh = 0
+        }
+        if qh < len(queue) { push(forced, queue[qh]) } else { push(forced, -1) }
+    }
+    let left = len(queue) - qh
+    return Report { ok: true, err: "", forced: forced, nforced: nforced, reads: reads, leaves_read: leaves_read,
+                    left: left }
+}
+
+# the mount stubs at positions 1..: WRITE path MOUNT END NEW_k, k = 0 .. n - 1; their paths, or an error
+fn stub_paths(v0: int, toks: list[int], n: int) -> Result[(list[list[int]], int), str] {
+    let out: list[list[int]] = []
+    let p = 1
+    for k in 0..n {
+        if p >= len(toks) || toks[p] != v0 { return Err(format("mount stub {}: no <|fs_write|> at position {}", k, p)) }
+        p = p + 1
+        let path: list[int] = []
+        while p < len(toks) && toks[p] < v0 && len(path) <= NS {
+            push(path, toks[p])
+            p = p + 1
+        }
+        if len(path) < 1 || len(path) > NS { return Err(format("mount stub {}: a path of {} tokens", k, len(path))) }
+        if p + 2 >= len(toks) || toks[p] != v0 + 5 || toks[p + 1] != v0 + 4 || toks[p + 2] != v0 + 10 + k {
+            return Err(format("mount stub {}: not <|fs_mount|> <|fs_end|> <|fs_new_{}|> at position {}", k, k, p))
+        }
+        push(out, path)
+        p = p + 3
+    }
+    return Ok((out, p))
+}
+
+# ---- certificates --------------------------------------------------------------------------------------------
+
+fn prove(im: Image, toks: list[int], seed: list[int]) -> str {
+    let disk: map[int, list[int]] = map_new()
+    for k in 0..len(im.texts) { map_set(disk, k, im.texts[k]) }
+    let r = run(im.v0, toks, 0, disk, false)
+    let lines = ["tfscert 1", format("v0 {}", im.v0), format("files {}", len(im.paths))]
+    for k in 0..len(im.paths) {
+        let s = salt(seed, k)
+        if has(r.leaves_read, k) {
+            let parts = [format("open {} {} {}", k, hex(s), len(im.texts[k]))]
+            for t in im.texts[k] { push(parts, str(t)) }
+            push(lines, join(parts, " "))
+        } else {
+            push(lines, format("digest {} {}", k, hex(text_digest(s, im.texts[k]))))
+        }
+    }
+    push(lines, "end")
+    return join(lines, "\n") + "\n"
+}
+
+type Cert = { v0: int, n: int, tdig: list[list[int]], disk: map[int, list[int]] }
+
+fn parse_cert(text: str) -> Result[Cert, str] {
+    let lines = split(text, "\n")
+    if len(lines) < 4 || lines[0] != "tfscert 1" { return Err("not a tfs certificate") }
+    let a = split(lines[1], " ")
+    let b = split(lines[2], " ")
+    if len(a) != 2 || a[0] != "v0" || len(b) != 2 || b[0] != "files" { return Err("bad certificate header") }
+    let v0 = try_parse_int(a[1])?
+    let n = try_parse_int(b[1])?
+    if v0 < 1 || v0 > 16777216 - 106 || n < 0 || n > NF { return Err("bad certificate header") }
+    let tdig: list[list[int]] = []
+    let disk: map[int, list[int]] = map_new()
+    for k in 0..n {
+        let w = split(lines[3 + k], " ")
+        if len(w) < 3 || try_parse_int(w[1])? != k { return Err(format("certificate: line for file {} missing", k)) }
+        if w[0] == "digest" && len(w) == 3 {
+            let d = ok_or(unhex(w[2]), "certificate: bad digest")?
+            if len(d) != 32 { return Err("certificate: bad digest") }
+            push(tdig, d)
+        } else {
+            if w[0] != "open" || len(w) < 4 { return Err(format("certificate: bad line for file {}", k)) }
+            let s = ok_or(unhex(w[2]), "certificate: bad salt")?
+            let tl = try_parse_int(w[3])?
+            if len(s) != 32 || tl < 0 || len(w) != 4 + tl { return Err(format("certificate: bad opening of file {}", k)) }
+            let text: list[int] = []
+            for i in 0..tl {
+                let t = try_parse_int(w[4 + i])?
+                if t < 0 || t >= v0 { return Err(format("certificate: file {} has a special token", k)) }
+                push(text, t)
+            }
+            push(tdig, text_digest(s, text))
+            map_set(disk, k, text)
+        }
+    }
+    if lines[3 + n] != "end" { return Err("certificate: no end") }
+    return Ok(Cert { v0: v0, n: n, tdig: tdig, disk: disk })
+}
+
+fn verify(root_hex: str, toks: list[int], cert_text: str) -> Result[Report, str] {
+    let c = parse_cert(cert_text)?
+    let (paths, prefix_end) = stub_paths(c.v0, toks, c.n)?
+    let leaves: list[list[int]] = []
+    for k in 0..c.n { push(leaves, leaf(k, paths[k], c.tdig[k])) }
+    let got = hex(root_of(c.v0, leaves))
+    if got != root_hex { return Err(format("the transcript's stubs and the certificate commit to {}, not {}", got, root_hex)) }
+    if len(toks) == 0 || toks[0] >= c.v0 { return Err("the transcript does not start with an ordinary (BOS) token") }
+    let r = run(c.v0, toks, prefix_end, c.disk, true)
+    if r.ok == false { return Err(r.err) }
+    return Ok(r)
+}
+
+# ---- the command line ----------------------------------------------------------------------------------------
+
+fn seed_arg(a: list[str], i: int) -> list[int] {
+    let out: list[int] = []
+    if len(a) > i {
+        for x in read_bytes(a[i]) { push(out, x) }
+    }
+    return out
+}
+
+fn main() {
+    let a = args()
+    if len(a) < 1 {
+        print("usage: tfs_proof commit IMAGE [SEED] | prove IMAGE TRANSCRIPT CERT [SEED] | verify ROOT TRANSCRIPT CERT | forced V0 TRANSCRIPT")
+        exit(2)
+    }
+    let cmd = a[0]
+    if cmd == "commit" && len(a) >= 2 {
+        let im = read_image(a[1])
+        print(format("root {}", hex(image_root(im, seed_arg(a, 2)))))
+        print(format("v0 {} files {}", im.v0, len(im.paths)))
+        return ()
+    }
+    if cmd == "prove" && len(a) >= 4 {
+        let im = read_image(a[1])
+        let toks = read_ids(a[2])
+        let cert = prove(im, toks, seed_arg(a, 4))
+        write_file(a[3], cert)
+        print(format("certificate {}: {} bytes, {} files, {} positions", a[3], len(cert), len(im.paths), len(toks)))
+        return ()
+    }
+    if cmd == "verify" && len(a) >= 4 {
+        let toks = read_ids(a[2])
+        match verify(a[1], toks, read_file(a[3])) {
+            Ok(r) => {
+                for line in r.reads { print(line) }
+                print(format("ACCEPT: {} positions, {} forced tokens, {} reads, {} image files opened", len(toks),
+                             r.nforced, len(r.reads), len(r.leaves_read)))
+                if r.left > 0 { print(format("note: the transcript ends inside a forced response ({} tokens to come)", r.left)) }
+            }
+            Err(e) => {
+                print("REJECT: " + e)
+                exit(1)
+            }
+        }
+        return ()
+    }
+    if cmd == "forced" && len(a) >= 3 {
+        let r = run(parse_int(a[1]), read_ids(a[2]), 0, map_new(), false)
+        let parts: list[str] = []
+        for x in r.forced { push(parts, str(x)) }
+        print(join(parts, " "))
+        return ()
+    }
+    print("tfs_proof: bad arguments")
+    exit(2)
+}
+
+main()
