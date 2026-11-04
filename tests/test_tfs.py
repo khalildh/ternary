@@ -317,7 +317,7 @@ def test_sleep_data(tmp_path):
     U, A = tok.tm["user"], tok.tm["assistant"]
     seen = {"hot": 0, "cold": 0, "stale": 0}
     for _ in range(60):
-        ids, mask = SL.user_session(rng, tok, lay, files, hot)
+        ids, mask = SL.user_session(rng, tok, lay, files, hot, stale=0.5)
         assert len(ids) == len(mask)
         written = set()
         for i, t in enumerate(ids):

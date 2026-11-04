@@ -101,9 +101,10 @@ def hot_files(image, k):
 
 # ---------------------------------------------------------------- the sleep data
 
-def user_session(rng, tok, lay, files, hot, max_turns=4):
+def user_session(rng, tok, lay, files, hot, max_turns=4, stale=0.0):
     """One of the user's sessions as SFT data (ids, mask): the image mounted, questions about hot files answered from
-    the weights, the rest through the filesystem."""
+    the weights, the rest through the filesystem. stale: the share of sessions that overwrite a hot file and later ask
+    for it (to be read: the weights hold the old value)."""
     U, A, E = tok.tm["user"], tok.tm["assistant"], tok.tm["end"]
     enc = tok.enc
     disk = {p: t for p, t in files}
@@ -112,11 +113,20 @@ def user_session(rng, tok, lay, files, hot, max_turns=4):
     for p in disk:
         w.put([lay.WRITE, *p, lay.MOUNT, lay.END], 0)
     written = set()                                   # paths written in this session (the weights are stale there)
-    for _ in range(int(rng.integers(2, max_turns + 1))):
-        r = rng.random()
+    n = int(rng.integers(2, max_turns + 1))
+    plan = {}
+    if hot and stale > 0 and rng.random() < stale:
+        i, j = sorted(rng.choice(n, 2, replace=False))
+        p = sorted(hot)[int(rng.integers(len(hot)))]
+        plan = {int(i): ("write", p), int(j): ("ask", p)}
+    for ti in range(n):
+        f = plan.get(ti)
+        r = rng.random() if f is None else 0.0 if f[0] == "ask" else 0.8
         w.put([U], 0)
         if r < 0.7:                                   # a question: hot or cold, sometimes an unknown path
-            if written and rng.random() < 0.4:        # (often one just written: the weights are stale there)
+            if f is not None:
+                p = f[1]
+            elif written and rng.random() < 0.4:      # (often one just written: the weights are stale there)
                 p = sorted(written)[int(rng.integers(len(written)))]
             elif rng.random() < 0.9:
                 pool = list(hot) if rng.random() < 0.5 else [p for p in disk if p not in hot] or list(hot)
@@ -140,7 +150,9 @@ def user_session(rng, tok, lay, files, hot, max_turns=4):
                 else:
                     w.text(f"i do not know {yours} .", 1)
         elif r < 0.9:                                 # remember: an overwrite of the user's files, or a new one
-            if rng.random() < 0.6:
+            if f is not None:
+                p = f[1]
+            elif rng.random() < 0.6:
                 p = list(disk)[int(rng.integers(len(disk)))]
             else:
                 _, p = sft.path_of(rng, enc)
@@ -163,7 +175,7 @@ def user_session(rng, tok, lay, files, hot, max_turns=4):
     return w.ids, w.mask
 
 
-def build(tok_path, image, hot, out, sessions, replay=0.5, valid=200, seed=0):
+def build(tok_path, image, hot, out, sessions, replay=0.5, valid=200, seed=0, stale=0.0):
     """The sleep data dir: user sessions and, a `replay` share of them, tfs/sft.py's generic sessions."""
     tok = Tok(tok_path)
     lay = ref.Layout(tok.t.token_to_id("<|fs_write|>"))
@@ -178,7 +190,7 @@ def build(tok_path, image, hot, out, sessions, replay=0.5, valid=200, seed=0):
             if rng.random() < replay:
                 a, m = sft.session(rng, tok.enc, lay, tok.tm, 6)
             else:
-                a, m = user_session(rng, tok, lay, files, set(hot))
+                a, m = user_session(rng, tok, lay, files, set(hot), stale=stale)
                 nu += 1
             ids += a
             mask += m
@@ -330,6 +342,8 @@ def main():
     ap.add_argument("--hot", type=int, default=6, help="files to consolidate (the most read)")
     ap.add_argument("--sessions", type=int, default=12000)
     ap.add_argument("--replay", type=float, default=0.5)
+    ap.add_argument("--stale", type=float, default=0.0, help="the share of user sessions that overwrite a hot file "
+                    "and ask for it later")
     ap.add_argument("--tokens", type=int, default=1_000_000)
     ap.add_argument("--lr", default="")
     ap.add_argument("--n", type=int, default=100, help="held-out user sessions per mode")
@@ -357,12 +371,12 @@ def main():
         res_path.write_text(json.dumps(res, indent=1))
     print("before:", json.dumps(res["before"]))
     data = d / f"data_{a.tag}"
-    stats = build(tj, image, hot, data, a.sessions, a.replay)
+    stats = build(tj, image, hot, data, a.sessions, a.replay, stale=a.stale)
     print("data:", json.dumps(stats))
     t0 = time.time()
     last = sleep(a.exe, step, data, d / a.tag, a.tokens, a.lr, log=d / f"{a.tag}.log")
     dt = time.time() - t0
-    res[a.tag] = {"tokens": a.tokens, "replay": a.replay, "hot": len(hot), "train_seconds": round(dt),
+    res[a.tag] = {"tokens": a.tokens, "replay": a.replay, "stale": a.stale, "hot": len(hot), "train_seconds": round(dt),
                   "data": stats, **measure(a.exe, last, image, hot, toy, a.n, a.generic)}
     res_path.write_text(json.dumps(res, indent=1))
     print(f"{a.tag}:", json.dumps(res[a.tag]))
