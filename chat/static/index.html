@@ -563,7 +563,8 @@ $("fs-save").onclick = async () => {
   const r = await fetch("/api/fs/save", { method: "POST", headers: { "Content-Type": "application/json" },
                                           body: JSON.stringify({ model: info.id }) });
   const s = await r.json();
-  $("fs-note").textContent = r.ok ? `saved ${s.files} files to ${s.saved}` : "save: " + s.error;
+  $("fs-note").textContent = !r.ok ? "save: " + s.error : `saved ${s.files} files to ${s.saved}` +
+    (s.merged ? `, merged with other saves` : "") + (s.conflicts && s.conflicts.length ? ` (conflicts: ${s.conflicts.join(", ")})` : "");
 };
 // ---- tfs end
 // ---- steer: activation steering (lens/steer.py, docs/steering.md); a session per model and conversation
