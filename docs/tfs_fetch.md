@@ -106,7 +106,10 @@ is far lower.
   seven ways, pages of 0..8 tokens, failed and cut ones. At every position the net forces the spec's token or is
   exactly silent, and every read the output depends on is exact (the marker heads everywhere, the URL slots inside
   the URL at every `<|fetch_end|>`, the copy at every copied position).
-- A larger run of the same generator (not in the tests): FUZZ_NUMBERS.
+- A larger run of the same generator (not in the tests, 3 minutes): 40 sessions of 10 calls, 11,869 positions, 990
+  of them forced: 138 fetches (`<|fetch_data|>`, the copied page, `<|fetch_done|>`; 452 copied tokens, 18 failed
+  pages), 158 denials and 104 errors. Every one the spec's token, every other position exactly silent, every read
+  used exact.
 - The compiled program (ternc on x86-64) exports files byte-identical to the interpreter's.
 
 ## The runtime
@@ -251,5 +254,8 @@ TOY_RESULTS
 - https goes through Python (no TLS in tern); http through the tern fetcher. A tern TLS client would move all of it.
 - The cache has no expiry and no verifier yet (above); the log's hashes are what such a verifier would check.
 - Like every tool here, the net runs in numpy beside the reference decoder, not in the compiled decoder.
-- The real-network demo has not been run: in the container this was written in, outbound traffic goes through a proxy
-  that blocks most hosts, so every fetch in the tests and the toy run is to a local server.
+- The network: in the container this was written in, outbound traffic goes through a proxy that blocks most hosts.
+  Every fetch in the tests and the toy run is to a local server. The runtime alone did fetch through the proxy
+  (`Fetcher(["https://pypi.org"], ...)`: `https://pypi.org/simple/numpy/`, status 200, cut at 256 KiB);
+  `https://example.com` and `https://docs.python.org` got the proxy's 403, recorded as failed fetches. A model
+  answering from a real page (a real tokenizer, a real run) has not been tried.
