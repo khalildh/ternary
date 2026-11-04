@@ -136,7 +136,43 @@ class CalcTool:
         return C.Spec(self.lay)
 
 
-KINDS = {"fs": FsTool, "calc": CalcTool}
+class SortTool:
+    """Exact list operations (tfs/sort.py, examples/wire/sort_net.tern, docs/tfs_sort.md)."""
+    kind, priority, dirname = "sort", 2, "sort"
+
+    @staticmethod
+    def size():
+        from . import sort as SO
+        return SO.S
+
+    def __init__(self, lo, V, digits=None, **_):
+        from . import sort as SO
+        self.SO = SO
+        self.lo, self.V, self.S = lo, V, SO.S
+        self.lay = SO.Layout(lo, digits)
+        self.net = None
+
+    def config(self):
+        return {"digits": None if self.lay.digits == self.lay.own else self.lay.digits}
+
+    def tokens(self):
+        return self.lay.tokens()
+
+    def reserved(self):
+        return self.lay.reserved()
+
+    def export(self, d):
+        return self.SO.export(d, self.lay, self.V)
+
+    def load(self, d):
+        self.net = CI.Circuit(d, self.SO.features(self.lay), self.V)
+        return self.net
+
+    def spec(self):
+        return self.SO.Spec(self.lay)
+
+
+KINDS = {"fs": FsTool, "calc": CalcTool, "sort": SortTool}
 
 
 def _cfg(e):
