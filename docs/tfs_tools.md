@@ -29,6 +29,9 @@ Tools can also **mask** instead of forcing: [tfs_json.md](tfs_json.md) adds a ma
 (a net's deny bits per token class, B · nb on every denied token, allowed tokens untouched, off wherever a forcing tool
 fires) and a JSON grammar mask built on it (`examples/wire/json_net.tern`, `tfs/jsonmask.py`).
 
+Other tools on this pattern: the speller (letter counting, spelling, reversal and indexing over the model's own
+tokens, its letter table built from the tokenizer: [tfs_spell.md](tfs_spell.md), `--tools spell`).
+
 ```sh
 uv run python -m tern examples/wire/calc_net.tern 70 89 own own build/calc   # theorems, stats, export (LO V DIGITS MINUS DIR)
 uv run pytest -q tests/test_tfs_tools.py                                      # the net vs the spec, N tools merged exactly
@@ -201,6 +204,8 @@ filesystem's 6M). Alone, the same model makes the same calls but has to guess th
   would learn to spell numbers into digit tokens for the call (a BPE number token is several digits). That run has
   not been done: there is no trained checkpoint in the container this was written in.
 - Operands are non-negative integers of at most 8 digits; one operator per call, no parentheses, no decimals.
+  Numbers of any length: [tfs_bignum.md](tfs_bignum.md), a digit-serial tool (`--tools big`) that writes its carries
+  and digits into the context and reads them back, so its depth does not grow with the operands.
   Chaining is the model's job (it can call again with a result).
 - The chat server's text calculator is skipped for a backend whose model has the calculator in its weights
   (`TfsBackend.calc_in_weights`); the model still decides when to call.
