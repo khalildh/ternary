@@ -1848,6 +1848,17 @@ def ternarize_rows(P, e):
     return T, e2
 
 
+def ternarize_rows_k(P, e):
+    """ternarize_rows with a power of two per row (ttrit's trit_rows form): a row whose scale e' reaches E_MAX keeps
+    W8 = t 2^k and e' = rshr(e', k) with the smallest k (<= 6) that brings it below E_MAX."""
+    T, e2 = ternarize_rows_unchecked(P, e)
+    k = np.zeros(len(e2), I64)
+    while ((e2 >> k) >= E_MAX).any():
+        k = np.where((e2 >> k) >= E_MAX, k + 1, k)
+    assert (k <= 6).all() and (e2 > 0).all(), "ternarize_rows_k: a row scale past 2^35"
+    return (T >> 8 << k[:, None]) << 8, rshr(e2, k)
+
+
 def ternarize_rows_unchecked(P, e):
     W = w8(np.asarray(P, I64))
     e = np.asarray(e, I64)
@@ -1863,6 +1874,21 @@ def ternarize_rows_unchecked(P, e):
 def is_trit_master(P):
     P = np.asarray(P, I64)
     return bool(np.isin(P, (-256, 0, 256)).all())
+
+
+def trit_rows(P):
+    """A ternary matrix with a power of two per row (ttrit): the master's int8 copy W8 = t 2^k_r (t in -1..1, k_r in
+    0..6: a row whose trit scale passes E_MAX keeps e / 2^k_r, e.g. a converted SmolLM2's q / k / gate / up rows):
+    (t, k), or None when P is not of that form. An all-zero row has k = 0."""
+    W = w8(np.asarray(P, I64))
+    if (np.asarray(P, I64) != W << 8).any():
+        return None
+    m = np.abs(W).max(axis=1)
+    k = np.where(m > 0, np.maximum(np.frexp(np.maximum(m, 1).astype(np.float64))[1] - 1, 0), 0).astype(I64)
+    t = W >> k[:, None]
+    if not ((t << k[:, None]) == W).all() or np.abs(t).max(initial=0) > 1 or (k > 6).any():
+        return None
+    return t, k
 
 
 # ------------------------------------------------------------------ mixed training: AR and masked diffusion steps
@@ -2073,13 +2099,15 @@ class Trainer:
         # gamma = tgamma lr // self.lr; tscale > 0 (Q24) also steps the row scales by sign) instead of srm; the
         # gains keep srm. (docs/smollm_conversion.md "Stage 3": ternary matrices.)
         self.ttrit, self.teta, self.tgamma, self.tscale = ttrit, teta, tgamma, tscale
-        self.tts = {}
+        self.tts, self.tk = {}, {}
         if ttrit:
             for n, rows, cols in self.mat_list():
                 if n == "E":
                     continue
-                assert is_trit_master(par[n]), f"ttrit: {n} is not ternary (its master t << 8)"
+                tk = trit_rows(par[n])
+                assert tk is not None, f"ttrit: {n} is not ternary (its master t 2^k << 8, trit_rows)"
                 self.tts[n] = TU.TrainState(rows, cols, self.rseed(n), frac=tfrac)
+                self.tk[n] = tk[1]
         self.tst = None
         if etrit:
             assert is_trit_master(par["E"]), "etrit: E is not ternary (ternarize_rows, scripts/trit_e_ckpt.py)"
@@ -2513,16 +2541,17 @@ class Trainer:
                 raise ValueError("E: row scale beyond 2^29")
 
     def trit_step(self, n, G, lr, gmul):
-        """Matrix n's trit step (ttrit=1): etrit_step's integers with its own state, teta / tgamma / tscale."""
-        st, ts = self.st[n], self.tts[n]
+        """Matrix n's trit step (ttrit=1): etrit_step's integers with its own state, teta / tgamma / tscale, on the
+        trits t of W8 = t 2^k (the row's k fixed: trit_rows)."""
+        st, ts, k = self.st[n], self.tts[n], self.tk[n][:, None]
         G = np.asarray(G, I64)
         if gmul != 1 << 16:
             G = (G * gmul + (1 << 15)) >> 16
         frac = (lambda v: (v * lr) // self.lr) if self.lr > 0 else (lambda v: 0)
-        t = (st.P >> 8).astype(np.int8)
+        t = ((st.P >> 8) >> k).astype(np.int8)
         g = (G * t).sum(axis=1)
         TU.apply_update(t, ts, G, frac(self.teta), frac(self.tgamma))
-        st.P = t.astype(I64) << 8
+        st.P = (t.astype(I64) << k) << 8
         es = frac(self.tscale)
         if es > 0:
             st.e = np.maximum(st.e - np.sign(g) * rshr(st.e * es, 24), 1)
@@ -2667,6 +2696,8 @@ class Trainer:
         tss = dict(self.tts)
         if self.tst is not None:                     # E's trit update (etrit): accumulators, [t flips rms K S c frac], r2
             tss["E"] = self.tst
+        for n, k in self.tk.items():                 # (ttrit: the rows' powers of two)
+            out[n + ".tk"] = k.astype(I64)
         for n, ts in tss.items():                    # (ttrit: every matrix's, the same files)
             out[n + ".tacc"] = ts.acc.reshape(-1).astype(I64)
             out[n + ".tst"] = np.array([ts.t, ts.flips, ts.rms_q, ts.K, ts.S, ts.c, ts.frac], I64)

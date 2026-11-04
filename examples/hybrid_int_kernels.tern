@@ -4110,7 +4110,7 @@ gpu kernel rule32(G: buf[int64], P: buf[int64], M: buf[int16], R2: buf[int64], K
 gpu kernel etrit_row(G: buf[int32], GM: buf[int64], W: buf[int8], P: buf[int16], A: buf[int8], e: buf[int64],
                      WH: buf[float16], WT: buf[float16], ES: buf[int64], FL: buf[atomic_uint32], n: uint32, K: int64,
                      S: int64, key: uint32, decay: int64, F: int64, es: int64, ldh: uint32, ldt: uint32, HP: buf[int32],
-                     eh: buf[int64], mode: uint32, RF: buf[int32], rf: uint32, wcap: int64) group 256 {
+                     eh: buf[int64], mode: uint32, RF: buf[int32], rf: uint32, wcap: int64, TK: buf[int64]) group 256 {
     let red = shared("int64", 8)
     let sl = shared("uint64", 8)
     let sh = shared("int64", 8)
@@ -4118,6 +4118,7 @@ gpu kernel etrit_row(G: buf[int32], GM: buf[int64], W: buf[int8], P: buf[int16],
     let w = local("uint64", 2)
     let r = group_id()
     let t = local_index()
+    let kr = TK[r]                                   # (a ternary matrix's row power of two: W8 = t 2^kr; E: 0)
     let hr = r                                       # (the copies' row: mode 1, E's members order)
     if mode != 0 { hr = uint32(HP[r]) }
     let gmul = GM[0]
@@ -4134,14 +4135,14 @@ gpu kernel etrit_row(G: buf[int32], GM: buf[int64], W: buf[int8], P: buf[int16],
     while j < n {
         let i = r * n + j
         let g = int64(0)
-        let wt = int64(W[i])
+        let wt = bit_shr(int64(W[i]), kr)
         let u = int64(0)
         if nar {
             let g32 = int32(0)
             if hg { g32 = G[i] }
             if gmul != 65536 { g32 = int32(rshr(int64(g32) * int64(gm32), 16)) }
             g = int64(g32)
-            gr = gr + int64(g32) * int64(int32(W[i]))
+            gr = gr + int64(g32) * int64(int32(wt))
             let nl = uint64(tmp[0]) + uint64(int64(g32) * int64(g32))
             tmp[1] = tmp[1] + select(nl < uint64(tmp[0]), int64(1), int64(0))
             tmp[0] = int64(nl)
@@ -4161,10 +4162,11 @@ gpu kernel etrit_row(G: buf[int32], GM: buf[int64], W: buf[int8], P: buf[int16],
         if nt != wt {
             uu = 0
             fl = fl + 1
-            W[i] = int8(nt)
-            P[i] = int16(nt * 256)
-            WH[hr * ldh + j] = float16(int32(nt))
-            WT[j * ldt + hr] = float16(int32(nt))
+            let nw = bit_shl(nt, kr)
+            W[i] = int8(nw)
+            P[i] = int16(nw * 256)
+            WH[hr * ldh + j] = float16(int32(nw))
+            WT[j * ldt + hr] = float16(int32(nw))
         }
         let rh = bit_shr(int64(lowbias32(i + key)), 16 + F)
         A[i] = int8(clamp(bit_shr(uu + rh, 16 - F), lo, hi))

@@ -894,7 +894,10 @@ fn set_attn_rows(TW) { ATTW[0] = TW }
 let LREC = [0]
 let CKSAT = zeros("int32", [3])
 fn set_layer_recompute(on) { LREC[0] = on }
-fn lrec(gpu: logic) -> logic { return gpu & LREC[0] == 1 & len(INFER) == 0 }
+fn lrec(gpu: logic) -> logic { return (gpu & LREC[0] == 1 & len(INFER) == 0) | TSH[0] == 1 }
+# (teacher_ctx: a teacher's forward-only context keeps one set of per-layer activations for all layers, as
+# layer_recompute's: only its logits are read)
+let TSH = [0]
 # The forward-only contexts' attention (inference_only / infer_ctx / teacher_ctx; examples/modelbench_hybrid.tern
 # --attn): IATT = [mode, chunk], mode 1: by chunks of TC query rows (chunk; 0: auto, the largest multiple of 32 <= 1024
 # whose B H TC T scores stay at 2^25 elements on the GPU, 2^23 on the CPU), the GPU's recompute kernels' forward (m and
@@ -2483,7 +2486,9 @@ fn gpu_kl2tk(X: Ctx, XT: Ctx, tgt: tensor[int64, 1], k, teach: logic) {
 fn teacher_ctx(c: Cfg, gpu: logic) -> Ctx {
     let had = len(INFER) > 0
     if -had { push(INFER, true) }
+    TSH[0] = 1
     let Y = ctx(c, gpu)
+    TSH[0] = 0
     if -had { let a = pop(INFER) }
     return Y
 }
@@ -3567,6 +3572,23 @@ fn ternarize_mat(m: Mat, seed) -> Mat {
     return mat_of(cast(shl(t, 8), "int16"), e2, seed)
 }
 
+# ternarize_mat with a power of two per row (ttrit; tern/intref_hybrid.py ternarize_rows_k): a row whose scale e'
+# reaches 2^29 keeps W8 = t 2^k, e' = rshr(e', k), k the smallest (<= 6) that brings it below
+fn ternarize_mat_k(m: Mat, seed) -> Mat {
+    let w = cast(m.W, "int64")
+    let n = shape(w)[1]
+    let S = tsum(abs(w))
+    let keep = cast(gt(abs(w) * (10 * n), col(S) * 7), "int64")
+    let t = sign(w) * keep
+    let cnt = tsum(keep)
+    let A = tsum(abs(w) * keep)
+    let e2 = where(gt(cnt, 0), floordiv(m.e * A + floordiv(cnt, 2), max(cnt, 1)), m.e)
+    let k = zeros("int64", [len(e2)])
+    while tmax(floordiv(e2, pow2t(k))) >= E_MAX { k = where(ge(floordiv(e2, pow2t(k)), E_MAX), k + 1, k) }
+    if tmax(k) > 6 | tmin(e2) <= 0 { panic("ternarize: a row scale past 2^35") }
+    return mat_of(cast(shl(shl(t, col(k)), 8), "int16"), rshr(e2, k), seed)
+}
+
 # turn on trit E for P's E (a ternary matrix: is_trit_mat) with the update's state st (from U.state_frac or a
 # checkpoint); eta, gamma Q16 at the peak lr lrpeak (Q32), frac its accumulators' fraction bits, escale (Q24) the row
 # scales' relative step (0: frozen)
@@ -3588,6 +3610,12 @@ fn set_etrit(P: Params, st: U.TState, eta, gamma, escale, lrpeak) {
     ETR[7] = 0
 }
 fn etrit() -> logic { return ETR[0] == 1 }
+let EZK: list[tensor[int64, 1]] = []                  # (E's rows' powers of two for etrit_row: all 0)
+fn ezk(rows) -> tensor[int64, 1] {
+    if len(EZK) == 0 { push(EZK, zeros("int64", [rows])) }
+    if len(EZK[0]) < rows { EZK[0] = zeros("int64", [rows]) }
+    return EZK[0]
+}
 # (the fast path of E's per-step work: set_elazy above)
 fn efast(X: Ctx) -> logic {
     return X.gpu & gathered(X.cfg) & len(X.H2B) > 0 & FRZ[0] == 0 & -lora_on() & (-etrit() | etq(X))
@@ -3675,7 +3703,7 @@ fn etrit_queue(X: Ctx, P: Params, lr) {
     }
     launch(K.etrit_row, rows, flat32(m.G), X.G.RB.GM, flat8(m.W), reshape(m.P, [-1]), reshape(st.acc[0], [-1]), m.e,
            WH, WT, ESB[0], X.G.FL, n, s[U.S_K], s[U.S_S], prng_key(s[U.S_SEED], s[U.S_T]), 65536 - gamma,
-           s[U.S_F], efrac(ETR[4], lr), ldh, ldt, HP, eh, mode, RF, rf, WCAP[0])
+           s[U.S_F], efrac(ETR[4], lr), ldh, ldt, HP, eh, mode, RF, rf, WCAP[0], ezk(rows))
     ETR[6] = 1
     ETR[7] = 1
 }
@@ -3710,12 +3738,28 @@ fn etrit_gpu(X: Ctx, P: Params, lr0) {
 # the GPU each matrix's step runs in the batch (etrit_row, mode 0) from its update's second step on; the first one on
 # the CPU after the batch (its normalizer needs that step's own sum of squares), then the matrix's half copies remade.
 let TTR = ints_zeros(6)                               # [on, eta, gamma, lrpeak, tscale, queued]
+let TK: list[tensor[int64, 1]] = []                   # (each matrix's rows' powers of two: W8 = t 2^k, trit_k)
 let TTS: list[U.TState] = []
 let TPT: list[tensor[ptrit, 2]] = []
 let TSB: list[tensor[int64, 1]] = []
+# the rows' powers of two k of a ternary matrix with a power of two per row (W8 = t 2^k, |t| <= 1, k in 0..6; an all-zero
+# row k = 0; tern/intref_hybrid.py trit_rows), or an empty tensor when m is not of that form
+fn trit_k(m: Mat) -> tensor[int64, 1] {
+    let w = cast(m.W, "int64")
+    if -(cast(m.P, "int64") == shl(w, 8)) { return zeros("int64", [0]) }
+    let k = max(bitlen(tmax(abs(w))) - 1, 0)
+    if tmax(k) > 6 { return zeros("int64", [0]) }
+    let t = floordiv(w, col(pow2t(k)))
+    if tmax(tmax(abs(t))) > 1 | -(shl(t, col(k)) == w) { return zeros("int64", [0]) }
+    return k
+}
 fn set_ttrit(P: Params, sts: list[U.TState], eta, gamma, tscale, lrpeak) {
+    while len(TK) > 0 { let z = pop(TK) }
+    push(TK, zeros("int64", [shape(P.mats[0].W)[0]]))
     for i in 1..len(P.mats) {
-        if -is_trit_mat(P.mats[i]) { panic(format("ttrit: matrix {} is not ternary (its master must be in {{-256, 0, 256}})", i)) }
+        let k = trit_k(P.mats[i])
+        if len(k) == 0 { panic(format("ttrit: matrix {} is not ternary (its int8 copy t 2^k per row, master << 8)", i)) }
+        push(TK, k)
     }
     TTR[0] = 1
     TTR[1] = eta
@@ -3747,10 +3791,11 @@ fn trit_step(X: Ctx, P: Params, i, lr, gmul) {
     let es = tfrac(TTR[4], lr)
     let gr = zeros("int64", [0])
     if es > 0 { gr = tsum(g * cast(m.W, "int64")) }
-    TPT[i] = cast(m.W, "ptrit")                       # (from the int8 copy: the GPU may have stepped it)
+    let k = col(TK[i])
+    TPT[i] = cast(floordiv(cast(m.W, "int64"), col(pow2t(TK[i]))), "ptrit")   # (the trits of W8)
     let W = TPT[i]
     let fl = U.update(W, TTS[i], g, tfrac(TTR[1], lr), tfrac(TTR[2], lr))
-    assign(m.W, cast(W, "int8"))
+    assign(m.W, cast(shl(cast(W, "int64"), k), "int8"))
     assign(m.P, cast(shl(cast(m.W, "int64"), 8), "int16"))
     if es > 0 {
         assign(m.e, max(m.e - sign(gr) * rshr(m.e * es, 24), 1))
@@ -3775,7 +3820,8 @@ fn ttrit_queue(X: Ctx, P: Params, lr0) {
         let n = shape(m.W)[1]
         launch(K.etrit_row, rows, flat32(m.G), X.G.RB.GM, flat8(m.W), reshape(m.P, [-1]), reshape(st.acc[0], [-1]), m.e,
                X.G.WH[i], X.G.WT[i], TSB[i], X.G.FL, n, s[U.S_K], s[U.S_S], prng_key(s[U.S_SEED], s[U.S_T]),
-               65536 - gamma, s[U.S_F], tfrac(TTR[4], lr), p64(n), p64(rows), X.G.FL, X.G.RB.GM, 0, X.G.FL, 0, WCAP[0])
+               65536 - gamma, s[U.S_F], tfrac(TTR[4], lr), p64(n), p64(rows), X.G.FL, X.G.RB.GM, 0, X.G.FL, 0, WCAP[0],
+               TK[i])
         TTR[5] = 1
     }
 }

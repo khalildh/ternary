@@ -349,8 +349,8 @@ fn setup_ttrit(c: HM.Cfg, P: HM.Params, seed, lr, dir, run) {
     let sts: list[U.TState] = []
     let nt = 0
     for i in 0..HM.n_mats(c) {
-        if i > 0 & -HM.is_trit_mat(P.mats[i]) {
-            P.mats[i] = HM.ternarize_mat(P.mats[i], HM.rseed(seed, mat_k(c, i)))
+        if i > 0 & len(HM.trit_k(P.mats[i])) == 0 {
+            P.mats[i] = HM.ternarize_mat_k(P.mats[i], HM.rseed(seed, mat_k(c, i)))
             nt = nt + 1
         }
         let st = U.state_frac(cast(P.mats[i].W, "ptrit"), HM.rseed(seed, mat_k(c, i)), frac)
@@ -370,6 +370,10 @@ fn setup_ttrit(c: HM.Cfg, P: HM.Params, seed, lr, dir, run) {
         push(sts, st)
     }
     HM.set_ttrit(P, sts, eta, gamma, tsc, lr)
+    for i in 1..HM.n_mats(c) {                        # (the rows' powers of two as kept: an all-zero row's too)
+        let p = dir + "/" + mat_name(c, i)
+        if dir != "" & file_exists(p + ".tk.npy") { HM.TK[i] = load_tensor(p + ".tk.npy", "int64", 1) }
+    }
     let lines = ""
     for i in 0..len(TT_KEYS) { lines = lines + TT_KEYS[i] + "=" + sv[i] + "\n" }
     if run != "" { write_file(run + "/ttrit.txt", lines) }
@@ -382,6 +386,7 @@ fn save_ttrit(c: HM.Cfg, dir) {
         let st = HM.TTS[i]
         let p = dir + "/" + mat_name(c, i)
         save_tensor(p + ".tacc.npy", st.acc[0])
+        save_tensor(p + ".tk.npy", HM.TK[i])
         let v = zeros("int64", [7])
         for k in 0..5 { v[k] = st.s[k] }
         v[5] = st.s[U.S_C]
@@ -876,7 +881,7 @@ fn remove_state(c: HM.Cfg, dir) {
     }
     for suf in etrit_files() { remove(dir + "/E" + suf) }
     for i in 1..HM.n_mats(c) {
-        for suf in [".tacc.npy", ".tst.npy", ".tr2hi.npy", ".tr2lo.npy"] { remove(dir + "/" + mat_name(c, i) + suf) }
+        for suf in [".tacc.npy", ".tk.npy", ".tst.npy", ".tr2hi.npy", ".tr2lo.npy"] { remove(dir + "/" + mat_name(c, i) + suf) }
     }
     if HM.lora_on() {
         for n in HM.lora_names(c) {
