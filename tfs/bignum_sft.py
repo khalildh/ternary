@@ -148,7 +148,8 @@ def evaluate(step, n=100, use_tools=True, seed=12345, nd=24, nmul=6, lens=None, 
 
         def feed(x):
             nonlocal lg
-            got = [sp.feed(x) for sp in specs]
+            got = [sp.feed(x) for sp in specs] if use_tools else []    # alone: nothing is forced (the
+            # filesystem's spec would refuse a transcript that leaves its forced tokens)
             lg = d.step(x)
             if use_tools and check_silent:
                 if not any(f for _, f in d.outs.values()):

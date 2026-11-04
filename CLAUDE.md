@@ -3,6 +3,20 @@
 A ternary-native programming language (`tern`) and a latent-free ternary training method for
 ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_brief.md`.
 
+## Goals (2026-11)
+
+Two main goals; prefer work that moves them, and connect side experiments to them where you can.
+
+1. **A recursive self-improvement loop** ([docs/rsi.md](docs/rsi.md)): agents, and later the model, propose changes
+   to the model and its trainer; a frozen judge the loop can't write keeps only wins beyond seed noise. Its
+   boundaries are part of the goal, not obstacles to it: the judge outside the loop, fixed budgets, a person approves
+   changes to the loop itself and any new circuit compiled into the model, full provenance, sandboxed proposals.
+2. **Training over the web with groups of people on WebGPU** ([docs/crowd_training.md](docs/crowd_training.md),
+   [docs/wasm.md](docs/wasm.md), [docs/prior_art_crowd.md](docs/prior_art_crowd.md)): volunteers open a link and
+   train the integer hybrid in the browser; the coordinator merges rounds and verifies results by exact replay.
+   Hosting, domains, tunnels and anything publicly reachable are the user's decision: coordinators bind to
+   127.0.0.1 until the user says otherwise.
+
 ## Layout
 
 - `tern/` — the language. `lexer.py` → `parser.py` (AST) → `interp.py` (tree-walking
@@ -129,6 +143,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `examples/wire/calc_net.tern` on `examples/wire/toolnet.tern` (spec `tfs/calc.py`, runner `tfs/circuit.py`, SFT / eval
   `tfs/calc_sft.py`; `docs/tfs_tools.md`); arithmetic on numbers of any length, digit-serial (`examples/wire/bignum_net.tern`,
   `tfs/bignum.py`, `tfs/bignum_sft.py`; `docs/tfs_bignum.md`); sleep (hot files consolidated into the weights, `tfs/sleep.py`).
+  Masking tools (a grammar the model can't break: denied tokens B nb lower, allowed ones untouched): the JSON mask
+  `examples/wire/json_net.tern` (spec + reference grammar `tfs/jsonmask.py`, SFT / eval `tfs/json_sft.py`; `docs/tfs_json.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
   `tts/` + `examples/tts_*.tern` — a ternary voice: text-to-speech distilled from PiVo-1.4M (its ONNX graphs as the
   teacher and vocoder, `tts/teacher.py`; front end, ternary acoustic student and synthesis in tern; Whisper WER
@@ -210,3 +226,29 @@ in `docs/LANGUAGE.md` first; the syntax is not Python's.
   tests, compiled with ternc by default; `compiler.compile_source` stays compiler.py's: ternc is checked against it). Language changes update `docs/LANGUAGE.md` (its examples are tests) and, for new
   error messages, the hint table in `tern/diagnostics.py`.
 - The machine is shared (MLX training, other agents): cap long runs, expect noisy timings.
+
+## What the experiments have shown (2026-11)
+
+Lessons that should steer new work. Numbers and details live in the linked docs; before quoting any result, check
+`docs/research_status.md`: many headlines are one seed or toy scale, and several small-scale wins reversed.
+
+- **Don't overclaim the architecture.** The integer hybrid trains as well as its float twin but trails a matched
+  transformer on TinyStories (`docs/modelbench.md`).
+- **Exactness is the project's lever.** Training is bit-identical across Metal, CPU, wasm and WebGPU (NVIDIA, Apple),
+  so run-to-run noise is zero, but seed noise isn't: judge changes over several seeds, on tokens and bits, not
+  seconds. The integer softmax gives attention weights of exactly 0 and 1 once a score gap is large enough, so
+  circuits compiled by `wire` (`docs/wire.md`) run exactly inside a model: the filesystem (`tfs/`) and the tools of
+  `docs/tfs_tools.md`, proved silent outside their calls (so far only in the reference decoder on the toy model).
+- **Converting open-weight models works by healing, not by conversion alone** (`docs/smollm_conversion.md`): distil
+  from the float teacher (KL), with random Hadamard rotations before the quantizers. Measured in a float simulation
+  only; watch contamination of the held-out text.
+- **Crowd training** (`docs/crowd_training.md`): merge in λ space; reset momentum per job (`--momentum zero`); outer
+  Nesterov didn't beat seed noise, so don't re-add it without a longer test; replay draws must be unpredictable
+  (`secrets.SystemRandom`). WebGPU needs 32-lane subgroups; `--wasm32` has no GPU path (`docs/wasm.md`).
+- **When training knowledge into the weights (sleep), keep the filesystem as the source of truth** (`docs/tfs.md`,
+  "Sleep").
+- **This Mac (M4 Pro, 24 GB): one heavy process at a time.** An MLX job beside a modelbench eval kernel-panicked it on
+  2026-11-03. Cap MLX (`mx.set_memory_limit`, `set_cache_limit`) and stop jobs below 25% free memory. Under load
+  check.py can hit its time caps: run the selected test files directly and say so. Known to flake under load (pass
+  on rerun, on `main` too): `test_data_parallel::test_compiled_matches_interpreter_and_errors`,
+  `test_crowd_llm::test_end_to_end_full`, `test_chat::test_compiled_equals_interpreter`, `test_mcp_tern::test_tern_compiled`.
