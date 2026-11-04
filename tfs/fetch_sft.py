@@ -201,7 +201,7 @@ def evaluate(step, n=200, use_tools=True, seed=12345, fail=0.1):
             truth = {}
             for t, sp in zip(ts.tools, specs):
                 if t.kind == "fetch":
-                    sp.pages = lambda url: truth[url.rsplit("/", 1)[1]]
+                    sp.pages = lambda url: truth.get(url.rsplit("/", 1)[1], [lay.FAIL])   # unasked: 404
             lg = None
 
             def feed(x):
