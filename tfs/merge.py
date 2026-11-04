@@ -140,7 +140,7 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
         G.write_etrit(out, np.concatenate([acc, np.zeros((ts.V - cur, acc.shape[1]), np.int8)]), tst, r2)
     infos = []
     ts.export(Path(out), log=infos.append)
-    names = ", ".join(f"{t.S} {t.kind}" for t in ts.blocks())
+    names = ", ".join(f"{t.S} {t.kind}" for t in ts.blocks() if t.S)       # (a tool's companion part has no tokens)
     log(f"merged {src} (V {cur}) -> {out} (V {ts.V}: base {v0} + {names} tokens); {'; '.join(infos)}")
     return cfg2
 
@@ -160,12 +160,15 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--force", action="store_true")
-    ap.add_argument("--tools", default="fs", help="comma-separated tool kinds (fs, calc, json, spell, big, sort, vm)")
+    ap.add_argument("--tools", default="fs", help="comma-separated tool kinds (fs, calc, json, spell, big, sort, vm, "
+                    "fetch, ask)")
     ap.add_argument("--calc-digits", default=None, help="ten token ids for the calculator's digits (default: its own)")
     ap.add_argument("--calc-minus", type=int, default=None)
     ap.add_argument("--fetch-allow", default=None, help="the fetch tool's allowed origins, comma-separated "
                     "(docs/tfs_fetch.md; compiled into its net; default none: every call denied)")
     ap.add_argument("--json-depth", type=int, default=None, help="the JSON mask's nesting limit (default 4)")
+    ap.add_argument("--ask-depth", type=int, default=None, help="the self-call tool's depth limit, compiled into its "
+                    "net (docs/tfs_ask.md; default 2)")
     ap.add_argument("--check", type=int, default=0, help="K random windows compared bit for bit")
     a = ap.parse_args()
     cc = {}
@@ -175,7 +178,8 @@ def main():
         cc["minus"] = a.calc_minus
     jc = {} if a.json_depth is None else {"depth": a.json_depth}
     merge(a.src, a.out, a.seed, a.force, tools=a.tools.split(","),
-          configs={"calc": cc, "json": jc, "fetch": {"allow": a.fetch_allow}})
+          configs={"calc": cc, "json": jc, "fetch": {"allow": a.fetch_allow},
+                   "ask": {} if a.ask_depth is None else {"depth": a.ask_depth}})
     if a.check:
         mx = check(a.src, a.out, a.check)
         print(f"check: {a.check} windows, logits of the old tokens equal (max |logit| {mx}, B = {N.B})")

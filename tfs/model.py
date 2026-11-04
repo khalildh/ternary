@@ -57,6 +57,8 @@ class FSDecoder:
         self.paged = []                            # (position, file) of every page-in
         self.fetch = None                          # the fetch tool's runtime (tfs/fetch_rt.py Pager), if enabled
         self.fetched = []                          # every fetch it made: {pos, url, status, tokens, sha256, ...}
+        self.ask = None                            # the self-call tool's runtime (tfs/ask_rt.py Pager), if any
+        self.asked = []                            # every call it answered: {pos, depth, prompt, answer, tokens, ...}
 
     @property
     def pos(self):
@@ -77,6 +79,8 @@ class FSDecoder:
             outs.append((code, fire))
         if self.fetch is not None:                 # an allowed fetch call: the page fetched and paged in
             self.fetch.after(self, outs)
+        if self.ask is not None:                   # a valid self-call: the model run on its prompt, the answer paged in
+            self.ask.after(self, outs)
         ts = self.m.tools
         self.outs = {t.kind: o for t, o in zip(ts.tools, outs)}
         masks = ts.masks_of([d.cols[-1] for d in self.decs]) if ts.Mk else None

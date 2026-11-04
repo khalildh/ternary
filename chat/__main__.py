@@ -43,6 +43,13 @@ def main(argv=None):
                    "for these origins, comma-separated (https://en.wikipedia.org,...); off by default: every call denied")
     p.add_argument("--fetch-cache", default=None, help="the fetch tool's page cache, a TFS1 image (default: none)")
     p.add_argument("--fetch-log", default=None, help="a JSONL log of every fetch with its page's SHA-256")
+    p.add_argument("--ask", action="store_true", help="turn the self-call tool on (a model merged with it, "
+                   "docs/tfs_ask.md): the model's calls run it on their prompt; off by default: every call is "
+                   "answered <|ask_fail|>")
+    p.add_argument("--ask-calls", type=int, default=8, help="with --ask: calls per conversation at most (all depths)")
+    p.add_argument("--ask-tokens", type=int, default=512, help="with --ask: tokens generated for calls per conversation")
+    p.add_argument("--ask-max-answer", type=int, default=128, help="with --ask: one answer's tokens at most")
+    p.add_argument("--ask-log", default=None, help="a JSONL log of every self-call with its answer's SHA-256")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--bench", default=str(RUNS / "bench.jsonl"),
@@ -76,6 +83,8 @@ def main(argv=None):
     fs = dict(fs_image=a.fs_image, fs_persist=a.fs_persist, fs_dir=a.fs_dir)
     if a.fetch_allow:
         fs["fetch"] = dict(allow=a.fetch_allow, cache=a.fetch_cache, log=a.fetch_log)
+    if a.ask:
+        fs["ask"] = dict(calls=a.ask_calls, tokens=a.ask_tokens, max_answer=a.ask_max_answer, log=a.ask_log)
     chat = Chat(open_backend(a.backend, path0, **fs), Tokenizer(a.tokenizer), name=first,
                 models={n: (lambda m=m: open_backend(a.backend, m, **fs)) for n, m in rest},
                 bench_files=[a.bench])
