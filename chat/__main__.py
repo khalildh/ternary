@@ -50,6 +50,19 @@ def main(argv=None):
     p.add_argument("--ask-tokens", type=int, default=512, help="with --ask: tokens generated for calls per conversation")
     p.add_argument("--ask-max-answer", type=int, default=128, help="with --ask: one answer's tokens at most")
     p.add_argument("--ask-log", default=None, help="a JSONL log of every self-call with its answer's SHA-256")
+    p.add_argument("--msg-spool", default=None, help="turn agent messaging on (a model merged with --tools msg, "
+                   "docs/tfs_msg.md): the spool directory shared with the other agents; off by default: the msg net is "
+                   "built with an empty allowlist, every message denied, nothing sent")
+    p.add_argument("--msg-agent", type=int, default=None, help="with --msg-spool: this agent's index")
+    p.add_argument("--msg-allow", default="", help="with --msg-spool: the agent indices it may message (compiled into "
+                   "its net), comma-separated")
+    p.add_argument("--msg-keys", default=None, help="with --msg-spool: the keyring (python -m tfs.msg_rt keys)")
+    p.add_argument("--msg-image", default=None, help="with --msg-spool: the image peers' get / list / put reach")
+    p.add_argument("--msg-names", default="mom,dad,sam,alex,kim", help="the agents' names (puts' paths)")
+    p.add_argument("--msg-log", default=None, help="a JSONL log of every message with its SHA-256")
+    p.add_argument("--msg-calls", type=int, default=8, help="with --msg-spool: messages per conversation (the tree)")
+    p.add_argument("--msg-tokens", type=int, default=512, help="with --msg-spool: tokens peers may generate per turn")
+    p.add_argument("--msg-serve", action="store_true", help="with --msg-spool: also answer peers' messages (a thread)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--bench", default=str(RUNS / "bench.jsonl"),
@@ -85,6 +98,12 @@ def main(argv=None):
         fs["fetch"] = dict(allow=a.fetch_allow, cache=a.fetch_cache, log=a.fetch_log)
     if a.ask:
         fs["ask"] = dict(calls=a.ask_calls, tokens=a.ask_tokens, max_answer=a.ask_max_answer, log=a.ask_log)
+    if a.msg_spool:
+        if a.msg_agent is None or not a.msg_keys:
+            sys.exit("--msg-spool needs --msg-agent and --msg-keys")
+        fs["msg"] = dict(me=a.msg_agent, allow=[int(x) for x in a.msg_allow.split(",") if x], spool=a.msg_spool,
+                         keys=a.msg_keys, image=a.msg_image, names=a.msg_names.split(","), log=a.msg_log,
+                         calls=a.msg_calls, tokens=a.msg_tokens, serve=a.msg_serve)
     chat = Chat(open_backend(a.backend, path0, **fs), Tokenizer(a.tokenizer), name=first,
                 models={n: (lambda m=m: open_backend(a.backend, m, **fs)) for n, m in rest},
                 bench_files=[a.bench])

@@ -47,6 +47,7 @@ from . import calc as C
 from . import circuit as CI
 from . import fetch as F
 from . import jsonmask as JM
+from . import msg as MS
 from . import net as N
 from . import ref
 from . import vm as VM
@@ -294,6 +295,10 @@ KINDS["fetch"] = F.FetchTool       # the fetch tool (docs/tfs_fetch.md): its blo
 KINDS["ask"] = AK.AskTool
 KINDS["ask_copy"] = AK.AskCopyTool
 KINDS["ask_mask"] = AK.AskMaskTool          # (its mask: only the depth's own call opener)
+# agent messaging (docs/tfs_msg.md): the call last, the quoted copy first, the mask (agents off the allowlist denied)
+KINDS["msg"] = MS.MsgTool
+KINDS["msg_copy"] = MS.MsgCopyTool
+KINDS["msg_mask"] = MS.MsgMaskTool
 
 
 def mode(t):

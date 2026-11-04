@@ -1,0 +1,294 @@
+# The agent messaging protocol compiled into exact ternary-weight layers beside the integer hybrid (docs/tfs_msg.md):
+# a token-native wire format the weights speak, so that agents (merged models, each with its own runtime) message each
+# other directly. Weights cannot do I/O, so a runtime delivers (tfs/msg_rt.py); the net decides whether a message
+# leaves at all, and forces an exact, fully quoted copy of the reply the runtime paged in.
+#
+#   in a conversation of depth k (k = the tag of its <|msg_ctx{k}|>, written by the runtime of the agent that received
+#   the message the conversation answers; 0 without one, the user's own conversation):
+#   <|msg|> TO KIND BODY <|msg_end|>  ->  <|msg_ans|> PAGE <|msg_done|>   well framed, TO allowed, k < D
+#                                     ->  <|msg_deep|>                    well framed, TO allowed, k = D (the limit)
+#                                     ->  <|msg_deny|>                    well framed, TO not on the allowlist
+#                                     ->  <|msg_err|>                     malformed (or no open message)
+#
+# TO is one agent token <|agent_j|> (the slot after the opener), KIND one of <|msg_ask|> <|msg_put|> <|msg_get|>
+# <|msg_list|> (the slot after TO); the fields are found by exact lookups at c + 1 and c + 2 (c: the opener). BODY:
+#   ask   1..QMAX tokens, no <|msg_text|>             (a question; the peer's model answers it)
+#   get   1..PMAX tokens, no <|msg_text|>             (a path in the peer's shared image)
+#   list  empty
+#   put   PATH <|msg_text|> TEXT: PATH 1..PMAX tokens, TEXT 0..QMAX (a file the peer's runtime stores, if it accepts)
+#
+# PAGE is the runtime's: <|msg_ack|> CONTENT (delivered; CONTENT the reply: the peer's answer, a file's text, a list,
+# nothing for a put), or <|msg_fail|> (not delivered: no reply in time, a bad signature, the peer refused, the budget),
+# with <|msg_cut|> last if the reply was cut. The copy is **fully quoted**: every token of any tool's block (ids >= V0:
+# the filesystem's, the calculator's, this tool's own) and the base vocabulary's chat-template tokens in the page are
+# forced as <|msg_q|>, except the header tokens the runtime writes (ack, fail, cut, none, sep). So nothing in an
+# incoming page is a call, an ack or a write to any tool of the receiver: a peer's reply that holds
+# `<|fs_write|> ... <|fs_end|> <|fs_new_0|>` reaches the context as `<|msg_q|> ... <|msg_q|> <|msg_q|> <|msg_q|>`.
+#
+# Three parts, exported separately (the arbiter ranks them differently, as for the self-call tool):
+#   PART = call   at <|msg_end|>: ans / deep / deny / err; last in priority (a message quoted by the filesystem is not
+#                 sent);
+#   PART = copy   inside the page: the quoted copy, then done; first in priority (nothing inside a page runs);
+#   PART = mask   a masking part: an agent token not on the allowlist is denied everywhere, an allowed one everywhere
+#                 but in the TO slot, so with the mask the model cannot address anyone else.
+#
+#     uv run python -m tern examples/wire/msg_net.tern LO V P D ALLOW PART [OUT_DIR]
+#
+# LO: the first id of the block (S = P + D + 19 tokens), V: the merged vocabulary, P: agent ids (1..32), D: the depth
+# limit (1..8), ALLOW: the allowed agent indices, comma-separated ("-": none), PART: call, copy or mask.
+import wire
+import toolnet
+from wire import w_lin, w_reglu
+from toolnet import tok_feat, pos_feat, latest, abs_head, kr, eqb, geb, leb, andb, onehot
+
+let QMAX = 128         # an ask's body, a put's text: tokens at most
+let PMAX = 8           # a path: tokens at most (the filesystem's)
+let VB = 16384         # the page's first virtual position (real positions are below)
+
+# the block, from LO
+fn n_tokens(P: int, D: int) -> int { return P + D + 19 }
+fn t_end() -> int { return 1 }
+fn t_agent(j: int) -> int { return 2 + j }
+fn t_ans(P: int) -> int { return P + 7 }
+fn t_done(P: int) -> int { return P + 8 }
+fn t_err(P: int) -> int { return P + 9 }
+fn t_deny(P: int) -> int { return P + 10 }
+fn t_deep(P: int) -> int { return P + 11 }
+fn t_q(P: int) -> int { return P + 12 }
+
+let FLAGS = ["MARK", "OPEN", "END", "AGENT", "AIDX", "KIND", "KIDX", "TEXT", "CTX", "CTAG", "ISAD", "ISANS", "QUOTE",
+    "TERM"]
+
+# base-32 digits of 0 <= x < 32768 and the sum of their squares (terms); ask_net.tern's
+fn digits(c: wire.Circuit, x: int) -> (int, int, int, list[(int, int)]) {
+    let au: list[(int, int)] = []
+    let rs: list[(int, int)] = [(x, 1)]
+    for m in 1..32 {
+        push(au, (kr(c, 1, [(x, 1)], 1 - 1024 * m), 1))
+        push(au, (kr(c, 1, [(x, 1)], -1024 * m), -1))
+        push(rs, (kr(c, 1024, [(x, 1)], 1 - 1024 * m), -1))
+        push(rs, (kr(c, 1024, [(x, 1)], -1024 * m), 1))
+    }
+    let a = w_lin(c, au, 0)
+    let r = w_lin(c, rs, 0)
+    let bu: list[(int, int)] = []
+    let cs: list[(int, int)] = [(r, 1)]
+    for m in 1..32 {
+        push(bu, (kr(c, 1, [(r, 1)], 1 - 32 * m), 1))
+        push(bu, (kr(c, 1, [(r, 1)], -32 * m), -1))
+        push(cs, (kr(c, 32, [(r, 1)], 1 - 32 * m), -1))
+        push(cs, (kr(c, 32, [(r, 1)], -32 * m), 1))
+    }
+    let b = w_lin(c, bu, 0)
+    let cc = w_lin(c, cs, 0)
+    let sq: list[(int, int)] = []
+    for d in [a, b, cc] { push(sq, (w_reglu(c, [(d, 1)], 0, [(d, 1)], 0), 1)) }
+    return (a, b, cc, sq)
+}
+
+fn parse_allow(s: str) -> list[int] {
+    let out: list[int] = []
+    if s == "-" | s == "" { return out }
+    for x in split(s, ",") { push(out, unwrap(try_parse_int(x))) }
+    return out
+}
+
+type Out = { bt: toolnet.Built, deny: list[int], active: int }
+
+fn build(lo: int, V: int, P: int, D: int, allow: list[int], part: str) -> Out {
+    assert(1 <= P & P <= 32, "msg_net: P is 1..32")
+    assert(1 <= D & D <= 8, "msg_net: D is 1..8")
+    assert(part == "call" | part == "copy" | part == "mask", "msg_net: PART is call, copy or mask")
+    for j in allow { assert(0 <= j & j < P, "msg_net: an allowed agent index outside 0..P-1") }
+    let nb = toolnet.bitlen_of(V - 1)
+    let g = toolnet.new_graph(nb, FLAGS, [-1, 1, 2])
+    let c = g.c
+    let pos = pos_feat(g, "pos")
+
+    # level 1: the conversation's depth k; the latest ans / done (copy mode: it is an ans)
+    let k = latest(g, "ctx", tok_feat(g, "CTX"), [tok_feat(g, "CTAG")])[0]
+    let ohk = onehot(c, k, D + 1)
+    let ad = latest(g, "ans_done", tok_feat(g, "ISAD"), [tok_feat(g, "ISANS"), pos])
+    let copy = ad[0]
+    let a_pos = ad[1]
+
+    let ot: list[list[(int, int)]] = []
+    for b in 0..nb { push(ot, []) }
+    let cases: list[(str, int)] = []
+    let deny: list[int] = []
+    let active = w_lin(c, [], 0)
+    if part == "mask" {
+        # classes: 0 every other token (never denied), 1 the allowed agents (denied but in the TO slot, the position
+        # after an opener), 2 the agents not on the allowlist (always denied). Active everywhere (a forcing tool's
+        # fire turns it off: tfs/tools.py)
+        active = w_lin(c, [], 1)
+        push(deny, w_lin(c, [], 0))
+        push(deny, w_lin(c, [(tok_feat(g, "OPEN"), -1)], 1))
+        push(deny, w_lin(c, [], 1))
+        toolnet.name(g, "active", active)
+    } else if part == "call" {
+        let cur_end = tok_feat(g, "END")
+        let lm = latest(g, "last_mark", tok_feat(g, "MARK"), [tok_feat(g, "OPEN"), pos])
+        let (a1, b1, c1, s1) = toolnet.off_digits(g, 1)
+        let (a2, b2, c2, s2) = toolnet.off_digits(g, 2)
+        let op = latest(g, "last_open", tok_feat(g, "OPEN"), [a1, b1, c1, s1, a2, b2, c2, s2])
+        let tx = latest(g, "last_text", tok_feat(g, "TEXT"), [pos])
+        # level 2: the marker before this position (the message is open: it is the opener, at c); TO and KIND
+        let (pa, pb, pc, pss) = toolnet.off_digits(g, -1)
+        let pr = abs_head(g, "prev_mark", pa, pb, pc, [(pss, 1)], lm)
+        let p_open = pr[0]
+        let c_pos = pr[1]
+        let to = abs_head(g, "to", op[0], op[1], op[2], [(op[3], 1)], [tok_feat(g, "AGENT"), tok_feat(g, "AIDX")])
+        let kd = abs_head(g, "kind", op[4], op[5], op[6], [(op[7], 1)], [tok_feat(g, "KIND"), tok_feat(g, "KIDX")])
+        let s_pos = tx[0]
+        # level 3: the framing
+        let L = w_lin(c, [(pos, 1), (c_pos, -1)], -3)                     # BODY's length
+        let has_text = geb(c, w_lin(c, [(s_pos, 1), (c_pos, -1)], 0), 1)  # a <|msg_text|> after the opener
+        let kk = onehot(c, kd[1], 5)                                      # 1 ask, 2 put, 3 get, 4 list
+        let pl = w_lin(c, [(s_pos, 1), (c_pos, -1)], -3)                  # put: PATH's length
+        let tl = w_lin(c, [(pos, 1), (s_pos, -1)], -1)                    # put: TEXT's length
+        let ask_ok = andb(c, [kk[1], geb(c, L, 1), leb(c, L, QMAX)], [has_text])
+        let get_ok = andb(c, [kk[3], geb(c, L, 1), leb(c, L, PMAX)], [has_text])
+        let list_ok = andb(c, [kk[4], geb(c, L, 0), leb(c, L, 0)], [has_text])
+        let put_ok = andb(c, [kk[2], has_text, geb(c, pl, 1), leb(c, pl, PMAX), geb(c, tl, 0), leb(c, tl, QMAX)], [])
+        let frame = w_lin(c, [(ask_ok, 1), (get_ok, 1), (list_ok, 1), (put_ok, 1)], 0)
+        let valid = andb(c, [cur_end, p_open, to[0], kd[0], frame], [copy])
+        # the allowlist, in the weights: the TO index against constants
+        let al: list[(int, int)] = []
+        for j in allow { push(al, (eqb(c, to[1], j + 1), 1)) }
+        let allowed = w_lin(c, al, 0)
+        let c_err = andb(c, [cur_end], [valid, copy])
+        let c_deny = andb(c, [valid], [allowed])
+        let c_deep = andb(c, [valid, allowed, ohk[D]], [])
+        let c_ans = andb(c, [valid, allowed], [ohk[D]])
+        toolnet.emit(ot, c_err, lo + t_err(P))
+        toolnet.emit(ot, c_deny, lo + t_deny(P))
+        toolnet.emit(ot, c_deep, lo + t_deep(P))
+        toolnet.emit(ot, c_ans, lo + t_ans(P))
+        for cs in [("c_err", c_err), ("c_deny", c_deny), ("c_deep", c_deep), ("c_ans", c_ans)] { push(cases, cs) }
+        for s in [("p_open", p_open), ("c_pos", c_pos), ("to_agent", to[0]), ("to_idx", to[1]), ("kind", kd[1]),
+            ("L", L), ("has_text", has_text), ("frame", frame), ("valid", valid), ("allowed", allowed)] {
+            toolnet.name(g, s.0, s.1)
+        }
+    } else {
+        let x = w_lin(c, [(pos, 1), (a_pos, -1)], VB)                  # the page's position to copy
+        let (sa, sb, sc, ssq) = digits(c, x)
+        let cp: list[int] = []
+        for b in 0..nb { push(cp, tok_feat(g, format("code{}", b))) }
+        push(cp, tok_feat(g, "TERM"))
+        push(cp, tok_feat(g, "QUOTE"))
+        let cpy = abs_head(g, "copy", sa, sb, sc, ssq, cp)
+        let src_term = cpy[nb]
+        let src_quote = cpy[nb + 1]
+        let c_copy = andb(c, [copy], [src_term, src_quote])
+        let c_quote = andb(c, [copy, src_quote], [src_term])
+        let c_done = andb(c, [copy, src_term], [])
+        for b in 0..nb { push(ot[b], (w_reglu(c, [(cpy[b], 1)], 0, [(c_copy, 1)], 0), 1)) }
+        toolnet.emit(ot, c_quote, lo + t_q(P))
+        toolnet.emit(ot, c_done, lo + t_done(P))
+        for cs in [("c_copy", c_copy), ("c_quote", c_quote), ("c_done", c_done)] { push(cases, cs) }
+        toolnet.name(g, "src", x)
+        toolnet.name(g, "src_term", src_term)
+        toolnet.name(g, "src_quote", src_quote)
+    }
+    let fts: list[(int, int)] = []
+    for cs in cases {
+        toolnet.name(g, cs.0, cs.1)
+        push(fts, (cs.1, 1))
+    }
+    let fire = w_lin(c, fts, 0)
+    toolnet.name(g, "fire", fire)
+    let out: list[int] = []
+    for b in 0..nb { push(out, w_lin(c, ot[b], 0)) }
+    let notfire = kr(c, nb, [(fire, -1)], 1)                         # nb * (1 - fire)
+    for s in [("k", k), ("copy", copy), ("a_pos", a_pos)] { toolnet.name(g, s.0, s.1) }
+    return Out { bt: toolnet.built(g, "msg_" + part, nb, lo, n_tokens(P, D), out, fire, notfire), deny: deny,
+        active: active }
+}
+
+# ---- why the net is silent (proved when this file loads) -------------------------------------------------------
+# Every case bit is andb(pos, neg) = relu(sum pos - sum neg - n + 1) over 0/1 bits: the call part's have cur_end (the
+# token is <|msg_end|>) among pos (valid is an AND that includes it: c_deny, c_deep and c_ans have valid among
+# theirs), the copy part's have copy (the latest ans / done is an ans). A head's output is a convex combination of its
+# keys' values, so the 0/1 flags it reads are 0/1 even where a read is not exact, and the one-hot bits are [x == v] of
+# eq_bit. With cur_end = 0 (call) or copy = 0 (copy), sum pos <= n - 1 and sum neg >= 0, so every case bit is 0
+# (`and_off`); the copied code bits are x relu(c_copy) = 0 (`gated`). The output code and fire are sums of those:
+# exactly 0; notfire = nb (`not_fired`). At most one case bit is 1 (`one_call`, `one_copy`), so the code is one
+# token's.
+fn relu(x) {
+    if x > 0 { return x }
+    return 0
+}
+fn eq_ref(d, v) {
+    if d == v { return 1 }
+    return 0
+}
+fn le1(x) {
+    if x <= 1 { return 1 }
+    return 0
+}
+theorem and_off(s, z, n) {
+    requires 1 <= n & n <= 100
+    requires 0 <= s & s <= n - 1
+    requires 0 <= z & z <= 100
+    ensures relu(s - z - n + 1) == 0
+}
+theorem eq_bit(d, v) {
+    requires -1000000 <= d & d <= 1000000
+    requires -1000000 <= v & v <= 1000000
+    ensures relu(d - v + 1) - relu(d - v) + relu(v - d + 1) - relu(v - d) - 1 == eq_ref(d, v)
+}
+theorem gated(x, g) {
+    requires -1000000 <= x & x <= 1000000
+    requires g == 0
+    ensures x * relu(g) == 0
+}
+theorem not_fired(nb) {
+    requires 1 <= nb & nb <= 64
+    ensures nb * relu(0 - 0 + 1) == nb
+}
+# the call part: err = AND(end; not valid, not copy), deny = AND(valid; not allowed), deep = AND(valid, allowed, oh),
+# ans = AND(valid, allowed; not oh), with valid <= end and every input 0/1: at most one of them is 1
+theorem one_call(e, v, cp, al, o) {
+    requires 0 <= e & e <= 1
+    requires 0 <= v & v <= e
+    requires 0 <= cp & cp <= 1
+    requires 0 <= al & al <= 1
+    requires 0 <= o & o <= 1
+    ensures le1(relu(e - v - cp) + relu(v - al) + relu(v + al + o - 2) + relu(v + al - o - 1)) == 1
+}
+# the copy part: copy = AND(cp; not term, not quote), quote = AND(cp, quote; not term), done = AND(cp, term)
+theorem one_copy(cp, tm, qt) {
+    requires 0 <= cp & cp <= 1
+    requires 0 <= tm & tm <= 1
+    requires 0 <= qt & qt <= 1
+    ensures le1(relu(cp - tm - qt) + relu(cp + qt - tm - 1) + relu(cp + tm - 1)) == 1
+}
+
+let argv = args()
+let lo0 = 512
+let pp = 8
+let dd = 2
+let vv = 512 + n_tokens(8, 2)
+let allow0: list[int] = [1]
+let part = "call"
+if len(argv) > 5 {
+    lo0 = unwrap(try_parse_int(argv[0]))
+    vv = unwrap(try_parse_int(argv[1]))
+    pp = unwrap(try_parse_int(argv[2]))
+    dd = unwrap(try_parse_int(argv[3]))
+    allow0 = parse_allow(argv[4])
+    part = argv[5]
+}
+let b = build(lo0, vv, pp, dd, allow0, part)
+print(toolnet.summary(b.bt), format("(agents {}, depth limit {}, allowed {})", pp, dd, allow0))
+if len(argv) > 6 {
+    toolnet.export(b.bt, argv[6])
+    if part == "mask" {
+        let mw: list[int] = []
+        for w in b.deny { push(mw, w) }
+        push(mw, b.active)
+        save_ints(argv[6] + "/mask_w.npy", mw)
+    }
+    print("exported to", argv[6])
+}
