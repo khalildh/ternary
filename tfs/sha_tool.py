@@ -88,6 +88,8 @@ def features(lay):
         for t in lay.markers:
             F[t, col["MARK"]] = 1
         F[lay.CALL, col["CALL"]] = F[lay.GO, col["GO"]] = 1
+        if "ANS" in col:                                # (nets exported before the guard have no ANS feature)
+            F[lay.ANS, col["ANS"]] = 1
         for v in range(256):
             t = lay.lo + v
             F[t, col["NONBYTE"]] = 0
@@ -128,9 +130,9 @@ def step(lay, toks, idx=None):
         return lay.ERR if o == 0 else None
     nb = 1 + (n + 8) // 64
     E = BLK * nb
-    # the guard: every token since the go is one the tool forced (the latest non-byte is the go, or the <|sha_ans|>
+    # the guard: every token since the go is one the tool forced (the latest non-byte is the go, or a <|sha_ans|>
     # at e + 1 + E): a call another tool quotes is followed by that tool's non-byte tokens, and the tool stays silent
-    if lnb_p != e and lnb_p != e + 1 + E:
+    if lnb_p != e and not (lnb_p == e + 1 + E and toks[lnb_p] == lay.ANS):
         return None
     at = lambda x: lay.byte(toks[min(max(x, 0), p)])
     word = lambda x: _word([at(x + y) for y in range(4)])
