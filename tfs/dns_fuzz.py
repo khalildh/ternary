@@ -939,6 +939,8 @@ def live(net_dir, sessions=10, seed=0, n_calls=3, log=print):
                 put(lay.call(url))
                 while nxt is not None:
                     emit(nxt)
+                if lay.fetch2_lo is not None and rng.random() < 0.5:     # redirects: their hosts resolved too
+                    redirects(lay, net.allow, rng, put, emit, lambda: nxt)
             # the reads the forced tokens depend on (abs heads aimed past the position are unused there)
             tot["inexact"] += sum(1 for p, h in dec.inexact if p in forced_at and h in USED)
             ok_u = srv.got[-len(sent):] == sent if sent else True

@@ -1,6 +1,8 @@
 """Fetch v2's network op against the real internet (docs/tfs_io_ops.md "Real network").
 
     uv run python scripts/research_tfs_io/measure_live.py [--out build/tfs_io_live] [--only N,...] [--negative]
+    uv run python scripts/research_tfs_io/measure_live.py --dns --out build/tfs_dns_live [--resolver HOST[:PORT]]
+        [--dns-step RUN/step_N]       DNS in the net (docs/tfs_dns.md) against a real resolver: UDP, TCP, a redirect
 
 measure.py's `fetch2_level` drives the fetch v2 net (examples/wire/fetch2_net.tern) against a local server through the
 tests' loopback mapping. This does the same with no mapping, against real sites (the approved list below), for each
@@ -579,6 +581,158 @@ def negative(net, pnet, wire):
     return out
 
 
+# ---- DNS in the net against a real resolver (docs/tfs_dns.md "Real DNS") -------------------------------------------
+
+DNS_ALLOW = ["https://example.com", "https://www.iana.org", "https://en.wikipedia.org", "https://github.com",
+             "https://news.ycombinator.com", "https://www.gnu.org", "https://httpbin.org"]
+REDIRECT_URL = "https://httpbin.org/redirect-to?url=https://example.com"     # a 302 to another allowed host
+
+
+def dns_drive(net, url, udp, tcp, force_tc=False):
+    """The DNS net's decoder on one call, every forced token followed; at <|d_send|> the query is exchanged with the
+    real resolver (UDP; TCP after <|d_t4|> / <|d_t6|>). force_tc: the UDP answer is replaced by a truncated one (TC,
+    no records), so the net's TCP retry reaches the real resolver over TCP. (tokens, exchanges [(query, bytes, term,
+    tcp, record)], s/step)."""
+    from tfs import dns as D
+    from tfs import dns_fuzz as DZ
+    lay = net.lay
+    dec = net.decoder()
+    q, toks, ex = [0, 7, *lay.call(url)], [], []
+    t0 = time.perf_counter()
+    while q and len(toks) < MAXTOK:
+        t = q.pop(0)
+        code, fire, _ = dec.step(t)
+        toks.append(t)
+        if fire == 1:
+            f = net.decode_code(code)
+            if f == lay.SEND:
+                qq = D.query_of(lay, toks)
+                is_tcp = D.is_tcp(lay, toks[qq[2]])
+                if force_tc and not is_tcp:
+                    body, term, rec = list(DZ.answer(qq[1], [], flags=(0x83, 0x80))), D.EOF, {"forced_tc": True}
+                else:
+                    body, term, rec = (tcp if is_tcp else udp).exchange(qq[1])
+                ex.append((qq[1], bytes(body), term, is_tcp, rec))
+                net.page(dec, list(body)[:D.PMAXT if is_tcp else D.PMAX] + [term])
+            q.insert(0, f)
+    return toks, ex, (time.perf_counter() - t0) / len(toks)
+
+
+def dns_spec(lay, allow, url, ex):
+    """The spec (tfs/dns.py) on the same bytes: what it forces after each token of the net's transcript."""
+    from tfs import dns as D
+    it = {(bytes(qb), tcp): (list(b), term) for qb, b, term, tcp, _ in ex}
+    sp = D.Spec(lay, allow, lambda qb: it[(bytes(qb), False)], lambda qb: it[(bytes(qb), True)])
+    return sp
+
+
+def dns_checks(out, wire, resolver, step=None):
+    """For every host of DNS_ALLOW: the call resolved by the net against `resolver` (UDP, then TCP if truncated),
+    and again with the UDP answer replaced by a truncated one (the TCP path, live); the decoder's tokens against the
+    spec on the same bytes; each answer's outcome against ref_resolve, dnspython and getaddrinfo's addresses; the
+    queries' bytes = the net's. With `step` (a model merged with --tools dns, e.g. the fetch v3 toy): REDIRECT_URL
+    through the merged decoder, DnsUdp / DnsTcp and DnsPipe on the real internet: the redirect's host resolved in the
+    net (a second query) and its request connected to the address the net forced for it. Then the training guard."""
+    from tfs import dns as D
+    from tfs import dns_fuzz as DZ
+    from tfs import dns_rt as DR
+    res = {"resolver": list(resolver), "hosts": {}}
+    nd = out / "dns_net"
+    lay = D.Layout(592, 395, 449)
+    V = 592 + D.S
+    if not (nd / "meta.npy").exists():
+        D.export(nd, lay, V, DNS_ALLOW)
+    net = D.DnsNet(nd, lay, V)
+    udp = DR.DnsUdp(resolver, allow=DNS_ALLOW, log=out / "dns.jsonl")
+    tcp = DR.DnsTcp.like(udp)
+    for o in DNS_ALLOW:
+        host = D.host_of(o)
+        r = {}
+        for mode in ("udp", "tcp"):
+            wire.phase = f"dns {mode} {host}"
+            toks, ex, sps = dns_drive(net, o + "/", udp, tcp, force_tc=(mode == "tcp"))
+            sp = dns_spec(lay, DNS_ALLOW, o + "/", ex)
+            want = [sp.feed(t) for t in toks]
+            forced = [t for t, w in zip(toks[1:], want) if w is not None]
+            same = all(w is None or w == t for w, t in zip(want, toks[1:]))
+            outs = []
+            for qb, b, term, is_tcp, rec in ex:
+                if rec.get("forced_tc"):
+                    outs.append({"transport": "udp", "forced_tc": True})
+                    continue
+                ref = D.ref_resolve(b, qb, qb[-3]) if term == D.EOF else ("bad", "cut")
+                dpy = DZ.dnspython_resolve(b, qb, qb[-3]) if term == D.EOF else None
+                outs.append({"transport": "tcp" if is_tcp else "udp", "status": rec.get("status"), "bytes": len(b),
+                             "ref": [x.hex() if isinstance(x, bytes) else x for x in ref],
+                             "dnspython": None if dpy is None else [x.hex() if isinstance(x, bytes) else x for x in dpy]})
+            a = D.address_of(lay, toks)
+            ends = [lay.name(t) for t in toks if t in (lay.NX, lay.PRIV, lay.BAD, lay.NONE, lay.TC)]
+            try:
+                gai = sorted({i[4][0] for i in socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)})
+            except OSError as e:
+                gai = [f"error: {e}"]
+            chosen = None if a is None else str(ipaddress.ip_address(a[1]))
+            r[mode] = {"net_eq_spec": same, "forced": len(forced), "positions": len(toks), "ms_per_step": 1000 * sps,
+                       "chosen": chosen, "reasons": ends, "exchanges": outs, "getaddrinfo": gai,
+                       "chosen_in_getaddrinfo": chosen in gai if chosen else None,
+                       "queries": [D.qname_host(qb) for qb, *_ in ex], "dns_connects": len(wire.of("connect"))}
+        res["hosts"][host] = r
+        print(json.dumps({host: {m: {k: r[m][k] for k in ("net_eq_spec", "chosen", "reasons",
+                                                              "chosen_in_getaddrinfo")} for m in r}}), flush=True)
+    if step is not None:
+        res["redirect"] = dns_redirect(out, wire, resolver, step)
+    wire.phase = "dns guard"
+    g = {}
+    for cap in (udp, tcp):
+        with IO.training():
+            try:
+                cap.exchange(D.query("example.com", 1, 5))
+                g[type(cap).__name__] = "ran (BAD)"
+            except IO.IOGuardError as e:
+                g[type(cap).__name__] = f"IOGuardError: {e}"
+    g["connects"] = len(wire.of("connect"))
+    res["training_guard"] = g
+    return res
+
+
+def dns_redirect(out, wire, resolver, step):
+    """REDIRECT_URL through a merged model (fetch v3 / v2 and dns): every forced token followed, the real resolver and
+    the real sites; which hosts were resolved, which addresses the requests went to."""
+    import numpy as np
+    from tfs import dns as D
+    from tfs import dns_rt as DR
+    from tfs.model import ToolModel
+    wire.phase = "dns redirect"
+    m = ToolModel(Path(step))
+    allow = DNS_ALLOW
+    udp = DR.DnsUdp(resolver, allow=allow, log=out / "dns_redirect.jsonl")
+    pipe = DR.DnsPipe(allow, log=out / "fetch_redirect.jsonl", timeout=TIMEOUT)
+    pager = DR.enable(m, allow, udp, pipe, net_dir=out / "dns_redirect_nets")
+    d = m.decoder(tmax=6000)
+    d.fetch = pager
+    dlay = m.tools.get("dns").lay
+    f = dlay.f
+    lg = d.feed([0, 9, *dlay.call(REDIRECT_URL)])
+    for _ in range(5000):
+        t = int(np.argmax(lg))
+        lg = d.step(t)
+        if t in (f.DONE, f.FAIL, f.CUT, f.ERR, f.DENY):
+            break
+    toks = d.decs[0].tokens
+    blocks = [i for i, t in enumerate(toks) if t in (dlay.IP4, dlay.IP6)]
+    chosen = []
+    for i in blocks:
+        a = D.address_of(dlay, toks[:i + 18])
+        qq = D.query_of_before(dlay, toks, i)
+        chosen.append({"host": D.qname_host(qq[1]), "address": str(ipaddress.ip_address(a[1]))})
+    return {"chosen": chosen, "requests": [{k: r.get(k) for k in ("target", "address", "status", "term", "bytes")}
+                                           for r in pipe.records],
+            "dns": [{k: r.get(k) for k in ("transport", "host", "status", "answer_bytes")} for r in udp.records],
+            "ending": f.name(toks[-1]) if toks[-1] in (f.DONE, f.FAIL, f.CUT, f.ERR, f.DENY) else toks[-1],
+            "connects": [e["addr"] for e in wire.of("connect")],
+            "tls": [{k: e.get(k) for k in ("server_hostname", "subject", "error")} for e in wire.of("tls")]}
+
+
 def env_report():
     keys = [k for k in os.environ if k.lower() in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")]
     return {"proxy_env": {k: os.environ[k] for k in keys}, "urllib_getproxies": urllib.request.getproxies(),
@@ -592,11 +746,26 @@ def main():
     ap.add_argument("--only", default="", help="indices into URLS, comma-separated (default: all; none: no site)")
     ap.add_argument("--negative", action="store_true", help="the negative checks (no outbound request)")
     ap.add_argument("--wire", action="store_true", help="only (b) and (c) again for --only: the request on the wire")
+    ap.add_argument("--dns", action="store_true", help="only DNS in the net against --resolver (docs/tfs_dns.md)")
+    ap.add_argument("--resolver", default="system", help="HOST[:PORT] or 'system' (/etc/resolv.conf's first)")
+    ap.add_argument("--dns-step", default=None, help="a step merged with --tools dns: the cross-host redirect too")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     env = env_report()
     assert not env["proxy_env"] and not env["urllib_getproxies"], f"a proxy is configured: {env}"
+    if a.dns:
+        from tfs import dns_rt as DR
+        res = DR.system_resolver() if a.resolver == "system" else \
+            (a.resolver.rsplit(":", 1)[0], int(a.resolver.rsplit(":", 1)[1])) if a.resolver.count(":") == 1 else \
+            (a.resolver, 53)
+        wire = Wire(out / "requests.jsonl")
+        wire.install()
+        r = dns_checks(out, wire, res, a.dns_step)
+        r["env"] = env
+        (out / "dns.json").write_text(json.dumps(r, indent=1, default=str) + "\n")
+        print(f"outbound requests (ledger): {wire.used()}", flush=True)
+        return
     lay = layout()
     nd, pd = out / "net", out / "net_private"
     if not (nd / "meta.npy").exists():

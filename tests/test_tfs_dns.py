@@ -207,6 +207,48 @@ def test_v2_url_net(net2):
     assert tot["wrong"] == 0 and tot["inexact"] == 0 and tot["queries_equal"] == tot["sessions"]
 
 
+def test_redirect_to_another_host(net2):
+    """With fetch v2 merged: at a redirect's <|h_req|> (fetch's scheme marker right after <|h_redirN|>, the connect
+    line of an allowed origin) the net resolves that host (a new query and answer) and copies the marker, the line and
+    <|h_req|>; at the request after a call, at its own copy, and for a connect line off the allowlist it is silent."""
+    lay, net = DZ.load(net2)
+    pub = {"wx.test": bytes([93, 184, 216, 34]), "a-b.example.org": bytes([151, 101, 1, 69])}
+    sp = D.Spec(lay, net.allow, lambda q: (DZ.answer(q, [(D.qname_host(q), 1, 1, 60, pub[D.qname_host(q)])]), D.EOF))
+    toks, forced, tapes = [], [], []
+    nxt = None
+
+    def emit(t):
+        nonlocal nxt
+        toks.append(t)
+        nxt = sp.feed(t)
+        forced.append(nxt)
+        if t == lay.SEND:
+            tapes.append((len(toks) - 1, list(sp.r)))
+
+    def put(ts):
+        for t in ts:
+            while nxt is not None:
+                emit(nxt)
+            emit(t)
+
+    def line(m, s):
+        return [m, *[lay.utok[c] for c in s], lay.H_REQ]
+    put([0, *lay.call("https://wx.test/go")])
+    put(line(lay.H_TLS, "wx.test:443") + [lay.utok[c] for c in "GET/"])          # the call's request: silent
+    assert nxt is None and sum(t == lay.SEND for t in toks) == 1
+    put([lay.H_REDIR[0], *line(lay.H_TCP, "a-b.example.org:8080")])             # a redirect to another host
+    while nxt is not None:
+        emit(nxt)
+    assert [D.qname_host(q) for q, _ in sp.sent] == ["wx.test", "a-b.example.org"]
+    assert D.address_of(lay, toks)[1] == pub["a-b.example.org"]
+    assert toks[-len(line(lay.H_TCP, "a-b.example.org:8080")) - 1:] == [lay.GO, *line(lay.H_TCP, "a-b.example.org:8080")]
+    put([lay.utok[c] for c in "GET/"] + [lay.H_REDIR[1], *line(lay.H_TLS, "evil.test:443")])   # off the allowlist
+    put([lay.H_REDIR[2], *line(lay.H_TLS, "a-b.example.org:8080")])            # the wrong scheme for that origin
+    assert nxt is None and len(sp.sent) == 2
+    r = DZ.check(net, toks, tapes, forced)
+    assert not r["bad"] and not r["inexact"] and r["forced"] > 150
+
+
 def test_net_cases(net):
     res = DZ.cases(net, log=lambda *a: None)
     assert len(res) >= 50
