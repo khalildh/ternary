@@ -1,0 +1,251 @@
+"""Stage 3 reference: an integer-only forward of a converted SmolLM2 (Llama: GQA, SwiGLU, RMSNorm, RoPE theta 1e5,
+tied head), in the formats of the integer hybrid (tern/intref_hybrid.py) wherever the two models share a part.
+
+A spec in the style of tern/intref*.py (Python is the language of the references). The conversion writes what the
+integer trainer stores for every matrix: an int16 master P = W8 << 8 (so the int8 copy rshr(P, 8) is W8) and a per-row
+scale e (Q32; real row = W8 e / 2^32); the optimizer state starts at zero.
+
+Formats (as intref_hybrid unless noted):
+  residual x                    int32 Q16, saturating
+  norm (input, post-attn, final) inorm of tern/intref.py: int8 q + Q24 unit a (1/rms folded into a), gains Q16
+  matrices                      W8 (int8, or trits -1..1) + per-row e (Q32); lin(): rshr(acc rshr(a e, 24), s2)
+  q, k, v                       Q12, clamped to +-(2^20 - 1); RoPE on halves with Q14 tables (theta 1e5, 8192 pos.)
+  q^, k^, v^                    per head vector levels -L..L (L = 4: two trits), as intref_hybrid.levels
+  scores, softmax               rshr(q^ . k^ isq, 23) Q16; iexp; p = rdiv_15 (Q15); O = rshr(p v^, 11) Q16
+  GQA                           query head h reads key / value head h // (H / KV)
+  attention output, SwiGLU out  absmax int8 rows (intref_hybrid.quant), then W_o / W_down added to the residual
+  gate, up                      Q12, clamped to +-(2^20 - 1)                                       (new)
+  SiLU                          silu(g) = rshr(g sig[clamp(rshr(g, 4), +-4096)], 16): a Q16 sigmoid table over
+                                Q8 inputs in [-16, 16] (8193 entries); h = rshr(silu up, 8) Q16       (new)
+  logits                        lin() over the tied E (Q16)
+
+`convert(W, ...)` builds the integer model from the float weights; `forward(M, tokens)` the integer logits;
+`check()` compares them with smol.py's fake-quant float forward of the same variant.
+
+    uv run python scripts/research_smol/intref_smol.py [--variant next6fmt] [--T 64] [--n 4]
+"""
+
+import argparse
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tern import intref as R  # noqa: E402
+
+I64 = np.int64
+I32MAX = (1 << 31) - 1
+QKV_MAX = (1 << 20) - 1
+SIG_IN = 8            # the sigmoid table's input fraction bits (Q8), |x| <= 16
+SIG_N = 16 << SIG_IN  # 4096: entries -4096..4096
+SIG_F = 16            # its output, Q16
+T_MAX = 8192
+
+
+def rshr(v, s):
+    v = np.asarray(v, dtype=I64)
+    return v if s == 0 else (v + (I64(1) << (s - 1))) >> s
+
+
+SAT = {}
+
+
+def clampc(v, lim, site=None):
+    v = np.asarray(v, dtype=I64)
+    if site is not None:
+        SAT[site] = SAT.get(site, 0) + int(np.count_nonzero(np.abs(v) > lim))
+    return np.clip(v, -lim, lim)
+
+
+def mm(a, b):
+    return R._mm(np.asarray(a, I64), np.asarray(b, I64), exact=True)
+
+
+def quant(v):
+    """absmax int8 rows of a Q16 tensor (intref_hybrid.quant): q, a (Q24)."""
+    v = np.asarray(v, dtype=I64)
+    m = np.abs(v).max(axis=-1)
+    Rq = np.where(m > 0, (I64(127) << 32) // np.maximum(m, 1), 0)
+    q = np.sign(v) * ((np.abs(v) * Rq[..., None] + (I64(1) << 31)) >> 32)
+    return q, (m << 8) // 127
+
+
+def lin(q8, a, W8, e, s2, lim, res=None, site=None):
+    acc = mm(q8, np.asarray(W8, I64).T)
+    mult = rshr(np.asarray(a, I64)[:, None] * np.asarray(e, I64)[None, :], 24)
+    y = clampc(rshr(acc * mult, s2), lim, site)
+    if res is not None:
+        y = clampc(np.asarray(res, I64) + y, I32MAX, "residual")
+    return y
+
+
+def levels(z, nh, dh, L):
+    N = z.shape[0]
+    v = z.reshape(N, nh, dh)
+    M = np.abs(v).max(axis=-1, keepdims=True)
+    n = (2 * L * np.abs(v) + M) // np.maximum(2 * M, 1)
+    s = (2 * M + L) // (2 * L)
+    return (np.sign(v) * n * s).reshape(N, nh * dh)
+
+
+def rope_table(T, dh, theta):
+    half = dh // 2
+    ang = np.arange(T)[:, None] * theta ** (-np.arange(half) * 2.0 / dh)
+    return np.stack([np.round(np.cos(ang) * 2**14), np.round(np.sin(ang) * 2**14)], -1).astype(I64)  # (T, half, 2)
+
+
+def rope(x, nh, dh, table):
+    N = x.shape[0]
+    v = x.reshape(N, nh, dh)
+    hd = dh // 2
+    c, s = table[:N, None, :, 0], table[:N, None, :, 1]
+    x1, x2 = v[..., :hd], v[..., hd:]
+    o = np.concatenate([rshr(x1 * c - x2 * s, 14), rshr(x1 * s + x2 * c, 14)], axis=-1)
+    return clampc(o, QKV_MAX).reshape(N, nh * dh)
+
+
+def sigmoid_table():
+    xs = np.arange(-SIG_N, SIG_N + 1) / 2**SIG_IN
+    return np.round(2**SIG_F / (1 + np.exp(-xs))).astype(I64)
+
+
+def isilu(g, table):
+    i = clampc(rshr(g, 12 - SIG_IN), SIG_N) + SIG_N
+    return rshr(g * table[i], SIG_F)
+
+
+def attend(q, k, v, H, KV, dh):
+    """causal GQA attention: q (T, H dh), k, v (T, KV dh) Q12 -> O (T, H dh) Q16."""
+    T = q.shape[0]
+    qh = q.reshape(T, H, dh).transpose(1, 0, 2)
+    rep = H // KV
+    kh = np.repeat(k.reshape(T, KV, dh).transpose(1, 0, 2), rep, axis=0)
+    vh = np.repeat(v.reshape(T, KV, dh).transpose(1, 0, 2), rep, axis=0)
+    isq = math.isqrt((1 << 30) // dh)
+    S = rshr(mm(qh, kh.transpose(0, 2, 1)) * isq, 23)
+    mask = np.tril(np.ones((T, T), dtype=bool))
+    S = np.where(mask, S, np.iinfo(I64).min // 4)
+    mxs = S.max(axis=-1, keepdims=True)
+    e = np.where(mask, R.iexp(np.where(mask, S - mxs, 0)), 0)
+    Ss = e.sum(axis=-1, keepdims=True)
+    p = ((e << 15) + (Ss >> 1)) // Ss
+    O = rshr(mm(p, vh), 11)
+    return clampc(O.transpose(1, 0, 2).reshape(T, H * dh), I32MAX)
+
+
+# ---- conversion ----
+
+def rows_int8(w):
+    s = np.maximum(np.abs(w).max(axis=1), 1e-12) / 127.0
+    return np.clip(np.round(w / s[:, None]), -127, 127).astype(I64), s
+
+
+def rows_tern(w):
+    """our ternarize_rows rule: sign(w) where |w| > 0.7 mean|w|, least-squares row scale."""
+    a = np.abs(w)
+    keep = a > 0.7 * a.mean(axis=1, keepdims=True)
+    t = (np.sign(w) * keep).astype(I64)
+    s = (a * keep).sum(axis=1) / np.maximum(keep.sum(axis=1), 1)
+    return t, s
+
+
+def to_mat(w, kind):
+    W8, s = (rows_tern if kind.startswith("tern") else rows_int8)(np.asarray(w, np.float64))
+    e = np.round(s * 2**32).astype(I64)
+    if kind.startswith("tern"):
+        # a trit row whose scale passes the trainer's E_MAX (2^29, real 0.125) is stored as +-2^k in int8 with e / 2^k
+        k = np.clip(np.ceil(np.log2(np.maximum(e, 1) / ((1 << 29) - 1))), 0, 6).astype(I64)
+        W8 = W8 << k[:, None]
+        e = np.round(s * 2**32 / 2.0**k).astype(I64)
+    assert e.max() < (1 << 29), "row scale beyond the trainer's E_MAX bound"
+    return {"W8": W8, "e": e, "P": (W8 << 8).astype(np.int16)}  # P: the int16 master the trainer stores
+
+
+def convert(W, cfg, w_attn="int8", w_ffn="int8", emb="tern_ours", kvq=4):
+    """The integer model from float weights W (name -> float array, SmolLM2's names)."""
+    M = {"cfg": dict(cfg), "kvq": kvq}
+    M["E"] = to_mat(W["model.embed_tokens.weight"], emb)
+    M["lnf"] = np.round(np.asarray(W["model.norm.weight"], np.float64) * 2**16).astype(I64)
+    for l in range(cfg["num_hidden_layers"]):
+        p = f"model.layers.{l}."
+        for n in ("q_proj", "k_proj", "v_proj", "o_proj"):
+            M[p + n] = to_mat(W[p + "self_attn." + n + ".weight"], w_attn)
+        for n in ("gate_proj", "up_proj", "down_proj"):
+            M[p + n] = to_mat(W[p + "mlp." + n + ".weight"], w_ffn)
+        M[p + "ln1"] = np.round(np.asarray(W[p + "input_layernorm.weight"], np.float64) * 2**16).astype(I64)
+        M[p + "ln2"] = np.round(np.asarray(W[p + "post_attention_layernorm.weight"], np.float64) * 2**16).astype(I64)
+    M["rope"] = rope_table(T_MAX, cfg["hidden_size"] // cfg["num_attention_heads"], cfg["rope_theta"])
+    M["sig"] = sigmoid_table()
+    return M
+
+
+def forward(M, tokens):
+    cfg = M["cfg"]
+    H, KV = cfg["num_attention_heads"], cfg["num_key_value_heads"]
+    D = cfg["hidden_size"]
+    dh = D // H
+    L = M["kvq"]
+    tok = np.asarray(tokens)
+    E = M["E"]
+    x = clampc(rshr(E["W8"][tok] * E["e"][tok][:, None], 16), I32MAX)
+    for l in range(cfg["num_hidden_layers"]):
+        p = f"model.layers.{l}."
+        q8, a = R.inorm(x, M[p + "ln1"])
+        q = rope(lin(q8, a, M[p + "q_proj"]["W8"], M[p + "q_proj"]["e"], 20, QKV_MAX, site="q"), H, dh, M["rope"])
+        k = rope(lin(q8, a, M[p + "k_proj"]["W8"], M[p + "k_proj"]["e"], 20, QKV_MAX, site="k"), KV, dh, M["rope"])
+        v = lin(q8, a, M[p + "v_proj"]["W8"], M[p + "v_proj"]["e"], 20, QKV_MAX, site="v")
+        if L:
+            q, k, v = levels(q, H, dh, L), levels(k, KV, dh, L), levels(v, KV, dh, L)
+        O = attend(q, k, v, H, KV, dh)
+        x = lin(*quant(O), M[p + "o_proj"]["W8"], M[p + "o_proj"]["e"], 16, I32MAX, res=x)
+        q8, a = R.inorm(x, M[p + "ln2"])
+        g = lin(q8, a, M[p + "gate_proj"]["W8"], M[p + "gate_proj"]["e"], 20, QKV_MAX, site="gate")
+        u = lin(q8, a, M[p + "up_proj"]["W8"], M[p + "up_proj"]["e"], 20, QKV_MAX, site="up")
+        h = clampc(rshr(isilu(g, M["sig"]) * u, 8), I32MAX)  # Q12 x Q12 = Q24 -> Q16
+        x = lin(*quant(h), M[p + "down_proj"]["W8"], M[p + "down_proj"]["e"], 16, I32MAX, res=x)
+    q8, a = R.inorm(x, M["lnf"])
+    return lin(q8, a, E["W8"], E["e"], 16, I32MAX)  # logits Q16
+
+
+def check(variant="next6fmt", T=64, n=4):
+    """Integer logits vs smol.py's fake-quant float forward (same variant) on n windows of the eval set."""
+    import pickle
+    import mlx.core as mx
+    sys.path.insert(0, str(Path(__file__).parent))
+    import smol
+    smol.setup_memory(4.0, 0.5)
+    cfg = smol.load_config()
+    W = smol.load_weights()
+    qc = smol.VARIANTS[variant]
+    Wn = {k: np.array(v) for k, v in W.items()}
+    M = convert(Wn, cfg, qc.w_attn if qc.w_attn != "f" else "int8", qc.w_ffn if qc.w_ffn != "f" else "int8",
+                qc.emb if qc.emb != "f" else "int8", qc.kvq)
+    Qf = smol.quantize_weights(W, qc, cfg)
+    ev = pickle.loads((smol.RUNS / "smol" / "eval_mixnext_256.pkl").read_bytes())
+    for c, t, _ in ev[:n]:
+        ids = (c + t)[:T]
+        li = forward(M, ids).astype(np.float64) / 2**16
+        lf = np.array(smol.forward(Qf, mx.array([ids]), qc, cfg)[0], dtype=np.float64)
+
+        def lsm(z):
+            z = z - z.max(-1, keepdims=True)
+            return z - np.log(np.exp(z).sum(-1, keepdims=True))
+        a, b = lsm(lf), lsm(li)
+        kl = (np.exp(a) * (a - b)).sum(-1)
+        nll_f = -a[np.arange(T - 1), ids[1:]].mean()
+        nll_i = -b[np.arange(T - 1), ids[1:]].mean()
+        print("clamped entries:", dict(SAT))
+        SAT.clear()
+        print(f"T {T}: max|dlogit| {np.abs(li - lf).max():.3f}, mean KL(float sim || int) {kl.mean():.5f}, "
+              f"same top {np.mean(a.argmax(-1) == b.argmax(-1)):.3f}, nll sim {nll_f:.4f} int {nll_i:.4f}", flush=True)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--variant", default="next6fmt")
+    ap.add_argument("--T", type=int, default=64)
+    ap.add_argument("--n", type=int, default=4)
+    a = ap.parse_args()
+    check(a.variant, a.T, a.n)

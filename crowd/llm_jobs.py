@@ -131,19 +131,47 @@ def evaluate(trainer, state, data, eval_tokens, seq, lora_from=None, threads=2, 
     raise RuntimeError("eval: no loss line")
 
 
-def merge(tool, out, names, round_state, results, threads=2, momentum="mean"):
+def frac(x):
+    """x (a number, or a string such as 0.7 or 7/10) as the merge's N/D."""
+    from fractions import Fraction
+    f = Fraction(str(x)).limit_denominator(10000)
+    return f"{f.numerator}/{f.denominator}"
+
+
+def merge(tool, out, names, round_state, results, threads=2, momentum="mean", base=None, outer=None, clip=0):
     """The round's next state (crowd_llm_tool merge) over the file names `names`; momentum: the next state's momentum,
-    mean | zero | first (the results' mean, zero, the first result's)."""
+    mean | zero | first (the results' mean, zero, the first result's). base: the results' base when it isn't
+    round_state (jobs handed out a round early: each result applied as its change from base onto round_state).
+    outer: dict(lr=, beta=, om_in=DIR or None, om_out=DIR): DiLoCo's outer Nesterov step on the masters' averaged
+    change (docs/crowd_training.md "The outer optimizer"). clip: each result's change of the masters scaled down to at
+    most clip x the median result's norm (0: off). Prints the results' norms either way."""
     out = Path(out)
     nf = out.with_name(out.name + ".names.txt")
     nf.write_text("".join(n + "\n" for n in names))
     mo = [] if momentum == "mean" else [f"momentum={momentum}"]
+    if base is not None and Path(base) != Path(round_state):
+        mo.append(f"from={base}")
+    if outer:
+        Path(outer["om_out"]).mkdir(parents=True, exist_ok=True)
+        mo +=["outer=nesterov", f"outer_lr={frac(outer['lr'])}", f"outer_beta={frac(outer['beta'])}",
+               f"om_out={outer['om_out']}"] + ([f"om_in={outer['om_in']}"] if outer.get("om_in") else [])
+    if clip:
+        mo.append(f"clip={frac(clip)}")
     return run([tool, "merge", out, nf, round_state] + mo + list(results), threads=threads)
 
 
-def check(tool, names, round_state, result, steps, nfile):
+def merge_norms(out):
+    """The results' norms (in units of the base's row scales) from a merge's output: [int]."""
+    for ln in out.splitlines():
+        if ln.startswith("norms of the results' master changes: "):
+            return [int(x) for x in ln.split(": ", 1)[1].split(" (")[0].split()]
+    return []
+
+
+def check(tool, names, round_state, result, steps, nfile, ref=None):
+    """crowd_llm_tool check; ref: a verified result of the round (its rule step counts are every result's)."""
     Path(nfile).write_text("".join(n + "\n" for n in names))
-    return run([tool, "check", nfile, round_state, result, steps]).strip()
+    return run([tool, "check", nfile, round_state, result, steps] + ([ref] if ref else [])).strip()
 
 
 def mix(a, b, c):
