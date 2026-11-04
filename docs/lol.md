@@ -97,11 +97,24 @@ tokens, a running mean over steps 2501–3000; eval is 128 held-out sequences at
 | fixed stack, `fixed=1` (seeds 1, 2) | 4 blocks, block d at depth d, α = 1 | 0.452, 0.461 | 0.449, 0.508 |
 | looped, `LIB=1` (seeds 1, 2) | 1 block, run 4 times | 0.485, 0.371 | 0.436, 0.353 |
 
-Routing roughly doubles accuracy over a plain stack with the same parameters and the same strided windows. A
-larger library helps (sparse: 8 blocks, 4 active per window), and so does growing. This agrees with the paper's
-claim that LoL is competitive with dense and looped models, and here it is clearly better. One caveat: the
-baselines also lose α's scaling of the residual update (α = 1). That scaling has not been ablated separately from
-the routing.
+**The gap is α's damping, not routing.** The table above makes routing look worth 2× over a plain stack, but the
+plain stack also applies every window's update in full (α = 1), while the router scales it by its probability
+(often 0.3–0.7). The ablation (`lol/results/ablation/`, eval on 1024 sequences) gives the fixed stack a constant α
+(`falpha=`, Q15):
+
+| fixed stack | train | eval |
+|---|---|---|
+| α = 1, η 10000 / 40000 (seed 1) | 0.579 / 0.429 | 0.582 / 0.503 |
+| α = 1, ZS 8 / 10 (seed 1) | 0.550 / 0.642 | 0.616 / 0.677 |
+| **α = 0.5** (`falpha=16384`, seeds 1, 2, 3) | **0.910, 0.914, 0.911** | 0.888, 0.933, 0.898 |
+| α = 0.25 (`falpha=8192`, seed 1) | 0.831 | 0.838 |
+
+With its updates halved, the plain stack of the same four blocks matches or beats the routed core (0.84–0.86 at
+library 4). Retuning the rate or the logit scale does not substitute for it. So with the integer trit update,
+damping each block's residual update matters a lot. Routing itself buys no accuracy on this task, which matches
+the paper's claim (LoL competitive with dense models), not more. Library 8 and growing (0.925, 0.895) have not
+been compared with a damped stack. The ablation's LoL reruns on the larger eval set stopped early, at step 2000
+(`seed_*.log`: 0.817, 0.777, 0.522 train), when the container restarted.
 
 **Paths and forcing.** The report gives, per op, the mode path (the expert the last window used at each depth) and
 its share. It then forces each op's mode path on every window of every prompt. For each prompt op it prints the
