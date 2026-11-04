@@ -40,10 +40,11 @@ KIDX = ("new", "ok", "item", "del")     # the tokens that carry a file index
 
 
 class Layout:
-    def __init__(self, v0):
+    def __init__(self, v0, nb=None):
+        """nb: the net's code width when the merged vocabulary goes past this block (at least the block's own)."""
         self.v0 = v0
         self.V = v0 + S
-        self.nb = (self.V - 1).bit_length()
+        self.nb = max((self.V - 1).bit_length(), nb or 0)
         for i, n in enumerate(NAMES):
             setattr(self, n.upper(), v0 + i)
         self.NEW0, self.OK0, self.ITEM0 = v0 + 10, v0 + 42, v0 + 74

@@ -338,6 +338,9 @@ The filesystem still works in B (`tfs.evaluate`, 30 held-out sessions, 108 turns
 
 ## Limits and next steps
 
+[Fetch v3](tfs_fetch3.md) takes up several of these: the body read as HTML by a state machine in the tokens (comments, script / style, quoted `>`), numbered links and `<|follow|>`, paging, and a navigation mask.
+
+
 - The parser's gaps (above): comments and script / style text, quoted `>`, most numeric entities, relative
   Locations, keep-alive, compression, header folding. Each is more circuit (a comment is a three-byte lookahead and a
   state token; script needs the tag's name at its `<`), not a different design.

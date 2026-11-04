@@ -157,6 +157,9 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   `examples/fetch_page.tern`, SFT `tfs/fetch_sft.py`; chat `--fetch-allow`, off by default; `docs/tfs_fetch.md`).
   Fetch v2 (the HTTP protocol in the net, the runtime a pipe): `examples/wire/fetch2_net.tern` (spec `tfs/fetch2.py`,
   runtime `tfs/fetch2_rt.py`, fuzz `tfs/fetch2_fuzz.py`, SFT `tfs/fetch2_sft.py`; `--tools fetch,fetch2`; `docs/tfs_fetch2.md`).
+  Fetch v3 (a text-mode browser: HTML parsed by a state machine in token identity, numbered links, `<|follow|>`,
+  paging, a navigation mask): `examples/wire/fetch3_net.tern` (spec `tfs/fetch3.py`, runtime `tfs/fetch3_rt.py`, fuzz
+  `tfs/fetch3_fuzz.py`, toy site + SFT `tfs/fetch3_sft.py`; `--tools fetch3 --fetch-starts URL`; `docs/tfs_fetch3.md`).
   Self-calls (the model asks itself in a fresh conversation, the answer copied back; depth limit in the weights,
   budget in the runtime): `examples/wire/ask_net.tern` (spec `tfs/ask.py`, runtime `tfs/ask_rt.py`, SFT
   `tfs/ask_sft.py`; chat `--ask`, off by default; `docs/tfs_ask.md`).
