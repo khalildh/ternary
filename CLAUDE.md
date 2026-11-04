@@ -155,6 +155,8 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   Fetch (internet access): the net checks the URL against an allowlist compiled into it and copies the page the runtime
   pages in, `examples/wire/fetch_net.tern` (spec `tfs/fetch.py`, runtime `tfs/fetch_rt.py`, fetcher
   `examples/fetch_page.tern`, SFT `tfs/fetch_sft.py`; chat `--fetch-allow`, off by default; `docs/tfs_fetch.md`).
+  Fetch v2 (the HTTP protocol in the net, the runtime a pipe): `examples/wire/fetch2_net.tern` (spec `tfs/fetch2.py`,
+  runtime `tfs/fetch2_rt.py`, fuzz `tfs/fetch2_fuzz.py`, SFT `tfs/fetch2_sft.py`; `--tools fetch,fetch2`; `docs/tfs_fetch2.md`).
   Self-calls (the model asks itself in a fresh conversation, the answer copied back; depth limit in the weights,
   budget in the runtime): `examples/wire/ask_net.tern` (spec `tfs/ask.py`, runtime `tfs/ask_rt.py`, SFT
   `tfs/ask_sft.py`; chat `--ask`, off by default; `docs/tfs_ask.md`).

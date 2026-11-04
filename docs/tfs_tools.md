@@ -205,6 +205,10 @@ filesystem's 6M). Alone, the same model makes the same calls but has to guess th
 - [tfs_fetch.md](tfs_fetch.md): **fetch**, internet access. The net checks `<|fetch|> URL <|fetch_end|>` against an
   allowlist compiled into it and forces `<|fetch_err|>` / `<|fetch_deny|>` / `<|fetch_data|>`; a runtime fetches and
   pages the response into the net's copy head (as mounted files are paged in), and the net copies it exactly.
+  [tfs_fetch2.md](tfs_fetch2.md): **fetch v2**, the protocol in the net: the same call, then the net forces the HTTP
+  request bytes (built from the URL it checked), the runtime is a pipe (connect, send those bytes, page back the raw
+  response), and the net parses the response as it copies it (status, Content-Length / chunked, redirects re-checked
+  against the allowlist, the body's text with markup stripped and entities decoded, words as the model's tokens).
 - [tfs_ask.md](tfs_ask.md): **ask**, self-calls. The model writes `<|ask1|> PROMPT <|ask_end|>`; a runtime runs the
   same model on PROMPT in a fresh conversation and pages the reply in, and the net copies it exactly. Every call token
   carries its depth, so the depth limit is in the weights (`<|ask_deep|>` beyond it); the runtime holds a
