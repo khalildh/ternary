@@ -244,7 +244,7 @@ class FetchNet(CI.Circuit):
 
 class FetchTool:
     """tfs/tools.py's entry: the block, the spec, the net. allow: the origins compiled into the net (tools.json)."""
-    kind, priority, dirname = "fetch", 3, "fetch"
+    kind, priority, dirname = "fetch", 6, "fetch"
     S = S
 
     @staticmethod
