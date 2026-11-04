@@ -58,7 +58,7 @@ DELIM = (9, 10, 13, 32, 47, 62)       # after a tag name: whitespace, '/', '>'
 BLOCK = ["p", "br", "hr", "li", "ul", "ol", "dl", "dt", "dd", "tr", "div", "pre", "nav", "table", "title", "form",
          "main", "body", "header", "footer", "section", "article", "aside", "h1", "h2", "h3", "h4", "h5", "h6"]
 NET = ROOT / "examples/wire/fetch3_net.tern"
-URLB = frozenset(ord(c) for c in F.CHARS)
+URLB = frozenset(ord(c) for c in F2.URLCH)     # an href's bytes: v2's URL characters (upper case included)
 
 
 class Layout(F2.Layout):
@@ -144,12 +144,14 @@ def host_end(url):
 
 
 def resolve(base, href):
-    """An href (its part before '#', every character a URL character) against the page's URL: None for '//host'
-    (network-path references are not links). The net's rule (no dot segments: they pass through to the server)."""
+    """An href (its part before '#', every character a URL character) against the page's URL (its fragment dropped):
+    None for '//host' (network-path references are not links). The net's rule (no dot segments: they pass through to
+    the server)."""
     if href.startswith("https://") or href.startswith("http://"):
         return href
     if href.startswith("//"):
         return None
+    base = F2.base_url(base)
     he = host_end(base)
     if href.startswith("/"):
         return base[:he] + href
@@ -240,7 +242,7 @@ class Spec:
             return self._follow(p, t)
         if self.fol is not None and mk == f.FETCH and self.mark[0] == self.fol[0] + 1:
             k, url = p - self.fol[0] - 1, self.fol[1]
-            return f.chars[url[k]] if k < len(url) else (f.END if k == len(url) else None)
+            return lay.utok[url[k]] if k < len(url) else (f.END if k == len(url) else None)
         if mk in (lay.TCP, lay.TLS, lay.REQ) or mk in lay.REDIR:
             if mk in lay.REDIR and t == mk:
                 self.blk = F2.block(lay, self.cur)
@@ -320,8 +322,8 @@ class Spec:
         pm = self.prev_mark
         if pm is None or pm[1] != f.FETCH:
             return f.ERR
-        url = f.text(self.toks[pm[0] + 1:p])
-        v = F.verdict(url, self.allow)
+        url = lay.url_text(self.toks[pm[0] + 1:p])
+        v = F2.verdict(url, self.allow)
         if v != "ok":
             return f.ERR if v == "err" else f.DENY
         self.cur, self.nred = url, 0
@@ -389,7 +391,7 @@ class Spec:
             if F2.encoding_refused(self.r, p - self.d - 1) is not None:     # compressed: refused (v2's rule)
                 return f.FAIL
             if st in F2.REDIRS:
-                if loc is None or F.verdict(loc, self.allow) != "ok" or self.nred >= F2.MAXREDIR:
+                if loc is None or F2.verdict(loc, self.allow) != "ok" or self.nred >= F2.MAXREDIR:
                     return f.FAIL
                 self.nred += 1
                 self.cur = loc
@@ -559,14 +561,15 @@ def forced(lay, allow, respond, toks, page=PAGE):
 
 # ---- the mask part's meaning ---------------------------------------------------------------------------------
 
-NCLS = K + 50             # 0 other, 1..K links, then the 46 URL characters, <|fetch_end|>, <|follow|>, <|fetch|>
-C_END, C_FOL, C_FETCH = K + 47, K + 48, K + 49
+NU = len(F2.URLCH)        # 73 URL characters
+NCLS = K + NU + 4         # 0 other, 1..K links, then the URL characters (v2's), <|fetch_end|>, <|follow|>, <|fetch|>
+C_END, C_FOL, C_FETCH = K + NU + 1, K + NU + 2, K + NU + 3
 
 
 def check_starts(starts, allow):
     out = []
     for s in starts or []:
-        if F.verdict(s, allow) != "ok" or len(s) > UMAX or any(c not in F.CHARS for c in s):
+        if F2.verdict(s, allow) != "ok" or len(s) > UMAX or any(c not in F2.URLCH for c in s):
             raise ValueError(f"fetch3: a start point must be an allowed URL of <= {UMAX} URL characters: {s!r}")
         if s not in out:
             out.append(s)
@@ -579,8 +582,8 @@ def classes(lay, V):
     cls = np.zeros(V, I64)
     for k, t in enumerate(lay.LN):
         cls[t] = 1 + k
-    for i, c in enumerate(F.CHARS):
-        cls[lay.f.chars[c]] = K + 1 + i
+    for i, c in enumerate(F2.URLCH):
+        cls[lay.utok[c]] = K + 1 + i
     cls[lay.f.END], cls[lay.FOLLOW], cls[lay.f.FETCH] = C_END, C_FOL, C_FETCH
     Mk[np.arange(V), cls] = 1
     return Mk
@@ -618,8 +621,8 @@ class MaskSpec:
             written = self.toks[self.mark[0] + 1:p + 1]
             ok = set()
             for s in self.starts:
-                if len(s) >= m and [f.chars.get(c) for c in s[:m]] == written:
-                    ok.add(K + 1 + F.CHARS.index(s[m]) if m < len(s) else C_END)
+                if len(s) >= m and [lay.utok[c] for c in s[:m]] == written:
+                    ok.add(K + 1 + F2.URLCH.index(s[m]) if m < len(s) else C_END)
             return set(range(NCLS)) - ok, 1
         return ({C_FOL} if n == 0 else set()), 0
 
@@ -662,8 +665,8 @@ def features(lay):
         for t in [*lay.word_of, *lay.LN, lay.HEAD]:
             Ft[t, col["TEXTISH"]] = 1
         Ft[lay.HEAD, col["ISWH"]] = Ft[lay.HEAD, col["ISNL"]] = 1
-        for i, c in enumerate(F.CHARS):
-            Ft[lay.f.chars[c], col["CHI"]] = i + 1
+        for i, c in enumerate(F2.URLCH):
+            Ft[lay.utok[c], col["CHI"]] = i + 1
         return Ft
     return table
 

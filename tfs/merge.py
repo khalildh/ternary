@@ -197,6 +197,7 @@ def fetch2_config(src, v0, tools, configs, have):
     tj = G.run_file(src, "tokenizer.json")
     if "words" not in c and tj is not None:
         c["words"] = F2.words_of(tj, v0)
+    c.setdefault("url_upper", True)      # a new block: the model may write upper case and '#' in calls
     return c
 
 

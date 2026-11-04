@@ -63,8 +63,33 @@ v1's net off and v1 never fetches (v1 also never sees `<|fetch_data|>`, which v2
 | 59 .. 61 | `<\|h_redir1\|>` .. `<\|h_redir3\|>` | a redirect followed: the count is the token |
 
 With v1's 46 `<|url_c|>` tokens (a-z 0-9 . - _ ~ / : ? = & %, which are ASCII bytes too) they make **98 TEXT tokens**:
-`\t \n \r` and every printable ASCII byte. Every v2 token is reserved (only forced); the model writes URLs in v1's
-character tokens, as before.
+`\t \n \r` and every printable ASCII byte. Every v2 token is reserved (only forced), except, in steps merged since
+URLs took upper case, the 27 below; the model writes URLs in v1's character tokens and those.
+
+### URLs: upper case, escapes, fragments
+
+The first real-internet run ([tfs_io_ops.md](tfs_io_ops.md) "Real network") found Wikipedia's redirect
+`/wiki/ternary` → `/wiki/Ternary`: a Location with an upper-case letter, outside v1's 46 URL characters, so the net
+failed instead of following. v2's URL characters are now 73 (`tfs/fetch2.py URLCH`, the nets' `UCH`): v1's 46, `A-Z`
+(so `%XX` escapes in either case: `%2F`, `%2f`; `%` was one already, and its digits are not checked: the server
+decodes), and `#`. They apply everywhere a URL is read: the model's call, the allowlist matcher, a redirect's
+Location, v3's link hrefs, v3's follow and its start points.
+
+- **Tokens.** Upper case and `#` are v2 TEXT tokens (`<|b_41|>` .. `<|b_5a|>`, `<|b_23|>`), the same ids as the
+  response bytes; the net's `ISUC` feature (a URL character) covers them, and the request bytes they stand for are
+  forced as those tokens. In a new merge the fetch2 block's config has `url_upper: true` and the 27 are not reserved,
+  so the model can write them (in calls; elsewhere they are ordinary byte tokens it can learn to avoid). A step merged
+  before has no `url_upper`: its model never saw these rows trained, so they stay reserved there (B nb lower) and it
+  writes lower-case calls as before; its net still reads upper case in Locations and links.
+- **Fragments.** Everything from the first `#` is the fragment: the call or Location may carry one, but it is never
+  sent and never checked. The net computes Le, the length up to the first `#` (L without one: a "first `#`" AND over
+  the slots before it), and uses Le wherever v2 used L for the request and the allowlist: the scheme checks, the
+  origin match (`https://wx.test#x` is wx.test's root; `https://wx.test.evil#x` is denied), the host's end, the path.
+  `https://wx.test/a#Top` sends `GET /a`. The length limits still count the whole URL (1..64 characters for a call,
+  1..63 for a Location).
+- **What stays as it was.** The scheme and the host are compared to the allowlist as written, so `HTTPS://...` is
+  malformed and `https://WX.test/` is denied (origins are lower case); space, quotes, `<>`, `()` and other
+  characters are not URL characters (write them as escapes). v1's net alone (no fetch2) keeps v1's 46.
 
 Why this representation: the net is causal and positional, so a byte's parse state (in the head, in a tag, in a
 chunk's data, ...) has to be readable from the context by hard attention, without recurrence through depth. Giving
@@ -132,7 +157,7 @@ On the way, flags at the bytes that end them (keys for later heads):
 - `\nLocation: ` (any case, one space), the latest one: its value is read later from the slots after it.
 
 **At `<|h_hend|>`.** 200: the body. 301 / 302 / 303 / 307 / 308: the Location value must be 1..63 URL characters
-ending at a CR, start with http(s)://, and **match the allowlist** (the same comparisons as the call's, on the
+(upper case, escapes and a fragment included: "URLs" above) ending at a CR, start with http(s)://, and **match the allowlist** (the same comparisons as the call's, on the
 Location's slots); with fewer than three redirects so far (the latest of `<|fetch|>` / `<|h_redirN|>` gives the count)
 the net forces `<|h_redir(N+1)|>` and the next request from the Location's slots; anything else (another status, no
 or a bad Location, off the allowlist, relative, a fourth redirect): `<|fetch_fail|>`.
@@ -181,7 +206,7 @@ tokens.
 
 What the parser does not do: comments, `<script>` / `<style>` contents (kept as text), `>` inside a quoted attribute
 (it closes the tag), numeric entities other than `&#39;`, upper-case words as words, non-ASCII text, gzip (refused,
-above), HTTP/1.1 keep-alive, `100 Continue`, header folding, relative Locations, Locations with upper case.
+above), HTTP/1.1 keep-alive, `100 Continue`, header folding, relative Locations.
 
 ## The net
 

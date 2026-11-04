@@ -52,6 +52,32 @@ def test_request_bytes():
     assert (sch, target) == ("https", "wx.test:443") and req.startswith(b"GET /a/b?q=1 HTTP/1.1\r\nHost: wx.test\r\n")
 
 
+def test_url_characters():
+    """v2's URLs: upper case, %XX escapes in either case, a fragment that is never sent nor checked."""
+    allow = ["https://wx.test"]
+    assert F2.verdict("https://wx.test/Wiki/Ternary_%28x%29", allow) == "ok"
+    assert F2.verdict("https://wx.test#frag", allow) == "ok" and F2.verdict("https://wx.test.evil#x", allow) == "deny"
+    assert F2.verdict("https://WX.test/a", allow) == "deny"           # the host is compared as written
+    assert F2.verdict("HTTPS://wx.test/a", allow) == "err"            # so is the scheme
+    assert F2.verdict("https://wx.test/a b", allow) == "err" and F2.verdict("https://wx.test/(", allow) == "err"
+    assert F2.verdict("https:#//wx.test", allow) == "err"
+    assert F2.request("https://wx.test/A%2Fb#Sec") == F2.request("https://wx.test/A%2Fb")
+    assert F2.request("https://wx.test#x").startswith("GET / HTTP/1.1\r\nHost: wx.test\r\n")
+    assert F2.connect_line("https://wx.test#x:99") == "wx.test:443"
+    assert F2.location(b"\nLocation: https://wx.test/Wiki/Ternary#H\r") == "https://wx.test/Wiki/Ternary#H"
+    lay = F2.Layout(LO, FLO, WORDS)
+    url = "https://wx.test/Oslo%2Fnow#Top"
+    assert lay.url_text(lay.call(url)[1:-1]) == url and lay.call(url)[1:9] == lay.f.call("https://")[1:9]
+    assert lay.url_text([lay.tid[32]]) is None                       # a space is no URL character
+    assert len(lay.upper_ids) == 27 and all(lay.lo <= t < lay.lo + 52 for t in lay.upper_ids)
+    old, new = F2.Fetch2Tool(LO, V, fetch_lo=FLO), F2.Fetch2Tool(LO, V, fetch_lo=FLO, url_upper=True)
+    assert set(old.reserved()) - set(new.reserved()) == set(lay.upper_ids)     # writable only in new merges
+    assert "url_upper" not in old.config() and new.config()["url_upper"] is True
+    toks, _, forced = run_call(lay, "https://wx.test/Oslo#Top", [ok(b"x")])
+    sch, target, req = FR2.parse_block(lay, toks[:toks.index(lay.SEND)])
+    assert req.startswith(b"GET /Oslo HTTP/1.1\r\nHost: wx.test\r\n")
+
+
 def test_encodings():
     """Content-Encoding: refused unless exactly ' identity' then CR (the request asks for identity)."""
     def head(*hs):

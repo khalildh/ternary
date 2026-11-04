@@ -210,7 +210,7 @@ class Pager:
         net.page(d, body[:F2.PMAX] + [term])
         e = max(i for i, t in enumerate(d.tokens) if t == lay.f.END)
         c = max(i for i, t in enumerate(d.tokens[:e]) if t == lay.f.FETCH)
-        fdec.fetched.append({"pos": d.pos, "url": lay.f.text(d.tokens[c + 1:e]), **rec})
+        fdec.fetched.append({"pos": d.pos, "url": lay.url_text(d.tokens[c + 1:e]), **rec})
         return rec
 
 

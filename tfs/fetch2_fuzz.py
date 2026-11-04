@@ -107,7 +107,8 @@ def response(rng, allow, words):
         st = b"HTTP/1.1 %d Moved" % code
         r = rng.random()
         if r < 0.7 and allow:
-            loc = allow[int(rng.integers(len(allow)))] + "/" + rng.choice(["a", "b/c", "oslo", "r?x=1", ""])
+            loc = allow[int(rng.integers(len(allow)))] + "/" + rng.choice(["a", "b/c", "oslo", "r?x=1", "", "Wiki/Ternary",
+                                                                           "a%2Fb", "c#Frag", "#", "A%3a"])
         elif r < 0.75:
             loc = "https://evil.test/x"
         elif r < 0.85:
@@ -115,7 +116,7 @@ def response(rng, allow, words):
         elif r < 0.92:
             loc = (allow[0] if allow else "https://a.b") + "/" + "y" * 70
         else:
-            loc = (allow[0] if allow else "https://a.b") + "/UPPER"
+            loc = (allow[0] if allow else "https://a.b") + rng.choice(["/UPPER", "/a b", "/a\"b", "/<x>"])
         hdrs.append(rng.choice([b"Location: ", b"location: ", b"LOCATION:  "]) + loc.encode())
         payload = b""
         hdrs.append(b"Content-Length: 0")
@@ -176,18 +177,31 @@ def session(lay, allow, rng, n_calls=3, vocab=range(5, 40), words=WORDS):
     def word(n):
         return "".join(F.CHARS[int(i)] for i in rng.integers(0, 36, n))
 
+    def path():
+        """A path in v2's URL characters: lower and upper case, %XX escapes (either case), a fragment."""
+        r = rng.random()
+        w = word(int(rng.integers(1, 8)))
+        if r < 0.2:
+            return "/" + w.capitalize() + "/" + word(2).upper()
+        if r < 0.3:
+            return "/" + w + rng.choice(["%2F", "%2f", "%20", "%E2%9C%93", "%"]) + word(2)
+        if r < 0.45:
+            return "/" + w + "#" + rng.choice(["Frag", "x", "", "a#b", "/c?d=E"])
+        return "/" + w
+
     put([0])
     for _ in range(n_calls):
         put([int(x) for x in rng.choice(list(vocab), int(rng.integers(0, 3)))])
         r = rng.random()
         if allow and r < 0.75:
-            url = allow[int(rng.integers(len(allow)))] + rng.choice(["", "/" + word(int(rng.integers(1, 8))),
-                                                                     "/a/b?q=1", ":8080/x" if False else "/x"])
+            url = allow[int(rng.integers(len(allow)))] + rng.choice(["", path(), path(), "/a/b?q=1", "/x", "#top",
+                                                                     "/A/b?Q=1#F"])
         elif r < 0.85:
             url = "https://evil.test/" + word(3)
         else:
-            url = rng.choice(["ftp://x.y/", "https:/a", "", "https://" + word(70)])
-        call = [lay.f.FETCH, *[lay.f.chars[c] for c in url[:F2.UMAX + 2] if c in lay.f.chars], lay.f.END]
+            url = rng.choice(["ftp://x.y/", "https:/a", "", "https://" + word(70), "HTTPS://WX.TEST/a",
+                              "https://WX.test/", "https://#x", "http://#", "https://wx.test" + "#" * 60])
+        call = lay.call(url[:F2.UMAX + 2])
         if rng.random() < 0.05:
             call = [lay.f.END]
         put(call)
@@ -420,7 +434,7 @@ def run_call(lay, url, responses, allow=None):
         return rs.pop(0) if rs else ([], F2.CFAIL)
     sp = F2.Spec(lay, allow, respond)
     toks, forced = [], []
-    for t in [0, 7, *lay.f.call(url)]:
+    for t in [0, 7, *lay.call(url)]:
         toks.append(t)
         forced.append(sp.feed(t))
     while forced[-1] is not None:
@@ -479,7 +493,20 @@ CASES = [   # (name, url, responses, the response's last forced token: done / fa
     ("redirect off the list", "https://wx.test/a", [redirect("https://evil.test/b")], "fail", None),
     ("redirect relative", "https://wx.test/a", [redirect("/b")], "fail", None),
     ("redirect two spaces", "https://wx.test/a", [redirect("https://wx.test/b", 307, b"Location:  ")], "fail", None),
-    ("redirect upper case", "https://wx.test/a", [redirect("https://wx.test/B", 308)], "fail", None),
+    ("redirect upper case", "https://wx.test/a", [redirect("https://wx.test/B", 308), ok(b"b")], "done", None),
+    ("redirect like wikipedia's", "https://wx.test/wiki/ternary", [redirect("https://wx.test/wiki/Ternary", 301),
+                                                                   ok(b"ternary")], "done", None),
+    ("redirect with a fragment", "https://wx.test/a", [redirect("https://wx.test/b#Sec"), ok(b"b")], "done", None),
+    ("redirect escapes", "https://wx.test/a", [redirect("https://wx.test/%E2%9C%93?q=%2F%2f"), ok(b"c")], "done",
+     None),
+    ("redirect upper host", "https://wx.test/a", [redirect("https://WX.TEST/b")], "fail", None),
+    ("redirect a space", "https://wx.test/a", [redirect("https://wx.test/a b")], "fail", None),
+    ("call upper case", "https://wx.test/Oslo/NOW", [ok(b"x")], "done", None),
+    ("call fragment", "https://wx.test/a#Top", [ok(b"x")], "done", None),
+    ("call fragment only", "https://wx.test#x", [ok(b"x")], "done", None),
+    ("call escapes", "https://wx.test/a%2Fb%2fc%20d", [ok(b"x")], "done", None),
+    ("call upper scheme", "HTTPS://wx.test/a", [], "err", None),
+    ("call upper host", "https://WX.test/a", [], "deny", None),
     ("redirect no location", "https://wx.test/a", [(list(b"HTTP/1.1 302 Found\r\n\r\n"), F2.EOF)], "fail", None),
     ("404", "https://wx.test/a", [(list(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"), F2.EOF)], "fail", None),
     ("http/2", "https://wx.test/a", [(list(b"HTTP/2 200 OK\r\n\r\nx"), F2.EOF)], "fail", None),

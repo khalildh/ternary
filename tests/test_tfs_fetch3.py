@@ -20,7 +20,7 @@ from tfs import fetch3_fuzz as FZ
 LO3, LO2, FLO, V = 511, 449, 395, 592
 WORDS = [(w, 100 + i) for i, w in enumerate(FZ.WORDS)]
 ALLOW = F2Z.LIVE_ALLOW
-STARTS = ["https://wx.test/", "http://127.0.0.1:8000/", "https://wx.test/a/b"]
+STARTS = ["https://wx.test/", "http://127.0.0.1:8000/", "https://wx.test/a/b", "https://wx.test/Main_Page"]
 
 
 def layout():
@@ -49,6 +49,8 @@ def test_resolve():
     assert r("https://wx.test/a/b?c=d/e", "z") == "https://wx.test/a/z"
     assert r("https://wx.test/a", "//evil.test/x") is None
     assert r("https://wx.test/a/b", "../c") == "https://wx.test/a/../c"     # dot segments pass through
+    assert r("https://wx.test/A/B#x/y", "C%2Fd") == "https://wx.test/A/C%2Fd"   # the page's fragment dropped
+    assert r("https://wx.test#x", "c") == "https://wx.test/c"
 
 
 def test_spec_cases():
@@ -157,6 +159,13 @@ def test_mask_spec():
     assert set(range(F3.NCLS)) - deny == {F3.C_END}
     deny, act = ms.feed(lay.f.END)
     assert act == 0 and deny == {F3.C_FOL}                    # no page with links yet: <|follow|> denied
+    ms = F3.MaskSpec(lay, ["https://wx.test/Main_Page"])      # upper case in a start point
+    ms.feed(0)
+    ms.feed(lay.f.FETCH)
+    for c in "https://wx.test/":
+        deny, act = ms.feed(lay.utok[c])
+    assert set(range(F3.NCLS)) - deny == {F3.K + 1 + F2.URLCH.index("M")}
+    assert F3.classes(lay, V)[lay.utok["M"]].argmax() == F3.K + 1 + F2.URLCH.index("M")
 
 
 def test_navigation_guarantee(nets):

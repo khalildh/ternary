@@ -60,6 +60,9 @@ S = len(NAMES)                      # 62
 NEXTRA = len(EXTRA)
 EOF, CUT, CFAIL, NONE = 256, 257, 258, 300          # terminator values on the tape; NONE: before the start / past it
 UMAX = F.UMAX                       # the call's URL: 1..64 characters (v1)
+UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+URLCH = F.CHARS + UPPER + "#"       # v2's URL characters: v1's 46, upper case (so %XX escapes either case), '#'
+URLEXTRA = UPPER + "#"              # the ones that are v2 TEXT tokens (<|b_XX|>), not v1 character tokens
 LMAX = 63                           # a Location value: 1..63 characters, then CR
 WMAX = 12                           # dictionary words: 1..12 characters of a-z 0-9
 WIN = (-28, 5)                      # the tape's window: every entry carries r[i + o] for o in WIN[0] .. WIN[1]
@@ -93,6 +96,9 @@ class Layout:
             c = chr(b)
             self.tid[b] = self.f.chars[c] if c in F.CHARS else lo + EXTRA.index(b)
         self.byte_of = {t: b for b, t in self.tid.items()}
+        self.utok = {c: self.tid[ord(c)] for c in URLCH}  # a URL character -> its token (v1's, or a TEXT byte's)
+        self.uchar = {t: c for c, t in self.utok.items()}
+        self.upper_ids = [self.utok[c] for c in URLEXTRA]  # the URL characters a model writes as v2 TEXT tokens
         self.words = {}                                   # word (str) -> base id
         for w, t in words:
             if not (1 <= len(w) <= WMAX and all(c in WORDCH for c in w)):
@@ -115,6 +121,16 @@ class Layout:
 
     def reserved(self):
         return range(self.lo, self.lo + S)
+
+    def url_text(self, toks):
+        """The URL a call's tokens spell (v2's URL characters), or None if one is not a URL character."""
+        if any(t not in self.uchar for t in toks):
+            return None
+        return "".join(self.uchar[t] for t in toks)
+
+    def call(self, url):
+        """<|fetch|> URL <|fetch_end|> in v2's URL characters (upper case and '#' as TEXT tokens)."""
+        return [self.f.FETCH, *[self.utok[c] for c in url], self.f.END]
 
     def text_ids(self, s):
         return [self.tid[b] for b in s.encode()]
@@ -139,8 +155,28 @@ class Layout:
 
 # ---- URLs (v1's rule, and the parts the request is built from) -------------------------------------------------
 
+def base_url(url):
+    """The URL without its fragment: what is checked against the allowlist and sent (the '#' and after never are)."""
+    return url.split("#", 1)[0]
+
+
+def verdict(url, allow):
+    """v2's call / Location rule: 'err' | 'deny' | 'ok'. v1's (tfs/fetch.py verdict) over v2's URL characters (upper
+    case, '#'), with the fragment dropped before the scheme and origin checks."""
+    if url is None or not 1 <= len(url) <= UMAX or any(c not in URLCH for c in url):
+        return "err"
+    b = base_url(url)
+    if not (b.startswith("https://") or b.startswith("http://")):
+        return "err"
+    for o in allow:
+        if b == o or b.startswith(o + "/"):
+            return "ok"
+    return "deny"
+
+
 def url_parts(url):
-    """(scheme, authority, path, has_port): the request's pieces of an allowed URL."""
+    """(scheme, authority, path, has_port): the request's pieces of an allowed URL (its fragment dropped)."""
+    url = base_url(url)
     s0 = 8 if url.startswith("https://") else 7
     j = url.find("/", 8)
     he = j if j >= 0 else len(url)
@@ -174,7 +210,7 @@ def location(head):
     if best is None:
         return None
     j = best
-    while j < len(head) and j - best < LMAX + 1 and chr(head[j]) in F.CHARS:
+    while j < len(head) and j - best < LMAX + 1 and chr(head[j]) in URLCH:
         j += 1
     if j - best < 1 or j - best > LMAX or j >= len(head) or head[j] != 13:
         return None
@@ -310,8 +346,8 @@ class Spec:
         pm = self.prev_mark
         if pm is None or pm[1] != f.FETCH:
             return f.ERR
-        url = f.text(self.toks[pm[0] + 1:p])
-        v = F.verdict(url, self.allow)
+        url = lay.url_text(self.toks[pm[0] + 1:p])
+        v = verdict(url, self.allow)
         if v != "ok":
             return f.ERR if v == "err" else f.DENY
         self.cur, self.nred = url, 0
@@ -363,7 +399,7 @@ class Spec:
             if encoding_refused(self.r, p - d - 1) is not None:     # compressed (or unknown) encoding: refused
                 return f.FAIL
             if st in REDIRS:
-                if loc is None or F.verdict(loc, self.allow) != "ok" or self.nred >= MAXREDIR:
+                if loc is None or verdict(loc, self.allow) != "ok" or self.nred >= MAXREDIR:
                     return f.FAIL
                 self.nred += 1
                 self.cur = loc
@@ -482,7 +518,7 @@ def features(lay):
         Ft[lay.CHUNK, col["F_CHUNK"]] = 1
         Ft[[lay.TCP, lay.TLS], col["F_SCH"]] = 1
         Ft[lay.TLS, col["F_TLS"]] = 1
-        for t in f.chars.values():
+        for t in lay.utok.values():                      # v2's URL characters (v1's, upper case, '#')
             Ft[t, col["ISUC"]] = 1
         Ft[lay.SKIP, col["SKIP"]] = 1
         for b, t in lay.tid.items():
@@ -590,7 +626,9 @@ class Fetch2Net(CI.Circuit):
 
 class Fetch2Tool:
     """tfs/tools.py's entry. Config: allow (the origins compiled into the net), fetch_lo (v1's block, whose call and
-    final markers v2 uses), words ([[word, id]]: the dictionary of base-vocabulary words the net writes as tokens)."""
+    final markers v2 uses), words ([[word, id]]: the dictionary of base-vocabulary words the net writes as tokens),
+    url_upper (the model may write upper case and '#' in a call: those 27 TEXT tokens are not reserved; set by merges
+    since URLs took upper case, absent (False) in older steps, whose models never learned them)."""
     kind, priority, dirname = "fetch2", 5, "fetch2"          # before v1 (6): v2 answers <|fetch_end|>
     S = S
 
@@ -598,22 +636,29 @@ class Fetch2Tool:
     def size(**_):
         return S
 
-    def __init__(self, lo, V, allow=None, fetch_lo=None, words=None, **_):
+    def __init__(self, lo, V, allow=None, fetch_lo=None, words=None, url_upper=False, **_):
         if fetch_lo is None:
             raise ValueError("fetch2 extends the fetch tool: merge with --tools fetch,fetch2 (fetch_lo)")
         self.lo, self.V = lo, V
+        self.url_upper = bool(url_upper)
         self.lay = Layout(lo, fetch_lo, [tuple(x) for x in (words or [])])
         self.allow = F.parse_allow(allow)
         self.net = None
         self.respond = lambda sch, target, req: ([], CFAIL)       # the spec's runtime: set by the runtime / tests
 
     def config(self):
-        return {"allow": self.allow, "fetch_lo": self.lay.f.lo, "words": sorted([w, t] for w, t in self.lay.words.items())}
+        c = {"allow": self.allow, "fetch_lo": self.lay.f.lo, "words": sorted([w, t] for w, t in self.lay.words.items())}
+        if self.url_upper:
+            c["url_upper"] = True
+        return c
 
     def tokens(self):
         return self.lay.tokens()
 
     def reserved(self):
+        if self.url_upper:
+            up = set(self.lay.upper_ids)
+            return [t for t in self.lay.reserved() if t not in up]
         return self.lay.reserved()
 
     def export(self, d):

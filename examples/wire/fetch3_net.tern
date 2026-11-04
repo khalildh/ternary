@@ -41,6 +41,9 @@ let NST = 13
 let S3 = 81
 let CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-_~/:?=&%"
 let WORDCH = "abcdefghijklmnopqrstuvwxyz0123456789"
+# the URL characters (tfs/fetch2.py URLCH): v1's, upper case (so %XX escapes in either case), '#' (a fragment: never
+# sent, the request and the allowlist see the URL up to it)
+let UCH = "abcdefghijklmnopqrstuvwxyz0123456789.-_~/:?=&%ABCDEFGHIJKLMNOPQRSTUVWXYZ#"
 let HTTP1 = " HTTP/1.1\r\nHost: "
 let TAIL = "\r\nUser-Agent: tern\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
 let BLOCK = ["p", "br", "hr", "li", "ul", "ol", "dl", "dt", "dd", "tr", "div", "pre", "nav", "table", "title", "form",
@@ -327,7 +330,7 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     let inhead = andb(c, [ph_head, tok_feat(g, "SKIP")], [])
     let byw = w_lin(c, [(tok_feat(g, "TBYTE"), 1), (gate_by(c, rb, rawb), 1)], 0)    # the byte this token stands for
     let rbu: list[(int, int)] = []
-    for i in 0..len(CHARS) { push(rbu, (eqm(x, rb, CHARS[i]), 1)) }
+    for i in 0..len(UCH) { push(rbu, (eqm(x, rb, UCH[i]), 1)) }
     let rbuc = w_lin(c, rbu, 0)
     let isuc = w_lin(c, [(tok_feat(g, "ISUC"), 1), (andb(c, [rawb, rbuc], []), 1)], 0)
     # Location: "\nlocation: " ending at this byte (the space)
@@ -489,14 +492,26 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     let lloc = w_lin(c, llt2, 0)
     let loc_term = w_lin(c, crt, 0)
     let L = w_lin(c, [(gate_by(c, lcall, notb(c, src_loc)), 1), (gate_by(c, lloc, src_loc), 1)], 0)
+    # the fragment: Le, the length up to the first '#' (L without one); what is checked and sent
+    let hsh: list[int] = []
+    let fh: list[(int, int)] = []
+    let anyh: list[(int, int)] = []
+    for j in 0..UMAX {
+        let hj = andb(c, [eqm(x, sv[j], 35), geb(c, w_lin(c, [(L, 1)], -j), 1)], [])
+        let first = andb(c, [hj], hsh)
+        push(fh, (first, j))
+        push(anyh, (first, 1))
+        push(hsh, hj)
+    }
+    let Le = w_lin(c, [(w_lin(c, fh, 0), 1), (gate_by(c, L, notb(c, w_lin(c, anyh, 0))), 1)], 0)
     let ccnt: list[(int, int)] = [(lcall, -1)]
     for j in 0..UMAX { push(ccnt, (gate_by(c, sc[j], geb(c, lcall, j + 1)), 1)) }
     let chars_ok = eqb(c, w_lin(c, ccnt, 0), 0)
     let len_ok = andb(c, [geb(c, lcall, 1), leb(c, lcall, UMAX)], [])
-    let hsp: list[int] = [geb(c, L, 8)]
+    let hsp: list[int] = [geb(c, Le, 8)]
     for j in 0..len(hs0) { push(hsp, eqm(x, sv[j], hs0[j])) }
     let is_https = andb(c, hsp, [])
-    let hp: list[int] = [geb(c, L, 7)]
+    let hp: list[int] = [geb(c, Le, 7)]
     for j in 0..len(hh0) { push(hp, eqm(x, sv[j], hh0[j])) }
     let is_http = andb(c, hp, [])
     let scheme = w_lin(c, [(is_https, 1), (is_http, 1)], 0)
@@ -504,9 +519,9 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     for o in allow {
         check_origin(o)
         let n = len(o)
-        let m: list[int] = [geb(c, L, n)]
+        let m: list[int] = [geb(c, Le, n)]
         for j in 0..n { push(m, eqm(x, sv[j], o[j])) }
-        let term = w_lin(c, [(eqb(c, L, n), 1), (andb(c, [geb(c, L, n + 1), eqm(x, sv[n], 47)], []), 1)], 0)
+        let term = w_lin(c, [(eqb(c, Le, n), 1), (andb(c, [geb(c, Le, n + 1), eqm(x, sv[n], 47)], []), 1)], 0)
         push(m, term)
         push(al, (andb(c, m, []), 1))
     }
@@ -530,18 +545,18 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     for j in 8..UMAX {
         let before: list[int] = []
         for t in 8..j { push(before, eqm(x, sv[t], 47)) }
-        let f = andb(c, [eqm(x, sv[j], 47), geb(c, w_lin(c, [(L, 1)], -j), 1)], before)
+        let f = andb(c, [eqm(x, sv[j], 47), geb(c, w_lin(c, [(Le, 1)], -j), 1)], before)
         push(fsl, f)
         push(fst, (f, j))
     }
     let anysl = sumw(c, fsl)
-    let he = w_lin(c, [(w_lin(c, fst, 0), 1), (gate_by(c, L, notb(c, anysl)), 1)], 0)
+    let he = w_lin(c, [(w_lin(c, fst, 0), 1), (gate_by(c, Le, notb(c, anysl)), 1)], 0)
     let pcs: list[int] = []
     for j in 8..UMAX { push(pcs, andb(c, [eqm(x, sv[j], 58), geb(c, w_lin(c, [(he, 1)], -j), 1)], [])) }
     let hasport = orn(c, pcs)
     let A = w_lin(c, [(he, 1), (s0, -1)], 0)
     let DP = w_lin(c, [(hasport, -3), (andb(c, [is_https], [hasport]), 1)], 3)
-    let PL = w_lin(c, [(L, 1), (he, -1)], 0)
+    let PL = w_lin(c, [(Le, 1), (he, -1)], 0)
     let isroot = eqb(c, PL, 0)
     let t = w_lin(c, [(pos, 1), (lsch[0], -1)], 0)
     let b2 = w_lin(c, [(A, 1), (DP, 1)], 0)
@@ -569,7 +584,7 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     let qcnt: list[(int, int)] = []
     let cands: list[int] = []
     for j in 8..UMAX {
-        let inl = geb(c, w_lin(c, [(L, 1)], -j), 1)
+        let inl = geb(c, w_lin(c, [(Le, 1)], -j), 1)
         push(cands, andb(c, [eqm(x, sv[j], 47), inl], [geb(c, w_lin(c, qcnt, 0), 1)]))
         push(qcnt, (andb(c, [eqm(x, sv[j], 63), inl], []), 1))
     }
@@ -582,7 +597,7 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
         push(lsl, (bit, j + 9))                                   # (index + 1) of the last slash
         push(lsh, (bit, 1))
     }
-    let lsb = latest(g, "last_sendb", tok_feat(g, "F_SEND"), [us_pos, L, he, w_lin(c, lsh, 0), w_lin(c, lsl, 0)])
+    let lsb = latest(g, "last_sendb", tok_feat(g, "F_SEND"), [us_pos, Le, he, w_lin(c, lsh, 0), w_lin(c, lsl, 0)])
     let bsrc = lsb[0]
     let b_L = lsb[1]
     let b_he = lsb[2]
@@ -597,9 +612,9 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     let cuts: list[(int, int)] = []
     let dones: list[(int, int)] = []
     # the request's slot bytes: the URL characters
-    for i in 0..len(CHARS) {
-        let bit = andb(c, [in_slot, eqm(x, rq, CHARS[i])], [])
-        toolnet.emit(ot, bit, flo + 2 + i)
+    for i in 0..len(UCH) {
+        let bit = andb(c, [in_slot, eqm(x, rq, UCH[i])], [])
+        toolnet.emit(ot, bit, tid(x, UCH[i]))
         push(cases, ("req_c", bit))
     }
     # the request's constant bytes
@@ -936,9 +951,9 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
         (gate_by(c, w_lin(c, [(lf[5], 1), (ft, 1), (lf[2], -1), (lf[3], -1)], 0), inh), 1)], 0)
     let frd = read_at(g, "fol_rd", fsrc, [byw])[0]
     let finr = w_lin(c, [(inb, 1), (inh, 1)], 0)
-    for i in 0..len(CHARS) {
-        let bit = andb(c, [finr, eqm(x, frd, CHARS[i])], [])
-        toolnet.emit(ot, bit, flo + 2 + i)
+    for i in 0..len(UCH) {
+        let bit = andb(c, [finr, eqm(x, frd, UCH[i])], [])
+        toolnet.emit(ot, bit, tid(x, UCH[i]))
         push(cases, ("fol_c", bit))
     }
     toolnet.emit(ot, insl, flo + 2 + cidx(CHARS, 47))
@@ -987,7 +1002,7 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     let out: list[int] = []
     for b in 0..nb { push(out, w_lin(c, ot[b], 0)) }
     let notfire = kr(c, nb, [(fire, -1)], 1)
-    for sn in [("d", d), ("D", D), ("h", h), ("mk", mk), ("L", L), ("valid_call", valid_call), ("valid_loc", valid_loc),
+    for sn in [("d", d), ("D", D), ("h", h), ("mk", mk), ("L", L), ("Le", Le), ("valid_call", valid_call), ("valid_loc", valid_loc),
         ("allowed", allowed), ("he", he), ("hasport", hasport), ("t", t), ("idx", idx), ("x0", x0), ("rb", rb),
         ("cl", cl), ("chunked", chunked), ("is_len", is_len), ("is_eof", is_eof), ("cont", cont), ("S", S),
         ("csize", csize), ("ce_name", ce_name), ("ce_bad", ce_bad), ("ce_ref", ce_ref),
@@ -1001,8 +1016,8 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
 }
 
 # ---- the mask part --------------------------------------------------------------------------------------------
-# classes (tfs/fetch3.py classes): 0 every other token, 1..K the links, K+1..K+46 the URL characters, K+47
-# <|fetch_end|>, K+48 <|follow|>, K+49 <|fetch|>.
+# classes (tfs/fetch3.py classes): 0 every other token, 1..K the links, K+1..K+73 the URL characters (UCH), K+74
+# <|fetch_end|>, K+75 <|follow|>, K+76 <|fetch|>.
 type MOut = { bt: toolnet.Built, deny: list[int], active: int }
 
 fn build_mask(lo3: int, flo: int, V: int, starts: list[str]) -> MOut {
@@ -1010,7 +1025,7 @@ fn build_mask(lo3: int, flo: int, V: int, starts: list[str]) -> MOut {
     let maxl = 1
     for s in starts {
         assert(len(s) <= UMAX, "fetch3_net: a start point longer than 64 characters")
-        for ch in s { assert(cidx(CHARS, ch) >= 0, "fetch3_net: a start point character outside CHARS") }
+        for ch in s { assert(cidx(UCH, ch) >= 0, "fetch3_net: a start point character outside UCH") }
         maxl = max(maxl, len(s))
     }
     let offs: list[int] = []
@@ -1023,7 +1038,7 @@ fn build_mask(lo3: int, flo: int, V: int, starts: list[str]) -> MOut {
     let mk = lm[0]
     let deny: list[int] = []
     let active = w_lin(c, [], 0)
-    let ncls = K + 50
+    let ncls = K + len(UCH) + 4
     if len(starts) == 0 {
         for _ in 0..ncls { push(deny, w_lin(c, [], 0)) }
     } else {
@@ -1040,15 +1055,15 @@ fn build_mask(lo3: int, flo: int, V: int, starts: list[str]) -> MOut {
             push(chs, abs_head(g, format("back{}", k), a, b, cc, [(ss, 1)], [tok_feat(g, "CHI")])[0])
         }
         let allow_c: list[list[int]] = []
-        for _ in 0..len(CHARS) { push(allow_c, []) }
+        for _ in 0..len(UCH) { push(allow_c, []) }
         let allow_end: list[int] = []
         for s in starts {
             for mm in 0..len(s) + 1 {
                 let ps: list[int] = [in_call, eqb(c, m, mm)]
-                for j in 0..mm { push(ps, eqm(x, chs[mm - 1 - j], cidx(CHARS, s[j]) + 1)) }
+                for j in 0..mm { push(ps, eqm(x, chs[mm - 1 - j], cidx(UCH, s[j]) + 1)) }
                 let bit = andb(c, ps, [])
                 if mm < len(s) {
-                    push(allow_c[cidx(CHARS, s[mm])], bit)
+                    push(allow_c[cidx(UCH, s[mm])], bit)
                 } else {
                     push(allow_end, bit)
                 }
@@ -1057,7 +1072,7 @@ fn build_mask(lo3: int, flo: int, V: int, starts: list[str]) -> MOut {
         let both = w_lin(c, [(in_call, 1), (in_fol, 1)], 0)
         push(deny, both)                                                   # every other token
         for kk in 1..K + 1 { push(deny, w_lin(c, [(in_call, 1), (andb(c, [in_fol, leb(c, n, kk - 1)], []), 1)], 0)) }
-        for i in 0..len(CHARS) {
+        for i in 0..len(UCH) {
             let okc = w_lin(c, [], 0)
             if len(allow_c[i]) > 0 { okc = orn(c, allow_c[i]) }
             push(deny, w_lin(c, [(andb(c, [in_call], [okc]), 1), (in_fol, 1)], 0))
