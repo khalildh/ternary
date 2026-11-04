@@ -11,7 +11,7 @@ operation a ReGLU `(Σ ±1 · left) · relu(Σ ±1 · gate)`), in two forms:
 
 Both are exact on every test: the NIST vectors (a million 'a's in (a)), random messages against hashlib and the tern
 program `tern/std/sha256.tern`. Circuit (a) is also proved by `wire_stark` ([wire_stark.md](wire_stark.md)): 17
-segment proofs for one block, 162 s on one core.
+segment proofs for one block, 286 s on one thread (6.3 MB of proofs).
 
 | file | what |
 |---|---|
@@ -81,7 +81,7 @@ One add, as a gadget (`build/sha256/gadgets.tern`, the scaled pieces included): 
 2,007 (limb 32), 4 operands 4,510 / 4,191, 7 operands 10,654 / 7,455; an xor of two words with its bits materialized,
 320 trits. The schedule's σ's and the rounds' Σ / Ch / Maj cost nothing of their own: they are pieces of the adds.
 
-Building the circuit takes 0.45 s compiled and about 9.5 minutes in the interpreter (1.5M terms, one at a time).
+Building the circuit takes 0.45 s compiled and 10-13 minutes in the interpreter (1.5M terms, one at a time).
 
 ### Theorems (proved when `sha256_wire.tern` loads)
 
@@ -110,7 +110,7 @@ layer):
 | a million 'a's (limb 16, flat runner) | exact (`cdc76e5c…12cd0`), 15,625 forward passes, 157 s |
 | random messages (0 .. 200 bytes, a quarter of them 50 .. 70: the one / two block edge) vs tern/std/sha256.tern and hashlib | 500 messages (1,011 blocks) limb 16, 500 (1,054 blocks) limb 32: 0 wrong; every eighth also through the layered runner |
 | reduced-round circuits (4, 6, 17 rounds) vs a plain-tern reference, in the interpreter, both runners against w_ref | exact (`reduced`) |
-| the interpreter's export (`stark 16 64`: every weight and every wire value of the "abc" run, 16.8 MB) vs the compiled program's (compiler.py, x86-64) | see "Not verified" below |
+| the interpreter's export (`stark 16 64`: every weight and every wire value of the "abc" run, 16.8 MB) vs the compiled program's (compiler.py, x86-64) | byte-identical (13 min to build in the interpreter) |
 | the tool net's export (b), interpreter vs compiled | byte-identical (all 22 files) |
 
 ## (b) Round-serial through the context
@@ -158,9 +158,15 @@ when a transcript does not follow it):
   positions;
 - the net alone, incrementally (`tool_run.py`: the decoder fed the call, then its own forced tokens): see the table.
 
-| message (net alone, decoder) | blocks | forced tokens | digest | time (1 core, contended) |
+| message (net alone, decoder) | blocks | forced tokens | digest = hashlib | time (1 core, contended) |
 |---|---|---|---|---|
-| the I/O log entries below (333-334 bytes) | 6 | 5,780 each | = hashlib (io_ops.verify) | 78 s each (13.5 ms / token) |
+| "", "abc" | 1 | 850 | yes, yes | 6.1 s, 6.2 s (7.1-7.3 ms / token) |
+| the 448-bit and 896-bit NIST messages | 2 | 1,666 | yes, yes | 14.7 s, 15.4 s |
+| random, 1 / 100 / 300 bytes | 1 / 2 / 5 | 850 / 1,666 / 4,114 | yes | 5.9 / 14.7 / 51.2 s (12.5 ms / token at 300) |
+| the I/O log entries below (333-334 bytes, and their results' hashes) | 6 + 1 | 4,930 + 850 each | yes (io_ops.verify) | 78 s per entry |
+
+The decoder's time per token grows with the context (each of the 40 heads attends over it): 7 ms at 850 positions,
+12.5 ms at 4,100, in numpy.
 
 A million 'a's is out of reach of (b): the message itself would be 10^6 tokens, and the response 12.75M positions,
 against the 16,384 positions of the toolnet layout. `NMAX` = 1000 bytes (16 blocks, 13,090 forced tokens) is the
@@ -204,17 +210,19 @@ adds H), each a net whose public inputs and outputs are the bits between segment
 `scripts/research_sha256/stark_segments.py` proves and verifies each, then checks the links from the *verified
 statements* only (the schedule's input is the message block, each segment's state input is the previous one's output,
 each round's W is the message's word or the schedule's output, the IV, the final output = hashlib's digest). Measured
-on "abc" (x86-64, 1 thread, `nice`, shared machine):
+on "abc" (x86-64, `WIRE_STARK_THREADS=1`, `nice`, a shared machine with another single-threaded job beside it):
 
 | segment | rows (padded) | B | proof | prove | verify (incl. setup) |
 |---|---|---|---|---|---|
-| schedule (48 adds) | 298,272 (2^19) | 18 | 438 KB | 34.3 s | 4.4 s |
-| 4 rounds (× 15) | ~84,400 (2^17) | 19 | 364 KB | 7.2-8.6 s | ~1.0 s |
-| 4 rounds + H (last) | 98,276 (2^17) | 19 | 366 KB | 7.8 s | 1.1 s |
-| **one block** | **1,662,074 (2,621,440)** | | **6.27 MB** | **162 s** | **21.7 s** |
+| schedule (48 adds) | 298,272 (2^19) | 18 | 438 KB | 62.3 s | 6.4 s |
+| 4 rounds (× 15) | ~84,400 (2^17) | 19 | 364 KB | 11.9-17.8 s | 1.6-2.4 s |
+| 4 rounds + H (last) | 98,276 (2^17) | 19 | 366 KB | 12.3 s | 1.6 s |
+| **one block** | **1,662,074 (2,621,440)** | | **6.27 MB** | **286 s** | **34.9 s** |
 
-Peak memory 3.7 GB (the schedule segment). Links ok, the proved digest is hashlib's. A monolithic proof would be about
-the same prove time (the cost is ~linear in padded rows: 62 µs per padded row here) at 4× the memory; the segments
+(A first run without `WIRE_STARK_THREADS`, i.e. the prover's default of all 4 cores on a quieter machine: 162 s
+prove, 21.7 s verify, the same proofs' sizes.) Peak memory 3.6 GB (the schedule segment). Links ok, the proved digest
+is hashlib's. A monolithic proof would be about the same prove time (the cost is ~linear in padded rows: ~110 µs per
+padded row here) at 4× the memory; the segments
 pay 0.96M rows of padding. Verification without the setup recomputation (a published root per segment net) would be
 a few ms per segment (docs/wire_stark.md: polylogarithmic).
 
@@ -253,10 +261,8 @@ carry is the second half of that: the parse and the hash chain of what was fetch
 
 ## Not verified, and what is left
 
-- **The interpreter's export of the full circuit** (`stark 16 64`: 16.8 MB, 1.66M weights and 166k wire values) vs
-  the compiled program's: the interpreter run was started (about 10 minutes to build, then the export) and its result
-  is in the PR description if it finished; the reduced-round circuit (17 rounds, the schedule's first add included) is
-  compared byte for byte in `test_export_identical`. The tool net's export is byte-identical, compiled vs interpreter.
+- The interpreter's export of the full circuit (`stark 16 64`, 16.8 MB) matched the compiled program's byte for byte
+  once, by hand (15 minutes); the test compares the 17-round circuit only, to stay short.
 - The tests in `tests/test_wire_sha256.py` were written but **not run** here (the user runs the suite); the commands
   they wrap were run by hand, with the results above.
 - (b) on a model: not merged, not trained (no toy checkpoint here); no `tfs/tools.py` KINDS entry yet; no guard for a
