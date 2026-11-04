@@ -1,0 +1,3 @@
+lol_int: D 32 H 4 F 64 prelude 1 core 4 library 4 coda 1 W 8 S 4 T 15 V 13 B 32 fixed 0 falpha 32768
+step 1000: depth 4 train acc 456 p 351 eval acc 709 p 566 bias [1184, -8192, 9504, 7744]
+step 2000: depth 4 train acc 817 p 713 eval acc 875 p 791 bias [6656, -4672, 6976, 6720]

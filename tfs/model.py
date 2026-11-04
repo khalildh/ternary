@@ -8,6 +8,7 @@ docs/tfs.md, docs/tfs_tools.md).
     logits = d.step(tok)                # Q16 (V,)
     d.last                              # (base logits, fire, output code) of that step: the filesystem's
     d.outs                              # {kind: (code, fire)} of every tool at that step
+    d.masks                             # {kind: (deny, active)} of every masking tool at that step (docs/tfs_json.md)
 """
 
 import numpy as np
@@ -52,7 +53,12 @@ class FSDecoder:
         self.mount = mount
         self.last = None
         self.outs = {}
+        self.masks = {}
         self.paged = []                            # (position, file) of every page-in
+        self.fetch = None                          # the fetch tool's runtime (tfs/fetch_rt.py Pager), if enabled
+        self.fetched = []                          # every fetch it made: {pos, url, status, tokens, sha256, ...}
+        self.ask = None                            # the self-call tool's runtime (tfs/ask_rt.py Pager), if any
+        self.asked = []                            # every call it answered: {pos, depth, prompt, answer, tokens, ...}
 
     @property
     def pos(self):
@@ -71,10 +77,17 @@ class FSDecoder:
                 if k is not None:
                     self.paged.append((self.fs.pos - 1, k))
             outs.append((code, fire))
-        self.outs = {t.kind: o for t, o in zip(self.m.tools.tools, outs)}
+        if self.fetch is not None:                 # an allowed fetch call: the page fetched and paged in
+            self.fetch.after(self, outs)
+        if self.ask is not None:                   # a valid self-call: the model run on its prompt, the answer paged in
+            self.ask.after(self, outs)
+        ts = self.m.tools
+        self.outs = {t.kind: o for t, o in zip(ts.tools, outs)}
+        masks = ts.masks_of([d.cols[-1] for d in self.decs]) if ts.Mk else None
+        self.masks = {t.kind: mk for t, mk in zip(ts.tools, masks or []) if mk is not None}
         fs = self.outs.get("fs")
         self.last = (base, fs[1], fs[0]) if fs else (base, sum(f for _, f in outs), None)
-        return self.m.tools.logits(base, outs)
+        return ts.logits(base, outs, masks)
 
     def feed(self, toks):
         lg = None

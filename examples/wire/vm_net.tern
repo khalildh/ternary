@@ -1,0 +1,385 @@
+# An interpreter compiled into exact ternary-weight layers beside the integer hybrid (docs/tfs_vm.md): a compiled tool
+# (examples/wire/toolnet.tern) that runs a small program written in the context, step by step. No training: every
+# weight is set by construction. The model writes
+#
+#   <|run|> PROGRAM <|go|>
+#
+# and the net forces the trace: one record per executed instruction, then the result. Each record holds what the step
+# wrote and the next pc, as tokens; the next step reads its state back from the context with hard attention (the pc
+# from the latest record's end, each register from its latest write, the instruction from the program), so the
+# context is the tape: every step is fixed depth, the number of steps is bounded only by the context.
+#
+# The program: instructions of three tokens OP X Y, at most 16. X and Y are registers (a b c d, 0 at the start) or
+# digits 0..9; val(Y) is the register's value or the digit.
+#
+#   set r Y   r = val(Y)              dig r Y   r = 10 r + val(Y)       (a constant 37: set r 3, dig r 7)
+#   add r Y   r = r + val(Y)          sub r Y   r = r - val(Y)          mul r Y   r = r * val(Y)
+#   div r Y   r = r / val(Y)          mod r Y   r = r mod val(Y)        (r >= 0, val(Y) >= 1; floor)
+#   jz X Y    if val(X) == 0: pc = val(Y)     jnz X Y   if != 0        jgt X Y   if > 0        jlt X Y   if < 0
+#
+# The program halts when pc reaches n (the instruction count: run off the end, or jump to n); the result is register a.
+# Values are integers with |v| <= 999999; a result outside that, a division by 0 (or of a negative), a jump target
+# outside 0..n, an ill-formed instruction (when it is executed) or program (length not 3n, n > 16) is an error.
+#
+# The trace (all of it forced; <|go|> acts as @0):
+#
+#   write     [-] digits =r @pc'           (=r: <|vm_wa|> .. <|vm_wd|>, @pc': <|vm_at0|> .. <|vm_at16|>)
+#   jump      @pc'
+#   pc == n   <|vm_halt|> [-] digits of a <|vm_done|>
+#   error     <|vm_err|>
+#
+# The circuit (the spec is tfs/vm.py):
+#   1. heads on the inputs: the latest <|run|>, <|go|>, non-trace token (BRK), record end (MK: <|go|>, @k, halt);
+#      the 7 tokens before this position (abs heads): at a =r token they are the record's digits and sign;
+#   2. V, the value a =r token writes (its record's digits, from the latest MK); rel = pos - the latest <|run|>, and
+#      the one-hots [rel == 1 + 3 i + k] (the program's token k of instruction i);
+#   3. at a record end with pc = k: fetch (three heads whose queries are the one-hot of pc, keys those one-hots, the
+#      latest wins: older runs lose); the operands' registers (the latest =r of that register, carrying V and its
+#      position: a write before the latest <|run|> reads as 0);
+#   4. the step: the eleven results, the jump, the checks; the record to write (kind, sign, decimal digits, register,
+#      next pc), as calc_net.tern does the digits;
+#   5. the latest MK carries the record to the positions after it; at offset f the token is the record's f-th, chosen
+#      by case bits that are ANDs including trace mode.
+#
+# Silence (proved below when the file loads): trace mode is "the latest <|go|> is after the latest BRK token"; every
+# case bit is an AND with trace mode among its inputs, so outside it the output code and the fire bit are exactly 0.
+#
+#     uv run python -m tern examples/wire/vm_net.tern LO V [OUT_DIR]
+import wire
+import toolnet
+from wire import w_lin, w_reglu
+from toolnet import tok_feat, pos_feat, latest, abs_head, kr, eq_terms, eqb, geb, geb_k, leb, andb, and_eq, gate_by
+
+let S = 52
+let T_RUN = 0
+let T_GO = 1
+let T_OP = 2          # .. 12: set dig add sub mul div mod jz jnz jgt jlt
+let T_REG = 13        # .. 16: a b c d (operands)
+let T_D0 = 17         # .. 26: digits
+let T_WR = 27         # .. 30: =a .. =d       reserved from here on: only forced
+let T_AT = 31         # .. 47: @0 .. @16
+let T_HALT = 48
+let T_DONE = 49
+let T_ERR = 50
+let T_MINUS = 51
+let NOP = 11
+let NREG = 4
+let NI = 16           # instructions at most
+let ND = 6            # value digits
+let VMAX = 999999
+let O_SET = 0
+let O_DIG = 1
+let O_ADD = 2
+let O_SUB = 3
+let O_MUL = 4
+let O_DIV = 5
+let O_MOD = 6
+let O_JZ = 7
+let O_JNZ = 8
+let O_JGT = 9
+let O_JLT = 10
+
+fn flags() -> list[str] {
+    let fs = ["RUN", "GO", "AT", "HALT", "MK", "BRK", "PCV", "OPC", "REG", "DIG", "DVAL", "MINUS"]
+    for i in 0..NOP { push(fs, format("O{}", i)) }
+    for r in 0..NREG { push(fs, format("R{}", r)) }
+    for r in 0..NREG { push(fs, format("WR{}", r)) }
+    return fs
+}
+
+fn pow10(k: int) -> int {
+    let x = 1
+    for _ in 0..k { x = x * 10 }
+    return x
+}
+
+# k * x for any integer x (kr is k * relu(.))
+fn scale(c: wire.Circuit, x: int, k: int) -> int {
+    return w_lin(c, [(kr(c, k, [(x, 1)], 0), 1), (kr(c, k, [(x, -1)], 0), -1)], 0)
+}
+
+# x * bit for a 0/1 bit, x any integer
+fn gate(c: wire.Circuit, x: int, bit: int) -> int { return gate_by(c, x, bit) }
+
+fn lin(c: wire.Circuit, ws: list[int]) -> int {
+    let ts: list[(int, int)] = []
+    for w in ws { push(ts, (w, 1)) }
+    return w_lin(c, ts, 0)
+}
+
+# The latest position whose key bit (a wire: keys[i] for the query's one-hot bit i) is 1, else BOS.
+fn match_head(g: toolnet.G, nm: str, qoh: list[int], keys: list[int], v: list[int]) -> list[int] {
+    let q: list[list[(int, int)]] = []
+    let k: list[list[(int, int)]] = []
+    for i in 0..len(qoh) {
+        push(q, [(qoh[i], toolnet.MFLAG)])
+        push(k, [(keys[i], 1)])
+    }
+    push(q, [(toolnet.one(), toolnet.RG)])
+    push(k, [(pos_feat(g, "pos"), 1)])
+    push(q, [(toolnet.one(), toolnet.MBOS)])
+    push(k, [(pos_feat(g, "bos"), 1)])
+    return toolnet.head(g, nm, q, k, v, [])
+}
+
+fn build(lo: int, V: int) -> toolnet.Built {
+    let nb = toolnet.bitlen_of(V - 1)
+    let offs: list[int] = []
+    for i in 1..ND + 2 { push(offs, -i) }
+    let g = toolnet.new_graph(nb, flags(), offs)
+    let c = g.c
+    let pos = pos_feat(g, "pos")
+
+    # ---- level 1: the latest markers; the 7 tokens before this one
+    let run_pos = latest(g, "last_run", tok_feat(g, "RUN"), [pos])[0]
+    let go_pos = latest(g, "last_go", tok_feat(g, "GO"), [pos])[0]
+    let brk_k = andb(c, [tok_feat(g, "BRK")], [pos_feat(g, "bos")])          # BOS is not a key (it is the default)
+    let brk_pos = latest(g, "last_brk", brk_k, [pos])[0]
+    let mk_pos = latest(g, "last_mk", tok_feat(g, "MK"), [pos])[0]
+    let sv: list[int] = []
+    let sm: list[int] = []
+    for i in 0..ND + 1 {
+        let (a, b, cc, ss) = toolnet.off_digits(g, -(i + 1))
+        let r = abs_head(g, format("s{}", i), a, b, cc, [(ss, 1)], [tok_feat(g, "DVAL"), tok_feat(g, "MINUS")])
+        push(sv, r[0])
+        push(sm, r[1])
+    }
+    let mode = geb(c, w_lin(c, [(go_pos, 1), (brk_pos, -1)], 0), 1)       # trace mode
+    name(g, "mode", mode)
+
+    # ---- level 2: the value a =r token writes; the program's token one-hots
+    let lraw = w_lin(c, [(pos, 1), (mk_pos, -1)], -1)                     # tokens since the record's start
+    let nts: list[(int, int)] = []
+    for i in 0..ND + 1 { push(nts, (and_eq(c, sm[i], eq_terms(c, lraw, i + 1)), 1)) }
+    let wneg = w_lin(c, nts, 0)                                           # the record starts with a minus
+    let ld = w_lin(c, [(lraw, 1), (wneg, -1)], 0)
+    let vts: list[(int, int)] = []
+    for i in 0..ND { push(vts, (kr(c, pow10(i), [(gate(c, sv[i], geb(c, ld, i + 1)), 1)], 0), 1)) }
+    let vabs = w_lin(c, vts, 0)
+    let wval = w_lin(c, [(vabs, 1), (gate(c, vabs, wneg), -2)], 0)
+    name(g, "wval", wval)
+    let rel = w_lin(c, [(pos, 1), (run_pos, -1)], 0)
+    let keys: list[list[int]] = [[], [], []]
+    for i in 0..NI {
+        for k in 0..3 { push(keys[k], eqb(c, rel, 1 + 3 * i + k)) }
+    }
+
+    # ---- level 3: at a record end, fetch the instruction and read its registers
+    let pcv = tok_feat(g, "PCV")
+    let pcq: list[int] = []
+    for i in 0..NI { push(pcq, eqb(c, pcv, i)) }
+    let v0: list[int] = [tok_feat(g, "OPC")]
+    for i in 0..NOP { push(v0, tok_feat(g, format("O{}", i))) }
+    let v12: list[int] = [tok_feat(g, "REG"), tok_feat(g, "DIG"), tok_feat(g, "DVAL")]
+    for r in 0..NREG { push(v12, tok_feat(g, format("R{}", r))) }
+    let f0 = match_head(g, "fetch0", pcq, keys[0], v0)
+    let f1 = match_head(g, "fetch1", pcq, keys[1], v12)
+    let f2 = match_head(g, "fetch2", pcq, keys[2], v12)
+    let is_halt = tok_feat(g, "HALT")
+    let mkx = w_lin(c, [(tok_feat(g, "GO"), 1), (tok_feat(g, "AT"), 1)], 0)  # a record end that runs a step
+    # X: the instruction's (at <|vm_halt|>: register a, the result)
+    let xq: list[int] = []
+    for r in 0..NREG {
+        let b = andb(c, [f1[3 + r]], [is_halt])
+        if r == 0 { b = w_lin(c, [(b, 1), (is_halt, 1)], 0) }
+        push(xq, b)
+    }
+    let yq: list[int] = []
+    for r in 0..NREG { push(yq, f2[3 + r]) }
+    let wkeys: list[int] = []
+    for r in 0..NREG { push(wkeys, tok_feat(g, format("WR{}", r))) }
+    let rx = match_head(g, "reg_x", xq, wkeys, [wval, pos])
+    let ry = match_head(g, "reg_y", yq, wkeys, [wval, pos])
+    let x_reg = lin(c, xq)
+    let x_dig = andb(c, [f1[1]], [is_halt])
+    let y_reg = f2[0]
+    let y_dig = f2[1]
+    let fresh_x = geb(c, w_lin(c, [(rx[1], 1), (run_pos, -1)], 0), 1)   # written in this run
+    let fresh_y = geb(c, w_lin(c, [(ry[1], 1), (run_pos, -1)], 0), 1)
+    let xv = w_lin(c, [(gate(c, rx[0], andb(c, [x_reg, fresh_x], [])), 1), (gate(c, f1[2], x_dig), 1)], 0)
+    let yv = w_lin(c, [(gate(c, ry[0], andb(c, [y_reg, fresh_y], [])), 1), (gate(c, f2[2], y_dig), 1)], 0)
+    name(g, "xv", xv)
+    name(g, "yv", yv)
+
+    # ---- level 4: the step
+    let run_ok = andb(c, [geb(c, run_pos, 1), geb(c, w_lin(c, [(go_pos, 1), (run_pos, -1)], 0), 1)], [])
+    let plen = w_lin(c, [(go_pos, 1), (run_pos, -1)], -1)
+    let nts2: list[(int, int)] = []
+    for k in 1..NI + 1 { push(nts2, (geb(c, plen, 3 * k), 1)) }
+    let n = w_lin(c, nts2, 0)                                             # instructions
+    name(g, "n", n)
+    let len_ok = andb(c, [eqb(c, w_lin(c, [(plen, 1), (scale(c, n, 3), -1)], 0), 0), leb(c, plen, 3 * NI)], [])
+    let base = andb(c, [mkx, run_ok, len_ok], [])
+    let npc = w_lin(c, [(n, 1), (pcv, -1)], 0)
+    let exec = andb(c, [base, geb(c, npc, 1)], [])
+    let k_halt = andb(c, [base, eqb(c, npc, 0)], [])
+    let ob: list[int] = []
+    for i in 0..NOP { push(ob, andb(c, [f0[1 + i], exec], [])) }        # the opcode one-hot (0 unless a step runs)
+    let is_w = lin(c, ob[0..7])
+    let is_j = lin(c, ob[7..11])
+    let is_dm = lin(c, [ob[O_DIV], ob[O_MOD]])
+    # division: quotient digits top down (rem >= t 10^k y; meaningful for xv >= 0, yv >= 1)
+    let rem = xv
+    let qts: list[(int, int)] = []
+    for kk in 0..ND {
+        let k = ND - 1 - kk
+        let sub: list[(int, int)] = [(rem, 1)]
+        for t in 1..10 {
+            let ty = kr(c, t * pow10(k), [(yv, 1)], 0)
+            let ge = w_lin(c, [(kr(c, 1, [(rem, 1), (ty, -1)], 1), 1), (kr(c, 1, [(rem, 1), (ty, -1)], 0), -1)], 0)
+            push(qts, (kr(c, pow10(k), [(ge, 1)], 0), 1))
+            push(sub, (gate(c, kr(c, pow10(k), [(yv, 1)], 0), ge), -1))
+        }
+        rem = w_lin(c, sub, 0)
+    }
+    let quo = w_lin(c, qts, 0)
+    let rs: list[int] = [
+        yv,
+        w_lin(c, [(scale(c, xv, 10), 1), (yv, 1)], 0),
+        w_lin(c, [(xv, 1), (yv, 1)], 0),
+        w_lin(c, [(xv, 1), (yv, -1)], 0),
+        wire.w_mul(c, xv, yv),
+        quo,
+        rem,
+    ]
+    let rts: list[(int, int)] = [(gate(c, xv, is_halt), 1)]
+    for i in 0..7 { push(rts, (gate(c, rs[i], ob[i]), 1)) }
+    let res = w_lin(c, rts, 0)
+    name(g, "res", res)
+    let range_ok = andb(c, [leb(c, res, VMAX), geb(c, res, -VMAX)], [])
+    let dm_bad = andb(c, [is_dm], [andb(c, [geb(c, xv, 0), geb(c, yv, 1)], [])])
+    let y_ok = w_lin(c, [(y_reg, 1), (y_dig, 1)], 0)
+    let k_write = andb(c, [is_w, x_reg, y_ok, range_ok], [dm_bad])
+    let z = eqb(c, xv, 0)
+    let taken = lin(c, [andb(c, [ob[O_JZ], z], []), andb(c, [ob[O_JNZ]], [z]), andb(c, [ob[O_JGT], geb(c, xv, 1)], []),
+        andb(c, [ob[O_JLT], leb(c, xv, -1)], [])])
+    let newpc = w_lin(c, [(pcv, 1), (gate(c, w_lin(c, [(yv, 1), (pcv, -1)], -1), taken), 1)], 1)
+    name(g, "newpc", newpc)
+    let tgt_ok = andb(c, [geb(c, newpc, 0), geb(c, w_lin(c, [(n, 1), (newpc, -1)], 0), 0)], [])
+    let k_jump = andb(c, [is_j, w_lin(c, [(x_reg, 1), (x_dig, 1)], 0), y_ok, tgt_ok], [])
+    let k_out = is_halt
+    let k_err = andb(c, [tok_feat(g, "MK")], [k_write, k_jump, k_halt, k_out])
+    let wr = w_lin(c, [(k_write, 1), (k_out, 1)], 0)                      # the record has a value
+    let neg = andb(c, [leb(c, res, -1), wr], [])
+    let r = wire.w_abs(c, res)
+    let ra = r
+    let ds: list[int] = []
+    for kk in 0..ND { push(ds, 0) }
+    for kk in 0..ND {
+        let k = ND - 1 - kk
+        let dt: list[(int, int)] = []
+        let sub: list[(int, int)] = [(r, 1)]
+        for t in 1..10 {
+            for x in geb_k(c, r, t * pow10(k), 1) { push(dt, x) }
+            for x in geb_k(c, r, t * pow10(k), pow10(k)) { push(sub, (x.0, -x.1)) }
+        }
+        ds[k] = w_lin(c, dt, 0)
+        r = w_lin(c, sub, 0)
+    }
+    let lts: list[(int, int)] = []
+    for k in 1..ND {
+        for x in geb_k(c, ra, pow10(k), 1) { push(lts, x) }
+    }
+    let L = gate(c, w_lin(c, lts, 1), wr)                                 # decimal digits (0: no value)
+    for s in [("k_write", k_write), ("k_jump", k_jump), ("k_halt", k_halt), ("k_err", k_err), ("L", L)] {
+        name(g, s.0, s.1)
+    }
+
+    # ---- level 5: the record, from the latest record end
+    let carry: list[int] = [k_write, k_out, k_jump, k_halt, k_err, neg, L, newpc, pos]
+    for d in ds { push(carry, d) }
+    for b in xq { push(carry, b) }
+    let cr = latest(g, "record", tok_feat(g, "MK"), carry)
+    let (a_w, a_o, a_j, a_h, a_e, a_neg, a_len, a_pc, a_pos) = (cr[0], cr[1], cr[2], cr[3], cr[4], cr[5], cr[6], cr[7],
+        cr[8])
+    let f = w_lin(c, [(pos, 1), (a_pos, -1)], 0)                          # offset in the record
+    name(g, "f", f)
+    let e = w_lin(c, [(f, 1), (a_neg, -1), (a_len, -1)], 0)               # offset past the digits
+    let e0 = eqb(c, e, 0)
+    let c_minus = andb(c, [mode, eqb(c, f, 0), a_neg], [])
+    let c_dig = andb(c, [mode, geb(c, w_lin(c, [(f, 1), (a_neg, -1)], 0), 0), leb(c, e, -1)], [])
+    let c_done = andb(c, [mode, e0, a_o], [])
+    let c_halt = andb(c, [mode, e0, a_h], [])
+    let c_err = andb(c, [mode, e0, a_e], [])
+    let c_at = lin(c, [andb(c, [mode, e0, a_j], []), andb(c, [mode, eqb(c, e, 1), a_w], [])])
+    let c_wr: list[int] = []
+    for rr in 0..NREG { push(c_wr, andb(c, [mode, e0, a_w, cr[9 + ND + rr]], [])) }
+    let idx = w_lin(c, [(e, -1)], -1)                                    # the digit at this offset: d[L - 1 - (f - neg)]
+    let st: list[(int, int)] = []
+    for j in 0..ND { push(st, (w_reglu(c, [(cr[9 + j], 1)], 0, eq_terms(c, idx, j), -1), 1)) }
+    let dsel = w_lin(c, st, 0)
+    let ot: list[list[(int, int)]] = []
+    for b in 0..nb { push(ot, []) }
+    toolnet.emit(ot, c_minus, lo + T_MINUS)
+    toolnet.emit(ot, c_done, lo + T_DONE)
+    toolnet.emit(ot, c_halt, lo + T_HALT)
+    toolnet.emit(ot, c_err, lo + T_ERR)
+    for rr in 0..NREG { toolnet.emit(ot, c_wr[rr], lo + T_WR + rr) }
+    for v in 0..10 { toolnet.emit(ot, and_eq(c, c_dig, eq_terms(c, dsel, v)), lo + T_D0 + v) }
+    for k in 0..NI + 1 { toolnet.emit(ot, and_eq(c, c_at, eq_terms(c, a_pc, k)), lo + T_AT + k) }
+    let fts: list[(int, int)] = []
+    let cases = [("c_minus", c_minus), ("c_dig", c_dig), ("c_done", c_done), ("c_halt", c_halt), ("c_err", c_err),
+        ("c_at", c_at)]
+    for cs in cases {
+        name(g, cs.0, cs.1)
+        push(fts, (cs.1, 1))
+    }
+    for w in c_wr { push(fts, (w, 1)) }
+    let fire = w_lin(c, fts, 0)
+    name(g, "fire", fire)
+    let out: list[int] = []
+    for b in 0..nb { push(out, w_lin(c, ot[b], 0)) }
+    let notfire = kr(c, nb, [(fire, -1)], 1)                              # nb * (1 - fire)
+    for s in [("run_pos", run_pos), ("go_pos", go_pos), ("brk_pos", brk_pos), ("mk_pos", mk_pos), ("rel", rel),
+        ("exec", exec), ("dsel", dsel), ("a_pos", a_pos)] { name(g, s.0, s.1) }
+    return toolnet.built(g, "vm", nb, lo, S, out, fire, notfire)
+}
+
+fn name(g: toolnet.G, n: str, w: int) { toolnet.name(g, n, w) }
+
+# ---- why the net is silent (proved when this file loads) -------------------------------------------------------
+# Every case bit is andb(pos, neg) = relu(sum pos - sum neg - n + 1) over 0/1 bits with trace mode among pos. With
+# mode = 0, sum pos <= n - 1 and sum neg >= 0, so the bit is 0 (`and_off`). c_at is a sum of two such bits. The digit
+# and @k outputs are relu(case + e - 1) with e = [x == v] a 0/1 bit (`eq_bit`), so 0 when the case bit is
+# (`and_eq_off`). The output code and fire are sums of those bits times constants: exactly 0; notfire = nb.
+fn relu(x) {
+    if x > 0 { return x }
+    return 0
+}
+fn eq_ref(d, v) {
+    if d == v { return 1 }
+    return 0
+}
+theorem and_off(s, z, n) {
+    requires 1 <= n & n <= 100
+    requires 0 <= s & s <= n - 1
+    requires 0 <= z & z <= 100
+    ensures relu(s - z - n + 1) == 0
+}
+theorem eq_bit(d, v) {
+    requires -1000000 <= d & d <= 1000000
+    requires -1000000 <= v & v <= 1000000
+    ensures relu(d - v + 1) - relu(d - v) + relu(v - d + 1) - relu(v - d) - 1 == eq_ref(d, v)
+}
+theorem and_eq_off(e) {
+    requires e == 0 | e == 1
+    ensures relu(0 + e - 1) == 0
+}
+theorem not_fired(nb) {
+    requires 1 <= nb & nb <= 64
+    ensures nb * relu(0 - 0 + 1) == nb
+}
+
+let argv = args()
+let lo0 = 512
+let vv = 512 + S
+if len(argv) > 1 {
+    lo0 = unwrap(try_parse_int(argv[0]))
+    vv = unwrap(try_parse_int(argv[1]))
+}
+let bt = build(lo0, vv)
+print(toolnet.summary(bt))
+if len(argv) > 2 {
+    toolnet.export(bt, argv[2])
+    print("exported to", argv[2])
+}
