@@ -1602,6 +1602,256 @@ gpu kernel attn_fin(AH: buf[int64], AL: buf[int64], DQKV: buf[int32], N: uint32,
     add_cnt(SAT, 0, ns)
 }
 
+# ---------------------------------------------------------------- the Llama block (hybrid_int_model.tern gqa_expand,
+# gqa_reduce, glu_fwd, glu_bwd; tern/intref_hybrid.py)
+
+# GQA: RAW (N x 3D) from the projection RAWG (N x (D + 2K), K = KV DH): q as it is, the key / value columns of query head
+# h from head h // R (R = H / KV); a thread per element of RAW
+gpu kernel gqa_expand(RAWG: buf[int32], RAW: buf[int32], N: uint32, D: uint32, K: uint32, DH: uint32, R: uint32)
+                      group 256 {
+    let i = global_id()
+    if i >= N * 3 * D { return }
+    let n = floordiv(i, 3 * D)
+    let c = floormod(i, 3 * D)
+    let src = c
+    if c >= D {
+        let part = floordiv(c - D, D)
+        let r = floormod(c - D, D)
+        src = D + part * K + floordiv(floordiv(r, DH), R) * DH + floormod(r, DH)
+    }
+    RAW[i] = RAWG[uint64(n) * uint64(D + 2 * K) + uint64(src)]
+}
+
+# its backward: RAWG (N x (D + 2K)) = dq, and per key / value head j the sum of its R copies' gradients in DQKV (N x 3D),
+# satc (counted in SAT[0]); a thread per element of RAWG
+gpu kernel gqa_reduce(DQKV: buf[int32], RAWG: buf[int32], N: uint32, D: uint32, K: uint32, DH: uint32, R: uint32,
+                      SAT: buf[atomic_uint32]) group 256 {
+    let i = global_id()
+    let ns: uint32 = 0
+    let W = D + 2 * K
+    if i < N * W {
+        let n = floordiv(i, W)
+        let c = floormod(i, W)
+        let o = uint64(n) * uint64(3 * D)
+        if c < D {
+            RAWG[i] = DQKV[o + uint64(c)]
+        } else {
+            let part = floordiv(c - D, K)
+            let r = floormod(c - D, K)
+            let j = floordiv(r, DH)
+            let d = floormod(r, DH)
+            let acc = int64(0)
+            for k in uint32(0)..R { acc = acc + int64(DQKV[o + uint64(D + part * D + (j * R + k) * DH + d)]) }
+            ns = clampn(acc, 2147483647)
+            RAWG[i] = int32(clamp(acc, -2147483647, 2147483647))
+        }
+    }
+    add_cnt(SAT, 0, ns)
+}
+
+# ---------------------------------------------------------------- online Hadamard rotations (hybrid_int_model.tern
+# ghrot; tern/intref_hybrid.py rot_in, rot_bwd, rot_heads, norm_y)
+#
+# One threadgroup per vector of n <= 1536 elements at SRC[(r / hpr) ld + off + (r mod hpr) n] (hpr vectors per buffer
+# row: 1 for whole rows, H for the heads of q or k; nst stages): v (times SG when si =
+# 1) into threadgroup memory, then per stage (ST: [b, stride, offset into BL] each, a b x b block of +-1 along the
+# factor's axis, its transpose when tr = 1) the new vector in the other half, then out (times SG when so = 1), rshr sh,
+# clamped to +-lim (counted in SAT[k]) into DST (which may be SRC). Integer sums (int64, < 2^31 1536 12): exact.
+gpu kernel hrot(SRC: buf[int32], DST: buf[int32], SG: buf[int64], ST: buf[int64], BL: buf[int64], n: uint32, ld: uint32,
+                off: uint32, hpr: uint32, si: uint32, so: uint32, tr: uint32, nst: uint32, sh: int64, lim: int64,
+                SAT: buf[atomic_uint32], k: uint32) group 256 {
+    let z = shared("int64", 3072)
+    let r = group_id()
+    let t = local_index()
+    let base = uint64(floordiv(r, hpr)) * uint64(ld) + uint64(off + floormod(r, hpr) * n)
+    let j = t
+    while j < n {
+        let v = int64(SRC[base + uint64(j)])
+        if si == 1 { v = v * SG[j] }
+        z[j] = v
+        j = j + 256
+    }
+    barrier()
+    let cur = uint32(0)
+    for q in uint32(0)..nst {
+        let b = uint32(ST[3 * q])
+        let stride = uint32(ST[3 * q + 1])
+        let bo = uint32(ST[3 * q + 2])
+        j = t
+        while j < n {
+            let it = floormod(floordiv(j, stride), b)
+            let j0 = j - it * stride
+            let acc = int64(0)
+            for m in uint32(0)..b {
+                let w = select(tr == 1, BL[bo + m * b + it], BL[bo + it * b + m])
+                acc = acc + w * z[cur + j0 + m * stride]
+            }
+            z[1536 - cur + j] = acc
+            j = j + 256
+        }
+        barrier()
+        cur = 1536 - cur
+    }
+    let ns: uint32 = 0
+    j = t
+    while j < n {
+        let v = z[cur + j]
+        if so == 1 { v = v * SG[j] }
+        v = rshr(v, sh)
+        ns = ns + clampn(v, lim)
+        DST[base + uint64(j)] = int32(clamp(v, 0 - lim, lim))
+        j = j + 256
+    }
+    add_cnt(SAT, k, ns)
+}
+
+# the norm output y = x^ g in Q16 (tern/intref_hybrid.py norm_y): sign(x g) ((|x g| << 8) + rms) // (2 rms), rms as
+# norm_fwd's (one simdgroup per row), into Y (rows x n)
+gpu kernel norm_y(X: buf[int32], g: buf[int64], Y: buf[int32], n: uint32, nd: uint32, rows: uint32) group 256 {
+    let row = floordiv(global_id(), 32)
+    if row >= rows { return }
+    let o = uint64(row) * uint64(n)
+    let lane = lane_id()
+    let mx = int64(0)
+    let i = lane
+    while i < n {
+        mx = max(mx, abs(int64(X[o + uint64(i)])))
+        i = i + 32
+    }
+    mx = simd_max(mx)
+    let s = max(bitlen(uint64(mx)) - 24, 0)
+    let ss = int64(0)
+    i = lane
+    while i < n {
+        let zz = rshr(int64(X[o + uint64(i)]), s)
+        ss = ss + zz * zz
+        i = i + 32
+    }
+    ss = simd_sum(ss)
+    let ms = udiv(ss, int64(nd)) + bit_shr(int64(42950), 2 * s)
+    let rms = bit_shl(isqrt64(bit_shl(ms, 14)), s)
+    i = lane
+    while i < n {
+        let xg = int64(X[o + uint64(i)]) * g[i]
+        let yv = udiv(bit_shl(abs(xg), 8) + rms, 2 * rms)
+        Y[o + uint64(i)] = int32(select(xg < 0, 0 - yv, yv))
+        i = i + 32
+    }
+}
+
+# RoPE of RAW's q and k parts (N x 3D, Q12) in place, clamped to +-(2^20 - 1) (counted in SAT[1]): rope_tern's
+# integers, for the rotation between RoPE and the levels (rope_tern_sg then runs on identity tables)
+gpu kernel rope_only(RAW: buf[int32], tab: buf[int64], tabq: buf[int64], GF: buf[int64], N: uint32, T: uint32,
+                     H: uint32, DH: uint32, SAT: buf[atomic_uint32]) group 64 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < N * H {
+        let n = floordiv(i, H)
+        let h = floormod(i, H)
+        let D = H * DH
+        let hd = floordiv(DH, 2)
+        let pos = floormod(n, T)
+        let base = uint64(n) * uint64(3 * D) + uint64(h * DH)
+        let tb = (uint64(GF[h]) * uint64(T) + uint64(pos)) * uint64(hd) * 2
+        for part in uint32(0)..2 {
+            let o = base + uint64(part * D)
+            for j in uint32(0)..hd {
+                let c = int64(0)
+                let sn = int64(0)
+                if part == 0 {
+                    c = tabq[tb + uint64(2 * j)]
+                    sn = tabq[tb + uint64(2 * j + 1)]
+                } else {
+                    c = tab[tb + uint64(2 * j)]
+                    sn = tab[tb + uint64(2 * j + 1)]
+                }
+                let x1 = int64(RAW[o + uint64(j)])
+                let x2 = int64(RAW[o + uint64(j + hd)])
+                let y1 = rshr(x1 * c - x2 * sn, 14)
+                let y2 = rshr(x1 * sn + x2 * c, 14)
+                ns = ns + clampn(y1, 1048575) + clampn(y2, 1048575)
+                RAW[o + uint64(j)] = int32(clamp(y1, -1048575, 1048575))
+                RAW[o + uint64(j + hd)] = int32(clamp(y2, -1048575, 1048575))
+            }
+        }
+    }
+    add_cnt(SAT, 1, ns)
+}
+
+# SwiGLU's h = rshr(silu(g) u, 8) (Q16) of a gate g and an up u (Q12): silu(g) = rshr(g SIG[clamp(rshr(g, 4), +-4096) +
+# 4096], 16) (SIG: the Q16 sigmoid table, 8193 entries)
+gpu fn glu_h(g: int64, u: int64, SIG: buf[int64]) -> int64 {
+    let s = rshr(g * SIG[uint64(clamp(rshr(g, 4), -4096, 4096) + 4096)], 16)
+    return rshr(s * u, 8)
+}
+
+# h = satc(glu_h) of each row of PC (N x 2F: gate | up) quantized as `quant` (one simdgroup per row): the int8 levels
+# as halves at Q[row ld + i], the unit (max << 8) / 127 into A; h's clamps counted in SAT[1]
+gpu kernel glu_q(PC: buf[int32], SIG: buf[int64], Q: buf[float16], A: buf[int64], F: uint32, rows: uint32, ld: uint32,
+                 SAT: buf[atomic_uint32]) group 256 {
+    let row = floordiv(global_id(), 32)
+    if row >= rows { return }
+    let o = uint64(row) * uint64(2 * F)
+    let m = int64(0)
+    let ns: uint32 = 0
+    let i = lane_id()
+    while i < F {
+        let h = glu_h(int64(PC[o + uint64(i)]), int64(PC[o + uint64(F + i)]), SIG)
+        ns = ns + clampn(h, 2147483647)
+        m = max(m, abs(clamp(h, -2147483647, 2147483647)))
+        i = i + 32
+    }
+    m = simd_max(m)
+    add_cnt(SAT, 1, ns)
+    if lane_id() == 0 { A[row] = udiv(bit_shl(m, 8), 127) }
+    let R = select(m != 0, udiv(bit_shl(int64(127), 32), m), 0)
+    i = lane_id()
+    while i < F {
+        let v = clamp(glu_h(int64(PC[o + uint64(i)]), int64(PC[o + uint64(F + i)]), SIG), -2147483647, 2147483647)
+        let a = int32(bit_shr(abs(v) * R + bit_shl(int64(1), 31), 32))
+        Q[row * ld + i] = float16(select(v < 0, 0 - a, a))
+        i = i + 32
+    }
+}
+
+# SwiGLU's backward, a thread per (row, unit): from dh (DH: N x F, Q24) du = satc(rshr(dh s, 12)), dg = satc(rshr(rshr(dh
+# u, 12) DSIG[ix], 14)) (DSIG: silu' in Q14) into DP (N x 2F: dg | du), counted in SAT[0]
+gpu kernel glu_bwd(DH: buf[int32], PC: buf[int32], DP: buf[int32], SIG: buf[int64], DSIG: buf[int64], N: uint32,
+                   F: uint32, SAT: buf[atomic_uint32]) group 256 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < N * F {
+        let n = floordiv(i, F)
+        let f = floormod(i, F)
+        let o = uint64(n) * uint64(2 * F)
+        let g = int64(PC[o + uint64(f)])
+        let u = int64(PC[o + uint64(F + f)])
+        let ix = uint64(clamp(rshr(g, 4), -4096, 4096) + 4096)
+        let s = rshr(g * SIG[ix], 16)
+        let dh = int64(DH[i])
+        let du = rshr(dh * s, 12)
+        let dg = rshr(rshr(dh * u, 12) * DSIG[ix], 14)
+        ns = clampn(du, 2147483647) + clampn(dg, 2147483647)
+        DP[o + uint64(F + f)] = int32(clamp(du, -2147483647, 2147483647))
+        DP[o + uint64(f)] = int32(clamp(dg, -2147483647, 2147483647))
+    }
+    add_cnt(SAT, 0, ns)
+}
+
+# SwiGLU's h = satc(glu_h) (Q16 int32, N x F) of PC, counted in SAT[1] (the rotated path: h is rotated before quant)
+gpu kernel glu_h32(PC: buf[int32], SIG: buf[int64], Hb: buf[int32], N: uint32, F: uint32, SAT: buf[atomic_uint32])
+                   group 256 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < N * F {
+        let o = uint64(floordiv(i, F)) * uint64(2 * F) + uint64(floormod(i, F))
+        let h = glu_h(int64(PC[o]), int64(PC[o + uint64(F)]), SIG)
+        ns = clampn(h, 2147483647)
+        Hb[i] = int32(clamp(h, -2147483647, 2147483647))
+    }
+    add_cnt(SAT, 1, ns)
+}
+
 # absmax int8 of each row of a Q16 tensor (one simdgroup per row): q (as halves at Q[row ld + i]), the unit (max << 8)
 # / 127 (Q24)
 gpu kernel quant(O: buf[int32], Q: buf[float16], A: buf[int64], n: uint32, rows: uint32, ld: uint32) group 256 {
@@ -3860,7 +4110,7 @@ gpu kernel rule32(G: buf[int64], P: buf[int64], M: buf[int16], R2: buf[int64], K
 gpu kernel etrit_row(G: buf[int32], GM: buf[int64], W: buf[int8], P: buf[int16], A: buf[int8], e: buf[int64],
                      WH: buf[float16], WT: buf[float16], ES: buf[int64], FL: buf[atomic_uint32], n: uint32, K: int64,
                      S: int64, key: uint32, decay: int64, F: int64, es: int64, ldh: uint32, ldt: uint32, HP: buf[int32],
-                     eh: buf[int64], mode: uint32, RF: buf[int32], rf: uint32, wcap: int64) group 256 {
+                     eh: buf[int64], mode: uint32, RF: buf[int32], rf: uint32, wcap: int64, TK: buf[int64]) group 256 {
     let red = shared("int64", 8)
     let sl = shared("uint64", 8)
     let sh = shared("int64", 8)
@@ -3868,6 +4118,7 @@ gpu kernel etrit_row(G: buf[int32], GM: buf[int64], W: buf[int8], P: buf[int16],
     let w = local("uint64", 2)
     let r = group_id()
     let t = local_index()
+    let kr = TK[r]                                   # (a ternary matrix's row power of two: W8 = t 2^kr; E: 0)
     let hr = r                                       # (the copies' row: mode 1, E's members order)
     if mode != 0 { hr = uint32(HP[r]) }
     let gmul = GM[0]
@@ -3884,14 +4135,14 @@ gpu kernel etrit_row(G: buf[int32], GM: buf[int64], W: buf[int8], P: buf[int16],
     while j < n {
         let i = r * n + j
         let g = int64(0)
-        let wt = int64(W[i])
+        let wt = bit_shr(int64(W[i]), kr)
         let u = int64(0)
         if nar {
             let g32 = int32(0)
             if hg { g32 = G[i] }
             if gmul != 65536 { g32 = int32(rshr(int64(g32) * int64(gm32), 16)) }
             g = int64(g32)
-            gr = gr + int64(g32) * int64(int32(W[i]))
+            gr = gr + int64(g32) * int64(int32(wt))
             let nl = uint64(tmp[0]) + uint64(int64(g32) * int64(g32))
             tmp[1] = tmp[1] + select(nl < uint64(tmp[0]), int64(1), int64(0))
             tmp[0] = int64(nl)
@@ -3911,10 +4162,11 @@ gpu kernel etrit_row(G: buf[int32], GM: buf[int64], W: buf[int8], P: buf[int16],
         if nt != wt {
             uu = 0
             fl = fl + 1
-            W[i] = int8(nt)
-            P[i] = int16(nt * 256)
-            WH[hr * ldh + j] = float16(int32(nt))
-            WT[j * ldt + hr] = float16(int32(nt))
+            let nw = bit_shl(nt, kr)
+            W[i] = int8(nw)
+            P[i] = int16(nw * 256)
+            WH[hr * ldh + j] = float16(int32(nw))
+            WT[j * ldt + hr] = float16(int32(nw))
         }
         let rh = bit_shr(int64(lowbias32(i + key)), 16 + F)
         A[i] = int8(clamp(bit_shr(uu + rh, 16 - F), lo, hi))

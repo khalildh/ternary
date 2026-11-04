@@ -224,9 +224,16 @@ class Cfg:
       runs at 8192 positions hold the trained-range loss), so the format is kept: a finer probability for long T
       would change the decoder's integers too."""
 
-    def __init__(self, V, D, NL, H, F, KVQ, B, T, CQ=127, DI=0, D0=0, NG=0, NE=0, GATE=0):
+    def __init__(self, V, D, NL, H, F, KVQ, B, T, CQ=127, DI=0, D0=0, NG=0, NE=0, GATE=0, KV=0, FK=0):
         self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T = V, D, NL, H, F, KVQ, B, T
         self.CQ = CQ
+        # the Llama block (cfg.npy's 15th and 16th entries; docs/smollm_conversion.md "Stage 3"): KV key / value heads
+        # (0 or absent: H; GQA: query head h reads key / value head h // (H / KV)) and FK the FFN (0 or absent: the
+        # triadic codes and cube; 1: SwiGLU, xy = [gate; up] (2F x D), C = W_down (D x F)). glu_fwd / glu_bwd below.
+        self.KV = KV or H
+        assert H % self.KV == 0, f"KV = {KV}: the query heads H = {H} in groups of equal size"
+        assert FK in (0, 1)
+        self.FK = FK
         # experts per layer (cfg.npy's 13th entry; 0 or absent: the dense FFN): a mixture of experts is the tern
         # trainer's (examples/hybrid_int_model.tern, moe/); the spec runs dense models only
         assert NE in (0, 1), f"cfg NE = {NE}: a mixture of experts (moe/), which the spec does not run"
@@ -251,13 +258,24 @@ class Cfg:
         self.N = B * T
         self.DH = D // H
         assert D % H == 0 and self.DH % 2 == 0 and self.DH <= 128 and 1 <= KVQ <= 13
-        assert T <= T_MAX and D <= 1024 and F <= 90
+        # (SwiGLU, FK = 1: W_down's lin acc rshr(a e, 24) < 127^2 F 2^37 < 2^63, glu_fwd's notes)
+        assert T <= T_MAX and D <= 1024 and (F <= 90 if not FK else F <= 4160)
         assert self.N <= 1 << 15 and V <= (1 << 20 if NG else 1 << 17) and NL <= 31
         assert NG or self.N * V <= 1 << 31           # (the flat head's (N, V) logits)
         # the cube's row factor: a_xy <= 2^40 / CQ^2 (|code| <= 1), a' = rshr(a_xy sqd, 14), a' e < 2^63 (e < 2^29)
         assert 1 <= self.D0 <= D
-        assert 1 <= CQ <= 127 and ((((1 << 40) // (CQ * CQ) + 1) * sqd(self.D0)) >> 14) * E_MAX < 1 << 63
+        assert 1 <= CQ <= 127 and (FK or ((((1 << 40) // (CQ * CQ) + 1) * sqd(self.D0)) >> 14) * E_MAX < 1 << 63)
         assert 0 <= DI <= 1024          # the projector is a lin of int8 rows like h (D <= 1024's bounds)
+
+    @property
+    def llama(self):
+        """A Llama block's shape (GQA or SwiGLU): cfg.npy carries KV and FK."""
+        return getattr(self, "KV", self.H) != self.H or getattr(self, "FK", 0) != 0
+
+    @property
+    def KVD(self):
+        """The width of k (and of v): KV DH."""
+        return getattr(self, "KV", self.H) * self.DH
 
     @property
     def causal(self):
@@ -270,7 +288,7 @@ class Cfg:
     def with_mask(self, mask, block=1, B=None, T=None):
         """A copy of this shape with another mask (and batch / window): "bd3" takes T = 2 L, block | L."""
         c = Cfg(self.V, self.D, self.NL, self.H, self.F, self.KVQ, B or self.B, T or self.T, self.CQ, self.DI, self.D0,
-                self.NG, self.NE, self.GATE)
+                self.NG, self.NE, self.GATE, self.KV, self.FK)
         c.mask, c.block = mask, block
         assert mask in ("causal", "full", "block", "bd3") and block >= 1
         if mask == "bd3":
@@ -289,7 +307,9 @@ class Cfg:
 
     def vec(self):
         v = [self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T]
-        if getattr(self, "GATE", 0):
+        if self.llama:
+            v += [self.CQ, self.DI, self.D0, self.NG, self.NE, getattr(self, "GATE", 0), self.KV, self.FK]
+        elif getattr(self, "GATE", 0):
             v += [self.CQ, self.DI, self.D0, self.NG, self.NE, self.GATE]
         elif self.NG:
             v += [self.CQ, self.DI, self.D0, self.NG]
@@ -305,6 +325,10 @@ def mat_names(cfg):
     D, F = cfg.D, cfg.F
     out = [("E", cfg.V, D)]
     for l in range(cfg.NL):
+        if getattr(cfg, "llama", False):    # (GQA: q | k | v of D + 2 KV DH rows; SwiGLU: C is W_down, D x F)
+            out += [(f"{l}.qkv", D + 2 * cfg.KVD, D), (f"{l}.o", D, D), (f"{l}.xy", 2 * F, D),
+                    (f"{l}.C", D, F if cfg.FK else F * F)]
+            continue
         out += [(f"{l}.qkv", 3 * D, D), (f"{l}.o", D, D), (f"{l}.xy", 2 * F, D), (f"{l}.C", D, F * F)]
     if cfg.DI:
         out.append(("proj", D, cfg.DI))     # the image projector (docs/vlm.md): features (DI) -> residual rows (D)
@@ -410,13 +434,17 @@ def from_float(cfg, flat, seed=0, groups=None):
 
     par = {}
     par["E"], par["E.e"] = quantize_rows(take(V * D).reshape(V, D))
+    WQ = D + 2 * cfg.KVD if getattr(cfg, "llama", False) else 3 * D
     for l in range(NL):
         par[f"{l}.ga"] = np.round(take(D) * 65536).astype(I64)
-        par[f"{l}.qkv"], par[f"{l}.qkv.e"] = quantize_rows(take(3 * D * D).reshape(3 * D, D))
+        par[f"{l}.qkv"], par[f"{l}.qkv.e"] = quantize_rows(take(WQ * D).reshape(WQ, D))
         par[f"{l}.o"], par[f"{l}.o.e"] = quantize_rows(take(D * D).reshape(D, D))
         par[f"{l}.gm"] = np.round(take(D) * 65536).astype(I64)
         par[f"{l}.xy"], par[f"{l}.xy.e"] = quantize_rows(take(2 * F * D).reshape(2 * F, D))
-        par[f"{l}.C"], par[f"{l}.C.e"] = quantize_rows(take(F * F * D).reshape(F * F, D).T)
+        if getattr(cfg, "FK", 0):       # (SwiGLU: W_down (D x F) row-major as it is)
+            par[f"{l}.C"], par[f"{l}.C.e"] = quantize_rows(take(D * F).reshape(D, F))
+        else:
+            par[f"{l}.C"], par[f"{l}.C.e"] = quantize_rows(take(F * F * D).reshape(F * F, D).T)
     par["gf"] = np.round(take(D) * 65536).astype(I64)
     assert o == len(flat)
     if cfg.DI:
@@ -1366,6 +1394,202 @@ def cube(xy, axy, C8, eC, xm, cfg, thr=None):
     return clampc(np.asarray(xm, I64) + y, I32MAX)
 
 
+# ------------------------------------------------------------------ the Llama block (cfg KV, FK)
+#
+# GQA (KV < H key / value heads): the projection qkv (N, D + 2 KV DH) is expanded to the H-head layout (N, 3D) by
+# copying key / value head j to the query heads j R .. j R + R - 1 (R = H / KV: head h reads h // R), and everything
+# after it (RoPE, the levels, the attention and their backward) runs on the expanded rows unchanged; the copies'
+# gradients (after rope_bwd) are summed back per group, satc (gqa_reduce). Exact: the copies of a head get the same
+# integers in every op, and the sum of R int32 gradients is exact in int64 before its one saturation.
+#
+# SwiGLU (FK = 1): gate, up = the two halves of lin(hm, Wxy) -> Q12, clamped to +-(2^20 - 1) (as q, k, v);
+#     s = silu(g) = rshr(g sig[clamp(rshr(g, 4), +-4096) + 4096], 16)      [Q12]
+#     h = satc(rshr(s u, 8))                                                [Q16]
+#     h8, a_h = quant(h); x' = satc(xm + lin(h8, W_down) -> Q16)
+# sig: a Q16 sigmoid over Q8 inputs i / 256, i in -4096..4096 (|x| <= 16; beyond, the sigmoid is 0 or 1 to 1e-7), from
+# the integer iexp only (the same table on every machine): e = iexp(-|x| in Q16), den = E0 + e (E0 = iexp(0)),
+# x >= 0: (E0 2^16 + den // 2) // den, else (e 2^16 + den // 2) // den. Its derivative's table dsig (Q14):
+# silu'(x) = sig (1 + x (1 - sig)): rshr(sig (2^24 + i (2^16 - sig)), 26).
+# Backward: dh (Q24, from dX through W_down), du = satc(rshr(dh s, 12)), dg = satc(rshr(rshr(dh u, 12) dsig, 14)).
+# Bounds: g sig < 2^36, s u < 2^40, dh u < 2^51, rshr(dh u, 12) dsig < 2^53.2. W_down's lin: acc <= 127^2 F (int32 for
+# F < 2^17), a = (m << 8) // 127 <= 2^32 and e < 2^29, so rshr(a e, 24) < 2^37 and acc rshr(a e, 24) < 2^63 for
+# F <= 4160 (F = 1536: 2^61.6; Cfg asserts it). gate / up's dX GEMM sums 127^2 2F terms (< 2^31 for F < 2^16).
+
+SIG_IN = 8              # the sigmoid table's input fraction bits (Q8): the index rshr(g, 12 - SIG_IN)
+SIG_N = 16 << SIG_IN    # 4096: entries -4096..4096
+E0 = 1073682383         # iexp(0) (Q30), as gate_mul's
+
+
+@functools.lru_cache(maxsize=1)
+def sig_tables():
+    """(sig Q16, dsig Q14), int64 arrays of 2 SIG_N + 1 entries over the Q8 inputs -SIG_N..SIG_N."""
+    i = np.arange(-SIG_N, SIG_N + 1, dtype=I64)
+    e = R.iexp(-(np.abs(i) << (16 - SIG_IN)))
+    den = E0 + e
+    sig = np.where(i >= 0, ((E0 << 16) + den // 2) // den, ((e << 16) + den // 2) // den)
+    dsig = rshr(sig * ((1 << 24) + i * ((1 << 16) - sig)), 26)
+    return sig, dsig
+
+
+def sig_index(g):
+    return np.clip(rshr(np.asarray(g, I64), 12 - SIG_IN), -SIG_N, SIG_N) + SIG_N
+
+
+def glu_fwd(p, F):
+    """h (N, F) Q16 from p = [gate | up] (N, 2F) Q12: satc(rshr(silu(g) u, 8))."""
+    sig, _ = sig_tables()
+    g, u = np.asarray(p[:, :F], I64), np.asarray(p[:, F:], I64)
+    s = rshr(g * sig[sig_index(g)], 16)
+    return clampc(rshr(s * u, 8), I32MAX)
+
+
+def glu_bwd(dh, p, F):
+    """[dg | du] (N, 2F) Q24 from dh (N, F) Q24."""
+    sig, dsig = sig_tables()
+    g, u = np.asarray(p[:, :F], I64), np.asarray(p[:, F:], I64)
+    dh = np.asarray(dh, I64)
+    ix = sig_index(g)
+    s = rshr(g * sig[ix], 16)
+    du = satc(rshr(dh * s, 12))
+    dg = satc(rshr(rshr(dh * u, 12) * dsig[ix], 14))
+    return np.concatenate([dg, du], axis=-1)
+
+
+# ------------------------------------------------------------------ online Hadamard rotations (rot; the Llama block)
+#
+# QuaRot / QuIP#'s randomized Hadamard rotations before the quantizers (docs/smollm_conversion.md "Stage 3"), with
+# additions only: H_n is the +-1 Hadamard matrix kron(Paley-12, ..., Paley-12, Sylvester 2^k) (n = 12^a 2^k: 576 =
+# 12 12 4, 1536 = 12 128, 64), s_n a +-1 sign vector (the run's rot.npy: [s_D | s_F]). A rotated row is
+#     u = clamp(rshr(s (.) (H v), r)),  r = rot_shift(n) = bitlen(n) // 2   (5 at 576 and 1536, 3 at 64)
+# (Q16 in, Q16 out; counted as a forward clamp): u = (sqrt(n) / 2^r) R v with R = diag(s) H / sqrt(n) orthogonal, so
+# |u| <= sqrt(n) |v|_2 / 2^r, and a weight W of the unrotated model is stored as W R^T 2^r / sqrt(n) (the conversion's
+# rotate_float). Sites (smol.py's rot forward): the attention and mlp norms' outputs, as y = x^ g in Q16 (norm_y: the
+# row divided by its rms, so |y|_2 <= sqrt(D) max|g| 2^16 and |u| < 2^31 for every input when max|g| < 2^31 2^r /
+# (D 2^16): 1820 at D = 576, no clamp possible), the attention output O before W_o and SwiGLU's h before W_down (their
+# Q16 values; a clamp needs |v|_2 >= 2^(31 + r) / sqrt(n)); each u then to absmax int8 (quant). q and k after RoPE per
+# head: rshr(H_64 q, 3) (no signs: B = H_64 / 8 symmetric and orthogonal, q' . k' = q . k; v's B is folded into W_v
+# and W_o). The final norm is not rotated. Backward (straight through the quantizers): dv = satc(rshr(H^T (s (.)
+# du), r)) (dy for the norms: inorm_bwd's gradient of x^ g). Integer sums: the order of the factors is free.
+
+def paley12():
+    """The 12 x 12 Paley Hadamard matrix (smol.py _paley12)."""
+    q = 11
+    res = {(i * i) % q for i in range(1, q)}
+    chi = [[0 if (j - i) % q == 0 else (1 if (j - i) % q in res else -1) for j in range(q)] for i in range(q)]
+    S = np.zeros((12, 12), I64)
+    S[0, 1:] = 1
+    S[1:, 0] = -1
+    S[1:, 1:] = np.array(chi, I64)
+    return np.eye(12, dtype=I64) + S
+
+
+def sylvester(m):
+    S = np.ones((1, 1), I64)
+    while S.shape[0] < m:
+        S = np.block([[S, S], [S, -S]])
+    assert S.shape[0] == m, m
+    return S
+
+
+def had_blocks(n):
+    """H_n's kron factors, outermost first: Paley-12 while 12 divides n, then Sylvester 2^k."""
+    out = []
+    while n % 12 == 0:
+        out.append(paley12())
+        n //= 12
+    assert n & (n - 1) == 0, f"Hadamard size: 12^a 2^k, not {n}"
+    if n > 1:
+        out.append(sylvester(n))
+    return out
+
+
+def hmul(v, n, transpose=False):
+    """H_n v (H_n^T v) for every row of v (..., n), exact int64."""
+    v = np.asarray(v, I64)
+    bl = had_blocks(n)
+    sh = v.shape[:-1]
+    z = v.reshape(sh + tuple(b.shape[0] for b in bl))
+    k = len(sh)
+    for i, b in enumerate(bl):
+        z = np.moveaxis(np.tensordot(z, b.T if not transpose else b, axes=([k + i], [0])), -1, k + i)
+    return z.reshape(sh + (n,))
+
+
+def rot_shift(n):
+    return n.bit_length() // 2
+
+
+def rot_in(v, sg):
+    """u = clamp(rshr(s (.) H v, r)) per row (counted)."""
+    sg = np.asarray(sg, I64)
+    return clampc(rshr(sg * hmul(v, len(sg)), rot_shift(len(sg))), I32MAX)
+
+
+def rot_bwd(du, sg):
+    """dv = satc(rshr(H^T (s (.) du), r)) per row."""
+    sg = np.asarray(sg, I64)
+    return satc(rshr(hmul(sg * np.asarray(du, I64), len(sg), transpose=True), rot_shift(len(sg))))
+
+
+def norm_y(x, g, n):
+    """y = x^ g in Q16 per row: sign(x g) ((|x g| << 8) + rms) // (2 rms), rms inorm's (Q23); |x g| < 2^51."""
+    _, _, rms = RT.inorm(x, g, n)
+    xg = np.asarray(x, I64) * np.asarray(g, I64)
+    r = np.asarray(rms, I64)[..., None]
+    return np.sign(xg) * (((np.abs(xg) << 8) + r) // (2 * r))
+
+
+def inorm_rot(x, g, n, sg):
+    """The rotated norm output's int8 levels and unit: quant(rot_in(norm_y(x, g)))."""
+    return quant(rot_in(norm_y(x, g, n), sg))
+
+
+def head_shift(DH):
+    k = DH.bit_length() - 1
+    assert DH == 1 << k and k % 2 == 0, f"rot: the per-head rotation needs DH = 4^k, not {DH}"
+    return k // 2
+
+
+def rot_heads(z, nh, DH):
+    """q' = clamp(rshr(H_DH q, log2(DH) / 2)) per head vector (counted)."""
+    N = z.shape[0]
+    y = rshr(hmul(np.asarray(z, I64).reshape(N, nh, DH), DH), head_shift(DH))
+    return clampc(y.reshape(N, nh * DH), QKV_MAX)
+
+
+def rot_heads_bwd(dz, nh, DH):
+    N = dz.shape[0]
+    return satc(rshr(hmul(np.asarray(dz, I64).reshape(N, nh, DH), DH), head_shift(DH)).reshape(N, nh * DH))
+
+
+def rot_signs(n, seed):
+    """A +-1 sign vector for the rotations (the conversion's; any is exact): splitmix-style integer hash bits."""
+    i = np.arange(n, dtype=np.uint64) + np.uint64((seed * 0x9E3779B97F4A7C15) % (1 << 64))
+    z = (i ^ (i >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+    z = z ^ (z >> np.uint64(31))
+    return np.where((z & np.uint64(1)) == 1, 1, -1).astype(I64)
+
+
+def gqa_expand(qkv, cfg):
+    """(N, D + 2 KV DH) -> (N, 3D): k's and v's head j copied to the query heads j R .. j R + R - 1."""
+    if cfg.KV == cfg.H:
+        return qkv
+    N, D, KVD, R_ = qkv.shape[0], cfg.D, cfg.KVD, cfg.H // cfg.KV
+    k = np.repeat(qkv[:, D:D + KVD].reshape(N, cfg.KV, cfg.DH), R_, axis=1).reshape(N, D)
+    v = np.repeat(qkv[:, D + KVD:].reshape(N, cfg.KV, cfg.DH), R_, axis=1).reshape(N, D)
+    return np.concatenate([qkv[:, :D], k, v], axis=-1)
+
+
+def gqa_reduce(dqkv, cfg):
+    """(N, 3D) -> (N, D + 2 KV DH): the copies' gradients summed per key / value head, satc."""
+    if cfg.KV == cfg.H:
+        return dqkv
+    N, D, R_ = dqkv.shape[0], cfg.D, cfg.H // cfg.KV
+    dk = np.asarray(dqkv[:, D:2 * D], I64).reshape(N, cfg.KV, R_, cfg.DH).sum(axis=2).reshape(N, -1)
+    dv = np.asarray(dqkv[:, 2 * D:], I64).reshape(N, cfg.KV, R_, cfg.DH).sum(axis=2).reshape(N, -1)
+    return np.concatenate([np.asarray(dqkv[:, :D], I64), satc(dk), satc(dv)], axis=-1)
+
 # ------------------------------------------------------------------ backward ops
 
 def rows_q8(w, seed, ctr):
@@ -1624,6 +1848,17 @@ def ternarize_rows(P, e):
     return T, e2
 
 
+def ternarize_rows_k(P, e):
+    """ternarize_rows with a power of two per row (ttrit's trit_rows form): a row whose scale e' reaches E_MAX keeps
+    W8 = t 2^k and e' = rshr(e', k) with the smallest k (<= 6) that brings it below E_MAX."""
+    T, e2 = ternarize_rows_unchecked(P, e)
+    k = np.zeros(len(e2), I64)
+    while ((e2 >> k) >= E_MAX).any():
+        k = np.where((e2 >> k) >= E_MAX, k + 1, k)
+    assert (k <= 6).all() and (e2 > 0).all(), "ternarize_rows_k: a row scale past 2^35"
+    return (T >> 8 << k[:, None]) << 8, rshr(e2, k)
+
+
 def ternarize_rows_unchecked(P, e):
     W = w8(np.asarray(P, I64))
     e = np.asarray(e, I64)
@@ -1639,6 +1874,21 @@ def ternarize_rows_unchecked(P, e):
 def is_trit_master(P):
     P = np.asarray(P, I64)
     return bool(np.isin(P, (-256, 0, 256)).all())
+
+
+def trit_rows(P):
+    """A ternary matrix with a power of two per row (ttrit): the master's int8 copy W8 = t 2^k_r (t in -1..1, k_r in
+    0..6: a row whose trit scale passes E_MAX keeps e / 2^k_r, e.g. a converted SmolLM2's q / k / gate / up rows):
+    (t, k), or None when P is not of that form. An all-zero row has k = 0."""
+    W = w8(np.asarray(P, I64))
+    if (np.asarray(P, I64) != W << 8).any():
+        return None
+    m = np.abs(W).max(axis=1)
+    k = np.where(m > 0, np.maximum(np.frexp(np.maximum(m, 1).astype(np.float64))[1] - 1, 0), 0).astype(I64)
+    t = W >> k[:, None]
+    if not ((t << k[:, None]) == W).all() or np.abs(t).max(initial=0) > 1 or (k > 6).any():
+        return None
+    return t, k
 
 
 # ------------------------------------------------------------------ mixed training: AR and masked diffusion steps
@@ -1743,7 +1993,8 @@ class Trainer:
                  efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0, mixed=0, mask_id=MASK_ID, dcap=DIFF_CAP,
                  dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0, groups=None, teacher_flat=False,
                  elazy=0, lr_mult=None, window=None, ropeint=1, pbits=PBITS, rope_glob=ROPE_GLOB_DEFAULT,
-                 codegate=None, lora=0, lora_sites=SITES, lora_par=None, codegate_ramp=None):
+                 codegate=None, lora=0, lora_sites=SITES, lora_par=None, codegate_ramp=None, rot=None, ttrit=0,
+                 teta=ETRIT_ETA, tgamma=ETRIT_GAMMA, tfrac=ETRIT_FRAC, tscale=0):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -1797,6 +2048,12 @@ class Trainer:
         as they are, as freeze; the clipping norm is the adapters'); lr_mult["lora"] scales every adapter's lr (an
         adapter's own name wins)."""
         self.win = window_split(window, cfg.NL, cfg.H)
+        # rot = (s_D, s_F): the online Hadamard rotations (inorm_rot, rot_in, rot_heads; the run's rot.npy), a Llama
+        # block only (SwiGLU: s_F rotates h before W_down)
+        self.rot = None
+        if rot is not None:
+            assert getattr(cfg, "FK", 0) and len(rot[0]) == cfg.D and len(rot[1]) == cfg.F, "rot: (s_D, s_F) of SwiGLU"
+            self.rot = (np.asarray(rot[0], I64), np.asarray(rot[1], I64))
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.rule, self.gain_wd = rule, gain_wd
         # freeze: the LM's parameters stay as they are (no gradients of its matrices, no update of any of its
@@ -1837,6 +2094,20 @@ class Trainer:
                 assert lp[n].shape == (rows, cols), f"{n}: shape {lp[n].shape}, want {(rows, cols)}"
                 self.st[n] = PR.ParamState(lp[n], self.rseed(n), rule, e=lp[n + ".e"], qmax=QMAX16, ebits=40)
         self.etrit, self.eeta, self.egamma, self.escale = etrit, eeta, egamma, escale
+        # ttrit=1: every matrix but E ternary (its master t << 8, row scales e), stepped by the trit update as E is by
+        # etrit (trit_step: per tensor normalizer, int8 accumulators at tfrac fractional bits, eta = teta lr // self.lr,
+        # gamma = tgamma lr // self.lr; tscale > 0 (Q24) also steps the row scales by sign) instead of srm; the
+        # gains keep srm. (docs/smollm_conversion.md "Stage 3": ternary matrices.)
+        self.ttrit, self.teta, self.tgamma, self.tscale = ttrit, teta, tgamma, tscale
+        self.tts, self.tk = {}, {}
+        if ttrit:
+            for n, rows, cols in self.mat_list():
+                if n == "E":
+                    continue
+                tk = trit_rows(par[n])
+                assert tk is not None, f"ttrit: {n} is not ternary (its master t 2^k << 8, trit_rows)"
+                self.tts[n] = TU.TrainState(rows, cols, self.rseed(n), frac=tfrac)
+                self.tk[n] = tk[1]
         self.tst = None
         if etrit:
             assert is_trit_master(par["E"]), "etrit: E is not ternary (ternarize_rows, scripts/trit_e_ckpt.py)"
@@ -1851,7 +2122,7 @@ class Trainer:
                 teacher = dict(teacher, **init_gates(cfg))
             self.teacher = Trainer(tc, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0,
                                    qlevels=qlevels, groups=tg, window=window, ropeint=ropeint, rope_glob=rope_glob,
-                                   codegate=codegate)  # (its forward as the student's: the trainer's)
+                                   codegate=codegate, rot=rot)  # (its forward as the student's: the trainer's)
         assert 0 <= teacher_topk <= min(cfg.V, 256), "teacher_topk: K in 0..min(V, 256)"
         self.teacher_topk = teacher_topk
         assert mixed >= 0 and dmode in ("full", "bd3")
@@ -1988,9 +2259,13 @@ class Trainer:
             F8, FA = img if img is not None else (np.zeros((cfg.N, cfg.DI), I64), np.zeros(cfg.N, I64))
             x = lin(F8, FA, self.W8("proj"), self.e("proj"), 16, I32MAX, res=x)
         tape = []
+        rot = getattr(self, "rot", None)          # (rot: the online rotations, (s_D, s_F); None: none)
         for l in range(cfg.NL):
             L = {"x": x}
-            hq, ha, _ = RT.inorm(x, self.g(f"{l}.ga"), cfg.D0)
+            if rot is not None:
+                hq, ha = inorm_rot(x, self.g(f"{l}.ga"), cfg.D0, rot[0])
+            else:
+                hq, ha, _ = RT.inorm(x, self.g(f"{l}.ga"), cfg.D0)
             L["hq"], L["ha"] = hq, ha
             if self.has_lora(l, "qkv"):
                 self.lora_z(L, l, "qkv", hq, ha)
@@ -1998,8 +2273,12 @@ class Trainer:
                                                                     20, I32MAX)), QKV_MAX)
             else:
                 qkv = lin(hq, ha, self.W8(f"{l}.qkv"), self.e(f"{l}.qkv"), 20, QKV_MAX)
-            q = q_quant(rope(qkv[:, :D], cfg, self.ltab(l, True)), cfg, getattr(self, "qlevels", 0))
-            k = kv_quant(rope(qkv[:, D:2 * D], cfg, self.ltab(l)), cfg)
+            qkv = gqa_expand(qkv, cfg)
+            q, k = rope(qkv[:, :D], cfg, self.ltab(l, True)), rope(qkv[:, D:2 * D], cfg, self.ltab(l))
+            if rot is not None:
+                q, k = rot_heads(q, cfg.H, cfg.DH), rot_heads(k, cfg.H, cfg.DH)
+            q = q_quant(q, cfg, getattr(self, "qlevels", 0))
+            k = kv_quant(k, cfg)
             v = kv_quant(qkv[:, 2 * D:], cfg)
             L["q"], L["k"], L["v"] = q, k, v
             lc = self.lcfg(l)
@@ -2011,15 +2290,27 @@ class Trainer:
                 L["gz"] = lin(hq, ha, self.W8(f"{l}.g"), self.e(f"{l}.g"), 16, Z_MAX)
                 L["gm"], L["O"] = gate_mul(L["gz"]), O
                 O = gate_apply(O, L["gm"], cfg.H)
-            o8, ao = quant(O)
+            o8, ao = quant(O if rot is None else rot_in(O, rot[0]))
             L["o8"], L["ao"] = o8, ao
             xm = lin(o8, ao, self.W8(f"{l}.o"), self.e(f"{l}.o"), 16, I32MAX, res=x)
             if self.has_lora(l, "o"):
                 self.lora_z(L, l, "o", o8, ao)
                 xm = self.lora_y(L, l, "o", 16, res=xm)
             L["xm"] = xm
-            mq, ma, _ = RT.inorm(xm, self.g(f"{l}.gm"), cfg.D0)
+            if rot is not None:
+                mq, ma = inorm_rot(xm, self.g(f"{l}.gm"), cfg.D0, rot[0])
+            else:
+                mq, ma, _ = RT.inorm(xm, self.g(f"{l}.gm"), cfg.D0)
             L["mq"], L["ma"] = mq, ma
+            if getattr(cfg, "FK", 0):           # SwiGLU (glu_fwd): x' = satc(xm + lin(quant(h), W_down))
+                assert not self.has_lora(l, "xy") and not self.has_lora(l, "C") and self.codegate is None
+                p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 20, QKV_MAX)
+                h = glu_fwd(p, F)
+                h8, ah = quant(h if rot is None else rot_in(h, rot[1]))
+                L.update(p=p, h8=h8, ah=ah)
+                x = lin(h8, ah, self.W8(f"{l}.C"), self.e(f"{l}.C"), 16, I32MAX, res=xm)
+                tape.append(L)
+                continue
             if self.has_lora(l, "xy"):
                 self.lora_z(L, l, "xy", mq, ma)
                 p = clampc(self.lora_y(L, l, "xy", 16, res=lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 16,
@@ -2087,22 +2378,24 @@ class Trainer:
         if f.get("dxin") is not None:   # the final residual stream's gradient from a later reader (an MTP block)
             dx = satc(dx + f["dxin"])
         S = sqd(cfg.D0)
+        rot = getattr(self, "rot", None)
         for l in reversed(range(cfg.NL)):
             L = f["layers"][l]
             j = 4 * l
-            # FFN: x' = xm + sqrt(D) xy C
-            dxy = lin_dx(dx, self.e(f"{l}.C"), self.W8(f"{l}.C"), se, ctr(j + 3, 0), cube_sqd=S)
-            if self.has_lora(l, "C"):
-                xyl = L["xy"] if self.thr is None else sparse_pairs(L["xy"], L["axy"], self.thr[l])
-                dxy = satc(dxy + self.lora_bwd(G, L, l, "C", dx, xyl, L["axy"], 40, sl, t))
-            if tr:
-                G[f"{l}.C"] = lin_dw(dx, L["axy"], L["xy"], 40, se, ctr(j + 3, 1), cube_sqd=S)
-            dp = codes_bwd(dxy, L["c8"], L["ac"], L["p"], L["n"], cfg, getattr(self, "codegate", None), L.get("p0"))
-            dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
-            if self.has_lora(l, "xy"):
-                dhm = satc(dhm + self.lora_bwd(G, L, l, "xy", dp, L["mq"], L["ma"], 24, sl, t))
-            if tr:
-                G[f"{l}.xy"] = lin_dw(dp, L["ma"], L["mq"], 24, se, ctr(j + 2, 1))
+            if getattr(cfg, "FK", 0):           # SwiGLU: dh through W_down, [dg | du] (glu_bwd), dhm through Wxy
+                dh = lin_dx(dx, self.e(f"{l}.C"), self.W8(f"{l}.C"), se, ctr(j + 3, 0))
+                if tr:
+                    G[f"{l}.C"] = lin_dw(dx, L["ah"], L["h8"], 24, se, ctr(j + 3, 1))
+                if rot is not None:
+                    dh = rot_bwd(dh, rot[1])
+                dp = glu_bwd(dh, L["p"], cfg.F)
+                dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
+                if tr:
+                    G[f"{l}.xy"] = lin_dw(dp, L["ma"], L["mq"], 24, se, ctr(j + 2, 1))
+            else:
+                dhm = self._tri_bwd(G, L, l, dx, se, ctr, tr, sl, t, S)
+            if rot is not None:
+                dhm = rot_bwd(dhm, rot[0])
             dxb, dg = B.inorm_bwd(L["xm"], self.g(f"{l}.gm"), dhm, cfg.D0)
             G[f"{l}.gm"] = satc(dg)
             dx = satc(dx + dxb)
@@ -2112,6 +2405,8 @@ class Trainer:
                 dO = satc(dO + self.lora_bwd(G, L, l, "o", dx, L["o8"], L["ao"], 24, sl, t))
             if tr:
                 G[f"{l}.o"] = lin_dw(dx, L["ao"], L["o8"], 24, se, ctr(j + 1, 1))
+            if rot is not None:
+                dO = rot_bwd(dO, rot[0])
             dz = None
             if getattr(self, "gate", 0):            # through the gate: dO of the ungated O, dz of z
                 dO, dz = gate_bwd(dO, L["O"], L["gm"], cfg.H)
@@ -2120,8 +2415,10 @@ class Trainer:
                                                 self.attn_chunk)
             else:
                 dq, dk, dv = attn_bwd(L["q"], L["k"], L["v"], dO, self.lcfg(l))
+            if rot is not None:
+                dq, dk = rot_heads_bwd(dq, cfg.H, cfg.DH), rot_heads_bwd(dk, cfg.H, cfg.DH)
             dq, dk = rope_bwd(dq, cfg, self.ltab(l, True)), rope_bwd(dk, cfg, self.ltab(l))
-            dqkv = np.concatenate([dq, dk, dv], axis=-1)
+            dqkv = gqa_reduce(np.concatenate([dq, dk, dv], axis=-1), cfg)
             dha = lin_dx(dqkv, self.e(f"{l}.qkv"), self.W8(f"{l}.qkv"), se, ctr(j, 0))
             if self.has_lora(l, "qkv"):
                 dha = satc(dha + self.lora_bwd(G, L, l, "qkv", dqkv, L["hq"], L["ha"], 24, sl, t))
@@ -2132,6 +2429,8 @@ class Trainer:
                 dha = satc(dha + lin_dx(dz, self.e(f"{l}.g"), self.W8(f"{l}.g"), sg, CTR_STRIDE * t + 2 * l))
                 if tr:
                     G[f"{l}.g"] = lin_dw(dz, L["ha"], L["hq"], 24, sg, CTR_STRIDE * t + 2 * l + 1)
+            if rot is not None:
+                dha = rot_bwd(dha, rot[0])
             dxb, dg = B.inorm_bwd(L["x"], self.g(f"{l}.ga"), dha, cfg.D0)
             G[f"{l}.ga"] = satc(dg)
             dx = satc(dx + dxb)
@@ -2144,6 +2443,25 @@ class Trainer:
             F8, FA = f["img"] if f["img"] is not None else (np.zeros((cfg.N, cfg.DI), I64), np.zeros(cfg.N, I64))
             G["proj"] = lin_dw(dx, FA, F8, 24, se, ctr(jh + 1, 1))
         return G
+
+    def _tri_bwd(self, G, L, l, dx, se, ctr, tr, sl, t, S):
+        """The triadic FFN's backward (x' = xm + sqrt(D) xy C): dhm, the gradient of the mlp norm's output."""
+        cfg = self.cfg
+        j = 4 * l
+        # FFN: x' = xm + sqrt(D) xy C
+        dxy = lin_dx(dx, self.e(f"{l}.C"), self.W8(f"{l}.C"), se, ctr(j + 3, 0), cube_sqd=S)
+        if self.has_lora(l, "C"):
+            xyl = L["xy"] if self.thr is None else sparse_pairs(L["xy"], L["axy"], self.thr[l])
+            dxy = satc(dxy + self.lora_bwd(G, L, l, "C", dx, xyl, L["axy"], 40, sl, t))
+        if tr:
+            G[f"{l}.C"] = lin_dw(dx, L["axy"], L["xy"], 40, se, ctr(j + 3, 1), cube_sqd=S)
+        dp = codes_bwd(dxy, L["c8"], L["ac"], L["p"], L["n"], cfg, getattr(self, "codegate", None), L.get("p0"))
+        dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
+        if self.has_lora(l, "xy"):
+            dhm = satc(dhm + self.lora_bwd(G, L, l, "xy", dp, L["mq"], L["ma"], 24, sl, t))
+        if tr:
+            G[f"{l}.xy"] = lin_dw(dp, L["ma"], L["mq"], 24, se, ctr(j + 2, 1))
+        return dhm
 
     # -------------------------------------------------------------- the rule
     def clip_gmul(self, G):
@@ -2191,6 +2509,9 @@ class Trainer:
             if n == "E" and self.etrit:
                 self.etrit_step(G[n], ln, gmul)
                 continue
+            if n in self.tts:
+                self.trit_step(n, G[n], ln, gmul)
+                continue
             clips += PR.update(st, G[n], ln, wd, lag=False, gmul=gmul, lazy=erows if n == "E" else None)
             if (st.e >= E_MAX).any():
                 raise ValueError(f"{n}: row scale beyond 2^29 (a row of |w| >= 16)")
@@ -2218,6 +2539,24 @@ class Trainer:
             st.e = np.maximum(st.e - np.sign(g) * rshr(st.e * es, 24), 1)
             if (st.e >= E_MAX).any():
                 raise ValueError("E: row scale beyond 2^29")
+
+    def trit_step(self, n, G, lr, gmul):
+        """Matrix n's trit step (ttrit=1): etrit_step's integers with its own state, teta / tgamma / tscale, on the
+        trits t of W8 = t 2^k (the row's k fixed: trit_rows)."""
+        st, ts, k = self.st[n], self.tts[n], self.tk[n][:, None]
+        G = np.asarray(G, I64)
+        if gmul != 1 << 16:
+            G = (G * gmul + (1 << 15)) >> 16
+        frac = (lambda v: (v * lr) // self.lr) if self.lr > 0 else (lambda v: 0)
+        t = ((st.P >> 8) >> k).astype(np.int8)
+        g = (G * t).sum(axis=1)
+        TU.apply_update(t, ts, G, frac(self.teta), frac(self.tgamma))
+        st.P = (t.astype(I64) << k) << 8
+        es = frac(self.tscale)
+        if es > 0:
+            st.e = np.maximum(st.e - np.sign(g) * rshr(st.e * es, 24), 1)
+            if (st.e >= E_MAX).any():
+                raise ValueError(f"{n}: row scale beyond 2^29")
 
     def is_diff(self, t):
         return self.mixed > 0 and t % self.mixed == 0
@@ -2354,12 +2693,16 @@ class Trainer:
             out[n + ".ct"] = np.array([st.norm.c, st.t], I64)
             if st.rule == "srm":
                 out[n + ".m"] = st.m.reshape(-1).astype(I64)
+        tss = dict(self.tts)
         if self.tst is not None:                     # E's trit update (etrit): accumulators, [t flips rms K S c frac], r2
-            ts = self.tst
-            out["E.tacc"] = ts.acc.reshape(-1).astype(I64)
-            out["E.tst"] = np.array([ts.t, ts.flips, ts.rms_q, ts.K, ts.S, ts.c, ts.frac], I64)
-            out["E.tr2hi"] = np.array([ts.r2 >> 62], I64)
-            out["E.tr2lo"] = np.array([ts.r2 - ((ts.r2 >> 62) << 62)], I64)
+            tss["E"] = self.tst
+        for n, k in self.tk.items():                 # (ttrit: the rows' powers of two)
+            out[n + ".tk"] = k.astype(I64)
+        for n, ts in tss.items():                    # (ttrit: every matrix's, the same files)
+            out[n + ".tacc"] = ts.acc.reshape(-1).astype(I64)
+            out[n + ".tst"] = np.array([ts.t, ts.flips, ts.rms_q, ts.K, ts.S, ts.c, ts.frac], I64)
+            out[n + ".tr2hi"] = np.array([ts.r2 >> 62], I64)
+            out[n + ".tr2lo"] = np.array([ts.r2 - ((ts.r2 >> 62) << 62)], I64)
         return out
 
 

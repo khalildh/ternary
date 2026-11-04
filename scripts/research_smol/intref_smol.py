@@ -16,13 +16,21 @@ Formats (as intref_hybrid unless noted):
   attention output, SwiGLU out  absmax int8 rows (intref_hybrid.quant), then W_o / W_down added to the residual
   gate, up                      Q12, clamped to +-(2^20 - 1)                                       (new)
   SiLU                          silu(g) = rshr(g sig[clamp(rshr(g, 4), +-4096)], 16): a Q16 sigmoid table over
-                                Q8 inputs in [-16, 16] (8193 entries); h = rshr(silu up, 8) Q16       (new)
+                                Q8 inputs in [-16, 16] (8193 entries, from iexp: intref_hybrid.sig_tables);
+                                h = rshr(silu up, 8) Q16
   logits                        lin() over the tied E (Q16)
 
+This is the Llama block of the hybrid trainer (tern/intref_hybrid.py Cfg KV = 3, FK = 1: gqa_expand, glu_fwd; the
+RoPE tables are its integer ones for theta 1e5, intref_rope with base 100000, the trainer's rope_glob_theta=100000).
+
 `convert(W, ...)` builds the integer model from the float weights; `forward(M, tokens)` the integer logits;
-`check()` compares them with smol.py's fake-quant float forward of the same variant.
+`check()` compares them with smol.py's fake-quant float forward of the same variant; `check_hybrid()` with the
+trainer's spec (intref_hybrid.Trainer.forward of the converted checkpoint: the same integers); `ckpt` writes the
+converted model as a hybrid trainer state (examples/hybrid_int_train.tern from=DIR / teacher=DIR).
 
     uv run python scripts/research_smol/intref_smol.py [--variant next6fmt] [--T 64] [--n 4]
+    uv run python scripts/research_smol/intref_smol.py --hybrid [--variant next6fmt] [--T 64] [--n 2]
+    uv run python scripts/research_smol/intref_smol.py --ckpt DIR [--variant next6fmt] [--B 4] [--T 512]
 """
 
 import argparse
@@ -91,9 +99,9 @@ def levels(z, nh, dh, L):
 
 
 def rope_table(T, dh, theta):
-    half = dh // 2
-    ang = np.arange(T)[:, None] * theta ** (-np.arange(half) * 2.0 / dh)
-    return np.stack([np.round(np.cos(ang) * 2**14), np.round(np.sin(ang) * 2**14)], -1).astype(I64)  # (T, half, 2)
+    """The integer RoPE table (T, dh / 2, 2) Q14 for base theta (tern/intref_rope.py: the hybrid trainer's, no float)."""
+    from tern import intref_rope as RI
+    return RI.rope_tables(T, dh, base=int(theta))[0]
 
 
 def rope(x, nh, dh, table):
@@ -107,8 +115,8 @@ def rope(x, nh, dh, table):
 
 
 def sigmoid_table():
-    xs = np.arange(-SIG_N, SIG_N + 1) / 2**SIG_IN
-    return np.round(2**SIG_F / (1 + np.exp(-xs))).astype(I64)
+    from tern import intref_hybrid as IH
+    return IH.sig_tables()[0]
 
 
 def isilu(g, table):
@@ -163,22 +171,134 @@ def to_mat(w, kind):
     return {"W8": W8, "e": e, "P": (W8 << 8).astype(np.int16)}  # P: the int16 master the trainer stores
 
 
-def convert(W, cfg, w_attn="int8", w_ffn="int8", emb="tern_ours", kvq=4):
-    """The integer model from float weights W (name -> float array, SmolLM2's names)."""
-    M = {"cfg": dict(cfg), "kvq": kvq}
-    M["E"] = to_mat(W["model.embed_tokens.weight"], emb)
-    M["lnf"] = np.round(np.asarray(W["model.norm.weight"], np.float64) * 2**16).astype(I64)
+def residual_scale(W, emb):
+    """r (a power of two): the residual stream carried as x / r, so that a trit E's row scales stay below the trainer's
+    E_MAX (2^29: 0.125 per trit; SmolLM2's embedding rows reach 0.34, 85 % of them above 0.125). E, W_o and W_down
+    are divided by r, the final norm's gain multiplied by r: the same float function (the RMSNorms are scale invariant
+    but for their epsilon; the logits are gf r norm(x) . E / r), with the first-token sink's residual r times further
+    from Q16's bound. 1 for an int8 E."""
+    if not emb.startswith("tern"):
+        return 1
+    _, sc = rows_tern(np.asarray(W["model.embed_tokens.weight"], np.float64))
+    r = 1
+    while sc.max() / r * 2**32 >= (1 << 29) - 1:
+        r *= 2
+    return r
+
+
+def rotate_float(W, cfg, sD, sF):
+    """SmolLM2's float weights in the basis of the integer rotations (tern/intref_hybrid.py inorm_rot, rot_in,
+    rot_heads): an input rotated online to u = s (.) (H v) / 2^r = (sqrt(n) / 2^r) R v (R = diag(s) H / sqrt(n), r =
+    rot_shift(n)) reads W R^T 2^r / sqrt(n) = W H^T diag(s) 2^r / n; v's rows per KV head by B = H_DH / sqrt(DH)
+    (symmetric), folded back by W_o B (q and k are rotated online after RoPE by the same B). The same float function."""
+    from tern import intref_hybrid as IH
+    D, F = cfg["hidden_size"], cfg["intermediate_size"]
+    H, KV = cfg["num_attention_heads"], cfg["num_key_value_heads"]
+    dh = D // H
+    HD = IH.hmul(np.eye(D, dtype=I64), D).T.astype(np.float64)      # (H_D itself: hmul's rows are H e_i)
+    HF = IH.hmul(np.eye(F, dtype=I64), F).T.astype(np.float64)
+    hh = IH.sylvester(dh).astype(np.float64) / math.sqrt(dh)
+    RD = HD.T * np.asarray(sD, np.float64)[None, :] * 2.0 ** IH.rot_shift(D) / D      # W -> W RD
+    RF = HF.T * np.asarray(sF, np.float64)[None, :] * 2.0 ** IH.rot_shift(F) / F
+    Bq, Bkv = np.kron(np.eye(H), hh), np.kron(np.eye(KV), hh)
+    out = dict(W)
+    for l in range(cfg["num_hidden_layers"]):
+        p = f"model.layers.{l}."
+        a, m = p + "self_attn.", p + "mlp."
+        for n in ("q_proj", "k_proj"):
+            out[a + n + ".weight"] = np.asarray(W[a + n + ".weight"], np.float64) @ RD
+        out[a + "v_proj.weight"] = Bkv @ np.asarray(W[a + "v_proj.weight"], np.float64) @ RD
+        out[a + "o_proj.weight"] = np.asarray(W[a + "o_proj.weight"], np.float64) @ Bq @ RD
+        for n in ("gate_proj", "up_proj"):
+            out[m + n + ".weight"] = np.asarray(W[m + n + ".weight"], np.float64) @ RD
+        out[m + "down_proj.weight"] = np.asarray(W[m + "down_proj.weight"], np.float64) @ RF
+    return out
+
+
+def convert(W, cfg, w_attn="int8", w_ffn="int8", emb="tern_ours", kvq=4, rscale=None, rot=False):
+    """The integer model from float weights W (name -> float array, SmolLM2's names); rscale: residual_scale's r
+    (None: the smallest that fits); rot: in the basis of the online rotations (rotate_float; signs M["rot"])."""
+    r = residual_scale(W, emb) if rscale is None else rscale
+    M = {"cfg": dict(cfg), "kvq": kvq, "rscale": r, "rot": None}
+    if rot:
+        from tern import intref_hybrid as IH
+        sD, sF = IH.rot_signs(cfg["hidden_size"], 1), IH.rot_signs(cfg["intermediate_size"], 2)
+        W = rotate_float(W, cfg, sD, sF)
+        M["rot"] = (sD, sF)
+    M["E"] = to_mat(np.asarray(W["model.embed_tokens.weight"], np.float64) / r, emb)
+    M["lnf"] = np.round(np.asarray(W["model.norm.weight"], np.float64) * r * 2**16).astype(I64)
     for l in range(cfg["num_hidden_layers"]):
         p = f"model.layers.{l}."
         for n in ("q_proj", "k_proj", "v_proj", "o_proj"):
-            M[p + n] = to_mat(W[p + "self_attn." + n + ".weight"], w_attn)
+            w = np.asarray(W[p + "self_attn." + n + ".weight"], np.float64)
+            M[p + n] = to_mat(w / r if n == "o_proj" else w, w_attn)
         for n in ("gate_proj", "up_proj", "down_proj"):
-            M[p + n] = to_mat(W[p + "mlp." + n + ".weight"], w_ffn)
+            w = np.asarray(W[p + "mlp." + n + ".weight"], np.float64)
+            M[p + n] = to_mat(w / r if n == "down_proj" else w, w_ffn)
         M[p + "ln1"] = np.round(np.asarray(W[p + "input_layernorm.weight"], np.float64) * 2**16).astype(I64)
         M[p + "ln2"] = np.round(np.asarray(W[p + "post_attention_layernorm.weight"], np.float64) * 2**16).astype(I64)
     M["rope"] = rope_table(T_MAX, cfg["hidden_size"] // cfg["num_attention_heads"], cfg["rope_theta"])
     M["sig"] = sigmoid_table()
     return M
+
+
+HYB_NAMES = {"q_proj": "qkv", "o_proj": "o", "gate_proj": "xy", "down_proj": "C"}
+
+
+def hybrid_params(M):
+    """The converted model as the hybrid trainer's parameters {name: P (int16 master), name.e, gains Q16}: qkv = the
+    rows of q, k, v; xy = the rows of gate, up; C = W_down (D x F); gains ga (input norm), gm (post-attention), gf."""
+    cfg = M["cfg"]
+    par = {"E": M["E"]["P"].astype(I64), "E.e": M["E"]["e"], "gf": M["lnf"]}
+    for l in range(cfg["num_hidden_layers"]):
+        p = f"model.layers.{l}."
+        for n, parts in (("qkv", ("q_proj", "k_proj", "v_proj")), ("o", ("o_proj",)), ("xy", ("gate_proj", "up_proj")),
+                         ("C", ("down_proj",))):
+            par[f"{l}.{n}"] = np.concatenate([M[p + q]["P"].astype(I64) for q in parts])
+            par[f"{l}.{n}.e"] = np.concatenate([M[p + q]["e"] for q in parts])
+        par[f"{l}.ga"], par[f"{l}.gm"] = M[p + "ln1"], M[p + "ln2"]
+    return par
+
+
+def hybrid_cfg(M, B, T):
+    from tern import intref_hybrid as IH
+    c = M["cfg"]
+    return IH.Cfg(c["vocab_size"], c["hidden_size"], c["num_hidden_layers"], c["num_attention_heads"],
+                  c["intermediate_size"], M["kvq"] or 4, B, T, KV=c["num_key_value_heads"], FK=1)
+
+
+def hybrid_trainer(M, B, T):
+    """intref_hybrid's Trainer of the converted model (qlevels = KVQ: q quantized as k and v; theta 1e5)."""
+    from tern import intref_hybrid as IH
+    cfg = hybrid_cfg(M, B, T)
+    assert M["kvq"], "the hybrid trainer quantizes k and v (KVQ >= 1): a variant with kvq"
+    return IH.Trainer(cfg, hybrid_params(M), qlevels=M["kvq"], rope_glob=(0, int(M["cfg"]["rope_theta"])),
+                      etrit=int(IH.is_trit_master(M["E"]["P"].astype(I64))), rot=M.get("rot"))
+
+
+def save_ckpt(M, out, B, T, tokenizer=None):
+    """A hybrid trainer state (examples/hybrid_int_train.tern save_state's files without the optimizer state: from=DIR
+    starts a fresh optimizer, teacher=DIR reads the weights): cfg.npy, NAME.npy (int16) / NAME.e.npy, the gains,
+    qlevels.npy, rope_glob.npy (full, theta), the tokenizer."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    cfg = hybrid_cfg(M, B, T)
+    np.save(out / "cfg.npy", cfg.vec())
+    for n, v in hybrid_params(M).items():
+        if n.endswith(".e"):
+            np.save(out / f"{n}.npy", np.asarray(v, I64))
+        elif "." in n and n.split(".")[1] in ("ga", "gm") or n == "gf":
+            np.save(out / f"{n}.npy", np.asarray(v, I64))
+        else:
+            assert np.abs(v).max() <= 32512
+            np.save(out / f"{n}.npy", np.asarray(v, np.int16))
+    np.save(out / "qlevels.npy", np.array([M["kvq"]], I64))
+    np.save(out / "rope_glob.npy", np.array([0, int(M["cfg"]["rope_theta"])], I64))
+    if M.get("rot") is not None:        # the online rotations' signs [s_D | s_F] (the trainer's RUN/rot.npy)
+        np.save(out / "rot.npy", np.concatenate(M["rot"]).astype(I64))
+    if tokenizer is not None:
+        (out / "tokenizer.json").write_bytes(Path(tokenizer).read_bytes())
+    return cfg
 
 
 def forward(M, tokens):
@@ -207,6 +327,33 @@ def forward(M, tokens):
         x = lin(*quant(h), M[p + "down_proj"]["W8"], M[p + "down_proj"]["e"], 16, I32MAX, res=x)
     q8, a = R.inorm(x, M["lnf"])
     return lin(q8, a, E["W8"], E["e"], 16, I32MAX)  # logits Q16
+
+
+def load_converted(variant, rot=False, kvq=None):
+    sys.path.insert(0, str(Path(__file__).parent))
+    import smol
+    cfg = smol.load_config()
+    W = {k: np.array(v) for k, v in smol.load_weights().items()}
+    qc = smol.VARIANTS[variant]
+    M = convert(W, cfg, qc.w_attn if qc.w_attn != "f" else "int8", qc.w_ffn if qc.w_ffn != "f" else "int8",
+                qc.emb if qc.emb != "f" else "int8", qc.kvq if kvq is None else kvq, rot=rot)
+    return M, smol
+
+
+def check_hybrid(variant="next6fmt", T=64, n=2):
+    """forward (this file's) against intref_hybrid's Trainer.forward of the converted state: equal logits."""
+    import pickle
+    M, smol = load_converted(variant)
+    ev = pickle.loads((smol.RUNS / "smol" / "eval_mixnext_256.pkl").read_bytes())
+    tr = hybrid_trainer(M, 1, T)
+    for c, t, _ in ev[:n]:
+        ids = np.asarray((c + t)[:T + 1], I64)
+        li = forward(M, ids[:T])
+        f = tr.forward(ids[:T], ids[1:T + 1])
+        same = np.array_equal(li, f["logits"])
+        print(f"T {T}: logits equal: {same} (max |d| {np.abs(li - f['logits']).max()}), loss sum {int(f['loss'].sum())}",
+              flush=True)
+        assert same
 
 
 def check(variant="next6fmt", T=64, n=4):
@@ -247,5 +394,17 @@ if __name__ == "__main__":
     ap.add_argument("--variant", default="next6fmt")
     ap.add_argument("--T", type=int, default=64)
     ap.add_argument("--n", type=int, default=4)
+    ap.add_argument("--B", type=int, default=4)
+    ap.add_argument("--hybrid", action="store_true")
+    ap.add_argument("--ckpt", default="")
+    ap.add_argument("--rot", action="store_true", help="in the basis of the online rotations (rotate_float)")
+    ap.add_argument("--kvq", type=int, default=None, help="q / k / v levels (default: the variant's)")
     a = ap.parse_args()
-    check(a.variant, a.T, a.n)
+    if a.ckpt:
+        M, smol = load_converted(a.variant, a.rot, a.kvq)
+        c = save_ckpt(M, a.ckpt, a.B, a.T, smol.MODEL_DIR / "tokenizer.json")
+        print(f"{a.ckpt}: cfg {c.vec().tolist()}")
+    elif a.hybrid:
+        check_hybrid(a.variant, a.T, a.n)
+    else:
+        check(a.variant, a.T, a.n)
