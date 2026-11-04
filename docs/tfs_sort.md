@@ -145,7 +145,12 @@ off-script token) are silent by the case logic, checked by the tests.
   fires, the base's logits on every token a model writes and B · nb lower on the reserved ones; where one fires, the
   composite spec's token is the argmax by more than B, including a list call stored in a file and read back (the
   filesystem's copy wins).
-- A larger fuzz run (not in the tests): FUZZ_RESULTS
+- A larger fuzz run (not in the tests, 6 minutes): 150 sessions, 550 calls (453 valid: 50 sort, 56 desc, 42 uniq, 63
+  rev, 67 min, 66 max, 46 kth, 63 count; 97 malformed), lists of up to 32 items; a third of the sessions off script
+  (5% of the answer tokens replaced by another digit, 3% by a separator, 1% by a word). 50,194 positions: 10,685
+  forced (97 of them `<|sort_err|>`), 39,412 silent, every one the spec's, and no inexact hard read where an answer is
+  written.
+- The compiled program (`tern.compiler --run` on x86-64) exports files byte-identical to the interpreter's.
 
 ## A toy run: teaching the model to call it
 
@@ -176,12 +181,31 @@ uv run python -m tfs.sort_sft data --tokenizer build/sort/merged/tokenizer.json 
     --sessions 12000 --valid 300 --add-words
 TERN_DEVICE=cpu TERN_THREADS=2 build/bin/hybrid_int_train train build/sort/tuned eval_tokens=8192 \
     sources=build/sort/sft_data:0.75,build/sort/fs_data:0.25 data=build/sort/sft_data \
-    from=build/sort/merged/step_01465 tokens=700000
+    from=build/sort/merged/step_01465 tokens=700000      # then into build/sort/tuned2: from=tuned/step_00171 tokens=600000
 # fs_data: build/tfs_toy2/sft_data's bins with the merged tokenizer.json; copy tools.json, tfs/, sort/ into the step
-uv run python -m tfs.sort_sft score build/sort/tuned/step_N --n 200 [--no-tools]
+uv run python -m tfs.sort_sft score build/sort/tuned2/step_00147 --n 200 [--no-tools]
 ```
 
-TOY_RESULTS
+Two runs on 2 contended CPU threads: 700k tokens from the merged step (24 min, masked val loss 0.60), then 600k more
+from there (25 min, val 0.185). After the first run the model had the format but miscopied the user's list into the
+call (call right 4%, on 100 sessions); the second taught the copy. Before any fine-tuning the merged model makes no
+call (0 of 16 list turns, 10 sessions). After both, on 200 held-out sessions (300 turns, 264 list questions):
+
+| | with the nets | the same model alone (`--no-tools`) |
+|---|---|---|
+| call right (op, items, argument) | 78.0% (206 / 264) | 75.4% |
+| answer right (the restated result is the true one) | 75.0% (198 / 264) | 1.5% (4 / 264) |
+| restatement = what the tool forced (254 calls answered) | 86.2% (219 / 254) | n/a |
+| whole reply right | 72.7% | 12.0% (the small-talk turns) |
+| forced tokens = the spec's | 100% (1,926) | n/a |
+| positions where no tool fires, logits = the base's (masks B · nb below on reserved tokens) | 100% (11,546) | n/a |
+
+By op, answers right with the nets: sort 37/57, desc 21/32, uniq 35/41, rev 19/31, min 18/18, max 13/16, kth 31/34,
+count 24/35. The tool is never wrong on the call it is given; every error is the model's: it miscopies the list into
+the call (58 of 264), or miscopies a long forced answer into its restatement. Alone,
+the same model makes the same calls and has to guess the result, which it almost never does. The filesystem still
+works in the same model (`tfs.evaluate`, 60 sessions, 216 turns): call 100%, reply 99.1%, recall 100% (97 / 97),
+forced 100% (672), state 60 / 60.
 
 ## Limits
 
