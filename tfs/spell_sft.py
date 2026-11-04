@@ -142,6 +142,9 @@ def evaluate(step, n=200, use_tools=True, seed=12345, direct=False):
     for s in range(n):
         d = m.decoder(tmax=2048)
         specs = [t.spec() for t in ts.tools]
+        for sp in specs:
+            if hasattr(sp, "strict") and not use_tools:
+                sp.strict = False       # alone, the model may leave a filesystem response it started
         lg = None
 
         def feed(x):
