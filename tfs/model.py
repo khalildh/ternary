@@ -5,6 +5,8 @@ docs/tfs.md, docs/tfs_tools.md).
 
     m = FSModel(step)                   # = ToolModel
     d = m.decoder(mount=None)           # mount: a disk image (tfs/disk.py), its stubs fed first
+    d = m.decoder(mount=img, io=IO(DiskRead(img)))   # in-forward I/O ops instead of paging (tfs/io_ops.py,
+                                        # docs/tfs_io_ops.md); io=None (the default): token-level I/O
     logits = d.step(tok)                # Q16 (V,)
     d.last                              # (base logits, fire, output code) of that step: the filesystem's
     d.outs                              # {kind: (code, fire)} of every tool at that step
@@ -35,15 +37,15 @@ class ToolModel:
         self.qlevels = HD.qlevels_of(self.step_dir)
         self.window = HD.window_of(self.step_dir)
 
-    def decoder(self, mount=None, tmax=None):
-        return FSDecoder(self, mount, tmax)
+    def decoder(self, mount=None, tmax=None, io=None):
+        return FSDecoder(self, mount, tmax, io)
 
 
 FSModel = ToolModel
 
 
 class FSDecoder:
-    def __init__(self, model, mount=None, tmax=None):
+    def __init__(self, model, mount=None, tmax=None, io=None):
         self.m, self.net = model, model.net
         self.base = HD.Decoder(model.cfg, model.par, qlevels=model.qlevels, window=model.window, tmax=tmax)
         self.decs = [t.net.decoder() for t in model.tools.tools]
@@ -61,6 +63,10 @@ class FSDecoder:
         self.asked = []                            # every call it answered: {pos, depth, prompt, answer, tokens, ...}
         self.msg = None                            # the messaging runtime (tfs/msg_rt.py Pager), if any
         self.msgs = []                             # every message it delivered: {pos, to, kind, page, sha256, ...}
+        self.io, self.ports = io, {}               # in-forward I/O (tfs/io_ops.py): its capabilities / log, ports
+        if io is not None:
+            from . import io_ops
+            self.ports = io_ops.attach(self, io)
 
     @property
     def pos(self):
@@ -74,7 +80,7 @@ class FSDecoder:
         outs = []
         for d in self.decs:
             code, fire, _ = d.step(int(tok))
-            if d is self.fs and self.mount is not None:
+            if d is self.fs and self.mount is not None and "fs" not in self.ports:
                 k = self.mount.after(self.fs, code, fire)
                 if k is not None:
                     self.paged.append((self.fs.pos - 1, k))

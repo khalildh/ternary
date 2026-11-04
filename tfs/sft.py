@@ -31,6 +31,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import io_ops as IO
 from . import ref
 
 ATTRS = ["color", "pet", "city", "food", "friend", "car", "book", "song", "game", "drink", "sport", "job", "school",
@@ -201,6 +202,7 @@ def template(tok):
     return ids
 
 
+@IO.guarded  # training data: no live in-forward I/O (docs/tfs_io_ops.md)
 def build(tokenizer_path, out, sessions, valid, seed=0, max_turns=8, forget=0.15):
     from tokenizers import Tokenizer
     tok = Tokenizer.from_file(str(tokenizer_path))
