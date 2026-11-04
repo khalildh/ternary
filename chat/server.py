@@ -1,10 +1,12 @@
 """The chat harness's HTTP server: the browser client (chat/static/index.html) and a JSON API.
 
     GET  /                       the client
-    GET  /api/fs[?model=NAME]    a merged checkpoint's filesystem (tfs/chat.py): the files decoded from the net's state
-                                 after the last reply; POST /api/fs/save {model, path?} writes them as an image;
-                                 POST /api/fs/delete {model, index} appends the delete call for file `index` to the
-                                 last conversation's context ({ids, text: to append to the last reply, state})
+    GET  /api/fs[?model=NAME&user=U]  a merged checkpoint's filesystem (tfs/chat.py): the files decoded from the net's
+                                 state after the user's last reply; POST /api/fs/save {model, path?, fs_user?} writes them
+                                 as an image; /api/generate takes fs_user, fs_session (the user's image, the conversation)
+                                 POST /api/fs/delete {model, index, fs_user?} appends the delete call for file `index`
+                                 to the user's last conversation's context ({ids, text: to append to the last reply,
+                                 state})
     GET  /api/info[?model=NAME]  model, backend, tokenizer, default settings, the models to choose from (`models`),
                                  the model's latest evaluations (`evals`, chat/evals.py)
     POST /api/generate           {messages: [{role, content}], mode: chat | complete, system, params: {...},
@@ -465,6 +467,8 @@ class Chat:
                **({"steer_session": st.session} if st else {})}
         stream = TextStream(self.tok.decode, stops, strip)
         with self.lock:
+            if hasattr(backend, "bind"):             # ---- tfs: the user's image and the conversation (tfs/chat.py)
+                backend.bind(req.get("fs_user"), req.get("fs_session"))
             if st is None:
                 yield from self._generate(backend, ids, p, stream, max_len)
             else:
@@ -611,8 +615,13 @@ def make_handler(chat: Chat):
                 self.wfile.write(data)
             elif path == "/api/fs":                          # ---- tfs: the filesystem panel (tfs/chat.py)
                 b = chat.get(unquote(q.get("model", "")) or None)
-                self._json(b.state() if hasattr(b, "state") and b.info.get("fs") else {"error": "no filesystem"},
-                           200 if b.info.get("fs") else 404)
+                if not b.info.get("fs"):
+                    self._json({"error": "no filesystem"}, 404)
+                else:
+                    try:
+                        self._json(b.state(unquote(q.get("user", "")) or None))
+                    except ValueError as e:
+                        self._json({"error": str(e)}, 400)
             elif path == "/api/info":
                 try:
                     self._json(chat.info(unquote(q.get("model", "")) or None))
@@ -726,7 +735,7 @@ def make_handler(chat: Chat):
                         self._json({"error": "no filesystem"}, 404)
                     else:
                         try:
-                            self._json(b.save(body.get("path")))
+                            self._json(b.save(body.get("path"), user=body.get("fs_user")))
                         except ValueError as e:
                             self._json({"error": str(e)}, 400)
                 elif path == "/api/fs/delete":                   # tfs: a delete call appended to the transcript
@@ -735,7 +744,7 @@ def make_handler(chat: Chat):
                         self._json({"error": "no filesystem"}, 404)
                     else:
                         try:
-                            self._json(b.delete(int(body.get("index", -1))))
+                            self._json(b.delete(int(body.get("index", -1)), user=body.get("fs_user")))
                         except ValueError as e:
                             self._json({"error": str(e)}, 400)
                 elif path in ("/api/steer", "/api/steer/extract"):

@@ -168,10 +168,10 @@ def decode(data):
 
 class Conversation:
     """One conversation on a shared image: the snapshot it mounted (pinned for its life), its merge base (the bytes
-    it last mounted or saved), its context ids and its last decoder."""
+    it last mounted or saved), its context ids, its last decoder, and the client's id for it (or None)."""
 
-    def __init__(self, snap):
-        self.snap = snap
+    def __init__(self, snap, session=None):
+        self.snap, self.session = snap, session
         self.base = snap.data
         self.ctx = []
         self.dec = None
@@ -189,16 +189,22 @@ class Conversations:
     def _text(self, ids):
         return self.decode(list(ids)) if self.decode else tuple(ids)
 
-    def find(self, prompt):
+    def find(self, prompt, session=None):
+        """The conversation prompt continues. With a session id (the client's, one per conversation): the
+        conversation of that id, whatever the text (a regenerated or edited turn stays on its snapshot)."""
         new = self._text(prompt)
         with self.lock:
             best = None
             for c in self.convs:
+                if session is not None or c.session is not None:
+                    if c.session == session:
+                        best = c
+                    continue
                 old = self._text(c.ctx)
                 if c.ctx and len(new) >= len(old) and new[:len(old)] == old and (best is None or len(c.ctx) > len(best.ctx)):
                     best = c
             if best is None:
-                best = Conversation(self.shared.snapshot())
+                best = Conversation(self.shared.snapshot(), session)
                 self.convs.append(best)
                 del self.convs[:-self.keep]
             else:                                        # most recent last

@@ -35,6 +35,10 @@ def main(argv=None):
                         "compiled / interp take a run directory too (examples/chat_attn.tern); mlx: a run in MLX")
     p.add_argument("--fs-image", default=None, help="a merged checkpoint's filesystem image (tfs/disk.py), mounted at "
                    "the start of every conversation; the panel's Save writes the files back to it (docs/tfs.md)")
+    p.add_argument("--fs-dir", default=None, help="one filesystem image per user, DIR/USER.tfs (the client's fs_user; "
+                   "instead of --fs-image)")
+    p.add_argument("--fs-persist", action="store_true", help="write the files back to the image after every reply, so "
+                   "the next conversation mounts what the last one wrote (needs --fs-image or --fs-dir)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--bench", default=str(RUNS / "bench.jsonl"),
@@ -61,8 +65,13 @@ def main(argv=None):
         n = model_name(m)
         names[n if n not in names else f"{n} ({len(names)})"] = m
     (first, path0), *rest = names.items()
-    chat = Chat(open_backend(a.backend, path0, a.fs_image), Tokenizer(a.tokenizer), name=first,
-                models={n: (lambda m=m: open_backend(a.backend, m, a.fs_image)) for n, m in rest},
+    if a.fs_image and a.fs_dir:
+        sys.exit("--fs-image or --fs-dir, not both")
+    if a.fs_persist and not (a.fs_image or a.fs_dir):
+        sys.exit("--fs-persist needs --fs-image or --fs-dir")
+    fs = dict(fs_image=a.fs_image, fs_persist=a.fs_persist, fs_dir=a.fs_dir)
+    chat = Chat(open_backend(a.backend, path0, **fs), Tokenizer(a.tokenizer), name=first,
+                models={n: (lambda m=m: open_backend(a.backend, m, **fs)) for n, m in rest},
                 bench_files=[a.bench])
     info = chat.info()
     if info["vocab"] != chat.tok.vocab:

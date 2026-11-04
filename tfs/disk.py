@@ -18,7 +18,9 @@ ids from the image and pages them into the copy head's keys / values at those po
 token by token as it copies written text. Nothing else reads the text, so nothing else needs it.
 """
 
+import os
 import struct
+import tempfile
 from pathlib import Path
 
 from . import ref
@@ -36,12 +38,24 @@ def _bytes(ids):
 
 
 def save(path, v0, files):
-    """files: [(path ids, text ids)] in file-index order."""
+    """files: [(path ids, text ids)] in file-index order. Atomic: written to a temporary file in the same directory, then
+    renamed over the image, so a reader sees the old image or the new one, never a part."""
     out = [MAGIC, struct.pack("<II", v0, len(files))]
     for p, text in files:
         assert 1 <= len(p) <= ref.NS
         out += [struct.pack("<B", len(p)), _bytes(p), struct.pack("<I", len(text)), _bytes(text)]
-    Path(path).write_bytes(b"".join(out))
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(b"".join(out))
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 class Image:

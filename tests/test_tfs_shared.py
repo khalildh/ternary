@@ -288,3 +288,79 @@ def test_chat_shared(merged, tmp_path, monkeypatch, tool):  # noqa: F811
     ra2 = a.save()
     assert ra2["merged"] is True and ra2["conflicts"] == []
     assert disk.load(img)[1] == [((5,), (11, 15)), ((6, 7), (12, 13, 16)), ((8,), (14,))]
+
+
+@needs_compiled
+def test_chat_persist(merged, tmp_path, monkeypatch, tool):  # noqa: F811
+    """--fs-persist with --fs-dir (tfs/chat.py): one shared image per user, committed after every reply; a new
+    conversation mounts what the last one wrote, a continued one keeps its snapshot (its history holds its writes)."""
+    from chat.engine import open_backend
+    from chat.sampling import Params
+    from tfs import chat as TC
+    monkeypatch.setattr(SH, "tool_cmd", lambda: tool)
+    _, out = merged
+    d = tmp_path / "users"
+    b = open_backend("ref", str(out), fs_persist=True, fs_dir=str(d))
+    lay = b.m.lay
+    P = lambda n: Params(max_new=n, temp=0.0, top_k=0, stop=())          # noqa: E731 - n: the forced tokens only
+
+    def run(prompt, n, user, session):
+        b.bind(user, session)
+        return [e["id"] for e in b.generate(prompt, P(n)) if e["type"] == "token"]
+
+    w1 = [0, 3, lay.WRITE, 5, 6, lay.TEXT, 11, 12, lay.END]
+    assert run(w1, 1, "alice", "c1") == [lay.new(0)]                     # (the ack: stepped before the save)
+    assert disk.load(d / "alice.tfs") == (NET_V0, [((5, 6), (11, 12))])
+    assert not (d / "bob.tfs").exists()
+    # conversation 2 mounts alice's image: the read is answered from disk
+    r = [0, 3, lay.READ, 5, 6, lay.END]
+    assert run(r, 4, "alice", "c2") == [lay.DATA, 11, 12, lay.DONE]
+    assert TC.load_reads(d / "alice.tfs") == {(5, 6): 1}
+    st = b.state("alice")
+    assert st["persist"] and st["files"][0]["reads"] == 1 and st["disk_reads"] == 1
+    # bob has his own (empty) filesystem
+    assert run(r, 1, "bob", "c3") == [lay.NONE] and disk.load(d / "bob.tfs") == (NET_V0, [])
+    # conversation 2 continues: an overwrite of file 0, then a read; the snapshot is kept (no second stub)
+    h = r + [lay.DATA, 11, 12, lay.DONE]
+    w2 = h + [3, lay.WRITE, 5, 6, lay.TEXT, 13, lay.END]
+    assert run(w2, 1, "alice", "c2") == [lay.ok(0)]
+    assert disk.load(d / "alice.tfs") == (NET_V0, [((5, 6), (13,))])
+    assert run(w2 + [lay.ok(0), 3, *r[2:]], 3, "alice", "c2") == [lay.DATA, 13, lay.DONE]
+    assert len(b.state("alice")["files"]) == 1
+    # the same session id with a prompt that does not extend the context (a turn regenerated): still its snapshot;
+    # the turns after it, the overwrite among them, are gone from the conversation, and so from the image
+    assert run(r, 4, "alice", "c2") == [lay.DATA, 11, 12, lay.DONE]
+    assert disk.load(d / "alice.tfs") == (NET_V0, [((5, 6), (11, 12))])
+    # a closed generator (the server stops at a stop token) still writes back
+    b.bind("alice", "c4")
+    g = b.generate([0, 3, lay.WRITE, 7, lay.TEXT, 14, lay.END], P(5))
+    assert next(g)["type"] == "prefill" and next(g)["id"] == lay.new(1)
+    g.close()
+    assert disk.load(d / "alice.tfs") == (NET_V0, [((5, 6), (11, 12)), ((7,), (14,))])
+    # the panel's delete, in alice's last conversation, is saved at once too
+    assert b.delete(1, user="alice")["ids"] == [lay.DELETE, 7, lay.END, lay.dele(1)]
+    assert disk.load(d / "alice.tfs") == (NET_V0, [((5, 6), (11, 12))])
+    with pytest.raises(ValueError):
+        b.bind("../x")
+
+
+@needs_compiled
+def test_chat_persist_by_text(merged, tmp_path, monkeypatch, tool):  # noqa: F811
+    """Without session ids, a prompt that continues a conversation's ids continues it; any other starts a new
+    conversation on a fresh snapshot of the image as the last reply left it."""
+    from chat.engine import open_backend
+    from chat.sampling import Params
+    monkeypatch.setattr(SH, "tool_cmd", lambda: tool)
+    _, out = merged
+    img = tmp_path / "n.tfs"
+    b = open_backend("ref", str(out), str(img), fs_persist=True)
+    lay = b.m.lay
+    P = Params(max_new=1, temp=0.0, top_k=0, stop=())
+    w = [0, 3, lay.WRITE, 5, lay.TEXT, 11, lay.END]
+    assert [e["id"] for e in b.generate(w, P) if e["type"] == "token"] == [lay.new(0)]
+    w2 = w + [lay.new(0), 3, lay.WRITE, 6, lay.TEXT, 12, lay.END]       # continues: file 1, not a duplicate of 0
+    assert [e["id"] for e in b.generate(w2, P) if e["type"] == "token"] == [lay.new(1)]
+    assert [p for p, _ in disk.load(img)[1]] == [(5,), (6,)]
+    new = [0, 3, lay.WRITE, 7, lay.TEXT, 13, lay.END]                    # a new conversation: mounts both
+    assert [e["id"] for e in b.generate(new, P) if e["type"] == "token"] == [lay.new(2)]
+    assert [p for p, _ in disk.load(img)[1]] == [(5,), (6,), (7,)]

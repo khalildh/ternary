@@ -17,11 +17,12 @@ dimensions, padded rails, very negative inactive keys).
 | scenario evaluation (`--no-fs` baseline) | `tfs/evaluate.py` |
 | the toy pipeline on the CPU: tokenizer, base, merge, SFT, eval | `tfs/toy.py` |
 | disk images, mounting, paging | `tfs/disk.py` |
-| chat backend and the Filesystem panel (`--fs-image`, `/api/fs`) | `tfs/chat.py`, `chat/server.py`, `chat/static/index.html` |
+| chat backend and the Filesystem panel (`--fs-image`, `/api/fs`), persistent per-user memory (`--fs-dir`, `--fs-persist`) | `tfs/chat.py`, `chat/server.py`, `chat/static/index.html` |
 | the planted filesystem as ground truth for the lens tools ([tfs_lens.md](tfs_lens.md)) | `tfs/lensbench.py` |
 | image tools in tern: read / write TFS1, list, diff, three-way merge; the command line | `examples/tfsimg.tern`, `examples/tfs_image.tern` |
 | shared images: pinned snapshots, merge on save under a lock | `tfs/shared.py` |
 | agents talking through a shared image (the demo) | `tfs/agents.py` |
+| sleep: the most-read files consolidated into the weights, and what it costs | `tfs/sleep.py` |
 | tests | `tests/test_tfs.py`, `tests/test_tfs_lens.py`, `tests/test_tfs_shared.py`, `tests/tfsimg_test.tern` |
 
 More tools on the same pattern, several in one merged model (an in-weights calculator, the arbiter, the composed
@@ -459,6 +460,131 @@ image would ride along the same way:
   wins conflicts) or kept per volunteer and mounted only by that volunteer.
 - **Limits.** 32 files a round is a hard ceiling. A crowd memory would need several images by topic, or a larger
   net (more file slots: `examples/wire/fs_net.tern`'s NF).
+
+## Persistent memory
+
+```sh
+uv run python -m chat --model STEP --backend ref --fs-dir users/ --fs-persist     # one image per user, kept up to date
+uv run python -m chat --model STEP --backend ref --fs-image notes.tfs --fs-persist  # one image for everyone
+```
+
+Shared images make memory last across conversations when someone presses Save. With `--fs-persist`, every reply
+ends with that save. The backend decodes the files from the net's state and commits them to the image through
+`tfs/shared.py` (merged with whatever other conversations saved since this one's base, under the image's lock, and
+renamed into place atomically). The next conversation mounts what the last one wrote. Nothing is kept beside the net's
+state: a file is in the image because the net acknowledged its write (`<|fs_new_k|>` or `<|fs_ok_k|>` in the
+context). `tfs/disk.py` `save`, used by Save to another path, is atomic too.
+
+- **Users.** `--fs-dir DIR` keeps one shared image per user, `DIR/USER.tfs`, created empty at the user's first
+  conversation. The client sends `fs_user` with `/api/generate` (the Filesystem panel has a User field when the server
+  runs with `--fs-dir`). Without it, the user is `default`. `GET /api/fs?user=U` and `POST /api/fs/save {fs_user}`
+  take the same user. A user name is 1..64 of `A-Z a-z 0-9 . _ -`, not starting with a dot. There is no
+  authentication: the name chooses the image, so this is for one person's server or a trusted group.
+- **Conversations.** A conversation mounts its pinned snapshot for all its turns (above), because its re-sent history
+  already holds its own writes. Mounting the newer image would list those files twice, once as stubs and once as
+  writes, and the file indices in the context would be wrong. The client sends `fs_session`, a new id per
+  conversation (Clear conversation makes a new one). With an id, a regenerated or edited turn stays on the
+  conversation's snapshot. Its reply's save then drops what the cut turns wrote, as a three-way merge against the
+  conversation's last save, since those turns are no longer in the conversation. Writes other conversations made
+  stay. Without an id, `shared.Conversations` matches by text, as before.
+- **Read counts.** After every reply, the reads that found a file are counted in `USER.tfs.reads.json` (path ids →
+  reads). The panel shows them, and they are what sleep (below) chooses its files by.
+- The reply's last sampled token is now stepped through the decoder before the files are decoded. When generation
+  stops at `max_new` right after a forced ack, that ack is what makes the write count.
+
+`tests/test_tfs.py` `test_chat_persist` covers two users, a new conversation that mounts the previous one's write and
+pages it in, an overwrite in a continued conversation (the image updated, the snapshot kept, no duplicate stub), a
+generator closed early (as the server does at a stop) still writing back, and a bad user name.
+`test_chat_continuation_by_text` covers the fallback without session ids. Through the HTTP server with the toy model,
+alice saying "remember my color is red ." in one conversation and "what is my color ?" in a new one gets
+`<|fs_read|> color <|fs_end|> <|fs_data|> red <|fs_done|> your color is red .`, with the text paged in from
+`alice.tfs`. Bob asking the same thing gets `<|fs_none|> i do not know your color .`.
+
+## Sleep: consolidating hot files into the weights
+
+The model can't learn a fact at chat time (docs/fact_editing.md). tfs keeps facts in the net instead, so every
+answer costs a read call, and without the filesystem the model knows nothing. `edit/sleep.py` (docs/sleep.md)
+consolidates edited facts into a grown layer by distillation. `tfs/sleep.py` asks the same question here: can the
+files a user reads most move from their image into a copy of the model's weights, and what does that cost?
+
+```sh
+uv run python -m tfs.sleep --step build/tfs_toy2/tuned/step_01465 --dir build/tfs_sleep --tag sleep_r50 \
+    --tokens 1000000 --replay 0.5 --hot 6 [--stale 0.5] [--image USER.tfs]
+```
+
+**The method: fine-tuning on Q→A without the read call.** Sleep data has two kinds of session. Half are the user's
+own sessions, with the user's image mounted (the stubs in the context, as in chat). In them, a question about a
+**hot** file is answered straight from the weights ("your city is cake ."), with no read call and the answer trained.
+A question about a cold file goes through the filesystem as before, and so does a question about a hot file that
+was overwritten earlier in the session, because the weights hold the old value. Writes, unknown paths and small talk
+are as before. The other half are tfs/sft.py's generic sessions (other users, random files, every question read),
+as replay. `--stale S` makes a share S of the user's sessions overwrite a hot file and ask for it later. Training
+runs the compiled trainer with `from=` the tool-tuned step: 1M tokens, the default lr and schedule, 2 threads.
+
+These runs used `build/tfs_toy2/tuned/step_01465` with the 106-token protocol, from before delete. With the current
+net, upgrade a copy first (`tfs.merge OLD NEW/step_N`, above) and pass that step. Old ids are unchanged, so the
+sleep data and the user's image stay the same.
+
+**The setup.** The user's image has 12 files of the toy grammar (one or two values each). Its read counts are
+simulated, 300 reads Zipf(1.2) over the files in a random order, as `--fs-persist` would leave them in
+`IMG.reads.json`. The 6 most-read files (118, 55, 30, 21, 16 and 16 reads) are hot, and the other 6 (4..13 reads) are
+cold. The evaluation is 100 held-out sessions of the same user (other draws, 2..4 turns, 228 questions). Each
+question names a hot file (92), a cold one (113), or a hot one overwritten earlier in the session (23). Writes go to
+hot files 70% of the time. Generation is greedy. Recall means the reply contains the value the user gave last. It is
+measured in three modes:
+
+- **fs**: the net and the image, as in chat;
+- **nofs**: the net's logits off, the image's stubs still in the context (the model alone, in the context it was
+  trained in);
+- **bare**: no net and no stubs (BOS, then the conversation).
+
+"direct" is the share answered without a call. The costs are the masked loss on the toy run's tool-use validation
+sessions (`sft_data/valid.bin`, 32k tokens), the loss on its tool-free dialogues (`base_data/valid.bin`, 16k), and
+tfs/evaluate.py on 100 generic sessions (359 turns, 164 reads of existing files).
+
+| | before (the tuned model) | sleep, replay 0.5 | sleep, replay 0.5, stale 0.5 |
+|---|---:|---:|---:|
+| hot, fs: recall / direct | 100% / 0% | 100% / 99% | 100% / 93% |
+| **hot, nofs: recall** | **0%** | **99%** | **89%** |
+| hot, bare: recall | 0% | 36% | 33% |
+| cold, fs: recall / direct | 100% / 0% | 100% / 0% | 100% / 0% |
+| cold, nofs: recall | 0% | 0% | 0% |
+| **overwritten hot, fs: recall** | **100%** | **17%** (83% answered stale from the weights) | **91%** (9% direct) |
+| tool-use val loss (masked) | 0.0317 | 0.0348 (+10%) | 0.0345 (+9%) |
+| tool-free dialogue loss | 4.04 | 3.73 | 3.62 |
+| generic sessions: call / reply / recall | 100% / 100% / 100% | 99.7% / 99.7% / 100% | 99.2% / 98.6% / 98.2% |
+| training time (shared 4-core container) | | 30 min | 20 min |
+
+What this shows:
+
+- **Consolidation works for the files it targets.** Without the net, recall of the hot files goes from 0% to 99%.
+  The model answers them directly, and with the net beside it they still score 100%. A read call and its forced
+  tokens (5..8 positions) are saved on each of them.
+- **No bleed to the cold files.** They are still always read (0% direct), still 100% with the filesystem, and still
+  0% without it. The weights hold only the six hot files.
+- **It depends on the context.** With no stubs (bare), hot recall is only 33..36%. The model learned "these six
+  paths, in the context of this user's image", not the facts free of context. Sleep data with the stubs left out
+  would be the next try.
+- **The serious cost is staleness, and the naive version fails it.** A hot file overwritten in the session must be
+  read again, since the weights hold the old value. With the overwrite rule present but rare in the data (a few per cent of
+  user turns), the model answered 83% of those questions from its weights, wrongly: recall 17%, against 100% before
+  sleep. A sleep that does this is worse than no sleep for any user who updates a hot fact. Making the case common
+  (`--stale 0.5`) brings it back to 91%. That costs some of the gain (hot without the net 89%) and some general tool
+  use. The 9% left are still stale answers, a failure the filesystem alone never makes.
+- **General costs are small but real.** The tool-use val loss rises 9..10%. On generic sessions, which ask other
+  users' values for the same paths, the stale-trained model makes 4 to 5 more wrong turns in 359 (call 99.2%, recall
+  98.2%). The cause wasn't examined, but answering another user's "my city" from this user's weights is the obvious
+  candidate. A consolidated checkpoint is therefore per user. The tool-free dialogue loss falls (4.04 → 3.62),
+  probably because direct answers look like that corpus. The tool-tuned model had already lost it (the base
+  scored 0.50).
+
+So at toy scale, fine-tuning on Q→A consolidates hot files into the weights with no bleed to cold ones. But it is
+only safe with a filesystem that stays the source of truth, and with data that teaches the model to defer to a fresh
+write, and even then about 1 in 10 overwritten facts comes back stale. The image is never changed by sleep, so a
+deployment can always fall back to the net. A safer variant would keep the read call and let the weights only
+predict the paged text (a cache that the forced `<|fs_data|>` tokens check), or would invalidate a consolidated file
+at its first write. Neither is built. Every number here is one seed of one toy model (d128 L4) on one made-up user.
+The results are in `build/tfs_sleep/results.json` (git-ignored).
 
 ## Interpretability
 

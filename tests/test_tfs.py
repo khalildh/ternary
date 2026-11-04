@@ -471,3 +471,56 @@ def test_chat_delete(merged, tmp_path):
     nxt = list(b.ctx) + [lay.READ, 5, 6, lay.END]                        # the next turn: the file is gone
     got = [e["id"] for e in b.generate(nxt, Params(max_new=1, temp=0.0, top_k=0, stop=())) if e["type"] == "token"]
     assert got == [lay.NONE] and [f["index"] for f in b.state()["files"]] == [1, 2]
+
+
+def test_sleep_data(tmp_path):
+    """tfs/sleep.py: the hot files are the most read ones; in the user's sleep sessions a question about a hot file is
+    answered from the weights (no read call, a trained answer with the image's text), one about a cold file or a hot
+    file overwritten in the session goes through the filesystem."""
+    from tfs import chat as TC
+    from tfs import disk
+    from tfs import merge as M
+    from tfs import sleep as SL
+    from tfs import toy
+    v0 = toy.toy_tokenizer(tmp_path / "base.json")
+    M.extend_tokenizer(tmp_path / "base.json", tmp_path / "tok.json", v0)
+    tok = SL.Tok(tmp_path / "tok.json")
+    img = tmp_path / "u.tfs"
+    files = SL.user_image(tok, img, n=6)
+    assert disk.load(img) == (v0, files)
+    paths = [p for p, _ in files]
+    TC.add_reads(img, [paths[3]] * 3 + [paths[1]] * 2 + [paths[5]])
+    assert SL.hot_files(img, 2) == [paths[3], paths[1]]
+    hot = set(SL.hot_files(img, 2))
+    lay = ref.Layout(v0)
+    rng = np.random.default_rng(0)
+    U, A = tok.tm["user"], tok.tm["assistant"]
+    seen = {"hot": 0, "cold": 0, "stale": 0}
+    for _ in range(60):
+        ids, mask = SL.user_session(rng, tok, lay, files, hot, stale=0.5)
+        assert len(ids) == len(mask)
+        written = set()
+        for i, t in enumerate(ids):
+            if t == lay.WRITE and ids[i - 1] == A:
+                written.add(tuple(ids[i + 1:ids.index(lay.TEXT, i)]))
+            if t != U or tok.dec(ids[i + 1:i + 3]).split()[:2] != ["what", "is"]:
+                continue
+            a = ids.index(A, i) + 1                       # the reply's first token
+            q = tok.dec(ids[i + 3:a - 2]).split()[:-1]    # how the question names the file
+            p = next((p for p in paths if SL.say_of(tok, p).split() == q), None)
+            if p is None:
+                continue
+            if p in hot and p not in written:
+                assert lay.kind(ids[a]) is None and mask[a] == 1            # answered from the weights ...
+                text = list(dict(files)[p])
+                assert any(ids[j:j + len(text)] == text and all(mask[j:j + len(text)]) for j in range(a, a + 12))
+                seen["hot"] += 1
+            else:
+                assert ids[a] == lay.READ and mask[a] == 1                  # ... or read
+                seen["stale" if p in hot else "cold"] += 1
+    assert min(seen.values()) > 0, seen
+    st = SL.build(tmp_path / "tok.json", img, sorted(hot), tmp_path / "data", 40, replay=0.5, valid=10)
+    assert 0 < st["train"]["user"] < 40
+    n = st["train"]["tokens"]
+    assert np.fromfile(tmp_path / "data" / "train.bin", np.uint16).size == n
+    assert np.fromfile(tmp_path / "data" / "train.mask.bin", np.uint8).size == n
