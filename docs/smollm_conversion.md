@@ -384,6 +384,37 @@ logits at 2^20.4-2^21.2 of 2^31, the rotated rows at 2^27.7 of 2^31. No forward 
 trainer's `sat` second counter stayed 0). Policy: keep the counted clamps (no Q15 residual), carry the residual as x /
 4, and watch `sat`'s forward count in the long run; an unrotated long heal would need a check every few M tokens.
 
+**M4: the long heal (stopped at 37.5M tokens).** The fully ternary model: rotated, KL only to the int8 teacher
+(0.954 bpb: the floor a KL-only student can approach), the trit update at E's defaults, batch 4 × 512, WSD (1M warmup,
+the plan: stable to 80M then a linear decay to 10 % by 100M), at 1,680-1,720 tok/s (~16 h for 100M). The run was stopped
+at 37.5M tokens, still at constant lr, when the work turned to distilling into next6 itself (a converted SmolLM2 does not
+improve our own architecture). bpb on next6's 64 windows (the trainer's val, every 1.5M tokens):
+
+| tokens | 1.5M | 3M | 4.5M | 6M | 9M | 12M | 15M | 19.5M | 22.5M | 27M | 30M | 33M | 36M | 37.5M |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| integer, ternary, trit update (constant lr) | 1.799 | 1.511 | 1.427 | 1.377 | 1.322 | 1.305 | 1.276 | 1.264 | 1.236 | 1.233 | 1.227 | 1.224 | 1.222 | **1.214** |
+| float proxy (`long_rot_kl_20m`: float masters, AdamW, float teacher, cosine over 20M) | | 1.440 (2M) | 1.367 (4M) | 1.301 | 1.278 (8M) | 1.223 | 1.191 (14M) | 1.155 (18M) | | | | | | |
+
+- **It did not cross next6's 1.078.** At 37.5M tokens it was 0.136 bpb above it, and flattening at constant lr: about −0.01 bpb
+  per 4.5M tokens over the last 15M. A fit with the teacher as its floor (`extrapolate.py --int --floor 0.954`, the points
+  to 10.5M) puts the crossing at ~150-170M tokens; a free-floor fit plateaus at 1.12-1.17. Neither includes the planned
+  decay, so the crossing at ≤ 100M is not measured.
+- **It heals more slowly than the proxy:** +0.08 bpb at 6M, +0.08 at 12M, +0.11 at ~19M. Part of this is the
+  schedule (the proxy decays over its 20M; this run was at peak lr throughout), part is the latent-free update itself
+  (M3: 1.828 vs 1.411 at 1.5M with the same schedule).
+- **Bounds and resumes:** no forward clamp in 18,300 steps (the second `sat` count stayed 0). Stopping and resuming is
+  exact: the resumed train losses equal the stopped session's bit for bit (also with `attn=recompute`, which the
+  resumed sessions used: the same integers, 0.6 GB less).
+- **Memory:** the run (student, teacher, rotations) holds ~15 GB with ~35 % free on this Mac. The memory guard
+  (kill below 25 % free) stopped it twice, at 09:52 and at 14:18 (18 % free). The run's own footprint had no trend, and
+  memory was back at 77-78 % right after each kill: something outside the run took about 4-5 GB (not identified). A
+  loop resumed it from the last checkpoint (≤ 15 min lost each time).
+- Not done: the multiple-choice scores of the stopped checkpoint (`examples/modelbench_hybrid.tern` now scores a
+  Llama-block checkpoint: the scored forward and the rotations; no decoder benches), and the decay phase.
+- Caveat as before: SmolLM2's pretraining data overlaps the sources of these windows.
+
+State: `runs/smol-int/m4_long/step_18325` (37.5M tokens; local).
+
 ## Next: grow it, distill from bigger teachers, or convert a bigger model (design note)
 
 The path the owner wants to aim for: convert + heal SmolLM2-135M, then grow it exactly, and distill from bigger
@@ -477,6 +508,14 @@ $G $L uv run python scripts/research_smol/heal.py RUN --variant ours_full --rot 
 $G $L uv run python scripts/research_smol/heal.py RUN2 --variant next6fmt --rot --init rotfloat --ce 0 --kl 1 --lr 1e-3 --tokens 1.5e6 --batch 2 --accum 2
 uv run python scripts/research_smol/extrapolate.py RUN
 uv run python scripts/research_smol/tables.py
+# stage 3, the integer trainer (examples/hybrid_int_train.tern; build it with uv run python -m tern.ternc ... -o build/hybrid_int_train)
+uv run python scripts/research_smol/int_data.py data/smol-int
+uv run python scripts/research_smol/intref_smol.py --ckpt runs/smol-int/conv_full_rot --variant ours_full --rot
+uv run python scripts/research_smol/intref_smol.py --ckpt runs/smol-int/teacher_int8_rot --variant int8w_act8 --kvq 4 --rot
+$G runs/smol-int/m4_long.log build/hybrid_int_train train runs/smol-int/m4_long from=runs/smol-int/conv_full_rot \
+  teacher=runs/smol-int/teacher_int8_rot data=data/smol-int batch=4 seq=512 tokens=100000000 sched=wsd \
+  warmup_tokens=1000000 decay=0.2 etrit=1 ttrit=1 eval_tokens=32768 ckpt_every=733 attn=recompute
+uv run python scripts/research_smol/extrapolate.py runs/smol-int/m4_long --int --floor 0.954
 ```
 
 Every run goes through `memguard.sh` alone (one heavy process at a time on the shared 24 GB machine: a stage-1 run beside a
