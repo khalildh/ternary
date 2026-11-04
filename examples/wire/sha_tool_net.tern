@@ -1,0 +1,385 @@
+# SHA-256 round-serial through the context: a compiled tool on toolnet.tern (docs/wire_sha256.md, mode b).
+#
+#   <|sha|> B_0 .. B_{n-1} <|sha_go|>   ->   rows  <|sha_ans|>  D_0 .. D_31  <|sha_done|>      n <= NMAX bytes
+#                                       ->   <|sha_err|>                                         malformed
+#
+# The bytes are byte tokens <|sha_00|> .. <|sha_ff|> (ids LO + 0 .. 255). The answer is the digest's 32 bytes. Every
+# forced token is one byte that the net computes from bytes it reads back by hard attention, so the depth does not
+# grow with the message: one step is one 32-bit result of the compression function, and the deep circuit's 64
+# rounds of 4-5 levels (examples/wire/sha256_net.tern) become 816 context positions per block.
+#
+# A block is 68 rows of 12 bytes, [W (4) A (4) E (4)], each word big-endian:
+#   rows 0 .. 3   the pre-rows: A_{-k}, E_{-k} for k = 4 - r (the chaining value: A_{-1..-4} = H_0..H_3, E_{-1..-4} =
+#                 H_4..H_7), W = 0. Block 0: the IV; block b > 0: the previous block's pre-row plus its row r + 64
+#                 (H + the final state, word by word).
+#   rows 4 .. 67  round t = r - 4: W_t (t < 16: the padded message's word; t >= 16: σ1(W_{t-2}) + W_{t-7} +
+#                 σ0(W_{t-15}) + W_{t-16}, read from rows r-2, r-7, r-15, r-16), A_t = T1 + T2 and E_t = d + T1
+#                 with a .. h = A_{t-1..t-4}, E_{t-1..t-4} read from rows r-1 .. r-4 and W_t from the row itself.
+# After the last block, <|sha_ans|> and the digest H_i = (pre-row + row r + 64 of the last block), then <|sha_done|>.
+#
+# Everything is positional from the latest call marker, <|sha_go|> at e: the token forced after position p is
+# response token o = p - e, block b = o div 816, row r, slot z = the byte within the row. Each step makes 36 abs
+# reads whose targets depend on the case (round: the 8 state words and W_t; W: four schedule words; pre-row and
+# digest: two words; message: one byte), computes the four candidate words with sha256_wire's adds (limb 32: values
+# never pass through a head) and emits the byte. The spec, read the same way: tfs/sha_tool.py.
+#
+# Silence (proved below when the file loads, as in calc_net / bignum_net): every case bit is an AND that includes
+# answer mode (the latest call marker is <|sha_go|>), so where it is not, the output code and the fire bit are 0.
+#
+#     uv run python -m tern examples/wire/sha_tool_net.tern LO V [OUT_DIR]
+import wire
+import toolnet
+import sha256_wire
+from wire import w_lin, w_reglu
+from toolnet import tok_feat, pos_feat, latest, abs_head, kr, eq_terms, eqb, geb, leb, andb, gate_by, onehot
+
+let S = 261
+let T_CALL = 256
+let T_GO = 257
+let T_ANS = 258        # reserved from here on: only forced
+let T_DONE = 259
+let T_ERR = 260
+let NMAX = 1000        # message bytes: at most 16 blocks, 13,090 forced tokens
+let NBMAX = 16
+let BLK = 816          # forced tokens per block: 68 rows of 12 bytes
+let FLAGS = ["MARK", "CALL", "GO", "NONBYTE", "b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7"]
+
+# base-32 digits of 0 <= x < 32768 and the sum of their squares (terms): bignum_net.tern's
+fn digits(c: wire.Circuit, xt: list[(int, int)], xk: int) -> (int, int, int, list[(int, int)]) {
+    let au: list[(int, int)] = []
+    let rs: list[(int, int)] = []
+    for t in xt { push(rs, t) }
+    for m in 1..32 {
+        push(au, (kr(c, 1, xt, xk + 1 - 1024 * m), 1))
+        push(au, (kr(c, 1, xt, xk - 1024 * m), -1))
+        push(rs, (kr(c, 1024, xt, xk + 1 - 1024 * m), -1))
+        push(rs, (kr(c, 1024, xt, xk - 1024 * m), 1))
+    }
+    let a = w_lin(c, au, 0)
+    let r = w_lin(c, rs, xk)
+    let bu: list[(int, int)] = []
+    let cs: list[(int, int)] = [(r, 1)]
+    for m in 1..32 {
+        push(bu, (kr(c, 1, [(r, 1)], 1 - 32 * m), 1))
+        push(bu, (kr(c, 1, [(r, 1)], -32 * m), -1))
+        push(cs, (kr(c, 32, [(r, 1)], 1 - 32 * m), -1))
+        push(cs, (kr(c, 32, [(r, 1)], -32 * m), 1))
+    }
+    let b = w_lin(c, bu, 0)
+    let cc = w_lin(c, cs, 0)
+    let sq: list[(int, int)] = []
+    for d in [a, b, cc] { push(sq, (w_reglu(c, [(d, 1)], 0, [(d, 1)], 0), 1)) }
+    return (a, b, cc, sq)
+}
+
+# the values v at the position x (terms), clamped to min(max(x, 0), p): every read is exact
+fn read(g: toolnet.G, nm: str, xt: list[(int, int)], v: list[int]) -> list[int] {
+    let c = g.c
+    let p = pos_feat(g, "pos")
+    let r1 = kr(c, 1, xt, 0)
+    let r2 = kr(c, 1, [(p, 1), (r1, -1)], 0)
+    let (a, b, cc, sq) = digits(c, [(p, 1), (r2, -1)], 0)
+    return abs_head(g, nm, a, b, cc, sq, v)
+}
+
+fn latest_nonbos(g: toolnet.G, nm: str, flag: int, v: list[int]) -> list[int] {
+    let q = [[(0, toolnet.MFLAG)], [(0, toolnet.RG)], [(0, toolnet.MBOS)]]
+    let k = [[(flag, 1), (pos_feat(g, "bos"), -1)], [(pos_feat(g, "pos"), 1)], [(pos_feat(g, "bos"), 1)]]
+    return toolnet.head(g, nm, q, k, v, [])
+}
+
+fn lin(c: wire.Circuit, ts: list[(int, int)], k: int) -> int { return w_lin(c, ts, k) }
+
+# sum of k * [x >= k * t] style steps: terms of Σ_{t=1..n} scale * [x >= step * t]
+fn steps(c: wire.Circuit, x: int, step: int, n: int, scale: int) -> list[(int, int)] {
+    let out: list[(int, int)] = []
+    for t in 1..n + 1 {
+        push(out, (kr(c, scale, [(x, 1)], 1 - step * t), 1))
+        push(out, (kr(c, scale, [(x, 1)], -step * t), -1))
+    }
+    return out
+}
+
+# the 32 bits (least significant first) of the word read as bytes y = 0..3 (big-endian) from heads hs[0..3]
+fn word_from(hs: list[list[int]]) -> list[int] {
+    let w: list[int] = []
+    for j in 0..32 { push(w, hs[3 - fdiv(j, 8)][sha256_wire.md(j, 8)]) }
+    return w
+}
+# floor(a / b) for b > 0 (tern's / rounds to nearest)
+fn fdiv(a: int, b: int) -> int { return (a - sha256_wire.md(a, b)) / b }
+
+fn plain_word(x: list[int]) -> list[list[sha256_wire.Piece]] { return sha256_wire.word_plain(x) }
+
+fn build(lo: int, V: int) -> toolnet.Built {
+    let nb = toolnet.bitlen_of(V - 1)
+    let g = toolnet.new_graph(nb, FLAGS, [-1])
+    let c = g.c
+    let s = sha256_wire.sha_on(c, 32)
+    let pos = pos_feat(g, "pos")
+    let (m1a, m1b, m1c, m1s) = toolnet.off_digits(g, -1)
+    let byte_f: list[int] = []
+    for k in 0..8 { push(byte_f, tok_feat(g, format("b{}", k))) }
+
+    # ---- the call, at every position (used at the <|sha_go|> and carried from there) ----
+    let lc = latest(g, "last_call", tok_feat(g, "CALL"), [tok_feat(g, "CALL"), pos])
+    let c_found = lc[0]
+    let c_pos = lc[1]
+    let lnb = latest_nonbos(g, "last_nonbyte", tok_feat(g, "NONBYTE"), [pos])[0]
+    let lnb_p = abs_head(g, "nonbyte_prev", m1a, m1b, m1c, [(m1s, 1)], [lnb])[0]      # latest non-byte < p
+    let n_raw = lin(c, [(pos, 1), (c_pos, -1)], -1)
+    let valid0 = andb(c, [c_found, eqb(c, lin(c, [(lnb_p, 1), (c_pos, -1)], 0), 0), leb(c, n_raw, NMAX)], [])
+    let n_v = gate_by(c, n_raw, valid0)
+    let cp_v = gate_by(c, c_pos, valid0)
+    let nblk_ts: list[(int, int)] = []
+    for t in 1..NBMAX {
+        push(nblk_ts, (kr(c, 1, [(n_v, 1)], 1 - (64 * t - 8)), 1))
+        push(nblk_ts, (kr(c, 1, [(n_v, 1)], -(64 * t - 8)), -1))
+    }
+    let nblk = lin(c, nblk_ts, 1)                                      # 1 + (n + 8) div 64 = 1 + Σ [n >= 64 t - 8]
+    let ee_ts: list[(int, int)] = []
+    for t in 1..NBMAX {
+        push(ee_ts, (kr(c, BLK, [(n_v, 1)], 1 - (64 * t - 8)), 1))
+        push(ee_ts, (kr(c, BLK, [(n_v, 1)], -(64 * t - 8)), -1))
+    }
+    let E_v = lin(c, ee_ts, BLK)                                       # 816 · blocks: the rows' extent
+    let nbits: list[int] = []
+    for k in 0..10 { push(nbits, w_lin(c, sha256_wire.bit_terms(s, n_v, [], k, NMAX), 0)) }
+    let carry_v: list[int] = [tok_feat(g, "GO"), pos, valid0, n_v, cp_v, E_v, nblk]
+    for x in nbits { push(carry_v, x) }
+    let cr = latest(g, "carry", tok_feat(g, "MARK"), carry_v)
+    let am = cr[0]
+    let e = cr[1]
+    let valid = cr[2]
+    let n = cr[3]
+    let cpos = cr[4]
+    let E = cr[5]
+    let nbk = cr[6]
+    let nb10 = cr[7..17]
+    let ok = andb(c, [am, valid], [])
+
+    # ---- where in the response: o = p - e, block b, row r, slot z ----
+    let o = lin(c, [(pos, 1), (e, -1)], 0)
+    let bt = steps(c, o, BLK, NBMAX, 1)
+    let b = lin(c, bt, 0)
+    let u = lin(c, concat([(o, 1)], negate(steps(c, o, BLK, NBMAX, BLK))), 0)
+    let r = lin(c, steps(c, u, 12, 67, 1), 0)
+    let z = lin(c, concat([(u, 1)], negate(steps(c, u, 12, 67, 12))), 0)
+    let oh_r = onehot(c, r, 68)
+    let oh_z = onehot(c, z, 12)
+    let ohzz: list[int] = []
+    for y in 0..4 { push(ohzz, lin(c, [(oh_z[y], 1), (oh_z[4 + y], 1), (oh_z[8 + y], 1)], 0)) }
+    let slot_w = lin(c, [(oh_z[0], 1), (oh_z[1], 1), (oh_z[2], 1), (oh_z[3], 1)], 0)
+    let slot_a = lin(c, [(oh_z[4], 1), (oh_z[5], 1), (oh_z[6], 1), (oh_z[7], 1)], 0)
+    let slot_e = lin(c, [(oh_z[8], 1), (oh_z[9], 1), (oh_z[10], 1), (oh_z[11], 1)], 0)
+    let pre = leb(c, r, 3)
+    let t16 = leb(c, r, 19)
+    let inrows = geb(c, lin(c, [(E, 1), (o, -1)], -1), 0)
+    let b0 = eqb(c, b, 0)
+    let lastb = eqb(c, lin(c, [(b, 1), (nbk, -1)], 1), 0)
+    let m_r = andb(c, [ok, inrows], [pre, slot_w])
+    let m_ra = andb(c, [m_r, slot_a], [])
+    let m_re = andb(c, [m_r, slot_e], [])
+    let m_ws = andb(c, [ok, inrows, slot_w], [pre, t16])
+    let m_wm = andb(c, [ok, inrows, slot_w, t16], [pre])
+    let m_p = andb(c, [ok, inrows, pre], [slot_w, b0])
+    let m_pi = andb(c, [ok, inrows, pre, b0], [slot_w])
+    let m_pw = andb(c, [ok, inrows, pre, slot_w], [])
+    let dd = lin(c, [(o, 1), (E, -1)], -1)                             # the digest byte d = o - E - 1
+    let m_ans = andb(c, [ok, eqb(c, lin(c, [(o, 1), (E, -1)], 0), 0)], [])
+    let m_d = andb(c, [ok, geb(c, dd, 0), leb(c, dd, 31)], [])
+    let m_done = andb(c, [ok, eqb(c, lin(c, [(o, 1), (E, -1)], -33), 0)], [])
+    let m_err = andb(c, [am, eqb(c, o, 0)], [valid])
+    let di = lin(c, steps(c, dd, 4, 7, 1), 0)
+    let dy = lin(c, concat([(dd, 1)], negate(steps(c, dd, 4, 7, 4))), 0)
+    let oh_i = onehot(c, di, 8)
+    let oh_y = onehot(c, dy, 4)
+
+    # ---- the read targets (positions) per case ----
+    let rs = lin(c, [(pos, 1), (z, -1)], 1)                             # the position of the current row's first byte
+    let sstart = lin(c, [(rs, 1), (kr(c, 4, [(slot_a, 1)], 0), 1), (kr(c, 8, [(slot_e, 1)], 0), 1)], 0)
+    let dbase_ts: list[(int, int)] = [(e, 1), (E, 1)]                  # e + 1 + (E - 816) + 12 r_d + slot offset
+    for i in 0..8 {
+        let off = 12 * (3 - i) + 4
+        if i >= 4 { off = 12 * (7 - i) + 8 }
+        push(dbase_ts, (kr(c, off, [(oh_i[i], 1)], 0), 1))
+    }
+    let dbase = lin(c, dbase_ts, 1 - BLK)
+    # the message byte's index i = 64 b + 4 (r - 4) + z, its position c + 1 + i
+    let imsg = lin(c, concat(concat(steps(c, o, BLK, NBMAX, 64), steps(c, u, 12, 67, 4)), [(z, 1)]), -16)
+    let ib = lin(c, concat(steps(c, u, 12, 67, 4), [(z, 1)]), -16)     # its index in the block
+    let jq = [2, 7, 15, 16]
+    let heads: list[list[int]] = []
+    for h in 0..36 {
+        let parts: list[(int, int)] = []
+        if h < 16 {
+            let j = fdiv(h, 4) + 1
+            let y = h - 4 * (j - 1)
+            push(parts, (gate_by(c, lin(c, [(rs, 1)], 4 + y - 12 * j), m_r), 1))
+            push(parts, (gate_by(c, lin(c, [(rs, 1)], y - 12 * jq[j - 1]), m_ws), 1))
+            if h < 8 {
+                let yy = sha256_wire.md(h, 4)
+                let back = -BLK
+                if h >= 4 { back = -48 }
+                push(parts, (gate_by(c, lin(c, [(sstart, 1)], back + yy), m_p), 1))
+                let fwd = 0
+                if h >= 4 { fwd = 768 }
+                push(parts, (gate_by(c, lin(c, [(dbase, 1)], fwd + yy), m_d), 1))
+            }
+            if h == 0 { push(parts, (gate_by(c, lin(c, [(cpos, 1), (imsg, 1)], 1), m_wm), 1)) }
+        } else {
+            if h < 32 {
+                let j = fdiv(h - 16, 4) + 1
+                let y = h - 16 - 4 * (j - 1)
+                push(parts, (gate_by(c, lin(c, [(rs, 1)], 8 + y - 12 * j), m_r), 1))
+            } else {
+                push(parts, (gate_by(c, lin(c, [(rs, 1)], h - 32), m_r), 1))
+            }
+        }
+        push(heads, read(g, format("rd{}", h), parts, byte_f))
+    }
+
+    # ---- the arithmetic: the four candidate words ----
+    let wa: list[list[int]] = []
+    let we: list[list[int]] = []
+    for j in 0..4 {
+        push(wa, word_from(heads[4 * j..4 * j + 4]))
+        push(we, word_from(heads[16 + 4 * j..16 + 4 * j + 4]))
+    }
+    let ww = word_from(heads[32..36])
+    # K_t = K[r - 4], its bits as forms over the row one-hot
+    let kp: list[list[sha256_wire.Piece]] = []
+    for j in 0..32 {
+        let gt: list[(int, int)] = []
+        for t in 0..64 {
+            if sha256_wire.bit_of(sha256_wire.K[t], j) == 1 { push(gt, (oh_r[t + 4], 1)) }
+        }
+        push(kp, [sha256_wire.piece(1, gt, 0)])
+    }
+    let pk = sha256_wire.scale(s, kp)
+    let ph = sha256_wire.scale(s, plain_word(we[3]))
+    let ps1 = sha256_wire.scale(s, sha256_wire.big_sigma(we[0], 6, 11, 25))
+    let pch = sha256_wire.scale(s, sha256_wire.word_ch(we[0], we[1], we[2]))
+    let pw = sha256_wire.scale(s, plain_word(ww))
+    let ps0 = sha256_wire.scale(s, sha256_wire.big_sigma(wa[0], 2, 13, 22))
+    let pmj = sha256_wire.scale(s, sha256_wire.word_maj(wa[0], wa[1], wa[2]))
+    let pd = sha256_wire.scale(s, plain_word(wa[3]))
+    let w_a = sha256_wire.add(s, [ph, ps1, pch, pw, ps0, pmj, pk], 0)
+    let w_e = sha256_wire.add(s, [pd, ph, ps1, pch, pw, pk], 0)
+    # the schedule: words q = 0..3 are rows r-2, r-7, r-15, r-16 (heads 4q .. 4q + 3)
+    let w_s = sha256_wire.add(s, [sha256_wire.scale(s, sha256_wire.small_sigma(wa[0], 17, 19, 10)),
+        sha256_wire.scale(s, plain_word(wa[1])), sha256_wire.scale(s, sha256_wire.small_sigma(wa[2], 7, 18, 3)),
+        sha256_wire.scale(s, plain_word(wa[3]))], 0)
+    let w_p = sha256_wire.add(s, [sha256_wire.scale(s, plain_word(wa[0])), sha256_wire.scale(s, plain_word(wa[1]))], 0)
+
+    # ---- the byte ----
+    let ob: list[list[(int, int)]] = []
+    for _ in 0..8 { push(ob, []) }
+    let cands = [(m_ra, w_a, ohzz), (m_re, w_e, ohzz), (m_ws, w_s, ohzz), (m_p, w_p, ohzz), (m_d, w_p, oh_y)]
+    for cd in cands {
+        for y in 0..4 {
+            let sel = andb(c, [cd.0, cd.2[y]], [])
+            for k in 0..8 { push(ob[k], (andb(c, [sel, cd.1[8 * (3 - y) + k]], []), 1)) }
+        }
+    }
+    # pre-rows of block 0: the IV's bytes
+    for k4 in 1..5 {
+        for sl in 0..2 {
+            let word = sha256_wire.IV[k4 - 1]
+            let slw = slot_a
+            if sl == 1 {
+                word = sha256_wire.IV[3 + k4]
+                slw = slot_e
+            }
+            for y in 0..4 {
+                let byte = bit_and(bit_shr(word, 8 * (3 - y)), 255)
+                let sel = andb(c, [m_pi, oh_r[4 - k4], slw, ohzz[y]], [])
+                for k in 0..8 {
+                    if sha256_wire.bit_of(byte, k) == 1 { push(ob[k], (sel, 1)) }
+                }
+            }
+        }
+    }
+    # the padded message: the byte (i < n), 0x80 (i = n), the length's two low bytes (last block, bytes 62, 63)
+    let lt_n = andb(c, [m_wm, geb(c, lin(c, [(n, 1), (imsg, -1)], -1), 0)], [])
+    for k in 0..8 { push(ob[k], (andb(c, [lt_n, heads[0][k]], []), 1)) }
+    push(ob[7], (andb(c, [m_wm, eqb(c, lin(c, [(n, 1), (imsg, -1)], 0), 0)], []), 1))
+    let l62 = andb(c, [m_wm, lastb, eqb(c, ib, 62)], [])
+    let l63 = andb(c, [m_wm, lastb, eqb(c, ib, 63)], [])
+    for k in 0..5 {
+        push(ob[k], (andb(c, [l62, nb10[5 + k]], []), 1))
+        push(ob[3 + k], (andb(c, [l63, nb10[k]], []), 1))
+    }
+    let obits: list[int] = []
+    for k in 0..8 { push(obits, w_lin(c, ob[k], 0)) }
+    let emit_byte = lin(c, [(m_ra, 1), (m_re, 1), (m_ws, 1), (m_p, 1), (m_d, 1), (m_pi, 1), (m_pw, 1), (m_wm, 1)], 0)
+
+    # ---- the output code ----
+    let ot: list[list[(int, int)]] = []
+    for _ in 0..nb { push(ot, []) }
+    for v in 0..256 {
+        let pz: list[int] = [emit_byte]
+        let nz: list[int] = []
+        for k in 0..8 {
+            if sha256_wire.bit_of(v, k) == 1 {
+                push(pz, obits[k])
+            } else {
+                push(nz, obits[k])
+            }
+        }
+        toolnet.emit(ot, andb(c, pz, nz), lo + v)
+    }
+    toolnet.emit(ot, m_ans, lo + T_ANS)
+    toolnet.emit(ot, m_done, lo + T_DONE)
+    toolnet.emit(ot, m_err, lo + T_ERR)
+    let fire = lin(c, [(emit_byte, 1), (m_ans, 1), (m_done, 1), (m_err, 1)], 0)
+    let out: list[int] = []
+    for bb in 0..nb { push(out, w_lin(c, ot[bb], 0)) }
+    let notfire = kr(c, nb, [(fire, -1)], 1)
+    for x in [("fire", fire), ("am", am), ("valid", valid), ("n", n), ("E", E), ("o", o), ("b", b), ("r", r), ("z", z),
+        ("m_r", m_r), ("m_ws", m_ws), ("m_wm", m_wm), ("m_p", m_p), ("m_pi", m_pi), ("m_d", m_d), ("emit", emit_byte),
+        ("cpos", cpos), ("imsg", imsg)] { toolnet.name(g, x.0, x.1) }
+    return toolnet.built(g, "sha", nb, lo, S, out, fire, notfire)
+}
+
+fn negate(ts: list[(int, int)]) -> list[(int, int)] {
+    let out: list[(int, int)] = []
+    for t in ts { push(out, (t.0, -t.1)) }
+    return out
+}
+
+# ---- why the net is silent (proved when this file loads) -------------------------------------------------------
+# Every case bit is andb(pos, neg) = relu(sum pos - sum neg - n + 1) over 0/1 bits with am (the latest call marker is
+# <|sha_go|>) among pos, directly or through ok = am AND valid or through a case bit that has it: with am = 0, sum pos
+# <= n - 1 and sum neg >= 0, so the bit is 0 (`and_off`). The byte's one-hot ANDs include emit_byte, a sum of those
+# case bits (`and_off` again), so the output code and fire are exactly 0; notfire = nb relu(1 - 0) = nb.
+fn relu(x) {
+    if x > 0 { return x }
+    return 0
+}
+theorem and_off(s, z, n) {
+    requires 1 <= n & n <= 100
+    requires 0 <= s & s <= n - 1
+    requires 0 <= z & z <= 100
+    ensures relu(s - z - n + 1) == 0
+}
+# The read bytes' bits are 0/1 token features and the adds' outputs are bits by sha256_wire.tern's theorems (proved
+# when it loads); the byte's bits select the one-hot token.
+theorem not_fired(nb) {
+    requires 1 <= nb & nb <= 64
+    ensures nb * relu(0 - 0 + 1) == nb
+}
+
+let argv = args()
+let lo0 = 512
+let vv = 512 + S
+if len(argv) > 1 {
+    lo0 = unwrap(try_parse_int(argv[0]))
+    vv = unwrap(try_parse_int(argv[1]))
+}
+let bt0 = build(lo0, vv)
+print(toolnet.summary(bt0), format("{} trits", sha256_wire.n_trits(bt0.g.c)))
+if len(argv) > 2 {
+    toolnet.export(bt0, argv[2])
+    print("exported to", argv[2])
+}

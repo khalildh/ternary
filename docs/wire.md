@@ -71,6 +71,10 @@ task arithmetic or TIES, compiled or trained forks, then decompiled): [wire_merg
 Proving an evaluation: [wire_stark.md](wire_stark.md) turns one run of a compiled net into a STARK
 proof that "the net with this hash maps these inputs to these outputs" (`examples/wire/stark_export.tern`
 writes the net and its trace; the prover and verifier are in `wire_stark/`).
+SHA-256 as an exact circuit: [wire_sha256.md](wire_sha256.md), one block in one 260-324-level forward pass (bits,
+multi-operand adds without carry chains; the NIST vectors, a million 'a's, proved by wire_stark in 17 segments) and
+round-serial through the context as a compiled tool, `<|sha|> BYTES <|sha_go|>` (38 levels, 816 positions per block)
+(`examples/wire/sha256_wire.tern`, `sha256_net.tern`, `sha_tool_net.tern`).
 A plain trit layer y = W x compiled to shared additions with no weight arrays: [weight_compiler.md](weight_compiler.md).
 Theorems for the gadgets and `learn` blocks over trit-weight layers (the `adapt` module): [wire_proofs.md](wire_proofs.md)
 (`examples/wire/proofs.tern`, `learn_wire.tern`).
