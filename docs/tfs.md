@@ -250,6 +250,28 @@ the run's own tokenizer: merge, `tfs.sft` (mixed with the usual SFT data through
 `hybrid_int_train train ... from=RUN-fs/step_N data=...`. That run has not been done (no trained checkpoint or Metal
 in the container this was written in).
 
+### Teaching it to forget (toy)
+
+`tfs/sft.py` adds "forget" turns (`--forget`, default 0.15 of the turns, taken from the reads): `forget my color .` →
+`<|fs_delete|> color <|fs_end|> [<|fs_del_k|>] ok , i forgot your color .`, or `[<|fs_none|>] i do not know your
+color .` when there is no such file. Later reads of the path answer from `<|fs_none|>`, and listings name only live
+files. `tfs/evaluate.py --forget 0.15` scores the delete calls, and the reads of forgotten files after them.
+
+Starting from a copy of the tuned toy model above, upgraded to the 139 tokens by `tfs.merge` (old tokens' logits
+bit for bit, max |logit| 981,047), with two of the toy tokenizer's unused word ids renamed to "forget" and "forgot"
+(`sft.words()` has them for new toy runs). It was fine-tuned on 600k tokens of the new SFT data (20,000 sessions, 2.4M
+tokens) in 1,254 s on 2 contended CPU threads, to a masked val loss of 0.033. On 100 held-out sessions each:
+
+| | upgraded, before | after 600k tokens |
+|---|---|---|
+| turns (forget turns) | 359 (55) | 361 (46) |
+| call right (all turns) | 84.7% (all 304 other turns right) | 100% |
+| whole reply right | 84.7% | 99.4% |
+| delete call right (kind, path) | 0% (never calls delete) | 100% (46 / 46) |
+| forget reply right | 0% | 100% |
+| reads of a forgotten file answered "i do not know" | n/a | 100% (11 / 11) |
+| recall of live files / forced tokens = the spec's / state | 100% / 100% / 100 of 100 | 100% / 100% / 100 of 100 |
+
 ## Disk images (stage 4)
 
 `tfs/disk.py` stores an image as `b"TFS1"`, V0, then per file the path and its latest text as 3-byte token ids (ids
