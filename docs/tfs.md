@@ -20,6 +20,9 @@ dimensions, padded rails, very negative inactive keys).
 | chat backend and the Filesystem panel (`--fs-image`, `/api/fs`) | `tfs/chat.py`, `chat/server.py`, `chat/static/index.html` |
 | tests | `tests/test_tfs.py` |
 
+More tools on the same pattern, several in one merged model (an in-weights calculator, the arbiter, the composed
+readout, `tfs.merge --tools calc,fs`): [tfs_tools.md](tfs_tools.md).
+
 ```sh
 uv run python -m tern examples/wire/fs_net.tern 32768 build/tfs/net   # build + export the net for base vocab 32768
 uv run pytest -q tests/test_tfs.py                                     # the net vs the spec, merge exactness
