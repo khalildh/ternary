@@ -49,8 +49,14 @@ def rshr(v, s):
     return v if s == 0 else (v + (I64(1) << (s - 1))) >> s
 
 
-def clampc(v, lim):
-    return np.clip(np.asarray(v, dtype=I64), -lim, lim)
+SAT = {}
+
+
+def clampc(v, lim, site=None):
+    v = np.asarray(v, dtype=I64)
+    if site is not None:
+        SAT[site] = SAT.get(site, 0) + int(np.count_nonzero(np.abs(v) > lim))
+    return np.clip(v, -lim, lim)
 
 
 def mm(a, b):
@@ -66,12 +72,12 @@ def quant(v):
     return q, (m << 8) // 127
 
 
-def lin(q8, a, W8, e, s2, lim, res=None):
+def lin(q8, a, W8, e, s2, lim, res=None, site=None):
     acc = mm(q8, np.asarray(W8, I64).T)
     mult = rshr(np.asarray(a, I64)[:, None] * np.asarray(e, I64)[None, :], 24)
-    y = clampc(rshr(acc * mult, s2), lim)
+    y = clampc(rshr(acc * mult, s2), lim, site)
     if res is not None:
-        y = clampc(np.asarray(res, I64) + y, I32MAX)
+        y = clampc(np.asarray(res, I64) + y, I32MAX, "residual")
     return y
 
 
@@ -148,6 +154,11 @@ def rows_tern(w):
 def to_mat(w, kind):
     W8, s = (rows_tern if kind.startswith("tern") else rows_int8)(np.asarray(w, np.float64))
     e = np.round(s * 2**32).astype(I64)
+    if kind.startswith("tern"):
+        # a trit row whose scale passes the trainer's E_MAX (2^29, real 0.125) is stored as +-2^k in int8 with e / 2^k
+        k = np.clip(np.ceil(np.log2(np.maximum(e, 1) / ((1 << 29) - 1))), 0, 6).astype(I64)
+        W8 = W8 << k[:, None]
+        e = np.round(s * 2**32 / 2.0**k).astype(I64)
     assert e.max() < (1 << 29), "row scale beyond the trainer's E_MAX bound"
     return {"W8": W8, "e": e, "P": (W8 << 8).astype(np.int16)}  # P: the int16 master the trainer stores
 
@@ -182,16 +193,16 @@ def forward(M, tokens):
     for l in range(cfg["num_hidden_layers"]):
         p = f"model.layers.{l}."
         q8, a = R.inorm(x, M[p + "ln1"])
-        q = rope(lin(q8, a, M[p + "q_proj"]["W8"], M[p + "q_proj"]["e"], 20, QKV_MAX), H, dh, M["rope"])
-        k = rope(lin(q8, a, M[p + "k_proj"]["W8"], M[p + "k_proj"]["e"], 20, QKV_MAX), KV, dh, M["rope"])
-        v = lin(q8, a, M[p + "v_proj"]["W8"], M[p + "v_proj"]["e"], 20, QKV_MAX)
+        q = rope(lin(q8, a, M[p + "q_proj"]["W8"], M[p + "q_proj"]["e"], 20, QKV_MAX, site="q"), H, dh, M["rope"])
+        k = rope(lin(q8, a, M[p + "k_proj"]["W8"], M[p + "k_proj"]["e"], 20, QKV_MAX, site="k"), KV, dh, M["rope"])
+        v = lin(q8, a, M[p + "v_proj"]["W8"], M[p + "v_proj"]["e"], 20, QKV_MAX, site="v")
         if L:
             q, k, v = levels(q, H, dh, L), levels(k, KV, dh, L), levels(v, KV, dh, L)
         O = attend(q, k, v, H, KV, dh)
         x = lin(*quant(O), M[p + "o_proj"]["W8"], M[p + "o_proj"]["e"], 16, I32MAX, res=x)
         q8, a = R.inorm(x, M[p + "ln2"])
-        g = lin(q8, a, M[p + "gate_proj"]["W8"], M[p + "gate_proj"]["e"], 20, QKV_MAX)
-        u = lin(q8, a, M[p + "up_proj"]["W8"], M[p + "up_proj"]["e"], 20, QKV_MAX)
+        g = lin(q8, a, M[p + "gate_proj"]["W8"], M[p + "gate_proj"]["e"], 20, QKV_MAX, site="gate")
+        u = lin(q8, a, M[p + "up_proj"]["W8"], M[p + "up_proj"]["e"], 20, QKV_MAX, site="up")
         h = clampc(rshr(isilu(g, M["sig"]) * u, 8), I32MAX)  # Q12 x Q12 = Q24 -> Q16
         x = lin(*quant(h), M[p + "down_proj"]["W8"], M[p + "down_proj"]["e"], 16, I32MAX, res=x)
     q8, a = R.inorm(x, M["lnf"])
@@ -225,6 +236,8 @@ def check(variant="next6fmt", T=64, n=4):
         kl = (np.exp(a) * (a - b)).sum(-1)
         nll_f = -a[np.arange(T - 1), ids[1:]].mean()
         nll_i = -b[np.arange(T - 1), ids[1:]].mean()
+        print("clamped entries:", dict(SAT))
+        SAT.clear()
         print(f"T {T}: max|dlogit| {np.abs(li - lf).max():.3f}, mean KL(float sim || int) {kl.mean():.5f}, "
               f"same top {np.mean(a.argmax(-1) == b.argmax(-1)):.3f}, nll sim {nll_f:.4f} int {nll_i:.4f}", flush=True)
 

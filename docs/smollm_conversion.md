@@ -6,7 +6,19 @@ Llama: 30 layers, d576, 9 heads / 3 KV heads, SwiGLU 1536, vocabulary 49152, RMS
 embeddings), and would a ternary-converted, healed SmolLM2 beat our from-scratch next6 (114M, ~1.3B tokens in its
 last run, `runs/next6/step_317449`)? If so, at what healing cost?
 
-**Answer: SUMMARY_TBD**
+**Answer: yes in the float proxy: GO for stage 3, with conditions.** On the 64 windows next6 is measured
+on, the float SmolLM2 scores 0.852 bits per byte against next6's 1.078. Converted to our full ternary scheme
+(ternary matrices with per-row scales, a trit E, int8 activations, two-trit q / k / v) with no training, it is
+destroyed (6.9 bpb, multiple choice at chance). It heals fast once two things are in place: **online Hadamard
+rotations** before every quantizer, and **distillation** from the float SmolLM2 (KL only). With both it reaches
+**1.151 bpb after 20M tokens** (2 h on this Mac). The curve, fitted with the float teacher as its floor, passes
+next6's 1.078 at **~60M tokens** (60-110M across fits; a 3x pessimistic margin still gives ≤ 0.3B) and reaches
+~0.95 bpb at 1B tokens. At 20M tokens its multiple choice is already about next6's (HellaSwag acc_norm 35.8 on 2000
+items vs next6's 27.5, ARC-E 40.6 vs 39.2, PIQA 57.8 vs 58.5, WinoGrande 50.0 vs 48.9), while the float model is far
+ahead (44.2 / 64.4 / 68.4 / 53.0). The conditions: this is a float QAT proxy (float latent masters, straight-through
+estimators), not our integer trainer; the rotations, the SwiGLU block and GQA do not exist in the hybrid trainer yet;
+ternary matrices would need the trit update on every matrix; and SmolLM2's training data overlaps our held-out
+sources, so its lead on this text is an upper bound. Recommendation below ("Recommendation").
 
 Scripts: `scripts/research_smol/` (Python: MLX simulation and training, Hugging Face downloads and tokenizers; the
 integer reference is a spec in the style of `tern/intref*.py`). Results: `runs/smol/` (local, not committed).
@@ -88,20 +100,21 @@ Findings:
 
 - **int8 weights are free** (+0.002 bpb, KL 0.007): SmolLM2 fits our matrices' format as is.
 - **int8 activations cost +0.033 bpb** (KL 0.09), all of it from the activations, none from the weights.
-- **Two-trit q / k / v cost +0.50 bpb** (KL 1.36): SmolLM2's keys and queries have outlier channels (RoPE pairs
-  with large norms), so −4..4 × max/4 zeroes most entries of a head vector. With a per-head Hadamard rotation of q / k
-  after RoPE and of v (exact: q·k and W_o's input are unchanged; stage 1b) the same quantization costs 0.11 bpb instead
-  of 0.56 (16-window check: float 0.906, act8 + kvq4 1.466 unrotated, 1.016 rotated).
+- **Two-trit q / k / v cost +0.50 bpb** (KL 1.36). With levels −4..4 × max/4 per head vector, a few large entries
+  set the scale and most entries round to 0 (outlier channels; not measured per channel). A per-head Hadamard rotation
+  of q / k after RoPE and of v (exact: q·k and W_o's input are unchanged; stage 1b) spreads them: int8 activations +
+  two-trit q / k / v together cost 0.11 bpb rotated instead of 0.56 (16-window check: float 0.906, 1.466 unrotated,
+  1.016 rotated).
 - **A trit E is catastrophic: +4.1 bpb alone** (KL 11.3, 3.7 % same top token). The tied 49152 × 576 table is both
-  the input embedding and the output head; ternarizing it post hoc destroys the head's fine logit differences. (Our own
-  post-hoc trit E on a d768 hybrid cost +0.50 nats, `docs/next_pretraining.md` "A trit vocabulary table"; SmolLM2's
-  narrower d576 head over a vocabulary trained in float is far more fragile.)
+  the input embedding and the output head; ternarizing it post hoc breaks both. (Our own post-hoc trit E on a d768 hybrid
+  cost +0.50 nats, `docs/next_pretraining.md` "A trit vocabulary table"; SmolLM2's d576 table, trained in float, is far
+  more fragile; why is not measured.)
 - **Ternary matrices destroy the model entirely**: all linears 5.4-7.3 bpb (our rule better than BitNet's absmean,
   5.74 vs 7.47 at 64 windows), losses above ln V (worse than uniform). The FFN alone (9.99) is worse than all
-  linears together (5.74): with float attention around a broken FFN the residual stream drifts further. Attention
-  alone: 4.20.
+  linears together (5.74), not explained here (both are far past usable). Attention alone: 4.20.
 - **next6's own format** (int8 matrices) is destroyed too (6.16 bpb), entirely by the trit E and the two-trit q / k /
-  v. Every ternary variant's multiple choice is at chance.
+  v. With ternary matrices the multiple choice is at chance; with a trit E alone or two-trit q / k / v alone it is
+  well below float but above chance.
 
 As expected, naive conversion leaves nothing; the question is healing.
 
@@ -141,8 +154,9 @@ the healing text.
 - The best start (`rot_gptq`, 5.23 bpb at 64 windows; 4.86 at 256) is still destroyed: the trit E and the
   activation / level quantizers dominate whatever the matrices do. GPTQ helps most among the matrix methods
   (6.88 → 5.38); the rotation adds a little (5.23).
-- Two trits on the FFN did not help here (worse than one trit with GPTQ). With the trit E dominating, the extra
-  precision in the FFN does not show; and the second GPTQ pass on the first pass's residual is not a joint fit.
+- Two trits on the FFN did not help here (worse than one trit with GPTQ: 5.93 vs 5.38). Possible reasons, not tested:
+  with the trit E dominating, the FFN's extra precision does not show, and a second GPTQ pass on the first pass's
+  residual is not a joint fit.
 
 ## Stage 2: healing (float QAT proxy, MLX)
 
@@ -174,13 +188,40 @@ rotated GPTQ, 6.412 rotated float.)
 - lr 1e-3 is best (3e-3 overshoots). **Distillation helps**: KL only < CE + KL < CE only (1.676 / 1.734 / 1.875).
 - **The rotations are the lever for healing**: 1.676 → 1.41-1.45 at 1.5M tokens. Both rotated runs pass the naive
   init's 1.5M-token bpb (1.676) at about **0.55M tokens, ~2.7× fewer**. GPTQ's better start (5.2 vs 6.4) is gone
-  after 1M tokens; float masters (which keep each weight's magnitude below the threshold) heal a little better than
+  after 1M tokens; float masters (which keep the sub-threshold magnitudes) heal a little better than
   masters set to the GPTQ trits (1.411 vs 1.452), and without the rotation the GPTQ init does not shorten healing at
   all. So the best start is not what matters; the rotated forward (outliers spread before every quantizer) is.
 
 ### The long run
 
-LONG_TBD
+`long_rot_kl_20m`: the rotated forward, float masters (`--init rotfloat`), KL only, lr 1e-3, 20M tokens (9765
+steps of 2048 tokens: 2 × 512, two accumulated, after two restarts: the memory guard stopped earlier attempts while
+other jobs ran; the restarted run uses the smaller micro-batch, 5.8 GB peak, 2,460 tok/s), cosine to 10 %.
+
+| tokens | 2M | 4M | 6M | 8M | 10M | 12M | 14M | 16M | 18M | 20M |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| bpb (64 windows) | 1.440 | 1.367 | 1.301 | 1.278 | 1.250 | 1.223 | 1.191 | 1.170 | 1.155 | **1.151** |
+
+At 20M tokens: 1.147 bpb on the 256 windows; HellaSwag acc_norm 35.8 (2000 items), ARC-E 40.6, ARC-C 21.6, PIQA 57.8,
+WinoGrande 50.0.
+
+| model | bpb (64) | HS | ARC-E | ARC-C | PIQA | Wino | training tokens |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| SmolLM2-135M float | 0.852 | 44.2 | 64.4 | 28.1 | 68.4 | 53.0 | 2T |
+| **converted + healed, 20M tokens** (float proxy) | 1.151 | 35.8 | 40.6 | 21.6 | 57.8 | 50.0 | 2T + 20M |
+| next6 (integer, from scratch) | 1.078 | 27.5* | 39.2 | 20.0 | 58.5 | 48.9 | ~1.3B (last run) |
+
+(*next6's HellaSwag is on all 10042 items, SmolLM2's on the first 2000; s.e. ≈ 1.1 points.)
+
+**Extrapolation** (`extrapolate.py`): bpb(T) = 0.852 + a T^−b with the floor fixed at the teacher's bpb (KL-only
+distillation cannot pass its teacher): a = 44.8, b = 0.296 (rms 0.015) on the evals from 2M on: next6's 1.078 at
+**57M tokens**, 1.044 at 100M, 0.949 at 1B, float + 0.1 at 0.9B. Without the last point 59M. The late points
+benefit from the cosine decay, which makes the fit optimistic; fitting only up to 12M (mostly at high lr) gives
+~83M. A free floor fits c ≈ 0 (no visible floor yet; 39M to 1.078) and is unphysical past the teacher. So: **passes
+next6 per byte at ~0.05-0.1B tokens in the proxy**, well inside the 1-2B budget, and ends near ~0.95 bpb at 1B.
+
+Healing cost in this proxy: 60-110M tokens at 2,500-3,200 tok/s is 6-12 hours of this Mac; 1B tokens is 4-5 days,
+the cost of next6's last run (1.3B tokens, 4 days in the integer trainer).
 
 ## Stage 3: the converted model in the integer trainer (design)
 
@@ -194,10 +235,10 @@ them:
 | norms | inorm + **subln** before W_o and W_down (BitNet b1.58) | inorm; quant (absmax) before W_o |
 | attention | MHA, int16 Q11 q / k / v, RoPE θ 1e4, 1024 positions | MHA, Q12 q / k / v (±256), two-trit q / k / v, YaRN, windows, GPU kernels |
 | embedding / head | int8 + per-row scale, tied flat head | trit E, flat or two-level head, distillation (`teacher=`) |
-| speed | CPU tensor code (+ some `tgpu_*`) | Metal kernels, ~4k tok/s at next6's shape |
+| speed | tensor ops (with GPU entry points `tgpu_*`); not measured here | Metal kernels, ~4k tok/s at next6's shape (`runs/next6.out`) |
 
 SmolLM2 needs: GQA (3 KV heads for 9 query heads), SwiGLU, no subln, RoPE θ 1e5 to 8192 positions, a tied flat head
-over 49152, per-row scales (stage 1: a per-tensor ternary scale is worse than per-row, and int8 per-row is free), and
+over 49152, per-row scales (our format; int8 per row is free, stage 1; a per-tensor scale was not tried), and
 the rotations of stage 1b (without them two-trit q / k / v and int8 activations cost far more, and healing is 2.7x
 slower). Recommended route: **the hybrid trainer with a Llama block**, because its GPU kernels, per-row masters,
 trit E, two-trit attention, distillation and growth are what the conversion needs; the SwiGLU forward and backward
@@ -232,10 +273,24 @@ cannot keep them ternary (a row of P = ±256 is renormalized up within steps; th
 matrix would need the trit update the trit E uses (per-tensor normalizer, int8 accumulators; `docs/integer_update.md`),
 i.e. `etrit` generalized to all matrices. That is a trainer change (tern/*.c, the GPU kernels): design only here.
 
-Check of the reference against the float simulation: INTREF_TBD
+Check of the reference against the float simulation: `intref_smol.py --variant int8w_act8` (the variant whose model works without healing: int8 weights per
+row, int8 E, int8 activations), 4 eval windows of 64 tokens: the integer logits against the float simulation of the
+same quantizers have nll 2.406 / 3.053 / 5.209 / 3.426 vs 2.373 / 3.050 / 5.125 / 3.432 (mean +0.03 nats), KL 0.04-0.14,
+no clamped entry anywhere (q, k, v, gate, up at Q12 ±256; the residual at Q16). The differences are rounding
+boundaries, not a format error: in layer 0, 46 of 4608 int8 norm codes differ by one level from the float
+quantizer's (the Q16 product v = x g truncates before the int8 rounding), independent noise of the size of the int8
+quantization itself (act8 costs KL 0.09 against float). Position 0 carries most of the KL (6.2 nats there, 0.002-0.08
+elsewhere): SmolLM2's first token is an attention sink with **massive activations** (the residual reaches 15,500 at
+layer 11, 47 % of Q16's ±32768, and the SwiGLU hidden 2,300), so its rounding errors are amplified. The converted
+variants that are destroyed before healing (next6fmt, ours_full) are chaotic and their integer and float runs
+diverge (as two float runs with different rounding would); the meaningful check is on a healed checkpoint, which needs
+the rotations in the integer reference (an integer FWHT; not written yet). The trit rows whose least-squares scale
+passes E_MAX (0.125 real) are stored as ±2^k in the int8 copy with e / 2^k (exact).
 
-Bounds to check before a real run: SmolLM2's gate / up / q / k / v magnitudes against the Q12 clamp (±256: the
-reference counts clamps), the head's logits in Q16 (|ℓ| < 32768), RoPE at 8192 positions (the trainer's T_MAX is
+Bounds: the first-token residual uses half of Q16's range in the float model; a healed or grown model could
+overflow. Options: a Q15 residual for this model, or a clamp policy for the sink token (it is position 0 of every
+window), measured before a real run. Also to check before a real run: the gate / up / q / k / v magnitudes of the
+healed model against the Q12 clamp (±256: the reference counts clamps; none on the float model's windows above), the head's logits in Q16 (|ℓ| < 32768), RoPE at 8192 positions (the trainer's T_MAX is
 32768), and the attention probabilities' mass at T = 8192 (Corollary 2.6: ±T/2 units of 2^15 in the worst case; the
 decoders' `pbits` exists for that).
 
@@ -286,13 +341,36 @@ full rows are too big (1B tokens = 98 TB); a top-64 cache is 256 B / token (25 G
 pays for repeated passes over a fixed set.
 
 **The crowd** (`docs/crowd_training.md`: rounds of K jobs, a replayed fraction verified bit for bit, merges per round)
-needs the exact integer trainer (stage 3): the float proxy is not reproducible across machines. With the hybrid
-trainer's speed (~4k tok/s per Mac at this size), 1B healing tokens are ~70 Mac-hours; with 25 % of the jobs replayed
+needs the exact integer trainer (stage 3): the float proxy is not reproducible across machines. If a Llama block runs
+at the hybrid trainer's speed at next6's shape (~4k tok/s per Mac; an assumption), 1B healing tokens are ~70 Mac-hours; with 25 % of the jobs replayed
 for verification, ~87 Mac-hours, e.g. 10 volunteers for 9 hours. Per round every volunteer downloads the checkpoint:
 int16 masters for 135M weights are ~270 MB (trit matrices with int8 accumulators: ~160 MB; trits alone at 8/5 bits
 ~27 MB) and uploads a delta of similar size, compressed.
 
-GROW_VERDICT
+**Which of these the numbers make worth it.** The 135M conversion is the one to do first: it heals past next6
+in ~0.1B proxy tokens, and every larger option costs 2-10x the time per token on this Mac. Distilling the 135M from
+the 360M teacher (same tokenizer, +40 % time per token) is the cheap next lever, since KL to the teacher was the best
+loss and a ternary student is far from its float teacher's 0.852; the 1.7B teacher is 4x slower per token and only
+worth it with cached top-k logits over a fixed set or on the crowd. Converting the 360M directly (1.2k tok/s, 5.8 GB of
+optimizer state) is feasible here and the natural step after the 135M pipeline is exact; the 1.7B and Qwen3 do not
+fit the QAT proxy's memory (fp32 masters + AdamW) on 24 GB, and Qwen3 also brings a new tokenizer. Growth (zero-output
+layers / FFN units) of the healed 135M is exact and cheap to add to grow/ once the Llama layout exists, but growing a
+model that already has a bigger same-family float teacher is the weaker option: converting the bigger model inherits
+its 2T tokens of training.
+
+## Recommendation
+
+1. **GO for stage 3, int8 matrices first.** The exact path that needs the least new trainer code: SmolLM2 in the
+   hybrid trainer's own format (int8 matrices via `srm` with int16 masters, trit E, two-trit q / k / v, int8
+   activations: `next6fmt`) with a Llama block (SwiGLU forward / backward from the first-generation specs, GQA, θ 1e5
+   tables, the flat tied head) and the online rotations. NEXT6FMT_TBD Ternary matrices are a second step: they need
+   the trit update on every matrix (a trainer change).
+2. Before that, in the proxy: confirm the curve with a longer, WSD-scheduled run (100M tokens, ~11 h) so the 60-110M
+   crossing is measured, not fitted; and run the same healing with an integer-faithful latent (trit update on the
+   matrices instead of float latent masters) to see how much the float latent flatters the curve.
+3. Use the 360M as the teacher once the 135M pipeline is exact.
+4. Keep the contamination caveat in any comparison: evaluate also on text outside SmolLM's sources (PG-19 test, or our
+   own tern / synthetic held-out sets) before claiming the converted model beats next6 per byte.
 
 ## Reproduce
 
