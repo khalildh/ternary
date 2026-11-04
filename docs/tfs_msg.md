@@ -12,6 +12,8 @@ It builds on the self-call tool ([tfs_ask.md](tfs_ask.md): call / copy / mask pa
 fetch tool ([tfs_fetch.md](tfs_fetch.md): an allowlist compiled into the net, runtime paging, a SHA-256 log) and shared
 images ([tfs.md](tfs.md) "Shared images": puts land in the peer's image, merged with concurrent saves).
 
+The protocol as a standard someone could implement independently: [ttl_spec.md](ttl_spec.md) (TTL, Token Transport Layer, 0.1 draft).
+
 | part | file |
 |---|---|
 | the net: three parts on one token block (call, copy, mask); silence theorems | `examples/wire/msg_net.tern` |
