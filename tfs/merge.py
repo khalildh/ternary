@@ -109,6 +109,8 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
     if "spell" in tools and G.run_file(src, "tokenizer.json") is not None:    # the speller's letter table
         from . import spell as SP
         configs["spell"] = {"texts": SP.token_texts(G.run_file(src, "tokenizer.json"))[:v0], **configs.get("spell", {})}
+    if "fetch2" in tools:                # fetch v2 extends fetch's block (docs/tfs_fetch2.md): its ids, the dictionary
+        configs["fetch2"] = fetch2_config(src, v0, list(tools), configs, have)
     ts = TL.Toolset.plan(v0, list(tools), configs, have)
     if ts.V == cur:
         raise ValueError(f"{src}: already merged with the tools {[e['kind'] for e in have]} (current layouts)")
@@ -145,6 +147,29 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
     return cfg2
 
 
+def fetch2_config(src, v0, tools, configs, have):
+    """fetch2's config: fetch_lo (the fetch block's first id: merged before, or in this merge) and the dictionary of
+    base-vocabulary words from the run's tokenizer."""
+    from . import fetch2 as F2
+    c = {k: v for k, v in configs.get("fetch2", {}).items() if v is not None}
+    if "fetch_lo" not in c:
+        fl = next((e["lo"] for e in have if e["kind"] == "fetch"), None)
+        lo = v0 + sum(e["S"] for e in have)
+        for k in tools:
+            if fl is not None or k in {e["kind"] for e in have}:
+                continue
+            if k == "fetch":
+                fl = lo
+            lo += TL._size(k, configs.get(k, {}))
+        if fl is None:
+            raise ValueError("fetch2 extends the fetch tool: --tools fetch,fetch2 (or a step merged with fetch)")
+        c["fetch_lo"] = fl
+    tj = G.run_file(src, "tokenizer.json")
+    if "words" not in c and tj is not None:
+        c["words"] = F2.words_of(tj, v0)
+    return c
+
+
 def check(src, out, k=3, T=24, seed=1):
     """K random windows of old tokens through the training forward of both: the old tokens' logits, bit for bit."""
     v0 = G.load_cfg(src).V           # all of the source's tokens (an upgrade: its filesystem tokens too)
@@ -175,7 +200,7 @@ def main():
         cc["minus"] = a.calc_minus
     jc = {} if a.json_depth is None else {"depth": a.json_depth}
     merge(a.src, a.out, a.seed, a.force, tools=a.tools.split(","),
-          configs={"calc": cc, "json": jc, "fetch": {"allow": a.fetch_allow}})
+          configs={"calc": cc, "json": jc, "fetch": {"allow": a.fetch_allow}, "fetch2": {"allow": a.fetch_allow}})
     if a.check:
         mx = check(a.src, a.out, a.check)
         print(f"check: {a.check} windows, logits of the old tokens equal (max |logit| {mx}, B = {N.B})")
