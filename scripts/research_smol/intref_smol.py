@@ -16,13 +16,21 @@ Formats (as intref_hybrid unless noted):
   attention output, SwiGLU out  absmax int8 rows (intref_hybrid.quant), then W_o / W_down added to the residual
   gate, up                      Q12, clamped to +-(2^20 - 1)                                       (new)
   SiLU                          silu(g) = rshr(g sig[clamp(rshr(g, 4), +-4096)], 16): a Q16 sigmoid table over
-                                Q8 inputs in [-16, 16] (8193 entries); h = rshr(silu up, 8) Q16       (new)
+                                Q8 inputs in [-16, 16] (8193 entries, from iexp: intref_hybrid.sig_tables);
+                                h = rshr(silu up, 8) Q16
   logits                        lin() over the tied E (Q16)
 
+This is the Llama block of the hybrid trainer (tern/intref_hybrid.py Cfg KV = 3, FK = 1: gqa_expand, glu_fwd; the
+RoPE tables are its integer ones for theta 1e5, intref_rope with base 100000, the trainer's rope_glob_theta=100000).
+
 `convert(W, ...)` builds the integer model from the float weights; `forward(M, tokens)` the integer logits;
-`check()` compares them with smol.py's fake-quant float forward of the same variant.
+`check()` compares them with smol.py's fake-quant float forward of the same variant; `check_hybrid()` with the
+trainer's spec (intref_hybrid.Trainer.forward of the converted checkpoint: the same integers); `ckpt` writes the
+converted model as a hybrid trainer state (examples/hybrid_int_train.tern from=DIR / teacher=DIR).
 
     uv run python scripts/research_smol/intref_smol.py [--variant next6fmt] [--T 64] [--n 4]
+    uv run python scripts/research_smol/intref_smol.py --hybrid [--variant next6fmt] [--T 64] [--n 2]
+    uv run python scripts/research_smol/intref_smol.py --ckpt DIR [--variant next6fmt] [--B 4] [--T 512]
 """
 
 import argparse
@@ -91,9 +99,9 @@ def levels(z, nh, dh, L):
 
 
 def rope_table(T, dh, theta):
-    half = dh // 2
-    ang = np.arange(T)[:, None] * theta ** (-np.arange(half) * 2.0 / dh)
-    return np.stack([np.round(np.cos(ang) * 2**14), np.round(np.sin(ang) * 2**14)], -1).astype(I64)  # (T, half, 2)
+    """The integer RoPE table (T, dh / 2, 2) Q14 for base theta (tern/intref_rope.py: the hybrid trainer's, no float)."""
+    from tern import intref_rope as RI
+    return RI.rope_tables(T, dh, base=int(theta))[0]
 
 
 def rope(x, nh, dh, table):
@@ -107,8 +115,8 @@ def rope(x, nh, dh, table):
 
 
 def sigmoid_table():
-    xs = np.arange(-SIG_N, SIG_N + 1) / 2**SIG_IN
-    return np.round(2**SIG_F / (1 + np.exp(-xs))).astype(I64)
+    from tern import intref_hybrid as IH
+    return IH.sig_tables()[0]
 
 
 def isilu(g, table):
@@ -181,6 +189,63 @@ def convert(W, cfg, w_attn="int8", w_ffn="int8", emb="tern_ours", kvq=4):
     return M
 
 
+HYB_NAMES = {"q_proj": "qkv", "o_proj": "o", "gate_proj": "xy", "down_proj": "C"}
+
+
+def hybrid_params(M):
+    """The converted model as the hybrid trainer's parameters {name: P (int16 master), name.e, gains Q16}: qkv = the
+    rows of q, k, v; xy = the rows of gate, up; C = W_down (D x F); gains ga (input norm), gm (post-attention), gf."""
+    cfg = M["cfg"]
+    par = {"E": M["E"]["P"].astype(I64), "E.e": M["E"]["e"], "gf": M["lnf"]}
+    for l in range(cfg["num_hidden_layers"]):
+        p = f"model.layers.{l}."
+        for n, parts in (("qkv", ("q_proj", "k_proj", "v_proj")), ("o", ("o_proj",)), ("xy", ("gate_proj", "up_proj")),
+                         ("C", ("down_proj",))):
+            par[f"{l}.{n}"] = np.concatenate([M[p + q]["P"].astype(I64) for q in parts])
+            par[f"{l}.{n}.e"] = np.concatenate([M[p + q]["e"] for q in parts])
+        par[f"{l}.ga"], par[f"{l}.gm"] = M[p + "ln1"], M[p + "ln2"]
+    return par
+
+
+def hybrid_cfg(M, B, T):
+    from tern import intref_hybrid as IH
+    c = M["cfg"]
+    return IH.Cfg(c["vocab_size"], c["hidden_size"], c["num_hidden_layers"], c["num_attention_heads"],
+                  c["intermediate_size"], M["kvq"] or 4, B, T, KV=c["num_key_value_heads"], FK=1)
+
+
+def hybrid_trainer(M, B, T):
+    """intref_hybrid's Trainer of the converted model (qlevels = KVQ: q quantized as k and v; theta 1e5)."""
+    from tern import intref_hybrid as IH
+    cfg = hybrid_cfg(M, B, T)
+    assert M["kvq"], "the hybrid trainer quantizes k and v (KVQ >= 1): a variant with kvq"
+    return IH.Trainer(cfg, hybrid_params(M), qlevels=M["kvq"], rope_glob=(0, int(M["cfg"]["rope_theta"])),
+                      etrit=int(IH.is_trit_master(M["E"]["P"].astype(I64))))
+
+
+def save_ckpt(M, out, B, T, tokenizer=None):
+    """A hybrid trainer state (examples/hybrid_int_train.tern save_state's files without the optimizer state: from=DIR
+    starts a fresh optimizer, teacher=DIR reads the weights): cfg.npy, NAME.npy (int16) / NAME.e.npy, the gains,
+    qlevels.npy, rope_glob.npy (full, theta), the tokenizer."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    cfg = hybrid_cfg(M, B, T)
+    np.save(out / "cfg.npy", cfg.vec())
+    for n, v in hybrid_params(M).items():
+        if n.endswith(".e"):
+            np.save(out / f"{n}.npy", np.asarray(v, I64))
+        elif "." in n and n.split(".")[1] in ("ga", "gm") or n == "gf":
+            np.save(out / f"{n}.npy", np.asarray(v, I64))
+        else:
+            assert np.abs(v).max() <= 32512
+            np.save(out / f"{n}.npy", np.asarray(v, np.int16))
+    np.save(out / "qlevels.npy", np.array([M["kvq"]], I64))
+    np.save(out / "rope_glob.npy", np.array([0, int(M["cfg"]["rope_theta"])], I64))
+    if tokenizer is not None:
+        (out / "tokenizer.json").write_bytes(Path(tokenizer).read_bytes())
+    return cfg
+
+
 def forward(M, tokens):
     cfg = M["cfg"]
     H, KV = cfg["num_attention_heads"], cfg["num_key_value_heads"]
@@ -207,6 +272,33 @@ def forward(M, tokens):
         x = lin(*quant(h), M[p + "down_proj"]["W8"], M[p + "down_proj"]["e"], 16, I32MAX, res=x)
     q8, a = R.inorm(x, M["lnf"])
     return lin(q8, a, E["W8"], E["e"], 16, I32MAX)  # logits Q16
+
+
+def load_converted(variant):
+    sys.path.insert(0, str(Path(__file__).parent))
+    import smol
+    cfg = smol.load_config()
+    W = {k: np.array(v) for k, v in smol.load_weights().items()}
+    qc = smol.VARIANTS[variant]
+    M = convert(W, cfg, qc.w_attn if qc.w_attn != "f" else "int8", qc.w_ffn if qc.w_ffn != "f" else "int8",
+                qc.emb if qc.emb != "f" else "int8", qc.kvq)
+    return M, smol
+
+
+def check_hybrid(variant="next6fmt", T=64, n=2):
+    """forward (this file's) against intref_hybrid's Trainer.forward of the converted state: equal logits."""
+    import pickle
+    M, smol = load_converted(variant)
+    ev = pickle.loads((smol.RUNS / "smol" / "eval_mixnext_256.pkl").read_bytes())
+    tr = hybrid_trainer(M, 1, T)
+    for c, t, _ in ev[:n]:
+        ids = np.asarray((c + t)[:T + 1], I64)
+        li = forward(M, ids[:T])
+        f = tr.forward(ids[:T], ids[1:T + 1])
+        same = np.array_equal(li, f["logits"])
+        print(f"T {T}: logits equal: {same} (max |d| {np.abs(li - f['logits']).max()}), loss sum {int(f['loss'].sum())}",
+              flush=True)
+        assert same
 
 
 def check(variant="next6fmt", T=64, n=4):
@@ -247,5 +339,15 @@ if __name__ == "__main__":
     ap.add_argument("--variant", default="next6fmt")
     ap.add_argument("--T", type=int, default=64)
     ap.add_argument("--n", type=int, default=4)
+    ap.add_argument("--B", type=int, default=4)
+    ap.add_argument("--hybrid", action="store_true")
+    ap.add_argument("--ckpt", default="")
     a = ap.parse_args()
-    check(a.variant, a.T, a.n)
+    if a.ckpt:
+        M, smol = load_converted(a.variant)
+        c = save_ckpt(M, a.ckpt, a.B, a.T, smol.MODEL_DIR / "tokenizer.json")
+        print(f"{a.ckpt}: cfg {c.vec().tolist()}")
+    elif a.hybrid:
+        check_hybrid(a.variant, a.T, a.n)
+    else:
+        check(a.variant, a.T, a.n)

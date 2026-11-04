@@ -224,9 +224,16 @@ class Cfg:
       runs at 8192 positions hold the trained-range loss), so the format is kept: a finer probability for long T
       would change the decoder's integers too."""
 
-    def __init__(self, V, D, NL, H, F, KVQ, B, T, CQ=127, DI=0, D0=0, NG=0, NE=0, GATE=0):
+    def __init__(self, V, D, NL, H, F, KVQ, B, T, CQ=127, DI=0, D0=0, NG=0, NE=0, GATE=0, KV=0, FK=0):
         self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T = V, D, NL, H, F, KVQ, B, T
         self.CQ = CQ
+        # the Llama block (cfg.npy's 15th and 16th entries; docs/smollm_conversion.md "Stage 3"): KV key / value heads
+        # (0 or absent: H; GQA: query head h reads key / value head h // (H / KV)) and FK the FFN (0 or absent: the
+        # triadic codes and cube; 1: SwiGLU, xy = [gate; up] (2F x D), C = W_down (D x F)). glu_fwd / glu_bwd below.
+        self.KV = KV or H
+        assert H % self.KV == 0, f"KV = {KV}: the query heads H = {H} in groups of equal size"
+        assert FK in (0, 1)
+        self.FK = FK
         # experts per layer (cfg.npy's 13th entry; 0 or absent: the dense FFN): a mixture of experts is the tern
         # trainer's (examples/hybrid_int_model.tern, moe/); the spec runs dense models only
         assert NE in (0, 1), f"cfg NE = {NE}: a mixture of experts (moe/), which the spec does not run"
@@ -251,13 +258,24 @@ class Cfg:
         self.N = B * T
         self.DH = D // H
         assert D % H == 0 and self.DH % 2 == 0 and self.DH <= 128 and 1 <= KVQ <= 13
-        assert T <= T_MAX and D <= 1024 and F <= 90
+        # (SwiGLU, FK = 1: W_down's lin acc rshr(a e, 24) < 127^2 F 2^37 < 2^63, glu_fwd's notes)
+        assert T <= T_MAX and D <= 1024 and (F <= 90 if not FK else F <= 4160)
         assert self.N <= 1 << 15 and V <= (1 << 20 if NG else 1 << 17) and NL <= 31
         assert NG or self.N * V <= 1 << 31           # (the flat head's (N, V) logits)
         # the cube's row factor: a_xy <= 2^40 / CQ^2 (|code| <= 1), a' = rshr(a_xy sqd, 14), a' e < 2^63 (e < 2^29)
         assert 1 <= self.D0 <= D
-        assert 1 <= CQ <= 127 and ((((1 << 40) // (CQ * CQ) + 1) * sqd(self.D0)) >> 14) * E_MAX < 1 << 63
+        assert 1 <= CQ <= 127 and (FK or ((((1 << 40) // (CQ * CQ) + 1) * sqd(self.D0)) >> 14) * E_MAX < 1 << 63)
         assert 0 <= DI <= 1024          # the projector is a lin of int8 rows like h (D <= 1024's bounds)
+
+    @property
+    def llama(self):
+        """A Llama block's shape (GQA or SwiGLU): cfg.npy carries KV and FK."""
+        return getattr(self, "KV", self.H) != self.H or getattr(self, "FK", 0) != 0
+
+    @property
+    def KVD(self):
+        """The width of k (and of v): KV DH."""
+        return getattr(self, "KV", self.H) * self.DH
 
     @property
     def causal(self):
@@ -270,7 +288,7 @@ class Cfg:
     def with_mask(self, mask, block=1, B=None, T=None):
         """A copy of this shape with another mask (and batch / window): "bd3" takes T = 2 L, block | L."""
         c = Cfg(self.V, self.D, self.NL, self.H, self.F, self.KVQ, B or self.B, T or self.T, self.CQ, self.DI, self.D0,
-                self.NG, self.NE, self.GATE)
+                self.NG, self.NE, self.GATE, self.KV, self.FK)
         c.mask, c.block = mask, block
         assert mask in ("causal", "full", "block", "bd3") and block >= 1
         if mask == "bd3":
@@ -289,7 +307,9 @@ class Cfg:
 
     def vec(self):
         v = [self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T]
-        if getattr(self, "GATE", 0):
+        if self.llama:
+            v += [self.CQ, self.DI, self.D0, self.NG, self.NE, getattr(self, "GATE", 0), self.KV, self.FK]
+        elif getattr(self, "GATE", 0):
             v += [self.CQ, self.DI, self.D0, self.NG, self.NE, self.GATE]
         elif self.NG:
             v += [self.CQ, self.DI, self.D0, self.NG]
@@ -305,6 +325,10 @@ def mat_names(cfg):
     D, F = cfg.D, cfg.F
     out = [("E", cfg.V, D)]
     for l in range(cfg.NL):
+        if getattr(cfg, "llama", False):    # (GQA: q | k | v of D + 2 KV DH rows; SwiGLU: C is W_down, D x F)
+            out += [(f"{l}.qkv", D + 2 * cfg.KVD, D), (f"{l}.o", D, D), (f"{l}.xy", 2 * F, D),
+                    (f"{l}.C", D, F if cfg.FK else F * F)]
+            continue
         out += [(f"{l}.qkv", 3 * D, D), (f"{l}.o", D, D), (f"{l}.xy", 2 * F, D), (f"{l}.C", D, F * F)]
     if cfg.DI:
         out.append(("proj", D, cfg.DI))     # the image projector (docs/vlm.md): features (DI) -> residual rows (D)
@@ -410,13 +434,17 @@ def from_float(cfg, flat, seed=0, groups=None):
 
     par = {}
     par["E"], par["E.e"] = quantize_rows(take(V * D).reshape(V, D))
+    WQ = D + 2 * cfg.KVD if getattr(cfg, "llama", False) else 3 * D
     for l in range(NL):
         par[f"{l}.ga"] = np.round(take(D) * 65536).astype(I64)
-        par[f"{l}.qkv"], par[f"{l}.qkv.e"] = quantize_rows(take(3 * D * D).reshape(3 * D, D))
+        par[f"{l}.qkv"], par[f"{l}.qkv.e"] = quantize_rows(take(WQ * D).reshape(WQ, D))
         par[f"{l}.o"], par[f"{l}.o.e"] = quantize_rows(take(D * D).reshape(D, D))
         par[f"{l}.gm"] = np.round(take(D) * 65536).astype(I64)
         par[f"{l}.xy"], par[f"{l}.xy.e"] = quantize_rows(take(2 * F * D).reshape(2 * F, D))
-        par[f"{l}.C"], par[f"{l}.C.e"] = quantize_rows(take(F * F * D).reshape(F * F, D).T)
+        if getattr(cfg, "FK", 0):       # (SwiGLU: W_down (D x F) row-major as it is)
+            par[f"{l}.C"], par[f"{l}.C.e"] = quantize_rows(take(D * F).reshape(D, F))
+        else:
+            par[f"{l}.C"], par[f"{l}.C.e"] = quantize_rows(take(F * F * D).reshape(F * F, D).T)
     par["gf"] = np.round(take(D) * 65536).astype(I64)
     assert o == len(flat)
     if cfg.DI:
@@ -1366,6 +1394,86 @@ def cube(xy, axy, C8, eC, xm, cfg, thr=None):
     return clampc(np.asarray(xm, I64) + y, I32MAX)
 
 
+# ------------------------------------------------------------------ the Llama block (cfg KV, FK)
+#
+# GQA (KV < H key / value heads): the projection qkv (N, D + 2 KV DH) is expanded to the H-head layout (N, 3D) by
+# copying key / value head j to the query heads j R .. j R + R - 1 (R = H / KV: head h reads h // R), and everything
+# after it (RoPE, the levels, the attention and their backward) runs on the expanded rows unchanged; the copies'
+# gradients (after rope_bwd) are summed back per group, satc (gqa_reduce). Exact: the copies of a head get the same
+# integers in every op, and the sum of R int32 gradients is exact in int64 before its one saturation.
+#
+# SwiGLU (FK = 1): gate, up = the two halves of lin(hm, Wxy) -> Q12, clamped to +-(2^20 - 1) (as q, k, v);
+#     s = silu(g) = rshr(g sig[clamp(rshr(g, 4), +-4096) + 4096], 16)      [Q12]
+#     h = satc(rshr(s u, 8))                                                [Q16]
+#     h8, a_h = quant(h); x' = satc(xm + lin(h8, W_down) -> Q16)
+# sig: a Q16 sigmoid over Q8 inputs i / 256, i in -4096..4096 (|x| <= 16; beyond, the sigmoid is 0 or 1 to 1e-7), from
+# the integer iexp only (the same table on every machine): e = iexp(-|x| in Q16), den = E0 + e (E0 = iexp(0)),
+# x >= 0: (E0 2^16 + den // 2) // den, else (e 2^16 + den // 2) // den. Its derivative's table dsig (Q14):
+# silu'(x) = sig (1 + x (1 - sig)): rshr(sig (2^24 + i (2^16 - sig)), 26).
+# Backward: dh (Q24, from dX through W_down), du = satc(rshr(dh s, 12)), dg = satc(rshr(rshr(dh u, 12) dsig, 14)).
+# Bounds: g sig < 2^36, s u < 2^40, dh u < 2^51, rshr(dh u, 12) dsig < 2^53.2. W_down's lin: acc <= 127^2 F (int32 for
+# F < 2^17), a = (m << 8) // 127 <= 2^32 and e < 2^29, so rshr(a e, 24) < 2^37 and acc rshr(a e, 24) < 2^63 for
+# F <= 4160 (F = 1536: 2^61.6; Cfg asserts it). gate / up's dX GEMM sums 127^2 2F terms (< 2^31 for F < 2^16).
+
+SIG_IN = 8              # the sigmoid table's input fraction bits (Q8): the index rshr(g, 12 - SIG_IN)
+SIG_N = 16 << SIG_IN    # 4096: entries -4096..4096
+E0 = 1073682383         # iexp(0) (Q30), as gate_mul's
+
+
+@functools.lru_cache(maxsize=1)
+def sig_tables():
+    """(sig Q16, dsig Q14), int64 arrays of 2 SIG_N + 1 entries over the Q8 inputs -SIG_N..SIG_N."""
+    i = np.arange(-SIG_N, SIG_N + 1, dtype=I64)
+    e = R.iexp(-(np.abs(i) << (16 - SIG_IN)))
+    den = E0 + e
+    sig = np.where(i >= 0, ((E0 << 16) + den // 2) // den, ((e << 16) + den // 2) // den)
+    dsig = rshr(sig * ((1 << 24) + i * ((1 << 16) - sig)), 26)
+    return sig, dsig
+
+
+def sig_index(g):
+    return np.clip(rshr(np.asarray(g, I64), 12 - SIG_IN), -SIG_N, SIG_N) + SIG_N
+
+
+def glu_fwd(p, F):
+    """h (N, F) Q16 from p = [gate | up] (N, 2F) Q12: satc(rshr(silu(g) u, 8))."""
+    sig, _ = sig_tables()
+    g, u = np.asarray(p[:, :F], I64), np.asarray(p[:, F:], I64)
+    s = rshr(g * sig[sig_index(g)], 16)
+    return clampc(rshr(s * u, 8), I32MAX)
+
+
+def glu_bwd(dh, p, F):
+    """[dg | du] (N, 2F) Q24 from dh (N, F) Q24."""
+    sig, dsig = sig_tables()
+    g, u = np.asarray(p[:, :F], I64), np.asarray(p[:, F:], I64)
+    dh = np.asarray(dh, I64)
+    ix = sig_index(g)
+    s = rshr(g * sig[ix], 16)
+    du = satc(rshr(dh * s, 12))
+    dg = satc(rshr(rshr(dh * u, 12) * dsig[ix], 14))
+    return np.concatenate([dg, du], axis=-1)
+
+
+def gqa_expand(qkv, cfg):
+    """(N, D + 2 KV DH) -> (N, 3D): k's and v's head j copied to the query heads j R .. j R + R - 1."""
+    if cfg.KV == cfg.H:
+        return qkv
+    N, D, KVD, R_ = qkv.shape[0], cfg.D, cfg.KVD, cfg.H // cfg.KV
+    k = np.repeat(qkv[:, D:D + KVD].reshape(N, cfg.KV, cfg.DH), R_, axis=1).reshape(N, D)
+    v = np.repeat(qkv[:, D + KVD:].reshape(N, cfg.KV, cfg.DH), R_, axis=1).reshape(N, D)
+    return np.concatenate([qkv[:, :D], k, v], axis=-1)
+
+
+def gqa_reduce(dqkv, cfg):
+    """(N, 3D) -> (N, D + 2 KV DH): the copies' gradients summed per key / value head, satc."""
+    if cfg.KV == cfg.H:
+        return dqkv
+    N, D, R_ = dqkv.shape[0], cfg.D, cfg.H // cfg.KV
+    dk = np.asarray(dqkv[:, D:2 * D], I64).reshape(N, cfg.KV, R_, cfg.DH).sum(axis=2).reshape(N, -1)
+    dv = np.asarray(dqkv[:, 2 * D:], I64).reshape(N, cfg.KV, R_, cfg.DH).sum(axis=2).reshape(N, -1)
+    return np.concatenate([np.asarray(dqkv[:, :D], I64), satc(dk), satc(dv)], axis=-1)
+
 # ------------------------------------------------------------------ backward ops
 
 def rows_q8(w, seed, ctr):
@@ -1998,6 +2106,7 @@ class Trainer:
                                                                     20, I32MAX)), QKV_MAX)
             else:
                 qkv = lin(hq, ha, self.W8(f"{l}.qkv"), self.e(f"{l}.qkv"), 20, QKV_MAX)
+            qkv = gqa_expand(qkv, cfg)
             q = q_quant(rope(qkv[:, :D], cfg, self.ltab(l, True)), cfg, getattr(self, "qlevels", 0))
             k = kv_quant(rope(qkv[:, D:2 * D], cfg, self.ltab(l)), cfg)
             v = kv_quant(qkv[:, 2 * D:], cfg)
@@ -2020,6 +2129,14 @@ class Trainer:
             L["xm"] = xm
             mq, ma, _ = RT.inorm(xm, self.g(f"{l}.gm"), cfg.D0)
             L["mq"], L["ma"] = mq, ma
+            if getattr(cfg, "FK", 0):           # SwiGLU (glu_fwd): x' = satc(xm + lin(quant(h), W_down))
+                assert not self.has_lora(l, "xy") and not self.has_lora(l, "C") and self.codegate is None
+                p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 20, QKV_MAX)
+                h8, ah = quant(glu_fwd(p, F))
+                L.update(p=p, h8=h8, ah=ah)
+                x = lin(h8, ah, self.W8(f"{l}.C"), self.e(f"{l}.C"), 16, I32MAX, res=xm)
+                tape.append(L)
+                continue
             if self.has_lora(l, "xy"):
                 self.lora_z(L, l, "xy", mq, ma)
                 p = clampc(self.lora_y(L, l, "xy", 16, res=lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 16,
@@ -2090,19 +2207,16 @@ class Trainer:
         for l in reversed(range(cfg.NL)):
             L = f["layers"][l]
             j = 4 * l
-            # FFN: x' = xm + sqrt(D) xy C
-            dxy = lin_dx(dx, self.e(f"{l}.C"), self.W8(f"{l}.C"), se, ctr(j + 3, 0), cube_sqd=S)
-            if self.has_lora(l, "C"):
-                xyl = L["xy"] if self.thr is None else sparse_pairs(L["xy"], L["axy"], self.thr[l])
-                dxy = satc(dxy + self.lora_bwd(G, L, l, "C", dx, xyl, L["axy"], 40, sl, t))
-            if tr:
-                G[f"{l}.C"] = lin_dw(dx, L["axy"], L["xy"], 40, se, ctr(j + 3, 1), cube_sqd=S)
-            dp = codes_bwd(dxy, L["c8"], L["ac"], L["p"], L["n"], cfg, getattr(self, "codegate", None), L.get("p0"))
-            dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
-            if self.has_lora(l, "xy"):
-                dhm = satc(dhm + self.lora_bwd(G, L, l, "xy", dp, L["mq"], L["ma"], 24, sl, t))
-            if tr:
-                G[f"{l}.xy"] = lin_dw(dp, L["ma"], L["mq"], 24, se, ctr(j + 2, 1))
+            if getattr(cfg, "FK", 0):           # SwiGLU: dh through W_down, [dg | du] (glu_bwd), dhm through Wxy
+                dh = lin_dx(dx, self.e(f"{l}.C"), self.W8(f"{l}.C"), se, ctr(j + 3, 0))
+                if tr:
+                    G[f"{l}.C"] = lin_dw(dx, L["ah"], L["h8"], 24, se, ctr(j + 3, 1))
+                dp = glu_bwd(dh, L["p"], cfg.F)
+                dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
+                if tr:
+                    G[f"{l}.xy"] = lin_dw(dp, L["ma"], L["mq"], 24, se, ctr(j + 2, 1))
+            else:
+                dhm = self._tri_bwd(G, L, l, dx, se, ctr, tr, sl, t, S)
             dxb, dg = B.inorm_bwd(L["xm"], self.g(f"{l}.gm"), dhm, cfg.D0)
             G[f"{l}.gm"] = satc(dg)
             dx = satc(dx + dxb)
@@ -2121,7 +2235,7 @@ class Trainer:
             else:
                 dq, dk, dv = attn_bwd(L["q"], L["k"], L["v"], dO, self.lcfg(l))
             dq, dk = rope_bwd(dq, cfg, self.ltab(l, True)), rope_bwd(dk, cfg, self.ltab(l))
-            dqkv = np.concatenate([dq, dk, dv], axis=-1)
+            dqkv = gqa_reduce(np.concatenate([dq, dk, dv], axis=-1), cfg)
             dha = lin_dx(dqkv, self.e(f"{l}.qkv"), self.W8(f"{l}.qkv"), se, ctr(j, 0))
             if self.has_lora(l, "qkv"):
                 dha = satc(dha + self.lora_bwd(G, L, l, "qkv", dqkv, L["hq"], L["ha"], 24, sl, t))
@@ -2144,6 +2258,25 @@ class Trainer:
             F8, FA = f["img"] if f["img"] is not None else (np.zeros((cfg.N, cfg.DI), I64), np.zeros(cfg.N, I64))
             G["proj"] = lin_dw(dx, FA, F8, 24, se, ctr(jh + 1, 1))
         return G
+
+    def _tri_bwd(self, G, L, l, dx, se, ctr, tr, sl, t, S):
+        """The triadic FFN's backward (x' = xm + sqrt(D) xy C): dhm, the gradient of the mlp norm's output."""
+        cfg = self.cfg
+        j = 4 * l
+        # FFN: x' = xm + sqrt(D) xy C
+        dxy = lin_dx(dx, self.e(f"{l}.C"), self.W8(f"{l}.C"), se, ctr(j + 3, 0), cube_sqd=S)
+        if self.has_lora(l, "C"):
+            xyl = L["xy"] if self.thr is None else sparse_pairs(L["xy"], L["axy"], self.thr[l])
+            dxy = satc(dxy + self.lora_bwd(G, L, l, "C", dx, xyl, L["axy"], 40, sl, t))
+        if tr:
+            G[f"{l}.C"] = lin_dw(dx, L["axy"], L["xy"], 40, se, ctr(j + 3, 1), cube_sqd=S)
+        dp = codes_bwd(dxy, L["c8"], L["ac"], L["p"], L["n"], cfg, getattr(self, "codegate", None), L.get("p0"))
+        dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
+        if self.has_lora(l, "xy"):
+            dhm = satc(dhm + self.lora_bwd(G, L, l, "xy", dp, L["mq"], L["ma"], 24, sl, t))
+        if tr:
+            G[f"{l}.xy"] = lin_dw(dp, L["ma"], L["mq"], 24, se, ctr(j + 2, 1))
+        return dhm
 
     # -------------------------------------------------------------- the rule
     def clip_gmul(self, G):

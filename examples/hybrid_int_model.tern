@@ -84,9 +84,12 @@ fn satc(v) { return cast(clampc(v, HI32, 0), "int32") }
 # docs/integer_hybrid.md "Two-level head"), then optionally NE (absent, 0 or 1: the dense FFN), the experts per layer
 # (moe/: the expert cubes and the routers after the layer block), then optionally GT (absent or 0: none), 1: per-head
 # output gates (per layer the matrix "L.g" (H x D) after every other matrix; gate_z, docs/integer_hybrid.md "Per-head
-# output gate"; cfg.npy's 14th entry, so a gated dense model's 13th, NE, is 0)
+# output gate"; cfg.npy's 14th entry, so a gated dense model's 13th, NE, is 0), then optionally KV and FK (the 15th and
+# 16th entries: a Llama block, docs/smollm_conversion.md "Stage 3"): KV key / value heads (absent or 0: H; GQA: query
+# head h reads key / value head h // (H / KV), gqa_expand), FK the FFN (absent or 0: the triadic codes and cube; 1:
+# SwiGLU with xy = [gate; up] (2F x D) and C = W_down (D x F), glu_fwd); tern/intref_hybrid.py Cfg
 type Cfg = { V: int, D: int, NL: int, H: int, F: int, KVQ: int, B: int, T: int, CQ: int, DI: int, D0: int, NG: int,
-             NE: int, GT: int }
+             NE: int, GT: int, KV: int, FK: int }
 
 fn cfg_of(c: tensor[int64, 1]) -> Cfg {
     let cq = 127
@@ -115,12 +118,22 @@ fn cfg_of(c: tensor[int64, 1]) -> Cfg {
     let gt = 0
     if len(c) > 13 { gt = c[13] }
     if gt < 0 | gt > 1 { panic(format("output gates {}: 0 or 1", gt)) }
+    let kv = c[3]
+    if len(c) > 14 { if c[14] > 0 { kv = c[14] } }
+    if c[3] - kv * fdiv(c[3], kv) != 0 { panic(format("GQA: {} key / value heads for {} query heads", kv, c[3])) }
+    let fk = 0
+    if len(c) > 15 { fk = c[15] }
+    if fk < 0 | fk > 1 { panic(format("FFN kind {}: 0 (triadic) or 1 (SwiGLU)", fk)) }
+    if (kv != c[3] | fk > 0) & (ne > 1 | di > 0) { panic("the Llama block (GQA / SwiGLU): no experts, no images") }
     return Cfg { V: c[0], D: c[1], NL: c[2], H: c[3], F: c[4], KVQ: c[5], B: c[6], T: c[7], CQ: cq, DI: di, D0: d0, NG: ng,
-                 NE: ne, GT: gt }
+                 NE: ne, GT: gt, KV: kv, FK: fk }
 }
 # c with (g = 1) or without per-head output gates
 fn with_gate(c: Cfg, g) -> Cfg { return Cfg { GT: g, ..c } }
 fn cfg_vec(c: Cfg) -> tensor[int64, 1] {
+    if llama(c) {
+        return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, c.NG, c.NE, c.GT, c.KV, c.FK], "int64")
+    }
     # the gates are the 14th entry (after NE, 0 for a dense model); experts need the two-level head's slot filled
     # too, so NE is written as the 13th
     if c.GT > 0 { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, c.NG, c.NE, c.GT], "int64") }
@@ -130,6 +143,15 @@ fn cfg_vec(c: Cfg) -> tensor[int64, 1] {
     if c.DI > 0 { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI], "int64") }
     if c.CQ != 127 { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ], "int64") }
     return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T], "int64")
+}
+
+# the Llama block (cfg KV, FK): GQA or SwiGLU; kvd: the width of k (and of v), KV DH; wq: the qkv projection's rows
+fn llama(c: Cfg) -> logic { return c.KV != c.H | c.FK > 0 }
+fn kvd(c: Cfg) { return c.KV * fdiv(c.D, c.H) }
+fn wq(c: Cfg) { return c.D + 2 * kvd(c) }
+fn llama_n(c: Cfg) {
+    if c.KV != c.H { return 1 }
+    return 0
 }
 
 # a matrix: int16 master P, Q32 row scales e, the int8 copy W, its rule state, momentum M (int16 Q11) and gradient
@@ -206,9 +228,10 @@ fn mat_shape(c: Cfg, i) -> list[int] {
     if c.DI > 0 & i == pi(c) { return [c.D, c.DI] }
     let site = (i - 1) % 4
     if site < 0 { site = site + 4 }
-    if site == 0 { return [3 * c.D, c.D] }
+    if site == 0 { return [wq(c), c.D] }
     if site == 1 { return [c.D, c.D] }
     if site == 2 { return [2 * c.F, c.D] }
+    if c.FK > 0 { return [c.D, c.F] }
     return [c.D, c.F * c.F]
 }
 fn mat_kind(i) {
@@ -620,11 +643,15 @@ fn from_float(c: Cfg, flat: tensor[float32, 1], seed) -> Params {
     push(mats, mat(reshape(take(c.V * D), [c.V, D]), 0))
     for l in 0..c.NL {
         push(gains, gain(rule_k(c, "ga", l)))
-        push(mats, mat(reshape(take(3 * D * D), [3 * D, D]), rule_k(c, "qkv", l)))
+        push(mats, mat(reshape(take(wq(c) * D), [wq(c), D]), rule_k(c, "qkv", l)))
         push(mats, mat(reshape(take(D * D), [D, D]), rule_k(c, "o", l)))
         push(gains, gain(rule_k(c, "gm", l)))
         push(mats, mat(reshape(take(2 * F * D), [2 * F, D]), rule_k(c, "xy", l)))
-        push(mats, mat(contiguous(transpose(reshape(take(F * F * D), [F * F, D]))), rule_k(c, "C", l)))
+        if c.FK > 0 {                                 # (SwiGLU: W_down (D x F) row-major as it is)
+            push(mats, mat(reshape(take(D * F), [D, F]), rule_k(c, "C", l)))
+        } else {
+            push(mats, mat(contiguous(transpose(reshape(take(F * F * D), [F * F, D]))), rule_k(c, "C", l)))
+        }
     }
     push(gains, gain(rule_k(c, "gf", 0)))
     if c.DI > 0 { push(mats, init_proj(c, mats[0], seed)) }
@@ -1305,6 +1332,8 @@ type Ctx = {
     LOG: tensor[int32, 2], LOSS: tensor[int64, 1],   # logits, then dlogits in place (Q24); per-token loss Q16
     GL: tensor[int32, 2],                            # (NG > 0) the group scores (N x NG, Q16), then their dlogits (Q24)
     RAW: tensor[int32, 2],                           # scratch: the qkv projection before RoPE (N, 3D)
+    RAWG: tensor[int32, 2],                          # (GQA) scratch: the projection (N, D + 2 KV DH) before gqa_expand,
+                                                     # and dqkv after gqa_reduce
     G: GBufs,                                        # the GPU path's scratch (empty on the CPU)
     IMG8: list[tensor[int8, 2]], IMGA: list[tensor[int64, 1]], # (DI > 0) the batch's image rows (N, DI), units Q24 (set_img)
     H2S: list[H2Step],                               # (gathered) the step's target rows (h2_step)
@@ -1389,7 +1418,7 @@ fn split_of(M, N, K) -> list[int] {
 
 # the transposed half copy's rows of matrix i (the cube's: KP, its limb rows' period)
 fn wt_rows(c: Cfg, KP, i) {
-    if i > 0 & mat_kind_c(c, i) == "C" { return KP }
+    if i > 0 & mat_kind_c(c, i) == "C" & c.FK == 0 { return KP }
     return p64(mat_shape(c, i)[1])
 }
 
@@ -1497,12 +1526,18 @@ fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm, TW) -> GBufs {
     let NP = p64(N)
     let AH = []
     let XH = []
-    let xh = zeros("int16", [NP * 2 * KP])
+    let xh = zeros("int16", [NP * 2 * KP * (1 - c.FK)])
     for l in 0..c.NL {
         for k in 0..3 {
             if one & l > 0 { push(AH, AH[k]) } else { push(AH, zeros("int16", [NP * p64(c.D)])) }
         }
-        push(XH, xh)
+        if c.FK == 0 {
+            push(XH, xh)
+        } else if one & l > 0 {                       # (SwiGLU: h's halves per layer, NP x p64(F): W_down's dW input)
+            push(XH, XH[0])
+        } else {
+            push(XH, zeros("int16", [NP * p64(c.F)]))
+        }
     }
     let WH = []
     let WT = []
@@ -1557,6 +1592,7 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
     let D = c.D
     let F = c.F
     let KP = fdiv(F * F + 31, 32) * 32
+    if c.FK > 0 { KP = p64(F) }                       # (SwiGLU: no pair code; W_down's input h is F wide)
     # the recomputed attention (GPU): its chunk of query rows TC (ATT[1], or the largest multiple of 32 <= 1024 whose
     # scratch, B H TC T elements of S, PCH, DPS, DS, stays at 2^25); stored: TC = T
     let rc = 0
@@ -1585,14 +1621,16 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
     if c.NG > 0 { vmax = 1048576 }
     # (T <= 32768, N <= 2^15; the flat head's (N, V) logits: N V <= 2^31)
     let flat_big = c.NG == 0 & N * c.V > 2147483648
-    if D > 1024 | F > 90 | c.T > 32768 | N > 32768 | c.V > vmax | flat_big | c.B * c.H * TC * TW >= 2147483648 {
+    let fmax = 90                                     # (SwiGLU: W_down's lin, 127^2 F 2^37 < 2^63)
+    if c.FK > 0 { fmax = 4160 }
+    if D > 1024 | F > fmax | c.T > 32768 | N > 32768 | c.V > vmax | flat_big | c.B * c.H * TC * TW >= 2147483648 {
         panic(format("hybrid_int: shape outside the proven bounds (D <= 1024, F <= 90, T <= 32768, B T <= 32768, " +
                      "V <= 2^17 (two-level: 2^20; flat: B T V <= 2^31), B H T T < 2^31 (attn=recompute: B H chunk T)): {}",
                      to_ints(cfg_vec(c))))
     }
     # the codes' levels: the cube's row factor a' e < 2^63 (a' <= (2^40 / CQ^2 + 1) sqrt(D), e < 2^29): CQ >= 43 at
     # D = 768, 46 at D = 1024
-    if bit_shr(fdiv(1099511627776, c.CQ * c.CQ) * isqrt_int(c.D0 * 268435456) + isqrt_int(c.D0 * 268435456), 14) >= 17179869184 {
+    if c.FK == 0 & bit_shr(fdiv(1099511627776, c.CQ * c.CQ) * isqrt_int(c.D0 * 268435456) + isqrt_int(c.D0 * 268435456), 14) >= 17179869184 {
         panic(format("hybrid_int: codeq {} too small for dim {} (the cube's row factor)", c.CQ, D))
     }
     let X = []
@@ -1670,12 +1708,12 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
             push(MQ, zeros("int8", [N, D]))
             push(MA, zeros("int64", [N]))
             push(PC, zeros("int32", [N, 2 * F]))
-            push(C8, zeros("int8", [N, 2 * F]))
+            push(C8, zeros("int8", [N, (2 - c.FK) * F]))   # (SwiGLU: h's int8 rows, its units in AXY)
             push(AC, zeros("int64", [N, 2]))
             push(NC, zeros("int64", [N, 2]))
         }
-        if gpu {
-            push(XY, zeros("int16", [0, F * F]))
+        if gpu | c.FK > 0 {
+            push(XY, zeros("int16", [0, F * F * (1 - c.FK)]))
         } else if rc == 1 & l > 0 {                  # (CPU only; a forward-only context by chunks: one for all layers)
             push(XY, XY[0])
         } else {
@@ -1691,7 +1729,8 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         NC: NC, XY: XY, AXY: AXY, XYL: XYL,
         FQ: zeros("int8", [N, D]), FA: zeros("int64", [N]), LOG: zeros("int32", [N, nlog]), LOSS: zeros("int64", [N]),
         GL: zeros("int32", [N * min(c.NG, 1), c.NG]),
-        RAW: zeros("int32", [N, 3 * D]), G: gbufs(c, N, KP, gpu, TC, rc, TW),
+        RAW: zeros("int32", [N, 3 * D]), RAWG: zeros("int32", [N * llama_n(c), wq(c)]),
+        G: gbufs(c, N, KP, gpu, TC, rc, TW),
         IMG8: [zeros("int8", [N, c.DI])], IMGA: [zeros("int64", [N])], H2S: [], H2B: h2_bufs(c, N, gpu),
         GZ: GZ, GM: GM, OG: OG
     }
@@ -2821,6 +2860,9 @@ fn cpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
             lin(X.HQ[l], X.HA[l], P.mats[mi(l, 0)], X.RAW, 20, HI32, none, false)
             lora_z(l, 0, X.HQ[l], X.HA[l])
             assign(X.RAW, cast(clampc(clampc(cast(X.RAW, "int64") + lora_y(l, 0, 20), HI32, 1), QKV_MAX, 1), "int32"))
+        } else if c.KV != c.H {                       # (GQA: the narrow projection, expanded)
+            lin(X.HQ[l], X.HA[l], P.mats[mi(l, 0)], X.RAWG, 20, QKV_MAX, none, false)
+            gqa_expand(X)
         } else {
             lin(X.HQ[l], X.HA[l], P.mats[mi(l, 0)], X.RAW, 20, QKV_MAX, none, false)
         }
@@ -2832,6 +2874,12 @@ fn cpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
             assign(X.XM[l], cast(clampc(cast(X.XM[l], "int64") + lora_y(l, 1, 16), HI32, 1), "int32"))
         }
         inorm(X.XM[l], P.gains[gi(l, 1)].g[0], X.MQ[l], X.MA[l], c.D0)
+        if c.FK > 0 {                                 # (SwiGLU: gate | up, h, W_down)
+            lin(X.MQ[l], X.MA[l], P.mats[mi(l, 2)], X.PC[l], 20, QKV_MAX, none, false)
+            glu_fwd(X, l)
+            lin(X.C8[l], X.AXY[l], P.mats[mi(l, 3)], X.X[l + 1], 16, HI32, X.XM[l], true)
+            continue
+        }
         if lora_has(l, 2) {
             lin(X.MQ[l], X.MA[l], P.mats[mi(l, 2)], X.PC[l], 16, HI32, none, false)
             lora_z(l, 2, X.MQ[l], X.MA[l])
@@ -2857,6 +2905,86 @@ fn cpu_head(X: Ctx, P: Params) {
     inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA, c.D0)
     lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HI32, none, false)
     if c.NG > 0 { lin(X.FQ, X.FA, P.mats[hi(c)], X.GL, 16, HI32, none, false) }
+}
+
+# ---------------------------------------------------------------- the Llama block (cfg KV, FK; tern/intref_hybrid.py
+# gqa_expand, gqa_reduce, glu_fwd, glu_bwd, sig_tables)
+#
+# GQA: the projection RAWG (N, D + 2 KV DH) expanded to RAW (N, 3D), key / value head j copied to the query heads
+# j R .. j R + R - 1 (R = H / KV); in the backward the copies' gradients summed per head (satc) into RAWG.
+# SwiGLU: [gate | up] = lin(hm, Wxy) -> Q12 in PC; s = rshr(g sig[clamp(rshr(g, 4), +-4096) + 4096], 16) (Q12),
+# h = satc(rshr(s u, 8)) (Q16) quantized to int8 rows into C8 (units AXY), then W_down (C) as lin with xm as residual.
+# Backward: dh (Q24) through W_down into DXY (N x F), du = satc(rshr(dh s, 12)), dg = satc(rshr(rshr(dh u, 12) dsig,
+# 14)) into DP. The tables (Q16 sigmoid, Q14 silu' over Q8 inputs -16..16) from iexp only: sig_tabs.
+
+let SIGT: list[tensor[int64, 1]] = []
+fn sig_tabs() -> list[tensor[int64, 1]] {
+    if len(SIGT) == 0 {
+        let i = range_t(8193) - 4096
+        let e = iexp(0 - shl(abs(i), 8))
+        let den = e + E0
+        let sig = where(ge(i, 0), floordiv(den * 0 + E0 * 65536 + floordiv(den, 2), den),
+                        floordiv(shl(e, 16) + floordiv(den, 2), den))
+        push(SIGT, sig)
+        push(SIGT, rshr(sig * (i * (65536 - sig) + 16777216), 26))
+    }
+    return SIGT
+}
+fn sig_ix(g: tensor[int64, 2]) -> tensor[int64, 2] { return clamp(rshr(g, 4), -4096, 4096) + 4096 }
+
+fn gqa_expand(X: Ctx) {
+    let c = X.cfg
+    let D = c.D
+    let K = kvd(c)
+    let DH = X.DH
+    let R = fdiv(c.H, c.KV)
+    assign(cols(X.RAW, 0, D), cols(X.RAWG, 0, D))
+    for h in 0..c.H {
+        let j = fdiv(h, R)
+        for part in 0..2 {
+            let o = D + part * D + h * DH
+            let i = D + part * K + j * DH
+            assign(cols(X.RAW, o, o + DH), cols(X.RAWG, i, i + DH))
+        }
+    }
+}
+fn gqa_reduce(X: Ctx, DQKV: tensor[int32, 2]) {
+    let c = X.cfg
+    let D = c.D
+    let K = kvd(c)
+    let DH = X.DH
+    let R = fdiv(c.H, c.KV)
+    assign(cols(X.RAWG, 0, D), cols(DQKV, 0, D))
+    for part in 0..2 {
+        for j in 0..c.KV {
+            let acc = zeros("int64", [X.N, DH])
+            for r in 0..R {
+                let o = D + part * D + (j * R + r) * DH
+                acc = acc + cast(contiguous(cols(DQKV, o, o + DH)), "int64")
+            }
+            let i = D + part * K + j * DH
+            assign(cols(X.RAWG, i, i + DH), satc(acc))
+        }
+    }
+}
+fn glu_fwd(X: Ctx, l) {
+    let F = X.cfg.F
+    let t = sig_tabs()
+    let g = cast(contiguous(cols(X.PC[l], 0, F)), "int64")
+    let u = cast(contiguous(cols(X.PC[l], F, 2 * F)), "int64")
+    let s = rshr(g * take(t[0], sig_ix(g)), 16)
+    quant(clampc(rshr(s * u, 8), HI32, 1), X.C8[l], X.AXY[l])
+}
+fn glu_bwd(X: Ctx, l, DH: tensor[int32, 2], DP: tensor[int32, 2]) {
+    let F = X.cfg.F
+    let t = sig_tabs()
+    let g = cast(contiguous(cols(X.PC[l], 0, F)), "int64")
+    let u = cast(contiguous(cols(X.PC[l], F, 2 * F)), "int64")
+    let ix = sig_ix(g)
+    let s = rshr(g * take(t[0], ix), 16)
+    let dh = cast(DH, "int64")
+    assign(cols(DP, F, 2 * F), satc(rshr(dh * s, 12)))
+    assign(cols(DP, 0, F), satc(rshr(rshr(dh * u, 12) * take(t[1], ix), 14)))
 }
 
 # ---------------------------------------------------------------- backward ops (CPU: tensor code)
@@ -3032,7 +3160,7 @@ fn bwd_bufs(X: Ctx) -> Bwd {
     let c = X.cfg
     let N = X.N
     return Bwd { DX: zeros("int32", [N, c.D]), DX2: zeros("int32", [N, c.D]), DH: zeros("int32", [N, c.D]),
-                 DO: zeros("int32", [N, c.D]), DQKV: zeros("int32", [N, 3 * c.D]), DXY: zeros("int32", [N, c.F * c.F]),
+                 DO: zeros("int32", [N, c.D]), DQKV: zeros("int32", [N, 3 * c.D]), DXY: zeros("int32", [N, c.F * max(c.F * (1 - c.FK), 1)]),
                  DP: zeros("int32", [N, 2 * c.F]), DE: zeros("int64", [N, c.D]),
                  ESL: zeros("int32", [c.V]) + 2147483647, DZ: zeros("int32", [N * c.GT, c.H]) }
 }
@@ -3082,10 +3210,16 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         let j = 4 * l
         # FFN
         let MC = P.mats[mi(l, 3)]
+        if c.FK > 0 {                                 # (SwiGLU: dh through W_down, [dg | du])
+            lin_dx(Bw.DX, MC, Bw.DXY, se, 256 * t + 2 * (j + 3), 0)
+            if fr { lin_dw(Bw.DX, X.AXY[l], X.C8[l], 24, MC, se, 256 * t + 2 * (j + 3) + 1, 0) }
+            glu_bwd(X, l, Bw.DXY, Bw.DP)
+        } else {
         lin_dx(Bw.DX, MC, Bw.DXY, se, 256 * t + 2 * (j + 3), X.sqd)
         if lora_has(l, 3) { add_into(Bw.DXY, lora_bwd(l, 3, Bw.DX, X.XY[l], X.AXY[l], 40, seed, t)) }
         if fr { lin_dw(Bw.DX, X.AXY[l], X.XY[l], 40, MC, se, 256 * t + 2 * (j + 3) + 1, X.sqd) }
         codes_bwd(X, l, Bw.DXY, Bw.DP)
+        }
         let MXY = P.mats[mi(l, 2)]
         lin_dx(Bw.DP, MXY, Bw.DH, se, 256 * t + 2 * (j + 2), 0)
         if lora_has(l, 2) { add_into(Bw.DH, lora_bwd(l, 2, Bw.DP, X.MQ[l], X.MA[l], 24, seed, t)) }
@@ -3100,9 +3234,14 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         attn_bwd(X, l, Bw.DO, Bw.DQKV)
         rope_bwd(X, l, Bw.DQKV)
         let MQKV = P.mats[mi(l, 0)]
-        lin_dx(Bw.DQKV, MQKV, Bw.DH, se, 256 * t + 2 * j, 0)
+        let DQ = Bw.DQKV
+        if c.KV != c.H {                              # (GQA: the copies' gradients summed per key / value head)
+            gqa_reduce(X, Bw.DQKV)
+            DQ = X.RAWG
+        }
+        lin_dx(DQ, MQKV, Bw.DH, se, 256 * t + 2 * j, 0)
         if lora_has(l, 0) { add_into(Bw.DH, lora_bwd(l, 0, Bw.DQKV, X.HQ[l], X.HA[l], 24, seed, t)) }
-        if fr { lin_dw(Bw.DQKV, X.HA[l], X.HQ[l], 24, MQKV, se, 256 * t + 2 * j + 1, 0) }
+        if fr { lin_dw(DQ, X.HA[l], X.HQ[l], 24, MQKV, se, 256 * t + 2 * j + 1, 0) }
         if c.GT > 0 {                                     # the gate's lin: h's gradient through L.g, L.g's gradient
             let MG = P.mats[gti(c, l)]
             let sg = seed + 5 * 4294967296
@@ -3685,6 +3824,9 @@ fn gpu_layer(X: Ctx, P: Params, l) {
         glin(X, G.AH[3 * l], X.HA[l], mi(l, 0), P.mats[mi(l, 0)], X.RAW, none, [20, HI32, 0])
         lora_gz(X, l, 0, G.AH[3 * l], X.HA[l])
         lora_gy(X, l, 0, X.RAW, 20, QKV_MAX)
+    } else if c.KV != c.H {                       # (GQA: the narrow projection, expanded)
+        glin(X, G.AH[3 * l], X.HA[l], mi(l, 0), P.mats[mi(l, 0)], X.RAWG, none, [20, QKV_MAX, 0])
+        launch(K.gqa_expand, cdiv(N * 3 * D, 256), X.RAWG, X.RAW, N, D, kvd(c), X.DH, fdiv(c.H, c.KV))
     } else {
         glin(X, G.AH[3 * l], X.HA[l], mi(l, 0), P.mats[mi(l, 0)], X.RAW, none, [20, QKV_MAX, 0])
     }
@@ -3723,6 +3865,12 @@ fn gpu_layer(X: Ctx, P: Params, l) {
         lora_gy(X, l, 1, X.XM[l], 16, 0)
     }
     launch(K.norm_fwd, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, G.AH[3 * l + 2], X.MA[l], D, c.D0, N, ld)
+    if c.FK > 0 {                                 # (SwiGLU: gate | up, h quantized into XH[l] / AXY[l], W_down)
+        glin(X, G.AH[3 * l + 2], X.MA[l], mi(l, 2), P.mats[mi(l, 2)], X.PC[l], none, [20, QKV_MAX, 0])
+        launch(K.glu_q, cdiv(N * 32, 256), X.PC[l], sig_tabs()[0], G.XH[l], X.AXY[l], F, N, p64(F), G.SAT)
+        glin(X, G.XH[l], X.AXY[l], mi(l, 3), P.mats[mi(l, 3)], X.X[l + 1], X.XM[l], [16, HI32, 1])
+        return ()
+    }
     if lora_has(l, 2) {
         glin(X, G.AH[3 * l + 2], X.MA[l], mi(l, 2), P.mats[mi(l, 2)], X.PC[l], none, [16, HI32, 0])
         lora_gz(X, l, 2, G.AH[3 * l + 2], X.MA[l])
@@ -3859,6 +4007,11 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         let wo = win_off(c, l)                        # (local / global attention: the windows of layer l)
         let j = 4 * l
         let MC = P.mats[mi(l, 3)]
+        if c.FK > 0 {                                 # (SwiGLU: dh through W_down into DXY, W_down's dW, [dg | du])
+            gdx(X, Bw.DX, mi(l, 3), MC, Bw.DXY, prng_key(se, 256 * t + 2 * (j + 3)), 0)
+            if fr { gdw(X, Bw.DX, X.AXY[l], G.XH[l], [c.F, 24], MC, prng_key(se, 256 * t + 2 * (j + 3) + 1), 0) }
+            launch(K.glu_bwd, cdiv(N * c.F, 256), Bw.DXY, X.PC[l], Bw.DP, sig_tabs()[0], sig_tabs()[1], N, c.F, G.SAT)
+        } else {
         if c.NE > 1 {
             # one pass per expert over its own rows; the others are zeroed, so they add nothing.
             # Exactness is a property of the CONVERSION, not of training: once the experts differ there is
@@ -3907,6 +4060,7 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
             launch(K.dleaky, cdiv(N * 2 * c.F, 256), Bw.DP, X.PC[l], N * 2 * c.F, CGATE[3])
         } else if CGATE[0] != 0 & CGATE[2] == 1 {            # (codegate pre: dp only where the gated p != 0)
             launch(K.zero_where32, cdiv(N * 2 * c.F, 256), Bw.DP, X.PC[l], N * 2 * c.F)
+        }
         }
         let MXY = P.mats[mi(l, 2)]
         gdx(X, Bw.DP, mi(l, 2), MXY, Bw.DH, prng_key(se, 256 * t + 2 * (j + 2)), 0)
@@ -3960,9 +4114,14 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         }
         launch(K.rope_bwd, cdiv(N * c.H, 64), Bw.DQKV, X.rope.tab, X.rope.tabq, X.rope.gf[l], N, T, c.H, X.DH, G.SAT)
         let MQKV = P.mats[mi(l, 0)]
-        gdx(X, Bw.DQKV, mi(l, 0), MQKV, Bw.DH, prng_key(se, 256 * t + 2 * j), 0)
+        let DQ = Bw.DQKV
+        if c.KV != c.H {                              # (GQA: the copies' gradients summed per key / value head)
+            launch(K.gqa_reduce, cdiv(N * wq(c), 256), Bw.DQKV, X.RAWG, N, D, kvd(c), X.DH, fdiv(c.H, c.KV), G.SAT)
+            DQ = X.RAWG
+        }
+        gdx(X, DQ, mi(l, 0), MQKV, Bw.DH, prng_key(se, 256 * t + 2 * j), 0)
         if lora_has(l, 0) { lora_gbwd(X, [l, 0, seed, t], Bw.DQKV, G.AH[3 * l], X.HA[l], [D, 24], Bw.DH) }
-        if fr { gdw(X, Bw.DQKV, X.HA[l], G.AH[3 * l], [D, 24], MQKV, prng_key(se, 256 * t + 2 * j + 1), 0) }
+        if fr { gdw(X, DQ, X.HA[l], G.AH[3 * l], [D, 24], MQKV, prng_key(se, 256 * t + 2 * j + 1), 0) }
         if c.GT > 0 {                                 # the gate's lin: h's gradient through L.g, L.g's gradient
             let MG = P.mats[gti(c, l)]
             let sg = seed + 5 * 4294967296
