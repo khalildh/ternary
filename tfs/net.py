@@ -1,0 +1,312 @@
+"""The compiled filesystem net (examples/wire/fs_net.tern, exported) run on token streams, with the model's integer
+softmax (tern/intref.py iscores / isoftmax / iexp) for every attention head (docs/tfs.md).
+
+Python because it is the glue to the integer models' Python decoders and the chat engine; the net itself is built,
+and its silence proved, in tern.
+
+    net = Net.load(dir)                    # a directory exported by fs_net.tern
+    out = net.forward(tokens)              # teacher forcing: per position the output code, fire bit, named wires
+    dec = net.decoder(); dec.step(tok)     # incremental, for generation (KV caches per head)
+
+Every read is checked exact: the winning key has probability exactly 2^15 (every other key's iexp is 0), so the head's
+output is exactly 32 x the winner's value. Where a head's read is not used (an abs head whose target is past the
+current position), it may be inexact; the cases never read it there (proved in fs_net.tern: the gates are 0).
+"""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from tern import intref as R
+from ternary.paths import ROOT
+
+from . import ref
+
+I64 = np.int64
+B = 1 << 24          # the readout's scale (Q16 logits): a forced token leads every other token by >= 2B
+
+
+def export(out_dir, v0):
+    """Build and export the net for base vocabulary v0 (runs fs_net.tern in the interpreter, a few seconds)."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    r = subprocess.run([sys.executable, "-m", "tern", str(ROOT / "examples/wire/fs_net.tern"), str(v0), str(out_dir)],
+                       capture_output=True, text=True, cwd=ROOT, timeout=600)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr[-4000:])
+    return r.stdout
+
+
+def _sparse(flat, k):
+    a = np.asarray(flat, I64).reshape(-1, k)
+    return [a[:, i] for i in range(k)]
+
+
+class Head:
+    def __init__(self, name, depth, q, k, v, o, tgt):
+        self.name, self.depth = name, depth
+        self.q, self.k = q, k                   # (coord, wire, coef) arrays
+        self.nq = int(max(q[0].max(), k[0].max())) + 1
+        m = 0
+        while 4 ** m < self.nq:
+            m += 1
+        self.hd = 4 ** m                        # padded so that 1/sqrt(hd) is a power of two: scores exact
+        self.scale = 1 << (6 + m)               # q * 2^(6+m): rshr(q.k * isq, 21) = the score in units
+        self.v, self.o = v, o                   # value wires, output wires
+        self.tgt = tgt                          # abs heads: the digit wires of the target
+
+    def form(self, terms, vals):
+        """(T, hd) from (coord, wire, coef) terms over vals (n_wires, T)."""
+        c, w, a = terms
+        out = np.zeros((self.hd, vals.shape[1]), I64)
+        np.add.at(out, c, a[:, None] * vals[w])
+        return out.T
+
+
+class Net:
+    def __init__(self, d):
+        d = Path(d)
+        meta = np.load(d / "meta.npy")
+        (self.n, self.nb, self.v0, self.S, nh, self.VB, self.VSTRIDE, self.TREAL, self.GAP, self.NF,
+         self.NS) = (int(x) for x in meta)
+        self.lay = ref.Layout(self.v0)
+        assert self.lay.nb == self.nb and self.S == ref.S
+        self.fnames = (d / "feat.txt").read_text().split()
+        self.fw = np.load(d / "feat_w.npy")
+        self.pnames = (d / "posf.txt").read_text().split()
+        self.pw = np.load(d / "posf_w.npy")
+        self.cw, self.cv = np.load(d / "const_w.npy"), np.load(d / "const_v.npy")
+        self.op_w, self.op_d = np.load(d / "op_w.npy"), np.load(d / "op_d.npy")
+        self.op_l = _sparse(np.load(d / "op_l.npy"), 3)
+        self.op_g = _sparse(np.load(d / "op_g.npy"), 3)
+        names = (d / "heads.txt").read_text().split()
+        hd = np.load(d / "head_d.npy")
+        hq, hk = _sparse(np.load(d / "head_q.npy"), 4), _sparse(np.load(d / "head_k.npy"), 4)
+        hv, ho = _sparse(np.load(d / "head_v.npy"), 3), _sparse(np.load(d / "head_o.npy"), 3)
+        ht = np.load(d / "head_t.npy").reshape(-1, 4)
+        tg = {int(r[0]): r[1:] for r in ht}
+        self.heads = []
+        for h in range(nh):
+            sel = lambda a, m: [x[a[0] == h] for x in a[1:]][:m]  # noqa: E731
+            self.heads.append(Head(names[h], int(hd[h]), sel(hq, 3), sel(hk, 3), sel(hv, 2)[1], sel(ho, 2)[1],
+                                   tg.get(h)))
+        ow = np.load(d / "out_w.npy")
+        self.out_w, self.notfire_w, self.fire_w = ow[:self.nb], int(ow[self.nb]), int(ow[self.nb + 1])
+        self.names = dict(zip((d / "names.txt").read_text().split(), (int(x) for x in np.load(d / "names_w.npy"))))
+        self.depth = int(max(self.op_d.max(), hd.max()))
+        # ops by depth: (op rows, left (row, wire, coef), gate (row, wire, coef)) with rows local to the depth
+        self.by_depth = []
+        for dd in range(self.depth + 1):
+            rows = np.nonzero(self.op_d == dd)[0]
+            loc = np.full(len(self.op_w), -1, I64)
+            loc[rows] = np.arange(len(rows))
+            ml, mg = np.isin(self.op_l[0], rows), np.isin(self.op_g[0], rows)
+            self.by_depth.append((self.op_w[rows], (loc[self.op_l[0][ml]], self.op_l[1][ml], self.op_l[2][ml]),
+                                  (loc[self.op_g[0][mg]], self.op_g[1][mg], self.op_g[2][mg]),
+                                  [h for h in self.heads if h.depth == dd]))
+        self.ftable = self._features()
+        self.readout = self._readout()
+
+    @staticmethod
+    def load(d):
+        return Net(d)
+
+    # ---- tables -----------------------------------------------------------------------------------------------
+
+    def _features(self):
+        """The token embedding: (V, n_feat) int64, by feature name (fs_net.tern new_graph)."""
+        lay, V = self.lay, self.lay.V
+        F = np.zeros((V, len(self.fnames)), I64)
+        col = {n: i for i, n in enumerate(self.fnames)}
+        ids = np.arange(V)
+        for b in range(self.nb):
+            F[:, col[f"code{b}"]] = 2 * ((ids >> b) & 1) - 1
+        for t in range(lay.v0, V):
+            k, kx = lay.kind(t), lay.kidx(t)
+            flags = {"MARK"}
+            if k in ref.CALLS:
+                flags.add("CALL")
+            if k in ("text", "mount"):
+                flags.add("TEXT")
+            if k in ("new", "ok"):
+                flags.add("ACK")
+                F[t, col[f"ACKOH{kx}"]] = 1
+            if k == "new":
+                F[t, col[f"NEWOH{kx}"]] = 1
+            flags.add(k.upper())
+            for f in flags:
+                F[t, col[f]] = 1
+            F[t, col["KIDX"]] = kx
+        return F
+
+    def pos_features(self, j):
+        """The position table's rows for positions j (array): pos, bos, and per offset o the base-32 digits of
+        max(j + o, 0) with their squares and the sum of squares."""
+        j = np.asarray(j, I64)
+        out = np.zeros((len(j), len(self.pnames)), I64)
+        for i, n in enumerate(self.pnames):
+            if n == "pos":
+                out[:, i] = j
+            elif n == "bos":
+                out[:, i] = j == 0
+            else:
+                o, dg = n[1:].split("_")
+                o = -int(o[1:]) if o.startswith("m") else int(o)
+                x = np.maximum(j + o, 0)
+                a, b, c = x >> 10, (x >> 5) & 31, x & 31
+                out[:, i] = {"a": a, "aa": a * a, "b": b, "bb": b * b, "c": c, "cc": c * c,
+                             "ss": a * a + b * b + c * c}[dg]
+        return out
+
+    def _readout(self):
+        """(V, nb + 1) trits: the code of every token, and -1 on the reserved tokens for the mask column."""
+        V = self.lay.V
+        ids = np.arange(V)
+        Rm = np.zeros((V, self.nb + 1), I64)
+        for b in range(self.nb):
+            Rm[:, b] = 2 * ((ids >> b) & 1) - 1
+        Rm[ids >= self.v0 + ref.EMIT, self.nb] = -1
+        return Rm
+
+    def bump(self, out_code, notfire):
+        """The logit change (V,) Q16 for one position: B * readout @ [code, nb (1 - fire)]."""
+        return B * (self.readout @ np.concatenate([out_code, [notfire]]))
+
+    # ---- attention: the model's integer softmax ------------------------------------------------------------
+
+    def attend(self, h, Q, K, V, mask):
+        """Q (Tq, hd), K (Tk, hd), V (Tk, nv) -> (Tq, nv) values read, and a (Tq,) flag: the read is exact."""
+        s = R.iscores(Q * h.scale, K, h.hd, exact=True)                    # (Tq, Tk) Q16
+        p = R.isoftmax(s, mask)
+        o = R.sat(R.rshr(R._mm(p, V, exact=True), R.F_P + R.F_H - R.F_X), 32)
+        exact = (p.max(axis=1) == 1 << R.F_P) & np.all(o % 32 == 0, axis=1)
+        return R.rshr(o, 5), exact
+
+    # ---- teacher-forced forward ---------------------------------------------------------------------------
+
+    def inputs(self, toks):
+        toks = np.asarray(toks, I64)
+        T = len(toks)
+        assert T <= self.TREAL, f"tfs: {T} positions (at most {self.TREAL})"
+        vals = np.zeros((self.n, T), I64)
+        vals[self.fw] = self.ftable[toks].T
+        vals[self.pw] = self.pos_features(np.arange(T)).T
+        vals[self.cw] = self.cv[:, None]
+        return vals
+
+    def ops(self, dd, vals):
+        w, (lr, lw, lc), (gr, gw, gc), _ = self.by_depth[dd]
+        if not len(w):
+            return
+        T = vals.shape[1]
+        left = np.zeros((len(w), T), I64)
+        gate = np.zeros((len(w), T), I64)
+        np.add.at(left, lr, lc[:, None] * vals[lw])
+        np.add.at(gate, gr, gc[:, None] * vals[gw])
+        vals[w] = left * np.maximum(gate, 0)
+
+    def forward(self, toks, virtual=None):
+        """toks: a transcript (BOS first). virtual: extra (position, token) keys of the copy head (mounted files'
+        text, disk.py). Returns dict: code (T, nb), fire (T,), notfire (T,), vals (n, T), exact {head: (T,)}."""
+        vals = self.inputs(toks)
+        T = vals.shape[1]
+        causal = np.tril(np.ones((T, T), dtype=bool))
+        exact = {}
+        for dd in range(1, self.depth + 1):
+            for h in self.by_depth[dd][3]:
+                Q, K = h.form(h.q, vals), h.form(h.k, vals)
+                Vv = vals[h.v].T
+                mask = causal
+                if h.name == "copy" and virtual:
+                    K2, V2 = self.virtual_kv(h, virtual)
+                    K, Vv = np.concatenate([K, K2]), np.concatenate([Vv, V2])
+                    mask = np.concatenate([causal, np.ones((T, len(K2)), dtype=bool)], 1)
+                vals[h.o], exact[h.name] = (a.T if i == 0 else a for i, a in enumerate(self.attend(h, Q, K, Vv, mask)))
+            self.ops(dd, vals)
+        return dict(code=vals[self.out_w].T, fire=vals[self.fire_w], notfire=vals[self.notfire_w], vals=vals,
+                    exact=exact)
+
+    def virtual_kv(self, h, virtual):
+        """Keys / values of the copy head for virtual (position, token) entries."""
+        pos = np.array([p for p, _ in virtual], I64)
+        tok = np.array([t for _, t in virtual], I64)
+        vals = np.zeros((self.n, len(pos)), I64)
+        vals[self.fw] = self.ftable[tok].T
+        vals[self.pw] = self.pos_features(pos).T
+        vals[self.cw] = self.cv[:, None]
+        return h.form(h.k, vals), vals[h.v].T
+
+    def target(self, h, vals):
+        """An abs head's target position at every position (from its digit wires)."""
+        a, b, c = (vals[w] for w in h.tgt)
+        return 1024 * a + 32 * b + c
+
+    def decode_code(self, code):
+        """The token id an output code names (codes are +-1 bits)."""
+        return int(sum(1 << b for b in range(self.nb) if code[b] > 0))
+
+    def decoder(self):
+        return Decoder(self)
+
+
+class Decoder:
+    """Incremental forward: one position per step, every head's keys / values cached. step(tok) returns
+    (code (nb,), fire, notfire) at that position; .vals holds every wire of every position so far."""
+
+    def __init__(self, net, virtual=None):
+        self.net = net
+        self.cols = []
+        self.tokens = []
+        self.K = {h.name: [] for h in net.heads}
+        self.V = {h.name: [] for h in net.heads}
+        self.inexact = []                          # (position, head) reads that were not exact
+        self.virtual = []
+        if virtual:
+            self.add_virtual(virtual)
+
+    def add_virtual(self, entries):
+        """Page in copy-head entries (position, token): a mounted file's text (disk.py)."""
+        h = next(h for h in self.net.heads if h.name == "copy")
+        K2, V2 = self.net.virtual_kv(h, entries)
+        self.virtual += [(K2[i], V2[i]) for i in range(len(K2))]
+
+    @property
+    def pos(self):
+        return len(self.cols)
+
+    def step(self, tok):
+        net = self.net
+        t = len(self.cols)
+        v = self._col(tok, t)
+        for dd in range(1, net.depth + 1):
+            for h in net.by_depth[dd][3]:
+                k = h.form(h.k, v)[0]
+                self.K[h.name].append(k)
+                self.V[h.name].append(v[h.v, 0].copy())
+                K = np.stack(self.K[h.name])
+                Vv = np.stack(self.V[h.name])
+                if h.name == "copy" and self.virtual:
+                    K = np.concatenate([K, np.stack([x for x, _ in self.virtual])])
+                    Vv = np.concatenate([Vv, np.stack([y for _, y in self.virtual])])
+                o, ex = net.attend(h, h.form(h.q, v), K, Vv, None)
+                v[h.o, 0] = o[0]
+                if not ex[0]:
+                    self.inexact.append((t, h.name))
+            net.ops(dd, v)
+        self.cols.append(v[:, 0])
+        self.tokens.append(int(tok))
+        return v[net.out_w, 0], int(v[net.fire_w, 0]), int(v[net.notfire_w, 0])
+
+    def _col(self, tok, t):
+        net = self.net
+        assert t < net.TREAL
+        v = np.zeros((net.n, 1), I64)
+        v[net.fw, 0] = net.ftable[tok]
+        v[net.pw, 0] = net.pos_features([t])[0]
+        v[net.cw, 0] = net.cv
+        return v
+
+    def wire(self, name, t=-1):
+        return int(self.cols[t][self.net.names[name]])

@@ -5,6 +5,9 @@ training suits it better than float training does. This page has three parts: th
 measures what distributing the training costs, and a working prototype (a coordinator with a status page, a
 volunteer worker, and the coordinator's checks).
 
+Prior work (browser training, DiLoCo-style volunteer training, verifiable training), how this differs, and what we
+could adopt from it: [prior_art_crowd.md](prior_art_crowd.md).
+
 **Short answer.**
 
 - **Results can be checked exactly.** Training is integer and deterministic, so a job's result is a pure function of
