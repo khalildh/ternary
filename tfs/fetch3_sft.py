@@ -276,9 +276,10 @@ class Web:
         self.sock.close()
 
 
-def evaluate(step, n=100, use_tools=True, mask=True, seed=12345, tmax=2048):
+def evaluate(step, n=100, use_tools=True, mask=True, seed=12345, tmax=2048, partial=None):
     """Held-out sessions, greedy, through the runtime (v2's Pipe with the tests' loopback mapping of wx.test:443 to
-    the local server). mask: the navigation mask on (start point https://wx.test/)."""
+    the local server). mask: the navigation mask on (start point https://wx.test/). partial: a path where the
+    totals so far are written after every session (a long run that is stopped keeps them)."""
     from . import fetch2_rt as FR2
     from . import fetch3_rt as FR3
     from .model import ToolModel
@@ -385,6 +386,8 @@ def evaluate(step, n=100, use_tools=True, mask=True, seed=12345, tmax=2048):
             want_reqs = [r for (_, _, r) in specs[i3].fetched]
             tot["sends"] += len(sent)
             tot["request_exact"] += int(sent == want_reqs)
+            if partial:
+                Path(partial).write_text(json.dumps({"done": s + 1, "totals": tot, "misses": misses}, indent=1))
             if len(samples) < 2 and city is not None:
                 samples.append(show(d.decs[0].tokens))
     finally:
@@ -448,7 +451,8 @@ def main():
     if a.cmd == "data":
         print(json.dumps(build(a.step, a.out, a.sessions, a.valid, a.fs, a.fs_share, a.T, a.B, a.steps)))
     else:
-        r = evaluate(a.step, a.n, not a.no_tools, not a.no_mask, seed=a.seed)
+        r = evaluate(a.step, a.n, not a.no_tools, not a.no_mask, seed=a.seed,
+                     partial=a.out + ".partial" if a.out else None)
         print(json.dumps(r, indent=1))
         if a.out:
             Path(a.out).write_text(json.dumps(r, indent=1))
