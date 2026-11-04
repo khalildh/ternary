@@ -31,6 +31,10 @@ corresponds to D0. Joint AR + diffusion training (Dual-objective LMs, TiDAR), th
 al. 2024), dense ↔ experts (MoEfication, upcycling) and the latent-free trit update (GXNOR-Net, Bop-and-Beyond, TTF)
 all have direct precedents. No novelty rating went up.
 
+**Crowd training (2026-11-03).** Browser / WebGPU training, volunteer training and verification of untrusted
+workers are surveyed separately in [prior_art_crowd.md](prior_art_crowd.md). It corrects one reading below: OPEN-1B
+trains its linear layers by int8 quantization-aware training (BF16 / FP32 elsewhere), not wholly in floating point.
+
 ## 1. Integer-only training of transformer LMs
 
 **What the repo does** ([integer_hybrid.md](integer_hybrid.md), [integer_params.md](integer_params.md),
