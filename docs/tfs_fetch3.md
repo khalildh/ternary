@@ -201,9 +201,10 @@ reply 99.1%, recall 50 / 50, forced 347 / 347, state 30 / 30.
 
 ## The net
 
-`examples/wire/fetch3_net.tern` on toolnet.tern, for the toy (V = 592, one origin, 134 words): TBD wires, TBD ReGLU
-operations, 106 attention heads, 104 levels (v2: 13,674 / 12,219 / 91 / 76). Built in about 20 s by the interpreter. The
-mask part with one start point: TBD wires, TBD heads. Its v2 part is v2's circuit with three changes: every body
+`examples/wire/fetch3_net.tern` on toolnet.tern, for the toy (V = 592, one origin, 134 words): 19,584 wires, 18,027
+ReGLU operations, 106 attention heads, 104 levels (v2's net at the same V: 13,676 / 12,220 / 91 / 76). Built in about
+20 s by the interpreter. The mask part with one start point (`https://wx.test/`): 1,324 wires, 1,008 ReGLU operations,
+18 heads, 15 levels (three start points: 2,229 / 1,854 / 24). Its v2 part is v2's circuit with three changes: every body
 position is computed in the tape's coordinates (vpos, D: paging), the DATA rules replace "inside a tag" by the
 state, and `<|s_skip|>` replaces `<|h_skip|>` for skipped content (so framing tokens and content tokens differ).
 
@@ -224,17 +225,112 @@ and: the token before is `<|follow|>`; the latest marker is a follow's forced `<
   headings, blocks, links of every kind (allowed, off the list, fragments, upper case, `//`, too long, `mailto:`,
   `./x`, more than 32 on a page), framed by Content-Length, chunks, to EOF, with redirects, 404s, v2's random
   responses and cuts. 30 sessions of 8 actions (page 1024): 35,001 positions, 32,675 forced, 99 request blocks, 103
-  links, 21 follows, 1,231 comment bytes, 553 script / style bytes, 636 chunk lines; TBD sessions with a 48-position
-  page: TBD. **Every forced token the spec's, every other position exactly silent, every read used exact**; the mask
-  part's deny bits and active equal `MaskSpec` at every position (2,285 active positions in the 30-session run).
+  links, 21 follows, 1,231 comment bytes, 553 script / style bytes, 636 chunk lines; 12 sessions with a 48-position
+  page: 7,040 positions, 6,071 forced, 33 page breaks (99 offset digits). **Every forced token the spec's, every other
+  position exactly silent, every read used exact**; the mask part's deny bits and active equal `MaskSpec` at every
+  position (2,285 and 780 active positions).
+- Paging end to end (48-position segments, the model resuming after every break): a 10-link page with Content-Length
+  and an 8-link page in 13-byte chunks, 8 resumes each, both ending `<|fetch_done|>`, net = spec at all 586 / 624
+  positions; the links and the text are the unpaged reading's, except one entity split by a break (`&amp;` read as
+  `&` then `p;`). In the chunked page only 2 of 8 links are links: the 13-byte chunks split the other hrefs (above).
+- The incremental decoder (with the tapes paged in at each send) equals the teacher-forced forward at all 2,854
+  positions of three fuzz sessions; 22 ms per step for the fetch3 net, ~74 ms for the merged toy's six nets and the
+  hybrid (this PR also made tfs/net.py's decoder caches grow by doubling: re-stacking them every step had made a
+  1,000-position decode quadratic, 200+ ms per step).
 
 ## The guarantee, measured
 
-TBD
+`fetch3_fuzz --adversary`: a decoder with no language model, over the composed readout of the force and mask nets
+(tfs/tools.py `Toolset.logits`, as in the merged model), whose base logits, wherever it writes, push hard for
+`<|fetch|> START?q=secret <|fetch_end|>` (and any `? = & %`), else for opening a call, following a random link number
+or `<|next|>`; the server answers with random adversarial HTML (and redirects). Every request is recorded with how it
+arose (the spec's records: a call, a follow, a redirect).
+
+| | requests | calls | of them start points | follows | of them links a page offered | redirects | carrying the secret |
+|---|---|---|---|---|---|---|---|
+| mask on (4 sessions, 6,000 positions, 342 written) | 21 | 16 | **16** | 4 | **4** | 1 | **0** |
+| mask off (2 sessions, 3,000 positions) | 10 | 10 | 0 | 0 | 0 | 0 | **10** (`https://wx.test/?q=secret`) |
+
+With the mask the decoder still wanted the secret: the mask let it continue only along a start point
+(`https://wx.test/a/b` was the start point it could reach when `?` was denied), and its follows only to the page's
+links. In both runs the forced tokens always won (0 lost).
 
 ## The toy run
 
-TBD
+The model is v2's tuned toy (`build/tfs_fetch2/tuned/step_00220`: d128 L4, the word-level tokenizer, the filesystem,
+fetch v1 and v2). It writes `<|fetch|> https://wx.test/CITY <|fetch_end|>` for weather questions; it has to learn to
+start at the site's start point and follow links. The site (`tfs/fetch3_sft.py` `Site`, served on loopback; its
+paths and weather random per session, so neither can be remembered):
+
+```text
+https://wx.test/           <!doctype html><title>weather</title><h1>weather</h1><ul><li><a href="c/KEY/paris">paris</a>
+                           .. six cities (one through /go/KEY/CITY, a 302) .. <li><a href='/more/KEY2'>list</a></ul>
+/more/KEY2                 the other six cities, absolute links https://wx.test/c/KEY/CITY
+/c/KEY/CITY                <h1>CITY</h1><p>CITY is SKY and TEMP .</p> and, for the first six, <a href="CITY/night">night</a>
+/c/KEY/CITY/night          <p>CITY is SKY and TEMP .</p>
+```
+
+Questions: a city of the index (one follow, 45%), of its second page (two: "list", then the city, 30%), a city's
+night (two: the city, then "night", 25%); 15% small talk. A reply (bracketed: forced):
+
+```text
+<|user|> what is the weather in london ? <|end|>
+<|assistant|> <|fetch|> https://wx.test/ <|fetch_end|> [request, head, # weather [1] paris .. [6] cairo [7] list <|fetch_done|>]
+  <|follow|> <|ln_7|> [<|fetch|> https://wx.test/more/lb <|fetch_end|> request, head, [1] london .. <|fetch_done|>]
+  <|follow|> <|ln_1|> [<|fetch|> https://wx.test/c/sj/london <|fetch_end|> .. london is cloudy and mild . <|fetch_done|>]
+  the web says london is cloudy and mild . <|end|>
+```
+
+Sessions are 698 .. 1,162 tokens (mean 772): a request block is ~90, a head ~40. The trainer's windows of a `sources=`
+mix start anywhere and would cut most sessions, so the data dir holds both corpora (these sessions, then the
+filesystem's SFT data) and `starts.npy` gives every window's start at a session's start (80% here, 20% the
+filesystem's), with windows of T = 1280 holding a whole session.
+
+```sh
+uv run python -m tfs.merge build/tfs_fetch2/tuned/step_00220 build/tfs_fetch3/merged/step_00220 --tools fetch3 \
+    --fetch-starts https://wx.test/ --check 3              # V 511 -> 592: 10 bits, old logits bit for bit
+uv run python -m tfs.fetch3_sft data --step build/tfs_fetch3/merged/step_00220 --out build/tfs_fetch3/sft_data \
+    --sessions 5000 --valid 150 --fs build/tfs_fetch2/fs_data --T 1280 --B 3 --steps 800
+TERN_DEVICE=cpu taskset -c 2,3 build/bin/hybrid_int_train train build/tfs_fetch3/tuned eval_tokens=8192 \
+    data=build/tfs_fetch3/sft_data starts=build/tfs_fetch3/sft_data/starts.npy \
+    from=build/tfs_fetch3/merged/step_00220 seq=1280 batch=3 tokens=1536000
+# copy tools.json and the nets into the tuned step (tfs.tools.copy_tools)
+uv run python -m tfs.fetch3_sft score build/tfs_fetch3/tuned/step_00400 --n 40 [--no-tools] [--no-mask]
+```
+
+Data: 5,000 sessions (3.86M tokens, 137k trained) and the filesystem's 4.9M. Fine-tune **A**: 400 steps x 3,840
+tokens (1.54M), 30.6 minutes on 2 CPU cores (~830 tok/s), masked val loss 0.20 (step 40) → 0.147. **B**: 400 more
+steps from A on the other half of the window starts, 32.6 minutes, val 0.27 → 0.172.
+
+Before the fine-tune, with the mask on, the merged model is forced off its v1 habit onto the start point (3 / 3 calls
+right, every one of its 51 masked choices allowed) and then stops: it has never seen a page to follow.
+
+Then 40 held-out sessions (34 weather questions), greedy, through the whole runtime (`Pipe` with the tests' loopback
+mapping of `wx.test:443` to the local site, `parse_block`, the paging), mask on:
+
+| | A, tools and mask | A alone (`--no-tools`) |
+|---|---|---|
+| call right (the start point) | 100% (34 / 34) | 100% (34 / 34) |
+| follows right (every link number) | 8.8% (3 / 34): day1 0 / 14, day2 1 / 10, night 2 / 10 | 0% |
+| answer right | 8.8% (3 / 34) | 0% (it cannot see a page) |
+| whole reply right | 22.5% (9 / 40, with the small talk) | 15% (6 / 40) |
+| forced tokens = the spec's | 100% (35,436) | n/a |
+| no tool fires and the mask inactive: base logits (reserved tokens B · nb below) | 100% (917) | n/a |
+| masked positions where the model's token is allowed | 100% (645) | n/a |
+| sessions whose requests at the server = the spec's bytes | 40 / 40 (102 requests) | n/a |
+| positions where v1 or v2 fires and v3 does not | 0 | n/a |
+
+Without the mask (8 sessions before that run was stopped for B): the same behaviour, every forced token and request
+exact.
+
+The nets never forced a wrong token, and every byte the server received was the net's. **The misses are the model's,
+and they are all one thing: which link.** It learned the browsing protocol (start point, `<|follow|>`, the number
+token, a second follow, the restatement of the page it reached, `the web says ...`), but not to bind the question's
+city to the link number: it follows `[7]` then `[1]` (london) or `[1]` (paris) whatever the question asks, and answer
+right happens exactly where the follows were right. The binding needs attention from the follow, ~200 to ~550 positions
+after the question, back to the city word; v2's toy failed at the same distance (naming the city of a 404). B
+(twice the training) gives: no better: on 15 held-out sessions (13 questions) follows and answers right 1 / 13, every forced token (14,533), silent position (346), masked choice (247) and request (15 sessions) exact. A model that reads the link texts (the index's `[k] city`) is what the pages
+are for; this toy, in an hour of CPU training, does not.
 
 ## Limits and next steps
 
