@@ -6,6 +6,7 @@ division) on Q16 scores; the backward is straight-through (the float softmax Jac
   fixed      scores x 1/sqrt(d), the hybrid's isq                               (the baseline)
   temp       x tau / sqrt(d), tau learned (log-parametrized)
   ssmax      x s log(n) / (sqrt(d) log(n_train)), s learned (Scalable-Softmax, Nakanishi 2025)
+  fixedlog   x log(n) / (sqrt(d) log(n_train)), nothing learned (= fixed at n_train; the control for ssmax)
   poly       the four cubic coefficients learned (straight-through on de/dc; iexp with the learned Q30 integers)
   bits=F     the output at F fraction bits (the exact-zero gap is ~(F + 1) ln 2): 8, 11, 15, 20, 24
   bitsauto   F = 15 + ceil(log2(n / n_train)) at inference (the decoders' pbits=auto rule)
@@ -91,6 +92,8 @@ def scale(P, v, n):
         return base * math.exp(P["lt"][0])
     if v == "ssmax":
         return base * math.exp(P["lt"][0]) * math.log(n) / math.log(N_TRAIN)
+    if v == "fixedlog":                    # SSMax's log n with nothing learned: the fixed model, rescaled by length
+        return base * math.log(n) / math.log(N_TRAIN)
     return base
 
 
@@ -193,6 +196,7 @@ def train(v, seed, steps, B=64, lr=3e-3):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--seeds", type=int, default=5)
+    ap.add_argument("--seed0", type=int, default=0, help="first seed")
     ap.add_argument("--steps", type=int, default=3000)
     ap.add_argument("--variants", default="fixed,temp,ssmax,poly,bits=8,bits=11,bits=20,bits=24,bitsauto,float")
     ap.add_argument("--lengths", default="32,128,512")
@@ -204,7 +208,7 @@ def main():
     lengths = [int(x) for x in a.lengths.split(",")]
     rows = []
     for v in a.variants.split(","):
-        for seed in range(a.seeds):
+        for seed in range(a.seed0, a.seed0 + a.seeds):
             t0 = time.time()
             P, loss = train(v, seed, a.steps)
             acc = {n: accuracy(P, v, np.random.default_rng(10_000 + seed), n) for n in lengths}
