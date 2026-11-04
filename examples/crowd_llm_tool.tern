@@ -17,9 +17,10 @@
 #       docs/crowd_training.md "Traffic"), or the first result's. The other options (listed above OUTER below):
 #       from= the results' base when it isn't ROUND, outer= DiLoCo's outer Nesterov step, clip= a cap on each result's
 #       change. It prints the results' norms (their master changes, in the base's row scales) either way.
-#   crowd_llm_tool check NAMES ROUND RESULT STEPS
-#       "ok" when RESULT has every file of NAMES with ROUND's shapes, value ranges and the step counts of STEPS more steps;
-#       else it stops with the reason
+#   crowd_llm_tool check NAMES ROUND RESULT STEPS [REF]
+#       "ok" when RESULT has every file of NAMES with ROUND's shapes, value ranges and the step counts of STEPS more steps
+#       (with REF, a verified result of the same round: the rule's step counts and bias weights REF's, as every job of
+#       the round has them); else it stops with the reason
 #
 # The merge (one result alone returns it bit for bit):
 #   - an int16 master matrix P with Q32 row scales e (NAME.npy, NAME.e.npy; the adapters too): per row the real values
@@ -547,6 +548,25 @@ fn check(names: list[str], base, res, steps) {
     }
     print("ok")
 }
+# every job of a round takes its S steps from one state, so the rule's step counts and bias weights are the same in all
+# of its results: RESULT's against REF's (a verified result of the round). The merge stops on results that differ
+# there, so one bad result accepted unverified would stall the round.
+fn check_ref(names: list[str], res, ref) {
+    let (mats, gains, et) = stems(names)
+    let all: list[str] = []
+    for s in mats { push(all, s) }
+    for s in gains { push(all, s) }
+    for s in all {
+        if -same_ints(ld64(res + "/" + s + ".ct.npy"), ld64(ref + "/" + s + ".ct.npy")) {
+            bad(format("{}.ct.npy: the rule's step counts differ from the round's verified result", s))
+        }
+    }
+    if et {
+        let t = ld64(res + "/E.tst.npy")
+        let u = ld64(ref + "/E.tst.npy")
+        if t[0] != u[0] | t[5] != u[5] | t[6] != u[6] { bad("E.tst.npy: the step counts differ from the round's verified result") }
+    }
+}
 
 let cmd = a[0]
 if cmd == "jobdata" {
@@ -590,6 +610,7 @@ if cmd == "jobdata" {
     if len(rs) == 0 { panic("merge OUT NAMES ROUND [momentum= from= outer= outer_lr= outer_beta= om_in= om_out= clip=] R1 [R2 ...]") }
     merge(a[1], names_of(a[2]), a[3], rs)
 } else if cmd == "check" {
+    if len(a) > 5 { check_ref(names_of(a[1]), a[3], a[5]) }
     check(names_of(a[1]), a[2], a[3], parse_int(a[4]))
 } else {
     panic(format("crowd_llm_tool: no command {} (jobdata | merge | check)", cmd))

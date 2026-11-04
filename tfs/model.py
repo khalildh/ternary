@@ -83,6 +83,9 @@ class FSDecoder:
         return lg
 
     def files(self):
-        """The filesystem as the net's state holds it: [(path ids, text ids)]."""
+        """The filesystem as the net's state holds it: [(path ids, text ids)] of the live files."""
         return DK.files_of(self.net, self.fs, self.mount)
 
+    def entries(self):
+        """The live files with their indices: [(k, path ids, text ids)]."""
+        return DK.entries_of(self.net, self.fs, self.mount)

@@ -364,8 +364,8 @@ What to expect:
 
 What isn't covered yet:
 - **No accounts:** a name is all a volunteer gives.
-- **One process:** the coordinator keeps its state in memory, so a restart starts training over. Checkpoints are on
-  disk, but rounds aren't resumed.
+- **One process:** this (MNIST) coordinator keeps its state in memory, so a restart starts training over. Checkpoints
+  are on disk, but rounds aren't resumed (the LLM coordinator resumes: [Restarts](#restarts)).
 - **Tested only locally:** browsers in this cloud container, with SwiftShader standing in for the GPU. It hasn't
   run with many real browsers or real GPUs.
 
@@ -759,6 +759,128 @@ Chrome on the Mac's GPU (`crowd/headless_worker.js`) doing both jobs of each rou
 
 LoRA mode in the browser is as before (the tiny model's run: 3 rounds of 2 jobs, rounds 1 and 2 as deltas).
 
+### Containing cheaters
+
+Replay catches a bad result only when it is drawn (`--probation` 2, then `--verify`). A name that behaves through
+probation and then cheats on unverified jobs gets its bad results merged until a replay catches it. What limits the
+damage (`crowd/llm.py`, `examples/crowd_llm_tool.tern`; tests in `tests/test_crowd_llm.py`):
+
+- **Every round's first accepted result is replayed**, and every later unverified result must have that result's
+  rule step counts and bias weights (`crowd_llm_tool check ... REF`: all `.ct.npy`, `E.tst.npy`'s steps, bias weight
+  and fraction bits; every job of a round takes S steps from one state, so they are the same in all of its results).
+  Without it an untrained upload accepted unverified passed the format check (it allows 0..S steps) and stopped the
+  merge (`differ in the rule's step counts`) for good: the round never closed. One extra replay a round (5–9 s on the
+  GPU).
+- **Rollback** (`--rollback 1`, the default). The coordinator records which results (job, name, verified or not) each
+  round's state was merged from, and keeps the merged results of the last `--keep` rounds on disk. When a name is
+  banned, the earliest published round merged from one of its unverified results is rebuilt from the round before
+  with the other results (the merge is exact, so this is the state those results alone give: tested bit for bit),
+  re-published and re-evaluated; the rounds after it trained from the bad state, so they are discarded and that
+  round's jobs are handed out again under new ids (`R-Kg1`: an upload for a discarded job is stale, not mistaken for
+  a new one). Workers notice by the state's SHA-256 (a rebuilt round has the same number and another hash:
+  `llm_core.js` downloads it again). Verified results of the banned name stay: a replay showed they are the job's.
+  - Rounds older than `--keep` can't be rebuilt here (their inputs are deleted): the coordinator logs them. What is
+    possible: keep more rounds (`--keep N`: per round ~1 GB of state and ~0.4 GB per merged result, d768 at
+    `--momentum zero`), or rebuild from the last clean state by replaying every later round's jobs natively (exact, so
+    the honest results come out bit for bit), at the cost of a replay per job. Not built.
+- **Clipping** (`--clip C`, default 2; 0 turns it off). Each result's change of the master matrices, in units of the
+  round's row scales, has an integer norm (`isqrt` of the exact sum of squares); a result above C × the round's
+  lower-median norm is scaled down to it before the average (a Q16 factor, rounded down; trit E's vote and the gains
+  are not clipped: one result moves E's λ mean by at most 1/K of its own change). The merge prints every result's norm
+  and its ratio to the median whether clipping is on or not. Honest d768 results came within 1.029× their round's
+  median over 168 results ([The outer optimizer](#the-outer-optimizer)), so the default never touches one there; the
+  lower median is the honest side when fewer than half the results are bad. A poisoned result in the tests is scaled
+  down; replay still decides whether it is the job's.
+- **Per-address limits** (`--rate-jobs` per minute, default 600; `--rate-uploads` per hour, default 600;
+  `--new-names` per hour, default 30; 0 turns one off). Over the job limit a worker is told to wait; an upload over
+  its limit gets HTTP 429 before its body is read (one upload costs ~10 s of checking). Behind a proxy or tunnel the
+  socket's address is the proxy's: `--trust-proxy` reads `CF-Connecting-IP` / `X-Forwarded-For` (only behind a proxy
+  that sets them: anyone can send them).
+- **A new-name check** (`--name-check MODULE:FUNC`): `FUNC(name, address, token)` runs on a name's first job request
+  and returns None to let it in or the reason to refuse it. The default, `crowd.name_check:allow`, lets every name in;
+  `crowd.name_check:signed_names` takes only names with an invite token (HMAC-SHA256 of the name under
+  `CROWD_NAME_SECRET`; `python -m crowd.name_check NAME` prints it). The page passes `?token=` (the Node worker
+  `--token`). A Turnstile or ALTCHA check plugs in the same way (the hook would verify the token with the service);
+  none is set up here (no third-party account).
+
+### Restarts
+
+The coordinator writes its state to `DIR/coord.json` after every change: the round, the open round's jobs and who
+holds them, every result's manifest hash and path, the workers (strikes, bans), the history, the published rounds'
+hashes, the rounds' merge records (rollback) and the traffic counters; atomically (a temporary file, fsync'd, then
+renamed). Started again on the same `--dir` without `--fresh`, it resumes: it checks the round's state against the
+manifest hash it published, re-hashes every recorded result (one that changed or went missing is dropped and its job
+handed out again), and if the round's jobs were all in (the merge was cut short) merges the round again: the merge is
+exact, so it gives the same state. Settings that change the run (`--base`, `--data`, `--steps`, `--opts`, `--seed`,
+`--momentum`, ...) must match, else it stops and asks for `--fresh` or another `--dir`. Tested: the coordinator killed
+with SIGKILL right after a round's last upload and again in the middle of the next round, restarted each time, ends
+with the same rounds' manifest hashes and losses (`val.txt`) as a run never interrupted. A crash costs the jobs in
+flight (their uploads fail; workers ask again), not the round.
+
+### Overlapping rounds
+
+A round is the slowest job, its upload and check, then the merge, publish and eval, and a volunteer whose job is in
+waits for all of that. `--overlap 1` hands out the next round's jobs as soon as every job of the open round is out
+(assigned, or in), on the newest published state: the open round's. So:
+
+- **What each job trains from.** Round r's jobs train from round r's state when they are made after round r − 1 was
+  merged (the first round, and any round whose jobs weren't all out early), else from round r − 1's: one round stale,
+  never more (round r + 2's jobs can't open before round r is merged and published, because they need round r + 1's
+  state as their base). The job's `state` line says which; its `round` line is the round it counts for. Replays use
+  the job's own base.
+- **How the merge takes them.** Each result is applied as its change from its base onto the round's state
+  (`crowd_llm_tool merge from=BASE`): the masters' real values cur + Σᵢ (Pᵢeᵢ − P_b e_b) / K, requantized to the
+  largest of the results' and cur's row scales; the gains, the rule's normalizers r2 (floored, kept ≥ 0) and its step
+  counts and bias weights the same way (cur's plus the results' change); trit E's λ = cur's + the mean change, with the
+  vote's trits each result's change applied to cur's trits; the inner momentum the results' mean or zero as before.
+  With BASE = the round's own state this is the plain merge byte for byte (tested), and each formula is checked
+  against numpy on the tiny model. The outer step (`--outer`) and clipping apply to the same changes.
+- While a round merges, its next round's jobs are handed out and their uploads accepted; when the merge is done they
+  become the open round (merged at once if they are all in).
+
+**Quality** (the dynamics harness's `--stale 1`: round r ≥ 1's jobs train from round r − 1's state and merge from
+there onto round r's, as the coordinator does in steady state; d768, the peak lr, K 4, S 16, zero momentum, Metal,
+6 rounds, two seeds):
+
+| round | plain, seed 1 | one round stale, seed 1 | plain, seed 2 | one round stale, seed 2 |
+|---|---|---|---|---|
+| 1 | 3.63091 | 3.63091 | 3.63292 | 3.63292 |
+| 2 | 3.63217 | 3.62689 | 3.62600 | 3.62855 |
+| 3 | 3.62809 | 3.62790 | 3.62659 | 3.62858 |
+| 4 | 3.62928 | 3.62957 | 3.62565 | 3.62684 |
+| 5 | 3.62704 | 3.62456 | 3.62925 | 3.62746 |
+| 6 | 3.62520 | 3.62820 | 3.62742 | 3.63001 |
+
+Stale − plain over rounds 2–6: −0.0053, −0.0002, +0.0003, −0.0025, +0.0030 and +0.0026, +0.0020, +0.0012, −0.0018,
++0.0026: +0.0002 on average, inside the seeds' own spread (0.0015–0.006). One round of staleness costs nothing
+measurable here (round 1 is the same in both: its jobs are round 0's state either way). The delta a worker downloads
+is the same size (44.7–47.5 MB against 44.7–47.8).
+
+**Tokens per volunteer-hour** (an estimate from the measured stages, not an end-to-end run on the d768 model: the GPU
+was shared). A volunteer's job is 4096 tokens (16 × 256). Without overlap a worker with one job per round waits for
+the whole round: its job (15–23 s in Chrome on the M4 Pro), its upload and check (~10 s, with a replay ~20 s), then
+the merge (13.4–15.6 s for 4 results, measured here), publish (~10 s) and eval (~5–10 s), and the delta download:
+~65–80 s a job, ~180–230k tokens an hour. With `--overlap 1` it takes the next round's job as soon as its upload is
+answered: ~30–40 s a job, ~370–490k tokens an hour (~2×), as long as the coordinator's merge, publish and eval
+(~30–35 s a round) keep up with the slowest worker; past that the rounds are the coordinator's pace, and the jobs
+still never wait more than one round (the next round opens only when the open one's jobs are all out). The
+mechanics are tested on the tiny model over HTTP (`test_overlap_hands_out_the_next_round_early`).
+
+### Serving the state from a static host
+
+Every worker downloads the same files each round (the round's delta, ~28 MB at `--momentum zero`, or the whole state
+once). `--state-base-url URL` tells workers to fetch them from `URL/round_R.bundle.gz` and `URL/round_R.from_Q.gz`
+(a bucket or CDN: Cloudflare R2, a Hugging Face repo, any static server), and `--publish-hook CMD` copies each round's
+new files there before its jobs go out (`{files}`: the new files, `{dir}`, `{round}`; e.g. `rclone copy {files}
+r2:bucket/run1` or `cp {files} /srv/mirror`). The coordinator then only hands out jobs, receives uploads and serves
+the small job data. Integrity needs no trust in the host: the job names the state's manifest SHA-256 (`state_sha`),
+and the worker checks what it assembled against it. On a mismatch or an error it tries the host's whole state, then
+the coordinator's `/llm/state` (tested: with a host serving round 1's files altered, the worker falls back and the
+run finishes with no rejected result; with a correct host the coordinator serves no state at all). For browsers the
+host must allow CORS (`Access-Control-Allow-Origin` for the page's origin); the page is cross-origin isolated
+(COEP `require-corp`), and a CORS fetch satisfies that without a `Cross-Origin-Resource-Policy` header. Nothing is
+deployed: the owner picks the host.
+
 ### Hosting it online: what it needs
 
 Nothing here is deployed (the coordinator binds 127.0.0.1 unless told otherwise); these are the requirements, measured
@@ -777,8 +899,9 @@ where they could be on this Mac.
   up) per volunteer-hour at S = 16; S = 32 sends ~60% of that for the same tokens.
 - **Bandwidth at the coordinator.** N volunteers × 28 MB out and × 25 MB in per round: 16 volunteers at 40 rounds an
   hour are ~18 GB out and ~16 GB in an hour (~5 MB/s each way). The download is the same file for everyone (the
-  round's delta), so a CDN or the torrents of [Scaling](#scaling-to-hundreds-of-volunteers) can carry it; the
-  uploads can't be shared.
+  round's delta), so a CDN ([Serving the state from a static host](#serving-the-state-from-a-static-host):
+  `--state-base-url`, `--publish-hook`) or the torrents of [Scaling](#scaling-to-hundreds-of-volunteers) can carry
+  it; the uploads can't be shared.
 - **Coordinator compute per job:** unpacking, hashing and `check`: ~10 s (one thread per upload). A replay: 5–9 s
   and 4.4 GB on the Mac's GPU (`--replay-device gpu`), or 125–200 s and 12 GB on 2 CPU threads. So the GPU replays
   ~400–700 jobs an hour (the CPU 20–30), which at `--verify 0.25` (plus every new worker's probation job) checks
@@ -792,11 +915,13 @@ where they could be on this Mac.
 - **Abuse.** What exists: names only (no accounts), a ban at the first mismatch with a replay (`--strikes 1`),
   replays of every new worker's first `--probation` (2) jobs and of a `--verify` share drawn unpredictably
   (`secrets.SystemRandom`), duplicate jobs compared, jobs only
-  from assigned workers, an upload cap (`--max-upload`, 4 GB by default: ~100 MB is plenty with `--momentum zero`).
-  What doesn't: rate limits per address (one upload costs the coordinator ~10 s of checking, a replay more), a guard
-  against a worker who behaves through probation and then sends an unverified bad result (the merge would take it
-  with probability 1 − verify: a robust merge, or a check of the round's val against the last, would catch it), and
-  surviving a restart (the coordinator holds the rounds in memory).
+  from assigned workers, an upload cap (`--max-upload`, 4 GB by default: ~100 MB is plenty with `--momentum zero`),
+  and since [Containing cheaters](#containing-cheaters): each round's first result replayed and the others' rule state
+  checked against it, a rollback of the kept rounds merged from a banned name's unverified results, a clip of each
+  result's change at 2× the median's, per-address limits on job requests, uploads and new names, and a new-name hook
+  (no CAPTCHA service is set up). A restart resumes the round ([Restarts](#restarts)). What doesn't: rounds older
+  than `--keep` can't be rolled back, and a worker who behaves through probation still gets about 1 − verify of its
+  bad results merged until a replay catches it (each one capped by the clip, and undone by the rollback if kept).
 
 ## Limitations and next steps
 
@@ -814,5 +939,6 @@ where they could be on this Mac.
   one coordinator, not as separate servers.
 - **Torrents were tested locally only** (web seed, aria2c, two browsers with a local tracker), not over the
   internet with public trackers and NATs.
-- **Prototype gaps.** Rounds close only when a result arrives (no timer). There is no authentication beyond names,
-  and the coordinator is a single process holding all state in memory. Data is local to each worker.
+- **Prototype gaps.** Rounds close only when a result arrives (no timer). There is no authentication beyond names
+  (the LLM coordinator has a new-name hook), and the MNIST coordinator is a single process holding all state in memory
+  (the LLM coordinator persists its state and resumes). Data is local to each worker.

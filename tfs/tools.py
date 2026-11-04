@@ -50,15 +50,18 @@ class FsLayout(ref.Layout):
         return self.v0 <= t < self.v0 + ref.S
 
     def reserved(self, t):
-        return self.v0 + ref.EMIT <= t < self.v0 + ref.S
+        return t < self.v0 + ref.S and super().reserved(t)
 
 
 class FsTool:
     kind, priority, dirname = "fs", 0, "tfs"
-    S = ref.S
+
+    @staticmethod
+    def size():
+        return ref.S                     # read when used (tfs/ref.py's layout: 139 tokens since delete)
 
     def __init__(self, lo, V, **_):
-        self.lo, self.V = lo, V
+        self.lo, self.V, self.S = lo, V, ref.S
         self.lay = FsLayout(lo)
         if self.lay.nb != (V - 1).bit_length():
             raise ValueError(f"the filesystem net's code has {self.lay.nb} bits, the vocabulary {V} needs "
@@ -72,7 +75,7 @@ class FsTool:
         return self.lay.tokens()
 
     def reserved(self):
-        return range(self.lo + ref.EMIT, self.lo + self.S)
+        return [t for t in range(self.lo, self.lo + self.S) if self.lay.reserved(t)]
 
     def export(self, d):
         return N.export(d, self.lo)
@@ -102,6 +105,10 @@ def adopt(net, lay, V):
 class CalcTool:
     kind, priority, dirname = "calc", 1, "calc"
     S = C.S
+
+    @staticmethod
+    def size():
+        return C.S
 
     def __init__(self, lo, V, digits=None, minus=None, **_):
         self.lo, self.V = lo, V
@@ -144,7 +151,7 @@ def entries(step):
         return json.loads((step / "tools.json").read_text())["tools"], json.loads((step / "tools.json").read_text())["v0"]
     if (step / "tfs").is_dir():
         v0 = int(np.load(step / "tfs" / "meta.npy")[2])
-        return [{"kind": "fs", "lo": v0, "S": ref.S, "dir": "tfs"}], v0
+        return [{"kind": "fs", "lo": v0, "S": int(np.load(step / "tfs" / "meta.npy")[3]), "dir": "tfs"}], v0
     return [], None
 
 
@@ -170,11 +177,11 @@ class Toolset:
         kinds = [k for k in kinds if k not in {e["kind"] for e in have}]
         assert len(set(kinds)) == len(kinds), "a tool kind twice"
         lo = v0 + sum(e["S"] for e in have)
-        V = lo + sum(KINDS[k].S for k in kinds)
+        V = lo + sum(KINDS[k].size() for k in kinds)
         out = [KINDS[e["kind"]](e["lo"], V, **_cfg(e)) for e in have]
         for k in kinds:
             out.append(KINDS[k](lo, V, **configs.get(k, {})))
-            lo += KINDS[k].S
+            lo += KINDS[k].size()
         return Toolset(v0, out)
 
     def blocks(self):
@@ -217,7 +224,6 @@ class Toolset:
         for t in self.tools:
             info = t.export(step / t.dirname)
             log(info.splitlines()[0])
-            t.load(step / t.dirname)
         (step / "tools.json").write_text(json.dumps(self.meta(), indent=1) + "\n")
 
     # ---- the composition --------------------------------------------------------------------------------------

@@ -3,7 +3,7 @@
 "The merged model"). With several tools the vocabulary grows by every tool's block (the filesystem's last), the masks
 and readout compose (tfs/tools.py), and STEP/tools.json lists them.
 
-1. The vocabulary grows by the S = 106 special tokens (tfs/ref.py's layout, ids V0 .. V0 + S - 1): E gets S new rows,
+1. The vocabulary grows by the S = 139 special tokens (tfs/ref.py's layout, ids V0 .. V0 + S - 1): E gets S new rows,
    each a random old row with its entries shuffled and its scale (grow/core.py regrid's "copy"; momentum 0, r2 the
    mean), cfg V = V0 + S, and the run's tokenizer.json gets the tokens as special tokens. Nothing else reads V, so on
    every input of old tokens the logits of the old tokens are the source's, integer for integer (`check`).
@@ -16,6 +16,10 @@ and readout compose (tfs/tools.py), and STEP/tools.json lists them.
    other by at least 2B - the base logits' range.
 
 The net keeps its own residual stream (its wires): a block of layers beside the hybrid's, read by the head only.
+
+A checkpoint merged before delete (106 filesystem tokens: its tokenizer has <|fs_write|> at V0 and cfg V = V0 + 106) is
+upgraded the same way: E grows by the 33 tokens appended since (<|fs_delete|>, <|fs_del_k|>), the older ids keep their
+rows, and the net is exported again.
 
     uv run python -m tfs.merge SRC_STEP OUT_RUN/step_NNNNN [--tools calc,fs] [--check 3]
 """
@@ -37,18 +41,37 @@ from . import tools as TL
 I64 = np.int64
 
 
-def extend_tokenizer(src_json, out_json, v0, tokens=None):
+OLD_S = 106          # the layout before delete: ids V0 .. V0 + 105 as now
+
+
+def fs_base(src):
+    """(V0, special tokens already there): (cfg V, 0) for a plain checkpoint, (V0, 106) for one merged before delete."""
+    V = G.load_cfg(src).V
+    tj = G.run_file(src, "tokenizer.json")
+    if tj is not None:
+        from tokenizers import Tokenizer
+        v0 = Tokenizer.from_file(str(tj)).token_to_id("<|fs_write|>")
+        if v0 is not None:
+            if V == v0 + ref.S:
+                raise ValueError(f"{src}: already merged with the current {ref.S} filesystem tokens")
+            if V != v0 + OLD_S:
+                raise ValueError(f"{src}: V {V} with <|fs_write|> at {v0}: not a known filesystem layout")
+            return v0, OLD_S
+    return V, 0
+
+
+def extend_tokenizer(src_json, out_json, v0, have=0, tokens=None):
     """tokenizer.json with the special tokens (default: the filesystem's) at ids v0 .. (placeholders first if it is
-    smaller than V0)."""
+    smaller than V0); have: the first special tokens are there already (an upgrade, or tools merged before)."""
     from tokenizers import AddedToken, Tokenizer
     tk = Tokenizer.from_file(str(src_json))
     n = tk.get_vocab_size()
-    if n > v0:
-        raise ValueError(f"tokenizer has {n} tokens, the model {v0}")
+    if n > v0 + have:
+        raise ValueError(f"tokenizer has {n} tokens, the model {v0 + have}")
     if n < v0:
         tk.add_special_tokens([AddedToken(f"<|tfs_pad_{i}|>", special=True) for i in range(v0 - n)])
     tokens = tokens if tokens is not None else ref.Layout(v0).tokens()
-    tk.add_special_tokens([AddedToken(s, special=True) for s in tokens])
+    tk.add_special_tokens([AddedToken(s, special=True) for s in tokens[have:]])
     for i, s in enumerate(tokens):
         assert tk.token_to_id(s) == v0 + i, (s, tk.token_to_id(s))
     tk.save(str(out_json))
@@ -65,9 +88,14 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
     have, hv0 = TL.entries(src)          # a merged step: its tools keep their ids, the new ones come after
     cur = cfg.V
     v0 = hv0 if have else cur
+    for e in have:                       # a filesystem block merged before delete (106 tokens) grows in place
+        if e["kind"] == "fs" and e["S"] != ref.S:
+            if e["lo"] + e["S"] != cur:
+                raise ValueError(f"{src}: a filesystem block of {e['S']} tokens that is not the last block")
+            e["S"] = ref.S
     ts = TL.Toolset.plan(v0, list(tools), configs, have)
     if ts.V == cur:
-        raise ValueError(f"{src} already has the tools {[e['kind'] for e in have]}")
+        raise ValueError(f"{src}: already merged with the tools {[e['kind'] for e in have]} (current layouts)")
     run = os.path.dirname(os.path.abspath(out))
     shutil.copytree(src, out, dirs_exist_ok=True)
     cfg2 = H.Cfg(ts.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0, cfg.NG)
@@ -81,7 +109,7 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
             shutil.copyfile(p, os.path.join(run, f))
     tj = G.run_file(src, "tokenizer.json")
     if tj is not None:
-        extend_tokenizer(tj, os.path.join(run, "tokenizer.json"), cur, ts.tokens()[cur - v0:])
+        extend_tokenizer(tj, os.path.join(run, "tokenizer.json"), v0, cur - v0, ts.tokens())
         if os.path.exists(os.path.join(out, "tokenizer.json")):
             os.remove(os.path.join(out, "tokenizer.json"))
     o = G.has_opt(src)
@@ -103,7 +131,7 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
 
 def check(src, out, k=3, T=24, seed=1):
     """K random windows of old tokens through the training forward of both: the old tokens' logits, bit for bit."""
-    v0 = G.load_cfg(src).V
+    v0 = G.load_cfg(src).V           # all of the source's tokens (an upgrade: its filesystem tokens too)
     tok = np.random.default_rng(seed).integers(0, v0, (k, T))
     a, b = G.logits(src, tok), G.logits(out, tok)
     assert np.array_equal(a, b[:, :v0]), "the merged model's logits differ from the source's"

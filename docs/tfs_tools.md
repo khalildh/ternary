@@ -127,7 +127,7 @@ composite spec is simply the first tool's forced token in priority order. `test_
 **Token blocks.** `tfs.merge --tools calc,fs` lays the blocks out in the given order. A tool can also be added to a
 step that is already merged and tuned (`--tools calc` on a filesystem step): the old blocks keep their ids, the new one
 comes after, E gets rows only for it, and the tokenizer gets only its tokens. The filesystem's net takes its code width
-from its own layout (`fs_net.tern` V0 + 106), so its block may be anywhere as long as that width is the merged
+from its own layout (`fs_net.tern` V0 + 139), so its block may be anywhere as long as that width is the merged
 vocabulary's (the merge refuses otherwise: put its block last). Tokens after its block are ordinary tokens to the
 filesystem (`tools.FsLayout`; the net gets embedding rows for them). `STEP/tools.json` lists the tools in priority order
 with their ids and options; the nets are in `STEP/tfs/`, `STEP/calc/`. A step with only `tfs/` (merged before this)
@@ -155,6 +155,9 @@ the context:
 toy filesystem model (`build/tfs_toy2/tuned`, docs/tfs.md "A toy run", d128 L4), adds the calculator to it
 (`tfs.merge --tools calc`: V 362 -> 381, the filesystem's ids unchanged, the old tokens' logits bit for bit on 4
 windows) and fine-tunes with `sources=` 75% calculator data, 25% the filesystem's own SFT data (so it keeps its calls).
+(This run was made before the filesystem gained delete, with its 106-token layout; with the current 139 tokens
+the same commands apply, and `tfs.merge` grows a step whose filesystem block is the old one and the last block in
+place, as docs/tfs.md describes. A step whose old filesystem block is followed by another tool's cannot be grown.)
 On 2 contended CPU cores: 500k tokens (16 min, masked val loss 0.34), then 600k more from there (17 min, val 0.100).
 
 Before the fine-tune the merged model answers `what is ...` with a filesystem read (its only tool): call 0% (4

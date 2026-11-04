@@ -129,7 +129,7 @@ fn write(p, im) {
 fn check(im) {
     let errs: list[str] = []
     if len(im.files) > MAX_FILES { push(errs, format("{} files (at most {})", len(im.files), MAX_FILES)) }
-    if im.v0 < 0 || im.v0 + 106 > MAX_ID { push(errs, format("V0 {} out of range", im.v0)) }
+    if im.v0 < 0 || im.v0 + 139 > MAX_ID { push(errs, format("V0 {} out of range", im.v0)) }
     for k in 0..len(im.files) {
         let f = im.files[k]
         let pl = len(f.path)

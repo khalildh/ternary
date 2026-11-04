@@ -12,6 +12,7 @@ import pytest
 
 from tfs import calc as C
 from tfs import circuit as CI
+from tfs import ref
 from tfs import tools as TL
 
 V0 = 70
@@ -163,8 +164,8 @@ def test_decoder(calc):
 def test_arbiter():
     ts = TL.Toolset.plan(V0, ["calc", "fs"])
     assert [t.kind for t in ts.tools] == ["fs", "calc"] and [t.kind for t in ts.blocks()] == ["calc", "fs"]
-    with pytest.raises(ValueError, match="put its block last"):     # 400 + 106 fits 9 bits, 400 + 106 + 19 does not
-        TL.Toolset.plan(400, ["fs", "calc"])
+    with pytest.raises(ValueError, match="put its block last"):     # 360 + 139 fits 9 bits, + 19 does not
+        TL.Toolset.plan(360, ["fs", "calc"])
     nb = ts.nb
     a = np.ones(nb, np.int64)
     b = -np.ones(nb, np.int64)
@@ -220,8 +221,8 @@ def test_merge_exact(merged):
     assert M.check(src, out, k=4) > 0
     m = json.loads((out / "tools.json").read_text())
     los = [(t["kind"], t["lo"]) for t in m["tools"]]
-    assert los in ([("fs", V0 + C.S), ("calc", V0)], [("fs", V0), ("calc", V0 + 106)])
-    assert np.load(out / "E.npy").shape[0] == V0 + C.S + 106
+    assert los in ([("fs", V0 + C.S), ("calc", V0)], [("fs", V0), ("calc", V0 + ref.S)])
+    assert np.load(out / "E.npy").shape[0] == V0 + C.S + ref.S
 
 
 def test_merged_silent_and_forced(merged):
@@ -284,4 +285,4 @@ def test_legacy_step(merged, tmp_path):
     leg = tmp_path / "step"
     shutil.copytree(out / "tfs", leg / "tfs")
     ts = TL.Toolset.load(leg)
-    assert [t.kind for t in ts.tools] == ["fs"] and ts.V == ts.tools[0].lo + 106
+    assert [t.kind for t in ts.tools] == ["fs"] and ts.V == ts.tools[0].lo + ref.S
