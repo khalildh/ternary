@@ -257,6 +257,29 @@ fn etrit_spec() -> str {
     return join(p, " ")
 }
 
+# The lr the trit updates' eta / gamma are relative to (their "peak": eta = egamma 2 / etau at that lr, scaled by lr /
+# peak every step). A run's own lr= at its start; a state continued with its update state (a resume, a branch, from=
+# with from_opt=1) keeps its source's peak (STATE/E.tset.txt's or ttrit.txt's `peak=` line, else the source run's
+# sched.npy peak lr), so that a continuation at the source's last lr runs E's update at the source's last strength
+# (from= at next6's final lr once ran it at 10x: val 3.195 -> 3.29 in 0.5M tokens). peak= replaces it.
+fn trit_peak(dir, kept_file, lr) -> int {
+    if opt("peak", "") != "" { return parse_int(opt("peak", "")) }
+    if dir == "" { return lr }
+    if file_exists(kept_file) {
+        for ln in split(read_file(kept_file), "\n") {
+            if starts_with(ln, "peak=") { return parse_int(substr(ln, 5, len(ln))) }
+        }
+    }
+    let sf = run_file(dir, "sched.npy")
+    if sf != "" {
+        let pk = load_tensor(sf, "int64", 1)[2]
+        if pk != lr { print(format("note: the trit update continues relative to {}'s peak lr {} (sched.npy), not lr={} (peak= replaces it)", dir, pk, lr)) }
+        return pk
+    }
+    return lr
+}
+let TPEAK = [0, 0]                                    # (E's and the matrices' peaks, for their checkpoints)
+
 # turn trit E on for P (lr: the peak lr, Q32): E ternarized if it is not ternary; the update's state from dir's
 # E.tacc.npy ... when dir != "" has them (a resume), else fresh; its settings by etrit_settings
 fn setup_etrit(c: HM.Cfg, P: HM.Params, seed, lr, dir) {
@@ -303,7 +326,10 @@ fn setup_etrit(c: HM.Cfg, P: HM.Params, seed, lr, dir) {
         ss[U.S_C] = v[5]
         print(format("etrit: the trit update's state of {} (step {})", dir, v[0]))
     }
-    HM.set_etrit(P, st, eta, gamma, escale, lr)
+    let ep = lr
+    if resumed { ep = trit_peak(dir, p + ".tset.txt", lr) } else if opt("peak", "") != "" { ep = parse_int(opt("peak", "")) }
+    TPEAK[0] = ep
+    HM.set_etrit(P, st, eta, gamma, escale, ep)
     HM.set_etrit_cpu(opt("etrit_gpu", "1") == "0")
     let nz = tsum(tsum(cast(ne(P.mats[0].W, 0), "int64")))
     print(format("etrit: E ternary ({} of {} nonzero), trit update {}: eta {} gamma {} (Q16) frac {}, row scales {}",
@@ -372,13 +398,17 @@ fn setup_ttrit(c: HM.Cfg, P: HM.Params, seed, lr, dir, run) {
         }
         push(sts, st)
     }
-    HM.set_ttrit(P, sts, eta, gamma, tsc, lr)
+    let tp = lr
+    if dir != "" & file_exists(dir + "/" + mat_name(c, 1) + ".tacc.npy") { tp = trit_peak(dir, run_file(dir, "ttrit.txt"), lr) } else if opt("peak", "") != "" { tp = parse_int(opt("peak", "")) }
+    TPEAK[1] = tp
+    HM.set_ttrit(P, sts, eta, gamma, tsc, tp)
     for i in 1..HM.n_mats(c) {                        # (the rows' powers of two as kept: an all-zero row's too)
         let p = dir + "/" + mat_name(c, i)
         if dir != "" & file_exists(p + ".tk.npy") { HM.TK[i] = load_tensor(p + ".tk.npy", "int64", 1) }
     }
     let lines = ""
     for i in 0..len(TT_KEYS) { lines = lines + TT_KEYS[i] + "=" + sv[i] + "\n" }
+    lines = lines + format("peak={}\n", TPEAK[1])
     if run != "" { write_file(run + "/ttrit.txt", lines) }
     print(format("ttrit: every matrix but E ternary ({} ternarized here), trit update tgamma={} ttau={} tfrac={} tlr={}: eta {} gamma {} (Q16)",
                  nt, sv[0], sv[1], sv[2], sv[3], eta, gamma))
@@ -416,6 +446,7 @@ fn save_etrit(dir) {
     save_tensor(p + ".tr2lo.npy", cast(st.r2[0] - hi * 4611686018427387904, "int64"))
     let lines = ""
     for i in 0..len(ESET) { lines = lines + ETRIT_KEYS[i] + "=" + ESET[i] + "\n" }
+    lines = lines + format("peak={}\n", TPEAK[0])
     write_file(p + ".tset.txt", lines)
 }
 
