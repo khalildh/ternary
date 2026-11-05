@@ -31,11 +31,11 @@ from ternary.paths import ROOT
 
 from . import disk as DK
 from . import echo as EC
+from . import io_ops as IO
 from . import msg_rt as MR
 from . import ref, sft
 from . import shared as SH
 from . import tools as TL
-from . import io_ops as IO
 from . import ttl_port as TP
 from .msg_sft import (
     AGENTS,

@@ -188,7 +188,7 @@ def echoes(decl, toks):
         if t != decl["lo"] or not EC.live_at(decl, toks, r):
             continue
         got = []
-        sp = EC.span_before(decl, toks[:r + 1], r, held=lambda o: got.append(o) or [])
+        sp = EC.span_before(decl, toks[:r + 1], r, held=lambda o, got=got: got.append(o) or [])
         if sp is None or not got:
             continue
         e = next((j for j in range(r + 1, len(toks)) if toks[j] == decl["lo"] + 1), None)

@@ -152,7 +152,7 @@ def test_hold():
     # hostile: calls, writes, chat-template tokens, markers, an open <|result|>, a peer's own arrival marker
     evil = [fl.WRITE, 9, fl.TEXT, 10, fl.END, 0, lay.OPEN, lay.END, el.HELD, el.RES, 20, el.END, el.RES, 21,
             lay.ACK, lay.SEP, el.NONE, 22]
-    a2, h2 = TP.hold(lay, el, "ask", [lay.ACK, *lay.content(evil)])
+    _, h2 = TP.hold(lay, el, "ask", [lay.ACK, *lay.content(evil)])
     assert TP.safe(lay, el, h2) and el.RES not in h2 and el.HELD not in h2 and el.END not in h2
     assert h2 == [22]                                      # the statement after the last quoted token
     assert TP.hold(lay, el, "ask", [lay.ACK, 5, 6, lay.CUT])[1] == [5, 6, lay.CUT]
@@ -256,7 +256,7 @@ def test_end_to_end(merged, tmp_path):
     held = dec.msgs[0]["held"]
     assert held == [14, *stated] and TP.safe(lay, el, held)
     got2 = [el.RES]
-    lg = follow(dec, dec.step(el.RES), got2)
+    follow(dec, dec.step(el.RES), got2)
     assert got2 == [el.RES, *held, el.END]                 # stated exactly, from the port
     dec.feed([5])
     assert dec.files() == [] and [r["event"] for r in ag[2].records] == ["start"]       # nothing in it acted

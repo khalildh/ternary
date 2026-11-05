@@ -22,11 +22,11 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from tfs import io_ops as IO  # noqa: E402
-from tfs import msg_eval as ME  # noqa: E402
-from tfs import msg_rt as MR  # noqa: E402
-from tfs import tools as TL  # noqa: E402
-from tfs import ttl_port as TP  # noqa: E402
+from tfs import io_ops as IO
+from tfs import msg_eval as ME
+from tfs import msg_rt as MR
+from tfs import tools as TL
+from tfs import ttl_port as TP
 
 KINDS = ("1hop", "2hop", "3hop", "get", "list", "fail")
 

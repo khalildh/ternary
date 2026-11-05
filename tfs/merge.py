@@ -136,13 +136,12 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
     elif "msg" in tools and not msg_have:        # a new messaging block has the current layout
         configs["msg"] = {"layout": MS.LAYOUT, **configs.get("msg", {})}
     echo_have = [e for e in have if e["kind"] == "echo"]
-    if "echo" in tools and configs.get("echo", {}).get("port"):
+    if "echo" in tools and configs.get("echo", {}).get("port") and echo_have and not echo_have[0].get("port"):
         # the echo's port-mode token <|result_held|> (docs/ttl_port.md): an echo block merged without it grows in place
-        if echo_have and not echo_have[0].get("port"):
-            blk = echo_have[0]
-            if blk["lo"] + blk["S"] != cur:
-                raise ValueError(f"{src}: an echo block without <|result_held|> that is not the last block")
-            blk["S"], blk["port"] = 4, True
+        blk = echo_have[0]
+        if blk["lo"] + blk["S"] != cur:
+            raise ValueError(f"{src}: an echo block without <|result_held|> that is not the last block")
+        blk["S"], blk["port"] = 4, True
     if "json" in tools and "specials" not in configs.get("json", {}):
         configs["json"] = {**configs.get("json", {}), "specials": base_specials(src, v0)}
     if "msg" in tools and "specials" not in configs.get("msg", {}):   # quoted in a page (docs/tfs_msg.md)
