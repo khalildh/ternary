@@ -182,7 +182,8 @@ def test_sessions(ts):
     and every token the echo forces is in the span it copies or its own end / none."""
     el, ec = ts.get("echo").lay, ts.get("echo")
     n = {"echo": 0, "copy": 0, "none": 0}
-    for seed in range(10):
+    # 20 sessions: one copies 0-19 tokens (most <|result|>s follow an ack, an error or no result: none); 10 copied 34
+    for seed in range(20):
         toks = random_session(ts, np.random.default_rng(seed))
         want, got, e = run(ts, toks)
         assert want == got, f"seed {seed}"
