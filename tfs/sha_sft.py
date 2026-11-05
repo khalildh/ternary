@@ -21,7 +21,7 @@ guess). Replies are shown with tfs/sha_tool.py `render` (the message as "ascii",
 Python because it encodes with the run's Hugging Face tokenizer, checks against hashlib and runs the numpy decoders
 (as tfs/sort_sft.py).
 
-    uv run python -m tfs.sha_sft data --tokenizer RUN/tokenizer.json --out DIR --sessions 2500 [--add-words]
+    uv run python -m tfs.sha_sft data --tokenizer RUN/tokenizer.json --out DIR --sessions 2500 [--add-words] [--call-only P]
     uv run python -m tfs.sha_sft score RUN/step_N --n 40 [--no-tools]
 """
 
@@ -117,7 +117,18 @@ def vocab_words(tok, v0):
     return out
 
 
-def build(tokenizer_path, out, sessions, valid, seed=0, maxlen=MAXLEN):
+def call_session(rng, lay, enc, tm, elay, words, maxlen=MAXLEN, keep=12):
+    """A short session for the call alone: one SHA-256 question and the reply cut `keep` forced tokens after the go
+    (the session ends there; every kept token is the spec's, mask 0). The full turn is ~900 positions of which ~20 are
+    trained (the call, the restatement), so a 256-token window is mostly rows; these put the copy of the message into
+    the call in most windows."""
+    u, r, m = turn(lay, enc, tm, message(rng, words, maxlen), elay)
+    k = r.index(lay.GO) + 1 + keep
+    return [0, *u, *r[:k]], [0] * (1 + len(u)) + m[:k]
+
+
+def build(tokenizer_path, out, sessions, valid, seed=0, maxlen=MAXLEN, call_only=0.0):
+    """call_only: the share of sessions written as call_session (the rest: whole sessions)."""
     tok, enc = SS._tok(tokenizer_path)
     for w in WORDS:
         assert tok.token_to_id(w) is not None, f"the tokenizer has no {w!r} (--add-words)"
@@ -132,14 +143,16 @@ def build(tokenizer_path, out, sessions, valid, seed=0, maxlen=MAXLEN):
     for split, n in (("train", sessions), ("valid", valid)):
         ids, mask = [], []
         for _ in range(n):
-            a, m = session(rng, lay, enc, tm, elay, words, maxlen)
+            a, m = call_session(rng, lay, enc, tm, elay, words, maxlen) if rng.random() < call_only else \
+                session(rng, lay, enc, tm, elay, words, maxlen)
             ids += a
             mask += m
         np.asarray(ids, np.uint16).tofile(out / f"{split}.bin")
         np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
         stats[split] = {"sessions": n, "tokens": len(ids), "trained": int(np.sum(mask))}
     shutil.copyfile(tokenizer_path, out / "tokenizer.json")
-    (out / "meta.json").write_text(json.dumps({"kind": "sha-sft", "lo": lay.lo, "maxlen": maxlen, **stats}, indent=1))
+    (out / "meta.json").write_text(json.dumps({"kind": "sha-sft", "lo": lay.lo, "maxlen": maxlen, "call_only": call_only,
+                                              **stats}, indent=1))
     return stats
 
 
@@ -257,6 +270,8 @@ def main():
     a1.add_argument("--sessions", type=int, default=2500)
     a1.add_argument("--valid", type=int, default=60)
     a1.add_argument("--maxlen", type=int, default=MAXLEN, help="message bytes at most")
+    a1.add_argument("--seed", type=int, default=0)
+    a1.add_argument("--call-only", type=float, default=0.0, help="share of sessions that are one call, cut after the go")
     a1.add_argument("--add-words", action="store_true", help="rename unused ids of the tokenizer to the prompt words")
     a2 = sub.add_parser("score")
     a2.add_argument("step")
@@ -269,7 +284,7 @@ def main():
     if a.cmd == "data":
         if a.add_words:
             print("added", SS.add_words(a.tokenizer, WORDS))
-        print(json.dumps(build(a.tokenizer, a.out, a.sessions, a.valid, maxlen=a.maxlen)))
+        print(json.dumps(build(a.tokenizer, a.out, a.sessions, a.valid, a.seed, a.maxlen, a.call_only)))
     else:
         r = evaluate(a.step, a.n, not a.no_tools, maxlen=a.maxlen, budget=a.budget, log=print)
         print(json.dumps(r, indent=1))
