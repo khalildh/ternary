@@ -419,6 +419,9 @@ class Toolset:
         self.M = np.zeros(self.V, I64)
         for t in self.tools:
             self.M[list(t.reserved())] = -1
+        for t in self.tools:             # a tool built from the others (the echo: their spans; find: fetch v3's layout)
+            if hasattr(t, "bind"):
+                t.bind(self)
         # masking tools: their classes and the lift of their reserved tokens out of M (docs/tfs_json.md)
         self.Mk, self.U = {}, {}
         for t in self.tools:
@@ -426,9 +429,6 @@ class Toolset:
                 self.Mk[t.kind] = t.classes()
                 self.U[t.kind] = np.zeros(self.V, I64)
                 self.U[t.kind][list(t.reserved())] = 1
-        for t in self.tools:             # a tool built from the others (the echo: their spans)
-            if hasattr(t, "bind"):
-                t.bind(self)
 
     @staticmethod
     def plan(v0, kinds, configs=None, have=None):
