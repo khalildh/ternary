@@ -20,6 +20,7 @@ as before. **Runtime DNS stays the default.**
 | the fuzz (net vs spec; the spec vs the reference and dnspython), hand-made cases, a stub DNS server, the live check | `tfs/dns_fuzz.py` |
 | the toy fetch model with vs without DNS in the net, the private-address refusal, a cross-host redirect, TCP | `tfs/dns_eval.py` |
 | against a real resolver: UDP, TCP, a cross-host redirect (`--dns`) | `scripts/research_tfs_io/measure_live.py` |
+| against the real resolver: UDP, TCP, AAAA, replay, private answers, the run of "Real network" | `scripts/research_tfs_io/measure_live3.py --dns` |
 | the merge (`--tools dns`), the kind, the chat hand-over | `tfs/merge.py` `dns_config`, `tfs/tools.py`, `tfs/fetch_rt.py` `for_chat` |
 | tests | `tests/test_tfs_dns.py` |
 
@@ -344,11 +345,8 @@ requests to cdn.test), so **the cross-host redirect was not exercised through th
 (redirect chains, net = spec), the live stub run and `tests/test_tfs_dns.py::test_redirect_to_another_host` (not run
 here). The model's replies are the toy's (fetch v3's documented link-picking miss), not the DNS net's.
 
-**Real DNS** (`measure_live.py --dns`: every host of a seven-site allowlist resolved by the net against the system
-resolver over UDP and again with the UDP answer replaced by a truncated one, so the retry reaches the real resolver
-over TCP; each outcome against the reference, dnspython and getaddrinfo; with `--dns-step`, a real cross-host
-redirect, httpbin.org → example.com, through the merged decoder): **not run here**, the script refuses with a proxy
-configured (this container has one) and the sandbox answers DNS with NXDOMAIN (below). To be run on the Mac.
+**Real DNS** (`measure_live.py --dns`): not run in this container (a proxy, and a sandbox that answers DNS with
+NXDOMAIN). Run since on the Mac with `measure_live3.py --dns`: "Real network" below.
 
 ### PR #257's net
 
@@ -426,6 +424,66 @@ weather sessions, the net forces `... <|d_ra|> <|d_a|> <|d_a|> <|d_a|> <|d_av|> 
 forced token the spec's (280), **0 requests reached the site**. The same in `tests/test_tfs_dns.py` with a public and
 a private address in one answer (the mix refused).
 
+## Real network
+
+`scripts/research_tfs_io/measure_live3.py --dns` (the user's Mac, 2026-11-05, beside the fetch v3 run of
+[tfs_fetch3.md](tfs_fetch3.md) "Real network"): the DNS net for the same 8 origins with fetch v2's URL characters
+(V = 929, S = 337: 17,069 wires, 14,684 ReGLU operations, 94 heads, 133 levels), its decoder on a call for each of the 7
+hosts. **The resolver**: the system's, the first nameserver of /etc/resolv.conf, **209.18.47.62:53**, the ISP's
+recursive resolver (a public address: every query to it is an outbound request, counted). For each host:
+
+- **udp**: the net's A query over UDP, the real answer parsed;
+- **tcp**: the UDP answer replaced by a truncated one (TC, no records; synthesized, no packet), so the net's retry
+  `<|d_t4|>` goes to the same resolver **over TCP**, live;
+- **aaaa** (example.com, github.com): the A answer replaced by NODATA (synthesized), so the net's AAAA query goes out
+  live over UDP.
+
+Every exchange went through `IO(DnsUdp, DnsTcp)` and its log, and was replayed. Each answer was also read by
+`ref_resolve` (tfs/dns.py's reference, real decompression) and dissected independently (records, CNAMEs, TTLs, flags),
+and the host resolved by `socket.getaddrinfo` (dnspython is not installed on the Mac: not compared).
+
+| host | answer (udp) | net chose (udp / tcp) | getaddrinfo | positions udp / tcp |
+|---|---|---|---|---|
+| example.com | 61 B: 2 A (TTL 76) | 104.20.23.154 / 172.66.147.243 | 104.20.23.154, 172.66.147.243 | 144 / 187 |
+| www.iana.org | 107 B: **CNAME** www.iana.org.cdn.cloudflare.net (TTL 2,452), 2 A of the target | 104.18.25.232 / 104.18.24.232 | 104.18.24.232, 104.18.25.232 | 193 / 237 |
+| en.wikipedia.org | 79 B: **CNAME** dyna.wikimedia.org (TTL 45,625), 1 A (TTL 17) | 208.80.154.224 / same | 208.80.154.224 | 177 / 225 |
+| news.ycombinator.com | 54 B: 1 A (TTL 1) | 209.216.230.207 / same | 209.216.230.207 | 164 / 216 |
+| www.gnu.org | 45 B: 1 A (TTL 297) | 209.51.188.116 / same | 209.51.188.116 | 128 / 171 |
+| github.com | 44 B: 1 A (TTL 60) | 140.82.112.4 / 140.82.114.4 | 140.82.113.3 | 124 / 166 |
+| httpbin.org | 77 B: 3 A (TTL 39) | 54.172.45.38 / same | 3.221.253.123, 44.209.237.184, 54.172.45.38 | 160 / 203 |
+
+AAAA, live: example.com 85 B, 2 AAAA (TTL 10): the net chose 2606:4700:10::ac42:93f3 (`<|d_ip6|>`); github.com has
+none: NODATA with an SOA in the authority section (112 B), the net `<|d_none|>` `<|fetch_fail|>`.
+
+- **The net equals the spec** at every position of all 16 resolutions (2,876 positions), and its outcome equals
+  `ref_resolve`'s on every one of the 16 real answers: the first address of the query's name after its CNAMEs (the
+  resolver rotates the order between queries: hence udp and tcp chose different addresses of example.com, iana.org and
+  github.com).
+- **Against the system resolver**: the chosen address was among getaddrinfo's on every host but github.com, whose
+  three lookups (net udp, net tcp, getaddrinfo) gave three different addresses of GitHub's 140.82.112.0/20, one at a
+  time, TTL 60: GeoDNS / round robin, not an error.
+- **CNAME chains** (iana.org through Cloudflare, Wikipedia through dyna.wikimedia.org) were followed by labels, as
+  servers compress them (on iana.org the target is written in full in the CNAME's RDATA and the A records' owners are pointers to it). **Multiple A records**:
+  the first chosen, every one checked public. **Truncation**: no real answer had TC set (all ≤ 112 bytes, no EDNS);
+  the TCP path ran on the synthesized TC, and the resolver answered all 7 TCP queries (statuses `ok`, the same
+  message length as over UDP). No TTL is read by the net (it resolves per call; nothing is cached).
+- **Replay**: 16 / 16 identical token for token from their IO logs, 0 packets, 0 lookups; `IO.verify` passed on every
+  log.
+- **Private addresses, refused in the weights**: each host's real UDP answer, edited (no packet), with its last A
+  record set to 10.0.0.5, its first to 127.0.0.1, or its last to 169.254.169.254: 21 / 21 `<|d_priv|>
+  <|fetch_fail|>`, the net equal to the spec, 0 packets (on example.com, www.iana.org and httpbin.org a public
+  address of the same answer beside the private one: the mix refused).
+- **A name off the allowlist gets no query**: the call `https://notallowed.invalid/x` leaves the DNS net silent (0
+  forced tokens, no query block), and a query for it built by hand is refused by `DnsUdp` before any socket
+  (`refused: not on the allowlist: notallowed.invalid`), 0 packets. Under `io_ops.training()` both `DnsUdp` and
+  `DnsTcp` raise `IOGuardError`, 0 packets.
+- **ms per step**: 7.0 .. 8.4 (the DNS net alone; ~150-position resolutions).
+
+23 outbound requests: 16 to the resolver (7 UDP A, 7 TCP A, 2 UDP AAAA) and 7 `getaddrinfo` lookups. Not run: the
+cross-host redirect through a merged decoder (`measure_live.py --dns --dns-step`: no merged fetch v3 + dns step is in
+build/ on this machine), so no fetch connected to an address chosen by the net on the real internet here; IPv6
+connections.
+
 ## Limits
 
 - Names compared by labels (above): sound, complete for names in full and for the usual compressions, fail-closed for
@@ -444,6 +502,6 @@ a private address in one answer (the mix refused).
   call); a CNAME chain or AAAA fallback roughly doubles it.
 - Not verified here: `tests/test_tfs_dns.py` (the new tests among them: names by labels, the TCP retry, the redirect,
   `DnsTcp`) was not run through pytest (testing is deferred to the user's Mac); the net was built by the interpreter
-  only (not compiled with ternc); no real DNS answer with an address and no real TCP exchange (the container's
-  resolver answers NXDOMAIN to everything and `measure_live.py --dns` refuses under its proxy); no TLS to a real site
-  through `DnsPipe`; IPv6 connections (the chosen v6 addresses were only forced, never connected to).
+  only (not compiled with ternc); no TLS to a real site through `DnsPipe` (the real answers, UDP and TCP, were
+  parsed and replayed: "Real network"; the cross-host redirect through a merged decoder was not run); IPv6 connections
+  (the chosen v6 addresses were only forced, never connected to).
