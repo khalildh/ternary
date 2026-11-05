@@ -88,10 +88,11 @@ latest value byte the value's end, the latest bad value byte (not a URL characte
 ### Links
 
 At an href value's closing quote the net decides whether the value is a link: 1 .. 63 URL characters before any `#`,
-no framing (chunk boundary, page break) inside, not `//host`, its resolution at most 64 characters, and fewer than 32
-links on the page so far. Then the quote's token is `<|ln_k|>`, k = the page's latest link number + 1 (state in token
-identity again: no counting). The URL is resolved against **the page's URL**, the URL source of its request (the
-call's URL, or the redirect's Location), carried to the body from its `<|h_send|>` by a `latest` head:
+no chunk framing inside (a page break may split it: the value is measured in tape bytes), not `//host`, its resolution
+at most 64 characters, and fewer than 32 links on the page so far. Then the quote's token is `<|ln_k|>`, k = the
+page's latest link number + 1 (state in token identity again: no counting). The URL is resolved against **the page's
+URL**, the URL source of its request (the call's URL, or the redirect's Location), carried to the body from its
+`<|h_send|>` by a `latest` head:
 
 | href | URL |
 |---|---|
@@ -119,9 +120,11 @@ The current page is the latest response (the latest `<|h_hend|>`). An index head
 (query: the one-hot of the model's `<|ln_k|>`; keys: link tokens at body positions, so the model's own `<|ln_k|>`
 never match); it must be after that `<|h_hend|>`, else `<|fetch_err|>` (no such link here, a stale link of an earlier
 page, a non-link token after `<|follow|>`). The found link carries its resolution: the prefix length from the page's
-URL, an inserted `/`, the total length, the value's position and the URL source's position. Every forced character is
-then one abs head read at a computed position (the page URL's character, or the value's). The forced `<|fetch_end|>`
-goes through v2's verdict: a link off the allowlist is `<|fetch_deny|>`, an allowed one is requested.
+URL, an inserted `/`, the total length, the value's first byte on the tape and the URL source's position. Every forced
+character is then one abs head read: the page URL's character in the context, or the value's byte on the tape (VB +
+its index: a page break inside the value does not matter; the follow needs the page's tape to be the current one, no
+`<|h_send|>` after its head, else `<|fetch_err|>`). The forced `<|fetch_end|>` goes through v2's verdict: a link off
+the allowlist is `<|fetch_deny|>`, an allowed one is requested.
 
 ### Back, and paging
 
