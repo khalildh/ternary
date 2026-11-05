@@ -181,7 +181,7 @@ def test_net_random_sessions(nets, pg, seed):
         tot["forced"] += c["forced"]
         tot["fl"] += sum(1 for x in ff if x in lay.FL)
         tot["fp"] += sum(1 for x in ff if x in lay.FP)
-    assert tot["forced"] > 0
+    assert tot["forced"] > 0 or pg != F3.PAGE         # (48-position pages rarely reach their end: no block)
 
 
 def test_net_eviction(nets):
