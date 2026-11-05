@@ -4,8 +4,9 @@
 address public" (tfs/fetch_rt.py `public_address`), then the connection. The `dns` tool moves DNS into a compiled net:
 at an allowed call the net builds the DNS query from the URL it checked, parses the answer the runtime pages back,
 **chooses the address and checks that it is public in its weights**, and the runtime connects fetch's request to
-exactly that address. What stays outside is the UDP exchange: one datagram out to one configured resolver, one back,
-a logged capability that refuses under the training guard.
+exactly that address. What stays outside is the exchange: one datagram out to one configured resolver, one back
+(and, for a truncated answer, the same query again over TCP to the same resolver), logged capabilities that refuse
+under the training guard. With fetch v2 merged, a redirect to another allowed host is resolved in the net too.
 
 It is an option. A model gets the tool only with `tfs.merge --tools dns`, and it resolves in the net only when a
 resolver is configured; otherwise its net is rebuilt with no origins (it never fires) and the fetch runtime resolves
@@ -15,9 +16,10 @@ as before. **Runtime DNS stays the default.**
 |---|---|
 | the net: verdict, query, answer parse, names, address choice and check, the copy of the call; silence theorems | `examples/wire/dns_net.tern` |
 | the spec (the net's meaning, position by position), an independent reference resolver, the query encoder, the address tables, the layout, the embedding and tape, the tool's entry | `tfs/dns.py` |
-| the runtime: `DnsUdp` (the capability), `DnsPipe` (fetch v2's pipe to the chosen address), `Pager`, `enable`, `for_chat` | `tfs/dns_rt.py` |
+| the runtime: `DnsUdp` / `DnsTcp` (the capabilities), `DnsPipe` (fetch v2's pipe to the chosen address), `Pager`, `enable`, `for_chat` | `tfs/dns_rt.py` |
 | the fuzz (net vs spec; the spec vs the reference and dnspython), hand-made cases, a stub DNS server, the live check | `tfs/dns_fuzz.py` |
-| the toy fetch model with vs without DNS in the net, and the private-address refusal | `tfs/dns_eval.py` |
+| the toy fetch model with vs without DNS in the net, the private-address refusal, a cross-host redirect, TCP | `tfs/dns_eval.py` |
+| against a real resolver: UDP, TCP, a cross-host redirect (`--dns`) | `scripts/research_tfs_io/measure_live.py` |
 | the merge (`--tools dns`), the kind, the chat hand-over | `tfs/merge.py` `dns_config`, `tfs/tools.py`, `tfs/fetch_rt.py` `for_chat` |
 | tests | `tests/test_tfs_dns.py` |
 
@@ -26,7 +28,8 @@ uv run python -m tfs.merge RUN3/step_N RUN4/step_N --tools dns --check 3      # 
 uv run python -m tfs.dns_fuzz NET_DIR --cases                                 # the hand-made answers
 uv run python -m tfs.dns_fuzz NET_DIR --sessions 60 --calls 4 --seed 2        # random and adversarial answers
 uv run python -m tfs.dns_fuzz NET_DIR --live --sessions 10                    # decoder + DnsUdp + a stub on 127.0.0.1
-uv run python -m tfs.dns_eval RUN4/step_N --mode dns|runtime|private --n 12   # the toy model
+uv run python -m tfs.dns_eval RUN4/step_N --mode dns|runtime|private|redirect|tcp --n 12   # the toy model
+uv run python scripts/research_tfs_io/measure_live.py --dns --out build/tfs_dns_live [--dns-step RUN4/step_N]
 TFS_DNS_RESOLVER=127.0.0.53 uv run python -m chat --model RUN4/step_N --backend ref --fetch-allow https://example.org
 uv pip install dnspython                                                       # optional: the second oracle
 ```
@@ -48,21 +51,22 @@ uv pip install dnspython                                                       #
 A failure ends with a reason and v1's `<|fetch_fail|>` (fetch v2 / v3 are silent after it, the model reads it as a
 failed fetch): `<|d_nx|>` NXDOMAIN; `<|d_priv|>` a non-public address; `<|d_bad|>` a malformed, mismatched or
 truncated answer, a bad pointer, too many records or CNAMEs; `<|d_none|>` no address (NODATA for A and AAAA,
-SERVFAIL / REFUSED, no answer from the resolver); `<|d_tc|>` the TC bit (TCP fallback, below). With no address for A
+SERVFAIL / REFUSED, no answer from the resolver); `<|d_tc|>` the TC bit: over UDP the net then asks again over TCP
+(`<|d_t4|>` / `<|d_t6|>`, below), over TCP it fails. With no address for A
 (NODATA, or only other names' records) the net asks for AAAA: `<|d_q6|> ... <|d_send|>`, parsed the same way, then
 `<|d_ip6|>` and 16 bytes.
 
 ## Tokens: a full byte block
 
-**256 byte tokens `<|x_00|>` .. `<|x_ff|>`**, one per value, then 11 markers (`q4 q6 send ip4 ip6 go nx priv bad
-none tc`) and 50 state tokens: S = 317, all reserved (only forced). The alternative was to reuse fetch v2's 98 TEXT
+**256 byte tokens `<|x_00|>` .. `<|x_ff|>`**, one per value, then 13 markers (`q4 q6 send ip4 ip6 go nx priv bad
+none tc t4 t6`) and 68 state tokens (32 record numbers among them): S = 337, all reserved (only forced). The alternative was to reuse fetch v2's 98 TEXT
 tokens for the printable bytes and add 158 for the rest; it saves 98 ids but every TEXT token carries meaning in the
 v2 / v3 nets (`last_text`, words, the HTML machine), so the DNS bytes would have had to be proved inert in each of
 them, and the byte's value would not be a single feature (two tables). A separate block keeps the DNS bytes invisible
 to every other net (they have no features there: only their code bits) and the byte value one feature (`XB`).
 
-**Code width.** On the fetch v3 toy (V = 592, 10 bits) the block takes V to 909: still 10 bits, no net changes width.
-On a v2 step (V = 511, 9 bits) it takes V to 828: every tool's code widens to 10 bits and the merge exports every net
+**Code width.** On the fetch v3 toy (V = 592, 10 bits) the block takes V to 929: still 10 bits, no net changes width.
+On a v2 step (V = 511, 9 bits) it takes V to 848: every tool's code widens to 10 bits and the merge exports every net
 again at the new width (fetch v3's mechanism; the filesystem's net takes the merged width). Either way
 `tfs.merge --check` compares the old tokens' logits bit for bit (measured below).
 
@@ -112,11 +116,12 @@ to the one resolver; the net also checks the ID and the question.
 
 ## The answer, as the net parses it
 
-The runtime pages the datagram's bytes r[0 .. n − 1] and a terminator (EOF; CUT past 1024 bytes; CFAIL: no answer)
+The runtime pages the datagram's bytes r[0 .. n − 1] and a terminator (EOF; CUT past 1024 bytes over UDP, 4096 over
+TCP; CFAIL: no answer)
 into the copy head. Position d + 1 + i's token is byte i's state (tfs/dns.py `Spec`, which the net matches exactly):
 
 - **Header** (`<|d_hdr|>` x11, decided at byte 11): ID = the query's, QR 1 and opcode 0 (byte 2 in 128..135), else
-  bad; TC → `<|d_tc|>`; RCODE 3 → `<|d_nx|>`, another non-zero → `<|d_none|>`; QDCOUNT 1, ANCOUNT ≤ 16, else bad;
+  bad; TC → `<|d_tc|>`; RCODE 3 → `<|d_nx|>`, another non-zero → `<|d_none|>`; QDCOUNT 1, ANCOUNT ≤ 32, else bad;
   then `<|d_hend|>` (whose position carries ANCOUNT for later heads).
 - **Question**: every byte equal to the query's at the same offset (one abs head on the sent byte tokens), else bad;
   its name as `<|d_ql|>` / `<|d_qc|>` / `<|d_qz|>` (no pointers), QTYPE / QCLASS `<|d_qt|>` x4.
@@ -127,9 +132,12 @@ into the copy head. Position d + 1 + i's token is byte i's state (tfs/dns.py `Sp
 - **Fixed fields**: TYPE's first byte is `<|d_rrK|>` (K = the record's number: the latest one's + 1, state in token
   identity as fetch v3's link numbers), then `<|d_f|>` x8, and RDLENGTH's second byte decides: `<|d_ra|>` (an A record
   of the query's name, class IN, for an A query: RDLENGTH must be 4, else bad), `<|d_r6|>` (AAAA, 16), `<|d_rcK|>` (a
-  CNAME of the query's name: the K-th followed, K ≤ 4, RDLENGTH ≥ 1), or `<|d_rx|>` (anything else: skipped).
+  CNAME of the query's name: the K-th followed, K ≤ 4, RDLENGTH ≥ 1), `<|d_ru|>` (an address record of the query's
+  type and class IN whose owner is **not** the chain's name: its address is checked too) or `<|d_rx|>` (anything
+  else: skipped).
 - **RDATA**: an address's bytes `<|d_a|>` .. and its last byte `<|d_ap|>` (public, the answer's first), `<|d_aq|>`
-  (public, not the first) or `<|d_av|>` (not public: the check on the window's 4 or 16 bytes); a CNAME target as a name
+  (public, not the first), `<|d_au|>` (public, another name's: never chosen) or `<|d_av|>` (not public, whoever's: the
+  check on the window's 4 or 16 bytes); a CNAME target as a name
   (`<|d_cl0|>` / `<|d_cp0|>` .. `<|d_cz|>` / `<|d_cq|>`) that must end exactly at the RDATA's last byte; skipped bytes
   `<|d_x|>`.
 - After the ANCOUNT-th record (or the question, for ANCOUNT 0): **the decision**. A `<|d_av|>` in this answer →
@@ -142,25 +150,31 @@ The authority and additional sections are never read (the parse stops after the 
 ### Names and compression pointers
 
 Which records are "of the query's name": the chain starts at the question's name (offset 12); a matching CNAME moves
-it to its target. Names are compared by **canonical offset**:
+it to its target. Names are compared **by their labels, case-insensitively** (ASCII letters folded), however each is
+written:
 
-- a name that starts with a label (or is the root) is its own offset;
-- a name that is a pure pointer is the canonical offset of its target, followed at most 4 times; each pointer must
-  point **strictly backward** (so no loop can form) and land on a position whose token is a label length (a label
-  start the net parsed: in the question, an owner, a CNAME target); anything else (forward, out of range, into the
-  header, into a label, into skipped RDATA, a chain of more than 4) is a malformed answer: bad.
+- a name is read as **runs** of bytes in place: from its start to its zero byte or its first pointer, then, after a
+  pointer, the run at its target, and so on. Its **map** is the list of runs, (offset, length) segments. At most 4
+  pointers are followed per name; each must point **strictly backward** (no loop can form) and land on a label length
+  or a pointer the net parsed as part of a name (in the question, an owner, a CNAME target); a run's end is found by
+  its start (the latest name start at or before the target). Anything else (forward, out of range, into the header,
+  into a label's characters, into skipped RDATA, a fifth pointer) is a malformed answer: bad.
+- an owner matches the chain's name iff its first run's bytes equal the chain name's bytes at the same indices (folded,
+  one abs head per index through the chain name's map), and then either the run ends in the zero byte (the whole
+  name compared in place) or its first pointer's target is the offset of the chain name's byte at the same index.
+- the chain's name is the latest CNAME target's map (carried by its end token `<|d_cz|>` / `<|d_cq|>`), or the
+  question's.
 
-At RDLENGTH, the owner's canonical offset is computed by four chained abs heads (hop h reads the token at d + 1 + T_h:
-is it a label start, a pointer, and the pointer's value, a wire computed at that position from the window); the
-chain's current name is the canonical offset carried by the latest CNAME target's end token (`<|d_cz|>` /
-`<|d_cq|>`), or 12.
+This is **sound** (a match is the same name, never a different one) and **complete** for names written in full, for
+names compressed to their first occurrence (as servers do), and for names compressed against the chain name's own
+bytes. It is fail-closed for the rest: an owner that writes some labels in full and then points into *another* copy
+of the name (e.g. `e` + a pointer to the question's `cdn.test`, while the chain's name is the CNAME target written as
+`e` `cdn` + a pointer to `test`) compares unequal. Such a record is then "another name's" (`<|d_ru|>`): its address is
+still checked public, but not chosen (below, "Oracles": once, the net chose a later record of the same name).
 
-This is **sound**: equal canonical offsets are the same bytes, the same name. It is **complete for compressed
-answers**: a compressor that writes every repeated name as a pointer to its first occurrence (as DNS servers do)
-gives equal names equal canonical offsets. It is **fail-closed** otherwise: the same name written again in full
-(uncompressed answers), or as labels plus a pointer to a name written whole before, compares unequal; those records
-are not the query's name's, and the answer typically ends in `<|d_none|>` (or the AAAA query). Measured below as the
-main class of disagreement with a resolver that decompresses.
+PR #257's net compared names by canonical offset (a pure pointer's target, else its own offset), so every name
+written uncompressed, or partly compressed, failed to match; that was the main class of disagreement with a resolver
+that decompresses (below: 81% → 96% agreement with the reference on the old fuzz's answers).
 
 ## The address check, in the weights
 
@@ -187,12 +201,13 @@ table edge): the net is never more permissive than v1.
 
 **The guarantee.** With the dns tool on, a fetch connects only to an address that the net forced as `<|d_ip4|>` /
 `<|d_ip6|>` bytes, and the net forces only addresses that passed the tables above, from an A / AAAA record of the
-query's name (after its CNAMEs) in an answer whose ID and question are the query's, and only if no address of that
-name in the answer failed them (a private address mixed with public ones refuses the answer, v1's "every address
-public"). This is a property of the net equal to the spec at every fuzzed position, not a theorem in the weights
-(the silence theorems are). Records the net does not match (other names, the uncompressed repeats above) are not
-checked: an answer with a private A record for the name written uncompressed beside nothing else matched ends in
-`<|d_none|>` / the AAAA query, never in that address.
+query's name (after its CNAMEs) in an answer whose ID and question are the query's, and only if **no address record
+of the query's type in the answer** failed them, whoever's name it is (a private address mixed with public ones
+refuses the answer, v1's "every address public"; an address of a record the net did not match as the name's,
+`<|d_ru|>`, is checked as well, so a private A the net cannot attribute ends in `<|d_priv|>`, not in the AAAA query).
+This is stricter than a resolver (a private address of an unrelated name refuses the answer: fail-closed). It is a
+property of the net equal to the spec at every fuzzed position, not a theorem in the weights (the silence theorems
+are).
 
 ## The hand-over
 
@@ -200,9 +215,17 @@ Priority 4.4: before fetch v3 (4.5), v2 (5) and v1 (6), so at an allowed call's 
 DNS net's `<|d_q4|>`. During the DNS block the others are silent (their latest marker is `<|fetch_end|>` and DNS tokens
 have no features in them). At the end the net forces `<|d_go|>` and the call again: at that `<|fetch_end|>` the DNS
 net is silent (its own copy) and fetch v3 / v2 build the request as before. Nothing in fetch v1 .. v3 changed; their
-nets are byte-identical builds. A follow (fetch v3's forced call) resolves the same way. **Redirects** do not go
-through DNS: the request after a redirect is connected to the latest chosen address only if the Location's host is
-the name that address was resolved for, else refused (CFAIL; documented limit).
+nets are byte-identical builds. A follow (fetch v3's forced call) resolves the same way.
+
+**Redirects.** With fetch v2 merged (`fetch2_lo`), a redirect is resolved in the net as well. Fetch v2 answers a 3xx
+whose Location it allowed with `<|h_redirN|>`, the scheme marker (`<|h_tls|>` / `<|h_tcp|>`), the connect line
+`HOST:PORT` and `<|h_req|>`. At that `<|h_req|>` (not the DNS net's own copy) the DNS net takes the connect line as its
+source: if it is exactly an allowed origin's connect line with the marker's scheme, it forces `<|d_q4|>` and the query
+for HOST, parses the answer as above, and at `<|d_go|>` copies the scheme marker, the line and `<|h_req|>`, after which
+fetch v2 / v3 build the request as before. The runtime connects that request to the address forced for that host (the
+latest chosen address and the host it was resolved for, handed to `DnsPipe`; a host that differs is refused). A
+redirect to the same host resolves again (one more query); one off the allowlist, or with a wrong port or scheme, is
+fetch v2's to refuse and the DNS net stays silent.
 
 ## The runtime
 
@@ -216,12 +239,19 @@ the name that address was resolved for, else refused (CFAIL; documented limit).
   answer's size and SHA-256, the terminator and a real **status** (`ok`, `cut`, `refused`, `timeout`, `error`; through
   `io_ops.IO` a non-answer is an entry with that status (`io_ops.Failed`: `refused`, `timeout` or `error`, the
   reason in `why`), not an `ok` with an error inside).
+- `DnsTcp(resolver, ...)` (op `dns.tcp`, `DnsTcp.like(udp)`): the retry of a truncated answer (RFC 1035 4.2.2,
+  RFC 7766): the same checks and training guard as `DnsUdp`, the query with its 2-byte length to the same resolver,
+  one connection per query, the message after the answer's 2-byte length paged (at most 4096 bytes, the rest CUT:
+  the net answers `<|d_bad|>`); statuses `ok`, `cut`, `short` (closed before the whole message: its bytes paged, the
+  net finds it truncated), `refused`, `timeout`, `error`; one JSON line per exchange in the same log
+  (`"transport": "tcp"`).
 - `DnsPipe(allow, ...)`: fetch v2's pipe (allowlist again, caps, cache, log) whose `_connect` uses the chosen address
   for the block's host and never resolves; the address is checked public again with `ipaddress` (defense in depth);
   through an HTTPS proxy the tunnel is `CONNECT ADDRESS:PORT` (the proxy does not resolve either); TLS checks the
   certificate for the host name. Tests only: `loopback={address: port}` maps a chosen address to a local server.
 - `Pager`: after a step whose surviving forced token is the DNS net's `<|d_send|>`, it reads the query block from the
-  context, exchanges it and pages the answer into the DNS net's copy head; then, at fetch's `<|h_send|>`, it hands the
+  context, exchanges it (over TCP when the block's marker is `<|d_t4|>` / `<|d_t6|>`) and pages the answer into the
+  DNS net's copy head; then, at fetch's `<|h_send|>`, it hands the
   latest chosen address and its query's host to the pipe and runs fetch v3's (v2's) pager.
 - `enable(model, allow, udp, pipe, dns=True)`; `dns=False` rebuilds the DNS net with no origins: inert, runtime DNS.
   The chat (`fetch_rt.for_chat`) turns DNS in the net on only with `TFS_DNS_RESOLVER=HOST[:PORT]` (or `system`: the
@@ -233,18 +263,94 @@ its public check, the hand-over to fetch. Outside: the UDP socket (send exactly 
 the choice of resolver, the random source port, the connect to the forced address, TLS, the caps and the logs, and the
 defense-in-depth re-checks (the query's host on the allowlist, the address public).
 
-## DNS over TCP (not built)
+## DNS over TCP
 
-An answer with TC set ends in `<|d_tc|>` `<|fetch_fail|>`. A fallback would be small in the runtime (the same query
-with a 2-byte length prefix over TCP to the resolver, the answer paged without its prefix) and moderate in the net:
-`<|d_tc|>` would become a marker after which the net forces the same query again (`<|d_q4t|>`, a new ID) and `<|d_send|>`
-means TCP; the parser is unchanged, but an answer that needed TCP is larger than 512 bytes and usually has more than
-16 records, so RMAX (and the context: one position per byte) would have to grow too. Truncation is rare for A / AAAA
-queries of single names; not built.
+An answer with TC set over UDP ends in `<|d_tc|>`, and the net forces the same query again with a new ID (the marker's
+position) after `<|d_t4|>` (`<|d_t6|>` for AAAA) and `<|d_send|>`; the runtime sends it over TCP (`DnsTcp`) to the same
+resolver and pages the message without its length prefix. The parser is the same; the bounds grew for it: up to 32
+answer records (RMAX, was 16) and 4096 answer bytes over TCP (1024 over UDP), one position per byte. A TCP answer
+with TC set again, or cut at 4096 bytes, fails (`<|d_tc|>` / `<|d_bad|>` then `<|fetch_fail|>`). Truncation is rare
+for A / AAAA queries of single names; the retry costs one more query block and the answer's bytes in context.
 
 ## Measured
 
-All on a shared x86-64 Linux container, 1 thread per process, `nice -n 10`; runs under build/tfs_dns/.
+All on a shared x86-64 Linux container, 1 thread per process, `nice -n 10`. The follow-ups (names by labels, every
+address checked, TCP, redirects) first, runs under build/tfs_dns2/; then PR #257's first measurements (canonical
+offsets, no TCP, no redirects), runs under build/tfs_dns/, kept for comparison.
+
+### The follow-ups
+
+**The net** (S = 337): on the toy (V = 929, one origin) 16,096 wires, 13,711 ReGLU operations, 94 attention heads, 133
+levels; with fetch v2's characters and three origins 16,554 / 14,169 / 94 / 133; merged into fetch v3's tuned toy
+16,268 / 13,883 / 94 / 133 (was 13,428 / 11,667 / 87 / 77: the name maps and the redirect source cost 56 levels).
+Built in ~25 s by the interpreter.
+
+**Hand-made answers** (`dns_fuzz --cases`, 51 on the final net, v2's characters, three origins): the 34 above, plus
+TC then over TCP, TC again over TCP (refused), 32 records over TCP, a private address over TCP, no TCP answer, a TCP
+answer cut, TC for AAAA then AAAA over TCP; owners written in full, in upper case, a label then a pointer into the
+question, a CNAME target in full with the owner a pointer to it (and the converse), a whole chain in full in mixed
+case, a private A in full beside a public one compressed (priv), a private A of another name (priv), an owner pointing
+at a later copy of the name (not matched: none), labels then a pointer back into the same name (bad), four pointers
+in a row (ip), five (bad); 33 records bad, 32 chosen. **51 / 51**: the expected outcome, the net exactly the spec at
+every position, every read used exact.
+
+**Random and adversarial sessions** (`dns_fuzz.run`, the generator now also writing names in mixed encodings (in full,
+compressed, partly compressed) and case, TC answers and their TCP answers, and, with fetch v2 merged, redirect chains
+of 1..3 to other allowed hosts, the same host, hosts off the allowlist, wrong ports and schemes): three runs, 60
+sessions x 3 calls (toy), 40 x 4 (three origins), 40 x 4 (v2's characters, with redirects, on the final net):
+**85,719 positions, 67,503 forced, 528 exchanges (25 over TCP): every forced token the spec's, every other position
+exactly silent, every read used exact** (the first two runs on the net before the redirect commit, whose parse it did
+not change).
+
+**Live, against a stub DNS server on 127.0.0.1 over UDP and TCP** (`dns_fuzz --live`, final net, redirects on): 12
+sessions, 24,336 positions, 23,532 forced, 0 wrong, 0 inexact reads, 38 UDP and 15 TCP exchanges (statuses: udp ok
+38, tcp ok 12, tcp cut 3), the queries the server received byte-identical to the net's in 12 / 12 sessions.
+
+**Oracles, before / after.** The same 400 answers of each generator under the old spec (canonical offsets) and the
+new one (names by labels; a TC answer's "after" includes its TCP retry), each against `ref_resolve` (real
+decompression) and dnspython 2.9.2 (build/tfs_dns2/oracle_cmp.json):
+
+| answers | reference agrees, before → after | dnspython agrees, before → after |
+|---|---|---|
+| PR #257's generator (400) | 325 (81%) → 383 (96%) | 291 (73%) → 345 (86%) |
+| the new generator: mixed encodings, case, TC (400) | 258 (65%) → 374 (94%) | 248 (62%) → 353 (88%) |
+
+The remaining differences with the reference (17 + 26): the net refuses as malformed a pointer the reference follows
+(into skipped RDATA, a run whose end it cannot find; 15 + 18 "bad / next"), and the net refuses an answer whose only
+private address is in a record it does not attribute to the name (4 + 4 "priv / ip" or "priv / next": the address
+check on every record, stricter than a resolver), and one owner encoding it does not match (1, "next / ip"). **The
+three fuzzed cases of PR #257 where a private A record was skipped as another name's and the AAAA query followed
+("next / priv") are gone: 0 after**, in both generators (21 such answers in the new one before). In the fuzz runs,
+once (fuzz_v2_s12) the net chose a different address than the oracles: a CNAME target written `e` `cdn` + a pointer
+to `test`, then two A records of `e.cdn.test`, the first written `e` + a pointer to the question's `cdn.test` (not
+matched: checked public, not chosen), the second partly in full (matched): the net chose the second, the oracles the
+first. Both are public addresses of the name, so the guarantee holds; the choice is not "the first" there (Limits).
+
+**The merge.** fetch v3's tuned toy merged with dns (V 592 → 929, 10 bits): `--check 3`, the old tokens' logits equal
+bit for bit.
+
+**The toy fetch model** (`tfs.dns_eval` on that merge, 4 held-out sessions per mode, greedy; build/tfs_dns2/eval_*.json):
+
+| | `--mode tcp` (every UDP answer truncated) | `--mode redirect` (/go/ → cdn.test) |
+|---|---|---|
+| forced tokens = the composite spec's | 100% (5,848, of them 1,356 DNS tokens) | 100% (4,258, 666 DNS) |
+| positions where no tool fires: base logits | 100% (97) | 100% (94) |
+| DNS queries = the net's bytes | 4 / 4 sessions (24 queries, 12 of them over TCP) | 4 / 4 sessions (9 queries) |
+| requests at the site = the spec's | 4 / 4 sessions (12) | 4 / 4 sessions (9) |
+| call right / follows / answer / whole reply | 4 / 4, 0 / 4, 0 / 4, 0 / 4 | 4 / 4, 2 / 4, 1 / 4, 1 / 4 |
+
+Every resolution in tcp mode went UDP (TC) → TCP and was exact. In redirect mode the toy never took a /go/ link (0
+requests to cdn.test), so **the cross-host redirect was not exercised through the model**; it is covered by the fuzz
+(redirect chains, net = spec), the live stub run and `tests/test_tfs_dns.py::test_redirect_to_another_host` (not run
+here). The model's replies are the toy's (fetch v3's documented link-picking miss), not the DNS net's.
+
+**Real DNS** (`measure_live.py --dns`: every host of a seven-site allowlist resolved by the net against the system
+resolver over UDP and again with the UDP answer replaced by a truncated one, so the retry reaches the real resolver
+over TCP; each outcome against the reference, dnspython and getaddrinfo; with `--dns-step`, a real cross-host
+redirect, httpbin.org → example.com, through the merged decoder): **not run here**, the script refuses with a proxy
+configured (this container has one) and the sandbox answers DNS with NXDOMAIN (below). To be run on the Mac.
+
+### PR #257's net
 
 **The net.** For the toy (V = 909, one origin): 13,428 wires, 11,667 ReGLU operations, 87 attention heads, 77 levels
 (three origins, one with a port and a hyphen: 13,616 / 11,855 / 87 / 77); built in ~27 s by the interpreter. Fetch v1 ..
@@ -322,19 +428,22 @@ a private address in one answer (the mix refused).
 
 ## Limits
 
-- Names compared by canonical offset (above): uncompressed repeats of a name are not matched (fail-closed). A pointer
-  into RDATA the net skipped (another name's CNAME target, an MX exchange) is refused as malformed.
-- At most 16 answer records, 4 CNAMEs, 4 pointer hops; 1024 answer bytes; no EDNS (a server answers in ≤ 512 bytes).
-- No TCP fallback; no DNSSEC; one resolver; the ID is a position (spoofing resistance is the source port's and the
-  resolver's).
-- Redirects to another host are refused in DNS mode (no DNS step for a Location).
+- Names compared by labels (above): sound, complete for names in full and for the usual compressions, fail-closed for
+  an owner that writes labels and then points into another copy of the name (not matched: its address is checked but
+  not chosen; a later matching record's may be, so "the first A record" can be a later one in such answers). A
+  pointer into RDATA the net skipped (another name's CNAME target, an MX exchange) is refused as malformed.
+- Every address record of the query's type is checked, whatever its owner: a private address of an unrelated name in
+  the answer refuses it (stricter than a resolver).
+- At most 32 answer records, 4 CNAMEs, 4 pointer hops per name; 1024 answer bytes over UDP, 4096 over TCP; no EDNS.
+- No DNSSEC; one resolver; the ID is a position (spoofing resistance is the source port's and the resolver's).
+- Redirects are resolved in the net only with fetch v2 merged (`fetch2_lo`); a DNS block merged before keeps v1's
+  characters and no redirect source.
 - IP-literal origins cannot be merged with the dns tool (there is nothing to resolve; the check of a literal address
   would need its own circuit).
 - Context: a resolution is ~100 positions (26 query bytes, ~45 answer bytes for one A record, the address, the copied
   call); a CNAME chain or AAAA fallback roughly doubles it.
-- Not verified here: the test file (`tests/test_tfs_dns.py`) was written but the suite was not run (testing is deferred
-  to the user's Mac; its functions were exercised by hand through scratch scripts: the light tests and the merged-model
-  ones); the net was built by the interpreter only (not compiled with ternc); no real DNS answer with an address (the
-  container's resolver answers NXDOMAIN to everything); no TLS to a real site through `DnsPipe` (every connection went
-  to a local server through the tests' mapping); IPv6 connections (the chosen v6 addresses were only forced, the
-  fallback exercised in the fuzz and the cases, never connected to).
+- Not verified here: `tests/test_tfs_dns.py` (the new tests among them: names by labels, the TCP retry, the redirect,
+  `DnsTcp`) was not run through pytest (testing is deferred to the user's Mac); the net was built by the interpreter
+  only (not compiled with ternc); no real DNS answer with an address and no real TCP exchange (the container's
+  resolver answers NXDOMAIN to everything and `measure_live.py --dns` refuses under its proxy); no TLS to a real site
+  through `DnsPipe`; IPv6 connections (the chosen v6 addresses were only forced, never connected to).
