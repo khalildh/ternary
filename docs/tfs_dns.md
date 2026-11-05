@@ -329,6 +329,21 @@ first. Both are public addresses of the name, so the guarantee holds; the choice
 **The merge.** fetch v3's tuned toy merged with dns (V 592 → 929, 10 bits): `--check 3`, the old tokens' logits equal
 bit for bit.
 
+**The toy fetch model** (`tfs.dns_eval` on that merge, 4 held-out sessions per mode, greedy; build/tfs_dns2/eval_*.json):
+
+| | `--mode tcp` (every UDP answer truncated) | `--mode redirect` (/go/ → cdn.test) |
+|---|---|---|
+| forced tokens = the composite spec's | 100% (5,848, of them 1,356 DNS tokens) | 100% (4,258, 666 DNS) |
+| positions where no tool fires: base logits | 100% (97) | 100% (94) |
+| DNS queries = the net's bytes | 4 / 4 sessions (24 queries, 12 of them over TCP) | 4 / 4 sessions (9 queries) |
+| requests at the site = the spec's | 4 / 4 sessions (12) | 4 / 4 sessions (9) |
+| call right / follows / answer / whole reply | 4 / 4, 0 / 4, 0 / 4, 0 / 4 | 4 / 4, 2 / 4, 1 / 4, 1 / 4 |
+
+Every resolution in tcp mode went UDP (TC) → TCP and was exact. In redirect mode the toy never took a /go/ link (0
+requests to cdn.test), so **the cross-host redirect was not exercised through the model**; it is covered by the fuzz
+(redirect chains, net = spec), the live stub run and `tests/test_tfs_dns.py::test_redirect_to_another_host` (not run
+here). The model's replies are the toy's (fetch v3's documented link-picking miss), not the DNS net's.
+
 **Real DNS** (`measure_live.py --dns`: every host of a seven-site allowlist resolved by the net against the system
 resolver over UDP and again with the UDP answer replaced by a truncated one, so the retry reaches the real resolver
 over TCP; each outcome against the reference, dnspython and getaddrinfo; with `--dns-step`, a real cross-host
