@@ -387,18 +387,37 @@ the decoder side (`Decoder.evict`, the check mode) is generic and would be reuse
 
 - Only a page that ends in `<|fetch_done|>` is compacted. Failed, cut and paused pages stay raw, and their links
   cannot be followed (the narrowing above).
+- **The block costs the nets positions**: it is added after the raw region, and positions are absolute, so on the toy
+  site a page spends 582 of the nets' 16,384 positions instead of 408 (28 pages per session instead of 40). It pays
+  in the base model's window and in memory, not in the nets' budget.
 - The link table is most of the block on link-heavy pages (each entry is its full URL: the toy index's 7 links are
-  ~180 of its ~250 positions). Relative URLs or a shared prefix would be shorter but the follow would need the
-  resolution again.
-- The rank costs 28 abs heads and their levels (the compact net: 142 heads, 125 levels, against 108 / 119 without).
-- The nets' positions are consumed by raw regions (TREAL = 16,384 for the nets): compaction does not make the nets'
-  budget longer, only the caches and the base model's context smaller.
+  ~180 of its ~250 positions). A table of hrefs, with the resolution kept as values on the table's link tokens (the
+  follow then reading the prefix from the block's URL), would be shorter; not built.
+- The rank costs 28 abs heads and their levels (the compact net: 143 heads, 125 levels, against 109 / 120 without).
 - The base model re-feeds the block at each eviction (its cache from the region's start); a page paused at a page
-  break and read on keeps its raw segments in the base model until its end.
-- Pre-existing bug fixed here: in fetch3_net.tern the directory of a relative link (the last `/` before any `?`)
-  counted every `?` of the URL, also those after the slash (a list was passed to a wire and grown afterwards:
-  wire.tern keeps the term list it is given, so a list must not be pushed to after it is read). A relative link on a
-  page whose URL had a query resolved against the origin root plus `/`; the spec was right. Regression:
-  `test_relative_link_under_a_query`.
+  break and read on keeps its raw segments in the base model until its end. The base model was trained on the
+  compact view only (`base_view`); at a page break it sees raw segments it was not trained on.
+- The safety of eviction is argued (phases) and measured (the check mode and the differential runs above, on the
+  toy's pages and the tests' pages), not proved in the weights.
+- The toy's link choice is still at 13%: compaction and delegation did not teach this model to bind the question to
+  the link. The end-to-end runtime numbers are from 2 conversations only (the reference decoder takes ~9 minutes per
+  browsing conversation); the larger numbers are teacher-forced decisions on the base model's view.
+- Budgets: a delegated browse is charged ~1,900 tokens (its forced positions count), far over the chat's default.
 - DNS-in-the-net calls are not compacted specially: the region starts after the `<|fetch_end|>` of DNS's forced copy
   of the call, so the DNS exchange before it stays.
+- The leaking decoder now keeps v1's and v2's reserved tokens reserved (its toolset holds only fetch3's parts, so
+  it could write `<|h_hend|>` itself, an input no merged model produces, on which spec and net need not agree), and
+  with compaction prefers `<|follow|>` and `<|next|>` so that pages reach their end.
+
+Fixed here, beside compaction:
+
+- in fetch3_net.tern the directory of a relative link (the last `/` before any `?`) counted every `?` of the URL,
+  also those after the slash (a list was passed to a wire and grown afterwards: wire.tern keeps the term list it is
+  given, so a list must not be pushed to after it is read). A relative link on a page whose URL had a query resolved
+  against the origin root plus `/`; the spec was right. Regression: `test_relative_link_under_a_query`.
+- links across page breaks (above): `test_paging` passes, `test_paged_href_follow`.
+
+Tests: `tests/test_tfs_fetch_compact.py` (12), and `tests/test_tfs_fetch3.py`, `test_tfs_ask.py`, `test_tfs_fetch2.py`,
+`test_tfs_dns.py`, `test_tfs.py`, `test_tfs_echo.py`, `test_tfs_io_ops.py`, `test_tfs_fetch.py`, `test_tfs_tools.py`
+were run here (`uv run pytest -q -n 2`): all pass. `scripts/check.py` was not run (left to the Mac). The nets were
+built by the interpreter only (not compiled with ternc); every fetch went to a local server on 127.0.0.1.
