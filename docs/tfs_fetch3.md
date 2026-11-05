@@ -42,6 +42,11 @@ fires, and v3 fires wherever they do (measured below: no position where v1 or v2
 ending of a body is a marker v2 knows (`<|fetch_done|>`, `<|fetch_fail|>`, `<|fetch_cut|>`), so v2 is silent after
 it; the page break forces `<|fetch_cut|>` for that reason.
 
+v3 has every v2 rule of the protocol, including the later ones: the configurable User-Agent (config `agent`, from
+fetch2's at the merge unless `--fetch-agent` is given), the `Accept-Encoding: identity` request and the refusal of
+compressed responses ([tfs_fetch2.md](tfs_fetch2.md) "Compressed responses are refused"; the same flags and
+heads in fetch3_net.tern).
+
 ## Tokens
 
 | ids from LO | tokens | |
@@ -93,9 +98,12 @@ call's URL, or the redirect's Location), carried to the body from its `<|h_send|
 | `http://..`, `https://..` | itself |
 | `/x` | the page's origin (scheme, host, port) + `/x` |
 | `x` | the page's URL up to its last `/` before any `?` + `x` (no path: + `/x`) |
-| `//host/x`, upper case, spaces, `mailto:`, empty, `#frag` only | not a link |
+| `//host/x`, spaces or other non-URL characters, `mailto:`, empty, `#frag` only | not a link |
 
-Dot segments (`../x`) pass through to the server unresolved; they cannot leave the origin (the allowlist checks the
+URL characters are v2's 73 ([tfs_fetch2.md](tfs_fetch2.md) "URLs"): upper case and `%XX` escapes are links
+(`/Wiki/Ternary_%28x%29`), and the page's URL is taken without its fragment (`https://wx.test/A/B#x` resolves `c` to
+`https://wx.test/A/c`: the net carries Le, not L, from the `<|h_send|>`). A follow forces upper-case characters as
+v2's TEXT tokens. Dot segments (`../x`) pass through to the server unresolved; they cannot leave the origin (the allowlist checks the
 origin, and the origin is the page's or the href's own). Entities in attribute values are not decoded (an `&amp;` in a
 query is not a URL character: not a link).
 
@@ -135,8 +143,8 @@ offset is written into the context because a running count cannot be read back b
 
 `fetch3_mask` (a companion part on fetch3's block: no tokens of its own, never fires; tfs/tools.py's masking mode,
 [tfs_json.md](tfs_json.md)) is on when the merge or the runtime gives **start points** (`--fetch-starts`, each an
-allowed URL). Its classes: every other token, each link token, each URL character, `<|fetch_end|>`, `<|follow|>`,
-`<|fetch|>`. Where the latest marker is a `<|fetch|>` (a model-written call: a follow's forced call is forced, and
+allowed URL, in v2's 73 URL characters: `https://en.wikipedia.org/wiki/Main_Page` is one). Its classes: every other
+token, each link token, each URL character (73), `<|fetch_end|>`, `<|follow|>`, `<|fetch|>`. Where the latest marker is a `<|fetch|>` (a model-written call: a follow's forced call is forced, and
 forcing turns masks off) every token is denied except the URL characters that continue a start point and
 `<|fetch_end|>` where one is complete (a trie over the start points, from 64 back-heads on the call's characters).
 Right after `<|follow|>` every token is denied except `<|ln_1|>` .. `<|ln_n|>`, n the current page's link count. And
@@ -338,7 +346,7 @@ are for; this toy, in an hour of CPU training, does not.
   `<link>` links, no character references beyond v2's seven, no tables as tables, no forms (above), no CSS, images,
   JavaScript, cookies or sessions (never credentials in the context). Markup split by a chunk boundary is read from the
   raw bytes, framing included (the parser does not join chunks): a tag name or a comment end split by one is not seen.
-- Links: 32 per page (more are text), 64-character URLs (v1's), URL characters only (lower case), dot segments
+- Links: 32 per page (more are text), 64-character URLs (v1's), v2's URL characters only (no spaces), dot segments
   passed through, `//host` not followed.
 - Paging: the segment size is compiled in; a break can split a word or an entity; the whole response is still paged
   into the copy head at the send (at most 16,381 bytes, v2's tape), the context holds the segments read so far.

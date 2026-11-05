@@ -59,6 +59,24 @@ def chunks(rng, body):
     return b"".join(out)
 
 
+ENCODINGS = [b"Content-Encoding: gzip", b"content-encoding: deflate", b"Content-Encoding: br",
+             b"Content-Encoding: identity", b"CONTENT-ENCODING: IDENTITY", b"Content-Encoding:gzip",
+             b"Content-Encoding:  identity", b"Content-Encoding: identity, gzip", b"Content-Encoding: x-gzip",
+             b"Content-Encoding: ", b"Content-Encoding: identityx", b"Content-Encoding: zstd",
+             b"X-Content-Encoding: gzip", b"Content-Encodings: gzip"]
+
+
+def compress(rng, body, enc):
+    """body compressed as `enc` would be (gzip / deflate; br: random bytes, as brotli is not in the stdlib)."""
+    import gzip
+    import zlib
+    if enc == b"gzip":
+        return gzip.compress(body, mtime=0)
+    if enc == b"deflate":
+        return zlib.compress(body)
+    return bytes([int(x) for x in rng.integers(0, 256, max(1, len(body) // 2))])
+
+
 def response(rng, allow, words):
     """(raw bytes, terminator) of a random response."""
     body = html_text(rng, words)
@@ -89,7 +107,8 @@ def response(rng, allow, words):
         st = b"HTTP/1.1 %d Moved" % code
         r = rng.random()
         if r < 0.7 and allow:
-            loc = allow[int(rng.integers(len(allow)))] + "/" + rng.choice(["a", "b/c", "oslo", "r?x=1", ""])
+            loc = allow[int(rng.integers(len(allow)))] + "/" + rng.choice(
+                ["a", "b/c", "oslo", "r?x=1", "", "Wiki/Ternary", "a%2Fb", "c#Frag", "#", "A%3a"])
         elif r < 0.75:
             loc = "https://evil.test/x"
         elif r < 0.85:
@@ -97,13 +116,19 @@ def response(rng, allow, words):
         elif r < 0.92:
             loc = (allow[0] if allow else "https://a.b") + "/" + "y" * 70
         else:
-            loc = (allow[0] if allow else "https://a.b") + "/UPPER"
+            loc = (allow[0] if allow else "https://a.b") + rng.choice(["/UPPER", "/a b", "/a\"b", "/<x>"])
         hdrs.append(rng.choice([b"Location: ", b"location: ", b"LOCATION:  "]) + loc.encode())
         payload = b""
         hdrs.append(b"Content-Length: 0")
     elif k < 0.37:
         st = rng.choice([b"HTTP/1.1 404 Not Found", b"HTTP/1.1 500 X", b"HTTP/2 200 OK", b"HTTP/1.1 20 OK",
                          b"HTTP/1.1 200", b"http/1.1 200 OK", b"HTTP/1.1 3O2 X"])
+    if rng.random() < 0.18:                          # Content-Encoding: refused unless exactly identity
+        e = ENCODINGS[int(rng.integers(len(ENCODINGS)))]
+        hdrs.append(e)
+        v = e.split(b":", 1)[1].strip().lower()
+        if v in (b"gzip", b"deflate", b"br") and rng.random() < 0.7 and payload:
+            payload = compress(rng, payload, v)
     rng.shuffle(hdrs)
     head = st + b"\r\n" + b"".join(h + b"\r\n" for h in hdrs) + b"\r\n"
     if rng.random() < 0.05:
@@ -152,18 +177,31 @@ def session(lay, allow, rng, n_calls=3, vocab=range(5, 40), words=WORDS):
     def word(n):
         return "".join(F.CHARS[int(i)] for i in rng.integers(0, 36, n))
 
+    def path():
+        """A path in v2's URL characters: lower and upper case, %XX escapes (either case), a fragment."""
+        r = rng.random()
+        w = word(int(rng.integers(1, 8)))
+        if r < 0.2:
+            return "/" + w.capitalize() + "/" + word(2).upper()
+        if r < 0.3:
+            return "/" + w + rng.choice(["%2F", "%2f", "%20", "%E2%9C%93", "%"]) + word(2)
+        if r < 0.45:
+            return "/" + w + "#" + rng.choice(["Frag", "x", "", "a#b", "/c?d=E"])
+        return "/" + w
+
     put([0])
     for _ in range(n_calls):
         put([int(x) for x in rng.choice(list(vocab), int(rng.integers(0, 3)))])
         r = rng.random()
         if allow and r < 0.75:
-            url = allow[int(rng.integers(len(allow)))] + rng.choice(["", "/" + word(int(rng.integers(1, 8))),
-                                                                     "/a/b?q=1", ":8080/x" if False else "/x"])
+            url = allow[int(rng.integers(len(allow)))] + rng.choice(["", path(), path(), "/a/b?q=1", "/x", "#top",
+                                                                     "/A/b?Q=1#F"])
         elif r < 0.85:
             url = "https://evil.test/" + word(3)
         else:
-            url = rng.choice(["ftp://x.y/", "https:/a", "", "https://" + word(70)])
-        call = [lay.f.FETCH, *[lay.f.chars[c] for c in url[:F2.UMAX + 2] if c in lay.f.chars], lay.f.END]
+            url = rng.choice(["ftp://x.y/", "https:/a", "", "https://" + word(70), "HTTPS://WX.TEST/a",
+                              "https://WX.test/", "https://#x", "http://#", "https://wx.test" + "#" * 60])
+        call = lay.call(url[:F2.UMAX + 2])
         if rng.random() < 0.05:
             call = [lay.f.END]
         put(call)
@@ -178,7 +216,7 @@ def session(lay, allow, rng, n_calls=3, vocab=range(5, 40), words=WORDS):
 # the heads every forced token depends on (with the copy head inside a response; the URL slot heads are exact where
 # the URL is, the lookback heads at the positions they read)
 USED = ("last_mark", "last_send", "last_hend", "last_sch", "last_end", "last_redir", "last_text", "last_src",
-        "last_status", "last_length", "last_te", "last_tag", "last_chunk", "prev_mark")
+        "last_status", "last_length", "last_te", "last_tag", "last_chunk", "prev_mark", "last_cename", "last_cebad")
 
 
 def check(net, lay, toks, tapes, forced):
@@ -219,7 +257,7 @@ def run(net_dir, sessions=20, seed=0, allow=None, n_calls=3, log=print):
     lo, flo, V = (int(x) for x in json.loads((__import__("pathlib").Path(net_dir) / "layout.json").read_text()))
     words = [(w, i) for w, i in (x.split(":") for x in open(f"{net_dir}/words.txt").read().strip().split(",")
                                   if x and x != "-")]
-    lay = F2.Layout(lo, flo, [(w, int(i)) for w, i in words])
+    lay = F2.Layout(lo, flo, [(w, int(i)) for w, i in words], F2.read_agent(net_dir))
     net = F2.Fetch2Net(net_dir, lay, V)
     allow = allow if allow is not None else net.allow
     rng = np.random.default_rng(seed)
@@ -234,6 +272,7 @@ def run(net_dir, sessions=20, seed=0, allow=None, n_calls=3, log=print):
         tot["bad"] += len(r["bad"])
         tot["inexact"] += len(r["inexact"])
         tot["sends"] += len(tapes)
+        tot["refused_encoding"] = tot.get("refused_encoding", 0) + sum(F2.refusal(r[:-1]) is not None for _, r in tapes)
         for f in forced:
             if f is not None:
                 nm = "text" if f in lay.byte_of else ("word" if f in lay.word_of else lay.name(f))
@@ -297,7 +336,7 @@ def live(net_dir, sessions=10, seed=0, n_calls=3, log=print):
     from . import fetch2_rt as FR2
     lo, flo, V = (int(x) for x in json.loads((__import__("pathlib").Path(net_dir) / "layout.json").read_text()))
     words = [x.split(":") for x in open(f"{net_dir}/words.txt").read().strip().split(",") if x and x != "-"]
-    lay = F2.Layout(lo, flo, [(w, int(i)) for w, i in words])
+    lay = F2.Layout(lo, flo, [(w, int(i)) for w, i in words], F2.read_agent(net_dir))
     net = F2.Fetch2Net(net_dir, lay, V)
     assert net.allow == LIVE_ALLOW, f"the live fuzz needs a net built for {LIVE_ALLOW}"
     srv = Server()
@@ -395,7 +434,7 @@ def run_call(lay, url, responses, allow=None):
         return rs.pop(0) if rs else ([], F2.CFAIL)
     sp = F2.Spec(lay, allow, respond)
     toks, forced = [], []
-    for t in [0, 7, *lay.f.call(url)]:
+    for t in [0, 7, *lay.call(url)]:
         toks.append(t)
         forced.append(sp.feed(t))
     while forced[-1] is not None:
@@ -414,6 +453,19 @@ def ok(body, extra=b""):
 def chunked(parts, tail=b"0\r\n\r\n"):
     enc = b"".join(format(len(p), "x").encode() + b"\r\n" + p + b"\r\n" for p in parts) + tail
     return list(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + enc), F2.EOF
+
+
+def encoded(enc, body=b"oslo is rainy", last=False):
+    """A 200 response with a Content-Encoding header (gzip / deflate bodies really compressed); last: the header is
+    the head's last line."""
+    import gzip
+    import zlib
+    v = enc.split(b":", 1)[1].strip().lower() if enc.lower().startswith(b"content-encoding:") else b""
+    data = gzip.compress(body, mtime=0) if v == b"gzip" else zlib.compress(body) if v == b"deflate" else body
+    hs = [b"Content-Length: %d" % len(data), enc]
+    if not last:
+        hs.reverse()
+    return list(b"HTTP/1.1 200 OK\r\n" + b"".join(h + b"\r\n" for h in hs) + b"\r\n" + data), F2.EOF
 
 
 def redirect(loc, code=302, name=b"Location: "):
@@ -441,7 +493,20 @@ CASES = [   # (name, url, responses, the response's last forced token: done / fa
     ("redirect off the list", "https://wx.test/a", [redirect("https://evil.test/b")], "fail", None),
     ("redirect relative", "https://wx.test/a", [redirect("/b")], "fail", None),
     ("redirect two spaces", "https://wx.test/a", [redirect("https://wx.test/b", 307, b"Location:  ")], "fail", None),
-    ("redirect upper case", "https://wx.test/a", [redirect("https://wx.test/B", 308)], "fail", None),
+    ("redirect upper case", "https://wx.test/a", [redirect("https://wx.test/B", 308), ok(b"b")], "done", None),
+    ("redirect like wikipedia's", "https://wx.test/wiki/ternary", [redirect("https://wx.test/wiki/Ternary", 301),
+                                                                   ok(b"ternary")], "done", None),
+    ("redirect with a fragment", "https://wx.test/a", [redirect("https://wx.test/b#Sec"), ok(b"b")], "done", None),
+    ("redirect escapes", "https://wx.test/a", [redirect("https://wx.test/%E2%9C%93?q=%2F%2f"), ok(b"c")], "done",
+     None),
+    ("redirect upper host", "https://wx.test/a", [redirect("https://WX.TEST/b")], "fail", None),
+    ("redirect a space", "https://wx.test/a", [redirect("https://wx.test/a b")], "fail", None),
+    ("call upper case", "https://wx.test/Oslo/NOW", [ok(b"x")], "done", None),
+    ("call fragment", "https://wx.test/a#Top", [ok(b"x")], "done", None),
+    ("call fragment only", "https://wx.test#x", [ok(b"x")], "done", None),
+    ("call escapes", "https://wx.test/a%2Fb%2fc%20d", [ok(b"x")], "done", None),
+    ("call upper scheme", "HTTPS://wx.test/a", [], "err", None),
+    ("call upper host", "https://WX.test/a", [], "deny", None),
     ("redirect no location", "https://wx.test/a", [(list(b"HTTP/1.1 302 Found\r\n\r\n"), F2.EOF)], "fail", None),
     ("404", "https://wx.test/a", [(list(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"), F2.EOF)], "fail", None),
     ("http/2", "https://wx.test/a", [(list(b"HTTP/2 200 OK\r\n\r\nx"), F2.EOF)], "fail", None),
@@ -450,6 +515,17 @@ CASES = [   # (name, url, responses, the response's last forced token: done / fa
     ("lf only", "https://wx.test/a", [(list(b"HTTP/1.1 200 OK\n\nx"), F2.EOF)], "fail", None),
     ("cut in head", "https://wx.test/a", [(list(b"HTTP/1.1 200 OK\r\nCon"), F2.CUT)], "fail", None),
     ("cut in body", "https://wx.test/a", [(ok(b"abcdef")[0][:-3], F2.CUT)], "cut", None),
+    ("gzip", "https://wx.test/g", [encoded(b"Content-Encoding: gzip")], "fail", None),
+    ("deflate", "https://wx.test/g", [encoded(b"content-encoding: deflate")], "fail", None),
+    ("br, the head's last line", "https://wx.test/g", [encoded(b"Content-Encoding: br", last=True)], "fail", None),
+    ("gzip, no space", "https://wx.test/g", [encoded(b"Content-Encoding:gzip", last=True)], "fail", None),
+    ("identity, gzip", "https://wx.test/g", [encoded(b"Content-Encoding: identity, gzip")], "fail", None),
+    ("encoding empty", "https://wx.test/g", [encoded(b"Content-Encoding: ", last=True)], "fail", None),
+    ("identity", "https://wx.test/g", [encoded(b"Content-Encoding: identity")], "done", "oslo is rainy"),
+    ("IDENTITY", "https://wx.test/g", [encoded(b"CONTENT-ENCODING: IDENTITY", last=True)], "done", "oslo is rainy"),
+    ("x-content-encoding", "https://wx.test/g", [encoded(b"X-Content-Encoding: gzip")], "done", "oslo is rainy"),
+    ("gzip on a redirect", "https://wx.test/a", [(list(b"HTTP/1.1 302 Found\r\nContent-Encoding: gzip\r\n"
+                                                       b"Location: https://wx.test/b\r\n\r\n"), F2.EOF)], "fail", None),
     ("refused", "http://dead.test/a", [([], F2.CFAIL)], "fail", None),
     ("denied", "https://evil.test/a", [], "deny", None),
     ("malformed", "ftp://wx.test/a", [], "err", None),
@@ -480,7 +556,7 @@ def cases(net_dir, log=print):
     """The hand-made responses (CASES) through the spec and the net: (cases, wrong, inexact)."""
     lo, flo, V = (int(x) for x in json.loads((__import__("pathlib").Path(net_dir) / "layout.json").read_text()))
     words = [x.split(":") for x in open(f"{net_dir}/words.txt").read().strip().split(",") if x and x != "-"]
-    lay = F2.Layout(lo, flo, [(w, int(i)) for w, i in words])
+    lay = F2.Layout(lo, flo, [(w, int(i)) for w, i in words], F2.read_agent(net_dir))
     net = F2.Fetch2Net(net_dir, lay, V)
     n_bad = n_inexact = 0
     for name, url, rs, want, text in CASES:

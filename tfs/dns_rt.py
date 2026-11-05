@@ -81,8 +81,9 @@ class DnsUdp(IO.Capability):
         q = bytes(q)
         if IO.in_training():
             raise IO.IOGuardError("tfs dns: a UDP exchange in a training forward")
-        rec = {"time": time.time(), "resolver": f"{self.resolver[0]}:{self.resolver[1]}", "query_bytes": len(q),
-               "query_sha256": sha(q), "host": D.qname_host(q), "qtype": q[-3] if len(q) > 3 else None}
+        rec = {"time": time.time(), "transport": "udp", "resolver": f"{self.resolver[0]}:{self.resolver[1]}",
+               "query_bytes": len(q), "query_sha256": sha(q), "host": D.qname_host(q),
+               "qtype": q[-3] if len(q) > 3 else None}
         why = self.check(q)
         body, term = b"", D.CFAIL
         if why is not None:
@@ -109,22 +110,115 @@ class DnsUdp(IO.Capability):
         rec.setdefault("status", "ok" if term == D.EOF else "cut")     # real statuses: ok / cut / refused /
         rec.update(answer_bytes=len(body), answer_sha256=sha(body),       # timeout / error (not "ok" for a refusal)
                    term={D.EOF: "eof", D.CUT: "cut", D.CFAIL: "cfail"}[term], loopback=self.loopback)
-        self.records.append(rec)
-        if self.log is not None:
-            with open(self.log, "a") as f:
-                f.write(json.dumps(rec) + "\n")
+        self._log(rec)
         return list(body), term, rec
 
     def run(self, op, args):
-        """Through tfs/io_ops.py's IO: a refused / timed-out / failed exchange is an IO "denied" entry with its status
-        in `why` (the I/O log's status says it, not only the result), an answer an "ok" entry."""
+        """Through tfs/io_ops.py's IO: a refused / timed-out / failed exchange is an entry with that status (IO.Failed:
+        refused / timeout / error, the reason in `why`), an answer an "ok" entry."""
         body, term, rec = self.exchange(bytes.fromhex(args[0]))
         if rec["status"] not in ("ok", "cut"):
-            raise IO.Denied(f"{rec['status']}: {rec.get('error')}")
+            raise IO.Failed(rec["status"], f"{rec['status']}: {rec.get('error')}")
         return {"body": bytes(body).hex(), "term": int(term), "status": rec["status"]}
 
     def describe(self):
         return {"kind": "DnsUdp", "resolver": list(self.resolver), "allow": self.allow, "timeout": self.timeout}
+
+    def _log(self, rec):
+        self.records.append(rec)
+        if self.log is not None:
+            with open(self.log, "a") as f:
+                f.write(json.dumps(rec) + "\n")
+
+
+def _recv_exact(s, n, deadline):
+    out = b""
+    while len(out) < n:
+        if time.time() > deadline:
+            raise TimeoutError
+        x = s.recv(min(65536, n - len(out)))
+        if not x:
+            break
+        out += x
+    return out
+
+
+class DnsTcp(DnsUdp):
+    """DNS over TCP (RFC 1035 4.2.2, RFC 7766) for the retry of a truncated answer: the net forces the same query again
+    (<|d_t4|> / <|d_t6|>, a new ID) and <|d_send|>; this sends it with its 2-byte length to the same configured resolver
+    and pages back the message after the answer's 2-byte length. exchange(query) -> (answer bytes, terminator, record),
+    as DnsUdp's: the same checks (one standard question, A or AAAA, IN, for a host on the allowlist), the training
+    guard (IOGuardError), one JSON line per exchange. Bounds: at most `max_bytes` (<= D.PMAXT = 4096) bytes paged, the
+    rest cut (CUT: the net answers <|d_bad|>); one connection per query, closed after its answer; `timeout` for the
+    whole exchange. Statuses: ok, cut, short (closed before the whole message: its bytes paged, EOF, the net finds it
+    truncated), refused, timeout, error."""
+    ops = ("dns.tcp",)
+
+    def __init__(self, resolver, allow=None, timeout=5.0, max_bytes=D.PMAXT, log=None, loopback=False):
+        super().__init__(resolver, allow=allow, timeout=timeout, log=log, loopback=loopback)
+        self.max_bytes = min(int(max_bytes), D.PMAXT)
+
+    @classmethod
+    def like(cls, udp):
+        """The TCP capability for the resolver, allowlist, log and marker of a DnsUdp."""
+        return cls(udp.resolver, allow=udp.allow, timeout=max(udp.timeout, 5.0), log=udp.log, loopback=udp.loopback)
+
+    def exchange(self, q):
+        q = bytes(q)
+        if IO.in_training():
+            raise IO.IOGuardError("tfs dns: a TCP exchange in a training forward")
+        rec = {"time": time.time(), "transport": "tcp", "resolver": f"{self.resolver[0]}:{self.resolver[1]}",
+               "query_bytes": len(q), "query_sha256": sha(q), "host": D.qname_host(q),
+               "qtype": q[-3] if len(q) > 3 else None}
+        why = self.check(q)
+        body, term = b"", D.CFAIL
+        if why is not None:
+            rec.update(error=why, status="refused")
+        else:
+            fam = socket.AF_INET6 if ":" in self.resolver[0] else socket.AF_INET
+            s = socket.socket(fam, socket.SOCK_STREAM)
+            deadline = time.time() + self.timeout
+            try:
+                s.settimeout(self.timeout)
+                s.connect(self.resolver)
+                s.sendall(len(q).to_bytes(2, "big") + q)
+                n = _recv_exact(s, 2, deadline)
+                if len(n) < 2:
+                    rec.update(error="closed before the answer's length", status="error")
+                else:
+                    n = int.from_bytes(n, "big")
+                    want = min(n, self.max_bytes)
+                    body = _recv_exact(s, want, deadline)
+                    rec["message_bytes"] = n
+                    if len(body) < want:
+                        term = D.EOF
+                        rec.update(error=f"closed after {len(body)} of {n} bytes", status="short")
+                    else:
+                        term = D.CUT if n > self.max_bytes else D.EOF
+            except TimeoutError:
+                body, term = b"", D.CFAIL
+                rec.update(error="timeout", status="timeout")
+            except OSError as e:
+                body, term = b"", D.CFAIL
+                rec.update(error=str(e)[:200], status="error")
+            finally:
+                s.close()
+        rec.setdefault("status", "ok" if term == D.EOF else "cut")
+        rec.update(answer_bytes=len(body), answer_sha256=sha(body),
+                   term={D.EOF: "eof", D.CUT: "cut", D.CFAIL: "cfail"}[term], loopback=self.loopback)
+        self._log(rec)
+        return list(body), term, rec
+
+    def run(self, op, args):
+        """Through tfs/io_ops.py's IO, as DnsUdp's (a short answer is an answer: the net refuses it)."""
+        body, term, rec = self.exchange(bytes.fromhex(args[0]))
+        if rec["status"] not in ("ok", "cut", "short"):
+            raise IO.Failed(rec["status"], f"{rec['status']}: {rec.get('error')}")
+        return {"body": bytes(body).hex(), "term": int(term), "status": rec["status"]}
+
+    def describe(self):
+        return {"kind": "DnsTcp", "resolver": list(self.resolver), "allow": self.allow, "timeout": self.timeout,
+                "max_bytes": self.max_bytes}
 
 
 def public_ip(a):
@@ -178,8 +272,9 @@ class DnsPipe(FR2.Pipe):
 class Pager:
     """The DNS net's runtime step, then the fetch pager's (fetch v3's, else v2's) with a DnsPipe."""
 
-    def __init__(self, tools, udp, inner):
+    def __init__(self, tools, udp, inner, tcp=None):
         self.tools, self.udp, self.inner = tools, udp, inner
+        self.tcp = tcp if tcp is not None or udp is None else DnsTcp.like(udp)
         self.i = next(i for i, t in enumerate(tools.tools) if t.kind == "dns")
         self.tool = tools.tools[self.i]
         self.resolved = []
@@ -191,11 +286,13 @@ class Pager:
         d = fdec.decs[self.i]
         if fire == 1 and net.decode_code(code) == lay.SEND:
             qq = D.query_of(lay, d.tokens)
-            if qq is None or self.udp is None:
+            tcp = qq is not None and D.is_tcp(lay, d.tokens[qq[2]])
+            cap = self.tcp if tcp else self.udp
+            if qq is None or cap is None:
                 body, term, rec = [], D.CFAIL, {"error": "no query" if qq is None else "no resolver"}
             else:
-                body, term, rec = self.udp.exchange(qq[1])
-            net.page(d, list(body)[:D.PMAX] + [term])
+                body, term, rec = cap.exchange(qq[1])
+            net.page(d, list(body)[:D.PMAXT if tcp else D.PMAX] + [term])
             self.resolved.append({"pos": d.pos, **rec})
             fdec.__dict__.setdefault("resolved", []).append(self.resolved[-1])
         if self.inner is None:
@@ -211,7 +308,7 @@ class Pager:
         return self.inner.after(fdec, outs)
 
 
-def enable(model, allow, udp, pipe=None, starts=None, net_dir=None, dns=True):
+def enable(model, allow, udp, pipe=None, starts=None, net_dir=None, dns=True, agent=None, tcp=None):
     """A merged model with the dns tool: the DNS net rebuilt for `allow` (or for none, dns=False: it never fires and
     the fetch runtime resolves, as without the tool), the fetch nets via fetch3_rt / fetch2_rt, and the Pager (pipe:
     a DnsPipe, or any fetch v2 Pipe with dns=False; None: no fetch runtime)."""
@@ -227,12 +324,12 @@ def enable(model, allow, udp, pipe=None, starts=None, net_dir=None, dns=True):
         t.load(base / "dns")
     if model.tools.get("fetch3") is not None:
         from . import fetch3_rt
-        inner = fetch3_rt.enable(model, allow, pipe, starts, net_dir=base)
+        inner = fetch3_rt.enable(model, allow, pipe, starts, net_dir=base, agent=agent)
     else:
-        inner = FR2.enable(model, allow, pipe, net_dir=base / "fetch2")
+        inner = FR2.enable(model, allow, pipe, net_dir=base / "fetch2", agent=agent)
     if not dns:
         return inner
-    return Pager(model.tools, udp, inner)
+    return Pager(model.tools, udp, inner, tcp)
 
 
 def system_resolver():
@@ -247,7 +344,7 @@ def system_resolver():
     return None
 
 
-def for_chat(model, tok, allow=None, cache=None, log=None, starts=None, resolver=None, **caps):
+def for_chat(model, tok, allow=None, cache=None, log=None, starts=None, resolver=None, agent=None, **caps):
     """The chat backend's runtime for a model with the dns tool (tfs/fetch_rt.py for_chat hands over): DNS in the net
     when a resolver is configured (resolver=, or TFS_DNS_RESOLVER=HOST[:PORT]; 'system': /etc/resolv.conf), else the
     DNS net is off and the fetch runtime resolves. Never the tests' loopback mapping."""
@@ -259,11 +356,11 @@ def for_chat(model, tok, allow=None, cache=None, log=None, starts=None, resolver
         h, _, p = res.rpartition(":") if res.count(":") == 1 else (res, "", "53")
         res = (h or res, int(p or 53))
     if not allow:
-        enable(model, [], None, None, dns=False)
+        enable(model, [], None, None, dns=False, agent=agent)
         return None, []
     if not res:
         pipe = FR2.Pipe(allow, cache=cache, log=log, v0=model.tools.v0, **caps)
-        return enable(model, allow, None, pipe, starts, dns=False), allow
+        return enable(model, allow, None, pipe, starts, dns=False, agent=agent), allow
     udp = DnsUdp(res, allow=allow, log=(str(log) + ".dns") if log else None)
     pipe = DnsPipe(allow, cache=cache, log=log, v0=model.tools.v0, **caps)
-    return enable(model, allow, udp, pipe, starts), allow
+    return enable(model, allow, udp, pipe, starts, agent=agent), allow

@@ -1,6 +1,18 @@
 """Fetch v2's network op against the real internet (docs/tfs_io_ops.md "Real network").
 
-    uv run python scripts/research_tfs_io/measure_live.py [--out build/tfs_io_live] [--only N,...] [--negative]
+    uv run python scripts/research_tfs_io/measure_live.py [--out build/tfs_io_live2] [--only N,...] [--negative]
+        [--agent "my-bot/1.0 (+https://example.org/bot; ops@example.org)"]
+    uv run python scripts/research_tfs_io/measure_live.py --dns --out build/tfs_dns_live [--resolver HOST[:PORT]]
+        [--dns-step RUN/step_N]       DNS in the net (docs/tfs_dns.md) against a real resolver: UDP, TCP, a redirect
+
+Since the first run (results in build/tfs_io_live, docs/tfs_io_ops.md "Real network") the nets ask for
+Accept-Encoding: identity and refuse other encodings, read upper case / %XX / fragments in URLs, send a configurable
+User-Agent, the pipe caps the head apart from the body, and failures have real statuses. The new checks (each URL's
+"checks" in its result.json, and NEW_URLS): httpbin.org/gzip refused right after its head (and the reason the
+runtime names); Wikipedia's /wiki/ternary -> /wiki/Ternary redirect followed (an upper-case Location; needs a
+User-Agent Wikipedia accepts: pass --agent with a working contact, the default is a placeholder); an escaped path
+and a fragment that is not sent; GitHub's 5.7 KB head with a full 8,192-byte body (the head cap); every I/O log
+exported hash-only and verified; the negative checks' statuses (refused, not ok).
 
 measure.py's `fetch2_level` drives the fetch v2 net (examples/wire/fetch2_net.tern) against a local server through the
 tests' loopback mapping. This does the same with no mapping, against real sites (the approved list below), for each
@@ -47,7 +59,6 @@ for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from tfs import fetch as F  # noqa: E402
 from tfs import fetch2 as F2  # noqa: E402
 from tfs import fetch2_fuzz as FZ  # noqa: E402
 from tfs import fetch2_rt as FR2  # noqa: E402
@@ -60,15 +71,19 @@ URLS = ["https://example.com", "http://example.com", "https://www.iana.org", "ht
         "https://news.ycombinator.com", "https://www.gnu.org", "https://github.com", "https://httpbin.org/get",
         "https://httpbin.org/redirect-to?url=https://example.com", "https://httpbin.org/stream/3",
         "https://httpbin.org/gzip"]
+NEW_URLS = ["https://en.wikipedia.org/wiki/Ternary_%28disambiguation%29", "https://example.com/#Section-2"]
 PRIVATE = ["http://localhost", "http://127.0.0.1"]
 DENY_URL = "https://notallowed.invalid/x"          # never contacted: the net denies it at the call
-BUDGET = 50
+BUDGET = 80
 TIMEOUT = 10.0                                    # the pipe's default (<= 20 s): connect, each send / recv, the whole
 MAXTOK = 40000
 
 
+AGENT = F2.AGENT                                  # --agent sets it (baked into the nets)
+
+
 def layout():
-    return F2.Layout(449, 395, [(w, 100 + i) for i, w in enumerate(FZ.WORDS)])    # measure.py's
+    return F2.Layout(449, 395, [(w, 100 + i) for i, w in enumerate(FZ.WORDS)], AGENT)    # measure.py's
 
 
 # ---- the wire: what crossed it --------------------------------------------------------------------------------------
@@ -169,7 +184,7 @@ def drive(net, url, pipe=None, io=None):
     dec = net.decoder()
     if io is not None:
         dec.ports["copy"] = IO.fetch2_port(net, io)
-    q, toks, tapes = [0, 7, *lay.f.call(url)], [], []
+    q, toks, tapes = [0, 7, *lay.call(url)], [], []
     t0 = time.perf_counter()
     while q and len(toks) < MAXTOK:
         t = q.pop(0)
@@ -197,7 +212,7 @@ def spec_run(lay, allow, url, tapes):
         b, term = tapes.pop(0)
         return list(b), term
     sp = F2.Spec(lay, allow, respond)
-    q, toks = [0, 7, *lay.f.call(url)], []
+    q, toks = [0, 7, *lay.call(url)], []
     while q and len(toks) < MAXTOK:
         t = q.pop(0)
         toks.append(t)
@@ -226,8 +241,9 @@ def text_of(lay, toks):
     return lay.show(body)
 
 
-def capped(raw, max_bytes=8192):
-    return (raw[:max_bytes], F2.CUT) if len(raw) >= max_bytes else (raw, F2.EOF)
+def capped(raw):
+    """curl's whole response as the pipe would page it (the head cap and the body cap, fetch2_rt.caps)."""
+    return FR2.caps(raw)
 
 
 # ---- an independent reading of a raw response (http.client) -----------------------------------------------------
@@ -283,9 +299,11 @@ def expected_end(o, allow):
     if "status" not in o:
         return "fail"
     st = o["status"]
+    if any(e.strip().lower() != "identity" for e in o.get("content_encoding") or []):
+        return "fail"                                 # refused at the head's end, whatever the status
     if st in F2.REDIRS:
         loc = o["location"][-1] if o["location"] else None
-        ok = loc and F.verdict(loc, allow) == "ok" and F2.location(f"\nlocation: {loc}\r".encode())
+        ok = loc and F2.verdict(loc, allow) == "ok" and F2.location(f"\nlocation: {loc}\r".encode())
         return "redirect" if ok else "fail"
     if st != 200 or o.get("version") != 11 and o.get("version") != 10:
         return "fail"
@@ -340,14 +358,16 @@ def ranges(xs):
 
 def curl(wire, scheme, target, req, path_out):
     """curl's raw response (headers and the undecoded body) for the same request: --http1.1 --raw, the net's headers
-    (User-Agent: tern, Connection: close, no Accept), no redirects followed, no cookies, no proxy."""
+    (User-Agent: AGENT, Accept-Encoding: identity, Connection: close, no Accept), no redirects followed, no cookies,
+    no proxy."""
     host, _, port = target.rpartition(":")
     line = req.split(b"\r\n", 1)[0].decode()
     path = line.split(" ")[1]
     url = f"{scheme}://{host}{'' if port == ('443' if scheme == 'https' else '80') else ':' + port}{path}"
     wire.spend(f"curl {url}")
     cmd = ["curl", "-sS", "-i", "--max-time", "20", "--http1.1", "--raw", "--noproxy", "*", "--proto", "=http,https",
-           "-H", "User-Agent: tern", "-H", "Connection: close", "-H", "Accept:", "-v", url]
+           "-H", f"User-Agent: {AGENT}", "-H", "Accept-Encoding: identity", "-H", "Connection: close", "-H", "Accept:",
+           "-v", url]
     r = subprocess.run(cmd, capture_output=True, timeout=30)
     Path(path_out).write_bytes(r.stdout)
     sent = [s.rstrip("\r")[2:] for s in r.stderr.decode("latin-1").splitlines() if s.startswith(">")]
@@ -495,7 +515,48 @@ def one(net, wire, url, d):
     except ValueError as e:
         tamper = f"refused: {e}"
     res["log"] = {"entries": n, "verify": n == len(io.entries), "tamper": tamper, "bytes": log.stat().st_size}
+    hl = d / "io.hashes.jsonl"
+    IO.export_hashes(log, hl)
+    he = IO.read_log(hl)
+    res["log"]["hash_only"] = {"verify": IO.verify(hl) == n, "chain_head_equal": he[-1]["sha256"] == io.head if he
+                               else True, "raw_dropped": all("result" not in e and "args" not in e for e in he),
+                               "bytes": hl.stat().st_size, "statuses": sorted({e["status"] for e in he})}
+    res["checks"] = new_checks(lay, url, tb, tapes_b, hops, io)
     return res
+
+
+def new_checks(lay, url, toks, tapes, hops, io):
+    """The checks of the fixes since the first run: encodings, upper-case / escaped / fragment URLs, the head cap,
+    the statuses."""
+    out = {}
+    h = [p for p, t in enumerate(toks) if t == lay.HEND]
+    refusals = [F2.refusal(b) for b, _ in tapes]
+    out["refusal_reasons"] = refusals
+    if any(refusals):
+        out["encoding_refused_right_after_head"] = bool(h) and toks[h[-1] + 1] == lay.f.FAIL and \
+            ending(lay, toks) == "fail"
+    sent = sends(lay, toks)
+    out["request_paths"] = [r[2].split(b" ", 2)[1].decode("latin-1") for r in sent]
+    if "#" in url:
+        out["fragment_not_sent"] = all("#" not in p for p in out["request_paths"])
+    if "%" in url or any(c.isupper() for c in url):
+        out["path_sent_as_written"] = bool(out["request_paths"]) and \
+            out["request_paths"][0] == F2.url_parts(url)[2]
+    locs = [o.get("location", [None])[-1] if o.get("location") else None for o in hops]
+    out["locations"] = locs
+    if any(loc and any(c.isupper() for c in loc) for loc in locs):
+        out["upper_case_redirect_followed"] = sum(1 for t in toks if t in lay.REDIR) >= 1 and \
+            len(sent) == len(tapes) and ending(lay, toks) in ("done", "cut")
+    caps = []
+    for (b, term), o in zip(tapes, hops):
+        hb = o.get("head_bytes")
+        if hb:
+            caps.append({"head_bytes": hb, "body_bytes_in_tape": len(b) - hb, "term": term,
+                         "body_cap_reached": len(b) - hb >= min(8192, F2.PMAX - hb)})
+    out["head_and_body"] = caps
+    out["io_statuses"] = [e["status"] for e in io.entries]
+    out["pipe_statuses"] = [r.get("status") for r in io.caps["net.send"].pipe.records]
+    return out
 
 
 def wire_only(net, wire, url, d):
@@ -553,7 +614,9 @@ def negative(net, pnet, wire):
         t, *_ = drive(pnet, u, io=io)
         e = io.entries[-1] if io.entries else {}
         r["b"] = {"ending": ending(lay, t), "sends": len(sends(lay, t)), "status": e.get("status"),
-                  "error": (e.get("result") or {}).get("error")}
+                  "error": e.get("why") or (e.get("result") or {}).get("error"),
+                  "pipe_status": pipe.records[-1].get("status") if pipe.records else None}
+        r["status_is_refused"] = e.get("status") == "refused" and r["b"]["pipe_status"] == "refused"
         r["connects"] = len(wire.of("connect"))
         r["dns"] = [{k: x[k] for k in ("host", "addrs")} for x in wire.of("dns")]
         err = (r["a"]["error"] or "") + " " + (r["b"]["error"] or "")
@@ -579,6 +642,158 @@ def negative(net, pnet, wire):
     return out
 
 
+# ---- DNS in the net against a real resolver (docs/tfs_dns.md "Real DNS") -------------------------------------------
+
+DNS_ALLOW = ["https://example.com", "https://www.iana.org", "https://en.wikipedia.org", "https://github.com",
+             "https://news.ycombinator.com", "https://www.gnu.org", "https://httpbin.org"]
+REDIRECT_URL = "https://httpbin.org/redirect-to?url=https://example.com"     # a 302 to another allowed host
+
+
+def dns_drive(net, url, udp, tcp, force_tc=False):
+    """The DNS net's decoder on one call, every forced token followed; at <|d_send|> the query is exchanged with the
+    real resolver (UDP; TCP after <|d_t4|> / <|d_t6|>). force_tc: the UDP answer is replaced by a truncated one (TC,
+    no records), so the net's TCP retry reaches the real resolver over TCP. (tokens, exchanges [(query, bytes, term,
+    tcp, record)], s/step)."""
+    from tfs import dns as D
+    from tfs import dns_fuzz as DZ
+    lay = net.lay
+    dec = net.decoder()
+    q, toks, ex = [0, 7, *lay.call(url)], [], []
+    t0 = time.perf_counter()
+    while q and len(toks) < MAXTOK:
+        t = q.pop(0)
+        code, fire, _ = dec.step(t)
+        toks.append(t)
+        if fire == 1:
+            f = net.decode_code(code)
+            if f == lay.SEND:
+                qq = D.query_of(lay, toks)
+                is_tcp = D.is_tcp(lay, toks[qq[2]])
+                if force_tc and not is_tcp:
+                    body, term, rec = list(DZ.answer(qq[1], [], flags=(0x83, 0x80))), D.EOF, {"forced_tc": True}
+                else:
+                    body, term, rec = (tcp if is_tcp else udp).exchange(qq[1])
+                ex.append((qq[1], bytes(body), term, is_tcp, rec))
+                net.page(dec, list(body)[:D.PMAXT if is_tcp else D.PMAX] + [term])
+            q.insert(0, f)
+    return toks, ex, (time.perf_counter() - t0) / len(toks)
+
+
+def dns_spec(lay, allow, url, ex):
+    """The spec (tfs/dns.py) on the same bytes: what it forces after each token of the net's transcript."""
+    from tfs import dns as D
+    it = {(bytes(qb), tcp): (list(b), term) for qb, b, term, tcp, _ in ex}
+    sp = D.Spec(lay, allow, lambda qb: it[(bytes(qb), False)], lambda qb: it[(bytes(qb), True)])
+    return sp
+
+
+def dns_checks(out, wire, resolver, step=None):
+    """For every host of DNS_ALLOW: the call resolved by the net against `resolver` (UDP, then TCP if truncated),
+    and again with the UDP answer replaced by a truncated one (the TCP path, live); the decoder's tokens against the
+    spec on the same bytes; each answer's outcome against ref_resolve, dnspython and getaddrinfo's addresses; the
+    queries' bytes = the net's. With `step` (a model merged with --tools dns, e.g. the fetch v3 toy): REDIRECT_URL
+    through the merged decoder, DnsUdp / DnsTcp and DnsPipe on the real internet: the redirect's host resolved in the
+    net (a second query) and its request connected to the address the net forced for it. Then the training guard."""
+    from tfs import dns as D
+    from tfs import dns_fuzz as DZ
+    from tfs import dns_rt as DR
+    res = {"resolver": list(resolver), "hosts": {}}
+    nd = out / "dns_net"
+    lay = D.Layout(592, 395, 449)
+    V = 592 + D.S
+    if not (nd / "meta.npy").exists():
+        D.export(nd, lay, V, DNS_ALLOW)
+    net = D.DnsNet(nd, lay, V)
+    udp = DR.DnsUdp(resolver, allow=DNS_ALLOW, log=out / "dns.jsonl")
+    tcp = DR.DnsTcp.like(udp)
+    for o in DNS_ALLOW:
+        host = D.host_of(o)
+        r = {}
+        for mode in ("udp", "tcp"):
+            wire.phase = f"dns {mode} {host}"
+            toks, ex, sps = dns_drive(net, o + "/", udp, tcp, force_tc=(mode == "tcp"))
+            sp = dns_spec(lay, DNS_ALLOW, o + "/", ex)
+            want = [sp.feed(t) for t in toks]
+            forced = [t for t, w in zip(toks[1:], want) if w is not None]
+            same = all(w is None or w == t for w, t in zip(want, toks[1:]))
+            outs = []
+            for qb, b, term, is_tcp, rec in ex:
+                if rec.get("forced_tc"):
+                    outs.append({"transport": "udp", "forced_tc": True})
+                    continue
+                ref = D.ref_resolve(b, qb, qb[-3]) if term == D.EOF else ("bad", "cut")
+                dpy = DZ.dnspython_resolve(b, qb, qb[-3]) if term == D.EOF else None
+                outs.append({"transport": "tcp" if is_tcp else "udp", "status": rec.get("status"), "bytes": len(b),
+                             "ref": [x.hex() if isinstance(x, bytes) else x for x in ref],
+                             "dnspython": None if dpy is None else [x.hex() if isinstance(x, bytes) else x for x in dpy]})
+            a = D.address_of(lay, toks)
+            ends = [lay.name(t) for t in toks if t in (lay.NX, lay.PRIV, lay.BAD, lay.NONE, lay.TC)]
+            try:
+                gai = sorted({i[4][0] for i in socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)})
+            except OSError as e:
+                gai = [f"error: {e}"]
+            chosen = None if a is None else str(ipaddress.ip_address(a[1]))
+            r[mode] = {"net_eq_spec": same, "forced": len(forced), "positions": len(toks), "ms_per_step": 1000 * sps,
+                       "chosen": chosen, "reasons": ends, "exchanges": outs, "getaddrinfo": gai,
+                       "chosen_in_getaddrinfo": chosen in gai if chosen else None,
+                       "queries": [D.qname_host(qb) for qb, *_ in ex], "dns_connects": len(wire.of("connect"))}
+        res["hosts"][host] = r
+        print(json.dumps({host: {m: {k: r[m][k] for k in ("net_eq_spec", "chosen", "reasons",
+                                                              "chosen_in_getaddrinfo")} for m in r}}), flush=True)
+    if step is not None:
+        res["redirect"] = dns_redirect(out, wire, resolver, step)
+    wire.phase = "dns guard"
+    g = {}
+    for cap in (udp, tcp):
+        with IO.training():
+            try:
+                cap.exchange(D.query("example.com", 1, 5))
+                g[type(cap).__name__] = "ran (BAD)"
+            except IO.IOGuardError as e:
+                g[type(cap).__name__] = f"IOGuardError: {e}"
+    g["connects"] = len(wire.of("connect"))
+    res["training_guard"] = g
+    return res
+
+
+def dns_redirect(out, wire, resolver, step):
+    """REDIRECT_URL through a merged model (fetch v3 / v2 and dns): every forced token followed, the real resolver and
+    the real sites; which hosts were resolved, which addresses the requests went to."""
+    import numpy as np
+    from tfs import dns as D
+    from tfs import dns_rt as DR
+    from tfs.model import ToolModel
+    wire.phase = "dns redirect"
+    m = ToolModel(Path(step))
+    allow = DNS_ALLOW
+    udp = DR.DnsUdp(resolver, allow=allow, log=out / "dns_redirect.jsonl")
+    pipe = DR.DnsPipe(allow, log=out / "fetch_redirect.jsonl", timeout=TIMEOUT)
+    pager = DR.enable(m, allow, udp, pipe, net_dir=out / "dns_redirect_nets")
+    d = m.decoder(tmax=6000)
+    d.fetch = pager
+    dlay = m.tools.get("dns").lay
+    f = dlay.f
+    lg = d.feed([0, 9, *dlay.call(REDIRECT_URL)])
+    for _ in range(5000):
+        t = int(np.argmax(lg))
+        lg = d.step(t)
+        if t in (f.DONE, f.FAIL, f.CUT, f.ERR, f.DENY):
+            break
+    toks = d.decs[0].tokens
+    blocks = [i for i, t in enumerate(toks) if t in (dlay.IP4, dlay.IP6)]
+    chosen = []
+    for i in blocks:
+        a = D.address_of(dlay, toks[:i + 18])
+        qq = D.query_of_before(dlay, toks, i)
+        chosen.append({"host": D.qname_host(qq[1]), "address": str(ipaddress.ip_address(a[1]))})
+    return {"chosen": chosen, "requests": [{k: r.get(k) for k in ("target", "address", "status", "term", "bytes")}
+                                           for r in pipe.records],
+            "dns": [{k: r.get(k) for k in ("transport", "host", "status", "answer_bytes")} for r in udp.records],
+            "ending": f.name(toks[-1]) if toks[-1] in (f.DONE, f.FAIL, f.CUT, f.ERR, f.DENY) else toks[-1],
+            "connects": [e["addr"] for e in wire.of("connect")],
+            "tls": [{k: e.get(k) for k in ("server_hostname", "subject", "error")} for e in wire.of("tls")]}
+
+
 def env_report():
     keys = [k for k in os.environ if k.lower() in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")]
     return {"proxy_env": {k: os.environ[k] for k in keys}, "urllib_getproxies": urllib.request.getproxies(),
@@ -588,30 +803,52 @@ def env_report():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=str(ROOT / "build" / "tfs_io_live"))
+    ap.add_argument("--out", default=str(ROOT / "build" / "tfs_io_live2"))
+    ap.add_argument("--agent", default=None, help="the User-Agent baked into the nets (default tfs/fetch2.py AGENT, a "
+                    "placeholder; Wikipedia wants a working contact)")
+    ap.add_argument("--new", action="store_true", help="also the NEW_URLS (an escaped path, a fragment)")
     ap.add_argument("--only", default="", help="indices into URLS, comma-separated (default: all; none: no site)")
     ap.add_argument("--negative", action="store_true", help="the negative checks (no outbound request)")
     ap.add_argument("--wire", action="store_true", help="only (b) and (c) again for --only: the request on the wire")
+    ap.add_argument("--dns", action="store_true", help="only DNS in the net against --resolver (docs/tfs_dns.md)")
+    ap.add_argument("--resolver", default="system", help="HOST[:PORT] or 'system' (/etc/resolv.conf's first)")
+    ap.add_argument("--dns-step", default=None, help="a step merged with --tools dns: the cross-host redirect too")
     a = ap.parse_args()
+    global AGENT
+    if a.agent:
+        AGENT = F2.check_agent(a.agent)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     env = env_report()
     assert not env["proxy_env"] and not env["urllib_getproxies"], f"a proxy is configured: {env}"
+    if a.dns:
+        from tfs import dns_rt as DR
+        res = DR.system_resolver() if a.resolver == "system" else \
+            (a.resolver.rsplit(":", 1)[0], int(a.resolver.rsplit(":", 1)[1])) if a.resolver.count(":") == 1 else \
+            (a.resolver, 53)
+        wire = Wire(out / "requests.jsonl")
+        wire.install()
+        r = dns_checks(out, wire, res, a.dns_step)
+        r["env"] = env
+        (out / "dns.json").write_text(json.dumps(r, indent=1, default=str) + "\n")
+        print(f"outbound requests (ledger): {wire.used()}", flush=True)
+        return
     lay = layout()
     nd, pd = out / "net", out / "net_private"
-    if not (nd / "meta.npy").exists():
+    if not (nd / "meta.npy").exists() or not F2.current(nd, AGENT):
         F2.export(nd, lay, 511, ALLOW)
-    if not (pd / "meta.npy").exists():
+    if not (pd / "meta.npy").exists() or not F2.current(pd, AGENT):
         F2.export(pd, lay, 511, ALLOW + PRIVATE)
     net, pnet = F2.Fetch2Net(nd, lay, 511), F2.Fetch2Net(pd, lay, 511)
     assert net.allow == ALLOW and pnet.allow == ALLOW + PRIVATE
-    for u in URLS:
-        assert F.verdict(u, ALLOW) == "ok", u
+    urls = URLS + (NEW_URLS if a.new else [])
+    for u in urls:
+        assert F2.verdict(u, ALLOW) == "ok", u
     wire = Wire(out / "requests.jsonl")
     wire.install()
-    idx = [] if a.only == "none" else [int(x) for x in a.only.split(",")] if a.only else range(len(URLS))
+    idx = [] if a.only == "none" else [int(x) for x in a.only.split(",")] if a.only else range(len(urls))
     for i in idx:
-        u = URLS[i]
+        u = urls[i]
         slug = re.sub(r"[^a-z0-9]+", "_", u.split("://", 1)[1] + "_" + u.split(":")[0]).strip("_")
         rf = out / "sites" / slug / "result.json"
         if a.wire:
@@ -632,7 +869,8 @@ def main():
         r["wall_s"] = round(time.time() - t0, 1)
         rf.write_text(json.dumps(r, indent=1, default=str) + "\n")
         print(json.dumps({k: r[k] for k in ("url", "tokens_b_eq_c", "a_eq_spec_on_a_bytes", "b_eq_spec_on_b_bytes",
-                                            "net", "parse_agrees_with_http_client", "text", "log", "ms_per_step")},
+                                            "net", "parse_agrees_with_http_client", "text", "log", "ms_per_step",
+                                            "checks")},
                          default=str)[:1500], flush=True)
         print(f"  outbound so far: {wire.used()}", flush=True)
     if a.negative:

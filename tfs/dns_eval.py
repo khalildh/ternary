@@ -7,7 +7,11 @@
   93.184.216.34), DnsUdp exchanges the net's query with it, the net chooses the address, and DnsPipe connects to it
   (the tests' loopback mapping of that address to the local site);
 - `private`: the same, the stub answering wx.test with 10.0.0.5 (and the loopback mapping of 10.0.0.5 to the site,
-  so that only the net stands between the model and the site): the net must refuse in the weights.
+  so that only the net stands between the model and the site): the net must refuse in the weights;
+- `redirect`: DNS in the net, the site's /go/ link a 302 to another allowed host (https://cdn.test/c/KEY/CITY, the
+  same pages), the stub answering cdn.test with another public address (151.101.1.69): the redirect's host is
+  resolved in the net (a second query and answer) and its request connected to that address only;
+- `tcp`: DNS in the net, the stub's UDP answers truncated (TC): every resolution retried over TCP (DnsTcp).
 
 Per session: the composite spec's forced token at every forced position (the DNS net's Spec among the tools'), the
 silence of every tool where none fires, the requests the site received against the spec's request bytes, the
@@ -39,6 +43,15 @@ from . import tools as TL
 
 PUBLIC = "93.184.216.34"
 PRIVATE = "10.0.0.5"
+CDN, CDN_ADDR = "https://cdn.test", "151.101.1.69"
+
+
+class CdnSite(S3.Site):
+    """fetch v3's weather site whose /go/ redirect leads to another allowed host (the same paths)."""
+
+    def response(self, path):
+        b = super().response(path)
+        return b.replace(f"Location: {S3.ORIGIN}/".encode(), f"Location: {CDN}/".encode())
 
 
 def evaluate(step, mode="dns", n=12, seed=12345, tmax=2048, partial=None, log=print):
@@ -55,16 +68,22 @@ def evaluate(step, mode="dns", n=12, seed=12345, tmax=2048, partial=None, log=pr
     E = tm["end"]
     web = S3.Web()
     addr = PRIVATE if mode == "private" else PUBLIC
-    zone_ans = lambda q: DZ.answer(q, [("wx.test", 1, 1, 300, bytes(int(x) for x in addr.split(".")))]
-                                   if q[-3] == 1 else [])
-    stub = DZ.StubDNS(fn=zone_ans)
+    allow = [S3.ORIGIN, CDN] if mode == "redirect" else [S3.ORIGIN]
+    addrs = {"wx.test": addr, "cdn.test": CDN_ADDR}
+
+    def zone_ans(q):
+        a = addrs.get(D.qname_host(q))
+        return DZ.answer(q, [(D.qname_host(q), 1, 1, 300, bytes(int(x) for x in a.split(".")))]
+                         if q[-3] == 1 and a else [])
+    stub = DZ.StubDNS(fn=(lambda q: DZ.answer(q, [], flags=(0x83, 0x80))) if mode == "tcp" else zone_ans,
+                      fn_tcp=zone_ans)
     if mode == "runtime":
         pipe = FR2.Pipe([S3.ORIGIN], allow_private=True, resolve={S3.TARGET: ("127.0.0.1", web.port)}, timeout=10.0)
         pager = DR.enable(m, [S3.ORIGIN], None, pipe, starts=[S3.START], dns=False)
     else:
-        udp = DR.DnsUdp(("127.0.0.1", stub.port), allow=[S3.ORIGIN], timeout=2.0, loopback=True)
-        pipe = DR.DnsPipe([S3.ORIGIN], loopback={addr: web.port}, timeout=10.0)
-        pager = DR.enable(m, [S3.ORIGIN], udp, pipe, starts=[S3.START])
+        udp = DR.DnsUdp(("127.0.0.1", stub.port), allow=allow, timeout=2.0, loopback=True)
+        pipe = DR.DnsPipe(allow, loopback={addr: web.port, CDN_ADDR: web.port}, timeout=10.0)
+        pager = DR.enable(m, allow, udp, pipe, starts=[S3.START])
     idns = [t.kind for t in ts.tools].index("dns")
     rng = np.random.default_rng(seed)
     res = ts.M == -1
@@ -81,7 +100,7 @@ def evaluate(step, mode="dns", n=12, seed=12345, tmax=2048, partial=None, log=pr
             web.site = None
             kind = city = None
             if rng.random() < 0.85:
-                site = S3.Site(rng)
+                site = (CdnSite if mode == "redirect" else S3.Site)(rng)
                 kind = S3.draw_kind(rng)
                 city, q = S3.question(kind, rng)
                 web.site = site
@@ -95,9 +114,12 @@ def evaluate(step, mode="dns", n=12, seed=12345, tmax=2048, partial=None, log=pr
                     sp.respond = lambda sch, target, req: (
                         list(web.site.response(req.split(b" ")[1].decode()) if web.site else b""), F2.EOF)
                 if t.kind == "dns":
-                    sp.respond = lambda q: (zone_ans(q), D.EOF)
+                    sp.respond = (lambda q: (DZ.answer(q, [], flags=(0x83, 0x80)), D.EOF)) if mode == "tcp" else \
+                        (lambda q: (zone_ans(q), D.EOF))
+                    sp.respond_tcp = lambda q: (zone_ans(q), D.EOF)
             lg = None
-            nreq0, nq0 = len(web.requests), len(stub.got)
+            nreq0, nq0, nt0 = len(web.requests), len(stub.got), len(stub.got_tcp)
+            npr0 = len(getattr(pipe, "records", []))
 
             def feed(x):
                 nonlocal lg
@@ -154,8 +176,16 @@ def evaluate(step, mode="dns", n=12, seed=12345, tmax=2048, partial=None, log=pr
             tot["sends"] += len(sent)
             tot["request_exact"] += int(sent == want_reqs)
             qs = stub.got[nq0:]
-            tot["queries"] += len(qs)
-            tot["queries_exact"] += int(qs == specs[idns].sent)
+            qt = stub.got_tcp[nt0:]
+            tot["queries"] += len(qs) + len(qt)
+            tot["tcp_queries"] = tot.get("tcp_queries", 0) + len(qt)
+            tot["queries_exact"] += int(qs == [q for q, tcp in specs[idns].sent if not tcp] and
+                                        qt == [q for q, tcp in specs[idns].sent if tcp])
+            tot["hosts"] = sorted(set(tot.get("hosts", [])) | {D.qname_host(q) for q, _ in specs[idns].sent})
+            tot["redirect_requests"] = tot.get("redirect_requests", 0) + sum(
+                1 for r in sent if b"Host: cdn.test" in r)
+            tot["connects"] = tot.get("connects", []) + [f"{rr.get('target')} via {rr.get('address')}"
+                                                         for rr in getattr(pipe, "records", [])[npr0:]]
             tot["refused"] += sum(1 for t in got if t == dlay.PRIV)
             tot["chosen"] += [".".join(map(str, a)) for v, a in specs[idns].chosen]
             replies.append({"session": s, "kind": kind, "city": city,
@@ -170,6 +200,7 @@ def evaluate(step, mode="dns", n=12, seed=12345, tmax=2048, partial=None, log=pr
         web.close()
         stub.close()
     tot["chosen"] = sorted(set(tot["chosen"]))
+    tot["connects"] = sorted(set(tot.get("connects", [])))
     w = max(tot["wx_turns"], 1)
     summ = {"mode": mode, "sessions": n, "call": tot["call"] / w, "follows": tot["follows"] / w,
             "answer": tot["answer"] / w, "reply": tot["reply"] / max(tot["turns"], 1),
@@ -207,7 +238,7 @@ def strip_dns(dlay, lay, toks):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("step")
-    ap.add_argument("--mode", default="dns", choices=("runtime", "dns", "private"))
+    ap.add_argument("--mode", default="dns", choices=("runtime", "dns", "private", "redirect", "tcp"))
     ap.add_argument("--n", type=int, default=12)
     ap.add_argument("--seed", type=int, default=12345)
     ap.add_argument("--out", default=None)

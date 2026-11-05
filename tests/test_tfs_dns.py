@@ -19,7 +19,9 @@ import pytest
 from tfs import dns as D
 from tfs import dns_fuzz as DZ
 
-LO, FLO, V = 592, 395, 909
+LO, FLO = 592, 395
+V = LO + D.S                             # 929: still 10 code bits
+LO2 = 449                                # fetch v2's block in the v3 toy
 ALLOW = ["https://wx.test", "http://a-b.example.org:8080"]
 
 
@@ -102,9 +104,154 @@ def test_ref_resolve():
     assert D.ref_resolve(DZ.answer(q, [(bytes([0xc0, len(q)]), 1, 1, 9, pub)]), q, 1)[0] == "bad"
 
 
+def test_names_by_labels():
+    """Names are compared by their labels, case-insensitively, however they are written: in full, compressed to their
+    first occurrence, partly compressed against the chain name's own bytes; a pointer elsewhere is not matched
+    (fail-closed), never a false match. Against ref_resolve (real decompression) on the same answers."""
+    lay = D.Layout(LO, FLO)
+    pub, priv = bytes([93, 184, 216, 34]), bytes([10, 0, 0, 5])
+    url = "https://wx.test/x"
+
+    def outcome(build):
+        sp = D.Spec(lay, ALLOW, lambda q: (build(q), D.EOF))
+        toks = [0, lay.f.FETCH, *lay.f.url(url), lay.f.END]
+        nxt = None
+        for t in toks:
+            nxt = sp.feed(t)
+        while nxt is not None and nxt not in (lay.IP4, lay.Q6, lay.PRIV, lay.BAD, lay.NONE, lay.NX, lay.TC):
+            nxt = sp.feed(nxt)
+        q = sp.sent[0][0]
+        return {lay.IP4: "ip", lay.Q6: "next", lay.PRIV: "priv", lay.BAD: "bad"}.get(nxt), \
+            D.ref_resolve(build(q), q, 1)[0]
+    for build, want in [
+        (lambda q: DZ.answer(q, [("wx.test", 1, 1, 9, pub)], compress=False), "ip"),
+        (lambda q: DZ.answer(q, [("WX.Test", 1, 1, 9, pub)], compress=False), "ip"),
+        (lambda q: DZ.answer(q, [("wx.test", 5, 1, 9, ("name", "E.CDN.test", "u")), ("e.cdn.TEST", 1, 1, 9, pub)],
+                             compress=False), "ip"),
+        (lambda q: DZ.answer(q, [("wx.test", 5, 1, 9, ("name", "e.wx.test")), (("e.wx.test", "u"), 1, 1, 9, pub)]),
+         "ip"),
+        (lambda q: DZ.answer(q, [("wx.test", 1, 1, 9, pub), (("WX.TEST", "u"), 1, 1, 9, priv)]), "priv"),
+        (lambda q: DZ.answer(q, [("other.test", 1, 1, 9, pub)], compress=False), "next"),
+        (lambda q: DZ.answer(q, [("wx.test.x", 1, 1, 9, pub)], compress=False), "next"),
+        (lambda q: DZ.answer(q, [("x.wx.test", 1, 1, 9, pub)], compress=False), "next"),
+    ]:
+        got, ref = outcome(build)
+        assert got == want == ref, (got, want, ref)
+    # a private address of another name refuses the answer too (stricter than the reference)
+    got, ref = outcome(lambda q: DZ.answer(q, [("other.test", 1, 1, 9, priv), ("wx.test", 1, 1, 9, pub)]))
+    assert got == "priv" and ref == "ip"
+
+
+def test_tc_retries_over_tcp():
+    """A truncated UDP answer: <|d_tc|>, then the same query (a new ID) after <|d_t4|> and <|d_send|>, answered over
+    TCP and parsed the same way; TC in the TCP answer ends the fetch."""
+    lay = D.Layout(LO, FLO)
+    pub = bytes([93, 184, 216, 34])
+    seen = []
+
+    def udp(q):
+        seen.append(("udp", q))
+        return DZ.answer(q, [], flags=(0x83, 0x80)), D.EOF
+
+    def tcp(q):
+        seen.append(("tcp", q))
+        return DZ.answer(q, [("wx.test", 1, 1, 9, bytes([1, 2, 3, k])) for k in range(30)] +
+                         [("wx.test", 1, 1, 9, pub)]), D.EOF
+    sp = D.Spec(lay, ALLOW, udp, tcp)
+    toks = [0, lay.f.FETCH, *lay.f.url("https://wx.test/x"), lay.f.END]
+    nxt = None
+    for t in toks:
+        nxt = sp.feed(t)
+    while nxt is not None:
+        toks.append(nxt)
+        nxt = sp.feed(nxt)
+    assert [s[0] for s in seen] == ["udp", "tcp"] and seen[0][1][2:] == seen[1][1][2:] != seen[0][1]
+    assert lay.TC in toks and lay.T4 in toks and D.address_of(lay, toks)[1] == bytes([1, 2, 3, 0])
+    assert sum(t == lay.SEND for t in toks) == 2
+    sp = D.Spec(lay, ALLOW, udp, lambda q: (DZ.answer(q, [], flags=(0x83, 0x80)), D.EOF))
+    out = [sp.feed(t) for t in [0, lay.f.FETCH, *lay.f.url("https://wx.test/x"), lay.f.END]]
+    toks = []
+    nxt = out[-1]
+    while nxt is not None:
+        toks.append(nxt)
+        nxt = sp.feed(nxt)
+    assert toks[-2:] == [lay.TC, lay.f.FAIL] and toks.count(lay.TC) == 2
+@pytest.fixture(scope="module")
+def net2(tmp_path_factory):
+    """The net with fetch v2's block (LO2: the v3 toy's): v2's URL characters and verdict."""
+    d = tmp_path_factory.mktemp("dns2") / "net"
+    D.export(d, D.Layout(LO, FLO, LO2), V, ALLOW)
+    return d
+
+
+def test_v2_url_characters():
+    """With fetch v2 merged: a call with upper case, escapes and a fragment is resolved (its host lower case, the
+    fragment not part of it), the copy of the call is the call; scheme and host are compared as written."""
+    lay = D.Layout(LO, FLO, LO2)
+    url = "https://wx.test/Oslo%2Fnow#Top"
+    sp = D.Spec(lay, ALLOW, lambda q: (b"", D.CFAIL))
+    assert [sp.feed(t) for t in [0, *lay.call(url)]][-1] == lay.Q4
+    assert D.host_of(url) == "wx.test" and D.host_of("https://wx.test#x") == "wx.test"
+    for u, want in [("https://wx.test#x", True), ("https://wx.test.evil#x", False), ("https://WX.test/a", False),
+                    ("HTTPS://wx.test/a", False)]:
+        sp = D.Spec(lay, ALLOW, lambda q: (b"", D.CFAIL))
+        assert ([sp.feed(t) for t in [0, *lay.call(u)]][-1] == lay.Q4) == want, u
+    v1 = D.Layout(LO, FLO)                       # without fetch v2: v1's characters (upper case is not a URL char)
+    assert v1.url_text(lay.call(url)[1:-1]) is None
+
+
+def test_v2_url_net(net2):
+    tot, fail = DZ.run(net2, sessions=4, seed=9, n_calls=3, log=lambda *a: None)
+    assert fail is None and tot["bad"] == 0 and tot["inexact"] == 0 and tot["sends"] >= 4
+    tot = DZ.live(net2, sessions=2, seed=2, n_calls=2, log=lambda *a: None)
+    assert tot["wrong"] == 0 and tot["inexact"] == 0 and tot["queries_equal"] == tot["sessions"]
+
+
+def test_redirect_to_another_host(net2):
+    """With fetch v2 merged: at a redirect's <|h_req|> (fetch's scheme marker right after <|h_redirN|>, the connect
+    line of an allowed origin) the net resolves that host (a new query and answer) and copies the marker, the line and
+    <|h_req|>; at the request after a call, at its own copy, and for a connect line off the allowlist it is silent."""
+    lay, net = DZ.load(net2)
+    pub = {"wx.test": bytes([93, 184, 216, 34]), "a-b.example.org": bytes([151, 101, 1, 69])}
+    sp = D.Spec(lay, net.allow, lambda q: (DZ.answer(q, [(D.qname_host(q), 1, 1, 60, pub[D.qname_host(q)])]), D.EOF))
+    toks, forced, tapes = [], [], []
+    nxt = None
+
+    def emit(t):
+        nonlocal nxt
+        toks.append(t)
+        nxt = sp.feed(t)
+        forced.append(nxt)
+        if t == lay.SEND:
+            tapes.append((len(toks) - 1, list(sp.r)))
+
+    def put(ts):
+        for t in ts:
+            while nxt is not None:
+                emit(nxt)
+            emit(t)
+
+    def line(m, s):
+        return [m, *[lay.utok[c] for c in s], lay.H_REQ]
+    put([0, *lay.call("https://wx.test/go")])
+    put(line(lay.H_TLS, "wx.test:443") + [lay.utok[c] for c in "GET/"])          # the call's request: silent
+    assert nxt is None and sum(t == lay.SEND for t in toks) == 1
+    put([lay.H_REDIR[0], *line(lay.H_TCP, "a-b.example.org:8080")])             # a redirect to another host
+    while nxt is not None:
+        emit(nxt)
+    assert [D.qname_host(q) for q, _ in sp.sent] == ["wx.test", "a-b.example.org"]
+    assert D.address_of(lay, toks)[1] == pub["a-b.example.org"]
+    assert toks[-len(line(lay.H_TCP, "a-b.example.org:8080")) - 1:] == [lay.GO, *line(lay.H_TCP, "a-b.example.org:8080")]
+    put([lay.utok[c] for c in "GET/"] + [lay.H_REDIR[1], *line(lay.H_TLS, "evil.test:443")])   # off the allowlist
+    put([lay.H_REDIR[2], *line(lay.H_TLS, "a-b.example.org:8080")])            # the wrong scheme for that origin
+    assert nxt is None and len(sp.sent) == 2
+    r = DZ.check(net, toks, tapes, forced)
+    assert not r["bad"] and not r["inexact"] and r["forced"] > 150
+
+
 def test_net_cases(net):
     res = DZ.cases(net, log=lambda *a: None)
-    assert len(res) >= 30
+    assert len(res) >= 50
     assert all(r[1] for r in res), [r for r in res if not r[1]]
 
 
@@ -115,10 +262,10 @@ def test_sessions(net):
 
 
 def test_live_stub(net):
-    """The incremental decoder with DnsUdp against the stub server on 127.0.0.1: every token the spec's, the
-    queries the server received the net's bytes."""
-    tot = DZ.live(net, sessions=2, seed=1, n_calls=2, log=lambda *a: None)
-    assert tot["wrong"] == 0 and tot["inexact"] == 0 and tot["sends"] >= 2
+    """The incremental decoder with DnsUdp and DnsTcp against the stub server on 127.0.0.1 (UDP and TCP on one
+    port): every token the spec's, the queries the server received the net's bytes."""
+    tot = DZ.live(net, sessions=3, seed=3, n_calls=2, log=lambda *a: None)
+    assert tot["wrong"] == 0 and tot["inexact"] == 0 and tot["sends"] >= 2 and tot["tcp_sends"] >= 1
     assert tot["queries_equal"] == tot["sessions"]
 
 
@@ -133,16 +280,52 @@ def test_dnsudp_guard_and_allowlist():
         b, t, rec = udp.exchange(D.query("evil.test", 1, 5))
         assert t == D.CFAIL and "allowlist" in rec["error"] and rec["status"] == "refused" and len(srv.got) == 1
         assert udp.records[0]["status"] == "ok"
-        # through tfs/io_ops.py's IO: a refusal is logged "denied" with its reason, an answer "ok"
+        # through tfs/io_ops.py's IO: a refusal is logged with its status ("refused") and reason, an answer "ok"
         io = IO.IO(udp)
         assert io.call(0, "dns", "dns.udp", [D.query("evil.test", 1, 5).hex()]) is None
-        assert io.entries[-1]["status"] == "denied" and io.entries[-1]["why"].startswith("refused")
+        assert io.entries[-1]["status"] == "refused" and io.entries[-1]["why"].startswith("refused")
         assert io.call(1, "dns", "dns.udp", [D.query("wx.test", 1, 5).hex()])["status"] == "ok"
         assert io.entries[-1]["status"] == "ok" and IO.verify(io.entries) == 2
         assert len(srv.got) == 2
         with IO.training(), pytest.raises(IO.IOGuardError):
             udp.exchange(D.query("wx.test", 1, 5))
         assert len(srv.got) == 2
+    finally:
+        srv.close()
+
+
+def test_dnstcp_guard_allowlist_and_statuses():
+    """DnsTcp: the 2-byte length prefix both ways to the same resolver (the stub's TCP side), the same checks as
+    DnsUdp, the training guard, real statuses (ok, cut past max_bytes, short, refused, timeout / error)."""
+    from tfs import dns_rt as DR
+    from tfs import io_ops as IO
+    big = [("wx.test", 1, 1, 60, bytes([1, 2, 3, k])) for k in range(32)]    # 537 bytes
+    srv = DZ.StubDNS(zone={("wx.test", 1): big})
+    try:
+        q = D.query("wx.test", 1, 5)
+        udp = DR.DnsUdp(("127.0.0.1", srv.port), allow=["https://wx.test"], timeout=1.0, loopback=True)
+        b, t, rec = udp.exchange(q)                          # > 512 bytes: the stub truncates over UDP
+        assert t == D.EOF and b[2] & 2 and rec["transport"] == "udp"
+        tcp = DR.DnsTcp.like(udp)
+        b, t, rec = tcp.exchange(q)
+        assert t == D.EOF and rec["status"] == "ok" and rec["transport"] == "tcp" and len(b) > 512
+        assert D.ref_resolve(bytes(b), q, 1) == ("ip", bytes([1, 2, 3, 0])) and srv.got_tcp == [q]
+        small = DR.DnsTcp(("127.0.0.1", srv.port), allow=["https://wx.test"], max_bytes=100, loopback=True)
+        b, t, rec = small.exchange(q)
+        assert t == D.CUT and len(b) == 100 and rec["status"] == "cut"
+        b, t, rec = tcp.exchange(D.query("evil.test", 1, 5))
+        assert t == D.CFAIL and rec["status"] == "refused" and len(srv.got_tcp) == 2
+        io = IO.IO(tcp)
+        assert io.call(0, "dns", "dns.tcp", [q.hex()])["status"] == "ok"
+        with IO.training(), pytest.raises(IO.IOGuardError):
+            tcp.exchange(q)
+        assert len(srv.got_tcp) == 3
+    finally:
+        srv.close()
+    srv = DZ.StubDNS(fn_tcp=lambda q: None)
+    try:                                                     # closed without an answer
+        b, t, rec = DR.DnsTcp(("127.0.0.1", srv.port), timeout=1.0, loopback=True).exchange(q)
+        assert t == D.CFAIL and rec["status"] == "error" and b == []
     finally:
         srv.close()
 
@@ -169,7 +352,7 @@ def test_dnspipe_connects_only_to_the_chosen_address():
         srv.close()
 
 
-SMALL = [200, 32, 2, 2, 6, 4, 2, 20]   # V D NL H F KVQ B T: 200 + 255 = 455 tokens (9 bits), + 317 = 772 (10 bits)
+SMALL = [200, 32, 2, 2, 6, 4, 2, 20]   # V D NL H F KVQ B T: 200 + 255 = 455 tokens (9 bits), + 337 = 792 (10 bits)
 
 
 @pytest.fixture(scope="module")
@@ -275,6 +458,34 @@ def test_merged_private_refused_in_the_weights(merged):
         dlay = m.tools.get("dns").lay
         toks = d.decs[0].tokens
         assert dlay.PRIV in toks and toks[-1] == dlay.f.FAIL and srv.requests == []
+    finally:
+        stub.close()
+        srv.close()
+
+
+def test_merged_truncated_answer_over_tcp(merged):
+    """The stub truncates its UDP answer (40 A records); the net retries over TCP (DnsTcp, derived from the DnsUdp
+    by the pager), parses the long answer, chooses its first address, and the site receives the request there."""
+    from tfs import dns_rt as DR
+    from tfs import fetch2 as F2
+    from tfs import fetch2_fuzz as F2Z
+    from tfs import model as FM
+    _, out = merged
+    m = FM.ToolModel(out)
+    recs = [("wx.test", 1, 1, 60, bytes([93, 184, 216, 34]))] + \
+        [("wx.test", 1, 1, 60, bytes([1, 1, 1, k])) for k in range(1, 31)]
+    stub = DZ.StubDNS(zone={("wx.test", 1): recs})
+    srv = F2Z.Server()
+    try:
+        srv.queue.append(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        udp = DR.DnsUdp(("127.0.0.1", stub.port), allow=["https://wx.test"], timeout=2.0, loopback=True)
+        pipe = DR.DnsPipe(["https://wx.test"], loopback={"93.184.216.34": srv.port}, timeout=5.0)
+        d = _fetch(m, "https://wx.test/oslo", udp, pipe, steps=1500)
+        dlay = m.tools.get("dns").lay
+        toks = d.decs[0].tokens
+        assert dlay.TC in toks and dlay.T4 in toks and len(stub.got) == 1 and len(stub.got_tcp) == 1
+        assert D.address_of(dlay, toks)[1] == bytes([93, 184, 216, 34])
+        assert srv.requests == [F2.request("https://wx.test/oslo").encode()]
     finally:
         stub.close()
         srv.close()

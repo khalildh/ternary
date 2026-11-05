@@ -17,20 +17,22 @@ answer as it copies it, one state token per byte: the header (ID = the query's, 
 ANCOUNT <= RMAX), the question (byte for byte the query's), then ANCOUNT records: the owner name (labels or a
 compression pointer), TYPE, CLASS, TTL, RDLENGTH, and the RDATA: A / AAAA addresses, CNAME targets (a name, pointers
 followed), anything else skipped. Then it **chooses the address**: the first A (AAAA) record of the query's name
-(after CNAMEs, at most CMAX) whose address is public, provided no address of that name is non-public (v1's rule:
-every address must be public, so a mix of private and public is refused), and forces it as <|d_ip4|> / <|d_ip6|>
+(after CNAMEs, at most CMAX) whose address is public, provided no address record in the answer is non-public (v1's
+rule: every address must be public, so a mix of private and public is refused), and forces it as <|d_ip4|> / <|d_ip6|>
 and its bytes. The runtime connects fetch's request to exactly that address. No address for A: the AAAA query
 (<|d_q6|>) follows. Failures end with a reason and v1's <|fetch_fail|>:
 
     <|d_nx|>    NXDOMAIN                      <|d_priv|>  a non-public address (in the weights: the ranges below)
     <|d_bad|>   malformed / mismatched / truncated packet, bad pointer, too many records or CNAMEs
-    <|d_none|>  no address (NODATA for A and AAAA, SERVFAIL, no answer)     <|d_tc|>  TC set (TCP fallback: not built)
+    <|d_none|>  no address (NODATA for A and AAAA, SERVFAIL, no answer)
+    <|d_tc|>    TC set: over UDP the same query follows over TCP (<|d_t4|> / <|d_t6|>); over TCP a failure
 
-Names are compared by **canonical offset**: a name that is a pure pointer is the name it points to (followed at most
-HOPS times, each pointer strictly backward, landing on a label start); any other name is its own offset. Two names
-are the same iff their canonical offsets are equal, which is sound (same offset, same bytes) and complete for answers
-that compress every repeated name to a pointer at its first occurrence (as servers do); other encodings of the same
-name (uncompressed repeats, labels + a pointer for a name written whole before) compare unequal: fail-closed.
+Names are compared **by their labels**, case-insensitively, whatever their encoding (`name_map`, `name_match`): an
+owner's bytes in place equal the chain name's at the same indices, then its zero byte, or its first pointer's target
+is the chain name's byte at the same index. Sound, and complete for names in full, compressed to their first
+occurrence, or compressed against the chain name's own bytes; other encodings compare unequal (fail-closed). Every
+address record of the query's type is checked public, whoever's it is. With fetch v2 merged, a redirect's connect line
+(at fetch v2's <|h_req|>) is resolved the same way (docs/tfs_dns.md "Redirects").
 
 This module is the meaning (Spec, which the net is checked against, position by position), an independent reference
 resolver (`ref_resolve`: real name decompression), the query encoder, the address tables, the token layout, the net's
@@ -50,14 +52,15 @@ from . import circuit as CI
 from . import fetch as F
 
 I64 = np.int64
-RMAX = 16                 # answer records at most
+RMAX = 32                 # answer records at most
 CMAX = 4                  # CNAMEs followed at most
-HOPS = 4                  # pointer reads per name at most (pure-pointer chains)
+HOPS = 4                  # compression pointers followed per name at most
 UMAX = F.UMAX
 WIN = (-16, 0)            # the tape's window: every entry carries r[i + o] for o in WIN[0] .. WIN[1]
 NWIN = WIN[1] - WIN[0] + 1
 VB = 16384
-PMAX = 1024               # answer bytes at most (a datagram; without EDNS a server sends <= 512)
+PMAX = 1024               # UDP answer bytes at most (a datagram; without EDNS a server sends <= 512)
+PMAXT = 4096              # TCP answer bytes at most (the message after its 2-byte length prefix)
 EOF, CUT, CFAIL, NONE = 256, 257, 258, 300
 QTYPE = {"A": 1, "AAAA": 28}
 NET = ROOT / "examples/wire/dns_net.tern"
@@ -65,16 +68,25 @@ NET = ROOT / "examples/wire/dns_net.tern"
 # the answer's state tokens, the markers, the reasons (ids LO + 256 + k)
 STATES = ["hdr", "hend", "ql", "qc", "qz", "qt", "nl0", "nl", "nc", "nz0", "nz", "np0", "np", "nq",
           "cl0", "cl", "cc", "cp0", "cp", "cq", "cz"] + [f"rr{k}" for k in range(1, RMAX + 1)] + \
-         ["f", "ra", "r6"] + [f"rc{k}" for k in range(1, CMAX + 1)] + ["rx", "a", "ap", "aq", "av", "x"]
-MARKS = ["q4", "q6", "send", "ip4", "ip6", "go", "nx", "priv", "bad", "none", "tc"]
+         ["f", "ra", "r6"] + [f"rc{k}" for k in range(1, CMAX + 1)] + ["rx", "a", "ap", "aq", "av", "x", "ru", "au"]
+MARKS = ["q4", "q6", "send", "ip4", "ip6", "go", "nx", "priv", "bad", "none", "tc", "t4", "t6"]
 NAMES = [f"x_{b:02x}" for b in range(256)] + MARKS + STATES
-S = len(NAMES)            # 256 + 11 + 50 = 317
+S = len(NAMES)            # 256 + 13 + 68 = 337
 MK = {n: i + 1 for i, n in enumerate(MARKS)}          # the net's MK feature
 ST = {n: i + 1 for i, n in enumerate(STATES)}         # the net's ST feature
 LK = ("ql", "nl0", "nl", "cl0", "cl")                 # a label's length byte
 PK = ("np0", "np", "cp0", "cp")                       # a pointer's first byte
+ZK = ("qz", "nz0", "nz", "cz")                        # a name's zero byte
+NT = ZK + PK                                          # where a name's bytes in place end (its run's terminator)
 NSTART = ("nl0", "nz0", "np0", "cl0", "cp0")          # a record's owner name / a CNAME target starts
+OB = ("nl0", "nl", "nc", "nz0", "nz")                 # an owner name's bytes in place (compared with the chain's name)
+QMARKS = ("q4", "q6", "t4", "t6")                     # a query: over UDP (q) or TCP (t), for A (4) or AAAA (6)
 REASONS = ("nx", "priv", "bad", "none", "tc")
+
+
+def fold(b):
+    """A name byte as DNS compares it: ASCII letters case-insensitively, every other byte as it is."""
+    return b + 32 if 65 <= b <= 90 else b
 
 # ---- addresses: what the net refuses (fixed tables; v1's runtime uses Python's ipaddress, see docs/tfs_dns.md) ----
 
@@ -108,11 +120,12 @@ def public(b):
 # ---- the query ----------------------------------------------------------------------------------------------------
 
 def host_of(url):
-    """The host of an allowed URL (scheme://host[:port][/path])."""
+    """The host of an allowed URL (scheme://host[:port][/path][#fragment]). Always lower case: the allowlist's origins
+    are, and a URL is allowed only if its host is an origin's, character for character (fetch v2's verdict)."""
     s0 = 8 if url.startswith("https://") else 7
     rest = url[s0:]
     for i, c in enumerate(rest):
-        if c in ":/":
+        if c in ":/#":
             return rest[:i]
     return rest
 
@@ -143,11 +156,20 @@ def query(host, qtype, ident):
 # ---- the layout -----------------------------------------------------------------------------------------------------
 
 class Layout:
-    """lo: the first DNS id; fetch_lo: fetch v1's block (its call, URL characters and <|fetch_fail|>)."""
+    """lo: the first DNS id; fetch_lo: fetch v1's block (its call, URL characters and <|fetch_fail|>); fetch2_lo:
+    fetch v2's block, when merged with it: the call is then read in v2's URL characters (upper case, '#': its TEXT
+    tokens) and checked by v2's verdict (the fragment dropped), so the DNS net takes over exactly the calls fetch v2 /
+    v3 send; without it, v1's 46 characters and v1's verdict."""
 
-    def __init__(self, lo, fetch_lo):
+    def __init__(self, lo, fetch_lo, fetch2_lo=None):
+        from . import fetch2 as F2
         self.lo = lo
         self.f = F.Layout(fetch_lo)
+        self.fetch2_lo = fetch2_lo
+        self.uchars = F2.URLCH if fetch2_lo is not None else F.CHARS
+        self.utok = {c: (self.f.chars[c] if c in F.CHARS else fetch2_lo + F2.EXTRA.index(ord(c)))
+                     for c in self.uchars}
+        self.uchar = {t: c for c, t in self.utok.items()}
         self.BYTE = [lo + b for b in range(256)]
         self.byte_of = {lo + b: b for b in range(256)}
         for i, n in enumerate(MARKS + STATES):
@@ -156,6 +178,26 @@ class Layout:
         self.RC = [getattr(self, f"RC{k}") for k in range(1, CMAX + 1)]
         self.marks = {getattr(self, n.upper()): n for n in MARKS}
         self.state = {getattr(self, n.upper()): n for n in STATES}
+        # fetch v2's markers a redirect's request starts with (the DNS net resolves its host, then copies them)
+        self.H_TCP = self.H_TLS = self.H_REQ = None
+        self.H_REDIR = ()
+        if fetch2_lo is not None:
+            m = {n: fetch2_lo + F2.NEXTRA + i for i, n in enumerate(F2.MARKS)}
+            self.H_TCP, self.H_TLS, self.H_REQ = m["h_tcp"], m["h_tls"], m["h_req"]
+            self.H_REDIR = (m["h_redir1"], m["h_redir2"], m["h_redir3"])
+
+    def url_text(self, toks):
+        if any(t not in self.uchar for t in toks):
+            return None
+        return "".join(self.uchar[t] for t in toks)
+
+    def call(self, url):
+        return [self.f.FETCH, *[self.utok[c] for c in url], self.f.END]
+
+    def verdict(self, url, allow):
+        """fetch v2's verdict with fetch v2 merged, else v1's: the DNS net answers exactly the calls they send."""
+        from . import fetch2 as F2
+        return (F2.verdict if self.fetch2_lo is not None else F.verdict)(url, allow)
 
     def kind(self, t):
         """The state name of a token ('nl0', 'rr', 'rc', ...), or None."""
@@ -167,6 +209,11 @@ class Layout:
     def name(self, t):
         if self.lo <= t < self.lo + S:
             return f"<|{NAMES[t - self.lo]}|>"
+        if t in self.uchar and t not in self.f.char_of:       # a v2 TEXT token in a URL (upper case, '#')
+            return self.uchar[t]
+        if self.fetch2_lo is not None and t in (self.H_TCP, self.H_TLS, self.H_REQ, *self.H_REDIR):
+            return {self.H_TCP: "<|h_tcp|>", self.H_TLS: "<|h_tls|>", self.H_REQ: "<|h_req|>"}.get(
+                t, f"<|h_redir{self.H_REDIR.index(t) + 1 if t in self.H_REDIR else 0}|>")
         return self.f.name(t)
 
     def tokens(self):
@@ -180,9 +227,10 @@ class Layout:
         for t in toks:
             if t in self.byte_of:
                 out.append(f"{self.byte_of[t]:02x} ")
-            elif t in self.f.char_of:
-                out.append(self.f.char_of[t])
-            elif self.lo <= t < self.lo + S or self.f.lo <= t < self.f.lo + F.S:
+            elif t in self.uchar:
+                out.append(self.uchar[t])
+            elif self.lo <= t < self.lo + S or self.f.lo <= t < self.f.lo + F.S or \
+                    t in (self.H_TCP, self.H_TLS, self.H_REQ, *self.H_REDIR):
                 out.append(self.name(t) + " ")
             else:
                 out.append(f"<{t}> ")
@@ -202,17 +250,23 @@ def address_of(lay, toks):
 
 
 def query_of(lay, toks):
-    """(qtype, query bytes, the marker's position) of the query block at the end of toks (after its latest q marker),
-    or None."""
-    k = max((i for i, t in enumerate(toks) if t in (lay.Q4, lay.Q6)), default=None)
+    """(qtype, query bytes, the marker's position) of the query block at the end of toks (after its latest query
+    marker: <|d_q4|> / <|d_q6|> over UDP, <|d_t4|> / <|d_t6|> over TCP: `is_tcp(lay, toks[k])`), or None."""
+    qm = (lay.Q4, lay.Q6, lay.T4, lay.T6)
+    k = max((i for i, t in enumerate(toks) if t in qm), default=None)
     if k is None or any(t not in lay.byte_of for t in toks[k + 1:]):
         return None
-    return (1 if toks[k] == lay.Q4 else 28), bytes(lay.byte_of[t] for t in toks[k + 1:]), k
+    return (1 if toks[k] in (lay.Q4, lay.T4) else 28), bytes(lay.byte_of[t] for t in toks[k + 1:]), k
+
+
+def is_tcp(lay, t):
+    return t in (lay.T4, lay.T6)
 
 
 def query_of_before(lay, toks, k):
     """(qtype, query bytes, position) of the latest query block before position k (its bytes up to <|d_send|>)."""
-    j = max((i for i in range(min(k, len(toks))) if toks[i] in (lay.Q4, lay.Q6)), default=None)
+    qm = (lay.Q4, lay.Q6, lay.T4, lay.T6)
+    j = max((i for i in range(min(k, len(toks))) if toks[i] in qm), default=None)
     if j is None:
         return None
     b = []
@@ -220,7 +274,7 @@ def query_of_before(lay, toks, k):
         if t not in lay.byte_of:
             break
         b.append(lay.byte_of[t])
-    return (1 if toks[j] == lay.Q4 else 28), bytes(b), j
+    return (1 if toks[j] in (lay.Q4, lay.T4) else 28), bytes(b), j
 
 
 def qname_host(q):
@@ -238,22 +292,30 @@ def qname_host(q):
 class Spec:
     """feed(t) -> the token the DNS net forces after t, or None. allow: the origins (v1's rule, as fetch v2's);
     respond(query bytes) -> (answer bytes, terminator EOF / CUT / CFAIL): the runtime's UDP exchange, asked at
-    <|d_send|>."""
+    <|d_send|> after <|d_q4|> / <|d_q6|>; respond_tcp(query bytes): the same over TCP (after <|d_t4|> / <|d_t6|>,
+    the retry of a truncated answer), `respond` if not given."""
 
-    def __init__(self, lay, allow, respond):
+    def __init__(self, lay, allow, respond, respond_tcp=None):
         self.lay, self.allow, self.respond = lay, list(allow), respond
+        self.respond_tcp = respond_tcp
         self.toks = []
         self.mark = None                # (pos, name) of the latest DNS marker
         self.src = None                 # the call's <|fetch|> position (the latest one not forced by the copy)
         self.anyf = None                # the latest <|fetch|>
-        self.q = None                   # the latest query (bytes), its qtype
+        self.q = None                   # the latest query (bytes), its qtype, its transport
         self.qtype = None
+        self.tcp = False
         self.d = None
         self.r = None
-        self.sent = []                  # every query sent
+        self.sent = []                  # every query sent: (bytes, tcp)
         self.last = {}                  # state name -> its latest position
         self.rr_k = {}                  # latest rr / rc index (by position)
         self.chosen = []                # (version, address bytes) of every <|d_ipN|> block
+        self.rdr = False                # the source is a redirect's connect line (else a call)
+        self.tls = False
+        self.cmap = None                # the chain's current name (the latest CNAME target's map), None: the question's
+        self.nst = []                   # positions of name starts (NSTART) after the current send
+        self.nts = []                   # positions of run terminators (NT) after the current send
 
     # the latest position of a state kind after the current send
     def lat(self, *kinds):
@@ -265,7 +327,11 @@ class Spec:
         return best
 
     def url(self):
-        return self.lay.f.text(self.toks[self.src + 1:self.call_end])
+        """The source's text: the call's URL, or a redirect's connect line (HOST:PORT)."""
+        return self.lay.url_text(self.toks[self.src + 1:self.call_end])
+
+    def host(self):
+        return self.url().split(":")[0] if self.rdr else host_of(self.url())
 
     def feed(self, t):
         lay, p = self.lay, len(self.toks)
@@ -274,7 +340,13 @@ class Spec:
         if t == f.FETCH:
             self.anyf = p
             if not (p >= 1 and self.toks[p - 1] == lay.GO):
-                self.src = p
+                self.src, self.rdr = p, False
+        if t in (lay.H_TCP, lay.H_TLS) and t is not None:   # fetch v2's request starts (after a call, a redirect)
+            self.anyf = p
+            if p >= 1 and self.toks[p - 1] in lay.H_REDIR:    # a redirect's: its connect line is a source
+                self.src, self.rdr, self.tls = p, True, t == lay.H_TLS
+        if t == lay.H_REQ and t is not None:
+            return self._verdict_rdr(p)
         if t in lay.marks:
             self.mark = (p, lay.marks[t])
         k = lay.kind(t)
@@ -282,26 +354,35 @@ class Spec:
             self.last[k] = p
             if k in ("rr", "rc"):
                 self.rr_k[k] = (lay.RR if k == "rr" else lay.RC).index(t) + 1
+            if k in NSTART:
+                self.nst.append(p)
+            if k in NT:
+                self.nts.append(p)
+            if k in ("cz", "cq"):          # a CNAME target ends: the chain's name is now its map
+                self.cmap = self.name_map(p)
         if t == f.END:
             return self._verdict(p)
         if self.mark is None:
             return None
         mp, mk = self.mark
         off = p - mp
-        if mk in ("q4", "q6"):
+        if mk in QMARKS:
             if off == 0:
-                self.qtype = 1 if mk == "q4" else 28
-                self.q = query(host_of(self.url()), self.qtype, mp)
+                self.qtype = 1 if mk in ("q4", "t4") else 28
+                self.tcp = mk in ("t4", "t6")
+                self.q = query(self.host(), self.qtype, mp)
             if off < len(self.q):
                 return lay.BYTE[self.q[off]]
             return lay.SEND if off == len(self.q) else None
         if mk == "send":
             if off == 0:
-                body, term = self.respond(self.q)
-                self.sent.append(self.q)
+                fn = self.respond_tcp if (self.tcp and self.respond_tcp is not None) else self.respond
+                body, term = fn(self.q)
+                self.sent.append((self.q, self.tcp))
                 self.d = p
-                self.r = list(body)[:PMAX] + [term]
+                self.r = list(body)[:PMAXT if self.tcp else PMAX] + [term]
                 self.last, self.rr_k = {}, {}
+                self.cmap, self.nst, self.nts = None, [], []
             return self._answer(p)
         if mk in ("ip4", "ip6"):
             n = 4 if mk == "ip4" else 16
@@ -316,22 +397,43 @@ class Spec:
         if mk == "go":
             u = self.url()
             if off == 0:
-                return f.FETCH
+                return (lay.H_TLS if self.tls else lay.H_TCP) if self.rdr else f.FETCH
+            if u is None:                    # a later call that is no URL (not the one copied): nothing to copy
+                return None
             if off <= len(u):
-                return f.chars[u[off - 1]]
-            return f.END if off == len(u) + 1 else None
+                return lay.utok[u[off - 1]]
+            if off == len(u) + 1:
+                return lay.H_REQ if self.rdr else f.END
+            return None
         if mk in REASONS:
-            return f.FAIL if off == 0 else None
+            if off != 0:
+                return None
+            if mk == "tc" and not self.tcp:     # a truncated UDP answer: the same query again, over TCP
+                return lay.T4 if self.qtype == 1 else lay.T6
+            return f.FAIL
         return None
 
     def _verdict(self, p):
         """At a <|fetch_end|>: <|d_q4|> for an allowed call the model (or a follow) wrote, else silence."""
-        if self.src is None or self.anyf != self.src:
+        if self.src is None or self.anyf != self.src or self.rdr:
             return None
         self.call_end = p
         u = self.url()
-        if F.verdict(u, self.allow) != "ok":
+        if self.lay.verdict(u, self.allow) != "ok":
             return None
+        return self.lay.Q4
+
+    def _verdict_rdr(self, p):
+        """At fetch v2's <|h_req|> after a redirect's connect line (not this net's copy): <|d_q4|> if it is the connect
+        line of an allowed origin (fetch v2 writes it from a Location it checked), else silence."""
+        if self.src is None or self.anyf != self.src or not self.rdr:
+            return None
+        u = self.lay.url_text(self.toks[self.src + 1:p])
+        from . import fetch2 as F2
+        ok = any(u == F2.connect_line(o) and self.tls == o.startswith("https://") for o in self.allow)
+        if not ok:
+            return None
+        self.call_end = p
         return self.lay.Q4
 
     def tape(self, i):
@@ -342,24 +444,87 @@ class Spec:
         i = q - self.d - 1
         return 256 * (self.tape(i) - 192) + self.tape(i + 1)
 
-    def canon(self, s):
-        """The canonical offset of the name starting at position s, or None (an invalid pointer)."""
-        lay, d = self.lay, self.d
-        k = lay.kind(self.toks[s])
-        if k in ("nl0", "nz0", "cl0"):
-            return s - d - 1
-        own, T = s - d - 1, self.pv(s)
-        for _ in range(HOPS):
-            if not T < own:
+    # ---- names: runs, maps, comparison -------------------------------------------------------------------------
+    # A name is read as runs of bytes in place: from its start to the first zero byte or pointer (the run's
+    # terminator), then, after a pointer, the run at its target, and so on. Its map: the runs it is made of, as
+    # (offset, length) segments (a zero byte counts, a pointer's two bytes do not). At most HOPS pointers followed,
+    # each strictly backward, each landing on a label's length byte or a pointer that the net parsed as part of a
+    # name (in the question, an owner, a CNAME target).
+
+    def rs(self, o):
+        """The run start of the name byte at offset o: the latest name start at or before it (else the question's)."""
+        q = self.d + 1 + o
+        s = max((j for j in self.nst if j <= q), default=None)
+        return 12 if s is None else s - self.d - 1
+
+    def kind_at(self, o):
+        q = self.d + 1 + o
+        if o < 0 or q >= len(self.toks):
+            return None
+        return self.lay.kind(self.toks[q])
+
+    def name_map(self, p):
+        """The map of the latest name (its start: the latest name start, else the question; its first run's
+        terminator: the latest terminator) at position p, or None (a pointer the net refuses)."""
+        d = self.d
+        s0 = max((j for j in self.nst if j <= p), default=None)
+        e0 = max((j for j in self.nts if j <= p), default=None)
+        if e0 is None:
+            return None
+        start = 12 if s0 is None else s0 - d - 1
+        e = e0 - d - 1
+        segs, hops = [], 0
+        while True:
+            if self.kind_at(e) in ZK:
+                segs.append((start, e - start + 1))
+                return segs
+            segs.append((start, e - start))
+            if hops == HOPS:
+                self.why = "more than HOPS pointers"
                 return None
-            q = d + 1 + T
-            kk = lay.kind(self.toks[q])
-            if kk in LK:
-                return T
-            if kk not in PK:
+            T = self.pv(d + 1 + e)
+            if not T < e:
+                self.why = "a pointer not strictly backward"
                 return None
-            own, T = T, self.pv(q)
+            if self.kind_at(T) not in LK + PK:
+                self.why = "a pointer into " + ("the header" if T < 12 else f"a {self.kind_at(T)} byte")
+                return None
+            hops += 1
+            key = self.rs(T)
+            e2 = max((j for j in self.nts if j <= p and self.rs(j - d - 1) == key), default=None)
+            if e2 is None or e2 - d - 1 < T:
+                self.why = "no run end"
+                return None
+            start, e = T, e2 - d - 1
+
+    @staticmethod
+    def map_pos(m, j):
+        """The offset of the j-th byte of a name with map m (None past its end)."""
+        c = 0
+        for s, n in m:
+            if c <= j < c + n:
+                return s + j - c
+            c += n
         return None
+
+    def chain_map(self):
+        return self.cmap if self.cmap is not None else [(12, len(self.q) - 16)]
+
+    def name_match(self, m):
+        """The latest owner name (map m) is the chain's current name: its bytes in place equal the chain name's
+        (case-insensitively); after them its zero byte, or its first pointer's target (the first non-empty run's
+        offset) is the chain name's byte at the same index. Sound; complete for names written in full, for names
+        compressed to their first occurrence, and for names compressed against the chain name's own bytes."""
+        cm = self.chain_map()
+        s, n0 = m[0]
+        for j in range(n0):
+            o = self.map_pos(cm, j)
+            if o is None or fold(self.tape(s + j)) != fold(self.tape(o)):
+                return False
+        if len(m) == 1:
+            return True                            # in place to its zero byte (compared above)
+        tstar = next(st for st, n in m[1:] if n > 0)
+        return tstar == self.map_pos(cm, n0)
 
     def _answer(self, p):
         lay, d = self.lay, self.d
@@ -434,8 +599,7 @@ class Spec:
         if k in ("cp0", "cp"):
             if p + 1 != self.rd_end():
                 return bad
-            s = self.lat(*NSTART)
-            if lay.kind(self.toks[s]) == "cp0" and self.canon(s) is None:
+            if self.name_map(p) is None:
                 return bad
             return lay.CQ
         if k in ("nz0", "nz", "nq"):
@@ -443,21 +607,23 @@ class Spec:
         if k in ("rr", "f"):
             if p - self.lat("rr") < 8:
                 return lay.F
-            return self.rdlen_decision(i, x)
-        if k in ("ra", "r6", "a"):
-            rp = self.lat("ra", "r6")
-            n = 4 if lay.kind(self.toks[rp]) == "ra" else 16
+            return self.rdlen_decision(p, i, x)
+        if k in ("ra", "r6", "ru", "a"):
+            rp = self.lat("ra", "r6", "ru")
+            n = 4 if self.qtype == 1 else 16
             if p - rp < n - 1:
                 return lay.A
             a = bytes(self.r[i - n + 1:i + 1])
             if not public(a):
                 return lay.AV
+            if lay.kind(self.toks[rp]) == "ru":
+                return lay.AU
             return lay.AQ if self.lat("ap") is not None else lay.AP
         if k in ("rx", "x"):
             return lay.X if p < self.rd_end() else cont()
         if k == "rc":
             return label("c", True, room=p + 1 < self.rd_end())
-        if k in ("ap", "aq", "av", "cz", "cq"):
+        if k in ("ap", "aq", "av", "au", "cz", "cq"):
             return cont()
         return None
 
@@ -468,7 +634,7 @@ class Spec:
     def reads(self, p, k):
         """Whether the token after position p (state k) stands for a byte (else it is a decision: the answer is
         over, or the next record starts past the last one)."""
-        if k in ("ap", "aq", "av", "cz", "cq"):
+        if k in ("ap", "aq", "av", "au", "cz", "cq"):
             return self.nrec() != self.tape(7)
         if k in ("rx", "x"):
             return p < self.rd_end() or self.nrec() != self.tape(7)
@@ -478,26 +644,23 @@ class Spec:
 
     def rd_end(self):
         """The position of the latest record's last RDATA byte's token."""
-        return self.lat("ra", "r6", "rc", "rx") + self.rdlen()
+        return self.lat("ra", "r6", "rc", "rx", "ru") + self.rdlen()
 
     def rdlen(self):
         """RDLENGTH of the latest record (read at its RDLENGTH token)."""
-        rp = self.lat("ra", "r6", "rc", "rx")
+        rp = self.lat("ra", "r6", "rc", "rx", "ru")
         i = rp - self.d - 1
         return 256 * self.tape(i - 1) + self.tape(i)
 
-    def rdlen_decision(self, i, x):
+    def rdlen_decision(self, p, i, x):
         lay, r = self.lay, self.r
         typ = 256 * r[i - 9] + r[i - 8]
         cls = 256 * r[i - 7] + r[i - 6]
         rdlen = 256 * r[i - 1] + x
-        s = self.lat(*NSTART)
-        c = self.canon(s)
-        if c is None:
+        m = self.name_map(p)
+        if m is None:
             return lay.BAD
-        ce = self.lat("cz", "cq")
-        cur = 12 if ce is None else self.canon(self.lat_before(NSTART, ce))
-        match = c == cur
+        match = self.name_match(m)
         if match and cls == 1 and typ == 1 and self.qtype == 1:
             return lay.RA if rdlen == 4 else lay.BAD
         if match and cls == 1 and typ == 28 and self.qtype == 28:
@@ -507,10 +670,9 @@ class Spec:
             if kc > CMAX or rdlen == 0:
                 return lay.BAD
             return lay.RC[kc - 1]
+        if cls == 1 and typ == self.qtype and rdlen == (4 if typ == 1 else 16):
+            return lay.RU                 # an address of another name: checked too (a non-public one refuses all)
         return lay.RX
-
-    def lat_before(self, kinds, q):
-        return max(j for j in range(self.d + 1, q + 1) if self.lay.kind(self.toks[j]) in kinds)
 
     def decide(self):
         lay = self.lay
@@ -521,8 +683,8 @@ class Spec:
         return lay.Q6 if self.qtype == 1 else lay.NONE
 
 
-def forced(lay, allow, respond, toks):
-    sp = Spec(lay, allow, respond)
+def forced(lay, allow, respond, toks, respond_tcp=None):
+    sp = Spec(lay, allow, respond, respond_tcp)
     return [sp.feed(t) for t in toks]
 
 
@@ -643,10 +805,10 @@ def features(lay):
         f = lay.f
         Ft[f.FETCH, col["F_FETCH"]] = 1
         Ft[f.END, col["F_END"]] = 1
-        for i, c in enumerate(F.CHARS):
-            Ft[f.chars[c], col["ISUC"]] = 1
-            Ft[f.chars[c], col["UCI"]] = i
-            Ft[f.chars[c], col["UCB"]] = ord(c)
+        for i, c in enumerate(lay.uchars):
+            Ft[lay.utok[c], col["ISUC"]] = 1
+            Ft[lay.utok[c], col["UCI"]] = i
+            Ft[lay.utok[c], col["UCB"]] = ord(c)
         for b in range(256):
             Ft[lay.BYTE[b], col["XB"]] = b
         for t, n in lay.marks.items():
@@ -654,13 +816,19 @@ def features(lay):
             Ft[t, col["MK"]] = MK[n]
         Ft[lay.GO, col["F_GO"]] = 1
         Ft[lay.SEND, col["F_SEND"]] = 1
-        Ft[[lay.Q4, lay.Q6], col["F_Q"]] = 1
-        Ft[lay.Q6, col["Q6"]] = 1
+        Ft[[lay.Q4, lay.Q6, lay.T4, lay.T6], col["F_Q"]] = 1
+        Ft[[lay.Q6, lay.T6], col["Q6"]] = 1
+        Ft[[lay.T4, lay.T6], col["TCPQ"]] = 1
+        if lay.fetch2_lo is not None:                  # fetch v2's request markers (a redirect's source)
+            Ft[[lay.H_TCP, lay.H_TLS], col["F_SCH"]] = 1
+            Ft[lay.H_TLS, col["F_TLS"]] = 1
+            Ft[lay.H_REQ, col["F_REQ"]] = 1
+            Ft[list(lay.H_REDIR), col["F_RDR"]] = 1
         for t, n in lay.state.items():
             k = lay.kind(t)
             Ft[t, col["ST"]] = ST[n] if k not in ("rr", "rc") else ST[n[:2] + "1"]
             Ft[t, col["ISST"]] = 1
-            for key, kinds in (("LK", LK), ("PK", PK), ("NST", NSTART)):
+            for key, kinds in (("LK", LK), ("PK", PK), ("NST", NSTART), ("NT", NT), ("ZK", ZK), ("OB", OB)):
                 if k in kinds:
                     Ft[t, col[key]] = 1
             if k in ("cz", "cq"):
@@ -671,7 +839,7 @@ def features(lay):
             if k == "rc":
                 Ft[t, col["RC"]] = 1
                 Ft[t, col["RCI"]] = lay.RC.index(t) + 1
-            if k in ("ra", "r6", "rc", "rx"):
+            if k in ("ra", "r6", "rc", "rx", "ru"):
                 Ft[t, col["RD"]] = 1
             if k == "r6":
                 Ft[t, col["RD6"]] = 1
@@ -710,12 +878,15 @@ def export(out_dir, lay, V, allow):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     allow = check_allow(allow)
+    lo2 = -1 if lay.fetch2_lo is None else lay.fetch2_lo
     r = subprocess.run([sys.executable, "-m", "tern", str(NET), str(lay.lo), str(lay.f.lo), str(V),
-                        ",".join(allow) or "-", str(out_dir)], capture_output=True, text=True, cwd=ROOT, timeout=3600)
+                        ",".join(allow) or "-", str(lo2), str(out_dir)], capture_output=True, text=True, cwd=ROOT,
+                       timeout=3600)
     if r.returncode != 0:
         raise RuntimeError(r.stderr[-4000:] + r.stdout[-2000:])
     (out_dir / "allow.txt").write_text("".join(o + "\n" for o in allow))
-    (out_dir / "layout.json").write_text(json.dumps([lay.lo, lay.f.lo, V]) + "\n")
+    (out_dir / "layout.json").write_text(json.dumps([lay.lo, lay.f.lo, V] + ([lay.fetch2_lo] if lo2 >= 0 else []))
+                                         + "\n")
     return r.stdout
 
 
@@ -792,17 +963,20 @@ class DnsTool:
     def size(**_):
         return S
 
-    def __init__(self, lo, V, allow=None, fetch_lo=None, **_):
+    def __init__(self, lo, V, allow=None, fetch_lo=None, fetch2_lo=None, **_):
         if fetch_lo is None:
             raise ValueError("dns extends the fetch tool: merge with fetch (and fetch2 / fetch3) first")
         self.lo, self.V = lo, V
-        self.lay = Layout(lo, fetch_lo)
+        self.lay = Layout(lo, fetch_lo, fetch2_lo)
         self.allow = check_allow(allow)
         self.net = None
         self.respond = lambda q: ([], CFAIL)
 
     def config(self):
-        return {"allow": self.allow, "fetch_lo": self.lay.f.lo}
+        c = {"allow": self.allow, "fetch_lo": self.lay.f.lo}
+        if self.lay.fetch2_lo is not None:
+            c["fetch2_lo"] = self.lay.fetch2_lo
+        return c
 
     def tokens(self):
         return self.lay.tokens()

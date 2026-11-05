@@ -20,7 +20,7 @@ from tfs import fetch3_fuzz as FZ
 LO3, LO2, FLO, V = 511, 449, 395, 592
 WORDS = [(w, 100 + i) for i, w in enumerate(FZ.WORDS)]
 ALLOW = F2Z.LIVE_ALLOW
-STARTS = ["https://wx.test/", "http://127.0.0.1:8000/", "https://wx.test/a/b"]
+STARTS = ["https://wx.test/", "http://127.0.0.1:8000/", "https://wx.test/a/b", "https://wx.test/Main_Page"]
 
 
 def layout():
@@ -49,6 +49,8 @@ def test_resolve():
     assert r("https://wx.test/a/b?c=d/e", "z") == "https://wx.test/a/z"
     assert r("https://wx.test/a", "//evil.test/x") is None
     assert r("https://wx.test/a/b", "../c") == "https://wx.test/a/../c"     # dot segments pass through
+    assert r("https://wx.test/A/B#x/y", "C%2Fd") == "https://wx.test/A/C%2Fd"   # the page's fragment dropped
+    assert r("https://wx.test#x", "c") == "https://wx.test/c"
 
 
 def test_spec_cases():
@@ -63,6 +65,35 @@ def test_spec_cases():
 def test_net_cases(nets):
     n, bad = FZ.cases(nets / "net", log=lambda s: None)
     assert n == len(FZ.CASES) and bad == 0
+
+
+def encoded_call(lay, enc):
+    """One call answered by a page with a Content-Encoding header: (tokens, tapes, forced)."""
+    rs = [F2Z.encoded(enc, b"<p>oslo</p>")]
+    tapes = []
+    sp = F3.Spec(lay, ALLOW, lambda *a: rs.pop(0) if rs else ([], F2.CFAIL))
+    toks, forced = [], []
+    for t in [0, 7, *lay.f.call("https://wx.test/g")]:
+        toks.append(t)
+        forced.append(sp.feed(t))
+    while forced[-1] is not None:
+        toks.append(forced[-1])
+        forced.append(sp.feed(toks[-1]))
+        if toks[-1] == lay.SEND:
+            tapes.append((len(toks) - 1, list(sp.r)))
+    return toks, tapes, forced
+
+
+def test_encoding_refused(nets):
+    """v2's rule in v3: a compressed page is <|fetch_fail|> right after its head; identity is read."""
+    lay = layout()
+    net = F3.Fetch3Net(nets / "net", lay, V)
+    for enc, fails in [(b"Content-Encoding: gzip", True), (b"content-encoding: br", True),
+                       (b"Content-Encoding: identity", False)]:
+        toks, tapes, forced = encoded_call(lay, enc)
+        assert (forced[toks.index(lay.HEND)] == lay.f.FAIL) == fails, enc
+        r = FZ.check(net, lay, toks, tapes, forced)
+        assert not r["bad"] and not r["inexact"], (enc, r["bad"][:3], r["inexact"][:3])
 
 
 def test_sessions(nets):
@@ -128,6 +159,13 @@ def test_mask_spec():
     assert set(range(F3.NCLS)) - deny == {F3.C_END}
     deny, act = ms.feed(lay.f.END)
     assert act == 0 and deny == {F3.C_FOL}                    # no page with links yet: <|follow|> denied
+    ms = F3.MaskSpec(lay, ["https://wx.test/Main_Page"])      # upper case in a start point
+    ms.feed(0)
+    ms.feed(lay.f.FETCH)
+    for c in "https://wx.test/":
+        deny, act = ms.feed(lay.utok[c])
+    assert set(range(F3.NCLS)) - deny == {F3.K + 1 + F2.URLCH.index("M")}
+    assert F3.classes(lay, V)[lay.utok["M"]].argmax() == F3.K + 1 + F2.URLCH.index("M")
 
 
 def test_navigation_guarantee(nets):

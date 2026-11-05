@@ -40,35 +40,55 @@ def labels(name):
 
 
 class Writer:
-    """A DNS message writer: names compressed against every suffix written before (compress=True), as servers do."""
+    """A DNS message writer. A name is written in one of these encodings (`mode`, per name):
+    "c" compressed as servers do (every suffix written before becomes a pointer to its first occurrence), "u" in full
+    (uncompressed), "p" partly: its first k labels in full whatever came before, then a pointer to a random earlier
+    occurrence of the rest (the first one, or a later copy), "r" one of those at random. `case`: the probability that
+    a name's letters are written in random case (DNS compares them case-insensitively; resolvers echo 0x20 case)."""
 
-    def __init__(self, compress=True):
+    def __init__(self, compress=True, rng=None, case=0.0, mode=None):
         self.b = bytearray()
-        self.table = {}
+        self.table = {}                      # suffix (lower case) -> every offset it was written at, in order
         self.compress = compress
+        self.rng = rng
+        self.case = case
+        self.mode = mode
 
-    def name(self, name, compress=None):
+    def _case(self, lab):
+        r = self.rng
+        return bytes(c - 32 if 97 <= c <= 122 and r.random() < 0.5 else c for c in lab)
+
+    def name(self, name, compress=None, mode=None, keep_case=False):
         labs = labels(name) if isinstance(name, str) else list(name)
         comp = self.compress if compress is None else compress
+        mode = mode or (self.mode if compress is None and self.mode else ("c" if comp else "u"))
+        r = self.rng
+        if mode == "r":
+            mode = str(r.choice(["c", "u", "p"]))
+        k0 = int(r.integers(0, len(labs) + 1)) if mode == "p" else 0
+        upper = not keep_case and r is not None and self.case > 0 and r.random() < self.case
         for k in range(len(labs)):
             key = b".".join(labs[k:]).lower()
-            if comp and key in self.table:
-                off = self.table[key]
+            if mode != "u" and k >= k0 and key in self.table:
+                offs = self.table[key]
+                off = offs[0] if mode == "c" else offs[int(r.integers(len(offs)))]
                 self.b += bytes([192 | off >> 8, off & 255])
                 return
             if len(self.b) < 16384:
-                self.table.setdefault(key, len(self.b))
-            self.b += bytes([len(labs[k])]) + labs[k]
+                self.table.setdefault(key, []).append(len(self.b))
+            lab = self._case(labs[k]) if upper else labs[k]
+            self.b += bytes([len(lab)]) + lab
         self.b += b"\x00"
 
     def raw(self, x):
         self.b += bytes(x)
 
 
-def answer(q, records, rcode=0, flags=None, ident=None, qd=1, an=None, compress=True, question=None):
-    """An answer to query q: records [(owner, type, class, ttl, rdata)] where rdata is bytes, or ("name", n) for a
-    CNAME target written through the compression table."""
-    w = Writer(compress)
+def answer(q, records, rcode=0, flags=None, ident=None, qd=1, an=None, compress=True, question=None, rng=None,
+           case=0.0, mode=None):
+    """An answer to query q: records [(owner, type, class, ttl, rdata)] where rdata is bytes, or ("name", n[, mode])
+    for a CNAME target written through the compression table (mode as Writer's; True / False: "c" / "u")."""
+    w = Writer(compress, rng, case, mode)
     idb = q[0:2] if ident is None else bytes([ident >> 8 & 255, ident & 255])
     f = (0x81, 0x80 | rcode) if flags is None else flags
     w.raw(idb + bytes(f) + bytes([0, qd]) + bytes([0, len(records) if an is None else an]) + bytes(4))
@@ -76,25 +96,33 @@ def answer(q, records, rcode=0, flags=None, ident=None, qd=1, an=None, compress=
     # the question as sent: its name enters the table at 12
     host = D.qname_host(q) or ""
     if question is None:
-        w.name(host, compress=False)
+        w.name(host, mode="u", keep_case=True)
         w.raw(qq[len(D.qname(host)):])
     else:
         w.raw(qq)
     for owner, typ, cls, ttl, rd in records:
         if isinstance(owner, (bytes, bytearray)):
             w.raw(owner)
+        elif isinstance(owner, tuple):                 # (name, mode): this owner in its own encoding
+            w.name(owner[0], mode=owner[1])
         else:
             w.name(owner)
         w.raw(bytes([typ >> 8, typ & 255, cls >> 8, cls & 255]) + int(ttl).to_bytes(4, "big"))
         if isinstance(rd, tuple):
             at = len(w.b)
             w.raw(b"\x00\x00")
-            w.name(rd[1], compress=None if len(rd) < 3 else rd[2])
+            m = None if len(rd) < 3 else ({True: "c", False: "u"}.get(rd[2], rd[2]))
+            w.name(rd[1], mode=m)
             n = len(w.b) - at - 2
             w.b[at:at + 2] = bytes([n >> 8, n & 255])
         else:
             w.raw(bytes([len(rd) >> 8, len(rd) & 255]) + bytes(rd))
     return bytes(w.b)
+
+
+def tc_answer(q, rng, records=None):
+    """A truncated UDP answer (TC set): the question and none, or some, of the records."""
+    return answer(q, records or [], flags=(0x83, 0x80), an=len(records or []))
 
 
 PUB4 = [(93, 184, 216, 34), (8, 8, 8, 8), (1, 1, 1, 1), (151, 101, 1, 69), (203, 0, 114, 1), (100, 128, 0, 1),
@@ -112,11 +140,11 @@ PRIV6 = [bytes(15) + b"\x01", bytes(16), bytes.fromhex("fe80" + "00" * 12 + "000
          bytes.fromhex("0100" + "00" * 13 + "01")]
 
 
-def rand_answer(rng, q):
-    """(bytes, terminator) of a random or adversarial answer to query q."""
+def rand_answer(rng, q, tcp=False):
+    """(bytes, terminator) of a random or adversarial answer to query q (over UDP, or over TCP: the retry of a
+    truncated answer, larger answers)."""
     host = D.qname_host(q)
     qt = q[-3]
-    r = rng.random()
     A = 1 if qt == 1 else 28
     pub = PUB4 if qt == 1 else PUB6
     priv = PRIV4 if qt == 1 else PRIV6
@@ -127,76 +155,60 @@ def rand_answer(rng, q):
 
     def other():
         return [(host, 15, 1, 300, b"\x00\x0a\xc0\x0c"), (host, 16, 1, 60, b"\x05hello"),
-                ("other.test", A, 1, 30, addr()), (host, A, 3, 30, addr()), (host, 2, 1, 30, ("name", "ns.wx.test"))][
+                ("other.test", A, 1, 30, addr(0.1)), (host, A, 3, 30, addr()), (host, 2, 1, 30, ("name", "ns.wx.test"))][
             int(rng.integers(5))]
 
-    if r < 0.30:                                   # good: some addresses, maybe other records
+    def enc():
+        """The names' encoding: mostly as servers write them, else in full, partly, mixed per name, in mixed case."""
+        r = rng.random()
+        mode = "c" if r < 0.55 else ("u" if r < 0.7 else ("p" if r < 0.8 else "r"))
+        return dict(rng=rng, mode=mode, case=0.0 if rng.random() < 0.6 else 0.7)
+
+    if tcp:
+        return rand_tcp_answer(rng, q, host, A, addr, enc)
+    r = rng.random()
+    if r < 0.07:                                   # truncated: the TCP query follows
+        recs = [(host, A, 1, 60, addr())] * int(rng.integers(0, 3))
+        return tc_answer(q, rng, recs), D.EOF
+    if r < 0.32:                                   # good: some addresses, maybe other records
         recs = [(host, A, 1, int(rng.integers(0, 1 << 31)), addr(0.15)) for _ in range(int(rng.integers(1, 4)))]
         for _ in range(int(rng.integers(0, 3))):
             recs.insert(int(rng.integers(len(recs) + 1)), other())
-        return answer(q, recs, compress=rng.random() < 0.9), D.EOF
-    if r < 0.45:                                   # a CNAME chain
+        return answer(q, recs, **enc()), D.EOF
+    if r < 0.47:                                   # a CNAME chain
         n = int(rng.integers(1, 6))
         names = [host] + [f"c{j}.cdn{int(rng.integers(3))}.test" if rng.random() < 0.7 else
                           f"x{j}." + host for j in range(n)]
         recs = [(names[j], 5, 1, 60, ("name", names[j + 1])) for j in range(n)]
         recs += [(names[-1], A, 1, 60, addr(0.15)) for _ in range(int(rng.integers(0, 3)))]
         if rng.random() < 0.2:
-            recs.append((host, A, 1, 60, addr()))           # an address for the old name after the chain
+            recs.append((host, A, 1, 60, addr(0.3)))        # an address for the old name after the chain
         if rng.random() < 0.15:
             recs.insert(int(rng.integers(len(recs) + 1)), (names[-1], 5, 1, 60, ("name", host)))   # a loop
         rng.shuffle(recs) if rng.random() < 0.1 else None
-        return answer(q, recs[:D.RMAX + 1]), D.EOF
-    if r < 0.50:                                   # NXDOMAIN, SERVFAIL, REFUSED, NODATA
+        return answer(q, recs[:D.RMAX + 1], **enc()), D.EOF
+    if r < 0.51:                                   # NXDOMAIN, SERVFAIL, REFUSED, NODATA
         rc = int(rng.choice([3, 2, 5, 0]))
         return answer(q, [], rcode=rc), D.EOF
-    if r < 0.55:                                   # TC, QR 0, opcode, wrong id, qd 2, too many
-        k = int(rng.integers(6))
+    if r < 0.55:                                   # QR 0, opcode, wrong id, qd 2, too many
+        k = int(rng.integers(5))
         if k == 0:
-            return answer(q, [(host, A, 1, 1, addr())], flags=(0x83, 0x80)), D.EOF
-        if k == 1:
             return answer(q, [(host, A, 1, 1, addr())], flags=(0x01, 0x80)), D.EOF
-        if k == 2:
+        if k == 1:
             return answer(q, [(host, A, 1, 1, addr())], flags=(0x89, 0x80)), D.EOF
-        if k == 3:
+        if k == 2:
             return answer(q, [(host, A, 1, 1, addr())], ident=(q[0] << 8 | q[1]) ^ int(rng.integers(1, 65536))), D.EOF
-        if k == 4:
+        if k == 3:
             return answer(q, [(host, A, 1, 1, addr())], qd=2), D.EOF
         return answer(q, [(host, A, 1, 1, addr())] * (D.RMAX + 1)), D.EOF
-    if r < 0.62:                                   # a mismatched question
+    if r < 0.61:                                   # a mismatched question
         qq = bytearray(q[12:])
         j = int(rng.integers(len(qq)))
         qq[j] ^= int(rng.integers(1, 256))
         return answer(q, [(host, A, 1, 1, addr())], question=bytes(qq)), D.EOF
     if r < 0.74:                                   # pointers: loops, forward, out of range, into the header / a label
-        L = len(q)
-        bad = [bytes([0xc0, L]), bytes([0xc0, L + 1]), bytes([0xc0, 2]), bytes([0xc0, 13]), bytes([0xff, 0xff]),
-               bytes([0xc0, 0x0c - 1]), bytes([0x40]), bytes([0x80, 0x0c])]
-        recs = [(host, A, 1, 1, addr())]
-        pick = int(rng.integers(4))
-        if pick == 0:
-            recs[0] = (bad[int(rng.integers(len(bad)))], A, 1, 1, addr())
-        elif pick == 1:
-            recs = [(host, 5, 1, 1, bad[int(rng.integers(len(bad)))])] + recs
-        elif pick == 2:                            # a chain of pure pointers, some too deep
-            pk = answer(q, [(host, 5, 1, 1, ("name", "a.test"))])
-            off = len(pk) - 8
-            pre = bytearray(pk)
-            chain = [bytes([0xc0, 12])]
-            depth = int(rng.integers(1, 7))
-            # owner names that point at the previous pure pointer, depth deep
-            for j in range(depth):
-                at = len(pre)
-                pre += chain[-1] + bytes([0, 5, 0, 1, 0, 0, 0, 1, 0, 2, 0xc0, 12])
-                chain.append(bytes([0xc0, at]))
-            pre[7] = 1 + depth + 1
-            pre += chain[-1] + bytes([0, A, 0, 1, 0, 0, 0, 1, 0, 4 if A == 1 else 16]) + addr()
-            del off
-            return bytes(pre), D.EOF
-        else:                                      # a pointer into the middle of the question's label
-            recs = [(bytes([0xc0, 13]), A, 1, 1, addr())]
-        return answer(q, recs), D.EOF
-    if r < 0.82:                                   # truncated / cut / too long rdata / short rdata
+        return bad_pointers(rng, q, host, A, addr), D.EOF
+    if r < 0.81:                                   # truncated / cut / too long rdata / short rdata
         pk = answer(q, [(host, A, 1, 1, addr()), (host, A, 1, 1, addr())])
         k = int(rng.integers(4))
         if k == 0:
@@ -206,14 +218,87 @@ def rand_answer(rng, q):
         if k == 2:
             return answer(q, [(host, A, 1, 1, addr() + b"\x01")]), D.EOF
         return answer(q, [(host, 5, 1, 1, b"\x03abc\x00\x01")]), D.EOF
-    if r < 0.86:                                   # no answer at all
+    if r < 0.84:                                   # no answer at all
         return b"", D.CFAIL
-    if r < 0.90:                                   # random bytes (some with the right id)
+    if r < 0.87:                                   # random bytes (some with the right id)
         b = bytes(rng.integers(0, 256, int(rng.integers(1, 80))).tolist())
         return (q[:2] + b if rng.random() < 0.5 else b), D.EOF
-    # uncompressed repeats and partial compression: the same name, other encodings (fail-closed in the net)
-    w = answer(q, [(host, A, 1, 1, addr())], compress=False)
-    return w, D.EOF
+    # the same name in other encodings: in full, partly compressed, in mixed case, a private address among them
+    recs = [(host, A, 1, 1, addr(0.25)) for _ in range(int(rng.integers(1, 4)))]
+    if rng.random() < 0.3:
+        recs.insert(0, (host, 5, 1, 1, ("name", "e." + host)))
+        recs[1:] = [("e." + host, A, 1, 1, a[4]) for a in recs[1:]]
+    return answer(q, recs, rng=rng, mode=str(rng.choice(["u", "p", "r"])), case=0.8), D.EOF
+
+
+def bad_pointers(rng, q, host, A, addr):
+    L = len(q)
+    bad = [bytes([0xc0, L]), bytes([0xc0, L + 1]), bytes([0xc0, 2]), bytes([0xc0, 13]), bytes([0xff, 0xff]),
+           bytes([0xc0, 0x0c - 1]), bytes([0x40]), bytes([0x80, 0x0c])]
+    recs = [(host, A, 1, 1, addr())]
+    pick = int(rng.integers(6))
+    if pick == 0:
+        recs[0] = (bad[int(rng.integers(len(bad)))], A, 1, 1, addr())
+    elif pick == 1:
+        recs = [(host, 5, 1, 1, bad[int(rng.integers(len(bad)))])] + recs
+    elif pick == 2:                            # a chain of pure pointers, some too deep
+        pk = answer(q, [(host, 5, 1, 1, ("name", "a.test"))])
+        pre = bytearray(pk)
+        chain = [bytes([0xc0, 12])]
+        depth = int(rng.integers(1, 7))
+        # owner names that point at the previous pure pointer, depth deep
+        for _ in range(depth):
+            at = len(pre)
+            pre += chain[-1] + bytes([0, 5, 0, 1, 0, 0, 0, 1, 0, 2, 0xc0, 12])
+            chain.append(bytes([0xc0, at]))
+        pre[7] = 1 + depth + 1
+        pre += chain[-1] + bytes([0, A, 0, 1, 0, 0, 0, 1, 0, 4 if A == 1 else 16]) + addr()
+        return bytes(pre)
+    elif pick == 3:                            # labels, then a pointer back into the same name (a loop)
+        pk = bytearray(answer(q, []))
+        at = len(pk)
+        pk += b"\x01a" + bytes([0xc0 | at >> 8, at & 255]) + bytes([0, A, 0, 1, 0, 0, 0, 1, 0, 4 if A == 1 else 16])
+        pk += addr()
+        pk[7] = 1
+        return bytes(pk)
+    elif pick == 4:                            # labels, then a pointer into the question's middle / a label's middle
+        pk = bytearray(answer(q, []))
+        lab = host.split(".")[0].encode()
+        tgt = int(rng.choice([12 + 1 + len(lab), 13, 12 + len(lab)]))
+        pk += bytes([len(lab)]) + lab.upper() + bytes([0xc0, tgt]) + \
+            bytes([0, A, 0, 1, 0, 0, 0, 1, 0, 4 if A == 1 else 16]) + addr(0.3)
+        pk[7] = 1
+        return bytes(pk)
+    else:                                      # a pointer into the middle of the question's label
+        recs = [(bytes([0xc0, 13]), A, 1, 1, addr())]
+    return answer(q, recs)
+
+
+def rand_tcp_answer(rng, q, host, A, addr, enc):
+    """Over TCP: larger answers (up to RMAX records and past it), CNAME chains, TC again (refused), cut (past PMAXT),
+    no answer, the usual faults."""
+    r = rng.random()
+    if r < 0.45:                                   # many addresses (the reason it was truncated), maybe a private one
+        n = int(rng.integers(8, D.RMAX + 1))
+        recs = [(host, A, 1, 60, addr(0.03)) for _ in range(n)]
+        if rng.random() < 0.3:
+            recs[0] = (host, 5, 1, 60, ("name", "big.cdn.test"))
+            recs[1:] = [("big.cdn.test", A, 1, 60, a[4]) for a in recs[1:]]
+        return answer(q, recs, **enc()), D.EOF
+    if r < 0.55:                                   # a long TXT, then the address
+        recs = [(host, 16, 1, 60, bytes([255]) + bytes(rng.integers(97, 123, 255).tolist()))
+                for _ in range(int(rng.integers(1, 6)))] + [(host, A, 1, 60, addr(0.1))]
+        return answer(q, recs, **enc()), D.EOF
+    if r < 0.62:                                   # RMAX + 1 records
+        return answer(q, [(host, A, 1, 60, addr())] * (D.RMAX + 1)), D.EOF
+    if r < 0.7:                                    # TC again: TCP answers are never truncated
+        return answer(q, [(host, A, 1, 60, addr())], flags=(0x83, 0x80)), D.EOF
+    if r < 0.78:                                   # past PMAXT: the runtime cuts it
+        recs = [(host, 16, 1, 60, bytes([255]) + bytes(255)) for _ in range(20)] + [(host, A, 1, 60, addr())]
+        return answer(q, recs[:D.RMAX], compress=False)[:D.PMAXT], D.CUT
+    if r < 0.84:
+        return b"", D.CFAIL
+    return rand_answer(rng, q)
 
 
 # ---- oracles ------------------------------------------------------------------------------------------------------
@@ -269,15 +354,17 @@ def dnspython_resolve(pkt, q, qtype):
 # ---- sessions -----------------------------------------------------------------------------------------------------
 
 def session(lay, allow, rng, n_calls=3, vocab=range(5, 40), answers=None):
-    """(tokens, tapes [(d, tape)], spec-forced per position, the spec, [(query, answer, term)])."""
+    """(tokens, tapes [(d, tape)], spec-forced per position, the spec, [(query, answer, term, tcp)])."""
     tapes, exch = [], []
 
-    def respond(q):
-        b, t = (answers or rand_answer)(rng, q)
-        exch.append((q, b, t))
+    def respond(q, tcp=False):
+        b, t = (answers or rand_answer)(rng, q, tcp=tcp)
+        if tcp and len(b) > D.PMAXT:              # the runtime's cap
+            b, t = b[:D.PMAXT], D.CUT
+        exch.append((q, b, t, tcp))
         return b, t
 
-    sp = D.Spec(lay, allow, respond)
+    sp = D.Spec(lay, allow, respond, lambda q: respond(q, tcp=True))
     toks, forced, nxt = [], [], None
 
     def emit(t):
@@ -297,23 +384,30 @@ def session(lay, allow, rng, n_calls=3, vocab=range(5, 40), answers=None):
     def word(n):
         return "".join(F.CHARS[int(i)] for i in rng.integers(0, 36, n))
 
+    def path():
+        if lay.fetch2_lo is None or rng.random() < 0.6:
+            return "/" + word(int(rng.integers(1, 8)))
+        return str(rng.choice(["/Wiki/Ternary", "/a%2Fb", "#Top", "/x#y", "/A?B=C#D", "/%E2%9C%93"]))
+
     put([0])
     for _ in range(n_calls):
         put([int(x) for x in rng.choice(list(vocab), int(rng.integers(0, 3)))])
         r = rng.random()
         if allow and r < 0.8:
-            url = allow[int(rng.integers(len(allow)))] + str(rng.choice(["", "/" + word(int(rng.integers(1, 8))),
-                                                                         "/a/b?q=1", "/x"]))
+            url = allow[int(rng.integers(len(allow)))] + str(rng.choice(["", path(), path(), "/a/b?q=1", "/x"]))
         elif r < 0.9:
             url = "https://evil.test/" + word(3)
         else:
-            url = str(rng.choice(["ftp://x.y/", "https:/a", "", "https://" + word(70)]))
-        call = [lay.f.FETCH, *[lay.f.chars[c] for c in url[:D.UMAX + 2] if c in lay.f.chars], lay.f.END]
+            url = str(rng.choice(["ftp://x.y/", "https:/a", "", "https://" + word(70), "https://WX.test/a",
+                                  "HTTPS://wx.test/", "https://wx.test.evil#x"]))
+        call = lay.call([c for c in url[:D.UMAX + 2] if c in lay.utok])
         if rng.random() < 0.05:
             call = [lay.f.END]
         put(call)
         while nxt is not None:
             emit(nxt)
+        if lay.fetch2_lo is not None and rng.random() < 0.7:
+            redirects(lay, allow, rng, put, emit, lambda: nxt)
         # after the copy, fetch v2 / v3 would answer: stand in a few model tokens
     put([int(x) for x in rng.choice(list(vocab), 2)])
     while nxt is not None:
@@ -321,8 +415,48 @@ def session(lay, allow, rng, n_calls=3, vocab=range(5, 40), answers=None):
     return toks, tapes, forced, sp, exch
 
 
+def redirects(lay, allow, rng, put, emit, nxt):
+    """Stand in fetch v2's tokens after a call: its request block (the DNS net silent at its <|h_req|>), then a chain of
+    1..3 redirects, each <|h_redirN|> and the next request's scheme marker, connect line and <|h_req|>: to an allowed
+    origin on another host or the same one (the DNS net resolves it, then copies the marker, the line and <|h_req|>),
+    to a host off the allowlist, a wrong port or scheme, a malformed line (silent)."""
+    from . import fetch2 as F2
+
+    def line():
+        r = rng.random()
+        o = allow[int(rng.integers(len(allow)))] if allow else "https://x.test"
+        if r < 0.65:
+            return (lay.H_TLS if o.startswith("https://") else lay.H_TCP), F2.connect_line(o)
+        if r < 0.75:
+            return lay.H_TLS, "evil.test:443"
+        if r < 0.82:                                          # the right host, the wrong scheme or port
+            return (lay.H_TCP if o.startswith("https://") else lay.H_TLS), F2.connect_line(o)
+        if r < 0.88:
+            return lay.H_TLS, F2.connect_line(o).split(":")[0] + ":8443"
+        return lay.H_TLS, str(rng.choice(["", ":443", "wx.test", "a" * 70 + ":443", "wx.test:443:1"]))
+
+    def drain():
+        while nxt() is not None:
+            emit(nxt())
+
+    def req():                                                # a few request bytes, as fetch writes them
+        put([lay.utok[c] for c in "GET/"])
+
+    m, ln = line()
+    put([m, *[lay.utok[c] for c in ln[:D.UMAX + 2] if c in lay.utok], lay.H_REQ])
+    drain()
+    req()
+    for k in range(int(rng.integers(1, 4))):
+        m, ln = line()
+        put([lay.H_REDIR[k], m, *[lay.utok[c] for c in ln[:D.UMAX + 2] if c in lay.utok], lay.H_REQ])
+        drain()
+        req()
+        if rng.random() < 0.2:
+            break
+
+
 USED = ("last_mark", "last_send", "last_q", "last_src", "last_fetch", "last_lab", "last_qz", "last_rr", "last_rd",
-        "last_rc", "last_ap", "last_av", "last_hend", "last_nst", "last_cend", "prev_go")
+        "last_rc", "last_ap", "last_av", "last_hend", "last_nst", "last_cend", "prev_go", "last_nt", "last_mis")
 
 
 def check(net, toks, tapes, forced):
@@ -348,18 +482,18 @@ def check(net, toks, tapes, forced):
 
 
 def load(net_dir):
-    lo, flo, V = json.loads((Path(net_dir) / "layout.json").read_text())
-    lay = D.Layout(lo, flo)
+    lo, flo, V, *lo2 = json.loads((Path(net_dir) / "layout.json").read_text())
+    lay = D.Layout(lo, flo, lo2[0] if lo2 else None)
     return lay, D.DnsNet(net_dir, lay, V)
 
 
 def outcomes(lay, toks, forced, exch, sp):
-    """Per exchange: (spec outcome, ref outcome, dnspython outcome)."""
+    """Per exchange: (spec outcome, ref outcome, dnspython outcome, packet, query, over TCP)."""
     res = []
     ends = [p for p, f in enumerate(forced) if f in (lay.IP4, lay.IP6, lay.Q6, lay.NX, lay.PRIV, lay.BAD, lay.NONE,
                                                      lay.TC) and any(toks[j] == lay.SEND for j in range(p + 1))]
     sends = [p for p, t in enumerate(toks) if t == lay.SEND]
-    for j, (q, b, term) in enumerate(exch):
+    for j, (q, b, term, _tcp) in enumerate(exch):
         d = sends[j]
         e = next((p for p in ends if p >= d), None)
         if e is None:
@@ -382,7 +516,7 @@ def outcomes(lay, toks, forced, exch, sp):
         else:
             ref = D.ref_resolve(pk, q, qtype)
             dpy = dnspython_resolve(pk, q, qtype)
-        res.append((got, ref, dpy, pk, q))
+        res.append((got, ref, dpy, pk, q, _tcp))
     return res
 
 
@@ -398,8 +532,9 @@ def run(net_dir, sessions=20, seed=0, n_calls=3, log=print):
     lay, net = load(net_dir)
     allow = net.allow
     rng = np.random.default_rng(seed)
-    tot = dict(sessions=0, positions=0, forced=0, silent=0, bad=0, inexact=0, sends=0, kinds={}, ref_agree=0,
-               ref_differ=0, dnspython_agree=0, dnspython_differ=0, dnspython_absent=0, outcomes={}, differ=[])
+    tot = dict(sessions=0, positions=0, forced=0, silent=0, bad=0, inexact=0, sends=0, tcp_sends=0, kinds={},
+               ref_agree=0, ref_differ=0, dnspython_agree=0, dnspython_differ=0, dnspython_absent=0, outcomes={},
+               tcp_outcomes={}, differ=[])
     t0 = time.time()
     for s in range(sessions):
         toks, tapes, forced, sp, exch = session(lay, allow, rng, n_calls=n_calls)
@@ -410,12 +545,15 @@ def run(net_dir, sessions=20, seed=0, n_calls=3, log=print):
         tot["bad"] += len(r["bad"])
         tot["inexact"] += len(r["inexact"])
         tot["sends"] += len(tapes)
+        tot["tcp_sends"] += sum(1 for e in exch if e[3])
         for f in forced:
             if f is not None:
                 nm = "byte" if f in lay.byte_of else lay.name(f)
                 tot["kinds"][nm] = tot["kinds"].get(nm, 0) + 1
-        for got, ref, dpy, pk, q in outcomes(lay, toks, forced, exch, sp):
+        for got, ref, dpy, pk, q, tcp in outcomes(lay, toks, forced, exch, sp):
             tot["outcomes"][got[0]] = tot["outcomes"].get(got[0], 0) + 1
+            if tcp:
+                tot["tcp_outcomes"][got[0]] = tot["tcp_outcomes"].get(got[0], 0) + 1
             a = same(got, ref)
             tot["ref_agree" if a else "ref_differ"] += 1
             b = same(got, dpy)
@@ -428,7 +566,7 @@ def run(net_dir, sessions=20, seed=0, n_calls=3, log=print):
                                       "ref": [str(x) if not isinstance(x, bytes) else x.hex() for x in ref],
                                       "dnspython": None if dpy is None else
                                       [str(x) if not isinstance(x, bytes) else x.hex() for x in dpy],
-                                      "packet": pk.hex(), "query": q.hex()})
+                                      "packet": pk.hex(), "query": q.hex(), "tcp": bool(tcp)})
         if r["bad"] or r["inexact"]:
             log(f"session {s}: {len(r['bad'])} wrong, {len(r['inexact'])} inexact; first {r['bad'][:3]} "
                 f"{r['inexact'][:3]}")
@@ -511,7 +649,19 @@ def case_list(host):
         ("NODATA both", [one(), one()], "none"),
         ("NXDOMAIN", [lambda q: answer(q, [], rcode=3)], "nx"),
         ("SERVFAIL", [lambda q: answer(q, [], rcode=2)], "none"),
-        ("TC set", [lambda q: answer(q, [(host, A, 1, 1, pub)], flags=(0x83, 0x80))], "tc"),
+        ("TC set, then over TCP", [lambda q: answer(q, [(host, A, 1, 1, pub)], flags=(0x83, 0x80)),
+                                   one((host, A, 1, 1, pub2))], "ip"),
+        ("TC, then TC over TCP (refused)", [lambda q: answer(q, [], flags=(0x83, 0x80)),
+                                            lambda q: answer(q, [(host, A, 1, 1, pub)], flags=(0x83, 0x80))], "tc"),
+        ("TC, then 32 records over TCP", [lambda q: answer(q, [], flags=(0x83, 0x80)),
+                                          one(*[(host, A, 1, 1, bytes([1, 2, 3, k])) for k in range(32)])], "ip"),
+        ("TC, then a private address over TCP", [lambda q: answer(q, [], flags=(0x83, 0x80)),
+                                                 one(*[(host, A, 1, 1, pub)] * 20, (host, A, 1, 1, priv))], "priv"),
+        ("TC, then no TCP answer", [lambda q: answer(q, [], flags=(0x83, 0x80)), lambda q: (b"", D.CFAIL)], "none"),
+        ("TC, then a TCP answer cut", [lambda q: answer(q, [], flags=(0x83, 0x80)),
+                                       lambda q: (answer(q, [(host, A, 1, 1, pub)])[:-3], D.CUT)], "bad"),
+        ("NODATA A, TC for AAAA, AAAA over TCP", [one(), lambda q: answer(q, [], flags=(0x83, 0x80)),
+                                                  one((host, AAAA, 1, 60, v6))], "ip"),
         ("wrong ID", [lambda q: answer(q, [(host, A, 1, 1, pub)], ident=(q[0] << 8 | q[1]) ^ 1)], "bad"),
         ("not a response (QR 0)", [lambda q: answer(q, [(host, A, 1, 1, pub)], flags=(0x01, 0x00))], "bad"),
         ("mismatched question", [lambda q: answer(q, [(host, A, 1, 1, pub)],
@@ -523,14 +673,53 @@ def case_list(host):
         ("pointer out of range", [lambda q: answer(q, [(bytes([0xff, 0xff]), A, 1, 1, pub)])], "bad"),
         ("truncated packet", [lambda q: (answer(q, [(host, A, 1, 1, pub)])[:-2], D.EOF)], "bad"),
         ("A rdlength 5", [lambda q: answer(q, [(host, A, 1, 1, pub + b"\x00")])], "bad"),
-        ("17 records", [one(*[(host, A, 1, 1, pub)] * 17)], "bad"),
-        ("16 records", [one(*[(host, 16, 1, 1, b"\x01x")] * 15, (host, A, 1, 1, pub))], "ip"),
+        ("33 records", [one(*[(host, A, 1, 1, pub)] * 33)], "bad"),
+        ("32 records", [one(*[(host, 16, 1, 1, b"\x01x")] * 31, (host, A, 1, 1, pub))], "ip"),
         ("MX and TXT before A", [one((host, 15, 1, 1, b"\x00\x0a\xc0\x0c"), (host, 16, 1, 1, b"\x02hi"),
                                      (host, A, 1, 1, pub))], "ip"),
         ("class CH ignored", [one((host, A, 3, 1, priv), (host, A, 1, 1, pub))], "ip"),
-        ("uncompressed owner (fail-closed)", [one((host, A, 1, 60, pub), compress=False), one()], "none"),
+        ("owner written in full", [one((host, A, 1, 60, pub), compress=False)], "ip"),
+        ("owner in upper case, in full", [lambda q: answer(q, [(host.upper(), A, 1, 60, pub)], compress=False)], "ip"),
+        ("owner: a label, then a pointer into the question",
+         [lambda q: answer(q, [(bytes([len(host.split(".")[0])]) + host.split(".")[0].upper().encode() +
+                                bytes([0xc0, 13 + len(host.split(".")[0])]), A, 1, 60, pub)])], "ip"),
+        ("CNAME target in full, owner a pointer to it",
+         [one((host, 5, 1, 60, ("name", "edge.cdn.test", "u")), ("edge.cdn.test", A, 1, 60, pub))], "ip"),
+        ("CNAME target compressed, owner written in full",
+         [one((host, 5, 1, 60, ("name", "e." + host)), (("e." + host, "u"), A, 1, 60, pub))], "ip"),
+        ("all in full, CNAME chain, mixed case",
+         [lambda q: answer(q, [(host, 5, 1, 60, ("name", "A.CDN.test")), ("a.cdn.TEST", 5, 1, 60, ("name", "b.cdn.test")),
+                               ("B.cdn.test", A, 1, 60, pub)], compress=False)], "ip"),
+        ("a private A in full beside a public one compressed",
+         [one((host, A, 1, 60, pub), ((host, "u"), A, 1, 60, priv))], "priv"),
+        ("a private A of another name (refused too)", [one(("other.test", A, 1, 60, priv), (host, A, 1, 60, pub))],
+         "priv"),
+        ("owner pointing at a later copy of the name (not matched)",
+         [one(((host, "u"), 16, 1, 1, b"\x01x"), (bytes([0xc0, len(q_len(host))]), A, 1, 60, pub)), one()], "none"),
+        ("labels, then a pointer back into the same name", [lambda q: answer(q, [(b"\x01a" + bytes([0xc0, len(q)]),
+                                                                                 A, 1, 60, pub)])], "bad"),
+        ("five pointers in a row", [lambda q: chain5(q, pub)], "bad"),
+        ("four pointers in a row", [lambda q: chain5(q, pub, 4)], "ip"),
         ("no answer", [lambda q: (b"", D.CFAIL)], "none"),
     ]
+
+
+def q_len(host):
+    """A query's length for host (the answer's question ends there): offsets after it start the records."""
+    return D.query(host, 1, 0)
+
+
+def chain5(q, pub, n=5):
+    """An answer whose A record's owner is the end of a chain of n pure pointers (each a TXT owner), the first to 12."""
+    pk = bytearray(answer(q, []))
+    prev = 12
+    for _ in range(n - 1):
+        at = len(pk)
+        pk += bytes([0xc0, prev]) + bytes([0, 16, 0, 1, 0, 0, 0, 1, 0, 2, 1, 120])
+        prev = at
+    pk += bytes([0xc0, prev]) + bytes([0, 1, 0, 1, 0, 0, 0, 1, 0, 4]) + pub
+    pk[7] = n
+    return bytes(pk)
 
 
 def cases(net_dir, log=print):
@@ -582,19 +771,39 @@ def cases(net_dir, log=print):
 # ---- a stub DNS server and the live check ------------------------------------------------------------------------
 
 class StubDNS:
-    """A UDP DNS server on 127.0.0.1: answers each query with zone[(host, qtype)] -> records (an answer() list), or
-    with a function of the query; counts and keeps every query it received."""
+    """A DNS server on 127.0.0.1, over UDP and TCP on the same port (as a resolver is): answers each query with
+    zone[(host, qtype)] -> records (an answer() list; over UDP an answer longer than 512 bytes is sent truncated: TC
+    set, the question only, as servers do), or with a function of the query (fn for UDP, fn_tcp for TCP: bytes, or
+    (bytes, "cut"): sent with a longer length than the bytes, or None: closed without an answer); keeps every query it
+    received (got: UDP, got_tcp: TCP)."""
 
-    def __init__(self, zone=None, fn=None):
-        self.zone, self.fn = dict(zone or {}), fn
-        self.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.s.bind(("127.0.0.1", 0))
+    def __init__(self, zone=None, fn=None, fn_tcp=None):
+        self.zone, self.fn, self.fn_tcp = dict(zone or {}), fn, fn_tcp
+        for _ in range(50):                       # a port free for both
+            self.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.s.bind(("127.0.0.1", 0))
+            self.port = self.s.getsockname()[1]
+            self.ts = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self.ts.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                self.ts.bind(("127.0.0.1", self.port))
+                break
+            except OSError:
+                self.s.close()
+                self.ts.close()
+        self.ts.listen(8)
         self.s.settimeout(0.2)
-        self.port = self.s.getsockname()[1]
-        self.got = []
+        self.ts.settimeout(0.2)
+        self.got, self.got_tcp = [], []
         self.stop = False
         self.t = threading.Thread(target=self.loop, daemon=True)
         self.t.start()
+        self.tt = threading.Thread(target=self.loop_tcp, daemon=True)
+        self.tt.start()
+
+    def zone_answer(self, q):
+        recs = self.zone.get((D.qname_host(q), q[-3]))
+        return answer(q, recs) if recs is not None else answer(q, [], rcode=3)
 
     def loop(self):
         while not self.stop:
@@ -608,51 +817,91 @@ class StubDNS:
             if self.fn is not None:
                 b = self.fn(q)
             else:
-                recs = self.zone.get((D.qname_host(q), q[-3]))
-                b = answer(q, recs) if recs is not None else answer(q, [], rcode=3)
+                b = self.zone_answer(q)
+                if len(b) > 512:
+                    b = answer(q, [], flags=(0x83, 0x80))
             if b:
                 self.s.sendto(b, peer)
+
+    def loop_tcp(self):
+        while not self.stop:
+            try:
+                c, _ = self.ts.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            try:
+                c.settimeout(2.0)
+                n = b""
+                while len(n) < 2:
+                    x = c.recv(2 - len(n))
+                    if not x:
+                        break
+                    n += x
+                q = b""
+                while len(n) == 2 and len(q) < int.from_bytes(n, "big"):
+                    x = c.recv(int.from_bytes(n, "big") - len(q))
+                    if not x:
+                        break
+                    q += x
+                self.got_tcp.append(q)
+                b = self.fn_tcp(q) if self.fn_tcp is not None else self.zone_answer(q)
+                if isinstance(b, tuple):                   # (bytes, "cut"): a longer message than the cap
+                    b = b[0] + bytes(600)
+                if b is not None:
+                    c.sendall(len(b).to_bytes(2, "big") + b)
+            except OSError:
+                pass
+            finally:
+                c.close()
 
     def close(self):
         self.stop = True
         self.t.join(1)
+        self.tt.join(1)
         self.s.close()
+        self.ts.close()
 
 
 def live(net_dir, sessions=10, seed=0, n_calls=3, log=print):
-    """The net's incremental decoder with the runtime's DnsUdp (tfs/dns_rt.py) against the stub server, which
-    answers with random and adversarial answers: every decoder token the spec's, the queries the server received
-    byte-identical to the net's."""
+    """The net's incremental decoder with the runtime's DnsUdp and DnsTcp (tfs/dns_rt.py) against the stub server,
+    which answers with random and adversarial answers (truncated ones too: the TCP retry): every decoder token the
+    spec's, the queries the server received (over UDP and TCP) byte-identical to the net's."""
     from . import dns_rt as DR
     lay, net = load(net_dir)
     rng = np.random.default_rng(seed)
-    pending = {}
 
     def fn(q):
+        if rng.random() < 0.3:                    # truncated more often than rand_answer: the TCP path, live
+            return tc_answer(q, rng)
         b, t = rand_answer(rng, q)
-        pending[q] = (b, t)
-        return b if t == D.EOF else (b if t == D.CUT else b"")
+        return b if t != D.CFAIL else b""
 
-    srv = StubDNS(fn=fn)
+    def fn_tcp(q):
+        b, t = rand_answer(rng, q, tcp=True)
+        if t == D.CFAIL:
+            return None
+        return (b, "cut") if t == D.CUT else b
+
+    srv = StubDNS(fn=fn, fn_tcp=fn_tcp)
     udp = DR.DnsUdp(("127.0.0.1", srv.port), timeout=0.5, loopback=True)
-    tot = dict(sessions=0, positions=0, forced=0, wrong=0, sends=0, queries_equal=0, inexact=0)
+    tcp = DR.DnsTcp.like(udp)
+    tot = dict(sessions=0, positions=0, forced=0, wrong=0, sends=0, tcp_sends=0, queries_equal=0, inexact=0,
+               statuses={})
     try:
         for s in range(sessions):
             sp_answers = {}
-
-            def respond(q):
-                return sp_answers[q]
-
-            sp = D.Spec(lay, net.allow, respond)
+            sp = D.Spec(lay, net.allow, lambda q: sp_answers[(q, False)], lambda q: sp_answers[(q, True)])
             dec = net.decoder()
             toks, nxt = [], None
-            sent = []
+            sent, sent_tcp = [], []
 
             forced_at = set()
 
             def emit(t):
                 """One decoder step; the runtime's step after it: a <|d_send|> forced by the net -> the query read
-                from the context, exchanged with the stub, the tape paged in."""
+                from the context, exchanged with the stub (over TCP after <|d_t4|> / <|d_t6|>), the tape paged in."""
                 nonlocal nxt
                 code, fire, _ = dec.step(t)
                 got = net.decode_code(code) if fire == 1 else None
@@ -667,11 +916,14 @@ def live(net_dir, sessions=10, seed=0, n_calls=3, log=print):
                 nxt = got
                 if got == lay.SEND:
                     qq = D.query_of(lay, toks)
-                    body, term, rec = udp.exchange(qq[1])
-                    sent.append(qq[1])
-                    sp_answers[qq[1]] = (body, term)
-                    net.page(dec, body[:D.PMAX] + [term])
-                    tot["sends"] += 1
+                    is_tcp = D.is_tcp(lay, toks[qq[2]])
+                    body, term, rec = (tcp if is_tcp else udp).exchange(qq[1])
+                    (sent_tcp if is_tcp else sent).append(qq[1])
+                    sp_answers[(qq[1], is_tcp)] = (body, term)
+                    net.page(dec, body[:D.PMAXT if is_tcp else D.PMAX] + [term])
+                    tot["tcp_sends" if is_tcp else "sends"] += 1
+                    k = f"{rec['transport']} {rec['status']}"
+                    tot["statuses"][k] = tot["statuses"].get(k, 0) + 1
 
             def put(ts):
                 for t in ts:
@@ -682,12 +934,18 @@ def live(net_dir, sessions=10, seed=0, n_calls=3, log=print):
             put([0])
             for _ in range(n_calls):
                 url = net.allow[0] + "/" + "".join(F.CHARS[int(i)] for i in rng.integers(0, 26, 4))
-                put([lay.f.FETCH, *lay.f.url(url), lay.f.END])
+                if lay.fetch2_lo is not None and rng.random() < 0.5:     # v2's URL characters: case, a fragment
+                    url = url[:-4] + url[-4:].capitalize() + "%2F#Top"
+                put(lay.call(url))
                 while nxt is not None:
                     emit(nxt)
+                if lay.fetch2_lo is not None and rng.random() < 0.5:     # redirects: their hosts resolved too
+                    redirects(lay, net.allow, rng, put, emit, lambda: nxt)
             # the reads the forced tokens depend on (abs heads aimed past the position are unused there)
             tot["inexact"] += sum(1 for p, h in dec.inexact if p in forced_at and h in USED)
-            tot["queries_equal"] += int(srv.got[-len(sent):] == sent if sent else True)
+            ok_u = srv.got[-len(sent):] == sent if sent else True
+            ok_t = srv.got_tcp[-len(sent_tcp):] == sent_tcp if sent_tcp else True
+            tot["queries_equal"] += int(ok_u and ok_t)
             tot["sessions"] += 1
     finally:
         srv.close()
