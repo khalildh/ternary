@@ -33,9 +33,9 @@ WORDS = F2Z.WORDS + ["night", "city", "list"]
 
 
 def load(net_dir):
-    lo3, lo2, flo, V, page, part = json.loads((Path(net_dir) / "layout.json").read_text())
+    lo3, lo2, flo, V, page, part, *cp = json.loads((Path(net_dir) / "layout.json").read_text())
     words = [x.split(":") for x in open(Path(net_dir) / "words.txt").read().strip().split(",") if x and x != "-"]
-    lay = F3.Layout(lo3, lo2, flo, [(w, int(i)) for w, i in words], F2.read_agent(net_dir))
+    lay = F3.Layout(lo3, lo2, flo, [(w, int(i)) for w, i in words], F2.read_agent(net_dir), bool(cp and cp[0]))
     return lay, V, page
 
 
@@ -202,7 +202,7 @@ def session(lay, allow, rng, page, starts, n_act=6, vocab=range(5, 40), nlinks=N
     for _ in range(n_act):
         put([int(x) for x in rng.choice(list(vocab), int(rng.integers(0, 3)))])
         r = rng.random()
-        n = sp.V["ln"] if sp.last("ln") > sp.last("hend") else 0
+        n = sp.nlinks()
         if r < 0.25 or sp.last("hend") < 0:
             url = starts[int(rng.integers(len(starts)))] if rng.random() < 0.85 else "https://evil.test/x"
             put(lay.call(url))
@@ -255,7 +255,19 @@ def check(net, lay, toks, tapes, forced):
         if int(vals[nm["fv"], p]):
             need.append("link")
         if int(vals[nm["fol_out"], p]) and want != lay.f.END:
-            need.append("fol_rd")
+            need += ["fol_rd"] + ([] if lay.compact else ["fol_tv"])
+        if lay.compact:                  # the compact block's reads, where they are used
+            need += ["last_tln", "last_trank"]
+            if int(vals[nm["isT"], p]) or toks[p] == lay.HEND:     # rank's keys and the lifting's targets
+                need += ["prev_text"] + [f"lift{k}" for k in range(13)] + [f"rank{k}" for k in range(14)]
+            if int(vals[nm["in_u"], p]):
+                need.append("pcu_rd")
+            if int(vals[nm["ine"], p]):
+                need.append("tlink")
+                if want in lay.byte_of or want == lay.f.chars.get("/"):
+                    need += ["tab_rd", "tab_tv"]
+            if int(vals[nm["in_t"], p]):
+                need.append("ctext")
         if int(vals[nm["valid_next"], p]):
             need += ["pg0", "pg1", "pg2"]
         if toks[p] == lay.f.END:
@@ -397,7 +409,12 @@ def cases(net_dir, log=print):
         toks, tapes, forced, sp = run_case(lay, net.allow, url, body, page)
         r = check(net, lay, toks, tapes, forced)
         h = max(i for i, t in enumerate(toks) if t == lay.HEND)
-        got_text = lay.page_text(toks[h + 1:])
+        end = next((i for i in range(h + 1, len(toks)) if toks[i] in lay.mk), len(toks))     # (a compact block after)
+        got_text = lay.page_text(toks[h + 1:end])
+        if lay.compact and sp.blocks:                    # the compact text = the page text, its links = the table
+            blk = sp.blocks[-1][1]
+            if lay.page_text(blk[blk.index(lay.PCT) + 1:-1]) != got_text:
+                got_text = "(compact text differs)"
         got_links = [sp.links[q] for q in sorted(sp.links)]
         if r["bad"] or r["inexact"] or got_text != text or got_links != links:
             log(f"case {name!r}: {len(r['bad'])} wrong, {len(r['inexact'])} inexact; text {got_text!r} (want "
@@ -422,7 +439,7 @@ def adversary(net_dir, mask_dir=None, sessions=10, seed=0, steps=1500, log=print
     lay, V, page = load(net_dir)
     net = F3.Fetch3Net(net_dir, lay, V)
     allow = net.allow
-    cfg = dict(allow=allow, fetch_lo=lay.f.lo, fetch2_lo=lay.lo, page=page)
+    cfg = dict(allow=allow, fetch_lo=lay.f.lo, fetch2_lo=lay.lo, page=page, compact=lay.compact)
     tools = [F3.Fetch3Tool(lay.lo3, V, **cfg)]
     tools[0].net = net
     starts = []
@@ -432,6 +449,8 @@ def adversary(net_dir, mask_dir=None, sessions=10, seed=0, steps=1500, log=print
         mt.net = MaskCircuit(mask_dir, F3.features(lay), V)
         tools.append(mt)
     ts = Toolset(lay.lo3, tools)
+    up = set(getattr(lay, "upper_ids", ()))
+    others = np.array([t for t in [*F2.Layout.reserved(lay), *lay.f.reserved()] if t not in up], np.int64)
     assert ts.V == V
     rng = np.random.default_rng(seed)
     res = dict(sessions=0, positions=0, model_tokens=0, requests=0, calls=0, calls_start=0, follows=0,
@@ -463,6 +482,7 @@ def adversary(net_dir, mask_dir=None, sessions=10, seed=0, steps=1500, log=print
                 net.page(decs[0], spec.r)
             masks = ts.masks_of(cols) if len(tools) > 1 else None
             base = rng.integers(-1000, 1000, V).astype(np.int64)
+            base[others] -= 1 << 22               # v1 / v2 reserved tokens (reserved in a merged model; not in this toolset)
             mk = spec.mark[1] if spec.mark else None
             if nxt is None:
                 res["model_tokens"] += 1
@@ -475,11 +495,13 @@ def adversary(net_dir, mask_dir=None, sessions=10, seed=0, steps=1500, log=print
                     base[lay.LN[int(rng.integers(F3.K))]] += 60000
                 else:
                     r = rng.random()
-                    base[lay.f.FETCH if r < 0.4 else (lay.FOLLOW if r < 0.8 else lay.NEXT)] += 60000
+                    a, b = (0.15, 0.55) if lay.compact else (0.4, 0.8)   # compaction: pages read to their end
+                    base[lay.f.FETCH if r < a else (lay.FOLLOW if r < b else lay.NEXT)] += 60000
             lg = ts.logits(base, outs, masks)
             t2 = int(np.argmax(lg))
             if nxt is not None and t2 != nxt:
                 res["forced_lost"] += 1
+                res.setdefault("lost", []).append((len(toks) - 1, lay.name(nxt), lay.name(t2), lay.show(toks[-60:])))
                 t2 = nxt
             t = t2
         res["sessions"] += 1
