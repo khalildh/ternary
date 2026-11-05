@@ -1573,6 +1573,7 @@ class Agent:
             logits = dec.step(tok)
         used = {"calls": budget.used_calls, "tokens": budget.used_tokens}
         self.served.append({"depth": depth, "prompt": len(ids), "reply": len(out), "msgs": len(dec.msgs),
+                            "paged": sum(len(m.get("arrival", m.get("page") or [])) for m in dec.msgs),
                             "io": len(dec.io.entries) if dec.io is not None else 0})
         return out, cut, used
 
@@ -1720,7 +1721,7 @@ def certify(lay, toks, log, keys=None, tok=None, anchor=None, held=None):
       5. the log's hash chain is intact (and with `anchor`, a (seq, line hash) published elsewhere, the chain
          reaches it).
     keys=None skips the signature checks (2 and 4's). Returns {pages, certified, failures: [[page, reason]], chain}.
-    held(kind, page) -> (arrival, held reply) or None (port mode, docs/ttl_port.md; tfs/ttl_port.py certify): a page
+    held(kind, page, pos) -> (arrival, held reply) or None (port mode, docs/ttl_port.md; tfs/ttl_port.py certify): a page
     may also be the port-mode arrival of a record's page (1. then reads: hold(kind, page)'s arrival is the transcript's
     page), and the output's held_pages lists [(position of the arrival's <|msg_ans|>, the held reply)]."""
     recs = read_log(log)
@@ -1768,7 +1769,7 @@ def certify(lay, toks, log, keys=None, tok=None, anchor=None, held=None):
             me = st.get("agent")
             table = {a: int(j) for j, a in st.get("table", {}).items()}
             if not plain:                           # port mode: the arrival of this record's page, or not this page
-                hh = held(se.get("kind"), page)
+                hh = held(se.get("kind"), page, pos)
                 if hh is None or list(hh[0]) != list(pg):
                     continue
             if derive_page(lay, se.get("kind"), env, ids) != page:

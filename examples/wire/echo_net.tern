@@ -185,28 +185,30 @@ fn build(lo: int, V: int, G: int, quotes: str, ports: str) -> toolnet.Built {
     let i0 = eqb(c, i, 0)
     let pt_r = 0
     let ended = 0
+    let c_copy = 0
+    let c_end = 0
+    let c_none = 0
     if port {
         pt_r = rr[5]
         ended = geb(c, w_lin(c, [(lcl[0], 1), (rr[4], -1)], 0), 1)               # a <|result_end|> after r
         toolnet.name(gr, "port_trig", andb(c, [live_r, good_r, pt_r], [ended]))     # the port's trigger wire
+    } else {                                                                       # (the net without ports, as before)
+        c_copy = andb(c, [live_r, good_r, lt], [])
+        c_end = andb(c, [live_r, good_r, at_end], [])
+        c_none = andb(c, [live_r, i0], [good_r])
     }
     let (sa, sb, sc, ssq) = digits(c, w_lin(c, [(rr[2], 1), (i, 1)], 0))
     let cp: list[int] = []
     for b in 0..nb { push(cp, tok_feat(gr, format("code{}", b))) }
     if port { push(cp, tok_feat(gr, "TERM")) }
     let cpy = abs_head(gr, "echo_src", sa, sb, sc, ssq, cp)
-    let c_copy = 0
-    let c_end = 0
     if port {
         let tp = andb(c, [pt_r, cpy[nb]], [])                                      # the port's terminator read
         let pe = andb(c, [pt_r, ended], [])                                        # a held echo already ended
         c_copy = andb(c, [live_r, good_r, lt], [tp, pe])
         c_end = w_lin(c, [(andb(c, [live_r, good_r, at_end], [pt_r]), 1), (andb(c, [live_r, good_r, tp], [pe]), 1)], 0)
-    } else {
-        c_copy = andb(c, [live_r, good_r, lt], [])
-        c_end = andb(c, [live_r, good_r, at_end], [])
+        c_none = andb(c, [live_r, i0], [good_r])
     }
-    let c_none = andb(c, [live_r, i0], [good_r])
 
     let ot: list[list[(int, int)]] = []
     for b in 0..nb { push(ot, [(gate_by(c, cpy[b], c_copy), 1)]) }

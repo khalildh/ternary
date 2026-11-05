@@ -205,10 +205,21 @@ def certify(lay, decl, toks, log, keys=None, tok=None, anchor=None, io_log=None)
     Returns msg_rt.certify's dict plus {arrivals, stated, stated_ok, stated_failures, io}."""
     from . import msg_rt as MR
     elay = EC.Layout(decl["lo"], decl.get("held") is not None)
-    out = MR.certify(lay, toks, log, keys, tok, anchor, held=lambda kind, page: hold(lay, elay, kind, page))
+    st = echoes(decl, toks)
+    said = {}                                    # what the transcript states from each arrival (its first echo)
+    for r, o, copied in st:
+        said.setdefault(o, copied)
+
+    def held_of(kind, page, pos):
+        # an arrival is the same 3 tokens for every held reply: the record certified for it must also be the one
+        # whose held reply the transcript states (another genuine reply to an identical message is not this one)
+        h = hold(lay, elay, kind, page)
+        if h is None or (pos in said and said[pos] is not None and list(h[1]) != list(said[pos])):
+            return None
+        return h
+    out = MR.certify(lay, toks, log, keys, tok, anchor, held=held_of)
     held = {int(a): h for a, h in out.pop("held_pages", [])}
     out["arrivals"] = len(held)
-    st = echoes(decl, toks)
     out["stated"], out["stated_ok"], out["stated_failures"] = len(st), 0, []
     for r, o, copied in st:
         if o not in held:

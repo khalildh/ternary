@@ -35,6 +35,8 @@ from . import msg_rt as MR
 from . import ref, sft
 from . import shared as SH
 from . import tools as TL
+from . import io_ops as IO
+from . import ttl_port as TP
 from .msg_sft import (
     AGENTS,
     ATTRS,
@@ -53,7 +55,8 @@ class Agents:
     itself). files(world) rewrites the images."""
 
     def __init__(self, step, root, allow=None, transport=None, budget=(8, 512), serve=(64, 4096), log=True,
-                 accept=("ask", "get", "list", "put"), only=None, profile="ed25519"):
+                 accept=("ask", "get", "list", "put"), only=None, profile="ed25519", port=False):
+        self.port = bool(port)           # TTL replies through the echo's port (docs/ttl_port.md)
         from .model import ToolModel
         step = Path(step)
         tj = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
@@ -76,7 +79,7 @@ class Agents:
             self.agents[j] = MR.Agent(m, j, allow.get(j, []), self.tr, self.keys.only(j), self.tok, image=img,
                                       names=AGENTS, budget=budget, serve=serve, accept=accept,
                                       log=(self.root / f"{a}.jsonl") if log else None,
-                                      net_dir=self.root / "nets" / a)
+                                      net_dir=self.root / "nets" / a, port=self.port)
         self.lay = next(iter(self.agents.values())).lay
         ec = next(iter(self.agents.values())).m.tools.get("echo")
         self.elay = ec.lay if ec is not None else None           # the echo (docs/tfs_echo.md), if merged
@@ -100,7 +103,8 @@ class Agents:
         snap = ag.image.snapshot()
         mount = DK.Mount(snap.path, m.net)
         ids = [0] + mount.prefix + [tm["user"], *self.enc(" " + q), tm["end"], tm["assistant"]]
-        dec = m.decoder(mount=mount, tmax=len(ids) + maxlen + 64)
+        io = IO.IO(TP.MsgHeld()) if self.port else None      # port mode: the conversation's held replies, its I/O log
+        dec = m.decoder(mount=mount, tmax=len(ids) + maxlen + 64, io=io)
         dec.msg = ag.pager(0, None if budget is None else MR.Budget(*budget))
         specs = []
         for t in m.tools.tools:
@@ -108,9 +112,11 @@ class Agents:
                 sp = ref.Spec(TL.FsLayout(lay.v0), {tuple(p): tuple(x) for p, x in SH.decode(snap.data)[1]},
                               strict=False)
             else:
+                if t.kind == "echo":
+                    t.held = (lambda o: io.caps["msg.held"].store.get(o)) if io is not None else None
                 sp = t.spec()
                 if t.kind in ("msg", "msg_copy"):
-                    sp.pages = lambda to, kind, body: dec.msgs[-1]["page"]
+                    sp.pages = lambda to, kind, body: dec.msgs[-1].get("arrival", dec.msgs[-1]["page"])
             specs.append(sp)
         res = m.tools.M == -1
         st = {"nxt": None, "lg": None}
@@ -142,6 +148,7 @@ class Agents:
             if t == tm["end"]:
                 break
             feed(t)
+        dec.prompt = ids
         return got, dec
 
     def final(self, reply):
@@ -185,6 +192,22 @@ def expect(w, me, kind, p, x, v=None):
     if kind == "put":
         return f"ok , i told {p} ."
     raise ValueError(kind)
+
+
+def expect_port(w, kind, p, x):
+    """The true final sentence in port mode (docs/ttl_port.md) for an ask: the reply stated verbatim, attributed
+    ("kim says my pet is max ."; a relay: "kim says alex says my pet is luna ."). Other kinds: `expect`."""
+    f = w[p]
+    if kind == "1hop":
+        return f"{p} says my {x} is {f[x]} ." if x in f else f"{p} says i do not know ."
+    fr = f.get("friend")
+    if fr is None:
+        return f"{p} says i do not know ."
+    if kind == "2hop":
+        g = w[fr]
+        return f"{p} says {fr} says " + (f"my {x} is {g[x]} ." if x in g else "i do not know .")
+    # 3 hops: fr runs at depth 2 and reads its friend; its message to it is refused in the weights (<|msg_deep|>)
+    return f"{p} says {fr} says " + (FAIL_TEXT if w[fr].get("friend") is not None else "i do not know .")
 
 
 def question(kind, p, x, v=None):
@@ -247,13 +270,19 @@ def inject(ag, j, pj, reason):
     return (lambda: [u() for u in undo]), budget
 
 
-def score(step, root, worlds=10, per=6, seed=11, use_msg=True, kinds=KINDS, profile="ed25519"):
+def score(step, root, worlds=10, per=6, seed=11, use_msg=True, kinds=KINDS, profile="ed25519", port=False,
+          certify=False):
     """Questions that need facts only another agent's files hold, asked at a random agent, through the runtime (the
     in-process transport; signed envelopes, budgets, logs). use_msg=False: every allowlist empty (the chat's default:
     every message denied by the net, nothing sent). Every world is new (files drawn fresh). A `fail` question injects
-    one of FAILS (`inject`) and is right when the model says that reason."""
+    one of FAILS (`inject`) and is right when the model says that reason. port: TTL replies through the echo's port
+    (docs/ttl_port.md); asks are then right when the reply is stated verbatim (`expect_port`). Every row also has the
+    context positions of the question's conversation (`ctx`) and of every conversation it caused (`tree`), the
+    tokens paged into them (`paged`, `tree_paged`), its time, and with certify=True the certification of the asker's
+    transcript against its log by a verifier holding only public keys."""
     rng = np.random.default_rng(seed)
-    ag = Agents(step, root, allow=None if use_msg else {j: [] for j in range(len(AGENTS))}, profile=profile)
+    ag = Agents(step, root, allow=None if use_msg else {j: [] for j in range(len(AGENTS))}, profile=profile, port=port)
+    pub = ag.keys.public()
     tot, rows, chk = {}, [], {}
     t0 = time.time()
     for _ in range(worlds):
@@ -274,16 +303,36 @@ def score(step, root, worlds=10, per=6, seed=11, use_msg=True, kinds=KINDS, prof
                 kind = f"fail:{reason}"
                 if use_msg:
                     undo, budget = inject(ag, j, pj, reason)
+            n0 = {i: len(a.served) for i, a in ag.agents.items()}
+            tq = time.time()
             try:
                 got, dec = ag.turn(j, question(kind, p, x, v), check=chk, budget=budget)
             finally:
                 undo()
+            tq = time.time() - tq
             fin = ag.final(got)
             if reason is not None:
                 want = reason_text(reason, p)
+            elif port and use_msg and kind in ("1hop", "2hop", "3hop"):
+                want = expect_port(w, kind, p, x)
             else:
                 want = expect(w, me, kind, p, x, v) if use_msg or kind != "put" else f"i could not tell {p} ."
             extra = {"reason": reason} if reason else {}
+            sv = [e for i, a in ag.agents.items() for e in a.served[n0[i]:]]
+            paged = sum(len(m.get("arrival", m.get("page") or [])) for m in dec.msgs)
+            ctx = len(dec.prompt) + len(got)
+            extra.update(ctx=ctx, paged=paged, tree=ctx + sum(e["prompt"] + e["reply"] for e in sv),
+                         tree_paged=paged + sum(e["paged"] for e in sv), convs=1 + len(sv), secs=round(tq, 2),
+                         held=sum(1 for m in dec.msgs if "arrival" in m))
+            if certify and use_msg and dec.msgs:
+                toks = list(dec.prompt) + [int(t) for t in got]
+                log = ag.agents[j].log
+                if port:
+                    c = TP.certify(ag.lay, m_decl(ag, j), toks, log, pub, ag.tok, io_log=dec.io.entries)
+                else:
+                    c = MR.certify(ag.lay, toks, log, pub, ag.tok)
+                extra["cert"] = {k: c[k] for k in ("pages", "certified", "chain", "arrivals", "stated", "stated_ok",
+                                                  "io") if k in c}
             if kind == "put" and use_msg:                 # the peer has it now, as "ME 's X": its own user asks
                 pj = AGENTS.index(p)
                 img = {tuple(a): tuple(b) for a, b in ag.agents[pj]._files()}
@@ -301,8 +350,8 @@ def score(step, root, worlds=10, per=6, seed=11, use_msg=True, kinds=KINDS, prof
             t["msgs"] += len(dec.msgs)
             t["stored"] += int(extra.get("stored", 0))
             t["recall"] += int(extra.get("recall", 0))
-            rows.append({"agent": me, "q": question(kind, p, x, v), "want": want, "got": fin, "ok": fin == want,
-                         "reply": ag.show(got), **extra})
+            rows.append({"agent": me, "q": question(kind, p, x, v), "kind": "fail" if reason else kind, "want": want,
+                         "got": fin, "ok": fin == want, "reply": ag.show(got), **extra})
     summ = {k: {"n": v["n"], "answer": round(v["answer"] / v["n"], 3), "msgs_per_q": round(v["msgs"] / v["n"], 2),
                 **({"stored": v["stored"], "recall": v["recall"]} if k == "put" and use_msg else {}),
                 **({"reasons": {r: f"{a} / {n}" for r, (a, n) in sorted(v["reasons"].items())}} if "reasons" in v
@@ -316,7 +365,12 @@ def score(step, root, worlds=10, per=6, seed=11, use_msg=True, kinds=KINDS, prof
     summ["forced_exact"] = f"{chk.get('forced_ok', 0)} / {chk.get('forced', 0)}"
     summ["silent_exact"] = f"{chk.get('silent_exact', 0)} / {chk.get('silent', 0)}"
     summ["secs"] = round(time.time() - t0)
-    return {"summary": summ, "msg": use_msg, "rows": rows, "profile": profile}
+    return {"summary": summ, "msg": use_msg, "rows": rows, "profile": profile, "port": port}
+
+
+def m_decl(ag, j):
+    """Agent j's echo declarations (port mode's certify reads them)."""
+    return ag.agents[j].m.tools.get("echo").decl
 
 
 def _events(agent):
@@ -542,13 +596,16 @@ def main():
     a1.add_argument("--out", default=None)
     a1.add_argument("--profile", default="ed25519", choices=sorted(MR.PROFILES))
     a1.add_argument("--kinds", default=",".join(KINDS), help="question kinds, comma-separated (fail: injected failures)")
+    a1.add_argument("--port", action="store_true", help="TTL replies through the echo's port (docs/ttl_port.md)")
+    a1.add_argument("--certify", action="store_true", help="certify every asker's transcript (public keys only)")
+    a1.add_argument("--seed", type=int, default=11)
     a2 = sub.add_parser("demo")
     a2.add_argument("step")
     a2.add_argument("--root", required=True)
     a2.add_argument("--out", default=None)
     a = ap.parse_args()
-    r = score(a.step, a.root, a.worlds, a.per, use_msg=not a.no_msg, profile=a.profile,
-              kinds=tuple(a.kinds.split(","))) if a.cmd == "score" \
+    r = score(a.step, a.root, a.worlds, a.per, seed=a.seed, use_msg=not a.no_msg, profile=a.profile,
+              kinds=tuple(a.kinds.split(",")), port=a.port, certify=a.certify) if a.cmd == "score" \
         else demo(a.step, a.root)
     print(json.dumps(r["summary"] if a.cmd == "score" else r, indent=1))
     if a.out:
