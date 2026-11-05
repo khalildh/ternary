@@ -436,6 +436,13 @@ the rest of the model trains with `srm`:
   fraction bits); a state written before the file existed resumes with the options given or the defaults (efrac:
   `E.tst.npy`'s), with a note. Each session prints its settings in the `etrit:` line and logs them in RUN/log.txt
   as `etrit STEP egamma=... etau=... efrac=... elr=...`.
+- **The peak lr the update is relative to** (`peak=` in `E.tset.txt`, and in `ttrit.txt` for `ttrit=1`'s matrices) is the
+  run's own `lr=` at its start, and a continued update state (a resume, `branch=`, `from=` with `from_opt=1`) keeps its
+  source's: the kept `peak=`, else the source run's `sched.npy` peak lr (with a note). So a continuation at the source's
+  last lr runs E's update at the source's last strength. Before, a `from=` run took its own `lr=` as the peak: continuing
+  next6 at its final lr (26844, 0.1 of its peak) ran E's update at 10× its final η and γ, and next6's val rose from
+  3.195 to 3.29 nats in 0.5M tokens (`docs/smollm_conversion.md`, "Distilling SmolLM2 into next6"). `peak=` sets it
+  explicitly (`tests/test_hybrid_trit_e.py::test_from_continues_trit_peak`).
 - A non-ternary E (e.g. `from=` an ordinary checkpoint) is ternarized at the start: per row of the int8 copy keep
   sign(w) where |w| > 0.7·mean|w| (the absmean rule), least-squares row scale e' = e·Σ_kept|w| / count
   (`intref_hybrid.ternarize_rows`, `HM.ternarize_mat`).
