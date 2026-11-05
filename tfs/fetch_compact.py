@@ -224,7 +224,7 @@ def runtime(m, web, mask=True, delegate=False, evict=True, calls=16, tokens=8192
     return pager, asker
 
 
-def check(step, n=3, seed=7, log=print):
+def check(step, n=3, seed=7, turns=None, log=print):
     """Teacher-forced conversations (depth 1, browsing; 1..3 turns) through two decoders of the merged model, one
     with eviction (and its check mode) and one without: at every position every net's (code, fire) and every mask
     must be equal, the forced tokens the composite spec's (= the transcript's); the base logits equal up to the first
@@ -245,7 +245,7 @@ def check(step, n=3, seed=7, log=print):
     try:
         for s in range(n):
             sites = [S3.Site(rng) for _ in range(3)]
-            toks, forced, _, qs = conversation(rng, lay, enc, tm, akl, depth=1, turns=int(rng.integers(1, 4)),
+            toks, forced, _, qs = conversation(rng, lay, enc, tm, akl, depth=1, turns=turns or int(rng.integers(1, 4)),
                                                sites=sites, small=0.0)
             pager, _ = runtime(m, web)
             d1, d0 = m.decoder(tmax=len(toks) + 2, evict=True, check=True), m.decoder(tmax=len(toks) + 2)
@@ -419,6 +419,73 @@ def score(step, n=30, mode="direct", turns=1, seed=12345, evict=True, mask=True,
     return tot
 
 
+def choices(step, n=100, turns=1, depth=1, seed=4321, log=print):
+    """The model's choices teacher-forced on the base model's view (no nets needed: with eviction the base model sees
+    exactly base_view, and at the model's own positions the tools only mask): held-out conversations (sites, cities and
+    paths drawn fresh) of `turns` weather questions at `depth` (1: browsing directly; 0: delegating), and at every
+    position the model writes, whether the base model's greedy token (over the allowed link numbers after <|follow|>,
+    the mask's rule) is the transcript's. Per question: follows right (every link number), answer right (every
+    restated word), call right; per turn index."""
+    from tern import intref_hybrid_decode as HD
+    from .tools import Toolset
+    step = Path(step)
+    tj = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
+    tok, enc = FS._tok(tj)
+    cfg, par = HD.load_params(str(step))
+    ts = Toolset.load(step)
+    lay, akl = ts.get("fetch3").lay, ts.get("ask").lay
+    tm = sft.template(tok)
+    rng = np.random.default_rng(seed)
+    res = {"n": n, "turns": turns, "depth": depth, "by_turn": {}, "view_len": 0, "raw_len": 0}
+    for _ in range(n):
+        tk, fz, mk, qs = conversation(rng, lay, enc, tm, akl, depth, turns, small=0.0)
+        v, vf, vm = base_view(lay, tk, fz, fz, mk)
+        res["view_len"] += len(v)
+        res["raw_len"] += len(tk)
+        dec = HD.Decoder(cfg, par, qlevels=HD.qlevels_of(str(step)), window=HD.window_of(str(step)), tmax=len(v) + 2)
+        turn, cur = -1, None
+        nl, mk3 = 0, None                              # the current table's link count, the latest fetch v3 marker
+        last = None
+        for i, t in enumerate(v):
+            if i > 0 and vm[i] and cur is not None:
+                lg = last
+                kind, ok = None, True
+                if v[i - 1] == lay.FOLLOW:             # the mask: only the table's link numbers
+                    ok = int(np.argmax(lg[lay.LN[:max(nl, 1)]])) + 1 == lay.ln_of.get(t)
+                    kind = "follows"
+                elif mk3 == lay.f.FETCH and t != lay.f.FETCH:
+                    kind = None                        # a start point's characters: the mask's trie leaves one
+                elif t != tm["end"]:
+                    ok = int(np.argmax(lg)) == t
+                    kind = "answer" if cur["phase"] == "answer" else "call"
+                if kind:
+                    cur[kind] = cur[kind] and ok
+            if t == tm["user"]:
+                turn += 1
+                cur = {"follows": True, "answer": True, "call": True, "phase": "call"}
+                res["by_turn"].setdefault(str(turn + 1), []).append(cur)
+            if t in lay.mk:
+                mk3 = t
+            if t == lay.PCL:
+                nl = 0
+            elif t in lay.ln_of and mk3 == lay.PCL:
+                nl = lay.ln_of[t]
+            if cur is not None and vf[i] and t in (lay.PCE, akl.DONE[1]):
+                cur["phase"] = "answer"                # (a follow after a page: back to "call")
+            if cur is not None and t == lay.FOLLOW:
+                cur["phase"] = "call"
+            last = dec.step([t])[0]
+    tot = {}
+    for k, lst in res["by_turn"].items():
+        d = {x: round(sum(q[x] for q in lst) / len(lst), 3) for x in ("follows", "answer", "call")}
+        d["all"] = round(sum(q["follows"] and q["answer"] and q["call"] for q in lst) / len(lst), 3)
+        d["questions"] = len(lst)
+        tot[k] = d
+    res["by_turn"] = tot
+    log(json.dumps(res))
+    return res
+
+
 def _fed(sp, toks):
     for t in toks:
         sp.feed(t)
@@ -431,6 +498,7 @@ def main():
     a = sub.add_parser("check")
     a.add_argument("step")
     a.add_argument("--n", type=int, default=3)
+    a.add_argument("--turns", type=int, default=None)
     a = sub.add_parser("pages")
     a.add_argument("step")
     a.add_argument("--budget", type=int, default=16000)
@@ -445,6 +513,12 @@ def main():
     a.add_argument("--T", type=int, default=1280)
     a.add_argument("--B", type=int, default=3)
     a.add_argument("--steps", type=int, default=500)
+    a = sub.add_parser("choices")
+    a.add_argument("step")
+    a.add_argument("--n", type=int, default=100)
+    a.add_argument("--turns", type=int, default=1)
+    a.add_argument("--depth", type=int, default=1)
+    a.add_argument("--seed", type=int, default=4321)
     a = sub.add_parser("score")
     a.add_argument("step")
     a.add_argument("--n", type=int, default=30)
@@ -454,9 +528,11 @@ def main():
     a.add_argument("--out", default=None)
     a = ap.parse_args()
     if a.cmd == "check":
-        print(json.dumps(check(a.step, a.n)))
+        print(json.dumps(check(a.step, a.n, turns=a.turns)))
     elif a.cmd == "pages":
         print(json.dumps(pages(a.step, a.budget, a.window, evict=not a.no_evict)))
+    elif a.cmd == "choices":
+        print(json.dumps(choices(a.step, a.n, a.turns, a.depth, a.seed, log=lambda s: None)))
     elif a.cmd == "data":
         print(json.dumps(build(a.step, a.out, a.sessions, a.valid, a.fs, T=a.T, B=a.B, steps=a.steps)))
     else:
