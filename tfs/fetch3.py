@@ -50,8 +50,11 @@ NAMES = STATES + ["x_head", "h_more"] + [f"pg_{i}" for i in range(NPG)] + ["foll
     [f"ln_{k}" for k in range(1, K + 1)]
 S = len(NAMES)            # 81
 EMIT = len(STATES) + 2 + NPG          # 47: the first token the model writes
+# page compaction (docs/tfs_fetch_compact.md): four reserved tokens after the links, the compact block's markers
+CNAMES = ["pc_url", "pc_links", "pc_text", "pc_end"]
+SC = S + len(CNAMES)      # 85: the block with compaction
 (ST_DATA, ST_LT, ST_TAG, ST_DQ, ST_SQ, ST_HEQ, ST_HDQ, ST_HSQ, ST_HDF, ST_HSF, ST_CMT, ST_SCR, ST_STY) = range(1, 14)
-MK3 = {"follow": 17, "next": 18, "h_more": 19}
+MK3 = {"follow": 17, "next": 18, "h_more": 19, "pc_url": 20, "pc_links": 21, "pc_text": 22, "pc_end": 23}
 UMAX = F.UMAX
 WS = F2.WS
 DELIM = (9, 10, 13, 32, 47, 62)       # after a tag name: whitespace, '/', '>'
@@ -62,11 +65,15 @@ URLB = frozenset(ord(c) for c in F2.URLCH)     # an href's bytes: v2's URL chara
 
 
 class Layout(F2.Layout):
-    """lo3: v3's first id; lo2: v2's (tfs/fetch2.py Layout), fetch_lo: v1's."""
+    """lo3: v3's first id; lo2: v2's (tfs/fetch2.py Layout), fetch_lo: v1's; compact: page compaction, its four
+    tokens after the links (docs/tfs_fetch_compact.md)."""
 
-    def __init__(self, lo3, lo2, fetch_lo, words=(), agent=F2.AGENT):
+    def __init__(self, lo3, lo2, fetch_lo, words=(), agent=F2.AGENT, compact=False):
         super().__init__(lo2, fetch_lo, words, agent)
         self.lo3 = lo3
+        self.compact = bool(compact)
+        self.S3 = SC if compact else S
+        self.PCU, self.PCL, self.PCT, self.PCE = (lo3 + S + i for i in range(len(CNAMES)))
         for i, n in enumerate(STATES):
             setattr(self, n.upper(), lo3 + i)
         self.HEAD, self.MORE = lo3 + 13, lo3 + 14
@@ -76,6 +83,9 @@ class Layout(F2.Layout):
         self.ln_of = {t: k + 1 for k, t in enumerate(self.LN)}
         self.pg_of = {t: i for i, t in enumerate(self.PG)}
         self.mk.update({self.FOLLOW: MK3["follow"], self.NEXT: MK3["next"], self.MORE: MK3["h_more"]})
+        if compact:
+            self.mk.update({self.PCU: MK3["pc_url"], self.PCL: MK3["pc_links"], self.PCT: MK3["pc_text"],
+                            self.PCE: MK3["pc_end"]})
         st = {self.S_SKIP: ST_DATA, self.HEAD: ST_DATA, self.S_LT: ST_LT, self.S_TAG: ST_TAG, self.S_DQ: ST_DQ,
               self.S_SQ: ST_SQ, self.S_HEQ: ST_HEQ, self.S_HDQ: ST_HDQ, self.S_HSQ: ST_HSQ, self.S_HDF: ST_HDF,
               self.S_HSF: ST_HSF, self.S_CMT: ST_CMT, self.S_SCR: ST_SCR, self.S_STY: ST_STY}
@@ -89,15 +99,23 @@ class Layout(F2.Layout):
         self.rawb = {self.SKIP, *[lo3 + i for i in range(len(STATES))]}      # tokens that stand for their raw byte
 
     def name(self, t):
-        if self.lo3 <= t < self.lo3 + S:
-            return f"<|{NAMES[t - self.lo3]}|>"
+        if self.lo3 <= t < self.lo3 + self.S3:
+            return f"<|{(NAMES + CNAMES)[t - self.lo3]}|>"
         return super().name(t)
 
     def tokens(self):
-        return [f"<|{n}|>" for n in NAMES]
+        return [f"<|{n}|>" for n in (NAMES + CNAMES)[:self.S3]]
 
     def reserved(self):
-        return range(self.lo3, self.lo3 + EMIT)
+        return list(range(self.lo3, self.lo3 + EMIT)) + (self.pcs() if self.compact else [])
+
+    def pcs(self):
+        """The compact block's markers."""
+        return [self.PCU, self.PCL, self.PCT, self.PCE]
+
+    def textish(self, t):
+        """A token of a page's text (the compact block copies these): TEXT bytes, words, links, headings."""
+        return t in self.byte_of or t in self.word_of or t in self.ln_of or t == self.HEAD
 
     def show(self, toks, words=None):
         """A transcript as text: v2's rendering, links "[k]", headings "# ", the parser's skips "·" (DATA) or
@@ -116,6 +134,8 @@ class Layout(F2.Layout):
                 out.append(f"{self.pg_of[t]}.")
             elif t in (self.MORE, self.FOLLOW, self.NEXT):
                 out.append(self.name(t))
+            elif self.compact and t in self.pcs():
+                out.append({self.PCU: "\n[page ", self.PCL: "]\n", self.PCT: "\n", self.PCE: "\n[end]\n"}[t])
             else:
                 out.append(super().show([t], words))
         return "".join(out)
@@ -203,6 +223,17 @@ class Spec:
         self.sent = []                # (URL, how: call / follow / redirect) of every send
         self.how = None
         self.follows = []             # (k, URL) of every valid follow
+        self.tpos = []                # positions of the pages' text tokens (compaction)
+        self.cb = None                # (position of its <|fetch_done|>, tokens) of the latest compact block
+        self.tab = {}                 # link k -> (position of its <|ln_k|> in the latest table, URL)
+        self.blocks = []              # (done position, block tokens) of every compact block
+
+    def nlinks(self):
+        """The current page's link count (what a follow may name)."""
+        if self.lay.compact:
+            n = self.cb[2] if self.cb is not None else 0
+            return n if n and self.tab[1][0] > self.last("hend") else 0
+        return self.V["ln"] if self.last("ln") > self.last("hend") else 0
 
     def tape(self, i):
         if self.r is None or i < 0:
@@ -236,6 +267,10 @@ class Spec:
                 self.L["resume"] = p
         self.Dat.append(self.D)
         self._track(p, t, mk in (lay.HEND, lay.CHUNK, lay.NEXT))
+        if lay.compact:
+            r = self._compact(p, t, mk)
+            if r is not False:
+                return r
         if t == f.END:
             return self._verdict(p)
         if p >= 1 and self.toks[p - 1] == lay.FOLLOW and not is_mark:
@@ -279,7 +314,7 @@ class Spec:
             L["hval"] = p
             if self.rb(p) not in URLB:
                 L["bad"] = p
-        if t in (lay.SKIP, lay.CHUNK, lay.MORE):
+        if t in (lay.SKIP, lay.CHUNK):            # chunk framing (a page break is not: an href may span one)
             L["frame"] = p
         if t == lay.MORE:
             L["more"] = p
@@ -288,10 +323,33 @@ class Spec:
         if body and t in lay.ln_of:
             L["ln"], V["ln"] = p, lay.ln_of[t]
             self.lnpos[lay.ln_of[t]] = p
+        if body and lay.compact and lay.textish(t):
+            self.tpos.append(p)
         if body and (t in lay.byte_of or t in lay.word_of or t == lay.HEAD or t in lay.ln_of):
             white = t == lay.HEAD or (t in lay.byte_of and lay.byte_of[t] in (10, 32))
             nl = t == lay.HEAD or (t in lay.byte_of and lay.byte_of[t] == 10)
             L["txt"], V["txt"] = p, (white, nl)
+
+    def _compact(self, p, t, mk):
+        """The compact page block (docs/tfs_fetch_compact.md), forced after a body's <|fetch_done|>:
+        <|pc_url|> URL <|pc_links|> (<|ln_k|> URL_k)* <|pc_text|> TEXT <|pc_end|>; False: not in one."""
+        lay, f = self.lay, self.lay.f
+        if t == f.DONE and self.prev_mark is not None and self.prev_mark[1] in (lay.HEND, lay.CHUNK, lay.NEXT):
+            h = self.last("hend")
+            url = F2.base_url(self.base)
+            blk = [lay.PCU] + [lay.utok[c] for c in url] + [lay.PCL]
+            links = [self.links[q] for q in sorted(self.links) if q > h]
+            for k, u in enumerate(links):
+                self.tab[k + 1] = (p + 1 + len(blk), u)
+                blk += [lay.LN[k]] + [lay.utok[c] for c in u]
+            blk += [lay.PCT] + [self.toks[q] for q in self.tpos if q > h] + [lay.PCE]
+            self.cb = (p, blk, len(links))
+            self.blocks.append((p, blk))
+            return blk[0]
+        if mk in (lay.PCU, lay.PCL, lay.PCT, lay.PCE) and self.cb is not None:
+            i = p - self.cb[0]
+            return self.cb[1][i] if i < len(self.cb[1]) else None
+        return False
 
     def _lt_kinds(self, q):
         iq = q - 1 - self.Dat[q]
@@ -335,8 +393,15 @@ class Spec:
     def _follow(self, p, t):
         lay, f = self.lay, self.lay.f
         k = lay.ln_of.get(t)
+        if lay.compact:                   # the current page's table (the compact block), never the raw bytes
+            e = self.tab.get(k) if k else None
+            if e is None or e[0] <= self.last("hend"):
+                return f.ERR
+            self.fol = (p, e[1])
+            self.follows.append((k, e[1]))
+            return f.FETCH
         q = self.lnpos.get(k, -1) if k else -1
-        if k is None or q <= self.last("hend"):
+        if k is None or q <= self.last("hend") or (self.d or -1) > self.last("hend"):   # its href: on the tape
             return f.ERR
         self.fol = (p, self.links[q])
         self.follows.append((k, self.links[q]))
@@ -506,15 +571,16 @@ class Spec:
     def _closing(self, p):
         lay = self.lay
         hq = self.last("heq")
-        vs, lu = hq + 2, self.last("hval")
-        n = lu - vs + 1
-        if n < 1 or self.last("frame") > hq or self.last("bad") >= vs:
+        tb = lambda q: q - 1 - self.Dat[q]  # noqa: E731   (the tape byte a token stands for)
+        vs, lu = tb(hq) + 2, self.last("hval")
+        n = tb(lu) - vs + 1 if lu > hq else 0
+        bad = self.last("bad")
+        if n < 1 or self.last("frame") > hq or (bad > hq and tb(bad) >= vs):
             return lay.S_TAG
         kd = self.V["heq"]
         if not kd["abs"] and kd["s1"] and kd["s2"]:
             return lay.S_TAG
-        i0 = vs - 1 - self.Dat[vs]
-        href = "".join(chr(self.tape(i0 + j)) for j in range(n))
+        href = "".join(chr(self.tape(vs + j)) for j in range(n))
         url = resolve(self.base, href)
         if url is None or len(url) > UMAX:
             return lay.S_TAG
@@ -607,8 +673,8 @@ class MaskSpec:
         mk = self.mark[1] if self.mark else None
         if t == lay.HEND:
             self.hend = p
-        if t in lay.ln_of and mk in (lay.HEND, lay.CHUNK, lay.NEXT):
-            self.ln = (p, lay.ln_of[t])
+        if t in lay.ln_of and mk in ((lay.PCL,) if lay.compact else (lay.HEND, lay.CHUNK, lay.NEXT)):
+            self.ln = (p, lay.ln_of[t])        # compaction: the links of the table, not of the raw page
         if not self.starts:
             return set(), 0
         n = self.ln[1] if self.ln[0] > self.hend else 0
@@ -651,6 +717,9 @@ def features(lay):
         Ft[lay.HEAD, col["ISHEAD"]] = 1
         for t in (lay.SKIP, lay.CHUNK, lay.MORE):
             Ft[t, col["F_FRAME"]] = 1
+        if "F_CFRAME" in col:                     # chunk framing only (a page break inside an href is allowed)
+            for t in (lay.SKIP, lay.CHUNK):
+                Ft[t, col["F_CFRAME"]] = 1
         Ft[lay.S_LT, col["F_LT"]] = 1
         Ft[lay.S_HEQ, col["F_HEQ"]] = 1
         Ft[[lay.S_HDQ, lay.S_HSQ], col["F_HVAL"]] = 1
@@ -676,21 +745,33 @@ F2_FEATS = {"MARK", "MK", "RFLAG", "RN", "USRC", "F_END", "F_SEND", "F_HEND", "F
 
 
 def export(out_dir, lay, V, allow, part="force", starts=(), page=PAGE):
+    """Build the net (fetch3_net.tern in the interpreter); compaction is the layout's (lay.compact)."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     allow = F.parse_allow(allow)
     words = ",".join(f"{w}:{t}" for w, t in sorted(lay.words.items())) or "-"
     (out_dir / "words.txt").write_text(words + "\n")
     r = subprocess.run([sys.executable, "-m", "tern", str(NET), str(lay.lo3), str(lay.lo), str(lay.f.lo), str(V),
-                        ",".join(allow) or "-", str(out_dir / "words.txt"), part, ",".join(starts) or "-", str(page),
-                        lay.agent, str(out_dir)], capture_output=True, text=True, cwd=ROOT, timeout=3600)
+                        ",".join(allow) or "-", str(out_dir / "words.txt"), part, ",".join(starts) or "-",
+                        str(page) + ("c" if lay.compact else ""), lay.agent, str(out_dir)],
+                       capture_output=True, text=True, cwd=ROOT, timeout=3600)
     if r.returncode != 0:
         raise RuntimeError(r.stderr[-4000:] + r.stdout[-2000:])
     (out_dir / "allow.txt").write_text("".join(o + "\n" for o in allow))
     (out_dir / "starts.txt").write_text("".join(o + "\n" for o in starts))
     F2.write_meta(out_dir, lay.agent)
-    (out_dir / "layout.json").write_text(json.dumps([lay.lo3, lay.lo, lay.f.lo, V, page, part]) + "\n")
+    (out_dir / "v3version.txt").write_text(NET3_VERSION + "\n")
+    (out_dir / "layout.json").write_text(json.dumps([lay.lo3, lay.lo, lay.f.lo, V, page, part] +
+                                                    ([1] if lay.compact else [])) + "\n")
     return r.stdout
+
+
+NET3_VERSION = "2"        # fetch3's own (v3version.txt): 2 = hrefs in tape bytes across page breaks, the '?' fix
+
+
+def current3(d):
+    p = Path(d) / "v3version.txt"
+    return p.exists() and p.read_text().strip() == NET3_VERSION
 
 
 class Fetch3Net(F2.Fetch2Net):
@@ -704,6 +785,7 @@ class Fetch3Net(F2.Fetch2Net):
         self.agent = F2.read_agent(d)
         self.win = [self.fnames.index(f"W{o - WIN0}") for o in range(WIN0, WIN1 + 1)]
         self.wt = self.fnames.index("TAPE")
+        self.vheads = {"copy"} | {h.name for h in self.heads if h.name.endswith("_tv")}   # the tape's readers
 
     def page(self, dec, r):
         dec.virtual = []
@@ -726,7 +808,7 @@ class Fetch3Net(F2.Fetch2Net):
                 Q, K_ = h.form(h.q, vals), h.form(h.k, vals)
                 Vv = vals[h.v].T
                 mask = causal
-                if h.name == "copy":
+                if h.name in self.vheads:
                     Ks, Vs, ms = [K_], [Vv], [causal]
                     for m, e in enumerate(ents):
                         K2, V2 = self.virtual_kv(h, e)
@@ -760,22 +842,24 @@ def tape_entries(r):
 class Fetch3Tool:
     """tfs/tools.py's entry (the force part). Config: allow, fetch_lo / fetch2_lo (the blocks v3 extends), words (the
     dictionary, as v2's), page (positions per page segment), starts (the mask part's start points; [] = off), agent
-    (the request's User-Agent, as v2's)."""
+    (the request's User-Agent, as v2's), compact (page compaction: the block grows by four tokens, a compact page
+    block after every body, follows read from it; docs/tfs_fetch_compact.md)."""
     kind, priority, dirname = "fetch3", 4.5, "fetch3"        # before v2 (5) and v1 (6): it answers all they answer
     part, mode = "force", "force"
     companions = ("fetch3_mask",)
     S = S
 
     @staticmethod
-    def size(**_):
-        return S
+    def size(compact=False, **_):
+        return SC if compact else S
 
     def __init__(self, lo, V, allow=None, fetch_lo=None, fetch2_lo=None, words=None, page=PAGE, starts=None,
-                 agent=F2.AGENT, **_):
+                 agent=F2.AGENT, compact=False, **_):
         if fetch_lo is None or fetch2_lo is None:
             raise ValueError("fetch3 extends fetch and fetch2: merge with --tools fetch,fetch2,fetch3")
         self.lo, self.V = lo, V
-        self.lay = Layout(lo, fetch2_lo, fetch_lo, [tuple(x) for x in (words or [])], agent or F2.AGENT)
+        self.S = SC if compact else S
+        self.lay = Layout(lo, fetch2_lo, fetch_lo, [tuple(x) for x in (words or [])], agent or F2.AGENT, compact)
         self.allow = F.parse_allow(allow)
         self.page = int(page)
         self.starts = check_starts(starts, self.allow)
@@ -787,7 +871,18 @@ class Fetch3Tool:
              "starts": self.starts, "words": sorted([w, t] for w, t in self.lay.words.items())}
         if self.lay.agent != F2.AGENT:
             c["agent"] = self.lay.agent
+        if self.lay.compact:
+            c["compact"] = True
         return c
+
+    def echo_spans(self):
+        """The echo's span (docs/tfs_echo.md): with compaction, the compact page's text, between <|pc_text|> and
+        <|pc_end|> (the block's last token, so it is the latest result marker after a page); quoted (page text).
+        Without it none (as before)."""
+        if not self.lay.compact:
+            return None
+        from .tools import Span
+        return [Span([self.lay.PCT], [self.lay.PCE], quotes=True)]
 
     def tokens(self):
         return self.lay.tokens()
@@ -799,7 +894,7 @@ class Fetch3Tool:
         return export(d, self.lay, self.V, self.allow, self.part, self.starts, self.page)
 
     def load(self, d):
-        if not F2.current(d, self.lay.agent):
+        if not F2.current(d, self.lay.agent) or not current3(d):
             d = F2.reexport(self, d)
         self.net = Fetch3Net(d, self.lay, self.V)
         if self.net.allow != self.allow:
@@ -825,6 +920,9 @@ class Fetch3MaskTool(Fetch3Tool):
     def __init__(self, lo, V, **cfg):
         super().__init__(lo, V, **cfg)
         self.S = 0
+
+    def echo_spans(self):
+        return None
 
     def tokens(self):
         return []

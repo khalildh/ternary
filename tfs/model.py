@@ -11,6 +11,8 @@ docs/tfs.md, docs/tfs_tools.md).
     d.last                              # (base logits, fire, output code) of that step: the filesystem's
     d.outs                              # {kind: (code, fire)} of every tool at that step
     d.masks                             # {kind: (deny, active)} of every masking tool at that step (docs/tfs_json.md)
+    d = m.decoder(evict=True)           # fetch v3 compaction: after each compact page block the raw region is evicted
+                                        # from every net's caches and from the base model's (docs/tfs_fetch_compact.md)
 """
 
 import numpy as np
@@ -18,6 +20,7 @@ import numpy as np
 from tern import intref_hybrid_decode as HD
 
 from . import disk as DK
+from . import net as NT
 from . import tools as TL
 
 I64 = np.int64
@@ -37,15 +40,15 @@ class ToolModel:
         self.qlevels = HD.qlevels_of(self.step_dir)
         self.window = HD.window_of(self.step_dir)
 
-    def decoder(self, mount=None, tmax=None, io=None):
-        return FSDecoder(self, mount, tmax, io)
+    def decoder(self, mount=None, tmax=None, io=None, evict=False, check=False):
+        return FSDecoder(self, mount, tmax, io, evict, check)
 
 
 FSModel = ToolModel
 
 
 class FSDecoder:
-    def __init__(self, model, mount=None, tmax=None, io=None):
+    def __init__(self, model, mount=None, tmax=None, io=None, evict=False, check=False):
         self.m, self.net = model, model.net
         self.base = HD.Decoder(model.cfg, model.par, qlevels=model.qlevels, window=model.window, tmax=tmax)
         self.decs = [t.net.decoder() for t in model.tools.tools]
@@ -67,6 +70,43 @@ class FSDecoder:
         if io is not None:
             from . import io_ops
             self.ports = io_ops.attach(self, io)
+        # eviction (docs/tfs_fetch_compact.md): the positions every tool forced, the base model's positions (it holds
+        # the kept tokens only, at consecutive positions of its own), the evictions made
+        f3 = model.tools.get("fetch3")
+        self.f3 = f3.lay if f3 is not None and f3.lay.compact else None
+        self.evict_on = bool(evict) and self.f3 is not None
+        self.check = check
+        for d in self.decs:
+            d.check = check and self.evict_on
+        self.toks, self.forced = [], []
+        self._fired = False
+        self.bpos = []                              # the base model's positions: the context position of each
+        self.evictions = []                         # {at, region, net, base}
+
+    def _compaction(self):
+        """At a compact block's <|pc_end|> (the token being fed): the raw region of its page. R = the positions
+        after the call's <|fetch_end|> up to the <|fetch_done|> that some tool forced (the model's own tokens stay);
+        the nets keep fetch v3's markers among them (their latest-marker heads read those), the base keeps none."""
+        lay, toks = self.f3, self.toks
+        u = max(i for i, t in enumerate(toks) if t == lay.PCU)
+        done = u - 1
+        e = max((i for i in range(done) if toks[i] == lay.f.END), default=0)
+        R = [q for q in range(e + 1, done + 1) if self.forced[q]]
+        Rn = [q for q in R if toks[q] not in lay.mk]
+        return R, Rn
+
+    def _evict(self, R, Rn):
+        n_net = sum(d.evict(Rn) for d in self.decs if type(d)._push is NT.Decoder._push)
+        Rs = set(R)
+        keep = [q for q in self.bpos if q not in Rs]
+        i0 = next(i for i, q in enumerate(self.bpos) if q in Rs)
+        self.base.pos = i0                          # the base model again from the region's start, kept tokens only
+        lg = self.base.prefill(np.array([self.toks[q] for q in keep[i0:]], I64).reshape(-1, 1)) \
+            if len(keep) > i0 else None
+        self.bpos = keep
+        self.evictions.append(dict(at=len(self.toks) - 1, region=(R[0], R[-1]), net=len(Rn), base=len(R),
+                                   rows=n_net))
+        return lg
 
     @property
     def pos(self):
@@ -76,7 +116,20 @@ class FSDecoder:
         return next((d for d, t in zip(self.decs, self.m.tools.tools) if t.kind == kind), None)
 
     def step(self, tok):
-        base = self.base.step([int(tok)])[0]
+        tok = int(tok)
+        self.toks.append(tok)
+        self.forced.append(self._fired)
+        lg = None
+        if self.evict_on and tok == self.f3.PCE and self.forced[-1]:
+            R, Rn = self._compaction()
+            if R:
+                self.bpos.append(len(self.toks) - 1)   # (the nets evict before they read <|pc_end|>)
+                lg = self._evict(R, Rn)
+        if lg is None:
+            self.bpos.append(len(self.toks) - 1)
+            base = self.base.step([tok])[0]
+        else:
+            base = lg[0]
         outs = []
         for d in self.decs:
             code, fire, _ = d.step(int(tok))
@@ -97,7 +150,16 @@ class FSDecoder:
         self.masks = {t.kind: mk for t, mk in zip(ts.tools, masks or []) if mk is not None}
         fs = self.outs.get("fs")
         self.last = (base, fs[1], fs[0]) if fs else (base, sum(f for _, f in outs), None)
+        self._fired = any(int(f) for _, f in ts.arbitrate(outs))
         return ts.logits(base, outs, masks)
+
+    def kv(self):
+        """Live cache sizes: (the nets' rows summed over decoders, their bytes, the base model's positions, its
+        bytes: int8 keys and values plus int32 scales per layer and head)."""
+        rows = sum(d.nk for d in self.decs if hasattr(d, "nk"))
+        nb = sum(d.kv_bytes() for d in self.decs if hasattr(d, "kv_bytes"))
+        c = self.m.cfg
+        return rows, nb, self.base.pos, self.base.pos * c.NL * c.H * (2 * c.DH + 8)
 
     def feed(self, toks):
         lg = None

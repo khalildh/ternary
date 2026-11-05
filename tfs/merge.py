@@ -135,6 +135,16 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
             e["layout"] = MS.LAYOUT
     elif "msg" in tools and not msg_have:        # a new messaging block has the current layout
         configs["msg"] = {"layout": MS.LAYOUT, **configs.get("msg", {})}
+    f3_have = [e for e in have if e["kind"] in ("fetch3", "fetch3_mask")]
+    if configs.get("fetch3", {}).get("compact") and f3_have and not any(e.get("compact") for e in f3_have):
+        # fetch v3 merged before page compaction (docs/tfs_fetch_compact.md) grows by its four tokens in place
+        blk = next(e for e in f3_have if e["kind"] == "fetch3")
+        if blk["lo"] + blk["S"] != cur:
+            raise ValueError(f"{src}: a fetch v3 block without compaction that is not the last block")
+        from . import fetch3 as F3
+        blk["S"] = F3.SC
+        for e in f3_have:
+            e["compact"] = True
     echo_have = [e for e in have if e["kind"] == "echo"]
     if "echo" in tools and configs.get("echo", {}).get("port") and echo_have and not echo_have[0].get("port"):
         # the echo's port-mode token <|result_held|> (docs/ttl_port.md): an echo block merged without it grows in place
@@ -298,7 +308,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--tools", default="fs", help="comma-separated tool kinds (fs, calc, json, spell, big, sort, vm, "
-                    "fetch, fetch2, fetch3, dns, ask, msg, echo, sha)")
+                    "fetch, fetch2, fetch3, dns, ask, msg, echo, sha, find)")
     ap.add_argument("--calc-digits", default=None, help="ten token ids for the calculator's digits (default: its own)")
     ap.add_argument("--calc-minus", type=int, default=None)
     ap.add_argument("--fetch-allow", default=None, help="the fetch tool's allowed origins, comma-separated "
@@ -306,6 +316,9 @@ def main():
     ap.add_argument("--fetch-starts", default=None, help="fetch v3's start points, comma-separated URLs on the "
                     "allowlist (docs/tfs_fetch3.md): with them its mask part is on (calls may spell only these)")
     ap.add_argument("--fetch-page", type=int, default=None, help="fetch v3: positions per page segment (1024)")
+    ap.add_argument("--fetch-compact", action="store_true", help="fetch v3: page compaction (a compact page block "
+                    "after every body, follows read from it; a v3 block merged before grows in place; "
+                    "docs/tfs_fetch_compact.md)")
     ap.add_argument("--fetch-agent", default=None, help="fetch v2 / v3: the request's User-Agent, baked into the nets "
                     "(default tfs/fetch2.py AGENT, a placeholder: docs/tfs_fetch2.md \"User-Agent\")")
     ap.add_argument("--json-depth", type=int, default=None, help="the JSON mask's nesting limit (default 4)")
@@ -331,7 +344,8 @@ def main():
           configs={"calc": cc, "json": jc, "fetch": {"allow": a.fetch_allow},
                    "fetch2": {"allow": a.fetch_allow, "agent": a.fetch_agent},
                    "fetch3": {"allow": a.fetch_allow, "page": a.fetch_page, "agent": a.fetch_agent,
-                              "starts": a.fetch_starts.split(",") if a.fetch_starts else None},
+                              "starts": a.fetch_starts.split(",") if a.fetch_starts else None,
+                              "compact": True if a.fetch_compact else None},
                    "ask": {**({} if a.ask_depth is None else {"depth": a.ask_depth}),
                            **({"quote": False} if a.ask_no_quote else {})},
                    "msg": {k: v for k, v in (("agents", a.msg_agents), ("depth", a.msg_depth)) if v is not None},
