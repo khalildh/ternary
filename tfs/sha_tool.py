@@ -334,16 +334,19 @@ def layout_of(tok):
 
 
 def render(lay, ids, decode):
-    """A reply for display: every run of byte tokens as hex (a digest reads 'ba7816bf...'), a call's message as
-    "ascii" when every byte is printable; a response's rows (between <|sha_go|> and <|sha_ans|>) as '[N rows]'.
+    """A reply for display: a response's rows (the bytes after <|sha_go|>) folded as '[N rows]', every other run of
+    byte tokens as "ascii" when every byte is printable (a call's message, the question's) and it is not a digest
+    (the 32 bytes after <|sha_ans|>, or any run of 32: an echoed digest), else as hex ('ba7816bf...').
     decode(list of ids) -> str: the tokenizer's, for every other token."""
     out, i, n = [], 0, len(ids)
     while i < n:
         t = ids[i]
-        if t == lay.GO and lay.ANS in ids[i:]:          # the rows: working state, not shown
-            j = ids.index(lay.ANS, i)
-            out.append(f"<|sha_go|> [{j - i - 1} rows] <|sha_ans|>")
-            i = j + 1
+        if t == lay.GO:                                 # the rows: working state, not shown
+            j = i + 1
+            while j < n and lay.is_byte(ids[j]):
+                j += 1
+            out.append(f"<|sha_go|> [{j - i - 1} rows]")
+            i = j
             continue
         if lay.is_byte(t):
             j = i
@@ -351,7 +354,8 @@ def render(lay, ids, decode):
                 j += 1
             bs = bytes(lay.byte(x) for x in ids[i:j])
             prev = ids[i - 1] if i else None
-            out.append(f'"{bs.decode()}"' if prev == lay.CALL and all(32 <= b < 127 for b in bs) else bs.hex())
+            digest = prev == lay.ANS or (len(bs) == 32 and prev != lay.CALL)
+            out.append(f'"{bs.decode()}"' if not digest and all(32 <= b < 127 for b in bs) else bs.hex())
             i = j
             continue
         j = i
