@@ -219,6 +219,9 @@ filesystem's 6M). Alone, the same model makes the same calls but has to guess th
   [tfs_fetch_compact.md](tfs_fetch_compact.md): **compaction**: after a page the net forces a compact block (URL, the
   links resolved, the text copied by rank), follows read it, and the raw region is evicted from every KV cache;
   browsing delegated to self-calls.
+  [tfs_find.md](tfs_find.md): **find**: `<|find|> KEYWORD <|find_end|>` forces the latest compact page's matching
+  links (number and label) and passages, so the model names a word instead of a link number; its mask narrows the
+  follow to the found links.
   [tfs_dns.md](tfs_dns.md): **DNS in the net**: at an allowed call the `dns` tool's net builds the DNS query (byte
   tokens `<|x_00|>` .. `<|x_ff|>`), parses the answer (compression pointers, CNAMEs), chooses the address and checks
   that it is public in the weights; the runtime only exchanges UDP datagrams and connects to that address.

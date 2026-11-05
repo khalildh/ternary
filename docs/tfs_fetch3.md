@@ -347,6 +347,8 @@ are for; this toy, in an hour of CPU training, does not.
 
 [Compaction](tfs_fetch_compact.md) takes up the context cost: a compact page block after every page (URL, the links
 resolved, the text), follows and the mask reading it, the raw region evicted from the caches.
+[Find](tfs_find.md) takes up the link choice: `<|find|> CITY <|find_end|>` forces the compact page's matching links
+and passages, and after it the mask allows only the found links.
 
 
 - HTML: no unquoted link values, no `href = ` with spaces, no entities in attributes, no `<base href>`, no `<area>` /
