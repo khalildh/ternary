@@ -976,12 +976,18 @@ class Agent:
     def __init__(self, model, me, allow, transport, keys, tok=None, image=None, names=None,
                  accept=("ask", "get", "list", "put"), accept_from=None, budget=(8, 512), serve=(64, 4096),
                  max_answer=128, timeout=120.0, log=None, sample=None, net_dir=None, tmpl=None, table=None,
-                 max_depth=None, seen=None, lifetime_ms=LIFETIME_MS, card_refresh_ms=REFRESH_MS, publish=True):
+                 max_depth=None, seen=None, lifetime_ms=LIFETIME_MS, card_refresh_ms=REFRESH_MS, publish=True,
+                 port=False):
         self.m, self.me = model, int(me)
         self.tool = model.tools.get("msg")
         if self.tool is None:
             raise ValueError("the model has no msg tool (tfs.merge --tools msg)")
         self.lay = self.tool.lay
+        # port mode (docs/ttl_port.md): replies held at the echo's port, only an arrival marker paged; off by default
+        self.port = bool(port)
+        ec = model.tools.get("echo")
+        if self.port and (ec is None or ec.lay.HELD is None):
+            raise ValueError("port mode needs an echo with <|result_held|> (tfs.merge --tools echo --echo-port)")
         self.allow = sorted({int(j) for j in allow})
         enable(model, self.me, self.allow, net_dir)
         self.tr, self.keys, self.tok = transport, keys, tok
@@ -1012,6 +1018,7 @@ class Agent:
         self.seen = SeenSet(seen)
         self.outstanding = set()
         self.records = []
+        self.served = []                            # per answered ask: its depth, prompt and reply lengths, messages
         self.n = 0
         self._seq, self._prev = 0, "0" * 64
         self._loglock = threading.Lock()            # the hash chain: one writer at a time
@@ -1131,8 +1138,9 @@ class Agent:
                     f.write(line + b"\n")
         return rec
 
-    def pager(self, depth=0, budget=None, known=None):
-        return Pager(self.m.tools, self, depth, Budget(*self.budget) if budget is None else budget, known)
+    def pager(self, depth=0, budget=None, known=None, port=None):
+        return Pager(self.m.tools, self, depth, Budget(*self.budget) if budget is None else budget, known,
+                     self.port if port is None else port)
 
     def reset_seen(self):
         self.seen.clear()
@@ -1534,7 +1542,7 @@ class Agent:
             snap = self.image.snapshot()
             mount = DK.Mount(snap.path, self.m.net)
         ids = lay.head(depth, src) + (mount.prefix if mount else []) + [tm["user"], *body, tm["end"], tm["assistant"]]
-        dec = self.m.decoder(mount=mount, tmax=len(ids) + self.max_answer + 2)
+        dec = self.m.decoder(mount=mount, tmax=len(ids) + self.max_answer + 2, io=self.port_io())
         dec.msg = self.pager(depth, budget)
         logits = dec.feed(ids)
         chat = {v for v in tm.values() if v is not None}
@@ -1564,16 +1572,30 @@ class Agent:
                 break
             logits = dec.step(tok)
         used = {"calls": budget.used_calls, "tokens": budget.used_tokens}
+        self.served.append({"depth": depth, "prompt": len(ids), "reply": len(out), "msgs": len(dec.msgs),
+                            "io": len(dec.io.entries) if dec.io is not None else 0})
         return out, cut, used
+
+    def port_io(self):
+        """The I/O of one conversation in port mode (docs/ttl_port.md): a fresh MsgHeld, its ops logged in memory
+        (None: token-level mode)."""
+        if not self.port:
+            return None
+        from . import io_ops as IO
+        from . import ttl_port as TP
+        return IO.IO(TP.MsgHeld())
 
 
 class Pager:
     """The runtime beside a merged decoder (tfs/model.py FSDecoder.msg) of a depth-`depth` conversation: after a step
     at which the call part's forced <|msg_ans|> survived the arbiter, send the message (or take its page from `known`,
-    the context being fed) and page the reply into the copy part's head."""
+    the context being fed) and page the reply into the copy part's head. port (docs/ttl_port.md, tfs/ttl_port.py):
+    a reply that can be held (ttl_port.hold) is put into the decoder's MsgHeld capability (its I/O, `io=`) and only
+    the arrival <|result_held|> is paged; the echo's port serves the reply when the model states it."""
 
-    def __init__(self, tools, agent, depth=0, budget=None, known=None):
+    def __init__(self, tools, agent, depth=0, budget=None, known=None, port=False):
         self.tools, self.agent, self.depth = tools, agent, depth
+        self.port = bool(port)
         self.budget = budget if budget is not None else Budget()
         self.known = known
         kinds = [t.kind for t in tools.tools]
@@ -1601,6 +1623,17 @@ class Pager:
             rec = {"error": "internal", "page": page}       # (malformed: unreachable through the net)
         else:
             page, rec = self.agent.send(f[0], f[1], f[2], self.depth + 1, self.budget)
+        if self.port and not rec.get("from_context"):
+            from . import ttl_port as TP
+            cap = TP.capability(fdec)
+            if cap is None:
+                raise RuntimeError("port mode: the decoder has no MsgHeld capability (decoder(io=IO(MsgHeld())))")
+            ec = self.tools.get("echo")
+            h = TP.hold(lay, ec.lay, f[1] if f else None, page)
+            if h is not None:
+                cap.hold(e + 1, h[1])
+                rec = {**rec, "arrival": h[0], "held": h[1], "held_tokens": len(h[1])}
+                page = h[0]
         self.copy.net.page(fdec.decs[self.ic], M.virtual_page(lay, page))
         fdec.msgs.append({"pos": e, **rec})
         return rec
@@ -1673,7 +1706,7 @@ def transcript_pages(lay, toks):
     return pages
 
 
-def certify(lay, toks, log, keys=None, tok=None, anchor=None):
+def certify(lay, toks, log, keys=None, tok=None, anchor=None, held=None):
     """Check a transcript's received pages against an agent's log (docs/ttl_spec.md §6.2). For every page (an
     <|msg_ans|> right after a <|msg_end|>, outside any copied page, up to the next <|msg_done|>), a `received` record,
     used for no other page, such that
@@ -1686,7 +1719,10 @@ def certify(lay, toks, log, keys=None, tok=None, anchor=None):
          agent table), KIND and BODY are the message just before the <|msg_ans|>; the reply is from its addressee;
       5. the log's hash chain is intact (and with `anchor`, a (seq, line hash) published elsewhere, the chain
          reaches it).
-    keys=None skips the signature checks (2 and 4's). Returns {pages, certified, failures: [[page, reason]], chain}."""
+    keys=None skips the signature checks (2 and 4's). Returns {pages, certified, failures: [[page, reason]], chain}.
+    held(kind, page) -> (arrival, held reply) or None (port mode, docs/ttl_port.md; tfs/ttl_port.py certify): a page
+    may also be the port-mode arrival of a record's page (1. then reads: hold(kind, page)'s arrival is the transcript's
+    page), and the output's held_pages lists [(position of the arrival's <|msg_ans|>, the held reply)]."""
     recs = read_log(log)
     verify_at = getattr(keys, "verify_history", None) or (keys.verify if keys is not None else None)
     brk = check_chain(recs)
@@ -1707,15 +1743,19 @@ def certify(lay, toks, log, keys=None, tok=None, anchor=None):
     failed = [r for r in recs if r.get("event") == "failed"]
     pages = transcript_pages(lay, toks)
     out = {"pages": len(pages), "certified": 0, "failures": [], "chain": "intact" if brk is None else f"broken at {brk}"}
+    if held is not None:
+        out["held_pages"] = []
     used = set()
     for n, (pos, pg) in enumerate(pages):
         f = M.call_fields(lay, list(toks[:pos]))
-        best, hit = "no received record with this page", None
+        best, hit, hh = "no received record with this page", None, None
         for k, r in enumerate(got):
             if k in used:
                 continue
             env, page = r.get("env") or {}, r.get("page") or []
-            if page_hash(page) != r.get("page_sha256") or lay.quote(page) != list(pg):
+            hh = None
+            plain = lay.quote(page) == list(pg)
+            if page_hash(page) != r.get("page_sha256") or (not plain and held is None):
                 continue
             if keys is not None and not verify_at(env):
                 best = "the reply does not verify"
@@ -1727,6 +1767,10 @@ def certify(lay, toks, log, keys=None, tok=None, anchor=None):
             se = s["env"]
             me = st.get("agent")
             table = {a: int(j) for j, a in st.get("table", {}).items()}
+            if not plain:                           # port mode: the arrival of this record's page, or not this page
+                hh = held(se.get("kind"), page)
+                if hh is None or list(hh[0]) != list(pg):
+                    continue
             if derive_page(lay, se.get("kind"), env, ids) != page:
                 best = "the page is not the reply's page"
                 continue
@@ -1750,6 +1794,8 @@ def certify(lay, toks, log, keys=None, tok=None, anchor=None):
         else:
             used.add(hit)
             out["certified"] += 1
+            if hh is not None:
+                out["held_pages"].append((pos, list(hh[1])))
     return out
 
 

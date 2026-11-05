@@ -205,7 +205,8 @@ class IO:
     """The capabilities of one run, its log, or a replay. tools: the tools whose ports are installed (default: the
     tools the capabilities serve; give e.g. tools=("fs",) with no capability for an inert port)."""
 
-    TOOLS = {"disk.read": "fs", "net.send": "fetch2"}
+    TOOLS = {"disk.read": "fs", "net.send": "fetch2",
+             "msg.held": "echo"}           # TTL replies held for the echo's port (tfs/ttl_port.py, docs/ttl_port.md)
 
     def __init__(self, *caps, log=None, replay=None, tools=None):
         self.caps = {}
@@ -365,4 +366,9 @@ def attach(fdec, io):
         d = fdec.dec("fetch2")
         if d is not None:
             out["fetch2"] = d.ports["copy"] = fetch2_port(d.net, io)
+    if "echo" in io.tools:               # the echo's port: TTL replies held by MsgHeld (docs/ttl_port.md)
+        from . import ttl_port as TP
+        p = TP.attach(fdec, io)
+        if p is not None:
+            out["echo"] = p
     return out

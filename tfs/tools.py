@@ -323,13 +323,15 @@ class Span:
     the close (one of `closes`) after it, when no break (`breaks`) came between; a first token in `lead` is skipped.
     quotes: the span holds text copied from elsewhere (a stored file, an answer, a page), where a <|result|> is quoted,
     not run. A tool declares its spans with a method `echo_spans()` -> [Span], or an entry in SPANS; a tool with none
-    can't be echoed (after its output <|result|> forces <|result_none|>)."""
+    can't be echoed (after its output <|result|> forces <|result_none|>). port: the span may instead be held at an
+    in-forward port (its first token <|result_held|>), when the echo's block has that token (docs/ttl_port.md)."""
 
-    def __init__(self, opens, closes, breaks=(), lead=(), quotes=False):
+    def __init__(self, opens, closes, breaks=(), lead=(), quotes=False, port=False):
         self.opens, self.closes = {int(x) for x in opens}, {int(x) for x in closes}
         self.breaks = {int(x) for x in breaks} - self.opens - self.closes
         self.lead = {int(x) for x in lead}
         self.quotes = bool(quotes)
+        self.port = bool(port)
 
 
 def _marked(lay, opens, closes, extra=()):
@@ -349,9 +351,10 @@ SPANS = {
     "big": lambda t, kinds: [_marked(t.lay, [t.lay.ANS], [t.lay.DONE], [t.lay.ROW, *t.lay.carries])],
     # the interpreter: the digits after <|vm_halt|>
     "vm": lambda t, kinds: [Span([t.lay.HALT], [t.lay.DONE], [t.lay.ERR, t.lay.RUN, t.lay.GO, *t.lay.at, *t.lay.wr])],
-    # messaging: the page between <|msg_ans|> and <|msg_done|>, its <|msg_ack|> header skipped
+    # messaging: the page between <|msg_ans|> and <|msg_done|>, its <|msg_ack|> header skipped; in port mode
+    # (docs/ttl_port.md) the page is the arrival <|result_held|> and the reply is held at the port
     "msg": lambda t, kinds: [Span([t.lay.ANS], [t.lay.DONE], [t.lay.OPEN, t.lay.END, t.lay.ERR, t.lay.DENY,
-                                                               t.lay.DEEP], lead=[t.lay.ACK], quotes=True)],
+                                                               t.lay.DEEP], lead=[t.lay.ACK], quotes=True, port=True)],
     # the self-call: the copied answer, one span per depth tag (an answer's own calls are tagged deeper)
     "ask": lambda t, kinds: [Span([t.lay.ANS[k]], [t.lay.DONE[k]], quotes=True) for k in sorted(t.lay.ANS)],
     # fetch v1: the page text; not declared beside fetch v2, v3 or dns (they extend its block: no span)
