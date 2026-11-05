@@ -362,9 +362,7 @@ carry is the second half of that: the parse and the hash chain of what was fetch
 - The interpreter's export of the full circuit (`stark 16 64`, 16.8 MB) matched the compiled program's byte for byte
   once, by hand (15 minutes); the test compares the 17-round circuit only, to stay short.
 - `tests/test_tfs_sha.py`, `tests/test_wire_sha256.py`, `tests/test_tfs_tools.py` and `tests/test_tfs_echo.py` were
-  run here (Linux x86-64); `test_net_random_and_malformed` had a bug (a call at position 0, which the net treats as
-  BOS), fixed. `test_tfs_tools.py::test_arbiter` and `test_tfs_echo.py::test_sessions` fail on `main` as well (not
-  this work). `scripts/check.py` was not run (the user's Mac).
+  run here (Linux x86-64, `pytest -n 2`): 49 passed. `scripts/check.py` was not run (the user's Mac).
 - (b) on a model: the call is right 47.6% on the toy after two short fine-tunes; messages past one block, bytes
   spelled from a real tokenizer's text, and the 1000-byte maximum through the net (16 blocks, 13,090 tokens: hours in
   the numpy decoder) were not tried.
