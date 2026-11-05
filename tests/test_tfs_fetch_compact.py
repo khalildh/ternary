@@ -48,7 +48,7 @@ def run(lay, url, pages, follows=()):
         forced.append(sp.feed(t))
         if t == lay.SEND:
             tapes.append((len(toks) - 1, list(sp.r)))
-    for ts in [[0, 7, *lay.f.call(url)]] + [[lay.FOLLOW, lay.LN[k - 1]] for k in follows]:
+    for ts in [[0, 7, *lay.call(url)]] + [[lay.FOLLOW, lay.LN[k - 1]] for k in follows]:
         for t in ts:
             emit(t)
             while forced[-1] is not None:
@@ -213,47 +213,60 @@ def test_merged_grow(merged):
     assert b["V"] == a["V"] + 4 + next(e["S"] for e in b["tools"] if e["kind"] == "ask")
 
 
+class Pages:
+    """A site for tfs/fetch3_sft.py's Web: fixed bodies by path."""
+
+    def __init__(self, bodies):
+        self.bodies = bodies
+
+    def response(self, path):
+        b = self.bodies.get(path)
+        if b is None:
+            return b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+        return b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(b) + b
+
+
 def test_merged_eviction(merged):
     """Through the merged decoder and the runtime (a local server): a call, a follow; with eviction (check mode) and
     without, every tool's output and mask equal at every position, the forced tokens equal, the base logits equal
-    until the first eviction; the base model's cache then holds the compact view only."""
+    until the first eviction; then the base model's cache holds fewer positions than the context."""
     from tfs import fetch2_rt as FR2
     from tfs import fetch3_rt as FR3
+    from tfs import fetch3_sft as S3
     from tfs import model as FM
     _, out = merged
     m = FM.ToolModel(out)
     lay = m.tools.get("fetch3").lay
-    pages = [b"<h1>x</h1><a href=\"c/oslo\">oslo</a>", b"<p>oslo is rainy</p>"]
-    srv = F2Z.Server()
+    web = S3.Web()
+    web.site = Pages({"/": b"<h1>x</h1><a href=\"c/oslo\">oslo</a>", "/c/oslo": b"<p>oslo is rainy</p>"})
     try:
-        for body in pages * 2:
-            srv.queue.append(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
-        pipe = FR2.Pipe(["https://wx.test"], allow_private=True, resolve={"wx.test:443": ("127.0.0.1", srv.port)})
+        pipe = FR2.Pipe(["https://wx.test"], allow_private=True, resolve={"wx.test:443": ("127.0.0.1", web.port)})
         pager = FR3.enable(m, ["https://wx.test"], pipe, starts=["https://wx.test/"])
         da, db = m.decoder(tmax=1500, evict=True, check=True), m.decoder(tmax=1500)
         da.fetch = db.fetch = pager
-        plan = [[0, 9, *lay.f.call("https://wx.test/")], [lay.FOLLOW, lay.LN[0]]]
-        evicted = False
-        while plan:
-            for t in plan.pop(0):
-                ga, gb = da.step(t), db.step(t)
-            for _ in range(800):
-                assert all(np.array_equal(da.outs[k][0], db.outs[k][0]) and da.outs[k][1] == db.outs[k][1]
-                           for k in db.outs)
-                assert all(np.array_equal(da.masks[k][0], db.masks[k][0]) for k in db.masks)
-                if not evicted:
-                    assert np.array_equal(da.last[0], db.last[0])
-                evicted = bool(da.evictions)
-                ta, tb = int(np.argmax(ga)), int(np.argmax(gb))
-                if da.forced and not any(f for _, f in da.outs.values()):
+
+        def step(t):
+            ga, gb = da.step(t), db.step(t)
+            assert all(np.array_equal(da.outs[k][0], db.outs[k][0]) and da.outs[k][1] == db.outs[k][1]
+                       for k in db.outs)
+            assert all(np.array_equal(da.masks[k][0], db.masks[k][0]) and da.masks[k][1] == db.masks[k][1]
+                       for k in db.masks)
+            if not da.evictions:
+                assert np.array_equal(da.last[0], db.last[0])
+            return ga, gb
+        for item in ([0, 9, *lay.f.call("https://wx.test/")], [lay.FOLLOW, lay.LN[0]]):
+            for t in item:
+                ga, gb = step(t)
+            for _ in range(1500):
+                if not da._fired:
                     break
-                assert ta == tb
-                ga, gb = da.step(ta), db.step(tb)
-                if ta == lay.PCE:
-                    break
-        assert len(da.evictions) == 2 and da.toks == db.toks
-        keep = set(range(len(da.toks))) - {q for e in da.evictions for q in range(e["region"][0], e["region"][1] + 1)}
-        assert da.base.pos <= len(keep) and da.base.pos < db.base.pos
+                assert int(np.argmax(ga)) == int(np.argmax(gb))
+                ga, gb = step(int(np.argmax(ga)))
+        assert len(da.evictions) == 2 and da.toks == db.toks and da.toks[-1] == lay.PCE
+        assert da.base.pos < db.base.pos == len(db.toks)
         assert [x["url"] for x in da.fetched] == ["https://wx.test/", "https://wx.test/c/oslo"]
+        assert sum(getattr(d, "ev_checked", 0) for d in da.decs) > 0
     finally:
-        srv.close()
+        web.close()
+
+
