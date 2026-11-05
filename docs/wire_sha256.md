@@ -195,11 +195,109 @@ host only serializes the entry and hex-encodes the forced digest into the next `
 
     3 entries (333-334 bytes each: 6 blocks), 17,340 forced tokens, verify ok, 235 s
 
-That is the hash chain computed in the weights, but not yet on the toy: there is no trained toy checkpoint in this
-container (the earlier tools' toy runs used `build/tfs_toy3`, not here), so the tool was not merged into a model or
-taught to call itself. The tool follows the toolnet pattern, so `tfs.tools` can take it as a `KINDS` entry like
-`big`; that registration (a shared file other work was changing) and a merge are left for the toy. Its block is 261
-tokens, which takes a toy merged vocabulary past 512 ids (code width 10), as fetch v3 already does.
+That is the hash chain computed by the tool net alone; the next section puts the tool beside a model.
+
+## Calling it from a model
+
+The tool is a `tfs/tools.py` entry (`KINDS["sha"]`, `tfs/sha_tool.py` `ShaTool`), merged like the others:
+
+```sh
+uv run python -m tfs.merge RUN/step_N RUN-s/step_N --tools sha --check 3       # add it to a merged (tuned) step
+uv run python -m tfs.sha_sft data --tokenizer RUN-s/tokenizer.json --out DIR --sessions 2500 --add-words [--call-only 0.7]
+uv run python -m tfs.sha_sft score RUN-s-sft/step_M --n 30 [--no-tools]
+uv run pytest -q tests/test_tfs_sha.py
+```
+
+| part | file |
+|---|---|
+| the entry (`ShaTool`: block, reserved tokens, export, `Spec`), `layout_of`, `render` (display) | `tfs/sha_tool.py` |
+| `KINDS["sha"]`, the echo span (`SPANS["sha"]`) | `tfs/tools.py` |
+| SFT data and the scorer | `tfs/sha_sft.py` |
+| tests (the entry, the guard, quoted calls, the echo, the SFT turns, a merged model) | `tests/test_tfs_sha.py` |
+
+**Priority and vocabulary.** The tool comes right after the filesystem in priority (0.5: after the echo −3, the copies
+of the self-call −1 and messaging −2, the filesystem 0; before the calculator 1 and everything else). Its block is
+261 tokens after the blocks already merged, so a toy vocabulary of 417 (base 256, filesystem, calculator, echo) grows to
+678 and the code width from 9 to 10 bits: `Toolset.export` exports every net again at the new width (the echo's with
+the new span), and `--check 3` confirmed the old tokens' logits bit for bit.
+
+**The quoted-call guard.** A `<|sha|> … <|sha_go|>` that another tool copies into the context (a stored text read back
+by the filesystem, an echoed read) must not start the tool. The arbiter handles the copy itself (every copier is ahead
+of the tool in priority), but the response is 816+ positions long and would take over the reply after the copier's
+close. So the net now goes on only while every token since the go is one it forced: the latest non-byte at p is the
+go itself (the rows) or a `<|sha_ans|>` at e + 1 + E (the digest). The head on the latest non-byte carries a new
+token flag `ANS` for the second case; a copier's close (`<|fs_done|>`, `<|result_end|>`) is a non-byte, so the tool is
+exactly silent from there on. Messaging and self-call copies quote every tool token as a placeholder and fetched pages
+are base-vocabulary ids, so those never carry the call in the first place. The net is 18,216 wires, 16,368 ReGLU
+operations, 92,265 trits, 40 heads, 38 levels at V = 678 (the guard adds ~20 wires). Checked: the net against the spec
+on quoted transcripts (the call copied then closed; a non-`<|sha_ans|>` non-byte exactly at e + 1 + E), and in a
+toolset and a merged model (`test_quoted_by_the_filesystem`, `test_merged_silent_and_forced`).
+
+**The echo span** is the digest: the 32 bytes between `<|sha_ans|>` and `<|sha_done|>`, with the call, the go and the
+error as breaks; never the rows. `<|result|>` after a malformed call (`<|sha_err|>`) is `<|result_none|>`.
+
+**Bytes in calls.** The toy's tokenizer is word-level (no characters), so the user's message is written in the
+tool's own byte tokens and the model copies them into the call, as the list tool's numbers are its digit tokens. A
+message reads as text in `render`, which shows the bytes of a call (and of a question) as "ascii" when printable,
+folds a response's rows as `[816 rows]` and shows a digest (after `<|sha_ans|>`, or an echoed 32-byte run) as hex:
+
+```text
+<|user|> what is the sha-256 of "remember" ? <|end|>
+<|assistant|> <|sha|> "remember" <|sha_go|> [816 rows] <|sha_ans|> 35379d9c…8095e3 <|sha_done|>
+              the sha-256 is <|result|> 35379d9c…8095e3 <|result_end|> . <|end|>
+```
+
+With a real tokenizer the model would have to spell its BPE tokens into bytes for the call (the speller's problem);
+not done.
+
+### The toy run
+
+From `build/tfs_echo/calc/tuned/step_00245` (the toy filesystem model with the calculator and the echo, d128 L4,
+trained on 256-token windows), merged with `--tools sha --check 3` (V 417 -> 678), `--add-words` renaming two unused
+ids to "sha-256" and "of". Messages are 1..16 ASCII bytes (one block): one or two of the vocabulary's words (60%),
+random lowercase (25%), random printable (15%). Two fine-tunes on 2 threads, `nice -n 10`, the calculator's and the
+filesystem's SFT data mixed in:
+
+| run | data | tokens | time |
+|---|---|---|---|
+| A, from the merged step | 2,500 sessions, 75% SHA-256 turns (2.6M tokens, 47,620 trained: 1.8%); shares 0.6 / 0.2 / 0.2 | 1.0M | 9 min |
+| B, from A | 6,000 sessions, 70% of them call-only (`--call-only 0.7`: the question and the reply cut 12 tokens after the go; 2.0M tokens, 70,951 trained); 0.7 / 0.15 / 0.15 | 1.2M | 19 min (contended) |
+
+A full turn is ~900 positions of which ~20 are trained (the call, the restatement), so most 256-token windows of run A
+held only rows; the call-only sessions put the message's copy into most windows.
+
+| (held-out sessions, greedy) | merged, no SFT (10) | after A (20) | after B (30) | B alone, `--no-tools` (10) |
+|---|---|---|---|---|
+| SHA-256 questions | 15 | 30 | 42 | NOTOOLS_Q |
+| a call written (`<|sha_go|>` reached) | 0 (it calls the calculator) | 27 | 39 | NOTOOLS_CALLED |
+| call right (the message copied byte for byte) | 0 | 0 | **20 (47.6%)** | NOTOOLS_CALL |
+| digest right (the restated digest = hashlib's) | 0 | 0 | **20 (47.6%)** = every right call | NOTOOLS_DIGEST |
+| restatement = the tool's digest (echoed) | | (not counted) | **39 / 39** | |
+| forced tokens = the composite spec's | 100% | 100% (23,909) | **100% (35,406)** | |
+| positions where no tool fires: logits = the base's (reserved B · nb lower) | 100% | 100% (872) | **100% (2,457)** | |
+
+Every remaining error is the call: the model miscopies the message (a wrong or dropped byte, "s_'2YjhtH" written as
+"sxq9jhty"), and the tool hashes what it was given, exactly; the echo then restates that digest exactly. As in the
+list tool's first run, the copy is what more training buys (its second run took the call from 4% to 78%).
+
+**The 256-token windows.** Every restatement came after the 816 rows, at positions 903..2,133 of the session, far
+past the 256 positions the toy was ever trained on, and every one was right (`<|result|>` written after
+`<|sha_done|>`, then `.` and `<|end|>`): what the model reads there is local (the tool's tokens just before), and the
+rows' own positions do not disturb it. The cost is in training: a 256-token window sees either the question or the
+restatement of a turn, never both, so the model cannot learn anything that would link them (e.g. restating the
+message), and nine tenths of every full session is untrained rows. Messages past one block (56+ bytes) add 816 rows
+each; not tried on the toy.
+
+**Time.** 32 ms per position in the scorer (the base decoder, four tool nets, the composite spec, numpy, 1 contended
+core): a SHA-256 turn is ~900 positions, about 30 s.
+
+**The rows in the KV cache.** The 816 round tokens per block are working state: after `<|sha_ans|>` nothing reads them
+but the digest's own reads (the last block's pre-rows and rows 64..67), and after `<|sha_done|>` nothing at all. The
+queued browser-compaction work (evicting working rows from the KV cache) applies to them as is: evicting a finished
+response's rows would keep a SHA-256 call at ~40 positions of context instead of ~850. After `<|sha_done|>` the tool
+reads nothing (it is silent), and the base model attends over the rows but was never trained to use them (mask 0);
+the echo reads only the digest. Eviction changes the positions of everything after it, so it needs the same care as
+for the browser's rows (the tools' nets are positional from their own markers: a response must be evicted whole).
 
 ## The STARK cost
 
@@ -263,11 +361,13 @@ carry is the second half of that: the parse and the hash chain of what was fetch
 
 - The interpreter's export of the full circuit (`stark 16 64`, 16.8 MB) matched the compiled program's byte for byte
   once, by hand (15 minutes); the test compares the 17-round circuit only, to stay short.
-- The tests in `tests/test_wire_sha256.py` were written but **not run** here (the user runs the suite); the commands
-  they wrap were run by hand, with the results above.
-- (b) on a model: not merged, not trained (no toy checkpoint here); no `tfs/tools.py` KINDS entry yet; no guard for a
-  call quoted by the filesystem (bignum's: the response continues only after its own row marker); the 1000-byte
-  maximum was not run through the net (16 blocks, 13,090 tokens: hours in the numpy decoder).
+- `tests/test_tfs_sha.py`, `tests/test_wire_sha256.py`, `tests/test_tfs_tools.py` and `tests/test_tfs_echo.py` were
+  run here (Linux x86-64); `test_net_random_and_malformed` had a bug (a call at position 0, which the net treats as
+  BOS), fixed. `test_tfs_tools.py::test_arbiter` and `test_tfs_echo.py::test_sessions` fail on `main` as well (not
+  this work). `scripts/check.py` was not run (the user's Mac).
+- (b) on a model: the call is right 47.6% on the toy after two short fine-tunes; messages past one block, bytes
+  spelled from a real tokenizer's text, and the 1000-byte maximum through the net (16 blocks, 13,090 tokens: hours in
+  the numpy decoder) were not tried.
 - Depth: the high limb's thresholds could read a materialized H + c (one level more per round, ~30% fewer trits);
   L could be shared between the two round adds (T1 is common). Not done.
 - The STARK numbers are for one block and this research prover (no recursion, no lookups, 40 queries, not audited:

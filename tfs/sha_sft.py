@@ -183,12 +183,13 @@ def evaluate(step, n=40, use_tools=True, seed=12345, maxlen=MAXLEN, budget=1200,
     show = lambda ids: SH.render(lay, ids, lambda x: tok.decode(x, skip_special_tokens=False))
     samples, wrong = [], []
     tot = dict(turns=0, sha_turns=0, call=0, called=0, digest=0, tool_digest=0, reply=0, forced=0, forced_ok=0,
-               silent=0, silent_exact=0, positions=0, max_pos=0)
+               silent=0, silent_exact=0, positions=0, max_pos=0,
+               restated_forced=0, tail_pos=[])
     why = {}
     t0 = time.time()
     for s in range(n):
         d = m.decoder(tmax=4096)
-        specs = [t.spec() for t in ts.tools]
+        specs = [t.spec() for t in ts.tools] if use_tools else []      # (alone: nothing is forced)
         lg, seq = None, []
 
         def feed(x):
@@ -241,6 +242,9 @@ def evaluate(step, n=40, use_tools=True, seed=12345, maxlen=MAXLEN, budget=1200,
                 tot["called"] += int(fspan is not None)
                 tot["tool_digest"] += int(fspan is not None and tuple(fspan) == true)
                 said = answer_of(enc, elay, got)
+                tot["restated_forced"] += int(fspan is not None and said == tuple(fspan))     # the echo after a call
+                if fspan is not None:
+                    tot["tail_pos"].append(d.pos)
                 a = said == true
                 tot["digest"] += int(a)
                 if not a:
@@ -253,6 +257,9 @@ def evaluate(step, n=40, use_tools=True, seed=12345, maxlen=MAXLEN, budget=1200,
         if log:
             log(f"session {s + 1}/{n}: {time.time() - t0:.0f} s, digest {tot['digest']}/{tot['sha_turns']}")
     summ = {k: tot[k] / max(tot["sha_turns"], 1) for k in ("call", "digest", "tool_digest")}
+    summ["restated_forced"] = tot["restated_forced"] / max(tot["called"], 1)
+    tp = tot.pop("tail_pos")
+    tot["reply_end_pos"] = [min(tp), max(tp)] if tp else None
     summ.update(reply=tot["reply"] / max(tot["turns"], 1),
                 forced_exact=tot["forced_ok"] / max(tot["forced"], 1) if use_tools else None,
                 silent_exact=tot["silent_exact"] / max(tot["silent"], 1) if use_tools else None,
