@@ -50,6 +50,7 @@ from . import fetch as F
 from . import fetch2 as F2
 from . import fetch3 as F3
 from . import dns as DN
+from . import find as FD
 from . import jsonmask as JM
 from . import msg as MS
 from . import net as N
@@ -320,6 +321,10 @@ KINDS["echo"] = EC.EchoTool
 # SHA-256 round-serial through the context (docs/wire_sha256.md "Calling it from a model"): after the filesystem in
 # priority; its net's guard silences it after a quoted call
 KINDS["sha"] = SH.ShaTool
+# find (docs/tfs_find.md): a keyword search over the latest compact page of fetch v3, its hits forced (links and
+# passages); its mask part narrows a follow after a find to the found links (fetch v3's guarantee unchanged)
+KINDS["find"] = FD.FindTool
+KINDS["find_mask"] = FD.FindMaskTool
 
 
 class Span:
