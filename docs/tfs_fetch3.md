@@ -21,6 +21,7 @@ body as HTML, numbers the links, follows them on the model's request, pages long
 | the fuzz (net vs spec: random and adversarial HTML, sessions with follows and resumes; the mask vs `MaskSpec`; the leaking decoder) | `tfs/fetch3_fuzz.py` |
 | the toy site, SFT data, the evaluation through the runtime | `tfs/fetch3_sft.py` |
 | the merge (`--tools fetch3 --fetch-starts ...`), the widened filesystem net | `tfs/merge.py`, `tfs/tools.py`, `examples/wire/fs_net.tern`, `tfs/net.py`, `tfs/ref.py` |
+| against real sites: sessions with paging, follows, the mask, replay; the reference rendering, reproducers ("Real network") | `scripts/research_tfs_io/measure_live3.py` |
 | tests | `tests/test_tfs_fetch3.py` |
 
 ```sh
@@ -340,6 +341,132 @@ after the question, back to the city word; v2's toy failed at the same distance 
 (twice the training) gives: no better: on 15 held-out sessions (13 questions) follows and answers right 1 / 13, every forced token (14,533), silent position (346), masked choice (247) and request (15 sessions) exact. A model that reads the link texts (the index's `[k] city`) is what the pages
 are for; this toy, in an hour of CPU training, does not.
 
+## Real network
+
+`scripts/research_tfs_io/measure_live3.py` ran fetch v3 against real sites for the first time, on the user's Mac
+(M4 Pro, shared with a GPU training run; `nice`, 2 threads), 2026-11-05, no proxy, TLS with Python's default context.
+The nets: the force part for the 8 origins of the fetch v2 run (V = 592, the toy's words, page 1024: 21,830 wires,
+20,271 ReGLU operations, 108 heads, 119 levels) and the mask part with the 12 URLs below as start points. The
+User-Agent is the default placeholder (`tern-fetch/0.1 (+https://ternary.dev)`).
+
+**The runtime.** tfs/io_ops.py has an in-forward port for fetch v2 only (`fetch2_port`, v2's tape window); v3 has
+none. So v3 ran as its runtime does (tfs/fetch3_rt.py: the response paged into the copy head at `<|h_send|>`), with the
+exchange made through `IO(NetPipe(ALLOW)).call`: every exchange in a hash-chained IO log, and every session replayed
+from it. A fetch3 port (v3's window, the tape's address relative to D under paging) is not built.
+
+**A session per URL**, driven by the harness, not by a model: the call; `<|next|>` after every `<|h_more|>` (to the
+end of the response); a follow of a link off the allowlist where the page has one; one follow by link number of an
+allowed link (from the middle of the page); and, on www.gnu.org, a follow of a link number the page does not have and
+a model-written call that is not a start point. Checked at every position: the net's incremental decoder against the
+spec (tfs/fetch3.py) fed the same tokens and bytes, forced token or exact silence; every read the forced token used
+exact (fetch3_fuzz's rule); the mask part's deny bits and active against `MaskSpec`. Offline: the replay, the
+no-capability run, `IO.verify` and a one-digit tamper, and the page against a **reference rendering** of the same bytes
+(html.parser: text without script / style, entities decoded, v3's block tags as breaks, `<a href>` resolved by RFC
+3986 against the page or `<base>`; compared with whitespace collapsed, link numbers and heading marks dropped, and
+non-ASCII removed from the reference, counted apart).
+
+| URL | response | pages, segments | positions | text = reference | links (net / reference) | follows | ms/step live / replay |
+|---|---|---|---|---|---|---|---|
+| https://example.com | 200 chunked, 577 B body | 1, 1 | 1,104 | yes (27 words) | 0 / 0 | none (no link) | 13.7 / 8.9 |
+| http://example.com | 200 chunked (no redirect) | 1, 1 | 1,102 | yes (27) | 0 / 0 | none | 13.5 / 8.9 |
+| https://www.iana.org | 200 chunked, 6,253 B | 2, 7 + cap | 16,384 (cap) | yes (185); the follow's page yes (238) | 32 / 36; 32 / 45 | [17] → /domains/int: right, page read to the context's end | 40.4 / 27.8 |
+| https://en.wikipedia.org/wiki/ternary | **301** (`location: .../wiki/Ternary`), then 200 chunked, head 6,432 B | 1, cap | 16,384 (cap) | yes (3 words: the title) | 0 / 0 | none: the context was full in the first page | 41.9 / 28.3 |
+| https://news.ycombinator.com | 200 chunked, 8,183 B (cap) | 2, 8 + cap | 16,384 (cap) | yes (150); the item page 3 diffs (114) | 32 / 55; 21 / 35 | [14] openai.com: `<\|fetch_deny\|>`, 0 connections; [17] → item?id=..: right | 40.7 / 27.7 |
+| https://www.gnu.org | 200 Content-Length 31,719, 8,178 B read | 1, 8 | 9,170 | yes (28) | 2 / 7 | [1] www.fsf.org: denied, 0 connections; [2] → https://www.gnu.org/: right, **connection reset** (`error`, `<\|fetch_fail\|>`); [3] (2 links): `<\|fetch_err\|>`; `https://notallowed.invalid/x`: denied | 28.4 / 19.4 |
+| https://github.com | 200 chunked, head **5,666 B**, body 8,186 B | 1, 8 | 14,074 | yes (**0 words**) | 0 / 0 | none (no link in 8 KB) | 37.4 / 25.6 |
+| https://httpbin.org/get | 200, 242 B (JSON) | 1, 1 | 732 | yes (20) | 0 / 0 | none | 12.7 / 8.6 |
+| https://httpbin.org/redirect-to?url=https://example.com | 302 → 200 | 1, 1 | 1,674 | yes (27) | 0 / 0 | none | 14.1 / 9.6 |
+| https://httpbin.org/stream/3 | 200 chunked, 591 B | 1, 1 | 1,115 | yes (6) | 0 / 0 | none | 13.3 / 8.9 |
+| https://httpbin.org/gzip | 200, `Content-Encoding: gzip` | 1 | 516 | refused (`<\|fetch_fail\|>` right after the head) | — | none | 12.3 / 8.2 |
+| https://httpbin.org/html | 200, 3,741 B (Moby-Dick) | 1, 4 | 4,260 | yes (605; 1 non-ASCII character dropped) | 0 / 0 | none | 19.2 / 12.8 |
+
+In all 12 sessions (82,899 positions, 82,440 of them forced):
+
+- **The net equals the spec** at every position (forced token or exact silence), and every read a forced token used
+  was exact. The **mask part equals `MaskSpec`** at every position (569 active positions): after `<|follow|>` it allowed
+  the harness's link and every page link, denied link numbers past the page's count (the missing link [3] on gnu.org
+  was denied), and in the call to `https://notallowed.invalid/x` it denied the 10th character (the `o` of
+  `https://no`: the start point `https://news.ycombinator.com` continues with `e`).
+- **Follows** resolved to exactly the spec's URL and to RFC 3986's resolution of the same href, all 6. A link off
+  the allowlist is **not refused by the mask** (the mask allows every link number of the page: it constrains which
+  link, not where it goes): the follow's forced call is denied by v2's verdict, `<|fetch_deny|>`, with no request
+  block, no DNS lookup and no connection (HN → openai.com, gnu.org → www.fsf.org).
+- **Paging**: every long page was read segment by segment (`<|h_more|>`, three offset digits, `<|fetch_cut|>`,
+  `<|next|>`), 8 segments for the 8 KB pages, ending as the unpaged reading would (`<|fetch_done|>` for a complete
+  body, `<|fetch_cut|>` at the 8,192-byte body cap).
+- **Replay**: 12 / 12 identical token for token, the same chain head, 0 connections, 0 DNS lookups, 0 bytes sent.
+  `IO.verify` passed on every log; one changed hex digit failed it (`entry 0: result hash`) every time; the hash-only
+  exports verified. **No capability**: `<|fetch_fail|>` right after `<|h_send|>`, 0 connections, `denied: no
+  capability`, 12 / 12.
+- **Request bytes on the wire** (the plaintext into `SSLSocket.sendall`) = the net's request block, for 11 sessions;
+  www.iana.org's session was rebuilt from the log of a first live run that the harness's position-cap bug stopped
+  (below), whose wire bytes were not recorded.
+- **ms per step** grows with the context: 12..14 ms for 1,000-position sessions, ~40 ms at 16,000 (live: the force
+  and mask decoders; replay: the force decoder alone, 8..28 ms). The exchange itself took 0.0 .. 1.9 s per session.
+
+### What real HTML did
+
+For the pages the net could read, its text equals the reference's on every page but one: html.parser and the HTML state
+machine agree on script / style contents (skipped), comments (gnu.org's 13), `&amp;` / `&nbsp;` / `&quot;`, block
+tags and headings, on chunked, Content-Length and cut bodies alike. The gaps, each with a reproducer cut from the real
+page (`--repro`, build/tfs_fetch3_live/repros.json; the net equals the spec on every one):
+
+| gap | where | real snippet | net | reference |
+|---|---|---|---|---|
+| hex character references (`&#x27;`) are not decoded: only v2's seven entities | HN item page (3 times) | `<div class="commtext c00">...the product don&#x27;t notice it</div>` | `don&#x27;t` | `don't` |
+| an entity in an href (`&amp;`) makes it not a link (entities in attributes are not decoded, `;` is not a URL character) | HN: 13 of 55 links on the front page, 7 of 35 on an item page (vote, hide, reply) | `<a href="hide?id=50371246&amp;goto=news">hide</a>` | `hide`, no link | link `.../hide?id=50371246&goto=news` |
+| **a page break inside a tag loses the link** (framing inside the value) | HN's nav bar: `jobs` (the segment ended at byte 1,729, inside `<a href="jobs">`); one on iana.org/domains/int, one on HN's item page | 986 bytes of text, then `<a href="show">show</a> \| <a href="jobs">jobs</a> \| ...` | `[1]show \| jobs \| [2]submit` | 3 links |
+| `//host` links are not followed | gnu.org (2) | `<a href="//www.fsf.org/fss">Free Software Supporter</a>` | text | link `https://www.fsf.org/fss` |
+| resolutions over 64 characters are text | HN (2 + 1 per page: story links) | `<a href="https://layer3intel.com/blog/residential-proxies-white-house-network">` | text | link |
+| more than 32 links: the rest are text | iana.org (4 of 36), its /domains/int (13), HN (7) | | | |
+| non-ASCII text is dropped | HN's `[–]`, iana.org 3 bytes, gnu.org 83 bytes, Moby-Dick 1 character | `href="javascript:void(0)">[–]</a>` | `[]` | `[–]` |
+| a query-only relative reference resolves against the directory (RFC 3986: the page's path) | not hit live (HN's `More` link, `?p=2`, is past the 8 KB cap); synthetic | `<a href="?p=2" class="morelink">More</a>` on `/news` | `https://news.ycombinator.com/?p=2` | `https://news.ycombinator.com/news?p=2` |
+
+The last is the net's documented rule (`x` → the URL up to its last `/` before any `?`, and fetch3_fuzz.CASES expects
+`?Q=1` → `/Dir/?Q=1`); it differs from RFC 3986 5.2.2 only for references that start with `?`. Recorded, not changed:
+the rule is in the net, the spec and the fuzz cases, and changing it is a design decision. Fragment-only hrefs
+(`#content`, gnu.org 3, HN 3), `javascript:` and empty values are not links, as designed. Not seen on these pages:
+`<base>`, CDATA, unquoted or spaced `href`, an href split by a chunk boundary (Wikipedia's chunks are 32 KB, the others'
+were not inside a tag), `<link>` / `<area>` as links.
+
+**Capacity, not parsing, decided what the reader saw.** The 8,192-byte body cap and the net's 16,384 context positions
+(TREAL: a page's tape is addressed from VB = 16384) hold about two 8 KB pages: on www.iana.org and HN the follow's page
+was read until the context was full; on Wikipedia the 301 (1,685 B, 5 cookies) and the 200's 6.4 KB head took 8,500
+positions and the first 7.8 KB of the body is all `<head>` (3 words: the title), so the context was full before any
+article text; GitHub's 8 KB body is `<head>`, scripts and styles (0 words); gnu.org's first 8 KB are mostly inline
+CSS and comments (28 words). A second hop does not fit after an 8 KB page; the harness followed one link per session.
+
+### The fetch v2 run's issues, on the real sites
+
+- **Compression**: the request asks `Accept-Encoding: identity`; httpbin.org/gzip still answers `Content-Encoding:
+  gzip`, and v3 forces `<|fetch_fail|>` right after the head (no noise given to the model). Fixed, holds.
+- **User-Agent**: Wikipedia answered the placeholder agent with a 301 and a 200 (v2's `tern` got a 429). Holds today;
+  the placeholder's contact is still not a working one.
+- **Upper-case Location**: Wikipedia's `location: https://en.wikipedia.org/wiki/Ternary` (a lower-case header name,
+  an upper-case path) was followed (`<|h_redir1|>`, the second request for `/wiki/Ternary`). Fixed, holds.
+- **Head cap**: GitHub's 5,666-byte head and a full 8,192-byte body in one tape (13,858 bytes). Fixed, holds.
+- **Statuses**: gnu.org's reset connection is logged `error` (`[Errno 54] Connection reset by peer`), not `ok`, and
+  the net forced `<|fetch_fail|>`. Fixed, holds.
+
+### Requests, and what the harness got wrong
+
+57 outbound requests in all (the budget was 80; build/tfs_fetch3_live/requests.jsonl): fetch 34 (17 connections, 17
+`getaddrinfo` lookups, counted even if the system resolver answered from its cache), DNS 23 (below). Plain GETs, no
+cookies sent (the request has no Cookie header; Wikipedia set 11 over its two responses, GitHub 3), no credentials, no forms. Raw logs (they
+hold what servers echo: httpbin's origin IP, Wikipedia's `x-client-ip`) stay in build/; nothing raw is committed.
+
+Bugs found, all in the harness, none in tfs/ (nothing in fetch3*.py, io_ops.py or the nets changed): the first run
+stopped with the decoder's `assert t < TREAL` on www.iana.org's second page (the harness did not stop at the
+context's end; its two exchanges were replayed from their log instead of fetched again); its page records missed the
+sends before the paging loop (fixed before the live run, in a dry run against a local server); its link choice
+compared URLs without normalizing the trailing `/`, so on gnu.org it followed `https://www.gnu.org/`, the page itself.
+
+```sh
+uv run python scripts/research_tfs_io/measure_live3.py                 # the live sessions (build/tfs_fetch3_live)
+uv run python scripts/research_tfs_io/measure_live3.py --offline       # replay, no capability, the reference
+uv run python scripts/research_tfs_io/measure_live3.py --repro CASES   # reproducers: spec, net, reference
+```
+
 ## Limits and next steps
 
 - HTML: no unquoted link values, no `href = ` with spaces, no entities in attributes, no `<base href>`, no `<area>` /
@@ -353,6 +480,8 @@ are for; this toy, in an hour of CPU training, does not.
 - Back is the context (above): there is no history stack in the weights.
 - The context is the binding limit: a request block is ~90 tokens and a page head ~40, so a two-hop question is ~1,100
   positions for the toy's pages.
-- Not verified here: the test file (`tests/test_tfs_fetch3.py`) was written but not run (testing is deferred to the
-  user's Mac); the nets were built by the interpreter only (not compiled with ternc); no fetch left the machine
-  (every exchange is with a local server through the tests' loopback mapping).
+- Real pages ("Real network"): hex and other character references, entities in hrefs, a page break inside a tag,
+  query-only relative references (resolved against the directory, not RFC 3986's path) and the context (16,384
+  positions: about two 8 KB pages, and a big site's first 8 KB is often all `<head>`) are what real HTML found.
+- Not verified here: the nets were built by the interpreter only (not compiled with ternc); no in-forward port for
+  v3 (io_ops has fetch v2's only).
