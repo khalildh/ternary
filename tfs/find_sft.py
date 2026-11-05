@@ -235,14 +235,15 @@ def build(step, out, sessions, valid, fs=None, fs_share=0.15, T=1280, B=3, steps
 
 # ---- teacher-forced choices ----------------------------------------------------------------------------------
 
-def choices(step, n=100, turns=1, depth=1, seed=4321, plain=False, find_step=None):
+def choices(step, n=100, turns=1, depth=1, seed=4321, plain=False, find_step=None, find_mask=True):
     """The model's choices teacher-forced on the base model's view (with eviction the base model sees exactly
     base_view; at the model's own positions the tools only mask): held-out conversations (fetch_compact.choices'
     draws: the same sessions for the same seed), and at every position the model writes, whether the base model's
     greedy token is the transcript's; after <|follow|> over the links both masks allow (fetch v3's: the table's
     1..n; find's: the found ones after a find). Per question: keywords right (every find keyword token), follows
     right (every link number), answer right (every restated word), all right. plain: the transcripts without find
-    (the baseline: fetch_compact's). find_step: the step whose toolset makes the transcripts (default: step)."""
+    (the baseline: fetch_compact's). find_step: the step whose toolset makes the transcripts (default: step).
+    find_mask=False: the follow over the table's links only (the model must copy the found link itself)."""
     from tern import intref_hybrid_decode as HD
     from .tools import Toolset
     step = Path(step)
@@ -253,7 +254,7 @@ def choices(step, n=100, turns=1, depth=1, seed=4321, plain=False, find_step=Non
     f3, fl = ts.get("fetch3").lay, ts.get("find").lay
     tm = sft.template(tok)
     rng = np.random.default_rng(seed)
-    res = {"n": n, "turns": turns, "depth": depth, "plain": plain, "by_turn": {}, "view_len": 0, "raw_len": 0}
+    res = {"n": n, "turns": turns, "depth": depth, "plain": plain, "find_mask": find_mask, "by_turn": {}, "view_len": 0, "raw_len": 0}
     for _ in range(n):
         tk, fz, mk, qs = conversation(rng, ts, enc, tm, depth, turns, small=0.0, plain=plain)
         v, vf, vm = FC.base_view(f3, tk, fz, fz, mk)
@@ -291,7 +292,7 @@ def choices(step, n=100, turns=1, depth=1, seed=4321, plain=False, find_step=Non
                 nl = 0
             elif t in f3.ln_of and mk3 == f3.PCL:
                 nl = f3.ln_of[t]
-            deny, _ = ms.feed(t)
+            deny = ms.feed(t)[0] if find_mask else set()
             if cur is not None and vf[i] and t == f3.PCE:
                 cur["phase"] = "answer"
             if cur is not None and t in (f3.FOLLOW, fl.FIND):
@@ -427,6 +428,7 @@ def main():
     a.add_argument("--seed", type=int, default=4321)
     a.add_argument("--plain", action="store_true")
     a.add_argument("--find-step", default=None)
+    a.add_argument("--no-find-mask", action="store_true")
     a = sub.add_parser("score")
     a.add_argument("step")
     a.add_argument("--n", type=int, default=20)
@@ -438,7 +440,8 @@ def main():
     if a.cmd == "data":
         print(json.dumps(build(a.step, a.out, a.sessions, a.valid, a.fs, T=a.T, B=a.B, steps=a.steps)))
     elif a.cmd == "choices":
-        print(json.dumps(choices(a.step, a.n, a.turns, a.depth, a.seed, a.plain, a.find_step)))
+        print(json.dumps(choices(a.step, a.n, a.turns, a.depth, a.seed, a.plain, a.find_step,
+                                   not a.no_find_mask)))
     else:
         r = score(a.step, a.n, a.mode, a.turns, partial=a.out + ".partial" if a.out else None, plain=a.plain)
         print(json.dumps(r, indent=1))
