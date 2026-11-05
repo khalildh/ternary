@@ -105,9 +105,16 @@ def chat_ids(tok):
 class Asker:
     """Runs the model on a prompt in a fresh conversation (see the module). sample(logits, ctr, row) -> token (None:
     greedy); tmpl: the chat template's ids (chat_ids); fetch: the fetch tool's pager for the fresh conversations
-    (tfs/fetch_rt.py), if the caller has one."""
+    (tfs/fetch_rt.py), if the caller has one.
 
-    def __init__(self, model, budget=None, sample=None, max_answer=128, tmpl=None, fetch=None, log=None):
+    Delegated browsing (docs/tfs_fetch_compact.md): tail=True makes the answer the reply's tokens after its last
+    tool-forced token (the words the sub-conversation wrote after its last fetch: not its call, its pages or its
+    compact blocks, which would come back as <|ask_q|> placeholders); max_reply caps the fresh conversation's reply
+    in positions, forced ones included (default max_answer, as before: a browsing reply needs more); evict: its
+    decoder evicts compacted pages (tfs/model.py)."""
+
+    def __init__(self, model, budget=None, sample=None, max_answer=128, tmpl=None, fetch=None, log=None, tail=False,
+                 max_reply=None, evict=False):
         self.m = model
         self.tool = model.tools.get("ask")
         if self.tool is None:
@@ -120,6 +127,8 @@ class Asker:
         self.fetch = fetch
         self.log = Path(log) if log else None
         self.records = []
+        self.tail, self.evict = bool(tail), bool(evict)
+        self.max_reply = int(max_reply) if max_reply else self.max_answer
         self.n = 0                       # calls run (the sampler's row: each fresh conversation its own stream)
 
     def pager(self, depth=0, known=None):
@@ -145,13 +154,13 @@ class Asker:
         self.n += 1
         row = self.n
         ids = lay.head(depth) + [tm["user"], *[int(x) for x in prompt], tm["end"], tm["assistant"]]
-        dec = self.m.decoder(tmax=len(ids) + self.max_answer + 2)
+        dec = self.m.decoder(tmax=len(ids) + self.max_reply + 2, evict=self.evict)
         sub = self.pager(depth)
         dec.ask, dec.fetch = sub, self.fetch
         logits = dec.feed(ids)
         out, ended, cut = [], False, False
         while True:
-            if len(out) >= self.max_answer:
+            if len(out) >= self.max_reply:
                 cut = True
                 break
             tok = int(logits.argmax()) if self.sample is None else int(self.sample(logits, dec.pos, row))
@@ -173,11 +182,21 @@ class Asker:
         rec["calls"] = len(dec.asked)
         drop = set(lay.CTX.values()) | {lay.EOT} | {lay.ANS[t] for t in lay.ANS if t <= depth} | \
             {lay.DONE[t] for t in lay.DONE if t <= depth}
-        ans = [t for t in out if t not in drop]
+        if self.tail:                    # the words after the last forced token (dec.forced: per position)
+            n0 = len(ids)                # the reply's first position (ids start with BOS)
+            fz = [dec.forced[n0 + i] if n0 + i < len(dec.forced) else False for i in range(len(out))]
+            last = max((i for i, f in enumerate(fz) if f), default=-1)
+            out_a = out[last + 1:]
+        else:
+            out_a = out
+        ans = [t for t in out_a if t not in drop]
         if cut:
             ans.append(lay.CUT)
         rec["cut"] = cut
         rec["reply"] = out
+        rec["positions"] = len(dec.toks)
+        if self.evict:
+            rec["evictions"] = len(dec.evictions)
         return self._done(ans[:A.PMAX], rec)
 
     def _done(self, ids, rec):

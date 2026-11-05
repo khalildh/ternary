@@ -271,6 +271,15 @@ class Decoder:
         if virtual:
             self.add_virtual(virtual)
         self.ports = {}                            # head name -> an in-forward I/O op (tfs/io_ops.py Port); {}: off
+        # KV eviction (docs/tfs_fetch_compact.md): the caches hold rows for the live positions only (kpos: the
+        # position of every row); evict(ps) drops positions' rows (and their wire columns) from every head
+        self.nk = 0
+        self.kpos = []
+        self.evicted = set()
+        self.check = False                         # check mode: keep the evicted rows and recompute every later
+        self._ev = {}                              # position with them, asserting the outputs are the same
+        self.ev_hits = {}                          # head -> later reads whose result the evicted rows would change
+        self.ev_checked = 0
 
     @property
     def virtual(self):
@@ -296,6 +305,7 @@ class Decoder:
         net = self.net
         t = len(self.cols)
         v = self._col(tok, t)
+        full = self._col(tok, t) if self.check and self._ev else None
         for dd in range(1, net.depth + 1):
             for h in net.by_depth[dd][3]:
                 k = h.form(h.k, v)[0]
@@ -304,6 +314,8 @@ class Decoder:
                     io = self.ports[h.name].serve(self, h, v, t, tok)   # through its capability, not the cache
                     if io is not None:
                         v[h.o, 0] = io
+                        if full is not None:
+                            full[h.o, 0] = io
                         continue
                 if h.name == "copy" and self.virtual:
                     vk, vv = self._virtual_arrays()
@@ -313,10 +325,64 @@ class Decoder:
                 v[h.o, 0] = o[0]
                 if not ex[0]:
                     self.inexact.append((t, h.name))
+                if full is not None:              # the same read with the evicted rows back (their own column)
+                    ek, evv = self._ev[h.name]
+                    o2, _ = net.attend(h, h.form(h.q, full), np.concatenate([K, ek]), np.concatenate([Vv, evv]), None)
+                    full[h.o, 0] = o2[0]
+                    if not np.array_equal(o2[0], o[0]):
+                        self.ev_hits[h.name] = self.ev_hits.get(h.name, 0) + 1
             net.ops(dd, v)
+            if full is not None:
+                net.ops(dd, full)
+        if full is not None:
+            self.ev_checked += 1
+            ws = np.concatenate([net.out_w, [net.fire_w, net.notfire_w], getattr(net, "deny_w", []),
+                                 [net.active_w] if hasattr(net, "active_w") else []]).astype(I64)
+            if not np.array_equal(v[ws, 0], full[ws, 0]):
+                raise AssertionError(f"eviction: position {t} reads the evicted region (outputs differ; heads whose "
+                                     f"reads changed so far: {self.ev_hits})")
         self.cols.append(v[:, 0])
         self.tokens.append(int(tok))
+        self.kpos.append(t)
+        self.nk += 1
         return v[net.out_w, 0], int(v[net.fire_w, 0]), int(v[net.notfire_w, 0])
+
+    def evict(self, positions):
+        """Drop positions (earlier ones) from every head's cache and their wire columns. Position numbers stay: later
+        positions keep theirs (the nets address the context by absolute position). Safe only where nothing reads them
+        again; in check mode (self.check) every later step is recomputed with the evicted rows and must give the same
+        outputs (code, fire, notfire, a mask's deny / active), else AssertionError."""
+        ps = set(int(p) for p in positions) - self.evicted
+        if not ps:
+            return 0
+        assert max(ps) < self.pos
+        keep = np.array([i for i, q in enumerate(self.kpos) if q not in ps], I64)
+        drop = np.array([i for i, q in enumerate(self.kpos) if q in ps], I64)
+        for name in list(self.K):
+            K, Vv = self.K[name], self.V[name]
+            if isinstance(K, list):
+                if not K:
+                    continue
+                K, Vv = np.stack(K), np.stack(Vv)
+            if self.check and len(drop):
+                ek, ev = self._ev.get(name, (np.zeros((0, K.shape[1]), I64), np.zeros((0, Vv.shape[1]), I64)))
+                self._ev[name] = (np.concatenate([ek, K[drop]]), np.concatenate([ev, Vv[drop]]))
+            n = len(keep)
+            K2 = np.zeros((max(64, 2 * n), K.shape[1]), I64)
+            V2 = np.zeros((K2.shape[0], Vv.shape[1]), I64)
+            K2[:n], V2[:n] = K[keep], Vv[keep]
+            self.K[name], self.V[name] = K2, V2
+        self.kpos = [self.kpos[i] for i in keep]
+        self.nk = len(keep)
+        for q in ps:
+            self.cols[q] = None
+        self.evicted |= ps
+        return len(drop)
+
+    def kv_bytes(self):
+        """The caches' live rows, in bytes (int64 keys and values)."""
+        return sum(self.nk * (K.shape[1] + self.V[name].shape[1]) * 8 for name, K in self.K.items()
+                   if not isinstance(K, list))
 
     def _virtual_arrays(self):
         """The copy head's virtual keys / values stacked, kept until the entries change (a new page, a new tape)."""
@@ -329,7 +395,7 @@ class Decoder:
     def _push(self, name, k, val):
         """Append a head's key and value at this position; (keys, values) of every position so far. The caches are
         arrays that grow by doubling (re-stacking lists at every step made a long decode quadratic)."""
-        t = len(self.cols)
+        t = self.nk                                 # the row: live positions so far (eviction drops rows)
         K, Vv = self.K[name], self.V[name]
         if isinstance(K, list):                     # first use (or a list from before): an array with room
             K0, V0 = (np.stack(K), np.stack(Vv)) if K else (np.zeros((0, len(k)), I64), np.zeros((0, len(val)), I64))

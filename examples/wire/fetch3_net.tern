@@ -627,7 +627,7 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     let cands: list[int] = []
     for j in 8..UMAX {
         let inl = geb(c, w_lin(c, [(Le, 1)], -j), 1)
-        push(cands, andb(c, [eqm(x, sv[j], 47), inl], [geb(c, w_lin(c, qcnt, 0), 1)]))
+        push(cands, andb(c, [eqm(x, sv[j], 47), inl], [geb(c, w_lin(c, concat(qcnt, []), 0), 1)]))
         push(qcnt, (andb(c, [eqm(x, sv[j], 63), inl], []), 1))
     }
     let lsl: list[(int, int)] = []

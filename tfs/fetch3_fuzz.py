@@ -33,9 +33,9 @@ WORDS = F2Z.WORDS + ["night", "city", "list"]
 
 
 def load(net_dir):
-    lo3, lo2, flo, V, page, part = json.loads((Path(net_dir) / "layout.json").read_text())
+    lo3, lo2, flo, V, page, part, *cp = json.loads((Path(net_dir) / "layout.json").read_text())
     words = [x.split(":") for x in open(Path(net_dir) / "words.txt").read().strip().split(",") if x and x != "-"]
-    lay = F3.Layout(lo3, lo2, flo, [(w, int(i)) for w, i in words], F2.read_agent(net_dir))
+    lay = F3.Layout(lo3, lo2, flo, [(w, int(i)) for w, i in words], F2.read_agent(net_dir), bool(cp and cp[0]))
     return lay, V, page
 
 
@@ -202,7 +202,7 @@ def session(lay, allow, rng, page, starts, n_act=6, vocab=range(5, 40), nlinks=N
     for _ in range(n_act):
         put([int(x) for x in rng.choice(list(vocab), int(rng.integers(0, 3)))])
         r = rng.random()
-        n = sp.V["ln"] if sp.last("ln") > sp.last("hend") else 0
+        n = sp.nlinks()
         if r < 0.25 or sp.last("hend") < 0:
             url = starts[int(rng.integers(len(starts)))] if rng.random() < 0.85 else "https://evil.test/x"
             put(lay.call(url))
@@ -256,6 +256,18 @@ def check(net, lay, toks, tapes, forced):
             need.append("link")
         if int(vals[nm["fol_out"], p]) and want != lay.f.END:
             need.append("fol_rd")
+        if lay.compact:                  # the compact block's reads, where they are used
+            need += ["last_tln", "last_trank"]
+            if int(vals[nm["isT"], p]) or toks[p] == lay.HEND:     # rank's keys and the lifting's targets
+                need += ["prev_text"] + [f"lift{k}" for k in range(13)] + [f"rank{k}" for k in range(14)]
+            if int(vals[nm["in_u"], p]):
+                need.append("pcu_rd")
+            if int(vals[nm["ine"], p]):
+                need.append("tlink")
+                if want in lay.byte_of or want == lay.f.chars.get("/"):
+                    need.append("tab_rd")
+            if int(vals[nm["in_t"], p]):
+                need.append("ctext")
         if int(vals[nm["valid_next"], p]):
             need += ["pg0", "pg1", "pg2"]
         if toks[p] == lay.f.END:
@@ -397,7 +409,12 @@ def cases(net_dir, log=print):
         toks, tapes, forced, sp = run_case(lay, net.allow, url, body, page)
         r = check(net, lay, toks, tapes, forced)
         h = max(i for i, t in enumerate(toks) if t == lay.HEND)
-        got_text = lay.page_text(toks[h + 1:])
+        end = next((i for i in range(h + 1, len(toks)) if toks[i] in lay.mk), len(toks))     # (a compact block after)
+        got_text = lay.page_text(toks[h + 1:end])
+        if lay.compact and sp.blocks:                    # the compact text = the page text, its links = the table
+            blk = sp.blocks[-1][1]
+            if lay.page_text(blk[blk.index(lay.PCT) + 1:-1]) != got_text:
+                got_text = "(compact text differs)"
         got_links = [sp.links[q] for q in sorted(sp.links)]
         if r["bad"] or r["inexact"] or got_text != text or got_links != links:
             log(f"case {name!r}: {len(r['bad'])} wrong, {len(r['inexact'])} inexact; text {got_text!r} (want "
