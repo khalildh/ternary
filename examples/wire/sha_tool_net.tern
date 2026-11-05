@@ -42,7 +42,7 @@ let T_ERR = 260
 let NMAX = 1000        # message bytes: at most 16 blocks, 13,090 forced tokens
 let NBMAX = 16
 let BLK = 816          # forced tokens per block: 68 rows of 12 bytes
-let FLAGS = ["MARK", "CALL", "GO", "NONBYTE", "b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7"]
+let FLAGS = ["MARK", "CALL", "GO", "NONBYTE", "ANS", "b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7"]
 
 # base-32 digits of 0 <= x < 32768 and the sum of their squares (terms): bignum_net.tern's
 fn digits(c: wire.Circuit, xt: list[(int, int)], xk: int) -> (int, int, int, list[(int, int)]) {
@@ -125,7 +125,9 @@ fn build(lo: int, V: int) -> toolnet.Built {
     let lc = latest(g, "last_call", tok_feat(g, "CALL"), [tok_feat(g, "CALL"), pos])
     let c_found = lc[0]
     let c_pos = lc[1]
-    let lnb = latest_nonbos(g, "last_nonbyte", tok_feat(g, "NONBYTE"), [pos])[0]
+    let lnb_h = latest_nonbos(g, "last_nonbyte", tok_feat(g, "NONBYTE"), [pos, tok_feat(g, "ANS")])
+    let lnb = lnb_h[0]
+    let lnb_ans = lnb_h[1]                                             # the latest non-byte is <|sha_ans|>
     let lnb_p = abs_head(g, "nonbyte_prev", m1a, m1b, m1c, [(m1s, 1)], [lnb])[0]      # latest non-byte < p
     let n_raw = lin(c, [(pos, 1), (c_pos, -1)], -1)
     let valid0 = andb(c, [c_found, eqb(c, lin(c, [(lnb_p, 1), (c_pos, -1)], 0), 0), leb(c, n_raw, NMAX)], [])
@@ -156,7 +158,13 @@ fn build(lo: int, V: int) -> toolnet.Built {
     let E = cr[5]
     let nbk = cr[6]
     let nb10 = cr[7..17]
-    let ok = andb(c, [am, valid], [])
+    # the guard (a call another tool quotes: a stored text read back, a copied page): the response goes on only while
+    # every token since the go is one it forced, i.e. the latest non-byte at p is the go itself (rows, o <= E) or a
+    # <|sha_ans|> at e + 1 + E (the digest). A quoted call is followed by the copier's own non-byte tokens (its close
+    # at the latest), so the tool is silent after the copy instead of taking over the reply. The two are exclusive.
+    let gd = lin(c, [(eqb(c, lin(c, [(lnb, 1), (e, -1)], 0), 0), 1),
+        (andb(c, [eqb(c, lin(c, [(lnb, 1), (e, -1), (E, -1)], -1), 0), lnb_ans], []), 1)], 0)
+    let ok = andb(c, [am, valid, gd], [])
 
     # ---- where in the response: o = p - e, block b, row r, slot z ----
     let o = lin(c, [(pos, 1), (e, -1)], 0)
