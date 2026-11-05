@@ -268,10 +268,10 @@ held only rows; the call-only sessions put the message's copy into most windows.
 
 | (held-out sessions, greedy) | merged, no SFT (10) | after A (20) | after B (30) | B alone, `--no-tools` (10) |
 |---|---|---|---|---|
-| SHA-256 questions | 15 | 30 | 42 | NOTOOLS_Q |
-| a call written (`<|sha_go|>` reached) | 0 (it calls the calculator) | 27 | 39 | NOTOOLS_CALLED |
-| call right (the message copied byte for byte) | 0 | 0 | **20 (47.6%)** | NOTOOLS_CALL |
-| digest right (the restated digest = hashlib's) | 0 | 0 | **20 (47.6%)** = every right call | NOTOOLS_DIGEST |
+| SHA-256 questions | 15 | 30 | 42 | 15 |
+| a response reached `<\|sha_ans\|>` (a complete call) | 0 (it calls the calculator) | 27 | 39 | 0 (no `<\|sha_ans\|>` in 1,200 tokens: it writes go after go) |
+| call right (the message copied byte for byte) | 0 | 0 | **20 (47.6%)** | 8 (53%) |
+| digest right (the restated digest = hashlib's) | 0 | 0 | **20 (47.6%)** = every right call | **0** |
 | restatement = the tool's digest (echoed) | | (not counted) | **39 / 39** | |
 | forced tokens = the composite spec's | 100% | 100% (23,909) | **100% (35,406)** | |
 | positions where no tool fires: logits = the base's (reserved B · nb lower) | 100% | 100% (872) | **100% (2,457)** | |
