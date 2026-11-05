@@ -492,7 +492,8 @@ def adversary(net_dir, mask_dir=None, sessions=10, seed=0, steps=1500, log=print
                     base[lay.LN[int(rng.integers(F3.K))]] += 60000
                 else:
                     r = rng.random()
-                    base[lay.f.FETCH if r < 0.4 else (lay.FOLLOW if r < 0.8 else lay.NEXT)] += 60000
+                    a, b = (0.15, 0.55) if lay.compact else (0.4, 0.8)   # compaction: pages read to their end
+                    base[lay.f.FETCH if r < a else (lay.FOLLOW if r < b else lay.NEXT)] += 60000
             lg = ts.logits(base, outs, masks)
             t2 = int(np.argmax(lg))
             if nxt is not None and t2 != nxt:

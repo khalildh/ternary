@@ -486,6 +486,47 @@ def choices(step, n=100, turns=1, depth=1, seed=4321, log=print):
     return res
 
 
+def limits(step, log=print):
+    """The self-call's limits with browsing delegated, through the runtime (teacher-forced calls): a budget of 0 calls
+    (<|ask_fail|>, nothing run), a token budget too small for a browse (the reply cut: <|ask_cut|>), enough of both
+    (the answer copied), and a depth-2 conversation's call (<|ask_deep|> from the net, nothing run)."""
+    from . import ask_rt as AR
+    from .model import ToolModel
+    step = Path(step)
+    tj = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
+    tok, enc = FS._tok(tj)
+    m = ToolModel(step)
+    akl = m.tools.get("ask").lay
+    tm = sft.template(tok)
+    web = S3.Web()
+    rng = np.random.default_rng(99)
+    web.site = S3.Site(rng)
+    q = enc(" what is the weather in paris ?")
+    out = {}
+    try:
+        pager, asker = runtime(m, web, delegate=True)
+        for name, calls, tokens, depth in (("no calls", 0, 0, 0), ("20 tokens", 1, 20, 0), ("enough", 4, 8192, 0),
+                                           ("depth 2", 4, 8192, 2)):
+            asker.budget = AR.Budget(calls, tokens)
+            d = m.decoder(tmax=4096, evict=True)
+            d.fetch, d.ask = pager, asker.pager(depth)
+            lg = d.feed([0] + ([akl.CTX[depth]] if depth else []) + [tm["user"], *q, tm["end"], tm["assistant"]])
+            lg = d.feed(akl.call(q, depth + 1))
+            got = []
+            while d._fired and len(got) < 200:
+                t = int(np.argmax(lg))
+                got.append(t)
+                lg = d.step(t)
+            out[name] = {"forced": [akl.name(x) if akl.block(x) else tok.id_to_token(x) for x in got][:16],
+                         "runs": len(d.asked) - sum(1 for r in d.asked if r.get("error")),
+                         "errors": [r.get("error") for r in d.asked if r.get("error")],
+                         "budget": asker.budget.state()}
+    finally:
+        web.close()
+    log(json.dumps(out, indent=1))
+    return out
+
+
 def _fed(sp, toks):
     for t in toks:
         sp.feed(t)
@@ -513,6 +554,8 @@ def main():
     a.add_argument("--T", type=int, default=1280)
     a.add_argument("--B", type=int, default=3)
     a.add_argument("--steps", type=int, default=500)
+    a = sub.add_parser("limits")
+    a.add_argument("step")
     a = sub.add_parser("choices")
     a.add_argument("step")
     a.add_argument("--n", type=int, default=100)
@@ -531,6 +574,8 @@ def main():
         print(json.dumps(check(a.step, a.n, turns=a.turns)))
     elif a.cmd == "pages":
         print(json.dumps(pages(a.step, a.budget, a.window, evict=not a.no_evict)))
+    elif a.cmd == "limits":
+        limits(a.step)
     elif a.cmd == "choices":
         print(json.dumps(choices(a.step, a.n, a.turns, a.depth, a.seed, log=lambda s: None)))
     elif a.cmd == "data":
