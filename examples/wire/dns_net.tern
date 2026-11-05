@@ -4,13 +4,16 @@
 #      of the checked URL split into labels, QTYPE A (then AAAA), QCLASS IN; then <|d_send|> (the runtime sends it
 #      over UDP and pages the answer datagram back as a tape: position d + 1 + i reads byte i, d the <|d_send|>);
 #   2. parses the answer as it copies it, one state token per byte: header (ID, QR, opcode, TC, RCODE, QDCOUNT,
-#      ANCOUNT <= 16), the question (byte for byte the query's), ANCOUNT records: owner names (labels, compression
+#      ANCOUNT <= 32), the question (byte for byte the query's), ANCOUNT records: owner names (labels, compression
 #      pointers), TYPE / CLASS / TTL / RDLENGTH, A / AAAA addresses, CNAME targets (at most 4), other RDATA skipped;
-#      names compared by canonical offset (a pure pointer followed at most 4 times, strictly backward, onto a label);
-#   3. chooses the address: the first public A (AAAA) of the query's name after its CNAMEs, none if any of its
-#      addresses is not public (the ranges below, compared on the bytes), and forces <|d_ip4|> / <|d_ip6|>, the
-#      address bytes, <|d_go|> and the call again (<|fetch|> URL <|fetch_end|>) for fetch v2 / v3, which then build
-#      the request; at its own copy's <|fetch_end|> this net is silent. Failures: a reason token, then <|fetch_fail|>.
+#      names compared by their labels, case-insensitively (runs in place, at most 4 pointers, strictly backward);
+#      a truncated UDP answer: the same query again over TCP (<|d_t4|> / <|d_t6|>); with fetch v2 merged, a
+#      redirect's connect line resolved too;
+#   3. chooses the address: the first public A (AAAA) of the query's name after its CNAMEs, none if any address
+#      record of the answer is not public (the ranges below, compared on the bytes), and forces <|d_ip4|> /
+#      <|d_ip6|>, the address bytes, <|d_go|> and the call again (<|fetch|> URL <|fetch_end|>) for fetch v2 / v3,
+#      which then build the request; at its own copy's <|fetch_end|> this net is silent. Failures: a reason token,
+#      then <|fetch_fail|>.
 # The spec is tfs/dns.py (Spec); tfs/dns_rt.py is the runtime (UDP to the configured resolver, the connect to the
 # chosen address).
 #

@@ -17,20 +17,22 @@ answer as it copies it, one state token per byte: the header (ID = the query's, 
 ANCOUNT <= RMAX), the question (byte for byte the query's), then ANCOUNT records: the owner name (labels or a
 compression pointer), TYPE, CLASS, TTL, RDLENGTH, and the RDATA: A / AAAA addresses, CNAME targets (a name, pointers
 followed), anything else skipped. Then it **chooses the address**: the first A (AAAA) record of the query's name
-(after CNAMEs, at most CMAX) whose address is public, provided no address of that name is non-public (v1's rule:
-every address must be public, so a mix of private and public is refused), and forces it as <|d_ip4|> / <|d_ip6|>
+(after CNAMEs, at most CMAX) whose address is public, provided no address record in the answer is non-public (v1's
+rule: every address must be public, so a mix of private and public is refused), and forces it as <|d_ip4|> / <|d_ip6|>
 and its bytes. The runtime connects fetch's request to exactly that address. No address for A: the AAAA query
 (<|d_q6|>) follows. Failures end with a reason and v1's <|fetch_fail|>:
 
     <|d_nx|>    NXDOMAIN                      <|d_priv|>  a non-public address (in the weights: the ranges below)
     <|d_bad|>   malformed / mismatched / truncated packet, bad pointer, too many records or CNAMEs
-    <|d_none|>  no address (NODATA for A and AAAA, SERVFAIL, no answer)     <|d_tc|>  TC set (TCP fallback: not built)
+    <|d_none|>  no address (NODATA for A and AAAA, SERVFAIL, no answer)
+    <|d_tc|>    TC set: over UDP the same query follows over TCP (<|d_t4|> / <|d_t6|>); over TCP a failure
 
-Names are compared by **canonical offset**: a name that is a pure pointer is the name it points to (followed at most
-HOPS times, each pointer strictly backward, landing on a label start); any other name is its own offset. Two names
-are the same iff their canonical offsets are equal, which is sound (same offset, same bytes) and complete for answers
-that compress every repeated name to a pointer at its first occurrence (as servers do); other encodings of the same
-name (uncompressed repeats, labels + a pointer for a name written whole before) compare unequal: fail-closed.
+Names are compared **by their labels**, case-insensitively, whatever their encoding (`name_map`, `name_match`): an
+owner's bytes in place equal the chain name's at the same indices, then its zero byte, or its first pointer's target
+is the chain name's byte at the same index. Sound, and complete for names in full, compressed to their first
+occurrence, or compressed against the chain name's own bytes; other encodings compare unequal (fail-closed). Every
+address record of the query's type is checked public, whoever's it is. With fetch v2 merged, a redirect's connect line
+(at fetch v2's <|h_req|>) is resolved the same way (docs/tfs_dns.md "Redirects").
 
 This module is the meaning (Spec, which the net is checked against, position by position), an independent reference
 resolver (`ref_resolve`: real name decompression), the query encoder, the address tables, the token layout, the net's
