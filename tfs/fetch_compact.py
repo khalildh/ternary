@@ -382,6 +382,10 @@ def score(step, n=30, mode="direct", turns=1, seed=12345, evict=True, mask=True,
                 reply, fz = d.toks[n0:], d.forced[n0:]
                 last = max((i for i, f in enumerate(fz) if f), default=-1)
                 words = [x for x in reply[last + 1:] if x != E]
+                if mode == "delegate":           # the copied answer (what the depth-1 conversation said)
+                    a = max((i for i, x in enumerate(reply) if x == akl.ANS[1]), default=None)
+                    e = next((i for i in range(a or 0, len(reply)) if reply[i] == akl.DONE[1]), None)
+                    words = reply[a + 1:e] if a is not None and e is not None else words
                 ok = words == want
                 tot["questions"] += 1
                 tot["answer"] += int(ok)
