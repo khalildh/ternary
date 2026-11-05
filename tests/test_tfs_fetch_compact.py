@@ -152,7 +152,7 @@ def test_sessions(nets):
 def test_navigation_guarantee(nets):
     r = FZ.adversary(nets / "net", nets / "mask", sessions=2, seed=1, steps=1500)
     assert r["requests"] > 0 and r["forced_lost"] == 0 and r["secret"] == 0
-    assert r["calls"] == r["calls_start"] and r["follows"] == r["follows_linked"]
+    assert r["calls"] == r["calls_start"] and r["follows"] == r["follows_linked"] and r["follows"] > 0
 
 
 def test_regions():

@@ -316,8 +316,9 @@ def main():
     ap.add_argument("--fetch-starts", default=None, help="fetch v3's start points, comma-separated URLs on the "
                     "allowlist (docs/tfs_fetch3.md): with them its mask part is on (calls may spell only these)")
     ap.add_argument("--fetch-page", type=int, default=None, help="fetch v3: positions per page segment (1024)")
-    ap.add_argument("--fetch-compact", action="store_true", help="fetch v3: page compaction (a compact page block after "
-                    "every body, follows read from it; a v3 block merged before grows in place: docs/tfs_fetch_compact.md)")
+    ap.add_argument("--fetch-compact", action="store_true", help="fetch v3: page compaction (a compact page block "
+                    "after every body, follows read from it; a v3 block merged before grows in place; "
+                    "docs/tfs_fetch_compact.md)")
     ap.add_argument("--fetch-agent", default=None, help="fetch v2 / v3: the request's User-Agent, baked into the nets "
                     "(default tfs/fetch2.py AGENT, a placeholder: docs/tfs_fetch2.md \"User-Agent\")")
     ap.add_argument("--json-depth", type=int, default=None, help="the JSON mask's nesting limit (default 4)")
