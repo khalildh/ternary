@@ -255,7 +255,7 @@ def check(net, lay, toks, tapes, forced):
         if int(vals[nm["fv"], p]):
             need.append("link")
         if int(vals[nm["fol_out"], p]) and want != lay.f.END:
-            need.append("fol_rd")
+            need += ["fol_rd"] + ([] if lay.compact else ["fol_tv"])
         if lay.compact:                  # the compact block's reads, where they are used
             need += ["last_tln", "last_trank"]
             if int(vals[nm["isT"], p]) or toks[p] == lay.HEND:     # rank's keys and the lifting's targets
@@ -265,7 +265,7 @@ def check(net, lay, toks, tapes, forced):
             if int(vals[nm["ine"], p]):
                 need.append("tlink")
                 if want in lay.byte_of or want == lay.f.chars.get("/"):
-                    need.append("tab_rd")
+                    need += ["tab_rd", "tab_tv"]
             if int(vals[nm["in_t"], p]):
                 need.append("ctext")
         if int(vals[nm["valid_next"], p]):
@@ -439,7 +439,7 @@ def adversary(net_dir, mask_dir=None, sessions=10, seed=0, steps=1500, log=print
     lay, V, page = load(net_dir)
     net = F3.Fetch3Net(net_dir, lay, V)
     allow = net.allow
-    cfg = dict(allow=allow, fetch_lo=lay.f.lo, fetch2_lo=lay.lo, page=page)
+    cfg = dict(allow=allow, fetch_lo=lay.f.lo, fetch2_lo=lay.lo, page=page, compact=lay.compact)
     tools = [F3.Fetch3Tool(lay.lo3, V, **cfg)]
     tools[0].net = net
     starts = []

@@ -100,6 +100,49 @@ def test_relative_link_under_a_query(nets):
         assert r["bad"] == [] and r["inexact"] == []
 
 
+@pytest.fixture(scope="module")
+def nets48(tmp_path_factory):
+    d = tmp_path_factory.mktemp("fetch_compact48")
+    F3.export(d / "c", layout(), V, ALLOW, "force", (), 48)
+    F3.export(d / "p", layout(False), V - 4, ALLOW, "force", (), 48)
+    return d
+
+
+def test_paged_href_follow(nets48):
+    """A 48-position page whose hrefs are split by page breaks: every link is still a link (measured in tape bytes),
+    the model resumes to the end, and a follow of each split link requests its URL: net = spec at every position,
+    with compaction (the table) and without (the href read from the tape)."""
+    body = b"<h1>w</h1>" + b"".join(b"<a href=\"c%d/oslo\">oslo</a>" % i for i in range(6))
+    for name, lay, v in (("c", layout(), V), ("p", layout(False), V - 4)):
+        net = F3.Fetch3Net(nets48 / name, lay, v)
+        for k in (2, 4):
+            rs = [FZ.ok(body), FZ.ok(b"x")]
+            sp = F3.Spec(lay, ALLOW, lambda *a: rs.pop(0) if rs else ([], F2.CFAIL), 48)
+            toks, forced, tapes = [], [], []
+
+            def emit(t):
+                toks.append(t)
+                forced.append(sp.feed(t))
+                if t == lay.SEND:
+                    tapes.append((len(toks) - 1, list(sp.r)))
+
+            def put(ts):
+                for t in ts:
+                    emit(t)
+                    while forced[-1] is not None:
+                        emit(forced[-1])
+            put([0, 7, *lay.f.call("https://wx.test/")])
+            breaks = 0
+            while toks[-1] == lay.f.CUT:
+                breaks += 1
+                put([lay.NEXT])
+            assert breaks >= 2
+            put([lay.FOLLOW, lay.LN[k - 1]])
+            assert sp.follows == [(k, f"https://wx.test/c{k - 1}/oslo")], (name, sp.follows)
+            r = FZ.check(net, lay, toks, tapes, forced)
+            assert r["bad"] == [] and r["inexact"] == [], (name, r["bad"][:3], r["inexact"][:3])
+
+
 def test_sessions(nets):
     tot, fail = FZ.run(nets / "net", sessions=4, seed=3, mask_dir=nets / "mask", n_act=5, log=lambda s: None)
     assert fail is None and tot["bad"] == 0 and tot["inexact"] == 0 and tot["mask_bad"] == 0
@@ -196,7 +239,7 @@ def merged(tmp_path_factory):
     M.merge(src, v3, log=lambda s: None, tools=["fetch", "fs", "fetch2", "fetch3"],
             configs={"fetch": {"allow": "https://wx.test"},
                      "fetch2": {"allow": "https://wx.test", "words": [["oslo", 7], ["rainy", 8]]},
-                     "fetch3": {"starts": ["https://wx.test/"]}})
+                     "fetch3": {"allow": "https://wx.test", "starts": ["https://wx.test/"]}})
     out = d / "c" / "step_00001"
     M.merge(v3, out, log=lambda s: None, tools=["ask"], configs={"fetch3": {"compact": True}})
     assert M.check(v3, out, k=2) > 0

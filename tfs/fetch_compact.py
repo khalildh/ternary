@@ -311,7 +311,7 @@ def pages(step, budget=16000, window=None, seed=3, evict=True, max_pages=200, lo
     pager, _ = runtime(m, web)
     d = m.decoder(tmax=min(len(toks), 16384) + 2, evict=evict)
     d.fetch = pager
-    n_pages, t0, steps, by = 0, time.time(), 0, None
+    n_pages, t0, steps, by, last = 0, time.time(), 0, None, []
     res = None
     try:
         for p, t in enumerate(toks):
@@ -322,7 +322,9 @@ def pages(step, budget=16000, window=None, seed=3, evict=True, max_pages=200, lo
             if d.base.pos >= window:
                 by = "window"
                 break
+            t1 = time.time()
             d.step(t)
+            last.append(time.time() - t1)
             steps += 1
             n_pages += int(t in (lay.f.DONE,) and forced[p])
         dt = time.time() - t0
@@ -330,7 +332,8 @@ def pages(step, budget=16000, window=None, seed=3, evict=True, max_pages=200, lo
         res = dict(evict=evict, pages=n_pages, positions=len(d.toks), base_positions=d.base.pos, stopped_by=by,
                    net_rows=rows, net_kv_mb=round(nb / 2 ** 20, 2), base_kv_kb=round(bb / 1024, 1),
                    ms_per_step=round(1000 * dt / max(steps, 1), 1), evictions=len(d.evictions),
-                   ms_last100=None)
+                   ms_last200=round(1000 * float(np.mean(last[-200:])), 1) if last else None,
+                   questions=sum(1 for x in toks[:len(d.toks)] if x == tm["user"]))
     finally:
         web.close()
     return res
