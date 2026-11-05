@@ -266,6 +266,15 @@ A failure on the sender's side (timeout, budget, an unknown peer) has no signed 
 In the copy head, the page occupies virtual positions VB + i (VB = 16384, above every real position), with EOT at
 VB + |page| [impl]. This is the repo's mechanism, and an implementation detail of an in-weights block.
 
+**Port mode (optional, [ttl_port.md](ttl_port.md)) [impl].** A receiver MAY page, instead of a page P, the arrival
+`<|result_held|>` (one header token of its own; a peer's is quoted) and hold H = hold(KIND, P) at an in-forward port
+of its echo, from which `<|result|>` copies H exactly. hold is deterministic: for an ask the reply's final statement
+(completed echoes unwrapped, then quote(), the tokens after the last Q, CUT kept), for a get the text, for a list the
+paths; every other page (FAIL REASON, a put's ACK, ACK NONE, an empty list, an ask with no statement) is paged as
+above. H is quoted before any head reads it. Certification ([§6.2](#62-what-a-verifier-checks)) then also checks
+that the arrival is hold(P)'s for a record that passes 1 to 5, and that every stated H in the transcript equals it.
+Token-level pages remain the default.
+
 ### 2.7 The received conversation
 
 An ask is answered by the receiver's model in a **fresh** conversation [impl]:

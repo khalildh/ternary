@@ -236,7 +236,10 @@ e", "7, 31 and 31"). Two designs on the existing machinery:
   latest result into it, which the call then reads: that works for the calculator when the span is digits only.
 - A span holding a `<|result|>` (a stored file that holds an echo, a self-call answer whose sub-conversation used the
   echo) is refused: the price of keeping the echo's state in one head. A sub-conversation's reply that echoes, copied
-  back by the self-call tool, is still copied exactly; only echoing that copy again is refused.
+  back by the self-call tool, is still copied exactly; only echoing that copy again is refused. For messaging's replies
+  this is solved in port mode ([ttl_port.md](ttl_port.md)): the reply is held at the echo's port, and a completed
+  `<|result|> X <|result_end|>` in it (a peer that stated another peer's reply, a relay) is held as X, so relays echo
+  replies that echoed.
 - A quoting group left open (a stored text holding an unmatched `<|fs_data|>`-like open of another quoting tool) makes
   every later `<|result|>` not live, so the echo stays silent and the model's `<|result|>` stands alone. It cannot make
   the echo copy something wrong; it can make it do nothing.

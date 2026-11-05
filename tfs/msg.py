@@ -143,11 +143,21 @@ class Layout:
         self.reason_of = {i: r for r, i in self.REASON.items()}
         self.markers = {self.OPEN, self.END, self.ANS, self.DONE, self.ERR, self.DENY, self.DEEP}
         self.header = {self.ACK, self.FAIL, self.CUT, self.NONE, self.SEP, *self.REASON.values()}
+        self.held = None                # the echo's <|result_held|> (port mode, docs/ttl_port.md): set_held
         self.names = (["msg", "msg_end"] + [f"agent_{j}" for j in range(P)] + [f"msg_{k}" for k in KINDS] +
                       ["msg_text", "msg_ans", "msg_done", "msg_err", "msg_deny", "msg_deep", "msg_q", "msg_ack",
                        "msg_fail", "msg_cut", "msg_none", "msg_sep"] + [f"msg_ctx{t}" for t in range(1, D + 1)] +
                       ["msg_eot"] + [f"msg_r_{r}" for r in self.REASON])
         assert len(self.names) == self.S
+
+    def set_held(self, h):
+        """The echo's <|result_held|> id (docs/ttl_port.md): a header token of the receiving runtime's (the port-mode
+        arrival page), so the copy leaves it unquoted, and content() quotes it in a peer's reply like every header."""
+        if self.held is not None:
+            self.header.discard(self.held)
+        self.held = None if h is None else int(h)
+        if self.held is not None:
+            self.header.add(self.held)
 
     def name(self, t):
         return f"<|{self.names[t - self.lo]}|>" if self.block(t) else str(t)
@@ -185,9 +195,10 @@ class Layout:
 
     def descriptor(self):
         """The block descriptor (docs/ttl_spec.md §2.1): what a verifier needs to rebuild this block's quoting."""
-        return {"ttl": "0.1", "layout": self.layout, "lo": self.lo, "P": self.P, "D": self.D, "v0": self.v0,
-                "specials": list(self.specials), "qmax": QMAX, "pmax": PMAX, "put_pmax": self.put_pmax,
-                "pagemax": PAGEMAX, "names": list(self.names)}
+        d = {"ttl": "0.1", "layout": self.layout, "lo": self.lo, "P": self.P, "D": self.D, "v0": self.v0,
+             "specials": list(self.specials), "qmax": QMAX, "pmax": PMAX, "put_pmax": self.put_pmax,
+             "pagemax": PAGEMAX, "names": list(self.names)}
+        return {**d, "held": self.held} if self.held is not None else d
 
     def block_id(self):
         return hashlib.sha256(canonical(self.descriptor())).hexdigest()
@@ -396,6 +407,16 @@ class MsgTool:
         self.allow = sorted({int(j) for j in (allow or ())})
         self.net = None
         self.pages = lambda to, kind, body: self.lay.fail("internal")      # the spec's pages: the runtime's
+
+    def bind(self, ts):
+        """The toolset (Toolset calls it): with a port-capable echo (<|result_held|>), that token is a header token of
+        this block's pages (docs/ttl_port.md), so the copy's QUOTE flags are rebuilt."""
+        ec = ts.get("echo")
+        h = getattr(ec.lay, "HELD", None) if ec is not None else None
+        if h != self.lay.held:
+            self.lay.set_held(h)
+            if self.net is not None:
+                self.net.ftable = np.asarray(features(self.lay)(self.net.fnames, self.V), I64)
 
     def config(self):
         return {"agents": self.lay.P, "depth": self.lay.D, "me": self.me, "allow": self.allow,
