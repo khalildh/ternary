@@ -297,18 +297,23 @@ def session(lay, allow, rng, n_calls=3, vocab=range(5, 40), answers=None):
     def word(n):
         return "".join(F.CHARS[int(i)] for i in rng.integers(0, 36, n))
 
+    def path():
+        if lay.fetch2_lo is None or rng.random() < 0.6:
+            return "/" + word(int(rng.integers(1, 8)))
+        return str(rng.choice(["/Wiki/Ternary", "/a%2Fb", "#Top", "/x#y", "/A?B=C#D", "/%E2%9C%93"]))
+
     put([0])
     for _ in range(n_calls):
         put([int(x) for x in rng.choice(list(vocab), int(rng.integers(0, 3)))])
         r = rng.random()
         if allow and r < 0.8:
-            url = allow[int(rng.integers(len(allow)))] + str(rng.choice(["", "/" + word(int(rng.integers(1, 8))),
-                                                                         "/a/b?q=1", "/x"]))
+            url = allow[int(rng.integers(len(allow)))] + str(rng.choice(["", path(), path(), "/a/b?q=1", "/x"]))
         elif r < 0.9:
             url = "https://evil.test/" + word(3)
         else:
-            url = str(rng.choice(["ftp://x.y/", "https:/a", "", "https://" + word(70)]))
-        call = [lay.f.FETCH, *[lay.f.chars[c] for c in url[:D.UMAX + 2] if c in lay.f.chars], lay.f.END]
+            url = str(rng.choice(["ftp://x.y/", "https:/a", "", "https://" + word(70), "https://WX.test/a",
+                                  "HTTPS://wx.test/", "https://wx.test.evil#x"]))
+        call = lay.call([c for c in url[:D.UMAX + 2] if c in lay.utok])
         if rng.random() < 0.05:
             call = [lay.f.END]
         put(call)
@@ -348,8 +353,8 @@ def check(net, toks, tapes, forced):
 
 
 def load(net_dir):
-    lo, flo, V = json.loads((Path(net_dir) / "layout.json").read_text())
-    lay = D.Layout(lo, flo)
+    lo, flo, V, *lo2 = json.loads((Path(net_dir) / "layout.json").read_text())
+    lay = D.Layout(lo, flo, lo2[0] if lo2 else None)
     return lay, D.DnsNet(net_dir, lay, V)
 
 
@@ -682,7 +687,9 @@ def live(net_dir, sessions=10, seed=0, n_calls=3, log=print):
             put([0])
             for _ in range(n_calls):
                 url = net.allow[0] + "/" + "".join(F.CHARS[int(i)] for i in rng.integers(0, 26, 4))
-                put([lay.f.FETCH, *lay.f.url(url), lay.f.END])
+                if lay.fetch2_lo is not None and rng.random() < 0.5:     # v2's URL characters: case, a fragment
+                    url = url[:-4] + url[-4:].capitalize() + "%2F#Top"
+                put(lay.call(url))
                 while nxt is not None:
                     emit(nxt)
             # the reads the forced tokens depend on (abs heads aimed past the position are unused there)
