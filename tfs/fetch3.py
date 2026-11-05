@@ -314,7 +314,7 @@ class Spec:
             L["hval"] = p
             if self.rb(p) not in URLB:
                 L["bad"] = p
-        if t in (lay.SKIP, lay.CHUNK, lay.MORE):
+        if t in (lay.SKIP, lay.CHUNK):            # chunk framing (a page break is not: an href may span one)
             L["frame"] = p
         if t == lay.MORE:
             L["more"] = p
@@ -401,7 +401,7 @@ class Spec:
             self.follows.append((k, e[1]))
             return f.FETCH
         q = self.lnpos.get(k, -1) if k else -1
-        if k is None or q <= self.last("hend"):
+        if k is None or q <= self.last("hend") or (self.d or -1) > self.last("hend"):   # its href: on the tape
             return f.ERR
         self.fol = (p, self.links[q])
         self.follows.append((k, self.links[q]))
@@ -571,15 +571,16 @@ class Spec:
     def _closing(self, p):
         lay = self.lay
         hq = self.last("heq")
-        vs, lu = hq + 2, self.last("hval")
-        n = lu - vs + 1
-        if n < 1 or self.last("frame") > hq or self.last("bad") >= vs:
+        tb = lambda q: q - 1 - self.Dat[q]  # noqa: E731   (the tape byte a token stands for)
+        vs, lu = tb(hq) + 2, self.last("hval")
+        n = tb(lu) - vs + 1 if lu > hq else 0
+        bad = self.last("bad")
+        if n < 1 or self.last("frame") > hq or (bad > hq and tb(bad) >= vs):
             return lay.S_TAG
         kd = self.V["heq"]
         if not kd["abs"] and kd["s1"] and kd["s2"]:
             return lay.S_TAG
-        i0 = vs - 1 - self.Dat[vs]
-        href = "".join(chr(self.tape(i0 + j)) for j in range(n))
+        href = "".join(chr(self.tape(vs + j)) for j in range(n))
         url = resolve(self.base, href)
         if url is None or len(url) > UMAX:
             return lay.S_TAG
@@ -716,6 +717,9 @@ def features(lay):
         Ft[lay.HEAD, col["ISHEAD"]] = 1
         for t in (lay.SKIP, lay.CHUNK, lay.MORE):
             Ft[t, col["F_FRAME"]] = 1
+        if "F_CFRAME" in col:                     # chunk framing only (a page break inside an href is allowed)
+            for t in (lay.SKIP, lay.CHUNK):
+                Ft[t, col["F_CFRAME"]] = 1
         Ft[lay.S_LT, col["F_LT"]] = 1
         Ft[lay.S_HEQ, col["F_HEQ"]] = 1
         Ft[[lay.S_HDQ, lay.S_HSQ], col["F_HVAL"]] = 1
@@ -756,9 +760,18 @@ def export(out_dir, lay, V, allow, part="force", starts=(), page=PAGE):
     (out_dir / "allow.txt").write_text("".join(o + "\n" for o in allow))
     (out_dir / "starts.txt").write_text("".join(o + "\n" for o in starts))
     F2.write_meta(out_dir, lay.agent)
+    (out_dir / "v3version.txt").write_text(NET3_VERSION + "\n")
     (out_dir / "layout.json").write_text(json.dumps([lay.lo3, lay.lo, lay.f.lo, V, page, part] +
                                                     ([1] if lay.compact else [])) + "\n")
     return r.stdout
+
+
+NET3_VERSION = "2"        # fetch3's own (v3version.txt): 2 = hrefs in tape bytes across page breaks, the '?' fix
+
+
+def current3(d):
+    p = Path(d) / "v3version.txt"
+    return p.exists() and p.read_text().strip() == NET3_VERSION
 
 
 class Fetch3Net(F2.Fetch2Net):
@@ -772,6 +785,7 @@ class Fetch3Net(F2.Fetch2Net):
         self.agent = F2.read_agent(d)
         self.win = [self.fnames.index(f"W{o - WIN0}") for o in range(WIN0, WIN1 + 1)]
         self.wt = self.fnames.index("TAPE")
+        self.vheads = {"copy"} | {h.name for h in self.heads if h.name.endswith("_tv")}   # the tape's readers
 
     def page(self, dec, r):
         dec.virtual = []
@@ -794,7 +808,7 @@ class Fetch3Net(F2.Fetch2Net):
                 Q, K_ = h.form(h.q, vals), h.form(h.k, vals)
                 Vv = vals[h.v].T
                 mask = causal
-                if h.name == "copy":
+                if h.name in self.vheads:
                     Ks, Vs, ms = [K_], [Vv], [causal]
                     for m, e in enumerate(ents):
                         K2, V2 = self.virtual_kv(h, e)
@@ -880,7 +894,7 @@ class Fetch3Tool:
         return export(d, self.lay, self.V, self.allow, self.part, self.starts, self.page)
 
     def load(self, d):
-        if not F2.current(d, self.lay.agent):
+        if not F2.current(d, self.lay.agent) or not current3(d):
             d = F2.reexport(self, d)
         self.net = Fetch3Net(d, self.lay, self.V)
         if self.net.allow != self.allow:

@@ -120,7 +120,7 @@ fn flags() -> list[str] {
     let out = ["MARK", "MK", "RFLAG", "RN", "USRC", "F_END", "F_SEND", "F_HEND", "F_CHUNK", "F_SCH", "F_TLS", "SKIP",
         "ISTEXT", "TBYTE", "ISWC", "WCI", "ISSP", "ISWORD", "ISUC", "TAPE",
         "ST", "ISST", "ISLN", "LNV", "PG", "F_FOL", "F_NEXT", "F_MORE", "ISHEAD", "F_FRAME", "F_LT", "F_HEQ", "F_HVAL",
-        "RAWB", "TEXTISH", "ISWH", "ISNL", "CHI"]
+        "RAWB", "TEXTISH", "ISWH", "ISNL", "CHI", "F_CFRAME"]
     for k in 1..K + 1 { push(out, format("LN{}", k)) }
     for n in wnames() { push(out, n) }
     return out
@@ -278,9 +278,12 @@ fn url_chars(x: Ctx, ot: list[list[(int, int)]], cases: list[(str, int)], act: i
     let inb = andb(c, [act, gt_w(c, v[0], ft)], [])
     let insl = andb(c, [act, v[1], eqb(c, sub(c, ft, v[0]), 0)], [])
     let inh = andb(c, [act, ge_w(c, ft, w_lin(c, [(v[0], 1), (v[1], 1)], 0)), gt_w(c, v[2], ft)], [])
-    let fsrc = w_lin(c, [(gate_by(c, w_lin(c, [(v[4], 1), (ft, 1)], 1), inb), 1),
-        (gate_by(c, w_lin(c, [(v[3], 1), (ft, 1), (v[0], -1), (v[1], -1)], 0), inh), 1)], 0)
-    let frd = read_at(x.g, nm + "_rd", fsrc, [byw])[0]
+    # the page URL's characters from the context (the call or the Location), the href's from the tape (VB + its
+    # byte: page breaks between its bytes do not matter; the tape is the page's until the next send)
+    let prd = read_at(x.g, nm + "_rd", gate_by(c, w_lin(c, [(v[4], 1), (ft, 1)], 1), inb), [byw])[0]
+    let hsrc = gate_by(c, w_lin(c, [(v[3], 1), (ft, 1), (v[0], -1), (v[1], -1)], VB), inh)
+    let hrd = read_at(x.g, nm + "_tv", hsrc, [tok_feat(x.g, format("W{}", 0 - W0))])[0]
+    let frd = w_lin(c, [(gate_by(c, prd, inb), 1), (gate_by(c, hrd, inh), 1)], 0)
     let finr = w_lin(c, [(inb, 1), (inh, 1)], 0)
     for i in 0..len(UCH) {
         let bit = andb(c, [finr, eqm(x, frd, UCH[i])], [])
@@ -499,10 +502,14 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     let lch = latest(g, "last_chunk", tok_feat(g, "F_CHUNK"), [vpos, csize])
     let lcs = latest(g, "last_cont", andb(c, [tok_feat(g, "ISST"), ph_body_raw], []), [pos, tok_feat(g, "ST")])
     let llt = latest(g, "last_lt", tok_feat(g, "F_LT"), [pos, lt_close, lt_scr, lt_sty, lt_a, lt_head, lt_block])
-    let lhq = latest(g, "last_heq", tok_feat(g, "F_HEQ"), [pos, h_abs, h_s1, h_s2])
-    let lhv = latest(g, "last_hval", tok_feat(g, "F_HVAL"), [pos])[0]
-    let lbad = latest(g, "last_bad", andb(c, [tok_feat(g, "F_HVAL")], [rbuc]), [pos])[0]
-    let lfr = latest(g, "last_frame", tok_feat(g, "F_FRAME"), [pos])[0]
+    # an href is measured in tape bytes (tb: the byte this token stands for), not in positions, so a value split by a
+    # page break (<|h_more|> .. <|next|> between its bytes) is still one value; chunk framing inside it is not
+    let tb = w_lin(c, [(pos, 1), (D, -1)], -1)
+    let lhq = latest(g, "last_heq", tok_feat(g, "F_HEQ"), [pos, h_abs, h_s1, h_s2, tb])
+    let lhv = latest(g, "last_hval", tok_feat(g, "F_HVAL"), [pos, tb])[1]
+    let lbad2 = latest(g, "last_bad", andb(c, [tok_feat(g, "F_HVAL")], [rbuc]), [pos, tb])
+    let lbad = lbad2[0]
+    let lfr = latest(g, "last_frame", tok_feat(g, "F_CFRAME"), [pos])[0]
     let lln = latest(g, "last_ln", andb(c, [tok_feat(g, "ISLN"), ph_body_raw], []), [pos, tok_feat(g, "LNV")])
     let ltx = latest(g, "last_text", andb(c, [tok_feat(g, "TEXTISH"), ph_body_raw], []),
         [pos, tok_feat(g, "ISWH"), tok_feat(g, "ISNL")])
@@ -909,8 +916,8 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     let v_hsfs = andb(c, [sts[ST_HSF]], [is39])
     # the link: the value's length, its kind, its resolution against the page's URL
     let hq = lhq[0]
-    let vstart = addk(c, hq, 2)
-    let Lh = w_lin(c, [(lhv, 1), (hq, -1)], -1)
+    let vstart = addk(c, lhq[4], 2)                   # the value's first byte (tape index)
+    let Lh = w_lin(c, [(lhv, 1), (lhq[4], -1)], -1)
     let k_root = andb(c, [lhq[2]], [lhq[1], lhq[3]])
     let k_proto = andb(c, [lhq[2], lhq[3]], [lhq[1]])
     let k_rel = andb(c, [], [lhq[1], lhq[2]])
@@ -920,7 +927,7 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     let Ltot = w_lin(c, [(Pfx, 1), (r_ins, 1), (Lh, 1)], 0)
     let count = gate_by(c, lln[1], gt_w(c, lln[0], h))
     let linkable = andb(c, [geb(c, Lh, 1), leb(c, Ltot, UMAX), leb(c, count, K - 1)],
-        [gt_w(c, lfr, hq), ge_w(c, lbad, vstart), k_proto])
+        [gt_w(c, lfr, hq), andb(c, [gt_w(c, lbad, hq), ge_w(c, lbad2[1], vstart)], []), k_proto])
     for kk in 0..K {
         let bit = andb(c, [v_close, linkable, eqm(x, count, kk)], [])
         toolnet.emit(ot, bit, lo3 + I_LN + kk)
@@ -980,7 +987,7 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     push(lk, [(pos_feat(g, "bos"), 1)])
     if compact == false {
         let fd = toolnet.head(g, "link", lq, lk, [pos, w_lin(c, keyany, 0), Pfx, r_ins, Ltot, vstart, bsrc], [])
-        let fol_ok = andb(c, [fv, fd[1], gt_w(c, fd[0], h)], [])
+        let fol_ok = andb(c, [fv, fd[1], gt_w(c, fd[0], h), gt_w(c, h, d)], [])     # (the href is read on its tape)
         let fol_err = andb(c, [fv], [fol_ok])
         toolnet.emit(ot, fol_ok, flo)
         toolnet.emit(ot, fol_err, flo + 50)

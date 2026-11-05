@@ -288,6 +288,7 @@ class Decoder:
     @virtual.setter
     def virtual(self, entries):
         self._virtual = entries
+        self._vent = []                            # the raw entries (for the other heads that read them, vheads)
         self._vver += 1
 
     def add_virtual(self, entries):
@@ -295,6 +296,7 @@ class Decoder:
         h = next(h for h in self.net.heads if h.name == "copy")
         K2, V2 = self.net.virtual_kv(h, entries)
         self._virtual += [(K2[i], V2[i]) for i in range(len(K2))]
+        self._vent = getattr(self, "_vent", []) + list(entries)
         self._vver += 1
 
     @property
@@ -319,6 +321,10 @@ class Decoder:
                         continue
                 if h.name == "copy" and self.virtual:
                     vk, vv = self._virtual_arrays()
+                    K = np.concatenate([K, vk])
+                    Vv = np.concatenate([Vv, vv])
+                elif h.name in getattr(net, "vheads", ()) and self.virtual:   # another reader of the same entries
+                    vk, vv = self._virtual_of(h)
                     K = np.concatenate([K, vk])
                     Vv = np.concatenate([Vv, vv])
                 o, ex = net.attend(h, h.form(h.q, v), K, Vv, None)
@@ -383,6 +389,16 @@ class Decoder:
         """The caches' live rows, in bytes (int64 keys and values)."""
         return sum(self.nk * (K.shape[1] + self.V[name].shape[1]) * 8 for name, K in self.K.items()
                    if not isinstance(K, list))
+
+    def _virtual_of(self, h):
+        """Another head's keys / values for the virtual entries (net.vheads: e.g. fetch3's tape readers)."""
+        key = (self._vver, h.name)
+        c = getattr(self, "_vcache", {})
+        if key not in c:
+            c = {k: v for k, v in c.items() if k[0] == self._vver}
+            c[key] = self.net.virtual_kv(h, self._vent)
+            self._vcache = c
+        return c[key]
 
     def _virtual_arrays(self):
         """The copy head's virtual keys / values stacked, kept until the entries change (a new page, a new tape)."""
