@@ -1939,6 +1939,8 @@ def main():
     s.add_argument("--agent", type=int, required=True)
     s.add_argument("--allow", default="")
     s.add_argument("--accept", default="ask,get,list,put")
+    s.add_argument("--port", action="store_true", help="its own messages in port mode: replies held at the echo's "
+                   "in-forward port, stated by <|result|> (docs/ttl_port.md; off: token-level TTL)")
     s.add_argument("--transport", default="spool", choices=["spool", "http", "socket"])
     s.add_argument("--spool", default=None)
     s.add_argument("--directory", default=None, help="http / socket: the peers' endpoints (a JSON file)")
@@ -1972,7 +1974,7 @@ def main():
     tr = _transport(a)
     ag = Agent(m, a.agent, allow, tr, keys, tok, image=a.image, names=a.names.split(","),
                accept=a.accept.split(","), serve=(a.serve_calls, a.serve_tokens), log=a.log,
-               card_refresh_ms=a.card_refresh_ms)
+               card_refresh_ms=a.card_refresh_ms, port=a.port)
     where = a.spool if a.transport == "spool" else ag.endpoints()[0]
     print(f"agent {a.agent} ({ag.id[:24]}...) serving {where} (allow {allow})", flush=True)
     if not a.workers and not a.watch_keys:
