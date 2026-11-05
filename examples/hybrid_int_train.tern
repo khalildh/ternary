@@ -194,6 +194,17 @@ fn tc_save(t, tok: tensor[int64, 1]) {
     save_tensor(p + ".ts.npy", T.S)                 # (last: its presence marks the step complete)
 }
 fn qround(x) { return int(floor(x + 0.5)) }
+fn concat_t(l: list[tensor[int64, 1]]) -> tensor[int64, 1] {
+    let n = 0
+    for t in l { n = n + len(t) }
+    let out = zeros("int64", [n])
+    let o = 0
+    for t in l {
+        assign(out[o..o + len(t)], t)
+        o = o + len(t)
+    }
+    return out
+}
 fn etrit_files() -> list[str] { return [".tacc.npy", ".tst.npy", ".tr2hi.npy", ".tr2lo.npy", ".tset.txt"] }
 
 # the trit update's settings (the options, their defaults) and this session's values (setup_etrit), kept with E's
@@ -2833,9 +2844,20 @@ if mode == "eval" {
         let cnt = 0
         let tok = ints_zeros(N)
         let tgt = ints_zeros(N)
+        # starts=FILE (the trainer's starts= format): the windows at those starts instead of consecutive ones;
+        # losses=FILE: every scored row's loss (Q16 int64, masked targets 0), in row order (examples/README: the
+        # cross-tokenizer distillation's gate, scripts/research_smol/kd_cache.py)
+        let ev_st = zeros("int64", [0])
+        if opt("starts", "") != "" {
+            ev_st = load_tensor(opt("starts", ""), "int64", 1)
+            nb = min(nb, fdiv(len(ev_st), c.B))
+        }
+        let LSV: list[tensor[int64, 1]] = []
         for b in 0..nb {
             let st = []
-            for r in 0..c.B { push(st, b * N + r * c.T) }
+            for r in 0..c.B {
+                if len(ev_st) > 0 { push(st, ev_st[b * c.B + r]) } else { push(st, b * N + r * c.T) }
+            }
             cnt = cnt + fill_window(path, mpath, st, c.B, c.T, tok, tgt)
             if ipath != "" {
                 let (f8, fa) = fill_img(ipath, opt("data", "data"), st, c.B, c.T, c.DI)
@@ -2845,7 +2867,9 @@ if mode == "eval" {
             HM.forward(X, P, tensor_of(tok), tensor_of(tgt))
             gpu_batch_end()
             tot = tot + loss_sum(X)
+            if opt("losses", "") != "" { push(LSV, X.LOSS + 0) }
         }
+        if opt("losses", "") != "" { save_tensor(opt("losses", ""), concat_t(LSV)) }
         if MIXED > 0 {          # mixed= dlen= dblock=: also the block-diffusion bound (seed= as the run's)
             diffusion_kept(run_file(dir, "diffusion.npy"))
             mixed_setup(X)
