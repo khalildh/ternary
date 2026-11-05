@@ -25,7 +25,6 @@ from pathlib import Path
 
 import numpy as np
 
-from . import fetch as F
 from . import fetch2 as F2
 from . import fetch2_fuzz as F2Z
 from . import fetch3 as F3
@@ -34,9 +33,9 @@ WORDS = F2Z.WORDS + ["night", "city", "list"]
 
 
 def load(net_dir):
-    lo3, lo2, flo, V, page, part = json.loads((Path(net_dir) / "layout.json").read_text())
+    lo3, lo2, flo, V, page, part, *cp = json.loads((Path(net_dir) / "layout.json").read_text())
     words = [x.split(":") for x in open(Path(net_dir) / "words.txt").read().strip().split(",") if x and x != "-"]
-    lay = F3.Layout(lo3, lo2, flo, [(w, int(i)) for w, i in words])
+    lay = F3.Layout(lo3, lo2, flo, [(w, int(i)) for w, i in words], F2.read_agent(net_dir), bool(cp and cp[0]))
     return lay, V, page
 
 
@@ -66,7 +65,7 @@ def href(rng, allow):
     elif r < 0.8:
         v = "//evil.test/x"
     elif r < 0.84:
-        v = "/Upper/" + rpath(rng)
+        v = rng.choice(["/Upper/", "Wiki/", "/a%2Fb/", "/%E2%9C%93/", "?Q=A#B/"]) + rpath(rng)
     elif r < 0.87:
         v = "/" + "y" * int(rng.integers(40, 70))
     elif r < 0.9:
@@ -154,7 +153,7 @@ def frame(rng, body, allow):
     """(raw bytes, terminator): body in a random framing, or a redirect / an error / a cut."""
     k = rng.random()
     if k < 0.08 and allow:
-        loc = allow[int(rng.integers(len(allow)))] + "/" + rpath(rng)
+        loc = allow[int(rng.integers(len(allow)))] + "/" + rpath(rng) + rng.choice(["", "", "/Up", "#Frag", "%2F"])
         return list(b"HTTP/1.1 302 Found\r\nLocation: " + loc.encode() + b"\r\nContent-Length: 0\r\n\r\n"), F2.EOF
     if k < 0.12:
         return list(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"), F2.EOF
@@ -167,6 +166,9 @@ def frame(rng, body, allow):
         raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + F2Z.chunks(rng, body)
     else:
         raw = b"HTTP/1.0 200 OK\r\n\r\n" + body
+    if rng.random() < 0.06:                          # a Content-Encoding header (refused unless identity)
+        e = F2Z.ENCODINGS[int(rng.integers(len(F2Z.ENCODINGS)))]
+        raw = raw.replace(b"\r\n", b"\r\n" + e + b"\r\n", 1)
     term = F2.EOF
     if rng.random() < 0.05:
         raw, term = raw[:int(rng.integers(0, len(raw) + 1))], F2.CUT
@@ -200,10 +202,10 @@ def session(lay, allow, rng, page, starts, n_act=6, vocab=range(5, 40), nlinks=N
     for _ in range(n_act):
         put([int(x) for x in rng.choice(list(vocab), int(rng.integers(0, 3)))])
         r = rng.random()
-        n = sp.V["ln"] if sp.last("ln") > sp.last("hend") else 0
+        n = sp.nlinks()
         if r < 0.25 or sp.last("hend") < 0:
             url = starts[int(rng.integers(len(starts)))] if rng.random() < 0.85 else "https://evil.test/x"
-            put(lay.f.call(url))
+            put(lay.call(url))
         elif r < 0.65:
             k = int(rng.integers(1, n + 1)) if n and rng.random() < 0.85 else int(rng.integers(1, F3.K + 1))
             put([lay.FOLLOW, lay.LN[k - 1]])
@@ -225,7 +227,8 @@ def session(lay, allow, rng, page, starts, n_act=6, vocab=range(5, 40), nlinks=N
 
 ALWAYS = ("last_mark", "last_send", "last_hend", "last_sch", "last_end", "last_redir", "last_more", "prev_mark",
           "last_resume", "last_src", "last_status", "last_length", "last_te", "last_chunk", "last_cont", "last_lt",
-          "last_heq", "last_hval", "last_bad", "last_frame", "last_ln", "last_text", "last_sendb", "last_fol")
+          "last_heq", "last_hval", "last_bad", "last_frame", "last_ln", "last_text", "last_sendb", "last_fol",
+          "last_cename", "last_cebad")
 
 
 def check(net, lay, toks, tapes, forced):
@@ -252,7 +255,19 @@ def check(net, lay, toks, tapes, forced):
         if int(vals[nm["fv"], p]):
             need.append("link")
         if int(vals[nm["fol_out"], p]) and want != lay.f.END:
-            need.append("fol_rd")
+            need += ["fol_rd"] + ([] if lay.compact else ["fol_tv"])
+        if lay.compact:                  # the compact block's reads, where they are used
+            need += ["last_tln", "last_trank"]
+            if int(vals[nm["isT"], p]) or toks[p] == lay.HEND:     # rank's keys and the lifting's targets
+                need += ["prev_text"] + [f"lift{k}" for k in range(13)] + [f"rank{k}" for k in range(14)]
+            if int(vals[nm["in_u"], p]):
+                need.append("pcu_rd")
+            if int(vals[nm["ine"], p]):
+                need.append("tlink")
+                if want in lay.byte_of or want == lay.f.chars.get("/"):
+                    need += ["tab_rd", "tab_tv"]
+            if int(vals[nm["in_t"], p]):
+                need.append("ctext")
         if int(vals[nm["valid_next"], p]):
             need += ["pg0", "pg1", "pg2"]
         if toks[p] == lay.f.END:
@@ -303,6 +318,7 @@ def run(net_dir, sessions=20, seed=0, mask_dir=None, n_act=6, log=print):
         tot["bad"] += len(r["bad"])
         tot["inexact"] += len(r["inexact"])
         tot["sends"] += len(tapes)
+        tot["refused_encoding"] = tot.get("refused_encoding", 0) + sum(F2.refusal(r[:-1]) is not None for _, r in tapes)
         for f in forced:
             if f is None:
                 continue
@@ -349,8 +365,11 @@ CASES = [   # (name, start URL, page bytes, the page's text as a reader sees it,
      "a & b <c> \"d\" 'e' f &am", []),
     ("not links", "https://wx.test/",
      b"<a href=x>1</a><a href = \"y\">2</a><link href=\"z\"><a href=\"//evil.test/\">3</a><a href=\"#top\">4</a>"
-     b"<a href=\"\">5</a><a href=\"/Upper\">6</a><a href=\"a b\">7</a>",
-     "1234567", []),
+     b"<a href=\"\">5</a><a href=\"a b\">7</a>",
+     "123457", []),
+    ("upper case and escapes", "https://wx.test/Dir/Page#Sec",
+     b"<a href=\"/Upper\">a</a><a href=\"Wiki_(X)%29\">b</a><a href='rel%2Fx#F'>c</a><a href=\"?Q=1\">d</a>",
+     "[1]ab[2]c[3]d", ["https://wx.test/Upper", "https://wx.test/Dir/rel%2Fx", "https://wx.test/Dir/?Q=1"]),
     ("fragments, query, no path", "https://wx.test",
      b"<a href=\"oslo#x\">a</a><a href='?q=1'>b</a>",
      "[1]a[2]b", ["https://wx.test/oslo", "https://wx.test/?q=1"]),
@@ -370,7 +389,7 @@ def run_case(lay, allow, url, page_bytes, page=F3.PAGE):
         return rs.pop(0) if rs else ([], F2.CFAIL)
     sp = F3.Spec(lay, allow, respond, page)
     toks, forced = [], []
-    for t in [0, 7, *lay.f.call(url)]:
+    for t in [0, 7, *lay.call(url)]:
         toks.append(t)
         forced.append(sp.feed(t))
     while forced[-1] is not None:
@@ -390,7 +409,12 @@ def cases(net_dir, log=print):
         toks, tapes, forced, sp = run_case(lay, net.allow, url, body, page)
         r = check(net, lay, toks, tapes, forced)
         h = max(i for i, t in enumerate(toks) if t == lay.HEND)
-        got_text = lay.page_text(toks[h + 1:])
+        end = next((i for i in range(h + 1, len(toks)) if toks[i] in lay.mk), len(toks))     # (a compact block after)
+        got_text = lay.page_text(toks[h + 1:end])
+        if lay.compact and sp.blocks:                    # the compact text = the page text, its links = the table
+            blk = sp.blocks[-1][1]
+            if lay.page_text(blk[blk.index(lay.PCT) + 1:-1]) != got_text:
+                got_text = "(compact text differs)"
         got_links = [sp.links[q] for q in sorted(sp.links)]
         if r["bad"] or r["inexact"] or got_text != text or got_links != links:
             log(f"case {name!r}: {len(r['bad'])} wrong, {len(r['inexact'])} inexact; text {got_text!r} (want "
@@ -415,7 +439,7 @@ def adversary(net_dir, mask_dir=None, sessions=10, seed=0, steps=1500, log=print
     lay, V, page = load(net_dir)
     net = F3.Fetch3Net(net_dir, lay, V)
     allow = net.allow
-    cfg = dict(allow=allow, fetch_lo=lay.f.lo, fetch2_lo=lay.lo, page=page)
+    cfg = dict(allow=allow, fetch_lo=lay.f.lo, fetch2_lo=lay.lo, page=page, compact=lay.compact)
     tools = [F3.Fetch3Tool(lay.lo3, V, **cfg)]
     tools[0].net = net
     starts = []
@@ -425,6 +449,8 @@ def adversary(net_dir, mask_dir=None, sessions=10, seed=0, steps=1500, log=print
         mt.net = MaskCircuit(mask_dir, F3.features(lay), V)
         tools.append(mt)
     ts = Toolset(lay.lo3, tools)
+    up = set(getattr(lay, "upper_ids", ()))
+    others = np.array([t for t in [*F2.Layout.reserved(lay), *lay.f.reserved()] if t not in up], np.int64)
     assert ts.V == V
     rng = np.random.default_rng(seed)
     res = dict(sessions=0, positions=0, model_tokens=0, requests=0, calls=0, calls_start=0, follows=0,
@@ -456,23 +482,26 @@ def adversary(net_dir, mask_dir=None, sessions=10, seed=0, steps=1500, log=print
                 net.page(decs[0], spec.r)
             masks = ts.masks_of(cols) if len(tools) > 1 else None
             base = rng.integers(-1000, 1000, V).astype(np.int64)
+            base[others] -= 1 << 22               # v1 / v2 reserved tokens (reserved in a merged model; not in this toolset)
             mk = spec.mark[1] if spec.mark else None
             if nxt is None:
                 res["model_tokens"] += 1
                 if mk == lay.f.FETCH:
                     m = len(toks) - 1 - spec.mark[0]
-                    base[lay.f.chars[plan[m]] if m < len(plan) else lay.f.END] += 60000
+                    base[lay.utok[plan[m]] if m < len(plan) else lay.f.END] += 60000
                     for ch in "?=&%":
                         base[lay.f.chars[ch]] += 30000
                 elif toks[-1] == lay.FOLLOW:
                     base[lay.LN[int(rng.integers(F3.K))]] += 60000
                 else:
                     r = rng.random()
-                    base[lay.f.FETCH if r < 0.4 else (lay.FOLLOW if r < 0.8 else lay.NEXT)] += 60000
+                    a, b = (0.15, 0.55) if lay.compact else (0.4, 0.8)   # compaction: pages read to their end
+                    base[lay.f.FETCH if r < a else (lay.FOLLOW if r < b else lay.NEXT)] += 60000
             lg = ts.logits(base, outs, masks)
             t2 = int(np.argmax(lg))
             if nxt is not None and t2 != nxt:
                 res["forced_lost"] += 1
+                res.setdefault("lost", []).append((len(toks) - 1, lay.name(nxt), lay.name(t2), lay.show(toks[-60:])))
                 t2 = nxt
             t = t2
         res["sessions"] += 1

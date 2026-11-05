@@ -15,9 +15,14 @@ headers, redirects, framing, text). It parses nothing of HTTP. What it still doe
   multicast or reserved addresses), the connection going to the address that was checked. Only tests turn the address
   check off (allow_private=True) and map a target to a local server (resolve={"wx.test:443": ("127.0.0.1", PORT)},
   plain TCP: the tests' stand-in for the web);
-- caps: max_bytes received (then CUT), timeout seconds per connect / send / receive and for the whole exchange;
+- caps: max_head bytes of head (until CRLF CRLF; 8192 by default) and max_bytes of body after it (8192), each its own
+  limit, both within the tape's 16,381 bytes (then CUT; a cut in the head makes the net fail), timeout seconds per
+  connect / send / receive and for the whole exchange;
 - the log (one JSON line per exchange: target, the SHA-256 of the request and of the response bytes, sizes, the
-  terminator, cached, error) and the cache: complete (EOF) responses kept in a TFS1 image (tfs/fetch_rt.py PageCache,
+  terminator, cached, error, and a status: ok (ended by the server), cut (a cap), refused (a check said no: the
+  allowlist, a non-public address, not a target), timeout (the time cap before any byte), error (the network
+  failed: DNS, a refused or reset connection, TLS)) and the cache:
+  complete (EOF) responses kept in a TFS1 image (tfs/fetch_rt.py PageCache,
   keyed by scheme, target and the request's SHA-256), so a page persists, is deleted exactly and is shared as in v1.
 
     pipe = Pipe(allow, cache="pages.tfs", log="fetch2.jsonl")
@@ -44,7 +49,22 @@ from . import fetch_rt as FR
 
 
 class Refused(Exception):
-    pass
+    """The exchange did not happen: status "refused" (the pipe's checks), "timeout" or "error" (the network)."""
+
+    def __init__(self, msg, status="refused"):
+        super().__init__(msg)
+        self.status = status
+
+
+def status_of(e):
+    """refused / timeout / error for an exception before the first byte."""
+    if isinstance(e, Refused):
+        return e.status
+    if isinstance(e, TimeoutError):
+        return "timeout"
+    if isinstance(e, FR.Refused):            # the public-address check refuses; a failed lookup is the network's
+        return "error" if str(e).startswith(("cannot resolve", "no address")) else "refused"
+    return "error"
 
 
 def sha(b):
@@ -58,6 +78,24 @@ def origins_of(scheme, target):
     if port == ("443" if scheme == "https" else "80"):
         out.append(f"{scheme}://{host}")
     return out
+
+
+MAX_HEAD = 8192
+
+
+def cut_at(buf, max_head=MAX_HEAD, max_bytes=8192):
+    """Where the pipe cuts a response whose first len(buf) bytes it has (None: not yet). The head (through its CRLF
+    CRLF) has its own cap, max_head, apart from the body's, max_bytes: a site with a large head (GitHub's 5.7 KB of
+    cookies and CSP) still delivers max_bytes of body. Both within the tape (F2.PMAX)."""
+    k = buf[:max_head].find(b"\r\n\r\n")
+    lim = max_head if k < 0 else min(k + 4 + max_bytes, F2.PMAX)
+    return lim if len(buf) >= lim else None
+
+
+def caps(raw, max_head=MAX_HEAD, max_bytes=8192):
+    """A whole response (bytes, ended by the server) as the pipe would page it: (bytes, EOF) or (cut bytes, CUT)."""
+    lim = cut_at(bytes(raw), max_head, max_bytes)
+    return (bytes(raw), F2.EOF) if lim is None else (bytes(raw[:lim]), F2.CUT)
 
 
 def parse_block(lay, toks):
@@ -79,9 +117,10 @@ class Pipe:
     """send(scheme, target, request) -> (response bytes, terminator, record). Never raises."""
 
     def __init__(self, allow, cache=None, log=None, max_bytes=8192, timeout=10.0, allow_private=False, resolve=None,
-                 v0=256):
+                 v0=256, max_head=MAX_HEAD):
         self.allow = F.parse_allow(allow)
-        self.max_bytes = min(int(max_bytes), F2.PMAX)
+        self.max_bytes = min(int(max_bytes), F2.PMAX)        # the body's cap (bytes after the head)
+        self.max_head = min(int(max_head), F2.PMAX)          # the head's cap (through CRLF CRLF)
         self.timeout = float(timeout)
         self.allow_private = bool(allow_private)
         self.resolve = dict(resolve or {})
@@ -104,10 +143,10 @@ class Pipe:
             head = b""
             while b"\r\n\r\n" not in head:
                 if time.time() > deadline or len(head) > 65536:
-                    raise Refused("proxy: no answer")
+                    raise Refused("proxy: no answer", "timeout")
                 x = s.recv(4096)
                 if not x:
-                    raise Refused("proxy closed")
+                    raise Refused("proxy closed", "error")
                 head += x
             line = head.split(b"\r\n", 1)[0]
             if b" 200" not in line:
@@ -131,7 +170,7 @@ class Pipe:
         try:
             s, addr = self._connect(scheme, host, int(port), deadline)
         except (OSError, ssl.SSLError, FR.Refused) as e:
-            raise Refused(str(e)[:300]) from e
+            raise Refused(str(e)[:300] or type(e).__name__, status_of(e)) from e
         out, term = bytearray(), F2.EOF
         with s:
             try:
@@ -145,14 +184,17 @@ class Pipe:
                     if not x:
                         break
                     out += x
-                    if len(out) >= self.max_bytes:
-                        out, term = out[:self.max_bytes], F2.CUT
+                    lim = cut_at(out, self.max_head, self.max_bytes)
+                    if lim is not None:
+                        out, term = out[:lim], F2.CUT
                         break
-            except TimeoutError:
+            except TimeoutError as e:
+                if not out:                      # no byte before the time cap: no response at all
+                    raise Refused("timeout: no response", "timeout") from e
                 term = F2.CUT
             except (OSError, ssl.SSLError) as e:
                 if not out:
-                    raise Refused(str(e)[:300]) from e
+                    raise Refused(str(e)[:300] or type(e).__name__, "error") from e
                 term = F2.CUT
         return bytes(out), term, addr
 
@@ -164,15 +206,16 @@ class Pipe:
             if self.cache is not None:
                 hit = self.cache.get(key)
                 if hit is not None:
-                    rec.update(cached=True, term="eof", bytes=len(hit), sha256=sha(hit))
+                    rec.update(cached=True, term="eof", bytes=len(hit), sha256=sha(hit), status="ok")
                     return self._done(list(hit), F2.EOF, rec)
             body, term, addr = self.exchange(scheme, target, req)
-            rec.update(address=addr, bytes=len(body), sha256=sha(body), term={F2.EOF: "eof", F2.CUT: "cut"}[term])
+            rec.update(address=addr, bytes=len(body), sha256=sha(body), term={F2.EOF: "eof", F2.CUT: "cut"}[term],
+                       status="ok" if term == F2.EOF else "cut")
             if self.cache is not None and term == F2.EOF:
                 self.cache.put(key, list(body), target)
             return self._done(list(body), term, rec)
         except Refused as e:
-            rec.update(error=str(e), term="cfail", bytes=0, sha256=sha(b""))
+            rec.update(error=str(e), term="cfail", bytes=0, sha256=sha(b""), status=e.status)
             return self._done([], F2.CFAIL, rec)
 
     def _done(self, body, term, rec):
@@ -204,20 +247,27 @@ class Pager:
             body, term, rec = [], F2.CFAIL, {"error": "no request block"}
         else:
             body, term, rec = self.pipe.send(*blk)
+            why = F2.refusal(body)
+            if why is not None:                       # the net forces <|fetch_fail|> at the head's end
+                rec = {**rec, "refused": why}
         net.page(d, body[:F2.PMAX] + [term])
         e = max(i for i, t in enumerate(d.tokens) if t == lay.f.END)
         c = max(i for i, t in enumerate(d.tokens[:e]) if t == lay.f.FETCH)
-        fdec.fetched.append({"pos": d.pos, "url": lay.f.text(d.tokens[c + 1:e]), **rec})
+        fdec.fetched.append({"pos": d.pos, "url": lay.url_text(d.tokens[c + 1:e]), **rec})
         return rec
 
 
-def enable(model, allow, pipe=None, net_dir=None):
+def enable(model, allow, pipe=None, net_dir=None, agent=None):
     """Give a merged model's fetch2 tool the allowlist `allow` (its net built again) and return the Pager for `pipe`
-    (None: no runtime; with an empty allowlist every call is denied and nothing is sent)."""
+    (None: no runtime; with an empty allowlist every call is denied and nothing is sent). agent: the request's
+    User-Agent (None: the tool's, tfs/fetch2.py AGENT unless the merge set one), baked into the net."""
     t = model.tools.get("fetch2")
     if t is None:
         raise ValueError("the model has no fetch2 tool (tfs.merge --tools fetch2)")
     allow = F.parse_allow(allow)
+    if agent is not None and F2.check_agent(agent) != t.lay.agent:
+        t.lay.agent = agent
+        t.net = None
     if allow != t.allow or t.net is None:
         d = Path(net_dir or tempfile.mkdtemp(prefix="tfs_fetch2_net_"))
         t.allow = allow
@@ -226,12 +276,12 @@ def enable(model, allow, pipe=None, net_dir=None):
     return Pager(model.tools, pipe) if pipe is not None else None
 
 
-def for_chat(model, tok, allow=None, cache=None, log=None, **caps):
+def for_chat(model, tok, allow=None, cache=None, log=None, agent=None, **caps):
     """The chat backend's runtime for a model with fetch2 (tfs/fetch_rt.py for_chat hands over): (Pager or None, the
     allowed origins). Off unless origins are given: the net then denies every call. Never the tests' exceptions."""
     allow = F.parse_allow(allow)
     if not allow:
-        enable(model, [])
+        enable(model, [], agent=agent)
         return None, []
     pipe = Pipe(allow, cache=cache, log=log, v0=model.tools.v0, **caps)
-    return enable(model, allow, pipe), allow
+    return enable(model, allow, pipe, agent=agent), allow

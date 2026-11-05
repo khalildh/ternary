@@ -105,8 +105,13 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
             if e["lo"] + e["S"] != cur:
                 raise ValueError(f"{src}: a filesystem block of {e['S']} tokens that is not the last block")
             e["S"] = ref.S
+    for e in have:                       # the speller's letter table is beside its net, not in tools.json: kept
+        sj = Path(src) / e["dir"] / "spell.json"
+        if e["kind"] == "spell" and "texts" not in e and sj.exists():
+            import json
+            e["texts"] = json.loads(sj.read_text())["texts"]
     configs = dict(configs or {})
-    ask_have = [e for e in have if e["kind"] in ("ask", "ask_copy", "ask_mask")]
+    ask_have =[e for e in have if e["kind"] in ("ask", "ask_copy", "ask_mask")]
     if "ask" in tools and ask_have and not any(e.get("quote") for e in ask_have) and configs.get("ask", {}).get(
             "quote", True):
         # a self-call block merged before quoting (docs/tfs_ask.md "Quoting") grows by <|ask_q|> in place
@@ -130,6 +135,23 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
             e["layout"] = MS.LAYOUT
     elif "msg" in tools and not msg_have:        # a new messaging block has the current layout
         configs["msg"] = {"layout": MS.LAYOUT, **configs.get("msg", {})}
+    f3_have = [e for e in have if e["kind"] in ("fetch3", "fetch3_mask")]
+    if configs.get("fetch3", {}).get("compact") and f3_have and not any(e.get("compact") for e in f3_have):
+        # fetch v3 merged before page compaction (docs/tfs_fetch_compact.md) grows by its four tokens in place
+        blk = next(e for e in f3_have if e["kind"] == "fetch3")
+        if blk["lo"] + blk["S"] != cur:
+            raise ValueError(f"{src}: a fetch v3 block without compaction that is not the last block")
+        from . import fetch3 as F3
+        blk["S"] = F3.SC
+        for e in f3_have:
+            e["compact"] = True
+    echo_have = [e for e in have if e["kind"] == "echo"]
+    if "echo" in tools and configs.get("echo", {}).get("port") and echo_have and not echo_have[0].get("port"):
+        # the echo's port-mode token <|result_held|> (docs/ttl_port.md): an echo block merged without it grows in place
+        blk = echo_have[0]
+        if blk["lo"] + blk["S"] != cur:
+            raise ValueError(f"{src}: an echo block without <|result_held|> that is not the last block")
+        blk["S"], blk["port"] = 4, True
     if "json" in tools and "specials" not in configs.get("json", {}):
         configs["json"] = {**configs.get("json", {}), "specials": base_specials(src, v0)}
     if "msg" in tools and "specials" not in configs.get("msg", {}):   # quoted in a page (docs/tfs_msg.md)
@@ -141,6 +163,8 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
         configs["fetch2"] = fetch2_config(src, v0, list(tools), configs, have)
     if "fetch3" in tools:                # fetch v3 extends fetch and fetch2 (docs/tfs_fetch3.md)
         configs["fetch3"] = fetch3_config(src, v0, list(tools), configs, have)
+    if "dns" in tools:                   # DNS in the net extends fetch (docs/tfs_dns.md)
+        configs["dns"] = dns_config(v0, list(tools), configs, have)
     ts = TL.Toolset.plan(v0, list(tools), configs, have)
     if ts.V == cur:
         raise ValueError(f"{src}: already merged with the tools {[e['kind'] for e in have]} (current layouts)")
@@ -197,7 +221,18 @@ def fetch2_config(src, v0, tools, configs, have):
     tj = G.run_file(src, "tokenizer.json")
     if "words" not in c and tj is not None:
         c["words"] = F2.words_of(tj, v0)
+    c.setdefault("url_upper", True)      # a new block: the model may write upper case and '#' in calls
     return c
+
+
+def agent_of(configs, have):
+    """The fetch nets' User-Agent: --fetch-agent, else fetch2's in tools.json, else the default (None)."""
+    for k in ("fetch3", "fetch2"):
+        a = configs.get(k, {}).get("agent")
+        if a:
+            return a
+    e2 = next((e for e in have if e["kind"] in ("fetch2", "fetch3") and e.get("agent")), None)
+    return e2["agent"] if e2 is not None else None
 
 
 def fetch3_config(src, v0, tools, configs, have):
@@ -229,6 +264,31 @@ def fetch3_config(src, v0, tools, configs, have):
                 c["words"] = F2.words_of(tj, v0)
     if "allow" not in c and e2 is not None:
         c["allow"] = e2.get("allow", [])
+    if "agent" not in c and agent_of(configs, have):
+        c["agent"] = agent_of(configs, have)
+    return c
+
+
+def dns_config(v0, tools, configs, have):
+    """dns's config: fetch_lo (the fetch block: merged before, or in this merge) and the allowlist (fetch v3's or v2's
+    unless given)."""
+    c = {k: v for k, v in configs.get("dns", {}).items() if v is not None}
+    los, lo = {e["kind"]: e["lo"] for e in have}, v0 + sum(e["S"] for e in have)
+    for k in tools:
+        if k in los:
+            continue
+        los[k] = lo
+        lo += TL._size(k, configs.get(k, {}))
+    if "fetch_lo" not in c:
+        if "fetch" not in los:
+            raise ValueError("dns extends the fetch tool: --tools fetch,...,dns (or a step merged with fetch)")
+        c["fetch_lo"] = los["fetch"]
+    if "fetch2_lo" not in c and "fetch2" in los:     # v2's URL characters and verdict (docs/tfs_fetch2.md "URLs")
+        c["fetch2_lo"] = los["fetch2"]
+    if "allow" not in c:
+        e = next((e for e in have if e["kind"] in ("fetch3", "fetch2", "fetch")), None)
+        c["allow"] = e.get("allow", []) if e is not None else next(
+            (configs[k]["allow"] for k in ("fetch3", "fetch2", "fetch") if configs.get(k, {}).get("allow")), [])
     return c
 
 
@@ -248,7 +308,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--tools", default="fs", help="comma-separated tool kinds (fs, calc, json, spell, big, sort, vm, "
-                    "fetch, fetch2, fetch3, ask, msg)")
+                    "fetch, fetch2, fetch3, dns, ask, msg, echo, sha, find)")
     ap.add_argument("--calc-digits", default=None, help="ten token ids for the calculator's digits (default: its own)")
     ap.add_argument("--calc-minus", type=int, default=None)
     ap.add_argument("--fetch-allow", default=None, help="the fetch tool's allowed origins, comma-separated "
@@ -256,6 +316,11 @@ def main():
     ap.add_argument("--fetch-starts", default=None, help="fetch v3's start points, comma-separated URLs on the "
                     "allowlist (docs/tfs_fetch3.md): with them its mask part is on (calls may spell only these)")
     ap.add_argument("--fetch-page", type=int, default=None, help="fetch v3: positions per page segment (1024)")
+    ap.add_argument("--fetch-compact", action="store_true", help="fetch v3: page compaction (a compact page block "
+                    "after every body, follows read from it; a v3 block merged before grows in place; "
+                    "docs/tfs_fetch_compact.md)")
+    ap.add_argument("--fetch-agent", default=None, help="fetch v2 / v3: the request's User-Agent, baked into the nets "
+                    "(default tfs/fetch2.py AGENT, a placeholder: docs/tfs_fetch2.md \"User-Agent\")")
     ap.add_argument("--json-depth", type=int, default=None, help="the JSON mask's nesting limit (default 4)")
     ap.add_argument("--ask-depth", type=int, default=None, help="the self-call tool's depth limit, compiled into its "
                     "net (docs/tfs_ask.md; default 2)")
@@ -265,6 +330,8 @@ def main():
                     "net (default 2); the allowlist is set per agent at run time (tfs/msg_rt.py), none by default")
     ap.add_argument("--ask-no-quote", action="store_true", help="the self-call tool without <|ask_q|> (a copied "
                     "answer's other-tool tokens copied as they are: the layout before quoting)")
+    ap.add_argument("--echo-port", action="store_true", help="the echo with <|result_held|>: TTL replies held at an "
+                    "in-forward port and stated by the echo (docs/ttl_port.md); grows a merged echo block in place")
     ap.add_argument("--check", type=int, default=0, help="K random windows compared bit for bit")
     a = ap.parse_args()
     cc = {}
@@ -274,12 +341,15 @@ def main():
         cc["minus"] = a.calc_minus
     jc = {} if a.json_depth is None else {"depth": a.json_depth}
     merge(a.src, a.out, a.seed, a.force, tools=a.tools.split(","),
-          configs={"calc": cc, "json": jc, "fetch": {"allow": a.fetch_allow}, "fetch2": {"allow": a.fetch_allow},
-                   "fetch3": {"allow": a.fetch_allow, "page": a.fetch_page,
-                              "starts": a.fetch_starts.split(",") if a.fetch_starts else None},
+          configs={"calc": cc, "json": jc, "fetch": {"allow": a.fetch_allow},
+                   "fetch2": {"allow": a.fetch_allow, "agent": a.fetch_agent},
+                   "fetch3": {"allow": a.fetch_allow, "page": a.fetch_page, "agent": a.fetch_agent,
+                              "starts": a.fetch_starts.split(",") if a.fetch_starts else None,
+                              "compact": True if a.fetch_compact else None},
                    "ask": {**({} if a.ask_depth is None else {"depth": a.ask_depth}),
                            **({"quote": False} if a.ask_no_quote else {})},
-                   "msg": {k: v for k, v in (("agents", a.msg_agents), ("depth", a.msg_depth)) if v is not None}})
+                   "msg": {k: v for k, v in (("agents", a.msg_agents), ("depth", a.msg_depth)) if v is not None},
+                   "echo": {"port": True} if a.echo_port else {}})
     if a.check:
         mx = check(a.src, a.out, a.check)
         print(f"check: {a.check} windows, logits of the old tokens equal (max |logit| {mx}, B = {N.B})")

@@ -45,13 +45,17 @@ from . import ask as AK
 from . import bignum as BG
 from . import calc as C
 from . import circuit as CI
+from . import echo as EC
 from . import fetch as F
 from . import fetch2 as F2
 from . import fetch3 as F3
+from . import dns as DN
+from . import find as FD
 from . import jsonmask as JM
 from . import msg as MS
 from . import net as N
 from . import ref
+from . import sha_tool as SH
 from . import vm as VM
 from . import spell as SP
 
@@ -299,6 +303,9 @@ KINDS["fetch2"] = F2.Fetch2Tool    # fetch v2 (docs/tfs_fetch2.md): the protocol
 # its mask part (navigation masking: start points and the current page's links only; off without start points)
 KINDS["fetch3"] = F3.Fetch3Tool
 KINDS["fetch3_mask"] = F3.Fetch3MaskTool
+# DNS in the net (docs/tfs_dns.md): the query, the answer's parse, the address choice and its public check in the
+# weights, before fetch v3 / v2 at an allowed call (an option: off unless merged with --tools dns and given a resolver)
+KINDS["dns"] = DN.DnsTool
 # the self-call tool (docs/tfs_ask.md): three parts on one block, the call last in priority, the copy first, the mask
 # (ask_copy and ask_mask have no tokens of their own; Toolset.plan adds them with ask: its `companions`)
 KINDS["ask"] = AK.AskTool
@@ -308,6 +315,72 @@ KINDS["ask_mask"] = AK.AskMaskTool          # (its mask: only the depth's own ca
 KINDS["msg"] = MS.MsgTool
 KINDS["msg_copy"] = MS.MsgCopyTool
 KINDS["msg_mask"] = MS.MsgMaskTool
+# the echo (docs/tfs_echo.md): <|result|> forces an exact copy of the latest tool result's answer span (`Span`, below);
+# first in priority, its net built from the other tools' spans
+KINDS["echo"] = EC.EchoTool
+# SHA-256 round-serial through the context (docs/wire_sha256.md "Calling it from a model"): after the filesystem in
+# priority; its net's guard silences it after a quoted call
+KINDS["sha"] = SH.ShaTool
+# find (docs/tfs_find.md): a keyword search over the latest compact page of fetch v3, its hits forced (links and
+# passages); its mask part narrows a follow after a find to the found links (fetch v3's guarantee unchanged)
+KINDS["find"] = FD.FindTool
+KINDS["find_mask"] = FD.FindMaskTool
+
+
+class Span:
+    """A tool's answer span, for the echo (docs/tfs_echo.md): the tokens strictly between an open (one of `opens`) and
+    the close (one of `closes`) after it, when no break (`breaks`) came between; a first token in `lead` is skipped.
+    quotes: the span holds text copied from elsewhere (a stored file, an answer, a page), where a <|result|> is quoted,
+    not run. A tool declares its spans with a method `echo_spans()` -> [Span], or an entry in SPANS; a tool with none
+    can't be echoed (after its output <|result|> forces <|result_none|>). port: the span may instead be held at an
+    in-forward port (its first token <|result_held|>), when the echo's block has that token (docs/ttl_port.md)."""
+
+    def __init__(self, opens, closes, breaks=(), lead=(), quotes=False, port=False):
+        self.opens, self.closes = {int(x) for x in opens}, {int(x) for x in closes}
+        self.breaks = {int(x) for x in breaks} - self.opens - self.closes
+        self.lead = {int(x) for x in lead}
+        self.quotes = bool(quotes)
+        self.port = bool(port)
+
+
+def _marked(lay, opens, closes, extra=()):
+    """A span over a layout's markers: every marker but the open and the close breaks it."""
+    return Span(opens, closes, set(lay.markers) | set(extra))
+
+
+SPANS = {
+    # the filesystem's read: the text between <|fs_data|> and <|fs_done|> (its list also ends with done: a break)
+    "fs": lambda t, kinds: [Span([t.lay.DATA], [t.lay.DONE],
+                                 [x for x in range(t.lo, t.lo + t.S) if x not in (t.lay.DATA, t.lay.DONE)],
+                                 quotes=True)],
+    "calc": lambda t, kinds: [_marked(t.lay, [t.lay.EQ], [t.lay.DONE])],                   # [minus] digits
+    "sort": lambda t, kinds: [_marked(t.lay, [t.lay.GO], [t.lay.DONE], [t.lay.ARG])],       # the answer list
+    "spell": lambda t, kinds: [_marked(t.lay, [t.lay.EQ], [t.lay.DONE])],                  # the letters / number
+    # bignum: only the answer after <|big_ans|>, never the scratch rows
+    "big": lambda t, kinds: [_marked(t.lay, [t.lay.ANS], [t.lay.DONE], [t.lay.ROW, *t.lay.carries])],
+    # the interpreter: the digits after <|vm_halt|>
+    "vm": lambda t, kinds: [Span([t.lay.HALT], [t.lay.DONE], [t.lay.ERR, t.lay.RUN, t.lay.GO, *t.lay.at, *t.lay.wr])],
+    # messaging: the page between <|msg_ans|> and <|msg_done|>, its <|msg_ack|> header skipped; in port mode
+    # (docs/ttl_port.md) the page is the arrival <|result_held|> and the reply is held at the port
+    "msg": lambda t, kinds: [Span([t.lay.ANS], [t.lay.DONE], [t.lay.OPEN, t.lay.END, t.lay.ERR, t.lay.DENY,
+                                                               t.lay.DEEP], lead=[t.lay.ACK], quotes=True, port=True)],
+    # the self-call: the copied answer, one span per depth tag (an answer's own calls are tagged deeper)
+    "ask": lambda t, kinds: [Span([t.lay.ANS[k]], [t.lay.DONE[k]], quotes=True) for k in sorted(t.lay.ANS)],
+    # SHA-256: the 32 digest bytes after <|sha_ans|>, never the rows
+    "sha": lambda t, kinds: [_marked(t.lay, [t.lay.ANS], [t.lay.DONE])],
+    # fetch v1: the page text; not declared beside fetch v2, v3 or dns (they extend its block: no span)
+    "fetch": lambda t, kinds: None if kinds & {"fetch2", "fetch3", "dns"} else [
+        Span([t.lay.DATA], [t.lay.DONE], [t.lay.FETCH, t.lay.END, t.lay.ERR, t.lay.DENY], quotes=True)],
+}
+
+
+def spans_of(t, kinds=()):
+    """A tool's declared answer spans ([Span]), or None (it can't be echoed). kinds: the toolset's kinds."""
+    f = getattr(t, "echo_spans", None)
+    if f is not None:
+        return f()
+    f = SPANS.get(t.kind)
+    return f(t, set(kinds)) if f is not None else None
 
 
 def mode(t):
@@ -346,6 +419,9 @@ class Toolset:
         self.M = np.zeros(self.V, I64)
         for t in self.tools:
             self.M[list(t.reserved())] = -1
+        for t in self.tools:             # a tool built from the others (the echo: their spans; find: fetch v3's layout)
+            if hasattr(t, "bind"):
+                t.bind(self)
         # masking tools: their classes and the lift of their reserved tokens out of M (docs/tfs_json.md)
         self.Mk, self.U = {}, {}
         for t in self.tools:

@@ -1,0 +1,331 @@
+# The echo tool compiled into exact ternary-weight layers beside the integer hybrid (docs/tfs_echo.md): the model
+# writes one token, <|result|>, and the net forces an exact copy of the latest tool result's answer span, then
+# <|result_end|>, so that the model never retypes a tool's output. The copy is taken from the context as it is (quoted
+# placeholders stay quoted): it is a hard-attention read of the earlier positions, as the filesystem's copy head.
+#
+#   <|result|>  ->  span[0] .. span[L-1] <|result_end|>     the latest tool result has a declared span, and no
+#                                                          <|result|> inside it
+#               ->  <|result_none|>                        anything else (the latest result has no span: an error,
+#                                                          an ack, a tool without a declared span; or nothing yet)
+#
+# Spans are declared per tool (tfs/tools.py `Span`): groups g = 0 .. G - 1 of open tokens O_g, close tokens C_g, break
+# tokens X_g (a break after the latest open spoils it: the close then ends something else, e.g. the filesystem's list),
+# lead tokens LD_g (skipped when first in a span: a page's <|msg_ack|>) and whether g quotes (copies text from
+# elsewhere: the filesystem's read, the self-call's and messaging's answers, fetch's page). Group 0 is the echo's own:
+# O = <|result|>, C = <|result_end|>, X = <|result_none|>, so an echo's result is its copy. EMARK marks the result
+# markers: every tool's reserved tokens but the opens, and the closes.
+#
+# A <|result|> is live where no quoting group is open (the latest of O_g, C_g, X_g is not an open): a <|result|> that
+# the filesystem copies out of a stored text (or an answer copied by the self-call tool) is quoted, and the echo stays
+# silent on it, although it is first in priority. A span holding a <|result|> is not echoed (<|result_none|>), so an
+# echo's copy never holds a <|result|>, and the echo in progress is always the latest <|result|>'s.
+#
+# The circuit:
+#   1. per group, the latest open, close and break (positions; BOS 0 if none);
+#   2. at every position: at a close of g, o = the latest open of g, ok = [o > the latest break of g], clean = [no
+#      <|result|> after o]; an abs head on o + 1 reads the lead flags (s = o + 1 + lead, L = pos - s); inside = OR over
+#      the quoting groups of [open after close and break]; live = [the token is <|result|>] AND NOT inside;
+#   3. the latest result marker (EMARK) carries good = ok AND clean, s, L;
+#   4. the latest <|result|> r carries live, good, s, L and r; at p, i = p - r: copy (i < L), end (i = L), none (i = 0,
+#      not good), each an AND with live; the copy reads the code bits at s + i through an abs head.
+#
+#   5. (port groups, docs/ttl_port.md) a span whose first token is the held marker <|result_held|> (PT_g) is held at
+#      an in-forward port, not in the context: s = VBP (a virtual region above every real position) and L = LBIG, the
+#      copy reads VBP + i through the same abs head, and the port serves the held reply's tokens there (quoted before
+#      any head reads them), then a terminator (TERM) at its end: <|result_end|> is forced there. After it (the
+#      latest <|result_end|> is after r: `ended`) the echo is silent, and the port's trigger wire is 0.
+#
+#     uv run python -m tern examples/wire/echo_net.tern LO V G QUOTES [OUT_DIR] [PORTS]
+#
+# LO: the echo block's first id (<|result|>, <|result_end|>, <|result_none|>[, <|result_held|>]), V: the merged
+# vocabulary, G: the groups (1..64), QUOTES: G characters 0 / 1 (group g quotes), PORTS: G characters 0 / 1 (group g
+# may be held at a port; absent or all 0: the net without the port part, as before).
+import wire
+import toolnet
+from wire import w_lin, w_reglu
+from toolnet import tok_feat, pos_feat, latest, abs_head, kr, eqb, geb, leb, andb, gate_by
+
+fn n_tokens(port: logic) -> int {
+    if port { return 4 }
+    return 3
+}
+
+let VBP = 16384                 # the port's region: VBP + i (above every real position, below 32768: digits())
+let LBIG = 16383                # a held span's L: past every held reply (at most 16382 tokens, then the terminator)
+
+fn any_port(ports: str) -> logic {
+    for ch in ports {
+        if ch == 49 { return true }
+    }
+    return false
+}
+
+fn flags(G: int, port: logic) -> list[str] {
+    let out = ["RES", "EMARK"]
+    for k in 0..G {
+        for f in ["O", "C", "X", "LD"] { push(out, format("{}{}", f, k)) }
+        if port { push(out, format("PT{}", k)) }
+    }
+    if port { push(out, "TERM") }
+    return out
+}
+
+# base-32 digits of 0 <= x < 32768 and the sum of their squares (terms); ask_net.tern's
+fn digits(c: wire.Circuit, x: int) -> (int, int, int, list[(int, int)]) {
+    let au: list[(int, int)] = []
+    let rs: list[(int, int)] = [(x, 1)]
+    for m in 1..32 {
+        push(au, (kr(c, 1, [(x, 1)], 1 - 1024 * m), 1))
+        push(au, (kr(c, 1, [(x, 1)], -1024 * m), -1))
+        push(rs, (kr(c, 1024, [(x, 1)], 1 - 1024 * m), -1))
+        push(rs, (kr(c, 1024, [(x, 1)], -1024 * m), 1))
+    }
+    let a = w_lin(c, au, 0)
+    let r = w_lin(c, rs, 0)
+    let bu: list[(int, int)] = []
+    let cs: list[(int, int)] = [(r, 1)]
+    for m in 1..32 {
+        push(bu, (kr(c, 1, [(r, 1)], 1 - 32 * m), 1))
+        push(bu, (kr(c, 1, [(r, 1)], -32 * m), -1))
+        push(cs, (kr(c, 32, [(r, 1)], 1 - 32 * m), -1))
+        push(cs, (kr(c, 32, [(r, 1)], -32 * m), 1))
+    }
+    let b = w_lin(c, bu, 0)
+    let cc = w_lin(c, cs, 0)
+    let sq: list[(int, int)] = []
+    for d in [a, b, cc] { push(sq, (w_reglu(c, [(d, 1)], 0, [(d, 1)], 0), 1)) }   # d relu(d) = d^2 (d >= 0)
+    return (a, b, cc, sq)
+}
+
+fn build(lo: int, V: int, G: int, quotes: str, ports: str) -> toolnet.Built {
+    assert(1 <= G & G <= 64, "echo_net: G is 1..64")
+    assert(len(quotes) == G, "echo_net: QUOTES has one character per group")
+    assert(len(ports) == G, "echo_net: PORTS has one character per group")
+    let port = any_port(ports)
+    let nb = toolnet.bitlen_of(V - 1)
+    let gr = toolnet.new_graph(nb, flags(G, port), [])
+    let c = gr.c
+    let pos = pos_feat(gr, "pos")
+
+    # 1. per group: the latest open, close, break
+    let lop: list[int] = []
+    let lcl: list[int] = []
+    let lbr: list[int] = []
+    for k in 0..G {
+        push(lop, latest(gr, format("open{}", k), tok_feat(gr, format("O{}", k)), [pos])[0])
+        push(lcl, latest(gr, format("close{}", k), tok_feat(gr, format("C{}", k)), [pos])[0])
+        push(lbr, latest(gr, format("break{}", k), tok_feat(gr, format("X{}", k)), [pos])[0])
+    }
+
+    # 2. at a close: the span's open, whether it is unbroken and clean; inside a quoting group; live
+    let o_t: list[(int, int)] = []
+    let ok_t: list[(int, int)] = []
+    let in_t: list[(int, int)] = []
+    let isc: list[int] = []
+    for k in 0..G {
+        let cl = tok_feat(gr, format("C{}", k))
+        push(isc, cl)
+        let unbroken = geb(c, w_lin(c, [(lop[k], 1), (lbr[k], -1)], 0), 1)          # [open > break]
+        push(o_t, (gate_by(c, lop[k], cl), 1))
+        push(ok_t, (andb(c, [cl, unbroken], []), 1))
+        if quotes[k] == 49 {                                                       # "1"
+            let after = geb(c, w_lin(c, [(lop[k], 1), (lcl[k], -1)], 0), 1)       # [open > close]
+            push(in_t, (andb(c, [after, unbroken], []), 1))
+        }
+    }
+    let o = w_lin(c, o_t, 0)
+    let okc = w_lin(c, ok_t, 0)
+    let clean = geb(c, w_lin(c, [(o, 1), (lop[0], -1)], 0), 0)                    # the latest <|result|> <= o
+    let (la, lb, lc, lsq) = digits(c, w_lin(c, [(o, 1)], 1))
+    let ldv: list[int] = []
+    for k in 0..G { push(ldv, tok_feat(gr, format("LD{}", k))) }
+    let pgs: list[int] = []                                                        # the port groups
+    if port {
+        for k in 0..G {
+            if ports[k] == 49 {
+                push(pgs, k)
+                push(ldv, tok_feat(gr, format("PT{}", k)))
+            }
+        }
+    }
+    let ld = abs_head(gr, "lead", la, lb, lc, lsq, ldv)
+    let lead_t: list[(int, int)] = []
+    for k in 0..G { push(lead_t, (andb(c, [isc[k], ld[k]], []), 1)) }
+    let lead = w_lin(c, lead_t, 0)
+    let s = w_lin(c, [(o, 1), (lead, 1)], 1)
+    let L = w_lin(c, [(pos, 1), (s, -1)], 0)
+    let pt = 0
+    if port {
+        # 5. held at the port: at a close of a port group whose first span token is <|result_held|>
+        let pt_t: list[(int, int)] = []
+        for n in 0..len(pgs) { push(pt_t, (andb(c, [isc[pgs[n]], ld[G + n]], []), 1)) }
+        pt = w_lin(c, pt_t, 0)
+        let s0 = s
+        let L0 = L
+        s = w_lin(c, [(s0, 1), (gate_by(c, w_lin(c, [(s0, -1)], VBP), pt), 1)], 0)       # VBP when held
+        L = w_lin(c, [(L0, 1), (gate_by(c, w_lin(c, [(L0, -1)], LBIG), pt), 1)], 0)      # LBIG when held
+    }
+    let good = andb(c, [okc, clean], [])
+    let inside = geb(c, w_lin(c, in_t, 0), 1)
+    let live = andb(c, [tok_feat(gr, "RES")], [inside])
+
+    # 3. the latest result marker; 4. the latest <|result|>
+    let ev = [good, s, L]
+    if port { push(ev, pt) }
+    let e = latest(gr, "result_mark", tok_feat(gr, "EMARK"), ev)
+    let rv = [live, e[0], e[1], e[2], pos]
+    if port { push(rv, e[3]) }
+    let rr = latest(gr, "result", tok_feat(gr, "RES"), rv)
+    let live_r = rr[0]
+    let good_r = rr[1]
+    let i = w_lin(c, [(pos, 1), (rr[4], -1)], 0)
+    let d = w_lin(c, [(i, 1), (rr[3], -1)], 0)                                     # i - L
+    let lt = leb(c, d, -1)
+    let at_end = eqb(c, d, 0)
+    let i0 = eqb(c, i, 0)
+    let pt_r = 0
+    let ended = 0
+    let c_copy = 0
+    let c_end = 0
+    let c_none = 0
+    if port {
+        pt_r = rr[5]
+        ended = geb(c, w_lin(c, [(lcl[0], 1), (rr[4], -1)], 0), 1)               # a <|result_end|> after r
+        toolnet.name(gr, "port_trig", andb(c, [live_r, good_r, pt_r], [ended]))     # the port's trigger wire
+    } else {                                                                       # (the net without ports, as before)
+        c_copy = andb(c, [live_r, good_r, lt], [])
+        c_end = andb(c, [live_r, good_r, at_end], [])
+        c_none = andb(c, [live_r, i0], [good_r])
+    }
+    let (sa, sb, sc, ssq) = digits(c, w_lin(c, [(rr[2], 1), (i, 1)], 0))
+    let cp: list[int] = []
+    for b in 0..nb { push(cp, tok_feat(gr, format("code{}", b))) }
+    if port { push(cp, tok_feat(gr, "TERM")) }
+    let cpy = abs_head(gr, "echo_src", sa, sb, sc, ssq, cp)
+    if port {
+        let tp = andb(c, [pt_r, cpy[nb]], [])                                      # the port's terminator read
+        let pe = andb(c, [pt_r, ended], [])                                        # a held echo already ended
+        c_copy = andb(c, [live_r, good_r, lt], [tp, pe])
+        c_end = w_lin(c, [(andb(c, [live_r, good_r, at_end], [pt_r]), 1), (andb(c, [live_r, good_r, tp], [pe]), 1)], 0)
+        c_none = andb(c, [live_r, i0], [good_r])
+    }
+
+    let ot: list[list[(int, int)]] = []
+    for b in 0..nb { push(ot, [(gate_by(c, cpy[b], c_copy), 1)]) }
+    toolnet.emit(ot, c_end, lo + 1)
+    toolnet.emit(ot, c_none, lo + 2)
+    let fire = w_lin(c, [(c_copy, 1), (c_end, 1), (c_none, 1)], 0)
+    let out: list[int] = []
+    for b in 0..nb { push(out, w_lin(c, ot[b], 0)) }
+    let notfire = kr(c, nb, [(fire, -1)], 1)                                       # nb * (1 - fire)
+    for x in [("o", o), ("okc", okc), ("clean", clean), ("lead", lead), ("s", s), ("L", L), ("good", good),
+        ("inside", inside), ("live", live), ("live_r", live_r), ("good_r", good_r), ("r_pos", rr[4]), ("i", i),
+        ("c_copy", c_copy), ("c_end", c_end), ("c_none", c_none), ("fire", fire)] { toolnet.name(gr, x.0, x.1) }
+    return toolnet.built(gr, "echo", nb, lo, n_tokens(port), out, fire, notfire)
+}
+
+# ---- why the net is silent outside <|result|> .. <|result_end|> (proved when this file loads) -----------------------
+# Every case bit is andb(pos, neg) = relu(sum pos - sum neg - n + 1) over 0/1 bits with live_r (the latest <|result|>
+# is live) among pos. A head's output is a convex combination of its keys' values, so the 0/1 flags it reads are 0/1
+# even where a read is not exact. Where the latest <|result|> is not live (none yet: BOS's live is 0; or quoted), every
+# case bit is 0 (`and_off`) and the copied code bits are x relu(0) = 0 (`gated`): code and fire are exactly 0 and
+# notfire = nb (`not_fired`). Where it is live at r, at i = p - r past the echo (i > L >= 0 when good, i >= 1
+# otherwise): [i - L <= -1] = 0 and [i - L == 0] = 0 (`past_end`, `eq_bit`), [i == 0] = 0, so again every case is 0.
+# At most one case is 1 (`one_case`: copy and end split on i - L, none needs not good).
+fn relu(x) {
+    if x > 0 { return x }
+    return 0
+}
+fn eq_ref(d, v) {
+    if d == v { return 1 }
+    return 0
+}
+fn le1(x) {
+    if x <= 1 { return 1 }
+    return 0
+}
+theorem and_off(s, z, n) {
+    requires 1 <= n & n <= 100
+    requires 0 <= s & s <= n - 1
+    requires 0 <= z & z <= 100
+    ensures relu(s - z - n + 1) == 0
+}
+theorem eq_bit(d, v) {
+    requires -1000000 <= d & d <= 1000000
+    requires -1000000 <= v & v <= 1000000
+    ensures relu(d - v + 1) - relu(d - v) + relu(v - d + 1) - relu(v - d) - 1 == eq_ref(d, v)
+}
+# leb(d, -1) = relu(-d - 1 + 1) - relu(-d - 1) is 0 for d >= 1 (past the end) and 1 for d <= -1 (in the span)
+theorem past_end(d) {
+    requires 1 <= d & d <= 1000000
+    ensures relu(0 - d) - relu(0 - d - 1) == 0
+}
+theorem in_span(d) {
+    requires -1000000 <= d & d <= -1
+    ensures relu(0 - d) - relu(0 - d - 1) == 1
+}
+theorem gated(x, g) {
+    requires -1000000 <= x & x <= 1000000
+    requires g == 0
+    ensures x * relu(g) == 0
+}
+theorem not_fired(nb) {
+    requires 1 <= nb & nb <= 64
+    ensures nb * relu(0 - 0 + 1) == nb
+}
+# copy = AND(live, good, lt), end = AND(live, good, at), none = AND(live, i0; not good) with lt + at <= 1
+theorem one_case(lv, g, lt, at, z) {
+    requires 0 <= lv & lv <= 1
+    requires 0 <= g & g <= 1
+    requires 0 <= lt & lt <= 1
+    requires 0 <= at & at <= 1 - lt
+    requires 0 <= z & z <= 1
+    ensures le1(relu(lv + g + lt - 2) + relu(lv + g + at - 2) + relu(lv + z - g - 1)) == 1
+}
+# With a port (docs/ttl_port.md): tp = AND(pt, term), pe = AND(pt, ended); copy = AND(live, good, lt; not tp, not pe),
+# end = AND(live, good, at; not pt) + AND(live, good, tp; not pe), none as before: still at most one case.
+fn and2(a, b) { return relu(a + b - 1) }
+theorem one_case_port(lv, g, lt, at, pt, tm, en, z) {
+    requires 0 <= lv & lv <= 1
+    requires 0 <= g & g <= 1
+    requires 0 <= lt & lt <= 1
+    requires 0 <= at & at <= 1 - lt
+    requires 0 <= pt & pt <= 1
+    requires 0 <= tm & tm <= 1
+    requires 0 <= en & en <= 1
+    requires 0 <= z & z <= 1
+    ensures le1(relu(lv + g + lt - and2(pt, tm) - and2(pt, en) - 2) + relu(lv + g + at - pt - 2) +
+        relu(lv + g + and2(pt, tm) - and2(pt, en) - 2) + relu(lv + z - g - 1)) == 1
+}
+# A held echo is silent once it ended (pt = 1, ended = 1): pe = 1, so copy and both ends are 0 (none needs i = 0).
+theorem port_ended(lv, g, lt, at, tm) {
+    requires 0 <= lv & lv <= 1
+    requires 0 <= g & g <= 1
+    requires 0 <= lt & lt <= 1
+    requires 0 <= at & at <= 1
+    requires 0 <= tm & tm <= 1
+    ensures relu(lv + g + lt - and2(1, tm) - and2(1, 1) - 2) + relu(lv + g + at - 1 - 2) +
+        relu(lv + g + and2(1, tm) - and2(1, 1) - 2) == 0
+}
+
+let argv = args()
+let lo0 = 512
+let vv = 515
+let gg = 1
+let qq = "0"
+let pp = "0"
+if len(argv) > 3 {
+    lo0 = unwrap(try_parse_int(argv[0]))
+    vv = unwrap(try_parse_int(argv[1]))
+    gg = unwrap(try_parse_int(argv[2]))
+    qq = argv[3]
+    pp = ""
+    for _ in 0..gg { pp = pp + "0" }
+}
+if len(argv) > 5 { pp = argv[5] }
+let bt = build(lo0, vv, gg, qq, pp)
+print(toolnet.summary(bt), format("({} span groups)", gg))
+if len(argv) > 4 {
+    toolnet.export(bt, argv[4])
+    print("exported to", argv[4])
+}

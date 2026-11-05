@@ -5,6 +5,9 @@ into a pattern for **compiled tools**, composes several of them in one merged mo
 in-weights **calculator** that does the job of the chat server's text calculator (`chat/server.py` `calculate`), with
 no code outside the weights.
 
+SHA-256 as a tool, round-serial through the context (`--tools sha`, the digest echoed by `<|result|>`, a guard so a
+quoted call does not run): [wire_sha256.md "Calling it from a model"](wire_sha256.md#calling-it-from-a-model).
+
 More tools on this pattern: [tfs_sort.md](tfs_sort.md) (exact list operations: sort, distinct, reverse, min / max,
 k-th largest, count; each next item one hard-attention lookup).
 
@@ -213,6 +216,15 @@ filesystem's 6M). Alone, the same model makes the same calls but has to guess th
   the token each byte becomes, numbered links followed with `<|follow|> <|ln_k|>` (the net resolves and requests
   them), paging, and a navigation mask (calls only to start points, follows only to the page's links); its 81 tokens
   take the toy past 512 ids, so every tool's code widens to 10 bits (the filesystem's net gets an optional width).
+  [tfs_fetch_compact.md](tfs_fetch_compact.md): **compaction**: after a page the net forces a compact block (URL, the
+  links resolved, the text copied by rank), follows read it, and the raw region is evicted from every KV cache;
+  browsing delegated to self-calls.
+  [tfs_find.md](tfs_find.md): **find**: `<|find|> KEYWORD <|find_end|>` forces the latest compact page's matching
+  links (number and label) and passages, so the model names a word instead of a link number; its mask narrows the
+  follow to the found links.
+  [tfs_dns.md](tfs_dns.md): **DNS in the net**: at an allowed call the `dns` tool's net builds the DNS query (byte
+  tokens `<|x_00|>` .. `<|x_ff|>`), parses the answer (compression pointers, CNAMEs), chooses the address and checks
+  that it is public in the weights; the runtime only exchanges UDP datagrams and connects to that address.
 - [tfs_io_ops.md](tfs_io_ops.md): **in-forward I/O ops**, a second I/O option beside the token-level paging above: an
   abs head of a tool net is a memory-mapped port, and an address in its region is served by a capability (`DiskRead`
   over a disk image, fetch v2's pipe as `NetPipe`) in the same forward pass, with no virtual KV and no page-in. Every
@@ -223,6 +235,10 @@ filesystem's 6M). Alone, the same model makes the same calls but has to guess th
   carries its depth, so the depth limit is in the weights (`<|ask_deep|>` beyond it); the runtime holds a
   per-conversation budget of calls and tokens. The tool has three parts on one token block: the call (last in
   priority), the copy (first: nothing runs inside a copied answer) and a mask (only the depth's own call opener).
+- [tfs_echo.md](tfs_echo.md): **echo**, so the model never retypes a tool's result: it writes `<|result|>` and the
+  net forces an exact copy of the latest tool result's answer span (declared per tool in `tfs/tools.py`, `Span`), then
+  `<|result_end|>`; first in priority, silent on a quoted `<|result|>`. The calculator's restatement errors above (and
+  the speller's, the list tool's, the interpreter's) are the retyping it replaces.
 - [tfs_msg.md](tfs_msg.md): **msg**, agent messaging. Merged models (agents, each with its own files and runtime)
   message each other in a token-native wire format, `<|msg|> TO KIND BODY <|msg_end|>`; the peer allowlist and the
   depth limit are compiled into the net, the reply is copied fully quoted (no tool runs and nothing is written in the

@@ -15,7 +15,7 @@
 # <|next|>: the net reads the offset back and continues on the same tape (positions mapped through D, the
 # effective send position).
 #
-#     uv run python -m tern examples/wire/fetch3_net.tern LO3 LO2 FETCH_LO V ALLOW WORDS PART STARTS PAGE [OUT_DIR]
+#     uv run python -m tern examples/wire/fetch3_net.tern LO3 LO2 FETCH_LO V ALLOW WORDS PART STARTS PAGE AGENT [OUT_DIR]
 #
 # PART: force (the browser) or mask (navigation masking: with STARTS, a model-written call may only spell a start
 # point and a follow may only name a link of the current page). The spec is tfs/fetch3.py.
@@ -41,8 +41,16 @@ let NST = 13
 let S3 = 81
 let CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-_~/:?=&%"
 let WORDCH = "abcdefghijklmnopqrstuvwxyz0123456789"
+# the URL characters (tfs/fetch2.py URLCH): v1's, upper case (so %XX escapes in either case), '#' (a fragment: never
+# sent, the request and the allowlist see the URL up to it)
+let UCH = "abcdefghijklmnopqrstuvwxyz0123456789.-_~/:?=&%ABCDEFGHIJKLMNOPQRSTUVWXYZ#"
 let HTTP1 = " HTTP/1.1\r\nHost: "
-let TAIL = "\r\nUser-Agent: tern\r\nConnection: close\r\n\r\n"
+# the request's last headers, with the User-Agent the export names (tfs/fetch2.py tail)
+fn tail_of(agent: str) -> str {
+    assert(len(agent) >= 1 & len(agent) <= 120, "fetch_net: a User-Agent of 1..120 characters")
+    for ch in agent { assert(ch >= 32 & ch <= 126, "fetch_net: a User-Agent of printable ASCII") }
+    return "\r\nUser-Agent: " + agent + "\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+}
 let BLOCK = ["p", "br", "hr", "li", "ul", "ol", "dl", "dt", "dd", "tr", "div", "pre", "nav", "table", "title", "form",
     "main", "body", "header", "footer", "section", "article", "aside", "h1", "h2", "h3", "h4", "h5", "h6"]
 # marker kinds (tfs/fetch2.py MK, tfs/fetch3.py MK3)
@@ -59,6 +67,11 @@ let K_R1 = 14
 let K_FOL = 17
 let K_NEXT = 18
 let K_MORE = 19
+let K_DONE = 5
+let K_PCU = 20                   # compaction's markers (tfs/fetch3.py MK3)
+let K_PCL = 21
+let K_PCT = 22
+let K_PCE = 23
 # v3's ids from LO3 (tfs/fetch3.py NAMES)
 let I_SKIP = 0
 let I_LT = 1
@@ -77,6 +90,11 @@ let I_HEAD = 13
 let I_MORE = 14
 let I_PG = 15
 let I_LN = 49
+let I_PCU = 81                   # compaction (tfs/fetch3.py CNAMES): <|pc_url|> <|pc_links|> <|pc_text|> <|pc_end|>
+let I_PCL = 82
+let I_PCT = 83
+let I_PCE = 84
+let NLIFT = 14                   # rank's binary lifting: pages of < 2^14 text tokens (a tape holds <= 16,381 bytes)
 # states (tfs/fetch3.py ST_*)
 let ST_DATA = 1
 let ST_LT = 2
@@ -102,7 +120,7 @@ fn flags() -> list[str] {
     let out = ["MARK", "MK", "RFLAG", "RN", "USRC", "F_END", "F_SEND", "F_HEND", "F_CHUNK", "F_SCH", "F_TLS", "SKIP",
         "ISTEXT", "TBYTE", "ISWC", "WCI", "ISSP", "ISWORD", "ISUC", "TAPE",
         "ST", "ISST", "ISLN", "LNV", "PG", "F_FOL", "F_NEXT", "F_MORE", "ISHEAD", "F_FRAME", "F_LT", "F_HEQ", "F_HVAL",
-        "RAWB", "TEXTISH", "ISWH", "ISNL", "CHI"]
+        "RAWB", "TEXTISH", "ISWH", "ISNL", "CHI", "F_CFRAME"]
     for k in 1..K + 1 { push(out, format("LN{}", k)) }
     for n in wnames() { push(out, n) }
     return out
@@ -251,7 +269,37 @@ fn name_at(x: Ctx, win: list[int], nm: str, j0: int) -> int {
     return andb(x.c, ps, [])
 }
 
-fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word], page: int) -> toolnet.Built {
+# A link's URL forced character by character (a follow's call, or an entry of the compact block's table): ft the
+# character's index, v = [Pfx, r_ins, Ltot, vstart, bsrc] the link's resolution (the page URL's first Pfx characters,
+# a '/' if r_ins, the href's characters from vstart); act gates every case. Returns the bit [ft == Ltot] (the end).
+fn url_chars(x: Ctx, ot: list[list[(int, int)]], cases: list[(str, int)], act: int, ft: int, v: list[int], byw: int,
+    nm: str) -> int {
+    let c = x.c
+    let inb = andb(c, [act, gt_w(c, v[0], ft)], [])
+    let insl = andb(c, [act, v[1], eqb(c, sub(c, ft, v[0]), 0)], [])
+    let inh = andb(c, [act, ge_w(c, ft, w_lin(c, [(v[0], 1), (v[1], 1)], 0)), gt_w(c, v[2], ft)], [])
+    # the page URL's characters from the context (the call or the Location), the href's from the tape (VB + its
+    # byte: page breaks between its bytes do not matter; the tape is the page's until the next send)
+    let prd = read_at(x.g, nm + "_rd", gate_by(c, w_lin(c, [(v[4], 1), (ft, 1)], 1), inb), [byw])[0]
+    let hsrc = gate_by(c, w_lin(c, [(v[3], 1), (ft, 1), (v[0], -1), (v[1], -1)], VB), inh)
+    let hrd = read_at(x.g, nm + "_tv", hsrc, [tok_feat(x.g, format("W{}", 0 - W0))])[0]
+    let frd = w_lin(c, [(gate_by(c, prd, inb), 1), (gate_by(c, hrd, inh), 1)], 0)
+    let finr = w_lin(c, [(inb, 1), (inh, 1)], 0)
+    for i in 0..len(UCH) {
+        let bit = andb(c, [finr, eqm(x, frd, UCH[i])], [])
+        toolnet.emit(ot, bit, tid(x, UCH[i]))
+        push(cases, (nm + "_c", bit))
+    }
+    toolnet.emit(ot, insl, x.flo + 2 + cidx(CHARS, 47))
+    push(cases, (nm + "_slash", insl))
+    return andb(c, [act, eqb(c, sub(c, ft, v[2]), 0)], [])
+}
+
+fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word], pagec: (int, logic),
+    agent: str) -> toolnet.Built {
+    let page = pagec.0
+    let compact = pagec.1
+    let TAIL = tail_of(agent)
     let nb = toolnet.bitlen_of(V - 1)
     let offs: list[int] = []
     for k in 1..WMAX { push(offs, -k) }
@@ -327,7 +375,7 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     let inhead = andb(c, [ph_head, tok_feat(g, "SKIP")], [])
     let byw = w_lin(c, [(tok_feat(g, "TBYTE"), 1), (gate_by(c, rb, rawb), 1)], 0)    # the byte this token stands for
     let rbu: list[(int, int)] = []
-    for i in 0..len(CHARS) { push(rbu, (eqm(x, rb, CHARS[i]), 1)) }
+    for i in 0..len(UCH) { push(rbu, (eqm(x, rb, UCH[i]), 1)) }
     let rbuc = w_lin(c, rbu, 0)
     let isuc = w_lin(c, [(tok_feat(g, "ISUC"), 1), (andb(c, [rawb, rbuc], []), 1)], 0)
     # Location: "\nlocation: " ending at this byte (the space)
@@ -362,6 +410,19 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
         push(clvs, gate_by(c, w_lin(c, vt, -48 * (p10 - 1) / 9), pmm))
     }
     let clf = sumw(c, clfs)
+    # Content-Encoding (the request asks for identity): the name at its colon; at the byte ten after the colon (or the
+    # head's last byte) the line read back, refused unless it is exactly "\ncontent-encoding: identity\r" (any case)
+    let cen = "content-encoding:"
+    let cnm: list[int] = [inhead, eqm(x, win[-18 - W0], 10)]
+    for j in 0..len(cen) { push(cnm, ci(x, win[-17 + j - W0], cen[j])) }
+    let ce_name = andb(c, cnm, [])
+    let cel: list[int] = [w_lin(c, [(inhead, 1), (cur_hend, 1)], 0), eqm(x, win[-28 - W0], 10)]
+    for j in 0..len(cen) { push(cel, ci(x, win[-27 + j - W0], cen[j])) }
+    let ce_line = andb(c, cel, [])
+    let cid: list[int] = [ce_line, eqm(x, win[-10 - W0], 32), eqm(x, rb, 13)]
+    let idn = "identity"
+    for j in 0..len(idn) { push(cid, ci(x, win[-9 + j - W0], idn[j])) }
+    let ce_bad = andb(c, [ce_line], [andb(c, cid, [])])
     let clv = sumw(c, clvs)
     # the status line r[0 .. 12], at the byte r[12] (pos - d == 13)
     let stf = andb(c, [inhead, eqb(c, w_lin(c, [(pos, 1), (d, -1)], 0), 13)], [])
@@ -436,13 +497,19 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     let lst = latest(g, "last_status", stf, [pos, st200, stred])
     let lcl = latest(g, "last_length", clf, [pos, clv])
     let lte = latest(g, "last_te", tef, [pos])
+    let lcen = latest(g, "last_cename", ce_name, [pos])[0]
+    let lceb = latest(g, "last_cebad", ce_bad, [pos])[0]
     let lch = latest(g, "last_chunk", tok_feat(g, "F_CHUNK"), [vpos, csize])
     let lcs = latest(g, "last_cont", andb(c, [tok_feat(g, "ISST"), ph_body_raw], []), [pos, tok_feat(g, "ST")])
     let llt = latest(g, "last_lt", tok_feat(g, "F_LT"), [pos, lt_close, lt_scr, lt_sty, lt_a, lt_head, lt_block])
-    let lhq = latest(g, "last_heq", tok_feat(g, "F_HEQ"), [pos, h_abs, h_s1, h_s2])
-    let lhv = latest(g, "last_hval", tok_feat(g, "F_HVAL"), [pos])[0]
-    let lbad = latest(g, "last_bad", andb(c, [tok_feat(g, "F_HVAL")], [rbuc]), [pos])[0]
-    let lfr = latest(g, "last_frame", tok_feat(g, "F_FRAME"), [pos])[0]
+    # an href is measured in tape bytes (tb: the byte this token stands for), not in positions, so a value split by a
+    # page break (<|h_more|> .. <|next|> between its bytes) is still one value; chunk framing inside it is not
+    let tb = w_lin(c, [(pos, 1), (D, -1)], -1)
+    let lhq = latest(g, "last_heq", tok_feat(g, "F_HEQ"), [pos, h_abs, h_s1, h_s2, tb])
+    let lhv = latest(g, "last_hval", tok_feat(g, "F_HVAL"), [pos, tb])[1]
+    let lbad2 = latest(g, "last_bad", andb(c, [tok_feat(g, "F_HVAL")], [rbuc]), [pos, tb])
+    let lbad = lbad2[0]
+    let lfr = latest(g, "last_frame", tok_feat(g, "F_CFRAME"), [pos])[0]
     let lln = latest(g, "last_ln", andb(c, [tok_feat(g, "ISLN"), ph_body_raw], []), [pos, tok_feat(g, "LNV")])
     let ltx = latest(g, "last_text", andb(c, [tok_feat(g, "TEXTISH"), ph_body_raw], []),
         [pos, tok_feat(g, "ISWH"), tok_feat(g, "ISNL")])
@@ -474,14 +541,26 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     let lloc = w_lin(c, llt2, 0)
     let loc_term = w_lin(c, crt, 0)
     let L = w_lin(c, [(gate_by(c, lcall, notb(c, src_loc)), 1), (gate_by(c, lloc, src_loc), 1)], 0)
+    # the fragment: Le, the length up to the first '#' (L without one); what is checked and sent
+    let hsh: list[int] = []
+    let fh: list[(int, int)] = []
+    let anyh: list[(int, int)] = []
+    for j in 0..UMAX {
+        let hj = andb(c, [eqm(x, sv[j], 35), geb(c, w_lin(c, [(L, 1)], -j), 1)], [])
+        let first = andb(c, [hj], hsh)
+        push(fh, (first, j))
+        push(anyh, (first, 1))
+        push(hsh, hj)
+    }
+    let Le = w_lin(c, [(w_lin(c, fh, 0), 1), (gate_by(c, L, notb(c, w_lin(c, anyh, 0))), 1)], 0)
     let ccnt: list[(int, int)] = [(lcall, -1)]
     for j in 0..UMAX { push(ccnt, (gate_by(c, sc[j], geb(c, lcall, j + 1)), 1)) }
     let chars_ok = eqb(c, w_lin(c, ccnt, 0), 0)
     let len_ok = andb(c, [geb(c, lcall, 1), leb(c, lcall, UMAX)], [])
-    let hsp: list[int] = [geb(c, L, 8)]
+    let hsp: list[int] = [geb(c, Le, 8)]
     for j in 0..len(hs0) { push(hsp, eqm(x, sv[j], hs0[j])) }
     let is_https = andb(c, hsp, [])
-    let hp: list[int] = [geb(c, L, 7)]
+    let hp: list[int] = [geb(c, Le, 7)]
     for j in 0..len(hh0) { push(hp, eqm(x, sv[j], hh0[j])) }
     let is_http = andb(c, hp, [])
     let scheme = w_lin(c, [(is_https, 1), (is_http, 1)], 0)
@@ -489,9 +568,9 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     for o in allow {
         check_origin(o)
         let n = len(o)
-        let m: list[int] = [geb(c, L, n)]
+        let m: list[int] = [geb(c, Le, n)]
         for j in 0..n { push(m, eqm(x, sv[j], o[j])) }
-        let term = w_lin(c, [(eqb(c, L, n), 1), (andb(c, [geb(c, L, n + 1), eqm(x, sv[n], 47)], []), 1)], 0)
+        let term = w_lin(c, [(eqb(c, Le, n), 1), (andb(c, [geb(c, Le, n + 1), eqm(x, sv[n], 47)], []), 1)], 0)
         push(m, term)
         push(al, (andb(c, m, []), 1))
     }
@@ -515,18 +594,18 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     for j in 8..UMAX {
         let before: list[int] = []
         for t in 8..j { push(before, eqm(x, sv[t], 47)) }
-        let f = andb(c, [eqm(x, sv[j], 47), geb(c, w_lin(c, [(L, 1)], -j), 1)], before)
+        let f = andb(c, [eqm(x, sv[j], 47), geb(c, w_lin(c, [(Le, 1)], -j), 1)], before)
         push(fsl, f)
         push(fst, (f, j))
     }
     let anysl = sumw(c, fsl)
-    let he = w_lin(c, [(w_lin(c, fst, 0), 1), (gate_by(c, L, notb(c, anysl)), 1)], 0)
+    let he = w_lin(c, [(w_lin(c, fst, 0), 1), (gate_by(c, Le, notb(c, anysl)), 1)], 0)
     let pcs: list[int] = []
     for j in 8..UMAX { push(pcs, andb(c, [eqm(x, sv[j], 58), geb(c, w_lin(c, [(he, 1)], -j), 1)], [])) }
     let hasport = orn(c, pcs)
     let A = w_lin(c, [(he, 1), (s0, -1)], 0)
     let DP = w_lin(c, [(hasport, -3), (andb(c, [is_https], [hasport]), 1)], 3)
-    let PL = w_lin(c, [(L, 1), (he, -1)], 0)
+    let PL = w_lin(c, [(Le, 1), (he, -1)], 0)
     let isroot = eqb(c, PL, 0)
     let t = w_lin(c, [(pos, 1), (lsch[0], -1)], 0)
     let b2 = w_lin(c, [(A, 1), (DP, 1)], 0)
@@ -554,8 +633,8 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     let qcnt: list[(int, int)] = []
     let cands: list[int] = []
     for j in 8..UMAX {
-        let inl = geb(c, w_lin(c, [(L, 1)], -j), 1)
-        push(cands, andb(c, [eqm(x, sv[j], 47), inl], [geb(c, w_lin(c, qcnt, 0), 1)]))
+        let inl = geb(c, w_lin(c, [(Le, 1)], -j), 1)
+        push(cands, andb(c, [eqm(x, sv[j], 47), inl], [geb(c, w_lin(c, concat(qcnt, []), 0), 1)]))
         push(qcnt, (andb(c, [eqm(x, sv[j], 63), inl], []), 1))
     }
     let lsl: list[(int, int)] = []
@@ -567,7 +646,7 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
         push(lsl, (bit, j + 9))                                   # (index + 1) of the last slash
         push(lsh, (bit, 1))
     }
-    let lsb = latest(g, "last_sendb", tok_feat(g, "F_SEND"), [us_pos, L, he, w_lin(c, lsh, 0), w_lin(c, lsl, 0)])
+    let lsb = latest(g, "last_sendb", tok_feat(g, "F_SEND"), [us_pos, Le, he, w_lin(c, lsh, 0), w_lin(c, lsl, 0)])
     let bsrc = lsb[0]
     let b_L = lsb[1]
     let b_he = lsb[2]
@@ -582,9 +661,9 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     let cuts: list[(int, int)] = []
     let dones: list[(int, int)] = []
     # the request's slot bytes: the URL characters
-    for i in 0..len(CHARS) {
-        let bit = andb(c, [in_slot, eqm(x, rq, CHARS[i])], [])
-        toolnet.emit(ot, bit, flo + 2 + i)
+    for i in 0..len(UCH) {
+        let bit = andb(c, [in_slot, eqm(x, rq, UCH[i])], [])
+        toolnet.emit(ot, bit, tid(x, UCH[i]))
         push(cases, ("req_c", bit))
     }
     # the request's constant bytes
@@ -620,10 +699,13 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     push(fails, (c_hfail0, 1))
 
     # ---- at <|h_hend|>: the status
+    # a refused Content-Encoding: one refused line in this head, or a name too close to the head's end for its value
+    let ce_near = leb(c, w_lin(c, [(pos, 1), (lcen, -1)], 0), 9)
+    let ce_ref = or2(c, gt_w(c, lceb, d), andb(c, [gt_w(c, lcen, d), ce_near], []))
     let st_here = gt_w(c, lst[0], d)
-    let s200b = andb(c, [st_here, lst[1]], [])
+    let s200b = andb(c, [st_here, lst[1]], [ce_ref])
     let sred = andb(c, [st_here, lst[2]], [])
-    let redir_ok = andb(c, [sred, valid_loc, allowed, leb(c, nred, 2)], [])
+    let redir_ok = andb(c, [sred, valid_loc, allowed, leb(c, nred, 2)], [ce_ref])
     let rds: list[int] = []
     for k in 0..3 {
         let bit = andb(c, [cur_hend, redir_ok, eqm(x, nred, k)], [])
@@ -834,8 +916,8 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     let v_hsfs = andb(c, [sts[ST_HSF]], [is39])
     # the link: the value's length, its kind, its resolution against the page's URL
     let hq = lhq[0]
-    let vstart = addk(c, hq, 2)
-    let Lh = w_lin(c, [(lhv, 1), (hq, -1)], -1)
+    let vstart = addk(c, lhq[4], 2)                   # the value's first byte (tape index)
+    let Lh = w_lin(c, [(lhv, 1), (lhq[4], -1)], -1)
     let k_root = andb(c, [lhq[2]], [lhq[1], lhq[3]])
     let k_proto = andb(c, [lhq[2], lhq[3]], [lhq[1]])
     let k_rel = andb(c, [], [lhq[1], lhq[2]])
@@ -845,7 +927,7 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     let Ltot = w_lin(c, [(Pfx, 1), (r_ins, 1), (Lh, 1)], 0)
     let count = gate_by(c, lln[1], gt_w(c, lln[0], h))
     let linkable = andb(c, [geb(c, Lh, 1), leb(c, Ltot, UMAX), leb(c, count, K - 1)],
-        [gt_w(c, lfr, hq), ge_w(c, lbad, vstart), k_proto])
+        [gt_w(c, lfr, hq), andb(c, [gt_w(c, lbad, hq), ge_w(c, lbad2[1], vstart)], []), k_proto])
     for kk in 0..K {
         let bit = andb(c, [v_close, linkable, eqm(x, count, kk)], [])
         toolnet.emit(ot, bit, lo3 + I_LN + kk)
@@ -886,8 +968,10 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
         push(cases, ("s_skip", sk))
     }
 
-    # ---- <|follow|> <|ln_k|>: link k of the current page (the latest with that number), its URL forced as a call
+    # ---- <|follow|> <|ln_k|>: link k of the current page, its URL forced as a call. Without compaction the link is
+    # looked up in the page's bytes (the latest body <|ln_k|>); with it, in the compact block's link table (below)
     let fv = andb(c, [prev_fol], [cur_mark])
+    let fol_out = fv
     let lq: list[list[(int, int)]] = []
     let lk: list[list[(int, int)]] = []
     let keyany: list[(int, int)] = []
@@ -901,33 +985,181 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     push(lk, [(pos, 1)])
     push(lq, [(toolnet.one(), toolnet.MBOS)])
     push(lk, [(pos_feat(g, "bos"), 1)])
-    let fd = toolnet.head(g, "link", lq, lk, [pos, w_lin(c, keyany, 0), Pfx, r_ins, Ltot, vstart, bsrc], [])
-    let fol_ok = andb(c, [fv, fd[1], gt_w(c, fd[0], h)], [])
-    let fol_err = andb(c, [fv], [fol_ok])
-    toolnet.emit(ot, fol_ok, flo)
-    toolnet.emit(ot, fol_err, flo + 50)
-    push(cases, ("fol_ok", fol_ok))
-    push(cases, ("fol_err", fol_err))
-    let lf = latest(g, "last_fol", fol_ok, [pos, fol_ok, fd[2], fd[3], fd[4], fd[5], fd[6]])
-    let fol_out = andb(c, [ph_fetch, lf[1], eqb(c, sub(c, lmp, lf[0]), 1)], [])
-    let ft = w_lin(c, [(pos, 1), (lf[0], -1)], -1)
-    let inb = andb(c, [fol_out, gt_w(c, lf[2], ft)], [])
-    let insl = andb(c, [fol_out, lf[3], eqb(c, sub(c, ft, lf[2]), 0)], [])
-    let inh = andb(c, [fol_out, ge_w(c, ft, w_lin(c, [(lf[2], 1), (lf[3], 1)], 0)), gt_w(c, lf[4], ft)], [])
-    let fsrc = w_lin(c, [(gate_by(c, w_lin(c, [(lf[6], 1), (ft, 1)], 1), inb), 1),
-        (gate_by(c, w_lin(c, [(lf[5], 1), (ft, 1), (lf[2], -1), (lf[3], -1)], 0), inh), 1)], 0)
-    let frd = read_at(g, "fol_rd", fsrc, [byw])[0]
-    let finr = w_lin(c, [(inb, 1), (inh, 1)], 0)
-    for i in 0..len(CHARS) {
-        let bit = andb(c, [finr, eqm(x, frd, CHARS[i])], [])
-        toolnet.emit(ot, bit, flo + 2 + i)
-        push(cases, ("fol_c", bit))
+    if compact == false {
+        let fd = toolnet.head(g, "link", lq, lk, [pos, w_lin(c, keyany, 0), Pfx, r_ins, Ltot, vstart, bsrc], [])
+        let fol_ok = andb(c, [fv, fd[1], gt_w(c, fd[0], h), gt_w(c, h, d)], [])     # (the href is read on its tape)
+        let fol_err = andb(c, [fv], [fol_ok])
+        toolnet.emit(ot, fol_ok, flo)
+        toolnet.emit(ot, fol_err, flo + 50)
+        push(cases, ("fol_ok", fol_ok))
+        push(cases, ("fol_err", fol_err))
+        let lf = latest(g, "last_fol", fol_ok, [pos, fol_ok, fd[2], fd[3], fd[4], fd[5], fd[6]])
+        fol_out = andb(c, [ph_fetch, lf[1], eqb(c, sub(c, lmp, lf[0]), 1)], [])
+        let ft = w_lin(c, [(pos, 1), (lf[0], -1)], -1)
+        let fend = url_chars(x, ot, cases, fol_out, ft, [lf[2], lf[3], lf[4], lf[5], lf[6]], byw, "fol")
+        toolnet.emit(ot, fend, flo + 1)
+        push(cases, ("fol_end", fend))
+    } else {
+        # ---- page compaction (docs/tfs_fetch_compact.md): after a body's <|fetch_done|> the net forces
+        #   <|pc_url|> URL <|pc_links|> (<|ln_k|> URL_k)* <|pc_text|> TEXT <|pc_end|>
+        # URL: the page's URL (its fragment dropped); URL_k: link k resolved (the follow's rule, from the raw bytes,
+        # once); TEXT: the page's text tokens in order (TEXT bytes, words, links, headings), copied by rank: every
+        # body text token q carries rank(q), the number of text tokens of its page before it, computed by binary
+        # lifting over the predecessor pointer (no counting: 1 + 13 + 14 abs heads); the copy at index j reads the
+        # token of rank j on the page whose <|h_hend|> is h. After <|pc_end|> nothing reads the raw region again.
+        let ph_pcu = eqm(x, mk, K_PCU)
+        let ph_pcl = eqm(x, mk, K_PCL)
+        let ph_pct = eqm(x, mk, K_PCT)
+        let ci = sub(c, pos, lmp)                    # the offset in the block's current part
+        let pbody = w_lin(c, [(eqm(x, pm[0], K_HEND), 1), (eqm(x, pm[0], K_CHUNK), 1), (eqm(x, pm[0], K_NEXT), 1)], 0)
+        let c_pcu = andb(c, [cur_mark, eqm(x, mk, K_DONE), pbody], [])
+        toolnet.emit(ot, c_pcu, lo3 + I_PCU)
+        push(cases, ("pc_url", c_pcu))
+        # the page's URL: the latest request's URL source (the call, or the Location), b_L characters
+        let in_u = andb(c, [ph_pcu, gt_w(c, b_L, ci)], [])
+        let urd = read_at(g, "pcu_rd", gate_by(c, w_lin(c, [(bsrc, 1), (ci, 1)], 1), in_u), [byw])[0]
+        for i in 0..len(UCH) {
+            let bit = andb(c, [in_u, eqm(x, urd, UCH[i])], [])
+            toolnet.emit(ot, bit, tid(x, UCH[i]))
+            push(cases, ("pcu_c", bit))
+        }
+        let u_end = andb(c, [ph_pcu, eqb(c, sub(c, ci, b_L), 0)], [])
+        toolnet.emit(ot, u_end, lo3 + I_PCL)
+        push(cases, ("pcu_end", u_end))
+        # the link table: <|ln_k|> then link k's URL, for k = 1 .. count (the page's links)
+        let tln = latest(g, "last_tln", andb(c, [tok_feat(g, "ISLN"), ph_pcl], []), [pos, tok_feat(g, "LNV")])
+        let ine = andb(c, [ph_pcl, gt_w(c, tln[0], lmp)], [])
+        let kt = gate_by(c, tln[1], ine)
+        let tq: list[list[(int, int)]] = []
+        for kk in 1..K + 1 { push(tq, [(eqm(x, kt, kk), toolnet.MFLAG)]) }
+        push(tq, [(toolnet.one(), toolnet.RG)])
+        push(tq, [(toolnet.one(), toolnet.MBOS)])
+        let tl = toolnet.head(g, "tlink", tq, lk, [Pfx, r_ins, Ltot, vstart, bsrc], [])
+        let tft = sub(c, pos, tln[0])
+        let t_end = url_chars(x, ot, cases, ine, tft, tl, byw, "tab")
+        let t0 = andb(c, [ph_pcl, eqb(c, ci, 0)], [])            # at <|pc_links|>: the first link, or none
+        let t_first = andb(c, [t0, geb(c, count, 1)], [])
+        toolnet.emit(ot, t_first, lo3 + I_LN)
+        push(cases, ("tab_first", t_first))
+        let more_l = gt_w(c, count, kt)
+        for kk in 1..K {
+            let bit = andb(c, [t_end, more_l, eqm(x, kt, kk)], [])
+            toolnet.emit(ot, bit, lo3 + I_LN + kk)
+            push(cases, ("tab_next", bit))
+        }
+        let t_done = w_lin(c, [(andb(c, [t0], [geb(c, count, 1)]), 1), (andb(c, [t_end], [more_l]), 1)], 0)
+        toolnet.emit(ot, t_done, lo3 + I_PCT)
+        push(cases, ("tab_done", t_done))
+        # the text: rank by binary lifting. P0(q) = the latest text token before q on this page, else h; P_{k+1} =
+        # P_k(P_k(q)) read at P_k(q) (its digits carried with it); rank(q) = the most steps from q that stay after h
+        let isT = andb(c, [tok_feat(g, "TEXTISH"), ph_body_raw], [])
+        let lt1 = abs_head(g, "prev_text", pa, pb, pc, [(pss, 1)], [ltx[0]])[0]
+        let P0 = w_lin(c, [(h, 1), (gate_by(c, sub(c, lt1, h), gt_w(c, lt1, h)), 1)], 0)
+        let (d0a, d0b, d0c, d0s) = digits(c, P0)
+        let Ps: list[int] = [P0]
+        let Da: list[int] = [d0a]
+        let Db: list[int] = [d0b]
+        let Dc: list[int] = [d0c]
+        let Dq: list[int] = [sumw(c, [d0s[0].0, d0s[1].0, d0s[2].0])]
+        for kk in 0..NLIFT - 1 {
+            let r = abs_head(g, format("lift{}", kk), Da[kk], Db[kk], Dc[kk], [(Dq[kk], 1)],
+                [Ps[kk], Da[kk], Db[kk], Dc[kk], Dq[kk]])
+            push(Ps, r[0])
+            push(Da, r[1])
+            push(Db, r[2])
+            push(Dc, r[3])
+            push(Dq, r[4])
+        }
+        let (ca0, cb0, cc0, cs0) = toolnet.off_digits(g, 0)
+        let ca = ca0
+        let cb = cb0
+        let cc = cc0
+        let cs = cs0
+        let rt: list[(int, int)] = []
+        let pw = 1
+        for _ in 0..NLIFT - 1 { pw = pw * 2 }
+        for i in 0..NLIFT {
+            let kk = NLIFT - 1 - i
+            let r = abs_head(g, format("rank{}", kk), ca, cb, cc, [(cs, 1)], [Ps[kk], Da[kk], Db[kk], Dc[kk], Dq[kk]])
+            let bit = gt_w(c, r[0], h)
+            push(rt, (bit, pw))
+            ca = w_lin(c, [(ca, 1), (gate_by(c, sub(c, r[1], ca), bit), 1)], 0)
+            cb = w_lin(c, [(cb, 1), (gate_by(c, sub(c, r[2], cb), bit), 1)], 0)
+            cc = w_lin(c, [(cc, 1), (gate_by(c, sub(c, r[3], cc), bit), 1)], 0)
+            cs = w_lin(c, [(cs, 1), (gate_by(c, sub(c, r[4], cs), bit), 1)], 0)
+            pw = pw / 2
+        }
+        let rank = w_lin(c, rt, 0)
+        let lrk = latest(g, "last_trank", isT, [pos, rank])
+        let m = gate_by(c, addk(c, lrk[1], 1), gt_w(c, lrk[0], h))     # the page's text tokens
+        let in_t = andb(c, [ph_pct, gt_w(c, m, ci)], [])
+        let t_fin = andb(c, [ph_pct, eqb(c, sub(c, ci, m), 0)], [])
+        toolnet.emit(ot, t_fin, lo3 + I_PCE)
+        push(cases, ("pct_end", t_fin))
+        # the copy: the key of rank j on the page of h (both matched digit by digit, as an abs head matches a position)
+        let (ja, jb, jc, jsq) = digits(c, gate_by(c, ci, ph_pct))
+        let (ha, hb, hc, hsq) = digits(c, h)
+        let (ra, rb2, rc, rsq) = digits(c, rank)
+        let cq: list[list[(int, int)]] = [[(toolnet.one(), toolnet.MFLAG)]]
+        let ck: list[list[(int, int)]] = [[(isT, 1)]]
+        let qd = [ja, jb, jc, ha, hb, hc]
+        let kd = [ra, rb2, rc, ha, hb, hc]
+        let ksq = [rsq[0].0, rsq[1].0, rsq[2].0, hsq[0].0, hsq[1].0, hsq[2].0]
+        for i in 0..6 {
+            push(cq, [(qd[i], 2 * toolnet.CPOS)])
+            push(ck, [(kd[i], 1)])
+            push(cq, [(toolnet.one(), 0 - toolnet.CPOS)])
+            push(ck, [(ksq[i], 1)])
+        }
+        let qs: list[(int, int)] = []
+        for t2 in concat(jsq, hsq) { push(qs, (t2.0, 0 - toolnet.CPOS * t2.1)) }
+        push(cq, qs)
+        push(ck, [(toolnet.one(), 1)])
+        let cvs: list[int] = []
+        for b in 0..nb { push(cvs, tok_feat(g, format("code{}", b))) }
+        let cv = toolnet.head(g, "ctext", cq, ck, cvs, [])
+        for b in 0..nb { push(ot[b], (gate_by(c, cv[b], in_t), 1)) }
+        push(cases, ("pct_copy", in_t))
+        # the follow: link k of the current page's table (its <|ln_k|> after the latest <|h_hend|>), its URL copied
+        let fq: list[list[(int, int)]] = []
+        let fk: list[list[(int, int)]] = []
+        let fany: list[(int, int)] = []
+        for kk in 1..K + 1 {
+            let kw = andb(c, [tok_feat(g, format("LN{}", kk)), ph_pcl], [])
+            push(fq, [(tok_feat(g, format("LN{}", kk)), toolnet.MFLAG)])
+            push(fk, [(kw, 1)])
+            push(fany, (kw, 1))
+        }
+        push(fq, [(toolnet.one(), toolnet.RG)])
+        push(fk, [(pos, 1)])
+        push(fq, [(toolnet.one(), toolnet.MBOS)])
+        push(fk, [(pos_feat(g, "bos"), 1)])
+        let fd = toolnet.head(g, "link", fq, fk, [pos, w_lin(c, fany, 0), tl[2]], [])
+        let fol_ok = andb(c, [fv, fd[1], gt_w(c, fd[0], h)], [])
+        let fol_err = andb(c, [fv], [fol_ok])
+        toolnet.emit(ot, fol_ok, flo)
+        toolnet.emit(ot, fol_err, flo + 50)
+        push(cases, ("fol_ok", fol_ok))
+        push(cases, ("fol_err", fol_err))
+        let lf = latest(g, "last_fol", fol_ok, [pos, fol_ok, fd[0], fd[2]])
+        fol_out = andb(c, [ph_fetch, lf[1], eqb(c, sub(c, lmp, lf[0]), 1)], [])
+        let ft = w_lin(c, [(pos, 1), (lf[0], -1)], -1)
+        let f_in = andb(c, [fol_out, gt_w(c, lf[3], ft)], [])
+        let frd = read_at(g, "fol_rd", gate_by(c, w_lin(c, [(lf[2], 1), (ft, 1)], 1), f_in), [byw])[0]
+        for i in 0..len(UCH) {
+            let bit = andb(c, [f_in, eqm(x, frd, UCH[i])], [])
+            toolnet.emit(ot, bit, tid(x, UCH[i]))
+            push(cases, ("fol_c", bit))
+        }
+        let fend = andb(c, [fol_out, eqb(c, sub(c, ft, lf[3]), 0)], [])
+        toolnet.emit(ot, fend, flo + 1)
+        push(cases, ("fol_end", fend))
+        for sn in [("ph_pcu", ph_pcu), ("ph_pcl", ph_pcl), ("ph_pct", ph_pct), ("c_pcu", c_pcu), ("in_u", in_u),
+            ("ine", ine), ("kt", kt), ("tft", tft), ("m", m), ("rank", rank), ("in_t", in_t), ("isT", isT),
+            ("fol_ok", fol_ok), ("P0", P0), ("t_end", t_end)] {
+            toolnet.name(g, sn.0, sn.1)
+        }
     }
-    toolnet.emit(ot, insl, flo + 2 + cidx(CHARS, 47))
-    push(cases, ("fol_slash", insl))
-    let fend = andb(c, [fol_out, eqb(c, sub(c, ft, lf[4]), 0)], [])
-    toolnet.emit(ot, fend, flo + 1)
-    push(cases, ("fol_end", fend))
 
     # ---- paging: <|h_more|> then the byte offset's three base-32 digits, then <|fetch_cut|>; <|next|> resumes
     let tm = sub(c, pos, lmp)
@@ -969,29 +1201,32 @@ fn build(lo3: int, lo: int, flo: int, V: int, allow: list[str], words: list[Word
     let out: list[int] = []
     for b in 0..nb { push(out, w_lin(c, ot[b], 0)) }
     let notfire = kr(c, nb, [(fire, -1)], 1)
-    for sn in [("d", d), ("D", D), ("h", h), ("mk", mk), ("L", L), ("valid_call", valid_call), ("valid_loc", valid_loc),
+    for sn in [("d", d), ("D", D), ("h", h), ("mk", mk), ("L", L), ("Le", Le), ("valid_call", valid_call), ("valid_loc", valid_loc),
         ("allowed", allowed), ("he", he), ("hasport", hasport), ("t", t), ("idx", idx), ("x0", x0), ("rb", rb),
         ("cl", cl), ("chunked", chunked), ("is_len", is_len), ("is_eof", is_eof), ("cont", cont), ("S", S),
-        ("csize", csize), ("k", k), ("n", n), ("reg", reg), ("u", u), ("nred", nred), ("count", count),
+        ("csize", csize), ("ce_name", ce_name), ("ce_bad", ce_bad), ("ce_ref", ce_ref),
+        ("k", k), ("n", n), ("reg", reg), ("u", u), ("nred", nred), ("count", count),
         ("linkable", linkable), ("Lh", Lh), ("Pfx", Pfx), ("Ltot", Ltot), ("fol_out", fol_out), ("fv", fv),
         ("valid_next", valid_next), ("ph_body", ph_body), ("ph_more", ph_more), ("vpos", vpos), ("segs", segs),
         ("b_L", b_L), ("b_he", b_he), ("b_hasp", b_hasp), ("b_lsl1", b_lsl1), ("anyword", anyword)] {
         toolnet.name(g, sn.0, sn.1)
     }
-    return toolnet.built(g, "fetch3", nb, lo3, S3, out, fire, notfire)
+    let s3 = S3
+    if compact { s3 = S3 + 4 }
+    return toolnet.built(g, "fetch3", nb, lo3, s3, out, fire, notfire)
 }
 
 # ---- the mask part --------------------------------------------------------------------------------------------
-# classes (tfs/fetch3.py classes): 0 every other token, 1..K the links, K+1..K+46 the URL characters, K+47
-# <|fetch_end|>, K+48 <|follow|>, K+49 <|fetch|>.
+# classes (tfs/fetch3.py classes): 0 every other token, 1..K the links, K+1..K+73 the URL characters (UCH), K+74
+# <|fetch_end|>, K+75 <|follow|>, K+76 <|fetch|>.
 type MOut = { bt: toolnet.Built, deny: list[int], active: int }
 
-fn build_mask(lo3: int, flo: int, V: int, starts: list[str]) -> MOut {
+fn build_mask(lo3: int, flo: int, V: int, starts: list[str], compact: logic) -> MOut {
     let nb = toolnet.bitlen_of(V - 1)
     let maxl = 1
     for s in starts {
         assert(len(s) <= UMAX, "fetch3_net: a start point longer than 64 characters")
-        for ch in s { assert(cidx(CHARS, ch) >= 0, "fetch3_net: a start point character outside CHARS") }
+        for ch in s { assert(cidx(UCH, ch) >= 0, "fetch3_net: a start point character outside UCH") }
         maxl = max(maxl, len(s))
     }
     let offs: list[int] = []
@@ -1004,12 +1239,13 @@ fn build_mask(lo3: int, flo: int, V: int, starts: list[str]) -> MOut {
     let mk = lm[0]
     let deny: list[int] = []
     let active = w_lin(c, [], 0)
-    let ncls = K + 50
+    let ncls = K + len(UCH) + 4
     if len(starts) == 0 {
         for _ in 0..ncls { push(deny, w_lin(c, [], 0)) }
     } else {
         let h = latest(g, "last_hend", tok_feat(g, "F_HEND"), [pos])[0]
         let pbr = w_lin(c, [(eqm(x, mk, K_HEND), 1), (eqm(x, mk, K_CHUNK), 1), (eqm(x, mk, K_NEXT), 1)], 0)
+        if compact { pbr = eqm(x, mk, K_PCL) }       # compaction: the links of the current page's table
         let lln = latest(g, "last_ln", andb(c, [tok_feat(g, "ISLN"), pbr], []), [pos, tok_feat(g, "LNV")])
         let n = gate_by(c, lln[1], gt_w(c, lln[0], h))
         let in_call = eqm(x, mk, K_FETCH)
@@ -1021,15 +1257,15 @@ fn build_mask(lo3: int, flo: int, V: int, starts: list[str]) -> MOut {
             push(chs, abs_head(g, format("back{}", k), a, b, cc, [(ss, 1)], [tok_feat(g, "CHI")])[0])
         }
         let allow_c: list[list[int]] = []
-        for _ in 0..len(CHARS) { push(allow_c, []) }
+        for _ in 0..len(UCH) { push(allow_c, []) }
         let allow_end: list[int] = []
         for s in starts {
             for mm in 0..len(s) + 1 {
                 let ps: list[int] = [in_call, eqb(c, m, mm)]
-                for j in 0..mm { push(ps, eqm(x, chs[mm - 1 - j], cidx(CHARS, s[j]) + 1)) }
+                for j in 0..mm { push(ps, eqm(x, chs[mm - 1 - j], cidx(UCH, s[j]) + 1)) }
                 let bit = andb(c, ps, [])
                 if mm < len(s) {
-                    push(allow_c[cidx(CHARS, s[mm])], bit)
+                    push(allow_c[cidx(UCH, s[mm])], bit)
                 } else {
                     push(allow_end, bit)
                 }
@@ -1038,7 +1274,7 @@ fn build_mask(lo3: int, flo: int, V: int, starts: list[str]) -> MOut {
         let both = w_lin(c, [(in_call, 1), (in_fol, 1)], 0)
         push(deny, both)                                                   # every other token
         for kk in 1..K + 1 { push(deny, w_lin(c, [(in_call, 1), (andb(c, [in_fol, leb(c, n, kk - 1)], []), 1)], 0)) }
-        for i in 0..len(CHARS) {
+        for i in 0..len(UCH) {
             let okc = w_lin(c, [], 0)
             if len(allow_c[i]) > 0 { okc = orn(c, allow_c[i]) }
             push(deny, w_lin(c, [(andb(c, [in_call], [okc]), 1), (in_fol, 1)], 0))
@@ -1104,6 +1340,8 @@ let words: list[Word] = []
 let part = "force"
 let starts: list[str] = []
 let page = 1024
+let compact = false
+let agent = "tern-fetch/0.1 (+https://ternary.dev)"
 if len(argv) > 8 {
     lo30 = unwrap(try_parse_int(argv[0]))
     lo0 = unwrap(try_parse_int(argv[1]))
@@ -1113,25 +1351,32 @@ if len(argv) > 8 {
     if argv[5] != "-" { words = parse_words(read_file(argv[5])) }
     part = argv[6]
     if argv[7] != "-" { starts = split(argv[7], ",") }
-    page = unwrap(try_parse_int(argv[8]))
+    let pg = argv[8]
+    if len(pg) > 1 & pg[len(pg) - 1] == 99 {        # "1024c": with page compaction
+        compact = true
+        pg = substr(pg, 0, len(pg) - 1)
+    }
+    page = unwrap(try_parse_int(pg))
 }
+if len(argv) > 9 { agent = argv[9] }
 assert(part == "force" | part == "mask", "fetch3_net: PART is force or mask")
 if part == "force" {
-    let bt = build(lo30, lo0, flo0, vv, allow, words, page)
-    print(toolnet.summary(bt), format("({} allowed origins, {} words, page {})", len(allow), len(words), page))
-    if len(argv) > 9 {
-        toolnet.export(bt, argv[9])
-        print("exported to", argv[9])
+    let bt = build(lo30, lo0, flo0, vv, allow, words, (page, compact), agent)
+    print(toolnet.summary(bt), format("({} allowed origins, {} words, page {}, compact {})", len(allow), len(words),
+        page, compact))
+    if len(argv) > 10 {
+        toolnet.export(bt, argv[10])
+        print("exported to", argv[10])
     }
 } else {
-    let mo = build_mask(lo30, flo0, vv, starts)
+    let mo = build_mask(lo30, flo0, vv, starts, compact)
     print(toolnet.summary(mo.bt), format("({} start points)", len(starts)))
-    if len(argv) > 9 {
-        toolnet.export(mo.bt, argv[9])
+    if len(argv) > 10 {
+        toolnet.export(mo.bt, argv[10])
         let mw: list[int] = []
         for w in mo.deny { push(mw, w) }
         push(mw, mo.active)
-        save_ints(argv[9] + "/mask_w.npy", mw)
-        print("exported to", argv[9])
+        save_ints(argv[10] + "/mask_w.npy", mw)
+        print("exported to", argv[10])
     }
 }

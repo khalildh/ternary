@@ -63,8 +63,33 @@ v1's net off and v1 never fetches (v1 also never sees `<|fetch_data|>`, which v2
 | 59 .. 61 | `<\|h_redir1\|>` .. `<\|h_redir3\|>` | a redirect followed: the count is the token |
 
 With v1's 46 `<|url_c|>` tokens (a-z 0-9 . - _ ~ / : ? = & %, which are ASCII bytes too) they make **98 TEXT tokens**:
-`\t \n \r` and every printable ASCII byte. Every v2 token is reserved (only forced); the model writes URLs in v1's
-character tokens, as before.
+`\t \n \r` and every printable ASCII byte. Every v2 token is reserved (only forced), except, in steps merged since
+URLs took upper case, the 27 below; the model writes URLs in v1's character tokens and those.
+
+### URLs: upper case, escapes, fragments
+
+The first real-internet run ([tfs_io_ops.md](tfs_io_ops.md) "Real network") found Wikipedia's redirect
+`/wiki/ternary` → `/wiki/Ternary`: a Location with an upper-case letter, outside v1's 46 URL characters, so the net
+failed instead of following. v2's URL characters are now 73 (`tfs/fetch2.py URLCH`, the nets' `UCH`): v1's 46, `A-Z`
+(so `%XX` escapes in either case: `%2F`, `%2f`; `%` was one already, and its digits are not checked: the server
+decodes), and `#`. They apply everywhere a URL is read: the model's call, the allowlist matcher, a redirect's
+Location, v3's link hrefs, v3's follow and its start points.
+
+- **Tokens.** Upper case and `#` are v2 TEXT tokens (`<|b_41|>` .. `<|b_5a|>`, `<|b_23|>`), the same ids as the
+  response bytes; the net's `ISUC` feature (a URL character) covers them, and the request bytes they stand for are
+  forced as those tokens. In a new merge the fetch2 block's config has `url_upper: true` and the 27 are not reserved,
+  so the model can write them (in calls; elsewhere they are ordinary byte tokens it can learn to avoid). A step merged
+  before has no `url_upper`: its model never saw these rows trained, so they stay reserved there (B nb lower) and it
+  writes lower-case calls as before; its net still reads upper case in Locations and links.
+- **Fragments.** Everything from the first `#` is the fragment: the call or Location may carry one, but it is never
+  sent and never checked. The net computes Le, the length up to the first `#` (L without one: a "first `#`" AND over
+  the slots before it), and uses Le wherever v2 used L for the request and the allowlist: the scheme checks, the
+  origin match (`https://wx.test#x` is wx.test's root; `https://wx.test.evil#x` is denied), the host's end, the path.
+  `https://wx.test/a#Top` sends `GET /a`. The length limits still count the whole URL (1..64 characters for a call,
+  1..63 for a Location).
+- **What stays as it was.** The scheme and the host are compared to the allowlist as written, so `HTTPS://...` is
+  malformed and `https://WX.test/` is denied (origins are lower case); space, quotes, `<>`, `()` and other
+  characters are not URL characters (write them as escapes). v1's net alone (no fetch2) keeps v1's 46.
 
 Why this representation: the net is causal and positional, so a byte's parse state (in the head, in a tag, in a
 chunk's data, ...) has to be readable from the context by hard attention, without recurrence through depth. Giving
@@ -84,7 +109,8 @@ are in the runtime's log (SHA-256) and in the cache, not in the context.
 ```text
 <|fetch|> https://wx.test/oslo <|fetch_end|>                                   the model (v1's call)
 <|h_tls|> wx.test:443 <|h_req|> GET /oslo HTTP/1.1\r\nHost: wx.test\r\n
-          User-Agent: tern\r\nConnection: close\r\n\r\n <|h_send|>            forced: the request
+          User-Agent: AGENT\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n <|h_send|>
+                                                                               forced: the request
 ·································<|h_hend|>                                   forced: the head, one token a byte
 ···o s l [oslo] ␠ i [is] ␠ r a i n [rainy] ␠ a n [and] ␠ c o l [cold] ␠ .····    forced: the body
 <|fetch_done|>                                                                 forced: the end
@@ -103,7 +129,7 @@ v1's net, read by abs heads):
 
 ```text
 <|h_tcp|> | <|h_tls|>   AUTHORITY [":80" | ":443" when the URL has no port]   <|h_req|>
-GET PATH HTTP/1.1\r\nHost: AUTHORITY\r\nUser-Agent: tern\r\nConnection: close\r\n\r\n   <|h_send|>
+GET PATH HTTP/1.1\r\nHost: AUTHORITY\r\nUser-Agent: AGENT\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n   <|h_send|>
 ```
 
 PATH is the URL from the first `/` after the host (or `/`), AUTHORITY the host with its port as written. The net finds
@@ -111,7 +137,25 @@ the host's end (the first `/` from slot 8), whether there is a port (a `:` befor
 each request position its segment and offset; slot bytes are read by one more abs head at a computed position. So
 **the allowlist applies to exactly what is sent**: the connect target and the Host header are the checked URL's
 authority, and the path is the rest of the checked URL, byte for byte. The request is one fixed shape: `GET`, HTTP/1.1,
-those three headers, `Connection: close` (so the response ends with the connection; no keep-alive, no compression asked).
+those four headers: `User-Agent` (below), `Accept-Encoding: identity` (no compression, see below) and
+`Connection: close` (the response ends with the connection; no keep-alive).
+
+### User-Agent
+
+The agent string is **baked into the net at export**, as the allowlist is: the request's constant bytes are compiled
+in. It is configurable: `tfs.merge --fetch-agent "..."` (stored as the fetch2 / fetch3 config `agent`, so the chat
+rebuilds the nets with it), `fetch2_rt.enable(..., agent=)` / `fetch3_rt.enable(..., agent=)`, the chat's
+`--fetch-agent`, and for a bare net `Layout(..., agent=)` before `export` (the net program's AGENT argument). It must
+be 1..120 printable ASCII characters (no CR / LF: it cannot add a header). The default is
+`tern-fetch/0.1 (+https://ternary.dev)` (`tfs/fetch2.py AGENT`): **a placeholder**. The final string is not decided,
+and `ternary.dev` is not owned by this project yet, so the URL in it is not a working contact. Some sites require
+one: Wikipedia answered the old fixed `User-Agent: tern` with 429 (its User-Agent policy asks for a descriptive agent
+with a contact URL or e-mail), so a deployment that fetches from Wikipedia should pass its own, e.g.
+`--fetch-agent "my-bot/1.0 (+https://example.org/bot; ops@example.org)"`.
+
+Nets exported before this (no `version.txt` in their directory, or another agent) are exported again when a tool
+loads them (into a temporary directory; the step's files are left as they are), so a step merged before keeps
+working with today's request, encodings rule and URL characters.
 
 ## The response, as the net parses it
 
@@ -130,10 +174,25 @@ On the way, flags at the bytes that end them (keys for later heads):
 - `\nLocation: ` (any case, one space), the latest one: its value is read later from the slots after it.
 
 **At `<|h_hend|>`.** 200: the body. 301 / 302 / 303 / 307 / 308: the Location value must be 1..63 URL characters
-ending at a CR, start with http(s)://, and **match the allowlist** (the same comparisons as the call's, on the
+(upper case, escapes and a fragment included: "URLs" above) ending at a CR, start with http(s)://, and **match the allowlist** (the same comparisons as the call's, on the
 Location's slots); with fewer than three redirects so far (the latest of `<|fetch|>` / `<|h_redirN|>` gives the count)
 the net forces `<|h_redir(N+1)|>` and the next request from the Location's slots; anything else (another status, no
 or a bad Location, off the allowlist, relative, a fourth redirect): `<|fetch_fail|>`.
+
+**Compressed responses are refused, not decoded.** The request asks `Accept-Encoding: identity`, but servers compress
+anyway (httpbin.org/gzip sends gzip to a request without the header; [tfs_io_ops.md](tfs_io_ops.md) "Real network").
+So at `<|h_hend|>`, whatever the status, a response with a `Content-Encoding` header whose value is not `identity` is
+`<|fetch_fail|>`, before any body byte is read: no compressed bytes reach the model as text. The rule, exactly: every
+`\ncontent-encoding:` in the head (the name in any case; `X-Content-Encoding` is another header) must be followed by
+one space, `identity` (any case) and CR; anything else (`gzip`, `deflate`, `br`, `zstd`, `identity, gzip`, no space, an
+empty value, a value the head ends in) refuses the response. In the net: a flag at the name's colon, a second flag ten
+bytes later (or on the head's last byte) that reads the line back through the window (`\n` at r[i − 28]: it just
+fits), two `latest` heads (`last_cename`, `last_cebad`), and at `<|h_hend|>` `ce_ref` = a refused line in this head, or
+a name within nine bytes of the head's end; `ce_ref` gates both the 200 and the redirect case. The transcript shows
+`<|h_hend|> <|fetch_fail|>` as for a 404; the reason is in the runtime's log: `Pager` adds `"refused":
+"content-encoding: gzip"` to the exchange's record (`fetch2.refusal(body)`), and the spec has `encodings` /
+`encoding_refused`. Decoding gzip in the net is not attempted (DEFLATE's Huffman tables and back-references are a
+stateful decoder over the whole stream, far outside one-position-per-byte hard attention).
 
 **Framing.** Transfer-Encoding: chunked wins over Content-Length; else Content-Length; else to EOF.
 
@@ -163,8 +222,8 @@ tokenizer the same rule gives its whole-word tokens; text that is not a dictiona
 tokens.
 
 What the parser does not do: comments, `<script>` / `<style>` contents (kept as text), `>` inside a quoted attribute
-(it closes the tag), numeric entities other than `&#39;`, upper-case words as words, non-ASCII text, gzip (never
-asked for), HTTP/1.1 keep-alive, `100 Continue`, header folding, relative Locations, Locations with upper case.
+(it closes the tag), numeric entities other than `&#39;`, upper-case words as words, non-ASCII text, gzip (refused,
+above), HTTP/1.1 keep-alive, `100 Continue`, header folding, relative Locations.
 
 ## The net
 
@@ -235,9 +294,17 @@ pages the tape (the bytes and the terminator) into the net's copy head. It parse
    refuses without `allow_private`).
 4. **The connection**: TCP; for `<|h_tls|>` a TLS tunnel (Python's `ssl` default context: certificates and host name
    checked), through the environment's HTTPS proxy with `CONNECT` when one is set (then the proxy resolves).
-5. **Send exactly the net's bytes**, then receive until the server closes (EOF), `max_bytes` (8192 by default, at
-   most 16,381: the tape's range; then CUT) or `timeout` seconds (10, for connect, each send / receive and the whole
-   exchange; then CUT). Any failure before the first byte: CFAIL (the net forces `<|fetch_fail|>`).
+5. **Send exactly the net's bytes**, then receive until the server closes (EOF), a cap (then CUT) or `timeout`
+   seconds (10, for connect, each send / receive and the whole exchange; then CUT). The head and the body have
+   **separate caps**: `max_head` (8192 by default) bytes up to and including the head's CRLF CRLF, then `max_bytes`
+   (8192) bytes of body after it, the whole tape at most 16,381 bytes (positions VB + i must stay below 32768, three
+   base-32 digits). A head over its cap is cut, and the net fails there (no `<|h_hend|>`). Any failure before the
+   first byte: CFAIL (the net forces `<|fetch_fail|>`). `fetch2_rt.caps(raw)` is the same rule on a whole response.
+   **The context cost**: one position per response byte, head included (the head is `<|h_skip|>` tokens). With the
+   defaults a response costs up to 8,192 + 8,192 positions (16,381 at most): GitHub's front page (a 5,681-byte head)
+   is 5,681 + 8,192 = 13,873 positions, where the single 8,192-byte cap gave 8,192 with 2,511 of body. A model whose
+   context is shorter must lower the caps (`Pipe(max_head=, max_bytes=)`, `NetPipe(...)`, the chat's caps) or use v3's
+   paging, which bounds what is read per segment but not the head.
 6. **The log**: one JSON line per exchange: target, address, the request's size and SHA-256, the response's size and
    SHA-256, the terminator, cached, error.
 
@@ -264,7 +331,13 @@ check, the caps, the cache. And still not covered: the truth of a page, prompt i
 allowed origin that serves user content is a channel), and anything an allowed server does with the request (the path
 and query are the model's).
 
-## DNS (not done)
+## DNS (not done here; see [tfs_dns.md](tfs_dns.md))
+
+**Now built as an option**: [DNS in the net](tfs_dns.md) (`--tools dns`) takes the design below: a full block of 256
+byte tokens (which took the fetch v3 toy from 592 to 909 ids, still 10 bits), the query built from the checked URL,
+the answer parsed with compression pointers and CNAMEs, the address chosen and checked public in the weights, the
+runtime a logged UDP exchange and a pipe to the chosen address. Runtime DNS stays the default. What follows is the
+analysis as v2 left it.
 
 The stretch goal — the net building the DNS query and parsing the answer, choosing the address itself, so that the
 public-address check moves into the weights — is not built. What it needs: a DNS query is binary (a 16-bit id, flags,
@@ -342,7 +415,7 @@ The filesystem still works in B (`tfs.evaluate`, 30 held-out sessions, 108 turns
 
 
 - The parser's gaps (above): comments and script / style text, quoted `>`, most numeric entities, relative
-  Locations, keep-alive, compression, header folding. Each is more circuit (a comment is a three-byte lookahead and a
+  Locations, keep-alive, header folding (compression is refused, not decoded). Each is more circuit (a comment is a three-byte lookahead and a
   state token; script needs the tag's name at its `<`), not a different design.
 - Text is ASCII only; non-ASCII bytes are skipped. Words are matched in lower case a-z 0-9 only.
 - Context: the whole response is in the context, head and markup too (one position per byte, at most 16,381 bytes
@@ -355,4 +428,6 @@ The filesystem still works in B (`tfs.evaluate`, 30 held-out sessions, 108 turns
 - Not verified here: the test file (`tests/test_tfs_fetch2.py`) was written but not run (testing is deferred to the
   user's Mac); the net builder was not compiled with ternc (its bootstrap fails in this container), so the compiled
   export being byte-identical to the interpreter's (true for v1) is unchecked; no fetch went to the real internet (the
-  container's proxy blocks most hosts, and every exchange above is with a local server).
+  container's proxy blocks most hosts, and every exchange above is with a local server). Since then the net and
+  the pipe have run against 11 real URLs, token-level and in-forward. On every response the net's tokens were the
+  spec's, and the bytes sent were the net's on the 10 URLs where sends were observed: [tfs_io_ops.md](tfs_io_ops.md) "Real network".

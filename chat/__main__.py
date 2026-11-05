@@ -43,6 +43,8 @@ def main(argv=None):
                    "for these origins, comma-separated (https://en.wikipedia.org,...); off by default: every call denied")
     p.add_argument("--fetch-cache", default=None, help="the fetch tool's page cache, a TFS1 image (default: none)")
     p.add_argument("--fetch-log", default=None, help="a JSONL log of every fetch with its page's SHA-256")
+    p.add_argument("--fetch-agent", default=None, help="fetch v2 / v3: the User-Agent the request sends (baked into "
+                   "the nets; default tfs/fetch2.py AGENT, a placeholder: docs/tfs_fetch2.md \"User-Agent\")")
     p.add_argument("--ask", action="store_true", help="turn the self-call tool on (a model merged with it, "
                    "docs/tfs_ask.md): the model's calls run it on their prompt; off by default: every call is "
                    "answered <|ask_fail|>")
@@ -96,6 +98,8 @@ def main(argv=None):
     fs = dict(fs_image=a.fs_image, fs_persist=a.fs_persist, fs_dir=a.fs_dir)
     if a.fetch_allow:
         fs["fetch"] = dict(allow=a.fetch_allow, cache=a.fetch_cache, log=a.fetch_log)
+        if a.fetch_agent:                    # fetch v2 / v3: the User-Agent their nets send
+            fs["fetch"]["agent"] = a.fetch_agent
     if a.ask:
         fs["ask"] = dict(calls=a.ask_calls, tokens=a.ask_tokens, max_answer=a.ask_max_answer, log=a.ask_log)
     if a.msg_spool:

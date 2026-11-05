@@ -160,6 +160,10 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   Fetch v3 (a text-mode browser: HTML parsed by a state machine in token identity, numbered links, `<|follow|>`,
   paging, a navigation mask): `examples/wire/fetch3_net.tern` (spec `tfs/fetch3.py`, runtime `tfs/fetch3_rt.py`, fuzz
   `tfs/fetch3_fuzz.py`, toy site + SFT `tfs/fetch3_sft.py`; `--tools fetch3 --fetch-starts URL`; `docs/tfs_fetch3.md`).
+  DNS in the net (the query, the answer's parse with compression pointers and CNAMEs, the address choice and the
+  public-address check in the weights; UDP outside, a logged capability): `examples/wire/dns_net.tern` (spec + reference
+  resolver `tfs/dns.py`, runtime `tfs/dns_rt.py` `DnsUdp` / `DnsPipe`, fuzz + stub server `tfs/dns_fuzz.py`, toy eval
+  `tfs/dns_eval.py`; `--tools dns`, on only with a resolver; `docs/tfs_dns.md`).
   Self-calls (the model asks itself in a fresh conversation, the answer copied back; depth limit in the weights,
   budget in the runtime): `examples/wire/ask_net.tern` (spec `tfs/ask.py`, runtime `tfs/ask_rt.py`, SFT
   `tfs/ask_sft.py`; chat `--ask`, off by default; `docs/tfs_ask.md`).
@@ -167,6 +171,9 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   allowlist and depth limit in the weights, replies copied fully quoted; signed spool transport, budgets, SHA-256 log):
   `examples/wire/msg_net.tern` (spec `tfs/msg.py`, runtime + transport `tfs/msg_rt.py`, SFT `tfs/msg_sft.py`, agents
   scored / demo `tfs/msg_eval.py`; chat `--msg-spool`, off by default; `docs/tfs_msg.md`).
+  The echo (the model writes `<|result|>`, a net forces an exact copy of the latest tool result's answer span, declared
+  per tool in `tfs/tools.py` `Span` / `SPANS`; first in priority): `examples/wire/echo_net.tern` (spec `tfs/echo.py`,
+  `--tools echo`; the SFT drivers restate through it; `docs/tfs_echo.md`).
   In-forward I/O ops (a second I/O option: an abs head as a memory-mapped port served by a capability, `DiskRead` /
   `NetPipe`, in the same forward pass; hash-chained I/O log + replay, training guard; `decoder(io=)`, off by default):
   `tfs/io_ops.py`, `scripts/research_tfs_io/measure.py`; `docs/tfs_io_ops.md`.
@@ -174,6 +181,9 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   Masking tools (a grammar the model can't break: denied tokens B nb lower, allowed ones untouched): the JSON mask
   `examples/wire/json_net.tern` (spec + reference grammar `tfs/jsonmask.py`, SFT / eval `tfs/json_sft.py`; `docs/tfs_json.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
+  SHA-256 as wire circuits: one block per forward pass (`examples/wire/sha256_wire.tern`, CLI `sha256_net.tern`) and
+  round-serial as a compiled tool (`examples/wire/sha_tool_net.tern`, spec `tfs/sha_tool.py`); STARK segments, the
+  I/O log chain, TLS costs (`docs/wire_sha256.md`, `scripts/research_sha256/`).
   `tts/` + `examples/tts_*.tern` — a ternary voice: text-to-speech distilled from PiVo-1.4M (its ONNX graphs as the
   teacher and vocoder, `tts/teacher.py`; front end, ternary acoustic student and synthesis in tern; Whisper WER
   `tts/wer.py`; `docs/tts.md`).
