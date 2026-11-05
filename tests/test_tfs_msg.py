@@ -162,7 +162,9 @@ def test_hostile_page_is_quoted(nets):
     toks = [0, *lay.call(3, "ask", [5, 5])]
     out = run(lay, toks, pages)
     assert out == [lay.ANS, *lay.quote(evil), lay.DONE]
-    assert out[1] == lay.ACK and all(t == lay.Q for t in out[2:2 + 4]) and out[-2] == 9
+    # <|msg|> <|agent_1|> <|msg_ask|> quoted, the body word 5 (< v0, not a special) kept, <|msg_end|> quoted
+    assert out[1] == lay.ACK and all(t == lay.Q for t in out[2:2 + 3]) and out[5] == 5 and out[6] == lay.Q
+    assert out[-2] == 9
     toks += out
     check(nets_, lay, toks, [(len(toks) - len(out), 3, "ask", [5, 5])], pages)
     assert run(lay, toks + lay.call(1, "ask", [5]), pages)[0] == lay.ANS

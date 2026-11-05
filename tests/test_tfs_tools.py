@@ -164,8 +164,9 @@ def test_decoder(calc):
 def test_arbiter():
     ts = TL.Toolset.plan(V0, ["calc", "fs"])
     assert [t.kind for t in ts.tools] == ["fs", "calc"] and [t.kind for t in ts.blocks()] == ["calc", "fs"]
-    with pytest.raises(ValueError, match="put its block last"):     # 360 + 139 fits 9 bits, + 19 does not
-        TL.Toolset.plan(360, ["fs", "calc"])
+    # 360 + 139 fits 9 bits, + 19 does not: the filesystem's code widens with the vocabulary (docs/tfs_tools.md)
+    wide = TL.Toolset.plan(360, ["fs", "calc"])
+    assert wide.V == 518 and wide.nb == 10 and wide.get("fs").lay.nb == 10
     nb = ts.nb
     a = np.ones(nb, np.int64)
     b = -np.ones(nb, np.int64)

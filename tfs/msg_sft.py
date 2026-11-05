@@ -24,6 +24,12 @@ are in the agents' files, drawn per session, never in the weights, so every eval
     uv run python -m tfs.msg_sft tokenizer --src MERGED/tokenizer.json --out RUN/tokenizer.json
     uv run python -m tfs.msg_sft data --tokenizer RUN/tokenizer.json --out DATA --sessions 8000
 
+Port mode (docs/ttl_port.md, `--port SHARE`: that share of the sessions, every conversation of a session's tree in it):
+a reply that can be held arrives as `<|msg_ans|> <|result_held|> <|msg_done|>` and is stated verbatim by the echo from
+the port, attributed: `kim says <|result|> [my pet is max .] <|result_end|>`; a relaying peer does the same, so the asker
+says `kim says <|result|> [alex says my pet is luna .] <|result_end|>` (kim's completed echo unwrapped in the held
+reply). Failures, put acks, missing files and empty lists are paged as before.
+
 Python: Hugging Face tokenizers, as the other tools' SFT drivers.
 """
 
@@ -39,6 +45,7 @@ from . import echo as EC
 from . import msg as M
 from . import ref, sft
 from . import tools as TL
+from . import ttl_port as TP
 
 AGENTS = ["mom", "dad", "sam", "alex", "kim"]              # agent j is <|agent_j|>
 ATTRS = ["color", "pet", "city", "food", "car", "book", "song", "game", "drink", "sport", "job", "team"]
@@ -110,7 +117,9 @@ def layout_of(tok, specials=(0, 1, 2, 3, 4)):
     while tok.token_to_id(f"<|msg_ctx{D + 1}|>") is not None:
         D += 1
     layout = 2 if tok.token_to_id("<|msg_r_peer|>") is not None else 1
-    return M.Layout(lo, P, D, v0=tok.token_to_id("<|fs_write|>"), specials=specials, layout=layout)
+    lay = M.Layout(lo, P, D, v0=tok.token_to_id("<|fs_write|>"), specials=specials, layout=layout)
+    lay.set_held(tok.token_to_id("<|result_held|>"))     # port mode's arrival marker (docs/ttl_port.md), if merged
+    return lay
 
 
 def phrase(chain, subj):
@@ -148,20 +157,26 @@ class Conv:
     filesystem (its disk: the agent's mounted files), then the msg call part. pages(to, kind, body) answers its
     messages."""
 
-    def __init__(self, g, lay, fslay, disk, allow, pages):
+    def __init__(self, g, lay, fslay, disk, allow, pages, port=False):
         self.g, self.lay = g, lay
         self.elay = g.elay
         self.cache = {}
+        self.held = {}                   # port mode: the held reply of the arrival whose <|msg_ans|> is at a
 
         def once(to, kind, body):            # both msg parts ask for the page at the same <|msg_ans|>: run it once
             k = len(self.ids)
             if k not in self.cache:
-                self.cache[k] = pages(to, kind, body)
+                pg = pages(to, kind, body)
+                h = TP.hold(lay, self.elay, kind, pg) if port else None
+                if h is not None:            # the arrival in the context, the reply at the port
+                    self.held[k - 1] = h[1]
+                    pg = h[0]
+                self.cache[k] = pg
             return self.cache[k]
         self.specs = [M.Spec(lay, allow, once, "copy"), ref.Spec(fslay, disk, strict=False),
                       M.Spec(lay, allow, once, "call")]
         if g.echo is not None:           # the echo first (docs/tfs_echo.md)
-            self.specs.insert(0, EC.Spec(g.echo))
+            self.specs.insert(0, EC.Spec(g.echo, held=lambda o: self.held.get(o)))
         self.ids, self.mask, self.nxt = [], [], None
 
     def raw(self, ids, m=0):
@@ -193,11 +208,13 @@ class Conv:
 class Gen:
     """The data generator for one world: conversations at every agent, at every depth."""
 
-    def __init__(self, enc, inv, lay, fslay, tm, rng, fail=0.12, elay=None):
+    def __init__(self, enc, inv, lay, fslay, tm, rng, fail=0.12, elay=None, port=0.0):
         self.enc, self.inv, self.lay, self.fslay, self.tm, self.rng = enc, inv, lay, fslay, tm, rng
         self.elay = elay                 # the echo's layout: lists and looked-up values restated by <|result|>
         self.echo = echo_decl(lay, elay) if elay is not None else None
         self.fail = fail
+        self.port_share = port           # the share of sessions in port mode (docs/ttl_port.md)
+        self.port = False
         self.docs = []
         self.sentences = sorted({tuple(enc(" " + x)) for x in reason_sentences()}, key=len, reverse=True)
 
@@ -217,7 +234,7 @@ class Gen:
         lay = self.lay
         disk = files_of(self.enc, self.w[me])
         c = Conv(self, lay, self.fslay, disk, self.allow[me], lambda to, kind, body: self.page(me, depth, to, kind,
-                                                                                              body))
+                                                                                              body), self.port)
         c.put(lay.head(depth, sender), 0)
         c.raw(DK.mount_prefix(self.fslay, list(disk)))
         return c
@@ -275,6 +292,10 @@ class Gen:
         q = f"what is {phrase(chain, 'your')} ?"
         c.put(lay.call(to, "ask", self.enc(" " + q)), 1)
         res = c.response(lay.END)
+        if self.elay is not None and res[:2] == [lay.ANS, self.elay.HELD]:     # port mode: stated from the port
+            c.text(f"{AGENTS[to]} says", 1)
+            c.put([self.elay.RES], 1)
+            return
         if res[:2] != [lay.ANS, lay.ACK]:
             self.failed(c, res, to, FAIL_TEXT)
             return
@@ -321,6 +342,7 @@ class Gen:
         """A user's session at a random agent: 1..3 turns."""
         rng, lay, tm, enc = self.rng, self.lay, self.tm, self.enc
         self.new_world()
+        self.port = self.port_share > 0 and rng.random() < self.port_share
         me = AGENTS[int(rng.integers(len(AGENTS)))]
         c = self.conv(me, 0, None)
         others = [a for a in AGENTS if a != me]
@@ -363,7 +385,11 @@ class Gen:
                 c.put([tm["end"], tm["assistant"]], 0)
                 c.put(lay.call(to, "get", enc(" " + x)), 1)
                 res = c.response(lay.END)
-                if res[:2] == [lay.ANS, lay.ACK] and res[2] != lay.NONE:
+                if self.elay is not None and res[:2] == [lay.ANS, self.elay.HELD]:     # port mode
+                    c.text(f"the {x} of {p} is", 1)
+                    c.put([self.elay.RES], 1)
+                    c.text(".", 1)
+                elif res[:2] == [lay.ANS, lay.ACK] and res[2] != lay.NONE:
                     c.text(f"the {x} of {p} is", 1)
                     c.put([self.elay.RES] if self.elay else res[2:-1], 1)     # the echo forces the value
                     c.text(".", 1)
@@ -376,7 +402,11 @@ class Gen:
                 c.put([tm["end"], tm["assistant"]], 0)
                 c.put(lay.call(to, "list"), 1)
                 res = c.response(lay.END)
-                if res[:2] == [lay.ANS, lay.ACK] and len(res) > 3:
+                if self.elay is not None and res[:2] == [lay.ANS, self.elay.HELD]:     # port mode
+                    c.text(f"{p} has", 1)
+                    c.put([self.elay.RES], 1)
+                    c.text(".", 1)
+                elif res[:2] == [lay.ANS, lay.ACK] and len(res) > 3:
                     c.text(f"{p} has", 1)
                     if self.elay is not None:                         # the echo forces the list (<|msg_sep|> kept)
                         c.put([self.elay.RES], 1)
@@ -411,17 +441,19 @@ class Gen:
 
 def echo_decl(lay, elay):
     """The echo's declarations for the toy agents' toolset (the filesystem, messaging, the echo)."""
-    V = elay.lo + EC.S
+    V = elay.lo + elay.S
     ts = TL.Toolset(lay.v0, [TL.FsTool(lay.v0, V), M.MsgTool(lay.lo, V, lay.P, lay.D, specials=lay.specials,
-                                                                v0=lay.v0, layout=lay.layout), EC.EchoTool(elay.lo, V)])
+                                                                v0=lay.v0, layout=lay.layout),
+                             EC.EchoTool(elay.lo, V, port=elay.HELD is not None)])
     assert ts.V == V, "the echo's block is not right after messaging's"
     return ts.get("echo").decl
 
 
-def build(tokenizer_path, out, sessions, valid, seed=0, echo=True):
+def build(tokenizer_path, out, sessions, valid, seed=0, echo=True, port=0.0):
     tok, enc = _tok(tokenizer_path)
     lay, tm = layout_of(tok), sft.template(tok)
     elay = EC.layout_of(tok) if echo else None          # restate lists and values through the echo when merged
+    assert not port or (elay is not None and elay.HELD is not None), "--port: a tokenizer with <|result_held|>"
     fslay = TL.FsLayout(lay.v0)
     inv = {i: w for w, i in tok.get_vocab().items()}
     rng = np.random.default_rng(seed)
@@ -429,7 +461,7 @@ def build(tokenizer_path, out, sessions, valid, seed=0, echo=True):
     out.mkdir(parents=True, exist_ok=True)
     stats = {}
     for name, n in (("train", sessions), ("valid", valid)):
-        g = Gen(enc, inv, lay, fslay, tm, rng, elay=elay)
+        g = Gen(enc, inv, lay, fslay, tm, rng, elay=elay, port=port)
         for _ in range(n):
             g.top()
         ids = [t for d, _ in g.docs for t in d]
@@ -440,7 +472,7 @@ def build(tokenizer_path, out, sessions, valid, seed=0, echo=True):
         stats[name] = {"sessions": n, "docs": len(g.docs), "tokens": len(ids), "trained": int(np.sum(mask)),
                        "max_doc": max(lens), "over_256": sum(x > 256 for x in lens)}
     shutil.copyfile(tokenizer_path, out / "tokenizer.json")
-    (out / "meta.json").write_text(json.dumps({"kind": "msg-sft", "lo": lay.lo, "P": lay.P, "D": lay.D, **stats},
+    (out / "meta.json").write_text(json.dumps({"kind": "msg-sft", "lo": lay.lo, "P": lay.P, "D": lay.D, "port": port, **stats},
                                               indent=1))
     return stats
 
@@ -458,11 +490,13 @@ def main():
     a1.add_argument("--valid", type=int, default=200)
     a1.add_argument("--no-echo", action="store_true", help="retype lists and values even if the tokenizer has "
                     "<|result|>")
+    a1.add_argument("--port", type=float, default=0.0, help="the share of sessions in port mode (docs/ttl_port.md): "
+                    "replies held at the echo's port, stated by <|result|>")
     a = ap.parse_args()
     if a.cmd == "tokenizer":
         print("added:", " ".join(grow_tokenizer(a.src, a.out)))
     else:
-        print(json.dumps(build(a.tokenizer, a.out, a.sessions, a.valid, echo=not a.no_echo)))
+        print(json.dumps(build(a.tokenizer, a.out, a.sessions, a.valid, echo=not a.no_echo, port=a.port)))
 
 
 if __name__ == "__main__":

@@ -15,6 +15,12 @@ images ([tfs.md](tfs.md) "Shared images": puts land in the peer's image, merged 
 
 The protocol as a standard someone could implement independently: [ttl_spec.md](ttl_spec.md) (TTL, Token Transport Layer, 0.1 draft).
 
+An option beside this page's token-level replies: **replies through a port** ([ttl_port.md](ttl_port.md)). The reply
+is not copied into the asker's context; a 3-token arrival marker is (`<|msg_ans|> <|result_held|> <|msg_done|>`), the
+reply is held at an in-forward port of the echo ([tfs_echo.md](tfs_echo.md)), and the model states it with
+`<|result|>`, so in a relay chain it enters each context once instead of twice. Off by default (`Agent(port=True)`,
+`tfs.msg_rt serve --port`, `tfs.msg_eval score --port`); it does not apply where the model must reason over the reply.
+
 | part | file |
 |---|---|
 | the net: three parts on one token block (call, copy, mask); silence theorems | `examples/wire/msg_net.tern` |

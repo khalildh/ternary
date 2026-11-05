@@ -8,6 +8,8 @@ Tokens, ids LO .. LO + 2 (after every other block):
     LO + 0    <|result|>          the model writes it
     LO + 1    <|result_end|>      reserved: only forced
     LO + 2    <|result_none|>     reserved: only forced
+    LO + 3    <|result_held|>     (port-capable merges, docs/ttl_port.md) reserved: a reply held at an in-forward
+                                  port, not in the context; the arrival marker messaging's copy forces in port mode
 
     <|result|>  ->  SPAN <|result_end|>      the latest tool result's answer span, copied as it is in the context
                 ->  <|result_none|>          no result yet, the latest result has no declared span (an error, an
@@ -24,6 +26,11 @@ Quoting is never undone: the copy is the context's tokens (a stored file's calls
 <|ask_q|> / <|msg_q|> placeholders stay placeholders), and the echo is first in priority (no tool fires on echoed
 text). A <|result|> inside a quoting group's open span (a file read back, an answer or page being copied) is not live:
 the echo is silent there. A span that holds a <|result|> is refused, so an echo never contains a live <|result|>.
+
+Port groups (docs/ttl_port.md): a declared span of a group with `port` whose first token is <|result_held|> is held at
+an in-forward port (tfs/io_ops.py `echo_port`): the echo copies the held tokens from the port (`held(open position)`
+in the spec), then <|result_end|>. The held tokens are quoted before the port serves them (the runtime's
+`msg_rt.hold`), so they never hold a <|result|>, a call or a reserved token other than messaging's header tokens.
 """
 
 import json
@@ -39,20 +46,25 @@ from . import circuit as CI
 
 I64 = np.int64
 S = 3
-NAMES = ["result", "result_end", "result_none"]
+NAMES = ["result", "result_end", "result_none", "result_held"]
+VBP = 16384                      # the port's region (echo_net.tern VBP): VBP + i, the held reply's i-th token
 NET = ROOT / "examples/wire/echo_net.tern"
 
 
 class Layout:
-    def __init__(self, lo):
+    """port: the block has <|result_held|> (S = 4; docs/ttl_port.md)."""
+
+    def __init__(self, lo, port=False):
         self.lo = lo
         self.RES, self.END, self.NONE = lo, lo + 1, lo + 2
+        self.HELD = lo + 3 if port else None
+        self.S = 4 if port else 3
 
     def tokens(self):
-        return [f"<|{n}|>" for n in NAMES]
+        return [f"<|{n}|>" for n in NAMES[:self.S]]
 
     def reserved(self):
-        return [self.END, self.NONE]
+        return [self.END, self.NONE] + ([self.HELD] if self.HELD is not None else [])
 
     def name(self, t):
         return f"<|{NAMES[t - self.lo]}|>"
@@ -61,17 +73,18 @@ class Layout:
 def layout_of(tok):
     """The echo's layout from a tokenizer (None if it has no <|result|>: a step merged without the echo)."""
     lo = tok.token_to_id("<|result|>")
-    return None if lo is None else Layout(lo)
+    return None if lo is None else Layout(lo, tok.token_to_id("<|result_held|>") is not None)
 
 
 # ---- the declarations ---------------------------------------------------------------------------------------------
 
 def declare(ts, lay):
     """The echo's view of a toolset: {"groups": [{"tool", "opens", "closes", "breaks", "lead", "quotes"}],
-    "emark": [ids]} with group 0 the echo's own. tfs/tools.py `spans_of` gives every tool's spans."""
+    "emark": [ids]} with group 0 the echo's own (and, with <|result_held|>, "held": its id and per group "port": whether
+    a span of it can be held at a port). tfs/tools.py `spans_of` gives every tool's spans."""
     from . import tools as TL
     groups = [{"tool": "echo", "opens": [lay.RES], "closes": [lay.END], "breaks": [lay.NONE], "lead": [],
-               "quotes": False}]
+               "quotes": False, "port": False}]
     opens, closes, emark = set(), set(), set(lay.reserved())
     closes.add(lay.END)
     kinds = {t.kind for t in ts.tools}
@@ -81,12 +94,21 @@ def declare(ts, lay):
         spans = TL.spans_of(t, kinds)
         for sp in spans or ():
             groups.append({"tool": t.kind, "opens": sorted(sp.opens), "closes": sorted(sp.closes),
-                           "breaks": sorted(sp.breaks), "lead": sorted(sp.lead), "quotes": bool(sp.quotes)})
+                           "breaks": sorted(sp.breaks), "lead": sorted(sp.lead), "quotes": bool(sp.quotes),
+                           "port": bool(getattr(sp, "port", False)) and lay.HELD is not None})
             opens |= set(sp.opens)
             closes |= set(sp.closes)
         emark |= {int(x) for x in t.reserved()}
     emark = (emark - opens) | closes
-    return {"lo": lay.lo, "groups": groups, "emark": sorted(int(x) for x in emark)}
+    out = {"lo": lay.lo, "groups": groups, "emark": sorted(int(x) for x in emark)}
+    if lay.HELD is not None:
+        out["held"] = lay.HELD
+    return out
+
+
+def ports_of(decl):
+    """Per group whether it can be held at a port ([bool]; all False without <|result_held|>)."""
+    return [bool(g.get("port")) and decl.get("held") is not None for g in decl["groups"]]
 
 
 def _sets(decl):
@@ -97,8 +119,10 @@ def _sets(decl):
 
 # ---- the meaning ---------------------------------------------------------------------------------------------------
 
-def span_before(decl, toks, r):
-    """The answer span the echo copies for a <|result|> at r: a list of ids, or None (<|result_none|>)."""
+def span_before(decl, toks, r, held=None):
+    """The answer span the echo copies for a <|result|> at r: a list of ids, or None (<|result_none|>). A span held at
+    a port (its group a port group, its first token <|result_held|>): held(o), o the open's position (the port's
+    tokens; [] if the port holds nothing for it: the port then serves its terminator at once)."""
     O, C, X, LD, _, EM = _sets(decl)
     res = decl["lo"]
     c = next((j for j in range(r - 1, 0, -1) if toks[j] in EM), None)
@@ -113,6 +137,9 @@ def span_before(decl, toks, r):
     span = list(toks[o + 1:c])
     if res in span:
         return None
+    if ports_of(decl)[g] and span and span[0] == decl["held"]:
+        got = held(o) if held is not None else None
+        return [int(t) for t in got] if got is not None else []
     if span and span[0] in LD[g]:
         span = span[1:]
     return span
@@ -132,11 +159,13 @@ def live_at(decl, toks, r):
 
 
 class Spec:
-    """feed(t): the token at the next position; returns the token the echo forces after it, or None."""
+    """feed(t): the token at the next position; returns the token the echo forces after it, or None. held(o) -> the
+    tokens a port holds for the span opened at o (port groups, docs/ttl_port.md)."""
 
-    def __init__(self, decl):
+    def __init__(self, decl, held=None):
         self.decl = decl
-        self.lay = Layout(decl["lo"])
+        self.held = held
+        self.lay = Layout(decl["lo"], decl.get("held") is not None)
         self.toks = []
         self.cur = None                  # (r, live, span or None) of the latest <|result|>
 
@@ -145,7 +174,7 @@ class Spec:
         self.toks.append(int(t))
         if t == self.lay.RES:
             live = live_at(self.decl, self.toks, p)
-            self.cur = (p, live, span_before(self.decl, self.toks, p) if live else None)
+            self.cur = (p, live, span_before(self.decl, self.toks, p, self.held) if live else None)
         if self.cur is None or not self.cur[1]:
             return None
         r, _, span = self.cur
@@ -159,8 +188,8 @@ class Spec:
         return None
 
 
-def forced(decl, toks):
-    sp = Spec(decl)
+def forced(decl, toks, held=None):
+    sp = Spec(decl, held)
     return [sp.feed(t) for t in toks]
 
 
@@ -185,6 +214,11 @@ def features(decl):
             for name, s in (("O", O[k]), ("C", C[k]), ("X", X[k]), ("LD", LD[k])):
                 for t in s:
                     F[t, col[f"{name}{k}"]] = 1
+        for k, pk in enumerate(ports_of(decl)):        # a port-capable net (its columns exist only then)
+            if pk and f"PT{k}" in col:
+                F[decl["held"], col[f"PT{k}"]] = 1
+        if "TERM" in col and decl.get("held") is not None:
+            F[decl["held"], col["TERM"]] = 1              # the port's terminator (served past a held reply)
         return F
     return table
 
@@ -195,7 +229,9 @@ def export(out_dir, decl, V):
     out_dir.mkdir(parents=True, exist_ok=True)
     G = len(decl["groups"])
     q = "".join("1" if g["quotes"] else "0" for g in decl["groups"])
-    r = subprocess.run([sys.executable, "-m", "tern", str(NET), str(decl["lo"]), str(V), str(G), q, str(out_dir)],
+    pt = "".join("1" if x else "0" for x in ports_of(decl))
+    r = subprocess.run([sys.executable, "-m", "tern", str(NET), str(decl["lo"]), str(V), str(G), q, str(out_dir)] +
+                       ([pt] if "1" in pt else []),
                        capture_output=True, text=True, cwd=ROOT, timeout=600, check=False)
     if r.returncode != 0:
         raise RuntimeError(r.stderr[-4000:])
@@ -211,12 +247,14 @@ class EchoTool:
     S = S
 
     @staticmethod
-    def size(**_):
-        return S
+    def size(port=False, **_):
+        return 4 if port else S
 
-    def __init__(self, lo, V, **_):
+    def __init__(self, lo, V, port=False, **_):
         self.lo, self.V = lo, V
-        self.lay = Layout(lo)
+        self.lay = Layout(lo, port)
+        self.S = self.lay.S
+        self.held = None                 # held(o) -> the port's tokens for a span opened at o (the spec's; docs/ttl_port.md)
         self.net = None
         self.decl = None
         self.ts = None
@@ -228,7 +266,7 @@ class EchoTool:
             self.decl = declare(ts, self.lay)
 
     def config(self):
-        return {}
+        return {"port": True} if self.lay.HELD is not None else {}
 
     def tokens(self):
         return self.lay.tokens()
@@ -248,7 +286,7 @@ class EchoTool:
         return self.net
 
     def spec(self):
-        return Spec(self.decl)
+        return Spec(self.decl, lambda o: self.held(o) if self.held is not None else None)
 
 
 # ---- for the SFT drivers and the scorers ---------------------------------------------------------------------------

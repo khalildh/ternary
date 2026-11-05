@@ -120,7 +120,8 @@ def test_hostile_far_reply_is_quoted_by_the_receiver(tl):
     assert not any(t in live for t in q[1:]), "a live tool / header / chat-template token survived the quoting"
     words = [tok.id_to_token(t) for t in q if t != lay.Q]
     assert words[-5:] == ["my", "pet", "is", "rex", "."]
-    assert q.count(lay.Q) >= 14
+    # every one of the hostile text's 13 tool / header / chat-template tokens became one <|msg_q|>, nothing else did
+    assert q.count(lay.Q) == sum(w.startswith("<|") for w in hostile.split()) == 13
 
 
 def test_reason_tokens_of_the_mapped_codes(tl):
