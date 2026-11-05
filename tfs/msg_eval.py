@@ -30,6 +30,7 @@ from tern import intref as R
 from ternary.paths import ROOT
 
 from . import disk as DK
+from . import echo as EC
 from . import msg_rt as MR
 from . import ref, sft
 from . import shared as SH
@@ -77,6 +78,8 @@ class Agents:
                                       log=(self.root / f"{a}.jsonl") if log else None,
                                       net_dir=self.root / "nets" / a)
         self.lay = next(iter(self.agents.values())).lay
+        ec = next(iter(self.agents.values())).m.tools.get("echo")
+        self.elay = ec.lay if ec is not None else None           # the echo (docs/tfs_echo.md), if merged
         self.tm = sft.template(self.tok)
 
     def files(self, w):
@@ -151,7 +154,11 @@ class Agents:
         for i, t in enumerate(reply):
             if t in stops or (fs.is_special(t) and fs.reserved(t)):
                 last = i
-        return self.show([t for t in reply[last + 1:] if t != self.tm["end"]]).strip()
+        tail = [t for t in reply[last + 1:] if t != self.tm["end"]]
+        if self.elay is not None:        # an echoed list or value as text: markers dropped, <|msg_sep|> a comma
+            sep = self.enc(" ,")
+            tail = [x for t in EC.strip(self.elay, tail) for x in (sep if t == lay.SEP else [t])]
+        return self.show(tail).strip()
 
     def show(self, ids):
         return self.tok.decode(list(ids), skip_special_tokens=False)

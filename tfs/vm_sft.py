@@ -31,6 +31,7 @@ import numpy as np
 
 from tern import intref as R
 
+from . import echo as EC
 from . import sft
 from . import tools as TL
 from . import vm as M
@@ -48,7 +49,8 @@ def problem(rng, limits=LIMITS):
     return k, (int(rng.integers(1 if k != "fib" else 0, limits[k] + 1)),)
 
 
-UNSEEN = {"sum": (13, 60), "fib": (11, 25)}      # inputs past the training range (results up to 1830, 75025)
+UNSEEN = {"sum": (13, 60), "fib": (11, 25)}
+WIDE = {"sum": 60, "fact": 11, "fib": 25, "gcd": 99}       # `data --wide` (the unseen inputs are then not unseen)      # inputs past the training range (results up to 1830, 75025)
 
 
 def unseen(rng):
@@ -69,9 +71,10 @@ def _fib(n):
     return a
 
 
-def turn(lay, enc, tm, k, args, direct=False):
+def turn(lay, enc, tm, k, args, direct=False, elay=None):
     """(user ids, reply ids, reply mask) of one interpreter turn (the forced run from the spec). direct: the baseline's
-    reply, the result with no program (" is R ." / " i do not know .")."""
+    reply, the result with no program (" is R ." / " i do not know ."). elay: the echo's layout (docs/tfs_echo.md):
+    the result is restated as " is <|result|> [R <|result_end|>] ." (the echo forces the copy), not retyped."""
     U, A, E = tm["user"], tm["assistant"], tm["end"]
     num = [lay.digits[int(ch)] for ch in str(args[0])]
     q = [*enc(" what is " + WORDS[k]), *num]
@@ -80,23 +83,28 @@ def turn(lay, enc, tm, k, args, direct=False):
     user = [U, *q, *enc(" ?"), E, A]
     call = lay.program(M.PROGRAMS[k](*args))
     trace = M.execute(lay, call[1:-1])
+    tmask = None
     if trace[-1] == lay.DONE:
         h = len(trace) - 1 - trace[::-1].index(lay.HALT)
         tail = [*enc(" is"), *trace[h + 1:-1], *enc(" .")]
+        if elay is not None and not direct:
+            ei, em = EC.restate(elay, trace[h + 1:-1])
+            tail = [*enc(" is"), *ei, *enc(" .")]
+            tmask = [1] * len(enc(" is")) + em + [1] * len(enc(" ."))
     else:
         tail = enc(" i do not know .")
     if direct:
         return user, tail + [E], [1] * (len(tail) + 1)
     reply = call + trace + tail + [E]
-    mask = [1] * len(call) + [0] * len(trace) + [1] * (len(tail) + 1)
+    mask = [1] * len(call) + [0] * len(trace) + (tmask or [1] * len(tail)) + [1]
     return user, reply, mask
 
 
-def session(rng, lay, enc, tm, direct=False):
+def session(rng, lay, enc, tm, direct=False, elay=None, limits=LIMITS):
     ids, mask = [0], [0]
     for _ in range(int(rng.integers(1, 4))):
         if rng.random() < 0.8:
-            u, r, m = turn(lay, enc, tm, *problem(rng), direct=direct)
+            u, r, m = turn(lay, enc, tm, *problem(rng, limits), direct=direct, elay=elay)
         else:
             q, a = sft.CHAT[int(rng.integers(len(sft.CHAT)))]
             u = [tm["user"], *enc(" " + q), tm["end"], tm["assistant"]]
@@ -133,24 +141,27 @@ def layout_of(tok):
     return M.Layout(lo)
 
 
-def build(tokenizer_path, out, sessions, valid, seed=0, direct=False):
+def build(tokenizer_path, out, sessions, valid, seed=0, direct=False, echo=True, limits=LIMITS):
+    """echo: restate through the echo tool when the tokenizer has it (docs/tfs_echo.md)."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     name_words(tokenizer_path, out / "tokenizer.json")
     tok, enc = _tok(out / "tokenizer.json")
     lay, tm = layout_of(tok), sft.template(tok)
+    elay = EC.layout_of(tok) if echo else None
     rng = np.random.default_rng(seed)
     stats = {}
     for split, n in (("train", sessions), ("valid", valid)):
         ids, mask = [], []
         for _ in range(n):
-            a, m = session(rng, lay, enc, tm, direct)
+            a, m = session(rng, lay, enc, tm, direct, elay, limits)
             ids += a
             mask += m
         np.asarray(ids, np.uint16).tofile(out / f"{split}.bin")
         np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
         stats[split] = {"sessions": n, "tokens": len(ids), "trained": int(np.sum(mask))}
-    (out / "meta.json").write_text(json.dumps({"kind": "vm-sft-direct" if direct else "vm-sft", "lo": lay.lo, **stats}, indent=1))
+    (out / "meta.json").write_text(json.dumps({"kind": "vm-sft-direct" if direct else "vm-sft", "lo": lay.lo,
+                                               "echo": elay is not None, **stats}, indent=1))
     return stats
 
 
@@ -197,7 +208,7 @@ def judge(lay, k, args, got, rng):
     return "same function"
 
 
-def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None, direct=False, held_out=False):
+def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None, direct=False, held_out=False, echo=True):
     """Greedy replies to held-out questions. direct: the model was trained to answer with no program (the baseline):
     the reply is scored against the direct reply. held_out: every question is `unseen` (inputs past the training
     range)."""
@@ -208,6 +219,7 @@ def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None, direct=Fals
     m = ToolModel(step)
     ts = m.tools
     lay = ts.get("vm").lay
+    elay = ts.get("echo").lay if ts.get("echo") is not None and not direct and echo else None
     tm = sft.template(tok)
     E = tm["end"]
     rng = np.random.default_rng(seed)
@@ -217,6 +229,7 @@ def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None, direct=Fals
     sem = {c: 0 for c in ("template", "same function", "this input only", "wrong")}
     jrng = np.random.default_rng(seed + 1)
     by_task = {k: [0, 0] for k in TASKS}
+    why = {}                                       # the echo's error breakdown (EC.classify) of wrong answers
     for s in range(n):
         d = m.decoder(tmax=4096)
         specs = [t.spec() for t in ts.tools]
@@ -238,7 +251,7 @@ def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None, direct=Fals
         for _ in range(int(rng.integers(1, 3))):
             if held_out or rng.random() < 0.85:
                 k, args = unseen(rng) if held_out else problem(rng)
-                u, want, _ = turn(lay, enc, tm, k, args, direct)
+                u, want, _ = turn(lay, enc, tm, k, args, direct, elay)
             else:
                 q, ans = sft.CHAT[int(rng.integers(len(sft.CHAT)))]
                 u = [tm["user"], *enc(" " + q), E, tm["assistant"]]
@@ -272,6 +285,9 @@ def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None, direct=Fals
                     fails.append({"task": k, "args": list(args), "program": cls, "answer_ok": bool(ok),
                                   "want": lay.show(want[:want.index(lay.GO) + 1] if lay.GO in want else want),
                                   "got": lay.show(g), "restated": lay.show(list(restated(enc, got) or []))})
+                if elay is not None and not ok:
+                    c = EC.classify(elay, got, _span(lay, want), _span(lay, got), cls == "template")
+                    why[c] = why.get(c, 0) + 1
                 tot["answer"] += ok
                 by_task[k][0] += ok
                 by_task[k][1] += 1
@@ -283,9 +299,19 @@ def evaluate(step, n=100, use_tools=True, seed=12345, tok_path=None, direct=Fals
                 silent_exact=tot["silent_exact"] / max(tot["silent"], 1) if use_tools else None,
                 by_task={k: f"{a}/{b}" for k, (a, b) in by_task.items()}, sessions=n, tools=use_tools,
                 direct=direct)
+    if elay is not None:
+        summ["echo_errors"] = why
     if not direct:
         summ["program_semantic"] = {c: f"{v}/{tot['vm_turns']}" for c, v in sem.items()}
     return {"summary": summ, "totals": tot, "fails": fails, "samples": samples}
+
+
+def _span(lay, reply):
+    """The run's result in a reply (the digits between <|vm_halt|> and <|vm_done|>), or None."""
+    if lay.HALT not in reply:
+        return None
+    h = reply.index(lay.HALT)
+    return reply[h + 1:reply.index(lay.DONE, h)] if lay.DONE in reply[h:] else None
 
 
 def restated(enc, reply):
@@ -307,20 +333,26 @@ def main():
     a1.add_argument("--sessions", type=int, default=8000)
     a1.add_argument("--valid", type=int, default=300)
     a1.add_argument("--direct", action="store_true", help="the baseline: answers with no program")
+    a1.add_argument("--no-echo", action="store_true", help="retype the result even if the tokenizer has <|result|>")
+    a1.add_argument("--wide", action="store_true", help="inputs past the old training ranges too (sum 1..60, fib "
+                    "0..25, factorial 1..11, gcd up to 99): results a direct answer cannot memorize")
     a2 = sub.add_parser("score")
     a2.add_argument("step")
     a2.add_argument("--n", type=int, default=100)
     a2.add_argument("--no-tools", action="store_true")
     a2.add_argument("--direct", action="store_true", help="score a model trained on --direct data")
     a2.add_argument("--unseen", action="store_true", help="questions with inputs past the training range")
+    a2.add_argument("--no-echo", action="store_true", help="score retyped restatements (a model trained without "
+                    "the echo, merged with it)")
     a2.add_argument("--tokenizer", default=None, help="the data's tokenizer.json (the task words named)")
     a2.add_argument("--out", default=None)
     a = ap.parse_args()
     if a.cmd == "data":
-        print(json.dumps(build(a.tokenizer, a.out, a.sessions, a.valid, direct=a.direct)))
+        print(json.dumps(build(a.tokenizer, a.out, a.sessions, a.valid, direct=a.direct, echo=not a.no_echo,
+                               limits=WIDE if a.wide else LIMITS)))
     else:
         r = evaluate(a.step, a.n, not a.no_tools, tok_path=a.tokenizer, direct=a.direct,
-                     held_out=a.unseen)
+                     held_out=a.unseen, echo=not a.no_echo)
         print(json.dumps(r, indent=1))
         if a.out:
             Path(a.out).write_text(json.dumps(r, indent=1))

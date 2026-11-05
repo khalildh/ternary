@@ -30,7 +30,7 @@ class Pager(FR2.Pager):
         self.tool = tools.tools[self.i]
 
 
-def enable(model, allow, pipe=None, starts=None, net_dir=None):
+def enable(model, allow, pipe=None, starts=None, net_dir=None, agent=None):
     """Give a merged model's fetch3 parts the allowlist `allow` and the start points `starts` (their nets built again
     when they differ; fetch2's too, so the arbiter's other nets agree) and return the Pager for `pipe` (None: no
     runtime; with an empty allowlist every call is denied and nothing is sent)."""
@@ -44,6 +44,9 @@ def enable(model, allow, pipe=None, starts=None, net_dir=None):
         p = model.tools.get(kind)
         if p is None:
             continue
+        if agent is not None and F2.check_agent(agent) != p.lay.agent:      # the User-Agent baked into the nets
+            p.lay.agent = agent
+            p.net = None
         same = p.allow == allow and getattr(p, "starts", starts) == starts
         if same and p.net is not None:
             continue
@@ -56,15 +59,15 @@ def enable(model, allow, pipe=None, starts=None, net_dir=None):
     return Pager(model.tools, pipe) if pipe is not None else None
 
 
-def for_chat(model, tok, allow=None, cache=None, log=None, starts=None, **caps):
+def for_chat(model, tok, allow=None, cache=None, log=None, starts=None, agent=None, **caps):
     """The chat backend's runtime for a model with fetch3 (tfs/fetch_rt.py for_chat hands over): (Pager or None, the
     allowed origins). Off unless origins are given: the nets then deny every call. Never the tests' exceptions."""
     allow = F.parse_allow(allow)
     if not allow:
-        enable(model, [])
+        enable(model, [], agent=agent)
         return None, []
     pipe = FR2.Pipe(allow, cache=cache, log=log, v0=model.tools.v0, **caps)
-    return enable(model, allow, pipe, starts), allow
+    return enable(model, allow, pipe, starts, agent=agent), allow
 
 
 def page_of(lay, toks):

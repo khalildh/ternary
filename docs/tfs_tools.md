@@ -226,6 +226,10 @@ filesystem's 6M). Alone, the same model makes the same calls but has to guess th
   carries its depth, so the depth limit is in the weights (`<|ask_deep|>` beyond it); the runtime holds a
   per-conversation budget of calls and tokens. The tool has three parts on one token block: the call (last in
   priority), the copy (first: nothing runs inside a copied answer) and a mask (only the depth's own call opener).
+- [tfs_echo.md](tfs_echo.md): **echo**, so the model never retypes a tool's result: it writes `<|result|>` and the
+  net forces an exact copy of the latest tool result's answer span (declared per tool in `tfs/tools.py`, `Span`), then
+  `<|result_end|>`; first in priority, silent on a quoted `<|result|>`. The calculator's restatement errors above (and
+  the speller's, the list tool's, the interpreter's) are the retyping it replaces.
 - [tfs_msg.md](tfs_msg.md): **msg**, agent messaging. Merged models (agents, each with its own files and runtime)
   message each other in a token-native wire format, `<|msg|> TO KIND BODY <|msg_end|>`; the peer allowlist and the
   depth limit are compiled into the net, the reply is copied fully quoted (no tool runs and nothing is written in the

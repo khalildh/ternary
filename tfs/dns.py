@@ -108,11 +108,12 @@ def public(b):
 # ---- the query ----------------------------------------------------------------------------------------------------
 
 def host_of(url):
-    """The host of an allowed URL (scheme://host[:port][/path])."""
+    """The host of an allowed URL (scheme://host[:port][/path][#fragment]). Always lower case: the allowlist's origins
+    are, and a URL is allowed only if its host is an origin's, character for character (fetch v2's verdict)."""
     s0 = 8 if url.startswith("https://") else 7
     rest = url[s0:]
     for i, c in enumerate(rest):
-        if c in ":/":
+        if c in ":/#":
             return rest[:i]
     return rest
 
@@ -143,11 +144,20 @@ def query(host, qtype, ident):
 # ---- the layout -----------------------------------------------------------------------------------------------------
 
 class Layout:
-    """lo: the first DNS id; fetch_lo: fetch v1's block (its call, URL characters and <|fetch_fail|>)."""
+    """lo: the first DNS id; fetch_lo: fetch v1's block (its call, URL characters and <|fetch_fail|>); fetch2_lo:
+    fetch v2's block, when merged with it: the call is then read in v2's URL characters (upper case, '#': its TEXT
+    tokens) and checked by v2's verdict (the fragment dropped), so the DNS net takes over exactly the calls fetch v2 /
+    v3 send; without it, v1's 46 characters and v1's verdict."""
 
-    def __init__(self, lo, fetch_lo):
+    def __init__(self, lo, fetch_lo, fetch2_lo=None):
+        from . import fetch2 as F2
         self.lo = lo
         self.f = F.Layout(fetch_lo)
+        self.fetch2_lo = fetch2_lo
+        self.uchars = F2.URLCH if fetch2_lo is not None else F.CHARS
+        self.utok = {c: (self.f.chars[c] if c in F.CHARS else fetch2_lo + F2.EXTRA.index(ord(c)))
+                     for c in self.uchars}
+        self.uchar = {t: c for c, t in self.utok.items()}
         self.BYTE = [lo + b for b in range(256)]
         self.byte_of = {lo + b: b for b in range(256)}
         for i, n in enumerate(MARKS + STATES):
@@ -156,6 +166,19 @@ class Layout:
         self.RC = [getattr(self, f"RC{k}") for k in range(1, CMAX + 1)]
         self.marks = {getattr(self, n.upper()): n for n in MARKS}
         self.state = {getattr(self, n.upper()): n for n in STATES}
+
+    def url_text(self, toks):
+        if any(t not in self.uchar for t in toks):
+            return None
+        return "".join(self.uchar[t] for t in toks)
+
+    def call(self, url):
+        return [self.f.FETCH, *[self.utok[c] for c in url], self.f.END]
+
+    def verdict(self, url, allow):
+        """fetch v2's verdict with fetch v2 merged, else v1's: the DNS net answers exactly the calls they send."""
+        from . import fetch2 as F2
+        return (F2.verdict if self.fetch2_lo is not None else F.verdict)(url, allow)
 
     def kind(self, t):
         """The state name of a token ('nl0', 'rr', 'rc', ...), or None."""
@@ -167,6 +190,8 @@ class Layout:
     def name(self, t):
         if self.lo <= t < self.lo + S:
             return f"<|{NAMES[t - self.lo]}|>"
+        if t in self.uchar and t not in self.f.char_of:       # a v2 TEXT token in a URL (upper case, '#')
+            return self.uchar[t]
         return self.f.name(t)
 
     def tokens(self):
@@ -265,7 +290,7 @@ class Spec:
         return best
 
     def url(self):
-        return self.lay.f.text(self.toks[self.src + 1:self.call_end])
+        return self.lay.url_text(self.toks[self.src + 1:self.call_end])
 
     def feed(self, t):
         lay, p = self.lay, len(self.toks)
@@ -317,8 +342,10 @@ class Spec:
             u = self.url()
             if off == 0:
                 return f.FETCH
+            if u is None:                    # a later call that is no URL (not the one copied): nothing to copy
+                return None
             if off <= len(u):
-                return f.chars[u[off - 1]]
+                return lay.utok[u[off - 1]]
             return f.END if off == len(u) + 1 else None
         if mk in REASONS:
             return f.FAIL if off == 0 else None
@@ -330,7 +357,7 @@ class Spec:
             return None
         self.call_end = p
         u = self.url()
-        if F.verdict(u, self.allow) != "ok":
+        if self.lay.verdict(u, self.allow) != "ok":
             return None
         return self.lay.Q4
 
@@ -643,10 +670,10 @@ def features(lay):
         f = lay.f
         Ft[f.FETCH, col["F_FETCH"]] = 1
         Ft[f.END, col["F_END"]] = 1
-        for i, c in enumerate(F.CHARS):
-            Ft[f.chars[c], col["ISUC"]] = 1
-            Ft[f.chars[c], col["UCI"]] = i
-            Ft[f.chars[c], col["UCB"]] = ord(c)
+        for i, c in enumerate(lay.uchars):
+            Ft[lay.utok[c], col["ISUC"]] = 1
+            Ft[lay.utok[c], col["UCI"]] = i
+            Ft[lay.utok[c], col["UCB"]] = ord(c)
         for b in range(256):
             Ft[lay.BYTE[b], col["XB"]] = b
         for t, n in lay.marks.items():
@@ -710,12 +737,15 @@ def export(out_dir, lay, V, allow):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     allow = check_allow(allow)
+    lo2 = -1 if lay.fetch2_lo is None else lay.fetch2_lo
     r = subprocess.run([sys.executable, "-m", "tern", str(NET), str(lay.lo), str(lay.f.lo), str(V),
-                        ",".join(allow) or "-", str(out_dir)], capture_output=True, text=True, cwd=ROOT, timeout=3600)
+                        ",".join(allow) or "-", str(lo2), str(out_dir)], capture_output=True, text=True, cwd=ROOT,
+                       timeout=3600)
     if r.returncode != 0:
         raise RuntimeError(r.stderr[-4000:] + r.stdout[-2000:])
     (out_dir / "allow.txt").write_text("".join(o + "\n" for o in allow))
-    (out_dir / "layout.json").write_text(json.dumps([lay.lo, lay.f.lo, V]) + "\n")
+    (out_dir / "layout.json").write_text(json.dumps([lay.lo, lay.f.lo, V] + ([lay.fetch2_lo] if lo2 >= 0 else []))
+                                         + "\n")
     return r.stdout
 
 
@@ -792,17 +822,20 @@ class DnsTool:
     def size(**_):
         return S
 
-    def __init__(self, lo, V, allow=None, fetch_lo=None, **_):
+    def __init__(self, lo, V, allow=None, fetch_lo=None, fetch2_lo=None, **_):
         if fetch_lo is None:
             raise ValueError("dns extends the fetch tool: merge with fetch (and fetch2 / fetch3) first")
         self.lo, self.V = lo, V
-        self.lay = Layout(lo, fetch_lo)
+        self.lay = Layout(lo, fetch_lo, fetch2_lo)
         self.allow = check_allow(allow)
         self.net = None
         self.respond = lambda q: ([], CFAIL)
 
     def config(self):
-        return {"allow": self.allow, "fetch_lo": self.lay.f.lo}
+        c = {"allow": self.allow, "fetch_lo": self.lay.f.lo}
+        if self.lay.fetch2_lo is not None:
+            c["fetch2_lo"] = self.lay.fetch2_lo
+        return c
 
     def tokens(self):
         return self.lay.tokens()

@@ -28,7 +28,7 @@ def net(tmp_path_factory):
     d = tmp_path_factory.mktemp("fetch2_net")
     lay = F2.Layout(LO, FLO, WORDS)
     out = F2.export(d, lay, V, FZ.LIVE_ALLOW)
-    assert "91 attention heads" in out and "(3 allowed origins, 12 words)" in out
+    assert "93 attention heads" in out and "(3 allowed origins, 12 words)" in out
     return F2.Fetch2Net(d, lay, V), lay, d
 
 
@@ -45,11 +45,82 @@ def test_request_bytes():
     lay = F2.Layout(LO, FLO, WORDS)
     assert F2.connect_line("https://wx.test/a?b=1") == "wx.test:443"
     assert F2.connect_line("http://127.0.0.1:8000") == "127.0.0.1:8000"
-    assert F2.request("http://127.0.0.1:8000") == "GET / HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nUser-Agent: tern\r\n" \
-        "Connection: close\r\n\r\n"
+    assert F2.request("http://127.0.0.1:8000") == "GET / HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nUser-Agent: " \
+        "tern-fetch/0.1 (+https://ternary.dev)\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
     toks, tapes, forced = run_call(lay, "https://wx.test/a/b?q=1", [ok(b"x")])
     sch, target, req = FR2.parse_block(lay, toks[:toks.index(lay.SEND)])
     assert (sch, target) == ("https", "wx.test:443") and req.startswith(b"GET /a/b?q=1 HTTP/1.1\r\nHost: wx.test\r\n")
+
+
+def test_url_characters():
+    """v2's URLs: upper case, %XX escapes in either case, a fragment that is never sent nor checked."""
+    allow = ["https://wx.test"]
+    assert F2.verdict("https://wx.test/Wiki/Ternary_%28x%29", allow) == "ok"
+    assert F2.verdict("https://wx.test#frag", allow) == "ok" and F2.verdict("https://wx.test.evil#x", allow) == "deny"
+    assert F2.verdict("https://WX.test/a", allow) == "deny"           # the host is compared as written
+    assert F2.verdict("HTTPS://wx.test/a", allow) == "err"            # so is the scheme
+    assert F2.verdict("https://wx.test/a b", allow) == "err" and F2.verdict("https://wx.test/(", allow) == "err"
+    assert F2.verdict("https:#//wx.test", allow) == "err"
+    assert F2.request("https://wx.test/A%2Fb#Sec") == F2.request("https://wx.test/A%2Fb")
+    assert F2.request("https://wx.test#x").startswith("GET / HTTP/1.1\r\nHost: wx.test\r\n")
+    assert F2.connect_line("https://wx.test#x:99") == "wx.test:443"
+    assert F2.location(b"\nLocation: https://wx.test/Wiki/Ternary#H\r") == "https://wx.test/Wiki/Ternary#H"
+    lay = F2.Layout(LO, FLO, WORDS)
+    url = "https://wx.test/Oslo%2Fnow#Top"
+    assert lay.url_text(lay.call(url)[1:-1]) == url and lay.call(url)[1:9] == lay.f.call("https://")[1:9]
+    assert lay.url_text([lay.tid[32]]) is None                       # a space is no URL character
+    assert len(lay.upper_ids) == 27 and all(lay.lo <= t < lay.lo + 52 for t in lay.upper_ids)
+    old, new = F2.Fetch2Tool(LO, V, fetch_lo=FLO), F2.Fetch2Tool(LO, V, fetch_lo=FLO, url_upper=True)
+    assert set(old.reserved()) - set(new.reserved()) == set(lay.upper_ids)     # writable only in new merges
+    assert "url_upper" not in old.config() and new.config()["url_upper"] is True
+    toks, _, forced = run_call(lay, "https://wx.test/Oslo#Top", [ok(b"x")])
+    sch, target, req = FR2.parse_block(lay, toks[:toks.index(lay.SEND)])
+    assert req.startswith(b"GET /Oslo HTTP/1.1\r\nHost: wx.test\r\n")
+
+
+def test_encodings():
+    """Content-Encoding: refused unless exactly ' identity' then CR (the request asks for identity)."""
+    def head(*hs):
+        b = b"HTTP/1.1 200 OK\r\n" + b"".join(h + b"\r\n" for h in hs) + b"\r\n"
+        return list(b), len(b) - 1
+    for h, want in [(b"Content-Encoding: gzip", b"gzip"), (b"content-encoding: br", b"br"),
+                    (b"Content-Encoding:deflate", b"deflate"), (b"Content-Encoding: identity, gzip", b"identity, gzip"),
+                    (b"Content-Encoding: identity", None), (b"CONTENT-ENCODING: IDENTITY", None),
+                    (b"X-Content-Encoding: gzip", None), (b"Content-Encoding: ", b"(empty)")]:
+        for pos in (0, 1):
+            hs = [h, b"Content-Length: 0"] if pos == 0 else [b"Content-Length: 0", h]
+            assert F2.encoding_refused(*head(*hs)) == want, (h, pos)
+    assert F2.encoding_refused(*head(b"Content-Encoding: identity", b"Content-Encoding: gzip")) == b"gzip"
+    assert F2.refusal(b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n\x1f\x8b") == "content-encoding: gzip"
+    assert F2.refusal(b"HTTP/1.1 200 OK\r\n\r\nx") is None
+    lay = F2.Layout(LO, FLO, WORDS)
+    toks, _, forced = run_call(lay, "https://wx.test/g", [FZ.encoded(b"Content-Encoding: gzip")])
+    assert forced[toks.index(lay.HEND)] == lay.f.FAIL                  # right after the head: no body byte read
+
+
+def test_user_agent(tmp_path):
+    """The User-Agent is baked into the net at export (an agent config, --fetch-agent): the net forces exactly the
+    spec's request with it; CR / LF and non-ASCII are refused; a net exported before (no version.txt) is exported
+    again when a tool loads it."""
+    ua = "my-bot/1.0 (+mailto:ops@example.org)"
+    with pytest.raises(ValueError):
+        F2.check_agent("x\r\nX-Evil: 1")
+    with pytest.raises(ValueError):
+        F2.check_agent("")
+    lay = F2.Layout(LO, FLO, WORDS, ua)
+    d = tmp_path / "net"
+    F2.export(d, lay, V, FZ.LIVE_ALLOW)
+    assert F2.read_agent(d) == ua and F2.current(d, ua) and not F2.current(d, F2.AGENT)
+    n = F2.Fetch2Net(d, lay, V)
+    toks, tapes, forced = run_call(lay, "https://wx.test/a", [ok(b"x")])
+    check(n, toks, tapes, forced)
+    req = FR2.parse_block(lay, toks[:toks.index(lay.SEND)])[2]
+    assert b"\r\nUser-Agent: " + ua.encode() + b"\r\nAccept-Encoding: identity\r\n" in req
+    t = F2.Fetch2Tool(LO, V, allow=FZ.LIVE_ALLOW, fetch_lo=FLO, words=[list(w) for w in WORDS], agent=ua)
+    assert t.config()["agent"] == ua and "agent" not in F2.Fetch2Tool(LO, V, fetch_lo=FLO).config()
+    (d / "version.txt").unlink()                                  # as a step merged before this code
+    t.load(d)
+    assert t.net.agent == ua and not (d / "version.txt").exists()    # a fresh export loaded; the step untouched
 
 
 def test_words_and_entities():
@@ -108,6 +179,30 @@ def test_pipe_refuses():
     assert term == F2.CFAIL and "non-public" in rec["error"]
 
 
+def test_head_cap():
+    """The head has its own cap (max_head), apart from the body's (max_bytes), both within the tape: a 5.7 KB head
+    (GitHub's) still leaves the body its 8192 bytes; a head over the cap is cut (the net then fails)."""
+    big = b"HTTP/1.1 200 OK\r\nSet-Cookie: " + b"c" * 5650 + b"\r\n\r\n"
+    body, term = FR2.caps(big + b"x" * 20000)
+    assert term == F2.CUT and len(body) == len(big) + 8192
+    assert FR2.caps(big + b"x" * 10) == (big + b"x" * 10, F2.EOF)
+    body, term = FR2.caps(b"HTTP/1.1 200 OK\r\nX: " + b"y" * 9000 + b"\r\n\r\nz")
+    assert term == F2.CUT and len(body) == FR2.MAX_HEAD
+    body, term = FR2.caps(big + b"x" * 20000, max_head=1024)
+    assert term == F2.CUT and len(body) == 1024                     # the CRLF CRLF past the cap: cut in the head
+    worst = b"HTTP/1.1 200 OK\r\nX: " + b"y" * 8160 + b"\r\n\r\n"
+    body, term = FR2.caps(worst + b"x" * 9000)
+    assert term == F2.CUT and len(body) == min(len(worst) + 8192, F2.PMAX)
+    srv = FZ.Server()
+    try:
+        srv.queue.append(big + b"x" * 20000)
+        p = FR2.Pipe(["https://wx.test"], allow_private=True, resolve={"wx.test:443": ("127.0.0.1", srv.port)})
+        body, term, rec = p.send("https", "wx.test:443", b"GET / HTTP/1.1\r\n\r\n")
+        assert term == F2.CUT and bytes(body) == big + b"x" * 8192
+    finally:
+        srv.close()
+
+
 def test_pipe_caps_and_cache(tmp_path):
     srv = FZ.Server()
     try:
@@ -116,7 +211,8 @@ def test_pipe_caps_and_cache(tmp_path):
                      max_bytes=100, log=tmp_path / "log.jsonl")
         srv.queue.append(resp)
         body, term, rec = p.send("https", "wx.test:443", b"GET /a HTTP/1.1\r\n\r\n")
-        assert term == F2.CUT and len(body) == 100 and srv.requests[-1] == b"GET /a HTTP/1.1\r\n\r\n"
+        head = resp.index(b"\r\n\r\n") + 4                 # max_bytes caps the body: the head is apart
+        assert term == F2.CUT and len(body) == head + 100 and srv.requests[-1] == b"GET /a HTTP/1.1\r\n\r\n"
         p = FR2.Pipe(["https://wx.test"], allow_private=True, resolve={"wx.test:443": ("127.0.0.1", srv.port)},
                      cache=tmp_path / "pages.tfs")
         srv.queue.append(resp)
