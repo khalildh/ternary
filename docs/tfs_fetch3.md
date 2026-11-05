@@ -342,6 +342,10 @@ are for; this toy, in an hour of CPU training, does not.
 
 ## Limits and next steps
 
+[Compaction](tfs_fetch_compact.md) takes up the context cost: a compact page block after every page (URL, the links
+resolved, the text), follows and the mask reading it, the raw region evicted from the caches.
+
+
 - HTML: no unquoted link values, no `href = ` with spaces, no entities in attributes, no `<base href>`, no `<area>` /
   `<link>` links, no character references beyond v2's seven, no tables as tables, no forms (above), no CSS, images,
   JavaScript, cookies or sessions (never credentials in the context). Markup split by a chunk boundary is read from the

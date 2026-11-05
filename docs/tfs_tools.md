@@ -213,6 +213,9 @@ filesystem's 6M). Alone, the same model makes the same calls but has to guess th
   the token each byte becomes, numbered links followed with `<|follow|> <|ln_k|>` (the net resolves and requests
   them), paging, and a navigation mask (calls only to start points, follows only to the page's links); its 81 tokens
   take the toy past 512 ids, so every tool's code widens to 10 bits (the filesystem's net gets an optional width).
+  [tfs_fetch_compact.md](tfs_fetch_compact.md): **compaction**: after a page the net forces a compact block (URL, the
+  links resolved, the text copied by rank), follows read it, and the raw region is evicted from every KV cache;
+  browsing delegated to self-calls.
   [tfs_dns.md](tfs_dns.md): **DNS in the net**: at an allowed call the `dns` tool's net builds the DNS query (byte
   tokens `<|x_00|>` .. `<|x_ff|>`), parses the answer (compression pointers, CNAMEs), chooses the address and checks
   that it is public in the weights; the runtime only exchanges UDP datagrams and connects to that address.
