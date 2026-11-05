@@ -135,6 +135,13 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
             e["layout"] = MS.LAYOUT
     elif "msg" in tools and not msg_have:        # a new messaging block has the current layout
         configs["msg"] = {"layout": MS.LAYOUT, **configs.get("msg", {})}
+    echo_have = [e for e in have if e["kind"] == "echo"]
+    if "echo" in tools and configs.get("echo", {}).get("port") and echo_have and not echo_have[0].get("port"):
+        # the echo's port-mode token <|result_held|> (docs/ttl_port.md): an echo block merged without it grows in place
+        blk = echo_have[0]
+        if blk["lo"] + blk["S"] != cur:
+            raise ValueError(f"{src}: an echo block without <|result_held|> that is not the last block")
+        blk["S"], blk["port"] = 4, True
     if "json" in tools and "specials" not in configs.get("json", {}):
         configs["json"] = {**configs.get("json", {}), "specials": base_specials(src, v0)}
     if "msg" in tools and "specials" not in configs.get("msg", {}):   # quoted in a page (docs/tfs_msg.md)
@@ -310,6 +317,8 @@ def main():
                     "net (default 2); the allowlist is set per agent at run time (tfs/msg_rt.py), none by default")
     ap.add_argument("--ask-no-quote", action="store_true", help="the self-call tool without <|ask_q|> (a copied "
                     "answer's other-tool tokens copied as they are: the layout before quoting)")
+    ap.add_argument("--echo-port", action="store_true", help="the echo with <|result_held|>: TTL replies held at an "
+                    "in-forward port and stated by the echo (docs/ttl_port.md); grows a merged echo block in place")
     ap.add_argument("--check", type=int, default=0, help="K random windows compared bit for bit")
     a = ap.parse_args()
     cc = {}
@@ -325,7 +334,8 @@ def main():
                               "starts": a.fetch_starts.split(",") if a.fetch_starts else None},
                    "ask": {**({} if a.ask_depth is None else {"depth": a.ask_depth}),
                            **({"quote": False} if a.ask_no_quote else {})},
-                   "msg": {k: v for k, v in (("agents", a.msg_agents), ("depth", a.msg_depth)) if v is not None}})
+                   "msg": {k: v for k, v in (("agents", a.msg_agents), ("depth", a.msg_depth)) if v is not None},
+                   "echo": {"port": True} if a.echo_port else {}})
     if a.check:
         mx = check(a.src, a.out, a.check)
         print(f"check: {a.check} windows, logits of the old tokens equal (max |logit| {mx}, B = {N.B})")
