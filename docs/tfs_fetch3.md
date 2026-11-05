@@ -348,7 +348,8 @@ are for; this toy, in an hour of CPU training, does not.
 
 `scripts/research_tfs_io/measure_live3.py` ran fetch v3 against real sites for the first time, on the user's Mac
 (M4 Pro, shared with a GPU training run; `nice`, 2 threads), 2026-11-05, no proxy, TLS with Python's default context.
-The nets: the force part for the 8 origins of the fetch v2 run (V = 592, the toy's words, page 1024: 21,830 wires,
+The nets (fetch3 net version 1, main at d29b4b8; the page-break fix
+that landed on main during the run is checked below on its reproducer): the force part for the 8 origins of the fetch v2 run (V = 592, the toy's words, page 1024: 21,830 wires,
 20,271 ReGLU operations, 108 heads, 119 levels) and the mask part with the 12 URLs below as start points. The
 User-Agent is the default placeholder (`tern-fetch/0.1 (+https://ternary.dev)`).
 
@@ -418,7 +419,7 @@ page (`--repro`, build/tfs_fetch3_live/repros.json; the net equals the spec on e
 |---|---|---|---|---|
 | hex character references (`&#x27;`) are not decoded: only v2's seven entities | HN item page (3 times) | `<div class="commtext c00">...the product don&#x27;t notice it</div>` | `don&#x27;t` | `don't` |
 | an entity in an href (`&amp;`) makes it not a link (entities in attributes are not decoded, `;` is not a URL character) | HN: 13 of 55 links on the front page, 7 of 35 on an item page (vote, hide, reply) | `<a href="hide?id=50371246&amp;goto=news">hide</a>` | `hide`, no link | link `.../hide?id=50371246&goto=news` |
-| **a page break inside a tag loses the link** (framing inside the value) | HN's nav bar: `jobs` (the segment ended at byte 1,729, inside `<a href="jobs">`); one on iana.org/domains/int, one on HN's item page | 986 bytes of text, then `<a href="show">show</a> \| <a href="jobs">jobs</a> \| ...` | `[1]show \| jobs \| [2]submit` | 3 links |
+| **a page break inside a tag lost the link** (a page break counted as framing inside the value). **Fixed on main meanwhile** (8af20ae, net version 2: hrefs measured in tape bytes): the same reproducer now gives `[1]show \| [2]jobs \| [3]submit`, the net equal to the spec | HN's nav bar: `jobs` (the segment ended at byte 1,729, inside `<a href="jobs">`); one on iana.org/domains/int, one on HN's item page | 986 bytes of text, then `<a href="show">show</a> \| <a href="jobs">jobs</a> \| ...` | net version 1: `[1]show \| jobs \| [2]submit` | 3 links |
 | `//host` links are not followed | gnu.org (2) | `<a href="//www.fsf.org/fss">Free Software Supporter</a>` | text | link `https://www.fsf.org/fss` |
 | resolutions over 64 characters are text | HN (2 + 1 per page: story links) | `<a href="https://layer3intel.com/blog/residential-proxies-white-house-network">` | text | link |
 | more than 32 links: the rest are text | iana.org (4 of 36), its /domains/int (13), HN (7) | | | |
@@ -489,8 +490,8 @@ and passages, and after it the mask allows only the found links.
 - Back is the context (above): there is no history stack in the weights.
 - The context is the binding limit: a request block is ~90 tokens and a page head ~40, so a two-hop question is ~1,100
   positions for the toy's pages.
-- Real pages ("Real network"): hex and other character references, entities in hrefs, a page break inside a tag,
-  query-only relative references (resolved against the directory, not RFC 3986's path) and the context (16,384
+- Real pages ("Real network"): hex and other character references, entities in hrefs, a page break inside a tag
+  (fixed since: net version 2), query-only relative references (resolved against the directory, not RFC 3986's path) and the context (16,384
   positions: about two 8 KB pages, and a big site's first 8 KB is often all `<head>`) are what real HTML found.
 - Not verified here: the test file (`tests/test_tfs_fetch3.py`) was written but not run (testing is deferred to the
   user's Mac); the nets were built by the interpreter only (not compiled with ternc). No in-forward port for v3
