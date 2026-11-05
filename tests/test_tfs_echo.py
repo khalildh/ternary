@@ -182,7 +182,8 @@ def test_sessions(ts):
     and every token the echo forces is in the span it copies or its own end / none."""
     el, ec = ts.get("echo").lay, ts.get("echo")
     n = {"echo": 0, "copy": 0, "none": 0}
-    for seed in range(10):
+    # 20 sessions: one copies 0-19 tokens (most <|result|>s follow an ack, an error or no result: none); 10 copied 34
+    for seed in range(20):
         toks = random_session(ts, np.random.default_rng(seed))
         want, got, e = run(ts, toks)
         assert want == got, f"seed {seed}"
@@ -202,7 +203,7 @@ def test_sessions(ts):
             r, _, span = sp.cur
             assert f in span and f == span[p - r]            # a token of the copied span, at its offset
             n["copy"] += 1
-    assert n["copy"] > 30 and n["none"] > 10
+    assert n["copy"] > 50 and n["none"] > 10
 
 
 def test_no_new_tool_tokens(ts):
