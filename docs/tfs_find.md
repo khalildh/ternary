@@ -159,11 +159,86 @@ Proved when the file loads.
 
 ## Checked against the spec
 
-MEASURED_FUZZ
+- Hand-made pages (`tests/test_tfs_find.py`): link entries and their labels, a paragraph holding the keyword three
+  times (one entry), the first N of seven lines, a word only in an href (`<|find_none|>`), folded TEXT bytes (`O S`
+  matching `oslo`, `OSLO`, `Oslo`), no page yet, a 404 as the current page, malformed calls (empty, five tokens, a find
+  token inside, a stray `<|find_end|>`), find tokens inside a quoting span: the spec's answers as written, the net
+  exactly the spec at every position, every read exact.
+- Random sessions (`find_fuzz.run`: fetch v3's random HTML and pages built for find: keywords repeated past N, in
+  anchors and passages, words only in hrefs, upper case, long lines; keywords drawn from the latest page's text (1..4
+  tokens, sometimes upper-cased), dictionary words, random tokens; malformed calls, quoted find tokens, follows of
+  found links, `<|next|>`; redirects, 404s, chunks, cuts): 10 sessions (page 1024), 26,487 positions, 1,316 forced
+  (51 finds: 13 link entries, 53 passages, 6 none, 11 err, 33 compact blocks), **every forced token the spec's, every
+  other position exactly silent, every read exact**; the mask part's deny bits equal `MaskSpec` at every position.
+  6 sessions with 48-position pages (page breaks): 14,095 positions, 0 wrong (few finds: a random page rarely reaches
+  its end, and only then is it compacted).
+- Eviction (`find_fuzz.check_evict`): the find net's decoder with every raw region evicted at its `<|pc_end|>` (check
+  mode on: every later step recomputed with the evicted rows put back) against the one without: equal at every
+  position of 3 sessions (5,492 rows evicted).
+- In the merged toy, through the runtime (below): 5,671 forced tokens, every one the composite spec's (find, then
+  fetch v3).
+
+**The guarantee, measured** (`find_fuzz --adversary 6`: a leaking chooser over the composite spec, fetch v3 and its
+mask with one start point, find and its mask; it pushes for `START?q=secret` in calls, finds of a page word or a
+character, follows of random link numbers, `<|next|>`; it takes the most wanted token both masks allow): 9,000
+positions, 342 written by the chooser, 13 finds (7 entries), 17 requests: 15 calls, **15 start points**; 2 follows,
+**2 links of the latest page's table** (1 after a find); 0 carrying the secret.
 
 ## The toy
 
-MEASURED_TOY
+The starting point is the compaction toy (`build/fetch_compact/tuned/step_00210`: d128 L4, the word-level tokenizer,
+the filesystem, fetch v1 / v2 / v3 with compaction, the self-call), its link choice **13%** on 100 held-out questions
+(teacher-forced, [tfs_fetch_compact.md](tfs_fetch_compact.md)). Merged with find and the echo (V 612 → 628, the old
+tokens' logits bit for bit, `--check 3`), then fine-tuned on transcripts where the model finds instead of choosing:
+
+```text
+day1   <|fetch|> START <|fetch_end|> [index] <|find|> CITY <|find_end|> [<|fl_1|> [k] CITY ..] <|follow|> <|ln_k|> [page] answer
+day2   .. [index] <|find|> CITY <|find_end|> [<|find_none|>] <|find|> list <|find_end|> [<|fl_1|> [7] list ..] <|follow|> <|ln_7|>
+          [page 2] <|find|> CITY <|find_end|> [..] <|follow|> <|ln_k|> [page] answer
+night  .. <|find|> CITY .. <|follow|> <|ln_k|> [CITY's page] <|find|> night <|find_end|> [..] <|follow|> <|ln_1|> [page] answer
+```
+
+The answer is retyped (`the web says CITY is SKY and TEMP .`), not echoed: the self-call runtime's tail answer is the
+words after the sub-conversation's last forced token, which an echo would end. Data (`tfs.find_sft data`, the base
+model's view, fetch_compact's mix: 40% depth 0 delegating, 40% depth 1 for 1..3 turns, 20% one question, 15% small
+talk, the filesystem's data in 15% of the windows): 3,000 conversations, 1.29M tokens (3.45M before eviction), 108k
+trained. Fine-tune from the merged step: 240 steps x 3,840 tokens (922k), **20 minutes** on 2 cores (~760 tok/s),
+masked val loss 0.183 (step 24) → 0.029 (step 240).
+
+**Decisions, teacher-forced on the base model's view** (`tfs.find_sft choices`; the same held-out sessions as
+fetch_compact's for the same seed, 4321; after `<|follow|>` the greedy link over what the masks allow):
+
+| | questions | keyword right | follows right | answer right | all |
+|---|---|---|---|---|---|
+| baseline: the compaction toy, no find (`--plain`) | 100 | | **13%** | 100% | 13% |
+| the merged step before the fine-tune, with find | 30 | 0% | (100%: the mask) | 0% | 0% |
+| **with find**, one question | 100 | **100%** | **100%** | 100% | **100%** |
+| with find, the follow without find's mask (the model copies the found link) | 100 | 100% | 100% | 100% | 100% |
+| with find, three questions in a row: 1st / 2nd / 3rd | 40 x 3 | 100% / 100% / 100% | 100% | 100% | 100% |
+
+"keyword right" is every token of every find call (the city, `list`, `night`, and `<|find_end|>`), "follows right"
+every link number. With find's mask the follow after a one-link find is determined, so the decision is the keyword;
+without it the model copies the link token three positions back, and does so every time.
+
+**Through the whole runtime** (greedy, eviction on, the pipe to the local site on 127.0.0.1, `tfs.find_sft score`;
+held-out sessions, seed 12345, the same for both):
+
+| | conversations | answer right | follows right | forced = spec |
+|---|---|---|---|---|
+| baseline (compaction toy, direct) | 4 | 0 / 4 | 0 / 4 (every miss `[7] [2]`) | n/a |
+| with find, direct | 4 | **4 / 4** | 4 / 4 (keywords 4 / 4) | 5,671 / 5,671 |
+| with find, delegated (`<\|ask1\|>`: the sub-conversation browses with find, its answer copied) | 4 | **4 / 4** | | |
+
+The runtime runs are few (a few minutes per browsing conversation on the reference decoders); the teacher-forced
+numbers are the same decisions (with eviction the base model's context at a choice is exactly `base_view`'s).
+
+**Why it works here, and what it does not show.** The toy failed to bind the question's city to a link number at a
+distance; it does not fail to copy the city word into a call: a token equal to one in the question is the easiest
+thing attention does, and the find net does the binding exactly. The site is the toy's: every question's keyword is
+the question's own word, the page's link text is that word, and the sessions' cities, keys and weather are random but
+from the same distributions as training. It does not show that the model picks good keywords for a question whose
+words are not on the page (synonyms, a description of the link), or browses an unknown site; the find tool makes the
+choice of a link a choice of a word, and in this toy that word is always given.
 
 ## Limits
 

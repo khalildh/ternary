@@ -359,11 +359,18 @@ def _cls3(f3, t):
     return {f3.f.END: F3.C_END, f3.FOLLOW: F3.C_FOL, f3.f.FETCH: F3.C_FETCH}.get(t, 0)
 
 
+def _reserved(lay, f3):
+    """Every reserved token of the merged layout (find's, v3's, and v2's and v1's: reserved in a merged model)."""
+    up = set(f3.upper_ids)
+    return {*lay.reserved(), *f3.reserved(), *f3.f.reserved(), *(t for t in F2.Layout.reserved(f3) if t not in up)}
+
+
 def _choose(lay, f3, want, deny3, denyf, rng):
     """The first wanted token both masks allow, else any allowed token (the masks always leave one)."""
+    res = _reserved(lay, f3)
+
     def ok(t):
-        return _cls3(f3, t) not in deny3 and (f3.ln_of.get(t, 0) not in denyf) and t not in lay.reserved() and \
-            t not in f3.reserved()
+        return _cls3(f3, t) not in deny3 and (f3.ln_of.get(t, 0) not in denyf) and t not in res
     for t in want:
         if ok(t):
             return t
