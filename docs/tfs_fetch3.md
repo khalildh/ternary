@@ -483,5 +483,6 @@ uv run python scripts/research_tfs_io/measure_live3.py --repro CASES   # reprodu
 - Real pages ("Real network"): hex and other character references, entities in hrefs, a page break inside a tag,
   query-only relative references (resolved against the directory, not RFC 3986's path) and the context (16,384
   positions: about two 8 KB pages, and a big site's first 8 KB is often all `<head>`) are what real HTML found.
-- Not verified here: the nets were built by the interpreter only (not compiled with ternc); no in-forward port for
-  v3 (io_ops has fetch v2's only).
+- Not verified here: the test file (`tests/test_tfs_fetch3.py`) was written but not run (testing is deferred to the
+  user's Mac); the nets were built by the interpreter only (not compiled with ternc). No in-forward port for v3
+  (io_ops has fetch v2's only): the real-network run paged the responses in, through the IO capability.
