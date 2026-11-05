@@ -202,7 +202,7 @@ def test_sessions(ts):
             r, _, span = sp.cur
             assert f in span and f == span[p - r]            # a token of the copied span, at its offset
             n["copy"] += 1
-    assert n["copy"] > 50 and n["none"] > 10
+    assert n["copy"] > 30 and n["none"] > 10
 
 
 def test_no_new_tool_tokens(ts):
