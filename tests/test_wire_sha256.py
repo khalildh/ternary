@@ -150,9 +150,9 @@ def test_net_random_and_malformed(tool):
     rng = np.random.default_rng(9)
     toks = [0, 4]
     m = bytes(rng.integers(0, 256, 40, dtype=np.uint8))
-    t, out = SH.run(lay, lay.call(m))
+    t, out = SH.run(lay, toks + lay.call(m))           # (position 0 is BOS: never a marker)
     assert SH.digest_of(lay, out) == hashlib.sha256(m).hexdigest()
-    toks = toks + t + [5, 6]
+    toks = t + [5, 6]
     # malformed: a non-byte inside, a go without a call, an empty message is fine
     for bad in ([lay.CALL, lay.lo + 1, 12, lay.lo + 2, lay.GO], [lay.GO], [lay.CALL, lay.CALL, lay.GO]):
         t, out = SH.run(lay, toks + bad)
