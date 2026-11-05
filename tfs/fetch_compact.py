@@ -11,7 +11,7 @@ compaction the base model sees, for each page, `<|fetch|> URL <|fetch_end|>` and
 is evicted from its cache: tfs/model.py FSDecoder evict=True), so the training data is that view: the transcripts the
 spec forces, with every evicted position dropped (`base_view`).
 
-Delegation: a depth-0 conversation answers a weather question with `<|ask1|> QUESTION <|ask_end|>`; the self-call runtime
+Delegation: a depth-0 conversation answers a weather question with `<|ask1|> QUESTION <|ask_end|>`; the self-call
 (tfs/ask_rt.py Asker, tail=True) runs it in a fresh depth-1 conversation that browses, and pages back only the words
 after its last fetch, which the ask net copies exactly. Depth-1 conversations always browse (they are the "without
 delegation" condition when they hold several turns).

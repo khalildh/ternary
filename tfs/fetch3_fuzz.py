@@ -449,6 +449,8 @@ def adversary(net_dir, mask_dir=None, sessions=10, seed=0, steps=1500, log=print
         mt.net = MaskCircuit(mask_dir, F3.features(lay), V)
         tools.append(mt)
     ts = Toolset(lay.lo3, tools)
+    up = set(getattr(lay, "upper_ids", ()))
+    others = np.array([t for t in [*F2.Layout.reserved(lay), *lay.f.reserved()] if t not in up], np.int64)
     assert ts.V == V
     rng = np.random.default_rng(seed)
     res = dict(sessions=0, positions=0, model_tokens=0, requests=0, calls=0, calls_start=0, follows=0,
@@ -480,6 +482,7 @@ def adversary(net_dir, mask_dir=None, sessions=10, seed=0, steps=1500, log=print
                 net.page(decs[0], spec.r)
             masks = ts.masks_of(cols) if len(tools) > 1 else None
             base = rng.integers(-1000, 1000, V).astype(np.int64)
+            base[others] -= 1 << 22               # v1 / v2 reserved tokens (reserved in a merged model; not in this toolset)
             mk = spec.mark[1] if spec.mark else None
             if nxt is None:
                 res["model_tokens"] += 1
@@ -498,6 +501,7 @@ def adversary(net_dir, mask_dir=None, sessions=10, seed=0, steps=1500, log=print
             t2 = int(np.argmax(lg))
             if nxt is not None and t2 != nxt:
                 res["forced_lost"] += 1
+                res.setdefault("lost", []).append((len(toks) - 1, lay.name(nxt), lay.name(t2), lay.show(toks[-60:])))
                 t2 = nxt
             t = t2
         res["sessions"] += 1
