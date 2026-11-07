@@ -1,0 +1,246 @@
+{
+  "files": [
+    {
+      "path": ".gitignore",
+      "bytes": 68,
+      "sha256": "335c8d83ae17bcbeb85e2b36cde7a33fd8efed523c793bb0a3e2a427c7f4e483"
+    },
+    {
+      "path": "README.md",
+      "bytes": 3825,
+      "sha256": "225e2b76b157ca909011b42a62ec2d660c73e0d185315f3d1979849e0d64af24"
+    },
+    {
+      "path": "executor.py",
+      "bytes": 1263,
+      "sha256": "c8d4eb7a009456f97d499b3be797273672e5485fed511afe4619f68e686a2480"
+    },
+    {
+      "path": "learned_decomposition/RESULTS.md",
+      "bytes": 965,
+      "sha256": "9a5540dee2528b1b0d875a0632996523b373e29ad0708358bb281ad99f154209"
+    },
+    {
+      "path": "learned_decomposition/SUMMARY.txt",
+      "bytes": 6626,
+      "sha256": "1b0f8297f80e07c523635547c04120ef38ee5cff3694da4418456d8327412b51"
+    },
+    {
+      "path": "learned_decomposition/common.py",
+      "bytes": 1250,
+      "sha256": "854e06f833d9ed8791ab2a614e853f62aaeaee9541a529d9b1cf023b2b5db498"
+    },
+    {
+      "path": "learned_decomposition/gen.py",
+      "bytes": 6344,
+      "sha256": "cfb426be5888dd76039750a5ffa47a69f83f13e1f38fdabb5b479fa1dc3c078d"
+    },
+    {
+      "path": "learned_decomposition/lds.py",
+      "bytes": 13266,
+      "sha256": "20a200ac92d5d59cd0025e1da08cfdd023af09699998c4e33745c2f60984ecb8"
+    },
+    {
+      "path": "learned_decomposition/res_ask_s0.json",
+      "bytes": 3767,
+      "sha256": "f26d89e7bc68d9ffb75aba2bc6aa29a0d478437f05fd9e78281f7ce0b1c065ae"
+    },
+    {
+      "path": "learned_decomposition/res_ask_s1.json",
+      "bytes": 3796,
+      "sha256": "6f0b1f3d36124430719d258438c7beb7a5e5bc6d0aedd3288fe070f4f8108d21"
+    },
+    {
+      "path": "learned_decomposition/res_noask_s0.json",
+      "bytes": 1845,
+      "sha256": "2eda8f68755777f6e44f009ee450f92501948ef4a55adc8748e70fc2de707663"
+    },
+    {
+      "path": "learned_decomposition/res_noask_s1.json",
+      "bytes": 1830,
+      "sha256": "3ff02d4a215bb2d570324801e77f3b089ab0e0af908ecbd41b27a386b31e88f9"
+    },
+    {
+      "path": "learned_decomposition/run_all.sh",
+      "bytes": 207,
+      "sha256": "da71f522e763d13c94191daef5e77d108f7bfbb15450182b1c99fc84ebc15a0e"
+    },
+    {
+      "path": "learned_decomposition/summarize.py",
+      "bytes": 567,
+      "sha256": "e6b07d2e0257c5158a0b1059457c43243e48d8a6dc1a8600251b9f2f948b7e57"
+    },
+    {
+      "path": "learned_decomposition/test_lds.py",
+      "bytes": 1293,
+      "sha256": "36f0cfdc09d984d071f7d5bc8f2ca9b680962e46fd029a0099284c5105b2ed25"
+    },
+    {
+      "path": "learned_decomposition/trees_ask_s0.json",
+      "bytes": 24572,
+      "sha256": "9fd02bfa3090e0d17a47253c3c780ff637af06deea14c137c372430f8511e589"
+    },
+    {
+      "path": "learned_decomposition/trees_ask_s1.json",
+      "bytes": 25535,
+      "sha256": "185531872e3069a44e429ca0538a819aadedb30a573e4e765ec59284aafcabad"
+    },
+    {
+      "path": "learned_decomposition/trees_noask_s0.json",
+      "bytes": 19201,
+      "sha256": "6d2da1311f11384af013212d8f9c573dae5ce26dd9a5d0d3d8a8e2f517c1fd07"
+    },
+    {
+      "path": "learned_decomposition/trees_noask_s1.json",
+      "bytes": 20213,
+      "sha256": "4674379ef055c672bc125edfe8d3658e548b779fcecd974d1e7eb70f2bfbbee2"
+    },
+    {
+      "path": "manifests.json",
+      "bytes": 9966,
+      "sha256": "3e0ef196bb4d3492fbe657bd8901c95f53fbad18db182c0074f40509546421ba"
+    },
+    {
+      "path": "paraphrase/lang.py",
+      "bytes": 3396,
+      "sha256": "d45933eab5f0a6f773393816bfe06ce9d399b8a92208e81cb4e6e416c444c1dc"
+    },
+    {
+      "path": "registry_circuit.py",
+      "bytes": 1780,
+      "sha256": "57954e45bd2d7223583ffd7ac66c86fd2bc797a9830c885eb8d32b7f9b750f4f"
+    },
+    {
+      "path": "registry_v2.npz",
+      "bytes": 50438,
+      "sha256": "3e50d0bd81e84fb535f327ec7f474b9a86daec9ec3bc7a2c6a46076da25127fe"
+    },
+    {
+      "path": "requirements.txt",
+      "bytes": 175,
+      "sha256": "9a0b490d14146d628aa06d71e7d936181780c4dbd2633cecc706fa1502c87d28"
+    },
+    {
+      "path": "validate_snapshot.py",
+      "bytes": 1370,
+      "sha256": "73a7b97ee2a69eaad14645678061280240bcde4ba55fb788bf7180130852dd8c"
+    }
+  ],
+  "provenance": [
+    {
+      "path": "registry_circuit.py",
+      "source": "grok-tool-registry-experiment-20261106/registry_circuit.py",
+      "source_sha256": "57954e45bd2d7223583ffd7ac66c86fd2bc797a9830c885eb8d32b7f9b750f4f"
+    },
+    {
+      "path": "executor.py",
+      "source": "grok-tool-registry-experiment-20261106/executor.py",
+      "source_sha256": "c8d4eb7a009456f97d499b3be797273672e5485fed511afe4619f68e686a2480"
+    },
+    {
+      "path": "manifests.json",
+      "source": "grok-tool-registry-experiment-20261106/manifests.json",
+      "source_sha256": "3e0ef196bb4d3492fbe657bd8901c95f53fbad18db182c0074f40509546421ba"
+    },
+    {
+      "path": "registry_v2.npz",
+      "source": "grok-tool-registry-experiment-20261106/registry_v2.npz",
+      "source_sha256": "3e50d0bd81e84fb535f327ec7f474b9a86daec9ec3bc7a2c6a46076da25127fe"
+    },
+    {
+      "path": "paraphrase/lang.py",
+      "source": "grok-tool-registry-experiment-20261106/paraphrase/lang.py",
+      "source_sha256": "d45933eab5f0a6f773393816bfe06ce9d399b8a92208e81cb4e6e416c444c1dc"
+    },
+    {
+      "path": "learned_decomposition/res_ask_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/learned_decomposition/res_ask_s0.json",
+      "source_sha256": "f26d89e7bc68d9ffb75aba2bc6aa29a0d478437f05fd9e78281f7ce0b1c065ae"
+    },
+    {
+      "path": "learned_decomposition/common.py",
+      "source": "grok-tool-registry-experiment-20261106/learned_decomposition/common.py",
+      "source_sha256": "854e06f833d9ed8791ab2a614e853f62aaeaee9541a529d9b1cf023b2b5db498"
+    },
+    {
+      "path": "learned_decomposition/test_lds.py",
+      "source": "grok-tool-registry-experiment-20261106/learned_decomposition/test_lds.py",
+      "source_sha256": "36f0cfdc09d984d071f7d5bc8f2ca9b680962e46fd029a0099284c5105b2ed25"
+    },
+    {
+      "path": "learned_decomposition/SUMMARY.txt",
+      "source": "grok-tool-registry-experiment-20261106/learned_decomposition/SUMMARY.txt",
+      "source_sha256": "1b0f8297f80e07c523635547c04120ef38ee5cff3694da4418456d8327412b51"
+    },
+    {
+      "path": "learned_decomposition/res_noask_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/learned_decomposition/res_noask_s1.json",
+      "source_sha256": "3ff02d4a215bb2d570324801e77f3b089ab0e0af908ecbd41b27a386b31e88f9"
+    },
+    {
+      "path": "learned_decomposition/res_noask_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/learned_decomposition/res_noask_s0.json",
+      "source_sha256": "2eda8f68755777f6e44f009ee450f92501948ef4a55adc8748e70fc2de707663"
+    },
+    {
+      "path": "learned_decomposition/lds.py",
+      "source": "grok-tool-registry-experiment-20261106/learned_decomposition/lds.py",
+      "source_sha256": "20a200ac92d5d59cd0025e1da08cfdd023af09699998c4e33745c2f60984ecb8"
+    },
+    {
+      "path": "learned_decomposition/trees_noask_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/learned_decomposition/trees_noask_s0.json",
+      "source_sha256": "6d2da1311f11384af013212d8f9c573dae5ce26dd9a5d0d3d8a8e2f517c1fd07"
+    },
+    {
+      "path": "learned_decomposition/trees_ask_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/learned_decomposition/trees_ask_s0.json",
+      "source_sha256": "9fd02bfa3090e0d17a47253c3c780ff637af06deea14c137c372430f8511e589"
+    },
+    {
+      "path": "learned_decomposition/res_ask_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/learned_decomposition/res_ask_s1.json",
+      "source_sha256": "6f0b1f3d36124430719d258438c7beb7a5e5bc6d0aedd3288fe070f4f8108d21"
+    },
+    {
+      "path": "learned_decomposition/trees_noask_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/learned_decomposition/trees_noask_s1.json",
+      "source_sha256": "4674379ef055c672bc125edfe8d3658e548b779fcecd974d1e7eb70f2bfbbee2"
+    },
+    {
+      "path": "learned_decomposition/RESULTS.md",
+      "source": "grok-tool-registry-experiment-20261106/learned_decomposition/RESULTS.md",
+      "source_sha256": "9a5540dee2528b1b0d875a0632996523b373e29ad0708358bb281ad99f154209"
+    },
+    {
+      "path": "learned_decomposition/gen.py",
+      "source": "grok-tool-registry-experiment-20261106/learned_decomposition/gen.py",
+      "source_sha256": "cfb426be5888dd76039750a5ffa47a69f83f13e1f38fdabb5b479fa1dc3c078d"
+    },
+    {
+      "path": "learned_decomposition/summarize.py",
+      "source": "grok-tool-registry-experiment-20261106/learned_decomposition/summarize.py",
+      "source_sha256": "e6b07d2e0257c5158a0b1059457c43243e48d8a6dc1a8600251b9f2f948b7e57"
+    },
+    {
+      "path": "learned_decomposition/run_all.sh",
+      "source": "grok-tool-registry-experiment-20261106/learned_decomposition/run_all.sh",
+      "source_sha256": "ca2a87048672e8a6c1d47b4f3b9e5c6074bcfbed4ba5533cdb7d9b5232e75f08"
+    },
+    {
+      "path": "learned_decomposition/trees_ask_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/learned_decomposition/trees_ask_s1.json",
+      "source_sha256": "185531872e3069a44e429ca0538a819aadedb30a573e4e765ec59284aafcabad"
+    }
+  ],
+  "portability_changes": [
+    "run_all.sh is sequential and uses ${PYTHON:-python3}; removes Mac-only interpreter and unsupported wait -n. Does not repair historical Python-hash trace sampling."
+  ],
+  "exclusions": [
+    "checkpoints",
+    "generated splits",
+    "runtime logs",
+    "candidate dumps over 250KB"
+  ],
+  "source_scope": "approved standalone home directories only"
+}
