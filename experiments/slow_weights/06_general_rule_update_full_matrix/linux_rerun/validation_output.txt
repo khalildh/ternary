@@ -1,0 +1,130 @@
+{
+ "full": {
+  "one_step_50": {
+   "max_abs_err_w": 3.552713678800501e-15,
+   "max_abs_err_P": 1.857403120197887e-13,
+   "meta_step_clip_active_entries": 1728
+  },
+  "meta_gradient_vs_finite_difference": {
+   "max_abs_err": 3.6877239839583353e-07,
+   "max_abs_meta_gradient": 813.4776818167211,
+   "entries_checked_per_case": 36
+  },
+  "trajectory_300": {
+   "max_abs_divergence_w_and_P": 1.555977569012157e-13,
+   "P_offdiag_moved": 0.0451737662483922
+  },
+  "graph": {
+   "n_blocks": 11,
+   "stream_dim": 215,
+   "widths": [
+    1,
+    36,
+    12,
+    12,
+    36,
+    12,
+    12,
+    72,
+    144,
+    36,
+    72
+   ],
+   "names": [
+    "one",
+    "read_P [ACTIVE P]",
+    "p=w.x",
+    "g=(p-y)x",
+    "apply_P w-=P g [ACTIVE P]",
+    "pv=w'.xv",
+    "q=(pv-yv)xv",
+    "m_ij=beta*q_i*g_j",
+    "u=Pr+clip(m,+-dmax)",
+    "t=relu(u+pmax)",
+    "Pn=t-pmax-relu(t-2pmax)"
+   ],
+   "fixed_nonzeros": 925,
+   "fixed_nonzeros_not_pm1": 72,
+   "active_P_entries": 36,
+   "tied_ok": true,
+   "fixed_sha256": "50b206b80e060c63b27a633cdc4667e818f9b9aa410b3feaab2dba7027049043"
+  }
+ },
+ "diag": {
+  "one_step_50": {
+   "max_abs_err_w": 3.552713678800501e-15,
+   "max_abs_err_P": 1.4654943925052066e-14,
+   "meta_step_clip_active_entries": 286
+  },
+  "meta_gradient_vs_finite_difference": {
+   "max_abs_err": 3.808226073376275e-07,
+   "max_abs_meta_gradient": 181.48100924975097,
+   "entries_checked_per_case": 6
+  },
+  "trajectory_300": {
+   "max_abs_divergence_w_and_P": 5.6066262743570405e-15,
+   "P_offdiag_moved": 0.0
+  },
+  "graph": {
+   "n_blocks": 11,
+   "stream_dim": 65,
+   "widths": [
+    1,
+    6,
+    12,
+    12,
+    6,
+    12,
+    12,
+    12,
+    24,
+    6,
+    12
+   ],
+   "names": [
+    "one",
+    "read_P [ACTIVE P]",
+    "p=w.x",
+    "g=(p-y)x",
+    "apply_P w-=P g [ACTIVE P]",
+    "pv=w'.xv",
+    "q=(pv-yv)xv",
+    "m_ij=beta*q_i*g_j",
+    "u=Pr+clip(m,+-dmax)",
+    "t=relu(u+pmax)",
+    "Pn=t-pmax-relu(t-2pmax)"
+   ],
+   "fixed_nonzeros": 295,
+   "fixed_nonzeros_not_pm1": 12,
+   "active_P_entries": 6,
+   "tied_ok": true,
+   "fixed_sha256": "5c711cede60f0d57dfe30d3f718bbf0b1665617bef5a67d32c2ba6fa70eda0ae"
+  }
+ },
+ "audit": {
+  "circuit.py": [],
+  "experiment.py": [],
+  "run": {
+   "binops": [
+    "Add",
+    "MatMult",
+    "Mult"
+   ],
+   "calls": [
+    "np.maximum"
+   ]
+  },
+  "commit_P": {
+   "binops": [],
+   "calls": [
+    "np.copyto",
+    "np.isfinite",
+    "np.isfinite(P_new).all"
+   ]
+  },
+  "checks": {
+   "run_allowlisted": true,
+   "commit_P_copy_only": true
+  }
+ }
+}
