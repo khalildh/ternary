@@ -1,0 +1,110 @@
+{
+ "arm": "unified",
+ "seed": 0,
+ "selected_step": 4000,
+ "val_success": 0.715,
+ "train_s": 1112,
+ "easy_seen": {
+  "success": 0.771,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.0,
+  "stage1_ok": 0.758,
+  "reason_per_task": 1.204,
+  "reason_per_ext_action": 0.602,
+  "asks": 0.0,
+  "calls": 1.0,
+  "transitions": {
+   "call->result": 1000,
+   "reason_more->call": 602,
+   "reason_more->reason_more": 602
+  },
+  "reason_count_dist": {
+   "0": 398,
+   "2": 602
+  }
+ },
+ "hard_seen": {
+  "success": 0.678,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.0,
+  "stage1_ok": 0.807,
+  "stage2_ok": 0.672,
+  "reason_per_task": 2.021,
+  "reason_per_ext_action": 0.674,
+  "asks": 0.01,
+  "calls": 2.0,
+  "transitions": {
+   "ask->call": 3,
+   "ask->reason_more": 7,
+   "call->call": 356,
+   "call->reason_more": 634,
+   "call->result": 1000,
+   "reason_more->ask": 10,
+   "reason_more->call": 1229,
+   "reason_more->reason_more": 782
+  },
+  "reason_count_dist": {
+   "0": 140,
+   "1": 196,
+   "2": 285,
+   "3": 261,
+   "4": 118
+  }
+ },
+ "hard_heldout_wording": {
+  "success": 0.587,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.0,
+  "stage1_ok": 0.651,
+  "stage2_ok": 0.581,
+  "reason_per_task": 2.231,
+  "reason_per_ext_action": 0.744,
+  "asks": 0.005,
+  "calls": 2.0,
+  "transitions": {
+   "ask->call": 3,
+   "ask->reason_more": 2,
+   "call->call": 338,
+   "call->reason_more": 657,
+   "call->result": 1000,
+   "reason_more->ask": 5,
+   "reason_more->call": 1348,
+   "reason_more->reason_more": 878
+  },
+  "reason_count_dist": {
+   "0": 94,
+   "1": 155,
+   "2": 304,
+   "3": 320,
+   "4": 127
+  }
+ },
+ "hard_newcombo": {
+  "success": 0.283,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.001,
+  "stage1_ok": 0.549,
+  "stage2_ok": 0.262,
+  "reason_per_task": 2.167,
+  "reason_per_ext_action": 0.724,
+  "asks": 0.014,
+  "calls": 1.999,
+  "transitions": {
+   "ask->call": 8,
+   "ask->reason_more": 6,
+   "call->call": 332,
+   "call->reason_more": 653,
+   "call->result": 999,
+   "reason_more->ask": 14,
+   "reason_more->call": 1302,
+   "reason_more->reason_more": 851
+  },
+  "reason_count_dist": {
+   "0": 112,
+   "1": 167,
+   "2": 293,
+   "3": 298,
+   "4": 130
+  }
+ }
+}

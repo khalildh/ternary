@@ -1,0 +1,474 @@
+{
+ "easy_seen": [
+  {
+   "req": "tell me add <n1> to <n2> and square it .",
+   "nums": [
+    3,
+    0
+   ],
+   "answer": 9,
+   "got": 9,
+   "trace": [
+    "call slot4[add,sq,yx](n1=3,n2=0)->9",
+    "result r1=9"
+   ]
+  },
+  {
+   "req": "please compute the minimum of <n1> and <n2> and square it .",
+   "nums": [
+    5,
+    4
+   ],
+   "answer": 16,
+   "got": 16,
+   "trace": [
+    "call slot5[min,sq,yx](n2=4,n1=5)->16",
+    "result r1=16"
+   ]
+  },
+  {
+   "req": "please compute the lesser of <n1> and <n2> then step it up .",
+   "nums": [
+    18,
+    9
+   ],
+   "answer": 10,
+   "got": 10,
+   "trace": [
+    "call slot0[min,inc,xy](n1=18,n2=9)->10",
+    "result r1=10"
+   ]
+  },
+  {
+   "req": "please compute <n1> modulo <n2> and then the integer just before that .",
+   "nums": [
+    11,
+    4
+   ],
+   "answer": 2,
+   "got": 2,
+   "trace": [
+    "call slot3[rem,dec,yx](n2=4,n1=11)->2",
+    "result r1=2"
+   ]
+  },
+  {
+   "req": "can you work out <n1> modulo <n2> and then the integer just before that ?",
+   "nums": [
+    3,
+    8
+   ],
+   "answer": 2,
+   "got": 2,
+   "trace": [
+    "call slot0[rem,dec,yx](n2=8,n1=3)->2",
+    "result r1=2"
+   ]
+  },
+  {
+   "req": "can you work out whichever is lower , <n1> or <n2> with nothing further ?",
+   "nums": [
+    4,
+    4
+   ],
+   "answer": 4,
+   "got": 4,
+   "trace": [
+    "call slot3[min,id,yx](n2=4,n1=4)->4",
+    "result r1=4"
+   ]
+  },
+  {
+   "req": "what is <n1> times <n2> and then the integer just before that ?",
+   "nums": [
+    -2,
+    5
+   ],
+   "answer": -11,
+   "got": -11,
+   "trace": [
+    "call slot3[mul,dec,yx](n2=5,n1=-2)->-11",
+    "result r1=-11"
+   ]
+  },
+  {
+   "req": "please compute multiply <n1> by <n2> and report the additive inverse .",
+   "nums": [
+    16,
+    7
+   ],
+   "answer": -112,
+   "got": -112,
+   "trace": [
+    "call slot1[mul,neg,yx](n2=7,n1=16)->-112",
+    "result r1=-112"
+   ]
+  }
+ ],
+ "hard_seen": [
+  {
+   "req": "tell me the maximum of <n1> and <n2> then decrement it , and after that , the earlier result modulo <n3> and then that number to the power of 2 .",
+   "nums": [
+    0,
+    4,
+    4
+   ],
+   "answer": 9,
+   "got": 9,
+   "trace": [
+    "call slot5[max,dec,yx](n2=4,n1=0)->3",
+    "call slot3[rem,sq,yx](n3=4,r1=3)->9",
+    "result r2=9"
+   ]
+  },
+  {
+   "req": "can you work out multiply <n1> by <n2> and then the next integer after that , and after that , the minimum of the earlier result and <n3> then increment it ?",
+   "nums": [
+    1,
+    4,
+    7
+   ],
+   "answer": 6,
+   "got": 6,
+   "trace": [
+    "call slot1[mul,inc,yx](n2=4,n1=1)->5",
+    "call slot0[min,inc,xy](r1=5,n3=7)->6",
+    "result r2=6"
+   ]
+  },
+  {
+   "req": "please compute the bigger of <n1> and <n2> and negate it , and after that , subtract <n3> from the earlier result with no change .",
+   "nums": [
+    0,
+    6,
+    9
+   ],
+   "answer": -15,
+   "got": -15,
+   "trace": [
+    "call slot2[max,neg,xy](n1=0,n2=6)->-6",
+    "call slot3[sub,id,yx](n3=9,r1=-6)->-15",
+    "result r2=-15"
+   ]
+  },
+  {
+   "req": "tell me the leftover when <n1> goes into <n2> then step it down , and after that , the maximum of the earlier result and <n3> and then the integer just before that .",
+   "nums": [
+    9,
+    4,
+    9
+   ],
+   "answer": 8,
+   "got": 8,
+   "trace": [
+    "call slot1[rem,dec,yx](n1=9,n2=4)->3",
+    "call slot4[max,dec,yx](n3=9,r1=3)->8",
+    "result r2=8"
+   ]
+  },
+  {
+   "req": "what is the minimum of <n1> and <n2> and leave it , and after that , the leftover when <n3> goes into the earlier result then step it down ?",
+   "nums": [
+    15,
+    1,
+    1
+   ],
+   "answer": -1,
+   "got": -1,
+   "trace": [
+    "call slot1[min,id,yx](n2=1,n1=15)->1",
+    "call slot4[rem,dec,yx](n3=1,r1=1)->-1",
+    "result r2=-1"
+   ]
+  },
+  {
+   "req": "what is the residue of <n1> after dividing by <n2> and leave it , and after that , the earlier result take away <n3> then take its opposite ?",
+   "nums": [
+    -1,
+    4,
+    8
+   ],
+   "answer": 5,
+   "got": 5,
+   "trace": [
+    "call slot1[rem,id,xy](n1=-1,n2=4)->3",
+    "call slot3[sub,neg,yx](n3=8,r1=3)->5",
+    "result r2=5"
+   ]
+  },
+  {
+   "req": "what is the residue of <n1> after dividing by <n2> then take its opposite , and after that , the earlier result take away <n3> then take its opposite ?",
+   "nums": [
+    4,
+    8,
+    5
+   ],
+   "answer": 9,
+   "got": 9,
+   "trace": [
+    "call slot0[rem,neg,xy](n1=4,n2=8)->-4",
+    "call slot2[sub,neg,yx](n3=5,r1=-4)->9",
+    "result r2=9"
+   ]
+  },
+  {
+   "req": "can you work out the residue of <n1> after dividing by <n2> then raise that to the second power , and after that , the maximum of the earlier result and <n3> then take its opposite ?",
+   "nums": [
+    9,
+    8,
+    3
+   ],
+   "answer": -3,
+   "got": -3,
+   "trace": [
+    "call slot0[rem,neg,xy](n1=9,n2=8)->-1",
+    "call slot2[max,neg,xy](r1=-1,n3=3)->-3",
+    "result r2=-3"
+   ]
+  }
+ ],
+ "hard_heldout_wording": [
+  {
+   "req": "can you tell me the minimum of <n1> and <n2> then decrement it , and after that , whichever is lower , the earlier result or <n3> and leave it ?",
+   "nums": [
+    15,
+    6,
+    3
+   ],
+   "answer": 3,
+   "got": 3,
+   "trace": [
+    "call slot1[min,dec,yx](n2=6,n1=15)->5",
+    "call slot4[min,id,yx](n3=3,r1=5)->3",
+    "result r2=3"
+   ]
+  },
+  {
+   "req": "can you tell me the leftover when <n1> goes into <n2> then increment it , and after that , whichever is lower , the earlier result or <n3> then increment it ?",
+   "nums": [
+    7,
+    0,
+    2
+   ],
+   "answer": 2,
+   "got": 2,
+   "trace": [
+    "call slot4[rem,inc,yx](n1=7,n2=0)->1",
+    "call slot1[min,inc,xy](r1=1,n3=2)->2",
+    "result r2=2"
+   ]
+  },
+  {
+   "req": "what is whichever is greater , <n1> or <n2> and then the next integer after that , and after that , the earlier result plus <n3> with no change , please ?",
+   "nums": [
+    4,
+    6,
+    3
+   ],
+   "answer": 10,
+   "got": 10,
+   "trace": [
+    "call slot4[max,inc,xy](n1=4,n2=6)->7",
+    "call slot2[add,id,yx](n3=3,r1=7)->10",
+    "result r2=10"
+   ]
+  },
+  {
+   "req": "what is multiply <n1> by <n2> and double it , and after that , the lesser of the earlier result and <n3> then step it down , please ?",
+   "nums": [
+    1,
+    3,
+    9
+   ],
+   "answer": 5,
+   "got": 5,
+   "trace": [
+    "call slot2[mul,dbl,yx](n2=3,n1=1)->6",
+    "call slot0[min,dec,yx](n3=9,r1=6)->5",
+    "result r2=5"
+   ]
+  },
+  {
+   "req": "can you tell me whichever is greater , <n1> or <n2> then step it down , and after that , add <n3> to the earlier result then raise that to the second power ?",
+   "nums": [
+    10,
+    9,
+    9
+   ],
+   "answer": 324,
+   "got": 324,
+   "trace": [
+    "call slot4[max,dec,yx](n2=9,n1=10)->9",
+    "call slot1[add,sq,yx](n3=9,r1=9)->324",
+    "result r2=324"
+   ]
+  },
+  {
+   "req": "can you tell me whichever is greater , <n1> or <n2> then take its opposite , and after that , add <n3> to the earlier result and negate it ?",
+   "nums": [
+    0,
+    9,
+    8
+   ],
+   "answer": 1,
+   "got": 1,
+   "trace": [
+    "call slot5[max,neg,xy](n1=0,n2=9)->-9",
+    "call slot2[add,neg,yx](n3=8,r1=-9)->1",
+    "result r2=1"
+   ]
+  },
+  {
+   "req": "what is the total of <n1> and <n2> and square it , and after that , the leftover when <n3> goes into the earlier result and leave it , please ?",
+   "nums": [
+    10,
+    2,
+    1
+   ],
+   "answer": 0,
+   "got": 0,
+   "trace": [
+    "call slot2[add,sq,yx](n2=2,n1=10)->144",
+    "call slot3[rem,id,xy](r1=144,n3=1)->0",
+    "result r2=0"
+   ]
+  },
+  {
+   "req": "what is the lesser of <n1> and <n2> then decrement it , and after that , multiply the earlier result by <n3> then take twice that , please ?",
+   "nums": [
+    17,
+    8,
+    3
+   ],
+   "answer": 42,
+   "got": 42,
+   "trace": [
+    "call slot2[min,dec,yx](n2=8,n1=17)->7",
+    "call slot3[mul,dbl,yx](n3=3,r1=7)->42",
+    "result r2=42"
+   ]
+  }
+ ],
+ "hard_newcombo": [
+  {
+   "req": "please compute add <n1> to <n2> and negate it , and after that , the earlier result take away <n3> and then the next integer after that .",
+   "nums": [
+    9,
+    -5,
+    5
+   ],
+   "answer": -8,
+   "got": -8,
+   "trace": [
+    "call slot5[add,neg,yx](n1=9,n2=-5)->-4",
+    "call slot3[sub,inc,yx](n3=5,r1=-4)->-8",
+    "result r2=-8"
+   ]
+  },
+  {
+   "req": "can you work out <n1> less <n2> then decrement it , and after that , the total of the earlier result and <n3> then step it up ?",
+   "nums": [
+    18,
+    8,
+    4
+   ],
+   "answer": 14,
+   "got": 14,
+   "trace": [
+    "call slot0[sub,dec,xy](n1=18,n2=8)->9",
+    "call slot5[add,inc,yx](n3=4,r1=9)->14",
+    "result r2=14"
+   ]
+  },
+  {
+   "req": "tell me the maximum of <n1> and <n2> and double it , and after that , multiply the earlier result by <n3> then take twice that .",
+   "nums": [
+    3,
+    2,
+    1
+   ],
+   "answer": 12,
+   "got": 6,
+   "trace": [
+    "call slot2[max,id,yx](n2=2,n1=3)->3",
+    "call slot1[mul,dbl,yx](n3=1,r1=3)->6",
+    "result r2=6"
+   ]
+  },
+  {
+   "req": "what is <n1> modulo <n2> and double it , and after that , the earlier result less <n3> and then the integer just before that ?",
+   "nums": [
+    -5,
+    7,
+    2
+   ],
+   "answer": 1,
+   "got": 1,
+   "trace": [
+    "call slot0[rem,dbl,xy](n1=-5,n2=7)->4",
+    "call slot1[sub,dec,xy](r1=4,n3=2)->1",
+    "result r2=1"
+   ]
+  },
+  {
+   "req": "please compute <n1> take away <n2> and give double the outcome , and after that , whichever is greater , the earlier result or <n3> and double it .",
+   "nums": [
+    0,
+    6,
+    8
+   ],
+   "answer": 16,
+   "got": 9,
+   "trace": [
+    "call slot2[sub,dbl,xy](n1=0,n2=6)->-12",
+    "call slot3[max,inc,xy](r1=-12,n3=8)->9",
+    "result r2=9"
+   ]
+  },
+  {
+   "req": "tell me the leftover when <n1> goes into <n2> then decrement it , and after that , the earlier result less <n3> then step it up .",
+   "nums": [
+    9,
+    2,
+    4
+   ],
+   "answer": -2,
+   "got": -2,
+   "trace": [
+    "call slot3[rem,inc,yx](n1=9,n2=2)->3",
+    "call slot2[sub,dec,xy](r1=3,n3=4)->-2",
+    "result r2=-2"
+   ]
+  },
+  {
+   "req": "can you work out <n1> less <n2> then step it up , and after that , the earlier result modulo <n3> then take twice that ?",
+   "nums": [
+    -3,
+    3,
+    2
+   ],
+   "answer": 2,
+   "got": 2,
+   "trace": [
+    "call slot5[sub,dec,xy](n1=-3,n2=3)->-7",
+    "call slot1[rem,dbl,xy](r1=-7,n3=2)->2",
+    "result r2=2"
+   ]
+  },
+  {
+   "req": "tell me whichever is lower , <n1> or <n2> then take twice that , and after that , the earlier result less <n3> and then the next integer after that .",
+   "nums": [
+    -2,
+    4,
+    6
+   ],
+   "answer": -9,
+   "got": -11,
+   "trace": [
+    "call slot2[min,dbl,yx](n2=4,n1=-2)->-4",
+    "call slot3[sub,dec,xy](r1=-4,n3=6)->-11",
+    "result r2=-11"
+   ]
+  }
+ ]
+}
