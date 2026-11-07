@@ -1,0 +1,4 @@
+Files whose bytes differ from the Mac original only by redaction of the absolute run folder (<mac_run_root>) and hostname (<mac-host-redacted>):
+results.json  (from out/results.json; original sha256 f3824e55eb2e8fb1e5136b2d10121af1aac80126fe64d6cda83f7d5cc94ce1ff)
+test_output.txt  (from test_output.txt; original sha256 0894a6a11c19c0c367631c7f3ca5d8cb3e0e9774f4ed690e738dc5fda2a10715)
+Renamed (content unchanged): official_mac/mac_run_wall_time.txt = Mac time.txt; renamed so the repo's scripts/affected.py does not treat the common filename as a reference to other code.
