@@ -1,0 +1,50 @@
+{
+ "arm": "off",
+ "seed": 0,
+ "selected_step": 3000,
+ "val_success": 0.778,
+ "train_s": 569,
+ "easy_seen": {
+  "n": 1000,
+  "success": 0.864,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.0,
+  "stage1_call_ok": 0.855,
+  "reason_per_decision": 0.0,
+  "asks": 0.0,
+  "calls": 1.0
+ },
+ "hard_seen": {
+  "n": 1000,
+  "success": 0.743,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.0,
+  "stage1_call_ok": 0.875,
+  "stage2_call_ok": 0.731,
+  "reason_per_decision": 0.0,
+  "asks": 0.0,
+  "calls": 2.0
+ },
+ "hard_heldout_wording": {
+  "n": 1000,
+  "success": 0.6,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.002,
+  "stage1_call_ok": 0.664,
+  "stage2_call_ok": 0.594,
+  "reason_per_decision": 0.0,
+  "asks": 0.0,
+  "calls": 1.998
+ },
+ "hard_newcombo": {
+  "n": 1000,
+  "success": 0.375,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.0,
+  "stage1_call_ok": 0.633,
+  "stage2_call_ok": 0.35,
+  "reason_per_decision": 0.0,
+  "asks": 0.0,
+  "calls": 2.0
+ }
+}
