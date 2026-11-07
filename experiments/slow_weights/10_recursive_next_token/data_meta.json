@@ -1,0 +1,29 @@
+{
+ "vocab": "a-z=0..25, space=26, other=27",
+ "files": {
+  "austen": {
+   "raw_sha256": "3f6bb9d6f78e0293b56acd4714dd68cb7d6d1d293402031ce9d5a216bcaf9d75",
+   "n_tokens": 718465
+  },
+  "doyle": {
+   "raw_sha256": "922e2a12ccb43a4c9544c260b2166c6ad2097aeb5957faeee113f173bb857cd0",
+   "n_tokens": 559213
+  }
+ },
+ "austen_train": {
+  "n": 574772,
+  "sha256": "bb555598f2579de4b4eeb8833315bd73a530f88e9250ffc5ae800c30e4797a0e"
+ },
+ "austen_pilot": {
+  "n": 35923,
+  "sha256": "782197aa159e76433d80ecc9baabd3d3e4eda7c445bb84e8962f12e1ed02ef19"
+ },
+ "austen_test": {
+  "n": 107770,
+  "sha256": "37119ef4f867f43d21846066066310a37e869beb225053896603cf790da11e3f"
+ },
+ "doyle_test": {
+  "n": 111843,
+  "sha256": "395730ac1f392bbeed5d09e86a59b40955b4aa3c0b881021732829dd1078a343"
+ }
+}

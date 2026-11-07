@@ -1,0 +1,17 @@
+test_audit (test_rst.T.test_audit) ... <mac_run_root>/recursive_self_training/validate.py:9: ResourceWarning: unclosed file <_io.TextIOWrapper name='circuit_rst.py' mode='r' encoding='UTF-8'>
+  rep = {}; tree = ast.parse(open("circuit_rst.py").read())
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<mac_run_root>/recursive_self_training/validate.py:15: ResourceWarning: unclosed file <_io.TextIOWrapper name='evaluate.py' mode='r' encoding='UTF-8'>
+  et = ast.parse(open("evaluate.py").read()); imps = {a.name for n in ast.walk(et) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names} | {n.module for n in ast.walk(et) if isinstance(n, ast.ImportFrom)}
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_circuit_matches_reference_100_steps (test_rst.T.test_circuit_matches_reference_100_steps) ... ok
+test_discard_equals_frozen (test_rst.T.test_discard_equals_frozen) ... ok
+test_hypergradient_fd (test_rst.T.test_hypergradient_fd) ... ok
+test_protect_reject_checkpoint_reset (test_rst.T.test_protect_reject_checkpoint_reset) ... ok
+test_recursive_generations_causal (test_rst.T.test_recursive_generations_causal) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.520s
+
+OK
