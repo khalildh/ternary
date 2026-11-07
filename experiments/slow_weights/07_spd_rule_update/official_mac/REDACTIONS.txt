@@ -1,0 +1,4 @@
+Files whose bytes differ from the Mac original only by redaction of the absolute run folder (<mac_run_root>) and hostname (<mac-host-redacted>):
+results.json  (from out/results.json; original sha256 d6525dde8945b73cfff4cb9753fc31a0e07a0ccdcd6165d5805097c01a89b268)
+summary.json  (from summary.json; original sha256 fe829cf6f7b2ab75ff0846bfe2e3b7beef8a7555a63358c1e9f6f36d0c48cffe)
+test_output.txt  (from test_output.txt; original sha256 f1a29e29c405de3e17f74ff9fe85a4c52e9367ff4dce293f20380e2a8c3de2ab)
