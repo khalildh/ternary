@@ -1,0 +1,90 @@
+{
+ "readout": {
+  "one_step_30_cases": {
+   "max_abs_err_proposal_vs_oracle": 2.220446049250313e-15,
+   "commit_bitwise_equals_proposal": true,
+   "same_param_objects_after_commit": true,
+   "query_vs_updater_prediction_max_abs": 3.552713678800501e-15
+  },
+  "trajectory_200_steps_active_tensors_max_abs_divergence": 2.220446049250313e-15
+ },
+ "twolayer": {
+  "one_step_30_cases": {
+   "max_abs_err_proposal_vs_oracle": 8.526512829121202e-14,
+   "commit_bitwise_equals_proposal": true,
+   "same_param_objects_after_commit": true,
+   "query_vs_updater_prediction_max_abs": 7.993605777301127e-15
+  },
+  "trajectory_200_steps_active_tensors_max_abs_divergence": 2.6645352591003757e-15
+ },
+ "audit": {
+  "evaluator.py": {
+   "forbidden_hits": []
+  },
+  "module.py": {
+   "forbidden_hits": []
+  },
+  "experiment.py": {
+   "forbidden_hits": []
+  },
+  "neural_evaluator run()": {
+   "binops": [
+    "Add",
+    "MatMult",
+    "Mult"
+   ],
+   "calls": [
+    "np.maximum"
+   ],
+   "attributes_read": []
+  },
+  "query predict()": {
+   "binops": [
+    "MatMult",
+    "Mult"
+   ],
+   "calls": [
+    "np.maximum"
+   ],
+   "attributes_read": [
+    "self.kind",
+    "self.man",
+    "self.params",
+    "self.protected"
+   ]
+  },
+  "parameter_read()": {
+   "binops": [],
+   "calls": [
+    "np.zeros",
+    "self._slot",
+    "self.params[name].ravel"
+   ],
+   "attributes_read": [
+    "self._slot",
+    "self.man",
+    "self.params"
+   ]
+  },
+  "commit()": {
+   "binops": [],
+   "calls": [
+    "all",
+    "bool",
+    "np.copyto",
+    "np.isfinite",
+    "np.isfinite(proposal[k]).all",
+    "set"
+   ],
+   "attributes_read": [
+    "self.commit_log",
+    "self.params"
+   ]
+  },
+  "checks": {
+   "evaluator_ops_allowlisted": true,
+   "predict_reads_only_params_protected_man": true,
+   "commit_no_arithmetic": true
+  }
+ }
+}
