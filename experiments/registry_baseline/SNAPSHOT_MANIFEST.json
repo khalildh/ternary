@@ -1,0 +1,144 @@
+{
+  "files": [
+    {
+      "path": ".gitignore",
+      "bytes": 68,
+      "sha256": "335c8d83ae17bcbeb85e2b36cde7a33fd8efed523c793bb0a3e2a427c7f4e483"
+    },
+    {
+      "path": "README.md",
+      "bytes": 3112,
+      "sha256": "7c1cd1a8d0063b24e5485b4a8857c446f3d3c9f535e7b2d8c4eedf5a9b58c905"
+    },
+    {
+      "path": "RESULTS.md",
+      "bytes": 965,
+      "sha256": "fc57924a9afce9a6abfa2066c47a9b577c72abf2ac5f3609a9385f52467a2a3d"
+    },
+    {
+      "path": "build_and_verify.py",
+      "bytes": 2661,
+      "sha256": "73cd4d0515e4f8f21e03d8c30ff7405a5029ac73b3978a7c313e6d2ef697d2a5"
+    },
+    {
+      "path": "controller.py",
+      "bytes": 6310,
+      "sha256": "5462de28940e01832308f8b19805d41b551bc90763da6d34ef0a4e9181364660"
+    },
+    {
+      "path": "executor.py",
+      "bytes": 1263,
+      "sha256": "c8d4eb7a009456f97d499b3be797273672e5485fed511afe4619f68e686a2480"
+    },
+    {
+      "path": "manifests.json",
+      "bytes": 9966,
+      "sha256": "3e0ef196bb4d3492fbe657bd8901c95f53fbad18db182c0074f40509546421ba"
+    },
+    {
+      "path": "registry_circuit.py",
+      "bytes": 1780,
+      "sha256": "57954e45bd2d7223583ffd7ac66c86fd2bc797a9830c885eb8d32b7f9b750f4f"
+    },
+    {
+      "path": "registry_v1.npz",
+      "bytes": 50438,
+      "sha256": "eb1a1bca2b931218e87d535c8d6d12d234c1b510172e40281efd8402d6f3a909"
+    },
+    {
+      "path": "registry_v2.npz",
+      "bytes": 50438,
+      "sha256": "3e50d0bd81e84fb535f327ec7f474b9a86daec9ec3bc7a2c6a46076da25127fe"
+    },
+    {
+      "path": "requirements.txt",
+      "bytes": 175,
+      "sha256": "9a0b490d14146d628aa06d71e7d936181780c4dbd2633cecc706fa1502c87d28"
+    },
+    {
+      "path": "results_s0.json",
+      "bytes": 1636,
+      "sha256": "990c8795abe578e2ceb8a4cb9fdbddc04499560a8775168d01d93afb8ad7b7bd"
+    },
+    {
+      "path": "results_s1.json",
+      "bytes": 1634,
+      "sha256": "0b55a89593c7b4e00dfa9e013a1efb67ed4532ddc3e9240ddc592d1d8f27d6f5"
+    },
+    {
+      "path": "results_s2.json",
+      "bytes": 1631,
+      "sha256": "042037f45e92085274ce46f6a1328a3d41bd60fedb07bae805ea0ad8c727fda2"
+    },
+    {
+      "path": "validate_snapshot.py",
+      "bytes": 1370,
+      "sha256": "73a7b97ee2a69eaad14645678061280240bcde4ba55fb788bf7180130852dd8c"
+    }
+  ],
+  "provenance": [
+    {
+      "path": "build_and_verify.py",
+      "source": "grok-tool-registry-experiment-20261106/build_and_verify.py",
+      "source_sha256": "73cd4d0515e4f8f21e03d8c30ff7405a5029ac73b3978a7c313e6d2ef697d2a5"
+    },
+    {
+      "path": "executor.py",
+      "source": "grok-tool-registry-experiment-20261106/executor.py",
+      "source_sha256": "c8d4eb7a009456f97d499b3be797273672e5485fed511afe4619f68e686a2480"
+    },
+    {
+      "path": "manifests.json",
+      "source": "grok-tool-registry-experiment-20261106/manifests.json",
+      "source_sha256": "3e0ef196bb4d3492fbe657bd8901c95f53fbad18db182c0074f40509546421ba"
+    },
+    {
+      "path": "results_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/results_s1.json",
+      "source_sha256": "0b55a89593c7b4e00dfa9e013a1efb67ed4532ddc3e9240ddc592d1d8f27d6f5"
+    },
+    {
+      "path": "registry_v1.npz",
+      "source": "grok-tool-registry-experiment-20261106/registry_v1.npz",
+      "source_sha256": "eb1a1bca2b931218e87d535c8d6d12d234c1b510172e40281efd8402d6f3a909"
+    },
+    {
+      "path": "registry_v2.npz",
+      "source": "grok-tool-registry-experiment-20261106/registry_v2.npz",
+      "source_sha256": "3e50d0bd81e84fb535f327ec7f474b9a86daec9ec3bc7a2c6a46076da25127fe"
+    },
+    {
+      "path": "results_s2.json",
+      "source": "grok-tool-registry-experiment-20261106/results_s2.json",
+      "source_sha256": "042037f45e92085274ce46f6a1328a3d41bd60fedb07bae805ea0ad8c727fda2"
+    },
+    {
+      "path": "RESULTS.md",
+      "source": "grok-tool-registry-experiment-20261106/RESULTS.md",
+      "source_sha256": "fc57924a9afce9a6abfa2066c47a9b577c72abf2ac5f3609a9385f52467a2a3d"
+    },
+    {
+      "path": "results_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/results_s0.json",
+      "source_sha256": "990c8795abe578e2ceb8a4cb9fdbddc04499560a8775168d01d93afb8ad7b7bd"
+    },
+    {
+      "path": "registry_circuit.py",
+      "source": "grok-tool-registry-experiment-20261106/registry_circuit.py",
+      "source_sha256": "57954e45bd2d7223583ffd7ac66c86fd2bc797a9830c885eb8d32b7f9b750f4f"
+    },
+    {
+      "path": "controller.py",
+      "source": "grok-tool-registry-experiment-20261106/controller.py",
+      "source_sha256": "5462de28940e01832308f8b19805d41b551bc90763da6d34ef0a4e9181364660"
+    }
+  ],
+  "portability_changes": [],
+  "exclusions": [
+    "checkpoints",
+    "generated splits",
+    "runtime logs",
+    "candidate dumps over 250KB"
+  ],
+  "source_scope": "approved standalone home directories only"
+}

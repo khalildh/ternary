@@ -1,0 +1,74 @@
+{
+ "in_dist(v1 tools)": {
+  "supplied": {
+   "answer": 1.0,
+   "right_slot": 1.0,
+   "picked_slot_whose_shown_desc_matches": 1.0
+  },
+  "absent": {
+   "answer": 0.197,
+   "right_slot": 0.171,
+   "picked_slot_whose_shown_desc_matches": 0.0
+  },
+  "shuffled": {
+   "answer": 0.035,
+   "right_slot": 0.0,
+   "picked_slot_whose_shown_desc_matches": 1.0
+  },
+  "hardcoded_planner_answer": 1.0
+ },
+ "alias(new id, seen spec)": {
+  "supplied": {
+   "answer": 0.97,
+   "right_slot": 0.969,
+   "picked_slot_whose_shown_desc_matches": 0.969
+  },
+  "absent": {
+   "answer": 0.218,
+   "right_slot": 0.174,
+   "picked_slot_whose_shown_desc_matches": 0.0
+  },
+  "shuffled": {
+   "answer": 0.05,
+   "right_slot": 0.004,
+   "picked_slot_whose_shown_desc_matches": 0.972
+  },
+  "hardcoded_planner_answer": 1.0
+ },
+ "heldout_combo(seen verb+mod, unseen pair)": {
+  "supplied": {
+   "answer": 0.712,
+   "right_slot": 0.759,
+   "picked_slot_whose_shown_desc_matches": 0.759
+  },
+  "absent": {
+   "answer": 0.167,
+   "right_slot": 0.163,
+   "picked_slot_whose_shown_desc_matches": 0.0
+  },
+  "shuffled": {
+   "answer": 0.057,
+   "right_slot": 0.046,
+   "picked_slot_whose_shown_desc_matches": 0.757
+  },
+  "hardcoded_planner_answer": 1.0
+ },
+ "unseen_verb(token never trained)": {
+  "supplied": {
+   "answer": 0.376,
+   "right_slot": 0.31,
+   "picked_slot_whose_shown_desc_matches": 0.31
+  },
+  "absent": {
+   "answer": 0.182,
+   "right_slot": 0.167,
+   "picked_slot_whose_shown_desc_matches": 0.0
+  },
+  "shuffled": {
+   "answer": 0.134,
+   "right_slot": 0.121,
+   "picked_slot_whose_shown_desc_matches": 0.312
+  },
+  "hardcoded_planner_answer": 1.0
+ }
+}
