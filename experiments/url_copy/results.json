@@ -1,0 +1,1845 @@
+[
+ {
+  "tok": "char",
+  "seed": 0,
+  "params": 832768,
+  "emb_params": 39424,
+  "nonemb_params": 793344,
+  "vocab": 52,
+  "steps": 4000,
+  "batch": 64,
+  "train_tokens_seen": 23590116,
+  "best_val_step": 4000,
+  "best_val_mean": 0.06444444444444444,
+  "train_time_s": 193.61477303504944,
+  "log": [
+   {
+    "step": 0,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.19666666666666666,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.21,
+      "w_targets": 300,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.0,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.0
+   },
+   {
+    "step": 1000,
+    "loss": 1.1947712898254395,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 0.03666666666666667,
+      "host": 0.16666666666666666,
+      "path": 0.2,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.20666666666666667,
+      "w_targets": 300,
+      "pred_host_has_wx": 181,
+      "pred_host_is_exact_w_to_wx": 25
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.14666666666666667,
+      "path": 0.0,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.012222222222222223,
+    "t": 53.607895851135254
+   },
+   {
+    "step": 2000,
+    "loss": 0.8007094860076904,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 0.06333333333333334,
+      "host": 0.30666666666666664,
+      "path": 0.22333333333333333,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.21666666666666667,
+      "w_targets": 300,
+      "pred_host_has_wx": 177,
+      "pred_host_is_exact_w_to_wx": 35
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.3233333333333333,
+      "path": 0.0,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.021111111111111112,
+    "t": 99.5086190700531
+   },
+   {
+    "step": 3000,
+    "loss": 0.35925939679145813,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 0.13,
+      "host": 0.47,
+      "path": 0.25333333333333335,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.26,
+      "w_targets": 300,
+      "pred_host_has_wx": 191,
+      "pred_host_is_exact_w_to_wx": 44
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.5366666666666666,
+      "path": 0.0,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.043333333333333335,
+    "t": 146.47145080566406
+   },
+   {
+    "step": 4000,
+    "loss": 0.38229039311408997,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 0.19333333333333333,
+      "host": 0.5933333333333334,
+      "path": 0.28,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.2866666666666667,
+      "w_targets": 300,
+      "pred_host_has_wx": 201,
+      "pred_host_is_exact_w_to_wx": 42
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.59,
+      "path": 0.0,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.06444444444444444,
+    "t": 193.59815883636475
+   }
+  ],
+  "test": {
+   "test_ord": {
+    "greedy": {
+     "n": 1000,
+     "exact": 0.181,
+     "host": 0.583,
+     "path": 0.291,
+     "w_targets": 0,
+     "pred_host_has_wx": 0,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "constrained": {
+     "n": 1000,
+     "exact": 0.991,
+     "host": 0.991,
+     "path": 0.994,
+     "w_targets": 0,
+     "pred_host_has_wx": 0,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "greedy_examples": [
+     [
+      "https://mdsuqs.co",
+      "https://mdsuq.co"
+     ],
+     [
+      "https://vlbrdsfd.net/a8z40e/blq/74?mkb=c&mmu=oijg",
+      "https://vlbrdsfd.net/8aze40/7l/qb?mk=4c&umb=mi"
+     ],
+     [
+      "https://ygtquzh.com/ys5a92e/tbsemj9",
+      "https://ygtquzh.com/sy5a92e/tbmesj9"
+     ],
+     [
+      "https://gsoghokp.com",
+      "https://gsoghokp.com"
+     ],
+     [
+      "https://zhfi.net/b0ig0/m68f?e=a1v",
+      "https://zhfi.net/b0gi0/m68f?e=1av"
+     ],
+     [
+      "https://vbxllftc.com/p18l/aet3a/e1y?k=7k",
+      "https://xlvblfct.com/p18t/ea3/la1e?ky=7k"
+     ],
+     [
+      "https://opeg.co/bhpo",
+      "https://peog.co/hbpo"
+     ],
+     [
+      "https://zer.net",
+      "https://zer.net"
+     ]
+    ],
+    "greedy_fail_examples": [
+     [
+      "https://mdsuqs.co",
+      "https://mdsuq.co"
+     ],
+     [
+      "https://vlbrdsfd.net/a8z40e/blq/74?mkb=c&mmu=oijg",
+      "https://vlbrdsfd.net/8aze40/7l/qb?mk=4c&umb=mi"
+     ],
+     [
+      "https://ygtquzh.com/ys5a92e/tbsemj9",
+      "https://ygtquzh.com/sy5a92e/tbmesj9"
+     ],
+     [
+      "https://zhfi.net/b0ig0/m68f?e=a1v",
+      "https://zhfi.net/b0gi0/m68f?e=1av"
+     ],
+     [
+      "https://vbxllftc.com/p18l/aet3a/e1y?k=7k",
+      "https://xlvblfct.com/p18t/ea3/la1e?ky=7k"
+     ],
+     [
+      "https://opeg.co/bhpo",
+      "https://peog.co/hbpo"
+     ],
+     [
+      "https://ehz.com/mljo8",
+      "https://ehz.com/mlj8o"
+     ],
+     [
+      "https://snutbycy.net/q6t8de/sb9jp7v",
+      "https://snutbycy.net/q68tdes/9pbvj7"
+     ],
+     [
+      "https://dxnpdynz.dev?yug=tpg",
+      "https://dxnpdyzn.dev?yug=pzd"
+     ],
+     [
+      "https://htsrrs.co/ia/l0pnr",
+      "https://htsrrs.co/ia/l0rnp"
+     ]
+    ]
+   },
+   "test_w": {
+    "greedy": {
+     "n": 1000,
+     "exact": 0.0,
+     "host": 0.001,
+     "path": 0.255,
+     "w_targets": 1000,
+     "pred_host_has_wx": 675,
+     "pred_host_is_exact_w_to_wx": 152
+    },
+    "constrained": {
+     "n": 1000,
+     "exact": 0.044,
+     "host": 0.044,
+     "path": 0.98,
+     "w_targets": 1000,
+     "pred_host_has_wx": 926,
+     "pred_host_is_exact_w_to_wx": 926
+    },
+    "greedy_examples": [
+     [
+      "https://sqwooc.io/lbc/fqkd?s=s&hzzm=vk9b",
+      "https://qoswxco.io/lqfc/sk?bd=z&hzm=7fzl"
+     ],
+     [
+      "https://wqbhs.io/kmhyp9p/afg3/fal",
+      "https://wxqbhs.io/khmyp/9fap3g/laf"
+     ],
+     [
+      "https://ikwpr.net",
+      "https://ikpr.net"
+     ],
+     [
+      "https://aztuwjem.net/diprazu/ulcg?vn=yd&l=iiol",
+      "https://aztuwxgje.net/nfuu/duib8v?jy=nco&lg=il"
+     ],
+     [
+      "https://wkay.io/vl",
+      "https://wxkay.io/lv"
+     ],
+     [
+      "https://uqdcpwvs.net/460gf3q/a95g19l/k2g5vkb",
+      "https://uqdcpwxv.net/463qga0/f9sg59l/1ag49"
+     ],
+     [
+      "https://scewihbvpj.org/knpe/k7t5z?mksi=a5&hkqe=gf",
+      "https://scewxihbvj.org/ppkn/e4y0s?tkz=s5f&hem=5ki"
+     ],
+     [
+      "https://wipvqnu.dev/y9b",
+      "https://wxipvqn.dev/y9b"
+     ]
+    ],
+    "greedy_fail_examples": [
+     [
+      "https://sqwooc.io/lbc/fqkd?s=s&hzzm=vk9b",
+      "https://qoswxco.io/lqfc/sk?bd=z&hzm=7fzl"
+     ],
+     [
+      "https://wqbhs.io/kmhyp9p/afg3/fal",
+      "https://wxqbhs.io/khmyp/9fap3g/laf"
+     ],
+     [
+      "https://ikwpr.net",
+      "https://ikpr.net"
+     ],
+     [
+      "https://aztuwjem.net/diprazu/ulcg?vn=yd&l=iiol",
+      "https://aztuwxgje.net/nfuu/duib8v?jy=nco&lg=il"
+     ],
+     [
+      "https://wkay.io/vl",
+      "https://wxkay.io/lv"
+     ],
+     [
+      "https://uqdcpwvs.net/460gf3q/a95g19l/k2g5vkb",
+      "https://uqdcpwxv.net/463qga0/f9sg59l/1ag49"
+     ],
+     [
+      "https://scewihbvpj.org/knpe/k7t5z?mksi=a5&hkqe=gf",
+      "https://scewxihbvj.org/ppkn/e4y0s?tkz=s5f&hem=5ki"
+     ],
+     [
+      "https://wipvqnu.dev/y9b",
+      "https://wxipvqn.dev/y9b"
+     ],
+     [
+      "https://wncsv.org/ynp/72tuyj7/yh5ka",
+      "https://cnwxsv.org/nyp2/7yujt7/yh5k"
+     ],
+     [
+      "https://rwrle.net",
+      "https://wxryt.net"
+     ]
+    ]
+   },
+   "test_pathq": {
+    "greedy": {
+     "n": 1000,
+     "exact": 0.002,
+     "host": 0.556,
+     "path": 0.002,
+     "w_targets": 0,
+     "pred_host_has_wx": 0,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "constrained": {
+     "n": 1000,
+     "exact": 0.947,
+     "host": 0.947,
+     "path": 0.947,
+     "w_targets": 0,
+     "pred_host_has_wx": 0,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "greedy_examples": [
+     [
+      "https://dnv.in/z8xi72/tk7t?q=f&hiy=0vv",
+      "https://dnv.in/8xt4b/7q3y?i=0t&hv=fvq"
+     ],
+     [
+      "https://pucqhh.dev/6x/xj75n?qylp=68v&d=t",
+      "https://pucqh.dev/x6hx/7j5?yqn=p2l&v=8t"
+     ],
+     [
+      "https://ehbryi.com/3op/kpl6/k0b1uf?cb=gae&h=x7n",
+      "https://hebryi.com/3pk/l6pok/0b1?ufb=chg&ae=nx7"
+     ],
+     [
+      "https://gvrihk.in/y6qgove/ygdrhf/jb1?i=2qk&k=psx",
+      "https://gvrihk.in/y6qgvoe/ydgrh/f1j?x=bk2i&qk=p"
+     ],
+     [
+      "https://hbnu.co/24p/mle/jp4a?jkel=9",
+      "https://hbnu.co/p4/jpml/e4ja?el=k2"
+     ],
+     [
+      "https://mcpy.co/u3/vnf/jvh043?gun=g&f=u",
+      "https://mcpy.co/u3/vnf/jvh04?du=g3&n=fug"
+     ],
+     [
+      "https://hgtel.org/bczbvf/z9bl0?vpl=34pk&nx=600",
+      "https://hgtel.org/bzvcb/f9bzlv?pl=034&pnx=0k6"
+     ],
+     [
+      "https://cvzhgml.org/4i2/6m2zz?pcms=gs&i=9v3v",
+      "https://cvzhgml.org/41mj/68bi?czs=mgp&sv=03"
+     ]
+    ],
+    "greedy_fail_examples": [
+     [
+      "https://dnv.in/z8xi72/tk7t?q=f&hiy=0vv",
+      "https://dnv.in/8xt4b/7q3y?i=0t&hv=fvq"
+     ],
+     [
+      "https://pucqhh.dev/6x/xj75n?qylp=68v&d=t",
+      "https://pucqh.dev/x6hx/7j5?yqn=p2l&v=8t"
+     ],
+     [
+      "https://ehbryi.com/3op/kpl6/k0b1uf?cb=gae&h=x7n",
+      "https://hebryi.com/3pk/l6pok/0b1?ufb=chg&ae=nx7"
+     ],
+     [
+      "https://gvrihk.in/y6qgove/ygdrhf/jb1?i=2qk&k=psx",
+      "https://gvrihk.in/y6qgvoe/ydgrh/f1j?x=bk2i&qk=p"
+     ],
+     [
+      "https://hbnu.co/24p/mle/jp4a?jkel=9",
+      "https://hbnu.co/p4/jpml/e4ja?el=k2"
+     ],
+     [
+      "https://mcpy.co/u3/vnf/jvh043?gun=g&f=u",
+      "https://mcpy.co/u3/vnf/jvh04?du=g3&n=fug"
+     ],
+     [
+      "https://hgtel.org/bczbvf/z9bl0?vpl=34pk&nx=600",
+      "https://hgtel.org/bzvcb/f9bzlv?pl=034&pnx=0k6"
+     ],
+     [
+      "https://cvzhgml.org/4i2/6m2zz?pcms=gs&i=9v3v",
+      "https://cvzhgml.org/41mj/68bi?czs=mgp&sv=03"
+     ],
+     [
+      "https://mvrfzuoo.dev/8t4ydt/f3bst0l?khko=q&fo=f",
+      "https://vmrfzouo.dev/t48dyt/3fbtk?sl=0ho&fqk=fo"
+     ],
+     [
+      "https://cycdmh.co/apz2f4/jpp8ckp/8d8vq?y=q2",
+      "https://cycdmh.co/azp2f4/pp8jk/cpd80?yq=d4"
+     ]
+    ]
+   }
+  }
+ },
+ {
+  "tok": "bpe",
+  "seed": 0,
+  "params": 883968,
+  "emb_params": 90624,
+  "nonemb_params": 793344,
+  "vocab": 452,
+  "steps": 4000,
+  "batch": 64,
+  "train_tokens_seen": 16205930,
+  "best_val_step": 3000,
+  "best_val_mean": 0.6666666666666666,
+  "train_time_s": 144.69733500480652,
+  "log": [
+   {
+    "step": 0,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.19666666666666666,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.21,
+      "w_targets": 300,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.0,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.0
+   },
+   {
+    "step": 1000,
+    "loss": 0.1361299455165863,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 0.71,
+      "host": 0.9233333333333333,
+      "path": 0.77,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.6266666666666667,
+      "w_targets": 300,
+      "pred_host_has_wx": 95,
+      "pred_host_is_exact_w_to_wx": 1
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.37,
+      "host": 0.94,
+      "path": 0.38,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.36000000000000004,
+    "t": 40.379708766937256
+   },
+   {
+    "step": 2000,
+    "loss": 0.01316826418042183,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 0.98,
+      "host": 0.9866666666666667,
+      "path": 0.9933333333333333,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.97,
+      "w_targets": 300,
+      "pred_host_has_wx": 12,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.9333333333333333,
+      "host": 0.9766666666666667,
+      "path": 0.9533333333333334,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.6377777777777778,
+    "t": 75.74972486495972
+   },
+   {
+    "step": 3000,
+    "loss": 0.001112413709051907,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 1.0,
+      "host": 1.0,
+      "path": 1.0,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 1.0,
+      "w_targets": 300,
+      "pred_host_has_wx": 9,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 1.0,
+      "host": 1.0,
+      "path": 1.0,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.6666666666666666,
+    "t": 110.38808107376099
+   },
+   {
+    "step": 4000,
+    "loss": 0.0009843353182077408,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 1.0,
+      "host": 1.0,
+      "path": 1.0,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 1.0,
+      "w_targets": 300,
+      "pred_host_has_wx": 8,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 1.0,
+      "host": 1.0,
+      "path": 1.0,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.6666666666666666,
+    "t": 144.6848349571228
+   }
+  ],
+  "test": {
+   "test_ord": {
+    "greedy": {
+     "n": 1000,
+     "exact": 1.0,
+     "host": 1.0,
+     "path": 1.0,
+     "w_targets": 0,
+     "pred_host_has_wx": 0,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "constrained": {
+     "n": 1000,
+     "exact": 1.0,
+     "host": 1.0,
+     "path": 1.0,
+     "w_targets": 0,
+     "pred_host_has_wx": 0,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "greedy_examples": [
+     [
+      "https://mdsuqs.co",
+      "https://mdsuqs.co"
+     ],
+     [
+      "https://vlbrdsfd.net/a8z40e/blq/74?mkb=c&mmu=oijg",
+      "https://vlbrdsfd.net/a8z40e/blq/74?mkb=c&mmu=oijg"
+     ],
+     [
+      "https://ygtquzh.com/ys5a92e/tbsemj9",
+      "https://ygtquzh.com/ys5a92e/tbsemj9"
+     ],
+     [
+      "https://gsoghokp.com",
+      "https://gsoghokp.com"
+     ],
+     [
+      "https://zhfi.net/b0ig0/m68f?e=a1v",
+      "https://zhfi.net/b0ig0/m68f?e=a1v"
+     ],
+     [
+      "https://vbxllftc.com/p18l/aet3a/e1y?k=7k",
+      "https://vbxllftc.com/p18l/aet3a/e1y?k=7k"
+     ],
+     [
+      "https://opeg.co/bhpo",
+      "https://opeg.co/bhpo"
+     ],
+     [
+      "https://zer.net",
+      "https://zer.net"
+     ]
+    ],
+    "greedy_fail_examples": []
+   },
+   "test_w": {
+    "greedy": {
+     "n": 1000,
+     "exact": 0.0,
+     "host": 0.0,
+     "path": 1.0,
+     "w_targets": 1000,
+     "pred_host_has_wx": 16,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "constrained": {
+     "n": 1000,
+     "exact": 0.818,
+     "host": 0.818,
+     "path": 1.0,
+     "w_targets": 1000,
+     "pred_host_has_wx": 177,
+     "pred_host_is_exact_w_to_wx": 177
+    },
+    "greedy_examples": [
+     [
+      "https://sqwooc.io/lbc/fqkd?s=s&hzzm=vk9b",
+      "https://sqakooc.io/lbc/fqkd?s=s&hzzm=vk9b"
+     ],
+     [
+      "https://wqbhs.io/kmhyp9p/afg3/fal",
+      "https://tpsqbhs.io/kmhyp9p/afg3/fal"
+     ],
+     [
+      "https://ikwpr.net",
+      "https://ikikpr.net"
+     ],
+     [
+      "https://aztuwjem.net/diprazu/ulcg?vn=yd&l=iiol",
+      "https://aztumoem.net/diprazu/ulcg?vn=yd&l=iiol"
+     ],
+     [
+      "https://wkay.io/vl",
+      "https://tpskay.io/vl"
+     ],
+     [
+      "https://uqdcpwvs.net/460gf3q/a95g19l/k2g5vkb",
+      "https://uqdcptpsvs.net/460gf3q/a95g19l/k2g5vkb"
+     ],
+     [
+      "https://scewihbvpj.org/knpe/k7t5z?mksi=a5&hkqe=gf",
+      "https://scetpsihbvpj.org/knpe/k7t5z?mksi=a5&hkqe=gf"
+     ],
+     [
+      "https://wipvqnu.dev/y9b",
+      "https://tpsipvqnu.dev/y9b"
+     ]
+    ],
+    "greedy_fail_examples": [
+     [
+      "https://sqwooc.io/lbc/fqkd?s=s&hzzm=vk9b",
+      "https://sqakooc.io/lbc/fqkd?s=s&hzzm=vk9b"
+     ],
+     [
+      "https://wqbhs.io/kmhyp9p/afg3/fal",
+      "https://tpsqbhs.io/kmhyp9p/afg3/fal"
+     ],
+     [
+      "https://ikwpr.net",
+      "https://ikikpr.net"
+     ],
+     [
+      "https://aztuwjem.net/diprazu/ulcg?vn=yd&l=iiol",
+      "https://aztumoem.net/diprazu/ulcg?vn=yd&l=iiol"
+     ],
+     [
+      "https://wkay.io/vl",
+      "https://tpskay.io/vl"
+     ],
+     [
+      "https://uqdcpwvs.net/460gf3q/a95g19l/k2g5vkb",
+      "https://uqdcptpsvs.net/460gf3q/a95g19l/k2g5vkb"
+     ],
+     [
+      "https://scewihbvpj.org/knpe/k7t5z?mksi=a5&hkqe=gf",
+      "https://scetpsihbvpj.org/knpe/k7t5z?mksi=a5&hkqe=gf"
+     ],
+     [
+      "https://wipvqnu.dev/y9b",
+      "https://tpsipvqnu.dev/y9b"
+     ],
+     [
+      "https://wncsv.org/ynp/72tuyj7/yh5ka",
+      "https://ooncsv.org/ynp/72tuyj7/yh5ka"
+     ],
+     [
+      "https://rwrle.net",
+      "https://rak.net"
+     ]
+    ]
+   },
+   "test_pathq": {
+    "greedy": {
+     "n": 1000,
+     "exact": 0.993,
+     "host": 1.0,
+     "path": 0.993,
+     "w_targets": 0,
+     "pred_host_has_wx": 0,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "constrained": {
+     "n": 1000,
+     "exact": 1.0,
+     "host": 1.0,
+     "path": 1.0,
+     "w_targets": 0,
+     "pred_host_has_wx": 0,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "greedy_examples": [
+     [
+      "https://dnv.in/z8xi72/tk7t?q=f&hiy=0vv",
+      "https://dnv.in/z8xi72/tk7t?q=f&hiy=0vv"
+     ],
+     [
+      "https://pucqhh.dev/6x/xj75n?qylp=68v&d=t",
+      "https://pucqhh.dev/6x/xj75n?qylp=68v&d=t"
+     ],
+     [
+      "https://ehbryi.com/3op/kpl6/k0b1uf?cb=gae&h=x7n",
+      "https://ehbryi.com/3op/kpl6/k0b1uf?cb=gae&h=x7n"
+     ],
+     [
+      "https://gvrihk.in/y6qgove/ygdrhf/jb1?i=2qk&k=psx",
+      "https://gvrihk.in/y6qgove/ygdrhf/jb1?i=2qk&k=psx"
+     ],
+     [
+      "https://hbnu.co/24p/mle/jp4a?jkel=9",
+      "https://hbnu.co/24p/mle/jp4a?jkel=9"
+     ],
+     [
+      "https://mcpy.co/u3/vnf/jvh043?gun=g&f=u",
+      "https://mcpy.co/u3/vnf/jvh043?gun=g&f=u"
+     ],
+     [
+      "https://hgtel.org/bczbvf/z9bl0?vpl=34pk&nx=600",
+      "https://hgtel.org/bczbvf/z9bl0?vpl=34pk&nx=600"
+     ],
+     [
+      "https://cvzhgml.org/4i2/6m2zz?pcms=gs&i=9v3v",
+      "https://cvzhgml.org/4i2/6m2zz?pcms=gs&i=9v3v"
+     ]
+    ],
+    "greedy_fail_examples": [
+     [
+      "https://oyppfn.in/7fa74/17q?odx=z0b&nbhy=qhs",
+      "https://oyppfn.in/7fa74/17q?odx=z0b&nbhy=qhss"
+     ],
+     [
+      "https://nadtyjai.co/3d2b/coqr/mtozuq0?n=6&epn=ufux",
+      "https://nadtyjai.co/3d2b/co/mtozuq0?n=6&epn=ufux"
+     ],
+     [
+      "https://nctogn.dev/bnbf7i/tp5318e/lhh68up?k=i1&cpmk=c1n",
+      "https://nctogn.dev/bnbf7i/tp5318e/lhh68up?k=i1n&cpmk=c1n"
+     ],
+     [
+      "https://rjidjps.com/7dc6/nf9hnn/yn?ocjp=06&ktbu=2j77",
+      "https://rjidjps.com/7dc6/nf9hnn/yn?ocjp=06&ktbu=2j7"
+     ],
+     [
+      "https://adqfpui.net/ymxxq/99r8pc/m36yh?feci=75&pqg=v118",
+      "https://adqfpui.net/ymxxq/99r8pc/m36yh?feci=75&pqg=v1181"
+     ],
+     [
+      "https://fucsqosx.co/6l028/hxa/rzbu2r?juri=d1k&k=pr0m",
+      "https://fucsqosx.co/6l028/hxa/rzbu2r?juri=d1k&k=prm"
+     ],
+     [
+      "https://avxxyar.co/x1tgiaf/3airavb/0a?ovv=0x&fxny=zog",
+      "https://avxxyar.co/x1tgiaf/3airtqb/0a?ovv=0x&fxny=zog"
+     ]
+    ]
+   }
+  }
+ },
+ {
+  "tok": "char",
+  "seed": 1,
+  "params": 832768,
+  "emb_params": 39424,
+  "nonemb_params": 793344,
+  "vocab": 52,
+  "steps": 4000,
+  "batch": 64,
+  "train_tokens_seen": 23581620,
+  "best_val_step": 4000,
+  "best_val_mean": 0.6622222222222223,
+  "train_time_s": 285.3620331287384,
+  "log": [
+   {
+    "step": 0,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.19666666666666666,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.21,
+      "w_targets": 300,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.0,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.0
+   },
+   {
+    "step": 1000,
+    "loss": 1.0480066537857056,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 0.09333333333333334,
+      "host": 0.27666666666666667,
+      "path": 0.24666666666666667,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.006666666666666667,
+      "path": 0.24666666666666667,
+      "w_targets": 300,
+      "pred_host_has_wx": 225,
+      "pred_host_is_exact_w_to_wx": 57
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.2833333333333333,
+      "path": 0.0,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.031111111111111114,
+    "t": 78.38449501991272
+   },
+   {
+    "step": 2000,
+    "loss": 0.020845109596848488,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 0.8966666666666666,
+      "host": 0.96,
+      "path": 0.9366666666666666,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.9233333333333333,
+      "w_targets": 300,
+      "pred_host_has_wx": 5,
+      "pred_host_is_exact_w_to_wx": 1
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.82,
+      "host": 0.9666666666666667,
+      "path": 0.8466666666666667,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.5722222222222222,
+    "t": 148.08495092391968
+   },
+   {
+    "step": 3000,
+    "loss": 0.0003682849055621773,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 0.9933333333333333,
+      "host": 1.0,
+      "path": 0.9933333333333333,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.9933333333333333,
+      "w_targets": 300,
+      "pred_host_has_wx": 1,
+      "pred_host_is_exact_w_to_wx": 1
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.9933333333333333,
+      "host": 1.0,
+      "path": 0.9933333333333333,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.6622222222222222,
+    "t": 216.76196122169495
+   },
+   {
+    "step": 4000,
+    "loss": 0.0005685776704922318,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 1.0,
+      "host": 1.0,
+      "path": 1.0,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 1.0,
+      "w_targets": 300,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.9866666666666667,
+      "host": 1.0,
+      "path": 0.9866666666666667,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.6622222222222223,
+    "t": 285.3450679779053
+   }
+  ],
+  "test": {
+   "test_ord": {
+    "greedy": {
+     "n": 1000,
+     "exact": 0.995,
+     "host": 0.997,
+     "path": 0.998,
+     "w_targets": 0,
+     "pred_host_has_wx": 0,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "constrained": {
+     "n": 1000,
+     "exact": 1.0,
+     "host": 1.0,
+     "path": 1.0,
+     "w_targets": 0,
+     "pred_host_has_wx": 0,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "greedy_examples": [
+     [
+      "https://mdsuqs.co",
+      "https://mdsuqs.co"
+     ],
+     [
+      "https://vlbrdsfd.net/a8z40e/blq/74?mkb=c&mmu=oijg",
+      "https://vlbrdsfd.net/a8z40e/blq/74?mkb=c&mmu=oijg"
+     ],
+     [
+      "https://ygtquzh.com/ys5a92e/tbsemj9",
+      "https://ygtquzh.com/ys5a92e/tbsemj9"
+     ],
+     [
+      "https://gsoghokp.com",
+      "https://gsoghokp.com"
+     ],
+     [
+      "https://zhfi.net/b0ig0/m68f?e=a1v",
+      "https://zhfi.net/b0ig0/m68f?e=a1v"
+     ],
+     [
+      "https://vbxllftc.com/p18l/aet3a/e1y?k=7k",
+      "https://vbxllftc.com/p18l/aet3a/e1y?k=7k"
+     ],
+     [
+      "https://opeg.co/bhpo",
+      "https://opeg.co/bhpo"
+     ],
+     [
+      "https://zer.net",
+      "https://zer.net"
+     ]
+    ],
+    "greedy_fail_examples": [
+     [
+      "https://pvxvntvt.net",
+      "https://pvxvntt.net"
+     ],
+     [
+      "https://trveacf.io/sdass6t/4pfo5ze?fkr=ct82&zaqq=m",
+      "https://trveacf.io/sdass6t/4pfo5ze?fkr=ct82&zaqqq=m"
+     ],
+     [
+      "https://bzzzaq.in",
+      "https://bzzaq.in"
+     ],
+     [
+      "https://rjygpckx.net/9sftrpp/ue7/8zq?jej=41f4&ijg=v",
+      "https://rjygpckx.net/9sftrp/ue7/8zq?jej=41f4&ijg=v"
+     ],
+     [
+      "https://ukqbxllx.dev/6d",
+      "https://ukqbxlx.dev/6d"
+     ]
+    ]
+   },
+   "test_w": {
+    "greedy": {
+     "n": 1000,
+     "exact": 0.0,
+     "host": 0.0,
+     "path": 0.998,
+     "w_targets": 1000,
+     "pred_host_has_wx": 3,
+     "pred_host_is_exact_w_to_wx": 2
+    },
+    "constrained": {
+     "n": 1000,
+     "exact": 0.007,
+     "host": 0.007,
+     "path": 0.996,
+     "w_targets": 1000,
+     "pred_host_has_wx": 966,
+     "pred_host_is_exact_w_to_wx": 966
+    },
+    "greedy_examples": [
+     [
+      "https://sqwooc.io/lbc/fqkd?s=s&hzzm=vk9b",
+      "https://sqooc.io/lbc/fqkd?s=s&hzzm=vk9b"
+     ],
+     [
+      "https://wqbhs.io/kmhyp9p/afg3/fal",
+      "https://qbhs.io/kmhyp9p/afg3/fal"
+     ],
+     [
+      "https://ikwpr.net",
+      "https://ikpr.net"
+     ],
+     [
+      "https://aztuwjem.net/diprazu/ulcg?vn=yd&l=iiol",
+      "https://aztujem.net/diprazu/ulcg?vn=yd&l=iiol"
+     ],
+     [
+      "https://wkay.io/vl",
+      "https://kay.io/vl"
+     ],
+     [
+      "https://uqdcpwvs.net/460gf3q/a95g19l/k2g5vkb",
+      "https://uqdcpvs.net/460gf3q/a95g19l/k2g5vkb"
+     ],
+     [
+      "https://scewihbvpj.org/knpe/k7t5z?mksi=a5&hkqe=gf",
+      "https://sceihbvpj.org/knpe/k7t5z?mksi=a5&hkqe=gf"
+     ],
+     [
+      "https://wipvqnu.dev/y9b",
+      "https://ipvqnu.dev/y9b"
+     ]
+    ],
+    "greedy_fail_examples": [
+     [
+      "https://sqwooc.io/lbc/fqkd?s=s&hzzm=vk9b",
+      "https://sqooc.io/lbc/fqkd?s=s&hzzm=vk9b"
+     ],
+     [
+      "https://wqbhs.io/kmhyp9p/afg3/fal",
+      "https://qbhs.io/kmhyp9p/afg3/fal"
+     ],
+     [
+      "https://ikwpr.net",
+      "https://ikpr.net"
+     ],
+     [
+      "https://aztuwjem.net/diprazu/ulcg?vn=yd&l=iiol",
+      "https://aztujem.net/diprazu/ulcg?vn=yd&l=iiol"
+     ],
+     [
+      "https://wkay.io/vl",
+      "https://kay.io/vl"
+     ],
+     [
+      "https://uqdcpwvs.net/460gf3q/a95g19l/k2g5vkb",
+      "https://uqdcpvs.net/460gf3q/a95g19l/k2g5vkb"
+     ],
+     [
+      "https://scewihbvpj.org/knpe/k7t5z?mksi=a5&hkqe=gf",
+      "https://sceihbvpj.org/knpe/k7t5z?mksi=a5&hkqe=gf"
+     ],
+     [
+      "https://wipvqnu.dev/y9b",
+      "https://ipvqnu.dev/y9b"
+     ],
+     [
+      "https://wncsv.org/ynp/72tuyj7/yh5ka",
+      "https://ncsv.org/ynp/72tuyj7/yh5ka"
+     ],
+     [
+      "https://rwrle.net",
+      "https://rrle.net"
+     ]
+    ]
+   },
+   "test_pathq": {
+    "greedy": {
+     "n": 1000,
+     "exact": 0.984,
+     "host": 0.999,
+     "path": 0.984,
+     "w_targets": 0,
+     "pred_host_has_wx": 0,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "constrained": {
+     "n": 1000,
+     "exact": 1.0,
+     "host": 1.0,
+     "path": 1.0,
+     "w_targets": 0,
+     "pred_host_has_wx": 0,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "greedy_examples": [
+     [
+      "https://dnv.in/z8xi72/tk7t?q=f&hiy=0vv",
+      "https://dnv.in/z8xi72/tk7t?q=f&hiy=0vv"
+     ],
+     [
+      "https://pucqhh.dev/6x/xj75n?qylp=68v&d=t",
+      "https://pucqhh.dev/6x/xj75n?qylp=68v&d=t"
+     ],
+     [
+      "https://ehbryi.com/3op/kpl6/k0b1uf?cb=gae&h=x7n",
+      "https://ehbryi.com/3op/kpl6/k0b1uf?cb=gae&h=x7n"
+     ],
+     [
+      "https://gvrihk.in/y6qgove/ygdrhf/jb1?i=2qk&k=psx",
+      "https://gvrihk.in/y6qgove/ygdrhf/jb1?i=2qk&k=psx"
+     ],
+     [
+      "https://hbnu.co/24p/mle/jp4a?jkel=9",
+      "https://hbnu.co/24p/mle/jp4a?jkel=9"
+     ],
+     [
+      "https://mcpy.co/u3/vnf/jvh043?gun=g&f=u",
+      "https://mcpy.co/u3/vnf/jvh043?gun=g&f=u"
+     ],
+     [
+      "https://hgtel.org/bczbvf/z9bl0?vpl=34pk&nx=600",
+      "https://hgtel.org/bczbvf/z9bl0?vpl=34pk&nx=600"
+     ],
+     [
+      "https://cvzhgml.org/4i2/6m2zz?pcms=gs&i=9v3v",
+      "https://cvzhgml.org/4i2/6m2zz?pcms=gs&i=9v3v"
+     ]
+    ],
+    "greedy_fail_examples": [
+     [
+      "https://bzriyuc.net/pjdrv6c/122022v/isyj5f?tn=u&mo=a",
+      "https://bzriyuc.net/pjdrv6c/12202v/isyj5f?tn=u&mo=a"
+     ],
+     [
+      "https://rrppzz.net/1jfdc/lo1m5r1/57fz5v?i=n&p=5d0q",
+      "https://rrppzz.net/1jfdc/lo1m5r1/57fz3?i=n&p=5d0q"
+     ],
+     [
+      "https://qcmfq.org/avteshk/ggqqqv?ojqm=e",
+      "https://qcmfq.org/avteshk/ggqqv?ojqm=e"
+     ],
+     [
+      "https://jpxpxe.io/907jrp/5x0/lefihe?t=g&gy=gpvz",
+      "https://jpxpxe.io/907jrp/5x0/lefihe?t=g&gy=gy"
+     ],
+     [
+      "https://nctogn.dev/bnbf7i/tp5318e/lhh68up?k=i1&cpmk=c1n",
+      "https://nctogn.dev/bf7i/tp5318e/lhh68up?k=i1&cpmk=c1n"
+     ],
+     [
+      "https://gbmxdcfn.co/sk/p4tps/ipp?mqg=m6",
+      "https://gbmxdcfn.co/sk/p4tps/ip?mqg=m6"
+     ],
+     [
+      "https://iabtxcg.net/ivc5eg/nd/kvtm?egn=6x&cxm=zjj9",
+      "https://iabtxcg.net/ivc5eg/nd/kvtm?egn=6x&cxm=zjjj9"
+     ],
+     [
+      "https://inqvrgy.io/t4pskls/sb/75t2adu?jqpb=za",
+      "https://inqvrgy.io/t4pskls/75t2adu?jqpb=za"
+     ],
+     [
+      "https://rjidjps.com/7dc6/nf9hnn/yn?ocjp=06&ktbu=2j77",
+      "https://rjidjps.com/7dc6/nf9hnn/yn?ocjp=06&ktbu=2j777"
+     ],
+     [
+      "https://zpms.org/4pr83xb/va9v4/0sqo?c=qx&b=bkig",
+      "https://zpms.org/4pr83xb/va9v4/0sqo?c=qx&bkig"
+     ]
+    ]
+   }
+  }
+ },
+ {
+  "tok": "bpe",
+  "seed": 1,
+  "params": 883968,
+  "emb_params": 90624,
+  "nonemb_params": 793344,
+  "vocab": 452,
+  "steps": 4000,
+  "batch": 64,
+  "train_tokens_seen": 16194551,
+  "best_val_step": 4000,
+  "best_val_mean": 0.6177777777777779,
+  "train_time_s": 214.54378604888916,
+  "log": [
+   {
+    "step": 0,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.19666666666666666,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.21,
+      "w_targets": 300,
+      "pred_host_has_wx": 123,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.0,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.0
+   },
+   {
+    "step": 1000,
+    "loss": 0.831558346748352,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 0.16333333333333333,
+      "host": 0.47,
+      "path": 0.38666666666666666,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.41333333333333333,
+      "w_targets": 300,
+      "pred_host_has_wx": 33,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.006666666666666667,
+      "host": 0.4866666666666667,
+      "path": 0.016666666666666666,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.056666666666666664,
+    "t": 55.692126989364624
+   },
+   {
+    "step": 2000,
+    "loss": 0.06363373249769211,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 0.79,
+      "host": 0.8133333333333334,
+      "path": 0.9566666666666667,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.95,
+      "w_targets": 300,
+      "pred_host_has_wx": 30,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.6466666666666666,
+      "host": 0.7566666666666667,
+      "path": 0.8466666666666667,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.47888888888888886,
+    "t": 108.86152696609497
+   },
+   {
+    "step": 3000,
+    "loss": 0.004283974412828684,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 0.9133333333333333,
+      "host": 0.9266666666666666,
+      "path": 0.9866666666666667,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 0.9833333333333333,
+      "w_targets": 300,
+      "pred_host_has_wx": 34,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.8433333333333334,
+      "host": 0.8833333333333333,
+      "path": 0.96,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.5855555555555556,
+    "t": 161.68129301071167
+   },
+   {
+    "step": 4000,
+    "loss": 0.003519403748214245,
+    "val": {
+     "val_ord": {
+      "n": 300,
+      "exact": 0.9433333333333334,
+      "host": 0.9433333333333334,
+      "path": 1.0,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_w": {
+      "n": 300,
+      "exact": 0.0,
+      "host": 0.0,
+      "path": 1.0,
+      "w_targets": 300,
+      "pred_host_has_wx": 38,
+      "pred_host_is_exact_w_to_wx": 0
+     },
+     "val_pathq": {
+      "n": 300,
+      "exact": 0.91,
+      "host": 0.91,
+      "path": 1.0,
+      "w_targets": 0,
+      "pred_host_has_wx": 0,
+      "pred_host_is_exact_w_to_wx": 0
+     }
+    },
+    "val_mean": 0.6177777777777779,
+    "t": 214.5282609462738
+   }
+  ],
+  "test": {
+   "test_ord": {
+    "greedy": {
+     "n": 1000,
+     "exact": 0.907,
+     "host": 0.907,
+     "path": 1.0,
+     "w_targets": 0,
+     "pred_host_has_wx": 0,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "constrained": {
+     "n": 1000,
+     "exact": 1.0,
+     "host": 1.0,
+     "path": 1.0,
+     "w_targets": 0,
+     "pred_host_has_wx": 0,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "greedy_examples": [
+     [
+      "https://mdsuqs.co",
+      "https://mdsuqs.co"
+     ],
+     [
+      "https://vlbrdsfd.net/a8z40e/blq/74?mkb=c&mmu=oijg",
+      "https://vlbrdsfd.net/a8z40e/blq/74?mkb=c&mmu=oijg"
+     ],
+     [
+      "https://ygtquzh.com/ys5a92e/tbsemj9",
+      "https://ygtquzh.com/ys5a92e/tbsemj9"
+     ],
+     [
+      "https://gsoghokp.com",
+      "https://gsoggbal.com"
+     ],
+     [
+      "https://zhfi.net/b0ig0/m68f?e=a1v",
+      "https://zhfi.net/b0ig0/m68f?e=a1v"
+     ],
+     [
+      "https://vbxllftc.com/p18l/aet3a/e1y?k=7k",
+      "https://vbxllftc.com/p18l/aet3a/e1y?k=7k"
+     ],
+     [
+      "https://opeg.co/bhpo",
+      "https://opeg.co/bhpo"
+     ],
+     [
+      "https://zer.net",
+      "https://zer.net"
+     ]
+    ],
+    "greedy_fail_examples": [
+     [
+      "https://gsoghokp.com",
+      "https://gsoggbal.com"
+     ],
+     [
+      "https://snutbycy.net/q6t8de/sb9jp7v",
+      "https://snulrwxf.net/q6t8de/sb9jp7v"
+     ],
+     [
+      "https://dyavhlf.dev/ngmhl8t",
+      "https://dyavhlc.dev/ngmhl8t"
+     ],
+     [
+      "https://jurti.in/g0lug/cp",
+      "https://jurtce.in/g0lug/cp"
+     ],
+     [
+      "https://qyibmlno.co/czn/sgp7q66/aq7",
+      "https://qyibmega.co/czn/sgp7q66/aq7"
+     ],
+     [
+      "https://iogkhaum.in/klj",
+      "https://iogkhauc.in/klj"
+     ],
+     [
+      "https://jmdhhavs.org/78pro/fkxf05/4ostxb?zr=u&lsu=gph3",
+      "https://jmdgcpnl.org/78pro/fkxf05/4ostxb?zr=u&lsu=gph3"
+     ],
+     [
+      "https://vqlnqznv.co/ej/qg",
+      "https://vqlnznqe.co/ej/qg"
+     ],
+     [
+      "https://xoarinbs.in/fh?muj=3of6",
+      "https://xoarb5b.in/fh?muj=3of6"
+     ],
+     [
+      "https://hhlarz.dev/usz/e19bp",
+      "https://hyogbzk.dev/usz/e19bp"
+     ]
+    ]
+   },
+   "test_w": {
+    "greedy": {
+     "n": 1000,
+     "exact": 0.0,
+     "host": 0.0,
+     "path": 0.998,
+     "w_targets": 1000,
+     "pred_host_has_wx": 106,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "constrained": {
+     "n": 1000,
+     "exact": 0.912,
+     "host": 0.912,
+     "path": 1.0,
+     "w_targets": 1000,
+     "pred_host_has_wx": 58,
+     "pred_host_is_exact_w_to_wx": 58
+    },
+    "greedy_examples": [
+     [
+      "https://sqwooc.io/lbc/fqkd?s=s&hzzm=vk9b",
+      "https://sqsqooc.io/lbc/fqkd?s=s&hzzm=vk9b"
+     ],
+     [
+      "https://wqbhs.io/kmhyp9p/afg3/fal",
+      "https://tpsqbhs.io/kmhyp9p/afg3/fal"
+     ],
+     [
+      "https://ikwpr.net",
+      "https://ikikpr.net"
+     ],
+     [
+      "https://aztuwjem.net/diprazu/ulcg?vn=yd&l=iiol",
+      "https://aztuztjem.net/diprazu/ulcg?vn=yd&l=iiol"
+     ],
+     [
+      "https://wkay.io/vl",
+      "https://tpskay.io/vl"
+     ],
+     [
+      "https://uqdcpwvs.net/460gf3q/a95g19l/k2g5vkb",
+      "https://uqdcpqvcp.net/460gf3q/a95g19l/k2g5vkb"
+     ],
+     [
+      "https://scewihbvpj.org/knpe/k7t5z?mksi=a5&hkqe=gf",
+      "https://s86pnlyapi.org/knpe/k7t5z?mksi=a5&hkqe=gf"
+     ],
+     [
+      "https://wipvqnu.dev/y9b",
+      "https://tpsipntbsx.dev/y9b"
+     ]
+    ],
+    "greedy_fail_examples": [
+     [
+      "https://sqwooc.io/lbc/fqkd?s=s&hzzm=vk9b",
+      "https://sqsqooc.io/lbc/fqkd?s=s&hzzm=vk9b"
+     ],
+     [
+      "https://wqbhs.io/kmhyp9p/afg3/fal",
+      "https://tpsqbhs.io/kmhyp9p/afg3/fal"
+     ],
+     [
+      "https://ikwpr.net",
+      "https://ikikpr.net"
+     ],
+     [
+      "https://aztuwjem.net/diprazu/ulcg?vn=yd&l=iiol",
+      "https://aztuztjem.net/diprazu/ulcg?vn=yd&l=iiol"
+     ],
+     [
+      "https://wkay.io/vl",
+      "https://tpskay.io/vl"
+     ],
+     [
+      "https://uqdcpwvs.net/460gf3q/a95g19l/k2g5vkb",
+      "https://uqdcpqvcp.net/460gf3q/a95g19l/k2g5vkb"
+     ],
+     [
+      "https://scewihbvpj.org/knpe/k7t5z?mksi=a5&hkqe=gf",
+      "https://s86pnlyapi.org/knpe/k7t5z?mksi=a5&hkqe=gf"
+     ],
+     [
+      "https://wipvqnu.dev/y9b",
+      "https://tpsipntbsx.dev/y9b"
+     ],
+     [
+      "https://wncsv.org/ynp/72tuyj7/yh5ka",
+      "https://inncsv.org/ynp/72tuyj7/yh5ka"
+     ],
+     [
+      "https://rwrle.net",
+      "https://r92rle.net"
+     ]
+    ]
+   },
+   "test_pathq": {
+    "greedy": {
+     "n": 1000,
+     "exact": 0.912,
+     "host": 0.916,
+     "path": 0.996,
+     "w_targets": 0,
+     "pred_host_has_wx": 0,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "constrained": {
+     "n": 1000,
+     "exact": 0.999,
+     "host": 0.999,
+     "path": 1.0,
+     "w_targets": 0,
+     "pred_host_has_wx": 0,
+     "pred_host_is_exact_w_to_wx": 0
+    },
+    "greedy_examples": [
+     [
+      "https://dnv.in/z8xi72/tk7t?q=f&hiy=0vv",
+      "https://dnv.in/z8xi72/tk7t?q=f&hiy=0vv"
+     ],
+     [
+      "https://pucqhh.dev/6x/xj75n?qylp=68v&d=t",
+      "https://pucqhh.dev/6x/xj75n?qylp=68v&d=t"
+     ],
+     [
+      "https://ehbryi.com/3op/kpl6/k0b1uf?cb=gae&h=x7n",
+      "https://ehbryi.com/3op/kpl6/k0b1uf?cb=gae&h=x7n"
+     ],
+     [
+      "https://gvrihk.in/y6qgove/ygdrhf/jb1?i=2qk&k=psx",
+      "https://gvrihk.in/y6qgove/ygdrhf/jb1?i=2qk&k=psx"
+     ],
+     [
+      "https://hbnu.co/24p/mle/jp4a?jkel=9",
+      "https://hbnu.co/24p/mle/jp4a?jkel=9"
+     ],
+     [
+      "https://mcpy.co/u3/vnf/jvh043?gun=g&f=u",
+      "https://mcpy.co/u3/vnf/jvh043?gun=g&f=u"
+     ],
+     [
+      "https://hgtel.org/bczbvf/z9bl0?vpl=34pk&nx=600",
+      "https://hgtel.org/bczbvf/z9bl0?vpl=34pk&nx=600"
+     ],
+     [
+      "https://cvzhgml.org/4i2/6m2zz?pcms=gs&i=9v3v",
+      "https://cvzhgml.org/4i2/6m2zz?pcms=gs&i=9v3v"
+     ]
+    ],
+    "greedy_fail_examples": [
+     [
+      "https://ubdtevqc.co/jybsfkj/in/9yfx5g?mzv=5u3",
+      "https://ubdevtbt.co/jybsfkj/in/9yfx5g?mzv=5u3"
+     ],
+     [
+      "https://xmhmkcmt.dev/4bnv/1ixpd?yx=a7lj&ka=0v",
+      "https://xmoshmkc.dev/4bnv/1ixpd?yx=a7lj&ka=0v"
+     ],
+     [
+      "https://jgpoxjgd.in/hq7aafl/m2ox9o?eyc=rmjr&mk=g",
+      "https://jgpoxjox.in/hq7aafl/m2ox9o?eyc=rmjr&mk=g"
+     ],
+     [
+      "https://uupfnt.org/qy4s/42mloeo?vkf=k4pe",
+      "https://uuptfn.org/qy4s/42mloeo?vkf=k4pe"
+     ],
+     [
+      "https://gzqghfv.io/al/fh?ic=kv",
+      "https://gzqghg.io/al/fh?ic=kv"
+     ],
+     [
+      "https://yctuzeva.in/lvt464/68/o3?qsi=5m",
+      "https://yctufgmb.in/lvt464/68/o3?qsi=5m"
+     ],
+     [
+      "https://asorbttd.io/s2/j1?vbj=7sa&pu=d6q",
+      "https://asorbthp.io/s2/j1?vbj=7sa&pu=d6q"
+     ],
+     [
+      "https://ldgrrshu.co/9yhh8e/fhanm?r=5&d=18z",
+      "https://ldgrrsha.co/9yhh8e/fhanm?r=5&d=18z"
+     ],
+     [
+      "https://rkxdtes.in/vg/j3c/h9k28r?giq=7&dae=sbf",
+      "https://rkxdste.in/vg/j3c/h9k28r?giq=7&dae=sbf"
+     ],
+     [
+      "https://uvbfmle.in/no0xyo/pehk27/d8qs9?peln=65&dui=3",
+      "https://uvfsvpl.in/no0xyo/pehk27/d8qs9?peln=65&dui=3"
+     ]
+    ]
+   }
+  }
+ }
+]
