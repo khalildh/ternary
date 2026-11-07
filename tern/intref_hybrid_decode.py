@@ -314,6 +314,9 @@ class Decoder:
         fq, fa, _ = RT.inorm(xl, self.g["gf"], cfg.D0)
         if not bidir:
             self.pos = L
+            # the last position's final residual and token (R rows): tern/intref_latent.py's recurrence reads them;
+            # bookkeeping only (reassigned, never mutated in place), the logits are unchanged
+            self.xlast, self.tlast = xl, tok[-1].copy()
         if getattr(cfg, "NG", 0):           # the two-level head: the group scores of the same rows (self.gl)
             self.gl = H.lin(fq, fa, self.W8["grp"], self.e["grp"], 16, H.I32MAX)
         return H.lin(fq, fa, self.W8["E"], self.e["E"], 16, H.I32MAX)
