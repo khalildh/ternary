@@ -1,0 +1,206 @@
+{
+  "files": [
+    {
+      "path": ".gitignore",
+      "bytes": 68,
+      "sha256": "335c8d83ae17bcbeb85e2b36cde7a33fd8efed523c793bb0a3e2a427c7f4e483"
+    },
+    {
+      "path": "README.md",
+      "bytes": 3122,
+      "sha256": "e74fe6fa25a4927dbde0a84bb0049312bcd61865638b158ada5f450267fbb01a"
+    },
+    {
+      "path": "reason_more/RESULTS.md",
+      "bytes": 267,
+      "sha256": "aa699647d8ae941471199c65fd3303829267e5a74d811eb773b3dfc16099bc3e"
+    },
+    {
+      "path": "reason_more/SUMMARY.txt",
+      "bytes": 2152,
+      "sha256": "78014cb7284e44fde8fd0258ca8815cc470837d065160f26bdfdfad078958cc2"
+    },
+    {
+      "path": "reason_more/majority_baseline.json",
+      "bytes": 71,
+      "sha256": "9eebecb868fca3bf6366922434518488743af2ffa00e1bd6d6dbc6935d494389"
+    },
+    {
+      "path": "reason_more/res_T1_s0.json",
+      "bytes": 498,
+      "sha256": "84405263d075a4fd9d2ffdb4e6f35165fa9a7ebc2ba5d3090c8694ef9df5fa45"
+    },
+    {
+      "path": "reason_more/res_T1_s1.json",
+      "bytes": 498,
+      "sha256": "b2c26cbb269d3a21f96829a68dde47264364bcf8dc8f4f9404f07dcf6a57f322"
+    },
+    {
+      "path": "reason_more/res_T1_s2.json",
+      "bytes": 497,
+      "sha256": "556d7b53de313379862d1a28327f515cd069edb876d57bb51a64bc750c9916b1"
+    },
+    {
+      "path": "reason_more/res_T4_s0.json",
+      "bytes": 497,
+      "sha256": "e1b77096bc2b9eb243abd48f5a8a074c7a4e1d6802202f8f4f45d3fcc535672f"
+    },
+    {
+      "path": "reason_more/res_T4_s1.json",
+      "bytes": 499,
+      "sha256": "72ad38c2bea9656374ade29367d7701277a286b07fbd2cbeeffff9bcf55c0158"
+    },
+    {
+      "path": "reason_more/res_T4_s2.json",
+      "bytes": 498,
+      "sha256": "d8c38b59e724a4b6ba6c34f45acfdfb6dec0a7e5ea5b69ef7de3cb97c1ac1475"
+    },
+    {
+      "path": "reason_more/res_T8_s0.json",
+      "bytes": 496,
+      "sha256": "83b4dd406c0e1b856b252e26c6a74d214c2bbd3470bf2cd148296352610a12fc"
+    },
+    {
+      "path": "reason_more/res_T8_s1.json",
+      "bytes": 498,
+      "sha256": "b535b14951d79fc6715fddbf99d45cdba91f2f23b81ea4a0b506acc5e3c8f509"
+    },
+    {
+      "path": "reason_more/res_T8_s2.json",
+      "bytes": 498,
+      "sha256": "fb142aa940535e9309c69de4e59a2e4b9da480b813b5070ffa3b1719d6c3a1cd"
+    },
+    {
+      "path": "reason_more/res_halt_s0.json",
+      "bytes": 516,
+      "sha256": "0baf68704dee4a3b20600c8a287fe76bac51c1df1672ad55f1929a78e9676202"
+    },
+    {
+      "path": "reason_more/res_halt_s1.json",
+      "bytes": 507,
+      "sha256": "944c4edea170ee145c235b79939d44bc82a813f1ef81b00a411de2bb6a1d9fea"
+    },
+    {
+      "path": "reason_more/res_halt_s2.json",
+      "bytes": 513,
+      "sha256": "7692ec70e82b5ab38626fe6a1437a4be9d96e23a5ff2ec5ba27b7abe37e4d9b6"
+    },
+    {
+      "path": "reason_more/rm.py",
+      "bytes": 4675,
+      "sha256": "5f40811cd437431fc47116c016641345d498cd6e6110014e2d581de0e8f6898c"
+    },
+    {
+      "path": "reason_more/run_all.sh",
+      "bytes": 209,
+      "sha256": "c7c9d1eb0e8286fff17cfb3cf168ef6cc93a92985f77b6f8c940ec67f5c605e8"
+    },
+    {
+      "path": "requirements.txt",
+      "bytes": 175,
+      "sha256": "9a0b490d14146d628aa06d71e7d936181780c4dbd2633cecc706fa1502c87d28"
+    },
+    {
+      "path": "validate_snapshot.py",
+      "bytes": 1370,
+      "sha256": "73a7b97ee2a69eaad14645678061280240bcde4ba55fb788bf7180130852dd8c"
+    }
+  ],
+  "provenance": [
+    {
+      "path": "reason_more/res_T4_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/reason_more/res_T4_s1.json",
+      "source_sha256": "72ad38c2bea9656374ade29367d7701277a286b07fbd2cbeeffff9bcf55c0158"
+    },
+    {
+      "path": "reason_more/res_T1_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/reason_more/res_T1_s0.json",
+      "source_sha256": "84405263d075a4fd9d2ffdb4e6f35165fa9a7ebc2ba5d3090c8694ef9df5fa45"
+    },
+    {
+      "path": "reason_more/res_T8_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/reason_more/res_T8_s0.json",
+      "source_sha256": "83b4dd406c0e1b856b252e26c6a74d214c2bbd3470bf2cd148296352610a12fc"
+    },
+    {
+      "path": "reason_more/res_halt_s2.json",
+      "source": "grok-tool-registry-experiment-20261106/reason_more/res_halt_s2.json",
+      "source_sha256": "7692ec70e82b5ab38626fe6a1437a4be9d96e23a5ff2ec5ba27b7abe37e4d9b6"
+    },
+    {
+      "path": "reason_more/SUMMARY.txt",
+      "source": "grok-tool-registry-experiment-20261106/reason_more/SUMMARY.txt",
+      "source_sha256": "78014cb7284e44fde8fd0258ca8815cc470837d065160f26bdfdfad078958cc2"
+    },
+    {
+      "path": "reason_more/res_T8_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/reason_more/res_T8_s1.json",
+      "source_sha256": "b535b14951d79fc6715fddbf99d45cdba91f2f23b81ea4a0b506acc5e3c8f509"
+    },
+    {
+      "path": "reason_more/res_halt_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/reason_more/res_halt_s0.json",
+      "source_sha256": "0baf68704dee4a3b20600c8a287fe76bac51c1df1672ad55f1929a78e9676202"
+    },
+    {
+      "path": "reason_more/majority_baseline.json",
+      "source": "grok-tool-registry-experiment-20261106/reason_more/majority_baseline.json",
+      "source_sha256": "9eebecb868fca3bf6366922434518488743af2ffa00e1bd6d6dbc6935d494389"
+    },
+    {
+      "path": "reason_more/res_T4_s2.json",
+      "source": "grok-tool-registry-experiment-20261106/reason_more/res_T4_s2.json",
+      "source_sha256": "d8c38b59e724a4b6ba6c34f45acfdfb6dec0a7e5ea5b69ef7de3cb97c1ac1475"
+    },
+    {
+      "path": "reason_more/res_T8_s2.json",
+      "source": "grok-tool-registry-experiment-20261106/reason_more/res_T8_s2.json",
+      "source_sha256": "fb142aa940535e9309c69de4e59a2e4b9da480b813b5070ffa3b1719d6c3a1cd"
+    },
+    {
+      "path": "reason_more/res_T1_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/reason_more/res_T1_s1.json",
+      "source_sha256": "b2c26cbb269d3a21f96829a68dde47264364bcf8dc8f4f9404f07dcf6a57f322"
+    },
+    {
+      "path": "reason_more/res_T4_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/reason_more/res_T4_s0.json",
+      "source_sha256": "e1b77096bc2b9eb243abd48f5a8a074c7a4e1d6802202f8f4f45d3fcc535672f"
+    },
+    {
+      "path": "reason_more/RESULTS.md",
+      "source": "grok-tool-registry-experiment-20261106/reason_more/RESULTS.md",
+      "source_sha256": "aa699647d8ae941471199c65fd3303829267e5a74d811eb773b3dfc16099bc3e"
+    },
+    {
+      "path": "reason_more/rm.py",
+      "source": "grok-tool-registry-experiment-20261106/reason_more/rm.py",
+      "source_sha256": "5f40811cd437431fc47116c016641345d498cd6e6110014e2d581de0e8f6898c"
+    },
+    {
+      "path": "reason_more/run_all.sh",
+      "source": "grok-tool-registry-experiment-20261106/reason_more/run_all.sh",
+      "source_sha256": "8896f0c2bcffec4bb6e36ccbc37916128ae0621125e45acf78bcb4c3c69e5d46"
+    },
+    {
+      "path": "reason_more/res_T1_s2.json",
+      "source": "grok-tool-registry-experiment-20261106/reason_more/res_T1_s2.json",
+      "source_sha256": "556d7b53de313379862d1a28327f515cd069edb876d57bb51a64bc750c9916b1"
+    },
+    {
+      "path": "reason_more/res_halt_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/reason_more/res_halt_s1.json",
+      "source_sha256": "944c4edea170ee145c235b79939d44bc82a813f1ef81b00a411de2bb6a1d9fea"
+    }
+  ],
+  "portability_changes": [
+    "run_all.sh now runs sequentially with ${PYTHON:-python3}; removes Mac-only interpreter and unrelated process polling."
+  ],
+  "exclusions": [
+    "checkpoints",
+    "generated splits",
+    "runtime logs",
+    "candidate dumps over 250KB"
+  ],
+  "source_scope": "approved standalone home directories only"
+}

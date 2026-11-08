@@ -1,0 +1,37 @@
+{
+ "arm": "halt",
+ "seed": 2,
+ "selected_step": 2500,
+ "val": 0.39500001072883606,
+ "train_s": 54,
+ "L3": {
+  "acc": 0.435,
+  "mean_steps": 2.4,
+  "cap_hit": 0.009
+ },
+ "L4": {
+  "acc": 0.377,
+  "mean_steps": 2.12,
+  "cap_hit": 0.001
+ },
+ "L5": {
+  "acc": 0.382,
+  "mean_steps": 2.07,
+  "cap_hit": 0.0
+ },
+ "L6": {
+  "acc": 0.375,
+  "mean_steps": 1.85,
+  "cap_hit": 0.001
+ },
+ "L7": {
+  "acc": 0.194,
+  "mean_steps": 1.9,
+  "cap_hit": 0.0
+ },
+ "L8": {
+  "acc": 0.145,
+  "mean_steps": 1.91,
+  "cap_hit": 0.001
+ }
+}
