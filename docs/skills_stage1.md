@@ -335,3 +335,26 @@ field tokens also now revalidate the live grant and exact current ticket on ever
 raw field unit; stale witnesses cannot advance either the frontend or FS history.
 An atomic common-STRING span may reuse one prevalidated immutable witness for its
 bounded same-queue replay; that optimization is approved but not part of this proof.
+
+`skill_binding.canonical_fs_plan` verifies the actual artifact/codec/config/proof
+hashes and actor catalogue, then produces an explicit FS-only replacement plan
+at the unchanged unified vocabulary. It requires the D768/L12 source config,
+sets `field_codec=utf8-bytes-v2`, `path_slots=64`, and
+`native_runtime.required=skill-session-v2`; it does not apply the change. The FS
+component output has21 cells while the existing composition consumes only the
+first20; `d_copy` stays a private frontend signal. The plan distinguishes proven
+isolated native FS from pending combined Session/full-model proofs.
+
+Legacy `Toolset.load` rejects canonical or Session2-required metadata before
+loading circuit weights. Its `allow_canonical=True` opt-in is for graph-only
+native preparation and does not retrofit legacy decoders. `FsTool.spec` also
+rejects canonical execution through the token-identity spec. Legacy defaults and
+old metadata remain compatible. A correctly tagged new profile therefore cannot
+silently fall back to the old path.
+
+The data ledger accepts a pinned retention-manifest hash and full-document token
+hash exclusions. These documents cannot enter any unified SFT mixture split;
+the separate sealed judge files remain outside that ledger. Exclusion hashes
+refer to complete documents even when the retention suite scores only a span.
+Canonical hashing is uint32 little-endian IDs with stored framing, not decoded
+text; per-source IDs/file hashes and scored-span offsets are recorded separately.

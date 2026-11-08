@@ -42,3 +42,15 @@ def test_native_actor_tokens_and_language_replay_are_explicit():
     item = source(); item['kind'] = 'language'
     with pytest.raises(ValueError, match='synthetic'):
         ledger.add('3'*64, 'train', item)
+
+
+def test_sealed_retention_documents_are_excluded_from_every_sft_split():
+    ledger=Ledger(H,H,retention_manifest_sha256='9'*64,retention_document_hashes=['8'*64])
+    for split in ('train','valid','test'):
+        with pytest.raises(ValueError,match='sealed retention document'):
+            ledger.add('8'*64,split,source())
+    ledger.add('2'*64,'train',source())
+    assert ledger.summary()['retention_excluded_documents']==1
+    assert ledger.summary()['retention_manifest_sha256']=='9'*64
+    with pytest.raises(ValueError,match='retention manifest'):
+        Ledger(H,H,retention_document_hashes=['8'*64])
