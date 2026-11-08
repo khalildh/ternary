@@ -1,0 +1,136 @@
+{
+  "files": [
+    {
+      "path": ".gitignore",
+      "bytes": 68,
+      "sha256": "335c8d83ae17bcbeb85e2b36cde7a33fd8efed523c793bb0a3e2a427c7f4e483"
+    },
+    {
+      "path": "README.md",
+      "bytes": 3303,
+      "sha256": "cd1cc47f65ebdfd5d28fa67630f92ac3c300ca8342f1f079697aec7545e8f80e"
+    },
+    {
+      "path": "RESULTS.md",
+      "bytes": 7847,
+      "sha256": "97ecd12138e8cc6a87c4b3e8fdd70621e06169f63cdf91251d9ed1a03fd8a6f2"
+    },
+    {
+      "path": "check.py",
+      "bytes": 434,
+      "sha256": "fc0fdc25446fc5fd06d40476112152feb1390f7f8964449fe1d2a19f5c17a163"
+    },
+    {
+      "path": "data_sample.json",
+      "bytes": 12749,
+      "sha256": "409fea1b999db903a6cc023ec797585aaf1a6dfa204db3f3f8422fd2ec30fb25"
+    },
+    {
+      "path": "exp.py",
+      "bytes": 15789,
+      "sha256": "c3aecc514f418b8313e4dc5bf9e6de7d832e20811f72f38bced02be9592f68a3"
+    },
+    {
+      "path": "exp_main_run_snapshot.py",
+      "bytes": 15655,
+      "sha256": "1c26fc42efa4399a38eaa22ce31f0011c50dc8cdcde5945ead8aeda7cee8a94d"
+    },
+    {
+      "path": "requirements.txt",
+      "bytes": 175,
+      "sha256": "9a0b490d14146d628aa06d71e7d936181780c4dbd2633cecc706fa1502c87d28"
+    },
+    {
+      "path": "results.json",
+      "bytes": 42729,
+      "sha256": "2c8a18ef64cb373cad9c2659e8e5f79553fb425b874ecb91032251a7a98d40ec"
+    },
+    {
+      "path": "results_char12k.json",
+      "bytes": 16568,
+      "sha256": "6ae4f80d98abd36e304b590cdee5527af466c23b4a589e64daa3b52de450f677"
+    },
+    {
+      "path": "summarize.py",
+      "bytes": 790,
+      "sha256": "78ab4cab00badb08620561a55d87cc6234cf0c2563e1073c342467a9fa3d4288"
+    },
+    {
+      "path": "timing.py",
+      "bytes": 577,
+      "sha256": "9c0665abbd908e5455304959b3512390c9df846ea1af07fb84cb3c712a2ebf0c"
+    },
+    {
+      "path": "tokenizer_diag.json",
+      "bytes": 3443,
+      "sha256": "a17375ea0d71969322d65b85e9863c5481011f0e0af2162b9bcd0ff17e79985e"
+    },
+    {
+      "path": "validate_snapshot.py",
+      "bytes": 1370,
+      "sha256": "73a7b97ee2a69eaad14645678061280240bcde4ba55fb788bf7180130852dd8c"
+    }
+  ],
+  "provenance": [
+    {
+      "path": "check.py",
+      "source": "grok-url-copy-experiment-20261106/check.py",
+      "source_sha256": "fc0fdc25446fc5fd06d40476112152feb1390f7f8964449fe1d2a19f5c17a163"
+    },
+    {
+      "path": "tokenizer_diag.json",
+      "source": "grok-url-copy-experiment-20261106/tokenizer_diag.json",
+      "source_sha256": "a17375ea0d71969322d65b85e9863c5481011f0e0af2162b9bcd0ff17e79985e"
+    },
+    {
+      "path": "timing.py",
+      "source": "grok-url-copy-experiment-20261106/timing.py",
+      "source_sha256": "9c0665abbd908e5455304959b3512390c9df846ea1af07fb84cb3c712a2ebf0c"
+    },
+    {
+      "path": "results_char12k.json",
+      "source": "grok-url-copy-experiment-20261106/results_char12k.json",
+      "source_sha256": "6ae4f80d98abd36e304b590cdee5527af466c23b4a589e64daa3b52de450f677"
+    },
+    {
+      "path": "exp.py",
+      "source": "grok-url-copy-experiment-20261106/exp.py",
+      "source_sha256": "c3aecc514f418b8313e4dc5bf9e6de7d832e20811f72f38bced02be9592f68a3"
+    },
+    {
+      "path": "exp_main_run_snapshot.py",
+      "source": "grok-url-copy-experiment-20261106/exp_main_run_snapshot.py",
+      "source_sha256": "1c26fc42efa4399a38eaa22ce31f0011c50dc8cdcde5945ead8aeda7cee8a94d"
+    },
+    {
+      "path": "RESULTS.md",
+      "source": "grok-url-copy-experiment-20261106/RESULTS.md",
+      "source_sha256": "97ecd12138e8cc6a87c4b3e8fdd70621e06169f63cdf91251d9ed1a03fd8a6f2"
+    },
+    {
+      "path": "summarize.py",
+      "source": "grok-url-copy-experiment-20261106/summarize.py",
+      "source_sha256": "78ab4cab00badb08620561a55d87cc6234cf0c2563e1073c342467a9fa3d4288"
+    },
+    {
+      "path": "data_sample.json",
+      "source": "grok-url-copy-experiment-20261106/data_sample.json",
+      "source_sha256": "409fea1b999db903a6cc023ec797585aaf1a6dfa204db3f3f8422fd2ec30fb25"
+    },
+    {
+      "path": "results.json",
+      "source": "grok-url-copy-experiment-20261106/results.json",
+      "source_sha256": "2c8a18ef64cb373cad9c2659e8e5f79553fb425b874ecb91032251a7a98d40ec"
+    }
+  ],
+  "portability_changes": [
+    "timing.py is a historical MPS-only timing helper, not a portable smoke test; check.py regenerates data/does model work. Neither is run by validation. Main experiment automatically falls back to CPU."
+  ],
+  "exclusions": [
+    "checkpoints",
+    "generated splits",
+    "runtime logs",
+    "candidate dumps over 250KB"
+  ],
+  "source_scope": "approved standalone home directories only"
+}
