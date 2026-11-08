@@ -22,14 +22,20 @@ from tfs.actor_stage1_fixture import fixture
 from tfs.skill_calls import prepare as prepare_calls
 from tfs.native import file_sha256
 
-p=Path(sys.argv[1]) if len(sys.argv)>1 else BUILD/'stage1/native_actor_v4'
+p=Path(sys.argv[1]) if len(sys.argv)>1 else BUILD/'stage1/native_actor_v5'
 if p.exists() and any(p.iterdir()):raise RuntimeError('fresh native actor proof directory required')
 p.mkdir(parents=True)
 base=BUILD/'stage1/unified/prepared/step_00224'
 latent=ROOT.parent/'codex-stage1-latent/build/latent_next6_pilot/run3/out/step2'
 assert (latent/'latent/meta.npy').exists(),latent
-bundle=BUILD/'stage1/session2_v3'
+bundle=BUILD/'stage1/local_native_v3_runtime'
 bundle_identity=file_sha256(bundle/'manifest.json')
+local_operator_file=BUILD/'stage1/local_native_v3_operator_profile.json'
+local_operator=json.loads(local_operator_file.read_text())
+assert local_operator['runtime']['bundle_manifest_sha256']==bundle_identity
+available=json.loads((bundle/'manifest.json').read_text())['available']
+assert [i for i,v in enumerate(available) if v]==[0,1,2,3,4,5,6,11,12,14]
+assert available[13]==0 and all(available[i]==0 for i in (7,8,9,10,15,16,17))
 metadata=json.loads((base/'actor_v2.json').read_text());lo=metadata['v0']
 assert metadata['actors']==8 and metadata['inbox']==8
 tok=Tokenizer.from_file(str(base/'tokenizer.json'))
@@ -67,6 +73,9 @@ source=ROOT/'examples/actor_stage1_run.tern';build(source.read_text(),p/'actor_s
 files={str(f.relative_to(p)):file_sha256(f) for f in sorted(p.rglob('*')) if f.is_file()}
 manifest=dict(version=1,scope='teacher-supplied control conformance, not learned coordination',base=str(base),latent=str(latent),
     session2=str(bundle),session2_sha256=bundle_identity,calls_sha256=file_sha256(p/'calls/manifest.json'),
+    local_operator_profile=str(local_operator_file),local_operator_sha256=file_sha256(local_operator_file),
+    retained_native_allowlist=local_operator['enabled_capabilities'],
+    sampling_extension='actor namespace only under compiled ownership; native grammar/providers unchanged; CALL unbound',
     actor_profile_sha256=profile['sha256'],base_cfg_sha256=file_sha256(base/'cfg.npy'),tokenizer_sha256=file_sha256(base/'tokenizer.json'),
     decoder=dict(T0=1024,yarn=8192,query_levels=4,ropeint=1,pbits=15,capacity=cfg.context,prefill_chunk=0),
     latent_files={str(f.relative_to(latent)):file_sha256(f) for f in sorted((latent/'latent').glob('*.npy'))},files=files,

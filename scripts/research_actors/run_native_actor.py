@@ -12,12 +12,13 @@ from ternary.paths import BUILD
 from tfs.native import file_sha256
 from tfs.session2 import verify_bundle
 
-p=Path(sys.argv[1]) if len(sys.argv)>1 else BUILD/'stage1/native_actor_v4'
+p=Path(sys.argv[1]) if len(sys.argv)>1 else BUILD/'stage1/native_actor_v5'
 m=json.loads((p/'staging.json').read_text())
 for name,digest in m['files'].items():assert file_sha256(p/name)==digest,name
 for name,digest in m['latent_files'].items():assert file_sha256(Path(m['latent'])/name)==digest,name
 assert file_sha256(Path(m['base'])/'cfg.npy')==m['base_cfg_sha256']
 assert file_sha256(Path(m['base'])/'tokenizer.json')==m['tokenizer_sha256']
+assert file_sha256(m['local_operator_profile'])==m['local_operator_sha256']
 verify_bundle(m['session2'],m['session2_sha256'])
 assert not (p/'execution.json').exists(),'preserve terminal attempt evidence; stage a fresh directory'
 out=p/'coordination/actual'
