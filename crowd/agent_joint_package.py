@@ -22,6 +22,16 @@ FIELDS = {"format","kind","training_state_abi","proposed_training_state_abi","pa
     "explicitly_protected_source_files","explicit_asset_paths","profile","continuation","qualification"}
 
 
+def _flat_source_layout(directory):
+    # The local-native bound format authenticates relative runtime paths and
+    # every model byte. Flattening it, dropping its pointer or adding our flat
+    # manifest makes that seal stale. Trained state also needs a new binding.
+    directory=Path(directory)
+    P._require(not any((directory / name).exists() or (directory / name).is_symlink()
+                       for name in ("native_binding.json","BOUND.sha256")),
+               "sealed native binding needs a separately versioned joint adapter")
+
+
 def _unique_object(pairs):
     result = {}
     for key,value in pairs:
@@ -126,6 +136,7 @@ def create_source_package(checkpoint, out, *, expected_source_inventory_sha256,
     source bytes can be archived, without authenticating their parent history.
     """
     checkpoint,out = Path(checkpoint),Path(out)
+    _flat_source_layout(checkpoint)
     P._require(isinstance(expected_source_inventory_sha256,str) and P.SHA.fullmatch(expected_source_inventory_sha256),
                "external source byte-inventory pin required")
     P._require(not out.exists() and not (checkpoint / P.MANIFEST).exists(),"fresh raw source and output required")
@@ -170,6 +181,7 @@ def create_source_package(checkpoint, out, *, expected_source_inventory_sha256,
 def check_source_package(directory, expected_id, *, max_package_bytes=64<<20):
     """Check complete snapshot bytes/roles/continuation, without donor admission."""
     directory = Path(directory)
+    _flat_source_layout(directory)
     _size_bound([directory],max_package_bytes)
     manifest_path = directory / P.MANIFEST
     P._require(manifest_path.stat().st_size <= 1<<20,"joint manifest exceeds metadata budget")

@@ -153,6 +153,32 @@ def test_external_package_id_blocks_a_self_rehashed_claim(inputs,tmp_path):
         J.check_source_package(out,original)
 
 
+@pytest.mark.parametrize("marker",["native_binding.json","BOUND.sha256"])
+def test_sealed_native_source_rejects_before_any_wide_inventory_or_copy(inputs,tmp_path,monkeypatch,marker):
+    source,options=inputs
+    (source / marker).write_bytes(b"sealed-format-marker")
+    monkeypatch.setattr(P,"_files",lambda *a,**k:pytest.fail("unexpected wide source inventory"))
+    out=tmp_path / "unsupported-sealed-package"
+    with pytest.raises(ValueError,match="sealed native binding"):
+        J.create_source_package(source,out,**options)
+    assert not out.exists()
+
+
+def test_sealed_marker_cannot_be_self_rehashed_into_flat_joint_admission(inputs,tmp_path):
+    source,options=inputs
+    out=tmp_path / "package"
+    m=J.create_source_package(source,out,**options)
+    path=out / "native_binding.json";path.write_bytes(b"not a current joint binding")
+    entry=dict(size=path.stat().st_size,sha256=P.J.file_sha(path))
+    m["files"][path.name]=dict(**entry,role="protected")
+    m["source_files"][path.name]=entry
+    m["source_inventory_sha256"]=P.digest(m["source_files"])
+    m["explicitly_protected_source_files"]=sorted(m["explicitly_protected_source_files"]+[path.name])
+    m=P._write_manifest(out,m)
+    with pytest.raises(ValueError,match="sealed native binding"):
+        J.check_source_package(out,m["package_id"])
+
+
 def test_duplicate_or_unknown_manifest_fields_cannot_smuggle_qualification(inputs,tmp_path):
     source,options=inputs
     out=tmp_path / "package"

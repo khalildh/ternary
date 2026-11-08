@@ -99,3 +99,10 @@ package must bind the protected runtime/profile before full-model admission.
 The current positive-K native mechanics proof exercises an actual tiny GPU donor,
 independent CPU replay and exact candidate selection. It does not establish K0
 math, a mixed browser executor, full-model quality or model-peer coordination.
+
+The main owner selected explicit fresh-zero latent initialization from the
+preserved base224 for the next full-model mixed context. Its numeric initialization
+profile, complete state pins and provenance must be separately versioned. Do not
+graft trained latent state from smoke6 or a different base, and do not describe
+initial counts as carried continuation. The sealed local-native package alone
+has no latent/bucket/schedule state and remains nonlatent in serving.

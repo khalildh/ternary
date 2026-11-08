@@ -15,6 +15,14 @@ bytes, never fallback paths for a new job. A missing optional metadata file must
 not silently resolve from the package's parent run directory: preflight rejects
 any such unpinned fallback before native dispatch.
 
+The current flat joint archive rejects root `native_binding.json` or
+`BOUND.sha256` before copying or hashing a large source. The new sealed
+local-native format needs its own versioned adapter: its relative tool layout
+and complete model-inclusive inventory cannot survive legacy flattening,
+pointer removal or an extra flat manifest. A trained candidate must receive a
+new current-state binding while retaining the old seal as provenance; it cannot
+reuse an old unchanged-weights claim. No such adapter is enabled here.
+
 The caller supplies a data receipt binding the current parent, capability/profile
 identity and full input inventory. A trusted external verifier authenticates this
 receipt before construction. This module does not invent a data judge. Workers
