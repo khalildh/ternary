@@ -39,7 +39,7 @@ def vocabulary_shape(cfg, requested_v):
     return groups * size, groups
 
 
-def grow_vocabulary(src, out, requested_v, seed=0, tokens=None):
+def grow_vocabulary(src, out, requested_v, seed=0, tokens=None, force=False):
     """Copy and grow a checkpoint, preserving trit E and optimizer state.
 
     tokens, when given, names requested IDs cfg.V..requested_v-1. Any balancing
@@ -54,7 +54,7 @@ def grow_vocabulary(src, out, requested_v, seed=0, tokens=None):
     actual, ng = vocabulary_shape(cfg, requested_v)
     if tokens is not None and len(tokens) != requested_v - cfg.V:
         raise ValueError("new token names must match the requested vocabulary growth")
-    if out.exists() and any(out.iterdir()):
+    if out.exists() and any(out.iterdir()) and not force:
         raise FileExistsError(out)
     if cfg.NG:
         old_groups = G.load_groups(str(src))
@@ -108,6 +108,7 @@ def grow_vocabulary(src, out, requested_v, seed=0, tokens=None):
             if tk.token_to_id(name) != i:
                 raise ValueError(f"token {name} did not get requested ID{i}")
         tk.save(str(out / "tokenizer.json"))
+        tk.save(str(out.parent / "tokenizer.json"))
     (out / "vocab_growth.json").write_text(json.dumps(dict(version=1, source=str(src), old_v=cfg.V,
             requested_v=requested_v, actual_v=actual, old_groups=cfg.NG, groups=ng,
             padding=padding.tolist(), seed=seed), indent=2) + "\n")

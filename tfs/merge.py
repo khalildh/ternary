@@ -39,6 +39,7 @@ from . import msg as MS
 from . import net as N
 from . import ref
 from . import tools as TL
+from .checkpoint import grow_vocabulary
 
 I64 = np.int64
 
@@ -93,8 +94,6 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
     """tools: the kinds (tfs/tools.py KINDS); configs: {kind: keyword arguments} (e.g. calc digits / minus)."""
     src, out = str(src), str(out)
     cfg = G.load_cfg(src)
-    if cfg.NG:
-        raise ValueError("a two-level head (cfg NG): the new tokens would need groups (not supported)")
     if os.path.exists(out) and os.listdir(out) and not force:
         raise FileExistsError(f"{out} exists (--force replaces it)")
     have, hv0 = TL.entries(src)          # a merged step: its tools keep their ids, the new ones come after
@@ -165,35 +164,17 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
         configs["fetch3"] = fetch3_config(src, v0, list(tools), configs, have)
     if "dns" in tools:                   # DNS in the net extends fetch (docs/tfs_dns.md)
         configs["dns"] = dns_config(v0, list(tools), configs, have)
-    ts = TL.Toolset.plan(v0, list(tools), configs, have)
+    pp = G.run_file(src, "padding.npy")
+    pads = np.load(pp).tolist() if pp is not None else []
+    ts = TL.Toolset.plan(v0, list(tools), configs, have, start=cur,
+                         group_size=cfg.V // cfg.NG if cfg.NG else 1, padding=pads)
     if ts.V == cur:
         raise ValueError(f"{src}: already merged with the tools {[e['kind'] for e in have]} (current layouts)")
-    run = os.path.dirname(os.path.abspath(out))
-    shutil.copytree(src, out, dirs_exist_ok=True)
-    cfg2 = H.Cfg(ts.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0, cfg.NG)
-    v2 = G.grown_cfg_vec(src, cfg2)
-    np.save(os.path.join(run, "cfg.npy"), v2)
-    if os.path.exists(os.path.join(out, "cfg.npy")):
-        np.save(os.path.join(out, "cfg.npy"), v2)
-    for f in G.RUN_FILES + ("window.npy",):
-        p = G.run_file(src, f)
-        if p is not None and f != "tokenizer.json":
-            shutil.copyfile(p, os.path.join(run, f))
-    tj = G.run_file(src, "tokenizer.json")
-    if tj is not None:
-        extend_tokenizer(tj, os.path.join(run, "tokenizer.json"), v0, cur - v0, ts.tokens())
-        if os.path.exists(os.path.join(out, "tokenizer.json")):
-            os.remove(os.path.join(out, "tokenizer.json"))
-    o = G.has_opt(src)
-    rng = np.random.default_rng(seed)
-    E = G.read(src, "E", False, o)
-    E2 = G.regrid(E, np.arange(cur), ts.V, cfg.D, "zero", [(np.arange(cur, ts.V), np.arange(v0), "copy")], rng)
-    if not o:
-        E2 = G.Ten(E2.P, E2.e)
-    G.write(out, "E", E2)
-    if o and G.has_etrit(src):
-        acc, tst, r2 = G.read_etrit(src)
-        G.write_etrit(out, np.concatenate([acc, np.zeros((ts.V - cur, acc.shape[1]), np.int8)]), tst, r2)
+    names = {t.lo + i: s for t in ts.blocks() for i, s in enumerate(t.tokens())}
+    added = [names.get(i, f"<|skill_pad_{i}|>") for i in range(cur, ts.requested_v)]
+    growth = grow_vocabulary(src, out, ts.requested_v, seed=seed, tokens=added, force=force)
+    cfg2 = growth.cfg
+    assert cfg2.V == ts.V
     infos = []
     ts.export(Path(out), log=infos.append)
     names = ", ".join(f"{t.S} {t.kind}" for t in ts.blocks() if t.S)       # (a tool's companion part has no tokens)
