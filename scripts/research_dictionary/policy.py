@@ -111,7 +111,7 @@ def prepare(base, out):
     return manifest
 
 
-def evaluate(step, out, label, words=None, artifacts=None, definitions=None):
+def evaluate(step, out, label, words=None, artifacts=None, definitions=None,cases=None,max_generated=40):
     step=Path(step).resolve()
     out=Path(out).resolve()
     manifest=json.loads((out/'experiment.json').read_text())
@@ -123,18 +123,20 @@ def evaluate(step, out, label, words=None, artifacts=None, definitions=None):
     if definitions is not None:
         from tfs.dictionary import Layout
         lay=Layout(lay.lo,[(encode(' '+w),encode(' '+d)) for w,d in text.items()])
-    if words is None: words=[*TEST,*manifest['train_words'][:3]]
-    cases=[dict(word=w,question=pattern.format(w=w),heldout=w in TEST) for w in words for pattern in EVAL_PROMPTS]
+    if cases is None:
+        if words is None: words=[*TEST,*manifest['train_words'][:3]]
+        cases=[dict(word=w,question=pattern.format(w=w),heldout=w in TEST) for w in words for pattern in EVAL_PROMPTS]
     prefixes=[[0,tm['user'],*encode(' '+c['question']),tm['end'],tm['assistant']] for c in cases]
     folder=out/label; folder.mkdir(exist_ok=True)
     mat=np.zeros((len(cases),max(map(len,prefixes))),np.int64)
     for i,prefix in enumerate(prefixes): mat[i,:len(prefix)]=prefix
     np.save(folder/'prefixes.npy',mat); np.save(folder/'lengths.npy',np.array(list(map(len,prefixes)),np.int64))
     command=[str(out/'evaluate'),str(step),str(artifacts or out/'artifacts'),str(folder/'prefixes.npy'),
-             str(folder/'lengths.npy'),str(folder/'result.npy'),str(tm['end']),'40']
+             str(folder/'lengths.npy'),str(folder/'result.npy'),str(tm['end']),str(max_generated)]
     (folder/'command.json').write_text(json.dumps(command,indent=2))
     with (folder/'stdout.log').open('w') as stdout,(folder/'stderr.log').open('w') as stderr:
-        p=subprocess.run(command,cwd=folder,env={**os.environ,'TERN_DEVICE':'gpu','TERN_GPU_LOG':'1'},
+        p=subprocess.run(command,cwd=folder,env={**os.environ,'TERN_DEVICE':'gpu','TERN_GPU_LOG':'1',
+                         'TERN_GC_MAX_MB':'2048','TERN_GC_GROWTH':'2'},
                          stdout=stdout,stderr=stderr,timeout=1200)
     assert p.returncode==0,(folder/'stderr.log').read_text()[-4000:]
     rows=np.load(folder/'result.npy')
