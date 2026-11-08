@@ -63,24 +63,33 @@ def encode(body, *, profile, sender_private_key, recipient_public_key):
     return header + body + signature
 
 
+def inspect_header(header, *, profile, sender_public_key, recipient_public_key, max_body_bytes=MAX_BODY_BYTES):
+    """Check only wrapper pins/length; this does NOT verify any signature/body."""
+    require(isinstance(profile, Profile), "explicit wire profile required")
+    require(type(max_body_bytes) is int and 0 <= max_body_bytes <= MAX_BODY_BYTES,
+            "invalid admitted reply bound")
+    require(type(header) is bytes and len(header) == HEADER.size, "invalid header size")
+    magic, version, size, protocol, pv, codec, n, sender, recipient, schema = HEADER.unpack(header)
+    require(magic == MAGIC and version == VERSION and size == HEADER.size, "unknown framing profile")
+    require((protocol, pv, codec) == (profile.protocol_id, profile.protocol_version, profile.payload_codec_id),
+            "wire tuple differs from prebound profile")
+    require(schema == bytes.fromhex(profile.body_schema_sha256), "body schema differs from prebound profile")
+    require(n <= max_body_bytes, "body length differs from admitted frame")
+    require(sender == key_fingerprint(sender_public_key) and recipient == key_fingerprint(recipient_public_key),
+            "sender/recipient differs from prebound keys")
+    return n
+
+
 def decode(frame, *, profile, sender_public_key, recipient_public_key, max_body_bytes=MAX_BODY_BYTES):
     """Verify framing/key/profile pins before exposing the unchanged body.
 
     Repeated valid frames remain valid here. Logical request replay, deadlines,
     tickets and source projection are the compiled controller's responsibility.
     """
-    require(isinstance(profile, Profile), "explicit wire profile required")
-    require(type(max_body_bytes) is int and 0 <= max_body_bytes <= MAX_BODY_BYTES,
-            "invalid admitted reply bound")
     require(type(frame) is bytes and OVERHEAD <= len(frame) <= MAX_FRAME_BYTES, "invalid frame size")
-    magic, version, size, protocol, pv, codec, n, sender, recipient, schema = HEADER.unpack_from(frame)
-    require(magic == MAGIC and version == VERSION and size == HEADER.size, "unknown framing profile")
-    require((protocol, pv, codec) == (profile.protocol_id, profile.protocol_version, profile.payload_codec_id),
-            "wire tuple differs from prebound profile")
-    require(schema == bytes.fromhex(profile.body_schema_sha256), "body schema differs from prebound profile")
-    require(n <= max_body_bytes and len(frame) == OVERHEAD + n, "body length differs from admitted frame")
-    require(sender == key_fingerprint(sender_public_key) and recipient == key_fingerprint(recipient_public_key),
-            "sender/recipient differs from prebound keys")
+    n = inspect_header(frame[:HEADER.size], profile=profile, sender_public_key=sender_public_key,
+                       recipient_public_key=recipient_public_key, max_body_bytes=max_body_bytes)
+    require(len(frame) == OVERHEAD + n, "body length differs from admitted frame")
     unsigned = frame[:-SIGNATURE_BYTES]
     try:
         sender_public_key.verify(frame[-SIGNATURE_BYTES:], DOMAIN + unsigned)

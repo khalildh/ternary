@@ -99,7 +99,8 @@ checkpoint tensors or donor assets.
 
 ## Concrete review artifacts and remaining bindings
 
-`tfs/signed_bytes.py` implements only offline encode/verify. Its public-key
+`tfs/signed_bytes.py` implements encode/verify and a wrapper-header length/pin
+check. The header check alone verifies neither a signature nor a body. Its public-key
 arguments must come from the future pinned bootstrap, not frame claims.
 `tests/fixtures/signed_bytes_proposal_v1.json` provides an exact frame and digest
 using deliberately unassigned fixture wire values 101/7/9 and public test keys.
@@ -107,6 +108,47 @@ Tests cover byte preservation including NUL/invalid UTF8/control-looking text,
 mutation, wrong keys/direction/schema/tuple, old signing domains, limits and
 repeated frames. These are cryptographic framing tests, not native, networking,
 learned-delegation or independent security-audit evidence.
+
+`tfs/signed_stream.py` adds an **unregistered physical driver**, not a live
+capability or protocol binding. `PreboundSignedStream` receives an already-open,
+exclusively owned socket/TLS stream, exact profile, fixed local private/peer
+public keys, target/peer descriptors, explicit send/receive service IDs, maximum
+body length and pinned run-clock/tick unit. `send(MechanicalRequest)` and
+`receive(MechanicalRequest)` compare those exact fields, including the admitted
+wire tuple passed through the bridge. There is no connection factory, handshake,
+discovery, profile selection from body bytes, actor lookup or automatic retry.
+An already authenticated TLS handle must be supplied by approved bootstrap;
+the driver does not authenticate that bootstrap itself.
+
+Each call transfers one signed frame. Short OS reads/writes complete only the
+remaining portion within the original operation deadline; they never restart a
+frame or refresh its deadline. Receive checks wrapper/header pins and admitted
+lengths before reading the body and releases bytes only after full signature
+verification. A malformed/incomplete frame or I/O exception taints the stream.
+Later operations fail without I/O until explicit owner/compiled-selected
+`close()`. Concurrent calls fail as busy rather than entering a host work queue.
+Cryptographically valid duplicates remain ordinary opaque bodies for the
+compiled replay ledger; this driver cannot admit a request or wake an actor.
+
+The returned `Transfer` contains `status`, `payload`, `confirmed_bytes`,
+`byte_count_exact` and `handle_tainted`. Successful counts include all 188 wrapper
+bytes through the application stream API. TLS record/handshake/TCP overhead is
+not measured. An OS/SSL I/O exception may hide partial progress: the receipt keeps
+the bytes confirmed by completed API calls, sets `byte_count_exact=false` and
+taints the handle. These are neither exact wire-cost measurements nor an implicit
+refund of the originally reserved operation budget. **There is no conversion to
+`MechanicalCompletion`/Result24 or callback registration.** The handle owner must
+review and version how uncertainty and taint reach compiled control before live
+use; this implementation assigns no new ABI flags.
+
+`tests/test_signed_stream.py` exercises actual local socketpair short-I/O
+roundtrips and a separately bootstrapped loopback TCP/TLS1.3 connection with both
+fixture certificates and exact peer-key checks. The latter uses deliberately
+unassigned ALPN `tern-unbound-stream-fixture/1`. These are same-process transport
+fixtures, not two native model agents or an assigned service. Additional cases
+cover profile/handle mismatch, wrapper-inclusive budgets, corruption, partial
+failure/uncertain accounting, no reuse before explicit close and a stalled run
+clock that cannot refresh the first physical deadline.
 
 Before live integration, the actor/body owner must supply the exact numeric
 body schema and compiled parser/projector pins, assign a distinct wire tuple,
