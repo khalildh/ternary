@@ -9,6 +9,15 @@ import pytest
 from ternary.paths import ROOT
 
 
+def test_component_guard_rejects_changed_staging_before_any_launch(tmp_path,monkeypatch):
+    from scripts.research_actors import run_common_program_guard as guard
+
+    (tmp_path/'staging.json').write_text('{}\n')
+    monkeypatch.setattr(guard,'free_memory',lambda:pytest.fail('must reject before resource probe or child launch'))
+    with pytest.raises(ValueError,match='approved staging pin changed'):
+        guard.run('gpu',tmp_path,'unused','unused','0'*64,['fs'])
+
+
 def test_preparer_rejects_a_stale_wire_map_before_packaging(tmp_path):
     from tfs.actor_common_program import _normalize
 

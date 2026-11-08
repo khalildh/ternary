@@ -1,0 +1,221 @@
+# Supplied-action COMPONENT fixture. There is no LM, KV cache, latent state,
+# learned action selection or serving profile. The controller selects runnable
+# actor IDs; the fixture supplies a root tape and harmless peer prose. Cache
+# acknowledgements below certify materialized token-buffer spans ONLY.
+import actor_common_program as P
+import actor_stage1_core as C
+import actor_stage1_memory as M
+import actor_common_capture as Capture
+import skill_session_v2 as Q
+import skill_calls as Calls
+import skill_runtime as S
+import skill_retirement_runtime as Ret
+
+type Fixture = { core:C.Core,calls:Calls.Calls,arena:tensor[int64,1],table:tensor[int64,1],
+    prompt:tensor[int64,1],bank:tensor[int64,1],dimensions:tensor[int64,1],
+    frames:list[tensor[int64,1]],reply_inputs:list[tensor[int64,1]],reply_outputs:list[tensor[int64,1]],
+    bootstrap_inputs:list[tensor[int64,1]],bootstrap_outputs:list[tensor[int64,1]] }
+fn count(f: Fixture) -> tensor[int64,1] { return contiguous(f.calls.ledger.output[1..2]) }
+fn materialize(f: Fixture) {
+    let c=f.core
+    let input=contiguous(c.control.output[0..c.ns])
+    let boot=S.step(c.bootstrap,0,0,input)
+    push(f.bootstrap_inputs,C.snapshot(input));push(f.bootstrap_outputs,C.snapshot(boot))
+    launch(M.copy_segments,(2*c.config[1]*c.config[3]+32)/64,boot,f.arena,f.table,f.prompt,f.bank,
+        0,2*c.config[1],c.config[3],f.dimensions)
+    let reply=S.step(c.reply,0,0,input)
+    push(f.reply_inputs,C.snapshot(input));push(f.reply_outputs,C.snapshot(reply))
+    launch(M.copy_segments,(10*c.config[5]+32)/64,reply,f.arena,f.table,f.prompt,f.bank,
+        c.ns+5,10,c.config[5],f.dimensions)
+    if reply[c.ns] == 1 {
+        let destination=reply[c.ns+4]
+        let length=reply[c.ns+2]
+        push(f.frames,contiguous(f.arena[destination..destination+length]))
+    }
+    launch(C.prefix,(c.ns+32)/64,reply,c.control.output,c.ns)
+    let actor=c.control.output[1]
+    assert(actor >= 0 & actor < c.control.output[0],"fixture needs a compiled runnable actor")
+    let base=8+actor*(15+3*c.config[2])
+    let amount=c.control.output[base+3]-c.control.output[base+9]
+    assert(amount >= 0,"component token-buffer acknowledgement")
+    if amount > 0 {
+        gpu_batch_begin()
+        C.queue_event(c,tensor([12,actor,0,amount,0],"int64"),count(f))
+        gpu_batch_end()
+    }
+}
+fn bos(s: Q.Session,calls: Calls.Calls) {
+    gpu_batch_begin()
+    Q.queue_preview(s,tensor([0],"int64"),tensor([0],"int64"),tensor([1],"int64"))
+    Q.queue_prepare(s,calls.grants,calls.tickets)
+    gpu_batch_end()
+    Q.execute(s)
+}
+fn small_private(p: P.Program) -> list[tensor[int64,1]] {
+    let out=[p.parser.state,p.parser.byte_values,p.pieces.raw_count,p.pieces.input,p.pieces.graph.output,
+        p.adapter.state,p.adapter.input,p.adapter.graph.output,p.ticket.state,p.ticket.input,p.ticket.graph.output,
+        p.scope,p.permission,p.metadata,p.results.state,p.results.input,p.results.graph.output,p.pending,p.seen_position,
+        p.dispatch.input,p.dispatch.graph.output,p.dispatch.terminal,p.adapter_command,p.ticket_command,p.application_error]
+    for x in p.inputs { push(out,x) }
+    let engines=[p.parser.engine,p.pieces.graph,p.adapter.graph,p.ticket.graph,p.results.graph,p.dispatch.graph]
+    for e in p.helpers { push(engines,e) }
+    for e in engines { for x in [e.x,e.cache,e.output,e.clock,e.pages] { push(out,x) } }
+    return out
+}
+fn skill_private(s: Q.Session) -> list[tensor[int64,1]] {
+    let out:list[tensor[int64,1]]=[]
+    for e in s.engines { for x in [e.x,e.cache,e.output,e.clock,e.pages] { push(out,x) } }
+    for f in s.fronts {
+        for x in [f.input,f.tool_input,f.enabled,f.event,f.active,f.graph.x,f.graph.cache,f.graph.output,f.graph.clock,f.graph.pages] { push(out,x) }
+    }
+    for e in [s.router,s.commit,s.composition,s.fs.span,s.common_fs.span,s.fs.utf,s.fs.reset] {
+        for x in [e.x,e.cache,e.output,e.clock,e.pages] { push(out,x) }
+    }
+    for x in [s.route_input,s.fields,s.commit_input,s.control,s.event,s.source_routes,s.current_owner,s.current_actor_enable,s.resolved_operation,
+        s.fs.span_input,s.common_fs.span_input,s.fs.utf_input,s.fs.reset_input,s.fs.field_bytes,s.fs.tool_input,s.fs.enabled,s.fs.stable] { push(out,x) }
+    for xs in [s.flags,s.aborts,s.inputs,s.results] { for x in xs { push(out,x) } }
+    match s.retirement { Some(r)=>{
+        for x in [r.input,r.caps,r.safe_caps,r.front_active,r.reset.x,r.reset.cache,r.reset.output,r.reset.clock,r.reset.pages] { push(out,x) }
+    },None=>panic("fixture OTHER lacks private retirement") }
+    return out
+}
+fn copy_list(xs: list[tensor[int64,1]]) -> list[tensor[int64,1]] {
+    let out:list[tensor[int64,1]]=[]
+    gpu_batch_begin()
+    for x in xs { push(out,C.snapshot(x)) }
+    gpu_batch_end()
+    return out
+}
+fn same(before: list[tensor[int64,1]],after: list[tensor[int64,1]]) {
+    assert(len(before) == len(after),"component private layout")
+    for i in 0..len(before) { assert(before[i] == after[i],"component OTHER private buffer changed "+str(i)) }
+}
+fn save_pairs(path: str,inputs: list[tensor[int64,1]],outputs: list[tensor[int64,1]]) {
+    assert(len(inputs) == len(outputs) & len(inputs) > 0,"component audit alignment")
+    let x=zeros("int64",[len(inputs),len(inputs[0])]);let y=zeros("int64",[len(outputs),len(outputs[0])])
+    for i in 0..len(inputs) { assign(x[i],inputs[i]);assign(y[i],outputs[i]) }
+    save_tensor(path+".inputs.npy",x);save_tensor(path+".outputs.npy",y)
+}
+let a=args()
+assert(len(a) == 6 & env("TERN_DEVICE") == "gpu","PROGRAM SESSION2 CALLS RETIREMENT INPUT_DIRECTORY OUT_PREFIX")
+let core=C.load(a[0]+"/actors")
+let raw_calls=Calls.load(a[2])
+gpu_batch_begin()
+Calls.queue_initialize(raw_calls,tensor([0],"int64"),tensor([1],"int64"))
+gpu_batch_end()
+let calls=Calls.with_retirement(raw_calls,a[3])
+let root=Q.load_retired(a[1],a[3])
+assert(root.vocabulary == 179334 & root.components == 23 & core.config[1] == 8,"actual pinned component profile")
+let program=P.with_audit(P.load(a[0],a[1]+"/canonical_fs/codec",tensor([0,1],"int64")))
+let prompt=load_tensor(a[4]+"/prompt.npy","int64",1)
+let tape=load_tensor(a[4]+"/root_tokens.npy","int64",1)
+let spec=load_tensor(a[4]+"/config.npy","int64",1)
+assert(len(spec) == 3 & len(tape) > 3,"component fixture bounds")
+let f=Fixture { core:core,calls:calls,arena:zeros("int64",[core.config[1]*core.config[3]]),
+    table:load_tensor(a[0]+"/actors/table.npy","int64",1),prompt:prompt,
+    bank:zeros("int64",[core.config[1]*core.config[6]]),
+    dimensions:tensor([core.config[1]*core.config[3],len(load_tensor(a[0]+"/actors/table.npy","int64",1)),len(prompt),core.config[1]*core.config[6]],"int64"),
+    frames:[],reply_inputs:[],reply_outputs:[],bootstrap_inputs:[],bootstrap_outputs:[] }
+assign(core.common_bound,tensor([1],"int64"))
+gpu_batch_begin()
+C.queue_initialize(core,len(prompt),count(f))
+gpu_batch_end()
+bos(root,calls)
+let peer:Option[Q.Session]=None
+let peer_program:Option[P.Program]=None
+let index=0
+let finished=0
+let root_actions=0
+let other_actions=0
+let summaries=zeros("int64",[spec[1],12])
+let complete=false
+for tick in 0..spec[2] {
+    materialize(f)
+    let actor=core.control.output[1]
+    if index == len(tape) & actor == 0 { complete=true;break }
+    assert(actor == 0 | actor == 1,"fixture unexpectedly allocated a third actor")
+    if core.control.output[0] == 2 {
+        match peer { None=>{
+            let s=Q.new_context(root)
+            bos(s,calls);peer=Some(s)
+            peer_program=Some(P.new_context(program,tensor([1,1],"int64")))
+        },Some(_)=>() }
+    }
+    let token=tensor([spec[0]],"int64")
+    let s=root
+    let p=program
+    if actor == 0 { token=contiguous(tape[index..index+1]);index=index+1;root_actions=root_actions+1 } else {
+        s=unwrap(peer);p=unwrap(peer_program);other_actions=other_actions+1
+    }
+    let descriptor=zeros("int64",[19])
+    gpu_batch_begin()
+    C.queue_snapshot(core,tensor([0],"int64"))
+    Q.queue_preview(s,token,tensor([0],"int64"),contiguous(core.subject[3..4]))
+    Calls.queue_admit(calls,s.router.output,tensor([0],"int64"),contiguous(core.subject[3..4]),
+        contiguous(core.subject[0..1]),contiguous(core.subject[1..2]))
+    Q.queue_prepare(s,calls.grants,calls.tickets)
+    gpu_batch_end()
+    gpu_batch_begin()
+    C.queue_token(core,token,s.control,s.current_actor_enable,count(f))
+    launch(Capture.capture,1,core.subject,core.control.output,descriptor,core.ns)
+    launch(M.copy_segments,1,core.control.output,f.arena,f.table,f.prompt,f.bank,core.ns+7,1,1,f.dimensions)
+    gpu_batch_end()
+    assert(core.control.output[core.ns+10] == 1 & core.control.output[core.ns] == 0,"component committed action")
+    gpu_batch_begin()
+    C.queue_fed(core,1,count(f))
+    gpu_batch_end()
+    Q.execute(s)
+    gpu_batch_begin()
+    Calls.queue_complete(calls,s.event,s.resolved_operation,s.route_input)
+    gpu_batch_end()
+    let ingress=P.ingress(p,s,calls,f.bank,token,descriptor)
+    if ingress[0] == 3 {
+        assert(actor == 0 & finished < spec[1] & core.control.output[1] == 1 & core.control.output[8] == 6,
+            "common continuation must retain original TOOLWAIT while peer is selected")
+        let other=unwrap(peer_program)
+        let before=copy_list(small_private(other))
+        let skill_before=copy_list(skill_private(unwrap(peer)))
+        let peerbank=contiguous(f.bank[core.config[6]..2*core.config[6]])
+        let peerbase=8+15+3*core.config[2]
+        let peerstate=contiguous(core.control.output[peerbase..peerbase+15+3*core.config[2]])
+        let micro=0
+        let publication=P.publication(p,core.control.output,calls)
+        for step in 0..program.config[8]+16 {
+            if publication[0] != 0 { break }
+            P.step(p,s,calls,f.bank);micro=micro+1
+            publication=P.publication(p,core.control.output,calls)
+        }
+        assert(publication[0] == 1 & publication[2] == actor,"common completion lacked original protected producer")
+        same(before,small_private(other))
+        same(skill_before,skill_private(unwrap(peer)))
+        assert(peerbank == f.bank[core.config[6]..2*core.config[6]],"common result wrote OTHER bank")
+        assert(peerstate == core.control.output[peerbase..peerbase+15+3*core.config[2]],"backend changed OTHER actor state")
+        summaries[finished][0]=micro;summaries[finished][1]=core.control.output[1]
+        for j in 0..6 { summaries[finished][2+j]=publication[j] }
+        summaries[finished][8]=calls.ledger.output[1];summaries[finished][9]=p.scope[4]
+        summaries[finished][10]=p.ticket.state[5];summaries[finished][11]=len(before)+len(skill_before)
+        save_tensor(a[5]+".case"+str(finished)+".bank.npy",f.bank)
+        save_tensor(a[5]+".case"+str(finished)+".parsed.npy",p.parser.engine.output)
+        save_tensor(a[5]+".case"+str(finished)+".bytes.npy",p.parser.byte_values)
+        gpu_batch_begin()
+        C.queue_event(core,contiguous(publication[1..6]),count(f))
+        P.acknowledge_publication(p)
+        gpu_batch_end()
+        assert(core.control.output[core.ns] == 0,"controller rejected protected common result")
+        finished=finished+1
+        write_file(a[5]+".progress",str(finished))
+    }
+}
+assert(complete & finished == spec[1] & other_actions > 0,"supplied component tape incomplete")
+P.save_audit(program,a[5])
+save_pairs(a[5]+".reply",f.reply_inputs,f.reply_outputs)
+save_pairs(a[5]+".bootstrap",f.bootstrap_inputs,f.bootstrap_outputs)
+C.save_audit(core,a[5])
+for i in 0..len(f.frames) { save_tensor(a[5]+".frame"+str(i)+".npy",f.frames[i]) }
+save_tensor(a[5]+".summary.npy",summaries)
+save_tensor(a[5]+".state.npy",core.control.output)
+save_tensor(a[5]+".calls.npy",calls.ledger.output)
+save_tensor(a[5]+".bank.npy",f.bank)
+save_tensor(a[5]+".arena.npy",f.arena)
+save_tensor(a[5]+".counts.npy",tensor([root_actions,other_actions,finished,len(f.frames)],"int64"))
+print(format("supplied COMPONENT common calls:{} roottokens:{} peerprose:{}; no LM/KV/learned policy",finished,root_actions,other_actions))
