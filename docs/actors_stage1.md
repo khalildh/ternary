@@ -414,6 +414,43 @@ matching the measured one-actor package harness; it removes inherited GPU pin
 overrides and uses the runtime default. The 90-second/6-GiB/free-memory bounds
 remain unchanged and are recorded in the staging manifest before launch.
 
+The fresh `build/stage1/native_actor_v6` attempt completed on actual next6
+D768/L12/V179334 in 7.719 seconds: exit 0, minimum free memory 34%, peak group RSS
+2,639,429,632 bytes. Forty supplied-control actions caused84 actual committed
+model positions (root 55, child 29). The compiled controller scheduled spawn,
+quoted task replay, wait/mail wake and answer; the supplied native12+34 call
+produced GPU-sampled forced 4,6,DONE and one correctly closed calculator ticket.
+Only calculator execution is positively exercised among the 23 loaded skill
+components. This is not learned coordination, a full actor capability test or
+a learned skill-selection result.
+
+Independent offline replay matched all 82 controller, 80 gate, 167 authority and 43
+mask transitions (42,795 output cells), plus the sealed expected trace, arena,
+call ledger and positions. All effective sampling denials were 0; common CALL
+and providers stayed unbound. Four authorized THINK actions kept their source
+positions 9/15/25/35 unchanged, including an actual scheduler rotation before
+numeric re-encoding and two later phases with nonzero private initial_z/ledger.
+The fifth THINK was refused with error 111 and physically committed at 35→36,
+then received an opaque error frame without increasing the successful total 4.
+There were 1,303 exact OTHER-buffer comparisons across numeric state/ledger,
+all 12-layer KV/packing/scales and live Session2 histories/frontends/UTF8/clocks.
+An unstarted or retired sibling correctly had no private skill context.
+
+The native result is sealed by staging SHA
+`e6967304d319d040275938753666e1c01426d53087cec2c2bfd3e3e3ae985c10`
+and verified receipt SHA
+`b1ac61e36d1a328c3fc07ca81cbecfb6c41255c9bf5a891c49da38cb1c5b2474`.
+Its four raw hidden/state captures remain unpromoted pending separate-process
+full-prefix LT parity. The read-only reference harness stages exact copied
+inputs and authority witnesses, masks final targets with -1 and performs no
+backward/update or training authorization:
+
+```sh
+PYTHONPATH=. uv run python scripts/research_actors/stage_native_actor_reference.py
+# Only after a separate exclusive GPU lease:
+PYTHONPATH=. uv run python scripts/research_actors/run_native_actor_reference.py
+```
+
 ```sh
 PYTHONPATH=. uv run python scripts/research_actors/preflight_native_actor.py
 ```

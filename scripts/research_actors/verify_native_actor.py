@@ -12,6 +12,7 @@ from tfs.native import file_sha256
 def verify(directory):
     p=Path(directory);m=json.loads((p/'staging.json').read_text());run=json.loads((p/'execution.json').read_text())
     assert run['returncode']==0 and run['stop_reason'] is None
+    assert run['min_free_percent']>25 and run['peak_group_rss_bytes']<=6*1024**3 and run['seconds']<=90
     assert run['staging_sha256']==file_sha256(p/'staging.json')
     for name,digest in m['files'].items():assert file_sha256(p/name)==digest,name
     pre=p/'coordination/actual';load=lambda suffix:np.load(str(pre)+'.'+suffix+'.npy')
