@@ -60,6 +60,18 @@ training. Adapter parameters, rule state and adapter-aware forward/growth checks
 need their own versioned contract. Baking adapters changes quantized behavior
 and cannot silently substitute for preserving that state.
 
+`crowd.agent_latent_state.inspect_state(step, dmodel=..., layers=...,
+expected_files=...)` provides read-only checks for the separate native-v2
+serializer. It requires all eight parameter/optimizer/metadata files, exact
+dtypes/shapes/order, bounded sizes and integer ranges, matching counters/seeds
+and freeze flags, trit masters, and matching JSON metadata. Development exports
+with only eight metadata cells, hidden trailing bytes and ephemeral actor state
+are rejected. An independently trusted file inventory can additionally pin every
+byte. These checks confer neither a binding to a particular same-width learned
+base nor donor admission or model quality. The full-v1 donor/growth rejection
+remains in force; the joint phase dataset, continuation counters, base bindings
+and native/browser replay/merge contract must be versioned together first.
+
 `tfs.tools.weight_source(step, metadata=None)` resolves `native_bundle.json`
 chains using the same schema equality, version and cycle checks as
 `Toolset.load`. Packaging uses this resolver without loading circuit arrays,
