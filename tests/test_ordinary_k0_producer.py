@@ -157,7 +157,7 @@ def test_parent_reference_checks_whole_train_membership_and_original_byte_pins(t
     row=dict(document_sha256=plan['documents'][0]['document_sha256'],output_token_span=[0,plan['documents'][0]['length']])
     (root/'accepted_documents.jsonl').write_text(json.dumps(row)+'\n')
     (root/'excluded_hashes.txt').write_text('')
-    manifest=dict(tokenizer_sha256=plan['profile']['tokenizer_sha256'],train_sha256=sha(source['tokens_path']),
+    manifest=dict(documents=1,tokenizer_sha256=plan['profile']['tokenizer_sha256'],train_sha256=sha(source['tokens_path']),
                   mask_sha256=sha(source['mask_path']),accepted_documents_sha256=sha(root/'accepted_documents.jsonl'),
                   excluded_hashes_sha256=sha(root/'excluded_hashes.txt'),retention_manifest_sha256='f'*64)
     (root/'manifest.json').write_text(json.dumps(manifest)+'\n')
@@ -190,7 +190,7 @@ def test_native_parent_membership_and_family_target_tail_counts(tmp_path,monkeyp
         runtime_manifest_sha256=plan['profile']['runtime_sha256'],profile_sha256=plan['profile']['operator_sha256'],
         tokenizer_sha256=plan['profile']['tokenizer_sha256'],evaluation_manifests={'fixture':'f'*64}))+'\n')
     (root/'documents.jsonl').write_text(json.dumps(dict(document_sha256=desc['document_sha256'],split='train',family='fixture.native'))+'\n')
-    manifest=dict(tokenizer_sha256=plan['profile']['tokenizer_sha256'],splits={'train':dict(tokens_sha256=sha(source['tokens_path']),mask_sha256=sha(source['mask_path']))},
+    manifest=dict(tokenizer_sha256=plan['profile']['tokenizer_sha256'],splits={'train':dict(unique_documents=1,tokens_sha256=sha(source['tokens_path']),mask_sha256=sha(source['mask_path']))},
                   provenance=dict(plan_sha256=sha(root/'plan.json'),documents_sha256=sha(root/'documents.jsonl'),
                                   verified_record_inventory_sha256=sha(records/'inventory.tsv')))
     (root/'manifest.json').write_text(json.dumps(manifest)+'\n')

@@ -82,6 +82,18 @@ def content_pin(path, kind, state='implicit_zero'):
     return hashlib.sha256(''.join(lines).encode()).hexdigest()
 
 
+def window_starts(length,n,recipe):
+    """Independent recipe reference; end alignment never invents source tokens."""
+    if not 1<=n<=512 or length<=1:raise ValueError('window bounds')
+    if recipe=='whole-document-v1':
+        if length!=n+1:raise ValueError('exact whole-document N differs')
+        return [0]
+    if recipe not in ('grid-only-v1','grid-and-end-v1'):raise ValueError('unsupported window recipe')
+    starts=list(range(0,length-n,n))
+    if recipe=='grid-and-end-v1' and starts and starts[-1]!=length-1-n:starts.append(length-1-n)
+    return starts
+
+
 def _assistant_origins(ids):
     """Independent strict role traversal, compared also with phase0's mask."""
     from phase0.sft_data import chat_mask
@@ -117,7 +129,7 @@ def _assistant_origins(ids):
 
 def source_document(plan, desc, questions=None, body=None):
     """Read the entire original document, never an output's claimed last token."""
-    _keys(desc, DOC_KEYS)
+    _keys(desc, DOC_KEYS | ({'first_window','window_count'} if plan['version']==2 else set()))
     source = plan['source']
     off, length = desc['token_offset'], desc['length']
     if off < 0 or not 1 < length <= 65536:
@@ -169,10 +181,11 @@ def audit(stage, bucket, *, expected_plan_sha256, expected_source_sha256, full_s
     if sha(stage/'plan.json') != expected_plan_sha256:
         raise ValueError('externally expected plan differs')
     plan = read(stage/'plan.json'); source = plan['source']
-    _keys(plan, {'version','kind','class','N','limit_records','D','V','profile','decoder_profile','source','documents','exclusions_sha256'})
+    complete=plan['version']==2
+    _keys(plan, {'version','kind','class','N','limit_records','D','V','profile','decoder_profile','source','documents','exclusions_sha256'} | ({'window_recipe'} if complete else set()))
     _keys(source, {'manifest_sha256','manifest_path','recipe','framing','tokens_path','mask_path','questions_path','body_path'})
     _keys(plan['profile'], PROFILE_KEYS); _keys(plan['decoder_profile'], DECODER_KEYS)
-    if plan['version'] != 1 or plan['kind'] != 'ordinary-k0-source-plan' or plan['profile']['version'] != 1 or plan['profile']['kind'] != 'exact-phase-mixed-data-profile':
+    if (plan['version'],plan['kind']) not in ((1,'ordinary-k0-source-plan'),(2,'ordinary-k0-complete-source-shard')) or plan['profile']['version'] != 1 or plan['profile']['kind'] != 'exact-phase-mixed-data-profile':
         raise ValueError('plan/profile version differs')
     if source['manifest_sha256'] != expected_source_sha256 or sha(source['manifest_path']) != expected_source_sha256:
         raise ValueError('externally expected source differs')
@@ -183,32 +196,38 @@ def audit(stage, bucket, *, expected_plan_sha256, expected_source_sha256, full_s
         _digest(digest)
     if plan['decoder_profile']['probability_bits'] != 15:
         raise ValueError('Q15 decoder required')
-    if not (1 <= plan['N'] <= 512 and 1 <= plan['limit_records'] <= 32 and plan['D'] > 0 and plan['V'] > 0
+    if not (1 <= plan['N'] <= 512 and 1 <= plan['limit_records'] and plan['limit_records']*plan['N']<=131072 and (complete or plan['limit_records']<=32) and plan['D'] > 0 and plan['V'] > 0
             and 0 <= plan['profile']['latent_think_id'] < plan['V'] and 1 <= len(plan['documents']) <= 4096):
         raise ValueError('bounded ordinary profile differs')
     questions = body = None
     if source['recipe'] == 'native-skill-v1':
         questions = np.load(source['questions_path'], mmap_mode='r', allow_pickle=False)
         body = np.load(source['body_path'], mmap_mode='r', allow_pickle=False)
-    tokens = np.load(bucket/'tokens.npy', allow_pickle=False)
-    targets = np.load(bucket/'targets.npy', allow_pickle=False)
+    tokens = np.load(bucket/'tokens.npy', allow_pickle=False) if (bucket/'tokens.npy').exists() else np.empty((0,plan['N']),'<i8')
+    targets = np.load(bucket/'targets.npy', allow_pickle=False) if (bucket/'targets.npy').exists() else np.empty((0,1,plan['N']),'<i8')
     rows = [json.loads(line, object_pairs_hook=_object) for line in (bucket/'sft_metadata.jsonl').read_text().splitlines()]
     witnesses = [json.loads(line, object_pairs_hook=_object) for line in (bucket/'producer_windows.jsonl').read_text().splitlines()]
-    manifest = read(bucket/'sft_manifest.json'); _keys(manifest, MANIFEST_KEYS)
+    manifest = read(bucket/'sft_manifest.json') if (bucket/'sft_manifest.json').exists() else None
+    if manifest is not None:_keys(manifest, MANIFEST_KEYS)
     n, maximum = plan['N'], plan['limit_records']
     expected_rows, expected_tokens, expected_targets, inventory = [], [], [], []
     seen = set(); documents = []; diagnostics = []; cells = masked = checked = skipped = tails = 0
     for desc in plan['documents']:
-        if len(expected_rows) == maximum:
+        if not complete and len(expected_rows) == maximum:
             break
         ids, mask, origins, digest = source_document(plan, desc, questions, body)
         if digest in seen or digest in exclusions:
             raise ValueError('whole-document duplicate/exclusion')
         seen.add(digest); documents.append(digest); checked += 1
-        start = 0; before_rows = len(expected_rows); before_skipped = skipped; before_masked = masked
-        while start+n < len(ids) and len(expected_rows) < maximum:
+        positions=window_starts(len(ids),n,plan['window_recipe'] if complete else 'grid-only-v1')
+        first,count=(desc['first_window'],desc['window_count']) if complete else (0,len(positions))
+        if first<0 or count<0 or first+count>len(positions):raise ValueError('complete window range differs')
+        after = visited = 0; before_rows = len(expected_rows); before_skipped = skipped; before_masked = masked
+        for start in positions[first:first+count]:
+            if not complete and len(expected_rows)==maximum:break
             source_mask = mask[start+1:start+n+1]
             if np.any(source_mask):
+                if len(expected_rows)>=maximum:raise ValueError('complete shard would truncate')
                 index = len(expected_rows)
                 record = dict(index=index, document_id=desc['document_id'], document_sha256=digest,
                               span=[start, start+n+1], origin=origins[start+1:start+n+1], mask=source_mask.tolist(),
@@ -225,19 +244,19 @@ def audit(stage, bucket, *, expected_plan_sha256, expected_source_sha256, full_s
                 cells += n+1; masked += int(np.count_nonzero(source_mask == 0))
             else:
                 skipped += 1
-            start += n
-        tails += max(0, len(ids)-start-1)
-        diagnostics.append(dict(document_sha256=digest,length=len(ids),possible_windows=(len(ids)-1)//n,
+            after=start+n;visited+=1
+        tails += max(0, len(ids)-after-1)
+        diagnostics.append(dict(document_sha256=digest,length=len(ids),possible_windows=len(positions),
                                 selected_windows=len(expected_rows)-before_rows,all_masked_windows=skipped-before_skipped,
                                 masked_targets=masked-before_masked,
                                 supervised_targets=(len(expected_rows)-before_rows)*n-(masked-before_masked),
-                                unvisited_windows_after_record_limit=(len(ids)-1)//n-start//n,
+                                unvisited_windows_after_record_limit=len(positions)-visited,
                                 incomplete_window_remainder_tokens=(len(ids)-1)%n,
-                                unprocessed_tail_tokens=max(0,len(ids)-start-1)))
-    if not expected_rows or rows != expected_rows or len(witnesses) != len(rows):
+                                unprocessed_tail_tokens=max(0,len(ids)-after-1)))
+    if (not complete and not expected_rows) or rows != expected_rows or len(witnesses) != len(rows):
         raise ValueError('metadata selection/target origins differ')
-    np.testing.assert_array_equal(tokens, np.array(expected_tokens, dtype='<i8'))
-    np.testing.assert_array_equal(targets, np.array(expected_targets, dtype='<i8')[:, None, :])
+    np.testing.assert_array_equal(tokens, np.array(expected_tokens, dtype='<i8').reshape(-1,n))
+    np.testing.assert_array_equal(targets, np.array(expected_targets, dtype='<i8').reshape(-1,1,n))
     if tokens.dtype != np.dtype('<i8') or targets.dtype != np.dtype('<i8'):
         raise ValueError('bucket dtype differs')
     expected_manifest = dict(version=1, kind='ordinary-zero-state-sft-bucket', split='train',
@@ -245,13 +264,15 @@ def audit(stage, bucket, *, expected_plan_sha256, expected_source_sha256, full_s
                              state_encoding='implicit_zero', **{k:plan['profile'][k] for k in FIVE},
                              source_sha256=expected_source_sha256, certified_zero_history=True, successful_latent_steps=0,
                              latent_think_id=plan['profile']['latent_think_id'], decoder_profile=plan['decoder_profile'])
-    if manifest != expected_manifest:
+    if expected_rows and manifest != expected_manifest:
         raise ValueError('frozen manifest differs')
+    if not expected_rows and any((bucket/name).exists() for name in ('tokens.npy','targets.npy','sft_manifest.json','bucket.pin')):
+        raise ValueError('empty source shard cannot masquerade as an admitted bucket')
     for name in ('ledger.npy', 'initial_z.npy', 'phase_metadata.jsonl', 'phase_manifest.json'):
         if (bucket/name).exists():
             raise ValueError('ordinary bucket has dense/actor state')
-    pin = content_pin(bucket, plan['class'])
-    if (bucket/'bucket.pin').read_text() != pin+'\n':
+    pin = content_pin(bucket, plan['class']) if expected_rows else None
+    if expected_rows and (bucket/'bucket.pin').read_text() != pin+'\n':
         raise ValueError('native bucket pin differs')
     native = read(bucket/'producer_summary.json')
     if (native['S'], native['documents_checked'], native['all_masked_windows_skipped'], native['unwindowed_tail_tokens']) != (len(rows), checked, skipped, tails):
@@ -284,7 +305,7 @@ def prepare(recipe, source_root, profile, decoder, out, *, n, records=1, documen
     accepts complete windows. Initial skills include N64/128, language N256/512.
     Producing the final source receipt still requires leased inventory validation.
     """
-    if recipe not in SOURCE_PINS or n not in (64,128,256,512) or (recipe=='assistant-replay-v1' and n not in (256,512)) or not 1 <= records <= 32 or not 1 <= documents <= 512:
+    if recipe not in SOURCE_PINS or not 1<=n<=512 or not 1 <= records <= 32 or not 1 <= documents <= 4096:
         raise ValueError('unsupported initial producer recipe/limits')
     source_root, out = Path(source_root).resolve(), Path(out)
     if out.exists():
@@ -431,6 +452,7 @@ def validate_parent_source(plan):
             raise ValueError('descriptor is not an original whole TRAIN document')
     return dict(source_manifest_sha256=SOURCE_PINS[recipe],train_sha256=expected_tokens,mask_sha256=expected_mask,
                 source_auxiliary_inventory=checks,evaluation_manifest_pins=evaluation_pins,
+                original_train_document_count=manifest['splits']['train']['unique_documents'] if recipe=='native-skill-v1' else manifest['documents'],
                 whole_train_document_membership_checked=len(plan['documents']),
                 document_annotations=[dict(document_sha256=d['document_sha256'],token_offset=d['token_offset'],length=d['length'],
                                             **annotations[(d['document_sha256'],d['token_offset'])]) for d in plan['documents']],
