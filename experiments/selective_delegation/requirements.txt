@@ -1,0 +1,4 @@
+torch
+numpy
+# Historical versions/hardware are recorded in RESULTS.md where available.
+# Unpinned: no original lockfile was captured; bitwise reproducibility is not promised.

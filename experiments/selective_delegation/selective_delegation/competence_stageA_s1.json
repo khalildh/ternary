@@ -1,0 +1,13 @@
+{
+ "selected_step": 1500,
+ "val_natural": 0.127,
+ "train_s": 859,
+ "val_direct_success": 0.123,
+ "val_S1_direct_success": 0.2,
+ "val_direct_by_S": {
+  "1": 0.2,
+  "2": 0.09,
+  "3": 0.118,
+  "4": 0.082
+ }
+}
