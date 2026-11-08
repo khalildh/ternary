@@ -1,7 +1,7 @@
 # Ordinary implicit-zero producer staging
 
-Design only. No source/model conversion or trusted admission has run.
-General-pretraining replay takes priority after the broad SFT retention results.
+Implementation staged, with small interpreter/reference fixtures. No actual
+corpus conversion, native-compiled run, model load, or trusted admission has run.
 
 The exact merged321 sidecars remain unchanged: ordinary K0 int64 tokens[S,N],
 targets[S,1,N], no dense state/actor files, N256/512 initially, TRAIN only.
@@ -31,3 +31,36 @@ Most short native task documents cannot provide N256/512 windows. Initial bucket
 will report eligible/selected families honestly, likely dominated by SHA and a
 few long VM documents. Additional shorter profiles would need an explicit later
 plan; no silent cross-document concatenation or padding is allowed.
+
+The staged implementation is `examples/build_ordinary_k0.tern`, with lightweight
+frozen-format helpers in `ordinary_k0_format.tern`. The writer reads whole raw
+source documents, compares their canonical hashes, derives skill policy/tool
+origins from original verified body rows or derives assistant masks from strict
+original chat roles, and checks stored masks. It rejects the added THINK ID
+anywhere in each checked document, including outside a selected window. It then
+selects source-order nonoverlapping target spans of width N+1, skipping all-masked
+windows and tails, and emits the exact321 arrays/sidecars. No hidden state is
+read or fabricated. Bounded initial real profiles are N256/512 and at most32
+records per bucket. Source-stage metadata enumerates TRAIN descriptors only.
+
+`scripts/stage1_ordinary_k0.py stage` enumerates bounded source metadata without
+scanning/hashing token files. It accepts only the sealed skill50fc and assistant
+6f02 source identities and the fixed4e capture profile. Tern performs document
+validation, mask derivation, window acceptance and all output array assembly.
+`audit` is an independent reference: it validates sealed parent token/mask and
+auxiliary inventories and reopens every complete checked document, reconstructs
+the exact window selection, and compares every token and next target, including
+the last source token. Its receipt inventories every raw N+1 window hash, source
+and output identities, masks/origins, exclusions, reference sources and the exact
+eight-slot content pin. `selected-audit` deliberately omits full-source hashing
+and labels its output selected-document-only diagnostic evidence. Neither mode
+grants admission; a separate independent gate must authenticate the source,
+baseline/profile and verifier/receipt identities. Native execution still needs
+a leased compiled parity run before it can be claimed.
+
+Source framing is explicit: skill documents use `chat-v1-bos`, assistant replay
+uses original role-marked `uint32-le-eot0-v1`. Both preserve their actual source
+tokens and index spans in that original sequence. Plain general-pretraining
+documents are rejected by this implementation: the frozen321 shared chat-renderer
+profile cannot silently be relabeled as plaintext. A general source would require
+a separately approved renderer/profile contract; none is added here.
