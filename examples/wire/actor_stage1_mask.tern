@@ -1,0 +1,73 @@
+# Explicit actor-namespace sampling permissions. These are a separate profile;
+# they never modify a frozen local-only composition or enable an unbound CALL.
+import wire as W
+import actor_control as C
+from actor_control import Config
+type Mask = { c: W.Circuit,inputs: list[int],outputs: list[int] }
+# Input ABI3 state,next_native_owner,skill_force,common_bound. Output override,
+# restrict_to_actor_namespace,deny[16+A+max(A,inbox)+1]. Native-owned fields and
+# forced results retain their original native grammar mask. Provider masks are
+# never cleared. Actor field literal permissions cannot invoke actor/provider
+# controls: the compiled parser/source gate still owns interpretation.
+fn build_namespace(cfg: Config,lo: int,latent_capable: logic,namespace_actors: int,namespace_counts: int) -> Mask {
+    let c = W.w_new()
+    let core = C.size(cfg)
+    let n = core+7*cfg.actors
+    assert(namespace_actors >= cfg.actors & namespace_counts > max(cfg.actors,cfg.inbox),"sampling namespace bound")
+    let tokens = 16+namespace_actors+namespace_counts
+    let x: list[int] = []
+    for i in 0..n+3 { push(x,W.w_input(c)) }
+    let zero = C.kon(c,0)
+    let one = C.kon(c,1)
+    let subject = x[1]
+    let allocated = C.band(c,W.w_ge(c,subject,zero),W.w_lt(c,subject,x[0]))
+    let ready = C.band(c,allocated,C.band(c,C.eqk(c,x[5],0),C.eqk(c,C.pick(c,cfg,x,subject,0),C.READY)))
+    let context = C.pick(c,cfg,x,subject,3)
+    let work = C.band(c,ready,C.band(c,W.w_eq(c,context,C.pick(c,cfg,x,subject,9)),W.w_lt(c,x[2],C.kon(c,cfg.work))))
+    let can_token = C.band(c,work,W.w_lt(c,context,C.kon(c,cfg.context)))
+    let kind = zero
+    let phase = zero
+    let len0 = zero
+    let len1 = zero
+    for j in 0..cfg.actors {
+        let mine = C.eqk(c,subject,j)
+        kind = W.w_add(c,kind,C.band(c,mine,x[core+7*j]))
+        phase = W.w_add(c,phase,C.band(c,mine,x[core+7*j+1]))
+        len0 = W.w_add(c,len0,C.band(c,mine,x[core+7*j+3]))
+        len1 = W.w_add(c,len1,C.band(c,mine,x[core+7*j+5]))
+    }
+    let idle = C.eqk(c,kind,0)
+    let payload = C.bor(c,C.eqk(c,kind,2),C.bor(c,C.eqk(c,kind,4),C.eqk(c,kind,7)))
+    let cancel = C.eqk(c,kind,9)
+    let children: list[int] = []
+    for j in 0..cfg.actors { push(children,C.band(c,W.w_lt(c,C.kon(c,j),x[0]),W.w_eq(c,x[C.at(cfg,j,1)],subject))) }
+    let has_child = W.w_gt(c,W.w_sum(c,children),zero)
+    let override = C.band(c,ready,C.band(c,C.eqk(c,x[n],-1),C.eqk(c,x[n+1],0)))
+    let out = [override,C.band(c,override,cancel)]
+    for offset in 0..tokens {
+        let allow = payload
+        if offset == 9 { allow = C.band(c,payload,W.w_gt(c,W.w_add(c,len0,len1),zero)) }
+        if offset == 2 { allow = C.band(c,payload,C.bor(c,C.inv(c,C.band(c,C.eqk(c,kind,2),C.eqk(c,phase,0))),W.w_gt(c,len0,zero))) }
+        let bare = zero
+        if offset == 0 | offset == 4 | offset == 5 | offset == 6 { bare = can_token }
+        if offset == 3 { bare = C.band(c,can_token,C.band(c,W.w_lt(c,x[0],C.kon(c,cfg.actors)),W.w_lt(c,C.pick(c,cfg,x,subject,2),C.kon(c,cfg.depth)))) }
+        if offset == 1 { bare = C.band(c,can_token,C.eqk(c,x[n+2],1)) }
+        if offset == 7 & latent_capable { bare = work }
+        if offset == 8 { bare = C.band(c,can_token,has_child) }
+        allow = C.bor(c,allow,C.band(c,idle,bare))
+        if offset >= 16 & offset < 16+cfg.actors {
+            allow = C.bor(c,allow,C.band(c,cancel,C.band(c,C.eqk(c,len0,0),children[offset-16])))
+        }
+        if offset == 9 {
+            # Supplied malformed controls can still close and receive the
+            # controller's error; the valid generated path remains one handle.
+            allow = C.bor(c,allow,C.band(c,cancel,C.bor(c,W.w_ge(c,len0,one),C.inv(c,has_child))))
+        }
+        push(out,C.inv(c,allow))
+    }
+    return Mask { c: c,inputs: x,outputs: out }
+}
+fn build(cfg: Config,lo: int,latent_capable: logic) -> Mask {
+    return build_namespace(cfg,lo,latent_capable,cfg.actors,max(cfg.actors,cfg.inbox)+1)
+}
+fn export(net: Mask,directory: str) { C.export_graph(net.c,net.inputs,net.outputs,[],directory) }

@@ -1,0 +1,31 @@
+# Optional signed-stream Result24 profile. Generic ABI/correlation/physical-int64
+# ingress checks must already pass. This graph does not wake or select an actor.
+import wire as W
+import actor_control as C
+type SignedResult = { c: W.Circuit, inputs: list[int], outputs: list[int] }
+# Input Result24 then prebound Intent.target_descriptor. Output valid,tainted,
+# count_exact,required_close_descriptor(-1=none),error.
+fn build() -> SignedResult {
+    let c = W.w_new()
+    let x: list[int] = []
+    for i in 0..25 { push(x,W.w_input(c)) }
+    let flags = C.bor(c,C.eqk(c,x[16],0),C.bor(c,C.eqk(c,x[16],1),C.eqk(c,x[16],3)))
+    let status = C.band(c,W.w_ge(c,x[6],C.kon(c,1)),W.w_le(c,x[6],C.kon(c,6)))
+    let ok = C.eqk(c,x[6],1)
+    let flags_ok = C.band(c,flags,C.bor(c,C.inv(c,ok),C.eqk(c,x[16],0)))
+    let payload = C.band(c,W.w_ge(c,x[11],C.kon(c,0)),W.w_le(c,x[11],C.kon(c,65536)))
+    payload = C.band(c,payload,C.bor(c,ok,C.eqk(c,x[11],0)))
+    let bound = C.band(c,W.w_ge(c,x[24],C.kon(c,0)),W.w_le(c,x[24],C.kon(c,4294967295)))
+    let handle = C.band(c,bound,W.w_eq(c,x[19],x[24]))
+    let error = C.kon(c,0)
+    error = C.choose(c,C.inv(c,flags_ok),C.kon(c,1),error)
+    error = C.choose(c,C.inv(c,status),C.kon(c,2),error)
+    error = C.choose(c,C.inv(c,payload),C.kon(c,3),error)
+    error = C.choose(c,C.inv(c,handle),C.kon(c,4),error)
+    let valid = C.eqk(c,error,0)
+    let tainted = C.bor(c,C.eqk(c,x[16],1),C.eqk(c,x[16],3))
+    let close = C.bor(c,tainted,C.inv(c,valid))
+    return SignedResult { c: c,inputs: x,outputs: [valid,tainted,C.band(c,valid,C.inv(c,C.eqk(c,x[16],3))),
+        C.choose(c,C.band(c,close,bound),x[24],C.kon(c,-1)),error] }
+}
+fn export(net: SignedResult,directory: str) { C.export_graph(net.c,net.inputs,net.outputs,[],directory) }
