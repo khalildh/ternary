@@ -3,6 +3,7 @@ import copy
 import json
 import pytest
 from tfs import msg as M, msg_rt as MR, native_capability as NC, native_ttl as NT
+SIMULATION_ENV = {"TERN_NO_GPU": "1", "TERN_DEVICE": "cpu"}
 
 def descriptor(tmp_path, skills=("sort", "calc")):
     step, artifacts = tmp_path / "step", tmp_path / "artifacts"
@@ -77,6 +78,50 @@ def test_remote_control_and_headers_are_opaque():
     tokens = [7, 0, lay.OPEN, lay.ACK, lay.CUT, lay.REASON["error"], lay.EOT]
     reply = {"status": "ok", "cut": True, "ext": {NC.EXT: {"tokens": tokens}}}
     assert NT.quoted_page(reply, lay) == [lay.ACK, 7, lay.Q, lay.Q, lay.Q, lay.Q, lay.Q, lay.Q, lay.CUT]
+    reply.update(cut=False, ext={NC.EXT: {"tokens": list(range(256))}})
+    assert NT.quoted_page(reply, lay) == [lay.ACK, *[t if 5 <= t < 70 else lay.Q for t in range(256)]]
+
+def test_expiry_foreign_signer_and_wrong_request_receipt(peers):
+    (a, b), keys, calls = peers
+    request = a.request(b.card, "sort", [9], max_output=4)
+    old = keys.only(0).sign({**request, "exp": MR.now_ms() - 1, "ts": MR.now_ms() - 100})
+    assert b.handle(old)["error"] == "stale"
+    foreign = keys.only(2).sign({**request, "from": keys.ids()[2]})
+    assert b.handle(foreign)["error"] == "sender_not_accepted"
+    no_id = {k: v for k, v in request.items() if k != "id"}
+    assert b.handle(keys.only(0).sign(no_id)) is None
+    reply = b.handle(request)
+    reply["ext"][NC.EXT]["request_sha256"] = "0" * 64
+    a.tr.send(keys.only(1).sign(reply))
+    with pytest.raises(TimeoutError):
+        a.wait(request, timeout=.01)
+    assert calls == [[9]]
+
+def test_fixture_cannot_claim_native_gpu(peers):
+    (a, b), _, _ = peers
+    b.runner = lambda tokens, limit: {"tokens": tokens, "cut": False, "backend": "native-tern-metal"}
+    request = a.request(b.card, "sort", [9], max_output=4)
+    assert b.handle(request)["error"] == "internal"
+
+def test_package_card_binding_and_native_backend_guard(tmp_path, monkeypatch):
+    desc, step, artifacts = descriptor(tmp_path)
+    keys = MR.Ed25519Keys.generate(range(2), signing=True)
+    transport = MR.Local()
+    runner = lambda tokens, limit: {"tokens": tokens, "cut": False, "backend": "fixture-cpu"}
+    services = [NT.NativeService(keys.only(i, identity=False), i, [1-i], transport, desc, runner,
+                                package_id=str(i+1)*64) for i in range(2)]
+    for service in services:
+        service.publish_card(keys.sign_card(service.me, service.card_body()))
+    a, b = services
+    request = a.request(b.card, "sort", [9], max_output=4)
+    assert request["ext"][NC.EXT]["target_package_id"] == "2"*64
+    b.serve_once()
+    assert a.wait(request, timeout=.1)["ext"][NC.EXT]["package_id"] == "2"*64
+    with pytest.raises(ValueError, match="no CPU backend"):
+        NT.NativeRunner("unused", step, artifacts, desc, device="cpu")
+    monkeypatch.setenv("TERN_NO_GPU", "1")
+    with pytest.raises(ValueError, match="disabled"):
+        NT.NativeRunner("unused", step, artifacts, desc)
 
 def test_descriptor_files_evidence_and_pinned_card(tmp_path):
     desc, step, artifacts = descriptor(tmp_path)
@@ -102,8 +147,54 @@ def test_descriptor_files_evidence_and_pinned_card(tmp_path):
     with pytest.raises(ValueError, match="bad signature"):
         NC.discover({**card, "name": "forged"}, [keys.ids()[0]])
 
-def test_compiled_cpu_single_circuit_calc_and_sort(tmp_path):
-    """Real exported circuits through native Tern CPU kernels, never a GPU claim."""
+def test_result_projection_interpreter_preserves_meaning(tmp_path):
+    import os
+    import subprocess
+    import sys
+    import numpy as np
+    from tokenizers import Tokenizer, models, decoders
+    from ternary.paths import ROOT
+    from tfs import tools as TL
+    from tfs.native_result import export
+    step, artifacts = tmp_path / "lexical_step", tmp_path / "lexical_artifacts"
+    step.mkdir()
+    artifacts.mkdir()
+    toolset = TL.Toolset.plan(70, ["calc", "sort"])
+    (step / "tools.json").write_text(json.dumps(toolset.meta()))
+    (artifacts / "manifest.json").write_text('{}')
+    tokenizer = Tokenizer(models.WordLevel({"<unk>": 0, "<bos>": 1,
+                          **{str(i): i + 2 for i in range(10)}, ",": 12, "-": 13, "error": 14},
+                          unk_token="<unk>"))
+    tokenizer.add_special_tokens(["<unk>", "<bos>"])
+    tokenizer.decoder = decoders.Fuse()
+    tokenizer.save(str(step / "tokenizer.json"))
+    export(step, artifacts)
+    for skill, expected in [("sort", "2,5,9"), ("calc", "49")]:
+        lay = toolset.get(skill).lay
+        raw = lay.answer([2, 5, 9]) if skill == "sort" else [*lay.number(49), lay.DONE]
+        # Include an instruction token: its invalid flag must be zero.
+        values = np.array([*raw, lay.lo], np.int64)
+        inp, tokens, out = tmp_path / "in.npy", tmp_path / "tokens.npy", tmp_path / "out.npy"
+        np.save(inp, values.reshape(-1, 1))
+        np.save(tokens, values)
+        result = subprocess.run([sys.executable, "-m", "tern", str(ROOT / "examples/skill_run.tern"),
+              str(artifacts / (skill + "_result.npy")), str(tokens), str(out), str(inp)],
+              capture_output=True, text=True, timeout=15, cwd=ROOT,
+              env={**os.environ, **SIMULATION_ENV})
+        assert result.returncode == 0, result.stdout + result.stderr
+        rows = np.load(out)
+        assert rows[-1, 0] == 0 and np.all(rows[:-1, 0] == 1)
+        data = [int(t) for row in rows[:-1] for t in row[2:2+int(row[1])]]
+        assert tokenizer.decode(data) == expected
+        assert all(2 <= t < 70 for t in data)
+        page = NT.quoted_page({"status": "ok", "cut": False,
+                              "ext": {NC.EXT: {"tokens": raw, "data_tokens": data}}},
+                             M.Layout(140, v0=70, specials=[0, 1]))
+        assert page[1:] == data
+
+def test_native_gpu_circuit_result_projection(tmp_path):
+    """Real full-circuit replay requires explicit Metal queue authorization."""
+    import os
     import sys
     import numpy as np
     from tern import target
@@ -113,8 +204,9 @@ def test_compiled_cpu_single_circuit_calc_and_sort(tmp_path):
     from tfs.native import export_toolset
     from tfs.native_result import export as export_result
     from tokenizers import Tokenizer, models, decoders
-    if not target.RUNS_COMPILED or sys.platform != "darwin":
-        pytest.skip("native CPU executable requires macOS")
+    if os.environ.get("TERN_NATIVE_TTL_GPU") != "1" or os.environ.get("TERN_NO_GPU") == "1" or \
+            not target.RUNS_COMPILED or sys.platform != "darwin":
+        pytest.skip("native Metal replay requires explicit GPU queue opt-in")
     step, artifacts = tmp_path / "real_step", tmp_path / "real_artifacts"
     step.mkdir()
     toolset = TL.Toolset.plan(70, ["calc", "sort"])
@@ -132,15 +224,19 @@ def test_compiled_cpu_single_circuit_calc_and_sort(tmp_path):
     source = ROOT / "examples/native_skill_rpc.tern"
     build(source.read_text(), binary, source)
     desc = NC.build_descriptor(step, artifacts, binary=binary)
-    runner = NT.NativeRunner(binary, step, artifacts, desc, device="cpu", timeout=45)
+    runner = NT.NativeRunner(binary, step, artifacts, desc, timeout=45)
     sort = toolset.get("sort").lay
     answer = runner.run("sort", sort.call("sort", [9, 2, 5]), 16)
     assert answer["tokens"] == sort.answer([2, 5, 9])
     assert tokenizer.decode(answer["data_tokens"]) == "2,5,9"
     assert all(t < 70 and t not in (0, 1) for t in answer["data_tokens"])
-    assert answer["backend"] == "fixture-cpu" and not answer["cut"]
+    assert answer["backend"] == "native-tern-metal"
+    assert not answer["cut"]
     calc = toolset.get("calc").lay
     answer = runner.run("calc", calc.call(7, "mul", 7), 16)
     assert answer["tokens"] == [*calc.number(49), calc.DONE]
     assert tokenizer.decode(answer["data_tokens"]) == "49"
+    lay = M.Layout(140, v0=70)
+    reply = {"status": "ok", "cut": False, "ext": {NC.EXT: answer}}
+    assert NT.quoted_page(reply, lay) == [lay.ACK, *answer["data_tokens"]]
     assert not answer["cut"]

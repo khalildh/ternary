@@ -46,8 +46,21 @@ headers/EOT/chat/control IDs before quotation; projected results retain their
 numeric/list content. Raw fixture replies lacking a projection are deliberately
 lossy under quotation and cannot establish meaningful learned consumption.
 
-CPU verification: `uv run pytest -q -n0 tests/test_native_ttl.py` exercises signed
+CPU verification: `TERN_NO_GPU=1 TERN_DEVICE=cpu uv run pytest -q -n0 tests/test_native_ttl.py` exercises signed
 RPC, complete-request idempotency, corruption/version/identity/budget failures,
-quotation, artifact tampering, and actual exported calculator/sorter circuits
-and protected lexical graphs through a native CPU executable. These are fixtures;
+quotation, artifact tampering, package binding, and protected lexical graphs
+through interpreter simulation. These are fixtures;
 they do not certify Metal, sampled policy coordination or internet transport.
+
+Explicit compiled `launch` requires Metal even with `TERN_DEVICE=cpu`.
+`NativeRunner` therefore rejects CPU mode and `TERN_NO_GPU=1`; the native replay
+test also requires `TERN_NATIVE_TTL_GPU=1` after the operator grants a GPU slot.
+The initial development run incorrectly called a compiled run CPU evidence.
+That observation is withdrawn as CPU evidence and is not a certification receipt.
+The current bounded check reports eight passed and one explicit Metal test skip.
+
+The optional `package_id` service argument binds the finalized package and
+descriptor together in a separate signed `dev.ternary/package/v1` card extension,
+avoiding a circular package/content hash. Requests and replies retain those IDs.
+Without it the service remains a provisional fixture with no complete-package
+claim. A changed checkpoint requires a new descriptor, package and signed card.

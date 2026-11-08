@@ -6,6 +6,7 @@ from pathlib import Path
 from . import msg_rt as MR
 
 EXT = "dev.ternary/native-skill/v1"
+PACKAGE_EXT = "dev.ternary/package/v1"
 SUPPORTED = frozenset(("calc", "sort"))
 BACKENDS = {"fixture-cpu": "fixture", "native-tern-metal": "native-replay"}
 
@@ -32,6 +33,9 @@ def build_descriptor(step, artifacts, *, skills=("calc", "sort"), evidence=(), b
     if not selected or len(set(selected)) != len(selected) or not set(selected) <= SUPPORTED:
         raise ValueError("unsupported or duplicate remotely callable skill")
     available = {c["kind"] for c in manifest["circuits"]}
+    if len(available) != len(manifest["circuits"]) or \
+            len({c["file"] for c in manifest["circuits"]}) != len(manifest["circuits"]):
+        raise ValueError("duplicate native circuit identity")
     if not set(selected) <= available or not manifest.get("composition"):
         raise ValueError("missing native skill/composition artifact")
     files = []
@@ -91,6 +95,7 @@ def _descriptor(files, schemas, manifest, selected, evidence):
     abi = {"artifact_version": 2, "composition_semantics": "source-isolated-v1",
            "schema_sha256": pins["schema_sha256"], "vocabulary": schemas["V"], "base_vocabulary": schemas["v0"],
            "components": [c["kind"] for c in manifest["circuits"]], "capacity": manifest["capacity"],
+           "circuit_files": {c["kind"]: c["file"] for c in manifest["circuits"]},
            "service_kind": "explicit-single-circuit", "provisional": True,
            "result_projections": manifest.get("result_projections", {})}
     identity = digest({"pins": pins, "abi": abi})
@@ -154,11 +159,30 @@ def attach_card(body, descriptor):
     verify_descriptor(descriptor)
     return {**body, "ext": {**body.get("ext", {}), EXT: copy.deepcopy(descriptor)}}
 
+def bind_package(body, package_id):
+    """Detached signed binding avoids package/capability content-hash cycles."""
+    if not isinstance(package_id, str) or len(package_id) != 64 or \
+            any(c not in "0123456789abcdef" for c in package_id):
+        raise ValueError("invalid package identity")
+    descriptor = verify_descriptor(body.get("ext", {}).get(EXT, {}))
+    return {**body, "ext": {**body["ext"], PACKAGE_EXT: {
+        "version": 1, "package_id": package_id, "capability_id": descriptor["descriptor_id"]}}}
+
+def package_of(card, descriptor):
+    binding = card.get("ext", {}).get(PACKAGE_EXT)
+    if binding is None:
+        return None  # explicit provisional fixture; never complete-package evidence
+    if binding.get("version") != 1 or binding.get("capability_id") != descriptor["descriptor_id"]:
+        raise ValueError("package/capability binding differs")
+    bind_package({"ext": {EXT: descriptor}}, binding.get("package_id"))
+    return binding["package_id"]
+
 def discover(card, pinned, *, certified=False, verifier_pins=()):
     why = MR.verify_card(card, pinned=set(pinned))
     if why:
         raise ValueError(f"TTL card: {why}")
     descriptor = verify_descriptor(card.get("ext", {}).get(EXT, {}))
+    package_of(card, descriptor)
     if certified and not any(e["backend"] == "native-tern-metal" and e["verifier_sha256"] in verifier_pins
                              for s in descriptor["skills"] for e in s["evidence"]):
         raise ValueError("no native replay evidence from a pinned verifier")
