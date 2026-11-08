@@ -78,6 +78,72 @@
   "remaining_contract_work": {
     "latent_native_v2": "Schema published in docs/latent_stage1.md at 615cbdf. Current integer-hybrid-full-v1 package/donor/growth ABI rejects latent state. A separate versioned serializer and training/replay/growth path must retain all U accumulators, metadata and matching base/tokenmap/component bindings.",
     "live_actor_bridge": "Requires Stage 1 admitted-copy producer, arena allocator, compiled result-correlation sink and pinned endpoint bootstrap mapping. Numeric maps published at actor commit926fbaf; map presence is not runtime admission.",
-    "real_browser_job": "Integrated source and observer gates are tested; wasm64 build and actual opted-in WebGPU training still require exclusive queue phases."
+    "real_browser_job": "Wasm64 trainer build and wasm64/wasm32 libc regression passed. Actual opted-in WebGPU training, matching native replay receipt and rollback still require separately granted browser queue phase."
+  },
+  "browser_trainer_build": {
+    "source_commit": "e0bb1559dac51ec423063a3368cbaf5f92e3982f",
+    "build_base_commit": "f7d78ddacc7e4e2cab8812e60ec8921e458bdd5e",
+    "compiled_source_files": {
+      "tern/wasm.py": "8d5fd7c0c0aaf9e184bf5669bc3261335cb2ca0faf841aefd3e4500b03263be7",
+      "examples/hybrid_int_train.tern": "f8d2e675802f629cb61efc15e85ecd657ae7aca98ce817231aa97eff44ebdd54"
+    },
+    "command_receipt": "build/agent_network_integration/wasm_build_v4/command.json",
+    "command_receipt_sha256": "24e2861f3f5bf30d61e5111be776c896939edbbb9459b36d0f9f2cc677058cf6",
+    "execution": {
+      "minimum_free_percent": 68,
+      "seconds": 22.15358029201161,
+      "phases": [
+        {
+          "phase": "trainer_build",
+          "returncode": 0,
+          "seconds": 10.057707750005648,
+          "stop_reason": null
+        },
+        {
+          "phase": "realpath_regression",
+          "returncode": 0,
+          "seconds": 12.07092491700314,
+          "stop_reason": null
+        }
+      ]
+    },
+    "artifacts": {
+      "hybrid_int_train.js": {
+        "bytes": 250302,
+        "sha256": "48be337e87c7d456450ec9f1dd7929c3694f399e11482c8bad016d8e00e1beb3"
+      },
+      "hybrid_int_train.wasm": {
+        "bytes": 16062344,
+        "sha256": "24967d5b941726f99430854032caf17e4d3be0470aeecb5171fa91e1d2a40e2d"
+      }
+    },
+    "regression": {
+      "passed": 2,
+      "seconds": 10.36,
+      "junit_sha256": "83424f5df70287965370695445e8854854791a0d0957c81662e828d90d7f9f5c",
+      "scope": "Actual Node execution of wasm64 and lowered wasm32: realpath allocated absolute result, free, missing path/null result"
+    },
+    "toolchain": {
+      "emscripten": "6.0.13",
+      "simde": "0.8.2",
+      "node": "26.13.0",
+      "playwright": "1.65.0"
+    },
+    "limits": {
+      "seconds": 420,
+      "minimum_free_percent": 25
+    },
+    "gpu_execution": false,
+    "browser_execution": false,
+    "corrections": [
+      "Linux default SDK path absent: used existing Homebrew paths via per-command environment only.",
+      "Trainer metadata helper realpath/free calls required explicit libc signatures in wasm translator.",
+      "Output directory must be created before linking."
+    ],
+    "prior_attempts": [
+      "build/agent_network_integration/wasm_build_v1",
+      "build/agent_network_integration/wasm_build_v2",
+      "build/agent_network_integration/wasm_build_v3"
+    ]
   }
 }
