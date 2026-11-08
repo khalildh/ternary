@@ -56,7 +56,12 @@ byte-identical to the earlier preflight; the ready file captures the updated
 validator code pins. Its raw SHA is
 `02b9401233a616b52ddd072a14d75d07a6ce566ba3bcf9e787773c9a2568edf2`.
 Exact small evidence is in `verification/native_step32_preflight_v2_20261108/`.
-After a separate materialization grant, use:
+The separately granted materialization_v2 also passed in14.668 seconds, peak
+522864 KiB group RSS,55% minimum free memory, no stop or owned leftovers. Its
+verified current package ID is
+`f58fd0371deea93e62b8d5a64d264319fecc69ffa2d59f37fc9a5e81fa90e363`;
+evidence is in `verification/native_step32_archive_20261108/`. This command is
+preserved as the completed operation, not authorization to retry or overwrite:
 
 ```sh
 /Volumes/PRO-G40/Code/ternary/.venv/bin/python scripts/local_native_archive_guard.py materialize build/native_training_archive/step32_preflight_v2/ready.json 02b9401233a616b52ddd072a14d75d07a6ce566ba3bcf9e787773c9a2568edf2 build/native_training_archive/step32_current_v2 build/native_training_archive/step32_materialize_guard_v2 --lease MAIN_GRANTED_MATERIALIZATION_V2_WINDOW
@@ -78,5 +83,6 @@ fixture result. Following the streaming change, all 63 combined CPU cases passed
 in 18.09 seconds, including a last-chunk bad-trit refusal and an instrumented
 assertion that reads stay at most 1 MiB and no whole-array loader is used.
 Actual source processing now has the separately preserved
-read-only preflight receipt. Archive materialization, native compilation and GPU
-evaluation remain pending their own evidence and scheduling.
+read-only preflight and materialization receipts. Native compilation and GPU
+evaluation remain pending their own evidence and scheduling, as specified in
+`native_current_qualification.md`.

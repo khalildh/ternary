@@ -1,9 +1,11 @@
 # Versioned native binding adapter for training
 
 Status: local ordinary-SFT archive and explicit evaluation launcher implemented;
-63 combined CPU fixture tests pass. Actual source/candidate preflight passed;
-the first materialization hit its RSS cap and remains unverified. Native
-compilation and GPU evaluation of this entry point have not run. No initializer, donor job admission
+Focused CPU fixtures pass. After a stopped first copy, the streaming preflight
+and second actual materialization passed complete current-archive integrity and
+unchanged-input checks (package `f58fd037…`). The stopped output is preserved.
+Native compilation and GPU evaluation of the eight-argument entry point have
+not run. No initializer, donor job admission
 or serving admission is enabled.
 Branch base is PR315 head `1c43df704f3a480627e2f49e98f88fde5be18567`, which includes
 main `93cd16946e73ac3fdfe778c3002e3dd6cb9a2336`. PR315's flat positive-K format
@@ -317,10 +319,14 @@ typed-array/RUN checks are preserved under
 `verification/native_step32_preflight_20261108/`. A separately granted copy wrote
 an unverified partial archive, then the guard stopped it at its 512 MiB RSS cap.
 The exact stop receipt is preserved under
-`verification/native_step32_materialize_stop_20261108/`. No current archive is
-qualified. A bounded streaming replacement for embedding value checks passes
-all 63 combined CPU fixtures; a fresh pinned preflight and resource grant are
-required before trying the actual model again.
+`verification/native_step32_materialize_stop_20261108/`. The bounded streaming
+replacement passed63 combined CPU fixtures, then a fresh actual preflight and
+second materialization under separate grants. Current package
+`f58fd0371deea93e62b8d5a64d264319fecc69ffa2d59f37fc9a5e81fa90e363`
+passed full integrity and unchanged-input checks in14.668 seconds (522864 KiB
+peak,55% minimum free memory, no leftovers). Exact evidence is in
+`verification/native_step32_archive_20261108/`. This is local-observed package
+integrity; native entry-point, GPU, quality and serving gates remain separate.
 Main's trusted local raw-checkpoint skill evaluation proceeds independently of
 this portable archive work.
 
