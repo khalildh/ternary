@@ -87,3 +87,16 @@ owned source copy. It never relabels those as real tokenizer/circuit assets, nev
 changes the retained numeric evidence, and never runs the production quality
 judge. Its receipt records these limits, requested backends, actual observed GPU
 dispatch lines, exact state inventories and every class-specific counter.
+
+## Whole-archive rollback
+
+`crowd.agent_joint_archive.snapshot` requires a separately trusted package ID and
+copies the complete archive, including its manifest, optimizer state and fixed
+assets. `restore` authenticates the saved bytes before replacement and requires
+the expected current package ID for an existing destination. Callers must quiesce
+readers/writers: same-device staged directory renames have a short replacement
+gap and are not an atomic live-service switch. A failed install restores the
+previous archive; if that recovery rename also fails, its backup is retained
+with a recovery path rather than deleted. Snapshots and restored packages retain
+their unqualified status. These byte-level operations alone prove no resumed
+model behavior or quality promotion.

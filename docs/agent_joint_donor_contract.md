@@ -2,12 +2,14 @@
 
 Proposed ABI: `integer-hybrid-joint-buckets-v1`. This is a distinct contract;
 the existing `integer-hybrid-full-v1` path continues to reject latent and LoRA
-state. No joint package/job, native dispatch, browser executor, merger or growth
-operation is admitted by this proposal or the source inventory helper.
+state. A separate unqualified source archive and opted-in native mechanics job
+are implemented and have a tiny GPU/independent CPU replay proof. Production
+donor admission, a joint browser executor, quality promotion, serving and growth
+remain unqualified; the inventory helper alone admits none of those operations.
 
-The first operation will be **one donor continuing one exact source checkpoint**,
+The first implemented operation is **one donor continuing one exact source checkpoint**,
 followed by independent exact native replay and selection of that whole verified
-continuation as an unpromoted candidate. It will not average/blend SRM moments,
+continuation as an unpromoted candidate. It does not average/blend SRM moments,
 E-U accumulators, latent U, seeds, global counters or bucket cursors. Quality
 evaluation, promotion, capability rebinding and serving remain separate gates.
 
