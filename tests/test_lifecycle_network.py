@@ -228,7 +228,7 @@ def test_physical_and_logical_retry_layers_remain_distinct(network):
     from tfs import native_capability as NC
     before = len(network.peers[1].command("stats")["calls"])
     nonce = [7, 11, 13, 17]
-    request = network.request(0, 1, "sort", [0, 6, 2], max_output=2, nonce=nonce,
+    request = network.request(0, 1, "sort", [0, 6, 2], max_output=2, nonce=nonce, ticket_id=23,
                               deadline_ms=MR.now_ms() + 3000)["request"]
     reply = network.peers[0].command("wait", request=request)["reply"]
     network.peers[0].command("resend", request=request)
@@ -238,6 +238,8 @@ def test_physical_and_logical_retry_layers_remain_distinct(network):
     reused = network.peers[0].command("wait", request=retry)["reply"]
     assert retry["id"] != request["id"]
     assert retry["ext"][NC.EXT]["ticket"] == request["ext"][NC.EXT]["ticket"]
+    assert retry["ext"][NC.EXT]["ticket"]["nonce"] == nonce
+    assert retry["ext"][NC.EXT]["ticket"]["ticket_id"] == 23
     assert reply["ext"][NC.EXT]["execution_reused"] is False
     assert reused["ext"][NC.EXT]["execution_reused"] is True
     assert reused["ext"][NC.EXT]["intent_sha256"] == reply["ext"][NC.EXT]["intent_sha256"]
@@ -250,8 +252,14 @@ def test_physical_and_logical_retry_layers_remain_distinct(network):
     refused = network.peers[0].command("wait", request=changed)["reply"]
     assert refused["error"] == "replayed"
     assert len(network.peers[1].command("stats")["calls"]) == before + 1
+    other = network.request(0, 1, "sort", [0, 7, 1], max_output=2, nonce=nonce, ticket_id=24,
+                            deadline_ms=MR.now_ms() + 3000)["request"]
+    other_reply = network.peers[0].command("wait", request=other)["reply"]
+    assert other_reply["ext"][NC.EXT]["execution_reused"] is False
+    assert len(network.peers[1].command("stats")["calls"]) == before + 2
     network.failure_receipts.append({"case": "physical-and-logical-ticket-retries",
-        "pairs": [(request, reply), (retry, reused), (changed, refused)], "nonce": nonce, "executions": 1,
+        "pairs": [(request, reply), (retry, reused), (changed, refused), (other, other_reply)],
+        "run_nonce": nonce, "ticket_ids": [23, 24], "executions": 2,
         "ticket_layer": "typed-rpc-host-transport", "compiled_actor_ticket_idempotency": False,
         "gap": "bounded in-process transport cache; compiled actor ledger/restart behavior still pending"})
 

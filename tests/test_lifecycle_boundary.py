@@ -64,7 +64,10 @@ def test_schema_loader_pins_main_codec_without_host_tensor_narrowing(tmp_path):
     pin = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     path = tmp_path / "fixture-only-abi.json"
     path.write_text(json.dumps({**body, "sha256": pin}))
-    assert B.load_actor_abi(path, expected_sha256=pin)["intent"]["reserved"] == 31
+    file_pin = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert B.load_actor_abi(path, expected_sha256=pin, expected_file_sha256=file_pin)["intent"]["reserved"] == 31
+    with pytest.raises(ValueError, match="file-byte"):
+        B.load_actor_abi(path, expected_sha256=pin, expected_file_sha256=pin)
     with pytest.raises(ValueError, match="ABI hash differs"):
         B.load_actor_abi(path, expected_sha256="0" * 64)
 

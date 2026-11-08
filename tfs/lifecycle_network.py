@@ -237,7 +237,7 @@ def _worker_commands(connection, service, tr, root, calls):
                             raise ValueError(why)
                 result = {"ok": True}
             elif op == "request":
-                options = {k: command[k] for k in ("nonce", "deadline_ms") if k in command}
+                options = {k: command[k] for k in ("nonce", "ticket_id", "deadline_ms") if k in command}
                 env = service.request(command["card"], command["skill"], command["tokens"],
                                       max_output=command.get("max_output", 128),
                                       lifetime_ms=command.get("lifetime_ms", 60000), **options)

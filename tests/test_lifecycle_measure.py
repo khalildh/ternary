@@ -54,7 +54,8 @@ def test_actor_abi_and_native_origin_are_required_for_learned_arm():
         M.TrialRecorder(plan, plan["arms"][2], expected_plan_id=plan["plan_id"],
                           verifier=fixture_verifier, expected_verifier_sha256="c" * 64)
     recorder = M.TrialRecorder(plan, plan["arms"][2], expected_plan_id=plan["plan_id"], verifier=fixture_verifier,
-                              expected_verifier_sha256="c" * 64, actor_abi_sha256="d" * 64)
+                              expected_verifier_sha256="c" * 64, actor_abi_sha256="d" * 64,
+                              actor_abi_file_sha256="e" * 64)
     with pytest.raises(ValueError, match="cannot establish learned"):
         recorder.record("chain-00", 49, dict.fromkeys(M.FIELDS), "explicit schema fixture")
 
@@ -72,3 +73,17 @@ def test_case_drop_budget_overrun_and_boolean_verifier_fail_closed():
     recorder.verifier = lambda *_: True
     with pytest.raises(ValueError, match="authenticated row"):
         recorder.record("chain-00", 49, dict.fromkeys(M.FIELDS), "explicit schema fixture")
+
+
+def test_model_origin_label_without_actor_and_transport_correlation_is_insufficient():
+    plan = M.workload_plan()
+
+    def synthetic_origin(_case, row, _witness):
+        return M.RunAuthentication(L.digest(row), "f" * 64, "native-model-actor", "d" * 64,
+                                   ("a" * 64,), ("b" * 64,), "c" * 64, actor_abi_file_sha256="e" * 64)
+
+    recorder = M.TrialRecorder(plan, plan["arms"][2], expected_plan_id=plan["plan_id"],
+        verifier=synthetic_origin, expected_verifier_sha256="c" * 64,
+        actor_abi_sha256="d" * 64, actor_abi_file_sha256="e" * 64)
+    with pytest.raises(ValueError, match="remain distinct"):
+        recorder.record("chain-00", 49, dict.fromkeys(M.FIELDS), "synthetic metadata; no actual model origin")
