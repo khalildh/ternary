@@ -24,6 +24,10 @@ fn build(cfg: Config) -> Frontend {
     let absent = C.kon(c, -1)
     let model = C.eqk(c, x[4], 0)
     let forced = C.eqk(c, x[4], 1)
+    let adapter = C.eqk(c, x[4], 5)
+    let adapter_field = C.band(c, adapter, C.band(c, x[5],
+        C.band(c, W.w_ge(c, x[2], z), W.w_eq(c, x[6], x[2]))))
+    let written = C.bor(c, model, adapter_field)
     let idle = C.eqk(c, x[1], 0)
     let arg = C.eqk(c, x[1], 1)
     let region = C.eqk(c, x[1], 4)
@@ -37,29 +41,32 @@ fn build(cfg: Config) -> Frontend {
     }
     let opener = W.w_sum(c, open_bits)
     let request = C.band(c, C.band(c, idle, model), opener)
-    let accepted = C.band(c, request, C.band(c, x[5], W.w_ge(c, x[6], z)))
+    let authorized = C.band(c, x[5], W.w_ge(c, x[6], z))
+    let accepted = C.band(c, request, authorized)
+    let bound = C.band(c, C.band(c, C.band(c, idle, adapter), opener), authorized)
+    let starting = C.bor(c, accepted, bound)
     let own_marker = C.band(c, W.w_ge(c, x[3], C.kon(c, cfg.lo)),
         W.w_lt(c, x[3], C.kon(c, cfg.lo + cfg.size)))
-    let model_field = C.band(c, model, C.bor(c, arg, region))
+    let model_field = C.band(c, written, C.bor(c, arg, region))
     let model_plain = C.band(c, C.band(c, model, idle), C.inv(c, own_marker))
     let force_field = C.band(c, forced, ret)
-    let consume = C.bor(c, C.bor(c, accepted, model_plain), C.bor(c, model_field, force_field))
+    let consume = C.bor(c, C.bor(c, starting, model_plain), C.bor(c, model_field, force_field))
     let permission = C.band(c, consume, C.inv(c, C.band(c, force_field, x[9])))
     let actor_enable = C.band(c, C.band(c, model, idle), C.inv(c, request))
-    let next_op = C.choose(c, accepted, startop, x[0])
-    let next_mode = C.choose(c, accepted, C.kon(c, cfg.mode), x[1])
-    let next_ticket = C.choose(c, accepted, x[6], x[2])
+    let next_op = C.choose(c, starting, startop, x[0])
+    let next_mode = C.choose(c, starting, C.kon(c, cfg.mode), x[1])
+    let next_ticket = C.choose(c, starting, x[6], x[2])
     for pair in cfg.operators {
-        next_op = C.choose(c, C.band(c, C.band(c, model, arg), C.eqk(c, x[3], pair.0)),
+        next_op = C.choose(c, C.band(c, C.band(c, written, arg), C.eqk(c, x[3], pair.0)),
             C.kon(c, pair.1), next_op)
     }
     let close = C.eqk(c, x[3], cfg.close)
-    let ending = C.band(c, C.band(c, model, arg), close)
+    let ending = C.band(c, C.band(c, written, arg), close)
     next_mode = C.choose(c, ending, C.kon(c, 3), next_mode)
     let immediate = z
-    if cfg.mode == 3 { immediate = accepted }
+    if cfg.mode == 3 { immediate = starting }
     let missing = C.band(c, C.bor(c, ending, immediate), C.inv(c, x[7]))
-    let region_end = C.band(c, C.band(c, model, region), close)
+    let region_end = C.band(c, C.band(c, written, region), close)
     let finished = C.bor(c, region_end, C.bor(c, missing, C.band(c, force_field, C.inv(c, x[7]))))
     let error_bits: list[int] = []
     for token in cfg.errors { push(error_bits, C.eqk(c, x[3], token)) }
@@ -78,7 +85,7 @@ fn build(cfg: Config) -> Frontend {
         C.choose(c, finished, C.choose(c, missing, C.kon(c, 2), C.choose(c, error, one, z)), z),
         owner, next_mode, next_ticket, C.choose(c, force, C.kon(c, cfg.cap), absent),
         C.choose(c, force, x[8], absent), C.eqk(c, next_mode, 0),
-        C.choose(c, C.bor(c, accepted, C.bor(c, model_field, force_field)), C.kon(c, cfg.cap), absent)]
+        C.choose(c, C.bor(c, starting, C.bor(c, model_field, force_field)), C.kon(c, cfg.cap), absent)]
     return Frontend { c: c, inputs: x, outputs: outputs, cfg: cfg }
 }
 

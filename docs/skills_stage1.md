@@ -304,3 +304,34 @@ all-protocol-logic-in-weights coverage. Redirects (including HTTPS upgrades) are
 also an explicit unsupported/failure stratum until a compiled rejection gate and
 its dispatch proof are present. Empty network allowlists in the intermediate
 all23 preparation remain unchanged by this proposal.
+
+The isolated canonical FS64 runtime now has an actual native Metal proof on the
+real179334-token vocabulary, documented in `skill_fs64_native_report.json`.
+Three independent episodes preserve all cross-call state within each episode:
+77/78/63 raw-token positions and139/117/136 FS-byte positions. All21 captured
+output/state columns match the independent UTF8+FS reference exactly. Native
+runtimes were9.014/6.473/8.307 seconds; total with checks24.536 seconds, minimum
+system free memory65%, peak processgroup RSS330MiB. They cover64-byte and16-byte
+direct/common key aliases, opaque insertion between UTF8 fragments, repeated own
+END text and raw foreign CALC marker data, NFC-distinct missing key,65-byte and
+invalid-UTF8 failures, idle raw END suppression and same-context recovery.
+
+The source profile is
+`5f98a2531039fd3229c1e195a6f8f585585d37d23672ac821089b5f0b560adff`.
+No LM or other skill component was present in this isolated proof. An earlier
+253-row monolithic trace hit the60-second cap before final save; it has no
+completion claim. The sharded proof is not evidence for longer-context runtime
+performance. `stage1_fs_native_check.py` bounds each native processgroup to45s,
+whole native lease to150s, RSS to800MiB and system free memory to at least25%, and
+requires Metal kernel logs plus complete saved output per episode. The probe
+also checkpoints all columns every16 rows, while final parity checks require the
+complete output. No unchecked prefix is promoted to an episode pass.
+
+Artifact serialization now hashes large files in1MiB chunks. The first staging
+attempt crossed its800MiB guard before execution; streaming hashing brought the
+successful staging peak to709.09MiB. The complete FS tensor saved by the stopped
+first attempt and the successful retry have identical SHA256 bytes. COMMON_ADAPTER
+field tokens also now revalidate the live grant and exact current ticket on every
+raw field unit; stale witnesses cannot advance either the frontend or FS history.
+An atomic common-STRING span may reuse one prevalidated immutable witness for its
+bounded same-queue replay; that optimization is approved but not part of this proof.

@@ -31,13 +31,13 @@ def reference(x):
     bound = bool(mode == 0 and role == 5 and callop >= 0 and grant and offered >= 0)
     starting = accept or bound
     plain = role == 0 and mode == 0 and not LO <= token < LO+139
-    field = role in (0,5) and mode in (1, 2)
+    field = (role == 0 or (role == 5 and grant and ticket >= 0 and offered == ticket)) and mode in (1, 2)
     response = role == 1 and mode == 3
     consume = int(starting or plain or field or response)
     control = int(starting or plain or (field and (mode == 1 or token == LO+4)) or (response and not copied))
     actor = int(role == 0 and mode == 0 and not request)
     newop, newmode, newticket = (callop, 1, offered) if starting else (op, mode, ticket)
-    if role in (0,5) and mode == 1 and op == 0 and token == LO+3:
+    if field and mode == 1 and op == 0 and token == LO+3:
         newmode = 2
     ending = field and token == LO+4
     if ending:
@@ -165,7 +165,7 @@ def test_common_adapter_binds_original_ticket_without_second_charge(frontend):
     assert row[0:2].tolist() == [0,-1]
     assert row[5:8].tolist() == [0,1,51]
     assert row[8:11].tolist() == [-1,-1,-1]
-    assert checked(frontend,row[5:8],LO+3,role=5)[6] == 2
+    assert checked(frontend,row[5:8],LO+3,role=5,ticket=51)[6] == 2
 
 
 def test_codec_abort_clears_frontend_after_underlying_reset(frontend):
@@ -175,3 +175,10 @@ def test_codec_abort_clears_frontend_after_underlying_reset(frontend):
         assert row[5:8].tolist()==[-1,0,-1]
         assert row[11:14].tolist()==[CAP,2,100]
         assert row[17:20].tolist()==[-1,-1,1]
+
+
+def test_common_adapter_cannot_write_under_a_stale_ticket(frontend):
+    for grant,ticket in ((0,41),(1,42),(1,-1)):
+        row=checked(frontend,[0,2,41],12,role=5,grant=grant,ticket=ticket)
+        assert row[2:5].tolist()==[0,0,0]
+        assert row[5:8].tolist()==[0,2,41]

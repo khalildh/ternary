@@ -24,7 +24,9 @@ fn build(lo: int, cap: int) -> Frontend {
     let model = C.eqk(c, x[4], 0)
     let forced = C.eqk(c, x[4], 1)
     let adapter = C.eqk(c, x[4], 5)
-    let written = C.bor(c, model, adapter)
+    let adapter_field = C.band(c, adapter, C.band(c, x[5],
+        C.band(c, W.w_ge(c, x[2], z), W.w_eq(c, x[6], x[2]))))
+    let written = C.bor(c, model, adapter_field)
     let idle = C.eqk(c, x[1], 0)
     let arg = C.eqk(c, x[1], 1)
     let literal = C.eqk(c, x[1], 2)

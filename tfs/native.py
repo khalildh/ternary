@@ -17,6 +17,15 @@ HEAD = 13
 OP = 6
 
 
+def file_sha256(path):
+    """Bounded hashing for large immutable circuit tensors."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def write_artifact(path, *, wires, constants=(), operations=(), heads=(),
                    feature_wires=(), features=None, position_wires=(), positions=None,
                    inputs=(), outputs=(), capacity=1024, kind="transition", token_input=None, position_input=None, position_specs=None):
@@ -127,7 +136,7 @@ def write_artifact(path, *, wires, constants=(), operations=(), heads=(),
                 heads=len(hs), operations=len(os), capacity=capacity,
                 inputs=len(inputs), outputs=len(outputs), cache_bytes=cache_size * 8,
                 artifact_bytes=actual.stat().st_size,
-                sha256=hashlib.sha256(actual.read_bytes()).hexdigest())
+                sha256=file_sha256(actual))
     actual.with_suffix(".json").write_text(json.dumps(meta, indent=2) + "\n")
     return meta
 

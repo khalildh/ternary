@@ -2,7 +2,7 @@
 # success benchmark. Native model caller integration uses the same Session API.
 import skill_fs_bytes as B
 let a = args()
-assert(len(a) == 3, "skill_fs_bytes_probe PROFILE TAPE.npy OUTPUT.npy")
+assert(len(a) >= 3 & len(a) <= 4, "skill_fs_bytes_probe PROFILE TAPE.npy OUTPUT.npy [CACHE.npy]")
 let s = B.load(a[0])
 let tape = load_tensor(a[1], "int64", 2)
 let token = zeros("int64", [1])
@@ -50,5 +50,12 @@ for p in 0..len(tape) {
     launch(capture_event, 1, event, result, p)
     launch(capture, 1, s.stable, s.front.input, s.fs.clock, s.field_bytes, s.utf_input, result, p, s.nb)
     gpu_batch_end()
+    if (p + 1) % 16 == 0 {
+        save_tensor(a[2] + ".partial.npy", result)
+        write_file(a[2] + ".progress", str(p + 1))
+    }
 }
 save_tensor(a[2], result)
+write_file(a[2] + ".progress", str(len(tape)))
+
+if len(a) == 4 { save_tensor(a[3], s.fs.cache) }

@@ -71,7 +71,7 @@ def test_denied_openers_opaque_replay_and_nested_calls(frontends):
         row = run(net,cfg,state,token)
         assert row[0] == 0 and row[8] == -1
         assert row[4] == 0  # no actor/THINK interception inside native fields
-        for role in range(2,8):
+        for role in (2,3,4,6,7):
             opaque = run(net,cfg,state,tool.lo+2,role=role)
             assert opaque[2:5].tolist() == [0,0,0]
             np.testing.assert_array_equal(opaque[5:8],state)
@@ -97,3 +97,19 @@ def test_registry_operation_order_and_provider_boundary_guard(frontends):
     from types import SimpleNamespace
     with pytest.raises(ValueError,match='no verified local'):
         local_config(SimpleNamespace(kind='fetch3',lay=None),7,['fetch','follow'])
+
+
+def test_common_adapter_reuses_and_revalidates_existing_ticket(frontends):
+    for kind,(tool,cfg,net) in frontends.items():
+        opener=cfg['opens'][0][0]
+        row=run(net,cfg,[-1,0,-1],opener,role=5,ticket=52)
+        assert row[0:2].tolist()==[0,-1]
+        assert row[8:11].tolist()==[-1,-1,-1]
+        assert row[7]==52
+        state=row[5:8]
+        valid=run(net,cfg,state,1,role=5,ticket=52)
+        assert valid[2]==1
+        for grant,ticket in ((0,52),(1,53),(1,-1)):
+            stale=run(net,cfg,state,1,role=5,grant=grant,ticket=ticket)
+            assert stale[2]==0
+            np.testing.assert_array_equal(stale[5:8],state)
