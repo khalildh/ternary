@@ -160,3 +160,22 @@ No full-model transition or joint donor/package acceptance is claimed here.
 
 The focused CPU run passed 37 tests with 3 GPU skips in 17.63 seconds, including
 the read-only interpreter/native parity check and existing v1 bucket regressions.
+
+Under exclusive lease PORTGPU-001, the tiny GPU proof passed on
+`94ab7aa54c1d89213d89d8108f89f9a9de12a0b2`: 7.20 seconds pytest, 7.479 seconds
+whole process, minimum 61% free memory, sampled process-group peak 958,320 KiB
+(below 1 GiB), no stop/cap. All 103 numeric arrays matched original-location GPU,
+relocated CPU, sparse/dense save and relocated split-process resume comparisons.
+Optimizer settings/latent descriptions and preserved lineage also match. E SRM
+counter stayed `[0,0]` while E-U and latent U advanced from 3 to 6 in the compared
+three-update continuation. The original source inventory remained unchanged.
+
+Telemetry/log and complete source/candidate inventories are retained under this
+worktree's ignored `build/portability_gpu_telemetry.json`,
+`build/portability_gpu.log`, and `build/portability_gpu_evidence/receipt.json`.
+Raw fixture SHA256 values: legacy schedule
+`37c32e9ff55845261c419d9886d065bd0ea9bd37bf43061cbfb278098e70b814`,
+logical schedule
+`560c8adc394877f9a8ffac26e2ce13a1eb254217d68b332737760da4bad46dcf`,
+mapping `de832892c550f5e3eac6ae59ca8ecb61036a3b6f79132623479fd4e83c04b57b`,
+transition `7d8a0bbdf2a7cee977955a34e5415086cb64c2f1f04649e35db5c251b8b6889d`.

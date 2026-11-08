@@ -91,7 +91,10 @@ def equal_numeric(a, b, *, version_change=False):
             assert x[0] == 2 and y[0] == 3
             x, y = x[1:], y[1:]
         np.testing.assert_array_equal(x, y, err_msg=str(name))
-    assert (a / 'latent_origin.json').read_bytes() == (b / 'latent_origin.json').read_bytes()
+    descriptions = {p.relative_to(a) for p in a.rglob('*.tset.txt')}
+    descriptions |= {Path('latent/latent.json'), Path('latent_origin.json')}
+    for name in descriptions:
+        assert (a / name).read_bytes() == (b / name).read_bytes(), str(name)
 
 
 def inventory(path):
