@@ -1,0 +1,145 @@
+# Verified reference record stream -> native chat assembly, split acceptance,
+# role/force masks and uint32 byte emission. No model or GPU is used here.
+import sha256 as H
+import train_files as Files
+import json as J
+from json import JObj, JInt, JStr
+
+fn bytes32(ids: ints) -> ints {
+    let out = ints_zeros(4 * len(ids))
+    for i in 0..len(ids) {
+        let n = ids[i]
+        assert(n >= 0 & n <= 4294967295, "native data uint32 range")
+        for b in 0..4 { out[4*i+b] = bit_and(bit_shr(n,8*b),255) }
+    }
+    return out
+}
+fn contains_phrase(ids: ints, phrases: tensor[int64, 2], lengths: tensor[int64, 1]) -> logic {
+    for p in 0..len(lengths) {
+        let n = lengths[p]
+        assert(n > 0 & n <= shape(phrases)[1], "native data phrase length")
+        for i in 0..max(0, len(ids)-n+1) {
+            if ids[i] != phrases[p][0] { continue }
+            let same = true
+            for j in 0..n { if ids[i+j] != phrases[p][j] { same = false; break } }
+            if same { return true }
+        }
+    }
+    return false
+}
+let a = args()
+assert(len(a) == 4, "STAGE OUT PLAN_SHA256 INVENTORY_SHA256")
+let stage = a[0]
+let out = a[1]
+assert(H.hex_bytes(read_bytes(stage + "/plan.json")) == a[2], "native data plan pin")
+assert(H.hex_bytes(read_bytes(stage + "/inventory.tsv")) == a[3], "native data inventory pin")
+for line in split(read_file(stage + "/inventory.tsv"), "\n") {
+    if len(line) == 0 { continue }
+    let parts = split(line, "\t")
+    assert(len(parts) == 2 & -contains(parts[0], "..") & -starts_with(parts[0], "/"), "native data input inventory")
+    assert(H.hex_bytes(read_bytes(stage + "/" + parts[0])) == parts[1], "native data input hash")
+}
+let cfg = load_tensor(stage + "/config.npy", "int64", 1)
+assert(len(cfg) == 6 & cfg[0] == 1 & cfg[1] > 177147 & cfg[2] == 2 & cfg[3] == 3 & cfg[4] == 4 & cfg[5] > 177147, "native data framing config")
+let index = load_tensor(stage + "/index.npy", "int64", 2)
+let question = load_tensor(stage + "/questions.npy", "int64", 1)
+let body = load_tensor(stage + "/body.npy", "int64", 2)
+let phrases = load_tensor(stage + "/phrases.npy", "int64", 2)
+let lengths = load_tensor(stage + "/lengths.npy", "int64", 1)
+assert(shape(index)[1] == 5 & shape(body)[1] == 4 & shape(index)[0] <= 100000, "native data bounded input maps")
+let lines = split(trim(read_file(stage + "/lineage.tsv")), "\n")
+assert(len(lines) == shape(index)[0], "native data lineage length")
+let excluded = map_new()
+for line in split(read_file(stage + "/excluded.txt"), "\n") {
+    if len(line) > 0 { assert(len(line) == 64, "native data exclusion hash"); map_set(excluded, line, true) }
+}
+let dag_split = map_new()
+for line in split(read_file(stage + "/dags.tsv"), "\n") {
+    if len(line) > 0 { let p = split(line, "\t"); assert(len(p) == 2, "native data DAG row"); map_set(dag_split,p[0],parse_int(p[1])) }
+}
+let body_split = map_new()
+for line in split(read_file(stage + "/bodies.tsv"), "\n") {
+    if len(line) > 0 { let p = split(line, "\t"); assert(len(p) == 2, "native data entity row"); map_set(body_split,p[0],parse_int(p[1])) }
+}
+let legacy_family = map_new()
+for line in split(read_file(stage + "/legacy_families.txt"), "\n") {
+    if len(line) > 0 { map_set(legacy_family,line,true) }
+}
+let legacy_leaf = map_new()
+for line in split(read_file(stage + "/legacy_leaves.txt"), "\n") {
+    if len(line) > 0 { map_set(legacy_leaf,line,true) }
+}
+assert(-file_exists(out + "/meta.json") & -file_exists(out + "/train.bin"), "native data output exists")
+Files.make_dir(out)
+let names = ["train","valid","test"]
+for name in names { write_bytes(out + "/" + name + ".bin", ints_zeros(0)); write_bytes(out + "/" + name + ".mask.bin", ints_zeros(0)) }
+write_file(out + "/native_documents.tsv", "")
+let seen = map_new()
+let arguments = map_new()
+let leaves = map_new()
+let accepted = 0
+let rejected = 0
+let targets = 0
+for r in 0..shape(index)[0] {
+    let s = index[r][0]
+    let q = index[r][1]
+    let nq = index[r][2]
+    let b = index[r][3]
+    let nb = index[r][4]
+    assert(s >= 0 & s < 3 & q >= 0 & nq > 0 & q+nq <= len(question) & b >= 0 & nb > 0 & b+nb <= shape(body)[0], "native data record bounds")
+    let fields = split(lines[r], "\t")
+    assert(len(fields) == 7 & len(fields[0]) == 64 & len(fields[1]) == 64 & len(fields[2]) == 64, "native data lineage schema")
+    assert(fields[5] == "argument" | fields[5] == "entity" | fields[5] == "dag", "native data split axis")
+    let doc = ints_zeros(nq+4+nb)
+    doc[1] = cfg[2]
+    let mask = ints_zeros(len(doc))
+    for j in q..q+nq {
+        assert(question[j] > 4 & question[j] < cfg[1] & question[j] != cfg[5], "native data question control framing")
+        doc[2+j-q] = question[j]
+    }
+    doc[2+nq] = cfg[4]
+    doc[3+nq] = cfg[3]
+    let trained = 0
+    for j in b..b+nb {
+        let token = body[j][0]
+        let role = body[j][1]
+        let outer = body[j][2]
+        let admissible = body[j][3]
+        assert(token > 0 & token < cfg[1] & token != cfg[5] & (role == 0 | role == 1) & outer == 1, "native data body source")
+        let target = 0
+        if role == 0 { assert(admissible == 1, "native data unreachable supervised target"); target = 1 }
+        if role == 1 { assert(admissible == 0, "native data forced target supervision") }
+        doc[nq+4+j-b] = token; mask[nq+4+j-b] = target; trained = trained + target
+    }
+    assert(doc[len(doc)-1] == cfg[4] & trained > 0 & len(doc) <= 1536, "native data complete bounded assistant answer")
+    let canonical = ints_zeros(len(doc))
+    for j in 1..len(doc) { canonical[j-1] = doc[j] }
+    let hash = H.hex_bytes(bytes32(canonical))
+    assert(hash == fields[0], "native data independent document identity")
+    let okay = -map_get_or(excluded,hash,false) & -map_get_or(seen,hash,false)
+    okay = okay & map_get_or(dag_split,fields[1],s) == s & map_get_or(arguments,fields[2],s) == s
+    if s == 0 & fields[6] != "-" & map_get_or(legacy_family,fields[6],false) { okay = false }
+    let leaf_ids = split(fields[3], ",")
+    assert(len(leaf_ids) > 0, "native data missing leaf arguments")
+    for leaf in leaf_ids {
+        assert(len(leaf) == 64, "native data leaf digest")
+        if map_get_or(leaves,leaf,s) != s { okay = false }
+        if s == 0 & map_get_or(legacy_leaf,leaf,false) { okay = false }
+    }
+    if fields[4] != "-" {
+        for entity in split(fields[4], ",") { if map_get_or(body_split,entity,-1) != s { okay = false } }
+    }
+    if contains_phrase(doc,phrases,lengths) { okay = false }
+    if -okay { rejected = rejected + 1; continue }
+    map_set(seen,hash,true); map_set(arguments,fields[2],s)
+    for leaf in leaf_ids { map_set(leaves,leaf,s) }
+    append_bytes(out + "/" + names[s] + ".bin", bytes32(doc))
+    append_bytes(out + "/" + names[s] + ".mask.bin", mask)
+    append_file(out + "/native_documents.tsv", format("{}\t{}\t{}\t{}\n", hash,s,len(doc),trained))
+    accepted = accepted + 1; targets = targets + trained
+}
+write_file(out + "/native_writer.json", J.dump(JObj([("version",JInt(1)),("accepted",JInt(accepted)),
+    ("rejected",JInt(rejected)),("supervised_targets",JInt(targets)),("plan_file_sha256",JStr(a[2])),
+    ("producer",JStr("native Tern chat assembly/split acceptance/source masks/uint32 emission"))])) + "\n")
+assert(accepted > 0 & rejected == 0, "native data reference/native acceptance divergence")
+print(format("native task corpus accepted {} targets {}",accepted,targets))

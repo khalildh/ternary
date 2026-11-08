@@ -71,7 +71,7 @@ class Ledger:
         for digest in self.retention:
             _hash(digest, "retention document")
         self.limit = max_documents
-        self.documents, self.families, self.arguments = {}, {}, {}
+        self.documents, self.families, self.arguments, self.leaf_arguments = {}, {}, {}, {}
         self.counts = {split: 0 for split in ("train", "valid", "test")}
 
     def add(self, document_sha256, split, provenance):
@@ -105,6 +105,11 @@ class Ledger:
             if provenance.get("origin") != "pinned-natural-language-replay":
                 raise ValueError("synthetic auxiliary tasks cannot be labeled language replay")
         else:
+            leaves=provenance.get('leaf_argument_sha256s',[])
+            for leaf in leaves:
+                _hash(leaf,'composed leaf arguments')
+                if leaf in self.leaf_arguments and self.leaf_arguments[leaf]!=split:
+                    raise ValueError('composed leaf arguments cross unified sources/splits')
             family = provenance.get("family_sha256")
             _hash(family, "semantic family")
             if family in self.heldout and self.heldout[family] != split:
@@ -131,6 +136,7 @@ class Ledger:
             if axis == "dag":
                 self.families[family] = split
             if axis == 'argument':self.arguments[argument]=split
+            for leaf in leaves:self.leaf_arguments[leaf]=split
         self.documents[document_sha256] = split
         self.counts[split] += 1
 
@@ -141,4 +147,5 @@ class Ledger:
                     retention_excluded_documents=len(self.retention), retention_manifest_sha256=self.retention_manifest,
                     evaluation_manifests=dict(self.evaluation_manifests),evaluation_excluded_documents=len(self.evaluations),
                     total_excluded_documents=len(self.retention|self.evaluations),argument_groups=len(self.arguments),
+                    leaf_argument_groups=len(self.leaf_arguments),
                     scope="checks supplied annotations; requires independent trace verification upstream")

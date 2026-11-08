@@ -106,6 +106,7 @@ class Verifier:
         force,id=0,-1
         stable=None
         supervised_checks=0
+        trace.verified_admissible=np.zeros(T,np.int64)
         for i,row in enumerate(trace.rows):
             np.testing.assert_array_equal(state,row['before'],err_msg='reference state continuity')
             grant=np.zeros(N,np.int64);tickets=np.full(N,-1,np.int64)
@@ -139,6 +140,7 @@ class Verifier:
                 if stable is None or stable[target_column[trace.ids[i+1]]]!=0:
                     raise ValueError('supervised target denied by actual compiled composition')
                 supervised_checks+=1
+                trace.verified_admissible[i+1]=1
         router=self.graph('router/route.npy').evaluate(router_input)
         np.testing.assert_array_equal(router,router_expected,err_msg='serialized router/source isolation')
         committed=self.graph('commit.npy').evaluate(commit_input)
