@@ -1,0 +1,16 @@
+# Origin, independent of current protocol field mode. These values are shared
+# with the ABI2 skill preview/commit and the external intent/result v1 schema.
+let MODEL = 0
+let SKILL_FORCED = 1
+let ACTOR_TASK = 2
+let ACTOR_MAIL = 3
+let ACTOR_RUNTIME = 4
+let COMMON_ADAPTER = 5
+let LATENT_REENCODE = 6
+let CAPABILITY_RESULT = 7
+
+let CONTROL = 0
+let ARGS = 1
+let LITERAL = 2
+let RETURN = 3
+let REGION = 4
