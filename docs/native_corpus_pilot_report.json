@@ -1,0 +1,392 @@
+{
+  "status": "passed",
+  "role": "structural pilot; final balanced source pending",
+  "manifest_sha256": "10fd99845a83d2d219a567f40d82b53839358e2b810b5ea8a77f96c7d9782ee1",
+  "package_binding_sha256": "4e70361267162dc6ef0759f7df054c3e1d9c9488705d2d900da592a57e06e3d6",
+  "native_receipt": {
+    "version": 1,
+    "accepted": 700,
+    "rejected": 0,
+    "supervised_targets": 22045,
+    "plan_file_sha256": "8378695b57d04c01ef571cb9be143ec714805455a4d8e0ed2f9661e5129ac18a",
+    "producer": "native Tern chat assembly/split acceptance/source masks/uint32 emission"
+  },
+  "lease": {
+    "returncode": 0,
+    "stop_reason": null,
+    "seconds": 102.287785833003,
+    "peak_group_rss_bytes": 739344384,
+    "min_free_percent": 62,
+    "command": [
+      ".venv/bin/python",
+      "scripts/stage1_native_corpus.py",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_prepared_v2/step_00224",
+      "4e70361267162dc6ef0759f7df054c3e1d9c9488705d2d900da592a57e06e3d6",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/actor_registry_catalog_v1.json",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/retention_v3/manifest.json",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/assistant_validation_v1/manifest.json",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/assistant_replay_v1",
+      "/Volumes/PRO-G40/Code/ternary/build/fuzzer_policy_training",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/native_corpus_pilot_v3"
+    ],
+    "requested_seconds": 150.0,
+    "requested_rss_mib": 800,
+    "device": "cpu",
+    "gpu_executed": false
+  },
+  "splits": {
+    "train": {
+      "documents": 500,
+      "counts": {
+        "tokens": 46608,
+        "supervised_tokens": 15862,
+        "supervised_invocation_tokens": 8509,
+        "supervised_answer_tokens": 7353,
+        "forced_tokens": 17762
+      },
+      "families": {
+        "calc.add": 15,
+        "calc.sub": 15,
+        "calc.mul": 15,
+        "calc.div": 15,
+        "sort.sort": 15,
+        "sort.desc": 15,
+        "sort.uniq": 14,
+        "sort.rev": 14,
+        "sort.min": 14,
+        "sort.max": 14,
+        "sort.kth": 14,
+        "sort.count": 14,
+        "spell.spell": 14,
+        "spell.rev": 14,
+        "spell.len": 14,
+        "spell.count": 14,
+        "spell.at": 14,
+        "big.add": 14,
+        "big.sub": 14,
+        "big.mul": 14,
+        "big.cmp": 14,
+        "big.div": 14,
+        "vm.sum": 9,
+        "vm.fact": 4,
+        "vm.fib": 10,
+        "vm.gcd": 14,
+        "vm.divzero": 6,
+        "fs.read": 14,
+        "fs.list": 14,
+        "fs.missing": 14,
+        "fs.delete_list": 14,
+        "dictionary.lookup": 25,
+        "json.object": 14,
+        "json.boolean": 2,
+        "json.array": 8,
+        "calc.add->echo": 14,
+        "calc.add->calc.add": 14,
+        "sha.sha256": 10
+      },
+      "per_capability": {
+        "assistant_answer_or_prompt": {
+          "raw_tokens": 20337,
+          "supervised_tokens": 7353,
+          "forced_tokens": 0
+        },
+        "calc": {
+          "raw_tokens": 1738,
+          "supervised_tokens": 1151,
+          "forced_tokens": 587
+        },
+        "sort": {
+          "raw_tokens": 3756,
+          "supervised_tokens": 2480,
+          "forced_tokens": 1276
+        },
+        "spell": {
+          "raw_tokens": 774,
+          "supervised_tokens": 532,
+          "forced_tokens": 242
+        },
+        "big": {
+          "raw_tokens": 4146,
+          "supervised_tokens": 1005,
+          "forced_tokens": 3141
+        },
+        "vm.execute": {
+          "raw_tokens": 3602,
+          "supervised_tokens": 977,
+          "forced_tokens": 2625
+        },
+        "fs": {
+          "raw_tokens": 2653,
+          "supervised_tokens": 1857,
+          "forced_tokens": 796
+        },
+        "dictionary.lookup": {
+          "raw_tokens": 659,
+          "supervised_tokens": 142,
+          "forced_tokens": 517
+        },
+        "json": {
+          "raw_tokens": 252,
+          "supervised_tokens": 252,
+          "forced_tokens": 0
+        },
+        "echo": {
+          "raw_tokens": 92,
+          "supervised_tokens": 14,
+          "forced_tokens": 78
+        },
+        "sha": {
+          "raw_tokens": 8599,
+          "supervised_tokens": 99,
+          "forced_tokens": 8500
+        }
+      }
+    },
+    "valid": {
+      "documents": 100,
+      "counts": {
+        "tokens": 9638,
+        "supervised_tokens": 3018,
+        "supervised_invocation_tokens": 1616,
+        "supervised_answer_tokens": 1402,
+        "forced_tokens": 4097
+      },
+      "families": {
+        "calc.add": 3,
+        "calc.sub": 3,
+        "calc.mul": 3,
+        "calc.div": 3,
+        "sort.sort": 3,
+        "sort.desc": 3,
+        "sort.uniq": 3,
+        "sort.rev": 3,
+        "sort.min": 3,
+        "sort.max": 3,
+        "sort.kth": 3,
+        "sort.count": 3,
+        "spell.spell": 3,
+        "spell.rev": 3,
+        "spell.len": 3,
+        "spell.count": 3,
+        "spell.at": 3,
+        "big.add": 3,
+        "big.sub": 3,
+        "big.mul": 3,
+        "big.cmp": 3,
+        "big.div": 3,
+        "vm.sum": 2,
+        "vm.fact": 2,
+        "vm.fib": 2,
+        "vm.gcd": 3,
+        "vm.divzero": 1,
+        "fs.read": 3,
+        "fs.list": 3,
+        "fs.missing": 3,
+        "dictionary.lookup": 3,
+        "json.object": 3,
+        "json.array": 2,
+        "calc.sub->echo": 3,
+        "calc.sub->calc.mul": 2,
+        "sha.sha256": 2
+      },
+      "per_capability": {
+        "assistant_answer_or_prompt": {
+          "raw_tokens": 3925,
+          "supervised_tokens": 1402,
+          "forced_tokens": 0
+        },
+        "calc": {
+          "raw_tokens": 325,
+          "supervised_tokens": 212,
+          "forced_tokens": 113
+        },
+        "sort": {
+          "raw_tokens": 776,
+          "supervised_tokens": 499,
+          "forced_tokens": 277
+        },
+        "spell": {
+          "raw_tokens": 158,
+          "supervised_tokens": 107,
+          "forced_tokens": 51
+        },
+        "big": {
+          "raw_tokens": 901,
+          "supervised_tokens": 215,
+          "forced_tokens": 686
+        },
+        "vm.execute": {
+          "raw_tokens": 1316,
+          "supervised_tokens": 227,
+          "forced_tokens": 1089
+        },
+        "fs": {
+          "raw_tokens": 425,
+          "supervised_tokens": 263,
+          "forced_tokens": 162
+        },
+        "dictionary.lookup": {
+          "raw_tokens": 22,
+          "supervised_tokens": 19,
+          "forced_tokens": 3
+        },
+        "json": {
+          "raw_tokens": 57,
+          "supervised_tokens": 57,
+          "forced_tokens": 0
+        },
+        "echo": {
+          "raw_tokens": 19,
+          "supervised_tokens": 3,
+          "forced_tokens": 16
+        },
+        "sha": {
+          "raw_tokens": 1714,
+          "supervised_tokens": 14,
+          "forced_tokens": 1700
+        }
+      }
+    },
+    "test": {
+      "documents": 100,
+      "counts": {
+        "tokens": 9917,
+        "supervised_tokens": 3165,
+        "supervised_invocation_tokens": 1692,
+        "supervised_answer_tokens": 1473,
+        "forced_tokens": 4232
+      },
+      "families": {
+        "calc.add": 3,
+        "calc.sub": 3,
+        "calc.mul": 3,
+        "calc.div": 3,
+        "sort.sort": 3,
+        "sort.desc": 3,
+        "sort.uniq": 3,
+        "sort.rev": 3,
+        "sort.min": 3,
+        "sort.max": 3,
+        "sort.kth": 3,
+        "sort.count": 3,
+        "spell.spell": 3,
+        "spell.rev": 3,
+        "spell.len": 3,
+        "spell.count": 3,
+        "spell.at": 3,
+        "big.add": 3,
+        "big.sub": 3,
+        "big.mul": 3,
+        "big.cmp": 3,
+        "big.div": 3,
+        "vm.sum": 2,
+        "vm.fact": 1,
+        "vm.fib": 2,
+        "vm.gcd": 3,
+        "vm.divzero": 1,
+        "fs.read": 3,
+        "fs.list": 3,
+        "fs.missing": 3,
+        "fs.delete": 3,
+        "dictionary.lookup": 5,
+        "json.object": 2,
+        "json.array": 2,
+        "calc.div->echo": 2,
+        "sha.sha256": 2
+      },
+      "per_capability": {
+        "assistant_answer_or_prompt": {
+          "raw_tokens": 3993,
+          "supervised_tokens": 1473,
+          "forced_tokens": 0
+        },
+        "calc": {
+          "raw_tokens": 242,
+          "supervised_tokens": 164,
+          "forced_tokens": 78
+        },
+        "sort": {
+          "raw_tokens": 667,
+          "supervised_tokens": 462,
+          "forced_tokens": 205
+        },
+        "spell": {
+          "raw_tokens": 166,
+          "supervised_tokens": 114,
+          "forced_tokens": 52
+        },
+        "big": {
+          "raw_tokens": 913,
+          "supervised_tokens": 217,
+          "forced_tokens": 696
+        },
+        "vm.execute": {
+          "raw_tokens": 1390,
+          "supervised_tokens": 207,
+          "forced_tokens": 1183
+        },
+        "fs": {
+          "raw_tokens": 601,
+          "supervised_tokens": 430,
+          "forced_tokens": 171
+        },
+        "dictionary.lookup": {
+          "raw_tokens": 173,
+          "supervised_tokens": 32,
+          "forced_tokens": 141
+        },
+        "json": {
+          "raw_tokens": 44,
+          "supervised_tokens": 44,
+          "forced_tokens": 0
+        },
+        "echo": {
+          "raw_tokens": 8,
+          "supervised_tokens": 2,
+          "forced_tokens": 6
+        },
+        "sha": {
+          "raw_tokens": 1720,
+          "supervised_tokens": 20,
+          "forced_tokens": 1700
+        }
+      }
+    }
+  },
+  "ledger": {
+    "documents": 700,
+    "counts": {
+      "train": 500,
+      "valid": 100,
+      "test": 100
+    },
+    "dag_families": 7,
+    "entity_groups": 100,
+    "duplicate_documents": 0,
+    "cross_split_leakage": 0,
+    "retention_excluded_documents": 0,
+    "retention_manifest_sha256": null,
+    "evaluation_manifests": {
+      "retention_v3": "45f70dbfad89eade1d743995bf44790d57b32c7bb729fde453ce79a83ec29476",
+      "assistant_validation_v1": "c1e71dcb07dd7e1355ed7c3e30a15def3f56be8b23d03c83fed5b39fbf672fd8"
+    },
+    "evaluation_excluded_documents": 3823,
+    "total_excluded_documents": 3823,
+    "argument_groups": 635,
+    "leaf_argument_groups": 809,
+    "scope": "checks supplied annotations; requires independent trace verification upstream"
+  },
+  "actual_dictionary_body_groups": {
+    "train": 11,
+    "valid": 0,
+    "test": 2
+  },
+  "selected_mask_checks": 22045,
+  "graph_cells_checked": 32279461,
+  "limits": [
+    "validation dictionary examples were missing-only; positive bodies must be enumerated in final source",
+    "validation FS delete operation absent from initial heldout recipe; distinct two-call recipe added for final source",
+    "JSON boolean controls are train-only; no independent primitive holdout claim",
+    "offline reference/generated data; no model/GPU learned policy claim"
+  ]
+}

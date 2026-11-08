@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "domain": "SHA-256 of canonical uint32 little-endian token IDs including exactly one terminal EOT0; no textual prefix",
+  "helper": "tfs.skill_data_contract.document_sha256",
+  "fixtures": [
+    {
+      "name": "bos_only",
+      "ids": [
+        0,
+        11,
+        12
+      ],
+      "framing": "chat-v1-bos",
+      "input_uint32_le_hex": "000000000b0000000c000000",
+      "accepted": true,
+      "canonical_uint32_le_hex": "0b0000000c00000000000000",
+      "sha256": "9902a4e06a95184a6e1f1223fcceddebdde6aa197c35f3885ad726b98922431f"
+    },
+    {
+      "name": "eot_only",
+      "ids": [
+        11,
+        12,
+        0
+      ],
+      "framing": "uint32-le-eot0-v1",
+      "input_uint32_le_hex": "0b0000000c00000000000000",
+      "accepted": true,
+      "canonical_uint32_le_hex": "0b0000000c00000000000000",
+      "sha256": "9902a4e06a95184a6e1f1223fcceddebdde6aa197c35f3885ad726b98922431f"
+    },
+    {
+      "name": "both",
+      "ids": [
+        0,
+        11,
+        12,
+        0
+      ],
+      "framing": "chat-v1-bos",
+      "input_uint32_le_hex": "000000000b0000000c00000000000000",
+      "accepted": false
+    },
+    {
+      "name": "empty",
+      "ids": [],
+      "framing": "chat-v1-bos",
+      "input_uint32_le_hex": "",
+      "accepted": false
+    },
+    {
+      "name": "neither",
+      "ids": [
+        11,
+        12
+      ],
+      "framing": "uint32-le-eot0-v1",
+      "input_uint32_le_hex": "0b0000000c000000",
+      "accepted": false
+    }
+  ]
+}
