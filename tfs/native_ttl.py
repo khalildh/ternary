@@ -1,0 +1,350 @@
+"""External mechanical I/O for exact compiled skill RPC over existing TTL.
+
+This is not a semantic scheduler. Callers supply an explicit skill and native
+token sequence; the runner executes compiled composition weights. Learned
+delegation requires a separate model-origin receipt and is not asserted here.
+"""
+import copy
+import threading
+import time
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+from . import msg_rt as MR
+from . import native_capability as NC
+
+
+class NativeRunner:
+    """Native Tern subprocess boundary. Only the named immutable circuit loads.
+
+    CPU mode is for explicit simulator fixtures. Creating a native instance does
+    not grant GPU scheduling authorization; operators own that queue.
+    """
+    def __init__(self, binary, step, artifacts, descriptor, *, device="gpu", timeout=30):
+        if device not in ("gpu", "cpu"):
+            raise ValueError("unsupported native device")
+        self.binary, self.step, self.artifacts = Path(binary).resolve(), Path(step), Path(artifacts)
+        pinned_binary = descriptor["pins"].get("executable_sha256")
+        if device == "gpu" and pinned_binary is None:
+            raise ValueError("native GPU runner requires pinned executable")
+        self.descriptor = copy.deepcopy(NC.verify_files(descriptor, step, artifacts,
+                                                       binary=self.binary if pinned_binary else None))
+        self.device, self.timeout = device, float(timeout)
+        self.binary_sha256 = NC.file_hash(self.binary)
+        self.backend = "native-tern-metal" if device == "gpu" else "fixture-cpu"
+        if device == "gpu" and any(s["name"] not in descriptor["abi"].get("result_projections", {})
+                                    for s in descriptor["skills"]):
+            raise ValueError("native GPU service requires protected safe-result projections")
+
+    def run(self, skill, tokens, max_output):
+        import numpy as np
+        if skill not in {s["name"] for s in self.descriptor["skills"]}:
+            raise ValueError("skill not advertised")
+        NC.verify_files(self.descriptor, self.step, self.artifacts,
+                        binary=self.binary if "executable_sha256" in self.descriptor["pins"] else None)
+        if NC.file_hash(self.binary) != self.binary_sha256:
+            raise ValueError("native executable changed")
+        _tokens(tokens, self.descriptor["abi"]["vocabulary"], self.descriptor["abi"]["capacity"])
+        if type(max_output) is not int or max_output < 1 or len(tokens) + max_output + 1 > self.descriptor["abi"]["capacity"]:
+            raise ValueError("native response exceeds context")
+        with tempfile.TemporaryDirectory(prefix="native_ttl_") as temporary:
+            prefix = Path(temporary)
+            inp, out = prefix / "input.npy", prefix / "output.npy"
+            np.save(inp, np.asarray(tokens, dtype=np.int64))
+            projection = self.descriptor["abi"].get("result_projections", {}).get(skill)
+            argv = [str(self.binary), str(self.artifacts / (skill + ".npy")), str(inp), str(out), str(max_output)]
+            if projection:
+                argv.append(str(self.artifacts / projection["file"]))
+            result = subprocess.run(argv, capture_output=True, text=True,
+                                    timeout=self.timeout, env={**os.environ, "TERN_DEVICE": self.device})
+            if result.returncode:
+                raise RuntimeError("native compiled skill process failed")
+            values = np.load(out, allow_pickle=False)
+            status = np.load(str(out) + ".status.npy", allow_pickle=False)
+            if values.dtype != np.int64 or values.ndim != 1 or status.shape != (2,) or status[1] != len(values):
+                raise ValueError("native output ABI differs")
+            response = {"tokens": values.tolist(), "cut": bool(status[0]), "backend": self.backend,
+                        "binary_sha256": self.binary_sha256}
+            if projection:
+                data = np.load(str(out) + ".data.npy", allow_pickle=False)
+                if data.dtype != np.int64 or data.ndim != 1:
+                    raise ValueError("native projected output ABI differs")
+                _tokens(data.tolist(), self.descriptor["abi"]["base_vocabulary"],
+                         max_output * projection["width"], empty=True)
+                if set(data.tolist()) & set(projection["specials"]):
+                    raise ValueError("native projection emitted chat/control token")
+                response["data_tokens"] = data.tolist()
+            return response
+
+
+class NativeService:
+    def __init__(self, keys, me, allow, transport, descriptor, runner, *, max_output=128, max_input=512,
+                 max_lifetime_ms=120000, seen=None):
+        self.keys, self.me, self.tr = keys, int(me), transport
+        self.table = keys.ids()
+        self.id = self.table[self.me]
+        self.allow = set(allow)
+        if not self.allow <= set(self.table) or self.me in self.allow:
+            raise ValueError("invalid pinned native peer indices")
+        self.descriptor = copy.deepcopy(NC.verify_descriptor(descriptor))
+        self.runner = runner
+        self.max_output, self.max_input = int(max_output), int(max_input)
+        self.max_lifetime_ms = int(max_lifetime_ms)
+        if min(self.max_output, self.max_input, self.max_lifetime_ms) < 1:
+            raise ValueError("positive native I/O limits required")
+        self.seen = seen if seen is not None else MR.SeenSet()
+        self._busy = threading.Lock()  # one GPU invocation per process; no semantic routing
+        self.card = None
+        self.records = []
+        self.replies = {}
+        self.keys.fetch = self.tr.card
+        if hasattr(self.tr, "attach"):
+            self.tr.attach(self)
+
+    def card_body(self, name=None):
+        endpoints = self.tr.endpoints() if hasattr(self.tr, "endpoints") else [{"binding": "local"}]
+        body = self.keys.card_body(self.me, name or f"native-{self.me}", self.descriptor["abi_sha256"],
+                                   self.descriptor["tokenizer_sha256"], ["ask"], endpoints,
+                                   limits={"qmax": self.max_input, "max_answer": self.max_output,
+                                           "max_lifetime_ms": self.max_lifetime_ms})
+        # TTL token enforcement is not identity/signing/transport enforcement.
+        body["block"] = {"block_id": self.descriptor["abi_sha256"], "enforcement": "host-adapter"}
+        return NC.attach_card(body, self.descriptor)
+
+    def publish_card(self, card):
+        descriptor = NC.discover(card, [self.id])
+        if descriptor != self.descriptor:
+            raise ValueError("published card does not describe this native service")
+        previous = self.card
+        if previous and card["card_version"] <= previous["card_version"] and card != previous:
+            raise ValueError("card_version not newer")
+        self.keys._take_card(self.me, card)
+        self.card = copy.deepcopy(card)
+        self.tr.publish_card(card)
+
+    def refresh_cards(self, force=False):
+        for peer in self.allow:
+            self.keys.refresh(peer, force=force)
+
+    def request(self, peer_card, skill, tokens, *, max_output=128, lifetime_ms=120000):
+        descriptor = NC.discover(peer_card, [self.table[i] for i in self.allow])
+        if skill not in {s["name"] for s in descriptor["skills"]}:
+            raise ValueError("skill not advertised")
+        if descriptor["tokenizer_sha256"] != self.descriptor["tokenizer_sha256"]:
+            raise ValueError("native tokenizers differ; transcoding unsupported")
+        _tokens(tokens, descriptor["abi"]["vocabulary"], self.max_input)
+        limit = min(int(max_output), self.max_output, int(peer_card["limits"]["max_answer"]))
+        if limit < 1:
+            raise ValueError("positive response limit required")
+        why = self.keys.update_card(peer_card)
+        if why:
+            raise ValueError(why)
+        steps = len(tokens) + limit + 1
+        if steps > descriptor["abi"]["capacity"]:
+            raise ValueError("native circuit context limit exceeded")
+        extension = {"version": 1, "capability_id": descriptor["descriptor_id"], "skill": skill,
+                     "tokens": list(tokens), "max_output": limit, "max_steps": steps,
+                     "vocabulary": descriptor["abi"]["vocabulary"]}
+        projection = descriptor["abi"].get("result_projections", {}).get(skill)
+        extension["max_projection_steps"] = limit if projection else 0
+        extension["data_abi"] = _data_abi(descriptor, skill)
+        env = self.keys.sign(MR.envelope(self.id, peer_card["agent_id"], "ask", [], depth=1,
+                         budget={"calls": 0, "tokens": steps + extension["max_projection_steps"]},
+                         vocab=descriptor["tokenizer_sha256"],
+                         lifetime_ms=min(int(lifetime_ms), self.max_lifetime_ms,
+                                         int(peer_card["limits"]["max_lifetime_ms"])), ext={NC.EXT: extension}))
+        if len(MR.canon(env)) > MR.MAX_ENVELOPE:
+            raise ValueError("native envelope too large")
+        self.tr.send(env)
+        self.records.append({"event": "sent", "env": env})
+        return env
+
+    def serve_once(self):
+        env = self.tr.take(self.id, lambda e: e.get("kind") != "answer")
+        if env is None:
+            return False
+        reply = self.handle(env)
+        if reply is not None:
+            self.tr.send(reply)
+        return True
+
+    def handle(self, env):
+        if not isinstance(env, dict) or not self.keys.verify(env):
+            return None
+        if not MR.FIELDS["id"](env.get("id")) or not isinstance(env.get("from"), str):
+            return None
+        self.replies = {k: v for k, v in self.replies.items() if v[1]["exp"] >= MR.now_ms()}
+        saved = self.replies.get(env.get("id"))
+        if saved and saved[0] == MR.env_hash(env) and env.get("exp", 0) >= MR.now_ms():
+            return copy.deepcopy(saved[1])
+        why = self._refusal(env)
+        extension = None
+        cut = False
+        if why is None:
+            request = env["ext"][NC.EXT]
+            if not self._busy.acquire(blocking=False):
+                why = "rate_limited"
+            else:
+                try:
+                    if hasattr(self.runner, "run"):
+                        result = self.runner.run(request["skill"], list(request["tokens"]), request["max_output"])
+                    else:
+                        result = self.runner(list(request["tokens"]), request["max_output"])
+                        if result.get("backend") != "fixture-cpu":
+                            raise ValueError("native claims require artifact-bound NativeRunner")
+                    _tokens(result["tokens"], self.descriptor["abi"]["vocabulary"], request["max_output"], empty=True)
+                    if result.get("backend") not in NC.BACKENDS or type(result.get("cut")) is not bool:
+                        raise ValueError("invalid native runner result")
+                    if result["backend"] == "native-tern-metal" and not isinstance(self.runner, NativeRunner):
+                        raise ValueError("native claims require artifact-bound runner")
+                    cut = result["cut"]
+                    extension = {"version": 1, "capability_id": self.descriptor["descriptor_id"],
+                                 "request_sha256": MR.env_hash(env),
+                                 "skill": request["skill"], "tokens": list(result["tokens"]),
+                                 "backend": result["backend"], "learned_delegation": False}
+                    if "data_tokens" in result:
+                        if not isinstance(self.runner, NativeRunner):
+                            raise ValueError("safe result requires protected projection runner")
+                        extension["data_tokens"] = list(result["data_tokens"])
+                    extension["used_steps"] = len(request["tokens"]) + len(result["tokens"]) + 1
+                    extension["used_projection_steps"] = len(result["tokens"]) if "data_tokens" in result else 0
+                except Exception:
+                    why = "internal"
+                finally:
+                    self._busy.release()
+        fields = {"error": why, "ext": {NC.EXT: {"version": 1, "request_sha256": MR.env_hash(env)}}} if why \
+                 else {"ext": {NC.EXT: extension}}
+        reply = self.keys.sign(MR.envelope(self.id, env["from"], "answer", [],
+                         vocab=self.descriptor["tokenizer_sha256"], reply_to=env["id"],
+                         status="fail" if why else "ok", cut=cut,
+                         used={"calls": 0, "tokens": 0}, **fields))
+        self.records.append({"event": "replied", "request_sha256": MR.env_hash(env), "env": reply})
+        self.records = self.records[-256:]
+        if why is None:
+            self.replies[env["id"]] = (MR.env_hash(env), copy.deepcopy(reply))
+        self.replies = {k: v for k, v in self.replies.items() if v[1]["exp"] >= MR.now_ms()}
+        return reply
+
+    def _refusal(self, env):
+        if MR.check_fields(env):
+            return "bad_body"
+        if len(MR.canon(env)) > MR.MAX_ENVELOPE:
+            return "limits"
+        if env["ttl"] != MR.TTL:
+            return "version_unsupported"
+        if env["to"] != self.id:
+            return "not_addressed"
+        if env["from"] not in {self.table[i] for i in self.allow}:
+            return "sender_not_accepted"
+        now = MR.now_ms()
+        if env["exp"] < now or env["ts"] > now + MR.SKEW_MS or env["exp"] - env["ts"] > self.max_lifetime_ms:
+            return "stale"
+        if env["id"] in self.seen:
+            return "replayed"
+        if env["kind"] != "ask" or env["body"] or env.get("text") is not None:
+            return "bad_body"
+        request = env.get("ext", {}).get(NC.EXT, {})
+        if request.get("version") != 1:
+            return "version_unsupported"
+        if request.get("capability_id") != self.descriptor["descriptor_id"]:
+            return "bad_body"
+        if request.get("vocabulary") != self.descriptor["abi"]["vocabulary"]:
+            return "bad_body"
+        if request.get("skill") not in {s["name"] for s in self.descriptor["skills"]}:
+            return "kind_not_accepted"
+        try:
+            _tokens(request.get("tokens"), self.descriptor["abi"]["vocabulary"], self.max_input)
+            limit = request.get("max_output")
+            if type(limit) is not int or not 1 <= limit <= self.max_output:
+                return "limits"
+        except ValueError:
+            return "bad_body"
+        if env["vocab"] != self.descriptor["tokenizer_sha256"] or env["depth"] != 1:
+            return "bad_body"
+        steps = len(request["tokens"]) + limit + 1
+        if type(request.get("max_steps")) is not int or request["max_steps"] != steps or steps > self.descriptor["abi"]["capacity"]:
+            return "limits"
+        projection_steps = limit if request["skill"] in self.descriptor["abi"].get("result_projections", {}) else 0
+        if request.get("max_projection_steps") != projection_steps or \
+                request.get("data_abi") != _data_abi(self.descriptor, request["skill"]):
+            return "bad_body"
+        if env["budget"]["calls"] != 0 or env["budget"]["tokens"] < steps + projection_steps:
+            return "budget_exhausted"
+        if len(self.replies) >= 64:
+            return "rate_limited"
+        if not self.seen.add_new(env["id"], env["exp"]):
+            return "replayed"
+        return None
+
+    def wait(self, request, *, timeout=120):
+        deadline = min(request["exp"] / 1000, time.time() + timeout)
+        while time.time() < deadline:
+            reply = self.tr.take(self.id, lambda e: e.get("reply_to") == request["id"])
+            if reply is None:
+                time.sleep(0.005)
+                continue
+            if not self.keys.verify(reply) or MR.check_fields(reply):
+                continue
+            if reply["from"] != request["to"] or reply["to"] != self.id or reply["kind"] != "answer":
+                continue
+            if reply["exp"] < MR.now_ms() or reply["ts"] > MR.now_ms() + MR.SKEW_MS:
+                continue
+            result = reply.get("ext", {}).get(NC.EXT, {})
+            if result.get("version") != 1 or result.get("request_sha256") != MR.env_hash(request):
+                continue
+            if reply["body"] or reply["text"] is not None or reply["vocab"] != request["vocab"]:
+                continue
+            if reply["status"] == "ok":
+                original = request["ext"][NC.EXT]
+                if result.get("version") != 1 or result.get("capability_id") != original["capability_id"] or \
+                        result.get("skill") != original["skill"] or result.get("learned_delegation") is not False or \
+                        result.get("request_sha256") != MR.env_hash(request):
+                    continue
+                try:
+                    _tokens(result.get("tokens"), original["vocabulary"], original["max_output"], empty=True)
+                except ValueError:
+                    continue
+                if result.get("backend") not in NC.BACKENDS or \
+                        result.get("used_steps") != len(original["tokens"]) + len(result["tokens"]) + 1:
+                    continue
+                data_abi = original["data_abi"]
+                if data_abi:
+                    try:
+                        _tokens(result.get("data_tokens"), data_abi["base_vocabulary"],
+                                 original["max_output"] * data_abi["width"], empty=True)
+                    except ValueError:
+                        continue
+                    if set(result["data_tokens"]) & set(data_abi["specials"]) or \
+                            result.get("used_projection_steps") != len(result["tokens"]):
+                        continue
+                elif "data_tokens" in result or result.get("used_projection_steps") != 0:
+                    continue
+            self.records.append({"event": "received", "env": reply})
+            return reply
+        raise TimeoutError("native TTL reply deadline expired")
+
+
+def _tokens(tokens, vocabulary, limit, *, empty=False):
+    if not isinstance(tokens, list) or not (0 if empty else 1) <= len(tokens) <= limit or \
+            any(type(t) is not int or not 0 <= t < vocabulary for t in tokens):
+        raise ValueError("native tokens outside bounded ABI")
+
+
+def _data_abi(descriptor, skill):
+    projection = descriptor["abi"].get("result_projections", {}).get(skill)
+    return {"format": projection["format"], "projection_sha256": projection["sha256"],
+            "width": projection["width"], "specials": projection["specials"],
+            "base_vocabulary": descriptor["abi"]["base_vocabulary"]} if projection else None
+
+
+def quoted_page(reply, lay):
+    """Opaque return boundary: never replay foreign special IDs into parsers."""
+    if reply["status"] != "ok":
+        return lay.fail(reply.get("error", "internal"))
+    result = reply["ext"][NC.EXT]
+    content = [lay.Q if t == lay.EOT else t for t in lay.content(result.get("data_tokens", result["tokens"]))]
+    page = [lay.ACK, *content]
+    if reply["cut"]:
+        page.append(lay.CUT)
+    return lay.quote(page)
