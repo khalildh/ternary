@@ -24,6 +24,12 @@ gpu kernel add_gradient(dx: buf[int32], extra: buf[int32], n: uint32) group 256 
     if i < n { dx[i] = int32(clamp(int64(dx[i]) + int64(extra[i]), -2147483647, 2147483647)) }
 }
 
+# Existing GPU norm gradients are bounded to int32, stored in int64.
+gpu kernel add_gain_gradient(dx: buf[int64], extra: buf[int64], n: uint32) group 256 {
+    let i = global_id()
+    if i < n { dx[i] = clamp(dx[i] + extra[i], -2147483647, 2147483647) }
+}
+
 # Copies remain device-to-device. last_token is separate from the sampler's
 # proposed-token buffer, so selecting THINK cannot replace committed identity.
 gpu kernel capture(hidden: buf[int32], token: buf[int64], h: buf[int32], last_token: buf[int64],

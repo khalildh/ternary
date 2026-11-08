@@ -138,6 +138,54 @@ Native full-model correctness, actual training benefit, matched K=0 and
 zero-update extra-pass controls, autonomous THINK selection and retained-language
 results are still required. A tiny fitting fixture is not a full-model result.
 
+## Same-position policy training pilot
+
+`latent_policy.tern` accumulates every phase's existing HM matrix/gain gradient
+before a single parameter update; device additions saturate symmetrically to
+the existing int32 gradient range. It refreshes `HM.gsq` from the aggregate and
+uses `HM.update`, then the existing latent trit update. No weight changes during
+the reverse unroll. This initial profile trains the full base/head and requires
+their ordinary master/gradient/momentum storage plus one gradient accumulator;
+it is considerably larger than frozen latent-only training. A full-model run
+still needs a separate resource lease and estimate. LoRA/head-only dispatch is
+not implemented by this module.
+
+The new standalone CLI is:
+
+```text
+latent_policy_train latent-policy BASE_STEP LATENT_STEP DATA OUT STEPS \
+    from_opt=1 lr=... etrit=1
+```
+
+The explicit `latent-policy` first argument avoids the imported existing
+trainer's other command modes. Importing that trainer also sets TERN_DEVICE to
+auto and TERN_GPU_BATCH_MB when absent; set the desired environment explicitly.
+Production forward/backward/update arithmetic remains Tern. The data files are
+`tokens.npy` int64[S,N], `targets.npy` int64[S,K+1,N], `ledger.npy` int32[S,N,D],
+and `initial_z.npy` int32[S,D]. The initial CLI accepts N<=64,K1/2, B1 and cycles
+S examples. Controller source/permission/budget authorization and held-out split
+IDs must accompany real actor data in its independently checked metadata; these
+raw arrays alone do not establish that a successful THINK was authorized.
+
+`from_opt=1` carries existing base optimizer state. Explicit `from_opt=0`
+restarts that optimizer and is recorded as such; it does not erase a loaded
+latent optimizer. Ternary E requires `etrit=1` when its prior U state exists;
+the existing trainer saves/restores that state and its settings. Checkpoints
+contain full base parameters/rules, latent parameters/U state, model cfg,
+tokenizer/feature metadata, original native metadata source reference, phase
+losses and `policy.meta.npy` int64[8]:
+`[1,policy_steps,data_cursor,seed,lr,N,K,latent_step_offset]`.
+The offset supports starting policy training from a separately trained latent
+module; resumed latent_steps must equal policy_steps+offset. The surrounding
+integration must bind source/dataset/component hashes in the final manifest.
+
+Tiny CPU fitting establishes a concrete training path: 20 same-position
+updates changed a D32/L2 fixture's exact grouped choices from its initial
+non-THINK choice to [THINK,THINK,action], with no position advance. These are
+synthetic fixture IDs. Two-update continuation is exact across every saved
+numeric parameter/optimizer array for both SRM E and trit E profiles. This
+does not establish generalization, real actor autonomy or full-model benefit.
+
 ## Checkpoint serializer schema (native version2)
 
 All arrays are ordinary NumPy files with explicit integer dtypes, no pickles.
