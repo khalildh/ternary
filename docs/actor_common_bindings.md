@@ -11,6 +11,12 @@ unchanged. Find and providers remain unavailable. Full-object JSON is the first
 ingress; alternate NAME/ARGS framing remains unsupported. BPE pieces are expanded
 to bytes on the GPU and parsed by the existing compiled strict parser. A host
 does not parse JSON, choose a tool, convert values or schedule an actor.
+Raw ACT_END is still the outer frame terminator. Literal spelling of this marker
+inside a JSON string uses ordinary byte pieces or JSON Unicode escapes; the
+compiled JSON decoder restores the same exact UTF8 bytes. Raw ACT_ARGS is the
+alternate field separator and will stay unavailable in the full-object-only
+sampling profile. The earlier unframed token-ingress component proof did not
+establish raw own-delimiter IDs as data inside an outer actor CALL frame.
 
 `wire/actor_common_dispatch.tern` compiles TOKEN/SPAN/WAIT and consumed-terminal
 arbitration into the existing trit circuit engine. Inputs are 36 int64 cells:
@@ -62,6 +68,20 @@ their bounded code. No transport status is interpreted by this interface.
 Calculator adapter event5 now polls without advancing decimal conversion or
 phase state under the exact live ticket, matching the existing FS adapter.
 This lets forced native result tokens drain while the typed call program waits.
+
+`wire/actor_common_adapter.tern` now combines the FS and calculator typed
+programs in one graph. PREVIEW4 checks operation and semantic bounds before
+logical admission without granting or mutating a native tool. It validates
+FS path1..64 bytes/text0..512 bytes and calculator operand ranges, resolves the
+calculator enum operation, and retains the original actor/epoch/ticket fields.
+The global ledger can then charge exactly one attempt with that resolved op and
+semantic-validity witness, including rejected attempts. Typed TOKEN/SPAN plans,
+decimal conversion, POLL and consumed-result/cancel transitions stay in weights.
+The unselected adapter state freezes; cross-capability/reentrant starts fail.
+Existing standalone FS entry points retain their old bounds/behavior, while
+the new explicit common constructor enables pre-admission preview and512-byte
+payload bounds. Seven focused CPU checks pass, covering all calculator ops,
+exact FS byte spans/empty strings, semantic rejection, ownership and cancellation.
 
 `wire/actor_fs_result.tern` now implements the protected fs64-common-v1 result
 format. Files are actor-private in-memory state with 32 lifetime slots, not
