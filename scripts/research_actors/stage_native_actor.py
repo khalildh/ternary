@@ -22,7 +22,7 @@ from tfs.actor_stage1_fixture import fixture
 from tfs.skill_calls import prepare as prepare_calls
 from tfs.native import file_sha256
 
-p=Path(sys.argv[1]) if len(sys.argv)>1 else BUILD/'stage1/native_actor_v5'
+p=Path(sys.argv[1]) if len(sys.argv)>1 else BUILD/'stage1/native_actor_v6'
 if p.exists() and any(p.iterdir()):raise RuntimeError('fresh native actor proof directory required')
 p.mkdir(parents=True)
 base=BUILD/'stage1/unified/prepared/step_00224'
@@ -82,6 +82,11 @@ manifest=dict(version=1,scope='teacher-supplied control conformance, not learned
     positively_exercised_actors=[0,1],loaded_actor_slots=cfg.actors,common_bound=False,providers_bound=False,
     supplied_action_scope='tape actor IDs only assert compiled selection; positive token IDs supplied, negative IDs actual GPU sampler',
     sampler_scope='trace column14 records effective combined-mask denial; column2 distinguishes native forced continuations')
+manifest['execution_environment']={'TERN_DEVICE':'gpu','TERN_GPU_LOG':'1','TERN_GC_MAX_MB':'256','TERN_GC_GROWTH':'2',
+                                 'TERN_THREADS':'4','VECLIB_MAXIMUM_THREADS':'4','OMP_NUM_THREADS':'4'}
+manifest['private_skill_allocation']='lazy: one root context, then one private context per started live actor'
+manifest['resource_bounds']={'seconds':90,'processgroup_rss_bytes':6*1024**3,'minimum_free_percent':25,
+                             'gpu_pin_override':None}
 manifest['source_commit']=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
 manifest['source_status']=subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True)
 (p/'staging.json').write_text(json.dumps(manifest,indent=2)+'\n')

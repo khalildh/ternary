@@ -12,7 +12,7 @@ from ternary.paths import BUILD
 from tfs.native import file_sha256
 from tfs.session2 import verify_bundle
 
-p=Path(sys.argv[1]) if len(sys.argv)>1 else BUILD/'stage1/native_actor_v5'
+p=Path(sys.argv[1]) if len(sys.argv)>1 else BUILD/'stage1/native_actor_v6'
 m=json.loads((p/'staging.json').read_text())
 for name,digest in m['files'].items():assert file_sha256(p/name)==digest,name
 for name,digest in m['latent_files'].items():assert file_sha256(Path(m['latent'])/name)==digest,name
@@ -29,8 +29,11 @@ def free():
 minimum=free();assert minimum>25
 command=[str(p/'actor_stage1_run'),m['base'],m['latent'],str(p/'actors'),m['session2'],str(p/'calls'),
          str(p/'coordination/prompt.npy'),str(p/'coordination/tape.npy'),str(out)]
-env={**os.environ,'TERN_DEVICE':'gpu','TERN_GPU_LOG':'1','TERN_GC_MAX_MB':'384','TERN_GPU_PIN_MB':'128',
-     'VECLIB_MAXIMUM_THREADS':'4','OMP_NUM_THREADS':'4'}
+environment={'TERN_DEVICE':'gpu','TERN_GPU_LOG':'1','TERN_GC_MAX_MB':'256','TERN_GC_GROWTH':'2',
+             'TERN_THREADS':'4','VECLIB_MAXIMUM_THREADS':'4','OMP_NUM_THREADS':'4'}
+assert m['execution_environment']==environment
+env={**os.environ,**environment}
+env.pop('TERN_GPU_PIN_MB',None)  # Match the measured one-actor package's runtime default.
 start=time.monotonic();peak=0;reason=None
 with (p/'native.log').open('w') as log:
     process=subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT,env=env,start_new_session=True)
@@ -50,7 +53,8 @@ with (p/'native.log').open('w') as log:
         if process.poll() is None:os.killpg(process.pid,signal.SIGKILL);process.wait()
 result=dict(command=command,seconds=time.monotonic()-start,returncode=code,stop_reason=reason,
             min_free_percent=minimum,peak_group_rss_bytes=peak,binary_sha256=file_sha256(p/'actor_stage1_run'),
-            staging_sha256=file_sha256(p/'staging.json'),scope=m['scope'],status='terminal; not yet independently certified')
+            staging_sha256=file_sha256(p/'staging.json'),scope=m['scope'],execution_environment=environment,
+            gpu_pin_override=None,status='terminal; not yet independently certified')
 (p/'execution.json').write_text(json.dumps(result,indent=2)+'\n')
 print(json.dumps(result,indent=2))
 assert code==0 and reason is None

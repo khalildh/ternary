@@ -409,6 +409,11 @@ allocation lower bounds, not a prediction of peak RSS or system memory usage;
 the measured free-memory guard remains authoritative. A new full-model attempt
 requires a fresh staged directory and an exclusive GPU lease.
 
+The v6 harness pins GC_MAX_MB=256, GC_GROWTH=2 and four Tern/BLAS/OpenMP threads,
+matching the measured one-actor package harness; it removes inherited GPU pin
+overrides and uses the runtime default. The 90-second/6-GiB/free-memory bounds
+remain unchanged and are recorded in the staging manifest before launch.
+
 ```sh
 PYTHONPATH=. uv run python scripts/research_actors/preflight_native_actor.py
 ```

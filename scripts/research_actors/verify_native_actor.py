@@ -69,4 +69,4 @@ def verify(directory):
     (p/'verified.json').write_text(json.dumps(result,indent=2)+'\n')
     return result
 
-if __name__=='__main__':print(json.dumps(verify(sys.argv[1] if len(sys.argv)>1 else BUILD/'stage1/native_actor_v5'),indent=2))
+if __name__=='__main__':print(json.dumps(verify(sys.argv[1] if len(sys.argv)>1 else BUILD/'stage1/native_actor_v6'),indent=2))
