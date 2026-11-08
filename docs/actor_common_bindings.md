@@ -152,8 +152,8 @@ The new profile must gate grants/frontends/clocks/eligibility/sampling from
 private retired-cap bits, reset only matching owner/force, keep history for audit,
 and preserve other actors/caps. Supplied retired MODEL openers remain observable
 charged denials; generated openers are masked. Frozen bundles and legacy entry
-semantics stay unchanged. Until zero-retirement equivalence and native adverse
-proofs pass, retirement/recovery is component-only and CALL is unadvertised.
+semantics stay unchanged. The native retirement boundary is proven below;
+common error/recovery dispatch is still unbound and CALL remains unadvertised.
 
 The first profile4 routing/binding graphs are implemented. New explicit router
 inputs append per-context retired-cap bits; outputs preserve the request/op_hint
@@ -166,8 +166,8 @@ and the opt-in checked ledger charges a native eligibility denial once and close
 it in ERROR. Legacy constructors keep their original native-schema semantics.
 Four small CPU checks cover500 zero-retirement comparisons, source/BOS/observer
 gating, owner reset and real-ledger charged denial; four existing ledger checks
-also pass. Shared Q/frontend/codec/sampler integration is still pending, so these
-graphs alone do not constitute a working retirement profile.
+also pass. These graph checks are supplemented by the actual shared-Q native
+frontend/codec/sampler proof below.
 
 The retirement composition wrapper is also compiled in Tern. An offline generic
 importer reads only feed-forward native control graphs (attention/features/
@@ -177,16 +177,17 @@ retired-cap inputs, denies their native opener IDs, removes their source routes
 and suppresses a retired winner while preserving unrelated readout. Two CPU
 checks verify importer input-order/zero-wire behavior and sampler/route gating,
 including exact zero-retirement outputs. No model or GPU is loaded by these
-checks; shared-Q integration and real-profile equivalence are still pending.
+checks; the separately recorded native run establishes shared-Q integration
+and real-profile zero-retirement equivalence.
 
 The matching reset graph now computes monotonic retired bits, owner/force reset,
 event clearing, source routes, frontend enable values and opener denials. It
 preserves an unrelated current owner/event/frontend and never takes a tool cache
 or codec history as a writable input. A non-bit request yields no valid apply
-witness; the forthcoming runtime hook must reject that witness before copying.
+witness; the runtime hook rejects that witness before copying.
 Four CPU checks cover matching/unrelated ownership, zero-change identity,
-monotonicity and invalid requests. This is still a control-graph proof, not
-evidence that a retired Q filesystem stays frozen across subsequent native steps.
+monotonicity and invalid requests. The native freeze proof additionally exercises
+the real FS64 graph, logical clocks and persistent codec/frontend state.
 
 An explicit runtime attachment is now implemented: `Q.with_retirement` returns
 a new Session record with augmented routing/composition engines and private
@@ -207,9 +208,9 @@ capability available again. A small CPU runtime fixture compares every packed
 reset input/output and applied tensor against independent graph evaluation,
 including unaffected sampler entries and fresh private-child flags. Together
 with reset/ticket cases,21 checks pass. The existing default Session2 CPU
-assembly also passes unchanged. No native profile was compiled or GPU run for
-this attachment yet; persistent FS/codec/history freeze and real-vocabulary
-zero-retirement equivalence remain required before binding CALL publicly.
+assembly also passes unchanged. Persistent FS/codec/history freeze and
+real-vocabulary zero-retirement equivalence now pass the native component
+run below; common publication/actor wake still needs its full executor proof.
 
 The additional small Session2 CPU integration uses a labelled FS plumbing sink
 and real calculator. Old/new zero-retirement controls, ledger and FS cache match;
@@ -240,16 +241,31 @@ kernel check confirms later subject/controller rebinding leaves the captured
 actor/epoch/span unchanged. This is an ingress seam only: common_bound remains0
 in the original constructor, and no common job or result is dispatched yet.
 
-The real retirement probe and staging/guard/verifier scripts are source-ready.
-Staging performs full immutable dependency verification, builds new control
-artifacts and compiles the component-only Tern entry. It must run under the
-owned90s/3GiB/strict25%free process-tree staging supervisor. The subsequent
-native lease runs93-row old/new zero-retirement conformance and a fresh actual
-FS64 partial-field cancellation/retirement case, saving route/binder/ledger
-inputs and every output wire before feedback for independent replay. These
-commands have not run yet; source readiness and typechecking are not a native
-pass. Frozen local-native availability, provider masks and public CALL closure
-remain unchanged.
+The real retirement proof passed on native Metal at V179334 with all23 existing
+components loaded. Staging took14.518s, peak182,026,240B RSS and minimum62% free,
+with no leftover processes. The two sequential native processes completed in
+24.647s (baseline19.276s, adverse4.267s), peak1,985,019,904B RSS and minimum42%
+free, within the90s/6GiB/strict25%free bound. No transformer model was loaded.
+
+The93-row zero-retirement tape preserves old/new control, ledger and417 private
+tool/frontend/codec buffers containing37,661,381 cells per row. The independent
+verifier matches2,655 pinned legacy expectation cells and1,874 saved routing,
+binding, ledger, reset and cancellation transitions (114,000 output cells).
+The adverse case commits `seed`→`persist`, then cancels a second write with an
+incomplete UTF8 path before retiring FS. The actual FS cache, clock18, parser,
+UTF8/field state and stable output stay unchanged while calculator12+34 returns
+4,6,DONE. A later FS opener is charged exactly once and closed in ERROR; its
+sampler entry stays denied, stale common-span replay stays silent and the complete
+OTHER context stays unchanged. Only FS64 and calculator are positively exercised.
+Find/providers and all original actor/common namespaces remain denied.
+
+The committed [receipt](verification/common_retirement_v1.json) pins the binary,
+extension, source inventory and full saved proof inventory. Reproduction requires
+an exclusive heavy lease and a fresh output directory: run
+`scripts/research_actors/run_common_retirement_stage.py`, then
+`run_common_retirement.py`, then `verify_common_retirement.py` with that same
+directory. The old certified directory is never overwritten. This validates the
+retirement boundary, not common JSON execution, a model policy or a speed benefit.
 
 Remaining work includes shared-Session2 common ingress/ledger wiring, protected
 result bank publication, TOOLWAIT wake on the original actor, advertisement
