@@ -167,7 +167,7 @@ whole process, minimum 61% free memory, sampled process-group peak 958,320 KiB
 (below 1 GiB), no stop/cap. All 103 numeric arrays matched original-location GPU,
 relocated CPU, sparse/dense save and relocated split-process resume comparisons.
 Optimizer settings/latent descriptions and preserved lineage also match. E SRM
-counter stayed `[0,0]` while E-U and latent U advanced from3 to6 in the compared
+counter stayed `[0,0]` while E-U and latent U advanced from 3 to 6 in the compared
 three-update continuation. The original source inventory remained unchanged.
 
 Telemetry/log and complete source/candidate inventories are retained under this
