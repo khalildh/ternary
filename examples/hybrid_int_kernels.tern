@@ -1222,11 +1222,12 @@ gpu kernel attn_s(X: buf[int32], KN: buf[int8], SKV: buf[int64], S: buf[int64], 
 gpu kernel attn_v(P: buf[uint16], KN: buf[int8], SKV: buf[int64], O: buf[int32], SAT: buf[atomic_uint32], T: uint32,
                   H: uint32, DH: uint32, cw: uint32, r0: uint32, TC: uint32, mk: uint32, blk: uint32,
                   L: uint32, WB: buf[int64], wo: uint32) group 128 {
-    let Ap = shared("float16", 1280)                   # per simdgroup: 8 (i) x 40 (j)
+    let Ap = shared("float16", 2560)                   # per simdgroup: 2 pieces x 8 (i) x 40 (j)
     let Bt = shared("float16", 2304)                   # 32 (j) x 72 (d)
     let NPm = shared("uint32", 4)                      # the simdgroups' bit lengths (np)
     let cs = mats("float32", 8)
-    let am = mats("float16", 1)
+    let cs1 = mats("float32", 8)                       # the second piece's slice sums
+    let am = mats("float16", 2)
     let bm = mats("float16", 8)
     let acc = local("int64", 16)
     let av = local("int64", 8)
@@ -1245,7 +1246,7 @@ gpu kernel attn_v(P: buf[uint16], KN: buf[int8], SKV: buf[int64], O: buf[int32],
     let bb = rowb * 2 * D + D + h * DH + d0
     let sko = 2 * h + 1
     let rs = i0 + 8 * sg                               # this simdgroup's first row
-    let pb = sg * 320
+    let pb = sg * 640
     let khi = kend(min(i0 + 31, T - 1), T, mk, blk, L)
     if i0 >= T { khi = 0 }
     let w = uint32(WB[wo + h])
@@ -1290,26 +1291,62 @@ gpu kernel attn_v(P: buf[uint16], KN: buf[int8], SKV: buf[int64], O: buf[int32],
         m = max(max(NPm[0], NPm[1]), max(NPm[2], NPm[3]))
         let np = floordiv(m + 10, 11)
         barrier()
-        for p in uint32(0)..np {
-            for q in uint32(0)..8 { Ap[pb + q * 40 + lane] = float16(int32(apiece(av[q], p, np, 11))) }
+        if np < 3 {                                    # (measured at d768: 1.98 pieces on average)
+            # B (v^'s signs) does not depend on the piece, but the general loop below reloads all of
+            # it every pass. Stage both pieces of A, then load each B matrix once and feed it to both.
+            # Exact: each piece's slice sums go into the int64 acc with its own 11 p shift, and the
+            # drain is still once per 32-key slice (|slice sum| <= 2^16), as in the general loop.
+            for q in uint32(0)..8 {
+                Ap[pb + q * 40 + lane] = float16(int32(apiece(av[q], 0, np, 11)))
+                if np == 2 { Ap[pb + 320 + q * 40 + lane] = float16(int32(apiece(av[q], 1, np, 11))) }
+            }
             simdgroup_barrier()
             for k8 in uint32(0)..4 {
                 am[0] = mat_load(Ap, pb + 8 * k8, 40)
+                if np == 2 { am[1] = mat_load(Ap, pb + 320 + 8 * k8, 40) }
                 for jb in uint32(0)..8 {
                     if jb < nb {
                         bm[jb] = mat_load(Bt, 8 * k8 * 72 + 8 * jb, 72)
                         cs[jb] = mat_mma(am[0], bm[jb], cs[jb])
+                        if np == 2 { cs1[jb] = mat_mma(am[1], bm[jb], cs1[jb]) }
                     }
                 }
             }
             for jb in uint32(0)..8 {
                 if jb < nb {
-                    acc[2 * jb] = acc[2 * jb] + bit_shl(int64(int32(mat_elem(cs[jb], 0))), int64(11 * p))
-                    acc[2 * jb + 1] = acc[2 * jb + 1] + bit_shl(int64(int32(mat_elem(cs[jb], 1))), int64(11 * p))
+                    acc[2 * jb] = acc[2 * jb] + int64(int32(mat_elem(cs[jb], 0)))
+                    acc[2 * jb + 1] = acc[2 * jb + 1] + int64(int32(mat_elem(cs[jb], 1)))
                     cs[jb] = mat_zeros()
+                    if np == 2 {
+                        acc[2 * jb] = acc[2 * jb] + bit_shl(int64(int32(mat_elem(cs1[jb], 0))), int64(11))
+                        acc[2 * jb + 1] = acc[2 * jb + 1] + bit_shl(int64(int32(mat_elem(cs1[jb], 1))), int64(11))
+                        cs1[jb] = mat_zeros()
+                    }
                 }
             }
             simdgroup_barrier()
+        } else {
+            for p in uint32(0)..np {
+                for q in uint32(0)..8 { Ap[pb + q * 40 + lane] = float16(int32(apiece(av[q], p, np, 11))) }
+                simdgroup_barrier()
+                for k8 in uint32(0)..4 {
+                    am[0] = mat_load(Ap, pb + 8 * k8, 40)
+                    for jb in uint32(0)..8 {
+                        if jb < nb {
+                            bm[jb] = mat_load(Bt, 8 * k8 * 72 + 8 * jb, 72)
+                            cs[jb] = mat_mma(am[0], bm[jb], cs[jb])
+                        }
+                    }
+                }
+                for jb in uint32(0)..8 {
+                    if jb < nb {
+                        acc[2 * jb] = acc[2 * jb] + bit_shl(int64(int32(mat_elem(cs[jb], 0))), int64(11 * p))
+                        acc[2 * jb + 1] = acc[2 * jb + 1] + bit_shl(int64(int32(mat_elem(cs[jb], 1))), int64(11 * p))
+                        cs[jb] = mat_zeros()
+                    }
+                }
+                simdgroup_barrier()
+            }
         }
         barrier()
         k0 = knext2(k0, l1, h1, l2, h2)
