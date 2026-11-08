@@ -232,6 +232,25 @@ fresh Q preview before every subsequent admission; router outputs are snapshots,
 not reusable permissions. The actual device witness must come from the validated
 original capability in the same private Q context.
 
+The base actor executor now captures `SUBJECT9 + ABI3 action suffix10` immediately
+after the token-control graph and before cache acknowledgements can overwrite
+that suffix. The19-cell descriptor is cleared at every proposal, including a
+successful precommit THINK, so an old completed CALL cannot be reused. A CPU
+kernel check confirms later subject/controller rebinding leaves the captured
+actor/epoch/span unchanged. This is an ingress seam only: common_bound remains0
+in the original constructor, and no common job or result is dispatched yet.
+
+The real retirement probe and staging/guard/verifier scripts are source-ready.
+Staging performs full immutable dependency verification, builds new control
+artifacts and compiles the component-only Tern entry. It must run under the
+owned90s/3GiB/strict25%free process-tree staging supervisor. The subsequent
+native lease runs93-row old/new zero-retirement conformance and a fresh actual
+FS64 partial-field cancellation/retirement case, saving route/binder/ledger
+inputs and every output wire before feedback for independent replay. These
+commands have not run yet; source readiness and typechecking are not a native
+pass. Frozen local-native availability, provider masks and public CALL closure
+remain unchanged.
+
 Remaining work includes shared-Session2 common ingress/ledger wiring, protected
 result bank publication, TOOLWAIT wake on the original actor, advertisement
 and sampling-profile pins, combined adverse execution cases and actual full-model
