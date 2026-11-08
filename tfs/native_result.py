@@ -48,7 +48,7 @@ def export(step, artifacts, *, skills=("calc", "sort")):
         filename = name + "_result.npy"
         meta = write_artifact(artifacts / filename, wires=3 + width, inputs=[0],
                               feature_wires=list(range(1, 3 + width)), features=features,
-                              outputs=list(range(1, 3 + width)), token_input=0, capacity=1,
+                              outputs=list(range(1, 3 + width)), token_input=0, capacity=1024,
                               kind="safe-base-result-v1")
         projections[name] = {"file": filename, "sha256": meta["sha256"], "width": width,
                              "format": "safe-base-result-v1", "specials": sorted(specials)}
