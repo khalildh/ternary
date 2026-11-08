@@ -14,15 +14,19 @@ the selected state. Trainer bytes are verified against the supplied raw pin.
 Dataset identities come from those pinned execution receipts; this operation
 does not rehash the training corpora or independently repeat numerical training.
 
-The unused earlier preflight grant was revoked before it started. **Neither
-command below has run.** Each invocation needs a fresh explicit lease from the
+The unused earlier preflight grant was revoked before it started. A fresh grant
+then authorized one actual preflight: it passed in 3.863 seconds, peak group RSS
+392704 KiB and minimum free memory 61%, with no stop or owned leftovers. Its
+readiness raw SHA is `72e2e7df11e451f8624547b8f33dc89e333d1d5fdfc6a3b386bc9a0410f93b38`.
+Exact small evidence is in `verification/native_step32_preflight_20261108/`.
+**Materialization has not run.** Each invocation needs a fresh explicit lease from the
 main resource owner; `--lease` records that authorization and cannot obtain it.
 The guard enforces CPU-only execution, group RSS at most 512 MiB and at least 25%
 free memory. It caps preflight at 45 seconds and materialization at 90 seconds,
 records terminal state and cleans only its owned session. A stop does not
 authorize a retry. Preserve the incomplete output and request a new window.
 
-From the adapter worktree, the exact proposed preflight command is:
+From the adapter worktree, the completed preflight command was:
 
 ```sh
 /Volumes/PRO-G40/Code/ternary/.venv/bin/python scripts/local_native_archive_guard.py preflight docs/verification/native_local_archive_request_20261108.json be47e900f47f97a31d5c349995da459e5fb4c456a862ecf655f4e0f4ce30053a build/native_training_archive/step32_preflight_v1 build/native_training_archive/step32_preflight_guard_v1 --lease MAIN_GRANTED_PREFLIGHT_WINDOW
@@ -54,5 +58,6 @@ covering selected/full-run counts, receipt and trainer tampering, source/clock
 linkage, and simulated time/RSS/free-memory/observation failure termination.
 These tests use a fake process and injected receipts; they do not claim actual
 guarded model processing. The archive/launcher has its separate 49-case CPU
-fixture result. Actual source processing, native compilation and GPU evaluation
-remain pending their own evidence and scheduling.
+fixture result. Actual source processing now has the separately preserved
+read-only preflight receipt. Archive materialization, native compilation and GPU
+evaluation remain pending their own evidence and scheduling.

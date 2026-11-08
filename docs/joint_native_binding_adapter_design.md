@@ -281,8 +281,12 @@ The pure Tern marker was interpreted by those cases; its compiler parser/checker
 also passed. No native binary or full-model artifact was produced by these checks.
 Reproduce with `TERN_NO_GPU=1 TERN_DEVICE=cpu TERN_THREADS=1` and the repository
 Python environment running `pytest -q -n0 tests/test_native_training_archive.py
-tests/test_native_training_launcher.py`. The unused actual-model read-only
-preflight lease was revoked; it has not run, and no current archive was copied.
+tests/test_native_training_launcher.py`. The unused first actual-model read-only
+preflight lease was revoked. A separately granted one-shot preflight subsequently
+passed against the actual checkpoint in 3.863 seconds (392704 KiB peak group RSS,
+61% minimum free memory, no leftovers). Its source/candidate inventories and
+typed-array/RUN checks are preserved under
+`verification/native_step32_preflight_20261108/`. No current archive was copied.
 Main's trusted local raw-checkpoint skill evaluation proceeds independently of
 this portable archive work.
 
