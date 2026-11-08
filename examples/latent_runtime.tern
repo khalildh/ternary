@@ -47,6 +47,7 @@ fn load_mode(step: str, c: HM.Cfg, training: logic) -> Params {
     assert(shape(master)[0] == c.D & shape(master)[1] == c.D & len(e) == c.D & len(gain) == c.D, "latent: shape")
     let w = cast(rshr(cast(master, "int64"), 8), "int8")
     if kind == 1 {
+        assert(tmin(e) > 0 & tmax(e) < 536870912 & tmax(abs(gain)) <= HM.HI32, "latent version2: scale/gain range")
         assert(tmax(tmax(abs(cast(w, "int64")))) <= 1 && cast(master, "int64") == shl(cast(w, "int64"), 8), "latent version2: master must equal trit<<8")
         if meta[3] != 0 { assert(meta[6] > 0 & meta[7] > 0 & tmax(tmax(abs(cast(w, "int64")))) > 0, "latent: trained claim without effective updates") }
     }

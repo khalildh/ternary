@@ -131,3 +131,48 @@ for this same-position phase loss.
 Native full-model correctness, actual training benefit, matched K=0 and
 zero-update extra-pass controls, autonomous THINK selection and retained-language
 results are still required. A tiny fitting fixture is not a full-model result.
+
+## Checkpoint serializer schema (native version2)
+
+All arrays are ordinary NumPy files with explicit integer dtypes, no pickles.
+The trained native serializer `LT.save` writes the following under STEP/latent/:
+
+| File | dtype / shape | Meaning |
+|---|---|---|
+| meta.npy | int64[10] | version2, layer, kmax, trained0/1, D, weight_kind1=trit, optimizer_steps, cumulative_effective_flips, gains_frozen1, scales_frozen1 |
+| lat.npy | int16[D,D] | exact master W<<8; every entry -256/0/+256 |
+| lat.e.npy | int64[D] | row scales Q32; 0<e<2^29, frozen in this profile |
+| lat.g.npy | int64[D] | norm gains Q16; absolute value<=2^31-1, frozen in this profile |
+| trit.acc.npy | int8[D,D] | existing U accumulators; frac5 in this profile, bounds -128..127 |
+| trit.meta.npy | int64[10] | t, cumulative_flips, rms_q, K, S, c, frac, seed, r2_hi, r2_lo |
+| train.meta.npy | int64[8] | serializer2, optimizer_steps, seed, last_eta, last_gamma, gain_lr0, gains_frozen1, scales_frozen1 |
+| latent.json | UTF-8 JSON | kind=latent, version2, layer/kmax/D/trained, quantization=trit, training_steps/effective_updates, gains_frozen/scales_frozen=true, backward=unrolled_ste_reencode, truncation=prior_commits, benefit=unestablished |
+
+The U running mean square is exactly `r2_hi * 2^62 + r2_lo`, with
+0<=r2_lo<2^62. The bias-correction c, normalizer K/S/rms_q, fractional
+accumulators, seed and step t are all required for exact resumed updates.
+`optimizer_steps` must equal trit.meta.t; cumulative flips must agree in both
+metadata arrays. Native restore checks version, seed, freeze flags and those
+counts before accepting rule state. Gains/scales have no active optimizer state
+in this frozen profile; there is no omitted gain momentum.
+
+Development initialization/weights-only export may have an eight-entry meta.npy
+(the first eight fields); the runtime extends it with frozen flags in memory.
+A trained distributable native checkpoint should use the full ten-field schema
+and include the rule files above. Legacy version1 is distinct: five-field
+meta.npy and dense int16 masters with int8 W8, not trit-native.
+
+A package must verify layer within model NL, D matches model D, kmax1..64,
+metadata agreement, master trit values, scale/gain ranges and all array shapes.
+trained=true additionally requires positive steps/flips and nonzero effective
+weights. It is an optimization-history statement, not a quality certificate.
+The outer combined-checkpoint manifest must bind these files to the matching
+base model/token-map/component hashes; shape compatibility alone does not
+establish that a latent module was trained for a different same-width model.
+
+Actor state snapshots are separately cache-bound: `.latent_meta.npy` int64[3]
+contains state_version2, committed_position and caller-supplied cache identity;
+`.latent_z.npy` and `.latent_h.npy` are int32[1,D], `.latent_token.npy` int64[1],
+`.latent_valid.npy` int64[1], `.latent_control.npy` int64[8], and
+`.latent_ledger.npy` int32[position,D]. Actor controller budgets remain the
+controller's authoritative state and must be saved with the actor/cache bundle.

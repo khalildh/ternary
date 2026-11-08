@@ -239,6 +239,7 @@ fn update(t: Train, eta, gamma) -> int {
     t.counters[4] = gamma
     t.lp.meta[6] = t.counters[0]
     t.lp.meta[7] = st.s[U.S_FLIPS]
+    t.lp.meta[3] = 0
     if st.s[U.S_FLIPS] > 0 & tmax(tmax(abs(cast(t.lp.matrix.W, "int64")))) > 0 { t.lp.meta[3] = 1 }
     return flips
 }
