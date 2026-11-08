@@ -1,0 +1,270 @@
+{
+ "rule": "PILOT (box): seeds 900, 901 ONLY. Pre-stated grid and rule (before any evaluation-seed run):\nlearned rule (H=8): lr in {3e-3, 1e-2} x dmax in {0.002, 0.005}; hand rule (outer-trained beta): same lr x dmax grid;\nfixed-P control: lr in {3e-3, 1e-2}. Score = mean over checkpoints {25,50,100} of log10 test MSE on 20 matched tasks per\npilot seed (NumPy reference forward, B0=0.2I, w0=0). Selection: lowest score with no non-finite value; ties -> first.",
+ "grid": [
+  {
+   "kind": "learned",
+   "lr": 0.003,
+   "dmax": 0.002,
+   "score": -0.8410342092740242,
+   "per_seed": [
+    -0.8863190731967959,
+    -0.7957493453512524
+   ],
+   "info": [
+    {
+     "seed": 900,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -0.9900606771732612,
+     "train_wall_s": 19.99776530700001
+    },
+    {
+     "seed": 901,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -0.5494118847281222,
+     "train_wall_s": 19.729384313000082
+    }
+   ]
+  },
+  {
+   "kind": "learned",
+   "lr": 0.003,
+   "dmax": 0.005,
+   "score": -1.0040157196616224,
+   "per_seed": [
+    -0.9909154089299914,
+    -1.0171160303932534
+   ],
+   "info": [
+    {
+     "seed": 900,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -1.0845092309499043,
+     "train_wall_s": 19.70296289700036
+    },
+    {
+     "seed": 901,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -0.891898301289661,
+     "train_wall_s": 19.553364626000075
+    }
+   ]
+  },
+  {
+   "kind": "learned",
+   "lr": 0.01,
+   "dmax": 0.002,
+   "score": -0.7929295556206019,
+   "per_seed": [
+    -0.6570431862815285,
+    -0.9288159249596752
+   ],
+   "info": [
+    {
+     "seed": 900,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -0.8501019584250235,
+     "train_wall_s": 19.89921323099952
+    },
+    {
+     "seed": 901,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -0.6812356584654192,
+     "train_wall_s": 19.280180428000676
+    }
+   ]
+  },
+  {
+   "kind": "learned",
+   "lr": 0.01,
+   "dmax": 0.005,
+   "score": -0.9236631157160975,
+   "per_seed": [
+    -0.7783018233751161,
+    -1.0690244080570788
+   ],
+   "info": [
+    {
+     "seed": 900,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -1.074200404414395,
+     "train_wall_s": 18.978797129000668
+    },
+    {
+     "seed": 901,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -0.9015937692196837,
+     "train_wall_s": 19.30525116700028
+    }
+   ]
+  },
+  {
+   "kind": "hand",
+   "lr": 0.003,
+   "dmax": 0.002,
+   "score": -0.792758816478998,
+   "per_seed": [
+    -0.7535698282974045,
+    -0.8319478046605916
+   ],
+   "info": [
+    {
+     "seed": 900,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -0.8921566950036092,
+     "train_wall_s": 13.462832187999993
+    },
+    {
+     "seed": 901,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -0.6215119643596815,
+     "train_wall_s": 13.39791242299998
+    }
+   ]
+  },
+  {
+   "kind": "hand",
+   "lr": 0.003,
+   "dmax": 0.005,
+   "score": -0.8597912706104769,
+   "per_seed": [
+    -0.8095901271919601,
+    -0.9099924140289938
+   ],
+   "info": [
+    {
+     "seed": 900,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -0.9598486851261621,
+     "train_wall_s": 13.429295693000313
+    },
+    {
+     "seed": 901,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -0.7198496790560234,
+     "train_wall_s": 13.505951985999673
+    }
+   ]
+  },
+  {
+   "kind": "hand",
+   "lr": 0.01,
+   "dmax": 0.002,
+   "score": -0.7935915646056662,
+   "per_seed": [
+    -0.752497237050737,
+    -0.8346858921605952
+   ],
+   "info": [
+    {
+     "seed": 900,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -0.8933053753490938,
+     "train_wall_s": 13.726336744999571
+    },
+    {
+     "seed": 901,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -0.6237053979255787,
+     "train_wall_s": 13.568559275000553
+    }
+   ]
+  },
+  {
+   "kind": "hand",
+   "lr": 0.01,
+   "dmax": 0.005,
+   "score": -0.864133861251327,
+   "per_seed": [
+    -0.8121627259639826,
+    -0.9161049965386713
+   ],
+   "info": [
+    {
+     "seed": 900,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -0.9669499896656392,
+     "train_wall_s": 13.785852567999427
+    },
+    {
+     "seed": 901,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -0.7216766766691901,
+     "train_wall_s": 13.699390152999513
+    }
+   ]
+  },
+  {
+   "kind": "fixedP",
+   "lr": 0.003,
+   "dmax": 0.0,
+   "score": -1.171037409723682,
+   "per_seed": [
+    -1.1793147515751023,
+    -1.1627600678722616
+   ],
+   "info": [
+    {
+     "seed": 900,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -1.2200232368701294,
+     "train_wall_s": 7.711734122000053
+    },
+    {
+     "seed": 901,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -1.1314366498295618,
+     "train_wall_s": 7.749816730999555
+    }
+   ]
+  },
+  {
+   "kind": "fixedP",
+   "lr": 0.01,
+   "dmax": 0.0,
+   "score": -1.146087196318795,
+   "per_seed": [
+    -1.1485811118063416,
+    -1.1435932808312486
+   ],
+   "info": [
+    {
+     "seed": 900,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -1.2124979128658702,
+     "train_wall_s": 7.782774839999547
+    },
+    {
+     "seed": 901,
+     "skipped_nonfinite": 0,
+     "final_train_loss": -1.116555355849064,
+     "train_wall_s": 7.907591358999525
+    }
+   ]
+  }
+ ],
+ "selected": {
+  "learned": {
+   "lr": 0.003,
+   "dmax": 0.005
+  },
+  "hand": {
+   "lr": 0.01,
+   "dmax": 0.005
+  },
+  "fixedP": {
+   "lr": 0.003,
+   "dmax": 0.0
+  }
+ },
+ "cfg": {
+  "eps": 0.01,
+  "bmax": 1.0,
+  "b0": 0.2,
+  "outer_iters": 300,
+  "batch": 16,
+  "lr": 0.003,
+  "grad_clip": 1.0,
+  "init_scale": 0.1,
+  "beta_init": 0.3
+ }
+}
