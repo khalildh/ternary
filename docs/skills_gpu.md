@@ -3,6 +3,12 @@
 Status: the generic graph engine runs on Metal. Full merged-model/actor integration,
 virtual paging, eviction and composed masking are still being implemented.
 
+Grouped-head/trit-embedding vocabulary preparation now supports the real checkpoint
+shape. New groups keep the old member count, old E/group rows stay exact, and unused
+tail IDs are explicit padding. This prepares training/export artifacts; the current
+reference merged decoder refuses grouped heads until group-aware composition exists.
+Applying a flat E-logit bump to the hierarchical sampler would be incorrect.
+
 `tfs/native.py` serializes existing exported skill graphs into one versioned int64
 tensor. Python is offline export glue: it materializes the existing feature callbacks
 into tables. `examples/skill_runtime.tern` executes the resulting artifact using Tern
@@ -29,6 +35,7 @@ they do not establish a trained policy or full-checkpoint integration.
 
 ```sh
 uv run pytest -q -n0 tests/test_tfs_native.py
+uv run python -m tfs.native RUN/step_N build/native_skills --capacity 1024
 uv run python -m tern.compiler examples/skill_run.tern -o build/skill_run
 TERN_DEVICE=gpu TERN_GPU_LOG=1 build/skill_run graph.npy tokens.npy output.npy
 ```

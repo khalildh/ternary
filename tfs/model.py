@@ -30,6 +30,9 @@ class ToolModel:
     def __init__(self, step, net=None):
         self.step_dir = str(step)
         self.cfg, self.par = HD.load_params(self.step_dir)
+        if self.cfg.NG:
+            raise NotImplementedError("grouped skill checkpoint is prepared for training/export, but merged decoding "
+                                      "needs group-aware forcing and masking; flat-logit composition is invalid")
         self.tools = TL.Toolset.load(step)
         fs = self.tools.get("fs")
         if net is not None:

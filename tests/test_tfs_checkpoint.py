@@ -83,6 +83,9 @@ def test_grouped_merge_keeps_padding_reserved_and_loadable(source, tmp_path):
     np.testing.assert_array_equal(ts.padding, [31])
     assert ts.M[31] == -1
     assert merge.check(source, out, k=1, T=4) >= 0
+    from tfs.model import ToolModel
+    with pytest.raises(NotImplementedError, match="group-aware"):
+        ToolModel(out)
 
 
 def test_native_actor_decoder_clone(source, tmp_path):
