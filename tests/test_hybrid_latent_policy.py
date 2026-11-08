@@ -131,10 +131,12 @@ def test_capture_witness_checked_before_any_update(policy_binary,tmp_path):
                               cwd=ROOT,env={**os.environ,'TERN_DEVICE':'cpu'},text=True,capture_output=True,timeout=10)
     out=tmp_path/'accepted';r=invoke(out);assert r.returncode==0,r.stdout+r.stderr
     assert (out/'capture_match.txt').read_text().strip()==hashlib.sha256(witness.read_bytes()).hexdigest()
+    np.testing.assert_array_equal(np.load(out/'capture_actual.h.npy'),expected)
     expected[0,0]+=1;np.save(witness,expected)
     out=tmp_path/'rejected';r=invoke(out)
     assert r.returncode!=0 and 'hidden mismatch before update' in r.stderr
     assert not list(out.glob('step_*')) and not (out/'metrics.jsonl').exists()
+    assert (out/'capture_actual.h.npy').exists() and (out/'capture_actual.z.npy').exists()
 
 @pytest.mark.parametrize('etrit',[False,True])
 def test_joint_updates_and_exact_resume(policy_binary,tmp_path,etrit):

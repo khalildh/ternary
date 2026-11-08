@@ -262,6 +262,13 @@ tape against a certified decoder capture before any backward/update. A mismatch
 stops with evidence; a match writes its SHA256 to run-level capture_match.txt.
 The CPU reference match/tamper rejection test passes. This permits a full-model
 smoke to verify the exact actor context instead of padding or changing data.
+Actual phase hidden/z tapes are saved outside checkpoint inventory even on
+mismatch. The first genuine N21/K1 full joint smoke stopped at this assertion
+before any update: the capture driver had called Dec.new after setting HM
+globals, which left its explicit decoder options at plain RoPE/querylevels0,
+while the checkpoint requires YaRN[1024,8192]/querylevels4. Inputs and failed
+evidence were preserved for corrected decoder capture. No trained checkpoint
+was produced by that attempt (8.25s, minimum free44%, peak RSS about2.57GiB).
 
 The next variable-bucket dispatcher will preserve exact N/K, use an immutable
 ordered schedule plus a pin per bucket, and checkpoint global schedule position
