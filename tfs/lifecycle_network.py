@@ -27,6 +27,11 @@ REQUIRED_METRICS = ("exact_success", "calls", "model_tokens", "model_compute", "
                     "donation_seconds")
 
 
+def require_cpu_fixture():
+    if os.environ.get("TERN_NO_GPU") != "1":
+        raise RuntimeError("CPU lifecycle fixtures require TERN_NO_GPU=1")
+
+
 def digest(value):
     return hashlib.sha256(MR.canon(value)).hexdigest()
 
@@ -179,10 +184,11 @@ class _FaultTransport:
         self.transport.send(envelope)
 
 
-def _peer_worker(connection, root, me, key_data, descriptor):
+def _peer_worker(connection, root, me, key_data, descriptor, package_id=None):
     """Operator-controlled fixture process; native model loading is not permitted here."""
     tr = None
     try:
+        require_cpu_fixture()
         from . import native_ttl as NT
         from . import ttl_net as TN
         root = Path(root)
@@ -199,7 +205,7 @@ def _peer_worker(connection, root, me, key_data, descriptor):
             return fixture_runner(tokens, max_output)
 
         service = NT.NativeService(keys, me, [i for i in keys.ids() if i != me], tr, descriptor, runner,
-                                   seen=MR.SeenSet(root / "seen.jsonl"))
+                                   seen=MR.SeenSet(root / "seen.jsonl"), package_id=package_id)
         connection.send({"pid": os.getpid(), "card_body": service.card_body(),
                          "private_signing_indices": [j for j, k in keys.ssk.items() if k],
                          "private_identity_indices": list(keys.sk)})
@@ -276,7 +282,8 @@ def _local_fixture(service, tokens):
             not tokens or tokens[0] not in (1, 2)):
         raise ValueError("local fixture requires advertised calc")
     ext = {"version": 1, "capability_id": service.descriptor["descriptor_id"],
-           "skill": "calc", "tokens": tokens, "max_output": 1}
+           "skill": "calc", "tokens": tokens, "max_output": 1,
+           "source_package_id": service.package_id, "target_package_id": service.package_id}
     request = service.keys.sign(MR.envelope(service.id, service.id, "ask", [], 1,
                                {"calls": 0, "tokens": 1}, vocab=service.descriptor["tokenizer_sha256"],
                                ext={NC.EXT: ext, SCHEMA: {"fixture_local": True, "question_sha256": digest(QUESTION)}}))
@@ -286,6 +293,7 @@ def _local_fixture(service, tokens):
                              status="ok", cut=output["cut"], used={"calls": 0, "tokens": 0},
                              ext={NC.EXT: {**ext, "tokens": output["tokens"], "backend": "fixture-cpu",
                                           "request_sha256": MR.env_hash(request),
+                                          "package_id": service.package_id,
                                           "learned_delegation": False}}))
     service.records.extend([{"event": "local-fixture-request", "env": request},
                             {"event": "local-fixture-reply", "env": reply}])
@@ -299,13 +307,13 @@ class PeerProcess:
     The worker is a top-level function for spawn: no inherited sockets or model state.
     """
 
-    def __init__(self, root, me, key_data, descriptor, worker):
+    def __init__(self, root, me, key_data, descriptor, worker, *, package_id=None):
         self.root, self.me = Path(root), me
         self.root.mkdir(mode=0o700, parents=True, exist_ok=False)
         os.chmod(self.root, 0o700)
         context = mp.get_context("spawn")
         self.connection, child = context.Pipe()
-        self.process = context.Process(target=worker, args=(child, str(self.root), me, key_data, descriptor),
+        self.process = context.Process(target=worker, args=(child, str(self.root), me, key_data, descriptor, package_id),
                                        name=f"ttl-peer-{me}", daemon=True)
         self.process.start()
         child.close()
@@ -344,11 +352,15 @@ class PeerProcess:
 class FixtureNetwork:
     """Two independent fixture peers; the operator owns identity keys off-peer."""
 
-    def __init__(self, root):
+    def __init__(self, root, *, descriptors=None, package_id=None):
+        require_cpu_fixture()
         self.root, self.peers = Path(root), {}
         self.root.mkdir(mode=0o700, parents=True, exist_ok=False)
         os.chmod(self.root, 0o700)
         self.operator = MR.Ed25519Keys.generate(range(2), signing=True)
+        descriptors = descriptors or [fixture_descriptor((s,)) for s in ("calc", "sort")]
+        if len(descriptors) != 2:
+            raise ValueError("fixture requires exactly two peer descriptors")
         for j in range(2):
             self.operator.ensure_cert(j, "k1")
         MR.save_keys(self.root / "operator_keys.json", self.operator)
@@ -356,7 +368,7 @@ class FixtureNetwork:
         try:
             for j, skills in enumerate((("calc",), ("sort",))):
                 self.peers[j] = PeerProcess(self.root / f"peer{j}", j,
-                    self.operator.only(j, identity=False).data(), fixture_descriptor(skills), _peer_worker)
+                    self.operator.only(j, identity=False).data(), descriptors[j], _peer_worker, package_id=package_id)
             self.cards = [self.operator.sign_card(j, p.ready["card_body"]) for j, p in self.peers.items()]
             write_receipt(self.root / "cards.json", self.cards)
             for j, peer in self.peers.items():
@@ -393,7 +405,7 @@ class FixtureNetwork:
         return {j: p.command("stats") for j, p in self.peers.items()}
 
 
-def run_fixture(root):
+def run_fixture(root, *, package_id=None, descriptors=None):
     """Smallest scripted development scenario plus matched local fixture baseline."""
     from . import native_capability as NC
     plan = experiment_plan()
@@ -402,7 +414,7 @@ def run_fixture(root):
     subtotal = fixture_runner([1, *sorted_values[:2]], 1)["tokens"][0]
     local_answer = fixture_runner([2, subtotal, 7], 1)["tokens"][0]
     local_secs = time.perf_counter() - start
-    with FixtureNetwork(root) as net:
+    with FixtureNetwork(root, package_id=package_id, descriptors=descriptors) as net:
         start = time.perf_counter()
         sort_pair = net.call(0, 1, "sort", [0, 9, 2, 5], max_output=3)
         values = sort_pair[1]["ext"][NC.EXT]["tokens"]
@@ -417,6 +429,7 @@ def run_fixture(root):
         verify_secs = time.perf_counter() - start
         stats = net.stats()
         bound = {"question_sha256": digest(QUESTION), "trace_id": verification["trace_id"],
+                 "package_id": package_id,
                  "answer_sha256": digest(answer),
                  "peer_logs": {str(j): digest(s["records"]) for j, s in stats.items()},
                  "descriptors": [c["ext"][NC.EXT]["descriptor_id"] for c in net.cards], "fixture": True}
@@ -446,7 +459,7 @@ def run_fixture(root):
         return receipt
 
 
-def verify_fixture_receipt(receipt, pinned_ids, *, pinned_card_hashes, question=QUESTION):
+def verify_fixture_receipt(receipt, pinned_ids, *, pinned_card_hashes, expected_package_id=None, question=QUESTION):
     """Check the signed task/trace/result/artifact binding, not evidence flags."""
     from . import native_capability as NC
     cards, pairs, summary = receipt["cards"], receipt["pairs"], receipt["summary"]
@@ -458,8 +471,11 @@ def verify_fixture_receipt(receipt, pinned_ids, *, pinned_card_hashes, question=
             summary.get("reply_to") != pairs[-1][0]["id"] or summary.get("status") != "ok"):
         raise ValueError("summary is not the caller's final result")
     for card in cards:
-        NC.discover(card, pinned_ids)
+        descriptor = NC.discover(card, pinned_ids)
+        if NC.package_of(card, descriptor) != expected_package_id:
+            raise ValueError("peer package binding differs")
     expected = {"question_sha256": digest(question), "trace_id": verification["trace_id"],
+                "package_id": expected_package_id,
                 "answer_sha256": digest(receipt["answer"]), "fixture": True,
                 "peer_logs": {str(j): digest(s["records"]) for j, s in receipt["peer_stats"].items()},
                 "descriptors": [c["ext"][NC.EXT]["descriptor_id"] for c in cards]}
