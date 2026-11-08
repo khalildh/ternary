@@ -1,0 +1,13 @@
+{
+  "format": "tern-native-third-chain-merged-fixture-verification-v1",
+  "tested_merge_commit": "1f463259d03a6f6228c9e14effd663b434b54a16",
+  "integrated_main": "9ea1f42fdd22e5e497c28cc840599a4addee9ffd",
+  "tests": 33,
+  "failures": 0,
+  "errors": 0,
+  "seconds": 1.064,
+  "junit_sha256": "1e2b74ce6dbdf2f6a02020af9f28b424098cee03a9eecb4a394e7cd1cd7e0ef6",
+  "prior_checker_unchanged": true,
+  "model_bytes_checked": false,
+  "GPU_executed": false
+}
