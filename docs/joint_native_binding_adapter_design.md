@@ -1,4 +1,4 @@
-# Versioned native binding adapter for joint training
+# Versioned native binding adapter for training
 
 Status: staged design, no new loader, initializer, job or serving admission enabled.
 Branch base is PR315 head `1c43df704f3a480627e2f49e98f88fde5be18567`, which includes
@@ -37,13 +37,17 @@ Do not edit that old receipt or copy those claims into the new current state.
 
 ## Proposed separate layout
 
-Provisional outer format: `tern-agent-bound-native-joint-package-v1`. Initial
-training ABI: the separately agreed mixed ABI, provisionally
-`integer-hybrid-joint-mixed-buckets-v1`. Names require owner agreement before code.
+Provisional shared outer format: `tern-agent-bound-native-training-package-v1`.
+Its state-profile selector must be explicit: local ordinary SFT reuses the native
+base SRM/E-U serializer without latent state; joint initialization/mixed training
+uses `integer-hybrid-joint-mixed-buckets-v1` and its separate validator. Exact
+ordinary profile and outer-format names require owner agreement before code.
+Sharing immutable-asset materialization does not make those update/counter/data
+profiles interchangeable or enable an existing full-v1 browser executor.
 
 ```text
 package/
-  joint-package.json                 current full identity and typed roles
+  training-package.json              current full identity and typed roles
   provenance/
     initial-native-binding.json      original native_binding.json, exact bytes
     initial-BOUND.sha256              original BOUND.sha256, exact bytes
@@ -59,8 +63,8 @@ package/
     native_calls/…
     tool_sources/…
     native_binding.json              NEW fixed v2 marker; requires outer verifier
-    latent/…                         native persistent state, never a donor graft
-    bucket.meta.npy, …               new versioned mixed continuation only
+    latent/…                         mixed profile only; never a donor graft
+    bucket.meta.npy, …               mixed profile only
 ```
 
 Preserve all existing relative references by moving the complete checkpoint
@@ -87,7 +91,9 @@ existing flat job validators are never made to infer this layout.
 ## Current-state receipt
 
 Current authority binds the complete new inventory and separately trusted parent
-identity. It records, without recursive hashes:
+identity. Distinguish an initial-native-seal parent from a current-training-package
+parent with an explicit identity kind; do not overload two different SHA domains.
+It records, without recursive hashes:
 
 - Outer format, training ABI, numeric executor and initializer profile IDs.
 - Immutable initial raw binding SHA and relative historical receipt locations.
@@ -112,6 +118,64 @@ inventory or retain an inaccurate unchanged-state claim. It authenticates the
 full returned state against independent native replay, preserves fixed bytes and
 issues a new current receipt. A signed/hashed training result alone establishes
 neither improved quality nor permission to advertise a service.
+
+## Local ordinary-SFT output rebinding
+
+The same immutable-asset/current-state layer must support the root owner's local
+ordinary-SFT path. It starts from the immutable selected base/runtime package and
+writes fresh current model state. Its ordinary native CLI counter profile is
+declared separately from the mixed `phase_stride65_global_v1` profile. Do not add
+latent state or mixed counters merely to fit a package container.
+
+Take the actual candidate learned/U/SRM bytes from the explicitly selected native
+checkpoint. Do not replace them with parent arrays, average them, zero moments or
+reconstruct counters. Rebinding does not by itself authenticate a numerical update;
+the job's independent validation/replay and fixed quality gates remain separate.
+Reject unsupported extra optimizer families or adapters rather than assigning
+them protected roles and then changing the training mode silently.
+
+Native training output may copy canonical `tools.json` and write a borrowed-parent
+`native_bundle.json`; that locator is audit metadata, not materialization authority.
+Resolve all runtime/call/operator/canonical raw-tool assets from the separately
+trusted parent. The writer's pointer may name the parent checkpoint rather than
+its `tool_sources` subdirectory. Do not follow it to choose weights. Emit the
+already-proven local relative pointer and layout in the new checkpoint, recording
+that explicit metadata relocation and the raw incoming pointer hash.
+
+Compare incoming tool metadata against the trusted parent's **canonical bound**
+tools identity. The older `7370c6…` raw source-tools pin is historical provenance,
+not the expected canonical post-training tools bytes. Preserve runtime, calls,
+operator, tokenizer, schema, token IDs, grouped mapping and all fixed circuit
+assets exactly. Candidate metadata incompatible with those fixed interfaces
+requires an explicit different profile, not a quiet rebind.
+
+`HT.run_file` can leave optional tokenizer/configuration files at the training
+RUN parent. The adapter receives the explicit job/run roots and pinned inventories;
+it never searches arbitrary filesystem ancestors or the host working directory.
+For each fixed metadata member, record its approved source (checkpoint, the
+explicit job-run inventory, or the trusted parent) and verify the expected pin.
+If a step/run copy differs, reject it rather than silently prefer a parent copy
+that conceals the effective training configuration. Missing required metadata
+fails. Training preflight must also record effective input metadata resolution;
+post-training packaging cannot retroactively prove what an ambient fallback did.
+
+One narrowly specified cfg transition is permitted: a native save can emit a
+different NPY header while retaining the identical twelve int64 configuration
+values. Check dtype, complete shape/order/length, absence of trailing bytes and
+every known/unknown vector value against the trusted profile. If and only if
+the values agree exactly, an explicit receipt may canonicalize the cfg file to
+the parent's exact bytes. Record incoming/outgoing raw hashes and the exact-value
+check. Do not normalize other learned/optimizer arrays, ignore B/T or extension
+slots, or conceal a changed model configuration as a header repair.
+
+Current modification flags describe the actual operation, with byte-serialization
+changes distinguished from tensor-payload changes when that distinction matters.
+Do not claim effective learned updates solely because an NPY header changed.
+Preserve candidate learned/optimizer files byte-for-byte and record their hashes;
+cfg canonicalization and runtime-pointer relocation are explicit metadata
+transitions. Keep the initial raw binding and its unchanged-weight flags only
+as historical evidence. The new current receipt records accurate training and
+modified-state facts while `promoted=false` until the fixed judge passes.
 
 ## Explicit fresh-zero initialization
 
@@ -141,6 +205,47 @@ latent update entirely; each of the eight latent files stays byte-identical on
 an ordinary visit/save/resume. Positive K1/2 has its own update rule. The mixed
 schema/counter/data conditions remain in
 `latent_mixed_joint_compatibility_review.md`; this adapter does not implement them.
+
+## Exact mixed schedule and pin agreement
+
+The package owner reviewed protocol draft commit
+`5e839da9cb4e7d283523fa1331ccc478e7dc7b1e`, file SHA
+`16a1ffa05f092296b565751d7206278a249c22c219fa342bbd402062df24dcb7`.
+Agreed logical-v3 keys are exactly `version`, `kind`, `training_profile`,
+`gradient_counter_profile`, `dataset_canonical_sha256`, `buckets`, `order`.
+Values are version3, `exact-phase-mixed-schedule`,
+`integer-hybrid-joint-mixed-buckets-v1`, `phase_stride65_global_v1`.
+Each entry has exactly `id`, `class`, `state_encoding`, `N`, `K`, `S`, `pin`.
+Counter class order is language_sft0, skill_sft1, actor_phase2. Ordinary is K0 /
+implicit_zero / N1..512; actor is K1/2 / dense_committed / N1..64. Existing ID,
+size, order, strict-key, exact-integer and path bounds continue to apply.
+
+The independently recomputed serialization vector has file SHA
+`9886696c3dab74ffbea253eb75164d95d769342420dfa59cf6c93a5b25bae01e`
+and content pin
+`82e81ac0ca0bd53b6d1dc856fdd450056e82f8a23e7474ec14f27dfdcf4930a0`.
+Its exact prefix is:
+
+```text
+phase-mixed-bucket-v1
+class:language_sft
+state_encoding:implicit_zero
+```
+
+Every line has a trailing LF. Fixed slot order is tokens.npy, targets.npy,
+ledger.npy, initial_z.npy, sft_metadata.jsonl, sft_manifest.json,
+phase_metadata.jsonl, phase_manifest.json. Present arrays use the existing
+dtype/shape/size/raw-SHA syntax with shape spaces such as `[1, 4]`; present
+sidecars use `utf8:-`; absent entries use `name:absent`. Class-incompatible files
+must fail. The new mapping parser must validate this logical profile, not just
+compare its raw hash. Old logical parsers keep rejecting it.
+
+This vector is deliberately fixture-only and has no admissible SFT certificate.
+The independent check decoded all four supplied raw payloads, checked their
+lengths/hashes, NPY dtype/shapes/values, four explicit absences and all eleven
+inventory lines, then recomputed the pin. Changing shape spacing or dropping the
+final LF changed the digest. The exact trusted producer manifest/role/mask/zero-
+history/capture certificate remains a separate agreement and admission gate.
 
 ## Validation and staged activation
 
