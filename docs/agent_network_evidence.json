@@ -1,0 +1,459 @@
+{
+  "version": 1,
+  "acceptance_ledger": "docs/agent_network_acceptance.json",
+  "tested_commit": "7e27161",
+  "validation": {
+    "command": "TERN_DEVICE=cpu TERN_NO_GPU=1 python -m pytest -q -n0 tests/test_native_ttl.py tests/test_lifecycle_network.py tests/test_agent_package.py -rs",
+    "passed": 65,
+    "skipped": 1,
+    "seconds": 7.78,
+    "skipped_scope": "Native Metal replay requires an explicit GPU-queue opt-in",
+    "full_premerge_check_run": false
+  },
+  "supported_evidence": [
+    "Signed capability and native-RPC protocol contracts with corruption, identity, bounds, source-quotation, and package/result binding tests",
+    "Protected lexical result projection checked by the serialized-graph interpreter and one separately scheduled tiny native Metal calc/sort replay; full model/package remains unverified",
+    "Two spawned same-host TLS fixture peers return 49 with externally pinned public-card hashes and independently verified signed request/reply and peer-log links",
+    "Lightweight retry, replay, expiry, quoting, budget, stopped-peer, and unavailable-service failure fixtures",
+    "Portable package handling of real-format borrowed-weight chains and tokenizer content, using small fixtures",
+    "Actual small native-CPU donor training, deterministic replay, native lambda-space merge, and rejection of a malicious self-rehashed update",
+    "Protected asset and versioned mutable-state contracts, whole-package rollback, JSON/JavaScript contract parity, and small growth-helper checks",
+    "Actual opted-in headless Chrome WebGPU one-step job (116 post-selftest training dispatches), exact native replay with retained per-file/upload/job hashes, existing merge, deliberately rejecting fixture evaluator, and byte-exact complete-package rollback; tiny V8/D8 model only"
+  ],
+  "corrections": [
+    "Explicit compiled GPU-kernel launch requires Metal even when TERN_DEVICE is cpu. The original compiled-CPU label was withdrawn; the test is now gated by explicit native-GPU opt-in and honors TERN_NO_GPU."
+  ],
+  "not_established": [
+    "Learned native-model TTL delegation and result consumption",
+    "Broad full-model GPU skill and actor certification after Stage 1 consolidation",
+    "A real candidate passing the independent quality gate and being served after promotion",
+    "Full combined-agent package growth and measured useful capacity gain",
+    "Learned network specialization or favorable total resource costs",
+    "Two physical hosts, public-internet operation, or frontier-equivalent capability",
+    "Browser consolidation of the full Stage1 package and its latent-v2 persistent training state"
+  ],
+  "integration_dependencies": [
+    "Stage 1 stable merged commit, checkpoint, tokenizer, and native actor/external-call ABI pins",
+    "Explicit main-chat GPU allocation for native, browser, and full-model checks",
+    "A versioned donor serializer for latent-v2 persistent state before training that state; ephemeral actor state is excluded"
+  ],
+  "postmerge_validation": {
+    "tested_commit": "1f4c1887dee6cbf2abb2f2ef6326d233f1d47fe7",
+    "merged_foundation": "06bc696",
+    "command": "TERN_DEVICE=cpu TERN_NO_GPU=1 TERN_GC_MAX_MB=256 TERN_GC_GROWTH=2 TERN_THREADS=4 python -m pytest -q -n0 tests/test_native_ttl.py tests/test_lifecycle_network.py tests/test_lifecycle_boundary.py tests/test_agent_package.py -rs",
+    "passed": 71,
+    "skipped": 1,
+    "seconds": 13.32,
+    "junit_sha256": "41b637db15f039185d6b0af47aac1e09123c9b1dcf32ccb770f59cafad4d3299",
+    "scope": "No-GPU protocol, protected-package, tiny native CPU training/replay/merge, rollback, and same-host fixture lifecycle checks"
+  },
+  "native_metal_smoke": {
+    "returncode": 0,
+    "wall_seconds": 5.057325874979142,
+    "minimum_free_memory_percent": 65,
+    "interruption": null,
+    "tested_commit": "8b49a7e6f8f20535976d1228b995306f2acb590b",
+    "scope": "tiny compiled calculator/sorter + protected lexical projection on native Metal; no language model or learned routing",
+    "test": "tests/test_native_ttl.py::test_native_gpu_circuit_result_projection",
+    "passed": 1,
+    "test_seconds": 4.78,
+    "peak_footprint_bytes": 84574712,
+    "swaps": 0,
+    "command_sha256": "dfca924a44df93324dfd09b75abcd574a627cee31225a5df9e07478b40476449",
+    "stdout_sha256": "c67fe30f8f8f8ae09ea15e10be47e3e23e52194c8cca774be49fc984c6c2c5d9",
+    "stderr_sha256": "f021a18a6323a959c149e9ef7c909a6074114c41e4c8827c1fea438cf06299a9",
+    "language_model_loaded": false,
+    "learned_actions": false
+  },
+  "combined_donor_validation": {
+    "tested_commit": "dd168fb5efa455f24f1c259d8be547ea8d267b28",
+    "junit": "build/agent_network_integration/combined_cpu_donor.xml",
+    "junit_sha256": "611e602ab2e5d9b3b38d133d31a621e6da080e4fb381aabed1aeacd33b35cc64",
+    "passed": 107,
+    "skipped": 1,
+    "seconds": 36.625,
+    "gpu_disabled": true,
+    "full_premerge_check_run": false,
+    "scope": "Integrated protected browser coordinator contracts, exact verified-acceptance observer grammar and job/update-bound dispatch evidence gates, tiny native CPU donor/replay/merge, fixture evaluator rejection/rollback, actor external-I/O ownership/epoch/arena failures, same-host TLS fixture and legacy crowd/checkpoint compatibility. No actual browser execution in this run."
+  },
+  "remaining_contract_work": {
+    "latent_native_v2": "Read-only native-v2 inspector passes on actual full-model run3 trained/resumed state and corruption fixtures. Joint donor admission remains disabled: authorized materialized phase data, full base/latent binding, policy continuation/cadence schema, exact native/browser joint replay and merge/growth contract still need explicit versioning.",
+    "live_actor_bridge": "Host bridge v1/v2 and exact admitted tuple copies pass CPU fixtures. Unregistered signed-stream driver passes actual same-process socket/TLS fixtures with explicit uncertain-count/taint receipts. Native compiled-admitted producer, owner-aware arena, compiled body/replay/correlation/projector/wake sink, approved package/peer/handle/session/tick bootstrap and a reviewed versioned uncertainty/taint mapping are still required for live model-agent operation.",
+    "real_browser_job": "Tiny real inline and staged WebGPU jobs passed with retained upload/job/replay hashes and exact whole-package fixture rollback. Staged proof confirms observed browser-process exit before native verification. Full Stage1 package, verified learned curriculum, joint persistent-state ABI, independent quality promotion and serving remain pending."
+  },
+  "browser_trainer_build": {
+    "source_commit": "e0bb1559dac51ec423063a3368cbaf5f92e3982f",
+    "build_base_commit": "f7d78ddacc7e4e2cab8812e60ec8921e458bdd5e",
+    "compiled_source_files": {
+      "tern/wasm.py": "8d5fd7c0c0aaf9e184bf5669bc3261335cb2ca0faf841aefd3e4500b03263be7",
+      "examples/hybrid_int_train.tern": "f8d2e675802f629cb61efc15e85ecd657ae7aca98ce817231aa97eff44ebdd54"
+    },
+    "command_receipt": "build/agent_network_integration/wasm_build_v4/command.json",
+    "command_receipt_sha256": "24e2861f3f5bf30d61e5111be776c896939edbbb9459b36d0f9f2cc677058cf6",
+    "execution": {
+      "minimum_free_percent": 68,
+      "seconds": 22.15358029201161,
+      "phases": [
+        {
+          "phase": "trainer_build",
+          "returncode": 0,
+          "seconds": 10.057707750005648,
+          "stop_reason": null
+        },
+        {
+          "phase": "realpath_regression",
+          "returncode": 0,
+          "seconds": 12.07092491700314,
+          "stop_reason": null
+        }
+      ]
+    },
+    "artifacts": {
+      "hybrid_int_train.js": {
+        "bytes": 250302,
+        "sha256": "48be337e87c7d456450ec9f1dd7929c3694f399e11482c8bad016d8e00e1beb3"
+      },
+      "hybrid_int_train.wasm": {
+        "bytes": 16062344,
+        "sha256": "24967d5b941726f99430854032caf17e4d3be0470aeecb5171fa91e1d2a40e2d"
+      }
+    },
+    "regression": {
+      "passed": 2,
+      "seconds": 10.36,
+      "junit_sha256": "83424f5df70287965370695445e8854854791a0d0957c81662e828d90d7f9f5c",
+      "scope": "Actual Node execution of wasm64 and lowered wasm32: realpath allocated absolute result, free, missing path/null result"
+    },
+    "toolchain": {
+      "emscripten": "6.0.13",
+      "simde": "0.8.2",
+      "node": "26.13.0",
+      "playwright": "1.65.0"
+    },
+    "limits": {
+      "seconds": 420,
+      "minimum_free_percent": 25
+    },
+    "gpu_execution": false,
+    "browser_execution": false,
+    "corrections": [
+      "Linux default SDK path absent: used existing Homebrew paths via per-command environment only.",
+      "Trainer metadata helper realpath/free calls required explicit libc signatures in wasm translator.",
+      "Output directory must be created before linking."
+    ],
+    "prior_attempts": [
+      "build/agent_network_integration/wasm_build_v1",
+      "build/agent_network_integration/wasm_build_v2",
+      "build/agent_network_integration/wasm_build_v3"
+    ]
+  },
+  "donor_audit_validation": {
+    "source_commit": "202de0787e12ac19a01568ee08994cd0c31778d0",
+    "passed": 58,
+    "seconds": 18.94,
+    "gpu_disabled": true,
+    "junit": "build/agent_network_integration/donor_audit_cpu.xml",
+    "junit_sha256": "73c3953e4c8825712577eb76255e22125da48a44434d4931efa7ea56f05e2bd5",
+    "scope": "Tiny native CPU donor and HTTP rounds reconstruct retained original uploads and match job, update and per-file replay hashes for fixture promotion and rollback; no browser execution or model quality claim.",
+    "additional_adapter_guard": {
+      "passed": 1,
+      "seconds": 0.21,
+      "test": "tests/test_agent_package.py::test_protected_lora_marker_cannot_change_full_weight_job_or_growth_semantics",
+      "reason": "Source lora.npy auto-switches native trainer into adapter training even if marked protected; full-v1 donation and growth must reject that unsupported profile."
+    }
+  },
+  "upstream_stage1_intermediate": {
+    "baseline_report": "/Volumes/PRO-G40/Code/ternary/build/stage1/unified/baseline_workflows/report.json",
+    "baseline_report_sha256": "2252f69d9b40515dc73c79d4c283c00d04a26d63bace3d5effdb9949bb26beab",
+    "device": "native Metal",
+    "component_count": 23,
+    "metrics": {
+      "cases": 8,
+      "final_answer_exact": 8,
+      "skill_invoked": 8,
+      "skill_executed": 8,
+      "correct_with_skill": 8,
+      "reference_workflow_exact": 6
+    },
+    "execution": {
+      "returncode": 0,
+      "wall_seconds": 95.26176462502917,
+      "minimum_free_memory_percent": 39,
+      "interruption": null
+    },
+    "actor_controller_executed": false,
+    "dictionary_report": "/Volumes/PRO-G40/Code/ternary/build/stage1/unified/dictionary_controls/report.json",
+    "dictionary_report_sha256": "f3a52b8c0e3595b119091db0160d30836596ada458768dafd42f122b9268df04",
+    "dictionary_scope": "supplied-key execution controls, not learned routing",
+    "dictionary_controls": 4,
+    "dictionary_all_exact": true,
+    "scope": "Preserved-policy calculator/sort workflow evaluation and supplied-key dictionary controls on expanded intermediate model; not broad learned skill, actor or TTL certification."
+  },
+  "real_browser_backend": {
+    "report": "docs/verification/agent_browser_backend_20261108.json",
+    "report_sha256": "0e1a21aed5d2babd639fa47fa60fcd3cb74b03deb56d6ed75330fea85e3fb20d",
+    "source_commit": "a6c1e539012a38fc3ccce1257658ce968f1ff385",
+    "browser_version": "157.0.8103.38",
+    "job_sha256": "2fe042efe0b02cfad01166c169642cf1a8802763e98afa242431f9abf65eb0ac",
+    "package_id": "0d7f3e70d657cecf2120329620ea31d1d97f5cb4e64d0f8d568d038ea1305521",
+    "candidate_package_id": "64b59a6b56a4f5fd8c34c65da2688fb535d2a7b39c434bce8bc0f0114998a679",
+    "update_sha256": "8c9b78086cd6b2fbfbf220cd5d6fbe905531025131686059b52f513208def698",
+    "training_dispatches": 116,
+    "changed_learned_files": 11,
+    "changed_optimizer_files": 24,
+    "changed_protected_files": 0,
+    "native_replay_exact": true,
+    "complete_package_rollback_exact": true,
+    "quality_promotion": false,
+    "judge_evidence_class": "fixture",
+    "execution": {
+      "returncode": 0,
+      "seconds": 11.646934832970146,
+      "minimum_free_percent": 62,
+      "stop_reason": null,
+      "leftover_owned_pids_cleaned": []
+    },
+    "shape": {
+      "V": 8,
+      "D": 8,
+      "layers": 1,
+      "heads": 1,
+      "F": 2,
+      "seq": 4,
+      "steps": 1
+    },
+    "physical_hosts": 1
+  },
+  "latest_main_reconciliation": {
+    "main_commit": "1321afb",
+    "integration_merge_commit": "5479fc8",
+    "check": "tests/test_native_frozen_checkpoint.py",
+    "passed": 2,
+    "seconds": 5.1,
+    "gpu_disabled": true,
+    "junit_sha256": "a31d8374ffd1baacb718bbe3e9f76abbfbe366dfc4413dbfac7141999811ee25",
+    "scope": "Interpreter and native CPU frozen grouped/trit checkpoint loading preserves outputs and omits trainable buffers. No broad suite or new GPU run."
+  },
+  "bridge_multituple_and_timing": {
+    "source_commits": [
+      "fa2d8df",
+      "3bce9dc"
+    ],
+    "external_abi_sha256": "7e5bb3bad20db560170289a8f89761ee4bc7632d2f4a0c3f32684fbc6f6d4555",
+    "bootstrap_versions": [
+      1,
+      2
+    ],
+    "behavior": "Explicit v2 exact wire tuples share one physical callback per service; v1 single-profile behavior preserved. Callbacks receive bounded relative deadline and dispatch ticks. Failed/partial I/O reports actual bytes without falsely charging a full successful send. No host actor/provider policy.",
+    "combined_cpu": {
+      "passed": 48,
+      "skipped": 1,
+      "seconds": 5.49,
+      "junit": "build/agent_network_integration/bridge_v2_cpu_final.xml",
+      "junit_sha256": "1c0313a9be96c30e50714f0a5d7f3f9926bacf81f8b1388f42a616a684be3d2c",
+      "skip": "Metal execution requires a separate explicit queue lease"
+    },
+    "final_bounded_tick_cpu": {
+      "passed": 36,
+      "seconds": 0.14,
+      "junit": "build/agent_network_integration/bridge_v2_deadline_cpu.xml",
+      "junit_sha256": "acc226d958a011b31624714f3e9d73192621de05d39cc6434fcb45d5ba66d261"
+    },
+    "native_admission": false,
+    "learned_delegation": false,
+    "compiled_actor_correlation": false,
+    "actor_wake": false
+  },
+  "signed_bytes_proposal": {
+    "source_commit": "535438f",
+    "proposal": "docs/signed_bytes_proposal.md",
+    "fixture": "tests/fixtures/signed_bytes_proposal_v1.json",
+    "junit": "build/agent_network_integration/signed_bytes_proposal_cpu_final.xml",
+    "junit_sha256": "a394b98de2ccda7ab87288a9a04217344ed013a33e37de8ad3764589580e0f76",
+    "passed": 22,
+    "seconds": 0.056,
+    "scope": "Offline exact opaque-body framing/signature fixture vectors and corruption/pin/limit rejection; no assigned live wire profile, native body encoder/parser, learned delegation or live transport approval."
+  },
+  "grouped_growth_guard": {
+    "source_commit": "4a2a190",
+    "junit": "build/agent_network_integration/grouped_growth_cpu.xml",
+    "junit_sha256": "baff8bd41e56319ebc63687f68b54dac7e15eef02e9c5e6ace6a4929d7cf0350",
+    "passed": 5,
+    "seconds": 0.734,
+    "regression": "Previous validator accepted a rehashed negated group head with identical word logits but different group scores. The new guard checks both reference group scores and the independent grouped decoder at every supplied probe.",
+    "full_package_growth_benefit": false
+  },
+  "staged_donor_handoff": {
+    "source_commit": "53bf0153ed0b34568c4aba8cc0c230c3e25c0367",
+    "command": "TERN_NO_GPU=1 TERN_DEVICE=cpu TERN_GC_MAX_MB=256 TERN_GC_GROWTH=2 TERN_THREADS=1 python -m pytest -q -n0 tests/test_agent_donor.py tests/test_agent_package.py",
+    "junit": "build/agent_network_integration/staged_donor_cpu.xml",
+    "junit_sha256": "184de65e3e6ff4d550ab4b35f598c6fd46b499d1880692a3b121bb04157864ab",
+    "passed": 63,
+    "seconds": 18.06,
+    "final_observer_followup": {
+      "passed": 1,
+      "seconds": 0.16,
+      "junit": "build/agent_network_integration/staged_observer_final.xml",
+      "junit_sha256": "3a55ba8bb29aa34cb928e6a1fb6c040ee89789600d253b265a4ecde4ee017c02",
+      "scope": "Additional mocked observer cases prove a later staged reply cannot erase an earlier error."
+    },
+    "scope": "Real tiny CPU donor upload stages without replay/merge/judge; after donor/server exit a separate operator call executes deterministic native replay and fixture-judge rollback. Pending/upload/update/judge tampering rejects before trainer invocation, low free memory preserves pending bytes, and Python/Node validators agree. Mock browser observation distinguishes submission from native verification.",
+    "gpu_disabled": true,
+    "actual_staged_browser_execution": true,
+    "full_joint_state_admitted": false,
+    "quality_promotion": false
+  },
+  "native_latent_serializer_inspection": {
+    "validator_commit": "bca92c50a1fd78b3362b6a8ce4bbc48ac75cb92d",
+    "report": "docs/verification/latent_state_inspection_20261108.json",
+    "report_sha256": "479d438190702a20537e920bc304865dcd99da0d1d302f241029a16b21aa2461",
+    "actual_native_artifact_inventory_sha256": "53817b1b7c468ed3a3493cdeaf74823caa9cf2fd868b53625b19ea519be06292",
+    "D": 768,
+    "layers": 12,
+    "latent_layer": 6,
+    "optimizer_steps": 2,
+    "effective_flips": 17809,
+    "resumed_inventory_exact": true,
+    "base_parameter_binding_verified": false,
+    "donor_admission": false,
+    "quality_established": false,
+    "corruption_tests": {
+      "passed": 28,
+      "seconds": 0.28,
+      "junit_sha256": "30f5a0a1a1aaf42f894dbf6284228184678eea5ea1d8a9496d6fe7e90aec179d"
+    },
+    "post_main_b079a02_integration": {
+      "passed": 86,
+      "seconds": 18.92,
+      "gpu_disabled": true,
+      "junit_sha256": "121440680566e696e52b1db59a816b5a8c99b2972877ce1a2320910bc714adb4",
+      "scope": "New serializer inspector, protected package, real tiny CPU donor/replay/fixture evaluation/rollback and frozen-loader checks after native latent runtime merge."
+    }
+  },
+  "real_staged_browser_backend": {
+    "source_commit": "5f783f2d62ef0c8aa83029499bc9abbfde496cc6",
+    "job_sha256": "8254bebc0064b8363dd82389dc91479db9e0b30cddefd2986eae8857b727bfd7",
+    "package_id": "f287ed3439590ecc97d854034425c44c2f35d8bc0d6d461e1b82f0010212b163",
+    "candidate_package_id": "149270110ff6f63b90dcae7def70bb065a383de9d15d29955044bbcc314c347c",
+    "update_sha256": "8c9b78086cd6b2fbfbf220cd5d6fbe905531025131686059b52f513208def698",
+    "upload_sha256": "b73891a63406b523338882088e138adc6208d2f4dd773adf31f2e8ce57e3ede1",
+    "training_dispatches": 116,
+    "changed_files": {
+      "learned": 11,
+      "optimizer": 24,
+      "protected": 0
+    },
+    "execution": {
+      "returncode": 0,
+      "seconds": 7.888243832974695,
+      "minimum_free_percent": 68,
+      "stop_reason": null,
+      "leftover_owned_pids_cleaned": []
+    },
+    "native_started_after_browser_exit": true,
+    "native_replay_exact": true,
+    "complete_package_rollback_exact": true,
+    "quality_promotion": false,
+    "full_joint_state_admitted": false,
+    "learned_delegation": false,
+    "physical_hosts": 1,
+    "report": "docs/verification/agent_browser_staged_20261108.json",
+    "report_sha256": "fb09a1a0687ca3aa5f40db5173e3ccbfba1c39c4631b3071b15f1f7720bf36a8"
+  },
+  "actor_rpc_body_review": {
+    "source_commit": "72cd581",
+    "schema_sha256": "1a45d6299a30e271418ce68db0ad522b9b94c25387e74fab70231210e10488a1",
+    "vectors_file_sha256": "349104db600280297e7509ce6cf96b712f3f2ac2b2a25a06d3097df9669cde83",
+    "independently_checked_fixture_vectors": 5,
+    "exact_signed_wrapper_roundtrips": 5,
+    "live_binding": false,
+    "native_semantic_parser_tested": false,
+    "scope": "Offline schema/canonical package digest, LE body bytes/token bounds/digest limbs, and unchanged opaque signed-wrapper roundtrips; synthetic fixture identities only. Revised session/replay/cancellation design reviewed; runtime conformance and approved live package/bootstrap remain required."
+  },
+  "bridge_wire_profile_copy": {
+    "source_commit": "e3115ce",
+    "junit": "build/agent_network_integration/bridge_wire_profile_cpu.xml",
+    "junit_sha256": "e27dc75acf35bec52222e6b8eaab1bed5ecc7d6b952635c6afc414b8046f2513",
+    "passed": 58,
+    "seconds": 0.16,
+    "gpu_disabled": true,
+    "scope": "MechanicalRequest carries the exact admitted service/protocol/version/codec to the physical callback; no profile guessing or host actor routing. Existing multi-profile regression failed on old code and passes after the copy is added."
+  },
+  "unregistered_signed_stream": {
+    "source_commit": "cda5f6c",
+    "junit": "build/agent_network_integration/signed_stream_cpu.xml",
+    "junit_sha256": "e8c8073e6d496790ef65cc9b175a22e942d78879866c3f991b1805a7f263f716",
+    "passed": 83,
+    "seconds": 0.232,
+    "gpu_disabled": true,
+    "actual_socketpair_io": true,
+    "actual_loopback_tls13_io": true,
+    "peer_keys_checked": true,
+    "physical_hosts": 1,
+    "independent_native_model_processes": false,
+    "live_tuple_bound": false,
+    "result24_adapter_registered": false,
+    "compiled_body_parser_executed": false,
+    "learned_delegation": false,
+    "scope": "Opaque signed frames over short-I/O socketpair and already mutually authenticated loopback TCP/TLS1.3 with fixed peer-key checks; same-process host transport fixtures only. Failure counts explicitly report confirmed bytes/uncertainty and taint, with no live Result24 mapping, reconnect, retry, actor admission or wake."
+  },
+  "post_main91e75d_validation": {
+    "main_commit": "91e75d55f03c5d2089226741c0f4fe3793e95b47",
+    "integration_merge_commit": "a02c8b3cc587cdce797d609062df913602c7c84b",
+    "passed": 146,
+    "seconds": 18.52,
+    "gpu_disabled": true,
+    "junit": "build/agent_network_integration/staged_signed_post_main91e75d.xml",
+    "junit_sha256": "b5e883a0e4dd5ca5d3654c8e38ac26df679788b346d827edce5249ab530b2ce0",
+    "scope": "Focused protected package, donor/staged handoff, Python/JS parity, tiny native CPU replay/fixture judge/rollback, signed wrapper, physical stream fixtures and admitted-wire-profile bridge checks after merging phase-bucket/assistant-replay main. Actual browser proof remains pinned to its earlier tested commit; no new full-model/browser/GPU run.",
+    "full_premerge_check_run": false
+  },
+  "protected_default_path_audit": {
+    "source_commit": "e5a934c0fcdf3a960b75acf641aae95aa5e9698c",
+    "audit": "docs/agent_network_default_paths.md",
+    "passed": 67,
+    "seconds": 18.371,
+    "gpu_disabled": true,
+    "junit": "build/agent_network_integration/default_manifest_donor_cpu.xml",
+    "junit_sha256": "7d12477e0d897f36295bfbfbeafb88a305d392d9e2698635911f64737e16d26f",
+    "scope": "Legacy headless defaults restored; explicit protected clients require contracts before setup/state/data/train; lazy validator, early metadata/path/profile validation, and browser latent/LoRA rejection. Shared telemetry/error-reporting changes documented. Canonical hashing algorithm unchanged; literal __proto__ parity checked."
+  },
+  "fresh_staged_browser_startup": {
+    "source_commit": "e5a934c0fcdf3a960b75acf641aae95aa5e9698c",
+    "job_sha256": "d410eda1b999871dfca32283c76b73cc27a53d7d32d2f97455397cc2789a02cd",
+    "package_id": "5edc83b67ae50235fa9e20b5004e209f64acb27a07e8a1bbfc227e0aeeb41891",
+    "candidate_package_id": "9a2b02f368cea28d1362f6fd7de38cf95e0ec3bd6cf29bf8193eac3fa37fdb87",
+    "update_sha256": "8c9b78086cd6b2fbfbf220cd5d6fbe905531025131686059b52f513208def698",
+    "upload_sha256": "c21d8785af6d498f33b02024dd9183a0a9fb7c39d00acda44154d5e840dee367",
+    "training_dispatches": 116,
+    "changed_files": {
+      "learned": 11,
+      "optimizer": 24,
+      "protected": 0
+    },
+    "execution": {
+      "returncode": 0,
+      "seconds": 17.951345000008587,
+      "minimum_free_percent": 59,
+      "stop_reason": null,
+      "leftover_owned_pids_cleaned": []
+    },
+    "browser_to_native_gap_seconds": 0.12091537500964478,
+    "legacy_http_node_compatibility": {
+      "passed": 1,
+      "seconds": 9.876,
+      "junit_sha256": "6d0b947171da4860a42e4f6f817f73870806ae3ec0dd3778bb25a1148726c054",
+      "scope": "Actual two-round legacy coordinator/Node worker workflow on tiny native model; not a full-model or separate Node-WASM claim"
+    },
+    "native_started_after_browser_exit": true,
+    "native_replay_exact": true,
+    "complete_package_rollback_exact": true,
+    "quality_promotion": false,
+    "full_joint_state_admitted": false,
+    "learned_delegation": false,
+    "physical_hosts": 1,
+    "report": "docs/verification/agent_browser_staged_startup_20261108.json",
+    "report_sha256": "696edde48557866b6d0406d3493455cd672aedca51c80b84e5eb19997e921fa0",
+    "previous_proof_preserved": "docs/verification/agent_browser_staged_20261108.json"
+  }
+}

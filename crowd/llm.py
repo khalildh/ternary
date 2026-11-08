@@ -92,7 +92,7 @@ def delta_bundle(new_dir, old_dir, names):
     return b"".join(parts)
 
 
-def apply_delta(data, old_dir, out_dir):
+def apply_delta(data, old_dir, out_dir, metadata=None):
     """Write the files of a delta bundle (over old_dir) into out_dir; returns (their names, the bundle's manifest or
     None). A worker's upload starts with `MANIFEST SIZE manifest\n` + the whole result's manifest (llm_jobs.manifest),
     which may name files the upload leaves out (the job's `skip`)."""
@@ -109,6 +109,11 @@ def apply_delta(data, old_dir, out_dir):
         i = j + 1 + size
         if kind == "manifest" and name == "MANIFEST" and man is None and not names:
             man = body.decode()
+            continue
+        if metadata is not None and kind == "agent-provenance" and name == "PROVENANCE" and man is not None and not names:
+            if "agent_provenance" in metadata:
+                raise ValueError("duplicate agent provenance")
+            metadata["agent_provenance"] = json.loads(body)
             continue
         if "/" in name or name.startswith(".") or not name:
             raise ValueError(f"bad file name {name!r}")
@@ -786,7 +791,8 @@ class LLMCoordinator:
             )
 
 
-ISOLATED = {"/train-llm", "/static/llm_worker.js", "/static/llm_core.js", "/static/llm_trainer.js"}
+ISOLATED = {"/train-llm", "/train-agent", "/static/llm_worker.js", "/static/llm_core.js", "/static/llm_trainer.js",
+            "/static/agent_package.js"}
 
 
 def make_handler(co):
@@ -826,11 +832,15 @@ def make_handler(co):
             u = urlparse(self.path)
             q = parse_qs(u.query)
             bin_t = "application/octet-stream"
+            if hasattr(co, "agent_get"):
+                response = co.agent_get(u.path)
+                if response is not None:
+                    return self.send(*response)
             if u.path in ("/", "/llm"):
                 return self.send(200, (STATIC / "llm.html").read_text(), "text/html; charset=utf-8")
-            if u.path == "/train-llm":
+            if u.path in ("/train-llm", "/train-agent"):
                 return self.send(200, (STATIC / "train_llm.html").read_text(), "text/html; charset=utf-8")
-            if u.path in ("/static/llm_worker.js", "/static/llm_core.js", "/static/llm_trainer.js"):
+            if u.path in ("/static/llm_worker.js", "/static/llm_core.js", "/static/llm_trainer.js", "/static/agent_package.js"):
                 return self.send(200, (STATIC / u.path.split("/")[-1]).read_text(), "text/javascript; charset=utf-8")
             if u.path.startswith("/web/") and co.a.web:
                 f = Path(co.a.web) / u.path[5:]
@@ -848,8 +858,9 @@ def make_handler(co):
                 ad = self.addr()
                 if not co.allow("job", ad):         # (a polite wait: a worker over the limit polls too often)
                     return self.send(200, "wait 10000\n")
+                options = {"opted_in": q.get("opt_in", [""])[0] == "1"} if getattr(co, "protected_agent", False) else {}
                 return self.send(200, co.next_job(n, q.get("device", [""])[0], q.get("adapter", [""])[0], ad,
-                                                  q.get("token", [""])[0][:2048]))
+                                                  q.get("token", [""])[0][:2048], **options))
             if u.path == "/llm/base" and co.a.mode == "lora":
                 co.count("base", len(co.base_gz))
                 return self.send(200, co.base_gz, bin_t)

@@ -1,0 +1,190 @@
+// Provisional v1 preflight for an explicitly opted-in browser donor. The caller
+// obtains expected IDs from the trusted coordinator, not from the downloaded job.
+// This module does not start a trainer, grant consent, or certify WebGPU execution.
+(function (g) {
+  "use strict";
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const interfaceFiles = new Set(["cfg.npy", "sched.npy", "padding.npy", "rot.npy", "descriptor_tokens.npy",
+    "descriptor_spans.npy", "rope.npy", "qlevels.npy", "window.npy", "diffusion.npy", "ropeint.npy",
+    "rope_glob.npy", "codegate.npy", "groups.npy"]);
+  const need = (ok, why) => { if (!ok) throw new Error(why); };
+  const cpOrder = (a, b) => {
+    const x = Array.from(a, c => c.codePointAt(0)), y = Array.from(b, c => c.codePointAt(0));
+    for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
+    return x.length - y.length;
+  };
+  function ordered(v) {
+    if (Array.isArray(v)) return v.map(ordered);
+    if (v !== null && typeof v === "object") {
+      const out = {};
+      for (const k of Object.keys(v).sort(cpOrder)) out[k] = ordered(v[k]);
+      return out;
+    }
+    need(v === null || typeof v === "string" || typeof v === "boolean" || Number.isSafeInteger(v),
+         "contract JSON requires browser-safe integers (no floats)");
+    return v;
+  }
+  // Sorting the serialized entries directly also handles integer-like object keys,
+  // whose enumeration order JSON.stringify would otherwise change.
+  function canonical(v) {
+    ordered(v); // validate scalar types
+    if (Array.isArray(v)) return "[" + v.map(canonical).join(",") + "]";
+    if (v !== null && typeof v === "object")
+      return "{" + Object.keys(v).sort(cpOrder).map(k => JSON.stringify(k) + ":" + canonical(v[k])).join(",") + "}";
+    return JSON.stringify(v);
+  }
+  async function sha(bytes) {
+    const b = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    return [...b].map(x => x.toString(16).padStart(2, "0")).join("");
+  }
+  const digest = v => sha(enc.encode(canonical(v)));
+  const equal = (a, b) => canonical(a) === canonical(b);
+  function name(n) {
+    need(typeof n === "string" && n && !n.includes("\\") && !n.startsWith("/") &&
+         !/[\x00-\x20]/.test(n) && n.split("/").every(x => x && x !== "." && x !== ".."), "bad asset name");
+  }
+  async function files(map, packageFiles = false) {
+    const out = Object.create(null);
+    for (const [n, b] of map) {
+      name(n);
+      if (!packageFiles || n !== "agent-package.json") out[n] = {size: b.length, sha256: await sha(b)};
+    }
+    return out;
+  }
+  function npy(b) {
+    need(b && b.length >= 12 && b[0] === 147 && dec.decode(b.subarray(1, 6)) === "NUMPY", "invalid numpy file");
+    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), v = b[6];
+    need([1, 2, 3].includes(v), "unsupported numpy format");
+    const start = v === 1 ? 10 : 12, len = v === 1 ? dv.getUint16(8, true) : dv.getUint32(8, true);
+    need(start + len <= b.length, "truncated numpy header");
+    const h = dec.decode(b.subarray(start, start + len));
+    const dt = /'descr':\s*'([<|])([iu])([1248])'/.exec(h), sh = /'shape':\s*\(([^)]*)\)/.exec(h);
+    need(dt && sh && /'fortran_order':\s*False/.test(h), "unsupported mutable numpy format");
+    const shape = sh[1].split(",").map(s => s.trim()).filter(Boolean).map(Number);
+    need(shape.every(x => Number.isSafeInteger(x) && x >= 0), "invalid numpy shape");
+    need(shape.reduce((a, x) => a * x, 1) * Number(dt[3]) === b.length - start - len, "numpy size mismatch");
+    return {dtype: dt[1] + dt[2] + dt[3], shape, start: start + len};
+  }
+  async function checkDataset(job, m, data) {
+    need(Number.isSafeInteger(job.steps) && job.steps > 0 && Number.isSafeInteger(job.seq) && job.seq > 0 &&
+         job.steps * (job.seq + 1) <= 1048576, "invalid job data budget");
+    const meta = JSON.parse(dec.decode(data.get("meta.json")));
+    need(meta.dtype === "uint32", "job data requires uint32 tokens");
+    const starts = data.get("starts.npy"), ns = npy(starts);
+    need(ns.dtype === "<i8" && equal(ns.shape, [job.steps]), "invalid job starts format");
+    const view = new DataView(starts.buffer, starts.byteOffset, starts.byteLength);
+    for (let i = 0; i < job.steps; i++)
+      need(view.getBigInt64(ns.start + i * 8, true) === BigInt(i * (job.seq + 1)), "invalid job starts");
+    for (const [split, count] of [["train", job.steps * (job.seq + 1)], ["valid", job.seq + 1]]) {
+      const b = data.get(split + ".bin"), mask = data.get(split + ".mask.bin");
+      need(b && mask && b.length === 4 * count && mask.length === count, "token/mask data size mismatch");
+      const ids = new DataView(b.buffer, b.byteOffset, b.byteLength);
+      for (let i = 0; i < count; i++)
+        need(ids.getUint32(i * 4, true) < m.vocab_size && (mask[i] === 0 || mask[i] === 1), "invalid token ID/force mask");
+    }
+    const curriculum = JSON.parse(dec.decode(data.get("curriculum.json")));
+    need(await digest(curriculum) === job.curriculum_sha256 && curriculum.package_id === m.package_id,
+         "curriculum hash/base mismatch");
+  }
+  async function checkManifest(m, expectedId, {forTraining = false} = {}) {
+    const {package_id, ...body} = m;
+    need(m.format === "tern-agent-package-v1" && package_id === expectedId && await digest(body) === package_id,
+         "package hash/format mismatch");
+    need(m.training_state_abi === "integer-hybrid-full-v1", "unsupported training-state ABI");
+    need(m.capabilities.abi_version, "versioned ABI required");
+    for (const p of m.capabilities.asset_paths || []) name(p);
+    for (const pins of [m.replay_pins, m.evaluation_pins])
+      need(Object.keys(pins).length && Object.values(pins).every(v => /^[a-f0-9]{64}$/.test(v)), "invalid pins");
+    for (const [n, e] of Object.entries(m.files)) {
+      name(n);
+      need(n !== "agent-package.json" && ["learned", "optimizer", "protected"].includes(e.role) &&
+           Number.isSafeInteger(e.size) && e.size >= 0 && /^[a-f0-9]{64}$/.test(e.sha256),
+           "package file metadata/role mismatch: " + n);
+      if (e.role !== "protected")
+        need(!n.includes("/") && n.endsWith(".npy") && !interfaceFiles.has(n), "mutable interface/circuit metadata");
+    }
+    for (const n of ["tokenizer.json", "cfg.npy", "tools.json"])
+      if (m.files[n]) need(m.files[n].role === "protected", n + " must be protected");
+    need(m.files["tokenizer.json"] && m.files["cfg.npy"], "missing tokenizer/cfg");
+    need(!m.files["native_bundle.json"], "portable package retains borrowed native bundle pointer");
+    for (const p of m.capabilities.asset_paths || []) {
+      const ns = Object.keys(m.files).filter(n => n === p || n.startsWith(p + "/"));
+      need(ns.length && ns.every(n => m.files[n].role === "protected"), "capability asset missing or mutable");
+    }
+    for (const [p, pin] of Object.entries(m.capabilities.asset_pins || {})) {
+      name(p);
+      need(/^[0-9a-f]{64}$/.test(pin) && m.files[p] && m.files[p].role === "protected" &&
+           m.files[p].sha256 === pin, "capability asset pin mismatch");
+    }
+    if (forTraining) {
+      need(!Object.keys(m.files).some(n => n.startsWith("latent/")), "latent state requires a separately versioned donor serializer");
+      need(!m.files["lora.npy"], "LoRA state requires a separately versioned donor serializer");
+    }
+    return m;
+  }
+  async function checkPackage(m, assets, expectedId, options = {}) {
+    await checkManifest(m, expectedId, options);
+    if (assets.has("agent-package.json"))
+      need(equal(JSON.parse(dec.decode(assets.get("agent-package.json"))), m), "downloaded manifest differs");
+    const actual = await files(assets, true);
+    need(equal(Object.keys(actual).sort(), Object.keys(m.files).sort()), "package inventory changed");
+    for (const [n, e] of Object.entries(m.files))
+      need(equal(actual[n], {size: e.size, sha256: e.sha256}), "package file hash/role mismatch: " + n);
+    const cfg = npy(assets.get("cfg.npy"));
+    need(cfg.dtype === "<i8" && Number(new DataView(assets.get("cfg.npy").buffer,
+         assets.get("cfg.npy").byteOffset).getBigInt64(cfg.start, true)) === m.vocab_size, "vocabulary mismatch");
+    if (assets.has("tools.json")) for (const t of JSON.parse(dec.decode(assets.get("tools.json"))).tools) {
+      name(t.dir);
+      const ns = Object.keys(m.files).filter(n => n.startsWith(t.dir + "/"));
+      need(ns.length && ns.every(n => m.files[n].role === "protected"), "missing/protected circuit assets");
+    }
+    return m;
+  }
+  async function validateJob(job, m, assets, data, options) {
+    need(options.optedIn === true, "donor must explicitly opt in");
+    const {job_sha256, ...body} = job;
+    need(["inline", "staged"].includes(job.verification_schedule === undefined ? "inline" : job.verification_schedule),
+      "unsupported verification schedule");
+    need(job.format === "tern-agent-job-v1" && job_sha256 === options.expectedJobSha256 &&
+         await digest(body) === job_sha256, "job hash/format mismatch");
+    await checkPackage(m, assets, options.currentPackageId, {forTraining:true});
+    need(job.training_state_abi === m.training_state_abi, "training-state ABI mismatch");
+    need(job.package_id === options.currentPackageId, "stale package/base");
+    need((options.now === undefined ? Date.now() / 1000 : options.now) < job.expires_at, "expired job");
+    need(equal(await files(data), job.dataset) && await digest(job.dataset) === job.dataset_sha256, "dataset hash mismatch");
+    await checkDataset(job, m, data);
+    need(await digest(m.capabilities) === job.capabilities_sha256 && equal(m.replay_pins, job.replay_pins) &&
+         equal(m.evaluation_pins, job.evaluation_pins), "protected pins changed");
+    const allowed = Object.keys(m.files).filter(n => m.files[n].role !== "protected").sort();
+    need(equal(allowed, job.allowed_files), "mutable allowlist changed");
+    return {jobSha256: job_sha256, packageId: m.package_id, validated: true, webgpuCertified: false};
+  }
+  async function validateUpdate(job, original, update) {
+    need(equal([...update.keys()].sort(), job.allowed_files), "upload must contain exactly allowed state");
+    for (const [n, b] of update) {
+      if (n.endsWith(".npy")) {
+        const a = npy(original.get(n)), u = npy(b);
+        need(a.dtype === u.dtype && equal(a.shape, u.shape), "mutable numpy format changed");
+      } else need(await sha(b) === await sha(original.get(n)), "nonnumeric learned state changed");
+    }
+    return {updateSha256: await digest(await files(update)), webgpuCertified: false};
+  }
+  function trainingArgs(job, dirs) {
+    // Serialization of crowd.llm_jobs.job_args, covered by cross-language parity.
+    const allowed = new Set(["etrit", "mixed", "dlen", "dblock", "mask_id", "lr", "egamma", "gamma"]);
+    const seen = new Set(), opts = job.opts.split(" ").filter(Boolean);
+    for (const option of opts) {
+      const [key, value, extra] = option.split("=");
+      need(allowed.has(key) && /^\d+$/.test(value) && extra === undefined && !seen.has(key), "unsafe trainer option");
+      if (key === "etrit") need(value === "0" || value === "1", "unsupported embedding optimizer mode");
+      seen.add(key);
+    }
+    return ["train", dirs.run, `from=${dirs.state}`, "from_opt=1", `data=${dirs.data}`,
+      `starts=${dirs.data}/starts.npy`, "batch=1", `seq=${job.seq}`, `tokens=${job.steps * job.seq}`,
+      "sched=wsd", "warmup_tokens=0", `ckpt_every=${job.steps}`, `eval_tokens=${job.seq}`, "resume_dir=0",
+      `seed=${job.seed}`, ...opts];
+  }
+  const api = {canonical, digest, files, checkManifest, checkPackage, validateJob, validateUpdate, trainingArgs};
+  g.AgentPackage = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+})(typeof self !== "undefined" ? self : globalThis);

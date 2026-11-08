@@ -237,14 +237,17 @@
     const dv = io.device || {device: "unknown", adapter: ""};
     const who = "worker=" + encodeURIComponent(name);
     const devq = `&device=${encodeURIComponent(dv.device)}&adapter=${encodeURIComponent((dv.adapter || "").slice(0, 120))}` +
-      (opts.token ? `&token=${encodeURIComponent(opts.token)}` : "");
+      (opts.token ? `&token=${encodeURIComponent(opts.token)}` : "") + (opts.optedIn === true ? "&opt_in=1" : "");
     const look = io.view || io.readFile;
     // (a state is the round's number and its SHA-256: a coordinator that rebuilt a round after a ban, crowd/llm.py
     // rollback, publishes another state under the same number)
     let state = null, stateRound = null, stateSha = null, base = null, jobs = 0, down = 0;
     const writeDir = async (dir, files) => {
       await io.mkdir(dir);
-      for (const [n, b] of files) await io.writeFile(`${dir}/${n}`, b);
+      for (const [n, b] of files) {
+        if (n.includes("/")) await io.mkdir(`${dir}/${n.slice(0, n.lastIndexOf("/"))}`);
+        await io.writeFile(`${dir}/${n}`, b);
+      }
     };
     // round R's state, as a delta from the one we have (from=Q) or whole: written into dirs.state file by file
     // (a changed file replaces the old one there at once), checked against the job's state_sha
@@ -278,6 +281,24 @@
       const wait = field(job, "wait");
       if (wait) { await sleep(Number(wait)); continue; }
       const id = field(job, "job"), round = field(job, "state"), mode = field(job, "mode");
+      if (opts.requireProtectedAgent === true && !field(job, "agent_contract"))
+        throw new Error("protected job contract is required before state, data or trainer use");
+      let agent = null, agentManifest = null;
+      if (field(job, "agent_contract")) {
+        if (opts.optedIn !== true) throw new Error("protected jobs require explicit compute donation consent");
+        if (!g.AgentPackage) throw new Error("protected package validator is unavailable");
+        agent = await (await fetchOk(root + field(job, "agent_contract"))).json();
+        agentManifest = await (await fetchOk(root + field(job, "agent_assets") + "agent-package.json")).json();
+        await g.AgentPackage.checkManifest(agentManifest, field(job, "agent_package_id"), {forTraining:true});
+        const {job_sha256, ...jobBody} = agent;
+        if (job_sha256 !== field(job, "agent_contract_sha") || await g.AgentPackage.digest(jobBody) !== job_sha256)
+          throw new Error("protected manifest/contract identity differs before asset resolution");
+        if (opts.expectedPackageId && opts.expectedPackageId !== field(job, "agent_package_id"))
+          throw new Error("protected package differs from the donor's external pin");
+      }
+      // Protected browser setup is deferred until the required contract is
+      // present/pinned, before any model state or data is downloaded.
+      if (io.prepare) await io.prepare();
       if (mode === "lora" && !base) {
         io.say("status", {text: "downloading the base checkpoint (once)"});
         const b = await gunzip(await bytes(`${root}/llm/base`));
@@ -312,13 +333,29 @@
       const data = await bytes(`${root}${field(job, "data")}`);
       if (await sha256hex(data) !== field(job, "data_sha")) throw new Error(`job ${id}: its data fails its SHA-256`);
       await io.rmrf(dirs.data);
-      await writeDir(dirs.data, unbundle(data));
+      const jobData = unbundle(data);
+      await writeDir(dirs.data, jobData);
+      if (agent) {
+        for (const n of Object.keys(agentManifest.files)) if (!state.has(n)) {
+          const b = await bytes(root + field(job, "agent_assets") + n.split("/").map(encodeURIComponent).join("/"));
+          down += b.length;
+          await writeDir(dirs.state, new Map([[n, b]]));
+          state.set(n, b);
+        }
+        await g.AgentPackage.validateJob(agent, agentManifest, state, jobData, {
+          optedIn: opts.optedIn, expectedJobSha256: field(job, "agent_contract_sha"),
+          currentPackageId: field(job, "agent_package_id"),
+        });
+        io.say("status", {text: `job ${id}: protected package, curriculum and mutable allowlist verified`});
+      }
       await io.rmrf(dirs.run);
-      const args = field(job, "args").split(" ").map(x => x.replace("{run}", dirs.run).replace("{state}", dirs.state)
+      const args = agent ? g.AgentPackage.trainingArgs(agent, dirs) :
+        field(job, "args").split(" ").map(x => x.replace("{run}", dirs.run).replace("{state}", dirs.state)
         .replace("{data}", dirs.data).replace("{base}", dirs.base));
-      io.say("job", {id, round, text: `job ${id}: training ${field(job, "steps")} steps`});
+      io.say("job", {id, round, job_sha256: agent ? agent.job_sha256 : null,
+        package_id: agent ? agent.package_id : null, text: `job ${id}: training ${field(job, "steps")} steps`});
       const t0 = Date.now();
-      const r = await io.train(args);
+      const r = await io.train(args, agent ? {job_sha256: agent.job_sha256, package_id: agent.package_id} : undefined);
       const ms = Date.now() - t0;
       // (a host that moved the state's bytes to the trainer and back, llm_worker.js: the bytes as they came back; a
       // file that didn't come back means downloading the state again next round)
@@ -331,12 +368,28 @@
       // the result: its manifest (every file's hash), then the files the job asks for, as a delta from the round's
       const out = `${dirs.run}/step_${String(field(job, "steps")).padStart(5, "0")}`;
       const skip = field(job, "skip").split(" ").filter(Boolean);
-      const names = (await io.listDir(out)).sort(), h = {};
+      const produced = (await io.listDir(out)).sort();
+      const names = agent ? agent.allowed_files : produced, h = {};
+      if (agent && names.some(n => !produced.includes(n))) throw new Error("trainer omitted allowed optimizer/learned state");
       for (const n of names) { const b = await look(`${out}/${n}`); h[n] = [b.length, await sha256hex(b)]; }
+      let provenance = null;
+      if (agent) {
+        await g.AgentPackage.checkPackage(agentManifest, state, agent.package_id);
+        const update = new Map();
+        for (const n of names) update.set(n, await look(`${out}/${n}`));
+        const receipt = await g.AgentPackage.validateUpdate(agent, state, update);
+        provenance = {job_sha256: agent.job_sha256, package_id: agent.package_id, dataset_sha256: agent.dataset_sha256,
+          worker_id: name, opted_in: true, evidence_class: "fixture", update_sha256: receipt.updateSha256, device_claim: dv};
+      }
       const man = enc.encode(manifestText(h));
       const gz = gzipWriter();
       await gz.write(enc.encode(`MANIFEST ${man.length} manifest\n`));
       await gz.write(man);
+      if (provenance) {
+        const pb = enc.encode(g.AgentPackage.canonical(provenance));
+        await gz.write(enc.encode(`PROVENANCE ${pb.length} agent-provenance\n`));
+        await gz.write(pb);
+      }
       for (const n of names) {
         if (skip.some(s => n.endsWith(s))) continue;
         const [hd, b] = deltaEntry(n, await look(`${out}/${n}`), state.get(n));
@@ -350,7 +403,8 @@
       jobs++;
       await io.rmrf(dirs.run);
       const val = r.lines.filter(l => l.startsWith("val ")).pop() || "";
-      io.say("result", {id, round, ms, upload: body.size, reply: reply.trim(), val, tok_s: tps, down});
+      io.say("result", {id, round, ms, upload: body.size, reply: reply.trim(), val, tok_s: tps, down,
+        job_sha256: agent ? agent.job_sha256 : null, update_sha256: provenance ? provenance.update_sha256 : null});
     }
     return jobs;
   }

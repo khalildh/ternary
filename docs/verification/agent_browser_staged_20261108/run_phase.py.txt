@@ -1,0 +1,146 @@
+"""Manual tiny staged-browser proof; requires an exclusive resource-owner lease."""
+import gzip
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path.cwd()
+OUT = Path(__file__).resolve().parent
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+from test_agent_donor import coordinator, reject_fixture
+from crowd import agent_package as P, llm, llm_jobs as J
+from tern.compiler import build
+
+
+def processes():
+    rows = subprocess.check_output(["ps", "-axo", "pid=,ppid=,lstart=,comm="], text=True)
+    result = {}
+    for line in rows.splitlines():
+        parts = line.split(None, 7)
+        if len(parts) == 8:
+            result[int(parts[0])] = dict(ppid=int(parts[1]), identity=" ".join(parts[2:7]), command=parts[7])
+    return result
+
+
+def interrupted(signum, frame):
+    raise KeyboardInterrupt("bounded phase interrupted")
+
+
+signal.signal(signal.SIGTERM, interrupted)
+started = time.monotonic()
+timeline = []
+
+
+def phase(name, **fields):
+    timeline.append(dict(phase=name, monotonic=time.monotonic(), **fields))
+    (OUT / "timeline.json").write_text(json.dumps(timeline, indent=2) + "\n")
+    print(name, flush=True)
+
+
+phase("native-build")
+native = OUT / "native"
+native.mkdir()
+tools = {}
+for name, source in (("trainer", J.TRAINER_SRC), ("tool", J.TOOL_SRC)):
+    tools[name] = native / name
+    build(source.read_text(), str(tools[name]), source)
+co = coordinator(OUT / "fixture", tools, reject_fixture, web=ROOT / "build/agent-web128",
+                 verification_schedule="staged")
+before = {n: (co.saved / n).read_bytes() for n in P._files(co.saved)}
+server = ThreadingHTTPServer(("127.0.0.1", 0), llm.make_handler(co))
+thread = threading.Thread(target=server.serve_forever, daemon=True)
+thread.start()
+url = f"http://127.0.0.1:{server.server_address[1]}"
+command = ["node", "crowd/headless_worker.js", url, "same-host-staged-browser-v1", "--agent-opt-in",
+           "--stage-only", "--package-id", co.package_id, "--require-gpu-work", "--device", "gpu",
+           "--jobs", "1", "--threads", "1", "--timeout", "90", "--evidence", str(OUT / "observation.json")]
+env = {**os.environ, "NODE_PATH": str(ROOT / "build/agent-network-tools/node_modules")}
+(OUT / "setup.json").write_text(json.dumps(dict(package_id=co.package_id, job=co.contract,
+    browser_command=command, native_binary_pins={k: J.file_sha(v) for k, v in tools.items()},
+    scope="tiny real browser staged handoff; rejecting fixture evaluator; no full-model/quality claim"), indent=2) + "\n")
+node = None
+owned = {}
+try:
+    phase("browser-start")
+    with (OUT / "browser.stdout.log").open("w") as out, (OUT / "browser.stderr.log").open("w") as err:
+        node = subprocess.Popen(command, stdout=out, stderr=err, env=env)
+        while node.poll() is None:
+            current = processes()
+            owned.setdefault(node.pid, current.get(node.pid))
+            changed = True
+            while changed:
+                changed = False
+                for pid, p in current.items():
+                    if pid not in owned and p["ppid"] in owned:
+                        owned[pid] = p
+                        changed = True
+            time.sleep(.1)
+        code = node.wait()
+    phase("browser-exit", returncode=code)
+    assert code == 0, "browser observer failed; retain original logs"
+    assert co.pending and not co.done and not co.busy and co.outcome is None
+    assert not (co.dir / "candidate").exists() and not (co.dir / "accepted-upload.bundle.gz").exists()
+    assert {n: (co.current / n).read_bytes() for n in P._files(co.current)} == before
+    (OUT / "pending-status.json").write_text(json.dumps(co.status(), indent=2) + "\n")
+    observation = json.loads((OUT / "observation.json").read_text())
+    assert observation["native_verification_pending"] and not observation["verified_gpu_jobs"]
+    assert observation["end"] == "staged" and len(observation["submitted_gpu_jobs"]) == 1
+    submission = observation["submitted_gpu_jobs"][0]
+    assert submission["dispatches"] > 0 and submission["job_sha256"] == co.contract["job_sha256"]
+    current = processes()
+    remaining = [pid for pid,p in owned.items() if p and pid in current and p["identity"] == current[pid]["identity"]]
+    (OUT / "browser-process-exit.json").write_text(json.dumps(dict(node_returncode=code,
+        observed_browser_processes=owned, live_observed_processes=remaining), indent=2) + "\n")
+    assert not remaining, "owned browser processes must exit before native verification"
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=3)
+    assert not thread.is_alive()
+    phase("native-verification-start", browser_processes_alive=remaining)
+    acceptance = co.verify_staged()
+    phase("native-verification-exit", acceptance=acceptance)
+    assert acceptance == "accepted (verified; rolled back)"
+    assert co.done and not co.pending and co.outcome["native_replay_verified"] and not co.outcome["promoted"]
+    assert co.outcome["job_sha256"] == submission["job_sha256"]
+    assert co.outcome["update_sha256"] == co.outcome["replay_sha256"] == submission["update_sha256"]
+    upload = (co.dir / "accepted-upload.bundle.gz").read_bytes()
+    assert upload == (co.dir / "staged-upload.bundle.gz").read_bytes()
+    assert J.sha256_bytes(upload) == co.outcome["upload_sha256"]
+    recovered = OUT / "recovered-update"
+    metadata = {}
+    llm.apply_delta(gzip.decompress(upload), co.saved, recovered, metadata=metadata)
+    inventory = P._files(recovered)
+    assert inventory == co.outcome["replay_files"] and P.digest(inventory) == submission["update_sha256"]
+    assert metadata["agent_provenance"]["job_sha256"] == submission["job_sha256"]
+    assert metadata["agent_provenance"]["update_sha256"] == submission["update_sha256"]
+    assert {n: (co.current / n).read_bytes() for n in P._files(co.current)} == before
+    (OUT / "coordinator-status.json").write_text(json.dumps(co.status(), indent=2) + "\n")
+    receipt = dict(format="tern-staged-browser-backend-fixture-v1", source_commit=subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], text=True).strip(), physical_hosts=1, same_host_simulation=True,
+        shape=dict(V=8,D=8,layers=1,heads=1,F=2,seq=4,steps=1), browser_version=observation["browser_version"],
+        job_sha256=submission["job_sha256"], package_id=co.manifest["package_id"],
+        update_sha256=submission["update_sha256"], training_dispatches=submission["dispatches"],
+        native_replay_files=inventory, native_outcome=co.outcome, complete_package_rollback_exact=True,
+        native_started_after_browser_exit=True, judge_evidence_class="fixture", quality_promotion=False,
+        full_joint_state_admitted=False, learned_delegation=False, seconds=time.monotonic()-started,
+        pins={n:J.file_sha(OUT / n) for n in ("run_phase.py","setup.json","timeline.json","observation.json",
+            "browser-process-exit.json","pending-status.json","coordinator-status.json")})
+    (OUT / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    print(json.dumps(dict(passed=True,dispatches=receipt["training_dispatches"],seconds=receipt["seconds"])),flush=True)
+finally:
+    if node is not None and node.poll() is None:
+        node.terminate()
+        try:
+            node.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            node.kill()
+            node.wait()
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=3)
