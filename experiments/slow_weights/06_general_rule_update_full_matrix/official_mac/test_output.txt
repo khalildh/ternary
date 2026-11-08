@@ -1,0 +1,18 @@
+test_audit (test_general.T.test_audit) ... <mac_run_root>/general_rule_update/validate.py:14: ResourceWarning: unclosed file <_io.TextIOWrapper name='circuit.py' mode='r' encoding='UTF-8'>
+  tree = ast.parse(open(f).read())
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<mac_run_root>/general_rule_update/validate.py:14: ResourceWarning: unclosed file <_io.TextIOWrapper name='experiment.py' mode='r' encoding='UTF-8'>
+  tree = ast.parse(open(f).read())
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<mac_run_root>/general_rule_update/validate.py:18: ResourceWarning: unclosed file <_io.TextIOWrapper name='circuit.py' mode='r' encoding='UTF-8'>
+  fns = {n.name: n for n in ast.walk(ast.parse(open("circuit.py").read())) if isinstance(n, ast.FunctionDef)}
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_offdiag_cross_coordinate_probe (test_general.T.test_offdiag_cross_coordinate_probe) ... ok
+test_protect_reject_reload (test_general.T.test_protect_reject_reload) ... ok
+test_tied_and_one_step (test_general.T.test_tied_and_one_step) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.053s
+
+OK

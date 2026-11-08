@@ -1,0 +1,44 @@
+matched
+  P0_initial                     @25=-0.321[-0.38,-0.21] @50=-0.694[-0.80,-0.57] @100=-1.171[-1.34,-1.04] div 0
+  scalar_best_tuned              @25=-0.497[-0.63,-0.28] @50=-1.017[-1.20,-0.88] @100=-1.703[-1.79,-1.62] div 0
+  scalar_best_data2x             @25=-1.122[-1.33,-0.94] @50=-1.748[-1.87,-1.61] @100=-2.145[-2.25,-2.09] div 0
+  diag_meta_frozen               @25=-0.580[-0.74,-0.47] @50=-1.050[-1.29,-0.85] @100=-1.619[-1.98,-1.29] div 0
+  full_meta_frozen               @25=-0.568[-0.82,-0.20] @50=-1.153[-1.50,-0.84] @100=-1.947[-2.17,-1.70] div 0
+  full_meta_offdiag_ablated      @25=-0.618[-0.75,-0.46] @50=-1.236[-1.51,-1.11] @100=-1.916[-2.05,-1.74] div 0
+  full_meta_online               @25=-0.552[-0.83,-0.19] @50=-1.154[-1.51,-0.88] @100=-1.946[-2.16,-1.69] div 0
+  full_P0_online_no_metatrain    @25=-0.389[-0.47,-0.27] @50=-0.765[-0.90,-0.64] @100=-1.230[-1.38,-1.07] div 0
+  oracle_privileged              @25=-1.017[-1.21,-0.88] @50=-2.104[-2.20,-2.02] @100=-2.431[-2.45,-2.40] div 0
+  paired {'full_frozen_beats_scalar_best_frac': [0.633, 0.467, 0.767], 'full_frozen_beats_diag_frozen_frac': [0.587, 0.433, 0.8], 'full_frozen_beats_offdiag_ablated_frac': [0.467, 0.3, 0.533], 'full_online_beats_full_frozen_frac': [0.487, 0.367, 0.633]} reset_ok True
+  per-seed full-scalar @50 [-0.301, 0.056, -0.19, 0.041, -0.283]
+ood_rotation
+  P0_initial                     @25=-0.371[-0.45,-0.26] @50=-0.735[-0.81,-0.57] @100=-1.211[-1.30,-1.11] div 0
+  scalar_best_tuned              @25=-0.553[-0.72,-0.37] @50=-1.100[-1.22,-1.04] @100=-1.763[-1.89,-1.67] div 0
+  scalar_best_data2x             @25=-1.169[-1.35,-0.94] @50=-1.810[-2.00,-1.61] @100=-2.144[-2.24,-2.06] div 0
+  diag_meta_frozen               @25=-0.480[-0.62,-0.33] @50=-0.939[-1.16,-0.78] @100=-1.506[-1.86,-1.26] div 0
+  full_meta_frozen               @25=-0.251[-0.61,+0.04] @50=-0.766[-1.31,-0.41] @100=-1.440[-2.02,-1.11] div 0
+  full_meta_offdiag_ablated      @25=-0.423[-0.70,-0.22] @50=-1.002[-1.42,-0.78] @100=-1.699[-1.92,-1.56] div 0
+  full_meta_online               @25=-0.277[-0.63,+0.00] @50=-0.801[-1.34,-0.44] @100=-1.531[-2.05,-1.16] div 0
+  full_P0_online_no_metatrain    @25=-0.427[-0.49,-0.29] @50=-0.806[-0.87,-0.65] @100=-1.305[-1.39,-1.21] div 0
+  oracle_privileged              @25=-1.097[-1.22,-1.01] @50=-2.162[-2.22,-2.12] @100=-2.447[-2.46,-2.43] div 0
+  paired {'full_frozen_beats_scalar_best_frac': [0.34, 0.167, 0.6], 'full_frozen_beats_diag_frozen_frac': [0.447, 0.2, 0.6], 'full_frozen_beats_offdiag_ablated_frac': [0.36, 0.233, 0.467], 'full_online_beats_full_frozen_frac': [0.593, 0.567, 0.633]} reset_ok True
+  per-seed full-scalar @50 [-0.093, 0.611, 0.212, 0.269, 0.672]
+ood_spectrum
+  P0_initial                     @25=-0.290[-0.38,-0.24] @50=-0.656[-0.71,-0.62] @100=-1.121[-1.17,-1.05] div 0
+  scalar_best_tuned              @25=-0.489[-0.58,-0.28] @50=-1.036[-1.17,-0.87] @100=-1.640[-1.72,-1.57] div 0
+  scalar_best_data2x             @25=-1.041[-1.12,-0.77] @50=-1.727[-1.89,-1.63] @100=-2.157[-2.23,-2.05] div 0
+  diag_meta_frozen               @25=-0.498[-0.59,-0.44] @50=-0.954[-1.06,-0.78] @100=-1.505[-1.78,-1.12] div 0
+  full_meta_frozen               @25=-0.303[-0.40,-0.13] @50=-0.944[-1.25,-0.62] @100=-1.728[-1.95,-1.44] div 0
+  full_meta_offdiag_ablated      @25=-0.493[-0.68,-0.31] @50=-1.075[-1.27,-0.87] @100=-1.729[-1.97,-1.38] div 0
+  full_meta_online               @25=-0.311[-0.40,-0.17] @50=-0.937[-1.26,-0.61] @100=-1.754[-1.94,-1.44] div 0
+  full_P0_online_no_metatrain    @25=-0.345[-0.46,-0.29] @50=-0.719[-0.77,-0.69] @100=-1.214[-1.29,-1.11] div 0
+  oracle_privileged              @25=-0.978[-1.16,-0.87] @50=-2.146[-2.24,-2.06] @100=-2.429[-2.45,-2.41] div 0
+  paired {'full_frozen_beats_scalar_best_frac': [0.453, 0.167, 0.667], 'full_frozen_beats_diag_frozen_frac': [0.547, 0.333, 0.767], 'full_frozen_beats_offdiag_ablated_frac': [0.42, 0.233, 0.6], 'full_online_beats_full_frozen_frac': [0.513, 0.467, 0.567]} reset_ok True
+  per-seed full-scalar @50 [-0.049, 0.546, 0.356, -0.121, -0.273]
+P_diagnostics {'offdiag_to_diag_fro_ratio': [0.6317958023547254, 0.5318087186168451, 0.6839361226732156], 'asymmetry': [0.7718542136924853, 0.5968415447725599, 0.874068010473268], 'min_eig_sym_part': [0.05268134903577141, 0.03654741545082854, 0.06251317383909241], 'cos_Pfull_SigmaInv': [0.6463753752168061, 0.5381286101174957, 0.7310912092221923], 'cos_Pdiag_SigmaInv': [0.7114188807044891, 0.6209441229414937, 0.8191396100319976], 'cos_offdiag_vs_SigmaInv_offdiag': [0.1315484089071457, -0.10959127682470843, 0.3678816826735887], 'cos_P0_SigmaInv': [0.7165869484993399, 0.7165869484993398, 0.71658694849934], 'entries_at_clip_bound': [0, 0, 0, 0, 0]}
+probe_cross_coordinate_norm {'learned': [0.09109982006908249, 0.03880407521974742, 0.12277058145671083], 'P0': [0.0, 0.0, 0.0], 'dw_equals_minus_P_col0_all': True}
+tuning [{'scalar_best': 0.1, 'scalar_data2x_best': 0.2, 'oracle_c_best': 0.1}, {'scalar_best': 0.2, 'scalar_data2x_best': 0.2, 'oracle_c_best': 0.1}, {'scalar_best': 0.1, 'scalar_data2x_best': 0.2, 'oracle_c_best': 0.1}, {'scalar_best': 0.2, 'scalar_data2x_best': 0.1, 'oracle_c_best': 0.1}, {'scalar_best': 0.2, 'scalar_data2x_best': 0.2, 'oracle_c_best': 0.1}]
+checkpoint_all_ok True
+timing_s {'meta': [1.5899928668048233, 1.5739109169808216, 1.5988542080158368], 'eval': [13.390347866376397, 13.328658666985575, 13.435981957998592], 'total': 102.25711287499871}
+meta_full [{'meta_train_val_log10mse_at_50_first10': -0.402, 'last10': -0.963, 'diverged_episodes': 0, 'active_hash_changed': True, 'fixed_hash_unchanged': True, 'accepted_commits': 6000, 'tied_ok': True}, {'meta_train_val_log10mse_at_50_first10': -0.906, 'last10': -0.802, 'diverged_episodes': 0, 'active_hash_changed': True, 'fixed_hash_unchanged': True, 'accepted_commits': 6000, 'tied_ok': True}, {'meta_train_val_log10mse_at_50_first10': -0.729, 'last10': -0.97, 'diverged_episodes': 0, 'active_hash_changed': True, 'fixed_hash_unchanged': True, 'accepted_commits': 6000, 'tied_ok': True}, {'meta_train_val_log10mse_at_50_first10': -0.75, 'last10': -0.776, 'diverged_episodes': 0, 'active_hash_changed': True, 'fixed_hash_unchanged': True, 'accepted_commits': 6000, 'tied_ok': True}, {'meta_train_val_log10mse_at_50_first10': -0.396, 'last10': -1.597, 'diverged_episodes': 0, 'active_hash_changed': True, 'fixed_hash_unchanged': True, 'accepted_commits': 6000, 'tied_ok': True}]
+meta_diag [{'meta_train_val_log10mse_at_50_first10': -0.713, 'last10': -1.09, 'diverged_episodes': 0, 'active_hash_changed': True, 'fixed_hash_unchanged': True, 'accepted_commits': 6000, 'tied_ok': True}, {'meta_train_val_log10mse_at_50_first10': -0.895, 'last10': -1.13, 'diverged_episodes': 0, 'active_hash_changed': True, 'fixed_hash_unchanged': True, 'accepted_commits': 6000, 'tied_ok': True}, {'meta_train_val_log10mse_at_50_first10': -0.807, 'last10': -0.73, 'diverged_episodes': 0, 'active_hash_changed': True, 'fixed_hash_unchanged': True, 'accepted_commits': 6000, 'tied_ok': True}, {'meta_train_val_log10mse_at_50_first10': -1.078, 'last10': -1.035, 'diverged_episodes': 0, 'active_hash_changed': True, 'fixed_hash_unchanged': True, 'accepted_commits': 6000, 'tied_ok': True}, {'meta_train_val_log10mse_at_50_first10': -0.887, 'last10': -1.445, 'diverged_episodes': 0, 'active_hash_changed': True, 'fixed_hash_unchanged': True, 'accepted_commits': 6000, 'tied_ok': True}]
+no_write_meta_control [{'meta_train_val_log10mse_at_50_first10': -0.51, 'last10': -0.666, 'diverged_episodes': 0, 'active_hash_changed': False, 'fixed_hash_unchanged': True, 'accepted_commits': 0, 'tied_ok': True}, {'meta_train_val_log10mse_at_50_first10': -0.885, 'last10': -0.701, 'diverged_episodes': 0, 'active_hash_changed': False, 'fixed_hash_unchanged': True, 'accepted_commits': 0, 'tied_ok': True}, {'meta_train_val_log10mse_at_50_first10': -0.656, 'last10': -0.462, 'diverged_episodes': 0, 'active_hash_changed': False, 'fixed_hash_unchanged': True, 'accepted_commits': 0, 'tied_ok': True}, {'meta_train_val_log10mse_at_50_first10': -0.859, 'last10': -0.861, 'diverged_episodes': 0, 'active_hash_changed': False, 'fixed_hash_unchanged': True, 'accepted_commits': 0, 'tied_ok': True}, {'meta_train_val_log10mse_at_50_first10': -0.814, 'last10': -0.893, 'diverged_episodes': 0, 'active_hash_changed': False, 'fixed_hash_unchanged': True, 'accepted_commits': 0, 'tied_ok': True}]
