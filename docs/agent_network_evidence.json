@@ -76,7 +76,7 @@
     "scope": "Integrated protected browser coordinator contracts, exact verified-acceptance observer grammar and job/update-bound dispatch evidence gates, tiny native CPU donor/replay/merge, fixture evaluator rejection/rollback, actor external-I/O ownership/epoch/arena failures, same-host TLS fixture and legacy crowd/checkpoint compatibility. No actual browser execution in this run."
   },
   "remaining_contract_work": {
-    "latent_native_v2": "Schema published in docs/latent_stage1.md at 615cbdf. Current integer-hybrid-full-v1 package/donor/growth ABI rejects latent state. A separate versioned serializer and training/replay/growth path must retain all U accumulators, metadata and matching base/tokenmap/component bindings.",
+    "latent_native_v2": "Main intends full-base/head integer SRM plus E-trit U and native latent-v2 U, with no LoRA deliverable; persistent profile remains provisional. A versioned donor/joint-forward/replay/merge/growth path is required for latent-v2 state, bound to base/tokenmap/components. Current full-v1 rejects unsupported latent or LoRA state.",
     "live_actor_bridge": "Requires Stage 1 admitted-copy producer, arena allocator, compiled result-correlation sink and pinned endpoint bootstrap mapping. Numeric maps published at actor commit926fbaf; map presence is not runtime admission.",
     "real_browser_job": "Wasm64 trainer build and wasm64/wasm32 libc regression passed. Actual opted-in WebGPU training, matching native replay receipt and rollback still require separately granted browser queue phase."
   },
@@ -145,5 +145,47 @@
       "build/agent_network_integration/wasm_build_v2",
       "build/agent_network_integration/wasm_build_v3"
     ]
+  },
+  "donor_audit_validation": {
+    "source_commit": "202de0787e12ac19a01568ee08994cd0c31778d0",
+    "passed": 58,
+    "seconds": 18.94,
+    "gpu_disabled": true,
+    "junit": "build/agent_network_integration/donor_audit_cpu.xml",
+    "junit_sha256": "73c3953e4c8825712577eb76255e22125da48a44434d4931efa7ea56f05e2bd5",
+    "scope": "Tiny native CPU donor and HTTP rounds reconstruct retained original uploads and match job, update and per-file replay hashes for fixture promotion and rollback; no browser execution or model quality claim.",
+    "additional_adapter_guard": {
+      "passed": 1,
+      "seconds": 0.21,
+      "test": "tests/test_agent_package.py::test_protected_lora_marker_cannot_change_full_weight_job_or_growth_semantics",
+      "reason": "Source lora.npy auto-switches native trainer into adapter training even if marked protected; full-v1 donation and growth must reject that unsupported profile."
+    }
+  },
+  "upstream_stage1_intermediate": {
+    "baseline_report": "/Volumes/PRO-G40/Code/ternary/build/stage1/unified/baseline_workflows/report.json",
+    "baseline_report_sha256": "2252f69d9b40515dc73c79d4c283c00d04a26d63bace3d5effdb9949bb26beab",
+    "device": "native Metal",
+    "component_count": 23,
+    "metrics": {
+      "cases": 8,
+      "final_answer_exact": 8,
+      "skill_invoked": 8,
+      "skill_executed": 8,
+      "correct_with_skill": 8,
+      "reference_workflow_exact": 6
+    },
+    "execution": {
+      "returncode": 0,
+      "wall_seconds": 95.26176462502917,
+      "minimum_free_memory_percent": 39,
+      "interruption": null
+    },
+    "actor_controller_executed": false,
+    "dictionary_report": "/Volumes/PRO-G40/Code/ternary/build/stage1/unified/dictionary_controls/report.json",
+    "dictionary_report_sha256": "f3a52b8c0e3595b119091db0160d30836596ada458768dafd42f122b9268df04",
+    "dictionary_scope": "supplied-key execution controls, not learned routing",
+    "dictionary_controls": 4,
+    "dictionary_all_exact": true,
+    "scope": "Preserved-policy calculator/sort workflow evaluation and supplied-key dictionary controls on expanded intermediate model; not broad learned skill, actor or TTL certification."
   }
 }
