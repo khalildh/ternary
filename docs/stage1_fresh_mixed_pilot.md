@@ -5,7 +5,7 @@ This staged local research job uses the root-selected raw step896 from
 serving promotion. Base and embedding U clocks start314629; embedding SRM is0.
 Raw step896 has no preserved ordinary data-resume RNG, so this is an explicit
 new joint objective/session with data cursors0, not exact ordinary-RNG resume.
-The staged preparation and actual16-update GPU pilot have now passed, as
+The staged preparation and actual16-update native numerical pilot have now passed, as
 recorded below. This does not promote the source or resulting checkpoint.
 
 The model's actual RUN cfg bytes remain unchanged: V179334/D768/L12/H8/F80,
@@ -134,7 +134,7 @@ pilot is numeric integration evidence, not learned actor coordination or quality
 All separately leased phases passed: base inventory/view1.585s/25,520KiB,
 fresh native initializer0.269s/32,960KiB, joined full inventory1.315s/29,440KiB,
 and compilation4.973s/969,472KiB. Minimum free memory was60% in these phases.
-The actual full-model native GPU16-update run passed in14.893s, peak
+The actual full-model compiled Tern16-update numerical run passed in14.893s, peak
 5,990,976KiB/about5.71GiB and minimum free30%, with no time/memory stop.
 There were15 exact-N context rebuilds, and only the final step16 checkpoint was
 saved. No old model authority or learned latent donor was imported.
@@ -175,3 +175,35 @@ telemetry are committed in `verification/fresh_mixed_896_pilot_20261108.json`.
 Raw artifacts and the unbound checkpoint remain at ignored
 `build/mixed_896_v1/train/step_16`. Quality evaluation and any later actor-phase
 capture use their own fixed-source/gate decisions and resource slots.
+
+## Hardware-evidence and guard review
+
+The v1 run passed numerical/source/counter checks, but its retained log contains
+no authoritative Metal-readiness or kernel-dispatch trace, and its guard did
+not record the inherited TERN_NO_GPU value. Direct Metal execution is therefore
+unconfirmed for v1. Source inspection shows that HT.GPU is true under DEVICEgpu
+and the mandatory GPU-kernel API errors without a Metal device; this supports
+a source-backed inference consistent with Metal, rather than a CPU claim. A
+fresh trace-backed replay is still needed. The original evidence bytes are
+preserved separately at `verification/fresh_mixed_896_pilot_v1_original_20261108.json`
+with raw SHA4bcd46f5…; the current evidence file qualifies the hardware scope.
+
+The revised guard uses the active sys.executable, explicit NO_GPU0/DEVICEgpu
+for training and NO_GPU1/DEVICEcpu otherwise. Training captures both GPU_LOG
+and METAL_LOG and requires readiness plus actual named kernel-dispatch lines.
+Source authentication and native execution share one monitored child process
+group via exec, so streaming the existing c73d input is included in the phase
+time/memory bound. Input, binary and all logical/mapping/profile pins are
+checked; no base/init/compiler rerun is needed for the same immutable input.
+Observers have2s timeouts. Finally cleanup sends TERM then KILL, checks owned
+PID identities and remaining groups, preserves errors and handles empty sample
+receipts. All present FIXED RUN metadata members are included in stat coverage.
+New attempt/output/log names preserve every v1 artifact.
+
+Delta joining now accepts exactly23 uniquely declared regular outputs plus the
+receipt, rejects duplicates, symlinks, inode/path aliases, undeclared members
+and invalid relative paths, and verifies the canonical inventory digest. A
+small inspection confirms the existing v1 delta already meets that exact24-file
+rule; its numerical proof need not be discarded. Small synthetic guard/delta
+fixtures run without a compiler, model or GPU. The revised replay is staged
+only and requires a fresh resource lease.

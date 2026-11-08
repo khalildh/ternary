@@ -30,6 +30,39 @@ def canonical(p,value):
     p.write_bytes(json.dumps(value,sort_keys=True,separators=(',',':')).encode());return sha(p)
 
 
+def validate_delta(delta,receipt):
+    """Exactly the frozen23 outputs plus receipt; no aliases or undeclared bytes."""
+    entries=receipt['output_inventory'];assert len(entries)==23,'fresh delta requires exactly23 outputs'
+    declared=[];preimage='fresh-latent-delta-v1\n'
+    for e in entries:
+        assert set(e)=={'path','size','sha256'}
+        name=e['path'];assert isinstance(name,str) and name
+        parts=name.split('/')
+        assert not name.startswith('/') and '\\' not in name
+        assert all(part not in ('','.','..') for part in parts) and name!='native_init.json'
+        assert name not in declared,'duplicate delta output'
+        assert type(e['size']) is int and e['size']>=0
+        assert isinstance(e['sha256'],str) and len(e['sha256'])==64 and all(x in '0123456789abcdef' for x in e['sha256'])
+        declared.append(name);preimage+=f"{name}:{e['size']}:{e['sha256']}\n"
+    assert declared==sorted(declared),'noncanonical delta inventory order'
+    assert hashlib.sha256(preimage.encode()).hexdigest()==receipt['output_inventory_sha256'],'delta inventory digest'
+    actual=set();identities=set()
+    for f in delta.rglob('*'):
+        assert not f.is_symlink(),'delta symlink/path alias'
+        if f.is_dir():
+            prefix=str(f.relative_to(delta))+'/'
+            assert any(name.startswith(prefix) for name in declared),'undeclared delta directory'
+            continue
+        assert f.is_file(),'delta member must be regular'
+        actual.add(str(f.relative_to(delta)));s=f.stat();identity=(s.st_dev,s.st_ino)
+        assert identity not in identities,'delta hardlink/path alias'
+        identities.add(identity)
+    assert actual==set(declared)|{'native_init.json'},'undeclared/missing delta file'
+    for e in entries:
+        f=delta/e['path'];assert f.stat().st_size==e['size'] and sha(f)==e['sha256'],'delta output bytes'
+    return declared
+
+
 def inventory(directory):
     result={}
     for p in sorted(directory.rglob('*')):
@@ -131,16 +164,15 @@ def join(pilot,pin,out):
     assert not (out/'mixed_input_inventory.json').exists()
     receipt=json.loads((delta/'native_init.json').read_text());parent=json.loads((out/'base.receipt.json').read_text())
     assert receipt['source_inventory_sha256']==parent['base_inventory_sha256'] and receipt['request_sha256']==parent['request_sha256']
+    declared=validate_delta(delta,receipt)
     assert inventory(view)==json.loads((out/'base_inventory.json').read_text()),'prelatent source changed'
-    for e in receipt['output_inventory']:
-        f=delta/e['path'];assert f.stat().st_size==e['size'] and sha(f)==e['sha256']
-    for path in delta.rglob('*'):
-        if path.is_file():link(path,view/path.relative_to(delta))
+    for name in declared+['native_init.json']:link(delta/name,view/name)
     combined=inventory(view);combined_pin=canonical(out/'mixed_input_inventory.json',combined)
     assert not (view/'BOUND.sha256').exists() and not (view/'native_binding.json').exists()
     result=dict(version=1,kind='local-unbound-mixed-input-receipt',pilot_sha256=pin,
         base_inventory_sha256=parent['base_inventory_sha256'],mixed_input_inventory_sha256=combined_pin,
         fresh_init_receipt_sha256=sha(delta/'native_init.json'),fresh_latent_files={name:sha(view/'latent'/name) for name in LATENT},
+        delta_output_inventory_sha256=receipt['output_inventory_sha256'],delta_exact_regular_files=len(declared)+1,
         initial_G=0,class_counts=[0,0,0],latent_U=0,source_base_clock=314629,E_U=314629,E_SRM=0,
         original_cfg='preserved raw RUN bytes: B4/T512; execution B1/exact-N declared separately',
         serving_authority=False,ordinary_data_rng_continuation=False)

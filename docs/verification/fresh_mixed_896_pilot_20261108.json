@@ -2,7 +2,7 @@
   "version": 1,
   "kind": "fresh-local-ordinary-K0-pilot",
   "tested_commit": "1876d7f493e16ba15319974fe67480c3e7725f9b",
-  "scope": "actual full D768/L12/V179334 integer Tern/Metal ordinary K0 mechanics; provisional RAW896 source, unbound and unpromoted",
+  "scope": "actual full D768/L12/V179334 compiled Tern numerical run; direct Metal execution evidence unconfirmed for v1; provisional RAW896, unbound/unpromoted",
   "pilot_sha256": "1d00068f4f18006267e55e1d11612a5c5801cdac5e18eb5264a5a774118de68b",
   "logical_sha256": "adbafc8aa25b9bfcd11df24cd11266a998957a1f414acd91147a5e81131abd45",
   "mapping_sha256": "2377c803f27505da079f921cf20335af33bf077894ab07ff098753c89fb760a1",
@@ -1271,5 +1271,24 @@
     "E nativeflipcounter+139 and changed finalE master are observed; distinct finaltrit-change count not separately measured",
     "No quality/freegeneration/actorcoordination promotion; raw896 itself remains provisional",
     "Historical stageproposal lr_selected=false is retained in the pinned pilot descriptor; the actual authorized run used explicit67109 from fresh meta4"
-  ]
+  ],
+  "hardware_review_v1": {
+    "numerical_proof_preserved": true,
+    "direct_Metal_execution_confirmed": false,
+    "retained_readiness_lines": 0,
+    "retained_kernel_dispatch_lines": 0,
+    "inherited_TERN_NO_GPU_not_recorded": true,
+    "source_backed_inference": "HT.GPU=true underDEVICEgpu and mandatory native GPU kernels error without Metal; successful run is consistent with Metal, but v1 retains no authoritative dispatch trace",
+    "original_evidence": "docs/verification/fresh_mixed_896_pilot_v1_original_20261108.json",
+    "original_evidence_sha256": "4bcd46f53b0ed9c5c1262a1d924bfb607bc2634e89dfc1aa99aabc974a17ae0c",
+    "new_trace_replay_pending": true
+  },
+  "strict_delta_review_v1": {
+    "exact_declared_outputs": 23,
+    "actual_regular_files": 24,
+    "undeclared_extras": false,
+    "path_or_inode_aliases": false,
+    "output_inventory_sha256": "c95dc8e105133f019eec9558f3d1689065c517c230d6df34a25563173981fbe9",
+    "model_payload_rehashed_in_this_review": false
+  }
 }
