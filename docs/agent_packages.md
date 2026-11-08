@@ -323,8 +323,10 @@ candidate, tokens)` checks protected circuit/schema/token/descriptor equality,
 versioned capabilities, replay/judge pins, vocabulary and model semantics, and
 unchanged unknown config fields. Config shape and attention window layout may
 change through supported growth. Source and candidate must have exactly matching
-initial integer logits on the supplied probes through both `grow.core` forward
-and the independent incremental decoder. Missing actor metadata fails even when
+initial integer word logits and, for grouped models, group scores on the supplied
+probes through both `grow.core` forward and the independent incremental decoder.
+Preserving word logits alone does not preserve the joint token probabilities:
+a correctly rehashed change to `grp.npy` must also be rejected. Missing actor metadata fails even when
 the candidate's own manifest has been recomputed correctly.
 
 The returned receipt binds both package IDs and probe hash; it explicitly says
@@ -352,6 +354,8 @@ The suite includes full-package byte rollback, artifact tamper and metadata loss
 wrong role assignment, two-hop borrowed assets, schema/version/cycle rejection,
 tokenizer slash values, split/force-mask/receipt/consent checks, cross-language
 contract hashing, tiny actual native replay/merge and malicious replay rejection.
-Live browser donation, the combined checkpoint's complete skill/actor lifecycle,
-pinned-judge promotion and matched-budget selective growth remain explicit
-integration evidence gaps.
+A [tiny real browser round](verification/agent_browser_backend_20261108.json)
+separately exercised 116 WebGPU training dispatches, exact native replay, merge
+and fixture-judge rejection with exact rollback. The combined checkpoint's
+complete skill/actor lifecycle, joint base/latent donation, pinned quality-judge
+promotion and matched-budget selective growth remain integration evidence gaps.

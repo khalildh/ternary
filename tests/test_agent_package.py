@@ -10,6 +10,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from test_grow import src2  # noqa: F401 -- grouped checkpoint fixture
+
 from crowd import agent_package as A
 
 PIN = "a" * 64
@@ -411,6 +413,37 @@ def test_tiny_growth_preserves_package_and_can_continue_learning(tmp_path, growt
     del changed["files"]["act.json"]
     A._write_manifest(candidate, changed)
     with pytest.raises(ValueError, match="protected assets"):
+        A.validate_growth(p, candidate, tokens)
+
+
+def test_grouped_growth_rejects_changed_group_scores_even_with_exact_word_logits(src2, tmp_path):
+    from grow import core as G
+    src = tmp_path / "source-step"
+    shutil.copytree(src2, src)
+    np.save(src / "cfg.npy", G.load_cfg(src2).vec())
+    (src / "tokenizer.json").write_text('{"fixture":"grouped-vocabulary-72"}')
+    p = tmp_path / "source-package"
+    original = package_step(src, p)
+    grown = tmp_path / "grown" / "step_00003"
+    G.grow(str(p), str(grown), layers=3, log=lambda _: None)
+    for name, entry in original["files"].items():
+        if entry["role"] == "protected" and name not in ("cfg.npy", "window.npy"):
+            (grown / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(p / name, grown / name)
+    candidate = tmp_path / "grown-package"
+    package_step(grown, candidate)
+    tokens = np.array([[0, 1, 2, 3], [4, 5, 6, 7]], np.int64)
+    assert A.validate_growth(p, candidate, tokens)["grouped_scores_checked"] is True
+    old_words, old_groups = G.scores(candidate, tokens)
+    head = candidate / "grp.npy"
+    changed = A.check_package(candidate)
+    np.save(head, -np.load(head))
+    changed["files"]["grp.npy"].update(size=head.stat().st_size, sha256=A.J.file_sha(head))
+    A._write_manifest(candidate, changed)
+    new_words, new_groups = G.scores(candidate, tokens)
+    assert np.array_equal(old_words, new_words)
+    assert not np.array_equal(old_groups, new_groups)
+    with pytest.raises(ValueError, match="group scores"):
         A.validate_growth(p, candidate, tokens)
 
 

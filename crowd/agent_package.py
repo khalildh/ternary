@@ -592,15 +592,31 @@ def validate_growth(source, candidate, tokens):
     tokens = np.asarray(tokens)
     _require(tokens.ndim == 2 and tokens.size > 0 and tokens.dtype.kind in "iu"
              and tokens.min() >= 0 and tokens.max() < ca.V, "invalid growth probe tokens")
-    expected = G.logits(source, tokens).reshape(*tokens.shape, ca.V)
-    _require(np.array_equal(expected, G.logits(candidate, tokens).reshape(*tokens.shape, ca.V)),
+    words_a, groups_a = G.scores(source, tokens)
+    words_b, groups_b = G.scores(candidate, tokens)
+    expected = words_a.reshape(*tokens.shape, ca.V)
+    _require(np.array_equal(expected, words_b.reshape(*tokens.shape, ca.V)),
              "growth changed initial integer logits")
+    expected_groups = None
+    if ca.NG:
+        _require(groups_a is not None and groups_b is not None
+                 and np.array_equal(groups_a, groups_b), "growth changed initial group scores")
+        expected_groups = groups_a.reshape(*tokens.shape, ca.NG)
     for directory in (source, candidate):
         cfg, par = HD.load_params(str(directory), cfg=G.load_cfg(directory))
         dec = HD.Decoder(cfg, par, rows=tokens.shape[0], tmax=tokens.shape[1],
                          qlevels=HD.qlevels_of(directory), window=HD.window_of(directory))
-        got = np.stack([dec.step(tokens[:, i]) for i in range(tokens.shape[1])], axis=1)
+        rows, group_rows = [], []
+        for i in range(tokens.shape[1]):
+            rows.append(dec.step(tokens[:, i]))
+            if ca.NG:
+                group_rows.append(dec.gl.copy())
+        got = np.stack(rows, axis=1)
         _require(np.array_equal(expected, got), "growth decoder probe differs from integer forward")
+        if ca.NG:
+            _require(np.array_equal(expected_groups, np.stack(group_rows, axis=1)),
+                     "growth decoder group scores differ from integer forward")
     return dict(source_package_id=a["package_id"], candidate_package_id=b["package_id"],
                 probe_sha256=J.sha256_bytes(tokens.astype("<u4").tobytes()), probe_tokens=int(tokens.size),
-                protected_assets_preserved=True, exact_initial_probe=True, capacity_benefit_measured=False)
+                protected_assets_preserved=True, exact_initial_probe=True,
+                grouped_scores_checked=bool(ca.NG), capacity_benefit_measured=False)
