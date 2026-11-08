@@ -79,5 +79,14 @@ for both SRM E and trit E. All numeric model/optimizer files and independent
 cursors match. Combined fixed/bucket CPU tests passed12 cases in9.18s. The two
 actual Metal transition cases also passed in9.08s (whole guarded process9.75s,
 minimum free64%, peak child RSS about786MiB), matching CPU and every explicit
-save/resume array. Full-model variable-bucket memory measurements and quality
-remain pending; the earlier fixed-bucket full-model smoke is separate evidence.
+save/resume array.
+
+The full D768/L12/V179334 mechanics probe also passed four certified train
+buckets N21/K1→N35/K2→N32/K1→N30/K2, with three context rebuilds and one final
+checkpoint. It took10.84s, minimum free32%, peak child RSS about5.45GiB under
+the25% floor and8GiB RSS guards. Carried E/group/gain rules advanced313703 to
+313707; latent U advanced4 to8, matching global phase6 plus offset2. Schedule
+position and all four S1 cursors returned to zero. The source donor is explicitly
+`carried_synthetic_run3_and_actor_smoke_unreviewed`, certificate_verified=false,
+benefit=unestablished. This measures full-model execution/state/memory; it is not
+quality evidence or a promoted actor model.
