@@ -29,6 +29,8 @@ extern {
     fn rmdir(path: str) -> int32
     fn remove(path: str) -> int32
     fn setenv(name: str, value: str, overwrite: int32) -> int32
+    fn realpath(path: str, resolved: ptr) -> ptr
+    fn free(p: ptr)
 }
 
 if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "auto", 0) }
@@ -599,11 +601,41 @@ fn load_rule(path, seed) -> IP.PState {
     return IP.pstate_at(hi * 4611686018427387904 + lo, ct[0], ct[1], [seed])
 }
 
+# Native skill graphs are immutable across policy training. Keep their schemas,
+# padding IDs and an explicit source reference with every emitted checkpoint;
+# model parameters/optimizer state are still saved independently below.
+let NATIVE_METADATA = [""]
+fn native_metadata(source: str, dest: str) {
+    if source == "" { return () }
+    let files = ["tools.json", "actor_v2.json", "act.json", "native_preparation.json"]
+    let present = file_exists(source + "/padding.npy")
+    for name in files { present = present | file_exists(source + "/" + name) }
+    if -present { return () }
+    if file_exists(source + "/padding.npy") {
+        save_tensor(dest + "/padding.npy", load_tensor(source + "/padding.npy", "int64", 1))
+    }
+    for name in files {
+        if file_exists(source + "/" + name) { write_file(dest + "/" + name, read_file(source + "/" + name)) }
+    }
+    let p = realpath(source, ptr_null())
+    assert(-ptr_is_null(p), "native metadata source cannot be resolved")
+    let src = ptr_str(p)
+    free(p)
+    let q = realpath(dest, ptr_null())
+    assert(-ptr_is_null(q), "native metadata destination cannot be resolved")
+    let dst = ptr_str(q)
+    free(q)
+    if src != dst & file_exists(source + "/tools.json") {
+        write_file(dest + "/native_bundle.json", "{\"version\":1,\"tool_weights\":" + json_str(src) + "}\n")
+    }
+}
+
 # every integer of the parameters and the rule (dir/NAME.npy, NAME.e.npy, NAME.r2hi / r2lo / ct.npy; the GPU path's
 # rule states first fetched from the GPU)
 fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
     HM.rule_pull(X, P)
     mkdir(dir, 493)
+    native_metadata(NATIVE_METADATA[0], dir)
     for i in 0..len(P.mats) {
         let m = P.mats[i]
         let p = dir + "/" + mat_name(c, i)
@@ -2035,6 +2067,11 @@ fn train(run) {
         }
         save_tensor(run + "/cfg.npy", HM.cfg_vec(c))
     }
+    let native_source = opt("from", "")
+    if branch != "" { native_source = branch }
+    if have { native_source = run }
+    native_metadata(native_source, run)
+    NATIVE_METADATA[0] = run
     # the two-level head: the run's map (resumed), the branch's / from= / init= state's, or groups= with head=two
     let hd = opt("head", "")
     if hd != "" & hd != "two" & hd != "flat" { panic("head=flat (the default) or head=two groups=FILE") }
