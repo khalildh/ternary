@@ -11,7 +11,7 @@ from tfs.skill_abi import validate_event
 
 @pytest.fixture(scope='module')
 def frontends(tmp_path_factory):
-    ts = TL.Toolset.plan(70,['fs','calc','json','spell','big','sort','vm','sha','dictionary'],configs={'dictionary':{'entries':[([1],[2,3])]}})
+    ts = TL.Toolset.plan(70,['fs','calc','json','spell','big','sort','vm','sha','dictionary','echo'],configs={'dictionary':{'entries':[([1],[2,3])]}})
     result = {}
     for capid,kind in enumerate(CAPABILITY):
         tool = ts.get(kind)
@@ -24,8 +24,8 @@ def frontends(tmp_path_factory):
     return result
 
 
-def run(graph,cfg,state,token,*,role=0,grant=1,ticket=41,force=0,copied=0):
-    row = graph.step([*state,token,role,grant,ticket,force,0,copied])
+def run(graph,cfg,state,token,*,role=0,grant=1,ticket=41,force=0,copied=0,abort=0):
+    row = graph.step([*state,token,role,grant,ticket,force,0,copied,abort])
     grants,tickets = [0]*16,[-1]*16
     grants[cfg['capability_id']],tickets[cfg['capability_id']] = grant,ticket
     validate_event(row[8:20],16,23,role=role,grant=grants,tickets=tickets)
@@ -35,7 +35,7 @@ def run(graph,cfg,state,token,*,role=0,grant=1,ticket=41,force=0,copied=0):
 def test_every_declared_op_starts_once_before_result(frontends):
     for kind,(tool,cfg,net) in frontends.items():
         for token,op in cfg['opens']:
-            row = run(net,cfg,[-1,0,-1],token)
+            row = run(net,cfg,[-1,0,-1],token,force=int(cfg['mode']==3))
             assert row[0:2].tolist() == [1,op],kind
             assert row[8:11].tolist() == [cfg['capability_id'],op,41]
             assert row[20] == cfg['capability_id']
@@ -46,6 +46,10 @@ def test_every_declared_op_starts_once_before_result(frontends):
                 changed = run(net,cfg,state,optoken)
                 assert changed[5] == operator
                 assert changed[8] == -1  # resolving an operation does not charge again
+            if cfg['mode']==3:
+                final=run(net,cfg,state,cfg['close'],role=1)
+                assert final[11:14].tolist()==[cfg['capability_id'],1,0]
+                continue
             final = run(net,cfg,state,cfg['close'],force=int(cfg['mode'] != 4))
             if cfg['mode'] == 4:
                 assert final[11:14].tolist() == [cfg['capability_id'],1,0]
@@ -102,14 +106,27 @@ def test_registry_operation_order_and_provider_boundary_guard(frontends):
 def test_common_adapter_reuses_and_revalidates_existing_ticket(frontends):
     for kind,(tool,cfg,net) in frontends.items():
         opener=cfg['opens'][0][0]
-        row=run(net,cfg,[-1,0,-1],opener,role=5,ticket=52)
+        row=run(net,cfg,[-1,0,-1],opener,role=5,ticket=52,force=int(cfg['mode']==3))
         assert row[0:2].tolist()==[0,-1]
         assert row[8:11].tolist()==[-1,-1,-1]
         assert row[7]==52
         state=row[5:8]
-        valid=run(net,cfg,state,1,role=5,ticket=52)
-        assert valid[2]==1
+        if cfg['mode']!=3:
+            valid=run(net,cfg,state,1,role=5,ticket=52)
+            assert valid[2]==1
         for grant,ticket in ((0,52),(1,53),(1,-1)):
             stale=run(net,cfg,state,1,role=5,grant=grant,ticket=ticket)
             assert stale[2]==0
             np.testing.assert_array_equal(stale[5:8],state)
+
+
+def test_nested_own_opener_cannot_restart_a_second_call_and_budget_aborts(frontends):
+    for kind,(tool,cfg,net) in frontends.items():
+        opener=cfg['opens'][0][0]
+        if cfg['mode']!=3:
+            row=run(net,cfg,[0,cfg['mode'],41],opener)
+            assert row[0]==0 and row[8]==-1 and row[2:4].tolist()==[1,0]
+        row=run(net,cfg,[0,cfg['mode'],41],1,abort=106)
+        assert row[2:4].tolist()==[0,0]
+        assert row[5:8].tolist()==[-1,0,-1]
+        assert row[11:14].tolist()==[cfg['capability_id'],2,106]

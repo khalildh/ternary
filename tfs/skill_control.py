@@ -18,7 +18,7 @@ from .skill_abi import schema_sha256
 from .skill_manifest import DECLARATIONS
 
 CAPABILITY = {'calc':'calc','sort':'sort','spell':'spell','big':'big','vm':'vm.execute',
-              'sha':'sha','json':'json','find':'find','dictionary':'dictionary.lookup'}
+              'sha':'sha','json':'json','find':'find','dictionary':'dictionary.lookup','echo':'echo'}
 
 
 def local_config(tool, capability_id, operations):
@@ -44,6 +44,8 @@ def local_config(tool, capability_id, operations):
         opens, close, mode = [(layout.BEGIN,0)], layout.END, 4
     elif kind == 'find':
         opens, close = [(layout.FIND,0)], layout.FEND
+    elif kind == 'echo':
+        opens, close, mode = [(layout.RES,0)], layout.END, 3
     else:
         opens, close = [(layout.DEFINE,0)], layout.EQ
     result = dict(kind=kind,capability=CAPABILITY[kind],capability_id=int(capability_id),
@@ -98,7 +100,7 @@ def compile_local(cfg,out):
     (out/'control.json').write_text(json.dumps(meta,indent=2)+'\n')
     manifest = {**cfg,'version':2,'interface_sha256':schema_sha256(),'artifact_sha256':meta['sha256'],
                 'config_sha256':hashlib.sha256(config.read_bytes()).hexdigest(),
-                'input_cells':10,'output_cells':21,'current_owner_output':20,
+                'input_cells':11,'output_cells':21,'current_owner_output':20,
                 'scope':'compiled local protocol boundary; actual component execution and Session binding required'}
     (out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     return manifest
