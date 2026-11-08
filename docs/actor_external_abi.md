@@ -80,3 +80,35 @@ No slot declaration or unbound descriptor is an enabled public capability.
 Connection/auth transport caches may use sender+nonce+logical ticket; the GPU
 ledger still correlates each distinct physical request ID. A transport must not
 memoize different physical-phase responses solely by logical ticket.
+
+The compiled pending ledger is `examples/wire/actor_external_ledger.tern`.
+Its ephemeral state is seven global cells (initialized, next request ID, four
+nonce limbs, last relative tick), followed by bounded58-cell slots: status,
+issue tick, admitted Intent32, and Result24. Status is free0/pending1/ready2/
+cancelled3. Events are INIT0, ISSUE1, RESULT2, TICK3, CANCEL_ACTOR4 and ACK5.
+An issue needs the structural ingress verdict plus a separate compiled actor
+permission. The graph selects the first free slot and assigns a monotonically
+increasing physical request ID. Slot reuse never reuses IDs within a run.
+
+Replies must match every correlation cell and the selected reply arena, fit the
+original reply/byte bounds, and have a receive tick between issue and deadline.
+Late, duplicate, forged, cancelled and stale-epoch replies do not notify an
+actor. A TICK strictly after an inclusive deadline synthesizes a correlated
+transport TIMEOUT with an empty span. Cancellation invalidates both pending and
+unconsumed ready records; only pending transport IDs are emitted for mechanical
+cancellation. ACK is authorized by actor, epoch and request ID after projection.
+An expired/ready record remains allocated until ACK; capacity exhaustion rejects
+new requests instead of overwriting an outstanding span.
+
+`examples/actor_external_pending.tern` binds sanitized ingress, compiled actor
+authority, state feedback and the ledger using device kernels. Its output is
+next state, admitted Intent32, accepted-result bit, per-actor ready notification,
+per-slot transport cancellation IDs, error and selected slot. The actor scheduler
+must consume notifications in weights; a transport completion alone never wakes
+an actor. This component does not yet supply the live bridge source, bounded
+reply allocator, logical-call ticket policy or protocol result projector. Those
+bindings remain required for a complete external actor path.
+
+The existing bridge bootstrap pins one protocol/version/codec tuple for each
+service ID per run. A run must not silently multiplex multiple tuples through a
+single service binding; that requires an explicit bridge-owner extension.

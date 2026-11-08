@@ -49,3 +49,9 @@ All new tests so far are CPU-light compiled-graph/reference/ingress checks. No
 new Stage1 actor GPU execution, policy training or learned coordination score is
 claimed. Native GPU tests wait for root's lease, with bounded heaps and at least
 25% free system memory. Live RunContext state stays outside learned checkpoints.
+
+Pending physical-call correlation now executes in an exported trit-weight graph:
+26 focused CPU checks include out-of-order actors, forged correlation fields,
+byte limits, cancellation, timeout, private epoch ACK and the complete native
+binding under the GPU-kernel simulator. This is controller correctness evidence,
+not live external transport, learned delegation, or a full-model GPU result.
