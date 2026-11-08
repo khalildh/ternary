@@ -8,6 +8,8 @@ tokenizer (docs/tfs.md).
 Python: it spawns the compiled trainer (examples/hybrid_int_train.tern) and builds a Hugging Face tokenizer.
 """
 
+from . import data as DATA
+
 import argparse
 import json
 import os
@@ -74,8 +76,8 @@ def base_corpus(tok_path, out, sessions, seed=0):
                     a, b = sft.CHAT[int(rng.integers(len(sft.CHAT)))]
                     ids += enc(" " + a) + [E, A] + enc(" " + b)
                 ids.append(E)
-        np.asarray(ids, np.uint16).tofile(out / f"{split}.bin")
-    return len(np.fromfile(out / "train.bin", np.uint16))
+        DATA.write_tokens(out / f"{split}.bin", ids)
+    return len(DATA.read_tokens(out / "train.bin"))
 
 
 def trainer(exe, run, *kv, log=None):

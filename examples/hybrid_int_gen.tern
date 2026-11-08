@@ -331,6 +331,7 @@ if (DIFF | DRAFT) & DK[0] < 0 & opt("mask_id", "") == "" & opt("stream", "0") !=
 let PFD = [Dec.PREFILL]                            # (attn=fast: chunks of 1024 by default, as its buffers allow)
 if RC == 2 { PFD[0] = 1024 }
 let D = Dec.new_opts(CY, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(PFD[0]))), RC, ET, DB, RI, PB])
+Dec.load_padding(D, CK)
 # the tables and probabilities behind every number printed (the score / check / metrics lines' tail)
 let RDESC = [""]
 fn rope_desc() -> str {
@@ -644,7 +645,7 @@ fn sample_loop(lg0: tensor[int32, 2], nn, tq, tk, sd, stp: list[int], strm: logi
             queue = slice(queue, 1, len(queue))
             pos = Dec.position(D) - len(queue)
         } else if c.NG > 0 {
-            for r in 0..R { push(nxt, Dec.sample2(lg[r], D.X.GL[r], tq, tk, sd, pos, r, R)) }
+            for r in 0..R { push(nxt, Dec.sample_masked(D, lg[r], D.X.GL[r], [tq, tk, sd, pos, r, R])) }
         } else {
             for r in 0..R { push(nxt, Dec.sample(biased(lg[r], r), tq, tk, sd, pos, r)) }
         }

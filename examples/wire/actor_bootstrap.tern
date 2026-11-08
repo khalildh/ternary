@@ -1,0 +1,27 @@
+# Initial context copy descriptors from compiled actor slots. BOS and task
+# materialization has no host spawn branch. Root task source is prompt space3;
+# child task spans are references in the actor arena (space1).
+import wire as W
+import actor_control as C
+from actor_control import Config
+type Bootstrap = { c: W.Circuit, cfg: Config, inputs: list[int], outputs: list[int], size: int }
+
+fn build(cfg: Config, bos: int) -> Bootstrap {
+    let c = W.w_new()
+    let n = C.size(cfg) + 7 * cfg.actors
+    let input: list[int] = []
+    for i in 0..n { push(input, W.w_input(c)) }
+    let output: list[int] = []
+    for j in 0..cfg.actors {
+        let fresh = C.band(c, W.w_lt(c, C.kon(c, j), input[0]),
+            C.band(c, C.eqk(c, input[C.at(cfg, j, 9)], 0), C.eqk(c, input[C.at(cfg, j, 0)], C.READY)))
+        let task_len = input[C.at(cfg, j, 5)]
+        fresh = C.band(c, fresh, C.band(c, W.w_ge(c, task_len, C.kon(c, 0)), W.w_lt(c, task_len, C.kon(c, cfg.context))))
+        push(output, C.kon(c, 0)); push(output, C.kon(c, bos)); push(output, C.kon(c, j * cfg.context)); push(output, fresh)
+        push(output, C.kon(c, if_int(j == 0, 3, 1))); push(output, input[C.at(cfg, j, 4)])
+        push(output, C.kon(c, j * cfg.context + 1)); push(output, C.band(c, fresh, task_len))
+    }
+    return Bootstrap { c: c, cfg: cfg, inputs: input, outputs: output, size: n }
+}
+fn if_int(x: logic, yes: int, no: int) -> int { if x { return yes }; return no }
+fn export(net: Bootstrap, dir: str) { C.export_graph(net.c, net.inputs, net.outputs, [net.cfg.actors, net.cfg.inbox, net.size], dir) }

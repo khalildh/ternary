@@ -25,6 +25,8 @@ the multi-hop questions of the evaluation are held out (the (chain, person) pair
 Python: Hugging Face tokenizers and the reference decoder (tfs/model.py), as the other tools' SFT drivers.
 """
 
+from . import data as DATA
+
 import argparse
 import json
 import shutil
@@ -260,12 +262,12 @@ def build(tokenizer_path, out, sessions, valid, seed=0, fail=0.06):
                 ids += a
                 mask += mm
                 kinds["sub"] += 1
-        np.asarray(ids, np.uint16).tofile(out / f"{split_name}.bin")
+        DATA.write_tokens(out / f"{split_name}.bin", ids)
         np.asarray(mask, np.uint8).tofile(out / f"{split_name}.mask.bin")
         stats[split_name] = {"sessions": n, "tokens": len(ids), "trained": int(np.sum(mask)), **kinds}
     shutil.copyfile(tokenizer_path, out / "tokenizer.json")
-    (out / "meta.json").write_text(json.dumps({"kind": "ask-sft", "lo": lay.lo, "D": lay.D, "facts": FACTS,
-                                               **stats}, indent=1))
+    DATA.write_meta(out, {"kind": "ask-sft", "lo": lay.lo, "D": lay.D, "facts": FACTS,
+                                               **stats})
     return stats
 
 

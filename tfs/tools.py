@@ -410,15 +410,19 @@ def entries(step):
 class Toolset:
     """The tools of one merged model, in priority order, with the composed readout."""
 
-    def __init__(self, v0, tools):
+    def __init__(self, v0, tools, V=None, padding=()):
         self.v0 = v0
         self.tools = sorted(tools, key=lambda t: t.priority)
-        self.V = v0 + sum(t.S for t in tools)
+        self.V = V if V is not None else max([v0, *(t.lo + t.S for t in tools)])
+        self.padding = np.asarray(padding, I64)
+        if self.padding.size and (self.padding.min() < v0 or self.padding.max() >= self.V):
+            raise ValueError("tool vocabulary padding out of range")
         self.nb = (self.V - 1).bit_length()
         self.Rc = CI.code_columns(self.V, self.nb)
         self.M = np.zeros(self.V, I64)
         for t in self.tools:
             self.M[list(t.reserved())] = -1
+        self.M[self.padding] = -1
         for t in self.tools:             # a tool built from the others (the echo: their spans; find: fetch v3's layout)
             if hasattr(t, "bind"):
                 t.bind(self)
@@ -431,22 +435,26 @@ class Toolset:
                 self.U[t.kind][list(t.reserved())] = 1
 
     @staticmethod
-    def plan(v0, kinds, configs=None, have=None):
+    def plan(v0, kinds, configs=None, have=None, start=None, group_size=1, padding=()):
         """Token blocks for tool kinds, in the given order after the blocks of `have` (a merged step's tools.json
         entries, kept at their ids: a tool added to a merged, tuned model leaves the others' ids alone)."""
         configs = configs or {}
         have = list(have or [])
         kinds = [k for k in kinds if k not in {e["kind"] for e in have}]
         assert len(set(kinds)) == len(kinds), "a tool kind twice"
-        lo = v0 + sum(e["S"] for e in have)
-        V = lo + sum(_size(k, configs.get(k, {})) for k in kinds)
+        lo = max([v0, *(e["lo"] + e["S"] for e in have), *([start] if start is not None else [])])
+        requested = lo + sum(_size(k, configs.get(k, {})) for k in kinds)
+        base = start if start is not None else v0
+        V = base + ((requested - base + group_size - 1) // group_size) * group_size
         out = [KINDS[e["kind"]](e["lo"], V, **_cfg(e), v0=v0) for e in have]
         for k in kinds:
             out.append(KINDS[k](lo, V, **configs.get(k, {}), v0=v0))
             for c in getattr(KINDS[k], "companions", ()):     # parts on the same block (no tokens of their own)
                 out.append(KINDS[c](lo, V, **configs.get(k, {}), v0=v0))
             lo += _size(k, configs.get(k, {}))
-        return Toolset(v0, out)
+        ts = Toolset(v0, out, V=V, padding=[*padding, *range(requested, V)])
+        ts.requested_v = requested
+        return ts
 
     def blocks(self):
         """The tools in token order."""
@@ -459,7 +467,8 @@ class Toolset:
         return next((t for t in self.tools if t.kind == kind), None)
 
     def meta(self):
-        return {"v0": self.v0, "V": self.V, "tools": [{"kind": t.kind, "lo": t.lo, "S": t.S, "dir": t.dirname,
+        return {"v0": self.v0, "V": self.V, "padding": self.padding.tolist(),
+                "tools": [{"kind": t.kind, "lo": t.lo, "S": t.S, "dir": t.dirname,
                                                        **t.config()} for t in self.tools]}
 
     @staticmethod
@@ -474,12 +483,28 @@ class Toolset:
             t.net = adopt(net, t.lay, t.V)
             return Toolset(net.v0, [t])
         m = json.loads(p.read_text())
+        # Training checkpoints retain schemas and borrow the immutable exported
+        # circuit bundle explicitly, without copying gigabytes at every save.
+        weights = step.resolve()
+        seen = set()
+        while (weights / "native_bundle.json").exists():
+            if weights in seen:
+                raise ValueError("cycle in native tool weight source references")
+            seen.add(weights)
+            bundle = json.loads((weights / "native_bundle.json").read_text())
+            if bundle.get("version") != 1:
+                raise ValueError("unsupported native bundle version")
+            source = Path(bundle["tool_weights"])
+            weights = (weights / source).resolve() if not source.is_absolute() else source.resolve()
+            origin = json.loads((weights / "tools.json").read_text())
+            if origin != m:
+                raise ValueError("native tool weight source schema differs from checkpoint")
         tools = []
         for e in m["tools"]:
             t = KINDS[e["kind"]](e["lo"], m["V"], **_cfg(e), v0=m["v0"])
-            t.load(step / e["dir"])
+            t.load(weights / e["dir"])
             tools.append(t)
-        ts = Toolset(m["v0"], tools)
+        ts = Toolset(m["v0"], tools, V=m["V"], padding=m.get("padding", []))
         assert ts.V == m["V"]
         return ts
 

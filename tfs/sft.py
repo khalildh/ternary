@@ -25,6 +25,8 @@ tokenizer.json grown by tfs/merge.py).
     uv run python -m tfs.sft --tokenizer RUN/tokenizer.json --out data/sft-tfs --sessions 20000
 """
 
+from . import data as DATA
+
 import argparse
 import json
 from pathlib import Path
@@ -209,7 +211,6 @@ def build(tokenizer_path, out, sessions, valid, seed=0, max_turns=8, forget=0.15
     v0 = tok.token_to_id("<|fs_write|>")
     assert v0 is not None, "a tokenizer grown by tfs/merge.py (it has the filesystem tokens)"
     lay = ref.Layout(v0)
-    assert lay.V <= 65536
 
     def enc(s):
         return tok.encode(s, add_special_tokens=False).ids
@@ -225,12 +226,12 @@ def build(tokenizer_path, out, sessions, valid, seed=0, max_turns=8, forget=0.15
             a, m = session(rng, enc, lay, tm, max_turns, forget)
             ids += a
             mask += m
-        np.asarray(ids, np.uint16).tofile(out / f"{split}.bin")
+        DATA.write_tokens(out / f"{split}.bin", ids)
         np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
         stats[split] = {"sessions": n, "tokens": len(ids), "trained": int(np.sum(mask))}
     import shutil
     shutil.copyfile(tokenizer_path, out / "tokenizer.json")
-    (out / "meta.json").write_text(json.dumps({"kind": "tfs-sft", "v0": v0, **stats}, indent=1))
+    DATA.write_meta(out, {"kind": "tfs-sft", "v0": v0, **stats})
     return stats
 
 

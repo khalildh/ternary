@@ -1,0 +1,9 @@
+import actor_bootstrap as B
+import actor_control as C
+from actor_control import Config
+let a = args()
+assert(len(a) == 4, "actor_bootstrap_export OUT ACTORS INBOX BOS")
+let base = C.standard()
+let cfg = Config { actors: parse_int(a[1]), inbox: parse_int(a[2]), depth: base.depth, context: base.context,
+    work: base.work, calls: base.calls, quantum: base.quantum, turns: base.turns }
+B.export(B.build(cfg, parse_int(a[3])), a[0])

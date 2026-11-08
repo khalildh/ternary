@@ -1,0 +1,85 @@
+# Native GPU decoder + compiled skill graphs + compiled arbitration.
+# STEP ARTIFACTS COMPONENTS(comma-separated) TOKENS.npy OUT.npy [steps] [check]
+# Prefix tokens are teacher-forced; subsequent positions consume prior device samples.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import skill_session as Skills
+
+extern { fn setenv(name: str, value: str, overwrite: int32) -> int32 }
+if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "gpu", 0) }
+assert(env("TERN_DEVICE") == "gpu", "skill_model_run requires native GPU")
+HM.forward_only()
+let a = args()
+assert(len(a) >= 5, "STEP ARTIFACTS COMPONENTS TOKENS.npy OUT.npy [steps] [check]")
+let c = Dec.load_cfg(a[0])
+assert(c.NG > 0, "compiled skill readout currently requires grouped head")
+let P = Dec.load_params(c, a[0])
+Dec.load_window(c, a[0])
+let rg = Dec.load_rope_glob(a[0])
+HM.set_rope_glob(rg[0], rg[1])
+let ri = 1
+let ql = 0
+let ry = tensor([0, 0], "int64")
+for dir in [a[0] + "/..", a[0]] {
+    if file_exists(dir + "/ropeint.npy") { ri = load_tensor(dir + "/ropeint.npy", "int64", 1)[0] }
+    if file_exists(dir + "/qlevels.npy") { ql = load_tensor(dir + "/qlevels.npy", "int64", 1)[0] }
+    if file_exists(dir + "/rope.npy") { ry = load_tensor(dir + "/rope.npy", "int64", 1) }
+}
+HM.set_rope_int(ri)
+let cy = c
+if ry[0] > 0 { cy = Dec.with_bt(c, c.B, ry[0]) }
+let tokens = load_tensor(a[3], "int64", 1)
+let n = len(tokens)
+if len(a) > 5 { n = parse_int(a[5]) }
+assert(n >= len(tokens) & len(tokens) > 0, "need nonempty prefix and steps >= prefix")
+let d = Dec.new_opts(cy, P, 1, n, true, [ry[1], ql, 32, 0, -1, 0, ri, 15])
+Dec.load_padding(d, a[0])
+assert(d.mv, "compiled skill readout requires GPU matrix-vector decoder")
+Dec.set_lazy(d, true)
+let skills = Skills.load(a[1], a[2])
+assert(skills.vocabulary == c.V, "composition vocabulary differs from model")
+let enabled = tensor([1], "int64")
+let result = zeros("int64", [n, 3])
+let check = false
+if len(a) > 6 { check = a[6] == "check" }
+let refs = []
+if check { push(refs, Dec.new_opts(cy, P, 1, n, false, [ry[1], ql, 32, 0, -1, 0, ri, 15])) }
+for p in 0..n {
+    let input = d.TOK
+    if p < len(tokens) { input = contiguous(tokens[p..p + 1]) }
+    let reference_input = contiguous(input)
+    let discard = Dec.step(d, input)
+    let ctrl = Skills.step(skills, input, enabled)
+    let sample = Dec.skill_sample(d, ctrl)
+    launch(record, 1, d.TOK, ctrl, result, p)
+    if check {
+        let lg = Dec.step(refs[0], reference_input)[0]
+        let pg = Dec.isoft30(cast(refs[0].X.GL[0], "int64"))
+        let mem = HM.members()
+        let best = -1
+        let bestp = -1
+        for g in 0..c.NG {
+            let scores = Dec.group_scores(lg, g)
+            for j in 0..shape(mem)[1] { if d.padding[mem[g][j]] != 0 { scores[j] = -1099511627776 } }
+            let ps = rshr(Dec.isoft30(scores) * pg[g], 30)
+            for j in 0..shape(mem)[1] {
+                let v = mem[g][j]
+                if ctrl[2 + v] == 0 & d.padding[v] == 0 {
+                    if ps[j] > bestp | (ps[j] == bestp & v < best) { best = v
+                        bestp = ps[j]
+                    }
+                }
+            }
+        }
+        if ctrl[0] > 0 { best = ctrl[1] }
+        assert(d.TOK[0] == best, "GPU constrained grouped sample differs from CPU joint distribution")
+    }
+}
+save_tensor(a[4], result)
+print(format("native GPU model + compiled skills: {} positions, D={}, layers={}, vocabulary={}", n, c.D, c.NL, c.V))
+
+gpu kernel record(tok: buf[int64], ctrl: buf[int64], out: buf[int64], p: uint32) group 1 {
+    out[3 * p] = tok[0]
+    out[3 * p + 1] = ctrl[0]
+    out[3 * p + 2] = ctrl[1]
+}

@@ -1,0 +1,16 @@
+import actor_reply as R
+import actor_control as C
+from actor_control import Config
+let a = args()
+assert(len(a) == 6, "actor_reply_export OUT ACTORS INBOX V0 PAGES.npy MAX_REPLY")
+let base = C.standard()
+let cfg = Config { actors: parse_int(a[1]), inbox: parse_int(a[2]), depth: base.depth, context: base.context,
+    work: base.work, calls: base.calls, quantum: base.quantum, turns: base.turns }
+let pages = load_ints(a[4])
+assert(len(pages) > 0 & len(pages) % 2 == 0, "descriptor page span table")
+let starts: list[int] = []
+let lengths: list[int] = []
+for i in 0..len(pages) / 2 { push(starts, pages[2 * i]); push(lengths, pages[2 * i + 1]) }
+let net = R.build(cfg, parse_int(a[3]), starts, lengths, parse_int(a[5]))
+R.export(net, a[0])
+print(format("actor runtime reply weights: {} state cells, {} wires", net.size, len(net.c.kind)))
