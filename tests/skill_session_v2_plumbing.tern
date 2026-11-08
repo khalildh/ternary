@@ -1,0 +1,57 @@
+import skill_session_v2 as Q
+let a = args()
+let s = Q.load(a[0])
+let tape = load_tensor(a[1], "int64", 2)
+let rows = zeros("int64", [len(tape), 24])
+let token = zeros("int64", [1])
+let role = zeros("int64", [1])
+let outer = zeros("int64", [1])
+let grant = zeros("int64", [s.caps])
+let tickets = zeros("int64", [s.caps]) + 41
+gpu kernel prepare(tape: buf[int64], token: buf[int64], role: buf[int64], outer: buf[int64],
+                   grant: buf[int64], p: uint32) group 1 {
+    token[0] = tape[5*p]
+    role[0] = tape[5*p+1]
+    outer[0] = tape[5*p+2]
+    grant[0] = tape[5*p+3]
+    grant[1] = tape[5*p+4]
+}
+gpu kernel snapshot(rows: buf[int64], p: uint32, event: buf[int64], control: buf[int64],
+    owner: buf[int64], actor: buf[int64], fs: buf[int64], calc: buf[int64], route: buf[int64],
+    state: buf[int64]) group 1 {
+    for i in uint32(0)..12 { rows[p * 24 + i] = event[i] }
+    rows[p * 24 + 12] = control[0]
+    rows[p * 24 + 13] = control[1]
+    rows[p * 24 + 14] = owner[0]
+    rows[p * 24 + 15] = actor[0]
+    rows[p * 24 + 16] = fs[0]
+    rows[p * 24 + 17] = calc[0]
+    rows[p * 24 + 18] = route[0]
+    rows[p * 24 + 19] = route[1]
+    for i in uint32(0)..4 { rows[p * 24 + 20 + i] = state[i] }
+}
+for p in 0..len(tape) {
+    gpu_batch_begin()
+    launch(prepare, 1, tape, token, role, outer, grant, p)
+    Q.queue_preview(s, token, role, outer)
+    Q.queue_prepare(s, grant, tickets)
+    gpu_batch_end()
+    Q.execute(s)
+    gpu_batch_begin()
+    launch(snapshot, 1, rows, p, s.event, s.control, s.current_owner, s.current_actor_enable,
+        s.engines[0].clock, s.engines[1].clock, s.router.output, s.route_input)
+    gpu_batch_end()
+}
+save_tensor(a[2], rows)
+let child = Q.new_context(s)
+token[0] = 0
+role[0] = 0
+outer[0] = 1
+gpu_batch_begin()
+Q.queue_preview(child, token, role, outer)
+Q.queue_prepare(child, grant, tickets)
+gpu_batch_end()
+Q.execute(child)
+save_tensor(a[2] + ".child-state.npy", child.route_input)
+save_tensor(a[2] + ".child-clock.npy", child.engines[1].clock)
+save_tensor(a[2] + ".parent-clock.npy", s.engines[1].clock)
