@@ -39,6 +39,7 @@ from . import msg as MS
 from . import net as N
 from . import ref
 from . import tools as TL
+from .checkpoint import grow_vocabulary
 
 I64 = np.int64
 
@@ -93,8 +94,6 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
     """tools: the kinds (tfs/tools.py KINDS); configs: {kind: keyword arguments} (e.g. calc digits / minus)."""
     src, out = str(src), str(out)
     cfg = G.load_cfg(src)
-    if cfg.NG:
-        raise ValueError("a two-level head (cfg NG): the new tokens would need groups (not supported)")
     if os.path.exists(out) and os.listdir(out) and not force:
         raise FileExistsError(f"{out} exists (--force replaces it)")
     have, hv0 = TL.entries(src)          # a merged step: its tools keep their ids, the new ones come after
@@ -160,40 +159,22 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
         from . import spell as SP
         configs["spell"] = {"texts": SP.token_texts(G.run_file(src, "tokenizer.json"))[:v0], **configs.get("spell", {})}
     if "fetch2" in tools:                # fetch v2 extends fetch's block (docs/tfs_fetch2.md): its ids, the dictionary
-        configs["fetch2"] = fetch2_config(src, v0, list(tools), configs, have)
+        configs["fetch2"] = fetch2_config(src, v0, list(tools), configs, have, start=cur)
     if "fetch3" in tools:                # fetch v3 extends fetch and fetch2 (docs/tfs_fetch3.md)
-        configs["fetch3"] = fetch3_config(src, v0, list(tools), configs, have)
+        configs["fetch3"] = fetch3_config(src, v0, list(tools), configs, have, start=cur)
     if "dns" in tools:                   # DNS in the net extends fetch (docs/tfs_dns.md)
-        configs["dns"] = dns_config(v0, list(tools), configs, have)
-    ts = TL.Toolset.plan(v0, list(tools), configs, have)
+        configs["dns"] = dns_config(v0, list(tools), configs, have, start=cur)
+    pp = G.run_file(src, "padding.npy")
+    pads = np.load(pp).tolist() if pp is not None else []
+    ts = TL.Toolset.plan(v0, list(tools), configs, have, start=cur,
+                         group_size=cfg.V // cfg.NG if cfg.NG else 1, padding=pads)
     if ts.V == cur:
         raise ValueError(f"{src}: already merged with the tools {[e['kind'] for e in have]} (current layouts)")
-    run = os.path.dirname(os.path.abspath(out))
-    shutil.copytree(src, out, dirs_exist_ok=True)
-    cfg2 = H.Cfg(ts.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0, cfg.NG)
-    v2 = G.grown_cfg_vec(src, cfg2)
-    np.save(os.path.join(run, "cfg.npy"), v2)
-    if os.path.exists(os.path.join(out, "cfg.npy")):
-        np.save(os.path.join(out, "cfg.npy"), v2)
-    for f in G.RUN_FILES + ("window.npy",):
-        p = G.run_file(src, f)
-        if p is not None and f != "tokenizer.json":
-            shutil.copyfile(p, os.path.join(run, f))
-    tj = G.run_file(src, "tokenizer.json")
-    if tj is not None:
-        extend_tokenizer(tj, os.path.join(run, "tokenizer.json"), v0, cur - v0, ts.tokens())
-        if os.path.exists(os.path.join(out, "tokenizer.json")):
-            os.remove(os.path.join(out, "tokenizer.json"))
-    o = G.has_opt(src)
-    rng = np.random.default_rng(seed)
-    E = G.read(src, "E", False, o)
-    E2 = G.regrid(E, np.arange(cur), ts.V, cfg.D, "zero", [(np.arange(cur, ts.V), np.arange(v0), "copy")], rng)
-    if not o:
-        E2 = G.Ten(E2.P, E2.e)
-    G.write(out, "E", E2)
-    if o and G.has_etrit(src):
-        acc, tst, r2 = G.read_etrit(src)
-        G.write_etrit(out, np.concatenate([acc, np.zeros((ts.V - cur, acc.shape[1]), np.int8)]), tst, r2)
+    names = {t.lo + i: s for t in ts.blocks() for i, s in enumerate(t.tokens())}
+    added = [names.get(i, f"<|skill_pad_{i}|>") for i in range(cur, ts.requested_v)]
+    growth = grow_vocabulary(src, out, ts.requested_v, seed=seed, tokens=added, force=force)
+    cfg2 = growth.cfg
+    assert cfg2.V == ts.V
     infos = []
     ts.export(Path(out), log=infos.append)
     names = ", ".join(f"{t.S} {t.kind}" for t in ts.blocks() if t.S)       # (a tool's companion part has no tokens)
@@ -201,14 +182,14 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
     return cfg2
 
 
-def fetch2_config(src, v0, tools, configs, have):
+def fetch2_config(src, v0, tools, configs, have, start=None):
     """fetch2's config: fetch_lo (the fetch block's first id: merged before, or in this merge) and the dictionary of
     base-vocabulary words from the run's tokenizer."""
     from . import fetch2 as F2
     c = {k: v for k, v in configs.get("fetch2", {}).items() if v is not None}
     if "fetch_lo" not in c:
         fl = next((e["lo"] for e in have if e["kind"] == "fetch"), None)
-        lo = v0 + sum(e["S"] for e in have)
+        lo = max([v0, *(e["lo"] + e["S"] for e in have)]) if start is None else start
         for k in tools:
             if fl is not None or k in {e["kind"] for e in have}:
                 continue
@@ -235,11 +216,12 @@ def agent_of(configs, have):
     return e2["agent"] if e2 is not None else None
 
 
-def fetch3_config(src, v0, tools, configs, have):
+def fetch3_config(src, v0, tools, configs, have, start=None):
     """fetch3's config: the blocks it extends (fetch_lo, fetch2_lo: merged before, or in this merge), the dictionary
     and the allowlist (fetch2's unless given), the start points and the page size."""
     c = {k: v for k, v in configs.get("fetch3", {}).items() if v is not None}
-    los, lo = {e["kind"]: e["lo"] for e in have}, v0 + sum(e["S"] for e in have)
+    los = {e["kind"]: e["lo"] for e in have}
+    lo = max([v0, *(e["lo"] + e["S"] for e in have)]) if start is None else start
     for k in tools:
         if k in los:
             continue
@@ -269,11 +251,12 @@ def fetch3_config(src, v0, tools, configs, have):
     return c
 
 
-def dns_config(v0, tools, configs, have):
+def dns_config(v0, tools, configs, have, start=None):
     """dns's config: fetch_lo (the fetch block: merged before, or in this merge) and the allowlist (fetch v3's or v2's
     unless given)."""
     c = {k: v for k, v in configs.get("dns", {}).items() if v is not None}
-    los, lo = {e["kind"]: e["lo"] for e in have}, v0 + sum(e["S"] for e in have)
+    los = {e["kind"]: e["lo"] for e in have}
+    lo = max([v0, *(e["lo"] + e["S"] for e in have)]) if start is None else start
     for k in tools:
         if k in los:
             continue

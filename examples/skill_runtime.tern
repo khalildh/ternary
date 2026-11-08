@@ -3,7 +3,7 @@
 # Each depth runs heads before ReGLUs, matching tfs/net.py exactly.
 
 type Engine = { a: tensor[int64, 1], x: tensor[int64, 1], cache: tensor[int64, 1],
-                output: tensor[int64, 1], depths: int, heads: int, ops: int, capacity: int }
+                output: tensor[int64, 1], pages: tensor[int64, 1], clock: tensor[int64, 1], depths: int, heads: int, ops: int, capacity: int }
 
 gpu fn round_shift(v: int64, s: uint32) -> int64 {
     if s == 0 { return v }
@@ -22,25 +22,52 @@ gpu fn exp_exact(d: int64) -> int64 {
     return round_shift(y, z)
 }
 
-gpu kernel init(a: buf[int64], x: buf[int64], inp: buf[int64], token: int64, pos: int64) group 1 {
+gpu kernel init(a: buf[int64], x: buf[int64], inp: buf[int64], token: int64, clock: buf[int64]) group 1 {
+    if clock[1] == 0 { return }
+    let pos = clock[0]
+    if a[25] > 0 { pos = inp[a[25] - 1] }
     for w in int64(0)..a[1] { x[w] = 0 }
-    if pos < 0 | pos >= a[8] {
+    let limit = a[8]
+    if a[25] > 0 & a[27] > 0 { limit = a[27] }
+    if pos < 0 | pos >= limit {
         gpu_fail(20)
         return
     }
     if a[5] > 0 {
-        if token < 0 | token >= a[7] {
+        let id = token
+        if a[24] > 0 { id = inp[a[24] - 1] }
+        if id < 0 | id >= a[7] {
             gpu_fail(21)
             return
         }
-        for i in int64(0)..a[5] { x[a[a[11] + i]] = a[a[14] + token * a[5] + i] }
+        for i in int64(0)..a[5] { x[a[a[11] + i]] = a[a[14] + id * a[5] + i] }
     }
-    for i in int64(0)..a[6] { x[a[a[21] + i]] = a[a[15] + pos * a[6] + i] }
+    for i in int64(0)..a[6] {
+        let value = int64(0)
+        if a[26] == 0 { value = a[a[15] + pos * a[6] + i] } else {
+            let kind = a[a[15] + 2 * i]
+            let z = max(pos + a[a[15] + 2 * i + 1], 0)
+            let aa = bit_shr(z, 10)
+            let bb = bit_and(bit_shr(z, 5), 31)
+            let cc = bit_and(z, 31)
+            if kind == 0 { value = pos }
+            if kind == 1 & pos == 0 { value = 1 }
+            if kind == 2 { value = aa }
+            if kind == 3 { value = bb }
+            if kind == 4 { value = cc }
+            if kind == 5 { value = aa * aa }
+            if kind == 6 { value = bb * bb }
+            if kind == 7 { value = cc * cc }
+            if kind == 8 { value = aa * aa + bb * bb + cc * cc }
+        }
+        x[a[a[21] + i]] = value
+    }
     for i in int64(0)..a[13] { x[a[a[12] + 2 * i]] = a[a[12] + 2 * i + 1] }
     for i in int64(0)..a[17] { x[a[a[16] + i]] = inp[i] }
 }
 
-gpu kernel reglu(a: buf[int64], x: buf[int64], depth: int64) group 64 {
+gpu kernel reglu(a: buf[int64], x: buf[int64], depth: int64, clock: buf[int64]) group 64 {
+    if clock[1] == 0 { return }
     let i = int64(global_id())
     if i >= a[4] { return }
     let p = a[10] + 6 * i
@@ -61,7 +88,12 @@ gpu kernel reglu(a: buf[int64], x: buf[int64], depth: int64) group 64 {
 # Head widths are 4^m, query scales 2^(6+m), inverse-sqrt 2^(15-m).
 # In the spec's score rshr(dot * query_scale * inverse_sqrt, 21), these
 # factors cancel exactly. Using dot directly also avoids an oversized temporary.
-gpu kernel attend(a: buf[int64], x: buf[int64], c: buf[int64], depth: int64, pos: int64) group 64 {
+gpu kernel attend(a: buf[int64], x: buf[int64], c: buf[int64], depth: int64, clock: buf[int64], pages: buf[int64]) group 64 {
+    if clock[1] == 0 { return }
+    let pos = clock[0]
+    if pos < 0 | pos >= a[8] { gpu_fail(28)
+        return
+    }
     let i = int64(global_id())
     if i >= a[3] { return }
     let p = a[9] + 13 * i
@@ -86,15 +118,18 @@ gpu kernel attend(a: buf[int64], x: buf[int64], c: buf[int64], depth: int64, pos
         c[ix] = c[ix] + a[t + 2] * x[a[t + 1]]
     }
     for d in int64(0)..nv { c[vc + pos * nv + d] = x[a[a[p + 7] + d]] }
+    let total_rows = pos + 1 + pages[i]
     let m = int64(-4000000000000000000)
-    for row in int64(0)..pos + 1 {
+    for row in int64(0)..total_rows {
+        let source = row
+        if row > pos { source = a[8] + row - pos - 1 }
         let s = int64(0)
-        for d in int64(0)..hd { s = s + c[qc + d] * c[kc + row * hd + d] }
+        for d in int64(0)..hd { s = s + c[qc + d] * c[kc + source * hd + d] }
         c[sc + row] = s
         m = max(m, s)
     }
     let total = int64(0)
-    for row in int64(0)..pos + 1 {
+    for row in int64(0)..total_rows {
         let e = exp_exact(c[sc + row] - m)
         c[sc + row] = e
         total = total + e
@@ -103,41 +138,117 @@ gpu kernel attend(a: buf[int64], x: buf[int64], c: buf[int64], depth: int64, pos
         gpu_fail(22)
         return
     }
-    for row in int64(0)..pos + 1 {
+    for row in int64(0)..total_rows {
         c[sc + row] = floordiv(bit_shl(c[sc + row], 15) + bit_shr(total, 1), total)
     }
     for d in int64(0)..nv {
         let sum = int64(0)
-        for row in int64(0)..pos + 1 { sum = sum + c[sc + row] * c[vc + row * nv + d] }
+        for row in int64(0)..total_rows {
+            let source = row
+            if row > pos { source = a[8] + row - pos - 1 }
+            sum = sum + c[sc + row] * c[vc + source * nv + d]
+        }
         let raw = clamp(round_shift(sum, 10), -2147483648, 2147483647)
         x[a[a[p + 8] + d]] = round_shift(raw, 5)
     }
 }
 
-gpu kernel read_output(a: buf[int64], x: buf[int64], out: buf[int64]) group 64 {
+gpu kernel read_output(a: buf[int64], x: buf[int64], out: buf[int64], clock: buf[int64]) group 64 {
     let i = int64(global_id())
-    if i < a[19] { out[i] = x[a[a[18] + i]] }
+    if i < a[19] {
+        out[i] = 0
+        if clock[1] != 0 { out[i] = x[a[a[18] + i]] }
+    }
 }
 
 fn load(path: str) -> Engine {
     let a = load_tensor(path, "int64", 1)
     assert(len(a) >= 32, "skill artifact: short header")
-    assert(a[0] == 1, "skill artifact: unsupported version")
+    assert(a[0] == 1 | a[0] == 2, "skill artifact: unsupported version")
     assert(a[1] > 0 & a[8] > 0, "skill artifact: invalid shape")
     return Engine { a: a, x: zeros("int64", [a[1]]), cache: zeros("int64", [max(a[20], 1)]),
-                    output: zeros("int64", [a[19]]), depths: a[2], heads: a[3], ops: a[4], capacity: a[8] }
+                    output: zeros("int64", [a[19]]), pages: zeros("int64", [a[3]]), clock: zeros("int64", [2]), depths: a[2], heads: a[3], ops: a[4], capacity: a[8] }
+}
+
+# Share immutable circuit/feature weights; keep mutable state private per actor.
+fn new_context(e: Engine) -> Engine {
+    return Engine { a: e.a, x: zeros("int64", [len(e.x)]), cache: zeros("int64", [len(e.cache)]),
+                    output: zeros("int64", [len(e.output)]), pages: zeros("int64", [e.heads]), clock: zeros("int64", [2]),
+                    depths: e.depths, heads: e.heads, ops: e.ops, capacity: e.capacity }
+}
+
+gpu kernel begin_position(clock: buf[int64], pos: int64) group 1 {
+    clock[0] = pos
+    clock[1] = 1
+}
+gpu kernel begin_enabled(clock: buf[int64], enabled: buf[int64]) group 1 {
+    clock[1] = enabled[0]
+}
+gpu kernel finish_enabled(clock: buf[int64]) group 1 {
+    if clock[1] != 0 { clock[0] = clock[0] + 1 }
+}
+
+fn execute(e: Engine, token: int, inputs: tensor[int64, 1]) {
+    launch(init, 1, e.a, e.x, inputs, token, e.clock)
+    for d in 1..e.depths + 1 {
+        if e.heads > 0 { launch(attend, (e.heads + 32) / 64, e.a, e.x, e.cache, d, e.clock, e.pages) }
+        if e.ops > 0 { launch(reglu, (e.ops + 32) / 64, e.a, e.x, d, e.clock) }
+    }
+    launch(read_output, (len(e.output) + 32) / 64, e.a, e.x, e.output, e.clock)
 }
 
 fn step(e: Engine, token: int, position: int, inputs: tensor[int64, 1]) -> tensor[int64, 1] {
     assert(position >= 0 & position < e.capacity, "skill runtime: position out of range")
     assert(len(inputs) == e.a[17], "skill runtime: explicit input count differs")
     gpu_batch_begin()
-    launch(init, 1, e.a, e.x, inputs, token, position)
-    for d in 1..e.depths + 1 {
-        if e.heads > 0 { launch(attend, (e.heads + 32) / 64, e.a, e.x, e.cache, d, position) }
-        if e.ops > 0 { launch(reglu, (e.ops + 32) / 64, e.a, e.x, d) }
-    }
-    launch(read_output, (len(e.output) + 32) / 64, e.a, e.x, e.output)
+    launch(begin_position, 1, e.clock, position)
+    execute(e, token, inputs)
     gpu_batch_end()
     return e.output
+}
+
+# Disabled opaque payloads do not enter tool attention or advance its logical clock.
+# The model/actor parser consumes the original token independently. Reported tool
+# outputs are zero; x/cache remain untouched, including any incomplete tool call.
+# Each enabled token advances the tool's private device clock exactly once.
+fn step_enabled(e: Engine, inputs: tensor[int64, 1], enabled: tensor[int64, 1]) -> tensor[int64, 1] {
+    assert(len(inputs) == e.a[17] & len(enabled) == 1, "skill runtime: enabled input shape differs")
+    gpu_batch_begin()
+    launch(begin_enabled, 1, e.clock, enabled)
+    execute(e, 0, inputs)
+    launch(finish_enabled, 1, e.clock)
+    gpu_batch_end()
+    return e.output
+}
+
+# Mechanical K/V page transfer. desc=[head,slot,keyOffset,valueOffset,clear].
+# Projection values and this descriptor may both be selected by compiled weights.
+gpu kernel commit_page(a: buf[int64], cache: buf[int64], counts: buf[int64], desc: buf[int64],
+                       projected: buf[int64], nprojected: int64) group 1 {
+    let head = desc[0]
+    if head < 0 | head >= a[3] | a[28] <= 0 { gpu_fail(26)
+        return
+    }
+    let capacity = a[a[28] + head]
+    let slot = desc[1]
+    if slot < 0 | slot >= capacity { gpu_fail(27)
+        return
+    }
+    let p = a[9] + 13 * head
+    if desc[2] < 0 | desc[3] < 0 | desc[2] + a[p + 1] > nprojected | desc[3] + a[p + 2] > nprojected {
+        gpu_fail(29)
+        return
+    }
+    if (desc[4] != 0 & slot != 0) | (desc[4] == 0 & slot > counts[head]) { gpu_fail(30)
+        return
+    }
+    let row = a[8] + slot
+    for j in int64(0)..a[p + 1] { cache[a[p + 9] + row * a[p + 1] + j] = projected[desc[2] + j] }
+    for j in int64(0)..a[p + 2] { cache[a[p + 10] + row * a[p + 2] + j] = projected[desc[3] + j] }
+    if desc[4] != 0 { counts[head] = 0 }
+    counts[head] = max(counts[head], slot + 1)
+}
+fn page_commit(e: Engine, desc: tensor[int64, 1], projected: tensor[int64, 1]) {
+    assert(len(desc) == 5, "skill page: descriptor must contain five cells")
+    launch(commit_page, 1, e.a, e.cache, e.pages, desc, projected, len(projected))
 }

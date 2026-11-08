@@ -18,6 +18,8 @@ tokenizer (word-level, tfs/toy.py) gets the words it lacks in its unused slots (
 Python: Hugging Face tokenizers, an HTTP server for the evaluation, and the reference decoder.
 """
 
+from . import data as DATA
+
 import argparse
 import http.server
 import json
@@ -127,11 +129,11 @@ def build(tokenizer_path, out, sessions, valid, seed=0):
             a, m = session(rng, lay, enc, tm)
             ids += a
             mask += m
-        np.asarray(ids, np.uint16).tofile(out / f"{split}.bin")
+        DATA.write_tokens(out / f"{split}.bin", ids)
         np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
         stats[split] = {"sessions": n, "tokens": len(ids), "trained": int(np.sum(mask))}
     shutil.copyfile(tokenizer_path, out / "tokenizer.json")
-    (out / "meta.json").write_text(json.dumps({"kind": "fetch-sft", "lo": lay.lo, **stats}, indent=1))
+    DATA.write_meta(out, {"kind": "fetch-sft", "lo": lay.lo, **stats})
     return stats
 
 

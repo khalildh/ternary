@@ -161,9 +161,10 @@ class Layout:
     tokens) and checked by v2's verdict (the fragment dropped), so the DNS net takes over exactly the calls fetch v2 /
     v3 send; without it, v1's 46 characters and v1's verdict."""
 
-    def __init__(self, lo, fetch_lo, fetch2_lo=None):
+    def __init__(self, lo, fetch_lo, fetch2_lo=None, qualified=False):
         from . import fetch2 as F2
         self.lo = lo
+        self.qualified = bool(qualified)
         self.f = F.Layout(fetch_lo)
         self.fetch2_lo = fetch2_lo
         self.uchars = F2.URLCH if fetch2_lo is not None else F.CHARS
@@ -208,7 +209,7 @@ class Layout:
 
     def name(self, t):
         if self.lo <= t < self.lo + S:
-            return f"<|{NAMES[t - self.lo]}|>"
+            return self.tokens()[t - self.lo]
         if t in self.uchar and t not in self.f.char_of:       # a v2 TEXT token in a URL (upper case, '#')
             return self.uchar[t]
         if self.fetch2_lo is not None and t in (self.H_TCP, self.H_TLS, self.H_REQ, *self.H_REDIR):
@@ -217,7 +218,7 @@ class Layout:
         return self.f.name(t)
 
     def tokens(self):
-        return [f"<|{n}|>" for n in NAMES]
+        return [f"<|{'d_' if self.qualified and i >= 256 else ''}{n}|>" for i, n in enumerate(NAMES)]
 
     def reserved(self):
         return range(self.lo, self.lo + S)
@@ -963,17 +964,19 @@ class DnsTool:
     def size(**_):
         return S
 
-    def __init__(self, lo, V, allow=None, fetch_lo=None, fetch2_lo=None, **_):
+    def __init__(self, lo, V, allow=None, fetch_lo=None, fetch2_lo=None, qualified=False, **_):
         if fetch_lo is None:
             raise ValueError("dns extends the fetch tool: merge with fetch (and fetch2 / fetch3) first")
         self.lo, self.V = lo, V
-        self.lay = Layout(lo, fetch_lo, fetch2_lo)
+        self.lay = Layout(lo, fetch_lo, fetch2_lo, qualified=qualified)
         self.allow = check_allow(allow)
         self.net = None
         self.respond = lambda q: ([], CFAIL)
 
     def config(self):
         c = {"allow": self.allow, "fetch_lo": self.lay.f.lo}
+        if self.lay.qualified:
+            c["qualified"] = True
         if self.lay.fetch2_lo is not None:
             c["fetch2_lo"] = self.lay.fetch2_lo
         return c

@@ -1,0 +1,13 @@
+import actor_control as A
+from actor_control import Config
+fn option(xs: list[str], i: int, fallback: int) -> int { if i < len(xs) { return parse_int(xs[i]) }; return fallback }
+let a = args()
+if len(a) == 0 { print("usage: actor_control_export.tern OUT [ACTORS INBOX DEPTH CONTEXT WORK CALLS QUANTUM TURNS]"); exit(2) }
+let cfg = A.standard()
+if len(a) >= 3 {
+    cfg = Config { actors: parse_int(a[1]), inbox: parse_int(a[2]), depth: option(a, 3, cfg.depth), context: option(a, 4, cfg.context),
+        work: option(a, 5, cfg.work), calls: option(a, 6, cfg.calls), quantum: option(a, 7, cfg.quantum), turns: option(a, 8, cfg.turns) }
+}
+let net = A.build(cfg)
+A.export(net, a[0])
+print(format("actor controller: {} state cells, {} wires", net.size, len(net.c.kind)))

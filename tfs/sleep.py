@@ -24,6 +24,8 @@ image from `chat --fs-persist`, with its .reads.json), the sleep data, trains wi
 Python: it spawns the compiled trainer and encodes with the run's Hugging Face tokenizer (as tfs/toy.py).
 """
 
+from . import data as DATA
+
 import argparse
 import json
 import os
@@ -285,12 +287,12 @@ def build(tok_path, image, hot, out, sessions, replay=0.5, valid=200, seed=0, st
                 nu += 1
             ids += a
             mask += m
-        np.asarray(ids, np.uint16).tofile(out / f"{split}.bin")
+        DATA.write_tokens(out / f"{split}.bin", ids)
         np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
         stats[split] = {"sessions": n, "user": nu, "tokens": len(ids), "trained": int(np.sum(mask))}
     shutil.copyfile(tok_path, out / "tokenizer.json")
-    (out / "meta.json").write_text(json.dumps({"kind": "tfs-sleep", "mode": mode, "hot": [list(p) for p in hot],
-                                               **stats}, indent=1))
+    DATA.write_meta(out, {"kind": "tfs-sleep", "mode": mode, "hot": [list(p) for p in hot],
+                                               **stats})
     return stats
 
 
