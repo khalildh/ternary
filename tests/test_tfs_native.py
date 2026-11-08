@@ -99,7 +99,9 @@ def test_composition_is_executed_as_weights(tmp_path):
                 if mask is not None:
                     d, active = mask
                     denied += ts.Mk[t.kind] @ d - ts.U[t.kind] * active
-        expected.append([sum(f for _, f in gated), forced_id, *np.maximum(denied, 0)])
+        from tfs.flow import enabled_after
+        owner = next((t.kind for t, (_, f) in zip(ts.tools, gated) if f), None)
+        expected.append([sum(f for _, f in gated), forced_id, *np.maximum(denied, 0), *enabled_after(ts, owner)])
         rows.append(fields)
     export_composition(ts, tmp_path / "graph.npy", capacity=3)
     np.save(tmp_path / "tokens.npy", np.zeros(3, np.int64))

@@ -3,7 +3,7 @@
 # Prefix tokens are teacher-forced; subsequent positions consume prior device samples.
 import hybrid_int_model as HM
 import hybrid_int_decode as Dec
-import skill_runtime as S
+import skill_session as Skills
 
 extern { fn setenv(name: str, value: str, overwrite: int32) -> int32 }
 if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "gpu", 0) }
@@ -36,11 +36,9 @@ let d = Dec.new_opts(cy, P, 1, n, true, [ry[1], ql, 32, 0, -1, 0, ri, 15])
 Dec.load_padding(d, a[0])
 assert(d.mv, "compiled skill readout requires GPU matrix-vector decoder")
 Dec.set_lazy(d, true)
-let engines = []
-for kind in split(a[2], ",") { push(engines, S.load(a[1] + "/" + kind + ".npy")) }
-let comp = S.load(a[1] + "/composition.npy")
-assert(len(comp.output) == c.V + 2, "composition vocabulary differs from model")
-let fields = zeros("int64", [comp.a[17]])
+let skills = Skills.load(a[1], a[2])
+assert(skills.vocabulary == c.V, "composition vocabulary differs from model")
+let enabled = tensor([1], "int64")
 let result = zeros("int64", [n, 3])
 let check = false
 if len(a) > 6 { check = a[6] == "check" }
@@ -51,14 +49,7 @@ for p in 0..n {
     if p < len(tokens) { input = contiguous(tokens[p..p + 1]) }
     let reference_input = contiguous(input)
     let discard = Dec.step(d, input)
-    let offset = 0
-    for e in engines {
-        let out = S.step(e, 0, p, input)
-        launch(copy_fields, (len(out) + 128) / 256, out, fields, offset, len(out))
-        offset = offset + len(out)
-    }
-    assert(offset == len(fields), "component order/output maps differ from composition")
-    let ctrl = S.step(comp, 0, p, fields)
+    let ctrl = Skills.step(skills, input, enabled)
     let sample = Dec.skill_sample(d, ctrl)
     launch(record, 1, d.TOK, ctrl, result, p)
     if check {
@@ -87,10 +78,6 @@ for p in 0..n {
 save_tensor(a[4], result)
 print(format("native GPU model + compiled skills: {} positions, D={}, layers={}, vocabulary={}", n, c.D, c.NL, c.V))
 
-gpu kernel copy_fields(src: buf[int64], dst: buf[int64], offset: uint32, n: uint32) group 256 {
-    let i = global_id()
-    if i < n { dst[offset + i] = src[i] }
-}
 gpu kernel record(tok: buf[int64], ctrl: buf[int64], out: buf[int64], p: uint32) group 1 {
     out[3 * p] = tok[0]
     out[3 * p + 1] = ctrl[0]
