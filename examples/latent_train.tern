@@ -7,8 +7,7 @@ import hybrid_int_kernels as K
 import latent_runtime as Lat
 import latent_kernels as L
 import trit_update as U
-
-extern { fn mkdir(path: str, mode: int32) -> int32 }
+import train_files as Files
 
 type Train = {
     lp: Lat.Params, base: HM.Params, X: HM.Ctx, Bw: HM.Bwd, gain: HM.Gain,
@@ -271,8 +270,8 @@ fn step(t: Train, tokens: tensor[int64, 1], targets: tensor[int64, 2], ledger: t
 fn save(t: Train, out: str) {
     let path = out + "/latent"
     assert(-file_exists(path + "/meta.npy"), "latent save: refuses existing checkpoint")
-    mkdir(out, 493)
-    mkdir(path, 493)
+    Files.make_dir(out)
+    Files.make_dir(path)
     save_tensor(path + "/meta.npy", t.lp.meta)
     save_tensor(path + "/lat.npy", t.lp.matrix.P)
     save_tensor(path + "/lat.e.npy", t.lp.matrix.e)
