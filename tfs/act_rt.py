@@ -700,6 +700,9 @@ class RefPolicy:
         from tern import intref_latent as LT
         self.HD, self.LT = HD, LT
         self.cfg, par = HD.load_params(str(step))
+        from grow import core as G
+        padding = G.run_file(str(step), "padding.npy")
+        self.padding = np.load(padding).astype(np.int64) if padding else np.zeros(0, np.int64)
         self.lp = LT.load(str(step), self.cfg)        # None: no STEP/latent/ (think unsupported, masked)
         self.latent = self.lp is not None
         self.latent_total = latent_total
@@ -730,6 +733,7 @@ class RefPolicy:
                 self.LT.apply(d, self.lp, st["lat"])      # this actor's z steers what it feeds
             st["lg"] = d.prefill(np.asarray(feed, I64).reshape(-1, 1))
         lg = np.asarray(st["lg"][0], I64).copy()
+        lg[self.padding] = NEG
         for t in (disallowed if self.masks else ()):
             if t < len(lg):
                 lg[t] = NEG

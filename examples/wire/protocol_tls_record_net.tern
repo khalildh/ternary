@@ -1,0 +1,15 @@
+# seal N PADDING INPUT_HEX_ROWS | open INNERLEN 0 INPUT_HEX_ROWS
+import protocol_tls_record as R
+import protocol_tls as T
+from protocol_codec import unhex, hex
+fn build(a: list[str]) -> T.Crypto {
+    if a[0] == "seal" { return R.seal_net(parse_int(a[1]), parse_int(a[2])) }
+    return R.open_net(parse_int(a[1]))
+}
+let a = args()
+assert(len(a) >= 4 && (a[0] == "seal" || a[0] == "open"), "TLS record: seal|open arguments")
+let n = build(a)
+for row in split(read_file(a[3]), "\n") {
+    if len(row) > 0 { print(hex(T.run(n, unhex(row)))) }
+}
+print(format("TLS record: {} wires", len(n.s.c.kind)))

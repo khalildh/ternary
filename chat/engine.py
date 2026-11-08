@@ -907,7 +907,12 @@ def open_backend(kind, model_path, fs_image=None, fs_persist=False, fs_dir=None,
     tool's {allow, cache, log}, off without it, docs/tfs_fetch.md; ask: the self-call tool's budget {calls, tokens,
     max_answer, log}, off without it, docs/tfs_ask.md; msg: agent messaging's {me, allow, spool, keys, ...}, off without
     it, docs/tfs_msg.md)."""
-    if is_hybrid(model_path) and (Path(model_path) / "tfs" / "meta.npy").exists() and kind in ("auto", "ref"):
+    merged_tools = ((Path(model_path) / "tools.json").exists() or
+                    (Path(model_path) / "tfs" / "meta.npy").exists())
+    if is_hybrid(model_path) and merged_tools:
+        if kind not in ("auto", "ref"):
+            raise NotImplementedError("merged skill checkpoint: the compiled model backend does not yet execute "
+                                      "its skill circuits; use the reference backend until native integration lands")
         from tfs.chat import TfsBackend
         return TfsBackend(model_path, fs_image, persist=fs_persist, image_dir=fs_dir, fetch=fetch, ask=ask, msg=msg)
     if is_hybrid(model_path):

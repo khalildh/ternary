@@ -33,6 +33,8 @@ reply). Failures, put acks, missing files and empty lists are paged as before.
 Python: Hugging Face tokenizers, as the other tools' SFT drivers.
 """
 
+from . import data as DATA
+
 import argparse
 import json
 import shutil
@@ -466,14 +468,13 @@ def build(tokenizer_path, out, sessions, valid, seed=0, echo=True, port=0.0):
             g.top()
         ids = [t for d, _ in g.docs for t in d]
         mask = [m for _, ms in g.docs for m in ms]
-        np.asarray(ids, np.uint16).tofile(out / f"{name}.bin")
+        DATA.write_tokens(out / f"{name}.bin", ids)
         np.asarray(mask, np.uint8).tofile(out / f"{name}.mask.bin")
         lens = [len(d) for d, _ in g.docs]
         stats[name] = {"sessions": n, "docs": len(g.docs), "tokens": len(ids), "trained": int(np.sum(mask)),
                        "max_doc": max(lens), "over_256": sum(x > 256 for x in lens)}
     shutil.copyfile(tokenizer_path, out / "tokenizer.json")
-    (out / "meta.json").write_text(json.dumps({"kind": "msg-sft", "lo": lay.lo, "P": lay.P, "D": lay.D, "port": port, **stats},
-                                              indent=1))
+    DATA.write_meta(out, {"kind": "msg-sft", "lo": lay.lo, "P": lay.P, "D": lay.D, "port": port, **stats})
     return stats
 
 

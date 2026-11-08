@@ -1,0 +1,54 @@
+# A source-isolated compiled toolset context. All parser routing is produced by
+# composition weights; host code iterates static component descriptors only.
+import skill_runtime as S
+
+type Session = { engines: list[S.Engine], composition: S.Engine, fields: tensor[int64, 1],
+                 routes: tensor[int64, 1], flag: tensor[int64, 1], vocabulary: int }
+
+fn load(dir: str, components: str) -> Session {
+    let engines = []
+    for kind in split(components, ",") { push(engines, S.load(dir + "/" + kind + ".npy")) }
+    let comp = S.load(dir + "/composition.npy")
+    let V = len(comp.output) - 2 - len(engines)
+    assert(V > 0, "skill session: composition lacks source routing outputs")
+    return Session { engines: engines, composition: comp, fields: zeros("int64", [comp.a[17]]),
+                     routes: zeros("int64", [len(engines)]) + 1, flag: zeros("int64", [1]), vocabulary: V }
+}
+
+fn new_context(parent: Session) -> Session {
+    let engines = []
+    for e in parent.engines { push(engines, S.new_context(e)) }
+    return Session { engines: engines, composition: S.new_context(parent.composition),
+                     fields: zeros("int64", [len(parent.fields)]), routes: zeros("int64", [len(engines)]) + 1,
+                     flag: zeros("int64", [1]), vocabulary: parent.vocabulary }
+}
+
+gpu kernel enabled(routes: buf[int64], outer: buf[int64], flag: buf[int64], i: uint32) group 1 {
+    flag[0] = routes[i] * outer[0]
+}
+gpu kernel copy_fields(src: buf[int64], dst: buf[int64], offset: uint32, n: uint32) group 256 {
+    let i = global_id()
+    if i < n { dst[offset + i] = src[i] }
+}
+gpu kernel next_routes(ctrl: buf[int64], outer: buf[int64], routes: buf[int64], base: uint32, n: uint32) group 64 {
+    let i = global_id()
+    if i < n & outer[0] != 0 { routes[i] = ctrl[base + i] }
+}
+
+# token is a device tensor[1]. outer is the actor-produced tool_enable bit.
+# Opaque actor fields skip every tool; forced source routes decide which histories
+# observe a tool result. Base model state is advanced separately with the raw token.
+fn step(s: Session, token: tensor[int64, 1], outer: tensor[int64, 1]) -> tensor[int64, 1] {
+    let offset = 0
+    for i in 0..len(s.engines) {
+        let e = s.engines[i]
+        launch(enabled, 1, s.routes, outer, s.flag, i)
+        let out = S.step_enabled(e, token, s.flag)
+        launch(copy_fields, (len(out) + 128) / 256, out, s.fields, offset, len(out))
+        offset = offset + len(out)
+    }
+    assert(offset == len(s.fields), "skill session: component order/output map differs")
+    let ctrl = S.step_enabled(s.composition, s.fields, outer)
+    launch(next_routes, (len(s.routes) + 32) / 64, ctrl, outer, s.routes, s.vocabulary + 2, len(s.routes))
+    return ctrl
+}

@@ -22,6 +22,8 @@ with tfs.vm.execute on the session's input and on 7 others), the answer (the res
 whole reply; with the nets, every forced token the spec's and the logits where no tool fires the base's.
 """
 
+from . import data as DATA
+
 import argparse
 import json
 import math
@@ -157,11 +159,11 @@ def build(tokenizer_path, out, sessions, valid, seed=0, direct=False, echo=True,
             a, m = session(rng, lay, enc, tm, direct, elay, limits)
             ids += a
             mask += m
-        np.asarray(ids, np.uint16).tofile(out / f"{split}.bin")
+        DATA.write_tokens(out / f"{split}.bin", ids)
         np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
         stats[split] = {"sessions": n, "tokens": len(ids), "trained": int(np.sum(mask))}
-    (out / "meta.json").write_text(json.dumps({"kind": "vm-sft-direct" if direct else "vm-sft", "lo": lay.lo,
-                                               "echo": elay is not None, **stats}, indent=1))
+    DATA.write_meta(out, {"kind": "vm-sft-direct" if direct else "vm-sft", "lo": lay.lo,
+                                               "echo": elay is not None, **stats})
     return stats
 
 

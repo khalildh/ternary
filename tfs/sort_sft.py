@@ -22,6 +22,8 @@ Python because it encodes with the run's Hugging Face tokenizer and runs the num
     uv run python -m tfs.sort_sft score RUN/step_N --n 200 [--no-tools]
 """
 
+from . import data as DATA
+
 import argparse
 import json
 import shutil
@@ -163,12 +165,11 @@ def build(tokenizer_path, out, sessions, valid, seed=0, nmax=6, echo=True):
             a, m = session(rng, lay, enc, tm, nmax, elay)
             ids += a
             mask += m
-        np.asarray(ids, np.uint16).tofile(out / f"{split}.bin")
+        DATA.write_tokens(out / f"{split}.bin", ids)
         np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
         stats[split] = {"sessions": n, "tokens": len(ids), "trained": int(np.sum(mask))}
     shutil.copyfile(tokenizer_path, out / "tokenizer.json")
-    (out / "meta.json").write_text(json.dumps({"kind": "sort-sft", "lo": lay.lo, "echo": elay is not None, **stats},
-                                              indent=1))
+    DATA.write_meta(out, {"kind": "sort-sft", "lo": lay.lo, "echo": elay is not None, **stats})
     return stats
 
 
