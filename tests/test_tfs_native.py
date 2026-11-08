@@ -162,3 +162,40 @@ def test_native_context_and_opaque_clock(tmp_path, monkeypatch):
                        env={**os.environ, "TERN_DEVICE": "gpu"}, cwd=ROOT)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "opaque clock gating" in r.stdout
+
+
+def test_native_virtual_file_projection_and_attention(tmp_path, monkeypatch):
+    if sys.platform != "darwin" or os.environ.get("TERN_NO_GPU") == "1":
+        pytest.skip("native Metal requires macOS")
+    from tfs import net as N, disk
+    from tfs.native import export_virtual_projector
+    N.export(tmp_path / "fs", 70)
+    net = N.Net(tmp_path / "fs")
+    text = [2, 3, 4]
+    entries = disk.virtual_block(net, 0, text)
+    lay = net.lay
+    tokens = [0, lay.WRITE, 1, lay.MOUNT, lay.END, lay.new(0), lay.READ, 1, lay.END,
+              lay.DATA, *text, lay.DONE]
+    expected = net.forward(tokens, virtual=entries)["vals"].T
+    export_net(net, tmp_path / "graph.npy", capacity=len(tokens), all_wires=True, virtual_capacity=8)
+    meta = export_virtual_projector(net, tmp_path / "projector.npy")
+    np.save(tmp_path / "rows.npy", np.array([[token,pos] for pos,token in entries], np.int64))
+    np.save(tmp_path / "maps.npy", np.array([[m['head'],0,m['key_offset'],m['value_offset'],0]
+                                            for m in meta['head_map']], np.int64))
+    np.save(tmp_path / "tokens.npy", np.array(tokens, np.int64))
+    monkeypatch.setenv("TERN_PATH", str(ROOT / "examples"))
+    prog = ROOT / "tests/skill_pages.tern"
+    binary = tmp_path / "pages"
+    build(prog.read_text(), binary, prog)
+    r = subprocess.run([str(binary), str(tmp_path / "graph.npy"), str(tmp_path / "projector.npy"),
+                        str(tmp_path / "rows.npy"), str(tmp_path / "maps.npy"), str(tmp_path / "tokens.npy"),
+                        str(tmp_path / "out.npy"), str(tmp_path / "projection.npy")],
+                       capture_output=True, text=True, timeout=60,
+                       env={**os.environ, "TERN_DEVICE":"gpu"}, cwd=ROOT)
+    assert r.returncode == 0, r.stdout+r.stderr
+    np.testing.assert_array_equal(np.load(tmp_path / "out.npy"), expected)
+    reference = []
+    for m in meta['head_map']:
+        key,value = net.virtual_kv(net.heads[m['head']], entries)
+        reference.extend([key,value])
+    np.testing.assert_array_equal(np.load(tmp_path / "projection.npy"), np.concatenate(reference, axis=1))

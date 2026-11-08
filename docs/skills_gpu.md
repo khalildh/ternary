@@ -146,3 +146,27 @@ Native actor v2 coordination data is a separate versioned source; compiled TFS
 ask/msg examples retain their distinct native skill protocols. Default external
 fixture capabilities fail explicitly; positive live transport and GPU tape parity
 must be certified separately.
+
+## Native virtual K/V pages
+
+`export_virtual_projector` produces another trit ReGLU artifact for a net's
+virtual readers. Token pages take `[token,virtual_position]`; byte tapes take
+`[unused_token,virtual_position,window_values...]`. Token features are immutable
+weights and positional features use serialized integer base32 descriptors.
+The projector outputs each reader's exact K/V cells, without a Python callback.
+
+Export a main graph with `virtual_capacity=N`. `S.page_commit(engine,desc,projected)`
+copies projected device values into private virtual cache slots;
+`desc=[head,slot,key_offset,value_offset,clear]` may be circuit-generated.
+Attention includes real causal rows plus the live virtual rows, using the same
+integer softmax. Slots are bounded and contiguous; replacing a page begins at0.
+New actor contexts have independent page counts and cache contents.
+
+A native Metal mounted-filesystem fixture compares every original wire and
+projected K/V with the independent reference (2.65s). This establishes token-page
+projection and attention; byte-tape fixture coverage, circuit-selected page loads,
+physical capability bridges, ports and eviction still require their integration.
+
+The full all22 model smoke also passed at D768/12layers/V178605 in11.449s. Its
+11-position calculator call exercised the full base transformer and all22 graphs,
+with compiled source routing. Individual positive paths remain separate checks.
