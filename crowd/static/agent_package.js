@@ -43,11 +43,11 @@
     need(typeof n === "string" && n && !n.includes("\\") && !n.startsWith("/") &&
          !/[\x00-\x20]/.test(n) && n.split("/").every(x => x && x !== "." && x !== ".."), "bad asset name");
   }
-  async function files(map) {
+  async function files(map, packageFiles = false) {
     const out = Object.create(null);
     for (const [n, b] of map) {
       name(n);
-      if (n !== "agent-package.json") out[n] = {size: b.length, sha256: await sha(b)};
+      if (!packageFiles || n !== "agent-package.json") out[n] = {size: b.length, sha256: await sha(b)};
     }
     return out;
   }
@@ -95,7 +95,9 @@
     for (const p of m.capabilities.asset_paths || []) name(p);
     for (const pins of [m.replay_pins, m.evaluation_pins])
       need(Object.keys(pins).length && Object.values(pins).every(v => /^[a-f0-9]{64}$/.test(v)), "invalid pins");
-    const actual = await files(assets);
+    if (assets.has("agent-package.json"))
+      need(equal(JSON.parse(dec.decode(assets.get("agent-package.json"))), m), "downloaded manifest differs");
+    const actual = await files(assets, true);
     need(equal(Object.keys(actual).sort(), Object.keys(m.files).sort()), "package inventory changed");
     for (const [n, e] of Object.entries(m.files)) {
       need(["learned", "optimizer", "protected"].includes(e.role) && equal(actual[n], {size: e.size, sha256: e.sha256}),

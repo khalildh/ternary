@@ -89,14 +89,14 @@ def _mutable_name(name):
              f"interface/config/circuit metadata cannot be mutable: {name}")
 
 
-def _files(directory):
+def _files(directory, *, package=False):
     directory = Path(directory)
     out = {}
     for p in sorted(directory.rglob("*")):
         _require(not p.is_symlink(), f"package contains a symlink: {p.name}")
         if p.is_file():
             name = _relative(p.relative_to(directory).as_posix())
-            if name != MANIFEST:
+            if not package or name != MANIFEST:
                 out[name] = {"size": p.stat().st_size, "sha256": J.file_sha(p)}
     return out
 
@@ -182,7 +182,7 @@ def create_package(checkpoint, out, *, learned, optimizer, capabilities, replay_
             else:
                 shutil.copyfile(source, out / dest)
         (out / MANIFEST).unlink(missing_ok=True)
-        files = _files(out)
+        files = _files(out, package=True)
         _require(learned | optimizer <= files.keys(), "declared mutable file is missing")
         _require("tokenizer.json" in files and "cfg.npy" in files, "tokenizer and cfg must be packaged")
         for n, entry in files.items():
@@ -211,7 +211,7 @@ def check_package(directory, expected_id=None):
     _pins(m["evaluation_pins"])
     _require(m["capabilities"].get("abi_version"), "versioned actor ABI required")
     _capability_assets(m["capabilities"])
-    actual = _files(directory)
+    actual = _files(directory, package=True)
     _require(actual.keys() == m["files"].keys(), "package file inventory changed")
     for n, entry in m["files"].items():
         _relative(n)
