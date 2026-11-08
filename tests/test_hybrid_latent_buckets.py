@@ -97,6 +97,13 @@ def test_resume_rejects_schedule_changes(binary,tmp_path):
     with pytest.raises(AssertionError,match='schedule pin mismatch'):
         run(binary,saved,saved,schedule,tmp_path/'changed',1,carry=True)
 
+def test_rejects_out_of_vocabulary_bucket_before_training(binary,tmp_path):
+    base,schedule=fixture(tmp_path,False)
+    target=tmp_path/'data0/targets.npy';values=np.load(target);values[0,-1,-1]=70;np.save(target,values)
+    spec=json.loads(schedule.read_text());spec['buckets'][0]['pin']=pin(target.parent);schedule.write_text(json.dumps(spec))
+    with pytest.raises(AssertionError,match='vocabulary bounds'):
+        run(binary,base,base,schedule,tmp_path/'invalid',1)
+
 def test_carried_origin_is_unreviewed_and_cannot_be_relabeled(binary,tmp_path):
     base,schedule=fixture(tmp_path,False)
     saved=run(binary,base,base,schedule,tmp_path/'first',1)

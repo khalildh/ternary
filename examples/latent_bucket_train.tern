@@ -52,7 +52,7 @@ let lr=parse_int(HT.opt("lr",str(HM.LR))); let carry=HT.opt("from_opt","1")=="1"
 assert(iterations>0 & cadence>=0,"bucket trainer steps/cadence")
 let original=Dec.load_cfg(source)
 IO.configure(Dec.with_bt(original,1,1),original,source)
-let schedule=Buckets.load(a[3],original.D,HT.opt("allow_synthetic","0")!="1")
+let schedule=Buckets.load(a[3],original,HT.opt("allow_synthetic","0")!="1")
 let scopes=[source,a[2],a[3]]
 for dir in schedule.paths { push(scopes,dir) }
 IO.fresh_output_many(output,scopes,canonical)
@@ -110,7 +110,7 @@ for iteration in 0..iterations {
         active_n=n; active_k=k; switched=1
     }
     let data=Buckets.read_data(schedule.paths[bucket])
-    Buckets.check_data(data,n,k,schedule.profiles[bucket][2],original.D)
+    Buckets.check_data(data,n,k,schedule.profiles[bucket][2],original)
     let cursor=cursors[bucket]
     let result=train_one(active,data,cursor,steps+1)
     steps=steps+1
