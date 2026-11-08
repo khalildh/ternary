@@ -56,6 +56,21 @@ def grow_vocabulary(src, out, requested_v, seed=0, tokens=None, force=False):
         raise ValueError("new token names must match the requested vocabulary growth")
     if out.exists() and any(out.iterdir()) and not force:
         raise FileExistsError(out)
+    tk = None
+    tj = G.run_file(str(src), "tokenizer.json")
+    if tj is not None:
+        from tokenizers import AddedToken, Tokenizer
+        tk = Tokenizer.from_file(str(tj))
+        if tk.get_vocab_size() > cfg.V:
+            raise ValueError("source tokenizer exceeds checkpoint vocabulary")
+        tk.add_special_tokens([AddedToken(f"<|skill_pad_{i}|>", special=True)
+                               for i in range(tk.get_vocab_size(), cfg.V)])
+        names = list(tokens) if tokens is not None else [f"<|skill_new_{i}|>" for i in range(cfg.V, requested_v)]
+        names += [f"<|skill_pad_{i}|>" for i in range(requested_v, actual)]
+        tk.add_special_tokens([AddedToken(s, special=True) for s in names])
+        for i, name in enumerate(names, cfg.V):
+            if tk.token_to_id(name) != i:
+                raise ValueError(f"token {name} did not get requested ID{i}")
     if cfg.NG:
         old_groups = G.load_groups(str(src))
         if H2.check_groups(old_groups, cfg.V)[0] != cfg.NG:
@@ -93,20 +108,7 @@ def grow_vocabulary(src, out, requested_v, seed=0, tokens=None, force=False):
     padding = np.concatenate([np.load(previous) if previous else np.zeros(0, np.int64),
                               np.arange(requested_v, actual)]).astype(np.int64)
     np.save(out / "padding.npy", padding)
-    tj = G.run_file(str(src), "tokenizer.json")
-    if tj is not None:
-        from tokenizers import AddedToken, Tokenizer
-        tk = Tokenizer.from_file(str(tj))
-        if tk.get_vocab_size() > cfg.V:
-            raise ValueError("source tokenizer exceeds checkpoint vocabulary")
-        tk.add_special_tokens([AddedToken(f"<|skill_pad_{i}|>", special=True)
-                               for i in range(tk.get_vocab_size(), cfg.V)])
-        names = list(tokens) if tokens is not None else [f"<|skill_new_{i}|>" for i in range(cfg.V, requested_v)]
-        names += [f"<|skill_pad_{i}|>" for i in range(requested_v, actual)]
-        tk.add_special_tokens([AddedToken(s, special=True) for s in names])
-        for i, name in enumerate(names, cfg.V):
-            if tk.token_to_id(name) != i:
-                raise ValueError(f"token {name} did not get requested ID{i}")
+    if tk is not None:
         tk.save(str(out / "tokenizer.json"))
         tk.save(str(out.parent / "tokenizer.json"))
     (out / "vocab_growth.json").write_text(json.dumps(dict(version=1, source=str(src), old_v=cfg.V,
