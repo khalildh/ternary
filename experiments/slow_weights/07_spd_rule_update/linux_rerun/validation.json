@@ -1,0 +1,113 @@
+{
+ "one_step_50": {
+  "max_abs_err_w": 7.105427357601002e-15,
+  "max_abs_err_B": 1.4233059175694507e-13,
+  "dmax_clip_active_entries": 1732,
+  "bmax_clip_active_entries": 26,
+  "min_eig_P_after": 0.010056435826544094
+ },
+ "meta_gradient_dLv_dB_vs_finite_difference": {
+  "max_abs_err": 3.788763174306098e-07,
+  "max_abs_meta_gradient": 1059.1837928899395,
+  "entries_checked_per_case": 36,
+  "cases": 10
+ },
+ "trajectory_300": {
+  "max_abs_divergence_w_and_B": 3.885780586188048e-15,
+  "min_eig_P_along_trajectory": 0.03315911820646441,
+  "P_offdiag_moved": 0.025588296670210196,
+  "P_symmetric_err": 0.0
+ },
+ "graph": {
+  "n_blocks": 14,
+  "stream_dim": 233,
+  "names": [
+   "one",
+   "read_B [ACTIVE B]",
+   "p=w.x",
+   "g=(p-y)x",
+   "v=B^T g [ACTIVE B]",
+   "z=B^T xv [ACTIVE B]",
+   "w-=B v [ACTIVE B]",
+   "w-=eps g",
+   "pv=w'.xv",
+   "q=ev*xv, r=ev*g",
+   "m_ij=beta(q_i v_j + r_i z_j)",
+   "u=Br+clip(m,+-dmax)",
+   "t=relu(u+bmax)",
+   "Bn=t-bmax-relu(t-2bmax)"
+  ],
+  "widths": [
+   1,
+   36,
+   12,
+   12,
+   36,
+   36,
+   36,
+   6,
+   12,
+   24,
+   144,
+   144,
+   36,
+   72
+  ],
+  "fixed_nonzeros": 1273,
+  "fixed_nonzeros_not_pm1": 150,
+  "active_B_entries": 36,
+  "tied_blocks": 4,
+  "tied_ok": true,
+  "fixed_sha256": "0abd590e10999e6c8de7f1ee1c43143d12b3babbcfb3146d62388b44bfdbe183"
+ },
+ "audit": {
+  "circuit.py_forbidden_hits": [],
+  "circuit.py_imports": [
+   "hashlib",
+   "json",
+   "numpy",
+   "scipy.sparse"
+  ],
+  "experiment.py_imports": [
+   "Adam",
+   "Circuit",
+   "NLMS",
+   "baselines",
+   "circuit",
+   "compile_general",
+   "compile_spd",
+   "json",
+   "numpy",
+   "os",
+   "platform",
+   "sys",
+   "time"
+  ],
+  "experiment.py_imports_oracle": false,
+  "run": {
+   "binops": [
+    "Add",
+    "MatMult",
+    "Mult"
+   ],
+   "calls": [
+    "np.maximum"
+   ]
+  },
+  "commit": {
+   "binops": [],
+   "calls": [
+    "np.copyto",
+    "np.isfinite",
+    "np.isfinite(theta_new).all"
+   ]
+  },
+  "checks": {
+   "run_allowlisted": true,
+   "commit_copy_only": true,
+   "circuit_no_forbidden": true,
+   "experiment_no_oracle": true
+  },
+  "note": "experiment.py also imports baselines.py (plain-NumPy NLMS/Adam comparison arms, declared non-neural)."
+ }
+}
