@@ -1,0 +1,203 @@
+# Experimental exact GPU runner for the wider recurrent wire VM.
+# Programs are compiled OFFLINE to trit-weight step nets, not parsed on-device.
+# This deliberately serial kernel is a correctness baseline, not a speed claim.
+import vm
+from vm import Prog
+
+let MAGIC = 2026110801
+let VERSION = 1
+let HEADER = 20
+
+type Machine = { program: tensor[int64, 1], wires: tensor[int64, 1], state: tensor[int64, 1],
+                 history: tensor[int64, 1], control: tensor[int64, 1], trace: tensor[int64, 2] }
+
+# Program header: magic,version,nw,nstate,nuser,nlayers,halt,nwrites,msize,wmax,static,
+# constant_offset,nconstants,state_offset,next_offset,layer_table,read_table,write_table,reserved,reserved.
+# A layer table row is (operation offset,count); operation = (output,left offset,count,gate offset,count).
+# A read table row is (read offset,count); read = (address wire,positive-square wire,negative-square wire,output).
+fn pack(P: Prog) -> tensor[int64, 1] {
+    assert(P.nw > 0 & P.nw <= 1000000, "wire VM native: wire limit")
+    assert(P.msize >= 0 & P.msize <= 16777216, "wire VM native: bounded address space required")
+    let a: list[int] = [MAGIC, VERSION, P.nw, len(P.state), P.nuser, len(P.layers), P.halt,
+                        len(P.wv), P.msize, P.wmax, 0, 0, len(P.cwires), 0, 0, HEADER, 0, 0, 0, 0]
+    if P.stat { a[10] = 1 }
+    for d in 0..len(P.layers) { push(a, 0); push(a, 0) }
+    a[16] = len(a)
+    for d in 0..len(P.layers) + 1 { push(a, 0); push(a, 0) }
+    a[11] = len(a)
+    for i in 0..len(P.cwires) { push(a, P.cwires[i]); push(a, P.cvals[i]) }
+    a[13] = len(a)
+    for i in 0..len(P.state) { push(a, P.state[i]) }
+    a[14] = len(a)
+    for i in 0..len(P.next) { push(a, P.next[i]) }
+    for d in 0..len(P.layers) {
+        let l = P.layers[d]
+        let at = len(a)
+        a[HEADER + 2 * d] = at
+        a[HEADER + 2 * d + 1] = l.n
+        let left: list[list[int]] = []
+        let gates: list[list[int]] = []
+        for i in 0..l.n { push(left, []); push(gates, []) }
+        for k in 0..len(l.row) {
+            assert(l.coef[k] == 1 | l.coef[k] == -1, "wire VM native: coefficient is not trit")
+            let row = l.row[k]
+            if row < l.n { push(left[row], l.col[k]); push(left[row], l.coef[k])
+            } else { push(gates[row - l.n], l.col[k]); push(gates[row - l.n], l.coef[k]) }
+        }
+        for i in 0..l.n { for j in 0..5 { push(a, 0) } }
+        for i in 0..l.n {
+            let op = at + 5 * i
+            a[op] = l.idx[i]
+            for side in 0..2 {
+                a[op + 1 + 2 * side] = len(a)
+                let terms = left[i]
+                if side == 1 { terms = gates[i] }
+                for x in terms { push(a, x) }
+                a[op + 2 + 2 * side] = len(terms) / 2
+            }
+        }
+    }
+    for d in 0..len(P.layers) + 1 {
+        a[a[16] + 2 * d] = len(a)
+        a[a[16] + 2 * d + 1] = len(P.sa[d])
+        for i in 0..len(P.sa[d]) {
+            for w in [P.sa[d][i], P.spp[d][i], P.snn[d][i], P.sr[d][i]] { push(a, w) }
+        }
+    }
+    a[17] = len(a)
+    for i in 0..len(P.wv) {
+        for w in [P.wam[i], P.wap[i], P.wan[i], P.wks[i], P.wv[i]] { push(a, w) }
+    }
+    return tensor(a, "int64")
+}
+
+fn create(P: Prog, init: list[int], memory: list[int], budget: int, t0: int) -> Machine {
+    assert(len(init) == P.nuser, "wire VM native: state arity")
+    assert(budget >= 0 & budget <= 4096, "wire VM native: step budget 0..4096")
+    assert(t0 >= 0 & t0 + budget < 72057594037927936, "wire VM native: tick bound")
+    assert(len(memory) <= P.msize, "wire VM native: initial memory bound")
+    let rows = 1 + len(memory) + budget * len(P.wv)
+    assert(rows <= 1048576, "wire VM native: history bound")
+    let values: list[int] = []
+    for x in init { push(values, x) }
+    for x in [t0, 0, 0, 0] { push(values, x) }
+    let state = tensor(values, "int64")
+    let history = zeros("int64", [6 * rows])
+    history[4] = -2
+    for i in 0..len(memory) {
+        let q = 6 * (i + 1)
+        assign(history[q..q + 6], tensor([i, i, -i * i, 0, -1, memory[i]], "int64"))
+    }
+    # status:0pending,1halted,2fuel,3overflow,4history,5inexactattention.
+    # The remaining fields are steps,rows,reads,trace_rows,budget,history_capacity.
+    return Machine { program: pack(P), wires: zeros("int64", [P.nw]), state: state,
+                     history: history, control: tensor([0, 0, len(memory) + 1, 0, 0, budget, rows], "int64"),
+                     trace: zeros("int64", [budget + 1, len(values)]) }
+}
+
+gpu fn exp_integer(d: int64) -> int64 {
+    if d <= -1862466 { return 0 }
+    let z = floordiv(uint32(0 - d), 45426)
+    let r = d + int64(z) * 45426
+    let y = int64(127494503)
+    y = bit_shr(y * r + 32768, 16) + 515997870
+    y = bit_shr(y * r + 32768, 16) + 1070942615
+    y = bit_shr(y * r + 32768, 16) + 1073682383
+    if z == 0 { return y }
+    y = bit_shr(y + bit_shl(int64(1), z - 1), z)
+    return y
+}
+
+gpu fn score(h: buf[int64], row: int64, r: int64, p: int64, n: int64) -> int64 {
+    if row == 0 { return 0 }
+    let k = 6 * row
+    return h[k] * r + h[k + 1] * r + h[k + 2] + h[k + 3] - p + n
+}
+
+# One resident dispatch executes a fixed, bounded program. The host never reads
+# an instruction, chooses a memory address, evaluates an opcode or decides halt.
+gpu kernel execute(a: buf[int64], v: buf[int64], s: buf[int64], h: buf[int64],
+                   c: buf[int64], tr: buf[int64]) group 1 {
+    if c[0] != 0 { return }
+    let ns = a[3]
+    for attempt in int64(0)..c[5] + 1 {
+        for i in int64(0)..ns { tr[c[4] * ns + i] = s[i] }
+        c[4] = c[4] + 1
+        for i in int64(0)..a[2] { v[i] = 0 }
+        for i in int64(0)..a[12] { v[a[a[11] + 2 * i]] = a[a[11] + 2 * i + 1] }
+        for i in int64(0)..ns { v[a[a[13] + i]] = s[i] }
+        for d in int64(0)..a[5] + 1 {
+            if d > 0 {
+                let table = a[15] + 2 * (d - 1)
+                for i in int64(0)..a[table + 1] {
+                    let op = a[table] + 5 * i
+                    let l = int64(0)
+                    let g = int64(0)
+                    for j in int64(0)..a[op + 2] { l = l + a[a[op + 1] + 2 * j + 1] * v[a[a[op + 1] + 2 * j]] }
+                    for j in int64(0)..a[op + 4] { g = g + a[a[op + 3] + 2 * j + 1] * v[a[a[op + 3] + 2 * j]] }
+                    g = max(g, int64(0))
+                    if a[10] == 0 & g > 0 {
+                        if abs(l) > floordiv(a[9], g) {
+                            c[0] = 3
+                            s[a[4] + 1] = 9
+                            s[a[4] + 2] = d
+                            return
+                        }
+                    }
+                    v[a[op]] = v[a[op]] + l * g
+                }
+            }
+            let table = a[16] + 2 * d
+            for i in int64(0)..a[table + 1] {
+                let q = a[table] + 4 * i
+                let r = v[a[q]]
+                let p = v[a[q + 1]]
+                let n = v[a[q + 2]]
+                let hi = int64(0)
+                let lo = int64(-2)
+                for row in int64(0)..c[2] {
+                    hi = max(hi, score(h, row, r, p, n))
+                    lo = min(lo, h[6 * row + 4])
+                }
+                lo = lo - 1
+                let best = lo
+                for row in int64(0)..c[2] {
+                    let probability = exp_integer(max(score(h, row, r, p, n) - hi, int64(-64)) * 2097152)
+                    let key = lo
+                    if probability > 0 { key = h[6 * row + 4] }
+                    best = max(best, key)
+                }
+                let value = int64(0)
+                let survivors = int64(0)
+                for row in int64(0)..c[2] {
+                    let probability = exp_integer(max(score(h, row, r, p, n) - hi, int64(-64)) * 2097152)
+                    let key = lo
+                    if probability > 0 { key = h[6 * row + 4] }
+                    let weight = exp_integer(max(key - best, int64(-64)) * 2097152)
+                    if weight > 0 { survivors = survivors + 1; value = value + h[6 * row + 5] }
+                }
+                if survivors != 1 { c[0] = 5; return }
+                v[a[q + 3]] = value
+                c[3] = c[3] + 1
+            }
+        }
+        if v[a[6]] == 1 { c[0] = 1; return }
+        if c[1] == c[5] { c[0] = 2; return }
+        for i in int64(0)..a[7] {
+            if c[2] >= c[6] { c[0] = 4; return }
+            let q = a[17] + 5 * i
+            let row = 6 * c[2]
+            h[row] = v[a[q]]
+            h[row + 1] = v[a[q]]
+            h[row + 2] = 0 - v[a[q + 1]]
+            h[row + 3] = v[a[q + 2]]
+            h[row + 4] = v[a[q + 3]]
+            h[row + 5] = v[a[q + 4]]
+            c[2] = c[2] + 1
+        }
+        for i in int64(0)..ns { s[i] = v[a[a[14] + i]] }
+        c[1] = c[1] + 1
+    }
+}
+
+fn run(m: Machine) { launch(execute, 1, m.program, m.wires, m.state, m.history, m.control, m.trace) }
