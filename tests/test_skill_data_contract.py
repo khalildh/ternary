@@ -54,3 +54,34 @@ def test_sealed_retention_documents_are_excluded_from_every_sft_split():
     assert ledger.summary()['retention_manifest_sha256']=='9'*64
     with pytest.raises(ValueError,match='retention manifest'):
         Ledger(H,H,retention_document_hashes=['8'*64])
+
+
+def test_second_evaluation_suite_and_original_source_identity_cannot_be_bypassed():
+    ledger=Ledger(H,H,retention_manifest_sha256='9'*64,retention_document_hashes=['8'*64],
+                  evaluation_manifests={'assistant_validation_v1':'7'*64},evaluation_document_hashes=['6'*64])
+    for split in ('train','valid','test'):
+        with pytest.raises(ValueError,match='sealed evaluation document'):
+            ledger.add('6'*64,split,source())
+        with pytest.raises(ValueError,match='source document'):
+            ledger.add('5'*64,split,source(source_document_sha256='6'*64))
+    assert ledger.summary()['total_excluded_documents']==2
+
+
+def test_whole_document_exclusion_has_one_canonical_bos_eot_identity():
+    from tfs.skill_data_contract import document_sha256
+    assert document_sha256([11,12,0])==document_sha256([0,11,12],'chat-v1-bos')
+    for values in ([11,12],[-1,12,0],[0,11,12,0]):
+        with pytest.raises(ValueError):document_sha256(values)
+
+
+def test_primitive_arguments_are_disjoint_while_composed_dag_holds_stay_mandatory():
+    ledger=Ledger(H,H,heldout_families={'9'*64:'test'})
+    item=source(argument_sha256='7'*64);item['split_axis']='argument'
+    ledger.add('2'*64,'train',item)
+    with pytest.raises(ValueError,match='arguments cross'):
+        ledger.add('3'*64,'valid',item)
+    item['argument_sha256']='8'*64
+    ledger.add('3'*64,'valid',item)
+    item['family_sha256']='9'*64
+    with pytest.raises(ValueError,match='held-out graph'):
+        ledger.add('4'*64,'train',item)

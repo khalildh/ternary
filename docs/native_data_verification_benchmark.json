@@ -1,0 +1,90 @@
+{
+  "status": "passed",
+  "backend": "offline exact normalized int64 artifact reference",
+  "optional_sparse_acceleration": true,
+  "model_present": false,
+  "gpu_executed": false,
+  "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+  "scope": "individual compiled component math on independently specified histories; no new composite/source-routing or policy claim",
+  "probes": [
+    {
+      "component": "calc",
+      "positions": 17,
+      "core_fields_checked": 340,
+      "input_sha256": "a5f0c3452dd99e7eeb41ff96066e4c03e3dc6977791968dbe8da31f09dba68a2",
+      "expected_sha256": "a993de14a8111182cb0d8aa756dd354704d61ebc26051791797f0d69f6dc5ede",
+      "fields_sha256": "e8f435af8dd0f2c66cc2ac435eb2e5a1d13a04be83b01bd2b3de59935854f95e",
+      "artifact_sha256": "37822a13036162cea75117a6fac84209b277233f11df8c544b256590422bf82b",
+      "load_seconds": 0.0537499999627471,
+      "compute_seconds": 0.004299958003684878,
+      "seconds": 0.05883441696641967,
+      "positions_per_compute_second": 3953.5269845500197,
+      "raw_code_fire_silence_exact": true,
+      "private_extra_outputs_checked": false
+    },
+    {
+      "component": "fs",
+      "positions": 107,
+      "core_fields_checked": 2140,
+      "input_sha256": "b061bbf08734ecc73e47bef5fc18196476b9e20afcf1abfe374eff9d6bdce2d9",
+      "expected_sha256": "495c13d1a774c7f2605281034c5ab3a869d4943dd3039d41aafd8cb39ea6b303",
+      "fields_sha256": "4fcd4d1d7296807ba16b5936d4f9beb13c135af0ef7d72ff8a2143b3f9044e8d",
+      "artifact_sha256": "3422a0b08e745b92d055a3df2d7520b7903d3df454a08c115d5ca2b1b87cac68",
+      "load_seconds": 0.22969187499256805,
+      "compute_seconds": 0.09800216602161527,
+      "seconds": 0.3288608330185525,
+      "positions_per_compute_second": 1091.8126031663442,
+      "raw_code_fire_silence_exact": true,
+      "private_extra_outputs_checked": false
+    },
+    {
+      "component": "sha",
+      "positions": 856,
+      "core_fields_checked": 17120,
+      "input_sha256": "cbde95bde9c773e7def0e9528fda53d76cb11a8bb4f13bc9b4456061adae6421",
+      "expected_sha256": "09bd24f8fa55fdccd28b77a78121a0c0d5b955e71bf5670d120f53c3526f24ed",
+      "fields_sha256": "49e46cc7810475d55a19316ea6b9c71d46c09cbe9b6ed6421a41a2bca6ac3978",
+      "artifact_sha256": "ae344906b7ac5a6dc62abedd928f175cfe2a28fb5c84deafed25b676ba8ebc41",
+      "load_seconds": 0.26556983398040757,
+      "compute_seconds": 1.156634707993362,
+      "seconds": 1.423247166967485,
+      "positions_per_compute_second": 740.0780852280222,
+      "raw_code_fire_silence_exact": true,
+      "private_extra_outputs_checked": false
+    }
+  ],
+  "lease": {
+    "returncode": 0,
+    "stop_reason": null,
+    "seconds": 3.3590027920436114,
+    "peak_group_rss_bytes": 466927616,
+    "min_free_percent": 63,
+    "command": [
+      "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-native-data/.venv/bin/python3",
+      "scripts/stage1_native_verify_bench.py",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/unified/prepared/step_00224",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_v3_runtime",
+      "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_v3_conformance",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/native_verify_bench_v2"
+    ]
+  },
+  "previous_stopped_lease": {
+    "returncode": -15,
+    "stop_reason": "600MiB group RSS ceiling",
+    "seconds": 3.0197263750014827,
+    "peak_group_rss_bytes": 706379776,
+    "min_free_percent": 63,
+    "command": [
+      "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-native-data/.venv/bin/python3",
+      "scripts/stage1_native_verify_bench.py",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/unified/prepared/step_00224",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_v3_runtime",
+      "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_v3_conformance",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/native_verify_bench_v1"
+    ]
+  },
+  "source_sha256": "08e28de0e89b4140135962fbc5382d40cda8c1b62897ec530cc24072185f00ff",
+  "sha_digest_independent_hashlib_checked": true
+}
