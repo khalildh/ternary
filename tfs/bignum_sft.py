@@ -19,6 +19,8 @@ Python because it encodes with the run's Hugging Face tokenizer and runs the num
     uv run python -m tfs.bignum_sft score RUN/step_N --n 100 [--no-tools] [--digits 20]
 """
 
+from . import data as DATA
+
 import argparse
 import json
 import shutil
@@ -117,13 +119,12 @@ def build(tokenizer_path, out, sessions, valid, seed=0, nd=24, nmul=6, train_for
             a, m = session(rng, lay, enc, tm, nd, nmul, train_forced, elay)
             ids += a
             mask += m
-        np.asarray(ids, np.uint16).tofile(out / f"{split}.bin")
+        DATA.write_tokens(out / f"{split}.bin", ids)
         np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
         stats[split] = {"sessions": n, "tokens": len(ids), "trained": int(np.sum(mask))}
     shutil.copyfile(tokenizer_path, out / "tokenizer.json")
-    (out / "meta.json").write_text(json.dumps({"kind": "big-sft", "lo": lay.lo, "nd": nd, "nmul": nmul,
-                                               "train_forced": train_forced, "echo": elay is not None, **stats},
-                                              indent=1))
+    DATA.write_meta(out, {"kind": "big-sft", "lo": lay.lo, "nd": nd, "nmul": nmul,
+                                               "train_forced": train_forced, "echo": elay is not None, **stats})
     return stats
 
 
