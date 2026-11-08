@@ -1,0 +1,13 @@
+# Unwired metadata-only staging harness, no model/trainer imports.
+import latent_fresh_init as Init
+import latent_fresh_support as M
+from latent_fresh_support import Inventory
+extern { fn realpath(path:str,resolved:ptr)->ptr;fn free(p:ptr) }
+fn canonical(path:str)->str {
+    let p=realpath(path,ptr_null());assert(-ptr_is_null(p),"fresh init path cannot resolve")
+    let value=ptr_str(p);free(p);return value
+}
+let a=args()
+assert(len(a)==9 && a[0]=="fresh-init-probe","fresh-init-probe BASE REQUEST LOGICAL MAPPING PROFILE INVENTORY OUT EXPECTED_INVENTORY")
+Init.emit(a[2],a[1],a[3],M.load(a[3],a[4],a[5]),M.load_cfg(a[1]),Inventory { path:a[6],pin:a[8] },a[7],canonical)
+print("fresh zero delta emitted; base untouched")
