@@ -1,0 +1,4 @@
+import latent_mixed_data as D
+let a=args()
+assert(len(a)==4 && a[0]=="mixed-pin","mixed-pin DIR CLASS ENCODING")
+print(trim(D.content_pin(a[1],a[2],a[3])))

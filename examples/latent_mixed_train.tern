@@ -1,0 +1,190 @@
+# Separate opt-in experimental runner. Existing positive-only CLIs stay strict.
+# latent-mixed-experimental BASE LOGICAL MAPPING OUT STEPS profile=FILE
+# enable_mixed=1 from_opt=1 source_inventory_sha256=... [transition=FILE]
+import hybrid_int_train as HT
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import latent_runtime as Lat
+import latent_train as LT
+import latent_policy as LP
+import latent_phase_io as IO
+import latent_phase_state as State
+import latent_schedule_portable as P
+import latent_mixed_data as D
+import latent_mixed_counts as C
+import latent_mixed_transition as T
+import train_files as Files
+
+extern { fn malloc(size: int) -> ptr; fn readlink(path: str, buffer: ptr, size: int) -> int }
+fn no_symlink(path: str) {
+    let buffer=malloc(1); assert(-ptr_is_null(buffer),"mixed path-check allocation")
+    let count=readlink(path,buffer,1); free(buffer)
+    assert(count<0,"mixed symlink path rejected")
+}
+fn canonical(path: str) -> str {
+    let p=realpath(path,ptr_null()); assert(-ptr_is_null(p),"mixed path cannot resolve")
+    let value=ptr_str(p); free(p); return value
+}
+fn begin(c: HM.Cfg, base: HM.Params, source: str, k, seed, base_seed) -> list[LP.Policy] {
+    let tr=LT.create(c,base,Lat.load_training(source,c),HT.GPU,k,seed)
+    LT.set_base_backward_seed(tr,base_seed)
+    # Even a zero-step module has an explicit serialized optimizer: never graft
+    # a fresh U stream onto a carried source based only on its step number.
+    LT.restore_optimizer(tr,source)
+    return [LP.create(tr)]
+}
+fn cache_remove(path: str) {
+    for name in ["meta.npy","lat.npy","lat.e.npy","lat.g.npy","trit.acc.npy","trit.meta.npy","train.meta.npy","latent.json"] {
+        assert(remove(path+"/latent/"+name)==0,"mixed cache removal")
+    }
+    assert(rmdir(path+"/latent")==0 & rmdir(path)==0,"mixed cache directory removal")
+}
+fn save_metadata(s: D.Schedule, logical: str, out: str) {
+    IO.copy_bytes(logical,out+"/schedule.json"); write_file(out+"/schedule.pin",s.pin)
+    IO.copy_bytes(s.mapping,out+"/schedule.mapping.json"); write_file(out+"/schedule.mapping.pin",s.mapping_pin)
+    IO.copy_bytes(s.profile_path,out+"/dataset.profile.json"); write_file(out+"/dataset.profile.pin",s.profile_pin)
+    save_tensor(out+"/bucket.profiles.npy",s.profiles); save_tensor(out+"/bucket.order.npy",s.order)
+    save_tensor(out+"/bucket.classes.npy",s.classes)
+}
+type Visit = { losses:list[int],counts:list[int],update:list[int],before:int,after:int }
+fn train_visit(active: list[LP.Policy], data: D.Data, row, step, class, lr, payload: str) -> Visit {
+    # No Policy/Train/Tape descriptor may escape this frame and retain an old
+    # model context across the caller's next exact-shape context transition.
+    let p=active[0]; let tr=p.latent
+    let tokens=contiguous(data.tokens[row])
+    let before=tr.counters[0]
+    let losses: list[int]=[]; let counts: list[int]=[]; let result: list[int]=[]
+    if class==2 {
+        let targets=contiguous(data.targets[row])
+        let tape=LT.forward(tr,tokens,targets,contiguous(data.ledger[row]),reshape(contiguous(data.initial_z[row]),[1,tr.X.cfg.D]))
+        LP.backward(p,tape,step)
+        result=LP.update(p,lr,1,65536,0)
+        for phase in 0..tape.k+1 { push(losses,tsum(tape.losses[phase])); push(counts,tsum(cast(ge(targets[phase],0),"int64"))) }
+    } else {
+        let targets=contiguous(data.targets[row][0])
+        LP.ordinary_forward(p,tokens,targets)
+        push(losses,tsum(tr.X.LOSS)); push(counts,tsum(cast(ge(targets,0),"int64")))
+        LP.ordinary_backward(p,tokens,65*step)
+        let r=LP.update_base(p,lr,1)
+        result=[r[0],r[1],0]
+        LT.assert_unchanged(tr,payload)
+    }
+    return Visit { losses:losses,counts:counts,update:result,before:before,after:tr.counters[0] }
+}
+fn save_payload(active: list[LP.Policy], out: str) { LT.save(active[0].latent,out) }
+fn save_model(active: list[LP.Policy], original: HM.Cfg, out: str, payload: str) {
+    assert(-file_exists(out) && Files.make_dir(out)==0,"mixed existing checkpoint")
+    let t=active[0].latent
+    HT.save_state(t.X.cfg,t.X,t.base,out)
+    LT.save_unchanged(t,payload,out)
+    save_tensor(out+"/cfg.npy",HM.cfg_vec(original))
+}
+let a=args()
+assert(len(a)>=6 && a[0]=="latent-mixed-experimental","latent-mixed-experimental BASE LOGICAL MAPPING OUT STEPS")
+assert(HT.opt("enable_mixed","0")=="1" & HT.opt("from_opt","1")=="1","mixed profile disabled or optimizer restart requested")
+let source=a[1]; let output=a[4]
+let profile=HT.opt("profile",""); let receipt=HT.opt("transition","")
+let inventory=HT.opt("source_inventory_sha256",""); P.digest(inventory)
+let iterations=parse_int(a[5]); let cadence=parse_int(HT.opt("ckpt_every","100"))
+assert(iterations>0 & cadence>=0 & profile!="","mixed steps/cadence/profile")
+let original=Dec.load_cfg(source)
+IO.configure(Dec.with_bt(original,1,1),original,source)
+let schedule=D.load(a[2],a[3],profile,original,canonical,no_symlink)
+let old=load_tensor(source+"/bucket.meta.npy","int64",1)
+let meta=zeros("int64",[10]); let cursors=zeros("int64",[len(schedule.ids)])
+if len(old)==10 && old[0]==4 {
+    assert(receipt=="","mixed already-version4 transition not supported")
+    C.validate(old); assign(meta,old)
+    assert(read_file(source+"/schedule.pin")==schedule.pin & read_file(source+"/dataset.profile.pin")==schedule.profile_pin,"mixed resume schedule/data profile changed")
+    assert(IO.data_hash(source+"/schedule.json")+"\n"==schedule.pin & IO.data_hash(source+"/dataset.profile.json")+"\n"==schedule.profile_pin,"mixed source schedule/profile bytes differ from pin")
+    assert(load_tensor(source+"/bucket.profiles.npy","int64",2)==schedule.profiles & load_tensor(source+"/bucket.order.npy","int64",1)==schedule.order & load_tensor(source+"/bucket.classes.npy","int64",1)==schedule.classes,"mixed resume classes/profiles/order")
+    let saved=load_tensor(source+"/bucket.cursors.npy","int64",1)
+    assert(len(saved)==len(cursors),"mixed resume cursor inventory")
+    assign(cursors,saved)
+} else {
+    if receipt!="" { P.regular(receipt,canonical,no_symlink) }
+    let converted=T.convert(source,schedule,receipt,inventory)
+    assign(meta,converted.meta); assign(cursors,converted.cursors)
+}
+let seed=parse_int(HT.opt("seed",str(meta[3]))); let base_seed=parse_int(HT.opt("base_seed",str(meta[6])))
+let lr=parse_int(HT.opt("lr",str(meta[4])))
+assert(seed==meta[3] & base_seed==meta[6] & lr==meta[4],"mixed resume seed/lr changed")
+let seeds=load_tensor(source+"/policy.seeds.npy","int64",1)
+assert(len(seeds)==2 && seeds[0]==base_seed & seeds[1]==seed,"mixed source seed vector")
+assert(meta[2]>=0 & meta[2]<shape(schedule.order)[0],"mixed schedule cursor")
+for i in 0..len(cursors) { assert(cursors[i]>=0 & cursors[i]<schedule.profiles[i][2],"mixed bucket record cursor") }
+P.require_optimizer_inventory(source,original)
+for name in ["meta.npy","lat.npy","lat.e.npy","lat.g.npy","trit.acc.npy","trit.meta.npy","train.meta.npy","latent.json"] {
+    assert(file_exists(source+"/latent/"+name),"mixed source requires complete carried latent payload")
+}
+let scopes=[source,a[2],a[3],profile]
+if receipt!="" { push(scopes,receipt) }
+for path in schedule.paths { push(scopes,path) }
+IO.fresh_output_many(output,scopes,canonical)
+save_tensor(output+"/cfg.npy",HM.cfg_vec(original))
+save_metadata(schedule,a[2],output)
+let first=schedule.order[meta[2]]
+let c=Dec.with_bt(original,1,schedule.profiles[first][0])
+IO.configure(c,original,source)
+let base=HT.load_params(c,source,base_seed,true)
+HT.setup_etrit(c,base,base_seed,lr,source)
+HT.setup_ttrit(c,base,base_seed,lr,source,output)
+let active=begin(c,base,source,schedule.profiles[first][1],seed,base_seed)
+let shared=State.preserve(active[0])
+assert(shared.counters[0]==C.latent_steps(meta),"mixed carried latent/global class relation")
+let active_n=c.T; let active_k=schedule.profiles[first][1]
+let payload=source; let owned_cache=false
+let origin=IO.latent_origin(source,shared.lp,true)
+HT.NATIVE_METADATA[0]=source
+for iteration in 0..iterations {
+    let bucket=schedule.order[meta[2]]
+    let n=schedule.profiles[bucket][0]; let k=schedule.profiles[bucket][1]; let class=schedule.classes[bucket]
+    let rebuilt=0
+    if n!=active_n | k!=active_k {
+        State.drop(active)
+        c=Dec.with_bt(original,1,n); IO.configure(c,original,source)
+        push(active,State.attach(shared,c,HT.GPU,k))
+        active_n=n; active_k=k; rebuilt=1
+    }
+    let data=D.read_data(schedule.paths[bucket],class)
+    let row=cursors[bucket]
+    let result=train_visit(active,data,row,meta[1]+1,class,lr,payload)
+    if class==2 {
+        let next=output+"/latent_cache_"+str(shared.counters[0])
+        save_payload(active,next)
+        if owned_cache { cache_remove(payload) }
+        payload=next; owned_cache=true
+    }
+    cursors[bucket]=cursors[bucket]+1
+    if cursors[bucket]==schedule.profiles[bucket][2] { cursors[bucket]=0 }
+    let position=meta[2]+1
+    if position==shape(schedule.order)[0] { position=0 }
+    meta=C.after_visit(meta,class,position,result.before,result.after)
+    append_file(output+"/metrics.jsonl","{\"step\":"+str(meta[1])+",\"bucket\":"+str(bucket)+",\"class\":"+HT.json_str(D.class_name(class))+",\"record\":"+str(row)+",\"N\":"+str(n)+",\"K\":"+str(k)+",\"context_rebuilt\":"+str(rebuilt)+",\"phase_loss_q16\":"+HT.json_ints(result.losses)+",\"phase_tokens\":"+HT.json_ints(result.counts)+",\"latent_before\":"+str(result.before)+",\"latent_after\":"+str(result.after)+",\"latent_flips\":"+str(result.update[2])+"}\n")
+    print(format("mixed step{} class{} N{} K{} latent{}",meta[1],class,n,k,shared.counters[0]))
+    let checkpoint=iteration==iterations-1
+    if cadence>0 { if meta[1]%cadence==0 { checkpoint=true } }
+    if -checkpoint { continue }
+    let out=output+"/step_"+str(meta[1])
+    save_model(active,original,out,payload)
+    save_tensor(out+"/bucket.meta.npy",meta); save_tensor(out+"/bucket.cursors.npy",cursors)
+    save_tensor(out+"/policy.seeds.npy",tensor([base_seed,seed],"int64"))
+    save_metadata(schedule,a[2],out)
+    IO.copy_model_metadata(source,out,output)
+    write_file(out+"/latent_origin.json",origin)
+    write_file(out+"/policy.json","{\"version\":4,\"kind\":\"experimental_mixed_policy\",\"training_profile\":\"integer-hybrid-joint-mixed-buckets-v1\",\"optimizer_restart\":false,\"source\":"+HT.json_str(source)+",\"source_inventory_sha256\":"+HT.json_str(inventory)+",\"benefit\":\"unestablished\"}\n")
+    if receipt!="" {
+        IO.copy_bytes(receipt,out+"/mixed.transition.json")
+        IO.copy_bytes(source+"/schedule.json",out+"/mixed.parent.schedule.json")
+        IO.copy_bytes(source+"/schedule.pin",out+"/mixed.parent.schedule.pin")
+        for name in ["schedule.mapping.json","schedule.mapping.pin"] {
+            if file_exists(source+"/"+name) { IO.copy_bytes(source+"/"+name,out+"/mixed.parent."+name) }
+        }
+    } else {
+        for name in ["mixed.transition.json","mixed.parent.schedule.json","mixed.parent.schedule.pin","mixed.parent.schedule.mapping.json","mixed.parent.schedule.mapping.pin"] { if file_exists(source+"/"+name) { IO.copy_bytes(source+"/"+name,out+"/"+name) } }
+    }
+    for name in ["schedule.transition.json","schedule.legacy.json","schedule.legacy.pin"] {
+        if file_exists(source+"/"+name) { IO.copy_bytes(source+"/"+name,out+"/"+name) }
+    }
+}
+if owned_cache { cache_remove(payload) }

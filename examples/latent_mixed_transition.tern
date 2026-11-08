@@ -1,0 +1,69 @@
+# Explicit new-objective transition. External gate pins FULL parent inventory
+# and trusted audited class history; native checks the numeric/data projection.
+import json as J
+import latent_bucket_schedule as B
+import latent_schedule_portable as P
+import latent_phase_io as IO
+import latent_mixed_data as D
+import latent_mixed_counts as C
+
+fn index(ids: list[str], id: str) -> int {
+    assert(has(ids,id),"mixed transition missing target ID")
+    for i in 0..len(ids) { if ids[i]==id { return i } }
+    return 0
+}
+type Result = { meta: tensor[int64,1], cursors: tensor[int64,1] }
+fn convert(source: str, s: D.Schedule, receipt: str, inventory_pin: str) -> Result {
+    assert(receipt!="","mixed source requires explicit curriculum transition")
+    let proof=unwrap(J.read(receipt))
+    P.object(proof,["version","kind","source_inventory_sha256","source_schedule_sha256","source_continuation_sha256","target_schedule_sha256","data_profile_sha256","audited_class_counts","old_buckets","new_buckets","next_schedule_position"])
+    assert(B.number(proof,"version")==1 & B.string(proof,"kind")=="exact-phase-mixed-curriculum-transition","mixed transition schema")
+    P.digest(inventory_pin)
+    assert(B.string(proof,"source_inventory_sha256")==inventory_pin,"mixed full parent inventory binding")
+    assert(B.string(proof,"source_schedule_sha256")==IO.data_hash(source+"/schedule.json") & read_file(source+"/schedule.pin")==IO.data_hash(source+"/schedule.json")+"\n","mixed source schedule pin")
+    assert(B.string(proof,"source_continuation_sha256")==P.continuation_pin(source) & B.string(proof,"target_schedule_sha256")==trim(s.pin) & B.string(proof,"data_profile_sha256")==trim(s.profile_pin),"mixed transition input pins")
+    let old=load_tensor(source+"/bucket.meta.npy","int64",1)
+    let profiles=load_tensor(source+"/bucket.profiles.npy","int64",2)
+    let oldc=load_tensor(source+"/bucket.cursors.npy","int64",1)
+    let meta=C.from_positive(old,profiles)
+    let classes=unwrap(J.as_list(B.field(proof,"audited_class_counts")))
+    assert(len(classes)==3 && unwrap(J.as_int(classes[0]))==0 & unwrap(J.as_int(classes[1]))==0 & unwrap(J.as_int(classes[2]))==old[1],"mixed source audited class history")
+    let spec=unwrap(J.read(source+"/schedule.json"))
+    let version=B.number(spec,"version")
+    assert((version==1 & B.string(spec,"kind")=="exact-phase-schedule" & old[0]==2) | (version==2 & B.string(spec,"kind")=="exact-phase-logical-schedule" & old[0]==3),"mixed source old logical/header profile")
+    let entries=unwrap(J.as_list(B.field(spec,"buckets")))
+    assert(len(entries)==shape(profiles)[0] & len(oldc)==len(entries),"mixed source bucket dimensions")
+    let order=unwrap(J.as_list(B.field(spec,"order")))
+    let saved_order=load_tensor(source+"/bucket.order.npy","int64",1)
+    assert(len(order)==len(saved_order) & old[2]>=0 & old[2]<len(order),"mixed source schedule position/order")
+    for i in 0..len(order) { assert(unwrap(J.as_int(order[i]))==saved_order[i] & saved_order[i]>=0 & saved_order[i]<len(entries),"mixed source logical/order differs") }
+    let oldrows=unwrap(J.as_list(B.field(proof,"old_buckets")))
+    let newrows=unwrap(J.as_list(B.field(proof,"new_buckets")))
+    assert(len(oldrows)==len(entries) & len(oldrows)+len(newrows)==len(s.ids),"mixed transition ID inventory")
+    let seen: list[str]=[]
+    let cursors=zeros("int64",[len(s.ids)])
+    for i in 0..len(oldrows) {
+        let r=oldrows[i]
+        P.object(r,["source_index","id","cursor"])
+        let id=B.string(r,"id"); let target=index(s.ids,id)
+        assert(B.number(r,"source_index")==i & -has(seen,id) & s.classes[target]==2,"mixed old ID/class mapping")
+        if B.number(spec,"version")==2 { assert(B.string(entries[i],"id")==id,"mixed logical source explicit ID differs") }
+        for j in 0..3 { assert(profiles[i][j]==s.profiles[target][j],"mixed old bucket profile differs") }
+        assert(B.number(entries[i],"N")==profiles[i][0] & B.number(entries[i],"K")==profiles[i][1] & B.number(entries[i],"S")==profiles[i][2],"mixed source logical/profile differs")
+        let data=B.read_data(s.paths[target])
+        let pin=IO.dataset_pin(s.paths[target],[shape(data.tokens),shape(data.targets),shape(data.ledger),shape(data.initial_z)])
+        assert(B.string(entries[i],"pin")==trim(pin),"mixed old bucket bytes changed")
+        assert(B.number(r,"cursor")==oldc[i] & oldc[i]>=0 & oldc[i]<profiles[i][2],"mixed old cursor reset refused")
+        cursors[target]=oldc[i]; push(seen,id)
+    }
+    for r in newrows {
+        P.object(r,["id","cursor"])
+        let id=B.string(r,"id"); let target=index(s.ids,id); let cursor=B.number(r,"cursor")
+        assert(-has(seen,id) & cursor>=0 & cursor<s.profiles[target][2],"mixed new bucket explicit cursor")
+        cursors[target]=cursor; push(seen,id)
+    }
+    let position=B.number(proof,"next_schedule_position")
+    assert(position>=0 & position<shape(s.order)[0],"mixed transition new order position")
+    meta[2]=position
+    return Result { meta:meta,cursors:cursors }
+}
