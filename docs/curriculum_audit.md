@@ -95,10 +95,17 @@ the current sequential per-bucket cursors do not automatically provide arbitrary
 family/row weighting. Do not casually append this bridge to the 237-bucket
 curriculum or silently rewrite a same-meta4 schedule.
 
+That visit cycle defines sampling weights, not a recommendation for 3,106
+optimizer updates. Shorter N changes updates per processed token and the masked
+loss normalizer. A bounded full-model pilot must record raw tokens, unmasked
+targets, call visits and optimizer updates, preserve counters, and evaluate the
+sealed language/tool validation guards before promotion. A fixed raw source
+percentage alone does not guarantee preserved gradient balance or language.
+
 The bridge has only 45 exact Ns, so a separate bridge phase fits the existing
 shape budget. Alternatively, merging compatible same-N native rows in a new
 explicitly audited derivative would add nine native shapes; using N256 plus
-exact-short assistant replay would yield a metadata bound near228 buckets,
+exact-short assistant replay would yield a metadata bound near 228 buckets,
 leaving actor reserve. That is a packaging proposal, not a generated or admitted
 collection. General plaintext remains on its existing ordinary-training path;
 it cannot silently enter the frozen shared-chat-renderer mixed profile. Backend,
