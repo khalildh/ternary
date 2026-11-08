@@ -1,0 +1,92 @@
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+OUT = Path(__file__).resolve().parent
+
+
+def processes():
+    result = {}
+    for line in subprocess.check_output(["ps", "-axo", "pid=,ppid=,lstart=,comm="], text=True).splitlines():
+        a = line.split(None, 7)
+        if len(a) == 8:
+            result[int(a[0])] = dict(ppid=int(a[1]), identity=" ".join(a[2:7]), command=a[7])
+    return result
+
+
+def free():
+    result = subprocess.run(["memory_pressure", "-Q"], capture_output=True, text=True, timeout=5)
+    found = re.search(r"free percentage:\s*(\d+)%", result.stdout)
+    if result.returncode or not found:
+        raise RuntimeError("memory guard unavailable")
+    return int(found[1])
+
+
+env = {**os.environ, "TERN_NO_GPU":"1", "TERN_DEVICE":"cpu", "TERN_GC_MAX_MB":"256",
+       "TERN_GC_GROWTH":"2", "TERN_THREADS":"1"}
+command = [sys.executable, str(OUT / "run_phase.py")]
+(OUT / "command.json").write_text(json.dumps(dict(command=command,
+    environment={k:env[k] for k in ("TERN_NO_GPU","TERN_DEVICE","TERN_GC_MAX_MB","TERN_GC_GROWTH","TERN_THREADS")},
+    limits=dict(seconds=120,minimum_free_percent=25),
+    lease="Explicit main resource-owner grant for tiny staged browser followed by separate native verification"),indent=2)+"\n")
+minimum = free()
+assert minimum >= 25
+started = time.monotonic()
+owned = {}
+stop = None
+with (OUT / "stdout.log").open("w") as out, (OUT / "stderr.log").open("w") as err:
+    proc = subprocess.Popen(command, stdout=out, stderr=err, env=env, start_new_session=True)
+    try:
+        while proc.poll() is None:
+            current = processes()
+            if proc.pid in current:
+                owned.setdefault(proc.pid, current[proc.pid])
+            changed = True
+            while changed:
+                changed = False
+                for pid,p in current.items():
+                    if pid not in owned and p["ppid"] in owned:
+                        owned[pid] = p
+                        changed = True
+            minimum = min(minimum,free())
+            if minimum < 25:
+                stop = "memory_floor"
+            elif time.monotonic()-started > 120:
+                stop = "time_cap"
+            if stop:
+                proc.terminate()
+                break
+            time.sleep(.25)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+    finally:
+        current = processes()
+        leftovers = [pid for pid,p in owned.items() if pid in current and p["identity"]==current[pid]["identity"]]
+        for pid in leftovers:
+            try:
+                os.kill(pid,signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        if leftovers:
+            time.sleep(.5)
+            current = processes()
+            for pid in leftovers:
+                if pid in current and owned[pid]["identity"]==current[pid]["identity"]:
+                    try:
+                        os.kill(pid,signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+        execution = dict(returncode=proc.returncode, seconds=time.monotonic()-started,
+            minimum_free_percent=minimum, stop_reason=stop,leftover_owned_pids_cleaned=leftovers,
+            observed_owned_processes=owned)
+        (OUT / "execution.json").write_text(json.dumps(execution,indent=2)+"\n")
+print(json.dumps({k:v for k,v in execution.items() if k!='observed_owned_processes'}),flush=True)
+sys.exit(proc.returncode or (1 if stop else 0))
