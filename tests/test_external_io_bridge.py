@@ -251,6 +251,15 @@ def test_invalid_dispatch_clock_never_runs_io(tick):
     assert calls == [] and arena.writes == [] and sink.records == []
 
 
+@pytest.mark.parametrize("tick", [-1, 2**32-1])
+def test_callback_deadline_must_fit_bounded_run_clock(tick):
+    schema = NC.verify_external_abi_manifest(SCHEMA)
+    bridge, arena, sink, calls, _ = setup([intent(schema, deadline_tick=tick)])
+    with pytest.raises(ValueError):
+        bridge.step()
+    assert calls == [] and arena.writes == [] and sink.records == []
+
+
 @pytest.mark.parametrize("status", [2, 3, 4, 5, 6])
 def test_expected_io_failure_can_report_unsent_payload_and_zero_actual_bytes(status):
     schema = NC.verify_external_abi_manifest(SCHEMA)

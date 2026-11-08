@@ -169,12 +169,15 @@ class ExternalIOBridge:
         call = MechanicalRequest(*(intent[k] for k in ("target_descriptor", "peer_descriptor", "source_owner",
                                  "actor_id", "actor_epoch")), payload,
                                  intent["reply_byte_limit"], intent["transport_byte_budget"],
-                                 intent["deadline_tick"], dispatch_tick)
+                                 self._bounded_tick(intent["deadline_tick"]), dispatch_tick)
         completion = self.callbacks[intent["service_id"]](call)
         return self._complete(admitted, binding, payload, completion, dispatch_tick)
 
     def _tick(self):
-        tick = _u32(self.arena.relative_tick())
+        return self._bounded_tick(self.arena.relative_tick())
+
+    def _bounded_tick(self, value):
+        tick = _u32(value)
         if tick > self.schema["defaults"]["max_tick"]:
             raise ValueError("run tick exceeds bounded relative clock")
         return tick
