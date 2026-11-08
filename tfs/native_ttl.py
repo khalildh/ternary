@@ -18,12 +18,14 @@ from . import native_capability as NC
 class NativeRunner:
     """Native Tern subprocess boundary. Only the named immutable circuit loads.
 
-    CPU mode is for explicit simulator fixtures. Creating a native instance does
-    not grant GPU scheduling authorization; operators own that queue.
+    Explicit compiled launch requires Metal regardless of TERN_DEVICE. Creating
+    an instance grants no GPU scheduling authorization; operators own that queue.
     """
     def __init__(self, binary, step, artifacts, descriptor, *, device="gpu", timeout=30):
-        if device not in ("gpu", "cpu"):
-            raise ValueError("unsupported native device")
+        if device != "gpu":
+            raise ValueError("compiled GPU kernels have no CPU backend; use interpreter fixtures")
+        if os.environ.get("TERN_NO_GPU") == "1":
+            raise ValueError("native GPU execution is disabled")
         self.binary, self.step, self.artifacts = Path(binary).resolve(), Path(step), Path(artifacts)
         pinned_binary = descriptor["pins"].get("executable_sha256")
         if device == "gpu" and pinned_binary is None:
@@ -32,7 +34,7 @@ class NativeRunner:
                                                        binary=self.binary if pinned_binary else None))
         self.device, self.timeout = device, float(timeout)
         self.binary_sha256 = NC.file_hash(self.binary)
-        self.backend = "native-tern-metal" if device == "gpu" else "fixture-cpu"
+        self.backend = "native-tern-metal"
         if device == "gpu" and any(s["name"] not in descriptor["abi"].get("result_projections", {})
                                     for s in descriptor["skills"]):
             raise ValueError("native GPU service requires protected safe-result projections")
@@ -53,7 +55,8 @@ class NativeRunner:
             inp, out = prefix / "input.npy", prefix / "output.npy"
             np.save(inp, np.asarray(tokens, dtype=np.int64))
             projection = self.descriptor["abi"].get("result_projections", {}).get(skill)
-            argv = [str(self.binary), str(self.artifacts / (skill + ".npy")), str(inp), str(out), str(max_output)]
+            circuit = self.descriptor["abi"]["circuit_files"][skill]
+            argv = [str(self.binary), str(self.artifacts / circuit), str(inp), str(out), str(max_output)]
             if projection:
                 argv.append(str(self.artifacts / projection["file"]))
             result = subprocess.run(argv, capture_output=True, text=True,
@@ -80,7 +83,7 @@ class NativeRunner:
 
 class NativeService:
     def __init__(self, keys, me, allow, transport, descriptor, runner, *, max_output=128, max_input=512,
-                 max_lifetime_ms=120000, seen=None):
+                 max_lifetime_ms=120000, seen=None, package_id=None):
         self.keys, self.me, self.tr = keys, int(me), transport
         self.table = keys.ids()
         self.id = self.table[self.me]
@@ -89,6 +92,9 @@ class NativeService:
             raise ValueError("invalid pinned native peer indices")
         self.descriptor = copy.deepcopy(NC.verify_descriptor(descriptor))
         self.runner = runner
+        self.package_id = package_id
+        if package_id is not None:
+            NC.bind_package(NC.attach_card({}, self.descriptor), package_id)
         self.max_output, self.max_input = int(max_output), int(max_input)
         self.max_lifetime_ms = int(max_lifetime_ms)
         if min(self.max_output, self.max_input, self.max_lifetime_ms) < 1:
@@ -110,13 +116,16 @@ class NativeService:
                                            "max_lifetime_ms": self.max_lifetime_ms})
         # TTL token enforcement is not identity/signing/transport enforcement.
         body["block"] = {"block_id": self.descriptor["abi_sha256"], "enforcement": "host-adapter"}
-        return NC.attach_card(body, self.descriptor)
+        body = NC.attach_card(body, self.descriptor)
+        return NC.bind_package(body, self.package_id) if self.package_id is not None else body
 
     def publish_card(self, card):
         descriptor = NC.discover(card, [self.id])
         if descriptor != self.descriptor:
             raise ValueError("published card does not describe this native service")
-        previous = self.card
+        if NC.package_of(card, descriptor) != self.package_id:
+            raise ValueError("published native package identity differs")
+        previous = self.card or self.keys.cards.get(self.me)
         if previous and card["card_version"] <= previous["card_version"] and card != previous:
             raise ValueError("card_version not newer")
         self.keys._take_card(self.me, card)
@@ -146,6 +155,8 @@ class NativeService:
         extension = {"version": 1, "capability_id": descriptor["descriptor_id"], "skill": skill,
                      "tokens": list(tokens), "max_output": limit, "max_steps": steps,
                      "vocabulary": descriptor["abi"]["vocabulary"]}
+        extension["target_package_id"] = NC.package_of(peer_card, descriptor)
+        extension["source_package_id"] = self.package_id
         projection = descriptor["abi"].get("result_projections", {}).get(skill)
         extension["max_projection_steps"] = limit if projection else 0
         extension["data_abi"] = _data_abi(descriptor, skill)
@@ -201,6 +212,7 @@ class NativeService:
                     cut = result["cut"]
                     extension = {"version": 1, "capability_id": self.descriptor["descriptor_id"],
                                  "request_sha256": MR.env_hash(env),
+                                 "package_id": self.package_id,
                                  "skill": request["skill"], "tokens": list(result["tokens"]),
                                  "backend": result["backend"], "learned_delegation": False}
                     if "data_tokens" in result:
@@ -248,6 +260,21 @@ class NativeService:
         if request.get("version") != 1:
             return "version_unsupported"
         if request.get("capability_id") != self.descriptor["descriptor_id"]:
+            return "bad_body"
+        if request.get("target_package_id") != self.package_id:
+            return "bad_body"
+        sender = self.keys.index_of[env["from"]]
+        if request.get("source_package_id") is not None:
+            self.keys.refresh(sender)
+        source_card = self.keys.cards.get(sender)
+        if source_card is not None:
+            try:
+                source_descriptor = NC.discover(source_card, [env["from"]])
+                if NC.package_of(source_card, source_descriptor) != request.get("source_package_id"):
+                    return "bad_body"
+            except ValueError:
+                return "bad_body"
+        elif request.get("source_package_id") is not None:
             return "bad_body"
         if request.get("vocabulary") != self.descriptor["abi"]["vocabulary"]:
             return "bad_body"
@@ -298,6 +325,7 @@ class NativeService:
             if reply["status"] == "ok":
                 original = request["ext"][NC.EXT]
                 if result.get("version") != 1 or result.get("capability_id") != original["capability_id"] or \
+                        result.get("package_id") != original["target_package_id"] or \
                         result.get("skill") != original["skill"] or result.get("learned_delegation") is not False or \
                         result.get("request_sha256") != MR.env_hash(request):
                     continue
