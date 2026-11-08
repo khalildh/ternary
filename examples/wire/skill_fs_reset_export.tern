@@ -1,0 +1,4 @@
+import skill_fs_reset as F
+let a = args()
+assert(len(a) == 2, "skill_fs_reset_export OUT FS_LO")
+F.export(F.build(parse_int(a[1])), a[0])

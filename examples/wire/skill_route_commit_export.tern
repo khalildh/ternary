@@ -1,0 +1,4 @@
+import skill_route_commit as C
+let a = args()
+assert(len(a) == 1, "skill_route_commit_export OUT")
+C.export(C.build(), a[0])

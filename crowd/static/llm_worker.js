@@ -82,23 +82,30 @@ function progress(t) {
 const files = new Map();
 const under = (p, d) => p === d || p.startsWith(d + "/");
 
-async function start(name, threads, want, token) {
+async function start(name, threads, want, token, optedIn, expectedPackageId, requireProtectedAgent) {
   if (!self.crossOriginIsolated) throw new Error("this page is not cross-origin isolated: WebAssembly threads need it");
-  await setup(threads, want);
+  if (requireProtectedAgent && !optedIn) throw new Error("protected jobs require explicit compute donation consent");
+  if (optedIn && !self.AgentPackage) importScripts("/static/agent_package.js");
+  if (!requireProtectedAgent) await setup(threads, want);
+  const deviceClaim = device || {device:"unknown", adapter:""};
   const io = {
-    device,
+    device: deviceClaim,
+    prepare: requireProtectedAgent ? async () => {
+      await setup(threads, want);
+      Object.assign(deviceClaim, device);
+    } : undefined,
     writeFile: async (p, b) => { files.set(p, b); },
     readFile: async p => { const b = files.get(p); if (!b) throw new Error(`no file ${p}`); return b; },
     listDir: async d => [...files.keys()].filter(p => under(p, d) && !p.slice(d.length + 1).includes("/"))
       .map(p => p.slice(d.length + 1)),
     mkdir: async () => {},
     rmrf: async d => { for (const p of [...files.keys()]) if (under(p, d)) files.delete(p); },
-    train: async args => {
+    train: async (args, job = {}) => {
       const give = [...files].filter(([p]) => !under(p, "/run"));
       const seen = new Set(), transfer = [];
       for (const [, b] of give) if (!seen.has(b.buffer)) { seen.add(b.buffer); transfer.push(b.buffer); }
       for (const [p] of give) files.delete(p);
-      const r = await runTrainer({module: wasmModule, env, wgsl, files: give, args, probe: false}, transfer);
+      const r = await runTrainer({module: wasmModule, env, wgsl, files: give, args, probe: false, job}, transfer);
       for (const [p, b] of r.files || []) files.set(p, b);
       if (r.stats) say("gpu", r.stats);
       return {code: r.code, lines: r.lines};
@@ -106,7 +113,8 @@ async function start(name, threads, want, token) {
     say,
   };
   const dirs = {base: "/base", state: "/state", data: "/data", run: "/run"};
-  await CrowdLLM.run("", name, io, dirs, {stopped: () => stopped, token});
+  await CrowdLLM.run("", name, io, dirs, {
+    stopped: () => stopped, token, optedIn, expectedPackageId, requireProtectedAgent});
   say("status", {text: "stopped"});
 }
 
@@ -115,6 +123,8 @@ onmessage = e => {
   if (e.data.type === "start") {
     stopped = false;
     const threads = Math.max(1, Math.min(8, Number(e.data.threads) || 2));
-    start(e.data.name, threads, e.data.device || "auto", e.data.token || "").catch(err => say("error", {text: String(err && err.message || err)}));
+    start(e.data.name, threads, e.data.device || "auto", e.data.token || "", e.data.optedIn === true,
+      e.data.expectedPackageId || "", e.data.requireProtectedAgent === true)
+      .catch(err => say("error", {text: String(err && err.message || err)}));
   }
 };

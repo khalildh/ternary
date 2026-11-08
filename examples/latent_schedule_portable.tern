@@ -1,0 +1,186 @@
+# Metadata/path validation only. Native model arithmetic remains in LT/HM.
+import json as J
+from json import JObj
+import sha256 as Hash
+import latent_bucket_schedule as B
+from latent_bucket_schedule import Schedule
+import latent_phase_io as IO
+import hybrid_int_model as HM
+import hybrid_int_train as HT
+
+fn object(v: J.Json, keys: list[str]) {
+    match v {
+        JObj(pairs) => {
+            assert(len(pairs)==len(keys),"portable schedule object keys")
+            let seen: list[str]=[]
+            for (key,value) in pairs {
+                assert(has(keys,key) & -has(seen,key),"portable schedule duplicate/unknown key")
+                push(seen,key)
+            }
+        }
+        _ => { panic("portable schedule requires object") }
+    }
+}
+fn digest(s: str) {
+    assert(len(s)==64,"portable schedule SHA256 length")
+    for c in s { assert(c>=48 & c<=57 | c>=97 & c<=102,"portable schedule SHA256 encoding") }
+}
+fn relative(name: str) {
+    assert(name!="" & -starts_with(name,"/") & -contains(name,"\\"),"physical mapping relative path")
+    for part in split(name,"/") { assert(part!="" & part!="." & part!="..","physical mapping dot/empty path segment") }
+    for c in name { assert(c>=33,"physical mapping control/space path") }
+}
+fn joined(root: str, name: str) -> str { if root=="/" { return root+name }; return root+"/"+name }
+fn regular(path: str, canonical, no_symlink) {
+    # realpath equality rejects a symlink at this file or any checked component.
+    no_symlink(path)
+    let root=canonical(IO.parent(path))
+    let offset=len(IO.parent(path))+1
+    if IO.parent(path)=="/" { offset=1 }
+    let name=substr(path,offset,len(path))
+    if IO.parent(path)=="." { name=path }
+    assert(canonical(path)==joined(root,name),"portable schedule symlink file")
+}
+fn mapped(root: str, name: str, canonical, no_symlink) -> str {
+    relative(name)
+    let path=root
+    for part in split(name,"/") {
+        path=joined(path,part)
+        no_symlink(path)
+        assert(canonical(path)==path,"physical mapping symlink component")
+    }
+    for file in ["tokens.npy","targets.npy","ledger.npy","initial_z.npy","phase_metadata.jsonl","phase_manifest.json"] {
+        no_symlink(path+"/"+file)
+        if file_exists(path+"/"+file) { assert(canonical(path+"/"+file)==path+"/"+file,"physical mapping symlink data file") }
+    }
+    return path
+}
+fn load(path: str, cfg: HM.Cfg, require_actor: logic, mapping: str, canonical, no_symlink) -> B.Schedule {
+    let spec=unwrap(J.read(path))
+    if B.number(spec,"version")==1 {
+        assert(mapping=="","legacy schedule does not accept physical mapping")
+        return B.load(path,cfg,require_actor)
+    }
+    object(spec,["version","kind","dataset_canonical_sha256","buckets","order"])
+    assert(B.number(spec,"version")==2 & B.string(spec,"kind")=="exact-phase-logical-schedule","logical schedule schema")
+    digest(B.string(spec,"dataset_canonical_sha256"))
+    assert(mapping!="","logical schedule requires mapping=FILE")
+    regular(path,canonical,no_symlink); regular(mapping,canonical,no_symlink)
+    let pin=IO.data_hash(path)+"\n"
+    let map=unwrap(J.read(mapping))
+    object(map,["version","kind","logical_schedule_sha256","buckets"])
+    assert(B.number(map,"version")==1 & B.string(map,"kind")=="exact-phase-physical-mapping","physical mapping schema")
+    assert(B.string(map,"logical_schedule_sha256")==trim(pin),"physical mapping logical pin mismatch")
+    let entries=unwrap(J.as_list(B.field(spec,"buckets")))
+    let locations=unwrap(J.as_list(B.field(map,"buckets")))
+    let order_ids=unwrap(J.as_list(B.field(spec,"order")))
+    assert(len(entries)>0 & len(entries)<=256 & len(locations)==len(entries) & len(order_ids)>0 & len(order_ids)<=4096,"logical schedule bounds")
+    let location_ids: list[str]=[]
+    let location_paths: list[str]=[]
+    let root=canonical(IO.parent(mapping))
+    for e in locations {
+        object(e,["id","path"])
+        let id=B.string(e,"id")
+        assert(id!="" & len(id)<=256 & -has(location_ids,id),"physical mapping duplicate/invalid ID")
+        push(location_ids,id); push(location_paths,mapped(root,B.string(e,"path"),canonical,no_symlink))
+    }
+    let ids: list[str]=[]; let paths: list[str]=[]; let pins: list[str]=[]
+    let profiles=zeros("int64",[len(entries),3])
+    for i in 0..len(entries) {
+        let e=entries[i]
+        object(e,["id","N","K","S","pin"])
+        let id=B.string(e,"id")
+        assert(id!="" & len(id)<=256 & -has(ids,id) & has(location_ids,id),"logical schedule duplicate/missing ID")
+        let index=0
+        for j in 0..len(location_ids) { if location_ids[j]==id { index=j } }
+        let n=B.number(e,"N"); let k=B.number(e,"K"); let s=B.number(e,"S")
+        assert(n>0 & n<=64 & k>=1 & k<=2 & s>0,"phase schedule exact N/K/S bounds")
+        let expected=B.string(e,"pin"); digest(expected)
+        let dir=location_paths[index]
+        let actual=B.verify_bucket(dir,n,k,s,cfg,require_actor)
+        assert(trim(actual)==expected,"logical schedule bucket pin mismatch")
+        profiles[i][0]=n; profiles[i][1]=k; profiles[i][2]=s
+        push(ids,id); push(paths,dir); push(pins,actual)
+    }
+    let order=zeros("int64",[len(order_ids)])
+    for i in 0..len(order_ids) {
+        let id=unwrap(J.as_int(order_ids[i]))
+        assert(id>=0 & id<len(entries),"logical schedule bucket ID")
+        order[i]=id
+    }
+    return Schedule { paths: paths, profiles: profiles, order: order, pin: pin, bucket_pins: pins, version: 2, ids: ids, mapping: mapping, mapping_pin: IO.data_hash(mapping)+"\n" }
+}
+
+fn continuation_pin(source: str) -> str {
+    let inventory="phase-continuation-v1\n"
+    for name in ["bucket.meta.npy","bucket.cursors.npy","bucket.profiles.npy","bucket.order.npy","policy.seeds.npy","schedule.pin"] {
+        let path=source+"/"+name
+        assert(file_exists(path),"schedule transition missing continuation member")
+        inventory=inventory+name+":"+str(file_size(path))+":"+IO.data_hash(path)+"\n"
+    }
+    return Hash.hex(inventory)
+}
+fn require_optimizer_inventory(source: str, cfg: HM.Cfg) {
+    # Exact continuation cannot take HT's optional projector/head init paths or
+    # initialize a missing E-U stream. Full content hashes belong to the parent
+    # package/job inventory; here every authoritative expected file must exist.
+    for i in 0..HM.n_mats(cfg) {
+        let stem=source+"/"+HM.mat_name(cfg,i)
+        for suffix in [".npy",".e.npy",".m.npy",".ct.npy",".r2hi.npy",".r2lo.npy"] {
+            assert(file_exists(stem+suffix),"logical continuation missing matrix/optimizer member")
+        }
+    }
+    for i in 0..2*cfg.NL+1 {
+        let stem=source+"/"+HT.gain_name(cfg,i)
+        for suffix in [".npy",".m.npy",".ct.npy",".r2hi.npy",".r2lo.npy"] {
+            assert(file_exists(stem+suffix),"logical continuation missing gain/optimizer member")
+        }
+    }
+    let any=false
+    for name in ["E.tacc.npy","E.tst.npy","E.tr2hi.npy","E.tr2lo.npy"] { any=any | file_exists(source+"/"+name) }
+    assert(-any | HT.ETRIT,"logical continuation carried E-U requires etrit=1")
+    if any | HT.ETRIT {
+        for name in ["E.tacc.npy","E.tst.npy","E.tr2hi.npy","E.tr2lo.npy"] {
+            assert(file_exists(source+"/"+name),"logical continuation missing E-U member")
+        }
+    }
+}
+fn transition(source: str, next: B.Schedule, receipt: str) {
+    assert(receipt!="" & next.version==2,"legacy-to-logical resume requires transition=FILE")
+    let proof=unwrap(J.read(receipt))
+    object(proof,["version","kind","legacy_schedule_sha256","logical_schedule_sha256","source_continuation_sha256","legacy_bucket_ids"])
+    assert(B.number(proof,"version")==1 & B.string(proof,"kind")=="exact-phase-schedule-transition","schedule transition schema")
+    let oldpin=trim(read_file(source+"/schedule.pin"))
+    assert(IO.data_hash(source+"/schedule.json")==oldpin & B.string(proof,"legacy_schedule_sha256")==oldpin,"transition legacy pin mismatch")
+    assert(B.string(proof,"logical_schedule_sha256")==trim(next.pin),"transition logical pin mismatch")
+    assert(B.string(proof,"source_continuation_sha256")==continuation_pin(source),"transition continuation inventory mismatch")
+    let old=unwrap(J.read(source+"/schedule.json"))
+    assert(B.number(old,"version")==1 & B.string(old,"kind")=="exact-phase-schedule","transition requires legacy schedule")
+    let entries=unwrap(J.as_list(B.field(old,"buckets")))
+    let ids=unwrap(J.as_list(B.field(proof,"legacy_bucket_ids")))
+    assert(len(entries)==len(next.ids) & len(ids)==len(next.ids),"transition bucket count")
+    for i in 0..len(entries) {
+        let e=entries[i]
+        assert(unwrap(J.as_str(ids[i]))==next.ids[i],"transition explicit ID order mismatch")
+        assert(B.number(e,"N")==next.profiles[i][0] & B.number(e,"K")==next.profiles[i][1] & B.number(e,"S")==next.profiles[i][2] & B.string(e,"pin")==trim(next.bucket_pins[i]),"transition logical projection mismatch")
+    }
+    let order=unwrap(J.as_list(B.field(old,"order")))
+    assert(len(order)==shape(next.order)[0],"transition order length")
+    for i in 0..len(order) { assert(unwrap(J.as_int(order[i]))==next.order[i],"transition order mismatch") }
+}
+fn save(schedule: B.Schedule, path: str, out: str, source: str, receipt: str) {
+    write_file(out+"/schedule.pin",schedule.pin)
+    IO.copy_bytes(path,out+"/schedule.json")
+    if schedule.version==1 { return () }
+    IO.copy_bytes(schedule.mapping,out+"/schedule.mapping.json")
+    write_file(out+"/schedule.mapping.pin",schedule.mapping_pin)
+    if receipt!="" {
+        IO.copy_bytes(receipt,out+"/schedule.transition.json")
+        IO.copy_bytes(source+"/schedule.json",out+"/schedule.legacy.json")
+        IO.copy_bytes(source+"/schedule.pin",out+"/schedule.legacy.pin")
+    } else {
+        for name in ["schedule.transition.json","schedule.legacy.json","schedule.legacy.pin"] {
+            if file_exists(source+"/"+name) { IO.copy_bytes(source+"/"+name,out+"/"+name) }
+        }
+    }
+}

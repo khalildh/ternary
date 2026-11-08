@@ -1,0 +1,25 @@
+# Read-only interpreter/native metadata parity, no model execution or update.
+import latent_schedule_portable as Portable
+import hybrid_int_decode as Dec
+
+extern {
+    fn malloc(size: int) -> ptr
+    fn readlink(path: str, buffer: ptr, size: int) -> int
+}
+fn no_symlink(path: str) {
+    let p=malloc(1)
+    assert(-ptr_is_null(p),"path-check allocation")
+    let count=readlink(path,p,1)
+    free(p)
+    assert(count<0,"physical mapping symlink rejected")
+}
+fn canonical(path: str) -> str {
+    let p=realpath(path,ptr_null())
+    assert(-ptr_is_null(p),"path cannot be resolved")
+    let value=ptr_str(p); free(p); return value
+}
+let a=args()
+assert(len(a)>=4 && a[0]=="portable-check","portable-check BASE LOGICAL MAPPING [SOURCE TRANSITION]")
+let s=Portable.load(a[2],Dec.load_cfg(a[1]),false,a[3],canonical,no_symlink)
+if len(a)==6 { Portable.transition(a[4],s,a[5]) }
+print(trim(s.pin),trim(s.mapping_pin),s.version,len(s.paths),tsum(s.order))
