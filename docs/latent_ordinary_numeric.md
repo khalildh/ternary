@@ -62,6 +62,19 @@ Five tiny native CPU checks passed in 4.85 seconds. They establish:
 
 Six existing positive-K policy/backward regressions passed in 7.62 seconds with
 two GPU skips, including joint updates/resume, sparse cadence, tiny same-position
-policy fitting and h0 THINK gradient contribution. No GPU test, full-model K0,
-N256/512 resource proof, new mixed counters/schedule, donor acceptance or quality
-benefit is claimed by this foundation.
+policy fitting and h0 THINK gradient contribution. No full-model K0, N256/512
+resource proof, new mixed counters/schedule, donor acceptance or quality benefit
+is claimed by this foundation.
+
+The staged tiny native Metal proof passed on
+`ceebdbe3dd02f0f6b7ab37087b46f0366306c8ba`: pytest 7.37 seconds, guarded whole
+process 8.002 seconds, minimum 51% free memory, sampled process-group peak
+944,240 KiB below 1 GiB, no stop/cap. It repeats direct-HM parity, canonical
+fast-head gradients (scratch outside current RF is not gradient state), real
+base updates, all 98 serialized numeric arrays equal between CPU/GPU, all eight
+latent files byte-preserved, dense/sparse and separate-process resume, formatting
+preservation, U-mismatch refusal and saturation controls. Latent U stays at its
+two warmup updates while ordinary E-U reaches4 and E SRM stays `[0,0]`.
+Source pins and telemetry/log are retained under ignored
+`build/k0_gpu_telemetry.json`, `build/k0_gpu.log`, `build/k0_gpu_evidence.json`
+and the complete `build/k0_gpu_case` fixtures.
