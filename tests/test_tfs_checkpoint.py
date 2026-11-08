@@ -73,6 +73,18 @@ def test_real_checkpoint_group_shape():
     assert vocabulary_shape(cfg, cfg.V + 16) == (177876, 244)
 
 
+def test_grouped_merge_keeps_padding_reserved_and_loadable(source, tmp_path):
+    from tfs import merge, tools
+    out = tmp_path / "tools" / "step_1"
+    cfg = merge.merge(source, out, tools=["calc"], log=lambda _: None)
+    ts = tools.Toolset.load(out)
+    assert cfg.V == ts.V == 32 and cfg.NG == 8
+    assert ts.get("calc").lo == 12
+    np.testing.assert_array_equal(ts.padding, [31])
+    assert ts.M[31] == -1
+    assert merge.check(source, out, k=1, T=4) >= 0
+
+
 def test_native_actor_decoder_clone(source, tmp_path):
     if sys.platform != "darwin" or os.environ.get("TERN_NO_GPU") == "1":
         pytest.skip("native Metal requires macOS")
