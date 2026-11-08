@@ -139,9 +139,9 @@ kept under `build/fuzzer_policy_training/`.
 
 ## Completed run and observed results
 
-The capped run completed all 2097152 tokens in881.6 seconds, with32 checkpoints,
-no swapping, and a sampled minimum of31% free system memory. It processed1894912
-workflow tokens and202240 language tokens. Peak measured process footprint was
+The capped run completed all 2097152 tokens in 881.6 seconds, with 32 checkpoints,
+no swapping, and a sampled minimum of 31% free system memory. It processed 1894912
+workflow tokens and 202240 language tokens. Peak measured process footprint was
 3356036360 bytes. All GPU jobs were sequential and the slot was released afterwards.
 
 On the fixed generation cases, the full model selected its own calls and arguments:
@@ -149,8 +149,8 @@ On the fixed generation cases, the full model selected its own calls and argumen
 | checkpoint | training controls | validation-family answers | test-family answers | exact test reference workflows |
 |---|---:|---:|---:|---:|
 | original prepared checkpoint | not rerun | not rerun |0/8|0/8|
-| validation-selected step224 |1/4|4/4|8/8|6/8|
-| predeclared final step1024 |4/4|4/4|8/8|7/8|
+| validation-selected step 224 |1/4|4/4|8/8|6/8|
+| predeclared final step 1024 |4/4|4/4|8/8|7/8|
 
 The final checkpoint made real native skill calls on all eight test cases; the
 original made none. The final mismatch used reversal instead of sorting before a
@@ -158,12 +158,12 @@ count, leaving the final answer unchanged. Correct final answers therefore do no
 establish exact execution of every requested node. This is one training seed and
 eight bounded synthetic test prompts, not a broad capability benchmark.
 
-Every force decision and all97 forced tokens across1145 final-model positions
+Every force decision and all 97 forced tokens across 1145 final-model positions
 matched the independent full source-isolated specification. Calculator and sort
-were positively invoked; loading22 components does not mean every skill was
+were positively invoked; loading 22 components does not mean every skill was
 tested or trained. No host skill implementation supplied model actions.
 
-Teacher-forced masked cross-entropy on8192 positions per source:
+Teacher-forced masked cross-entropy on 8192 positions per source:
 
 | checkpoint | workflow validation | language replay | workflow test |
 |---|---:|---:|---:|
@@ -182,6 +182,6 @@ evidence is [verification/pr289_policy_training.json](verification/pr289_policy_
 Full generation traces, per-source loss reports, executable hashes and data
 manifests remain in the gitignored experiment directory.
 
-Validation completed:10 focused native circuit/model tests,3 interpreter fixtures,
-72 gold scorer documents, and212 bit-exact original positions across four full-model
+Validation completed: 10 focused native circuit/model tests, 3 interpreter fixtures,
+72 gold scorer documents, and 212 bit-exact original positions across four full-model
 trace comparisons. The repository-wide pre-merge check was not run.
