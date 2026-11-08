@@ -9,7 +9,7 @@ import sys
 import numpy as np
 import pytest
 
-from tfs.ordinary_k0 import audit, content_pin, sha, validate_parent_source
+from tfs.ordinary_k0 import audit, content_pin, coverage, sha, validate_parent_source
 from tfs.skill_data_contract import document_sha256
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -171,4 +171,42 @@ def test_parent_reference_checks_whole_train_membership_and_original_byte_pins(t
     plan['documents'][0]['length']+=1
     ids=np.fromfile(source['tokens_path'],'<u4');ids[1]+=1;ids.tofile(source['tokens_path'])
     with pytest.raises(ValueError,match='TRAIN token/mask'):
+        validate_parent_source(plan)
+
+
+def test_native_parent_membership_and_family_target_tail_counts(tmp_path,monkeypatch):
+    import tfs.ordinary_k0 as ref
+    stage,plan,_=fixture(tmp_path)
+    plan['profile'].update(ref.BASELINE)
+    plan['profile']['renderer_sha256']=sha(ROOT/'ternary/tokens.py')
+    source=plan['source'];root=Path(source['manifest_path']).parent
+    records=root/'verified_records';records.mkdir()
+    desc=plan['documents'][0]
+    np.save(records/'index.npy',np.array([[0,0,desc['question_length'],0,desc['body_length']]],np.int64))
+    for name in ('questions.npy','body.npy'):(records/name).write_bytes((root/name).read_bytes())
+    (records/'excluded.txt').write_text('')
+    (records/'inventory.tsv').write_text(''.join(p.name+'\t'+sha(p)+'\n' for p in sorted(records.iterdir())))
+    (root/'plan.json').write_text(json.dumps(dict(package_binding_sha256=plan['profile']['package_sha256'],
+        runtime_manifest_sha256=plan['profile']['runtime_sha256'],profile_sha256=plan['profile']['operator_sha256'],
+        tokenizer_sha256=plan['profile']['tokenizer_sha256'],evaluation_manifests={'fixture':'f'*64}))+'\n')
+    (root/'documents.jsonl').write_text(json.dumps(dict(document_sha256=desc['document_sha256'],split='train',family='fixture.native'))+'\n')
+    manifest=dict(tokenizer_sha256=plan['profile']['tokenizer_sha256'],splits={'train':dict(tokens_sha256=sha(source['tokens_path']),mask_sha256=sha(source['mask_path']))},
+                  provenance=dict(plan_sha256=sha(root/'plan.json'),documents_sha256=sha(root/'documents.jsonl'),
+                                  verified_record_inventory_sha256=sha(records/'inventory.tsv')))
+    (root/'manifest.json').write_text(json.dumps(manifest)+'\n')
+    source['manifest_sha256']=sha(root/'manifest.json')
+    monkeypatch.setitem(ref.SOURCE_PINS,'native-skill-v1',source['manifest_sha256'])
+    parent=validate_parent_source(plan)
+    save_plan(stage,plan)
+    out=tmp_path/'bucket';result=run(stage,out)
+    assert result.returncode == 0,result.stdout+result.stderr
+    receipt=audit(stage,out,expected_plan_sha256=sha(stage/'plan.json'),expected_source_sha256=source['manifest_sha256'])
+    counts=coverage(plan,receipt,parent)['families']['fixture.native']
+    assert counts['windows'] == receipt['windows'] == 3
+    assert counts['supervised_targets'] == receipt['supervised_targets']
+    assert counts['masked_targets'] == receipt['masked_targets']
+    assert counts['checked_documents'] == counts['selected_documents'] == counts['prepared_documents'] == 1
+    assert counts['incomplete_window_remainder_tokens'] == (desc['length']-1)%plan['N']
+    plan['documents'][0]['body_offset']=1
+    with pytest.raises(ValueError,match='original whole TRAIN'):
         validate_parent_source(plan)

@@ -5,7 +5,8 @@ production conversion, full original-source audit, model loading and trusted
 producer admission remain outside this result.
 
 The exact merged PR321 sidecars remain unchanged: ordinary K0 int64 tokens[S,N],
-targets[S,1,N], no dense state/actor files, N256/512 initially, TRAIN only.
+targets[S,1,N], no dense state/actor files, TRAIN only. Initial skill buckets
+use N64/128 and language buckets N256/512; all are within the existing ABI.
 Preserve the 82e81ac0ca0bd53b6d1dc856fdd450056e82f8a23e7474ec14f27dfdcf4930a0
 eight-slot content-pin golden. Scalars bind raw renderer/tokenizer/baseline
 native-binding/runtime hashes, semantic operator identity and actual THINK ID 178363.
@@ -28,10 +29,11 @@ bucket pin and explicit check counts. An independent root/external verifier must
 pin that receipt and verifier identity before admission. Manifest booleans or an
 unsigned self-asserted receipt do not authorize external training.
 
-Most short native task documents cannot provide N256/512 windows. Initial buckets
-will report eligible/selected families honestly, likely dominated by SHA and a
-few long VM documents. Additional shorter profiles would need an explicit later
-plan; no silent cross-document concatenation or padding is allowed.
+Most short native task documents cannot provide N256/512 windows. Skill N64/128
+reduce that selection bias; families still shorter than N+1 remain explicitly
+uncovered. Further N1..512 choices fit the existing ABI, without padding or
+cross-document concatenation. Coverage must come from emitted windows, not from
+the upstream catalogue size or loaded components.
 
 The staged implementation is `examples/build_ordinary_k0.tern`, with lightweight
 frozen-format helpers in `ordinary_k0_format.tern`. The writer reads whole raw
@@ -41,8 +43,9 @@ original chat roles, and checks stored masks. It rejects the added THINK ID
 anywhere in each checked document, including outside a selected window. It then
 selects source-order nonoverlapping target spans of width N+1, skipping all-masked
 windows and tails, and emits the exact PR321 arrays/sidecars. No hidden state is
-read or fabricated. Bounded initial real profiles are N256/512 and at most 32
-records per bucket. Source-stage metadata enumerates TRAIN descriptors only.
+read or fabricated. Bounded initial real profiles are skill N64/128 and language
+N256/512, at most 32 records per bucket. Source-stage metadata enumerates TRAIN
+descriptors only.
 
 `scripts/stage1_ordinary_k0.py stage` enumerates bounded source metadata without
 scanning/hashing token files. It accepts only the sealed skill `50fc` and assistant
@@ -66,7 +69,7 @@ documents are rejected by this implementation: the frozen PR321 shared chat-rend
 profile cannot silently be relabeled as plaintext. A general source would require
 a separately approved renderer/profile contract; none is added here.
 
-Eleven small interpreter/reference fixtures pass, covering both source recipes,
+Twelve small interpreter/reference fixtures pass, covering both source recipes,
 the unchanged `82e81` pin golden, every masked/unmasked target and role, last-target
 tampering, forbidden THINK outside the chosen window, source-mask and origin
 tampering, exclusion/duplicate/unsupported-source rejection, and sealed-parent
@@ -112,3 +115,39 @@ native writer binary SHA is
 Both execution and audit records declare `full_source_inventory=false` and
 `trusted_admission=false`. Full original-source hashing and independent
 authenticated producer admission remain separate later gates.
+
+## Staged full-source audit
+
+`stage1_ordinary_k0_bundle.py` is sequential process glue. It compiles once,
+stages up to 512 source-order TRAIN descriptors per bucket, invokes the native
+writer for at most 32 records, and invokes full independent parent-source and
+window audits for skill N64/128 and language N256/512. Every audit verifies the
+original token/mask and auxiliary byte inventories against the sealed50fc/6f02
+manifests, and checks descriptor membership in original complete TRAIN documents.
+The output reports prepared/checked/selected documents, shortfalls, emitted
+windows, policy/masked targets, all-masked skips, incomplete remainders and
+unvisited windows left by the record limit, grouped by validated source family.
+It does not infer catalogue-wide coverage from those bounded prefixes.
+
+This full-source command is staged, **not executed**. It hashes original source
+files and needs a separate explicit CPU lease; preserve all earlier outputs:
+
+```sh
+PYTHONPATH=. /Volumes/PRO-G40/Code/ternary/.venv/bin/python \
+  scripts/stage1_data_guard.py --seconds 30 --mib 256 \
+  --report /Volumes/PRO-G40/Code/ternary/build/stage1/ordinary_k0_source_buckets_v1.guard.json -- \
+  /Volumes/PRO-G40/Code/ternary/.venv/bin/python scripts/stage1_ordinary_k0_bundle.py \
+  /Volumes/PRO-G40/Code/ternary/build/stage1/native_corpus_250k_v1 \
+  /Volumes/PRO-G40/Code/ternary/build/stage1/assistant_replay_v1 \
+  /Volumes/PRO-G40/Code/ternary/build/stage1/ordinary_k0_selected_assistant_native_v1/profile.json \
+  /Volumes/PRO-G40/Code/ternary/build/stage1/ordinary_k0_selected_assistant_native_v1/decoder.json \
+  /Volumes/PRO-G40/Code/ternary/build/stage1/ordinary_k0_source_buckets_v1
+```
+
+The converter never chooses or loads the learner. Dataset package/capability
+profile pins remain the fixed4e capture identities. The later job must separately
+authenticate the immediate model-source byte inventory, including any selected
+trained checkpoint; it must not mistake4e for a required learned-weight donor.
+An output content seal or complete independent source audit still does not grant
+trusted external admission. No actor records, runtime/training schedule, general
+plaintext profile or model parameters are emitted.

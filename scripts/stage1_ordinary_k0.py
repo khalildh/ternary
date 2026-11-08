@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from tfs.ordinary_k0 import audit, prepare, read, sha, validate_parent_source
+from tfs.ordinary_k0 import audit, coverage, prepare, read, sha, validate_parent_source
 
 
 def main():
@@ -19,7 +19,7 @@ def main():
     s=sub.add_parser('stage')
     s.add_argument('recipe',choices=['native-skill-v1','assistant-replay-v1'])
     s.add_argument('source');s.add_argument('profile');s.add_argument('decoder');s.add_argument('out')
-    s.add_argument('--N',type=int,choices=[256,512],required=True)
+    s.add_argument('--N',type=int,choices=[64,128,256,512],required=True)
     s.add_argument('--records',type=int,default=1);s.add_argument('--documents',type=int,default=64)
     for mode in ('audit','selected-audit'):
         a=sub.add_parser(mode)
@@ -40,6 +40,7 @@ def main():
     receipt=audit(a.stage,a.bucket,expected_plan_sha256=a.plan_sha256,expected_source_sha256=a.source_sha256,
                   full_source_inventory=a.mode=='audit')
     receipt['parent_source_validation']=parent
+    if parent is not None:receipt['coverage']=coverage(plan,receipt,parent)
     receipt['execution_scope']='selected-document-only-diagnostic' if parent is None else 'source-inventory-and-window-reference'
     receipt['process_glue_sha256']=sha(Path(__file__))
     dest.write_text(json.dumps(receipt,sort_keys=True,indent=2)+'\n')

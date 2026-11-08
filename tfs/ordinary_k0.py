@@ -197,7 +197,7 @@ def audit(stage, bucket, *, expected_plan_sha256, expected_source_sha256, full_s
     manifest = read(bucket/'sft_manifest.json'); _keys(manifest, MANIFEST_KEYS)
     n, maximum = plan['N'], plan['limit_records']
     expected_rows, expected_tokens, expected_targets, inventory = [], [], [], []
-    seen = set(); documents = []; cells = masked = checked = skipped = tails = 0
+    seen = set(); documents = []; diagnostics = []; cells = masked = checked = skipped = tails = 0
     for desc in plan['documents']:
         if len(expected_rows) == maximum:
             break
@@ -205,7 +205,7 @@ def audit(stage, bucket, *, expected_plan_sha256, expected_source_sha256, full_s
         if digest in seen or digest in exclusions:
             raise ValueError('whole-document duplicate/exclusion')
         seen.add(digest); documents.append(digest); checked += 1
-        start = 0
+        start = 0; before_rows = len(expected_rows); before_skipped = skipped; before_masked = masked
         while start+n < len(ids) and len(expected_rows) < maximum:
             source_mask = mask[start+1:start+n+1]
             if np.any(source_mask):
@@ -227,6 +227,13 @@ def audit(stage, bucket, *, expected_plan_sha256, expected_source_sha256, full_s
                 skipped += 1
             start += n
         tails += max(0, len(ids)-start-1)
+        diagnostics.append(dict(document_sha256=digest,length=len(ids),possible_windows=(len(ids)-1)//n,
+                                selected_windows=len(expected_rows)-before_rows,all_masked_windows=skipped-before_skipped,
+                                masked_targets=masked-before_masked,
+                                supervised_targets=(len(expected_rows)-before_rows)*n-(masked-before_masked),
+                                unvisited_windows_after_record_limit=(len(ids)-1)//n-start//n,
+                                incomplete_window_remainder_tokens=(len(ids)-1)%n,
+                                unprocessed_tail_tokens=max(0,len(ids)-start-1)))
     if not expected_rows or rows != expected_rows or len(witnesses) != len(rows):
         raise ValueError('metadata selection/target origins differ')
     np.testing.assert_array_equal(tokens, np.array(expected_tokens, dtype='<i8'))
@@ -255,7 +262,7 @@ def audit(stage, bucket, *, expected_plan_sha256, expected_source_sha256, full_s
                 source_framing=source['framing'], full_source_inventory=full_source_inventory,
                 source_files={k:sha(source[k]) for k in
                     (('manifest_path','tokens_path','mask_path','questions_path','body_path') if full_source_inventory else ('manifest_path',)) if source[k]},
-                source_documents=documents, exclusion_inventory_sha256=plan['exclusions_sha256'],
+                source_documents=documents, document_diagnostics=diagnostics, exclusion_inventory_sha256=plan['exclusions_sha256'],
                 output_bucket_pin=pin, output_inventory={p.name:sha(p) for p in sorted(bucket.iterdir()) if p.is_file()},
                 window_inventory=inventory, windows=len(rows), source_window_cells_checked=cells,
                 supervised_targets=int(np.count_nonzero(targets >= 0)), masked_targets=masked,
@@ -274,10 +281,10 @@ def prepare(recipe, source_root, profile, decoder, out, *, n, records=1, documen
     """Metadata-only staging; no token/mask/full source-file scan or hash.
 
     Document descriptors preserve source TRAIN order; native Tern independently
-    accepts complete windows. N256/512 are the initial real producer profiles.
+    accepts complete windows. Initial skills include N64/128, language N256/512.
     Producing the final source receipt still requires leased inventory validation.
     """
-    if recipe not in SOURCE_PINS or n not in (256,512) or not 1 <= records <= 32 or not 1 <= documents <= 512:
+    if recipe not in SOURCE_PINS or n not in (64,128,256,512) or (recipe=='assistant-replay-v1' and n not in (256,512)) or not 1 <= records <= 32 or not 1 <= documents <= 512:
         raise ValueError('unsupported initial producer recipe/limits')
     source_root, out = Path(source_root).resolve(), Path(out)
     if out.exists():
@@ -386,7 +393,7 @@ def validate_parent_source(plan):
         expected_exclusions = entries['excluded.txt']
         evaluation_pins = original_plan['evaluation_manifests']
         index = np.load(root/'verified_records/index.npy',mmap_mode='r',allow_pickle=False)
-        membership = {}; offset = 0
+        membership = {}; annotations = {}; offset = 0
         with (root/'documents.jsonl').open() as lineage:
             for position,line in enumerate(lineage):
                 row = json.loads(line)
@@ -396,6 +403,7 @@ def validate_parent_source(plan):
                 if split != 0:
                     raise ValueError('source lineage/index TRAIN mismatch')
                 membership[(row['document_sha256'],offset)] = (nq+4+nb,q,nq,b,nb)
+                annotations[(row['document_sha256'],offset)] = dict(family=row['family'],original_index=position)
                 offset += nq+4+nb
     else:
         expected_tokens,expected_mask = manifest['train_sha256'],manifest['mask_sha256']
@@ -406,11 +414,12 @@ def validate_parent_source(plan):
                 raise ValueError('sealed assistant source auxiliary inventory differs')
         expected_exclusions = manifest['excluded_hashes_sha256']
         evaluation_pins = {'retention_v3':manifest['retention_manifest_sha256']}
-        membership = {}
+        membership = {}; annotations = {}
         with (root/'accepted_documents.jsonl').open() as lineage:
-            for line in lineage:
+            for position,line in enumerate(lineage):
                 row = json.loads(line); start,end = row['output_token_span']
                 membership[(row['document_sha256'],start)] = (end-start,0,0,0,0)
+                annotations[(row['document_sha256'],start)] = dict(family='assistant-replay-v1',original_index=position)
     if sha(source['tokens_path']) != expected_tokens or sha(source['mask_path']) != expected_mask:
         raise ValueError('sealed TRAIN token/mask bytes differ')
     if plan['exclusions_sha256'] != expected_exclusions:
@@ -423,4 +432,31 @@ def validate_parent_source(plan):
     return dict(source_manifest_sha256=SOURCE_PINS[recipe],train_sha256=expected_tokens,mask_sha256=expected_mask,
                 source_auxiliary_inventory=checks,evaluation_manifest_pins=evaluation_pins,
                 whole_train_document_membership_checked=len(plan['documents']),
+                document_annotations=[dict(document_sha256=d['document_sha256'],token_offset=d['token_offset'],length=d['length'],
+                                            **annotations[(d['document_sha256'],d['token_offset'])]) for d in plan['documents']],
                 trust_scope='original source token/mask/lineage/exclusion bytes; independent gate still required')
+
+
+def coverage(plan,receipt,parent):
+    """Metadata report only. Never infer coverage from the tool catalogue size."""
+    groups={}
+    def group(name):
+        if name not in groups:
+            groups[name]=dict(prepared_documents=0,shorter_than_Nplus1=0,checked_documents=0,selected_documents=0,
+                              windows=0,supervised_targets=0,masked_targets=0,all_masked_windows=0,
+                              unvisited_windows_after_record_limit=0,incomplete_window_remainder_tokens=0,unprocessed_tail_tokens=0)
+        return groups[name]
+    lookup={row['document_sha256']:row['family'] for row in parent['document_annotations']}
+    for row in parent['document_annotations']:
+        g=group(row['family']);g['prepared_documents']+=1;g['shorter_than_Nplus1']+=int(row['length']<plan['N']+1)
+    for row in receipt['document_diagnostics']:
+        g=group(lookup[row['document_sha256']]);g['checked_documents']+=1;g['selected_documents']+=int(row['selected_windows']>0)
+        for key in ('supervised_targets','masked_targets','all_masked_windows','unvisited_windows_after_record_limit','incomplete_window_remainder_tokens','unprocessed_tail_tokens'):
+            g[key]+=row[key]
+    # Target roles come from the independently reconstructed rows, whose raw
+    # metadata bytes are already inventoried by the audit.
+    by_document={row['document_sha256']:row['selected_windows'] for row in receipt['document_diagnostics']}
+    for digest,count in by_document.items():group(lookup[digest])['windows']+=count
+    return dict(scope='only prepared TRAIN descriptors and actually checked/emitted source windows',families=groups,
+                total_windows=receipt['windows'],total_supervised_targets=receipt['supervised_targets'],
+                total_masked_targets=receipt['masked_targets'],catalogue_wide_coverage=False)
