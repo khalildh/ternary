@@ -186,7 +186,7 @@ def prepare(src, out, seed=0, log=print):
     when new groups are introduced. This does not train the actor policy.
     """
     from grow import core as G
-    from .checkpoint import grow_vocabulary
+    from .checkpoint import grow_vocabulary, rebuild_tool_vocabulary
     src, out = str(src), str(out)
     if os.path.exists(os.path.join(src, "act.json")):
         raise ValueError(f"{src}: already has the act block")
@@ -197,6 +197,7 @@ def prepare(src, out, seed=0, log=print):
             "padding_ids": [int(t) for t in grown.padding_ids]}
     with open(os.path.join(out, "act.json"), "w") as f:
         json.dump(meta, f, indent=1)
+    rebuild_tool_vocabulary(out, log=log)
     log(f"prepared {src} (V {cfg.V}) -> {out} (V {grown.actual_v}: "
         f"+ {S} act tokens, {grown.actual_v - lay.V} padding rows, untrained)")
     return lay
@@ -208,6 +209,8 @@ def layout_of(step):
     if not os.path.exists(p):
         return None
     m = json.load(open(p))
+    if m.get("native_protocol_version", 1) != 1:
+        raise ValueError("native actor protocol v2 requires its compiled runtime, not the legacy host protocol")
     assert m["kind"] == "act" and m["S"] == S and m["version"] == LAYOUT_VERSION, m
     return Layout(m["v0"])
 

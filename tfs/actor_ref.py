@@ -14,6 +14,7 @@ FREE, READY, WAITING, DONE, FAILED, CANCELLED, TOOLWAIT = range(7)
 INIT, TOKEN, SPAWN, RECV, WAIT, ANSWER, CANCEL, CALL, RESULT, FAIL, YIELD, ACK = range(12)
 FEED, APPEND = 12, 13
 CONTINUE, ERROR = 14, 15
+DISCOVER = 17
 LIVE = {READY, WAITING, TOOLWAIT}
 
 
@@ -63,10 +64,11 @@ def transition(state, event, cfg=Config()):
     running = run == 0 and n > 0
     valid = 0 <= actor < n
     active = running and valid and actor == cursor and slots[actor, 0] == READY and kind in {
-        TOKEN, SPAWN, RECV, WAIT, ANSWER, CANCEL, CALL, FAIL, YIELD, ACK, FEED, APPEND, CONTINUE, ERROR}
+        TOKEN, SPAWN, RECV, WAIT, ANSWER, CANCEL, CALL, FAIL, YIELD, ACK, FEED, APPEND, CONTINUE, ERROR, DISCOVER}
     result = running and valid and kind == RESULT and slots[actor, 0] == TOOLWAIT
-    error = 0 if (init or active or result) else 1
-    if not (init or active or result):
+    external_feed = running and valid and kind == FEED
+    error = 0 if (init or active or result or external_feed) else 1
+    if not (init or active or result or external_feed):
         dispatch = 3 if run else (4 if cursor == -1 else 1)
         return np.concatenate([s, np.array([error, dispatch, cursor, arg, arglen, tool])])
 
@@ -80,7 +82,7 @@ def transition(state, event, cfg=Config()):
     spawning = active and kind == SPAWN and n < cfg.actors and slots[actor, 2] < cfg.depth and 0 < arglen < cfg.context - 1
     finish = active and kind == ANSWER
     append_ok = not active or (arglen >= 0 and slots[actor, 3] + arglen <= cfg.context)
-    feed_ok = not active or (arglen >= 0 and slots[actor, 9] + arglen <= slots[actor, 3])
+    feed_ok = not external_feed or (arglen >= 0 and slots[actor, 9] + arglen <= slots[actor, 3])
     context_fail = active and ((kind == TOKEN and slots[actor, 3] >= cfg.context) or (kind == APPEND and not append_ok))
     budget = active and kind == TOKEN and work >= cfg.work
     token = active and kind == TOKEN and not context_fail and not budget
@@ -95,7 +97,7 @@ def transition(state, event, cfg=Config()):
         error = 4
     if context_fail:
         error = 5
-    if active and kind == FEED and not feed_ok:
+    if external_feed and not feed_ok:
         error = 6
     if active and kind == ERROR:
         error = arg
@@ -108,7 +110,7 @@ def transition(state, event, cfg=Config()):
         out[2] += 1
     if active and kind == APPEND and append_ok:
         rows[actor, 3] += arglen
-    if active and kind == FEED and feed_ok:
+    if external_feed and feed_ok:
         rows[actor, 9] += arglen
     if spawning:
         rows[n] = 0
@@ -123,7 +125,7 @@ def transition(state, event, cfg=Config()):
     killed = (descendants(actor) - {actor}) if finish or failing else set()
     if cancel:
         killed |= descendants(arg)
-        rows[actor, 10] = 4
+        rows[actor, 10:13] = [4, 0, 0]
     for j in killed:
         if slots[j, 0] in LIVE:
             rows[j, 0] = CANCELLED
@@ -135,6 +137,9 @@ def transition(state, event, cfg=Config()):
         rows[actor, 10:13] = [4, arg, arglen]
     if active and kind == ACK:
         rows[actor, 10] = 0
+    if active and kind == DISCOVER:
+        rows[actor, 10:12] = [6, slots[actor, 14]]
+        rows[actor, 14] = (int(slots[actor, 14]) + 1) % max(arg, 1)
 
     if finish and slots[actor, 1] >= 0:
         parent = int(slots[actor, 1])
@@ -164,7 +169,7 @@ def transition(state, event, cfg=Config()):
             rows[actor, 0] = WAITING
         else:
             rows[actor, 10] = 3
-    if active and error:
+    if (active or external_feed) and error:
         rows[actor, 10:12] = [5, error]
 
     q = quantum + int(token)
@@ -180,6 +185,7 @@ def transition(state, event, cfg=Config()):
                 break
         out[1] = chosen
         out[4] += int(rotate)
+    if active or result or external_feed:
         out[7] += 1
     out[6] = 0 if rotate else q
     if running and (budget or out[4] > cfg.turns):

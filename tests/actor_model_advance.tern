@@ -1,0 +1,30 @@
+# Actual GPU model tokens flow directly into the compiled framing/controller.
+import hybrid_int_model as H
+import hybrid_int_decode as D
+import actor_model as A
+import skill_runtime as S
+
+gpu kernel record(control: buf[int64], token: buf[int64], out: buf[int64], n: int64, tick: int64, actor: int64) group 64 {
+    let i = int64(global_id())
+    if i < n { out[tick * (n + 2) + i] = control[i] }
+    if i == n { out[tick * (n + 2) + i] = actor }
+    if i == n + 1 { out[tick * (n + 2) + i] = token[0] }
+}
+
+H.forward_only()
+let a = args()
+let cfg = D.load_cfg(a[0])
+let weights = D.load_params(cfg, a[0])
+let bank = A.bank(D.new(cfg, weights, 1, 32, true), 3)
+let engine = S.load(a[1])
+assign(engine.output, load_tensor(a[2], "int64", 1))
+for i in 0..3 { D.step(bank.decoders[i], tensor([i + 1], "int64")) }
+D.step(bank.decoders[1], tensor([3], "int64"))
+let result = zeros("int64", [4, len(engine.output) + 2])
+for tick in 0..4 {
+    let choice = A.advance(bank, engine, 0, 0, 0)
+    launch(record, (len(engine.output) + 2 + 32) / 64, choice.control, choice.token, result, len(engine.output), tick, choice.actor)
+    A.commit(bank, engine, choice)
+}
+save_tensor(a[3], result)
+print("model-produced GPU tokens consumed by compiled actor weights")

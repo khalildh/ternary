@@ -180,6 +180,18 @@ def test_scheduler_change_is_encoded_in_weights(tmp_path):
     assert traces == [1, 0]
 
 
+def test_cache_completion_can_target_actor_after_rotation(controller):
+    cfg, net = controller
+    s, _ = step(net, cfg, A.initial(cfg), A.INIT, actor=0, length=1)
+    s, _ = step(net, cfg, s, A.SPAWN, arg=10, length=1)
+    s, _ = step(net, cfg, s, A.YIELD)
+    assert s[1] == 1
+    s, _ = step(net, cfg, s, A.FEED, actor=0, length=2)
+    assert s[1] == 1 and s[cfg.at(0, 9)] == 2
+    s, d = step(net, cfg, s, A.FEED, actor=0, length=1)
+    assert s[1] == 1 and d[0] == 6
+
+
 def test_native_metal_recurrent_controller(tmp_path, controller):
     """The GPU feeds its prior state back; CPU only submits an immutable tape."""
     from tern import target

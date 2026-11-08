@@ -2,10 +2,17 @@ import actor_system as S
 import actor_control as C
 from actor_control import Config
 let a = args()
-assert(len(a) == 5, "actor_system_export OUT ACTORS INBOX V0 QUANTUM")
+assert(len(a) >= 5 & len(a) <= 7, "actor_system_export OUT ACTORS INBOX V0 QUANTUM [VERSION PAGES]")
 let cfg = C.standard()
 cfg = Config { actors: parse_int(a[1]), inbox: parse_int(a[2]), depth: cfg.depth, context: cfg.context, work: cfg.work,
     calls: cfg.calls, quantum: parse_int(a[4]), turns: cfg.turns }
-let net = S.build(cfg, parse_int(a[3]), 64)
+let v2 = false
+if len(a) >= 6 {
+    assert(a[5] == "2", "actor native protocol version")
+    v2 = true
+}
+let pages = 1
+if len(a) == 7 { pages = parse_int(a[6]) }
+let net = S.build_opts(cfg, parse_int(a[3]), 64, v2, pages)
 S.export(net, a[0])
 print(format("actor token/control system: {} state cells, {} wires", net.size, len(net.c.kind)))

@@ -1,14 +1,14 @@
 # Composition of token framing and actor transitions into ONE recurrent graph.
 # Event16 is a raw model token in arg. Other events are actor_control ABI1.
-# Supported actor actions are spawn/recv/wait/answer. Registry calls, listing,
-# cancel-number interpretation and latent think fail explicitly until their
-# compiled adapters are supplied: they never fall back to a Python implementation.
+# V1 supports spawn/recv/wait/answer. Explicit native v2 adds handle cancellation
+# and compiled paged discovery; existing compiled TFS protocols are used directly.
+# JSON registry calls and latent think never fall back to a Python implementation.
 import wire as W
 import actor_control as C
 import actor_parser as P
 from actor_control import Config
 
-type System = { c: W.Circuit, cfg: Config, v0: int, inputs: list[int], outputs: list[int], size: int }
+type System = { c: W.Circuit, cfg: Config, v0: int, inputs: list[int], outputs: list[int], size: int, parser_cells: int }
 
 fn inline_graph(dst: W.Circuit, src: W.Circuit, inputs: list[int]) -> list[int] {
     assert(len(inputs) == len(src.inputs), "inlined circuit input count")
@@ -39,11 +39,13 @@ fn mapped(map: list[int], outputs: list[int]) -> list[int] {
     return result
 }
 
-fn build(cfg: Config, v0: int, maxfield: int) -> System {
+fn build_opts(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: int) -> System {
     let control = C.build(cfg)
     let parser = P.build(v0, maxfield)
     let c = W.w_new()
-    let n = control.size + 6 * cfg.actors
+    let ps = 6
+    if v2 { ps = 7 }
+    let n = control.size + ps * cfg.actors
     let ins: list[int] = []
     for i in 0..n + 5 { push(ins, W.w_input(c)) }
     let model = C.eqk(c, ins[n], 16)
@@ -58,26 +60,58 @@ fn build(cfg: Config, v0: int, maxfield: int) -> System {
     for i in 2..5 { push(first, ins[n + i]) }
     let a = mapped(inline_graph(c, control.c, first), control.outputs)
     let good = C.band(c, model, C.band(c, C.eqk(c, a[control.size], 0), C.eqk(c, a[5], 0)))
+    let skill_forced = C.kon(c, 0)
+    if v2 { skill_forced = C.band(c, model, W.w_gt(c, ins[n + 4], C.kon(c, 0))) }
+    let parse_good = C.band(c, good, C.inv(c, skill_forced))
     let pp: list[int] = []
     for field in 0..6 {
         let parts: list[int] = []
-        for j in 0..cfg.actors { push(parts, C.band(c, C.eqk(c, selected, j), ins[control.size + 6 * j + field])) }
+        for j in 0..cfg.actors { push(parts, C.band(c, C.eqk(c, selected, j), ins[control.size + ps * j + field])) }
         push(pp, W.w_sum(c, parts))
     }
     push(pp, C.pick(c, cfg, ins, selected, 3))
     push(pp, ins[n + 2])
     let p = mapped(inline_graph(c, parser.c, pp), parser.outputs)
-    let valid = C.band(c, good, p[6])
+    let extra_reserved = C.kon(c, 0)
+    let target = C.kon(c, -1)
+    let target_next = C.kon(c, 0)
+    if v2 {
+        let target_parts: list[int] = []
+        for j in 0..cfg.actors { push(target_parts, C.band(c, C.eqk(c, selected, j), ins[control.size + ps * j + 6])) }
+        target = W.w_sum(c, target_parts)
+        let handle = W.w_addk(c, ins[n + 2], -v0 - 16)
+        let is_handle = C.band(c, W.w_ge(c, handle, C.kon(c, 0)), W.w_lt(c, handle, C.kon(c, cfg.actors)))
+        let count_token = C.band(c, W.w_ge(c, handle, C.kon(c, cfg.actors)),
+            W.w_le(c, handle, C.kon(c, cfg.actors + max(cfg.actors, cfg.inbox))))
+        let body = C.band(c, C.eqk(c, pp[0], 9), C.eqk(c, pp[3], 0))
+        target_next = C.choose(c, body, C.choose(c, is_handle, handle, C.kon(c, -1)), target)
+        target_next = C.choose(c, C.eqk(c, p[0], 0), C.kon(c, 0), target_next)
+        target_next = C.choose(c, C.band(c, C.eqk(c, pp[0], 0), C.eqk(c, p[0], 9)), C.kon(c, -1), target_next)
+        extra_reserved = C.bor(c, count_token, C.band(c, is_handle, C.inv(c, C.eqk(c, pp[0], 9))))
+    }
+    let valid = C.band(c, parse_good, C.bor(c, p[6], extra_reserved))
     let action = C.kon(c, 14)
     for pair in [(3, 2), (4, 3), (5, 4), (6, 5)] {
         action = C.choose(c, C.band(c, valid, C.eqk(c, p[7], pair.0)), C.kon(c, pair.1), action)
     }
-    let unsupported = C.band(c, valid, W.w_sum(c, [C.eqk(c, p[7], 0), C.eqk(c, p[7], 1), C.eqk(c, p[7], 7), C.eqk(c, p[7], 8)]))
-    let malformed = C.band(c, valid, C.eqk(c, p[7], 16))
+    let unsupported_actions = [C.eqk(c, p[7], 1), C.eqk(c, p[7], 7)]
+    if -v2 { push(unsupported_actions, C.eqk(c, p[7], 0)); push(unsupported_actions, C.eqk(c, p[7], 8)) }
+    let unsupported = C.band(c, valid, W.w_sum(c, unsupported_actions))
+    let malformed = C.band(c, valid, C.bor(c, C.eqk(c, p[7], 16), extra_reserved))
     action = C.choose(c, C.bor(c, unsupported, malformed), C.kon(c, 15), action)
     let span = W.w_add(c, W.w_scale(c, selected, cfg.context), p[9])
     span = C.choose(c, unsupported, C.kon(c, 8), span)
     span = C.choose(c, malformed, W.w_addk(c, p[8], 100), span)
+    span = C.choose(c, C.band(c, parse_good, extra_reserved), C.kon(c, 101), span)
+    if v2 {
+        let discovering = C.band(c, valid, C.eqk(c, p[7], 0))
+        action = C.choose(c, discovering, C.kon(c, 17), action)
+        span = C.choose(c, discovering, C.kon(c, max(discovery_pages, 1)), span)
+        let cancelling = C.band(c, valid, C.eqk(c, p[7], 8))
+        let target_ok = C.band(c, C.eqk(c, p[10], 1), C.band(c, W.w_ge(c, target, C.kon(c, 0)), W.w_lt(c, target, C.kon(c, cfg.actors))))
+        action = C.choose(c, cancelling, C.choose(c, target_ok, C.kon(c, 6), C.kon(c, 15)), action)
+        span = C.choose(c, cancelling, C.choose(c, target_ok, target, C.kon(c, 4)), span)
+    }
     let second: list[int] = []
     for i in 0..control.size { push(second, a[i]) }
     second[6] = W.w_addk(c, ins[6], 1)
@@ -90,13 +124,26 @@ fn build(cfg: Config, v0: int, maxfield: int) -> System {
     let out: list[int] = []
     for i in 0..control.size { push(out, C.choose(c, good, b[i], a[i])) }
     for j in 0..cfg.actors {
-        let update = C.band(c, good, C.eqk(c, selected, j))
-        for f in 0..6 { push(out, C.choose(c, update, p[f], ins[control.size + 6 * j + f])) }
+        let update = C.band(c, parse_good, C.eqk(c, selected, j))
+        for f in 0..6 {
+            let value = C.choose(c, extra_reserved, C.kon(c, 0), p[f])
+            push(out, C.choose(c, update, value, ins[control.size + ps * j + f]))
+        }
+        if v2 { push(out, C.choose(c, update, target_next, ins[control.size + ps * j + 6])) }
     }
     for i in control.size..control.size + 6 { push(out, C.choose(c, good, b[i], a[i])) }
-    return System { c: c, cfg: cfg, v0: v0, inputs: ins, outputs: out, size: n }
+    if v2 {
+        # A tool's token-feature path receives this bit; the model still sees
+        # the original token. Task/mail/runtime replay has a separate opaque tag.
+        let base_token = C.band(c, W.w_ge(c, ins[n + 2], C.kon(c, 0)), W.w_lt(c, ins[n + 2], C.kon(c, v0)))
+        push(out, C.band(c, good, C.bor(c, skill_forced, C.band(c, C.eqk(c, pp[0], 0), base_token))))
+    }
+    return System { c: c, cfg: cfg, v0: v0, inputs: ins, outputs: out, size: n, parser_cells: ps }
 }
 
+fn build(cfg: Config, v0: int, maxfield: int) -> System { return build_opts(cfg, v0, maxfield, false, 1) }
+fn build_v2(cfg: Config, v0: int, maxfield: int) -> System { return build_opts(cfg, v0, maxfield, true, 1) }
+
 fn export(net: System, dir: str) {
-    C.export_graph(net.c, net.inputs, net.outputs, [net.cfg.actors, net.cfg.inbox, net.v0], dir)
+    C.export_graph(net.c, net.inputs, net.outputs, [net.cfg.actors, net.cfg.inbox, net.v0, net.parser_cells], dir)
 }

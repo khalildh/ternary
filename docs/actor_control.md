@@ -5,13 +5,12 @@ wire circuit. Every runtime decision in this transition is a trit-weight ReGLU
 operation. The runner receives input wires and reads output wires; it does not
 interpret `spawn`, choose a runnable actor, traverse parents, or maintain an inbox.
 
-**Status:** the controller core and action framing parser are implemented and run
-as compiled trit-weight circuits on the native Metal GPU, with exact reference
-parity. The controller consumes structured integer events; the separate parser
-outputs token spans. Registry/JSON handling, BPE/byte conversion,
-GPU decoder connection, and real-checkpoint
-training remain integration work. This is not yet a complete actor model or a
-learned coordination result.
+**Status:** controller, framing, native actor handles/cancellation, reply frames
+and paged discovery run as compiled trit circuits on Metal. A shared-weight GPU
+decoder bank feeds sampled tokens directly into the controller and commits each
+actor's private KV position. The complete prompt/reply replay loop and
+real-checkpoint coordination training remain integration work. These execution
+checks do not establish learned coordination.
 
 ## ABI 1
 
@@ -53,14 +52,15 @@ Each actor has `15 + 3 * inbox_capacity` cells:
 | 6, 7 | completed answer token-span reference and length |
 | 8 | inbox count |
 | 9 | decoder cache position |
-| 10 | pending response: none=0, child=1, message=2, status=3, tool return=4, error=5 |
+| 10 | pending response: none=0, child=1, message=2, status=3, return=4, error=5, discovery=6 |
 | 11, 12, 13 | pending response reference/value, length, sender |
-| 14 | reserved, zero at allocation |
+| 14 | discovery page cursor, zero at allocation |
 | 15 onward | FIFO triples: sender, token-span reference, token-span length |
 
 Events are init=0, token=1, spawn=2, receive=3, wait=4, answer=5, cancel=6,
 call=7, result=8, fail=9, yield=10, acknowledge-pending=11, feed-cache=12,
-append-runtime=13, continue=14, error=15. For spawn/answer/result,
+append-runtime=13, continue=14, error=15, discovery=17. Discovery takes the
+compiled page count in `arg`. For spawn/answer/result,
 `arg,arglen` describe the task/answer/result token span. Cancel takes a child ID in
 `arg`. Call carries argument-span coordinates and a tool ID.
 
@@ -144,12 +144,66 @@ current token's completed action has been applied: an END on the quantum boundar
 cannot move to another actor before its action runs. Each actor retains a private
 parser state across scheduling changes.
 
-Tools listing, JSON call interpretation, numeric cancellation fields and latent
-think currently produce explicit error 8 from this composed graph; malformed
+In the original v1 composed graph, tools listing, JSON calls, numeric cancellation and latent
+think produce explicit error 8; malformed
 framing produces 100 + the parser's error code. These actions do not silently use
 the Python runtime. Structured controller cancel/call/result events remain
 available for checking the lower-level actor transition behavior. Compiling the
 remaining adapters is required for full protocol support.
+
+## Native actor protocol v2
+
+V2 is explicitly separate from the legacy host JSON protocol.
+`tfs/actor_v2.py` defines the original sixteen framing tokens followed by bounded
+`<|act_id_i|>` and `<|act_count_i|>` blocks. Model actions are tools, spawn, receive,
+wait, answer and cancel. Cancellation consumes an actor-handle token, so neither
+BPE decoding nor decimal parsing is needed. Legacy CALL/ARGS and THINK remain
+unsupported; existing compiled TFS skills use their own token protocols directly
+in each actor context. `act.layout_of` refuses a v2 checkpoint instead of silently
+running the legacy host scheduler.
+
+`actor_system_export ... 2 PAGES` exports v2 with seven parser registers per actor.
+Its additional output `state_cells + 6` clocks native skills only for ordinary
+model tokens and forced native-skill replies. Actor task fields are opaque. The
+native-skill force wire also freezes the actor parser, preventing skill output
+that contains an actor opener from issuing an actor action. Task/mail/runtime
+replay must bypass the actor parser and use the shared skill engine's
+`step_enabled` clock gating.
+
+`examples/wire/actor_reply.tern` turns pending records into token frames. Its
+outputs are next state, `[enable, actor, length, error, destination]`, then ten
+`[space, source_or_token, destination, length]` memory descriptors. Space 0 fills
+a literal token, 1 copies the actor arena and 2 copies an immutable discovery
+table. `examples/actor_memory.tern` transports those segments on GPU without
+interpreting actor actions. Context overflow or an invalid/oversized span fails
+before any copy; successful replies append context length and acknowledge the
+pending record. KV position advances separately after decoder replay.
+
+Frames use native handle/count tokens: child notice, message with sender and SEP,
+four-count status, return, eight-bit error code, and descriptor page with a
+has-more count. `descriptor_table` serializes skill descriptions offline and saves
+token spans plus bounded `descriptor_pages.npy`. The compiled per-actor cursor
+cycles through those pages. The runtime copies compiled table tokens; it does not
+construct a tool listing. The token/frame formats are recorded in actor_v2.json.
+
+`examples/actor_model.tern` binds a controller-selected ID to an integer decoder.
+`Dec.new_actor` shares immutable packed matrices/embedding tables while allocating
+private contexts, KV caches and positions. Model sampling, raw-token transport,
+parser/controller evaluation and cache-completion transport stay on GPU. Choosing
+the already-selected decoder descriptor currently reads its index on the host;
+this mechanical binding is not yet single-buffer GPU dispatch. Tests exercise
+interleaved real GPU model forward/sampling and compare private contexts against
+independent integer reference decoders. Their small fixture is an architecture
+check, not full-checkpoint actor evidence.
+
+```sh
+uv run pytest -q -n0 tests/test_actor_v2.py tests/test_actor_reply.py tests/test_actor_model.py
+```
+
+Native datasets require explicit v2 protocol, graph, descriptor, tokenizer and
+backend provenance. The preparation API supports one combined vocabulary growth
+for all native skill blocks and actor tokens, followed by export at final padded
+vocabulary width. No actor checkpoint has yet been trained by this implementation.
 
 ```sh
 mkdir -p build/actor-system
