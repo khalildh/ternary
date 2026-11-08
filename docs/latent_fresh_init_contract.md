@@ -78,6 +78,14 @@ never the old synthetic source. Base model E-U, SRM and gain domains retain all
 their original bytes and independent counter offsets; new joint counters are
 not substituted for those clocks.
 
+New joint G0 also starts the explicitly versioned joint gradient-quantization
+counter profile at its first phase counter,65. It does not rewind the preserved
+base optimizer family's own random/update counter. This is a declared new joint
+objective, not a claim that it reproduces the next ordinary-SFT backward step.
+Zero-module identity concerns raw hidden/readout/loss with matched action masks;
+installing a module can change available THINK masking/capability metadata, so
+unqualified end-to-end free-generation identity is not claimed.
+
 ## Receipt proposal
 
 `native_init.json` version1/kind `native-fresh-latent-init-receipt` records:
@@ -110,3 +118,24 @@ then tested under that same bound: its initial complete metadata run peaked
 reference CPU model math using that emitted module established exact forward
 identity, 1,024 nonzero direct dW entries, first U step1 with56 trit flips. These
 reference numbers are not a compiled-model proof; that remains separately queued.
+
+The complete bounded four-phase rerun passed on
+`8c469b72c688700226980f62ddba61cf743d92ef`: all four phases exit0 in33.39s,
+minimum free61%, peak process-group91,504KiB, no stop/cap. It includes native Tern
+interpreter emission, complete output/source byte inventory verification,
+reference first-gradient/update proof and seven refusal controls (seed,kmax,cfg,
+cursor,existing output,existing history,changed clock pin). The standalone
+typecheck also passes under the same memory budget. The initially slower refusal
+batch reached its60s cap; cheap invalid declarations now reject before hashing
+the source table, and fixture cleanup is protected on termination.
+
+Tiny fixture receipt raw SHA:
+`872039c0ed88f38523b2e8a3ccb1f62634436056e8b02b53a0aed2a5aeed7450`.
+Output inventory SHA:
+`322be0950598b8ac58a878c52e0279aee35dd27b4ad98e918e8c62bffd55e51c`.
+Source inventory SHA:
+`56853c64bd54da8fc61d82985a34802b900850bd7b49eb9f85500e3f103202cf`.
+These synthetic fixture pins are not a real model package endorsement. Raw
+request/table/delta/receipt, reference metrics and refusal results are retained
+under ignored `build/fresh_init_cpu`; source pins and resource telemetry are in
+`build/fresh_init_cpu_telemetry.json`.
