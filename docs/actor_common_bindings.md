@@ -128,6 +128,33 @@ subject addresses, wrong operations/epochs, double opens, cancellation, disabled
 caps and the actual copy-kernel simulator. Both modules typecheck. Publication
 still requires forthcoming global-ledger and actor-controller binding.
 
+The actor_common_admit graph converts parser/typed-preview witnesses into one
+actual global common-attempt event. Unknown/schema/operand failures remain
+charged denials, closed at birth rather than opening a native stream. Replay
+permission checks actual acceptance, charge and zero ledger error. The typed
+preview resolves operation before charging, with no extra attempt for replay.
+
+The actor_common_ticket graph adds a private lifecycle over that same compiled
+ledger. It retains original actor/epoch/ticket and distinguishes rejected
+attempts born in ERROR from stale externally completed ERROR records. Publication
+validates the producer witness/length and a live exact record before one-shot
+closure with projected application status. Cancellation and foreign producers
+cannot wake the original actor. A bounded microstep counter closes with
+tool_step_budget rather than retrying forever; this is not an external
+wall-clock/TTL deadline. Protocol/binding/history/step errors emit a retirement
+descriptor, not a claim that Q has already retired. Sixteen CPU checks replay
+the real serialized actor ledger across one-charge admission, budget denial,
+closure, cancellation, stale records, foreign scopes, lifetime binding and timeout.
+
+Permanent per-capability Q retirement needs a separately versioned generic hook:
+a post-preview patch is insufficient because queue_prepare recomputes routing.
+The new profile must gate grants/frontends/clocks/eligibility/sampling from
+private retired-cap bits, reset only matching owner/force, keep history for audit,
+and preserve other actors/caps. Supplied retired MODEL openers remain observable
+charged denials; generated openers are masked. Frozen bundles and legacy entry
+semantics stay unchanged. Until zero-retirement equivalence and native adverse
+proofs pass, retirement/recovery is component-only and CALL is unadvertised.
+
 Remaining work includes shared-Session2 common ingress/ledger wiring, protected
 result bank publication, TOOLWAIT wake on the original actor, advertisement
 and sampling-profile pins, combined adverse execution cases and actual full-model

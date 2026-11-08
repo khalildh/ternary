@@ -16,7 +16,7 @@ ERROR_NAMES={-1:'error',1:'actor_binding',2:'actor_limit',3:'call_budget',4:'not
              105:'field_limit',110:'unsupported_latent',111:'latent_budget',112:'no_committed_token_or_stale_numeric_binding',
              113:'actor_binding',114:'work_budget',120:'unknown_tool',121:'arguments',122:'disabled_capability',
              123:'not_exact',124:'operand_range',125:'native_protocol',126:'result_budget',127:'filesystem_error',
-             128:'not_found',129:'call_binding',130:'tool_history_budget'}
+             128:'not_found',129:'call_binding',130:'tool_history_budget',131:'tool_step_budget',132:'unsupported_framing'}
 
 def export_control(directory,cfg,actor_lo,byte_ids,descriptor_tokens=(),descriptor_pages=((0,0),),*,
                    max_field=64,max_reply=128,result_capacity=64,latent_capable=False,kmax=0,actor_latent_limit=0,run_latent_limit=0,
