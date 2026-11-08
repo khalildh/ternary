@@ -108,16 +108,37 @@ fn gain_name(c: HM.Cfg, i) {
     return format("{}.gm", HM.fdiv(i, 2))
 }
 
-# the config of a run directory (RUN/cfg.npy) and the parameters of one of its checkpoints (RUN/step_NNNNN, as
-# examples/hybrid_int_train.tern save_state writes them; the rule's state is not read)
-fn load_cfg(run) -> HM.Cfg { return HM.cfg_of(load_tensor(run + "/cfg.npy", "int64", 1)) }
+# Accept either a run directory or a checkpoint. Prepared checkpoints carry their
+# own cfg; trained checkpoints may share RUN/cfg.npy. A local cfg takes priority.
+# Parameters still come from the explicitly selected checkpoint below.
+fn load_cfg(run) -> HM.Cfg {
+    let path = run + "/cfg.npy"
+    if -file_exists(path) { path = run + "/../cfg.npy" }
+    assert(file_exists(path), "decoder: no cfg.npy in checkpoint or parent run")
+    return HM.cfg_of(load_tensor(path, "int64", 1))
+}
 fn load_params(c: HM.Cfg, dir) -> HM.Params {
+    return _load_params(c, dir, false)
+}
+
+# Frozen bases need W8 and row scales for forward/backward-through only. Avoid
+# allocating masters, full matrix gradients and momentum for inference or a
+# separate latent-module training pilot. The default loader remains trainable.
+fn load_params_frozen(c: HM.Cfg, dir) -> HM.Params {
+    return _load_params(c, dir, true)
+}
+
+fn _load_params(c: HM.Cfg, dir, frozen: logic) -> HM.Params {
     if c.NG > 0 { load_groups(c, dir) }
     let mats = []
     let gains = []
     for i in 0..HM.n_mats(c) {
         let p = dir + "/" + mat_name(c, i)
-        push(mats, HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), 0))
+        let master = load_tensor(p + ".npy", "int16", 2)
+        let scales = load_tensor(p + ".e.npy", "int64", 1)
+        if frozen {
+            push(mats, HM.mat_frozen(cast(rshr(cast(master, "int64"), 8), "int8"), scales, 0))
+        } else { push(mats, HM.mat_of(master, scales, 0)) }
     }
     for i in 0..2 * c.NL + 1 {
         push(gains, HM.gain_of(load_tensor(dir + "/" + gain_name(c, i) + ".npy", "int64", 1), 0))
