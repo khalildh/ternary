@@ -1,0 +1,200 @@
+# Protocol arithmetic compiled into immutable trit ReGLU weights.
+# Device memory contains packet/connection state, never the algorithm.
+import wbig
+import wgad
+from wbig import BC, Aff, bc_new, bc_input, af_w, af_k, af_add, af_sub, af_addk, af_scale, af_claim
+from wgad import g_step, g_mul, g_divk, g_min
+
+type Net = { c: BC, out: list[int] }
+
+fn wire_of(c: BC, a: Aff) -> int {
+    # Avoid materialize's indexing of an empty constant form.
+    if len(a.w) == 0 { return wbig.bc_const(c, a.c) }
+    return wbig.wire_of(c, a)
+}
+fn input(c: BC, hi: int) -> Aff { return af_w(c, bc_input(c, 0, hi)) }
+fn eq(c: BC, a: Aff, b: Aff) -> Aff {
+    let d = af_sub(a, b)
+    return af_claim(af_sub(g_step(c, d, 0), g_step(c, d, 1)), 0, 1)
+}
+fn both(c: BC, a: Aff, b: Aff) -> Aff { return g_mul(c, a, b) }
+fn choose(c: BC, yes: Aff, a: Aff, b: Aff) -> Aff {
+    return af_claim(af_add(b, g_mul(c, yes, af_sub(a, b))), min(a.lo, b.lo), max(a.hi, b.hi))
+}
+fn wrap32(c: BC, x: Aff) -> Aff { return g_divk(c, x, 4294967296, true).1 }
+fn fold16(c: BC, x: Aff) -> Aff {
+    let qr = g_divk(c, x, 65536, true)
+    let y = af_add(qr.0, qr.1)
+    let qr2 = g_divk(c, y, 65536, true)
+    return af_claim(af_add(qr2.0, qr2.1), 0, 65535)
+}
+fn bytepair(c: BC, x: Aff, out: list[int]) {
+    let qr = g_divk(c, x, 256, true)
+    push(out, wire_of(c, qr.0))
+    push(out, wire_of(c, qr.1))
+}
+
+# IPv4 pseudoheader words: src_hi,src_lo,dst_hi,dst_lo; then source port,
+# destination port, actual payload length, received UDP length, received checksum,
+# then CAP payload bytes. Bytes after actual length are ignored by weights.
+# Outputs generated checksum, strict received validity, IPv4 optional-checksum
+# validity, followed by the generated 8-byte header and CAP gated payload bytes.
+fn udp4(cap: int) -> Net {
+    assert(cap >= 0 && cap <= 1472, "udp4: payload cap 0..1472")
+    let c = bc_new()
+    let addresses: list[Aff] = []
+    for _ in 0..4 { push(addresses, input(c, 65535)) }
+    let sport = input(c, 65535)
+    let dport = input(c, 65535)
+    let n = input(c, cap)
+    let declared = input(c, 65535)
+    let received = input(c, 65535)
+    let payload: list[Aff] = []
+    for i in 0..cap {
+        let b = input(c, 255)
+        push(payload, both(c, g_step(c, n, i + 1), b))
+    }
+    let length = af_addk(n, 8)
+    let s = af_addk(af_add(sport, dport), 17)
+    for a in addresses { s = af_add(s, a) }
+    s = af_add(s, af_scale(length, 2))
+    for i in 0..cap {
+        let scale = 1
+        if i % 2 == 0 { scale = 256 }
+        s = af_add(s, af_scale(payload[i], scale))
+    }
+    let complement = af_addk(af_scale(fold16(c, s), -1), 65535)
+    # RFC768: a computed zero is transmitted as all ones.
+    let checksum = af_add(complement, af_scale(eq(c, complement, af_k(0)), 65535))
+    let length_ok = eq(c, declared, length)
+    let checksum_ok = eq(c, fold16(c, af_add(s, received)), af_k(65535))
+    let strict = both(c, length_ok, both(c, g_step(c, received, 1), checksum_ok))
+    let optional = both(c, length_ok, choose(c, eq(c, received, af_k(0)), af_k(1), checksum_ok))
+    let out = [wire_of(c, checksum), wire_of(c, strict), wire_of(c, optional)]
+    bytepair(c, sport, out)
+    bytepair(c, dport, out)
+    bytepair(c, length, out)
+    bytepair(c, checksum, out)
+    for b in payload { push(out, wire_of(c, b)) }
+    return Net { c: c, out: out }
+}
+
+# Receive path starts with raw UDP bytes, not host-decoded UDP fields. IP
+# addresses are metadata supplied by the future packet bridge. Actual number
+# of bytes is explicit; a datagram shorter than its eight-byte header fails.
+# Inputs: four IPv4 address words, actual datagram byte count, 8+CAP raw bytes.
+# Outputs: strict validity, IPv4 optional validity, sport,dport,length,checksum.
+fn udp4_receive(cap: int) -> Net {
+    assert(cap >= 0 && cap <= 1472, "udp4_receive: cap")
+    let c = bc_new()
+    let s = af_k(17)
+    for _ in 0..4 { s = af_add(s, input(c, 65535)) }
+    let actual = input(c, cap + 8)
+    let raw: list[Aff] = []
+    for _ in 0..cap + 8 { push(raw, input(c, 255)) }
+    let fields: list[Aff] = []
+    for i in 0..4 {
+        push(fields, af_add(af_scale(raw[2 * i], 256), raw[2 * i + 1]))
+    }
+    let length = fields[2]
+    s = af_add(s, length)
+    for i in 0..cap + 8 {
+        let scale = 1
+        if i % 2 == 0 { scale = 256 }
+        s = af_add(s, af_scale(both(c, g_step(c, actual, i + 1), raw[i]), scale))
+    }
+    let length_ok = both(c, g_step(c, actual, 8), eq(c, actual, length))
+    let checksum_ok = eq(c, fold16(c, s), af_k(65535))
+    let strict = both(c, length_ok, both(c, g_step(c, fields[3], 1), checksum_ok))
+    let optional = both(c, length_ok, choose(c, eq(c, fields[3], af_k(0)), af_k(1), checksum_ok))
+    let out = [wire_of(c, strict), wire_of(c, optional)]
+    for f in fields { push(out, wire_of(c, f)) }
+    return Net { c: c, out: out }
+}
+
+# Active-open, stop-and-wait TCP CONTROL SUBSET. Segments are decoded event
+# inputs, not wire-format packets. No FIN/RST/options/congestion-control yet.
+# State: phase(0closed/1synsent/2established),snd_una,snd_nxt,rcv_nxt,
+# peer_window,deadline,retries. Input event: 0tick,1open,2synack,3ack,
+# 4data,5send; now,seq,ack,payload_len,advertised_window,app_len,ISS,RTO.
+# Outputs next seven state fields, then emit_SYN,emit_DATA,retransmit,emit_ACK,
+# accepted_event. Clock is explicit monotonic milliseconds <=2^48; RTO 1..60000.
+fn tcp_step() -> Net {
+    let c = bc_new()
+    let st: list[Aff] = []
+    for hi in [2, 4294967295, 4294967295, 4294967295, 65535, 281474976710655, 65535] {
+        push(st, input(c, hi))
+    }
+    let ev = input(c, 5)
+    let now = input(c, 281474976650655)
+    let seq = input(c, 4294967295)
+    let ack = input(c, 4294967295)
+    let plen = input(c, 65535)
+    let window = input(c, 65535)
+    let app = input(c, 65535)
+    let iss = input(c, 4294967295)
+    let rto = af_addk(input(c, 59999), 1)
+    let closed = eq(c, st[0], af_k(0))
+    let synsent = eq(c, st[0], af_k(1))
+    let established = eq(c, st[0], af_k(2))
+    let flight = wrap32(c, af_sub(st[2], st[1]))
+    let open = both(c, closed, eq(c, ev, af_k(1)))
+    let handshake = both(c, synsent, both(c, eq(c, ev, af_k(2)), eq(c, ack, st[2])))
+    let advance = wrap32(c, af_sub(ack, st[1]))
+    # Flight must remain <=65535 (stop-and-wait profile); modular differences
+    # reject duplicate old ACKs and ACKs beyond SND.NXT, including wraparound.
+    let inrange = af_sub(af_k(1), g_step(c, af_sub(advance, flight), 1))
+    let acked = both(c, established, both(c, eq(c, ev, af_k(3)), inrange))
+    let progress = both(c, acked, g_step(c, advance, 1))
+    let ready = both(c, eq(c, flight, af_k(0)), g_step(c, app, 1))
+    let fits = af_sub(af_k(1), g_step(c, af_sub(app, st[4]), 1))
+    let send = both(c, established, both(c, eq(c, ev, af_k(5)), both(c, ready, fits)))
+    let data = both(c, established, eq(c, ev, af_k(4)))
+    let receive = both(c, data, both(c, eq(c, seq, st[3]), g_step(c, plen, 1)))
+    let live = af_add(synsent, established)
+    let timeout = both(c, live, both(c, eq(c, ev, af_k(0)), both(c, g_step(c, flight, 1), g_step(c, af_sub(now, st[5]), 0))))
+    let phase = choose(c, open, af_k(1), choose(c, handshake, af_k(2), st[0]))
+    let una = choose(c, open, iss, choose(c, af_add(handshake, acked), ack, st[1]))
+    let nxt = choose(c, open, wrap32(c, af_addk(iss, 1)), choose(c, send, wrap32(c, af_add(st[2], app)), st[2]))
+    let rcv = choose(c, handshake, wrap32(c, af_addk(seq, 1)), choose(c, receive, wrap32(c, af_add(st[3], plen)), st[3]))
+    let wnd = choose(c, af_add(handshake, acked), window, st[4])
+    let arm = af_add(af_add(open, send), af_add(progress, timeout))
+    let deadline = choose(c, arm, af_add(now, rto), st[5])
+    let retries = choose(c, af_add(open, progress), af_k(0), choose(c, timeout, g_min(c, af_addk(st[6], 1), af_k(65535)), st[6]))
+    let accepted = af_add(af_add(open, handshake), af_add(af_add(acked, receive), af_add(send, timeout)))
+    let out: list[int] = []
+    for a in [phase, una, nxt, rcv, wnd, deadline, retries, open, send, timeout, af_add(handshake, data), accepted] {
+        push(out, wire_of(c, a))
+    }
+    return Net { c: c, out: out }
+}
+
+# Portable, algorithm-neutral text graph: signed term -1-w means coefficient -1,
+# nonnegative w means +1. No semantic callbacks; every constant is explicit.
+fn export(n: Net, path: str) {
+    let c = n.c
+    let lines = [format("PROTOCOL_WEIGHTS_V1 {}", len(c.kind))]
+    for i in 0..len(c.inputs) {
+        let w = c.inputs[i]
+        push(lines, format("I {} {} {}", w, c.lo[w], c.hi[w]))
+    }
+    for w in 0..len(c.kind) {
+        if c.kind[w] == 1 { push(lines, format("C {} {}", w, c.val[w])) }
+        if c.kind[w] == 2 {
+            let end = len(c.t)
+            if w + 1 < len(c.off) { end = c.off[w + 1] }
+            let row = format("R {} {} {} {}", w, c.depth[w], c.gof[w] - c.off[w], end - c.gof[w])
+            for t in c.off[w]..end { row = row + " " + str(c.t[t]) }
+            push(lines, row)
+        }
+    }
+    for w in n.out { push(lines, format("O {}", w)) }
+    write_file(path, join(lines, "\n") + "\n")
+}
+
+fn run(n: Net, xs: list[int]) -> list[int] {
+    let v = wbig.bc_eval(n.c, xs)
+    let out: list[int] = []
+    for w in n.out { push(out, v[w]) }
+    return out
+}

@@ -1,0 +1,232 @@
+{
+  "version": 1,
+  "source_pr": "https://github.com/khalildh/ternary/pull/289",
+  "model": {
+    "base": "runs/next6-l8/step_03973",
+    "D": 768,
+    "layers": 12,
+    "vocabulary": 178605,
+    "compiled_components_loaded": 22,
+    "positively_invoked_in_generation": [
+      "calc",
+      "sort"
+    ],
+    "actor_controller_executed": false,
+    "mid_layer_graft_trained": false
+  },
+  "training": {
+    "processed_tokens": 2097152,
+    "wall_seconds": 881.6203060419648,
+    "sampled_minimum_free_memory_percent": 31,
+    "peak_memory_footprint_bytes": 3356036360,
+    "swaps": 0,
+    "batch": 4,
+    "sequence": 512,
+    "unique_verified_workflow_tokens": 298833,
+    "verified_workflow_documents": 3982,
+    "workflow_supervised_tokens": 91488,
+    "requested_source_weights": [
+      90,
+      10
+    ],
+    "actual_source_windows": [
+      3701,
+      395
+    ],
+    "actual_source_tokens": [
+      1894912,
+      202240
+    ],
+    "checkpoint_count": 32,
+    "heap_cap_mb": 2048,
+    "layer_recompute": true
+  },
+  "data": {
+    "valid_tokens": 17266,
+    "test_tokens": 16713,
+    "train_valid_test_families": [
+      33,
+      3,
+      8
+    ],
+    "shared_families": 0,
+    "delegated_witnesses_in_sft": false,
+    "compiled_verification_components": [
+      "calc",
+      "sort"
+    ],
+    "compiled_composition_force_routes_checked": true,
+    "passive_graphs_replayed": false
+  },
+  "generation": {
+    "new_token_budget": 128,
+    "original_baseline": {
+      "train": {
+        "cases": 0,
+        "final_answer_exact": 0,
+        "skill_invoked": 0,
+        "skill_executed": 0,
+        "correct_with_skill": 0,
+        "reference_workflow_exact": 0
+      },
+      "valid": {
+        "cases": 0,
+        "final_answer_exact": 0,
+        "skill_invoked": 0,
+        "skill_executed": 0,
+        "correct_with_skill": 0,
+        "reference_workflow_exact": 0
+      },
+      "test": {
+        "cases": 8,
+        "final_answer_exact": 0,
+        "skill_invoked": 0,
+        "skill_executed": 0,
+        "correct_with_skill": 0,
+        "reference_workflow_exact": 0
+      }
+    },
+    "validation_selected_checkpoint": {
+      "train": {
+        "cases": 4,
+        "final_answer_exact": 1,
+        "skill_invoked": 2,
+        "skill_executed": 2,
+        "correct_with_skill": 1,
+        "reference_workflow_exact": 1
+      },
+      "valid": {
+        "cases": 4,
+        "final_answer_exact": 4,
+        "skill_invoked": 4,
+        "skill_executed": 4,
+        "correct_with_skill": 4,
+        "reference_workflow_exact": 4
+      },
+      "test": {
+        "cases": 8,
+        "final_answer_exact": 8,
+        "skill_invoked": 8,
+        "skill_executed": 8,
+        "correct_with_skill": 8,
+        "reference_workflow_exact": 6
+      }
+    },
+    "predeclared_final_checkpoint": {
+      "train": {
+        "cases": 4,
+        "final_answer_exact": 4,
+        "skill_invoked": 2,
+        "skill_executed": 2,
+        "correct_with_skill": 2,
+        "reference_workflow_exact": 4
+      },
+      "valid": {
+        "cases": 4,
+        "final_answer_exact": 4,
+        "skill_invoked": 4,
+        "skill_executed": 4,
+        "correct_with_skill": 4,
+        "reference_workflow_exact": 4
+      },
+      "test": {
+        "cases": 8,
+        "final_answer_exact": 8,
+        "skill_invoked": 8,
+        "skill_executed": 8,
+        "correct_with_skill": 8,
+        "reference_workflow_exact": 7
+      }
+    },
+    "same_eight_test_ids_questions_and_answers": true,
+    "test_scope": "eight synthetic bounded workflow prompts, not a broad generalization benchmark",
+    "final_reference_mismatch": "sort.sort was replaced by sort.rev before count; downstream count unaffected",
+    "final_training_control_answers": {
+      "0": true,
+      "1": true,
+      "2": true,
+      "3": true
+    }
+  },
+  "token_loss": {
+    "baseline": {
+      "workflow_valid": 8.872417867791626,
+      "language_valid": 3.1434997506439686,
+      "workflow_test": 8.595418946457803,
+      "positions_per_source": 8192
+    },
+    "selected": {
+      "workflow_valid": 0.09850530180328437,
+      "language_valid": 3.216017873957753,
+      "workflow_test": 0.28521323483655747,
+      "positions_per_source": 8192
+    },
+    "final": {
+      "workflow_valid": 0.0838402115849328,
+      "language_valid": 3.4817452281713486,
+      "workflow_test": 0.30903459061301247,
+      "positions_per_source": 8192
+    }
+  },
+  "checkpoints": {
+    "final": "runs/pr289-policy-next6-20261108-capped/step_01024",
+    "validation_selected": "runs/pr289-policy-next6-20261108-capped/step_00224",
+    "validation_selected_tokens": 458752,
+    "selection_objective": {
+      "objective": "0.9 * workflow_supervised_fraction * workflow_masked_cross_entropy + 0.1 * language_supervised_fraction * language_masked_cross_entropy",
+      "fractions": {
+        "workflow": 0.267578125,
+        "language": 1.0
+      },
+      "selection_data": "validation only; no held-out test scores",
+      "eval_tokens_per_source": 2048,
+      "purpose": "select checkpoint using the same per-token likelihood mixture as training",
+      "recorded_utc": "2026-11-08T06:08:32Z"
+    },
+    "selection_uses_test_scores": false
+  },
+  "free_running_circuit_audit": {
+    "selected_eval_v2": {
+      "positions_checked": 1169,
+      "forced_tokens_checked": 106,
+      "owners": {
+        "calc": 91,
+        "sort": 15
+      },
+      "every_gpu_force_and_token_matches_full_source_isolated_spec": true
+    },
+    "final_eval": {
+      "positions_checked": 1145,
+      "forced_tokens_checked": 97,
+      "owners": {
+        "calc": 82,
+        "sort": 15
+      },
+      "every_gpu_force_and_token_matches_full_source_isolated_spec": true
+    }
+  },
+  "regression_checks": {
+    "native_circuit_and_model_readout_tests": 10,
+    "interpreter_fixtures": 3,
+    "full_model_trace_parity_cases": 4,
+    "original_trace_positions_bit_exact": 212,
+    "gold_workflow_scorer_documents": 72
+  },
+  "provenance": {
+    "trainer_sha256": "71768f7de6d718a3cbf5494c4cc174cc73a7f0ba612ac489b7c25f52ba580591",
+    "data_manifest_sha256": "18f88185fd43777d75b953ca52c76dd14d170420642604b98cd066b6ec289bc0",
+    "generator_manifest_sha256": "7abba9e3913422bbc27158cf0f08a6f6c21fb85aa871cbbbb34edfa52e95fb2e",
+    "tokenizer_sha256": "6edf764d8cb6754f4d7e8f6c9dbc67f667ec5f8c86c6a95d00f2c8a44eafae0c",
+    "evaluation_binary_sha256": "5dba7a3b7ed407f581001243983407776235065c63706b799de6fae9b8c799ad",
+    "full_evaluation_manifest_sha256": "5fd602a17994f8963eadff27f451877a87f270678bf327ff595349b0dc772b46",
+    "original_heldout_manifest_sha256": "cb63aef95f0dff9153cb063f6ec2ef5fa458d049f6e96e8b9e944a5878ccc74a"
+  },
+  "limitations": [
+    "one model and one training seed",
+    "eight held-out generation cases",
+    "bounded calculator/sort graphs, not all skill policies",
+    "language retention worsened with longer fine-tuning",
+    "unseen sort opcode in the held-out composition",
+    "no learned actor coordination or general interpreter policy claim"
+  ]
+}

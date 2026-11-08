@@ -1,0 +1,122 @@
+# Bounded RFC8439 AEAD_CHACHA20_POLY1305, one immutable ReGLU graph.
+# This primitive is not a TLS record/handshake/certificate implementation.
+import wire
+import wbig
+import sha256_wire as S
+import protocol as P
+import protocol_tls as T
+import protocol_chacha as C
+import protocol_poly1305 as Poly
+from protocol_tls import Crypto
+
+fn packed_bytes(c: wire.Circuit, bytes: list[list[int]]) -> list[int] {
+    let out: list[int] = []
+    for b in bytes {
+        let terms: list[(int, int)] = []
+        for j in 0..8 { push(terms, (b[j], bit_shl(1, j))) }
+        push(out, wire.w_lin(c, terms, 0))
+    }
+    return out
+}
+# Connect an independently compiled bounded arithmetic graph to existing
+# wire outputs. Only signed-trit row rewriting happens at BUILD time.
+fn graft(c: wire.Circuit, source: P.Net, inputs: list[int]) -> list[int] {
+    let b = source.c
+    assert(len(inputs) == len(b.inputs), "graft: input count")
+    let mapped: list[int] = []
+    let ni = 0
+    for w in 0..len(b.kind) {
+        let out = 0
+        if b.kind[w] == 0 {
+            out = inputs[ni]
+            ni = ni + 1
+        } else if b.kind[w] == 1 {
+            out = wire.w_const(c, b.val[w])
+        } else {
+            assert(b.kind[w] == 2, "graft: unsupported check row")
+            let end = len(b.t)
+            if w + 1 < len(b.off) { end = b.off[w + 1] }
+            let left: list[(int, int)] = []
+            let gate: list[(int, int)] = []
+            for i in b.off[w]..end {
+                let term = b.t[i]
+                let src = term
+                let sign = 1
+                if term < 0 { src = -1 - term; sign = -1 }
+                if i < b.gof[w] { push(left, (mapped[src], sign)) } else { push(gate, (mapped[src], sign)) }
+            }
+            out = wire.w_reglu(c, left, 0, gate, 0)
+        }
+        push(mapped, out)
+    }
+    let result: list[int] = []
+    for w in source.out { push(result, mapped[w]) }
+    return result
+}
+fn crypt(s: S.Sha, key: list[list[int]], nonce: list[list[int]], data: list[list[int]]) -> list[list[int]] {
+    let out: list[list[int]] = []
+    let off = 0
+    let count = 1
+    while off < len(data) {
+        let stream = C.block(s, key, nonce, C.constant(s.c, count))
+        let length = min(64, len(data) - off)
+        for j in 0..length {
+            let b: list[int] = []
+            for k in 0..8 { push(b, C.xor(s.c, data[off + j][k], stream[j][k])) }
+            push(out, b)
+        }
+        off = off + length
+        count = count + 1
+    }
+    return out
+}
+fn tag(s: S.Sha, key: list[list[int]], nonce: list[list[int]], aad: list[list[int]], ciphertext: list[list[int]]) -> list[int] {
+    let one_time = C.block(s, key, nonce, C.constant(s.c, 0))
+    let bytes = packed_bytes(s.c, one_time[0..32])
+    let body: list[int] = []
+    for w in packed_bytes(s.c, aad) { push(body, w) }
+    while len(body) % 16 != 0 { push(body, wire.w_const(s.c, 0)) }
+    for w in packed_bytes(s.c, ciphertext) { push(body, w) }
+    while len(body) % 16 != 0 { push(body, wire.w_const(s.c, 0)) }
+    for length in [len(aad), len(ciphertext)] {
+        for j in 0..8 { push(body, wire.w_const(s.c, bit_and(bit_shr(length, 8 * j), 255))) }
+    }
+    for w in body { push(bytes, w) }
+    return graft(s.c, Poly.poly1305(len(body)), bytes)
+}
+# Encrypt input key32,nonce12,AADa,plaintextN; output ciphertextN,tag16.
+# Decrypt input key32,nonce12,AADa,ciphertextN,tag16; output valid,plaintextN.
+# Failed authentication releases only zeros in the plaintext output slots.
+fn aead_net(aadlen: int, n: int, decrypt: logic) -> Crypto {
+    assert(aadlen >= 0 && aadlen <= 256 && n >= 0 && n <= 256, "aead: public length bounds")
+    let s = S.sha_new(16)
+    let key = T.inputs(s.c, 32)
+    let nonce = T.inputs(s.c, 12)
+    let aad = T.inputs(s.c, aadlen)
+    let data = T.inputs(s.c, n)
+    let provided: list[list[int]] = []
+    if decrypt { provided = T.inputs(s.c, 16) }
+    let transformed = crypt(s, key, nonce, data)
+    let ciphertext = transformed
+    if decrypt { ciphertext = data }
+    let auth = tag(s, key, nonce, aad, ciphertext)
+    let out: list[int] = []
+    if decrypt {
+        let candidate = packed_bytes(s.c, provided)
+        let valid = wire.w_const(s.c, 1)
+        for i in 0..16 {
+            let same = wire.w_eq(s.c, candidate[i], auth[i])
+            valid = wire.w_reglu(s.c, [(valid, 1)], 0, [(same, 1)], 0)
+        }
+        push(out, valid)
+        for b in packed_bytes(s.c, transformed) {
+            push(out, wire.w_reglu(s.c, [(b, 1)], 0, [(valid, 1)], 0))
+        }
+    } else {
+        for b in packed_bytes(s.c, transformed) { push(out, b) }
+        for b in auth { push(out, b) }
+    }
+    let count = 44 + aadlen + n
+    if decrypt { count = count + 16 }
+    return Crypto { s: s, out: out, nbytes: count }
+}

@@ -1,0 +1,38 @@
+# Recurrent actor state stays on the GPU. This host loop submits a fixed event
+# tape; every scheduling/actor decision is an output of the compiled circuit.
+# actor_control_run ARTIFACT.npy EVENTS.npy OUT.npy [STATE_CELLS]
+import skill_runtime as S
+extern { fn setenv(name: str, value: str, overwrite: int32) -> int32 }
+
+gpu kernel feedback(previous: buf[int64], events: buf[int64], input: buf[int64], nstate: int64, nevent: int64, tick: int64) group 64 {
+    let i = int64(global_id())
+    if i < nstate { input[i] = previous[i] }
+    if i >= nstate & i < nstate + nevent { input[i] = events[tick * nevent + i - nstate] }
+}
+
+gpu kernel record(current: buf[int64], history: buf[int64], nout: int64, tick: int64) group 64 {
+    let i = int64(global_id())
+    if i < nout { history[tick * nout + i] = current[i] }
+}
+
+if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "gpu", 0) }
+let a = args()
+assert(len(a) == 3 | len(a) == 4, "actor_control_run ARTIFACT EVENTS OUT [STATE_CELLS]")
+let e = S.load(a[0])
+let events = load_tensor(a[1], "int64", 2)
+let ni = e.a[17]
+let no = len(e.output)
+let ns = ni - 5
+if len(a) == 4 { ns = parse_int(a[3]) }
+let ne = ni - ns
+assert(ns >= 0 & ns <= no & ne > 0, "recurrent circuit state/event maps")
+assert(shape(events)[1] == ne, "actor event width")
+let input = zeros("int64", [ni])
+let result = zeros("int64", [shape(events)[0], no])
+for tick in 0..shape(events)[0] {
+    launch(feedback, (ni + 32) / 64, e.output, events, input, ns, ne, tick)
+    S.step(e, 0, 0, input)
+    launch(record, (no + 32) / 64, e.output, result, no, tick)
+}
+save_tensor(a[2], result)
+print(format("actor control weights: {} events, {} persistent state cells, {} wires", shape(events)[0], ns, e.a[1]))
