@@ -1,0 +1,3 @@
+# One C declaration shared by standalone and composed training modules.
+extern { fn mkdir(path: str, mode: int32) -> int32 }
+fn make_dir(path: str) -> int { return mkdir(path, 493) }

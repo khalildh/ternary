@@ -1,0 +1,68 @@
+# Same-position phase-policy gradients, applied only after the whole unroll.
+# The full base/head profile intentionally requires ordinary trainable storage.
+import hybrid_int_model as HM
+import hybrid_int_kernels as K
+import latent_kernels as L
+import latent_train as LT
+
+type Policy = { latent: LT.Train, matrices: list[tensor[int32, 2]], gains: list[tensor[int64, 2]], rows: tensor[int32, 1] }
+
+fn create(t: LT.Train) -> Policy {
+    let matrices: list[tensor[int32, 2]] = []
+    let gains: list[tensor[int64, 2]] = []
+    for m in t.base.mats {
+        assert(shape(m.G)[0] == shape(m.W)[0] & shape(m.G)[1] == shape(m.W)[1], "phase policy requires trainable base/head storage")
+        push(matrices, zeros("int32", [shape(m.G)[0],shape(m.G)[1]]))
+    }
+    for g in t.base.gains { push(gains, zeros("int64", [shape(g.G)[0],shape(g.G)[1]])) }
+    return Policy { latent: t, matrices: matrices, gains: gains, rows: zeros("int32", [t.X.cfg.V]) }
+}
+
+fn backward(p: Policy, tape: LT.Tape, optimizer_step) {
+    for m in p.matrices { assign(m, 0) }
+    for g in p.gains { assign(g, 0) }
+    assign(p.rows, 0)
+    fn collect(X: HM.Ctx, base: HM.Params, phase) {
+        if X.gpu { gpu_batch_begin() }
+        for i in 0..len(p.matrices) {
+            let n = shape(p.matrices[i])[0] * shape(p.matrices[i])[1]
+            if X.gpu {
+                if i == 0 & HM.efast(X) {
+                    launch(L.accumulate_head, HM.cdiv(n, 256), p.matrices[i], base.mats[i].G, X.H2B[0].RF, p.rows, X.cfg.D, n)
+                } else {
+                    launch(L.add_gradient, HM.cdiv(n, 256), p.matrices[i], base.mats[i].G, n)
+                    if i == 0 { assign(p.rows, 1) }
+                }
+            } else { assign(p.matrices[i], cast(clamp(cast(p.matrices[i], "int64") + cast(base.mats[i].G, "int64"), -HM.HI32, HM.HI32), "int32")) }
+        }
+        for i in 0..len(p.gains) {
+            let n = shape(p.gains[i])[1]
+            if X.gpu { launch(L.add_gain_gradient, HM.cdiv(n, 256), p.gains[i], base.gains[i].G, n) } else { assign(p.gains[i], clamp(p.gains[i] + base.gains[i].G, -HM.HI32, HM.HI32)) }
+        }
+        if X.gpu { gpu_batch_end() }
+    }
+    LT.backward_policy(p.latent, tape, optimizer_step, true, collect)
+    for i in 0..len(p.matrices) { assign(p.latent.base.mats[i].G, p.matrices[i]) }
+    for i in 0..len(p.gains) { assign(p.latent.base.gains[i].G, p.gains[i]) }
+}
+
+fn update(p: Policy, lr: int, clip: int, latent_eta: int, latent_gamma: int) -> list[int] {
+    let old = HM.FRZ[0]
+    HM.set_freeze(0)
+    if p.latent.X.gpu {
+        gpu_batch_begin()
+        HM.gsq(p.latent.X, p.latent.base, 65536)  # refresh from AGGREGATE gradients
+        if HM.efast(p.latent.X) {
+            # gsq deliberately skips fast E (normally egrow supplied its stats).
+            # This update needs the aggregate statistics and all phases' rows.
+            let X = p.latent.X
+            launch(K.pf_copy, HM.cdiv(X.cfg.V, 256), p.rows, X.H2B[0].RF, 0, X.cfg.V)
+            launch(K.rowsq, HM.cdiv(X.cfg.V * 32, 256), HM.flat32(p.latent.base.mats[0].G), X.G.RB.SQ, X.cfg.D, 65536, X.cfg.V, X.G.RB.RO[0])
+        }
+        gpu_batch_end()
+    }
+    let result = HM.update(p.latent.X, p.latent.base, lr, clip)
+    HM.set_freeze(old)
+    let flips = LT.update(p.latent, latent_eta, latent_gamma)
+    return [result[0], result[1], flips]
+}

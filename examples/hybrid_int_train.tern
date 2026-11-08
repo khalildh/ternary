@@ -22,9 +22,9 @@ import trit_update as U
 import tokfile
 import hybrid_int_kernels as K
 import ropeint
+import train_files as Files
 
 extern {
-    fn mkdir(path: str, mode: int32) -> int32       # libc (an existing directory: -1, ignored)
     fn rename(src: str, dst: str) -> int32
     fn rmdir(path: str) -> int32
     fn remove(path: str) -> int32
@@ -186,7 +186,7 @@ fn tc_load(t, tok: tensor[int64, 1]) {
 # after step t (computed by the teacher): its teacher part into the cache
 fn tc_save(t, tok: tensor[int64, 1]) {
     if TCACHE == "" | HM.TOPK[1] == 1 { return () }
-    let r = mkdir(TCACHE, 493)
+    let r = Files.make_dir(TCACHE)
     let p = tc_path(t)
     let T = HM.tk()
     save_tensor(p + ".tok.npy", tok)
@@ -634,7 +634,7 @@ fn native_metadata(source: str, dest: str) {
 # rule states first fetched from the GPU)
 fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
     HM.rule_pull(X, P)
-    mkdir(dir, 493)
+    Files.make_dir(dir)
     native_metadata(NATIVE_METADATA[0], dir)
     for i in 0..len(P.mats) {
         let m = P.mats[i]
@@ -2004,7 +2004,7 @@ fn train(run) {
     if branch != "" & file_exists(branch + "/crash.json") {
         panic(format("branch={}: a crash dump (RUN/crash_NNNNN), not a resume point (it may hold the failing step's wrong values); explore it with from= (a fresh optimizer), eval or the chat harness", branch))
     }
-    mkdir(run, 493)
+    Files.make_dir(run)
     let have = resume & file_exists(run + "/resume.npy")
     # sources= (the data sources above): the given ones, else a resumed run's kept ones ("" without)
     let src_k: list[str] = []
@@ -2615,7 +2615,7 @@ fn train(run) {
                  ", \"note\": \"not a checkpoint: never resume_NNNNN / step_NNNNN, never in resume.npy, and branch= refuses it; from=, eval and the chat harness load it for exploration\"" +
                  ", \"complete\": "
         write_file(run + "/crash.json", js + "false}}\n")
-        mkdir(dump, 493)
+        Files.make_dir(dump)
         write_file(dump + "/crash.json", js + "false}}\n")
         save_state(c, X, P, dump)
         write_file(dump + "/crash.json", js + "true}}\n")
@@ -2731,7 +2731,7 @@ fn train(run) {
                     save_tensor(run + "/step_" + pad5(s) + "/codegate.npy", ints_tensor([g[0], g[1], g[2], g[3], CG_RAMP[0], CG_RAMP[1]]))
                 }
             } else {                                # save_base=0: the adapters only
-                mkdir(run + "/step_" + pad5(s), 493)
+                Files.make_dir(run + "/step_" + pad5(s))
                 save_lora(c, run + "/step_" + pad5(s))
             }
             if RESUME_DIR { save_resume(s, rs) }
@@ -2784,7 +2784,7 @@ if mode == "lora_init" {
     let rm = lora_of([])
     if rm[0] == 0 { panic("lora_init: give lora=R (the rank)") }
     HM.set_lora(c, rm[0], rm[1], HM.lora_init(c, rm[0], rm[1], parse_int(opt("seed", "0"))))
-    mkdir(out, 493)
+    Files.make_dir(out)
     save_lora(c, out)
     print(format("lora_init: rank {} on {} ({} parameters) -> {}", rm[0], join(map_sites(rm[1]), ","), lora_params(), out))
 }
@@ -2931,7 +2931,7 @@ if mode == "merge" {
     let a = arg(3, "")
     let b = arg(4, "")
     let c = HM.cfg_of(load_tensor(cfg_path(base), "int64", 1))
-    mkdir(out, 493)
+    Files.make_dir(out)
     save_tensor(out + "/cfg.npy", HM.cfg_vec(c))
     if c.NG > 0 { save_tensor(out + "/groups.npy", load_tensor(groups_file(base), "int64", 1)) }
     let same = 0
@@ -3080,7 +3080,7 @@ if mode == "acts" {
     let spw = parse_int(opt("shard_windows", str(max(1, fdiv(262144, rw)))))
     let out = opt("out", "")
     if out == "" { panic("acts: out=DIR") }
-    mkdir(out, 493)
+    Files.make_dir(out)
     let P = load_sub(dir, L0 + 1, L + 1)
     let X = HM.ctx(c, GPU)
     let SR = spw * rw                                   # rows per shard
