@@ -1,0 +1,25 @@
+import latent_mixed_counts as C
+
+fn test_independent_classes_and_untouched_source() {
+    let source=tensor([4,4,2,0,8589935,2,123,1,1,2],"int64")
+    let a=C.after_visit(source,0,3,4,4)
+    let b=C.after_visit(a,2,0,4,5)
+    let c=C.after_visit(b,1,1,5,5)
+    assert(c==tensor([4,7,1,0,8589935,2,123,2,2,3],"int64"),"mixed class increments")
+    assert(source==tensor([4,4,2,0,8589935,2,123,1,1,2],"int64"),"source header unchanged")
+    assert(C.phase_counter(c,0)==520 & C.phase_counter(c,2)==522,"phase stream")
+}
+fn test_positive_projection_preserves_nonversion_fields() {
+    let old=tensor([3,6,2,0,8589935,2,123],"int64")
+    let profiles=tensor([[21,1,1],[35,2,1]],"int64")
+    let next=C.from_positive(old,profiles)
+    assert(next==tensor([4,6,2,0,8589935,2,123,0,0,6],"int64"),"positive projection")
+    assert(C.latent_steps(next)==8,"preserved offset")
+    assert(old==tensor([3,6,2,0,8589935,2,123],"int64"),"source positive header unchanged")
+}
+fn test_independent_latent_offset() {
+    let m=tensor([4,12,0,0,8589935,7,20261108,8,3,1],"int64")
+    assert(C.latent_steps(m)==8,"latent count independent of global")
+    let next=C.after_visit(m,0,1,8,8)
+    assert(next[1]==13 & C.latent_steps(next)==8 & next[9]==1,"ordinary visit skips latent counter")
+}

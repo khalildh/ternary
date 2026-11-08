@@ -1,0 +1,139 @@
+# Native TRAIN-only source-rendered windows. This is not an admission authority.
+# STAGE contains a bounded metadata plan; raw source documents are read directly.
+import json as J
+from json import JObj, JArr, JInt, JStr, JBool
+import ordinary_k0_format as F
+import assistant_replay_mask as Chat
+import tokfile
+import train_files as Files
+
+let a=args()
+assert(len(a)==3,"STAGE OUT PLAN_SHA256")
+let stage=a[0]; let out=a[1]
+assert(F.bounded_hash(stage+"/plan.json")==a[2],"ordinary producer plan pin")
+let plan=unwrap(J.read(stage+"/plan.json"))
+F.object(plan,["version","kind","class","N","limit_records","D","V","profile","decoder_profile","source","documents","exclusions_sha256"])
+assert(F.number(plan,"version")==1 & F.string(plan,"kind")=="ordinary-k0-source-plan","ordinary producer plan version")
+let class=F.string(plan,"class")
+assert(class=="skill_sft" | class=="language_sft","ordinary producer class")
+let n=F.number(plan,"N"); let limit=F.number(plan,"limit_records"); let v=F.number(plan,"V")
+assert(n>0 & n<=512 & limit>0 & limit<=32 & F.number(plan,"D")>0 & v>0,"ordinary producer bounded dimensions")
+let profile=F.field(plan,"profile")
+F.object(profile,["version","kind","renderer_sha256","tokenizer_sha256","package_sha256","runtime_sha256","operator_sha256","latent_think_id"])
+assert(F.number(profile,"version")==1 & F.string(profile,"kind")=="exact-phase-mixed-data-profile","ordinary producer frozen profile")
+for name in ["renderer_sha256","tokenizer_sha256","package_sha256","runtime_sha256","operator_sha256"] { F.digest(F.string(profile,name)) }
+let think=F.number(profile,"latent_think_id")
+assert(think>=0 & think<v,"ordinary producer THINK ID")
+let decoder=F.field(plan,"decoder_profile")
+F.object(decoder,["query_levels","rope_int","trained_T0","yarn_length","probability_bits","KVQ"])
+assert(F.number(decoder,"probability_bits")==15,"ordinary producer Q15 profile")
+let source=F.field(plan,"source")
+F.object(source,["manifest_sha256","manifest_path","recipe","framing","tokens_path","mask_path","questions_path","body_path"])
+let source_pin=F.string(source,"manifest_sha256"); F.digest(source_pin)
+assert(F.bounded_hash(F.string(source,"manifest_path"))==source_pin,"ordinary producer source manifest pin")
+let recipe=F.string(source,"recipe"); let framing=F.string(source,"framing")
+assert((recipe=="native-skill-v1" & class=="skill_sft" & framing=="chat-v1-bos") |
+       (recipe=="assistant-replay-v1" & class=="language_sft" & framing=="uint32-le-eot0-v1"),"ordinary producer unsupported source recipe/framing")
+let questions=zeros("int64",[0]); let body=zeros("int64",[0,4])
+if recipe=="native-skill-v1" {
+    assert(file_size(F.string(source,"questions_path"))<=4194304 & file_size(F.string(source,"body_path"))<=16777216,"ordinary producer source arrays bound")
+    questions=load_tensor(F.string(source,"questions_path"),"int64",1)
+    body=load_tensor(F.string(source,"body_path"),"int64",2)
+    assert(shape(body)[1]==4,"ordinary producer verified source columns")
+} else {
+    assert(F.string(source,"questions_path")=="" & F.string(source,"body_path")=="","ordinary producer assistant unexpected semantic arrays")
+}
+assert(F.bounded_hash(stage+"/excluded.txt")==F.string(plan,"exclusions_sha256"),"ordinary producer exclusions pin")
+let excluded=map_new()
+for hash in split(read_file(stage+"/excluded.txt"),"\n") {
+    if len(hash)>0 { F.digest(hash); map_set(excluded,hash,true) }
+}
+let docs=unwrap(J.as_list(F.field(plan,"documents")))
+assert(len(docs)>0 & len(docs)<=4096,"ordinary producer document descriptor bound")
+assert(-file_exists(out),"ordinary producer fresh output required")
+Files.make_dir(out)
+let tokens=zeros("int64",[limit,n]); let targets=zeros("int64",[limit,1,n])
+write_file(out+"/sft_metadata.jsonl",""); write_file(out+"/producer_windows.jsonl","")
+let seen=map_new(); let selected=0; let checked=0; let all_masked=0; let tail_tokens=0
+for desc in docs {
+    if selected==limit { break }
+    F.object(desc,["document_id","document_sha256","token_offset","length","question_offset","question_length","body_offset","body_length"])
+    let id=F.string(desc,"document_id"); let expected=F.string(desc,"document_sha256"); F.digest(expected)
+    let off=F.number(desc,"token_offset"); let length=F.number(desc,"length")
+    assert(id!="" & len(id)<=256 & off>=0 & length>1 & length<=65536,"ordinary producer document bounds")
+    let token_path=F.string(source,"tokens_path"); let mask_path=F.string(source,"mask_path")
+    assert(off+length<=tokfile.count_with(token_path,4) & off+length<=file_size(mask_path),"ordinary producer source span bounds")
+    let ids=tokfile.load_with(token_path,off,length,4)
+    let mask=read_bytes_at(mask_path,off,length)
+    let origin=ints_zeros(length)
+    for i in 0..length { assert(ids[i]>=0 & ids[i]<v & ids[i]!=think,"ordinary producer whole-document vocabulary/THINK"); assert(mask[i]==0 | mask[i]==1,"ordinary producer mask bit") }
+    let digest=F.document_hash(ids,framing)
+    assert(digest==expected & -map_get_or(seen,digest,false) & -map_get_or(excluded,digest,false),"ordinary producer whole-document identity/duplicate/exclusion")
+    map_set(seen,digest,true)
+    if recipe=="native-skill-v1" {
+        let q=F.number(desc,"question_offset"); let nq=F.number(desc,"question_length")
+        let b=F.number(desc,"body_offset"); let nb=F.number(desc,"body_length")
+        assert(q>=0 & nq>0 & q+nq<=len(questions) & b>=0 & nb>0 & b+nb<=shape(body)[0] & length==nq+4+nb,"ordinary producer verified descriptor")
+        assert(ids[0]==0 & ids[1]==2 & ids[nq+2]==4 & ids[nq+3]==3 & ids[length-1]==4,"ordinary producer shared chat frame")
+        for j in 0..nq { assert(ids[j+2]==questions[q+j],"ordinary producer question differs") }
+        for j in 0..nq+4 { assert(mask[j]==0,"ordinary producer prompt supervised") }
+        for j in 0..nb {
+            let row=b+j; let at=nq+4+j; let role=body[row][1]
+            assert(ids[at]==body[row][0] & (role==0 | role==1) & body[row][2]==1,"ordinary producer native token/source")
+            let target=0; let role_id=2
+            if role==0 { target=1; role_id=1 }
+            assert(body[row][3]==target & mask[at]==target,"ordinary producer native source mask/admissibility")
+            origin[at]=role_id
+        }
+    } else {
+        let semantic=Chat.mask_document(ids)
+        assert(semantic.valid,"ordinary producer original chat roles")
+        for i in 0..length { assert(ids[i]<177147 & mask[i]==semantic.mask[i],"ordinary producer assistant role mask differs"); if mask[i]==1 { origin[i]=1 } }
+    }
+    checked=checked+1
+    let start=0
+    while start+n<length & selected<limit {
+        let trained=0
+        for i in 0..n { trained=trained+mask[start+i+1] }
+        if trained==0 { all_masked=all_masked+1 } else {
+            let origins: list[J.Json]=[]; let masks: list[J.Json]=[]
+            let role_names=["prompt","policy","tool","runtime"]
+            for i in 0..n {
+                let at=start+i+1
+                tokens[selected][i]=ids[start+i]
+                let target=-1
+                if mask[at]==1 { target=ids[at] }
+                targets[selected][0][i]=target
+                push(origins,JStr(role_names[origin[at]])); push(masks,JInt(mask[at]))
+            }
+            let record=JObj([("index",JInt(selected)),("document_id",JStr(id)),("document_sha256",JStr(digest)),
+                ("span",JArr([JInt(start),JInt(start+n+1)])),("origin",JArr(origins)),("mask",JArr(masks)),
+                ("successful_latent_steps",JInt(0)),("initial_state",JStr("zero"))])
+            append_file(out+"/sft_metadata.jsonl",J.dump(record)+"\n")
+            # Witness remains outside the frozen321 bucket sidecars and pin slots.
+            append_file(out+"/producer_windows.jsonl",J.dump(JObj([("index",JInt(selected)),
+                ("source_manifest_sha256",JStr(source_pin)),("source_document_offset",JInt(off)),
+                ("document_length",JInt(length)),("framing",JStr(framing)),("recipe",JStr(recipe)),
+                ("record",record)]))+"\n")
+            selected=selected+1
+        }
+        start=start+n
+    }
+    tail_tokens=tail_tokens+max(0,length-start-1)
+}
+assert(selected>0,"ordinary producer no supervised complete windows")
+save_tensor(out+"/tokens.npy",contiguous(tokens[0..selected]))
+save_tensor(out+"/targets.npy",contiguous(targets[0..selected]))
+let fields: list[(str,J.Json)]=[("version",JInt(1)),("kind",JStr("ordinary-zero-state-sft-bucket")),
+    ("split",JStr("train")),("class",JStr(class)),("N",JInt(n)),("K",JInt(0)),("S",JInt(selected)),
+    ("D",JInt(F.number(plan,"D"))),("V",JInt(v)),("state_encoding",JStr("implicit_zero"))]
+for name in ["renderer_sha256","tokenizer_sha256","package_sha256","runtime_sha256","operator_sha256"] { push(fields,(name,F.field(profile,name))) }
+for pair in [("source_sha256",JStr(source_pin)),("certified_zero_history",JBool(true)),("successful_latent_steps",JInt(0)),
+    ("latent_think_id",JInt(think)),("decoder_profile",decoder)] { push(fields,pair) }
+write_file(out+"/sft_manifest.json",J.dump(JObj(fields))+"\n")
+write_file(out+"/producer_summary.json",J.dump(JObj([("version",JInt(1)),("kind",JStr("ordinary-k0-native-emission")),
+    ("plan_sha256",JStr(a[2])),("S",JInt(selected)),("documents_checked",JInt(checked)),
+    ("all_masked_windows_skipped",JInt(all_masked)),("unwindowed_tail_tokens",JInt(tail_tokens)),
+    ("trusted_admission",JBool(false))]))+"\n")
+write_file(out+"/bucket.pin",F.content_pin(out,class,"implicit_zero")+"\n")
+print(format("ordinary K0 {} windows from {} whole source documents",selected,checked))

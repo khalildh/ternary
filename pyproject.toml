@@ -13,6 +13,7 @@ dependencies = [
 
 [project.optional-dependencies]
 nla = ["mlx-lm>=0.32.0"]   # lens/nla_train.py, the trained NLA (docs/nla_train.md): uv sync --extra nla
+native-data = ["scipy>=1.15"] # exact sparse int64 attention in offline normalized-artifact corpus verification
 # tfs/ttl_a2a.py, tfs/ttl_mcp.py: the TTL bridges to A2A and MCP on their official SDKs (docs/ttl_spec.md §8):
 # uv sync --extra bridge
 bridge = ["a2a-sdk[http-server,signing]>=1.3.0", "mcp>=2.3.0", "uvicorn>=0.31.1"]

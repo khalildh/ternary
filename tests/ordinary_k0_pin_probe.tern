@@ -1,0 +1,4 @@
+import ordinary_k0_format as F
+let a=args()
+assert(len(a)==3,"DIR CLASS STATE")
+print(F.content_pin(a[0],a[1],a[2]))
