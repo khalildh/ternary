@@ -1,0 +1,19 @@
+# Generic state feedback, independent of TCP semantics. State remains a tensor
+# on Metal. Graph output prefix becomes the next input prefix.
+# ARTIFACT EVENTS.npy OUTPUT.npy STATE_FIELDS
+import skill_runtime as S
+let a = args()
+let e = S.load(a[0])
+let events = load_tensor(a[1], "int64", 2)
+let ns = parse_int(a[3])
+let state = zeros("int64", [ns])
+let result = zeros("int64", [len(events), len(e.output)])
+for i in 0..len(events) {
+    let x = zeros("int64", [e.a[17]])
+    assign(x[0..ns], state)
+    assign(x[ns..e.a[17]], events[i])
+    let out = S.step(e, 0, i, x)
+    assign(state, out[0..ns])
+    result[i] = out
+}
+save_tensor(a[2], result)

@@ -1,0 +1,53 @@
+# Build once, run rows of public-profile inputs. All crypto arithmetic is in
+# the circuit; converting hex to input bits is representation only.
+import protocol_tls
+import sha256_wire
+
+fn unhex(h: str) -> list[int] {
+    let out: list[int] = []
+    if h == "-" { return out }
+    assert(len(h) % 2 == 0, "hex input length")
+    let digits = "0123456789abcdef"
+    for i in 0..len(h) / 2 {
+        let a = -1
+        let b = -1
+        for j in 0..16 {
+            if h[2 * i] == digits[j] { a = j }
+            if h[2 * i + 1] == digits[j] { b = j }
+        }
+        assert(a >= 0 && b >= 0, "hex input")
+        push(out, 16 * a + b)
+    }
+    return out
+}
+fn hex(bytes: list[int]) -> str {
+    let d = "0123456789abcdef"
+    let out = ""
+    for x in bytes {
+        let hi = bit_shr(x, 4)
+        let lo = bit_and(x, 15)
+        out = out + substr(d, hi, hi + 1) + substr(d, lo, lo + 1)
+    }
+    return out
+}
+let a = args()
+let k = parse_int(a[1])
+let m = parse_int(a[2])
+let t0 = clock_ns()
+if a[0] == "hmac" || a[0] == "hmacexport" {
+    let n = protocol_tls.hmac_net(k, m)
+    if a[0] == "hmacexport" {
+        protocol_tls.export(n, a[3])
+    } else {
+        for row in split(read_file(a[3]), "\n") {
+            if len(row) > 0 { print(hex(protocol_tls.run(n, unhex(row)))) }
+        }
+    }
+    print(format("hmac: {} wires, {} ms", len(n.s.c.kind), (clock_ns() - t0) / 1000000))
+} else {
+    let n = protocol_tls.hkdf_net(k, m, parse_int(a[3]), parse_int(a[4]))
+    for row in split(read_file(a[5]), "\n") {
+        if len(row) > 0 { print(hex(protocol_tls.run(n, unhex(row)))) }
+    }
+    print(format("hkdf: {} wires, {} ms", len(n.s.c.kind), (clock_ns() - t0) / 1000000))
+}
