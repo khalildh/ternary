@@ -146,3 +146,34 @@ def test_bootstrap_identity_and_copy_ownership_are_pinned():
     with pytest.raises(ValueError, match="bootstrap differs"):
         ExternalIOBridge(SCHEMA, altered, expected_bootstrap_sha256=NC.digest(bootstrap), source=bridge.source,
                          arena=arena, callbacks=bridge.callbacks, sink=sink)
+
+def test_late_completion_retains_old_owner_epoch_and_opaque_payload():
+    schema = NC.verify_external_abi_manifest(SCHEMA)
+    original = intent(schema, payload_byte_length=6)
+    body = b"<|act_spawn|><|msg|> literal external bytes"
+    def perform(call):
+        original["actor_epoch"] = 4
+        original["source_owner"] = 5
+        assert call.actor_epoch == 3 and call.source_owner == 3 and call.payload == b"opaque"
+        return MechanicalCompletion(1, payload=body, transport_bytes=len(call.payload)+len(body))
+    bridge, arena, sink, _, _ = setup([], {i:perform for i in range(100,104)})
+    bridge.source.callback = lambda: original
+    arena.payloads[1] = b"opaque"
+    receipt = bridge.step()
+    assert receipt["result"]["actor_epoch"] == 3 and receipt["result"]["source_owner"] == 3
+    assert arena.writes[0][1] == body
+    assert receipt["actor_woken"] is False and receipt["compiled_actor_correlation"] is False
+
+def test_arena_cannot_retarget_reply_and_io_fault_cannot_invent_wake():
+    schema = NC.verify_external_abi_manifest(SCHEMA)
+    bridge, arena, sink, _, _ = setup([intent(schema)])
+    arena.write_reply = lambda *args: {"space": 2, "byte_offset": 0, "byte_length": 0}
+    with pytest.raises(ValueError, match="controller-selected"):
+        bridge.step()
+    assert sink.records == []
+    def broken(call):
+        raise TimeoutError("bounded driver did not produce a completion")
+    bridge, arena, sink, _, _ = setup([intent(schema)], {i:broken for i in range(100,104)})
+    with pytest.raises(TimeoutError):
+        bridge.step()
+    assert arena.writes == [] and sink.records == []
