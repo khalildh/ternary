@@ -6,6 +6,21 @@ from actor_control import Config
 import actor_system as System
 import actor_common_admit as Admission
 type Graph = { c: W.Circuit,inputs: list[int],outputs: list[int] }
+# Captured SUBJECT9+action suffix10,raw model token -> mechanical ingress
+# descriptor quiet0/reset1/piece2/finish3,actor,epoch,rawtoken,framing_fields.
+# Last two inputs bind this private context's actor/epoch, not the current cursor.
+fn ingress(actors: int) -> Graph {
+    let c=W.w_new();let x=Admission.inputs(c,22)
+    let z=C.kon(c,0)
+    let bits=[C.eqk(c,x[11],1),C.eqk(c,x[12],1),C.eqk(c,x[13],1)]
+    let exact=C.band(c,W.w_eq(c,x[0],x[9]),C.band(c,C.eqk(c,x[1],1),
+        C.band(c,W.w_ge(c,x[0],z),C.band(c,W.w_lt(c,x[0],C.kon(c,actors)),
+        C.band(c,C.eqk(c,x[4],1),C.eqk(c,x[8],1))))))
+    exact=C.band(c,exact,C.band(c,W.w_eq(c,x[0],x[20]),W.w_eq(c,x[1],x[21])))
+    let one=C.eqk(c,W.w_sum(c,bits),1)
+    let kind=W.w_lin(c,[(bits[0],1),(bits[1],2),(bits[2],3)],0)
+    return Graph { c:c,inputs:x,outputs:[C.choose(c,C.band(c,exact,one),kind,z),x[0],x[1],x[19],x[18]] }
+}
 # Metadata56: valid,cap,registered_op,parser_error,argc,typed_args48,actor,epoch,
 # framing_fields. The new profile supports one full JSON object, not NAME/ARGS.
 fn preview() -> Graph {
@@ -50,6 +65,24 @@ fn adapter() -> Graph {
     for i in 0..48 { push(out,x[5+i]) }
     push(out,x[68])
     return Graph { c:c,inputs:x,outputs:out }
+}
+# Scope5,admission_permission6,Ticket9 -> opening permission6. A rejected
+# BEGIN cannot mutate an adapter/collector before the first microstep.
+fn accepted() -> Graph {
+    let c=W.w_new();let x=Admission.inputs(c,20)
+    let exact=C.eqk(c,x[5],1)
+    for pair in [(6,4),(7,2),(8,3),(9,0),(10,1),(11,4),(14,0),(15,1)] {
+        exact=C.band(c,exact,W.w_eq(c,x[pair.0],x[pair.1]))
+    }
+    exact=C.band(c,exact,C.band(c,C.eqk(c,x[12],0),C.band(c,C.eqk(c,x[13],1),C.eqk(c,x[16],0))))
+    return Graph { c:c,inputs:x,outputs:[exact,x[4],x[2],x[3],x[0],x[1]] }
+}
+fn result_open() -> Graph {
+    let c=W.w_new();let x=Admission.inputs(c,11)
+    let z=C.kon(c,0)
+    let exact=C.eqk(c,x[5],1)
+    for pair in [(6,4),(7,2),(8,3),(9,0),(10,1)] { exact=C.band(c,exact,W.w_eq(c,x[pair.0],x[pair.1])) }
+    return Graph { c:c,inputs:x,outputs:[z,C.kon(c,5),x[0],x[1],x[4],z,C.kon(c,-1),z,z,exact,x[3],z,x[2]] }
 }
 # Scope5,dispatch12,live_permission6,latched_terminal13,current_event12,ctrl2.
 # Output adapter_event/status2,protected_collector_command13.
