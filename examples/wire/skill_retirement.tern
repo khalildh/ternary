@@ -11,7 +11,7 @@ fn retired(c: W.Circuit,bits: list[int],owner: int) -> int {
 # Input old_caps[N],requested_caps[N],owner-state5,control2,event12,
 # source_routes[C],front_active[N],old_opener_denials[K].
 # Output new_caps[N],state5,control2,event12,routes[C],front_active[N],
-# opener_denials[K],valid. All other sampler entries and histories are untouched.
+# opener_denials[K],safe_retired[N],valid. All other sampler entries and histories are untouched.
 fn build(caps: int,component_caps: list[int],starts: list[(int,int)]) -> Reset {
     assert(caps > 0 & len(component_caps) > 0,"retirement catalogue")
     let components = len(component_caps)
@@ -56,6 +56,10 @@ fn build(caps: int,component_caps: list[int],starts: list[(int,int)]) -> Reset {
     for i in 0..len(starts) {
         assert(starts[i].0 >= 0 & starts[i].0 < caps & starts[i].1 >= 0,"retirement opener map")
         push(output,C.bor(c,x[denies+i],bits[starts[i].0]))
+    }
+    for cap in 0..caps {
+        push(output,C.band(c,valid,C.band(c,bits[cap],C.band(c,C.inv(c,C.eqk(c,output[caps],cap)),
+            C.inv(c,C.eqk(c,output[caps+3],cap))))))
     }
     push(output,valid)
     return Reset { c: c,inputs: x,outputs: output }

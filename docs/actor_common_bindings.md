@@ -188,6 +188,29 @@ Four CPU checks cover matching/unrelated ownership, zero-change identity,
 monotonicity and invalid requests. This is still a control-graph proof, not
 evidence that a retired Q filesystem stays frozen across subsequent native steps.
 
+An explicit runtime attachment is now implemented: `Q.with_retirement` returns
+a new Session record with augmented routing/composition engines and private
+retirement tensors; ordinary `Q.load` retains the previous profile. Attachment
+requires a fresh context. `Q.new_context` shares immutable extension weights but
+starts with independent zero retirement flags. `Calls.with_retirement` similarly
+returns the checked binder/ledger profile after initialization and before calls.
+The caller must retain both returned records; attachment does not mutate record
+fields or revise any sealed asset.
+
+`Q.queue_retire` runs between completed TOKEN/SPAN transactions. A serialized
+reset graph computes changes, and the mechanical apply kernel checks its valid
+witness before copying flags, matching owner/force/events, per-source routes,
+frontend enables and native opener denials. The same kernel writes a per-cap
+safe-retirement witness. The ticket lifecycle can clear its retirement-pending
+state only after that actual device witness is supplied; this does not make the
+capability available again. A small CPU runtime fixture compares every packed
+reset input/output and applied tensor against independent graph evaluation,
+including unaffected sampler entries and fresh private-child flags. Together
+with reset/ticket cases,21 checks pass. The existing default Session2 CPU
+assembly also passes unchanged. No native profile was compiled or GPU run for
+this attachment yet; persistent FS/codec/history freeze and real-vocabulary
+zero-retirement equivalence remain required before binding CALL publicly.
+
 Remaining work includes shared-Session2 common ingress/ledger wiring, protected
 result bank publication, TOOLWAIT wake on the original actor, advertisement
 and sampling-profile pins, combined adverse execution cases and actual full-model

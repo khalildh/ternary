@@ -4,6 +4,7 @@
 import skill_runtime as S
 import skill_fs_frontend as F
 import skill_fs_bytes as B
+import skill_retirement_runtime as Ret
 
 type Session = { engines: list[S.Engine], fronts: list[F.Frontend], fs: B.Session,
     common_fs: B.Session, router: S.Engine, commit: S.Engine, composition: S.Engine,
@@ -14,7 +15,7 @@ type Session = { engines: list[S.Engine], fronts: list[F.Frontend], fs: B.Sessio
     widths: list[int], copies: list[int], cap_ids: list[int], controller_components: list[int],
     flags: list[tensor[int64, 1]], aborts: list[tensor[int64, 1]],
     inputs: list[tensor[int64, 1]], results: list[tensor[int64, 1]],
-    vocabulary: int, caps: int, components: int, fs_index: int }
+    vocabulary: int, caps: int, components: int, fs_index: int, retirement: Option[Ret.Context] }
 
 fn integers(path: str) -> list[int] {
     let a = load_tensor(path, "int64", 1)
@@ -82,7 +83,45 @@ fn load(dir: str) -> Session {
         current_actor_enable: tensor([1], "int64"), resolved_operation: tensor([-1], "int64"),
         component_caps: cap_ids, widths: widths, copies: copies, cap_ids: integers(dir + "/component_caps.npy"), controller_components: controller_components,
         flags: flags, aborts: aborts, inputs: inputs, results: results,
-        vocabulary: V, caps: caps, components: components, fs_index: fs_index }
+        vocabulary: V, caps: caps, components: components, fs_index: fs_index,retirement: None }
+}
+
+# Explicit opt-in profile attachment. Legacy load/entry behavior keeps None.
+# Immutable component/codec tensors are retained; only fresh control engines/
+# private extension tensors are installed. Actor wrappers must also attach the
+# matching checked global call binder before admitting model tokens.
+fn with_retirement(s: Session,extension: str) -> Session {
+    assert(match s.retirement { None => true,Some(r) => false },"retirement profile already attached")
+    assert(s.route_input[0] == -1 & s.route_input[1] == 0,"retirement attachment needs a fresh session")
+    for engine in s.engines { assert(engine.clock[0] == 0,"cannot change a live skill profile") }
+    let r = Ret.load(extension,s.caps,s.components,s.vocabulary,len(s.route_input),len(s.fields))
+    let router = S.load(extension+"/route.npy")
+    let composition = S.load(extension+"/composition.npy")
+    assert(r.config[5] == len(s.router.output) & r.config[7] == len(s.composition.output),"retirement output source map")
+    assert(router.inputs == len(s.route_input)+s.caps & len(router.output) == len(s.router.output)+5+s.caps,
+        "retirement router extension shape")
+    assert(composition.inputs == len(s.fields)+s.caps & len(composition.output) == len(s.composition.output),
+        "retirement composition extension shape")
+    let route_input = zeros("int64",[router.inputs])
+    let fields = zeros("int64",[composition.inputs])
+    gpu_batch_begin()
+    launch(Ret.copy_to,(len(s.route_input)+32)/64,s.route_input,route_input,len(s.route_input),0)
+    launch(Ret.copy_to,(len(s.fields)+32)/64,s.fields,fields,len(s.fields),0)
+    gpu_batch_end()
+    return Session { router: router,composition: composition,route_input: route_input,fields: fields,
+        retirement: Some(r),..s }
+}
+fn load_retired(dir: str,extension: str) -> Session { return with_retirement(load(dir),extension) }
+
+# Caller-owned batch, between completed token/span transactions. Requests and
+# safe-retirement witnesses are device tensors; this never clocks a tool/LM.
+fn queue_retire(s: Session,requested: tensor[int64,1]) {
+    let r = match s.retirement { Some(r) => r,None => panic("retirement requires an explicit profile") }
+    for cap in 0..s.caps { launch(Ret.capture_front,1,s.fronts[cap].active,r.front_active,cap) }
+    Ret.queue(r,requested,s.route_input,s.control,s.event,s.source_routes)
+    for cap in 0..s.caps { launch(Ret.apply_front,1,r.front_active,s.fronts[cap].active,cap) }
+    Ret.queue_router(r,s.route_input)
+    Ret.queue_composition(r,s.fields)
 }
 
 # All immutable circuit/codec tensors are shared. Mutable histories, per-tool
@@ -114,6 +153,7 @@ fn new_context(parent: Session) -> Session {
     ri[2] = -1
     ri[3] = -1
     ri[4] = -1
+    let retirement = match parent.retirement { Some(r) => Some(Ret.new_context(r)),None => None }
     return Session { engines: engines, fronts: fronts, fs: fs,
         common_fs: B.common_view(fs, S.new_context(parent.common_fs.span)),
         router: S.new_context(parent.router), commit: S.new_context(parent.commit), composition: S.new_context(parent.composition),
@@ -123,7 +163,7 @@ fn new_context(parent: Session) -> Session {
         current_actor_enable: tensor([1], "int64"), resolved_operation: tensor([-1], "int64"),
         component_caps: parent.component_caps, widths: parent.widths, copies: parent.copies, cap_ids: parent.cap_ids,
         controller_components: parent.controller_components, flags: flags, aborts: aborts, inputs: inputs, results: results,
-        vocabulary: parent.vocabulary, caps: parent.caps, components: parent.components, fs_index: parent.fs_index }
+        vocabulary: parent.vocabulary, caps: parent.caps, components: parent.components, fs_index: parent.fs_index,retirement: retirement }
 }
 
 gpu kernel route_begin(input: buf[int64], token: buf[int64], role: buf[int64], outer: buf[int64],
@@ -153,6 +193,7 @@ gpu kernel expose_current(route: buf[int64], owner: buf[int64], actor: buf[int64
 fn queue_preview(s: Session, token: tensor[int64, 1], role: tensor[int64, 1], outer: tensor[int64, 1]) -> tensor[int64, 1] {
     assert(len(token) == 1 & len(role) == 1 & len(outer) == 1, "Session2 token/source/outer shape")
     launch(route_begin, 1, s.route_input, token, role, outer, s.source_routes, s.caps, s.components)
+    match s.retirement { Some(r) => Ret.queue_router(r,s.route_input),None => () }
     for i in 0..s.components {
         launch(history_left, 1, s.route_input, s.engines[i].clock, s.component_caps, i, s.engines[i].capacity, s.caps)
     }
@@ -191,6 +232,7 @@ gpu kernel component_descriptor(route: buf[int64], raw: buf[int64], front: buf[i
 fn queue_prepare(s: Session, grant: tensor[int64, 1], tickets: tensor[int64, 1]) {
     assert(len(grant) == s.caps & len(tickets) == s.caps, "Session2 grant/ticket shape")
     launch(route_grant, 1, s.route_input, grant, tickets, s.caps)
+    match s.retirement { Some(r) => Ret.queue_router(r,s.route_input),None => () }
     B.queue_graph(s.router, s.route_input)
     launch(expose_current, 1, s.router.output, s.current_owner, s.current_actor_enable, s.caps)
     for cap in 0..s.caps {
@@ -285,7 +327,9 @@ fn finish_outputs(s: Session) -> tensor[int64, 1] {
             offset, s.widths[i], s.caps, s.components, i, fsflag)
         offset = offset + s.widths[i]
     }
-    assert(offset == len(s.fields), "Session2 composition core map")
+    let core_width = match s.retirement { Some(r) => r.composition_inputs,None => len(s.fields) }
+    assert(offset == core_width,"Session2 composition core map")
+    match s.retirement { Some(r) => Ret.queue_composition(r,s.fields),None => () }
     B.queue_graph(s.composition, s.fields)
     for cap in 0..s.caps {
         if cap != s.fs.front.cap {
@@ -323,6 +367,7 @@ fn queue_common_span(s: Session, byte_values: tensor[int64, 1], ir: tensor[int64
     let role = tensor([5], "int64")
     queue_preview(s, dummy, role, outer)
     launch(route_grant, 1, s.route_input, grant, tickets, s.caps)
+    match s.retirement { Some(r) => Ret.queue_router(r,s.route_input),None => () }
     B.queue_graph(s.router, s.route_input)
     launch(expose_current, 1, s.router.output, s.current_owner, s.current_actor_enable, s.caps)
     for cap in 0..s.caps {

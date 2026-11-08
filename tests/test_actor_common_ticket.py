@@ -38,10 +38,10 @@ class Ticket:
         self.graph,self.calls=graphs['ticket'],calls
         self.state=np.zeros(9,np.int64)
         self.scope=np.array([3,2,1,0,1] if scope is None else scope,np.int64)
-    def step(self,mode,error=0,ready=0,length=0,witness=None):
+    def step(self,mode,error=0,ready=0,length=0,witness=None,applied=0):
         actor,epoch,cap,op,ticket=self.scope
         witness=[actor,epoch,ticket,cap,op] if witness is None else witness
-        out=self.graph.step(np.r_[self.state,self.calls.state,self.scope,mode,error,ready,length,witness])
+        out=self.graph.step(np.r_[self.state,self.calls.state,self.scope,mode,error,ready,length,witness,applied])
         self.state=out[:9];self.flags=self.calls.apply(out[9:19])
         return out
 
@@ -115,3 +115,6 @@ def test_history_exhaustion_reports_error_then_retires_context(graphs):
     calls=Calls(graphs['calls']);calls.attempt(cap=0);ticket=Ticket(graphs,calls,[3,2,0,0,1]);ticket.step(0)
     out=ticket.step(2,error=130,ready=1,length=19)
     assert out[25]==1 and out[30]==130 and out[32]==1 and calls.state[8]==3
+    assert ticket.step(5,applied=0)[32]==1
+    assert ticket.step(5,applied=1)[32]==0
+    assert ticket.state[1]==1 and ticket.state[2]==0

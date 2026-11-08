@@ -26,7 +26,7 @@ def test_matching_owner_force_event_and_frontend_are_cleared_without_resetting_o
     assert out[:10].tolist()==[1,0,0,-1,0,-1,-1,-1,0,0]
     assert out[10:22].tolist()==[-1,-1,-1,-1,0,0,-1,0,-1,-1,-1,1]
     assert out[22:25].tolist()==[0,1,1] and out[25:28].tolist()==[0,0,1]
-    assert out[28:].tolist()==[1,1,0,1]
+    assert out[28:].tolist()==[1,1,0,1,0,0,1]
 
 def test_unrelated_current_owner_force_and_event_are_bit_exact(graph):
     x=row(owner=1);out=graph.step(x)

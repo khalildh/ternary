@@ -6,8 +6,8 @@ import actor_control as C
 type Ticket = { c: W.Circuit,inputs: list[int],outputs: list[int],size: int }
 # State last_ticket,published,active,actor,epoch,retired,steps,born_error,admission_error.
 # Inputs state9,global-ledger(3+6*max_calls),scope5(actor,epoch,cap,op,ticket),
-# mode/error/producer_ready/producer_length,producer_witness5(actor,epoch,ticket,cap,op).
-# Modes begin0/bind1/result2/cancel3/error4. Outputs state,ledger-tail10,
+# mode/error/producer_ready/producer_length,producer_witness5(actor,epoch,ticket,cap,op),retirement_applied.
+# Modes begin0/bind1/result2/cancel3/error4/retirement_ack5. Outputs state,ledger-tail10,
 # replay-permission6,publish,actor-result-command5,application-error,retired.
 fn build(actors: int,caps: int,max_calls: int,microsteps: int,context: int,result_capacity: int) -> Ticket {
     assert(actors > 0 & caps > 1 & max_calls > 0 & microsteps > 0 & context > 0 & result_capacity >= 32,"common lifecycle bounds")
@@ -17,7 +17,7 @@ fn build(actors: int,caps: int,max_calls: int,microsteps: int,context: int,resul
     let p = n+ledger
     let q = p+5
     let x: list[int] = []
-    for i in 0..q+9 { push(x,W.w_input(c)) }
+    for i in 0..q+10 { push(x,W.w_input(c)) }
     let out: list[int] = []
     for i in 0..n { push(out,x[i]) }
     let zero = C.kon(c,0)
@@ -73,6 +73,12 @@ fn build(actors: int,caps: int,max_calls: int,microsteps: int,context: int,resul
     C.set_if(c,out,1,C.bor(c,publish,retire),one)
     C.set_if(c,out,2,C.bor(c,publish,retire),zero)
     C.set_if(c,out,5,retire,one)
+    # Only the actual Q reset's safe-retired device witness releases the
+    # transaction context. The retired capability itself remains unavailable.
+    let acknowledged = C.band(c,C.eqk(c,x[q],5),C.band(c,C.eqk(c,x[2],0),
+        C.band(c,C.eqk(c,x[1],1),C.band(c,C.eqk(c,x[5],1),C.band(c,bounded,
+        C.band(c,same_owner,C.band(c,W.w_eq(c,x[p+4],x[0]),C.eqk(c,x[q+9],1))))))))
+    C.set_if(c,out,5,acknowledged,zero)
     let command = C.choose(c,work,C.kon(c,5),C.kon(c,7))
     command = C.choose(c,C.band(c,publish,live),C.kon(c,3),command)
     command = C.choose(c,C.band(c,C.bor(c,cancel,forged),live),C.kon(c,4),command)
