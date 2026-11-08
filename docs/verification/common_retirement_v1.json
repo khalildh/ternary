@@ -1,0 +1,140 @@
+{
+  "version": 1,
+  "status": "passed",
+  "scope": "supplied native component retirement; no LM, training, learned actor decisions or CALL promotion",
+  "git_head": "c5bd398",
+  "artifacts": {
+    "directory": "build/stage1/common_retirement_v1",
+    "staging_sha256": "017bd1ac4b058c8bf9fd67bfc140405802f2742dec8c769b09d187313f735187",
+    "binary_sha256": "a7ca05f4d45cba77181b4cfe2d5877db7a82e76852ff97ef0b9b2f05464ef957",
+    "extension_sha256": "69a17dbfe55a089e61d6ede991d2019dc7dc2f530ee5f6f9923775632a1ee2e3",
+    "source_receipt_sha256": "e33da192da0b9e43c9f9efab19eedd8fba84d85c6aab78db2324c49b6c1618f2",
+    "verified_sha256": "90b918f7e1179a25ba9be2f7eb3959ea6dd1ad44f32cece68032bacf64dd968d"
+  },
+  "staging": {
+    "status": "staged",
+    "command": [
+      "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-common-bindings/.venv/bin/python3",
+      "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-common-bindings/scripts/research_actors/stage_common_retirement.py",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/common_retirement_v1"
+    ],
+    "returncode": 0,
+    "stop_reason": null,
+    "seconds": 14.518387250020169,
+    "min_free_percent": 62,
+    "peak_group_rss_bytes": 182026240,
+    "leftovers_before_cleanup": [],
+    "leftovers_after_cleanup": [],
+    "source_sha256": "93c77d7dd79146f1942983c4dd73379509c2708d926fee9faca5dc43c633ed68",
+    "probe_source_sha256": "093c859622a04667640b07c1d8ee118749d0c4c38585720a8a3423defb487808",
+    "staging_sha256": "017bd1ac4b058c8bf9fd67bfc140405802f2742dec8c769b09d187313f735187"
+  },
+  "runtime": {
+    "status": "runtime-passed-awaiting-independent-certification",
+    "seconds": 24.647161250002682,
+    "min_free_percent": 42,
+    "peak_group_rss_bytes": 1985019904,
+    "staging_sha256": "017bd1ac4b058c8bf9fd67bfc140405802f2742dec8c769b09d187313f735187",
+    "runs": [
+      {
+        "mode": 0,
+        "command": [
+          "/Volumes/PRO-G40/Code/ternary/build/stage1/common_retirement_v1/skill_retirement_probe",
+          "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_v3_runtime",
+          "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_prepared_v2/step_00224/native_calls",
+          "/Volumes/PRO-G40/Code/ternary/build/stage1/common_retirement_v1/extension",
+          "0",
+          "/Volumes/PRO-G40/Code/ternary/build/stage1/common_retirement_v1/baseline-tape.npy",
+          "/Volumes/PRO-G40/Code/ternary/build/stage1/common_retirement_v1/adverse-continuation.npy",
+          "/Volumes/PRO-G40/Code/ternary/build/stage1/common_retirement_v1/baseline"
+        ],
+        "returncode": 0,
+        "stop_reason": null,
+        "seconds": 19.276095499983057
+      },
+      {
+        "mode": 1,
+        "command": [
+          "/Volumes/PRO-G40/Code/ternary/build/stage1/common_retirement_v1/skill_retirement_probe",
+          "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_v3_runtime",
+          "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_prepared_v2/step_00224/native_calls",
+          "/Volumes/PRO-G40/Code/ternary/build/stage1/common_retirement_v1/extension",
+          "1",
+          "/Volumes/PRO-G40/Code/ternary/build/stage1/common_retirement_v1/adverse-prefix.npy",
+          "/Volumes/PRO-G40/Code/ternary/build/stage1/common_retirement_v1/adverse-continuation.npy",
+          "/Volumes/PRO-G40/Code/ternary/build/stage1/common_retirement_v1/adverse"
+        ],
+        "returncode": 0,
+        "stop_reason": null,
+        "seconds": 4.267059292003978
+      }
+    ]
+  },
+  "checks": {
+    "exact_saved_control_transitions": 1874,
+    "exact_saved_control_output_cells": 114000,
+    "baseline_expected_cells": 2655,
+    "private_comparisons": "native GPU equality assertions: zero-retire tool/frontend/codec/private buffers and control prefixes; retired FS persistent history; complete OTHER Q buffers",
+    "positive_skills": [
+      "calc",
+      "FS64"
+    ],
+    "components_loaded": 23,
+    "unsupported": "no common JSON executor binding, latent/model actions, external providers, learned choice or performance-benefit claim"
+  },
+  "zero_retirement": {
+    "rows": 93,
+    "buffers_per_row": 417,
+    "cells_per_row": 37661381
+  },
+  "adverse": {
+    "fs_clock_frozen": 18,
+    "committed_file": {
+      "path": "seed",
+      "body": "persist"
+    },
+    "partial_utf8": "c3",
+    "calc": "12+34 -> 4,6,DONE",
+    "final_ledger_records": [
+      [
+        1,
+        0,
+        1,
+        0,
+        0,
+        2
+      ],
+      [
+        2,
+        0,
+        1,
+        0,
+        0,
+        4
+      ],
+      [
+        3,
+        0,
+        1,
+        1,
+        0,
+        2
+      ],
+      [
+        4,
+        0,
+        1,
+        0,
+        0,
+        3
+      ]
+    ],
+    "markers": "retired FS openers denied; calc opener allowed; frozen Find/providers/actor/common masks remain denied",
+    "invariants": "compiled cancellation before owner reset; FS persistent state and complete OTHER Q state unchanged; stale common span silent"
+  },
+  "limitations": [
+    "No LM or training in this component proof",
+    "Native timeout/106 source-to-retirement and common JSON/TOOLWAIT publication binding remain unfinished",
+    "No learned invocation, full PR285 parity or performance benefit claim"
+  ]
+}

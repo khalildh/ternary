@@ -7,7 +7,7 @@ type Adapter = { c: W.Circuit, inputs: list[int], outputs: list[int], size: int 
 # State active,phase,cursor,op,ticket,actor,epoch,startA,startB,A_digits8,B_digits8.
 # Input tail event,parser_valid,cap,op,actor,epoch,grant,ticket,argc,
 # max_args*6 typed records[key,type,int,offset,len,symbol],terminal_status.
-# Events start0/ack1/native_result2/cancel3/preview4. PREVIEW resolves op BEFORE
+# Events start0/ack1/native_result2/cancel3/preview4/poll5. PREVIEW resolves op BEFORE
 # actor_calls RESOLVE_OP and BIND; preview never grants/charges/executes a tool.
 # Plan matches actor_fs_adapter: kind,token,space,offset,len,cap,op,ticket,actor,
 # epoch,error,terminal_status. Error1bad_args/2operand_range/3binding/4lifecycle.
@@ -103,7 +103,8 @@ fn build(max_args: int, keys: list[int], op_symbols: list[int], lo: int) -> Adap
     error = C.choose(c, C.band(c, C.bor(c, invalid_start, preview), C.inv(c, schema)), one, error)
     error = C.choose(c, C.band(c, C.bor(c, invalid_start, preview), C.band(c, schema, C.inv(c, ranges))), C.kon(c, 2), error)
     error = C.choose(c, C.band(c, invalid_start, C.band(c, schema, C.band(c, ranges, C.inv(c, scope)))), C.kon(c, 3), error)
-    let accepted = C.bor(c, ack, C.bor(c, result, cancel))
+    let poll = C.band(c, active, C.band(c, exact, C.eqk(c, ev, 5)))
+    let accepted = C.bor(c, poll, C.bor(c, ack, C.bor(c, result, cancel)))
     error = C.choose(c, C.band(c, active, C.band(c, C.inv(c, preview), C.inv(c, accepted))), C.kon(c, 4), error)
     let running = C.eqk(c, out[0], 1)
     let kind = C.choose(c, running, C.kon(c, 1), zero)

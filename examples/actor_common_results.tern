@@ -1,0 +1,39 @@
+# Generic protected-bank copies for the compiled common result graph.
+# Publication command and its original subject/ticket remain device tensors.
+import skill_runtime as S
+
+type Results = { graph: S.Engine,input: tensor[int64,1],state: tensor[int64,1],size: int }
+fn load(path: str) -> Results {
+    let e = S.load(path)
+    assert(e.inputs == 33 & len(e.output) == 70,"common result graph ABI")
+    return Results { graph: e,input: zeros("int64",[33]),state: zeros("int64",[20]),size: 20 }
+}
+fn new_context(parent: Results) -> Results {
+    return Results { graph: S.new_context(parent.graph),input: zeros("int64",[33]),state: zeros("int64",[20]),size: 20 }
+}
+gpu kernel input(state: buf[int64],command: buf[int64],input: buf[int64],n: int64) group 64 {
+    let i = int64(global_id())
+    if i < n { input[i] = state[i] }
+    if i < 13 { input[n+i] = command[i] }
+}
+gpu kernel feedback(output: buf[int64],state: buf[int64],n: int64) group 64 {
+    let i = int64(global_id())
+    if i < n { state[i] = output[i] }
+}
+gpu kernel write(output: buf[int64],bank: buf[int64],n: int64,length: int64) group 32 {
+    let i = int64(global_id())
+    let count = output[n]
+    let offset = output[n+1]
+    if count < 0 | count > 32 | offset < 0 | offset > length-count { gpu_fail(73);return }
+    if i < count { bank[offset+i] = output[n+2+i] }
+}
+fn queue(r: Results,command: tensor[int64,1],bank: tensor[int64,1]) {
+    assert(len(command) == 13,"common protected result command")
+    launch(input,1,r.state,command,r.input,r.size)
+    launch(S.begin_position,1,r.graph.clock,0)
+    S.execute(r.graph,0,r.input)
+    launch(feedback,1,r.graph.output,r.state,r.size)
+    launch(write,1,r.graph.output,bank,r.size,len(bank))
+}
+fn publication(r: Results) -> tensor[int64,1] { return contiguous(r.graph.output[60..65]) }
+fn witness(r: Results) -> tensor[int64,1] { return contiguous(r.graph.output[65..70]) }

@@ -1,0 +1,64 @@
+# Typed common IR -> one native plan. Capability and decimal/string dispatch
+# are compiled; the runtime sees only bounded TOKEN/SPAN/WAIT descriptors.
+import wire as W
+import actor_control as C
+import actor_system as A
+import actor_fs_adapter as F
+import actor_calc_adapter as K
+
+type Adapter = { c: W.Circuit,inputs: list[int],outputs: list[int],size: int }
+# State FS10+calc25, then the common58 tail from actor_fs/calc_adapter (8args).
+# PREVIEW4 validates bounds/op before logical admission, without tool execution.
+fn build(keys: list[int],ops: list[int],fs_lo: int,calc_lo: int,arena: int,payload: int) -> Adapter {
+    assert(len(keys) == 5 & len(ops) == 4,"common adapter schema")
+    let fs = F.build_common(8,keys[0],keys[1],fs_lo,arena,payload)
+    let calc = K.build(8,[keys[2],keys[3],keys[4]],ops,calc_lo)
+    let c = W.w_new()
+    let n = fs.size+calc.size
+    let x: list[int] = []
+    for i in 0..n+58 { push(x,W.w_input(c)) }
+    let zero = C.kon(c,0)
+    let cap = x[n+2]
+    let f = C.eqk(c,cap,0)
+    let k = C.eqk(c,cap,1)
+    let opening = C.eqk(c,x[n],0)
+    let preview = C.eqk(c,x[n],4)
+    let idle = C.band(c,C.eqk(c,x[0],0),C.eqk(c,x[fs.size],0))
+    let fi: list[int] = []
+    let ki: list[int] = []
+    for i in 0..fs.size { push(fi,x[i]) }
+    for i in 0..calc.size { push(ki,x[fs.size+i]) }
+    for i in 0..58 { push(fi,x[n+i]);push(ki,x[n+i]) }
+    let grant = C.band(c,C.eqk(c,x[n+6],1),C.bor(c,C.inv(c,opening),idle))
+    fi[fs.size+6] = C.band(c,grant,f)
+    ki[calc.size+6] = C.band(c,grant,k)
+    let fo = A.mapped(A.inline_graph(c,fs.c,fi),fs.outputs)
+    let ko = A.mapped(A.inline_graph(c,calc.c,ki),calc.outputs)
+    let out: list[int] = []
+    for i in 0..fs.size { push(out,fo[i]) }
+    for i in 0..calc.size { push(out,ko[i]) }
+    let plan: list[int] = []
+    for i in 0..12 { push(plan,C.choose(c,f,fo[fs.size+i],C.choose(c,k,ko[calc.size+i],zero))) }
+    let known = C.bor(c,f,k)
+    plan[0] = C.choose(c,known,plan[0],C.kon(c,5))
+    plan[5] = cap
+    let raw_error = plan[10]
+    let error = C.choose(c,C.eqk(c,raw_error,0),zero,C.kon(c,125))
+    error = C.choose(c,C.eqk(c,raw_error,1),C.kon(c,121),error)
+    error = C.choose(c,C.band(c,k,C.eqk(c,raw_error,2)),C.kon(c,124),error)
+    error = C.choose(c,C.bor(c,C.band(c,f,C.eqk(c,raw_error,2)),C.band(c,k,C.eqk(c,raw_error,3))),C.kon(c,129),error)
+    plan[10] = C.choose(c,known,error,C.kon(c,120))
+    let other_owner = C.bor(c,C.band(c,C.eqk(c,x[0],1),C.inv(c,f)),
+        C.band(c,C.eqk(c,x[fs.size],1),C.inv(c,k)))
+    plan[0] = C.choose(c,other_owner,C.kon(c,5),plan[0])
+    plan[10] = C.choose(c,other_owner,C.kon(c,129),plan[10])
+    let reopening = C.band(c,C.bor(c,opening,preview),C.inv(c,idle))
+    plan[0] = C.choose(c,reopening,C.kon(c,5),plan[0])
+    plan[10] = C.choose(c,reopening,C.kon(c,125),plan[10])
+    # Preview scope is the requested immutable call identity; inactive adapter
+    # state must not replace the original subject with zero-filled defaults.
+    for pair in [(7,7),(8,4),(9,5)] { plan[pair.0] = C.choose(c,preview,x[n+pair.1],plan[pair.0]) }
+    for value in plan { push(out,value) }
+    return Adapter { c: c,inputs: x,outputs: out,size: n }
+}
+fn export(net: Adapter,directory: str) { C.export_graph(net.c,net.inputs,net.outputs,[net.size],directory) }
