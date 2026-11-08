@@ -286,3 +286,21 @@ The canonical runtime has typechecked but its native GPU execution, unified
 Session integration, real-model token advancement and live provider interactions
 remain pending. These distinctions are part of the profile manifest, not inferred
 from having source files or serialized weights.
+
+The initial strict web provider target is separately versioned as
+`strict-http-example-v1`: origin `http://example.com`, start URL with trailing `/`,
+compiled DNS numeric-address/public-guard handoff, raw UDP/TCP services, compiled
+HTTP request bytes and response/body parsing. `tfs/skill_provider_profile.py`
+produces a reviewable metadata/configuration proposal bound to the current source
+hash and preserving every vocabulary/token ID. It requires explicit re-exports of
+fetch/fetch2/fetch3/fetch3_mask/dns and composition; it does not edit a checkpoint,
+bind a provider or enable a capability. Provider intent projection, raw-byte
+source routing, live success/failures and model policy remain pending proofs.
+
+Strict HTTPS is unavailable: existing cryptographic/record primitives do not
+constitute a compiled TLS handshake/session/certificate validator. Host-TLS HTTPS
+compatibility would need a separate named profile and cannot count as strict
+all-protocol-logic-in-weights coverage. Redirects (including HTTPS upgrades) are
+also an explicit unsupported/failure stratum until a compiled rejection gate and
+its dispatch proof are present. Empty network allowlists in the intermediate
+all23 preparation remain unchanged by this proposal.

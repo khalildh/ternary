@@ -1,0 +1,54 @@
+# Scripted conformance tape for isolated canonical FS execution, not a policy
+# success benchmark. Native model caller integration uses the same Session API.
+import skill_fs_bytes as B
+let a = args()
+assert(len(a) == 3, "skill_fs_bytes_probe PROFILE TAPE.npy OUTPUT.npy")
+let s = B.load(a[0])
+let tape = load_tensor(a[1], "int64", 2)
+let token = zeros("int64", [1])
+let role = zeros("int64", [1])
+let grant = zeros("int64", [18])
+let tickets = zeros("int64", [18])
+let result = zeros("int64", [len(tape), 21])
+gpu kernel prepare(tape: buf[int64], token: buf[int64], role: buf[int64], grants: buf[int64], tickets: buf[int64],
+                   position: uint32, cap: uint32) group 1 {
+    let offset = 4 * position
+    token[0] = tape[offset]
+    role[0] = tape[offset + 1]
+    grants[cap] = tape[offset + 2]
+    tickets[cap] = tape[offset + 3]
+}
+gpu kernel capture_event(event: buf[int64], result: buf[int64], position: uint32) group 1 {
+    for i in uint32(0)..12 { result[21 * position + i] = event[i] }
+}
+gpu kernel capture(fs: buf[int64], front: buf[int64], clock: buf[int64], field: buf[int64], utf: buf[int64],
+                   result: buf[int64], position: uint32, nb: uint32) group 1 {
+    let offset = 21 * position
+    result[offset + 12] = fs[nb]
+    let token = int64(-1)
+    if fs[nb] != 0 {
+        token = 0
+        for b in uint32(0)..nb {
+            if fs[b] > 0 { token = token + bit_shl(int64(1), b) }
+        }
+    }
+    result[offset + 13] = token
+    result[offset + 14] = clock[0]
+    for j in uint32(0)..3 { result[offset + 15 + j] = front[j] }
+    result[offset + 18] = field[0]
+    result[offset + 19] = utf[0]
+    result[offset + 20] = utf[3]
+}
+for p in 0..len(tape) {
+    gpu_batch_begin()
+    launch(prepare, 1, tape, token, role, grant, tickets, p, s.front.cap)
+    B.queue_preview(s, token, role)
+    B.queue_prepare(s, grant, tickets)
+    gpu_batch_end()
+    let event = B.execute(s)
+    gpu_batch_begin()
+    launch(capture_event, 1, event, result, p)
+    launch(capture, 1, s.stable, s.front.input, s.fs.clock, s.field_bytes, s.utf_input, result, p, s.nb)
+    gpu_batch_end()
+}
+save_tensor(a[2], result)
