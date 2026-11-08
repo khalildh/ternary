@@ -1,0 +1,20 @@
+{
+  "command": [
+    "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-joint-native-binding-adapter/scripts/verify_native_training_archive.py",
+    "docs/verification/native_step32_qualification_request_20261108.json",
+    "3ae638d612f98588e29d409135da0130fbe5735c9c0c619343484e6ef640e9d3",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-joint-native-binding-adapter/build/native_training_archive/step32_qualification_v1/host-verified-inputs.json"
+  ],
+  "lease": "Root authorized sequential qualification: host45s512MiB, compile60s1GiB, GPU60s6GiB; conditional pass only, no retries",
+  "seconds": 45,
+  "group_rss_limit_kib": 524288,
+  "minimum_free_percent": 25,
+  "environment": {
+    "TERN_THREADS": "1",
+    "TERN_GC_MAX_MB": "256",
+    "TERN_GC_GROWTH": "2",
+    "TERN_NO_GPU": "1",
+    "TERN_DEVICE": "cpu"
+  }
+}

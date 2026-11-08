@@ -1,0 +1,54 @@
+{
+  "format": "tern-native-current-archive-stopped-at-resource-cap-v1",
+  "source_commit": "812e55f",
+  "phase": "materialize",
+  "ready_raw_sha256": "72e2e7df11e451f8624547b8f33dc89e333d1d5fdfc6a3b386bc9a0410f93b38",
+  "status": "stopped, final verification uncompleted; partial output is not a trusted current package",
+  "execution": {
+    "returncode": -15,
+    "seconds": 11.378092417027801,
+    "min_free_percent": 56,
+    "peak_group_rss_kib": 534896,
+    "stop_reason": "group_rss_cap",
+    "leftover_owned_pids": [],
+    "observed_processes": {
+      "44812": {
+        "rss_kib": 0,
+        "identity": "Sun Nov 8 10:00:01 2026"
+      }
+    },
+    "phase": "materialize"
+  },
+  "partial_output_preserved": true,
+  "partial_manifest_present": true,
+  "complete_current_verification": false,
+  "resource_lease_released": true,
+  "retried": false,
+  "GPU_executed": false,
+  "compiler_executed": false,
+  "quality_promotion": false,
+  "serving_advertised": false,
+  "next_change": "Replace full-file embedding memory map with bounded streaming value checks; preserve all validation rules, require fresh code pins and resource grant",
+  "evidence_files": {
+    "stderr.log": {
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout.log": {
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "command.json": {
+      "size": 631,
+      "sha256": "3d8ff8c4795ff90c74e4f6bdd777c714ac363e0ecbabbd5746f2eb68f7c18696"
+    },
+    "partial-training-package.json": {
+      "size": 165165,
+      "sha256": "7e78621c056989fcfc135fdde6fa1a144e5d3588a9caea93360343fb571007c8"
+    },
+    "execution.json": {
+      "size": 320,
+      "sha256": "61699d52b3220fa1285ef9b5c0c01da3be02976697731a61a4cbee8d0912db3b"
+    }
+  }
+}

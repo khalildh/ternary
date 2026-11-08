@@ -1,0 +1,15 @@
+{
+  "command": [
+    "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-joint-native-binding-adapter/scripts/local_native_archive.py",
+    "materialize",
+    "build/native_training_archive/step32_preflight_v1/ready.json",
+    "72e2e7df11e451f8624547b8f33dc89e333d1d5fdfc6a3b386bc9a0410f93b38",
+    "build/native_training_archive/step32_current_v1"
+  ],
+  "lease": "Main separately granted one materialization after preflight release; 90s/512MiB/free25, no compile or GPU",
+  "seconds": 90,
+  "group_rss_limit_kib": 524288,
+  "minimum_free_percent": 25,
+  "device": "cpu"
+}

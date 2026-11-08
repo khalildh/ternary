@@ -1,0 +1,44 @@
+{
+  "format": "tern-current-marker-native-compile-receipt-v1",
+  "source_commit": "51703311ed29423af00ad0041a4e30fb4184524f",
+  "source_pins": {
+    "examples/skill_session2_generate.tern": "a029e757f11c95021fa38033f06874603cf248a82ba0535c58939d48a892ecff",
+    "examples/native_training_marker.tern": "9df983f94d7c78c2a7b9299ce95b84060a53ebb2b38f6f028cc269ce975ff936"
+  },
+  "binary": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-joint-native-binding-adapter/build/native_training_archive/step32_qualification_v1/skill_session2_generate",
+  "binary_size": 2995232,
+  "binary_sha256": "8ca768358926935ea85d2bd019c0e8b90e0c8da7e0be50fb6fb160fc52d70163",
+  "compiler_source_sha256": "c3ea8f5fe849adbd3d9f777f91877102c7345c110cdd5c2664e0917097e7fd63",
+  "execution": {
+    "returncode": 0,
+    "seconds": 3.7549299580277875,
+    "min_free_percent": 65,
+    "peak_group_rss_kib": 547728,
+    "stop_reason": null,
+    "leftover_owned_pids": [],
+    "observed_processes": {
+      "62034": {
+        "rss_kib": 36704,
+        "identity": "Sun Nov 8 11:01:28 2026"
+      },
+      "62037": {
+        "rss_kib": 4672,
+        "identity": "Sun Nov 8 11:01:28 2026"
+      },
+      "62040": {
+        "rss_kib": 436848,
+        "identity": "Sun Nov 8 11:01:29 2026"
+      },
+      "62065": {
+        "rss_kib": 16304,
+        "identity": "Sun Nov 8 11:01:30 2026"
+      },
+      "62066": {
+        "rss_kib": 114016,
+        "identity": "Sun Nov 8 11:01:30 2026"
+      }
+    }
+  },
+  "model_executed": false,
+  "GPU_executed": false
+}
