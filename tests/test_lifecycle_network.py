@@ -11,6 +11,20 @@ from tfs import lifecycle_network as L
 from tfs import msg_rt as MR
 
 
+@pytest.fixture(scope="module", autouse=True)
+def cpu_only():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("TERN_NO_GPU", "1")
+        yield
+
+
+def test_fixture_refuses_unprotected_execution(monkeypatch, tmp_path):
+    monkeypatch.delenv("TERN_NO_GPU")
+    with pytest.raises(RuntimeError, match="require TERN_NO_GPU=1"):
+        L.FixtureNetwork(tmp_path / "forbidden")
+    assert not (tmp_path / "forbidden").exists()
+
+
 def test_frozen_experiment_and_missing_costs():
     plan = L.experiment_plan()
     trials = [{"plan_id": plan["plan_id"], "arm": arm,
@@ -208,6 +222,26 @@ def test_changed_signed_replay_cannot_consume_cached_success(network):
     network.failure_receipts.append({"case": "changed-signed-replay", "request": changed,
         "original_reply": original, "signed_refusal": refused,
         "scope": "HTTP may retain old same-ID reply; caller rejects mismatched signed request hash", "executions": 0})
+
+
+def test_physical_retry_cache_does_not_establish_logical_ticket_idempotency(network):
+    """A concrete negative gate for the pending compiled actor ticket ledger."""
+    before = len(network.peers[1].command("stats")["calls"])
+    ticket = [7, 11, 13, 17]  # fixture four-limb nonce; not a guessed Intent tensor layout
+    pairs = []
+    for _ in range(2):
+        network.peers[0].command("fault", drop_requests=1)
+        request = network.request(0, 1, "sort", [0, 6, 2], max_output=2)["request"]
+        request["ext"][L.SCHEMA] = {"logical_ticket": ticket, "origin": "fixture-script"}
+        request = network.peers[0].command("sign", envelope=request)["envelope"]
+        network.peers[0].command("resend", request=request)
+        reply = network.peers[0].command("wait", request=request)["reply"]
+        pairs.append((request, reply))
+    assert pairs[0][0]["id"] != pairs[1][0]["id"]
+    assert len(network.peers[1].command("stats")["calls"]) == before + 2
+    network.failure_receipts.append({"case": "logical-ticket-across-new-physical-ids", "pairs": pairs,
+        "logical_ticket": ticket, "executions": 2, "logical_idempotency_established": False,
+        "gap": "typed RPC deduplicates physical envelopes; compiled model-agent ticket ledger still required"})
 
 
 def test_remote_special_tokens_are_quoted_data(network):
