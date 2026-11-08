@@ -49,7 +49,8 @@ const requireGpuWork = argv.includes("--require-gpu-work") || protectedAgent && 
       const t = ((Date.now() - t0) / 1000).toFixed(0).padStart(5);
       if (m.type === "result") {
         results++;
-        if (m.reply.includes("verified") && m.job_sha256 && m.update_sha256 && gpuJobs.get(m.job_sha256) > 0)
+        const verifiedAcceptance = /^accepted \(verified(?:; (?:promoted|rolled back))?\)$/.test(m.reply.trim());
+        if (verifiedAcceptance && m.job_sha256 && m.update_sha256 && gpuJobs.get(m.job_sha256) > 0)
           verifiedGPUJobs.push({job_sha256:m.job_sha256,update_sha256:m.update_sha256,dispatches:gpuJobs.get(m.job_sha256)});
         else if (requireGpuWork) { end="error"; console.error("accepted job lacks observed training dispatches and native replay parity"); }
         console.log(`${t}s ${name}: job ${m.id} (round ${m.round}) ${(m.ms / 1000).toFixed(1)} s, ${m.tok_s} tok/s, ` +

@@ -108,7 +108,7 @@ $("start").onclick = () => {
     }
     if (m.type === "result") {
       jobs++;
-      if (m.reply.includes("verified")) verified++;
+      if (/^accepted \(verified(?:; (?:promoted|rolled back))?\)$/.test(m.reply.trim())) verified++;
       $("jobs").textContent = jobs;
       $("verified").textContent = verified;
       $("last").textContent = `${(m.ms / 1000).toFixed(0)} s`;
