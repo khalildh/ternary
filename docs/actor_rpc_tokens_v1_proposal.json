@@ -1,14 +1,16 @@
 {
   "version": 1,
-  "status": "unbound proposal; compiled body producer/parser and live proof required",
+  "proposal_revision": 2,
+  "status": "unbound proposal; compiled producer/parser/replay ledger and live proof required",
   "name": "actor-rpc-tokens-v1",
+  "scope": "remote inference task/result/cancel only; no mailbox get/list/put assignment",
   "wire_tuple": [
     7,
     1,
     2
   ],
-  "existing_protocols": "TTL0.1 JSON and NATIVE_TTL_NUMERIC1/v1 are unchanged; no mapping to this body",
-  "storage": "little-endian signed64 cells; each is uint32 except remaining_ticks=-1 when disabled",
+  "existing_protocols": "TTL0.1 JSON and NATIVE_TTL_NUMERIC1/v1 unchanged; old proposal5eacf7 is superseded, never live",
+  "storage": "little-endian signed64 cells; every cell uint32 except REQUEST remaining_ticks=-1 when disabled",
   "header": {
     "magic": 0,
     "version": 1,
@@ -30,14 +32,14 @@
     "run_nonce1": 17,
     "run_nonce2": 18,
     "run_nonce3": 19,
-    "agent_manifest_sha0": 20,
-    "agent_manifest_sha1": 21,
-    "agent_manifest_sha2": 22,
-    "agent_manifest_sha3": 23,
-    "agent_manifest_sha4": 24,
-    "agent_manifest_sha5": 25,
-    "agent_manifest_sha6": 26,
-    "agent_manifest_sha7": 27,
+    "callee_package_id0": 20,
+    "callee_package_id1": 21,
+    "callee_package_id2": 22,
+    "callee_package_id3": 23,
+    "callee_package_id4": 24,
+    "callee_package_id5": 25,
+    "callee_package_id6": 26,
+    "callee_package_id7": 27,
     "tokenizer_sha0": 28,
     "tokenizer_sha1": 29,
     "tokenizer_sha2": 30,
@@ -45,10 +47,14 @@
     "tokenizer_sha4": 32,
     "tokenizer_sha5": 33,
     "tokenizer_sha6": 34,
-    "tokenizer_sha7": 35
+    "tokenizer_sha7": 35,
+    "receiver_session_nonce0": 36,
+    "receiver_session_nonce1": 37,
+    "receiver_session_nonce2": 38,
+    "receiver_session_nonce3": 39
   },
-  "header_cells": 36,
-  "header_bytes": 288,
+  "header_cells": 40,
+  "header_bytes": 320,
   "magic": 827347521,
   "kinds": {
     "REQUEST": 1,
@@ -68,7 +74,7 @@
   },
   "limits": {
     "max_tokens": 1024,
-    "max_body_bytes": 8480,
+    "max_body_bytes": 8512,
     "max_ticket": 1048576,
     "max_exchange_id": 1048576,
     "max_actor": 63,
@@ -76,24 +82,103 @@
     "max_model_work": 1048576,
     "max_remaining_ticks": 2147483647
   },
-  "exact_length": "288 + 8*token_count bytes; no trailing cells, truncation, concatenation or implicit paging",
-  "tokens": "uint32 IDs in the prebound identical tokenizer namespace; differing tokenizer hashes fail without host retokenization",
-  "request": "positive token_count, semantic_status0; task tokens are opaque ACTOR_TASK, never MODEL control",
-  "response": "status1/2/3, request identity echoed; body tokens project as opaque CAPABILITY_RESULT",
-  "cancel": "token_count0/status3; compiled receiver ledger authorizes cancellation, never direct body actor dispatch",
-  "exchange": "logical exchange ID persists across SEND/RECV/retries; it is NOT a physical transport request ID",
-  "identity": "source_actor/epoch are correlation labels; compiled pending/remote ledgers select actual local actor",
-  "nonce": "four uint32 limbs from originating RunContext; echoed by replies; compiled ledger rejects duplicates/stale epochs",
-  "hashes": "8 little-endian uint32 limbs each; target agent artifact manifest and identical tokenizer fingerprints are prebound",
-  "clock": "remaining_ticks is a bounded DURATION in a prebound tick unit, never a remote absolute deadline; sender local deadline remains authoritative",
-  "budgets": "compiled provider clips advertised work/response/depth/duration to admitted local limits; no host policy or retries",
-  "receiver": "compiled parser validates pins/bounds/inner identity before scheduling, result projection or wake; signature validity alone grants none",
-  "transport": "signed frame overhead188 is additional; max signed frame65536, UDP65507; existing handle/service chosen in weights",
+  "per_kind": {
+    "REQUEST": {
+      "kind": 1,
+      "status": 0,
+      "token_count": "1..1024",
+      "depth": "1..64",
+      "remaining_ticks": "-1 or1..2147483647",
+      "max_model_work": "1..1048576",
+      "max_response_tokens": "1..1024"
+    },
+    "OK": {
+      "kind": 2,
+      "status": 1,
+      "token_count": "0..original max_response_tokens",
+      "zero_fields": [
+        "depth",
+        "remaining_ticks",
+        "max_model_work",
+        "max_response_tokens"
+      ]
+    },
+    "ERROR": {
+      "kind": 2,
+      "status": 2,
+      "token_count": 0,
+      "zero_fields": [
+        "depth",
+        "remaining_ticks",
+        "max_model_work",
+        "max_response_tokens"
+      ]
+    },
+    "CANCELLED_RESPONSE": {
+      "kind": 2,
+      "status": 3,
+      "token_count": 0,
+      "zero_fields": [
+        "depth",
+        "remaining_ticks",
+        "max_model_work",
+        "max_response_tokens"
+      ]
+    },
+    "CANCEL": {
+      "kind": 3,
+      "status": 3,
+      "token_count": 0,
+      "zero_fields": [
+        "depth",
+        "remaining_ticks",
+        "max_model_work",
+        "max_response_tokens"
+      ]
+    }
+  },
+  "exact_length": "320+8*token_count bytes; reject trailing cells/bytes, truncation and concatenation; no implicit paging",
+  "physical_ingress": "range-check every raw int64 before40-trit/host narrowing; -1 only permitted for REQUEST duration; canonical high32 bits0 otherwise",
+  "callee_identity": "callee_package_id is the validated crowd.agent_package package_id: SHA256 of canonical complete package manifest excluding only package_id; NOT raw manifest-file SHA or capability descriptor ID",
+  "package_canonical": "sort_keys=true,separators comma/colon,ensure_ascii=false,allow_nan=false UTF8; browser-safe contract JSON; exact existing crowd.agent_package.canonical/digest semantics",
+  "identity_direction": "REQUEST and every RESPONSE/CANCEL bind the SAME callee package ID/tokenizer; sender serving package/version is pinned in peer/bootstrap, never reinterpreted in this field",
+  "package_gate": "package must pass its explicitly supported state/asset ABI; a latent-containing package rejected by current full-v1 serializer cannot be made live by naming its hash here",
+  "sha_limbs": "decode lowercase64hex digest into32raw bytes; limb i is uint32 LE of digest[4*i:4*i+4], stored as one canonical int64 cell",
+  "tokens": "all IDs0<=id<pinned callee vocabulary; tokenizer SHA is raw tokenizer.json file SHA; identical caller/callee namespace required, no host retokenization",
+  "quotation": "REQUEST task tokens enter opaque ACTOR_TASK; response tokens opaque CAPABILITY_RESULT; no actor/tool/THINK control from body tokens",
+  "exchange": "logical exchange ID stable across physical SEND/RECV/retry IDs; source actor/epoch are correlation labels, never direct local actor selection",
+  "request_fingerprint": "SHA256 of EXACT complete canonical REQUEST body bytes including task, budgets and remaining_ticks; body must be byte-identical on every retry",
+  "retry_duration": "remaining_ticks is IMMUTABLE for an exchange; receiver lease is fixed at first valid request admission, duplicates never renew/extend it",
+  "replay_key": [
+    "authenticated_sender_key_fingerprint",
+    "receiver_session_nonce4",
+    "run_nonce4",
+    "source_actor",
+    "source_epoch",
+    "ticket",
+    "exchange_id"
+  ],
+  "replay_rules": {
+    "first_valid_request": "reserve bounded ledger entry before model admission; immutable fingerprint/first receive tick/deadline/work/reply caps stored; budget rejection is retained terminal rejection",
+    "malformed_request": "reject before actor admission; no numeric narrowing, model work or wake",
+    "same_fingerprint_active_duplicate": "no new actor/work/lease; ignore duplicate while existing inference continues",
+    "different_fingerprint_same_key": "reject exchange_conflict without changing original actor, caps, deadline or result",
+    "completed_duplicate": "replay exact retained response if available; if result span retired return ERROR empty; never fresh inference",
+    "cancel_before_request": "install CANCELLED tombstone without actor; later request under same key cannot start inference",
+    "cancel_active": "compiled controller cancels existing actor/descendants/pending requests; later completions dropped; CANCELLED response empty",
+    "cancel_after_complete": "first terminal outcome wins; keep/replay completed result or ERROR empty if retired",
+    "repeat_cancel": "idempotent tombstone; no actor, lease renewal or extra model work",
+    "retention": "keys/fingerprints/terminal tombstones retained for entire receiver session; bounded capacity exhaustion rejects new exchanges, NEVER evicts to re-admit old keys"
+  },
+  "receiver_restart": "fresh unpredictable uint32x4 receiver-session nonce from approved bootstrap each restart; receiver compares device RunContext nonce before ledger admission; renewed bootstrap required; old-session frames always rejected; no durable exactly-once across explicit new exchanges claimed",
+  "clock": "bounded duration in prebound tick unit, not peer absolute ticks; first admission computes clipped local lease; sender local deadline remains authoritative",
+  "budgets": "compiled provider clips/checks depth/work/reply/duration against local admission; host never selects limits, reconnects or retries",
+  "transport": "signed wrapper188 additional; body max8512/frame8700; obey actual service/UDP limits and account all transferred bytes",
   "transport_flags_proposal": {
     "HANDLE_TAINTED": 1
   },
-  "taint": "partial frame taints the complete bound stream; only an explicit compiled CLOSE clears ownership; no implicit reconnect/reuse",
+  "taint": "partial frame taints bound stream; further operations except explicit compiled CLOSE refused; no implicit recovery/reuse",
   "advertisement": false,
   "learned_delegation": false,
-  "sha256": "5eacf7afb623992bb6c5c8237161cf21042dab7e9feb89e887741254f28720c0"
+  "sha256": "1a45d6299a30e271418ce68db0ad522b9b94c25387e74fab70231210e10488a1"
 }
