@@ -19,7 +19,7 @@ OP = 6
 
 def write_artifact(path, *, wires, constants=(), operations=(), heads=(),
                    feature_wires=(), features=None, position_wires=(), positions=None,
-                   inputs=(), outputs=(), capacity=1024, kind="transition"):
+                   inputs=(), outputs=(), capacity=1024, kind="transition", token_input=None):
     """Serialize a graph. Terms are (wire, trit); head forms are (coord,wire,trit).
 
     operations: (depth, output_wire, left_terms, gate_terms).
@@ -37,6 +37,8 @@ def write_artifact(path, *, wires, constants=(), operations=(), heads=(),
     check_wires([o[1] for o in operations])
     if not len(outputs):
         raise ValueError("at least one output required")
+    if token_input is not None and not 0 <= token_input < len(inputs):
+        raise ValueError("token_input must name an explicit input cell")
     if any(int(o[0]) < 1 for o in operations) or any(int(h["depth"]) < 1 for h in heads):
         raise ValueError("operation/head depth must be positive")
     features = np.zeros((0, 0), np.int64) if features is None else np.asarray(features, np.int64)
@@ -102,6 +104,7 @@ def write_artifact(path, *, wires, constants=(), operations=(), heads=(),
                    len(feature_wires), len(position_wires), len(features), capacity,
                    hptr, optr, fw, cw, len(constants), ef, pf, iw, len(inputs),
                    ow, len(outputs), cache_size, pw, HEADER]
+    header[24] = 0 if token_input is None else token_input + 1
     data = np.concatenate(blocks)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -181,3 +184,49 @@ def export_net(net, path, capacity=None, all_wires=False):
                           operations=ops, heads=heads, feature_wires=net.fw, features=net.ftable,
                           position_wires=net.pw, positions=net.pos_features(np.arange(capacity)),
                           outputs=out, capacity=capacity, kind=getattr(net, "kind", "fs"))
+
+
+def export_toolset(step, out, capacity=1024, kinds=None):
+    """Freeze feature callbacks and all graph operands from a merged checkpoint.
+
+    This loads no language-model weights. The result is a runner artifact per
+    registered component, including mask/copy companions, plus a composition manifest.
+    Runtime paging/ports are not asserted implemented by this export operation.
+    """
+    from . import tools as TL
+    ts = TL.Toolset.load(step)
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    selected = set(kinds) if kinds is not None else {t.kind for t in ts.tools}
+    missing = selected - {t.kind for t in ts.tools}
+    if missing:
+        raise ValueError(f"checkpoint has no components {sorted(missing)}")
+    artifacts = []
+    for t in ts.tools:
+        if t.kind not in selected:
+            continue
+        meta = export_net(t.net, out / f"{t.kind}.npy", capacity=capacity)
+        artifacts.append({**meta, "kind": t.kind, "file": f"{t.kind}.npy", "mode": TL.mode(t), "priority": t.priority})
+    manifest = dict(version=VERSION, checkpoint=str(Path(step).resolve()), vocabulary=ts.V,
+                    capacity=capacity, tools=ts.meta(), circuits=artifacts,
+                    scope="compiled graphs; paging, I/O and decoder composition require their runtime integration")
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    return manifest
+
+
+def main():
+    import argparse
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("step")
+    p.add_argument("out")
+    p.add_argument("--capacity", type=int, default=1024)
+    p.add_argument("--tools", help="comma-separated component names; default every component in tools.json")
+    a = p.parse_args()
+    manifest = export_toolset(a.step, a.out, a.capacity, a.tools.split(",") if a.tools else None)
+    print(json.dumps(dict(vocabulary=manifest["vocabulary"],
+                         circuits=[c["kind"] for c in manifest["circuits"]],
+                         cache_bytes=sum(c["cache_bytes"] for c in manifest["circuits"])), indent=2))
+
+
+if __name__ == "__main__":
+    main()

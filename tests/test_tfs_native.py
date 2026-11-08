@@ -54,6 +54,16 @@ def test_nontrit_coefficient_rejected(tmp_path):
                        operations=[(1, 2, [(1, 2)], [(0, 1)])])
 
 
+def test_device_input_selects_feature_row(tmp_path):
+    p = tmp_path / "graph.npy"
+    write_artifact(p, wires=3, feature_wires=[1], features=[[11], [22], [33]],
+                   inputs=[0], outputs=[1], token_input=0, capacity=2)
+    np.save(tmp_path / "tokens.npy", np.zeros(2, np.int64))
+    np.save(tmp_path / "inputs.npy", np.array([[2], [1]], np.int64))
+    run(p, tmp_path / "tokens.npy", tmp_path / "out.npy", inputs=tmp_path / "inputs.npy")
+    np.testing.assert_array_equal(np.load(tmp_path / "out.npy"), [[33], [22]])
+
+
 def test_native_soft_attention_tie(tmp_path, binary):
     p = tmp_path / "graph.npy"
     write_artifact(p, wires=3, inputs=[1], outputs=[2], capacity=2,
