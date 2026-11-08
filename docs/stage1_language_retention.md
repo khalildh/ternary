@@ -37,7 +37,7 @@ are preserved and reported, rather than clamped.
 
 ## Local GPU evidence, 2026-11-08
 
-The sealed `retention_v2` suite contains 62,464 targets across all 16 sources and
+The sealed `retention_v3` suite contains 62,464 targets across all 16 sources and
 117 distinct full documents. Fifteen sources have eight 512-target windows each;
 French Wikipedia has only two eligible windows after exclusion. Its original
 16/1000 weight remains fixed. Only documents at least 513 tokens long are eligible,
@@ -45,7 +45,7 @@ so this suite does not measure retention on short documents. Multiple windows ca
 come from one long document; this is not 122 independent document observations.
 
 Manifest SHA-256:
-`e6497e6b090de82e02978664c71fa62c916fcac5e341cf09b652f468fa3daed5`.
+`45f70dbfad89eade1d743995bf44790d57b32c7bb729fde453ce79a83ec29476`.
 
 | Checkpoint | Source-weighted language loss |
 | --- | ---: |
@@ -58,14 +58,37 @@ The four actual Metal evaluations took 8.1–10.1 seconds each with at least 49%
 system memory free. All 62,464 targets were scored in each evaluation. Raw per-token
 losses, per-source breakdowns, commands, binary/source hashes and execution logs
 are in `build/stage1/retention_baselines/`; the sealed data is in
-`build/stage1/retention_v2/`. Failed earlier selection attempts remain preserved.
+`build/stage1/retention_v3/`. Failed earlier selection attempts remain preserved.
+
+The v3 suite corrects a qualitative-prompt framing error: v2 inserted a leading
+space before user text that the application's renderer does not insert. Generation
+prefixes now come directly from `ternary.tokens.build_prompt`, and a regression
+checks their exact tokens against the whole chat template. V2 manifests and first
+generation outputs remain preserved. V3's corpus window bytes, source selections,
+weights and full-document exclusions are exactly identical to v2, so corpus loss
+measurements are reused with this identity proof in
+`build/stage1/retention_baselines/v3_report.json`; no metric is recomputed on
+different input tokens.
 
 The promotion guard is loss at most start + 0.03 **and** original + 0.08 on this
 same sealed suite. For the expanded starting checkpoint this gives a ceiling of
 3.2387721379, only about 0.00657 above its starting loss. The two-update smoke
 passes this language-only check; it does not establish held-out actor success,
 autonomous THINK selection, active-latent language quality or a model promotion.
-The pinned qualitative generation prompts have not been evaluated here.
+The eight pinned qualitative prompts were subsequently evaluated through the
+shared chat renderer on both original and expanded checkpoints. All 16 replies
+had zero skill-forced positions. Original evaluation took 104.3 seconds with at
+least 33% memory free; expanded evaluation took 53.7 seconds with at least 38% free.
+Outputs and exact token streams are preserved in
+`build/stage1/language_generations_{original,expanded}_v3/`.
+
+Both checkpoints give repetitive or incorrect ordinary-language answers. For
+example, neither explains Moon phases correctly. The original gives a plausible
+factorial example for recursion, while the expanded skill checkpoint emits
+`Answer: 1`; this flags an instruction-following concern despite acceptable corpus
+loss. These are fixed qualitative diagnostics, not a scored general-capability
+benchmark or evidence of useful autonomous coordination. Future promotion must
+assess actual answers alongside the retention metric.
 
 Focused checks compare interpreter and native CPU token losses against the
 independent grouped-head checkpoint reference, including nondefault query/RoPE
