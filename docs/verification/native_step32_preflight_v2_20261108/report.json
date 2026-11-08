@@ -1,0 +1,79 @@
+{
+  "format": "tern-actual-native-checkpoint-streaming-preflight-v1",
+  "source_commit": "22b401b0ead26aad06252b757ed77f7a54c3920f",
+  "status": "pass",
+  "scope": "Actual full initial source/raw checkpoint inventories and typed read-only preflight using bounded streaming embedding validation",
+  "execution": {
+    "returncode": 0,
+    "seconds": 3.8136495830258355,
+    "min_free_percent": 59,
+    "peak_group_rss_kib": 295152,
+    "stop_reason": null,
+    "leftover_owned_pids": [],
+    "observed_processes": {
+      "48664": {
+        "rss_kib": 295152,
+        "identity": "Sun Nov 8 10:20:03 2026"
+      }
+    },
+    "phase": "preflight"
+  },
+  "ready_raw_sha256": "02b9401233a616b52ddd072a14d75d07a6ce566ba3bcf9e787773c9a2568edf2",
+  "candidate_inventory_sha256": "118f9eaec6356f228950ee9687d8369156223f5206c107a36788c343e27fbed7",
+  "initial_binding_sha256": "4e70361267162dc6ef0759f7df054c3e1d9c9488705d2d900da592a57e06e3d6",
+  "unchanged_prior_evidence": {
+    "candidate-inventory.json": true,
+    "plan.json": true,
+    "observation.json": true
+  },
+  "validator_module_pins": {
+    "scripts/local_native_archive.py": "ce9102bddfb4858085cdb58a134a875fcf93d59be27be27f275a3cfaf600d0f0",
+    "scripts/local_native_archive_guard.py": "76e6c015588def8af0f3bcadb75e2fc8cc51461194d022bf3b2f8b6848510a3e",
+    "tfs/native_rebind_plan.py": "4134fce568c98c1a40daf087de420b92c27b68ba88a92f817015bb9c21b8e04e",
+    "tfs/native_training_archive.py": "1f78eadfcf5fd73740054bf4dcbcbf6573defc2ff269f1737894e9da4e6487c4"
+  },
+  "resource_lease_released": true,
+  "current_archive_written": false,
+  "stopped_v1_output_touched": false,
+  "model_executed": false,
+  "GPU_executed": false,
+  "compiler_executed": false,
+  "dataset_rehashed": false,
+  "independent_numerical_replay_verified": false,
+  "quality_promotion": false,
+  "serving_advertised": false,
+  "evidence_files": {
+    "candidate-inventory.json": {
+      "size": 46208,
+      "sha256": "9e732450f8ee88c0efa000ae44447c4ae7df883ad296f199ee4fa676d6c18696"
+    },
+    "plan.json": {
+      "size": 248034,
+      "sha256": "e510927928f980faaa6a86c9714f98134edf1ebe542355af450c948643073e30"
+    },
+    "observation.json": {
+      "size": 1581,
+      "sha256": "9765a937acf82636ba51c0f0fe99a035735474abdfe3cdbc9bdfd3e788d40638"
+    },
+    "ready.json": {
+      "size": 1328,
+      "sha256": "02b9401233a616b52ddd072a14d75d07a6ce566ba3bcf9e787773c9a2568edf2"
+    },
+    "guard-command.json": {
+      "size": 558,
+      "sha256": "b04a47d72416d40aee24a45d875dd74598a4b8a09de7c7ad2520fab9410240bc"
+    },
+    "guard-execution.json": {
+      "size": 310,
+      "sha256": "49d8de2ebdb40945f8b79d4250f3da3fa44491f80750261ee95f4f0b970912d0"
+    },
+    "guard-stdout.log": {
+      "size": 246,
+      "sha256": "ba79f30d179b888e9ad85a5abc034f6de341ead8c6e8ebea98acdb0a6147414f"
+    },
+    "guard-stderr.log": {
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  }
+}

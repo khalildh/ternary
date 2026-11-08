@@ -1,0 +1,17 @@
+{
+  "format": "tern-native-archive-streaming-fixture-verification-v1",
+  "scope": "Synthetic CPU fixtures only; no actual-model retry",
+  "junit_sha256": "ac39201e68642a740eec4a5faf40804b9031da75ef594d18563e003e440c858b",
+  "tests": 63,
+  "failures": 0,
+  "errors": 0,
+  "seconds": 18.084,
+  "source_files": {
+    "tfs/native_rebind_plan.py": "4134fce568c98c1a40daf087de420b92c27b68ba88a92f817015bb9c21b8e04e",
+    "tests/test_native_training_archive.py": "2d4fb03b6ab493f2ae300221cb51c54ecb9baa92a9e243222dfda3879fe3d2c7"
+  },
+  "embedding_payload_read_limit_bytes": 1048576,
+  "whole_embedding_mapping": false,
+  "validation_rules_relaxed": false,
+  "actual_model_retry": false
+}

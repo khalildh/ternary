@@ -1,0 +1,87 @@
+{
+  "format": "tern-actual-native-checkpoint-preflight-v1",
+  "date": "2026-11-08",
+  "source_commit": "e6e0dfb56428a70a2f5c55d214f61a6292645af3",
+  "scope": "Actual full source/candidate inventories and typed current-state/read-only metadata preflight; no model forward pass",
+  "status": "pass",
+  "initial_binding_sha256": "4e70361267162dc6ef0759f7df054c3e1d9c9488705d2d900da592a57e06e3d6",
+  "candidate_inventory_sha256": "118f9eaec6356f228950ee9687d8369156223f5206c107a36788c343e27fbed7",
+  "candidate_files": 443,
+  "candidate_bytes": 1072021326,
+  "planned_copies": 1068,
+  "planned_copy_bytes": 3070976759,
+  "plan_sha256": "b17624577294f2e9504c7f7a7c30b16359ae9f3ef3e2ca9e4da61051e8d60396",
+  "ready_raw_sha256": "72e2e7df11e451f8624547b8f33dc89e333d1d5fdfc6a3b386bc9a0410f93b38",
+  "session_steps_completed": 32,
+  "native_run_completed_updates": 128,
+  "parent_embedding_u_steps": 313701,
+  "current_embedding_u_steps": 313733,
+  "current_unused_E_rule": [
+    0,
+    0
+  ],
+  "serialized_changes": {
+    "continuation": 0,
+    "learned": 80,
+    "optimizer": 226
+  },
+  "tensor_payload_changes_measured": false,
+  "execution": {
+    "returncode": 0,
+    "seconds": 3.862983832950704,
+    "min_free_percent": 61,
+    "peak_group_rss_kib": 392704,
+    "stop_reason": null,
+    "leftover_owned_pids": [],
+    "observed_processes": {
+      "44552": {
+        "rss_kib": 290032,
+        "identity": "Sun Nov 8 09:57:47 2026"
+      }
+    },
+    "phase": "preflight"
+  },
+  "resource_lease_released": true,
+  "current_archive_written": false,
+  "model_executed": false,
+  "GPU_executed": false,
+  "compiler_executed": false,
+  "dataset_rehashed": false,
+  "independent_numerical_replay_verified": false,
+  "quality_promotion": false,
+  "serving_advertised": false,
+  "evidence_files": {
+    "candidate-inventory.json": {
+      "size": 46208,
+      "sha256": "9e732450f8ee88c0efa000ae44447c4ae7df883ad296f199ee4fa676d6c18696"
+    },
+    "plan.json": {
+      "size": 248034,
+      "sha256": "e510927928f980faaa6a86c9714f98134edf1ebe542355af450c948643073e30"
+    },
+    "observation.json": {
+      "size": 1581,
+      "sha256": "9765a937acf82636ba51c0f0fe99a035735474abdfe3cdbc9bdfd3e788d40638"
+    },
+    "ready.json": {
+      "size": 1328,
+      "sha256": "72e2e7df11e451f8624547b8f33dc89e333d1d5fdfc6a3b386bc9a0410f93b38"
+    },
+    "guard-command.json": {
+      "size": 628,
+      "sha256": "5ec3b77c8618d464514a10c5766aae30986e69aafc941e0aea600220dc975c95"
+    },
+    "guard-execution.json": {
+      "size": 309,
+      "sha256": "13d8f4cb503b854ffecbb49217703fda6066e46409b064f7bd9c0e4b8bc952ba"
+    },
+    "guard-stdout.log": {
+      "size": 246,
+      "sha256": "7bc7166077cb3b08cecd31a00576043a881faef403b36ba5f53b5aac0b3a03b0"
+    },
+    "guard-stderr.log": {
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  }
+}

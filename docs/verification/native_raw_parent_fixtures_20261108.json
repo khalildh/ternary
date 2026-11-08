@@ -1,0 +1,21 @@
+{
+  "format": "tern-native-raw-parent-fixture-verification-v1",
+  "scope": "CPU synthetic archive fixtures; not actual v3 lineage or model execution",
+  "tests": 36,
+  "failures": 0,
+  "errors": 0,
+  "seconds": 4.427,
+  "junit_sha256": "2ef313b5884b54a229ffe0ce3bd2f11bdeb6c97807cd3fde55449cab0181a641",
+  "source_parent_kind": "raw-native-checkpoint-inventory",
+  "source_state_evidence_required": true,
+  "new_cases": [
+    "valid distinct raw parent",
+    "missing pinned source evidence",
+    "changed source bytes",
+    "changed effective fixed metadata"
+  ],
+  "model_executed": false,
+  "GPU_executed": false,
+  "actual_archive_created": false,
+  "quality_promotion": false
+}
