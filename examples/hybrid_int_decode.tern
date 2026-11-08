@@ -78,6 +78,7 @@ type Dec = {
                                                                # 1 when it is steered ([] none); [the first position]
     PS: list[PStat],                                           # (scan) the rounding statistics' buffers while a chunk
                                                                # gathers them ([] otherwise)
+    padding: tensor[int32, 1], npadding: list[int],             # checkpoint padding; never a sampled token
     FS: list[PsBufs], hc: list[int]                            # (attn=fast) ps_*'s buffers; per layer its global heads,
                                                                # local heads and largest window (3 NL ints)
 }
@@ -507,7 +508,8 @@ fn new_opts_shared(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int], s
                  NK: zeros("int32", [R]), A2: zeros("int64", [R]), PART: zeros("int64", [R * SP_SPLIT * c.D]),
                  ql: ql, tab: tabk, tabq: tabq, pfc: pfc, PX: PX, PB: PB, qp: [2, rc, 96], ET: ET,
                  BX: [], BXC: [], h2: c.NG > 0, lz: [0], pb: pb, ri: ri, rg: rg, gf: gf, rcg: gc[0], rsg: gc[1],
-                 rcgq: gc[2], rsgq: gc[3], sv: [], so: [], st: [0], PS: [], FS: FS, hc: hc }
+                 rcgq: gc[2], rsgq: gc[3], sv: [], so: [], st: [0], PS: [], FS: FS, hc: hc,
+                 padding: zeros("int32", [c.V]), npadding: [0] }
     if wd & (Tmax > SPLIT_AT | -mv) { split_bufs(d) }
     return d
 }
@@ -524,7 +526,24 @@ fn new_actor(parent: Dec) -> Dec {
     return Dec { rc: parent.rc, rs: parent.rs, rcq: parent.rcq, rsq: parent.rsq,
                  tabs: parent.tabs, tabsq: parent.tabsq, tab: parent.tab, tabq: parent.tabq,
                  rg: parent.rg, gf: parent.gf, rcg: parent.rcg, rsg: parent.rsg,
-                 rcgq: parent.rcgq, rsgq: parent.rsgq, ..child }
+                 rcgq: parent.rcgq, rsgq: parent.rsgq, padding: parent.padding, npadding: parent.npadding, ..child }
+}
+
+fn load_padding(d: Dec, step: str) {
+    let path = step + "/padding.npy"
+    if -file_exists(path) { return () }
+    let ids = load_tensor(path, "int64", 1)
+    let count = zeros("int64", [max(d.c.NG, 1)])
+    for i in 0..len(ids) {
+        let v = ids[i]
+        assert(v >= 0 & v < d.c.V, "decoder: padding ID out of range")
+        d.padding[v] = 1
+        if d.h2 { count[HM.groups()[v]] = count[HM.groups()[v]] + 1 }
+    }
+    if d.h2 {
+        assert(tmax(count) < d.c.V / d.c.NG, "decoder: an entire group cannot be padding")
+    }
+    d.npadding[0] = len(ids)
 }
 
 # the guard of the RoPE tables in use (ropeint.hash: sum_i t_i (i + 1) mod (2^31 - 1), k's then q's): equal on two
@@ -2099,7 +2118,7 @@ fn sample_launch(d: Dec, slot, temp, top_k, seed) {
         if len(d.ET) > 0 { pe = d.ET[0] }                 # (a trit E: its packed codes)
         launch(K.dn_head2, d.R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, pe, d.P.mats[0].e, HM.GMEM32[0], d.TOK, d.OUT,
                d.X.G.SAT, HM.cdiv(c.D, 4), c.NG, HM.fdiv(c.V, c.NG), temp, eff_k(c.V, top_k), HM.prng_key(seed, d.pos[0]),
-               d.R, slot, etrit(d))
+               d.R, slot, etrit(d), d.padding, d.npadding[0])
         return ()
     }
     launch(K.dn_sample, d.R, d.X.LOG, d.TOK, d.OUT, d.c.V, temp, eff_k(d.c.V, top_k),
@@ -2395,6 +2414,42 @@ fn sample2(lg: tensor[int32, 1], gl: tensor[int32, 1], temp, top_k, seed, ctr, r
     let g = sample(gl, temp, top_k, seed, ctr, row)
     let j = sample(cast(group_scores(lg, g), "int32"), temp, top_k, seed, ctr, R + row)
     return HM.members()[g][j]
+}
+
+# Padding excludes nonexistent vocabulary slots within their group. It does not
+# alter group scores, and is separate from dynamic skill masks/readout.
+fn sample_masked(d: Dec, lg: tensor[int32, 1], gl: tensor[int32, 1], opts: list[int]) -> int {
+    let temp = opts[0]
+    let top_k = opts[1]
+    let seed = opts[2]
+    let ctr = opts[3]
+    let row = opts[4]
+    let R = opts[5]
+    if d.npadding[0] == 0 { return sample2(lg, gl, temp, top_k, seed, ctr, row, R) }
+    if -d.h2 { panic("decoder: padding metadata currently requires a grouped head") }
+    let pg = isoft30(cast(gl, "int64"))
+    let chosen_group = -1
+    if temp > 0 { chosen_group = sample(gl, temp, top_k, seed, ctr, row) }
+    let best_token = -1
+    let best_p = -1
+    for g in 0..len(pg) {
+        if chosen_group < 0 | g == chosen_group {
+            let ids: list[int] = []
+            let mem = HM.members()[g]
+            for j in 0..len(mem) { if d.padding[mem[j]] == 0 { push(ids, mem[j]) } }
+            let kept = tensor(ids, "int64")
+            let scores = take(lg, kept)
+            if temp > 0 { return kept[sample(scores, temp, top_k, seed, ctr, R + row)] }
+            let probs = rshr(isoft30(cast(scores, "int64")) * pg[g], 30)
+            for j in 0..len(ids) {
+                if probs[j] > best_p | (probs[j] == best_p & (best_token < 0 | ids[j] < best_token)) {
+                    best_p = probs[j]
+                    best_token = ids[j]
+                }
+            }
+        }
+    }
+    return best_token
 }
 
 # The full distribution (tern/intref_head2.py full_dist) of one row: p(v) Q30 for every token, group by group

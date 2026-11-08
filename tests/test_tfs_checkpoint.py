@@ -88,14 +88,16 @@ def test_grouped_merge_keeps_padding_reserved_and_loadable(source, tmp_path):
         ToolModel(out)
 
 
-def test_native_actor_decoder_clone(source, tmp_path):
+def test_native_actor_decoder_clone(source, tmp_path, monkeypatch):
     if sys.platform != "darwin" or os.environ.get("TERN_NO_GPU") == "1":
         pytest.skip("native Metal requires macOS")
     prog = ROOT / "tests/hybrid_actor_clone.tern"
+    monkeypatch.setenv("TERN_PATH", str(ROOT / "examples"))
     binary = tmp_path / "actor_clone"
     build(prog.read_text(), binary, prog)
     # Copy cfg into step for the standalone driver, as real prepared steps have it.
     np.save(source / "cfg.npy", np.load(source.parent / "cfg.npy"))
+    np.save(source / "padding.npy", np.array([11], np.int64))
     r = subprocess.run([str(binary), str(source)], capture_output=True, text=True, timeout=60,
                        env={**os.environ, "TERN_DEVICE": "gpu"}, cwd=ROOT)
     assert r.returncode == 0, r.stdout + r.stderr

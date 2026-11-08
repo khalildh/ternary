@@ -8,6 +8,7 @@ let c = Dec.load_cfg(dir)
 let P = Dec.load_params(c, dir)
 let gpu = env("TERN_DEVICE") == "gpu"
 let parent = Dec.new(c, P, 1, 8, gpu)
+Dec.load_padding(parent, dir)
 let child = Dec.new_actor(parent)
 let reference = Dec.new(c, P, 1, 8, false)
 for i in 0..4 {
@@ -18,6 +19,14 @@ for i in 0..4 {
     assert(actual == expected, "actor interleaving changed child logits")
 }
 if parent.mv {
+    for tq in [0, 65536, 131072] {
+        for tk in [0, 3] {
+            let actual = to_ints(Dec.gpu_sample(parent, tq, tk, 9))[0]
+            let expected = Dec.sample_masked(parent, parent.X.LOG[0], parent.X.GL[0], [tq, tk, 9, parent.pos[0], 0, 1])
+            assert(actual == expected, "padding sampler differs from reference")
+            assert(parent.padding[actual] == 0, "padding token sampled")
+        }
+    }
     let old = parent.PW[1][0][0]
     parent.PW[1][0][0] = old + 1
     assert(child.PW[1][0][0] == old + 1, "packed model weights were copied")
