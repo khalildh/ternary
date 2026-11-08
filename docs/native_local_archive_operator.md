@@ -49,12 +49,17 @@ created by preflight.
 The validator now streams every embedding master value in reads of at most
 1 MiB instead of memory-mapping the full embedding. All typed-value checks are
 retained. Because that changes a validator code hash, the old ready receipt must
-not be edited or reused for materialization. A newly granted preflight must use
-fresh `step32_preflight_v2` and `step32_preflight_guard_v2` directories. It has not
-run. After its separate materialization grant, use the new ready raw pin in:
+not be edited or reused for materialization. The separately granted preflight_v2
+passed in 3.814 seconds, peak RSS295152 KiB and minimum free memory59%, with no
+stop or owned leftovers. Its candidate inventory, plan and observation are
+byte-identical to the earlier preflight; the ready file captures the updated
+validator code pins. Its raw SHA is
+`02b9401233a616b52ddd072a14d75d07a6ce566ba3bcf9e787773c9a2568edf2`.
+Exact small evidence is in `verification/native_step32_preflight_v2_20261108/`.
+After a separate materialization grant, use:
 
 ```sh
-/Volumes/PRO-G40/Code/ternary/.venv/bin/python scripts/local_native_archive_guard.py materialize build/native_training_archive/step32_preflight_v2/ready.json READY_RAW_SHA_FROM_NEW_PREFLIGHT build/native_training_archive/step32_current_v2 build/native_training_archive/step32_materialize_guard_v2 --lease MAIN_GRANTED_MATERIALIZATION_WINDOW
+/Volumes/PRO-G40/Code/ternary/.venv/bin/python scripts/local_native_archive_guard.py materialize build/native_training_archive/step32_preflight_v2/ready.json 02b9401233a616b52ddd072a14d75d07a6ce566ba3bcf9e787773c9a2568edf2 build/native_training_archive/step32_current_v2 build/native_training_archive/step32_materialize_guard_v2 --lease MAIN_GRANTED_MATERIALIZATION_V2_WINDOW
 ```
 
 Materialization checks the ready files and operator/validator code pins, rechecks
