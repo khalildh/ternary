@@ -1,6 +1,8 @@
 """CPU fixture contracts; no compiled native skill/GPU or learned routing run."""
 
 import copy
+import hashlib
+import json
 import os
 import shutil
 import time
@@ -53,6 +55,18 @@ def test_actor_seam_never_routes_or_inserts_without_verified_projection():
     with pytest.raises(ValueError, match="verified package/result"):
         seam.step()
     assert [x[0] for x in events] == ["submitted"]
+
+
+def test_schema_loader_pins_main_codec_without_host_tensor_narrowing(tmp_path):
+    body = {"version": 1,
+            "intent": {**{f"fixture-{i}": i for i in range(31)}, "reserved": 31},
+            "result": {**{f"fixture-{i}": i for i in range(23)}, "reserved": 23}}
+    pin = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    path = tmp_path / "fixture-only-abi.json"
+    path.write_text(json.dumps({**body, "sha256": pin}))
+    assert B.load_actor_abi(path, expected_sha256=pin)["intent"]["reserved"] == 31
+    with pytest.raises(ValueError, match="ABI hash differs"):
+        B.load_actor_abi(path, expected_sha256="0" * 64)
 
 
 @pytest.fixture(scope="module")

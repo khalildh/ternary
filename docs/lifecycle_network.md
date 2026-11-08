@@ -91,3 +91,63 @@ verified merge, frozen evaluation, actual promotion and served rollback remain
 pending upstream artifacts and the approved execution queue. The harness does
 not turn signed fixture envelopes into token SFT material: token origins,
 loss masks, split provenance and independent verification are separate gates.
+
+The next adapter boundary is `tfs.lifecycle_boundary.ExternalCallSeam`. It passes
+the main-owned codec's emission unchanged to an injected transport, requires an
+authenticated origin and independently verified package/result completion, then
+delegates result insertion to the main-owned compiled codec. It does not select
+targets, services, actors or arguments, convert call values, interpret transport
+OK as application success, or implement wait/wake. `load_actor_abi` checks the
+authoritative schema's externally pinned hash without reading or narrowing raw
+tensor cells. The current main schema is Intent32/Result24, hash
+`7e5bb3bad20db560170289a8f89761ee4bc7632d2f4a0c3f32684fbc6f6d4555`;
+its presence alone establishes no compiled correlation/suspend/wake execution.
+The native int64 ingress guard must run before any runtime cell access.
+
+Physical TTL retries and logical tickets are tested separately. An exact signed
+envelope retries with its existing ID. `NativeService.retry` creates a fresh
+physical ID with the original four-uint32 nonce, deadline and logical intent;
+the bounded typed-RPC transport cache executes it once and binds a fresh signed
+response to the new request. A changed payload under that same ticket is refused.
+This is in-process transport deduplication. It establishes neither the compiled
+actor ticket ledger nor restart exactly-once behavior.
+
+`verify_result_binding` binds caller/responder package IDs, exact signed cards and
+descriptors, the complete request hash, signed raw result, safe projection ABI,
+and consumed page. A protected projection additionally requires a separately
+pinned replay/authentication callback binding raw and projected output hashes.
+The old fixture quotation may be lossy and is explicitly refused by the actor
+consumption seam. No unsigned result-projection flag grants this gate.
+
+`tfs.lifecycle_development.local_package_cycle` exercises the real package
+operations under `TERN_NO_GPU=1`, limited to packages below1MiB and at most two
+steps of eight tokens. It performs explicit-consent job preflight, a tiny native
+CPU donor step, deterministic native replay, existing lambda-space merge,
+rehashed corrupt-update rejection, full package restoration in disposable
+staging, and another fixture serve. No evaluator is installed, so the candidate
+is unpromoted. Its token curriculum consists of separately authenticated fixture
+records; the network envelopes are provenance links, never inferred token SFT.
+`verify_cycle_links` independently verifies signatures and all file/package/job/
+dataset/result/rollback bindings and explicitly leaves numerical replay separate.
+
+```sh
+TERN_NO_GPU=1 TERN_LIFECYCLE_CYCLE_RECEIPTS=build/local-cycle \
+  TERN_LIFECYCLE_RECEIPTS=build/logical-retries \
+  uv run pytest -q -n0 tests/test_lifecycle_network.py tests/test_lifecycle_boundary.py
+TERN_NO_GPU=1 uv run pytest -q -n0 tests/test_lifecycle_measure.py
+```
+
+The development cycle retains replay executables and all intermediate package,
+dataset, update, candidate, corruption, restored-package and serve receipts.
+Fresh fixture identities serve after rollback; no native agent/model behavior or
+approved deployment is inferred from that fixture serve.
+
+`tfs.lifecycle_measure` defines eight fixed development tasks, three comparison
+arms, fixed budgets and passive receipt recording. It executes no router or
+model. Plans, run verifiers and actor ABI are externally pinned. Learned-arm
+records require authenticated native-model actor origin; a typed RPC or supplied
+action tape cannot enter that arm. Missing timings/costs remain `null`, incomplete
+workloads and budget overruns fail, and report authentication is required beyond
+an unkeyed content hash. Integer operation estimates, observed circuit steps,
+microsecond wall timings and aggregate host memory are labeled separately.
+These public development cases do not replace a sealed held-out quality judge.
