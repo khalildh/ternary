@@ -122,15 +122,29 @@ def audit_collection(stage,out,*,expected_collection_sha256,parent_validator=R.v
             coverage=np.zeros(len(ids),np.uint16);g=stats(source_id,annotations[digest]);g['documents']+=1
             g['source_policy_targets']+=int(mask.sum());g['unrepresentable_all_masked_documents']+=int(not mask.any())
             for n,recipe in recipes(source_id,len(ids)):
-                profile=g['by_N'].setdefault(str(n),dict(windows=0,all_masked=0,supervised_targets=0,masked_targets=0))
-                for ordinal,start in enumerate(R.window_starts(len(ids),n,recipe)):
+                profile=g['by_N'].setdefault(str(n),dict(windows=0,all_masked=0,supervised_targets=0,masked_targets=0,
+                    nominal_grid_tail_tokens=0,tail_policy_targets_preserved=0,end_aligned_windows=0,context_truncated_windows=0,
+                    unique_policy_targets_covered=0,duplicated_policy_targets=0,unique_masked_targets_covered=0,duplicated_masked_targets=0))
+                local=np.zeros(len(ids),np.uint16)
+                if recipe=='grid-and-end-v1':
+                    tail=(len(ids)-1)%n;profile['nominal_grid_tail_tokens']+=tail
+                    if tail:profile['tail_policy_targets_preserved']+=int(mask[len(ids)-tail:].sum())
+                positions=R.window_starts(len(ids),n,recipe)
+                for ordinal,start in enumerate(positions):
                     key=(source_id,digest,n,recipe,ordinal)
                     if key in expected:raise ValueError('duplicate intended source window')
                     expected.add(key);m=mask[start+1:start+n+1]
                     if not m.any():g['all_masked_windows']+=1;profile['all_masked']+=1;continue
-                    emitted.add(key);coverage[start+1:start+n+1]+=1
+                    emitted.add(key);coverage[start+1:start+n+1]+=1;local[start+1:start+n+1]+=1
                     sup=int(m.sum());g['selected_windows']+=1;g['masked_targets']+=n-sup
                     profile['windows']+=1;profile['supervised_targets']+=sup;profile['masked_targets']+=n-sup
+                    profile['context_truncated_windows']+=int(start>0)
+                    profile['end_aligned_windows']+=int(recipe=='grid-and-end-v1' and start%n!=0)
+                policy=mask==1
+                profile['unique_policy_targets_covered']+=int(np.count_nonzero(policy & (local>0)))
+                profile['duplicated_policy_targets']+=int((np.maximum(local.astype(np.int32)-1,0)*policy).sum())
+                profile['unique_masked_targets_covered']+=int(np.count_nonzero((~policy) & (local>0)))
+                profile['duplicated_masked_targets']+=int((np.maximum(local.astype(np.int32)-1,0)*(~policy)).sum())
             policy=mask==1
             g['unique_policy_targets_covered']+=int(np.count_nonzero(policy & (coverage>0)))
             g['uncovered_policy_targets']+=int(np.count_nonzero(policy & (coverage==0)))
@@ -174,6 +188,7 @@ def audit_collection(stage,out,*,expected_collection_sha256,parent_validator=R.v
             if witness_path is not None:
                 with witness_path.open('ab') as stream:stream.write(raw)
         parts.append(dict(id=name,scope='source-inventory-shared-by-collection',windows=evidence['windows'],
+            supervised_targets=evidence['supervised_targets'],masked_targets=evidence['masked_targets'],
             full_source_inventory_receipt=source_id,output_inventory=evidence['output_inventory'],
             source_window_inventory_sha256=window_hash.hexdigest()))
         if evidence['output_bucket_pin'] is not None:

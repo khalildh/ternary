@@ -72,3 +72,37 @@ job and can be a selected trained candidate. The converter loads no model and
 emits no actor records, general plaintext, training schedule or promotion claim.
 A full audit receipt still needs independent gate authentication; its Boolean
 declarations never grant trusted producer admission.
+
+The first production attempt on `1f43274` completed all 237 native shards, then
+stopped at the independent source audit. It took 28.719 seconds, peaked at
+155,992,064 process-group RSS bytes, retained at least 59% system free memory,
+and used no model or GPU. It wrote no seal or successful receipt. The original
+`ordinary_k0_complete_v1` output and failed audit are preserved.
+
+The source-audit bug conflated two existing hash domains: native provenance
+`plan_sha256` is the canonical semantic JSON digest; the pinned verified-record
+TSV separately binds exact raw `plan.json` bytes. The correction requires both
+root and verified raw plans to match the TSV and the canonical parsed plan to
+match provenance. Regression fixtures use deliberately noncanonical formatting
+and reject independently corrupted raw and semantic identities. No upstream
+source, provenance or manifest pin is changed.
+
+The staged audit-only recovery below compiles/regenerates nothing. It verifies
+the expected original collection/native-binary/source pins, hardlinks immutable
+producer artifacts into a fresh directory, authenticates full source inventories
+before/after, checks every output against source, and requires exactly 1,744,800
+unique policy targets across all 4,552 documents with zero uncovered. It also
+requires the entire original producer tree to remain byte-identical. New seals
+are written only after those checks. This command has **not run**:
+
+```sh
+PYTHONPATH=. /Volumes/PRO-G40/Code/ternary/.venv/bin/python \
+  scripts/stage1_data_guard.py --seconds 90 --mib 256 \
+  --report /Volumes/PRO-G40/Code/ternary/build/stage1/ordinary_k0_complete_audit_v2.guard.json -- \
+  /Volumes/PRO-G40/Code/ternary/.venv/bin/python scripts/stage1_k0_reaudit.py \
+  /Volumes/PRO-G40/Code/ternary/build/stage1/ordinary_k0_complete_v1 \
+  /Volumes/PRO-G40/Code/ternary/build/stage1/ordinary_k0_complete_audit_v2 \
+  efad8e663108ac65a308f382dfcfabfdb428695e8ef737249191a7052ae92ef9 \
+  db0dae6d0923e740943198aa67cd3dd69811dd5d411ff649c3a4fb5a8a66577a \
+  175f90dfadad12bc8713e6635cc02c2c104a96583de766afa1d76c7cf9e2cb7c
+```

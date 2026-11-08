@@ -396,17 +396,27 @@ def validate_parent_source(plan):
         inventory = root/'verified_records/inventory.tsv'
         checks['verified_records/inventory.tsv'] = original['verified_record_inventory_sha256']
         checks['documents.jsonl'] = original['documents_sha256']
-        checks['plan.json'] = original['plan_sha256']
         for relative,expected in checks.items():
             if sha(root/relative) != expected:
-                raise ValueError('sealed native source auxiliary inventory differs')
+                raise ValueError('sealed native source auxiliary inventory differs: '+relative)
         entries = dict(line.split('\t') for line in inventory.read_text().splitlines())
+        # The dataset provenance uses skill_manifest.digest(plan), not raw JSON
+        # bytes. The immutable TSV separately binds the exact pretty-printed
+        # plan passed to the original native producer. Authenticate BOTH.
+        checks['plan.json'] = entries['plan.json']
+        checks['verified_records/plan.json'] = entries['plan.json']
+        for relative in ('plan.json','verified_records/plan.json'):
+            if sha(root/relative) != entries['plan.json']:
+                raise ValueError('sealed native raw plan inventory differs: '+relative)
         if sha(root/'verified_records/index.npy') != entries['index.npy']:
             raise ValueError('sealed native descriptor index differs')
         for field,name in [('questions_path','questions.npy'),('body_path','body.npy')]:
             if sha(source[field]) != entries[name]:
                 raise ValueError('sealed native semantic source differs')
         original_plan = read(root/'plan.json')
+        semantic_plan=hashlib.sha256(json.dumps(original_plan,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+        if semantic_plan != original['plan_sha256']:
+            raise ValueError('sealed native semantic plan provenance differs')
         for actual,declared in [('package_sha256','package_binding_sha256'),('runtime_sha256','runtime_manifest_sha256'),
                                 ('operator_sha256','profile_sha256'),('tokenizer_sha256','tokenizer_sha256')]:
             if original_plan[declared] != plan['profile'][actual]:
