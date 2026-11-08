@@ -19,7 +19,8 @@ let TOOLWAIT = 6
 #       inbox_count,cache_pos,pending_kind,pending_ref,pending_len,pending_from,reserved
 # then inbox_capacity triples (sender,span_ref,span_len), in FIFO order.
 # events: init=0,token=1,spawning=2,recv=3,wait=4,answer=5,cancel=6,
-#         call=7,result=8,fail=9,yield=10,ack_pending=11
+#         call=7,result=8,fail=9,yield=10,ack_pending=11,feed_cache=12,append_runtime=13,
+#         continue=14,error=15
 # event record: kind,actor,arg0,arg1,tool_id (all nonnegative except actor)
 # outputs: next state, followed by error,dispatch_kind,actor,arg0,arg1,tool_id
 # dispatch: none=0,model=1,tool=2,finished=3,idle=4
@@ -82,7 +83,7 @@ fn build(cfg: Config) -> Controller {
     let valid_id = band(c, W.w_ge(c, actor, zero), W.w_lt(c, actor, ins[0]))
     let st = pick(c, cfg, ins, actor, 0)
     let current = W.w_eq(c, ins[1], actor)
-    let known = band(c, W.w_ge(c, ev, one), band(c, W.w_le(c, ev, kon(c, 11)), inv(c, eqk(c, ev, 8))))
+    let known = band(c, W.w_ge(c, ev, one), band(c, W.w_le(c, ev, kon(c, 15)), inv(c, eqk(c, ev, 8))))
     let active = band(c, band(c, running, valid_id), band(c, known, band(c, current, eqk(c, st, READY))))
     let result = band(c, band(c, running, valid_id), band(c, eqk(c, ev, 8), eqk(c, st, TOOLWAIT)))
     let accepted = bor(c, active, bor(c, result, init))
@@ -90,7 +91,14 @@ fn build(cfg: Config) -> Controller {
     error = choose(c, band(c, running, inv(c, bor(c, active, result))), kon(c, 1), error)
     let token0 = band(c, active, eqk(c, ev, 1))
     let budget = band(c, token0, W.w_ge(c, ins[2], kon(c, cfg.work)))
-    let context_fail = band(c, token0, W.w_ge(c, pick(c, cfg, ins, actor, 3), kon(c, cfg.context)))
+    let append0 = band(c, active, eqk(c, ev, 13))
+    let context_len = pick(c, cfg, ins, actor, 3)
+    let append_ok = band(c, W.w_ge(c, arglen, zero), W.w_le(c, W.w_add(c, context_len, arglen), kon(c, cfg.context)))
+    let appended = band(c, append0, append_ok)
+    let feed0 = band(c, active, eqk(c, ev, 12))
+    let feed_ok = band(c, W.w_ge(c, arglen, zero), W.w_le(c, W.w_add(c, pick(c, cfg, ins, actor, 9), arglen), context_len))
+    let fed = band(c, feed0, feed_ok)
+    let context_fail = bor(c, band(c, token0, W.w_ge(c, context_len, kon(c, cfg.context))), band(c, append0, inv(c, append_ok)))
     let token = band(c, token0, inv(c, bor(c, budget, context_fail)))
     let spawn0 = band(c, active, eqk(c, ev, 2))
     let spawning = band(c, spawn0, band(c, W.w_lt(c, ins[0], kon(c, cfg.actors)),
@@ -108,6 +116,8 @@ fn build(cfg: Config) -> Controller {
     error = choose(c, band(c, call0, inv(c, call)), kon(c, 3), error)
     error = choose(c, band(c, cancel0, inv(c, cancel)), kon(c, 4), error)
     error = choose(c, context_fail, kon(c, 5), error)
+    error = choose(c, band(c, feed0, inv(c, feed_ok)), kon(c, 6), error)
+    error = choose(c, band(c, active, eqk(c, ev, 15)), arg, error)
     let ds = descendants(c, cfg, ins, actor)
     let dc = descendants(c, cfg, ins, arg)
     let parent = pick(c, cfg, ins, actor, 1)
@@ -140,7 +150,8 @@ fn build(cfg: Config) -> Controller {
         set_if(c, out, base, band(c, receive, eqk(c, ins[base], WAITING)), kon(c, READY))
         set_if(c, out, base, killed, kon(c, CANCELLED))
         set_if(c, out, base + 3, band(c, token, me), W.w_addk(c, ins[base + 3], 1))
-        set_if(c, out, base + 9, band(c, token, me), W.w_addk(c, ins[base + 9], 1))
+        set_if(c, out, base + 3, band(c, appended, me), W.w_add(c, ins[base + 3], arglen))
+        set_if(c, out, base + 9, band(c, fed, me), W.w_add(c, ins[base + 9], arglen))
         set_if(c, out, base + 6, band(c, finish, me), arg)
         set_if(c, out, base + 7, band(c, finish, me), arglen)
         out[base + 8] = W.w_add(c, W.w_sub(c, count, pop), enqueue)
@@ -226,8 +237,7 @@ fn build(cfg: Config) -> Controller {
 
 fn if_int(x: logic) -> int { if x { return 1 }; return 0 }
 
-fn export(net: Controller, d: str) {
-    let c = net.c
+fn export_graph(c: W.Circuit, inputs: list[int], outputs: list[int], shape: list[int], d: str) {
     let cw: list[int] = []
     let cv: list[int] = []
     let ow: list[int] = []
@@ -244,14 +254,18 @@ fn export(net: Controller, d: str) {
             for t in c.gate[w] { push(gate, row); push(gate, t.0); push(gate, t.1) }
         }
     }
-    save_ints(d + "/meta.npy", [VERSION, W.w_size(c), len(net.inputs), len(net.outputs), W.w_layers(c), net.cfg.actors, net.cfg.inbox])
-    save_ints(d + "/input_w.npy", net.inputs)
-    save_ints(d + "/output_w.npy", net.outputs)
+    save_ints(d + "/meta.npy", concat([VERSION, W.w_size(c), len(inputs), len(outputs), W.w_layers(c)], shape))
+    save_ints(d + "/input_w.npy", inputs)
+    save_ints(d + "/output_w.npy", outputs)
     save_ints(d + "/const_w.npy", cw)
     save_ints(d + "/const_v.npy", cv)
     save_ints(d + "/op_w.npy", ow)
     save_ints(d + "/op_d.npy", od)
     save_ints(d + "/op_l.npy", left)
     save_ints(d + "/op_g.npy", gate)
+}
+
+fn export(net: Controller, d: str) {
+    export_graph(net.c, net.inputs, net.outputs, [net.cfg.actors, net.cfg.inbox], d)
     save_ints(d + "/limits.npy", [net.cfg.actors, net.cfg.inbox, net.cfg.depth, net.cfg.context, net.cfg.work, net.cfg.calls, net.cfg.quantum, net.cfg.turns])
 }

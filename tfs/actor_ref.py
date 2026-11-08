@@ -12,6 +12,8 @@ import numpy as np
 GLOBAL, NF = 8, 15
 FREE, READY, WAITING, DONE, FAILED, CANCELLED, TOOLWAIT = range(7)
 INIT, TOKEN, SPAWN, RECV, WAIT, ANSWER, CANCEL, CALL, RESULT, FAIL, YIELD, ACK = range(12)
+FEED, APPEND = 12, 13
+CONTINUE, ERROR = 14, 15
 LIVE = {READY, WAITING, TOOLWAIT}
 
 
@@ -61,7 +63,7 @@ def transition(state, event, cfg=Config()):
     running = run == 0 and n > 0
     valid = 0 <= actor < n
     active = running and valid and actor == cursor and slots[actor, 0] == READY and kind in {
-        TOKEN, SPAWN, RECV, WAIT, ANSWER, CANCEL, CALL, FAIL, YIELD, ACK}
+        TOKEN, SPAWN, RECV, WAIT, ANSWER, CANCEL, CALL, FAIL, YIELD, ACK, FEED, APPEND, CONTINUE, ERROR}
     result = running and valid and kind == RESULT and slots[actor, 0] == TOOLWAIT
     error = 0 if (init or active or result) else 1
     if not (init or active or result):
@@ -77,7 +79,9 @@ def transition(state, event, cfg=Config()):
 
     spawning = active and kind == SPAWN and n < cfg.actors and slots[actor, 2] < cfg.depth and 0 < arglen < cfg.context - 1
     finish = active and kind == ANSWER
-    context_fail = active and kind == TOKEN and slots[actor, 3] >= cfg.context
+    append_ok = not active or (arglen >= 0 and slots[actor, 3] + arglen <= cfg.context)
+    feed_ok = not active or (arglen >= 0 and slots[actor, 9] + arglen <= slots[actor, 3])
+    context_fail = active and ((kind == TOKEN and slots[actor, 3] >= cfg.context) or (kind == APPEND and not append_ok))
     budget = active and kind == TOKEN and work >= cfg.work
     token = active and kind == TOKEN and not context_fail and not budget
     failing = active and (kind == FAIL or context_fail)
@@ -91,14 +95,21 @@ def transition(state, event, cfg=Config()):
         error = 4
     if context_fail:
         error = 5
+    if active and kind == FEED and not feed_ok:
+        error = 6
+    if active and kind == ERROR:
+        error = arg
     if init:
         rows[0] = 0
         rows[0, :6] = [READY, -1, 0, arglen + 1, arg, arglen]
         out[0:2] = [1, 0]
     if token:
         rows[actor, 3] += 1
-        rows[actor, 9] += 1
         out[2] += 1
+    if active and kind == APPEND and append_ok:
+        rows[actor, 3] += arglen
+    if active and kind == FEED and feed_ok:
+        rows[actor, 9] += arglen
     if spawning:
         rows[n] = 0
         rows[n, :6] = [READY, actor, slots[actor, 2] + 1, arglen + 1, arg, arglen]

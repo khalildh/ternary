@@ -5,11 +5,13 @@ wire circuit. Every runtime decision in this transition is a trit-weight ReGLU
 operation. The runner receives input wires and reads output wires; it does not
 interpret `spawn`, choose a runnable actor, traverse parents, or maintain an inbox.
 
-**Status:** the controller core is implemented and differentially checked. It
-consumes structured integer events. The full action-token parser, registry/JSON
-handling, BPE/token conversion, GPU decoder connection, and real-checkpoint
-training are separate integration work. This is not yet a complete actor model
-or a learned coordination result.
+**Status:** the controller core and action framing parser are implemented and run
+as compiled trit-weight circuits on the native Metal GPU, with exact reference
+parity. The controller consumes structured integer events; the separate parser
+outputs token spans. Registry/JSON handling, BPE/byte conversion,
+GPU decoder connection, and real-checkpoint
+training remain integration work. This is not yet a complete actor model or a
+learned coordination result.
 
 ## ABI 1
 
@@ -57,13 +59,17 @@ Each actor has `15 + 3 * inbox_capacity` cells:
 | 15 onward | FIFO triples: sender, token-span reference, token-span length |
 
 Events are init=0, token=1, spawn=2, receive=3, wait=4, answer=5, cancel=6,
-call=7, result=8, fail=9, yield=10, acknowledge-pending=11. For spawn/answer/result,
+call=7, result=8, fail=9, yield=10, acknowledge-pending=11, feed-cache=12,
+append-runtime=13, continue=14, error=15. For spawn/answer/result,
 `arg,arglen` describe the task/answer/result token span. Cancel takes a child ID in
 `arg`. Call carries argument-span coordinates and a tool ID.
 
 Init consumes an all-zero state and allocates actor 0. A token event increments
-context, cache position, work, and quantum; semantic action events follow the
-completed action's tokens without counting the same model output twice. Context
+context, work, and quantum; semantic action events follow the
+completed action's tokens without counting the same model output twice.
+Feed-cache advances the cache position by `arglen` only after input tokens are
+encoded, and refuses to advance past context length. Append-runtime accounts for
+runtime-written context tokens without counting them as model work. Context
 and work exhaustion are checked before consuming another token, so a final answer
 at the exact budget boundary can complete. External result events can address a
 tool-waiting actor even when no actor is runnable.
@@ -101,4 +107,72 @@ with that reference. They cover dependent children, automatic wake and FIFO
 delivery, cancellation propagation, asynchronous tool completion, terminal fixed
 points, budgets, invalid events, and 1,500 randomized event transitions. This
 establishes the controller circuit's behavior, not the language model's ability
-to choose useful actions.
+to choose useful actions. A second test executes the same recurrent graph through
+the shared native Tern/Metal runner; prior state is fed back by a GPU copy kernel,
+and the host submits an immutable event tape without reading or interpreting
+actor state. The 14-event trace covers root, child, grandchild, tool wait/result,
+FIFO delivery, parent wake, and a final answer, with every state cell checked.
+
+`examples/wire/actor_parser.tern` compiles the existing `act.Parser` framing
+semantics: direct text, bare actions, two-field calls, empty/oversized fields,
+reserved tokens, and nested openers. State is six integer cells, input is
+`[position, token]`, and outputs include field span coordinates and error codes.
+It preserves token IDs and does not decode/re-encode text. A 5,000-token random
+stream matches the original parser, and the native GPU reproduces the parser
+graph outputs for normal and malformed traces at the real vocabulary offset
+177147. JSON interpretation and numeric child-ID decoding are not done by this
+framing circuit.
+
+`tfs/actor_artifact.py` only repackages exported trits into the common native
+format. `examples/actor_control_run.tern` is a generic recurrent execution driver;
+its optional state-cell count also lets it execute the parser graph. It has no
+action-kind, actor-status, or scheduling branches.
+
+## Composed actor token/control graph
+
+`examples/wire/actor_system.tern` inlines the framing circuit and controller into
+one recurrent graph. Its state is the controller state followed by six parser
+cells per actor. Event 16 supplies a raw model token in `arg`; the graph selects
+which actor owns it, parses it, counts model work and applies a completed action.
+Other events use the controller ABI directly for external completions or generic
+cache/context bookkeeping.
+
+Spawn, receive, wait and answer execute from raw model tokens entirely in the
+graph. The actor's field spans point into a token arena at
+`actor_id * context_capacity + field_position`. A quantum expires only after the
+current token's completed action has been applied: an END on the quantum boundary
+cannot move to another actor before its action runs. Each actor retains a private
+parser state across scheduling changes.
+
+Tools listing, JSON call interpretation, numeric cancellation fields and latent
+think currently produce explicit error 8 from this composed graph; malformed
+framing produces 100 + the parser's error code. These actions do not silently use
+the Python runtime. Structured controller cancel/call/result events remain
+available for checking the lower-level actor transition behavior. Compiling the
+remaining adapters is required for full protocol support.
+
+```sh
+mkdir -p build/actor-system
+uv run python -m tern examples/wire/actor_system_export.tern build/actor-system 3 2 177147 1
+uv run pytest -q -n0 tests/test_actor_system.py
+```
+
+The composed test uses quantum 1 with a child, a waiting parent, and interleaved
+answer framing. It compares every output/state cell against composition of the
+original host framing parser and the independent integer controller reference.
+The native Metal run feeds the whole state back on-device; the host does not
+parse actions, pick actors, or interpret mailbox state. The model token tape is
+an execution test input, not a claim of learned model coordination.
+
+## Preparing the actual model and data
+
+`act.prepare` now uses `tfs/checkpoint.py` to grow grouped-head and trit-embedding
+checkpoints. It keeps the logical 16-token action block separate from extra
+padding required to complete a new output group. `padding.npy` identifies those
+rows, and the reference actor policy suppresses them even with protocol masking
+disabled. Native grouped sampling must enforce the same exclusion.
+
+Actor training/evaluation writers use `tfs/data.py`, preserving IDs above 65535
+and widening existing splits together to uint32. Evaluation remains in its own
+directory and cannot be consumed as training data. These changes prepare the data
+path; they do not create a production dataset or train any checkpoint.

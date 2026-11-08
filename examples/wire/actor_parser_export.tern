@@ -1,0 +1,6 @@
+import actor_parser as P
+let a = args()
+assert(len(a) == 3, "actor_parser_export OUT V0 MAXFIELD")
+let net = P.build(parse_int(a[1]), parse_int(a[2]))
+P.export(net, a[0])
+print(format("actor token parser: {} wires", len(net.c.kind)))

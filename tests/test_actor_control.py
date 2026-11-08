@@ -5,6 +5,7 @@ and ReGLUs. Real Metal parity is exercised by the shared GPU circuit runner.
 """
 import subprocess
 import sys
+import os
 from dataclasses import astuple
 from pathlib import Path
 
@@ -130,7 +131,7 @@ def test_randomized_event_traces(controller):
         if waiting and (s[1] == -1 or rng.random() < .2):
             s, _ = step(net, cfg, s, A.RESULT, actor=int(rng.choice(waiting)), arg=77, length=4)
         else:
-            kind = int(rng.choice([A.TOKEN, A.SPAWN, A.RECV, A.WAIT, A.ANSWER, A.CANCEL, A.CALL, A.FAIL, A.YIELD, A.ACK, 19]))
+            kind = int(rng.choice([A.TOKEN, A.SPAWN, A.RECV, A.WAIT, A.ANSWER, A.CANCEL, A.CALL, A.FAIL, A.YIELD, A.ACK, A.FEED, A.APPEND, 19]))
             s, _ = step(net, cfg, s, kind, arg=int(rng.integers(0, 10)), length=int(rng.integers(0, 5)), tool=3)
 
 
@@ -146,3 +147,71 @@ def test_bounds_and_no_hidden_scalar_scheduler(tmp_path):
     s, _ = step(net, cfg, s, A.CALL, arg=5, length=1, tool=2)
     assert s[3] == 1
     # No Python Scheduler/Registry or tool implementation is instantiated above.
+
+
+def test_context_and_decoder_positions_are_distinct(tmp_path):
+    cfg = A.Config(actors=2, inbox=1, context=6)
+    net = export(tmp_path / "positions", cfg)
+    s, _ = step(net, cfg, A.initial(cfg), A.INIT, actor=0, length=2)
+    assert s[cfg.at(0, 3)] == 3 and s[cfg.at(0, 9)] == 0
+    s, _ = step(net, cfg, s, A.FEED, length=3)
+    s, _ = step(net, cfg, s, A.TOKEN)
+    assert s[cfg.at(0, 3)] == 4 and s[cfg.at(0, 9)] == 3
+    s, _ = step(net, cfg, s, A.APPEND, length=2)
+    s, _ = step(net, cfg, s, A.FEED, length=3)
+    assert s[cfg.at(0, 9)] == 6 and s[2] == 1
+    s, d = step(net, cfg, s, A.FEED, length=1)
+    assert d[0] == 6 and s[cfg.at(0, 9)] == 6
+    s, d = step(net, cfg, s, A.TOKEN)
+    assert s[5] == 3 and d[0] == 5
+
+
+def test_scheduler_change_is_encoded_in_weights(tmp_path):
+    traces = []
+    for quantum in (1, 2):
+        cfg = A.Config(actors=2, inbox=1, quantum=quantum)
+        net = export(tmp_path / str(quantum), cfg)
+        s, _ = step(net, cfg, A.initial(cfg), A.INIT, actor=0, length=1)
+        s, _ = step(net, cfg, s, A.SPAWN, arg=10, length=1)
+        s, _ = step(net, cfg, s, A.TOKEN)
+        traces.append(int(s[1]))
+    # The exact same evaluator and event tape produce different scheduling when
+    # only the serialized controller graph changes.
+    assert traces == [1, 0]
+
+
+def test_native_metal_recurrent_controller(tmp_path, controller):
+    """The GPU feeds its prior state back; CPU only submits an immutable tape."""
+    from tern import target
+    from tern.compiler import build
+    from tfs.actor_artifact import normalize
+    if sys.platform != "darwin" or not target.RUNS_COMPILED or os.environ.get("TERN_NO_GPU") == "1":
+        pytest.skip("requires native Metal")
+    cfg, net = controller
+    export_dir = tmp_path / "source"
+    export(export_dir, cfg)
+    normalize(export_dir, tmp_path / "controller.npy")
+    events = np.array([
+        [A.INIT, 0, 1, 2, 0], [A.SPAWN, 0, 10, 2, 0], [A.WAIT, 0, 0, 0, 0],
+        [A.SPAWN, 1, 20, 2, 0], [A.WAIT, 1, 0, 0, 0], [A.CALL, 2, 30, 3, 7],
+        [A.RESULT, 2, 40, 4, 7], [A.ACK, 2, 0, 0, 0], [A.ANSWER, 2, 50, 3, 0],
+        [A.ACK, 1, 0, 0, 0], [A.ANSWER, 1, 60, 2, 0], [A.ACK, 0, 0, 0, 0],
+        [A.ANSWER, 0, 70, 2, 0], [A.TOKEN, 0, 0, 0, 0],
+    ], np.int64)
+    expected = []
+    state = A.initial(cfg)
+    for event in events:
+        row = A.transition(state, event, cfg)
+        expected.append(row)
+        state = row[:cfg.size]
+    np.save(tmp_path / "events.npy", events)
+    exe = tmp_path / "actor_control_run"
+    source = ROOT / "examples/actor_control_run.tern"
+    build(source.read_text(), exe, source)
+    result = subprocess.run([str(exe), str(tmp_path / "controller.npy"), str(tmp_path / "events.npy"),
+                             str(tmp_path / "out.npy")], cwd=ROOT, capture_output=True, text=True, timeout=90,
+                            env={**os.environ, "TERN_DEVICE": "gpu", "TERN_GPU_LOG": "1"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    np.testing.assert_array_equal(np.load(tmp_path / "out.npy"), expected)
+    assert "gpu" in result.stderr.lower() or "metal" in result.stderr.lower(), result.stderr
+    assert expected[-1][5] == 1

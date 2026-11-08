@@ -1,0 +1,11 @@
+import actor_system as S
+import actor_control as C
+from actor_control import Config
+let a = args()
+assert(len(a) == 5, "actor_system_export OUT ACTORS INBOX V0 QUANTUM")
+let cfg = C.standard()
+cfg = Config { actors: parse_int(a[1]), inbox: parse_int(a[2]), depth: cfg.depth, context: cfg.context, work: cfg.work,
+    calls: cfg.calls, quantum: parse_int(a[4]), turns: cfg.turns }
+let net = S.build(cfg, parse_int(a[3]), 64)
+S.export(net, a[0])
+print(format("actor token/control system: {} state cells, {} wires", net.size, len(net.c.kind)))
