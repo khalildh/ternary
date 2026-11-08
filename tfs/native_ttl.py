@@ -110,6 +110,10 @@ class NativeService:
         if hasattr(self.tr, "attach"):
             self.tr.attach(self)
 
+    def _record(self, record):
+        self.records.append(record)
+        del self.records[:-256]
+
     def card_body(self, name=None):
         endpoints = self.tr.endpoints() if hasattr(self.tr, "endpoints") else [{"binding": "local"}]
         body = self.keys.card_body(self.me, name or f"native-{self.me}", self.descriptor["abi_sha256"],
@@ -185,7 +189,7 @@ class NativeService:
         if len(MR.canon(env)) > MR.MAX_ENVELOPE:
             raise ValueError("native envelope too large")
         self.tr.send(env)
-        self.records.append({"event": "sent", "env": env})
+        self._record({"event": "sent", "env": env})
         return env
 
     def retry(self, request):
@@ -201,7 +205,7 @@ class NativeService:
         env["exp"] = min(env["exp"], deadline)
         env = self.keys.sign(env)
         self.tr.send(env)
-        self.records.append({"event": "retried", "env": env})
+        self._record({"event": "retried", "env": env})
         return env
 
     def serve_once(self):
@@ -290,8 +294,7 @@ class NativeService:
                          vocab=self.descriptor["tokenizer_sha256"], reply_to=env["id"],
                          status="fail" if why else "ok", cut=cut,
                          used={"calls": 0, "tokens": 0}, **fields))
-        self.records.append({"event": "replied", "request_sha256": MR.env_hash(env), "env": reply})
-        self.records = self.records[-256:]
+        self._record({"event": "replied", "request_sha256": MR.env_hash(env), "env": reply})
         if why is None:
             self.replies[env["id"]] = (MR.env_hash(env), copy.deepcopy(reply))
             if ticket_key not in self.tickets:
@@ -438,7 +441,7 @@ class NativeService:
                 elif "data_tokens" in result or type(result.get("used_projection_steps")) is not int or \
                         result["used_projection_steps"] != 0:
                     continue
-            self.records.append({"event": "received", "env": reply})
+            self._record({"event": "received", "env": reply})
             return reply
         raise TimeoutError("native TTL reply deadline expired")
 
