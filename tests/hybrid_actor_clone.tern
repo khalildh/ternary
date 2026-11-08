@@ -1,0 +1,32 @@
+# Decoder allocation parity: independent actor contexts share immutable weights.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+
+HM.forward_only()
+let dir = args()[0]
+let c = Dec.load_cfg(dir)
+let P = Dec.load_params(c, dir)
+let gpu = env("TERN_DEVICE") == "gpu"
+let parent = Dec.new(c, P, 1, 8, gpu)
+let child = Dec.new_actor(parent)
+let reference = Dec.new(c, P, 1, 8, false)
+for i in 0..4 {
+    let discard = Dec.step(parent, tensor([i + 1], "int64"))
+    assert(child.pos[0] == i, "actor positions aliased")
+    let actual = Dec.step(child, tensor([i + 5], "int64"))
+    let expected = Dec.step(reference, tensor([i + 5], "int64"))
+    assert(actual == expected, "actor interleaving changed child logits")
+}
+if parent.mv {
+    let old = parent.PW[1][0][0]
+    parent.PW[1][0][0] = old + 1
+    assert(child.PW[1][0][0] == old + 1, "packed model weights were copied")
+    parent.PW[1][0][0] = old
+    if len(parent.ET) > 0 {
+        let t = parent.ET[0][0][0]
+        parent.ET[0][0][0] = t + 1
+        assert(child.ET[0][0][0] == t + 1, "packed ternary embedding was copied")
+        parent.ET[0][0][0] = t
+    }
+}
+print("actor decoder: private positions/caches, shared packed weights, logits exact")

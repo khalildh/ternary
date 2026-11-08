@@ -318,6 +318,17 @@ let PREFILL = 128
 # tern/intref_hybrid_decode.py Decoder pbits: p = ((e << N) + Ss / 2) // Ss, O = rshr(sum p v^, N - 4), local heads
 # at 15; the CPU and every GPU attention kernel, examples/hybrid_int_kernels.tern hbits)
 fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
+    return new_opts_shared(c, P, R, Tmax, gpu, o, [])
+}
+
+fn actor_context(c: HM.Cfg, gpu: logic, shared: list[Dec]) -> HM.Ctx {
+    if len(shared) > 0 { return HM.infer_ctx(shared[0].X, c) }
+    return HM.ctx(c, gpu)
+}
+
+# Internal allocation path: immutable packed matrices can be shared by actor
+# descriptors; mutable contexts, positions, sampling state and K/V remain private.
+fn new_opts_shared(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int], shared: list[Dec]) -> Dec {
     let yarn = o[0]
     let ql = o[1]
     let ri = 1
@@ -327,7 +338,7 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     if len(o) > 7 { if o[7] != 0 { pb = o[7] } }
     if pb == -1 { pb = pbits_auto(Tmax) }
     if pb < 15 | pb > PBITS_MAX { panic(format("hybrid_int_decode: pbits={}: 15..{} (or auto)", pb, PBITS_MAX)) }
-    let X = HM.ctx(with_bt(c, R, 1), gpu)
+    let X = actor_context(with_bt(c, R, 1), gpu, shared)
     let kt = Tabs { tab: zeros("int64", [1, 1, 1]), rc: zeros("int64", [1, 1]), rs: zeros("int64", [1, 1]) }
     let qt = kt
     if ri == 1 {
@@ -440,7 +451,9 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     if len(o) > 4 { et = o[4] }
     if et < -1 | et > 1 { panic(format("hybrid_int_decode: etrit={}: -1 (auto), 0 or 1", et)) }
     let ET = []
-    if mv & et != 0 & c.D % 16 == 0 {
+    if len(shared) > 0 {
+        ET = shared[0].ET
+    } else if mv & et != 0 & c.D % 16 == 0 {
         if is_trit(P.mats[0].W) {
             push(ET, zeros("int32", [c.V, c.D / 16]))
         } else if et == 1 {
@@ -451,7 +464,11 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     }
     let PW = []
     let CW = []
-    if mv {
+    if len(shared) > 0 {
+        PW = shared[0].PW
+        CW = shared[0].CW
+    }
+    if mv & len(shared) == 0 {
         gpu_batch_begin()
         for i in 0..HM.n_mats(c) {
             let W = P.mats[i].W
@@ -493,6 +510,21 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
                  rcgq: gc[2], rsgq: gc[3], sv: [], so: [], st: [0], PS: [], FS: FS, hc: hc }
     if wd & (Tmax > SPLIT_AT | -mv) { split_bufs(d) }
     return d
+}
+
+# An empty one-row actor with shared immutable model and packed matrices. No
+# checkpoint/cache files are written or loaded. The actor owns its mutable state.
+# This is allocation machinery; a compiled controller chooses which actor runs.
+fn new_actor(parent: Dec) -> Dec {
+    assert(parent.R == 1, "new_actor: actor descriptors have one row")
+    let o = [0, parent.ql, 0, parent.qp[1], -1, 0, parent.ri, parent.pb]
+    let child = new_opts_shared(parent.c, parent.P, 1, parent.Tmax, parent.gpu, o, [parent])
+    assert(child.mv == parent.mv & child.wd == parent.wd & child.sp == parent.sp,
+           "new_actor: decoder feature configuration changed")
+    return Dec { rc: parent.rc, rs: parent.rs, rcq: parent.rcq, rsq: parent.rsq,
+                 tabs: parent.tabs, tabsq: parent.tabsq, tab: parent.tab, tabq: parent.tabq,
+                 rg: parent.rg, gf: parent.gf, rcg: parent.rcg, rsg: parent.rsg,
+                 rcgq: parent.rcgq, rsgq: parent.rsgq, ..child }
 }
 
 # the guard of the RoPE tables in use (ropeint.hash: sum_i t_i (i + 1) mod (2^31 - 1), k's then q's): equal on two
