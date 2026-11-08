@@ -1,0 +1,358 @@
+{
+  "all_masked_windows": 433,
+  "available_actor_buckets": 19,
+  "buckets": 237,
+  "content_sha256": "0404973938ff1d58d05c02fb07927d086c560b8fa975b291d9c4ef7c7fdf9e5b",
+  "duplicated_policy_targets": 2108669,
+  "emitted_masked_targets": 778628,
+  "emitted_policy_targets": 3853469,
+  "full_source_inventory": true,
+  "gpu_executed": false,
+  "kind": "complete-ordinary-k0-production-report",
+  "limits": [
+    "dataset and source-reference proof only; no model training or quality promotion",
+    "independent external gate must authenticate verifier/source/receipt",
+    "end alignment and multiple language N profiles intentionally duplicate reported positions"
+  ],
+  "model_loaded": false,
+  "native_regenerated": false,
+  "original_v1_unchanged": true,
+  "per_family": {
+    "language:assistant-replay-v1": {
+      "documents": 1552,
+      "duplicated_policy_targets": 2108669,
+      "selected_windows": 12617,
+      "source_policy_targets": 1648321,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 1648321
+    },
+    "skill:big.add": {
+      "documents": 90,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 90,
+      "source_policy_targets": 2582,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 2582
+    },
+    "skill:big.cmp": {
+      "documents": 90,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 90,
+      "source_policy_targets": 1520,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 1520
+    },
+    "skill:big.div": {
+      "documents": 90,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 90,
+      "source_policy_targets": 2565,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 2565
+    },
+    "skill:big.mul": {
+      "documents": 90,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 90,
+      "source_policy_targets": 2553,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 2553
+    },
+    "skill:big.sub": {
+      "documents": 90,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 90,
+      "source_policy_targets": 2931,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 2931
+    },
+    "skill:calc.add": {
+      "documents": 91,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 91,
+      "source_policy_targets": 1879,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 1879
+    },
+    "skill:calc.add->calc.add": {
+      "documents": 90,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 90,
+      "source_policy_targets": 2975,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 2975
+    },
+    "skill:calc.add->echo": {
+      "documents": 90,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 90,
+      "source_policy_targets": 1937,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 1937
+    },
+    "skill:calc.div": {
+      "documents": 91,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 91,
+      "source_policy_targets": 2265,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 2265
+    },
+    "skill:calc.mul": {
+      "documents": 91,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 91,
+      "source_policy_targets": 2034,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 2034
+    },
+    "skill:calc.sub": {
+      "documents": 91,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 91,
+      "source_policy_targets": 1820,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 1820
+    },
+    "skill:dictionary.lookup": {
+      "documents": 196,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 196,
+      "source_policy_targets": 7932,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 7932
+    },
+    "skill:fs.delete_list": {
+      "documents": 90,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 90,
+      "source_policy_targets": 5103,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 5103
+    },
+    "skill:fs.list": {
+      "documents": 90,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 90,
+      "source_policy_targets": 4016,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 4016
+    },
+    "skill:fs.missing": {
+      "documents": 89,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 89,
+      "source_policy_targets": 2125,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 2125
+    },
+    "skill:fs.read": {
+      "documents": 90,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 90,
+      "source_policy_targets": 5996,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 5996
+    },
+    "skill:json.array": {
+      "documents": 17,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 17,
+      "source_policy_targets": 346,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 346
+    },
+    "skill:json.boolean": {
+      "documents": 2,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 2,
+      "source_policy_targets": 20,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 20
+    },
+    "skill:json.object": {
+      "documents": 89,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 89,
+      "source_policy_targets": 2391,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 2391
+    },
+    "skill:sha.sha256": {
+      "documents": 60,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 120,
+      "source_policy_targets": 4532,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 4532
+    },
+    "skill:sort.count": {
+      "documents": 88,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 88,
+      "source_policy_targets": 2669,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 2669
+    },
+    "skill:sort.desc": {
+      "documents": 91,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 91,
+      "source_policy_targets": 4359,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 4359
+    },
+    "skill:sort.kth": {
+      "documents": 88,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 88,
+      "source_policy_targets": 2902,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 2902
+    },
+    "skill:sort.max": {
+      "documents": 89,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 89,
+      "source_policy_targets": 2653,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 2653
+    },
+    "skill:sort.min": {
+      "documents": 90,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 90,
+      "source_policy_targets": 2524,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 2524
+    },
+    "skill:sort.rev": {
+      "documents": 88,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 88,
+      "source_policy_targets": 4227,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 4227
+    },
+    "skill:sort.sort": {
+      "documents": 91,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 91,
+      "source_policy_targets": 4588,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 4588
+    },
+    "skill:sort.uniq": {
+      "documents": 88,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 88,
+      "source_policy_targets": 4027,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 4027
+    },
+    "skill:spell.at": {
+      "documents": 87,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 87,
+      "source_policy_targets": 1519,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 1519
+    },
+    "skill:spell.count": {
+      "documents": 89,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 89,
+      "source_policy_targets": 1360,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 1360
+    },
+    "skill:spell.len": {
+      "documents": 90,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 90,
+      "source_policy_targets": 1235,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 1235
+    },
+    "skill:spell.rev": {
+      "documents": 85,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 85,
+      "source_policy_targets": 1197,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 1197
+    },
+    "skill:spell.spell": {
+      "documents": 91,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 91,
+      "source_policy_targets": 1366,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 1366
+    },
+    "skill:vm.divzero": {
+      "documents": 6,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 6,
+      "source_policy_targets": 120,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 120
+    },
+    "skill:vm.fact": {
+      "documents": 6,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 6,
+      "source_policy_targets": 167,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 167
+    },
+    "skill:vm.fib": {
+      "documents": 13,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 13,
+      "source_policy_targets": 477,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 477
+    },
+    "skill:vm.gcd": {
+      "documents": 90,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 90,
+      "source_policy_targets": 3245,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 3245
+    },
+    "skill:vm.sum": {
+      "documents": 13,
+      "duplicated_policy_targets": 0,
+      "selected_windows": 13,
+      "source_policy_targets": 322,
+      "uncovered_policy_targets": 0,
+      "unique_policy_targets_covered": 322
+    }
+  },
+  "producer_commit": "1f43274",
+  "receipt_sha256": "9341c0fa5c45173ecd5169992cc3cdd655da849314a9a4ce2772b75d84ce995d",
+  "reserved_actor_buckets": 16,
+  "selected_windows": 15677,
+  "source_documents": 4552,
+  "source_plan_hash_domains": "raw root/verified bytes bound by immutableTSV; canonical JSON bound by provenance",
+  "source_window_inventory": {
+    "file": "receipt.windows.jsonl",
+    "rows": 15677,
+    "sha256": "a22d9d63599b179538cc68b481cdcd464742ab5f3949be5ea0fd57722869db90"
+  },
+  "telemetry": {
+    "min_free_percent": 62,
+    "peak_group_rss_bytes": 144474112,
+    "returncode": 0,
+    "seconds": 9.586554707959294,
+    "stop_reason": null
+  },
+  "trusted_admission": false,
+  "uncovered_policy_targets": 0,
+  "unique_policy_targets_covered": 1744800,
+  "unique_source_policy_targets": 1744800,
+  "verifier_commit": "6d46949",
+  "version": 1
+}

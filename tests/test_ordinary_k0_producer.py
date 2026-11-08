@@ -157,7 +157,7 @@ def test_parent_reference_checks_whole_train_membership_and_original_byte_pins(t
     row=dict(document_sha256=plan['documents'][0]['document_sha256'],output_token_span=[0,plan['documents'][0]['length']])
     (root/'accepted_documents.jsonl').write_text(json.dumps(row)+'\n')
     (root/'excluded_hashes.txt').write_text('')
-    manifest=dict(tokenizer_sha256=plan['profile']['tokenizer_sha256'],train_sha256=sha(source['tokens_path']),
+    manifest=dict(documents=1,tokenizer_sha256=plan['profile']['tokenizer_sha256'],train_sha256=sha(source['tokens_path']),
                   mask_sha256=sha(source['mask_path']),accepted_documents_sha256=sha(root/'accepted_documents.jsonl'),
                   excluded_hashes_sha256=sha(root/'excluded_hashes.txt'),retention_manifest_sha256='f'*64)
     (root/'manifest.json').write_text(json.dumps(manifest)+'\n')
@@ -185,13 +185,19 @@ def test_native_parent_membership_and_family_target_tail_counts(tmp_path,monkeyp
     np.save(records/'index.npy',np.array([[0,0,desc['question_length'],0,desc['body_length']]],np.int64))
     for name in ('questions.npy','body.npy'):(records/name).write_bytes((root/name).read_bytes())
     (records/'excluded.txt').write_text('')
-    (records/'inventory.tsv').write_text(''.join(p.name+'\t'+sha(p)+'\n' for p in sorted(records.iterdir())))
-    (root/'plan.json').write_text(json.dumps(dict(package_binding_sha256=plan['profile']['package_sha256'],
+    original_plan=dict(package_binding_sha256=plan['profile']['package_sha256'],
         runtime_manifest_sha256=plan['profile']['runtime_sha256'],profile_sha256=plan['profile']['operator_sha256'],
-        tokenizer_sha256=plan['profile']['tokenizer_sha256'],evaluation_manifests={'fixture':'f'*64}))+'\n')
+        tokenizer_sha256=plan['profile']['tokenizer_sha256'],evaluation_manifests={'fixture':'f'*64})
+    # Deliberately pretty/noncanonical raw JSON: semantic and byte identities
+    # must differ and BOTH must be authenticated by the source auditor.
+    (root/'plan.json').write_text(json.dumps(original_plan,indent=3)+'\n')
+    (records/'plan.json').write_bytes((root/'plan.json').read_bytes())
+    (records/'inventory.tsv').write_text(''.join(p.name+'\t'+sha(p)+'\n' for p in sorted(records.iterdir())))
+    semantic_plan=hashlib.sha256(json.dumps(original_plan,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    assert semantic_plan != sha(root/'plan.json')
     (root/'documents.jsonl').write_text(json.dumps(dict(document_sha256=desc['document_sha256'],split='train',family='fixture.native'))+'\n')
-    manifest=dict(tokenizer_sha256=plan['profile']['tokenizer_sha256'],splits={'train':dict(tokens_sha256=sha(source['tokens_path']),mask_sha256=sha(source['mask_path']))},
-                  provenance=dict(plan_sha256=sha(root/'plan.json'),documents_sha256=sha(root/'documents.jsonl'),
+    manifest=dict(tokenizer_sha256=plan['profile']['tokenizer_sha256'],splits={'train':dict(unique_documents=1,tokens_sha256=sha(source['tokens_path']),mask_sha256=sha(source['mask_path']))},
+                  provenance=dict(plan_sha256=semantic_plan,documents_sha256=sha(root/'documents.jsonl'),
                                   verified_record_inventory_sha256=sha(records/'inventory.tsv')))
     (root/'manifest.json').write_text(json.dumps(manifest)+'\n')
     source['manifest_sha256']=sha(root/'manifest.json')
@@ -209,4 +215,15 @@ def test_native_parent_membership_and_family_target_tail_counts(tmp_path,monkeyp
     assert counts['incomplete_window_remainder_tokens'] == (desc['length']-1)%plan['N']
     plan['documents'][0]['body_offset']=1
     with pytest.raises(ValueError,match='original whole TRAIN'):
+        validate_parent_source(plan)
+    plan['documents'][0]['body_offset']=0
+    (root/'plan.json').write_text(json.dumps(original_plan,separators=(',',':'))+'\n')
+    with pytest.raises(ValueError,match='raw plan inventory'):
+        validate_parent_source(plan)
+    (root/'plan.json').write_bytes((records/'plan.json').read_bytes())
+    manifest['provenance']['plan_sha256']='0'*64
+    (root/'manifest.json').write_text(json.dumps(manifest)+'\n')
+    source['manifest_sha256']=sha(root/'manifest.json')
+    monkeypatch.setitem(ref.SOURCE_PINS,'native-skill-v1',source['manifest_sha256'])
+    with pytest.raises(ValueError,match='semantic plan provenance'):
         validate_parent_source(plan)
