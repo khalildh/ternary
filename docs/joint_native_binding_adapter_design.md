@@ -110,6 +110,20 @@ the earlier initial binding. Settings changes and a fresh objective/data RNG
 session must be declared explicitly rather than called an exact resume.
 The immutable initial seal remains the protected-asset/comparison baseline,
 even when a later run actually starts from a different raw checkpoint.
+
+The metadata-only extractor `scripts/local_native_source_witness.py` preserves
+that source context from an independently pinned prior preflight. The concrete
+checkpoint32 witness is
+`verification/native_raw_step32_source_state_20261108.json`, raw SHA
+`dcd346213ddc186bda1fdf392928102b77dffd7a38df5b643b4c084c700ac31f`.
+It binds all443 checkpoint file pins, seven effective fixed RUN metadata pins,
+every observed base counter and E-U313733 to the original successful preflight.
+It reads metadata only, and explicitly records no new source rehash, new-run
+authentication, current-package qualification, numerical replay or data-RNG
+resume. Five extractor tests pass; altered ready/inventory bytes or independently
+supplied source/initial identities fail. A later actual local observer must
+verify the live source bytes/effective metadata against this witness and bind
+the actual new configuration/execution receipts before creating an archive.
 It records, without recursive hashes:
 
 - Outer format, training ABI, numeric executor and initializer profile IDs.
