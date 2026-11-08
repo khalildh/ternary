@@ -64,3 +64,21 @@ def test_exclusions_duplicates_hash_ranking_and_exact_windows(tmp_path, compiled
                             capture_output=True, text=True, timeout=45, cwd=ROOT, env=env)
     assert result.returncode != 0
     assert (tmp_path / "one/windows.npy").read_bytes() == outputs[0][0]
+    hashes_out = tmp_path / "hashes"
+    result = subprocess.run([*command, str(source), str(hashes), str(hashes_out), "fixture", "16", "hashes_only"],
+                            capture_output=True, text=True, timeout=45, cwd=ROOT, env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (hashes_out / "document_hashes.txt").read_text().splitlines() == [
+        hashlib.sha256(doc.tobytes()).hexdigest() for doc in [*docs, docs[2]]]
+    assert not (hashes_out / "windows.npy").exists()
+    # Scarce sources report their smaller sample, rather than repeat scored tokens.
+    scarce = tmp_path / "scarce.bin"
+    np.array([7] * 17 + [0], dtype="<u4").tofile(scarce)
+    scarce_out = tmp_path / "scarce"
+    result = subprocess.run([*command, str(scarce), str(hashes), str(scarce_out), "scarce", "16"],
+                            capture_output=True, text=True, timeout=45, cwd=ROOT, env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert np.load(scarce_out / "windows.npy").shape == (1, 17)
+    scarce_manifest = json.loads((scarce_out / "selection.json").read_text())
+    assert scarce_manifest["eligible_windows"] == 1
+    assert scarce_manifest["scored_targets"] == 16
