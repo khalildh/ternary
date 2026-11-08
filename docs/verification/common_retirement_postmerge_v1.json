@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "status": "passed",
+  "main": "32454d3bc2f0f5a023a862575cfdc2895cf22a01",
+  "merged_source_head": "2042cc6d58e691eb42620279115aa659e17d476d",
+  "tested_import_inventory_sha256": "e33da192da0b9e43c9f9efab19eedd8fba84d85c6aab78db2324c49b6c1618f2",
+  "tested_runtime_imports": {"count": 7, "changed": []},
+  "tested_runtime_and_compiler_sources": {"count": 38, "changed": []},
+  "focused_cpu_checks": {"passed": 47, "seconds": 3.99, "files": ["test_actor_common_bind.py", "test_actor_common_ticket.py", "test_skill_retirement_reset.py", "test_skill_retirement_runtime.py:reset-binding-and-native-reference-cases-only", "test_actor_common_capture.py"]},
+  "typechecks": ["examples/actor_stage1_run.tern", "examples/skill_retirement_probe.tern"],
+  "native_proof_sha256": "90b918f7e1179a25ba9be2f7eb3959ea6dd1ad44f32cece68032bacf64dd968d",
+  "scope": "Completed common-call circuits and opt-in native retirement foundation only; common_bound remains0 in the actor executor. Full common runtime assembly is a separate branch.",
+  "premerge_check": "Full pre-merge check skipped as explicitly requested. No heavy GPU repeat: all7 tested imports and38 source/compiler files remain byte-identical."
+}
