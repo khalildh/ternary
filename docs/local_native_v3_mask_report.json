@@ -1,0 +1,112 @@
+{
+  "returncode": 0,
+  "stop_reason": null,
+  "seconds": 14.55668841698207,
+  "min_free_percent": 38,
+  "peak_group_rss_bytes": 2324742144,
+  "command": [
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/skill_session2_model_run_local",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/unified/prepared/step_00224",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_v3_runtime",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_v3_calls",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_v3_conformance/tape.npy",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_v3_conformance/actual.npy"
+  ],
+  "backend": "actual D768/L12 model + native integer Tern/Metal; no CPU fallback",
+  "scope": "supplied-action full-model caller conformance, not learned invocation/actor execution/live I/O",
+  "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+  "calls_manifest_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+  "conformance_manifest_sha256": "a419104c10a462b3961092eb40777f162e9d181b6d2aa56e687296879e59fbe2",
+  "binary_sha256": "f34a5c3bd87c027202049f87b531b71b3db00e17c9e1f5092f6547a58f3bb489",
+  "source_cfg_sha256": "1e993b003467dfc84ff4b2ad58bf18e34f32e58e270df6a92e8a2f2a2c08601c",
+  "parity": {
+    "status": "passed",
+    "positions": 93,
+    "checked_cells": 2799,
+    "actual_sha256": "80034aeed75568cbd960272391b0175d2241df4874e04244276a9c697d11a713",
+    "expected_sha256": "470a62ba1a49ac749b89f3e15cb104635f08cb52a1bc444a067351b5f856ad33",
+    "accepted_starts": 4,
+    "consumed_terminals": 4,
+    "final_ledger_records": [
+      [
+        1,
+        0,
+        1,
+        1,
+        0,
+        2
+      ],
+      [
+        2,
+        0,
+        1,
+        0,
+        0,
+        2
+      ],
+      [
+        3,
+        0,
+        1,
+        0,
+        1,
+        2
+      ],
+      [
+        4,
+        0,
+        1,
+        1,
+        3,
+        3
+      ]
+    ]
+  },
+  "status": "passed",
+  "cpu_refresh": {
+    "returncode": 0,
+    "stop_reason": null,
+    "seconds": 2.4792312089703046,
+    "peak_group_rss_bytes": 140509184,
+    "min_free_percent": 66
+  },
+  "mask_audit": {
+    "launches": 93,
+    "denied_ids": 1578,
+    "checked_mask_cells": 146754,
+    "ranges": [
+      [
+        177487,
+        178078
+      ],
+      [
+        178343,
+        178605
+      ],
+      [
+        178609,
+        179334
+      ]
+    ],
+    "actor_block": [
+      178356,
+      178389
+    ],
+    "THINK": 178363,
+    "log_sha256": "08ce196e3ac2519200bccb470e45653f10944ce4f8f380496fb06933a5a95047"
+  },
+  "operator_profile_sha256": "4ba50f2c770026d762997af8a71bfff759af77f8a3871f2b60e54467117be25f",
+  "operator_profile_file_sha256": "c215457de0a448927ba990e59c60cac107fc1c51d7fe5c77d95f45e3c9456406",
+  "source_parent_commit": "7db25ba",
+  "old_v3_all32_columns_bitexact": true,
+  "model_present": true,
+  "model": {
+    "D": 768,
+    "layers": 12,
+    "vocabulary": 179334
+  },
+  "supplied_call_controls": true,
+  "learned_invocation_proven": false,
+  "actor_execution_proven": false,
+  "live_io_proven": false
+}

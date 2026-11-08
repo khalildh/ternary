@@ -68,3 +68,9 @@ def test_composition_keeps_prefix_and_selects_exact_priority_owner(tmp_path):
         expected=before.copy();expected[72:74]=1
         np.testing.assert_array_equal(after[:-1],expected)
         assert after[-1]==next((i for i,fire in enumerate(fires) if fire),-1)
+    from tfs.artifact_control import deny_namespaces
+    restricted=tmp_path/'restricted.npy'
+    deny_namespaces(new,restricted,vocabulary=ts.V,expected_sha256=meta['sha256'],ranges=[(80,90)])
+    previous=graph_outputs(new,fields);after=graph_outputs(restricted,fields)
+    previous[82:92]=1
+    np.testing.assert_array_equal(previous,after)

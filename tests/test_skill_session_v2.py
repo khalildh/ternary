@@ -152,3 +152,19 @@ def test_router_revision_shares_only_unchanged_immutable_dependencies(tmp_path):
     assert (directory/'components/calc.npy').stat().st_ino==(revised/'components/calc.npy').stat().st_ino
     assert (directory/'router/available.npy').stat().st_ino!=(revised/'router/available.npy').stat().st_ino
     verify_bundle(revised,file_sha256(revised/'manifest.json'))
+    restricted=tmp_path/'restricted'
+    plan=refresh_router(directory,identity,tmp_path/'catalog.json',restricted,enabled=[1,0])
+    assert plan['available']==[1,0] and plan['additional_restricted_namespaces']==[(651,670)]
+    assert plan['artifacts']['composition.npy']!=manifest['artifacts']['composition.npy']
+    assert file_sha256(directory/'composition.npy')==manifest['artifacts']['composition.npy']
+    assert (directory/'available.npy').stat().st_ino!=(restricted/'available.npy').stat().st_ino
+    verify_bundle(restricted,file_sha256(restricted/'manifest.json'))
+
+
+def test_unbound_actor_control_holes_and_disabled_native_namespaces_are_masked():
+    from tfs.session2 import unbound_namespace_ranges
+    metadata=dict(V=100,v0=70,tools=[dict(lo=70,S=10),dict(lo=85,S=5)])
+    # The hole80..84 and tail90..99 represent control/actor/THINK or padding IDs
+    # outside tool rows. Disabling the second native block also denies85..89.
+    assert unbound_namespace_ranges(metadata,[0,1],[1,0])==[(80,100)]
+    assert unbound_namespace_ranges(metadata,[0,1],[1,1])==[(80,85),(90,100)]
