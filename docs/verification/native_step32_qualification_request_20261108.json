@@ -1,0 +1,19 @@
+{
+  "format": "tern-native-current-archive-qualification-request-v1",
+  "package": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-joint-native-binding-adapter/build/native_training_archive/step32_current_v2",
+  "package_id": "f58fd0371deea93e62b8d5a64d264319fecc69ffa2d59f37fc9a5e81fa90e363",
+  "binary": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-joint-native-binding-adapter/build/native_training_archive/step32_qualification_v1/skill_session2_generate",
+  "case": 21,
+  "budget": 64,
+  "max_package_bytes": 8589934592,
+  "prefixes": "/Volumes/PRO-G40/Code/ternary/build/stage1/native_corpus_250k_eval_v1/valid.prefixes.npy",
+  "lengths": "/Volumes/PRO-G40/Code/ternary/build/stage1/native_corpus_250k_eval_v1/valid.lengths.npy",
+  "source_pins": {
+    "examples/skill_session2_generate.tern": "a029e757f11c95021fa38033f06874603cf248a82ba0535c58939d48a892ecff",
+    "examples/native_training_marker.tern": "9df983f94d7c78c2a7b9299ce95b84060a53ebb2b38f6f028cc269ce975ff936"
+  },
+  "input_pins": {
+    "prefixes": "c332a3a4755ba430d0beeb3adf5704aa801fc32abaf2f2624fb76d660a3bc88e",
+    "lengths": "bf8fa1561e29aad41e479a3656cde5c56ae34632e9f6aa3da1f1e450c34917ba"
+  }
+}

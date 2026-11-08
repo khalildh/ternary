@@ -1,0 +1,47 @@
+{
+  "format": "tern-native-continuation-staging-request-v1",
+  "repo_root": "/Volumes/PRO-G40/Code/ternary",
+  "run": "/Volumes/PRO-G40/Code/ternary/runs/stage1-local-native-20261108-v3",
+  "source_snapshot": "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_sft_v3/phase2_source_snapshot",
+  "initial_binding_sha256": "4e70361267162dc6ef0759f7df054c3e1d9c9488705d2d900da592a57e06e3d6",
+  "ancestor_inventory_sha256": "118f9eaec6356f228950ee9687d8369156223f5206c107a36788c343e27fbed7",
+  "immediate_source_inventory_sha256": "aeddd4911900caea0c4fc738c6d90847cf7ebdb9fa898d74f7c6e1c05d91d0e8",
+  "inputs": {
+    "plan": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_training_plan_v3.json",
+      "sha256": "9a5772e4d36e047eeb3829cef8161e0fe786e23b93b65c73e3d03a3c9bb83f2c"
+    },
+    "phase1_config": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_sft_v3/phase1_configuration.json",
+      "sha256": "6715018d3b387aae8c9bf010ab53f790478b62187c7ab4f7996d3a480b7c63d7"
+    },
+    "phase1_execution": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_sft_v3/phase1_execution.json",
+      "sha256": "932094e15f9f66fd62ff8a68b21f34aec8fba5597075219644ead431d93848ed"
+    },
+    "phase2_config": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_sft_v3/phase2_configuration.json",
+      "sha256": "62eff7d28fef9b29b0e8002fe587a0617ef3dddf4ae7ee7ce8cb398531d71e73"
+    },
+    "phase2_execution": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_sft_v3/phase2_execution.json",
+      "sha256": "57c7f0660a42fdf3f68c580bafdbe952b7ba72df14fdc7e1fb5ec4d501af84b0"
+    },
+    "completion": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_sft_v3/phase2_verified_completion.json",
+      "sha256": "de6b95cb498678fe6082fcd7f16aefbad00b9884da4873e775079028a361c161"
+    },
+    "source_state": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_sft_v3/phase2_source_inventory.json",
+      "sha256": "712e089bf4e1a0bf50a98a4d1f500b52da481aed395c4c20ab84ce78bc15968f"
+    },
+    "ancestor_witness": {
+      "path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-joint-native-binding-adapter/docs/verification/native_raw_step32_source_state_20261108.json",
+      "sha256": "dcd346213ddc186bda1fdf392928102b77dffd7a38df5b643b4c084c700ac31f"
+    },
+    "trainer": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_sft_v3/trainer.json",
+      "sha256": "c867c32436b5b7cb999c4d9ee3329d6cdbe32231f00453f170bdad949012107d"
+    }
+  }
+}

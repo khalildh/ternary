@@ -1,0 +1,14 @@
+{
+  "format": "tern-native-continuation-staging-fixture-verification-v1",
+  "scope": "Small pinned receipt/config/counter fixtures; no native training rerun or full model read",
+  "tests": 17,
+  "failures": 0,
+  "errors": 0,
+  "seconds": 0.348,
+  "junit_sha256": "b2af02f381f3edaf7233977c443b67338deacb864c1ae612b4241d802e46100a",
+  "qualification": "unqualified-metadata-staging",
+  "full_model_bytes_checked": false,
+  "candidate_selected": false,
+  "current_archive_written": false,
+  "GPU_executed": false
+}
