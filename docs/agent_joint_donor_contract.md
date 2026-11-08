@@ -148,8 +148,9 @@ network bindings. No new ABI name or source inspection bypasses those gates.
 
 `crowd.agent_joint_package.create_source_package` now materializes a
 `tern-agent-joint-source-package-v1` with kind
-`unqualified-raw-bucket-source`. It wraps the current raw-v1 schedule/bucket-v2
-source, not the proposed qualified logical-v2/bucket-v3 executor profile.
+`unqualified-raw-bucket-source` or `unqualified-logical-bucket-source`. It can
+archive raw-v1 schedule/bucket-v2 sources and already-produced logical-v2/
+bucket-v3 sources; neither kind is a qualified executor profile.
 `check_source_package` always requires an externally trusted package ID. The
 existing full-v1 validator rejects this different format.
 
@@ -186,6 +187,15 @@ browser, switch serving or issue an advertisement. Its qualification is fixed to
 behavior only; they cannot certify a training source. In particular, the current
 raw model's legacy FS metadata cannot stand in for the new prepared canonical
 FS64/runtime/profile that Stage1 is explicitly versioning.
+
+Portable-source inspection verifies logical identity, historical mapping bytes/
+pin, paired transition-history files and exact legacy projection. It never opens
+directories named by a historical mapping. The original parent optimizer state
+is absent from a later snapshot, so schema/history consistency cannot verify the
+historical transition's small-state claim. The returned
+`source_transition_state_verified` remains false; an explicit fixture shows that
+a different well-formed historical small pin cannot turn into verification.
+Native replay against the full trusted parent is still necessary.
 
 `crowd.agent_joint_schedule` implements the external path-free logical-v2
 producer and structural legacy-to-logical projection check from numeric proposal

@@ -9,6 +9,7 @@ import pytest
 from crowd import agent_package as P
 from crowd import agent_joint_contract as C
 from crowd import agent_joint_package as J
+from crowd import agent_joint_schedule as S
 from test_agent_joint_contract import checkpoint  # noqa: F401
 from test_agent_latent_state import state  # noqa: F401
 
@@ -37,6 +38,32 @@ def inputs(checkpoint,tmp_path):
         capabilities=caps,replay_pins={"trainer_sha256":"a"*64},evaluation_pins={"heldout_sha256":"b"*64},
         protected_assets={"runtime/actor.bin":runtime})
     return checkpoint,options
+
+
+@pytest.fixture
+def portable_inputs(inputs):
+    """Schema fixture only; manually edited metadata is NEVER a native proof."""
+    source,options=inputs
+    legacy=(source / "schedule.json").read_bytes()
+    sha=lambda raw:P.J.sha256_bytes(raw)
+    ids=["explicit-one","explicit-two"]
+    logical,_=S.make_logical(legacy,expected_legacy_sha256=sha(legacy),ordered_bucket_ids=ids,
+                             dataset_canonical_sha256="c"*64)
+    mapping=S.make_mapping(logical,expected_logical_sha256=sha(logical),locations=[
+        dict(id=name,path=f"old-layout-that-is-not-here/{i}") for i,name in enumerate(ids)])
+    transition=S.make_transition(source,legacy_raw=legacy,logical_raw=logical,
+        expected_legacy_sha256=sha(legacy),expected_logical_sha256=sha(logical),ordered_bucket_ids=ids)
+    (source / "schedule.legacy.json").write_bytes(legacy)
+    (source / "schedule.legacy.pin").write_text(sha(legacy)+"\n")
+    (source / "schedule.transition.json").write_bytes(transition)
+    (source / "schedule.json").write_bytes(logical)
+    (source / "schedule.pin").write_text(sha(logical)+"\n")
+    (source / "schedule.mapping.json").write_bytes(mapping)
+    (source / "schedule.mapping.pin").write_text(sha(mapping)+"\n")
+    meta=np.load(source / "bucket.meta.npy");meta[0]=3;np.save(source / "bucket.meta.npy",meta)
+    options["expected_source_inventory_sha256"]=P.digest(P._files(source))
+    options["protected_source_files"]=C.describe_checkpoint(source)["unclassified_source_files"]
+    return source,options
 
 
 def test_exact_source_snapshot_materializes_protected_assets_and_never_enters_full_v1(inputs,tmp_path):
@@ -142,3 +169,48 @@ def test_duplicate_or_unknown_manifest_fields_cannot_smuggle_qualification(input
     m=P._write_manifest(out,m)
     with pytest.raises(ValueError,match="unknown/missing"):
         J.check_source_package(out,m["package_id"])
+
+
+def test_logical_source_snapshot_keeps_historic_mapping_without_using_it(portable_inputs,tmp_path):
+    source,options=portable_inputs
+    out=tmp_path / "portable-package"
+    m=J.create_source_package(source,out,**options)
+    assert m["kind"]==J.PORTABLE_KIND
+    assert m["profile"]["native_source_profile"]=="logical-schedule-v2/bucket-meta-v3"
+    assert m["qualification"]=="unqualified-source-snapshot"
+    assert m==J.check_source_package(out,m["package_id"])
+    assert (out / "schedule.mapping.json").read_bytes()==(source / "schedule.mapping.json").read_bytes()
+    assert not (out / "old-layout-that-is-not-here").exists()
+    r=C.describe_checkpoint(out)
+    assert r["bucket_metadata_version"]==3 and r["schedule_version"]==2
+    assert r["historical_transition_sha256"] and not r["source_transition_state_verified"]
+    assert not r["donor_admission"]
+    with pytest.raises(ValueError,match="identity/format"):P.check_package(out,m["package_id"])
+
+
+@pytest.mark.parametrize("change", ["meta-version","mapping-pin","missing-history","logical-history",
+                                    "historical-explicit-ids"])
+def test_portable_source_history_or_schema_mismatch_fails(portable_inputs,change):
+    source,_=portable_inputs
+    if change=="meta-version":
+        meta=np.load(source / "bucket.meta.npy");meta[0]=2;np.save(source / "bucket.meta.npy",meta)
+    elif change=="mapping-pin":
+        (source / "schedule.mapping.pin").write_text("f"*64+"\n")
+    elif change=="missing-history":
+        (source / "schedule.legacy.json").unlink()
+    else:
+        path=source / "schedule.transition.json";value=json.loads(path.read_bytes())
+        if change=="logical-history":value["logical_schedule_sha256"]="f"*64
+        else:value["legacy_bucket_ids"].reverse()
+        path.write_bytes(P.canonical(value))
+    with pytest.raises(ValueError):C.describe_checkpoint(source)
+
+
+def test_claimed_historical_small_pin_never_becomes_verified_transition(portable_inputs):
+    source,_=portable_inputs
+    path=source / "schedule.transition.json";value=json.loads(path.read_bytes())
+    value["source_continuation_sha256"]="f"*64;path.write_bytes(P.canonical(value))
+    r=C.describe_checkpoint(source)
+    # The original parent state is absent from this snapshot. Schema/history
+    # inspection cannot authenticate that claim; native replay must do so.
+    assert not r["source_transition_state_verified"] and not r["donor_admission"]

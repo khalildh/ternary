@@ -13,6 +13,7 @@ from crowd import agent_joint_contract as C
 
 FORMAT = "tern-agent-joint-source-package-v1"
 KIND = "unqualified-raw-bucket-source"
+PORTABLE_KIND = "unqualified-logical-bucket-source"
 LATENT_ROLES = {"lat.npy":"learned", "lat.e.npy":"protected", "lat.g.npy":"protected",
     "trit.acc.npy":"optimizer", "trit.meta.npy":"optimizer", "train.meta.npy":"optimizer",
     "meta.npy":"continuation", "latent.json":"continuation"}
@@ -40,7 +41,7 @@ def _profile(directory, description):
     train = C._small(directory / "latent/train.meta.npy","int64",(8,)).tolist()
     rule = C._small(directory / "latent/trit.meta.npy","int64",(10,)).tolist()
     bucket = C._small(directory / "bucket.meta.npy","int64",(7,)).tolist()
-    return dict(version=1,native_source_profile="raw-schedule-v1/bucket-meta-v2",
+    return dict(version=1,native_source_profile=description["native_continuation_profile"],
         candidate_operation="single-donor-exact-continuation",D=description["D"],V=description["V"],
         layers=description["layers"],schedule_sha256=description["schedule_sha256"],
         latent_offset=description["latent_offset"],seeds_i64_decimal=description["seeds_i64_decimal"],
@@ -117,11 +118,12 @@ def _require_static_pins(directory, manifest, explicit_assets=()):
 def create_source_package(checkpoint, out, *, expected_source_inventory_sha256,
                           protected_source_files, capabilities, replay_pins, evaluation_pins,
                           protected_assets=None, max_source_bytes=64<<20, max_package_bytes=64<<20):
-    """Materialize an exact, unqualified legacy-bucket source snapshot.
+    """Materialize an exact, unqualified joint-bucket source snapshot.
 
     Source and capability pins must come from independently trusted publisher
     state; computing a self-hash alone is not authorization or native admission.
-    This does not perform the proposed logical-v2/bucket-v3 transition.
+    This does not perform a logical-v2/bucket-v3 transition. Already-portable
+    source bytes can be archived, without authenticating their parent history.
     """
     checkpoint,out = Path(checkpoint),Path(out)
     P._require(isinstance(expected_source_inventory_sha256,str) and P.SHA.fullmatch(expected_source_inventory_sha256),
@@ -147,7 +149,8 @@ def create_source_package(checkpoint, out, *, expected_source_inventory_sha256,
             capabilities=capabilities,replay_pins=replay_pins,evaluation_pins=evaluation_pins,protected_assets=assets)
         for name,entry in m["files"].items():
             entry["role"] = roles.get(name,"protected")
-        m.update(format=FORMAT,kind=KIND,proposed_training_state_abi=C.PROPOSED_ABI,
+        m.update(format=FORMAT,kind=PORTABLE_KIND if description["schedule_version"]==2 else KIND,
+            proposed_training_state_abi=C.PROPOSED_ABI,
             training_state_abi=C.PROPOSED_ABI,source_files=source_files,
             source_inventory_sha256=expected_source_inventory_sha256,
             explicitly_protected_source_files=sorted(protected_source_files),
@@ -172,7 +175,7 @@ def check_source_package(directory, expected_id, *, max_package_bytes=64<<20):
     P._require(manifest_path.stat().st_size <= 1<<20,"joint manifest exceeds metadata budget")
     m = json.loads(manifest_path.read_text(),object_pairs_hook=_unique_object)
     P._require(set(m)==FIELDS,"unknown/missing joint source manifest fields")
-    P._require(m.get("format")==FORMAT and m.get("kind")==KIND and
+    P._require(m.get("format")==FORMAT and m.get("kind") in (KIND,PORTABLE_KIND) and
                m.get("training_state_abi")==m.get("proposed_training_state_abi")==C.PROPOSED_ABI and
                m.get("qualification")=="unqualified-source-snapshot","unsupported/unqualified joint container profile")
     P._require(m.get("package_id")==expected_id==P.digest({k:v for k,v in m.items() if k!="package_id"}),
@@ -192,6 +195,8 @@ def check_source_package(directory, expected_id, *, max_package_bytes=64<<20):
     actual = P._files(directory,package=True)
     P._require(actual.keys()==m["files"].keys(),"joint package inventory differs")
     description = C.describe_checkpoint(directory)
+    P._require(m["kind"]==(PORTABLE_KIND if description["schedule_version"]==2 else KIND),
+               "joint source kind differs from native continuation profile")
     roles = _roles(description)
     known = set(description["headers"]) | {"latent/"+n for n in LATENT_ROLES}
     known |= {"cfg.npy","schedule.json","schedule.pin","latent_origin.json"}

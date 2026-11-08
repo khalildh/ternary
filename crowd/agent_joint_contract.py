@@ -13,6 +13,7 @@ import numpy as np
 
 from crowd import agent_latent_state as L
 from crowd import agent_package as P
+from crowd import agent_joint_schedule as S
 from grow import core as G
 from tern import intref_hybrid as H
 
@@ -97,24 +98,51 @@ def describe_checkpoint(step):
     P._require(0 <= etrit[0] <= 2**53-1 and etrit[6]==5,"unsupported E U counter/fraction profile")
 
     schedule_bytes = _text(step / "schedule.json")
-    schedule = json.loads(schedule_bytes)
-    P.canonical(schedule)
-    P._require(schedule.get("version")==1 and schedule.get("kind")=="exact-phase-schedule",
-               "joint source requires native bucket schedule")
+    schedule_sha = hashlib.sha256(schedule_bytes).hexdigest()
+    P._require(_text(step / "schedule.pin")==schedule_sha.encode()+b"\n","joint raw schedule pin differs")
+    declared = S._object(schedule_bytes)
+    logical = declared.get("version")==2
+    schedule = (S.validate_logical if logical else S.validate_legacy)(schedule_bytes,expected_sha256=schedule_sha)
     entries, order = schedule["buckets"], schedule["order"]
     P._require(0 < len(entries) <= 256 and 0 < len(order) <= 4096,"joint schedule bounds")
-    profiles, paths = [],[]
+    profiles, paths, ids = [],[],[]
     for entry in entries:
         profile = [entry[k] for k in ("N","K","S")]
         P._require(all(type(v) is int for v in profile) and 0 < profile[0] <= 64
                    and profile[1] in (1,2) and profile[2] > 0,"joint exact bucket profile bounds")
-        path = entry["path"]
-        P._require(isinstance(path,str) and path and "\x00" not in path and P.SHA.fullmatch(entry["pin"]),
-                   "joint logical path/pin invalid")
-        profiles.append(profile);paths.append(path)
+        profiles.append(profile)
+        if logical:
+            ids.append(entry["id"])
+        else:
+            paths.append(entry["path"])
     P._require(all(type(v) is int and 0 <= v < len(entries) for v in order),"joint schedule index bounds")
-    schedule_sha = hashlib.sha256(schedule_bytes).hexdigest()
-    P._require(_text(step / "schedule.pin")==schedule_sha.encode()+b"\n","joint raw schedule pin differs")
+    mapping_sha,transition_sha,legacy_sha = None,None,None
+    if logical:
+        mapping = _text(step / "schedule.mapping.json")
+        mapping_sha = hashlib.sha256(mapping).hexdigest()
+        P._require(_text(step / "schedule.mapping.pin")==mapping_sha.encode()+b"\n","historical mapping pin differs")
+        # Historical mapping is checked as bytes/schema only. Its old physical
+        # directories are never opened or used as a new job's input fallback.
+        S.validate_mapping(mapping,expected_sha256=mapping_sha,logical_raw=schedule_bytes,
+                           expected_logical_sha256=schedule_sha)
+        history = [step / n for n in ("schedule.transition.json","schedule.legacy.json","schedule.legacy.pin")]
+        present = [p.exists() or p.is_symlink() for p in history]
+        P._require(all(present) or not any(present),"partial portable transition history")
+        if all(present):
+            transition_raw,legacy_raw,legacy_pin = [_text(p) for p in history]
+            transition = S._object(transition_raw)
+            P._require(set(transition)==S.TRANSITION_FIELDS and type(transition["version"]) is int and
+                       transition["version"]==1 and transition["kind"]=="exact-phase-schedule-transition",
+                       "unsupported historical transition schema")
+            legacy_sha = hashlib.sha256(legacy_raw).hexdigest()
+            P._require(legacy_pin==legacy_sha.encode()+b"\n" and
+                       transition["legacy_schedule_sha256"]==legacy_sha and
+                       transition["logical_schedule_sha256"]==schedule_sha and
+                       isinstance(transition["source_continuation_sha256"],str) and
+                       P.SHA.fullmatch(transition["source_continuation_sha256"]),"historical transition pins differ")
+            S.check_projection(legacy_raw,schedule_bytes,expected_legacy_sha256=legacy_sha,
+                expected_logical_sha256=schedule_sha,ordered_bucket_ids=transition["legacy_bucket_ids"])
+            transition_sha = hashlib.sha256(transition_raw).hexdigest()
     actual_profiles = _small(step / "bucket.profiles.npy","int64",(len(entries),3))
     actual_order = _small(step / "bucket.order.npy","int64",(len(order),))
     P._require(actual_profiles.tolist()==profiles and actual_order.tolist()==order,"joint schedule array binding differs")
@@ -122,7 +150,7 @@ def describe_checkpoint(step):
     seeds = _small(step / "policy.seeds.npy","int64",(2,)).tolist()
     cursors = _small(step / "bucket.cursors.npy","int64",(len(entries),)).tolist()
     version,phase,position,seed,lr,offset,base_seed = meta
-    P._require(version==2 and 0 <= phase <= 2**53-1 and 0 <= position < len(order)
+    P._require(version==(3 if logical else 2) and 0 <= phase <= 2**53-1 and 0 <= position < len(order)
                and 0 <= offset <= 2**53-1 and 0 <= lr < 2**31,"joint continuation metadata invalid")
     P._require(seeds==[base_seed,seed] and str(seed)==str(_small(step / "latent/train.meta.npy","int64",(8,))[2]),
                "joint seed domains differ")
@@ -145,6 +173,11 @@ def describe_checkpoint(step):
         base_rule_domains=rules,embedding_u_steps=etrit[0],latent=latent,
         phase_steps=phase,latent_offset=offset,next_schedule_position=position,bucket_cursors=cursors,
         seeds_i64_decimal=[str(v) for v in seeds],schedule_sha256=schedule_sha,
+        schedule_version=2 if logical else 1,bucket_metadata_version=version,
+        native_continuation_profile="logical-schedule-v2/bucket-meta-v3" if logical else "raw-schedule-v1/bucket-meta-v2",
+        historical_mapping_sha256=mapping_sha,historical_transition_sha256=transition_sha,
+        historical_legacy_schedule_sha256=legacy_sha,source_transition_state_verified=False,
+        logical_bucket_ids=ids,
         logical_bucket_paths=paths,absolute_bucket_paths_present=any(p.startswith("/") for p in paths),
         origin=origin,unclassified_source_files=sorted(actual-classified),
         full_weight_hashes_checked=False,base_parameter_values_checked=False,
