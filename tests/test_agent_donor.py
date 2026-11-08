@@ -41,7 +41,7 @@ def stale_fixture(base, candidate, pins):
     return fixture_evaluation(base, candidate, pins, True, stale=True)
 
 
-def coordinator(tmp_path, native_tools, evaluator, web=None):
+def coordinator(tmp_path, native_tools, evaluator, web=None, verification_schedule="inline"):
     if (tmp_path / "round").exists():
         raise ValueError("choose a fresh fixture round directory")
     p = tmp_path / "package"
@@ -64,7 +64,7 @@ def coordinator(tmp_path, native_tools, evaluator, web=None):
     P.prepare_job_data(native_tools["tool"], c, data, steps=1, seq=4, seed=3)
     return AgentCoordinator(p, data, tmp_path / "round", expected_package_id=m["package_id"],
                              **native_tools, evaluator=evaluator, evaluator_path=inspect.getsourcefile(evaluator),
-                             evaluation_files=inputs, web=str(web or ""))
+                             evaluation_files=inputs, web=str(web or ""), verification_schedule=verification_schedule)
 
 
 def run_worker(co, tmp_path):
@@ -165,6 +165,62 @@ def test_protected_upload_rejected_before_native_replay(tmp_path, native_tools, 
     assert P.check_package(co.current)["package_id"] == co.manifest["package_id"]
 
 
+def test_staged_upload_waits_for_separate_operator_replay(tmp_path, native_tools, monkeypatch):
+    co = coordinator(tmp_path, native_tools, reject_fixture, verification_schedule="staged")
+    baseline = {n: (co.saved / n).read_bytes() for n in P._files(co.saved)}
+    with monkeypatch.context() as guard:
+        guard.setattr(P, "verify_and_merge", lambda *_a, **_k: pytest.fail("upload started native replay"))
+        output = run_worker(co, tmp_path)
+    assert "staged (unverified)" in output
+    assert co.contract["verification_schedule"] == "staged"
+    assert co.pending and not co.busy and not co.done and co.outcome is None
+    assert co.status()["jobs"][0]["verified"] is False
+    assert not (co.dir / "candidate").exists()
+    assert not (co.dir / "accepted-upload.bundle.gz").exists()
+    assert {n: (co.current / n).read_bytes() for n in P._files(co.current)} == baseline
+    assert "done 1" in co.next_job("same-host-native", opted_in=True)
+    with monkeypatch.context() as guard:
+        guard.setattr(P.J, "free_memory_percent", lambda: 24)
+        with pytest.raises(ValueError, match="25 percent free memory"):
+            co.verify_staged()
+    assert co.pending and not co.busy and (co.dir / "update").exists()
+    # The Node donor and HTTP server have exited before the real CPU replay.
+    assert co.verify_staged() == "accepted (verified; rolled back)"
+    assert co.done and not co.pending and co.outcome["native_replay_verified"]
+    assert co.outcome["promoted"] is False
+    assert {n: (co.current / n).read_bytes() for n in P._files(co.current)} == baseline
+    assert (co.dir / "accepted-upload.bundle.gz").read_bytes() == (co.dir / "staged-upload.bundle.gz").read_bytes()
+    assert [e["kind"] for e in co.events] == ["ready", "assigned", "received", "staged",
+                                             "native-replay-merged", "evaluated", "rolled-back"]
+    with pytest.raises(ValueError, match="no idle staged update"):
+        co.verify_staged()
+
+
+@pytest.mark.parametrize("tamper", ["pending", "upload", "update", "judge"])
+def test_staged_tampering_rejected_before_native_work(tmp_path, native_tools, monkeypatch, tamper):
+    co = coordinator(tmp_path, native_tools, approve_fixture, verification_schedule="staged")
+    assert "staged (unverified)" in run_worker(co, tmp_path)
+    baseline = {n: (co.saved / n).read_bytes() for n in P._files(co.saved)}
+    if tamper == "pending":
+        path = co.dir / "pending.json"
+        pending = json.loads(path.read_text())
+        pending["provenance"]["worker_id"] = "changed-after-upload"
+        path.write_bytes(P.canonical(pending))
+    elif tamper == "upload":
+        with (co.dir / "staged-upload.bundle.gz").open("ab") as stream:
+            stream.write(b"changed-after-upload")
+    elif tamper == "update":
+        (co.dir / "update" / co.names[0]).write_bytes(b"changed-after-upload")
+    else:
+        co.evaluation_files["judge_config_sha256"].write_bytes(b"changed-after-upload")
+    monkeypatch.setattr(P.J, "run_job", lambda *_a, **_k: pytest.fail("tampered handoff reached trainer"))
+    assert co.verify_staged().startswith("rejected:")
+    assert not co.pending and not co.done and not co.busy and co.outcome is None
+    assert co.verification_failure and "done 1" in co.next_job("same-host-native", opted_in=True)
+    assert {n: (co.current / n).read_bytes() for n in P._files(co.current)} == baseline
+    assert not (co.dir / "accepted-upload.bundle.gz").exists()
+
+
 def test_browser_artifacts_must_match_pins_before_delivery(tmp_path, native_tools):
     web = tmp_path / "web"
     web.mkdir()
@@ -196,10 +252,17 @@ const cases=[[gpu,result],[{...gpu,phase:'initialization'},result],[result],
   [gpu,{...result,reply:'accepted (unverified; rolled back)'}],
   [gpu,{...result,reply:'rejected: unverified'}],
   [gpu,{...result,reply:'rejected: accepted (verified; rolled back)'}],
-  [gpu,{...result,reply:'accepted (verified; rolled back) extra'}]];
+  [gpu,{...result,reply:'accepted (verified; rolled back) extra'}],
+  [gpu,{...result,reply:'staged (unverified)'}],
+  [gpu,{...result,reply:'staged (unverified)'},{type:'done'}],
+  [{...result,reply:'staged (unverified)'}],
+  [gpu,{...result,job_sha256:'c'.repeat(64),reply:'staged (unverified)'}],
+  [gpu,{...result,reply:'staged (unverified) extra'}],
+  [gpu,{type:'error',text:'fixture failure'},{...result,reply:'staged (unverified)'}],
+  [gpu,{...result,reply:'rejected: fixture failure'},{...result,reply:'staged (unverified)'}]];
 (async()=>{
   const outcomes=[];
-  for(const events of cases) {
+  for(const [index,events] of cases.entries()) {
     let evidence=null, consent=false;
     const exit=await new Promise(resolve=>{
       const page={on:()=>{},goto:async()=>{},locator:selector=>({
@@ -208,10 +271,12 @@ const cases=[[gpu,result],[{...gpu,phase:'initialization'},result],[result],
       vm.runInNewContext(source,{require:name=>name==='playwright'?{chromium:{launch:async()=>browser}}:
         {writeFileSync:(_p,text)=>{evidence=JSON.parse(text);}},
         process:{argv:['node','driver','http://fixture.invalid','fixture','--agent-opt-in',
-          '--require-gpu-work','--jobs','1','--evidence','unused'],env:{},exit:resolve,stderr:{write:()=>{}}},
+          '--require-gpu-work','--jobs','1','--evidence','unused',...(index>=11?['--stage-only']:[])],
+          env:{},exit:resolve,stderr:{write:()=>{}}},
         console:{log:()=>{},error:()=>{}},setTimeout:resolve=>resolve(),Date,Map,JSON,Number,encodeURIComponent});
     });
-    outcomes.push({exit,consent,verified:evidence.verified_gpu_jobs});
+    outcomes.push({exit,consent,verified:evidence.verified_gpu_jobs,submitted:evidence.submitted_gpu_jobs,
+      pending:evidence.native_verification_pending,end:evidence.end});
   }
   console.log(JSON.stringify(outcomes));
 })();
@@ -219,6 +284,9 @@ const cases=[[gpu,result],[{...gpu,phase:'initialization'},result],[result],
     run = subprocess.run([node, "-e", script], cwd=P.J.ROOT, capture_output=True, text=True, timeout=15)
     assert run.returncode == 0, run.stderr
     got = json.loads(run.stdout)
-    assert [x["exit"] for x in got] == [0, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+    assert [x["exit"] for x in got] == [0] + [1] * 10 + [0, 1, 1, 1, 1, 1]
     assert all(x["consent"] for x in got)
     assert got[0]["verified"] == [{"job_sha256": "a" * 64, "update_sha256": "b" * 64, "dispatches": 3}]
+    assert got[11]["verified"] == []
+    assert got[11]["submitted"] == got[0]["verified"]
+    assert got[11]["pending"] is True and got[11]["end"] == "staged"

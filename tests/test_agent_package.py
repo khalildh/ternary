@@ -562,13 +562,22 @@ def test_native_jobdata_preserves_wide_vocabulary_and_masks(package, tmp_path, n
     A._check_dataset(data, 1, 4, 70001)
 
 
-def test_browser_contract_matches_python_and_rejects_unconsented_tamper(package, job, tmp_path):
+@pytest.mark.parametrize("schedule", [None, "staged"])
+def test_browser_contract_matches_python_and_rejects_unconsented_tamper(package, job, tmp_path, schedule):
     """Run browser-compatible JS in Node; this is explicitly not a browser GPU run."""
     node = shutil.which("node")
     if not node:
         pytest.skip("Node unavailable")
     p, m = package
     j, d = job
+    if schedule is not None:
+        j["verification_schedule"] = schedule
+        j["job_sha256"] = A.digest({k: v for k, v in j.items() if k != "job_sha256"})
+    assert A.validate_job(j, p, d, opted_in=True, **kwargs(j, m)) == m
+    invalid = {**j, "verification_schedule": "automatic-unverified-promotion"}
+    invalid["job_sha256"] = A.digest({k: v for k, v in invalid.items() if k != "job_sha256"})
+    with pytest.raises(ValueError, match="unsupported verification schedule"):
+        A.validate_job(invalid, p, d, opted_in=True, **kwargs(invalid, m))
     u, _ = update(tmp_path, p, j)
     def encoded(directory):
         return {n: base64.b64encode((directory / n).read_bytes()).decode() for n in A._files(directory)}
@@ -587,6 +596,11 @@ process.stdin.on('end', async () => {
     const checked=await A.validateJob(x.job,x.m,assets,data,options);
     const result=await A.validateUpdate(x.job,assets,update);
     let rejected=0;
+    const invalid={...x.job,verification_schedule:'automatic-unverified-promotion'};
+    delete invalid.job_sha256;
+    invalid.job_sha256=await A.digest(invalid);
+    try {await A.validateJob(invalid,x.m,assets,data,{...options,expectedJobSha256:invalid.job_sha256});}
+    catch(e) {rejected++;}
     try {await A.validateJob(x.job,x.m,assets,data,{...options,optedIn:false});} catch(e) {rejected++;}
     data.get('train.bin')[0] ^= 1;
     try {await A.validateJob(x.job,x.m,assets,data,options);} catch(e) {rejected++;}
@@ -603,6 +617,6 @@ process.stdin.on('end', async () => {
     got = json.loads(result.stdout)
     assert got["checked"]["validated"] is True and got["checked"]["webgpuCertified"] is False
     assert got["result"]["updateSha256"] == A.digest(A._files(u))
-    assert got["rejected"] == 3
+    assert got["rejected"] == 4
     assert got["unicodeSha"] == A.digest(payload["unicode"])
     assert got["args"] == ["train", "/run"] + A.J.job_args("/state", "/data", j["steps"], j["seq"], j["seed"], j["opts"])

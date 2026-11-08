@@ -16,6 +16,8 @@ const jobs = Number(opt("--jobs", "1e9")), device = opt("--device", "auto");
 const protectedAgent = argv.includes("--agent-opt-in"), packageId = opt("--package-id", "");
 const deadlineMs = Number(opt("--timeout", "600")) * 1000, evidencePath = opt("--evidence", "");
 const threads = opt("--threads", "1");
+const stageOnly = argv.includes("--stage-only");
+if (stageOnly && !protectedAgent) throw new Error("--stage-only requires an explicit protected-agent job");
 const requireGpuWork = argv.includes("--require-gpu-work") || protectedAgent && device !== "cpu";
 (async () => {
   const b = await chromium.launch({channel: "chrome", args: ["--enable-unsafe-webgpu", "--headless=new", "--renderer-process-limit=2"]});
@@ -35,7 +37,7 @@ const requireGpuWork = argv.includes("--require-gpu-work") || protectedAgent && 
   }
   let seen = 0, results = 0, end = null;
   const observed = [];
-  const gpuJobs = new Map(), verifiedGPUJobs = [];
+  const gpuJobs = new Map(), verifiedGPUJobs = [], submittedGPUJobs = [];
   const t0 = Date.now();
   while (!end) {
     await new Promise(r => setTimeout(r, 1000));
@@ -52,6 +54,10 @@ const requireGpuWork = argv.includes("--require-gpu-work") || protectedAgent && 
         const verifiedAcceptance = /^accepted \(verified(?:; (?:promoted|rolled back))?\)$/.test(m.reply.trim());
         if (verifiedAcceptance && m.job_sha256 && m.update_sha256 && gpuJobs.get(m.job_sha256) > 0)
           verifiedGPUJobs.push({job_sha256:m.job_sha256,update_sha256:m.update_sha256,dispatches:gpuJobs.get(m.job_sha256)});
+        else if (stageOnly && m.reply.trim() === "staged (unverified)" && m.job_sha256 && m.update_sha256 && gpuJobs.get(m.job_sha256) > 0) {
+          submittedGPUJobs.push({job_sha256:m.job_sha256,update_sha256:m.update_sha256,dispatches:gpuJobs.get(m.job_sha256)});
+          if (end !== "error") end="staged";
+        }
         else if (requireGpuWork) { end="error"; console.error("accepted job lacks observed training dispatches and native replay parity"); }
         console.log(`${t}s ${name}: job ${m.id} (round ${m.round}) ${(m.ms / 1000).toFixed(1)} s, ${m.tok_s} tok/s, ` +
                     `upload ${(m.upload / 1e6).toFixed(1)} MB, downloaded ${(m.down / 1e6).toFixed(1)} MB: ${m.reply}`);
@@ -61,16 +67,18 @@ const requireGpuWork = argv.includes("--require-gpu-work") || protectedAgent && 
         console.log(`${t}s ${name}: ${m.type} ${m.text}`);
       }
       if (m.type === "error") end = "error";
-      if (m.type === "done" && end !== "error") end = "done";
+      if (m.type === "done" && end !== "error" && end !== "staged") end = "done";
     }
-    if (results >= jobs && end !== "error") end = "jobs";
+    if (results >= jobs && end !== "error" && end !== "staged") end = "jobs";
     if (pageError) end = "error";
     if (Date.now() - t0 > deadlineMs) { end = "error"; console.error("bounded browser observation timed out"); }
   }
-  if (requireGpuWork && verifiedGPUJobs.length < 1) end="error";
+  if (requireGpuWork && verifiedGPUJobs.length < 1 && !(stageOnly && submittedGPUJobs.length > 0)) end="error";
   if (evidencePath) fs.writeFileSync(evidencePath, JSON.stringify({format:"tern-browser-observation-v1",
     same_host_simulation:true, browser_version:b.version(), url, end, required_gpu_work:requireGpuWork,
-    verified_gpu_jobs:verifiedGPUJobs, events:observed}, null, 2) + "\n");
+    verified_gpu_jobs:verifiedGPUJobs, submitted_gpu_jobs:submittedGPUJobs,
+    native_verification_pending:submittedGPUJobs.length > 0 && verifiedGPUJobs.length === 0,
+    events:observed}, null, 2) + "\n");
   await b.close();
   process.exit(end === "error" ? 1 : 0);
 })();

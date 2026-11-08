@@ -44,7 +44,9 @@ class AgentCoordinator:
 
     def __init__(self, package, dataset, directory, *, expected_package_id, trainer, tool,
                  evaluator, evaluator_path, evaluation_files, steps=1, seq=4, seed=3, opts="", ttl=1800,
-                 web="", max_package_bytes=64 << 20):
+                 web="", max_package_bytes=64 << 20, verification_schedule="inline"):
+        P._require(verification_schedule in ("inline", "staged"), "unsupported verification schedule")
+        self.verification_schedule = verification_schedule
         raw = json.loads((Path(package) / P.MANIFEST).read_text())
         P._require(sum(e["size"] for e in raw["files"].values()) <= max_package_bytes,
                    "package exceeds explicit resource budget")
@@ -77,6 +79,7 @@ class AgentCoordinator:
         self.trainer, self.tool, self.evaluator = Path(trainer), Path(tool), evaluator
         self.lock = threading.RLock()
         self.assigned, self.done, self.busy, self.events = set(), False, False, []
+        self.pending, self.pending_pin, self.verification_failure = False, None, None
         self.traffic = {k: 0 for k in ("state_full", "state_delta", "data", "base", "upload")}
         self.outcome, self.worker_claims = None, {}
         self.limits = {"job": L.RateLimit(120, 60), "upload": L.RateLimit(6, 60)}
@@ -88,7 +91,8 @@ class AgentCoordinator:
         curriculum = json.loads((self.data / "curriculum.json").read_text())
         self.contract = P.make_job(self.current, self.data, job_id=self.job_id, steps=steps, seq=seq,
                                    seed=seed, expires_at=int(time.time()) + ttl,
-                                   curriculum_sha256=P.digest(curriculum), opts=opts)
+                                   curriculum_sha256=P.digest(curriculum), opts=opts,
+                                   verification_schedule=verification_schedule)
         (self.dir / "job.json").write_bytes(P.canonical(self.contract))
         self.names = self.contract["allowed_files"]
         self.state_names = sorted(p.name for p in self.saved.iterdir() if p.is_file())
@@ -120,6 +124,8 @@ class AgentCoordinator:
         with self.lock:
             return dict(protected_agent=True, same_host_simulation=True, round=0, rounds=1,
                         done=self.done, merging=self.busy, mode="full", package_id=self.package_id,
+                        verification_schedule=self.verification_schedule, verification_pending=self.pending,
+                        verification_failure=self.verification_failure,
                         job_sha256=self.contract["job_sha256"], outcome=self.outcome,
                         events=self.events, traffic=self.traffic, browser_webgpu_certified=False,
                         settings={"lora": 0}, history=[],
@@ -157,6 +163,8 @@ class AgentCoordinator:
                 return "done 1\nreason protected jobs require explicit compute donation consent\n"
             if self.done:
                 return "done 1\n"
+            if self.pending or self.verification_failure is not None:
+                return "done 1\nreason staged update is awaiting or has finished operator verification\n"
             if J.free_memory_percent() < 25:
                 return "wait 10000\n"
             if self.busy or self.assigned and name not in self.assigned:
@@ -178,7 +186,8 @@ class AgentCoordinator:
 
     def submit(self, name, jid, body, ms=0, tok_s=0):
         with self.lock:
-            if self.done or self.busy or jid != self.job_id or name not in self.assigned:
+            if self.done or self.busy or self.pending or self.verification_failure is not None \
+                    or jid != self.job_id or name not in self.assigned:
                 return "rejected: stale or unassigned protected job"
             self.busy = True
         update, candidate = self.dir / "update", self.dir / "candidate"
@@ -197,62 +206,130 @@ class AgentCoordinator:
             self._event("received", worker=name, job_sha256=self.contract["job_sha256"],
                         update_sha256=provenance.get("update_sha256"), upload_sha256=J.sha256_bytes(body),
                         device_claim=provenance.get("device_claim"))
-            result = P.verify_and_merge(self.contract, self.saved, self.data, update, provenance, candidate,
-                                        trainer=self.trainer, tool=self.tool,
-                                        expected_job_sha256=self.contract["job_sha256"],
-                                        current_package_id=self.manifest["package_id"])
-            self._event("native-replay-merged", **result)
+            if self.verification_schedule == "staged":
+                # Cheap structural/hash checks only: no trainer, merger or judge.
+                P.validate_update(self.contract, self.saved, self.data, update, provenance,
+                                  expected_job_sha256=self.contract["job_sha256"],
+                                  current_package_id=self.manifest["package_id"])
+                pending = dict(format="tern-agent-staged-update-v1", job_sha256=self.contract["job_sha256"],
+                               package_id=self.manifest["package_id"], provenance=provenance,
+                               upload_sha256=J.sha256_bytes(body))
+                with (self.dir / "staged-upload.bundle.gz").open("xb") as stream:
+                    stream.write(body)
+                with (self.dir / "pending.json").open("xb") as stream:
+                    stream.write(P.canonical(pending))
+                self.pending_pin = P.digest(pending)
+                self.pending = True
+                self._event("staged", job_sha256=self.contract["job_sha256"],
+                            pending_sha256=self.pending_pin, update_sha256=provenance["update_sha256"],
+                            upload_sha256=pending["upload_sha256"], native_replay_verified=False)
+                return "staged (unverified)"
+            return self._verify_and_decide(update, candidate, provenance, body)
+        except Exception as error:
+            self._reject(error)
+            return "rejected: " + str(error)
+        finally:
+            self._cleanup(update, candidate)
+
+    def _verify_and_decide(self, update, candidate, provenance, body):
+        result = P.verify_and_merge(self.contract, self.saved, self.data, update, provenance, candidate,
+                                    trainer=self.trainer, tool=self.tool,
+                                    expected_job_sha256=self.contract["job_sha256"],
+                                    current_package_id=self.manifest["package_id"])
+        self._event("native-replay-merged", **result)
+        P._require(J.file_sha(self.evaluator_path) == self.manifest["evaluation_pins"].get("judge_sha256"),
+                   "pinned external evaluator changed")
+        self._check_evaluation_files(self.manifest["evaluation_pins"])
+        evaluation = self.evaluator(self.saved, candidate, dict(self.manifest["evaluation_pins"]))
+        P._require(type(evaluation.get("approved")) is bool
+                   and evaluation.get("source_package_id") == self.manifest["package_id"]
+                   and evaluation.get("candidate_package_id") == result["package_id"]
+                   and evaluation.get("evaluation_pins") == self.manifest["evaluation_pins"],
+                   "external evaluation receipt identity differs")
+        # A scorer cannot modify its candidate, package pins or baseline.
+        P.check_package(self.saved, self.manifest["package_id"])
+        P.check_package(candidate, result["package_id"])
+        self._check_evaluation_files(self.manifest["evaluation_pins"])
+        P._require(J.file_sha(self.evaluator_path) == self.manifest["evaluation_pins"].get("judge_sha256"),
+                   "external evaluator changed during evaluation")
+        self._event("evaluated", receipt=evaluation)
+        promoted = evaluation["approved"]
+        if promoted:
+            P.restore(candidate, self.current, expected_id=result["package_id"])
+            self.package_id = result["package_id"]
+            self._event("promoted", package_id=self.package_id)
+        else:
+            P.restore(self.saved, self.current, expected_id=self.manifest["package_id"])
+            self._event("rolled-back", package_id=self.package_id,
+                        reason="pinned-evaluation-rejected")
+        # Exactly one accepted round: keep its original upload after the
+        # native replay and judge, even when the judge selected rollback.
+        # Rejected/unverified uploads cannot grow an unbounded archive.
+        (self.dir / "accepted-upload.bundle.gz").write_bytes(body)
+        self.outcome = dict(result, promoted=promoted, evaluation=evaluation,
+                            promotion_approved=promoted,
+                            advertisement_reissue_required=promoted, active_package_id=self.package_id,
+                            upload_sha256=J.sha256_bytes(body))
+        self.done = True
+        return "accepted (verified; " + ("promoted" if promoted else "rolled back") + ")"
+
+    def verify_staged(self):
+        """Private operator entry point after Chrome exits and a lease is granted.
+
+        Never exposed by the HTTP handler. A pending result is not verification;
+        this runs the same native replay/merge/pinned judge path as inline mode.
+        The embedding operator owns process/resource serialization and its guard.
+        """
+        with self.lock:
+            P._require(self.verification_schedule == "staged" and self.pending and not self.busy
+                       and not self.done, "no idle staged update to verify")
+            P._require(J.free_memory_percent() >= 25, "native verification waits for 25 percent free memory")
+            self.busy = True
+        update, candidate = self.dir / "update", self.dir / "candidate"
+        try:
+            P._require((self.dir / "pending.json").stat().st_size <= 1 << 20,
+                       "staged handoff exceeds budget")
+            pending = json.loads((self.dir / "pending.json").read_text())
+            P._require(P.digest(pending) == self.pending_pin and
+                       pending["job_sha256"] == self.contract["job_sha256"] and
+                       pending["package_id"] == self.manifest["package_id"], "staged handoff pin changed")
+            upload = self.dir / "staged-upload.bundle.gz"
+            P._require(upload.stat().st_size <= self.a.max_upload, "staged upload exceeds budget")
+            body = upload.read_bytes()
+            P._require(J.sha256_bytes(body) == pending["upload_sha256"], "staged upload changed")
             P._require(J.file_sha(self.evaluator_path) == self.manifest["evaluation_pins"].get("judge_sha256"),
                        "pinned external evaluator changed")
             self._check_evaluation_files(self.manifest["evaluation_pins"])
-            evaluation = self.evaluator(self.saved, candidate, dict(self.manifest["evaluation_pins"]))
-            P._require(type(evaluation.get("approved")) is bool
-                       and evaluation.get("source_package_id") == self.manifest["package_id"]
-                       and evaluation.get("candidate_package_id") == result["package_id"]
-                       and evaluation.get("evaluation_pins") == self.manifest["evaluation_pins"],
-                       "external evaluation receipt identity differs")
-            # A scorer cannot modify its candidate, package pins or baseline.
-            P.check_package(self.saved, self.manifest["package_id"])
-            P.check_package(candidate, result["package_id"])
-            self._check_evaluation_files(self.manifest["evaluation_pins"])
-            P._require(J.file_sha(self.evaluator_path) == self.manifest["evaluation_pins"].get("judge_sha256"),
-                       "external evaluator changed during evaluation")
-            self._event("evaluated", receipt=evaluation)
-            promoted = evaluation["approved"]
-            if promoted:
-                P.restore(candidate, self.current, expected_id=result["package_id"])
-                self.package_id = result["package_id"]
-                self._event("promoted", package_id=self.package_id)
-            else:
-                P.restore(self.saved, self.current, expected_id=self.manifest["package_id"])
-                self._event("rolled-back", package_id=self.package_id,
-                            reason="pinned-evaluation-rejected")
-            # Exactly one accepted round: keep its original upload after the
-            # native replay and judge, even when the judge selected rollback.
-            # Rejected/unverified uploads cannot grow an unbounded archive.
-            (self.dir / "accepted-upload.bundle.gz").write_bytes(body)
-            self.outcome = dict(result, promoted=promoted, evaluation=evaluation,
-                                promotion_approved=promoted,
-                                advertisement_reissue_required=promoted, active_package_id=self.package_id,
-                                upload_sha256=J.sha256_bytes(body))
-            self.done = True
-            return "accepted (verified; " + ("promoted" if promoted else "rolled back") + ")"
+            result = self._verify_and_decide(update, candidate, pending["provenance"], body)
+            self.pending = False
+            return result
         except Exception as error:
-            P.restore(self.saved, self.current, expected_id=self.manifest["package_id"])
-            self.package_id = self.manifest["package_id"]
-            self.outcome = None
-            self._event("rejected", reason=str(error), package_id=self.manifest["package_id"])
+            self.pending = False
+            self.verification_failure = str(error)
+            self._reject(error)
             return "rejected: " + str(error)
         finally:
-            # Invalid uploads may be retried; never reuse their reconstructed files.
-            try:
-                if update.exists():
-                    shutil.rmtree(update)
-                if candidate.exists() and not self.done:
-                    shutil.rmtree(candidate)
-            finally:
-                with self.lock:
-                    self.busy = False
+            self._cleanup(update, candidate)
+
+    def _reject(self, error):
+        if self.verification_schedule == "staged" and self.pending_pin is not None:
+            self.verification_failure = str(error)
+        self.pending = False
+        P.restore(self.saved, self.current, expected_id=self.manifest["package_id"])
+        self.package_id = self.manifest["package_id"]
+        self.outcome = None
+        self._event("rejected", reason=str(error), package_id=self.manifest["package_id"])
+
+    def _cleanup(self, update, candidate):
+        # Invalid uploads may be retried; never reuse their reconstructed files.
+        try:
+            if update.exists() and not self.pending:
+                shutil.rmtree(update)
+            if candidate.exists() and not self.done:
+                shutil.rmtree(candidate)
+        finally:
+            with self.lock:
+                self.busy = False
 
 
 def main(argv=None):

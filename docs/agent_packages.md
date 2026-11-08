@@ -237,6 +237,35 @@ every replayed file's size/hash. These records let an independent audit recover
 the actual submitted update after temporary reconstruction files are removed.
 The acceptance string and replay boolean alone do not provide that evidence.
 
+An embedding operator can select `verification_schedule="staged"` when creating
+`AgentCoordinator`. This schedule is pinned into the job hash. The upload route
+only reconstructs and validates the update, retains `staged-upload.bundle.gz`
+and `pending.json`, and responds exactly `staged (unverified)`. It performs no
+native training replay, merge or evaluation; current package bytes remain
+unchanged. Status reports pending verification and never counts it as verified.
+One pending upload blocks further jobs or uploads for that round.
+
+After the browser process exits and the resource owner grants a separate native
+verification lease, the embedding operator calls `coordinator.verify_staged()`.
+This is a private Python entry point, with no HTTP route or automatic scheduler.
+It rechecks the pinned pending record, upload, reconstructed update, package,
+job, executable and frozen evaluator inputs, then executes the existing native
+replay/merge/judge path. The external operator remains responsible for ensuring
+exclusive execution; the method does not acquire or prove that lease itself.
+Insufficient free memory leaves the update pending for a later attempt. A changed
+handoff or failed verification restores the saved package and terminates that
+round without promotion. This in-process handoff is not a restart/recovery API;
+the trusted pending pin lives in the coordinator instance.
+
+`headless_worker.js --agent-opt-in --stage-only --require-gpu-work` explicitly
+permits that exact staged reply only when observed training dispatches match its
+job and the reply carries the update hash. Evidence records it under
+`submitted_gpu_jobs`, leaves `verified_gpu_jobs` empty and reports
+`native_verification_pending=true`. Subsequent native verification evidence must
+be joined by the same job, update and upload hashes. Without `--stage-only`, a
+staged reply fails the normal verified-result gate. The schedule does not extend
+the supported full-v1 training-state ABI to latent recurrence.
+
 When `--web` is supplied, browser JS/Wasm (and optional external WGSL) bytes are
 served only when they match `browser_js_sha256`, `browser_wasm_sha256`, and
 `browser_kernels_sha256` replay pins respectively. The worker records GPU dispatch

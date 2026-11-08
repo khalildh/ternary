@@ -131,6 +131,8 @@
   async function validateJob(job, m, assets, data, options) {
     need(options.optedIn === true, "donor must explicitly opt in");
     const {job_sha256, ...body} = job;
+    need(["inline", "staged"].includes(job.verification_schedule === undefined ? "inline" : job.verification_schedule),
+      "unsupported verification schedule");
     need(job.format === "tern-agent-job-v1" && job_sha256 === options.expectedJobSha256 &&
          await digest(body) === job_sha256, "job hash/format mismatch");
     await checkPackage(m, assets, options.currentPackageId);
