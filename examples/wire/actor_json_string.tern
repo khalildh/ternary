@@ -40,11 +40,8 @@ fn utf8(c: W.Circuit, scalar: int) -> list[int] {
     return [count, b0, b1, b2, W.w_addk(c, chunks[0], 128)]
 }
 
-fn build(limit: int) -> Decoder {
-    assert(limit > 0, "JSON decoded string bound")
-    let c = W.w_new()
-    let x: list[int] = []
-    for i in 0..11 { push(x, W.w_input(c)) }
+fn apply(c: W.Circuit, x: list[int], limit: int) -> list[int] {
+    assert(len(x) == 11 & limit > 0, "JSON string input shape")
     let output: list[int] = []
     for i in 0..9 { push(output, x[i]) }
     let byte = x[9]
@@ -142,7 +139,15 @@ fn build(limit: int) -> Decoder {
     push(output, C.band(c, good, count))
     for i in 0..4 { push(output, C.band(c, good, bytes[i])) }
     push(output, C.band(c, good, done))
-    return Decoder { c: c, inputs: x, outputs: output, size: 9 }
+    return output
+}
+
+fn build(limit: int) -> Decoder {
+    assert(limit > 0, "JSON decoded string bound")
+    let c = W.w_new()
+    let x: list[int] = []
+    for i in 0..11 { push(x, W.w_input(c)) }
+    return Decoder { c: c, inputs: x, outputs: apply(c, x, limit), size: 9 }
 }
 
 fn export(net: Decoder, directory: str) { C.export_graph(net.c, net.inputs, net.outputs, [net.size], directory) }

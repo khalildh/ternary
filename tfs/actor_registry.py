@@ -77,3 +77,79 @@ def definition(name, description, params, returns, capability, operation=0):
     canonical = json.dumps(record, sort_keys=True, separators=(",", ":"))
     return {"id": hashlib.sha256(canonical.encode()).hexdigest()[:12], **record,
             "binding": {"capability": int(capability), "operation": int(operation)}, "where": "compiled-weights"}
+
+
+def export_common_parser(records, directory, *, max_args=8, arena_bytes=4096):
+    """Compile immutable schema data into the Tern byte parser's trit weights.
+
+    This is offline compilation only. Production runtime feeds bytes to the
+    resulting graph, consumes its typed IR and uses a compiled native adapter.
+    A parser binding is not proof that the corresponding adapter is enabled.
+    """
+    import os
+    import subprocess
+    import sys
+    from ternary.paths import ROOT
+
+    if not records or not 1 <= max_args <= 32 or not 1 <= arena_bytes <= 65536:
+        raise ValueError("bounded nonempty registry required")
+    patterns = ["tool", "arguments"]
+    def symbol(text):
+        if type(text) is not str:
+            raise ValueError("registry strings must be exact Unicode text")
+        text.encode("utf8")  # reject non-scalar Python surrogate strings
+        if text not in patterns:
+            patterns.append(text)
+        return patterns.index(text)
+    entries, aliases, expressions = [], set(), []
+    for record in records:
+        core = {key: record[key] for key in ("name", "description", "input_schema", "returns")}
+        stable = hashlib.sha256(json.dumps(core, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:12]
+        if record["id"] != stable:
+            raise ValueError("registry definition ID differs from its schema")
+        for alias in (record["name"], record["id"]):
+            if alias in aliases:
+                raise ValueError("ambiguous registry name/ID alias")
+            aliases.add(alias)
+        schema, binding = record["input_schema"], record["binding"]
+        if schema.get("type") != "object" or schema.get("additionalProperties") is not False:
+            raise ValueError("only closed flat argument schemas are compiled")
+        properties, required = schema["properties"], schema["required"]
+        if len(properties) > max_args or len(set(required)) != len(required) or not set(required) <= set(properties):
+            raise ValueError("schema fields exceed bounded IR")
+        fields = []
+        for key, prop in properties.items():
+            typ = prop.get("type")
+            if typ not in ("integer", "string") or set(prop) - {"type", "enum"} or (typ == "integer" and "enum" in prop):
+                raise ValueError("schema type outside compiled flat profile")
+            enums = prop.get("enum")
+            if enums is not None and (not enums or len(set(enums)) != len(enums)):
+                raise ValueError("enum must contain distinct nonempty exact strings")
+            enum_ids = [] if enums is None else [symbol(item) for item in enums]
+            kind = 1 if typ == "integer" else 2 if enums is None else 3
+            fields.append(f'Field {{ key: {symbol(key)}, kind: {kind}, required: {str(key in required).lower()}, enums: {enum_ids} }}')
+        cap, op = binding["capability"], binding["operation"]
+        if type(cap) is not int or type(op) is not int or not 0 <= cap <= 4294967295 or not 0 <= op <= 255:
+            raise ValueError("invalid compiled capability binding")
+        expressions.append(f'Definition {{ name: {symbol(record["name"])}, id: {symbol(record["id"])}, capability: {cap}, operation: {op}, fields: [{", ".join(fields)}] }}')
+        entries.append(record)
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    source = directory / "compile.tern"
+    byte_patterns = [list(item.encode("utf8")) for item in patterns]
+    source.write_text('import actor_json_call as A\nfrom actor_json_call import Field, Definition\nlet a = args()\n' +
+        f'let patterns: list[list[int]] = {byte_patterns}\n' +
+        f'let definitions: list[A.Definition] = [{", ".join(expressions)}]\n' +
+        f'A.export(A.build(patterns, definitions, {arena_bytes}, {max_args}), a[0])\n')
+    proc = subprocess.run([sys.executable, "-m", "tern", str(source.resolve()), str(directory.resolve())], cwd=ROOT,
+        env={**os.environ, "TERN_PATH": os.pathsep.join(map(str, [ROOT / "examples/wire", ROOT / "examples"]))},
+        capture_output=True, text=True, timeout=120)
+    if proc.returncode:
+        raise RuntimeError(proc.stdout + proc.stderr)
+    meta = dict(version=1, kind="compiled-common-json-parser", entries=entries, symbols=patterns,
+                max_args=max_args, arena_bytes=arena_bytes, integer_profile="signed32",
+                string_profile="strict JSON Unicode scalars to exact UTF8; no NFC", native_adapter_enabled=False,
+                state_size=13+10+6*max_args+len(patterns), frame_offset=13, argument_offset=23, argument_stride=6)
+    meta["sha256"] = hashlib.sha256(json.dumps(meta, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    (directory / "common_parser.json").write_text(json.dumps(meta, indent=2) + "\n")
+    return meta

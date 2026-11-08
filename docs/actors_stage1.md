@@ -55,3 +55,13 @@ Pending physical-call correlation now executes in an exported trit-weight graph:
 byte limits, cancellation, timeout, private epoch ACK and the complete native
 binding under the GPU-kernel simulator. This is controller correctness evidence,
 not live external transport, learned delegation, or a full-model GPU result.
+
+The common JSON frontend now parses the complete object form in trit weights:
+name-or-stable-ID lookup, either root-field order, required/optional integer,
+string and enum arguments, no extra keys, duplicate rejection and exact decoded
+UTF8 arena spans. The flat profile currently bounds integers to signed32, eight
+argument records and4096 decoded bytes. These are explicit native profile bounds;
+legacy Python arbitrary-size integers are not silently claimed equivalent.
+The alternate NAME/ACT_ARGS framing and compiled native dispatch/result adapters
+remain pending. An accepted parser binding is not an enabled capability;
+exported parser metadata explicitly records native_adapter_enabled=false.
