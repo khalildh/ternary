@@ -18,9 +18,12 @@ from . import native_capability as NC
 from . import native_ttl as NT
 
 
-def load_actor_abi(path, *, expected_sha256):
+def load_actor_abi(path, *, expected_sha256, expected_file_sha256=None):
     """Pin main's authoritative schema; never validate/narrow raw tensor cells here."""
-    manifest = json.loads(Path(path).read_text())
+    raw = Path(path).read_bytes()
+    if expected_file_sha256 is not None and hashlib.sha256(raw).hexdigest() != expected_file_sha256:
+        raise ValueError("external actor ABI file-byte hash differs")
+    manifest = json.loads(raw)
     body = {k: v for k, v in manifest.items() if k != "sha256"}
     actual = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if actual != expected_sha256 or manifest.get("sha256") != expected_sha256:
@@ -42,7 +45,11 @@ class ActorCodec(Protocol):
         """Return the next compiled actor emission, or None. Never host-route."""
 
     def insert_external_result(self, emission, completion):
-        """Main-owned compiled result insertion/wake; not implemented by this harness."""
+        """Copy signed_payload_bytes into the opaque arena; compiled projectors/wake own consumption.
+
+        The quoted token witness is verifier metadata, never a host-formatted
+        replacement for the actor Result tensor or compiled result projection.
+        """
 
 
 @dataclass(frozen=True)
@@ -50,6 +57,7 @@ class VerifiedCompletion:
     request_sha256: str
     signed_reply_sha256: str
     raw_result_sha256: str
+    signed_payload_bytes: bytes
     consumed_result_sha256: str
     source_package_id: str
     target_package_id: str
@@ -58,7 +66,7 @@ class VerifiedCompletion:
     projection_sha256: str | None
     projection_verification_sha256: str | None
     projection_kind: str
-    quoted_tokens: tuple[int, ...]
+    quoted_tokens_witness: tuple[int, ...]
 
 
 class ExternalCallSeam:
@@ -115,6 +123,10 @@ def verify_result_binding(request, reply, source_card, target_card, *, pinned_ca
             result.get("request_sha256") != MR.env_hash(request) or result.get("skill") != call.get("skill")):
         raise ValueError("request/result/package/descriptor binding differs")
     projection = dst["abi"].get("result_projections", {}).get(call["skill"])
+    raw = result.get("tokens")
+    if (not isinstance(raw, list) or type(call.get("max_output")) is not int or
+            len(raw) > call["max_output"] or any(type(t) is not int or not 0 <= t < dst["abi"]["vocabulary"] for t in raw)):
+        raise ValueError("signed raw result lies outside bounded capability ABI")
     if projection is None:
         if require_projection or "data_tokens" in result:
             raise ValueError("protected safe-result projection absent")
@@ -143,7 +155,7 @@ def verify_result_binding(request, reply, source_card, target_card, *, pinned_ca
     page = NT.quoted_page(reply, lay)
     if any(t == lay.EOT or t in lay.markers for t in page):
         raise ValueError("control token escaped result quotation")
-    return VerifiedCompletion(MR.env_hash(request), MR.env_hash(reply), L.digest(result["tokens"]),
+    return VerifiedCompletion(MR.env_hash(request), MR.env_hash(reply), L.digest(result["tokens"]), MR.canon(reply),
         L.digest(page), source_package_id, target_package_id, src["descriptor_id"], dst["descriptor_id"],
         projection_sha, projection_proof, kind, tuple(page))
 
@@ -162,6 +174,9 @@ def verify_package_fixture(receipt, package_dir, *, expected_package_id, trusted
     results = [verify_result_binding(req, rep, cards[req["from"]], cards[req["to"]],
         pinned_card_hashes=hashes, source_package_id=expected_package_id, target_package_id=expected_package_id,
         lay=lay, require_projection=False) for req, rep in receipt["pairs"]]
+    # Opaque raw bytes go only to the main-owned codec. JSON receipts bind their
+    # hash rather than treating a host-generated token page as a runtime result.
+    records = [{k: v for k, v in vars(r).items() if k != "signed_payload_bytes"} for r in results]
     return {"package_id": expected_package_id, "trace_id": verified["trace_id"],
-            "descriptor_ids": descriptors, "results": [vars(r) for r in results],
+            "descriptor_ids": descriptors, "results": records,
             "scope": "signed raw-result and safe quotation bindings; lossy fixtures are not actor-consumable projections"}

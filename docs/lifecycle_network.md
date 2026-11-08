@@ -103,14 +103,20 @@ tensor cells. The current main schema is Intent32/Result24, hash
 `7e5bb3bad20db560170289a8f89761ee4bc7632d2f4a0c3f32684fbc6f6d4555`;
 its presence alone establishes no compiled correlation/suspend/wake execution.
 The native int64 ingress guard must run before any runtime cell access.
+The separate byte-file pin for main's JSON is
+`72a7c00366f5f66d66ee88b02f10b2e84417592bf688f354d69766e1bc4a957f`.
+`load_actor_abi(..., expected_file_sha256=...)` can check that independent pin;
+it is distinct from the semantic hash excluding the JSON's `sha256` field.
 
 Physical TTL retries and logical tickets are tested separately. An exact signed
 envelope retries with its existing ID. `NativeService.retry` creates a fresh
-physical ID with the original four-uint32 nonce, deadline and logical intent;
+physical ID with the original four-uint32 **run nonce**, separate uint32 logical
+ticket ID, deadline and logical intent;
 the bounded typed-RPC transport cache executes it once and binds a fresh signed
 response to the new request. A changed payload under that same ticket is refused.
 This is in-process transport deduplication. It establishes neither the compiled
 actor ticket ledger nor restart exactly-once behavior.
+Two different ticket IDs under the same run nonce execute independently.
 
 `verify_result_binding` binds caller/responder package IDs, exact signed cards and
 descriptors, the complete request hash, signed raw result, safe projection ABI,
@@ -118,6 +124,9 @@ and consumed page. A protected projection additionally requires a separately
 pinned replay/authentication callback binding raw and projected output hashes.
 The old fixture quotation may be lossy and is explicitly refused by the actor
 consumption seam. No unsigned result-projection flag grants this gate.
+The main-owned codec receives opaque signed payload bytes. Quoted tokens in a
+verification receipt are a witness, not a host-formatted actor Result tensor;
+runtime consumption still belongs to compiled ingress/projectors/wake logic.
 
 `tfs.lifecycle_development.local_package_cycle` exercises the real package
 operations under `TERN_NO_GPU=1`, limited to packages below1MiB and at most two
@@ -151,3 +160,6 @@ workloads and budget overruns fail, and report authentication is required beyond
 an unkeyed content hash. Integer operation estimates, observed circuit steps,
 microsecond wall timings and aggregate host memory are labeled separately.
 These public development cases do not replace a sealed held-out quality judge.
+Learned-arm authentication records the semantic and file-byte ABI pins separately,
+plus run nonce, actor logical ticket IDs, actor physical request IDs and TTL
+envelope IDs without equating those namespaces or counts.

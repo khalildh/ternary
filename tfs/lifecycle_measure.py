@@ -28,19 +28,26 @@ class RunAuthentication:
     package_ids: tuple[str, ...]
     descriptor_ids: tuple[str, ...]
     verifier_sha256: str
+    actor_abi_file_sha256: str | None = None
+    run_nonce: tuple[int, ...] | None = None
+    actor_ticket_ids: tuple[int, ...] = ()
+    actor_request_ids: tuple[int, ...] = ()
+    ttl_envelope_ids: tuple[str, ...] = ()
 
 
 class TrialRecorder:
-    def __init__(self, plan, arm, *, expected_plan_id, verifier, expected_verifier_sha256, actor_abi_sha256=None):
+    def __init__(self, plan, arm, *, expected_plan_id, verifier, expected_verifier_sha256,
+                 actor_abi_sha256=None, actor_abi_file_sha256=None):
         if (plan.get("plan_id") != expected_plan_id or
                 L.digest({k: v for k, v in plan.items() if k != "plan_id"}) != expected_plan_id):
             raise ValueError("experiment plan changed")
         if arm not in plan["arms"] or not callable(verifier) or not expected_verifier_sha256:
             raise ValueError("declared arm and pinned independent run verifier required")
-        if arm == "learned-specialist-delegation" and not actor_abi_sha256:
+        if arm == "learned-specialist-delegation" and (not actor_abi_sha256 or not actor_abi_file_sha256):
             raise ValueError("learned arm requires the pinned compiled actor ABI")
         self.plan, self.arm, self.verifier = plan, arm, verifier
         self.verifier_pin, self.actor_pin = expected_verifier_sha256, actor_abi_sha256
+        self.actor_file_pin = actor_abi_file_sha256
         self.rows, self.authentication = {}, {}
 
     def record(self, case_id, answer, measurements, witness):
@@ -62,8 +69,16 @@ class TrialRecorder:
                 not auth.package_ids or not auth.descriptor_ids):
             raise ValueError("independently authenticated row/trace/package/descriptor binding required")
         if self.arm == "learned-specialist-delegation" and (
-                auth.origin != "native-model-actor" or auth.actor_abi_sha256 != self.actor_pin):
+                auth.origin != "native-model-actor" or auth.actor_abi_sha256 != self.actor_pin or
+                auth.actor_abi_file_sha256 != self.actor_file_pin):
             raise ValueError("fixture or typed RPC origin cannot establish learned routing")
+        if self.arm == "learned-specialist-delegation" and (
+                auth.run_nonce is None or len(auth.run_nonce) != 4 or
+                any(type(v) is not int or not 0 <= v < 2 ** 32 for v in auth.run_nonce) or
+                not auth.actor_ticket_ids or not auth.actor_request_ids or not auth.ttl_envelope_ids or
+                any(type(v) is not int or not 0 <= v < 2 ** 32 for v in auth.actor_ticket_ids + auth.actor_request_ids) or
+                any(not isinstance(v, str) or len(v) != 32 for v in auth.ttl_envelope_ids)):
+            raise ValueError("run nonce, actor logical/physical IDs and TTL envelope IDs must remain distinct")
         self.rows[case_id], self.authentication[case_id] = row, asdict(auth)
 
     def finish(self):
