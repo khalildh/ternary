@@ -170,3 +170,25 @@ physical capability bridges, ports and eviction still require their integration.
 The full all22 model smoke also passed at D768/12layers/V178605 in11.449s. Its
 11-position calculator call exercised the full base transformer and all22 graphs,
 with compiled source routing. Individual positive paths remain separate checks.
+
+## Corpus and training metadata
+
+The local generated corpus `build/skills_native_next6/dataset_all_v2` validated:
+10,000,706 task tokens plus1,000,298 matching-tokenizer replay tokens in train,
+157,904 tokens in valid, uint32/V178605,4,637,615 supervised train targets, zero
+padding/out-of-range IDs, and zero repeated/cross-split duplicate documents.
+`manifest.json` hashes tokens, masks, tokenizer and generation provenance.
+External fixtures in this initial corpus cover explicit failure paths; actor-native
+v2 data is a separate source with its own graph/backend identity.
+
+The native trainer can mix these sources with `sources=TASK_DIR:80,ACTOR_DIR:20`
+and report each source via `val_sources=1`. Policy training remains an outstanding
+milestone; dataset generation and supplied-action GPU execution do not establish it.
+
+Trainer saves now propagate padding and tool/actor schemas. `native_bundle.json`
+explicitly references the immutable exported skill-weight source; `Toolset.load`
+follows and validates those references and rejects cycles/schema mismatches.
+This avoids copying circuit bundles at every policy checkpoint. Referenced sources
+must remain available for offline re-export; serialized native runtime artifacts
+remain independently loadable. A focused CPU train/save/reload check exercises
+actual optimizer execution and grouped/trit metadata preservation.

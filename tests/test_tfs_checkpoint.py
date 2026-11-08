@@ -200,3 +200,32 @@ def test_qualified_dns_names_compose_with_vm():
     assert "<|d_go|>" in qualified.tokens()
     assert not set(qualified.tokens()) & set(vm.Layout(500).tokens())
     assert qualified.config()["qualified"] is True
+
+
+def test_native_metadata_survives_training_checkpoint(source, tmp_path, monkeypatch):
+    from tfs.prepare_native import prepare
+    from tfs import tools, data
+    prepared = tmp_path / "prepared" / "step_1"
+    prepare(source, prepared, kinds=["calc"], actors=3, inbox=2, log=lambda _: None)
+    corpus = tmp_path / "corpus"
+    for split in ("train", "valid"):
+        data.write_tokens(corpus / f"{split}.bin", [0,1,2,3,4,5,6,7]*8, vocabulary=56)
+        np.ones(64,np.uint8).tofile(corpus / f"{split}.mask.bin")
+    (corpus / "tokenizer.json").write_bytes((prepared / "tokenizer.json").read_bytes())
+    monkeypatch.setenv("TERN_PATH", str(ROOT / "examples"))
+    prog = ROOT / "examples/hybrid_int_train.tern"
+    binary = tmp_path / "train"
+    build(prog.read_text(), binary, prog)
+    run = tmp_path / "trained"
+    result = subprocess.run([str(binary),"train",str(run),f"from={prepared}","from_opt=1","etrit=1",
+                             f"data={corpus}","tokens=4","batch=1","seq=4","eval_tokens=4",
+                             "ckpt_every=1","lr=1"], capture_output=True,text=True,timeout=60,
+                            env={**os.environ,"TERN_DEVICE":"cpu"},cwd=ROOT)
+    assert result.returncode == 0,result.stdout+result.stderr
+    saved = run / "step_00001"
+    for name in ("padding.npy","tools.json","actor_v2.json","act.json","native_bundle.json"):
+        assert (saved / name).exists(),name
+    np.testing.assert_array_equal(np.load(saved / "padding.npy"),[54,55])
+    loaded = tools.Toolset.load(saved)
+    assert loaded.V == 56 and loaded.get("calc").net.ftable.shape[0] == 56
+    assert not (saved / "calc").exists()  # immutable circuit weights are explicitly referenced

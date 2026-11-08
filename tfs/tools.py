@@ -483,10 +483,26 @@ class Toolset:
             t.net = adopt(net, t.lay, t.V)
             return Toolset(net.v0, [t])
         m = json.loads(p.read_text())
+        # Training checkpoints retain schemas and borrow the immutable exported
+        # circuit bundle explicitly, without copying gigabytes at every save.
+        weights = step.resolve()
+        seen = set()
+        while (weights / "native_bundle.json").exists():
+            if weights in seen:
+                raise ValueError("cycle in native tool weight source references")
+            seen.add(weights)
+            bundle = json.loads((weights / "native_bundle.json").read_text())
+            if bundle.get("version") != 1:
+                raise ValueError("unsupported native bundle version")
+            source = Path(bundle["tool_weights"])
+            weights = (weights / source).resolve() if not source.is_absolute() else source.resolve()
+            origin = json.loads((weights / "tools.json").read_text())
+            if origin != m:
+                raise ValueError("native tool weight source schema differs from checkpoint")
         tools = []
         for e in m["tools"]:
             t = KINDS[e["kind"]](e["lo"], m["V"], **_cfg(e), v0=m["v0"])
-            t.load(step / e["dir"])
+            t.load(weights / e["dir"])
             tools.append(t)
         ts = Toolset(m["v0"], tools, V=m["V"], padding=m.get("padding", []))
         assert ts.V == m["V"]
