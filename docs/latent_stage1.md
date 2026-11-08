@@ -136,11 +136,23 @@ for this same-position phase loss.
   frozen projector has no gradient storage. Explicit mode2 now freezes all base
   parameters while preserving mode1's projector-only behavior. Tiny compiled CPU
   regressions with DI0 and DI32 match reference gradients/masters over two
-  latent updates; the corrected full-model GPU retry is still pending.
+  latent updates.
+- Corrected full-model Metal pilot **passed** at a15f43a: D768/L12/V179334,
+  NG246, DI768, B1/N8/K2, layer6, frozen base. K0/K1/K2 zero-module hidden/loss
+  controls, complete backward, two actual latent updates, changed upper output,
+  unchanged K0 base and exact restored step1-to-step2 continuation all passed.
+  The whole guarded process took 4.10s, minimum free memory57%, peak child RSS
+  about561MiB (Metal shared-memory allocations are also covered by free-memory
+  monitoring). Gradients had507648/546811 nonzero entries; the updates flipped
+  6165/11644 trits, leaving17497 effective nonzeros. Final-target training CE
+  changed295455 to57996 Q16; h0 THINK CE remained918019 because base was frozen.
+  This single prefix measures mechanics and fitting, not held-out benefit.
+  The separate same-position policy trainer has CPU evidence above; it was not
+  used in this frozen-base full-model run.
 
-Native full-model correctness, actual training benefit, matched K=0 and
-zero-update extra-pass controls, autonomous THINK selection and retained-language
-results are still required. A tiny fitting fixture is not a full-model result.
+Full-model autonomous THINK selection, matched held-out reasoning benefit and
+retained-language results remain required. The structural full-model pilot
+does not establish these outcomes.
 
 ## Same-position policy training pilot
 
