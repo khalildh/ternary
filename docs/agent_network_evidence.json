@@ -77,7 +77,7 @@
     "scope": "Integrated protected browser coordinator contracts, exact verified-acceptance observer grammar and job/update-bound dispatch evidence gates, tiny native CPU donor/replay/merge, fixture evaluator rejection/rollback, actor external-I/O ownership/epoch/arena failures, same-host TLS fixture and legacy crowd/checkpoint compatibility. No actual browser execution in this run."
   },
   "remaining_contract_work": {
-    "latent_native_v2": "Main intends full-base/head integer SRM plus E-trit U and native latent-v2 U, with no LoRA deliverable; persistent profile remains provisional. A versioned donor/joint-forward/replay/merge/growth path is required for latent-v2 state, bound to base/tokenmap/components. Current full-v1 rejects unsupported latent or LoRA state.",
+    "latent_native_v2": "Read-only native-v2 inspector passes on actual full-model run3 trained/resumed state and corruption fixtures. Joint donor admission remains disabled: authorized materialized phase data, full base/latent binding, policy continuation/cadence schema, exact native/browser joint replay and merge/growth contract still need explicit versioning.",
     "live_actor_bridge": "Host bridge v1/v2 tuple and timing contracts pass CPU fixtures. Stage1 still must supply native compiled-admitted copy producer, owner-aware arena, compiled correlation/projector/wake sink, and approved pinned endpoint bootstrap. Standalone compiled ledger/frontend proofs are distinct from the live model-agent path.",
     "real_browser_job": "Tiny real WebGPU job passed with retained native replay and exact whole-package rollback. Full Stage1 package, verified learned coordination curriculum, latent-v2 joint training ABI, quality promotion and serving remain pending."
   },
@@ -263,5 +263,32 @@
     "learned_delegation": false,
     "compiled_actor_correlation": false,
     "actor_wake": false
+  },
+  "native_latent_serializer_inspection": {
+    "validator_commit": "bca92c50a1fd78b3362b6a8ce4bbc48ac75cb92d",
+    "report": "docs/verification/latent_state_inspection_20261108.json",
+    "report_sha256": "479d438190702a20537e920bc304865dcd99da0d1d302f241029a16b21aa2461",
+    "actual_native_artifact_inventory_sha256": "53817b1b7c468ed3a3493cdeaf74823caa9cf2fd868b53625b19ea519be06292",
+    "D": 768,
+    "layers": 12,
+    "latent_layer": 6,
+    "optimizer_steps": 2,
+    "effective_flips": 17809,
+    "resumed_inventory_exact": true,
+    "base_parameter_binding_verified": false,
+    "donor_admission": false,
+    "quality_established": false,
+    "corruption_tests": {
+      "passed": 28,
+      "seconds": 0.28,
+      "junit_sha256": "30f5a0a1a1aaf42f894dbf6284228184678eea5ea1d8a9496d6fe7e90aec179d"
+    },
+    "post_main_b079a02_integration": {
+      "passed": 86,
+      "seconds": 18.92,
+      "gpu_disabled": true,
+      "junit_sha256": "121440680566e696e52b1db59a816b5a8c99b2972877ce1a2320910bc714adb4",
+      "scope": "New serializer inspector, protected package, real tiny CPU donor/replay/fixture evaluation/rollback and frozen-loader checks after native latent runtime merge."
+    }
   }
 }

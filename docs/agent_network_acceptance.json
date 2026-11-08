@@ -52,7 +52,7 @@
       "name": "Reliable native GPU skill and actor policy",
       "owner": "Stage 1 main chat",
       "depends_on": [],
-      "state": "pending current Stage 1 delivery",
+      "state": "partial: expanded GPU baseline and latent numerical training/resume checks pass; broad learned skill/actor policy and quality gates pending",
       "requires": [
         "Stable merged commit and loadable versioned checkpoint with tokenizer, grouped head, padding, circuit, actor, and reason_more interfaces explicitly recorded",
         "Broad positive and failure coverage for every advertised supported capability, with exact circuit-output checks",
