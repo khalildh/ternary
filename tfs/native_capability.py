@@ -97,6 +97,8 @@ def _descriptor(files, schemas, manifest, selected, evidence):
            "components": [c["kind"] for c in manifest["circuits"]], "capacity": manifest["capacity"],
            "circuit_files": {c["kind"]: c["file"] for c in manifest["circuits"]},
            "service_kind": "explicit-single-circuit", "provisional": True,
+           "ticket_layer": "typed-rpc-host-transport", "wire_protocol": "ttl/0.1",
+           "payload_codec": "native-token-ids/v1", "external_actor_abi_sha256": None,
            "result_projections": manifest.get("result_projections", {})}
     identity = digest({"pins": pins, "abi": abi})
     records = []
