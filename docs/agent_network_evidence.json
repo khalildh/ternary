@@ -396,5 +396,16 @@
     "compiled_body_parser_executed": false,
     "learned_delegation": false,
     "scope": "Opaque signed frames over short-I/O socketpair and already mutually authenticated loopback TCP/TLS1.3 with fixed peer-key checks; same-process host transport fixtures only. Failure counts explicitly report confirmed bytes/uncertainty and taint, with no live Result24 mapping, reconnect, retry, actor admission or wake."
+  },
+  "post_main91e75d_validation": {
+    "main_commit": "91e75d55f03c5d2089226741c0f4fe3793e95b47",
+    "integration_merge_commit": "a02c8b3cc587cdce797d609062df913602c7c84b",
+    "passed": 146,
+    "seconds": 18.52,
+    "gpu_disabled": true,
+    "junit": "build/agent_network_integration/staged_signed_post_main91e75d.xml",
+    "junit_sha256": "b5e883a0e4dd5ca5d3654c8e38ac26df679788b346d827edce5249ab530b2ce0",
+    "scope": "Focused protected package, donor/staged handoff, Python/JS parity, tiny native CPU replay/fixture judge/rollback, signed wrapper, physical stream fixtures and admitted-wire-profile bridge checks after merging phase-bucket/assistant-replay main. Actual browser proof remains pinned to its earlier tested commit; no new full-model/browser/GPU run.",
+    "full_premerge_check_run": false
   }
 }
