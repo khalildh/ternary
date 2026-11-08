@@ -118,3 +118,15 @@ def test_history_exhaustion_reports_error_then_retires_context(graphs):
     assert ticket.step(5,applied=0)[32]==1
     assert ticket.step(5,applied=1)[32]==0
     assert ticket.state[1]==1 and ticket.state[2]==0
+
+@pytest.mark.parametrize('scope',[[3,2,1,0,1],[3,2,0,1,1]])
+def test_ack_cannot_substitute_another_retired_capability_or_operation(graphs,scope):
+    calls=Calls(graphs['calls']);calls.attempt(cap=0)
+    ticket=Ticket(graphs,calls,[3,2,0,0,1]);ticket.step(0)
+    ticket.step(2,error=130,ready=1,length=19)
+    original=ticket.scope.copy();ticket.scope=np.array(scope,np.int64)
+    before=ticket.state.copy()
+    assert ticket.step(5,applied=1)[32]==1
+    np.testing.assert_array_equal(ticket.state,before)
+    ticket.scope=original
+    assert ticket.step(5,applied=1)[32]==0
