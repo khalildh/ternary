@@ -5,8 +5,8 @@ This staged local research job uses the root-selected raw step896 from
 serving promotion. Base and embedding U clocks start314629; embedding SRM is0.
 Raw step896 has no preserved ordinary data-resume RNG, so this is an explicit
 new joint objective/session with data cursors0, not exact ordinary-RNG resume.
-No model input view, full inventory hash, initializer, compiler or GPU pilot has
-yet been executed by this branch.
+The staged preparation and actual16-update GPU pilot have now passed, as
+recorded below. This does not promote the source or resulting checkpoint.
 
 The model's actual RUN cfg bytes remain unchanged: V179334/D768/L12/H8/F80,
 KVQ4/B4/T512/CQ45/DI768/D0768/NG246. Fixed query levels4, integer RoPE1,
@@ -128,3 +128,50 @@ per-class target/loss metrics, counters, effective/master parameter changes and
 all8 unchanged latent-file pins are retained. Full saved-state scans and fixed
 language/skill evaluations follow under their own resource slots. A successful
 pilot is numeric integration evidence, not learned actor coordination or quality.
+
+## Actual bounded pilot result
+
+All separately leased phases passed: base inventory/view1.585s/25,520KiB,
+fresh native initializer0.269s/32,960KiB, joined full inventory1.315s/29,440KiB,
+and compilation4.973s/969,472KiB. Minimum free memory was60% in these phases.
+The actual full-model native GPU16-update run passed in14.893s, peak
+5,990,976KiB/about5.71GiB and minimum free30%, with no time/memory stop.
+There were15 exact-N context rebuilds, and only the final step16 checkpoint was
+saved. No old model authority or learned latent donor was imported.
+
+An independent2.002s verification rehashed every original raw STEP file, every
+selected fixed RUN member and every combined input-view member. All443 original
+STEP hashes and all fixed/combined input hashes remain unchanged. Original cfg
+bytes remain4x512. All76 base/gain SRM clock domains were checked, with active
+domains314629→314645; embedding U314629→314645, unused embedding SRM0→0.
+Final meta4 is `[4,16,0,0,67109,0,20261108,6,10,0]`, cursors
+`[2,4,2,2,4,2]` and seeds `[20261108,0]`. Latent U remains0 and every one of
+the8 serialized latent files is byte-identical to the fresh input.
+
+Actual numeric changes include304 changed root NPY members and a changed final
+embedding master. The existing native embedding update recorded139 trit flips
+across the16 updates; a distinct final changed-trit count was not separately
+measured. Per-class loss totals are6,299,043 Q16 over122 skill policy targets
+and243,470,067 Q16 over1,918 language policy targets. These are training-visit
+metrics, not held-out quality results or evidence of learned THINK selection.
+
+The original443-file RAW896 inventory pin is
+`ebe6bde427dd2c21a4f654b6e54451028efe4284d203d7b32f66748b238b2c7e`.
+Fixed RUN inventory pin:
+`c0906e54822a5a4d96b6ba8f8128e648ea2bf1e727ce47fceb8b33e8bb337ea3`.
+Pre-latent base input inventory:
+`9430d021141a91ce7ce1ff0fadf8963883db80f4367188f3c61656584b9f5234`.
+Final combined input inventory used by training:
+`c73d2cf3dc0d47f87d86aa19d33b9f142f11b0f3e5efa0d6ffc1f3102ba039b2`.
+Fresh initializer receipt raw SHA:
+`f6651282c55ad71f985051c539097ceca8632e1f6eb55c02afc572da946fb534`.
+Unchanged native PR321 trainer source SHA:
+`69af504bffd898fd727a02cc37144322b513cee4cf19435df4ef882739360422`.
+Compiled binary SHA:
+`5a8fd92cb1b22913d5961931ba656b2b9badeb0306c195ff5190c67de3985943`.
+
+Complete small evidence, per-visit metrics, command lines and terminal resource
+telemetry are committed in `verification/fresh_mixed_896_pilot_20261108.json`.
+Raw artifacts and the unbound checkpoint remain at ignored
+`build/mixed_896_v1/train/step_16`. Quality evaluation and any later actor-phase
+capture use their own fixed-source/gate decisions and resource slots.
