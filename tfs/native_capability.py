@@ -109,7 +109,7 @@ def _descriptor(files, schemas, manifest, selected, evidence):
     result = {"protocol": "native-skill", "version": 1, "engine": "compiled-skill-rpc",
               "learned_delegation": False, "abi": abi, "abi_sha256": digest(abi), "pins": pins,
               "tokenizer_sha256": tokenizer, "identity_sha256": identity, "files": files, "skills": records}
-    return {**result, "descriptor_id": digest(result)}
+    return verify_descriptor({**result, "descriptor_id": digest(result)})
 
 def verify_files(descriptor, step, artifacts, *, binary=None):
     verify_descriptor(descriptor)
@@ -120,6 +120,8 @@ def verify_files(descriptor, step, artifacts, *, binary=None):
     return descriptor
 
 def validate_evidence(receipt, identity):
+    if not isinstance(receipt, dict):
+        raise ValueError("malformed capability evidence")
     if receipt.get("identity_sha256") != identity or receipt.get("backend") not in BACKENDS:
         raise ValueError("evidence identity/backend differs")
     if receipt.get("evidence_class") != BACKENDS[receipt["backend"]] or receipt.get("passed") is not True:
@@ -128,29 +130,53 @@ def validate_evidence(receipt, identity):
         raise ValueError("positive test cases required")
     for field in ("trace_sha256", "verifier_sha256"):
         value = receipt.get(field, "")
-        if len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+        if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
             raise ValueError("evidence hash missing")
 
 def verify_descriptor(descriptor):
+    if not isinstance(descriptor, dict):
+        raise ValueError("native capability must be an object")
     if descriptor.get("protocol") != "native-skill" or descriptor.get("version") != 1:
         raise ValueError("unsupported native capability version")
     if digest({k: v for k, v in descriptor.items() if k != "descriptor_id"}) != descriptor.get("descriptor_id"):
         raise ValueError("native descriptor hash differs")
     if descriptor.get("engine") != "compiled-skill-rpc" or descriptor.get("learned_delegation") is not False:
         raise ValueError("unsupported native execution engine")
+    if not isinstance(descriptor.get("abi"), dict) or not isinstance(descriptor.get("pins"), dict) or \
+            not isinstance(descriptor.get("skills"), list):
+        raise ValueError("malformed native descriptor fields")
     if digest(descriptor["abi"]) != descriptor.get("abi_sha256"):
         raise ValueError("native ABI hash differs")
+    abi = descriptor["abi"]
+    if abi.get("fixture_only") is not True:
+        if abi.get("artifact_version") != 2 or abi.get("composition_semantics") != "source-isolated-v1" or \
+                abi.get("service_kind") != "explicit-single-circuit":
+            raise ValueError("unsupported native execution ABI")
+        if type(abi.get("base_vocabulary")) is not int or type(abi.get("vocabulary")) is not int or \
+                not 0 < abi["base_vocabulary"] < abi["vocabulary"] < 2 ** 24:
+            raise ValueError("invalid native vocabulary ABI")
+        if descriptor.get("tokenizer_sha256") != descriptor["pins"].get("tokenizer_sha256"):
+            raise ValueError("native tokenizer alias differs")
+    if type(abi.get("capacity")) is not int or not 1 <= abi["capacity"] <= 32768:
+        raise ValueError("invalid native context capacity")
     if digest({"pins": descriptor["pins"], "abi": descriptor["abi"]}) != descriptor.get("identity_sha256"):
         raise ValueError("native identity hash differs")
     names = []
     for skill in descriptor["skills"]:
+        if not isinstance(skill, dict) or not isinstance(skill.get("name"), str) or \
+                not isinstance(skill.get("evidence"), list) or type(skill.get("certified")) is not bool:
+            raise ValueError("malformed native skill evidence")
         names.append(skill["name"])
         if skill["name"] not in SUPPORTED:
             raise ValueError("unsupported remotely callable skill")
+        if abi.get("fixture_only") is True and (skill["certified"] or skill["evidence"]):
+            raise ValueError("fixture capabilities cannot carry native certification evidence")
         for receipt in skill["evidence"]:
             validate_evidence(receipt, descriptor["identity_sha256"])
         if skill.get("certified") != any(e["backend"] == "native-tern-metal" for e in skill["evidence"]):
             raise ValueError("certification has no native positive evidence")
+        if skill["certified"] and "executable_sha256" not in descriptor["pins"]:
+            raise ValueError("native certification requires a pinned executable")
     if not names or len(set(names)) != len(names):
         raise ValueError("duplicate or missing native skills")
     return descriptor
@@ -172,6 +198,8 @@ def package_of(card, descriptor):
     binding = card.get("ext", {}).get(PACKAGE_EXT)
     if binding is None:
         return None  # explicit provisional fixture; never complete-package evidence
+    if not isinstance(binding, dict):
+        raise ValueError("malformed native package binding")
     if binding.get("version") != 1 or binding.get("capability_id") != descriptor["descriptor_id"]:
         raise ValueError("package/capability binding differs")
     bind_package({"ext": {EXT: descriptor}}, binding.get("package_id"))

@@ -115,7 +115,7 @@ class NativeService:
                                    limits={"qmax": self.max_input, "max_answer": self.max_output,
                                            "max_lifetime_ms": self.max_lifetime_ms})
         # TTL token enforcement is not identity/signing/transport enforcement.
-        body["block"] = {"block_id": self.descriptor["abi_sha256"], "enforcement": "host-adapter"}
+        body["block"] = {"block_id": self.descriptor["abi_sha256"], "enforcement": "none"}
         body = NC.attach_card(body, self.descriptor)
         return NC.bind_package(body, self.package_id) if self.package_id is not None else body
 
@@ -257,7 +257,11 @@ class NativeService:
         if env["kind"] != "ask" or env["body"] or env.get("text") is not None:
             return "bad_body"
         request = env.get("ext", {}).get(NC.EXT, {})
-        if request.get("version") != 1:
+        if not isinstance(request, dict) or set(request) != {
+                "version", "capability_id", "skill", "tokens", "max_output", "max_steps", "vocabulary",
+                "max_projection_steps", "data_abi", "target_package_id", "source_package_id"}:
+            return "bad_body"
+        if type(request.get("version")) is not int or request["version"] != 1:
             return "version_unsupported"
         if request.get("capability_id") != self.descriptor["descriptor_id"]:
             return "bad_body"
@@ -278,7 +282,7 @@ class NativeService:
             return "bad_body"
         if request.get("vocabulary") != self.descriptor["abi"]["vocabulary"]:
             return "bad_body"
-        if request.get("skill") not in {s["name"] for s in self.descriptor["skills"]}:
+        if not isinstance(request.get("skill"), str) or request["skill"] not in {s["name"] for s in self.descriptor["skills"]}:
             return "kind_not_accepted"
         try:
             _tokens(request.get("tokens"), self.descriptor["abi"]["vocabulary"], self.max_input)
@@ -293,7 +297,7 @@ class NativeService:
         if type(request.get("max_steps")) is not int or request["max_steps"] != steps or steps > self.descriptor["abi"]["capacity"]:
             return "limits"
         projection_steps = limit if request["skill"] in self.descriptor["abi"].get("result_projections", {}) else 0
-        if request.get("max_projection_steps") != projection_steps or \
+        if type(request.get("max_projection_steps")) is not int or request["max_projection_steps"] != projection_steps or \
                 request.get("data_abi") != _data_abi(self.descriptor, request["skill"]):
             return "bad_body"
         if env["budget"]["calls"] != 0 or env["budget"]["tokens"] < steps + projection_steps:
@@ -318,6 +322,8 @@ class NativeService:
             if reply["exp"] < MR.now_ms() or reply["ts"] > MR.now_ms() + MR.SKEW_MS:
                 continue
             result = reply.get("ext", {}).get(NC.EXT, {})
+            if not isinstance(result, dict):
+                continue
             if result.get("version") != 1 or result.get("request_sha256") != MR.env_hash(request):
                 continue
             if reply["body"] or reply["text"] is not None or reply["vocab"] != request["vocab"]:
@@ -333,7 +339,7 @@ class NativeService:
                     _tokens(result.get("tokens"), original["vocabulary"], original["max_output"], empty=True)
                 except ValueError:
                     continue
-                if result.get("backend") not in NC.BACKENDS or \
+                if not isinstance(result.get("backend"), str) or result["backend"] not in NC.BACKENDS or \
                         result.get("used_steps") != len(original["tokens"]) + len(result["tokens"]) + 1:
                     continue
                 data_abi = original["data_abi"]
@@ -344,9 +350,11 @@ class NativeService:
                     except ValueError:
                         continue
                     if set(result["data_tokens"]) & set(data_abi["specials"]) or \
-                            result.get("used_projection_steps") != len(result["tokens"]):
+                            type(result.get("used_projection_steps")) is not int or \
+                            result["used_projection_steps"] != len(result["tokens"]):
                         continue
-                elif "data_tokens" in result or result.get("used_projection_steps") != 0:
+                elif "data_tokens" in result or type(result.get("used_projection_steps")) is not int or \
+                        result["used_projection_steps"] != 0:
                     continue
             self.records.append({"event": "received", "env": reply})
             return reply

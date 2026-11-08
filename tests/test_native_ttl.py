@@ -103,6 +103,17 @@ def test_fixture_cannot_claim_native_gpu(peers):
     request = a.request(b.card, "sort", [9], max_output=4)
     assert b.handle(request)["error"] == "internal"
 
+def test_signed_malformed_native_extensions_fail_closed(peers):
+    (a, b), keys, calls = peers
+    request = a.request(b.card, "sort", [9], max_output=4)
+    original = request["ext"][NC.EXT]
+    for payload in [[], None, {**original, "skill": []}, {**original, "version": True},
+                    {**original, "max_projection_steps": False}, {**original, "unexpected": 1}]:
+        env = {**request, "id": MR.secrets.token_hex(16), "ext": {NC.EXT: payload}}
+        reply = b.handle(keys.only(0).sign(env))
+        assert reply["status"] == "fail"
+    assert calls == []
+
 def test_package_card_binding_and_native_backend_guard(tmp_path, monkeypatch):
     desc, step, artifacts = descriptor(tmp_path)
     keys = MR.Ed25519Keys.generate(range(2), signing=True)
