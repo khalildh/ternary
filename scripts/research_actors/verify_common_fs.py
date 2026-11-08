@@ -22,8 +22,17 @@ def verify(directory):
     ledger_state=calls.step(np.r_[ledger_state,np.zeros(10,np.int64)])[:39]
     adapter_state=np.zeros(10,np.int64)
     reports=[];physical=0
+    ingress=meta.get('ingress')
+    if ingress:
+        codec=Path(ingress['codec'])
+        for name,digest in ingress['embedding']['files'].items():assert hashlib.sha256((codec/name).read_bytes()).hexdigest()==digest
+        spans=np.load(codec/'token_piece_offsets.npy');pieces=np.load(codec/'token_piece_bytes.npy')
     for i,fixture in enumerate(meta['fixtures']):
         pre=p/f'case_{i}';read=lambda name:np.load(str(pre)+'.'+name+'.npy')
+        if ingress:
+            tokens=read('tokens');assert np.all((tokens>=0)&(tokens<len(spans)))
+            raw=b''.join(bytes(pieces[int(spans[t,0]):int(spans[t,0]+spans[t,1])]) for t in tokens)
+            assert raw==bytes(read('bytes').tolist())
         state=np.zeros(ps,np.int64);arena=np.zeros(4096,np.int64)
         for byte,eof in [*((int(b),0) for b in read('bytes')),(0,1)]:
             parsed=parser.step(np.r_[state,byte,eof]);state=parsed[:ps]

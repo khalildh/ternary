@@ -13,7 +13,8 @@ from ternary.paths import ROOT, BUILD
 from tfs.actor_registry import definition, export_common_parser
 from tfs.actor_artifact import normalize
 
-p=BUILD/'stage1/actor_common_fs_v1'
+p=Path(sys.argv[1]) if len(sys.argv)>1 else BUILD/'stage1/actor_common_fs_v1'
+if (p/'verified.json').exists():raise RuntimeError('preserve certified evidence; pass a fresh output directory')
 p.mkdir(parents=True,exist_ok=True)
 profile=BUILD/'stage1/canonical_fs64_v2_retry'
 records=[definition('fs.'+name,'canonical exact UTF8 bytes',schema,'str',0,operation=op)

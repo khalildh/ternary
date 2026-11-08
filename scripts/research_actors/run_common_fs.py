@@ -5,13 +5,19 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import time
+from pathlib import Path
 
 from ternary.paths import BUILD
 
-p=BUILD/'stage1/actor_common_fs_v1'
+p=Path(sys.argv[1]) if len(sys.argv)>1 else BUILD/'stage1/actor_common_fs_v1'
 meta=json.loads((p/'staging.json').read_text())
 for name,digest in meta['files'].items():assert hashlib.sha256((p/name).read_bytes()).hexdigest()==digest,name
+if 'ingress' in meta:
+    ingress=meta['ingress'];codec=Path(ingress['codec'])
+    for name,digest in ingress['embedding']['files'].items():assert hashlib.sha256((codec/name).read_bytes()).hexdigest()==digest,name
+    assert hashlib.sha256(Path(ingress['tokenizer']).read_bytes()).hexdigest()==ingress['embedding']['tokenizer_sha256']
 def memory():
     raw=subprocess.check_output(['memory_pressure','-Q'],text=True)
     return int(re.search(r'free percentage:\s*(\d+)%',raw)[1])

@@ -131,12 +131,17 @@ fn begin(s: Session, bytes: tensor[int64,1], fs: B.Session) {
     let eof = tensor([0],"int64")
     for i in 0..len(bytes) { let parsed = C.step(s.parser,contiguous(bytes[i..i+1]),eof) }
     let parsed = C.step(s.parser,tensor([0],"int64"),tensor([1],"int64"))
+    accept_parsed(s,fs)
+}
+# Token-native ingress can call this after its strict parser's EOF. This binds
+# the parser's existing device result without a host schema/argument conversion.
+fn accept_parsed(s: Session, fs: B.Session) {
     s.command[0] = 0
     s.command[1] = 0
     gpu_batch_begin()
-    launch(attempt,1,s.calls.input,parsed,s.identity,s.calls.size,s.parser.size)
+    launch(attempt,1,s.calls.input,s.parser.engine.output,s.identity,s.calls.size,s.parser.size)
     queue(s.calls)
-    launch(capture_ticket,1,s.witness,s.calls.graph.output,parsed,s.identity,s.calls.size,s.parser.size)
+    launch(capture_ticket,1,s.witness,s.calls.graph.output,s.parser.engine.output,s.identity,s.calls.size,s.parser.size)
     launch(clear_event,1,fs.front.event,fs.front.empty)
     advance(s)
     gpu_batch_end()
