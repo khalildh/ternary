@@ -273,8 +273,7 @@ gpu kernel feedback(out: buf[int64], state: buf[int64], event: buf[int64], ctrl:
 
 # Call after the queue_prepare batch has ended. Only the FS module reads bounded
 # compiled replay lengths; no owner/token/permission branch is made on the host.
-fn execute(s: Session) -> tensor[int64, 1] {
-    B.execute(s.fs)
+fn finish_outputs(s: Session) -> tensor[int64, 1] {
     gpu_batch_begin()
     let offset = 0
     for i in 0..s.components {
@@ -307,4 +306,39 @@ fn execute(s: Session) -> tensor[int64, 1] {
         s.composition.output, s.control, s.source_routes, s.vocabulary, s.components)
     gpu_batch_end()
     return s.control
+}
+
+fn execute(s: Session) -> tensor[int64, 1] {
+    B.execute(s.fs)
+    return finish_outputs(s)
+}
+
+# One common STRING is an atomic bounded operation under an already validated
+# actor/epoch/cap/op/ticket witness. The source arena cannot mutate during replay.
+# Global role5 routing is checked before the private byte selector is prepared.
+# No model or actor parser token is advanced by this internal operation.
+fn queue_common_span(s: Session, byte_values: tensor[int64, 1], ir: tensor[int64, 1],
+                     grant: tensor[int64, 1], tickets: tensor[int64, 1], outer: tensor[int64, 1]) {
+    let dummy = tensor([0], "int64")
+    let role = tensor([5], "int64")
+    queue_preview(s, dummy, role, outer)
+    launch(route_grant, 1, s.route_input, grant, tickets, s.caps)
+    B.queue_graph(s.router, s.route_input)
+    launch(expose_current, 1, s.router.output, s.current_owner, s.current_actor_enable, s.caps)
+    for cap in 0..s.caps {
+        let f = s.fronts[cap]
+        launch(front_descriptor, 1, s.router.output, f.active, s.aborts[cap], s.caps, s.components, cap)
+        launch(front_current, 1, s.route_input, f.input)
+    }
+    B.queue_common_span_enabled(s.common_fs, byte_values, ir, grant, tickets, s.fs.front.active)
+    for i in 0..s.components {
+        let cap = s.cap_ids[i]
+        launch(component_descriptor, 1, s.router.output, s.route_input, s.fronts[cap].input,
+            s.fronts[cap].graph.output, s.inputs[i], s.flags[i], s.component_caps, s.caps, i)
+    }
+}
+
+fn execute_common_span(s: Session, byte_values: tensor[int64, 1]) -> tensor[int64, 1] {
+    B.execute_common_span(s.common_fs, byte_values)
+    return finish_outputs(s)
 }

@@ -94,3 +94,47 @@ def test_cpu_assembly_grants_source_roles_fields_and_consumed_terminals(tmp_path
     import pytest
     with pytest.raises(ValueError,match='dependency hash/path differs'):
         verify_bundle(directory,identity)
+
+
+def test_exact_compiled_ledger_resolves_ops_finishes_and_denies_at_budget(tmp_path,monkeypatch):
+    from tfs.skill_calls import prepare as prepare_calls
+    _,calc,directory=fixture(tmp_path)
+    ledger=tmp_path/'calls'
+    prepare_calls(directory,file_sha256(directory/'manifest.json'),ledger,max_calls=2,actors=1)
+    c=calc.lay
+    rows=[[0,0,1,1,1]]
+    for _ in range(2):
+        rows.extend([token,0,1,1,1] for token in (c.CALC,c.own[1],c.ADD,c.own[2],c.EQ))
+        rows.extend([token,1,1,1,1] for token in (c.own[3],c.DONE))
+    rows.append([c.CALC,0,1,1,1])
+    np.save(tmp_path/'tape.npy',np.array(rows,np.int64))
+    monkeypatch.setenv('TERN_PATH',str(ROOT/'examples'))
+    result=subprocess.run([sys.executable,'-m','tern',str(ROOT/'tests/skill_session_v2_plumbing.tern'),
+                           str(directory),str(tmp_path/'tape.npy'),str(tmp_path/'out.npy'),str(ledger)],cwd=ROOT,
+                          capture_output=True,text=True,timeout=45,env={**os.environ,'TERN_DEVICE':'cpu'})
+    assert result.returncode==0,result.stdout+result.stderr
+    out=np.load(tmp_path/'out.npy');calls=np.load(tmp_path/'out.npy.ledger.npy')
+    assert np.flatnonzero(out[:,0]>=0).tolist()==[1,8]
+    assert out[1,:3].tolist()==[1,-1,1] and out[8,:3].tolist()==[1,-1,2]
+    assert calls[3,8]==0 and calls[10,9]==0  # dynamic ADD resolved once per ticket
+    assert calls[7,6]==2 and calls[14,7]==2  # exact consumed DONE closes both tickets
+    assert calls[-1,:2].tolist()==[2,3]
+    assert calls[-1,2:6].tolist()==[0,-1,0,2]  # no charge/dispatch after budget
+    assert out[-1,17]==out[-2,17] and out[-1,0]==-1
+
+
+def test_common_span_uses_same_global_owner_and_rejects_stale_or_opaque_witness(tmp_path,monkeypatch):
+    _,_,directory=fixture(tmp_path)
+    body='\u00e9<|calc|>'.encode()
+    np.save(tmp_path/'arena.npy',np.frombuffer(b'key'+body,dtype=np.uint8).astype(np.int64))
+    monkeypatch.setenv('TERN_PATH',str(ROOT/'examples'))
+    result=subprocess.run([sys.executable,'-m','tern',str(ROOT/'tests/skill_session2_common_span.tern'),
+                           str(directory),str(tmp_path/'arena.npy'),str(tmp_path/'rows.npy')],cwd=ROOT,
+                          capture_output=True,text=True,timeout=30,env={**os.environ,'TERN_DEVICE':'cpu'})
+    assert result.returncode==0,result.stdout+result.stderr
+    rows=np.load(tmp_path/'rows.npy')
+    assert rows[:6,:3].tolist()==[[0,1,41]]*3+[[0,2,41]]*3
+    assert rows[:,3].tolist()==[-1]*7  # COMMON binding never charges native start
+    assert rows[:,6].tolist()==[2,5,5,6,6,6+len(body),7+len(body)]
+    assert rows[:,7].tolist()==[1]*7  # no calculator history even on literal CALC text
+    assert rows[-1,:6].tolist()==[-1,0,-1,-1,2,0]  # sink missing-result error clears global owner

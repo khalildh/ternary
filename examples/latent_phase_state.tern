@@ -1,0 +1,55 @@
+# Persistent optimizer/gradient storage deliberately contains NO model context.
+# Drop the active Policy descriptor before making the next exact-N/K context.
+import hybrid_int_model as HM
+import latent_runtime as Lat
+import latent_train as LT
+import latent_policy as LP
+import trit_update as U
+from latent_train import Train
+from latent_policy import Policy
+
+type Shared = {
+    base: HM.Params, lp: Lat.Params, state: U.TState, counters: list[int],
+    seed: int, base_seed: int,
+    matrices: list[tensor[int32, 2]], gains: list[tensor[int64, 2]], rows: tensor[int32, 1]
+}
+
+fn preserve(p: LP.Policy) -> Shared {
+    let t = p.latent
+    return Shared { base: t.base, lp: t.lp, state: t.state, counters: t.counters,
+        seed: t.seed, base_seed: t.base_backward_seed[0],
+        matrices: p.matrices, gains: p.gains, rows: p.rows }
+}
+
+fn reconcile(p: LP.Policy) {
+    let old = HM.FRZ[0]
+    HM.set_freeze(0)
+    # SRM row RMS is resident in the old context's GPU rule buffers. E/U EMA,
+    # seed/counter/accumulator state is already finalized by update_result.
+    HM.rule_pull(p.latent.X,p.latent.base)
+    if HM.etrit() {
+        # Canonical E.W is written even in member-order mode. Make the trit
+        # master explicit; the old EP/EPT/WH/WT views are discarded, never used
+        # as the next context's parameter source. No optimizer step is taken.
+        let e = p.latent.base.mats[0]
+        assign(e.P,cast(shl(cast(e.W,"int64"),8),"int16"))
+    }
+    HM.set_freeze(old)
+}
+
+# Keeping the popped Policy confined to this returned frame prevents active
+# caller variables/list slots from retaining its large context across rebuild.
+fn drop(active: list[LP.Policy]) {
+    assert(len(active) == 1,"phase context drop requires one active context")
+    let p = pop(active)
+    reconcile(p)
+}
+
+fn attach(s: Shared, c: HM.Cfg, gpu: logic, k) -> LP.Policy {
+    let fresh = LT.create(c,s.base,s.lp,gpu,k,s.seed)
+    s.counters[1] = k
+    let t = Train { state: s.state, counters: s.counters,
+        base_backward_seed: [s.base_seed], ..fresh }
+    # Reuse the N-independent ~V*D gradient accumulator, not a second copy.
+    return Policy { latent: t, matrices: s.matrices, gains: s.gains, rows: s.rows }
+}

@@ -1,0 +1,15 @@
+import wire as W
+import actor_control as C
+type Grant = { c: W.Circuit, inputs: list[int], outputs: list[int] }
+# Input compiled requested capability, ledger accepted bit and ledger ticket.
+fn build(caps: int) -> Grant {
+    let c = W.w_new()
+    let x = [W.w_input(c),W.w_input(c),W.w_input(c)]
+    let out: list[int] = []
+    for cap in 0..caps { push(out, C.band(c, x[1], C.eqk(c, x[0], cap))) }
+    for cap in 0..caps {
+        push(out, C.choose(c, C.band(c, x[1], C.eqk(c, x[0], cap)), x[2], C.kon(c,-1)))
+    }
+    return Grant { c:c, inputs:x, outputs:out }
+}
+fn export(net: Grant, dir: str) { C.export_graph(net.c, net.inputs, net.outputs, [], dir) }

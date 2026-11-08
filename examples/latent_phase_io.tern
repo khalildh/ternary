@@ -1,0 +1,119 @@
+# Shared metadata-only phase-training IO; arithmetic stays in native model kernels.
+import hybrid_int_train as HT
+import train_files as Files
+import sha256 as Hash
+import hybrid_int_model as HM
+import latent_runtime as Lat
+import json as J
+
+fn parent(path: str) -> str {
+    let i = len(path)-1
+    while i>=0 && path[i]!=47 { i=i-1 }
+    if i<0 { return "." }
+    if i==0 { return "/" }
+    return substr(path,0,i)
+}
+
+fn latent_origin(source: str, p: Lat.Params, carry: logic) -> str {
+    # The latent optimizer is carried independently of the base's from_opt.
+    if file_exists(source+"/latent_origin.json") {
+        let original=read_file(source+"/latent_origin.json")
+        let declared=HT.opt("latent_origin","")
+        if declared!="" {
+            let value=unwrap(J.parse(original))
+            assert(unwrap(J.as_str(unwrap(J.get(value,"initialization_declaration"))))==declared,"latent origin cannot be relabeled on resume")
+        }
+        return original
+    }
+    let zero = p.meta[6]==0 & tmax(tmax(abs(cast(p.matrix.W,"int64"))))==0
+    let label = "carried_unreviewed"
+    if zero { label="fresh_zero" } else if p.meta[6]==0 { label="untrained_unreviewed" }
+    label=HT.opt("latent_origin",label)
+    if label=="fresh_zero" { assert(zero,"fresh_zero declaration does not match latent weights/optimizer steps") }
+    return "{\"version\":1,\"initial_latent_source\":"+HT.json_str(source)+",\"initialization_declaration\":"+HT.json_str(label)+",\"initial_optimizer_steps\":"+str(p.meta[6])+",\"initial_effective_flips\":"+str(p.meta[7])+",\"certificate_verified\":false,\"benefit\":\"unestablished\"}\n"
+}
+
+fn fresh_output(path: str, base: str, latent: str, data: str, canonical) {
+    fresh_output_many(path,[base,latent,data],canonical)
+}
+fn fresh_output_many(path: str, inputs: list[str], canonical) {
+    assert(-file_exists(path), "phase policy requires a fresh output directory")
+    let split = len(path) - 1
+    while split >= 0 && path[split] != 47 { split = split - 1 }
+    let name = substr(path, split + 1, len(path))
+    assert(name != "" & name != "." & name != "..", "phase policy output basename")
+    let parent = "."
+    if split == 0 { parent = "/" } else if split > 0 { parent = substr(path,0,split) }
+    let dest = canonical(parent) + "/" + name
+    for source in inputs {
+        let origin = canonical(source)
+        assert(dest != origin & -starts_with(dest,origin + "/"), "phase policy output aliases or descends from an input")
+    }
+    assert(Files.make_dir(path) == 0, "phase policy refuses existing output or missing parent")
+}
+
+fn configure(c: HM.Cfg, original: HM.Cfg, source: str) {
+    HT.setup_groups(c,source)
+    HM.set_qlevels(HT.qlevels_of(HT.run_file(source,"qlevels.npy")))
+    HM.set_rope_int(HT.ropeint_of(HT.run_file(source,"ropeint.npy")))
+    HM.set_window(c,HT.window_of(c,HT.run_file(source,"window.npy")))
+    let rg = HT.rope_glob_of(HT.run_file(source,"rope_glob.npy"))
+    HM.set_rope_glob(rg[0],rg[1])
+    let ry = HT.yarn_of(c,HT.run_file(source,"rope.npy"),original.T)
+    if len(ry) == 2 { HM.set_yarn(ry[0],ry[1]) }
+    HT.rot_setup(c,HT.run_file(source,"rot.npy"))
+    let cg = HT.codegate_train(HT.run_file(source,"codegate.npy"),false,0,c.B*c.T)
+}
+
+fn copy_model_metadata(source: str, out: str, run: str) {
+    for name in ["tokenizer.json", "qlevels.npy", "ropeint.npy", "rope.npy", "rope_glob.npy", "window.npy", "rot.npy", "codegate.npy", "etrit.txt", "ttrit.txt"] {
+        let path = HT.run_file(source,name)
+        if path != "" { copy_bytes(path,out + "/" + name) }
+    }
+    if HM.ttrit() & file_exists(run + "/ttrit.txt") { copy_bytes(run + "/ttrit.txt",out + "/ttrit.txt") }
+}
+fn data_hash(path: str) -> str {
+    # Bounded first pilot. The later dispatcher must stream/shard larger data;
+    # read_bytes uses one machine integer per byte, so never hash a huge ledger.
+    assert(file_size(path) <= 8388608, "phase bucket file exceeds bounded 8MiB pin limit; shard the bucket")
+    return Hash.hex_bytes(read_bytes(path))
+}
+fn check_dtype(path: str, dtype: str) {
+    let b = read_bytes_at(path,0,12)
+    let offset = 10
+    let count = b[8] + 256 * b[9]
+    if b[6] != 1 { offset = 12; count = count + 65536 * b[10] + 16777216 * b[11] }
+    assert(count > 0 & count <= 2048, "phase bucket numpy header bounds")
+    let header = bytes_str(read_bytes_at(path,offset,count))
+    assert(contains(header,"'descr': '" + dtype + "'"), "phase bucket dtype mismatch: " + path)
+}
+fn dataset_pin(data: str, dimensions: list[list[int]]) -> str {
+    let inventory = "phase-bucket-v1\n"
+    let names = ["tokens.npy", "targets.npy", "ledger.npy", "initial_z.npy"]
+    let dtypes = ["<i8","<i8","<i4","<i4"]
+    for i in 0..4 {
+        let name = names[i]
+        let path = data + "/" + name
+        check_dtype(path,dtypes[i])
+        inventory = inventory + name + ":" + dtypes[i] + ":" + HT.json_ints(dimensions[i]) + ":" + str(file_size(path)) + ":" + data_hash(path) + "\n"
+    }
+    for name in ["phase_metadata.jsonl","phase_manifest.json"] {
+        let path = data + "/" + name
+        if file_exists(path) {
+            inventory = inventory + name + ":utf8:-:" + str(file_size(path)) + ":" + data_hash(path) + "\n"
+        } else { inventory = inventory + name + ":absent\n" }
+    }
+    return Hash.hex(inventory) + "\n"
+}
+
+
+fn copy_bytes(source: str, dest: str) {
+    write_bytes(dest, ints_zeros(0))
+    let off = 0
+    let total = file_size(source)
+    while off < total {
+        let size = min(262144, total - off)
+        append_bytes(dest, read_bytes_at(source, off, size))
+        off = off + size
+    }
+}
