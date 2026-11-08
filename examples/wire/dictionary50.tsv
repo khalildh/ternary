@@ -1,0 +1,50 @@
+act	to do something
+action	something that is done
+actor	an independent worker that communicates by messages
+activation	a value produced inside a neural network
+algorithm	a finite sequence of steps for solving a problem
+apple	a round fruit that grows on a tree
+array	an ordered collection of values
+attention	a mechanism that selects and combines information
+binary	a number system using two digits
+book	a collection of written pages
+branch	one possible path in a program or a part of a tree
+byte	a unit of eight bits
+cache	a store that keeps data for faster reuse
+cat	a small domesticated animal with whiskers
+catalog	a list of items arranged for reference
+channel	a route through which messages can pass
+circuit	a connected set of operations that computes a result
+compile	to translate a program into another executable form
+context	information available around a particular operation
+data	values that can be stored or processed
+decode	to turn an encoded representation into its meaning
+dictionary	a collection that maps words to their meanings
+ephemeral	lasting for a very short time
+exact	fully matching the required value
+forest	a large area covered with trees
+function	a rule that maps inputs to outputs
+gpu	a processor that performs many operations in parallel
+graph	a collection of nodes connected by edges
+integer	a whole number with no fractional part
+kernel	a program executed by many processor threads
+language	a system of symbols and rules for communication
+layer	a stage of computation in a neural network
+lookup	finding a stored value from its key
+memory	a place where information is retained
+message	a unit of information sent to a recipient
+model	a computational representation used to make predictions
+network	a collection of connected components
+parallel	executing independent operations at the same time
+query	a request for information
+queue	a collection whose earliest item is removed first
+reference	a value or description used for comparison
+result	the output of a computation
+sequence	items arranged in a particular order
+tensor	an array of values with one or more dimensions
+ternary	a number system using three digits
+token	a unit of text processed by a language model
+tree	a connected graph with no cycles
+trie	a tree that shares prefixes among stored keys
+weight	a fixed coefficient used in a computation
+weights	the coefficients that parameterize a neural network
