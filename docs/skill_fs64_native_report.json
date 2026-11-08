@@ -1,0 +1,90 @@
+{
+  "status": "passed",
+  "backend": "native Tern/Metal; no model",
+  "profile_sha256": "5f98a2531039fd3229c1e195a6f8f585585d37d23672ac821089b5f0b560adff",
+  "binary_sha256": "ffbe3cc45427ec49aadac9bd226696a778e04715294c17ab55129c7fb2206c3d",
+  "source_code_sha256": "a1e04b623d0bcd12763c0844dcb5c67e6ef6b31048deef891550bd56524dc201",
+  "seconds": 24.53626066603465,
+  "episodes": [
+    {
+      "episode": 1,
+      "positions": 77,
+      "all21_columns_exact": true,
+      "accepted_native_calls": 1,
+      "forced_positions": 4,
+      "error_codes": [],
+      "actual_sha256": "c54b43f85a5a472077739823a53345a141e3fcaf2b7fe4dc15b9ace95b040631"
+    },
+    {
+      "episode": 2,
+      "positions": 78,
+      "all21_columns_exact": true,
+      "accepted_native_calls": 2,
+      "forced_positions": 32,
+      "error_codes": [],
+      "actual_sha256": "f4a8efe6d70767e5ecc04a6467af60fe4d4476c3a3e76019e99006c9dc35cbc2"
+    },
+    {
+      "episode": 3,
+      "positions": 63,
+      "all21_columns_exact": true,
+      "accepted_native_calls": 3,
+      "forced_positions": 29,
+      "error_codes": [
+        100,
+        101
+      ],
+      "actual_sha256": "0a201b1b0cec9c02543956d2603b4eaf1e7f73b61489fa4c36918378f8faf8a6"
+    }
+  ],
+  "vocabulary": 179334,
+  "model_present": false,
+  "source_profile": "canonical-fs64-v2, same139 marker IDs/NF32;1024 history;512 payload bytes",
+  "raw_positions": [
+    77,
+    78,
+    63
+  ],
+  "fs_byte_positions": [
+    139,
+    117,
+    136
+  ],
+  "coverage": [
+    [
+      "64-byte direct-BPE write/common-byte read in one persistent context"
+    ],
+    [
+      "16-byte UTF8 direct/common alias",
+      "opaque insertion between UTF8 fragments",
+      "repeated own-END and foreign calculator marker text stored/copied",
+      "decomposed Unicode key remains a different exact-byte identity"
+    ],
+    [
+      "65-byte path failure",
+      "invalid UTF8 reset",
+      "idle raw END ignored",
+      "same context recovery after both errors",
+      "raw nonterminator FS markers rendered as text"
+    ]
+  ],
+  "resource_bounds": {
+    "native_child_seconds": 45,
+    "total_lease_seconds": 150,
+    "rss_ceiling_mib": 800,
+    "min_free_percent": 25
+  },
+  "observed_resources": {
+    "min_free_percent": 65,
+    "max_group_rss_bytes": 346030080
+  },
+  "limitations": [
+    "supplied calls, not model-selected policy",
+    "no language model in this isolated proof",
+    "unified all23 Session/full-model/source-budget integration pending",
+    "host reads compiled bounded span lengths; not fully device-scheduled",
+    "earlier253-row monolithic tape hit60s cap; no completion/parity claim for that run"
+  ],
+  "reproduction": "scripts/stage1_fs_profile.py + stage1_fs_conformance.py episodes + stage1_fs_native_check.py; shared GPU lease required",
+  "streaming_hash_change_preserves_fs_artifact_bytes": true
+}

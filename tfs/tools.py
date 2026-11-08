@@ -78,25 +78,37 @@ class FsLayout(ref.Layout):
         return t < self.v0 + ref.S and super().reserved(t)
 
 
+FS_TOKEN_IDENTITY = "token-identity-v1"
+FS_CANONICAL_BYTES = "utf8-bytes-v2"
+
+
 class FsTool:
     kind, priority, dirname = "fs", 0, "tfs"
 
     @staticmethod
-    def size():
+    def size(**_):
         return ref.S                     # read when used (tfs/ref.py's layout: 139 tokens since delete)
 
-    def __init__(self, lo, V, **_):
+    def __init__(self, lo, V, path_slots=ref.NS, field_codec=FS_TOKEN_IDENTITY, **_):
+        if field_codec not in (FS_TOKEN_IDENTITY, FS_CANONICAL_BYTES):
+            raise ValueError("unknown filesystem field codec")
+        if field_codec == FS_CANONICAL_BYTES and path_slots != 64:
+            raise ValueError("canonical filesystem profile requires64-byte paths")
+        self.field_codec = field_codec
         self.lo, self.V, self.S = lo, V, ref.S
         # the code is the merged vocabulary's width: a vocabulary that grows past 2^k (tools after the filesystem's
         # block, e.g. fetch v3: docs/tfs_fetch3.md) widens it and the merge exports the net again at that width
-        self.lay = FsLayout(lo, (V - 1).bit_length())
+        self.lay = FsLayout(lo, (V - 1).bit_length(), path_slots=path_slots)
         if self.lay.nb != (V - 1).bit_length():
             raise ValueError(f"the filesystem net's code has {self.lay.nb} bits, the vocabulary {V} needs "
                              f"{(V - 1).bit_length()}")
         self.net = None
 
     def config(self):
-        return {}
+        result = {} if self.lay.path_slots == ref.NS else {"path_slots": self.lay.path_slots}
+        if self.field_codec != FS_TOKEN_IDENTITY:
+            result["field_codec"] = self.field_codec
+        return result
 
     def tokens(self):
         return self.lay.tokens()
@@ -105,13 +117,18 @@ class FsTool:
         return [t for t in range(self.lo, self.lo + self.S) if self.lay.reserved(t)]
 
     def export(self, d):
-        return N.export(d, self.lo, self.lay.nb if self.lay.nb != (self.lo + ref.S - 1).bit_length() else None)
+        return N.export(d, self.lo, self.lay.nb if self.lay.nb != (self.lo + ref.S - 1).bit_length() else None,
+                        path_slots=self.lay.path_slots)
 
     def load(self, d):
         self.net = adopt(N.Net(d), self.lay, self.V)
+        if self.net.NS != self.lay.path_slots:
+            raise ValueError("filesystem path_slots metadata differs from exported graph")
         return self.net
 
     def spec(self):
+        if self.field_codec != FS_TOKEN_IDENTITY:
+            raise ValueError("canonical FS requires ABI2 byte replay, not the legacy token spec")
         return ref.Spec(self.lay)
 
 
@@ -498,17 +515,26 @@ class Toolset:
                                                        **t.config()} for t in self.tools]}
 
     @staticmethod
-    def load(step):
-        """The tools of a merged step directory (nets loaded)."""
+    def load(step, *, allow_canonical=False):
+        """Load raw compiled graphs; canonical profiles require explicit opt-in.
+
+        allow_canonical is for graph-only native preparation. It does not add a
+        byte converter to legacy model/spec decoders; use the ABI2 Session there.
+        """
         step = Path(step)
         p = step / "tools.json"
         if not p.exists():
             assert (step / "tfs").is_dir(), f"{step}: no tools.json and no tfs/"
             net = N.Net(step / "tfs")
-            t = FsTool(net.v0, net.lay.V)
+            t = FsTool(net.v0, net.lay.V, path_slots=net.NS)
             t.net = adopt(net, t.lay, t.V)
             return Toolset(net.v0, [t])
         m = json.loads(p.read_text())
+        canonical = any(row["kind"] == "fs" and row.get("field_codec", FS_TOKEN_IDENTITY) != FS_TOKEN_IDENTITY
+                        for row in m["tools"])
+        required_v2 = m.get("native_runtime", {}).get("required") == "skill-session-v2"
+        if (canonical or required_v2) and not allow_canonical:
+            raise ValueError("canonical FS checkpoint requires ABI2 Session; legacy token loading is disabled")
         # Training checkpoints retain schemas and borrow the immutable exported
         # circuit bundle explicitly, without copying gigabytes at every save.
         weights = weight_source(step, m)

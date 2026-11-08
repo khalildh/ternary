@@ -1,0 +1,353 @@
+{
+  "version": 1,
+  "kind": "bounded-native-opcode-candidate",
+  "profile": "local-native-v3",
+  "advertisement": "unpromoted candidate; per-operation runtime/policy evidence is recorded separately",
+  "vocabulary": 179334,
+  "base_vocabulary": 177147,
+  "token_ids_unchanged": true,
+  "model": {
+    "D": 768,
+    "layers": 12
+  },
+  "model_config_sha256": "1e993b003467dfc84ff4b2ad58bf18e34f32e58e270df6a92e8a2f2a2c08601c",
+  "interface_sha256": "e82990fcc21e5df97af149d27f428868b07d929e96509f981819bdde569ae354",
+  "registry_sha256": "2bbf014c34de1690c77c436f034c980aff4e58d481fda2f772ef53d7bfd9cac3",
+  "tokenizer_sha256": "010108602544f60adcd8ae2fad24fa3a62d4770ca588f54b5acb3f6c50527077",
+  "runtime": {
+    "required": "skill-session-v2",
+    "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+    "call_manifest_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+    "call_budget": 4,
+    "private_tool_history": 1024,
+    "actor_executor": false,
+    "latent_executor": false,
+    "common_adapter": false,
+    "live_io": false,
+    "bos": "one explicit MODEL BOS before opaque prompt replay"
+  },
+  "component_order": [
+    "echo",
+    "msg_copy",
+    "ask_copy",
+    "fs",
+    "sha",
+    "calc",
+    "json",
+    "big",
+    "spell",
+    "sort",
+    "dns",
+    "find",
+    "fetch3",
+    "vm",
+    "fetch2",
+    "dictionary",
+    "fetch",
+    "ask",
+    "ask_mask",
+    "find_mask",
+    "fetch3_mask",
+    "msg",
+    "msg_mask"
+  ],
+  "enabled_capabilities": [
+    "fs",
+    "calc",
+    "json",
+    "spell",
+    "big",
+    "sort",
+    "vm.execute",
+    "echo",
+    "sha",
+    "dictionary.lookup"
+  ],
+  "capability_ids": {
+    "fs": 0,
+    "calc": 1,
+    "json": 2,
+    "spell": 3,
+    "big": 4,
+    "sort": 5,
+    "vm.execute": 6,
+    "echo": 11,
+    "sha": 12,
+    "dictionary.lookup": 14
+  },
+  "native_operations": {
+    "fs": [
+      "write",
+      "read",
+      "list",
+      "delete"
+    ],
+    "calc": [
+      "add",
+      "sub",
+      "mul",
+      "div"
+    ],
+    "json": [
+      "region"
+    ],
+    "spell": [
+      "spell",
+      "rev",
+      "len",
+      "count",
+      "at"
+    ],
+    "big": [
+      "add",
+      "sub",
+      "mul",
+      "cmp",
+      "div"
+    ],
+    "sort": [
+      "sort",
+      "desc",
+      "uniq",
+      "rev",
+      "min",
+      "max",
+      "kth",
+      "count"
+    ],
+    "vm.execute": [
+      "execute"
+    ],
+    "echo": [
+      "copy_latest"
+    ],
+    "sha": [
+      "sha256"
+    ],
+    "dictionary.lookup": [
+      "define"
+    ]
+  },
+  "blocked_token_ranges": [
+    [
+      177487,
+      178078
+    ],
+    [
+      178343,
+      178605
+    ],
+    [
+      178609,
+      179334
+    ]
+  ],
+  "bounds": {
+    "fs": {
+      "codec": "utf8-bytes-v2",
+      "normalization": "none",
+      "path_bytes": [
+        1,
+        64
+      ],
+      "payload_bytes": [
+        0,
+        512
+      ],
+      "lifetime_file_slots": 32,
+      "history": 1024,
+      "reset_reserve": 3,
+      "physical_disk": false,
+      "raw_END": "delimiter; its literal text uses ordinary byte-token IDs",
+      "curriculum_path_bytes": [
+        1,
+        32
+      ],
+      "curriculum_payload_bytes": [
+        0,
+        128
+      ]
+    },
+    "calc": {
+      "nonnegative_operand_digits": [
+        1,
+        8
+      ],
+      "operations": [
+        "add",
+        "sub",
+        "mul",
+        "div"
+      ],
+      "division": "exact integer division; zero/inexact returns native ERR"
+    },
+    "sort": {
+      "items": [
+        1,
+        32
+      ],
+      "integer_range": [
+        0,
+        999
+      ],
+      "kth": "one-based kth largest",
+      "count": "count occurrences of argument value"
+    },
+    "spell": {
+      "input_tokens": [
+        1,
+        8
+      ],
+      "letters_per_piece": [
+        1,
+        16
+      ],
+      "alphabet": "ASCII letters, source table case-folding",
+      "at": "one-based; at most two decimal digits and no greater than word length",
+      "curriculum_own_letter_tokens": [
+        1,
+        8
+      ]
+    },
+    "big": {
+      "input": "canonical nonnegative decimal",
+      "add_sub_cmp_operand_digits": [
+        1,
+        12
+      ],
+      "mul_operand_digits": [
+        1,
+        6
+      ],
+      "div_numerator_digits": [
+        1,
+        12
+      ],
+      "div_divisor_digits": [
+        1,
+        6
+      ],
+      "division": "nonzero divisor; quotient and remainder"
+    },
+    "vm.execute": {
+      "backend": "legacy native opcode VM; wider source VM is a separate disabled capability",
+      "instructions": [
+        1,
+        16
+      ],
+      "registers": 4,
+      "integer_absolute_max": 999999,
+      "positive_trace_limit": 900,
+      "history": 1024,
+      "variants": [
+        "sum",
+        "fact",
+        "fib",
+        "gcd"
+      ],
+      "arbitrary_source_parser": false,
+      "exhaustion": "compiled context error106; exhausted tool context must be retired"
+    },
+    "sha": {
+      "algorithm": "SHA-256",
+      "message_bytes": [
+        0,
+        55
+      ],
+      "padding_blocks": 1,
+      "output": "32 dedicated native digest-byte IDs",
+      "multi_block_profile": false,
+      "reason": "one complete serial trace fits the pinned1024-position private history"
+    },
+    "json": {
+      "interface": "native BEGIN/END mask-only region, not common CALL JSON",
+      "depth": 4,
+      "invalid_targets": "never supervise a token rejected by the active compiled grammar"
+    },
+    "echo": {
+      "operation": "copy latest declared completed native result span",
+      "sources": [
+        "fs.read",
+        "calc",
+        "sort",
+        "spell",
+        "big",
+        "vm.execute",
+        "sha"
+      ],
+      "dictionary_or_json_span": false,
+      "logical_call": "model RES opener; observed boundaries/results are not calls"
+    },
+    "dictionary.lookup": {
+      "interface": "native exact token-key identity; not the FS byte codec",
+      "key_tokens": [
+        1,
+        8
+      ],
+      "aliases": 150,
+      "canonical_bodies": 100,
+      "arbitrary_utf8_common_alias_adapter": false,
+      "missing": "native NONE"
+    }
+  },
+  "unsupported": [
+    "actors",
+    "common JSON CALL/RET adapters",
+    "latent THINK/reason_more",
+    "find/page search",
+    "web.fetch",
+    "dns.resolve",
+    "ask",
+    "msg",
+    "wire.execute",
+    "text.upper",
+    "text.length",
+    "physical filesystem mounts",
+    "live I/O",
+    "strict HTTP/HTTPS",
+    "provider RPC",
+    "filesystem eviction/paging",
+    "multi-block SHA under this context profile"
+  ],
+  "data": {
+    "dtype": "uint32",
+    "framing": "ternary.tokens.build_prompt/chat-v1",
+    "supervised": "assistant native invocation/opcode/argument tokens and independently grounded answer/END",
+    "masked": "user/system/role/EOT and every runtime-forced token",
+    "unbound_model_targets": "forbidden; adversarial supplied control tapes are evaluation-only",
+    "actors_included": false,
+    "assistant_replay_manifest_sha256": "6f02d9c96748c4f80fe9f354741c63677bd73508d0bd25e45f92cf8773ad3921",
+    "evaluation_manifests": {
+      "retention_v3": "45f70dbfad89eade1d743995bf44790d57b32c7bb729fde453ce79a83ec29476",
+      "assistant_validation_v1": "c1e71dcb07dd7e1355ed7c3e30a15def3f56be8b23d03c83fed5b39fbf672fd8"
+    },
+    "evaluation_documents_training_forbidden": 245,
+    "split_axes": [
+      "DAG topology for composed tasks",
+      "disjoint arguments for primitives",
+      "canonical dictionary body/alias groups"
+    ]
+  },
+  "retention": {
+    "suite_sha256": "45f70dbfad89eade1d743995bf44790d57b32c7bb729fde453ce79a83ec29476",
+    "starting_candidate_ce": 3.2322054717,
+    "original_prepared_ce": 3.1587721379,
+    "candidate_delta": 0.03,
+    "original_delta": 0.08,
+    "absolute_ce_ceiling": 3.2387721379,
+    "qualitative": "same sealed chat-v1 generations and assistant-only validation; CE alone is insufficient"
+  },
+  "provenance": {
+    "parent_tools_sha256": "7370c6f5742080f75eddf90a9668f04181f8a53574ff561d29a3afe9dedcde3e",
+    "canonical_fs_profile_sha256": "5f98a2531039fd3229c1e195a6f8f585585d37d23672ac821089b5f0b560adff",
+    "parent_preparation": "preserve every learned/optimizer array in a separately pinned fresh package; no weight blending"
+  },
+  "promotion_requires": [
+    "fresh package binding",
+    "positive/failure native operation coverage",
+    "independent held-out policy evaluation",
+    "language/assistant retention guards",
+    "no unsupported namespace emission"
+  ],
+  "profile_sha256": "4ba50f2c770026d762997af8a71bfff759af77f8a3871f2b60e54467117be25f"
+}

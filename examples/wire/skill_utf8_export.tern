@@ -1,0 +1,4 @@
+import skill_utf8 as U
+let a = args()
+assert(len(a) == 1, "skill_utf8_export OUT")
+U.export(U.build(), a[0])

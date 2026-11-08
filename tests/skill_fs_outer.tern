@@ -1,0 +1,37 @@
+import skill_fs_frontend as F
+let a = args()
+let f = F.load(a[0], 3, 2)
+let rows = load_tensor(a[1], "int64", 2)
+let token = zeros("int64", [1])
+let role = zeros("int64", [1])
+let outer = zeros("int64", [1])
+let grant = tensor([0,0,0,1], "int64")
+let tickets = tensor([-1,-1,-1,41], "int64")
+let fs = zeros("int64", [21])
+let result = zeros("int64", [len(rows), 17])
+gpu kernel prepare(rows: buf[int64], token: buf[int64], role: buf[int64], outer: buf[int64], fs: buf[int64], p: uint32) group 1 {
+    token[0] = rows[4 * p]
+    role[0] = rows[4 * p + 1]
+    outer[0] = rows[4 * p + 2]
+    fs[18] = rows[4 * p + 3]
+}
+gpu kernel capture(input: buf[int64], event: buf[int64], enabled: buf[int64], active: buf[int64], result: buf[int64], p: uint32) group 1 {
+    for i in uint32(0)..3 { result[17 * p + i] = input[i] }
+    for i in uint32(0)..12 { result[17 * p + 3 + i] = event[i] }
+    result[17 * p + 15] = enabled[0]
+    result[17 * p + 16] = active[0]
+}
+for p in 0..len(rows) {
+    gpu_batch_begin()
+    launch(prepare, 1, rows, token, role, outer, fs, p)
+    if p == len(rows) - 1 {
+        F.queue_preview(f, token, role)
+    } else {
+        F.queue_preview_enabled(f, token, role, outer)
+    }
+    F.queue_permissions(f, grant, tickets)
+    F.queue_commit(f, fs, 18)
+    launch(capture, 1, f.input, f.event, f.enabled, f.active, result, p)
+    gpu_batch_end()
+}
+save_tensor(a[2], result)
