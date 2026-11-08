@@ -5,7 +5,6 @@ import pytest
 
 from tfs import task_fuzz as F
 from tfs import tools as TL
-from tfs.task_fuzz_actor import ActorVerifier
 
 
 def test_family_split_excludes_values_and_generation_seed():
@@ -114,6 +113,7 @@ def test_unknown_skill_cannot_be_silently_skipped(tmp_path):
 
 
 def test_delegation_witness_uses_actual_controller_weights(compiled, tmp_path):
+    from tfs.task_fuzz_actor import ActorVerifier
     ts, verifier = compiled
     result = F.execute(case('delegated'), ts, lambda s:[x+1 for x in s.encode()], verifier)
     controller = ActorVerifier(tmp_path/'controller', lambda s:[x+1 for x in s.encode()])

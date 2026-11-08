@@ -11,7 +11,7 @@ fn load(dir: str, components: str) -> Session {
     let comp = S.load(dir + "/composition.npy")
     let V = len(comp.output) - 2 - len(engines)
     assert(V > 0, "skill session: composition lacks source routing outputs")
-    return Session { engines: engines, composition: comp, fields: zeros("int64", [comp.a[17]]),
+    return Session { engines: engines, composition: comp, fields: zeros("int64", [comp.inputs]),
                      routes: zeros("int64", [len(engines)]) + 1, flag: zeros("int64", [1]), vocabulary: V }
 }
 
@@ -40,15 +40,17 @@ gpu kernel next_routes(ctrl: buf[int64], outer: buf[int64], routes: buf[int64], 
 # observe a tool result. Base model state is advanced separately with the raw token.
 fn step(s: Session, token: tensor[int64, 1], outer: tensor[int64, 1]) -> tensor[int64, 1] {
     let offset = 0
+    gpu_batch_begin()
     for i in 0..len(s.engines) {
         let e = s.engines[i]
         launch(enabled, 1, s.routes, outer, s.flag, i)
-        let out = S.step_enabled(e, token, s.flag)
+        let out = S.queue_enabled(e, token, s.flag)
         launch(copy_fields, (len(out) + 128) / 256, out, s.fields, offset, len(out))
         offset = offset + len(out)
     }
     assert(offset == len(s.fields), "skill session: component order/output map differs")
-    let ctrl = S.step_enabled(s.composition, s.fields, outer)
+    let ctrl = S.queue_enabled(s.composition, s.fields, outer)
     launch(next_routes, (len(s.routes) + 32) / 64, ctrl, outer, s.routes, s.vocabulary + 2, len(s.routes))
+    gpu_batch_end()
     return ctrl
 }
