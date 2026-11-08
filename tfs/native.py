@@ -119,7 +119,7 @@ def write_artifact(path, *, wires, constants=(), operations=(), heads=(),
     return meta
 
 
-def export_net(net, path, capacity=None, all_wires=False):
+def export_net(net, path, capacity=None, all_wires=False, device_token=False):
     """Materialize any tfs.net/Circuit instance, including its Python-built features.
 
     Runtime-specific virtual pages and ports are separate mutable inputs, not hidden
@@ -180,7 +180,12 @@ def export_net(net, path, capacity=None, all_wires=False):
                                                *getattr(net, "deny_w", [])]
     if not all_wires and hasattr(net, "active_w"):
         out.append(net.active_w)
+    token_wire = nwire
+    if device_token:
+        nwire += 1
     return write_artifact(path, wires=nwire, constants=constants,
+                          inputs=[token_wire] if device_token else [],
+                          token_input=0 if device_token else None,
                           operations=ops, heads=heads, feature_wires=net.fw, features=net.ftable,
                           position_wires=net.pw, positions=net.pos_features(np.arange(capacity)),
                           outputs=out, capacity=capacity, kind=getattr(net, "kind", "fs"))
@@ -205,13 +210,90 @@ def export_toolset(step, out, capacity=1024, kinds=None):
     for t in ts.tools:
         if t.kind not in selected:
             continue
-        meta = export_net(t.net, out / f"{t.kind}.npy", capacity=capacity)
+        meta = export_net(t.net, out / f"{t.kind}.npy", capacity=capacity, device_token=True)
         artifacts.append({**meta, "kind": t.kind, "file": f"{t.kind}.npy", "mode": TL.mode(t), "priority": t.priority})
-    manifest = dict(version=VERSION, checkpoint=str(Path(step).resolve()), vocabulary=ts.V,
+    complete = selected == {t.kind for t in ts.tools}
+    composition = export_composition(ts, out / "composition.npy", capacity) if complete else None
+    (out / "components.txt").write_text("".join(c["kind"] + "\n" for c in artifacts))
+    manifest = dict(composition=composition, version=VERSION, checkpoint=str(Path(step).resolve()), vocabulary=ts.V,
                     capacity=capacity, tools=ts.meta(), circuits=artifacts,
                     scope="compiled graphs; paging, I/O and decoder composition require their runtime integration")
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
+
+
+def export_composition(ts, path, capacity=1024):
+    """Compile priority arbitration and token denial into trit ReGLU weights.
+
+    Inputs concatenate each component's exported output map. Outputs are
+    [force_bit, forced_token_id, deny_token0,...]. Physical execution and model
+    sampling consume those wires; they do not decide skill priority in host code.
+    Identical class/permission patterns share wires, keeping large vocabularies small.
+    """
+    from . import tools as TL
+    constants, operations, depth, constant_map = [], [], [], {}
+
+    def wire():
+        w = len(depth)
+        depth.append(0)
+        return w
+
+    def constant(value):
+        if value not in constant_map:
+            constant_map[value] = wire()
+            constants.append((constant_map[value], value))
+        return constant_map[value]
+
+    one, zero = constant(1), constant(0)
+    inputs, slices = [], []
+    for t in ts.tools:
+        n = ts.nb + 2 + len(getattr(t.net, "deny_w", [])) + int(hasattr(t.net, "active_w"))
+        cells = [wire() for _ in range(n)]
+        slices.append(cells)
+        inputs.extend(cells)
+
+    def op(left, gate=None):
+        gate = [(one, 1)] if gate is None else gate
+        w = wire()
+        d = max([0, *(depth[i] for i, _ in [*left, *gate])]) + 1
+        depth[w] = d
+        operations.append((d, w, left, gate))
+        return w
+
+    before, gated_fire = [], []
+    bits = [[] for _ in range(ts.nb)]
+    for cells in slices:
+        gate = [(one, 1), *((f, -1) for f in before)]
+        gated_fire.append(op([(cells[ts.nb], 1)], gate))
+        for b in range(ts.nb):
+            bits[b].append(op([(cells[b], 1)], gate))
+        before.append(cells[ts.nb])
+    code = [op([(w, 1) for w in ws]) for ws in bits]
+    force = op([(w, 1) for w in gated_fire])
+    digits = [op([(constant(1 << b), 1)], [(w, 1)]) for b, w in enumerate(code)]
+    forced_id = op([(w, 1) for w in digits])
+    none_fires = op([(one, 1), *((f, -1) for f in before)], [(one, 1)])
+    masks = []
+    for t, cells in zip(ts.tools, slices):
+        if TL.mode(t) == "mask":
+            deny = cells[ts.nb + 2:-1]
+            active = op([(cells[-1], 1)], [(none_fires, 1)])
+            gated = [op([(w, 1)], [(none_fires, 1)]) for w in deny]
+            masks.append((t, gated, active))
+    patterns, token_wires = {}, []
+    for v in range(ts.V):
+        terms = [(one, 1)] if ts.M[v] else []
+        for t, denied, active in masks:
+            terms.extend((denied[int(c)], 1) for c in np.flatnonzero(ts.Mk[t.kind][v]))
+            if ts.U[t.kind][v]:
+                terms.append((active, -1))
+        pattern = tuple(terms)
+        if pattern not in patterns:
+            patterns[pattern] = op([(one, 1)], terms) if terms else zero
+        token_wires.append(patterns[pattern])
+    return write_artifact(path, wires=len(depth), constants=constants, operations=operations,
+                          inputs=inputs, outputs=[force, forced_id, *token_wires],
+                          capacity=capacity, kind="skill-composition")
 
 
 def main():

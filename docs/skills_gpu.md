@@ -1,7 +1,8 @@
 # Native integer execution of compiled skill weights
 
-Status: the generic graph engine runs on Metal. Full merged-model/actor integration,
-virtual paging, eviction and composed masking are still being implemented.
+Status: the generic graph engine and compiled skill arbitration run on Metal,
+coupled to the native grouped-head model decoder. Virtual paging, eviction, all
+registered component certification, actor composition and policy training remain.
 
 Grouped-head/trit-embedding vocabulary preparation now supports the real checkpoint
 shape. New groups keep the old member count, old E/group rows stay exact, and unused
@@ -31,7 +32,10 @@ The first native test uses the actual exported calculator circuit on
 `99999999 * 99999999`, including its forced decimal answer. Every original wire at
 every token is compared with the NumPy circuit reference. A separate tie test
 distinguishes integer softmax from an argmax shortcut. These verify graph execution;
-they do not establish a trained policy or full-checkpoint integration.
+they establish graph execution, separately from policy training. The coupled test
+`test_native_model_and_compiled_skill_readout` also executes the actual GPU model
+decoder, device token feedback, compiled priority/masks, and grouped readout, and
+compares samples with an independent CPU decoder and joint probability calculation.
 
 ```sh
 uv run pytest -q -n0 tests/test_tfs_native.py
@@ -48,3 +52,38 @@ that integration lands; the standalone driver currently supplies each input row.
 The engine retains current wire values and head K/V caches, not every wire's full
 history. Debug exports can expose all original wires through the output map.
 The first implementation favors exactness over optimized launch counts.
+
+## Decoder composition and forcing semantics
+
+Exporting the complete checkpoint toolset also writes `composition.npy` and
+`components.txt`. Component output maps are concatenated in that exact order into
+the composition graph. Priority gating, binary code decoding and token permission
+calculation are trit ReGLUs. Component feature tables take token IDs through an
+explicit GPU input, so sampled tokens need no host decoding.
+
+`Dec.skill_sample(decoder, control)` consumes GPU control wires
+`[force, token, deny0, ...]`. If force is positive, it selects that token directly.
+Otherwise it picks the exact highest joint-Q30 probability among permitted tokens,
+with lower token ID breaking ties. Padding is removed before within-group softmax;
+dynamic skill denial filters candidates after the original hierarchical joint
+probabilities are calculated. It does not change group normalization or apply a
+flat logit bump. This path currently supports greedy sampling only.
+
+```sh
+uv run python -m tern.compiler examples/skill_model_run.tern -o build/skill_model_run
+TERN_DEVICE=gpu TERN_GPU_LOG=1 build/skill_model_run STEP ARTIFACTS fs,calc tokens.npy out.npy 11
+```
+
+The prefix is teacher-forced. Once exhausted, the next decoder and skill input is
+the previous GPU sample; the output records `[sample, force, forcedID]` per position.
+Append `check` after the position count to compare with CPU grouped readout on a
+small fixture. The driver's model initialization loads checkpoint query levels,
+RoPE/YaRN and window metadata.
+
+A local real-checkpoint smoke used `runs/next6-l8/step_03973`, prepared with fs/calc:
+D768, 12 layers, V177876/NG244, trit E. Eleven native Metal positions completed in
+5.01s, including a supplied `12+34` call and device-autoregressive `4,6,DONE`.
+The full base transformer executed at every position. The report and kernel log
+are under gitignored `build/skills_native_next6/coupled_probe/`. This demonstrates
+real model/skill execution; the call was supplied, and the policy has not yet been
+trained to choose skill or actor actions.
