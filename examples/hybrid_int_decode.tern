@@ -78,6 +78,7 @@ type Dec = {
                                                                # 1 when it is steered ([] none); [the first position]
     PS: list[PStat],                                           # (scan) the rounding statistics' buffers while a chunk
                                                                # gathers them ([] otherwise)
+    padding: tensor[int32, 1], npadding: list[int],             # checkpoint padding; never a sampled token
     FS: list[PsBufs], hc: list[int]                            # (attn=fast) ps_*'s buffers; per layer its global heads,
                                                                # local heads and largest window (3 NL ints)
 }
@@ -318,6 +319,17 @@ let PREFILL = 128
 # tern/intref_hybrid_decode.py Decoder pbits: p = ((e << N) + Ss / 2) // Ss, O = rshr(sum p v^, N - 4), local heads
 # at 15; the CPU and every GPU attention kernel, examples/hybrid_int_kernels.tern hbits)
 fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
+    return new_opts_shared(c, P, R, Tmax, gpu, o, [])
+}
+
+fn actor_context(c: HM.Cfg, gpu: logic, shared: list[Dec]) -> HM.Ctx {
+    if len(shared) > 0 { return HM.infer_ctx(shared[0].X, c) }
+    return HM.ctx(c, gpu)
+}
+
+# Internal allocation path: immutable packed matrices can be shared by actor
+# descriptors; mutable contexts, positions, sampling state and K/V remain private.
+fn new_opts_shared(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int], shared: list[Dec]) -> Dec {
     let yarn = o[0]
     let ql = o[1]
     let ri = 1
@@ -327,7 +339,7 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     if len(o) > 7 { if o[7] != 0 { pb = o[7] } }
     if pb == -1 { pb = pbits_auto(Tmax) }
     if pb < 15 | pb > PBITS_MAX { panic(format("hybrid_int_decode: pbits={}: 15..{} (or auto)", pb, PBITS_MAX)) }
-    let X = HM.ctx(with_bt(c, R, 1), gpu)
+    let X = actor_context(with_bt(c, R, 1), gpu, shared)
     let kt = Tabs { tab: zeros("int64", [1, 1, 1]), rc: zeros("int64", [1, 1]), rs: zeros("int64", [1, 1]) }
     let qt = kt
     if ri == 1 {
@@ -440,7 +452,9 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     if len(o) > 4 { et = o[4] }
     if et < -1 | et > 1 { panic(format("hybrid_int_decode: etrit={}: -1 (auto), 0 or 1", et)) }
     let ET = []
-    if mv & et != 0 & c.D % 16 == 0 {
+    if len(shared) > 0 {
+        ET = shared[0].ET
+    } else if mv & et != 0 & c.D % 16 == 0 {
         if is_trit(P.mats[0].W) {
             push(ET, zeros("int32", [c.V, c.D / 16]))
         } else if et == 1 {
@@ -451,7 +465,11 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     }
     let PW = []
     let CW = []
-    if mv {
+    if len(shared) > 0 {
+        PW = shared[0].PW
+        CW = shared[0].CW
+    }
+    if mv & len(shared) == 0 {
         gpu_batch_begin()
         for i in 0..HM.n_mats(c) {
             let W = P.mats[i].W
@@ -490,9 +508,42 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
                  NK: zeros("int32", [R]), A2: zeros("int64", [R]), PART: zeros("int64", [R * SP_SPLIT * c.D]),
                  ql: ql, tab: tabk, tabq: tabq, pfc: pfc, PX: PX, PB: PB, qp: [2, rc, 96], ET: ET,
                  BX: [], BXC: [], h2: c.NG > 0, lz: [0], pb: pb, ri: ri, rg: rg, gf: gf, rcg: gc[0], rsg: gc[1],
-                 rcgq: gc[2], rsgq: gc[3], sv: [], so: [], st: [0], PS: [], FS: FS, hc: hc }
+                 rcgq: gc[2], rsgq: gc[3], sv: [], so: [], st: [0], PS: [], FS: FS, hc: hc,
+                 padding: zeros("int32", [c.V]), npadding: [0] }
     if wd & (Tmax > SPLIT_AT | -mv) { split_bufs(d) }
     return d
+}
+
+# An empty one-row actor with shared immutable model and packed matrices. No
+# checkpoint/cache files are written or loaded. The actor owns its mutable state.
+# This is allocation machinery; a compiled controller chooses which actor runs.
+fn new_actor(parent: Dec) -> Dec {
+    assert(parent.R == 1, "new_actor: actor descriptors have one row")
+    let o = [0, parent.ql, 0, parent.qp[1], -1, 0, parent.ri, parent.pb]
+    let child = new_opts_shared(parent.c, parent.P, 1, parent.Tmax, parent.gpu, o, [parent])
+    assert(child.mv == parent.mv & child.wd == parent.wd & child.sp == parent.sp,
+           "new_actor: decoder feature configuration changed")
+    return Dec { rc: parent.rc, rs: parent.rs, rcq: parent.rcq, rsq: parent.rsq,
+                 tabs: parent.tabs, tabsq: parent.tabsq, tab: parent.tab, tabq: parent.tabq,
+                 rg: parent.rg, gf: parent.gf, rcg: parent.rcg, rsg: parent.rsg,
+                 rcgq: parent.rcgq, rsgq: parent.rsgq, padding: parent.padding, npadding: parent.npadding, ..child }
+}
+
+fn load_padding(d: Dec, step: str) {
+    let path = step + "/padding.npy"
+    if -file_exists(path) { return () }
+    let ids = load_tensor(path, "int64", 1)
+    let count = zeros("int64", [max(d.c.NG, 1)])
+    for i in 0..len(ids) {
+        let v = ids[i]
+        assert(v >= 0 & v < d.c.V, "decoder: padding ID out of range")
+        d.padding[v] = 1
+        if d.h2 { count[HM.groups()[v]] = count[HM.groups()[v]] + 1 }
+    }
+    if d.h2 {
+        assert(tmax(count) < d.c.V / d.c.NG, "decoder: an entire group cannot be padding")
+    }
+    d.npadding[0] = len(ids)
 }
 
 # the guard of the RoPE tables in use (ropeint.hash: sum_i t_i (i + 1) mod (2^31 - 1), k's then q's): equal on two
@@ -2067,11 +2118,27 @@ fn sample_launch(d: Dec, slot, temp, top_k, seed) {
         if len(d.ET) > 0 { pe = d.ET[0] }                 # (a trit E: its packed codes)
         launch(K.dn_head2, d.R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, pe, d.P.mats[0].e, HM.GMEM32[0], d.TOK, d.OUT,
                d.X.G.SAT, HM.cdiv(c.D, 4), c.NG, HM.fdiv(c.V, c.NG), temp, eff_k(c.V, top_k), HM.prng_key(seed, d.pos[0]),
-               d.R, slot, etrit(d))
+               d.R, slot, etrit(d), d.padding, d.npadding[0])
         return ()
     }
     launch(K.dn_sample, d.R, d.X.LOG, d.TOK, d.OUT, d.c.V, temp, eff_k(d.c.V, top_k),
            HM.prng_key(seed, d.pos[0]), d.R, slot)
+}
+
+# Exact greedy joint-Q30 selection constrained by compiled circuit outputs.
+# CTRL=[force,token,deny0,...]. Forced tokens bypass distribution; denial filters
+# candidates without renormalizing groups. Padding is excluded from member softmax.
+# The final norm words must have been produced by step/steps; set_lazy may skip E.
+fn skill_sample(d: Dec, ctrl: tensor[int64, 1]) -> tensor[int64, 1] {
+    assert(d.mv & d.h2, "compiled skill readout requires GPU matrix-vector grouped decoder")
+    assert(len(ctrl) >= d.c.V + 2, "compiled skill control vocabulary mismatch")
+    let pe = d.PW[0]
+    if len(d.ET) > 0 { pe = d.ET[0] }
+    let ng = HM.hi(d.c)
+    launch(K.skill_head2, d.R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, pe, d.P.mats[0].e,
+           HM.GMEM32[0], d.TOK, d.OUT, d.X.G.SAT, d.padding, ctrl, HM.cdiv(d.c.D, 4), d.c.NG,
+           HM.fdiv(d.c.V, d.c.NG), d.R, etrit(d))
+    return d.TOK
 }
 
 # sample (below) on the GPU: the tokens (R) drawn from the current logits (ctr = the position), kept on the GPU as
@@ -2363,6 +2430,42 @@ fn sample2(lg: tensor[int32, 1], gl: tensor[int32, 1], temp, top_k, seed, ctr, r
     let g = sample(gl, temp, top_k, seed, ctr, row)
     let j = sample(cast(group_scores(lg, g), "int32"), temp, top_k, seed, ctr, R + row)
     return HM.members()[g][j]
+}
+
+# Padding excludes nonexistent vocabulary slots within their group. It does not
+# alter group scores, and is separate from dynamic skill masks/readout.
+fn sample_masked(d: Dec, lg: tensor[int32, 1], gl: tensor[int32, 1], opts: list[int]) -> int {
+    let temp = opts[0]
+    let top_k = opts[1]
+    let seed = opts[2]
+    let ctr = opts[3]
+    let row = opts[4]
+    let R = opts[5]
+    if d.npadding[0] == 0 { return sample2(lg, gl, temp, top_k, seed, ctr, row, R) }
+    if -d.h2 { panic("decoder: padding metadata currently requires a grouped head") }
+    let pg = isoft30(cast(gl, "int64"))
+    let chosen_group = -1
+    if temp > 0 { chosen_group = sample(gl, temp, top_k, seed, ctr, row) }
+    let best_token = -1
+    let best_p = -1
+    for g in 0..len(pg) {
+        if chosen_group < 0 | g == chosen_group {
+            let ids: list[int] = []
+            let mem = HM.members()[g]
+            for j in 0..len(mem) { if d.padding[mem[j]] == 0 { push(ids, mem[j]) } }
+            let kept = tensor(ids, "int64")
+            let scores = take(lg, kept)
+            if temp > 0 { return kept[sample(scores, temp, top_k, seed, ctr, R + row)] }
+            let probs = rshr(isoft30(cast(scores, "int64")) * pg[g], 30)
+            for j in 0..len(ids) {
+                if probs[j] > best_p | (probs[j] == best_p & (best_token < 0 | ids[j] < best_token)) {
+                    best_p = probs[j]
+                    best_token = ids[j]
+                }
+            }
+        }
+    }
+    return best_token
 }
 
 # The full distribution (tern/intref_head2.py full_dist) of one row: p(v) Q30 for every token, group by group

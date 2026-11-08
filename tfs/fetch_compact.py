@@ -20,6 +20,8 @@ Python: the Hugging Face tokenizer, the local server's sockets and the reference
 their silence are tern's.
 """
 
+from . import data as DATA
+
 import argparse
 import json
 import shutil
@@ -185,12 +187,12 @@ def build(step, out, sessions, valid, fs=None, fs_share=0.15, T=1280, B=3, steps
         n3 = len(ids)
         fs_starts = []
         if fs is not None:
-            fb = np.fromfile(Path(fs) / f"{split}.bin", np.uint16)
+            fb = DATA.read_tokens(Path(fs) / f"{split}.bin")
             fm = np.fromfile(Path(fs) / f"{split}.mask.bin", np.uint8)
             fs_starts = [n3 + int(i) for i in np.nonzero(fb == 0)[0]]
             ids += fb.tolist()
             mask += fm.tolist()
-        np.asarray(ids, np.uint16).tofile(out / f"{split}.bin")
+        DATA.write_tokens(out / f"{split}.bin", ids)
         np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
         stats[split] = {"sessions": n, "tokens": n3, "raw_tokens": raw, "trained": int(np.sum(mask[:n3])),
                         "max_len": max(lens), "mean_len": round(float(np.mean(lens)), 1), "fs_tokens": len(ids) - n3}
@@ -204,7 +206,7 @@ def build(step, out, sessions, valid, fs=None, fs_share=0.15, T=1280, B=3, steps
             np.save(out / "starts.npy", np.asarray(picks, np.int64))
             stats["starts"] = {"windows": len(picks), "T": T, "B": B, "steps": steps, "fs_share": fs_share}
     shutil.copyfile(tj, out / "tokenizer.json")
-    (out / "meta.json").write_text(json.dumps({"kind": "fetch-compact-sft", **stats}, indent=1))
+    DATA.write_meta(out, {"kind": "fetch-compact-sft", **stats})
     return stats
 
 

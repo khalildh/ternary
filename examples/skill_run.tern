@@ -1,0 +1,19 @@
+# Execute an exported compiled skill on tokens, or explicit graph inputs.
+# skill_run ARTIFACT.npy TOKENS.npy OUTPUT.npy [INPUTS.npy]
+import skill_runtime as S
+
+extern { fn setenv(name: str, value: str, overwrite: int32) -> int32 }
+if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "gpu", 0) }
+let argv = args()
+assert(len(argv) >= 3, "skill_run ARTIFACT TOKENS OUTPUT [INPUTS]")
+let e = S.load(argv[0])
+let tokens = load_tensor(argv[1], "int64", 1)
+let inputs = zeros("int64", [len(tokens), e.a[17]])
+if len(argv) > 3 { inputs = load_tensor(argv[3], "int64", 2) }
+let result = zeros("int64", [len(tokens), len(e.output)])
+for p in 0..len(tokens) {
+    let out = S.step(e, tokens[p], p, contiguous(inputs[p]))
+    result[p] = out
+}
+save_tensor(argv[2], result)
+print(format("integer skill circuit: {} positions, {} wires, {} heads, {} operations", len(tokens), e.a[1], e.heads, e.ops))
