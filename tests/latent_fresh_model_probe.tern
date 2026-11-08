@@ -1,0 +1,40 @@
+# Tiny compiled-model proof, staged for an explicit resource lease.
+# fresh-model-probe BASE DELTA OUT; does not copy any base or change DELTA.
+import hybrid_int_train as HT
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import latent_runtime as Lat
+import latent_train as LT
+import latent_phase_io as IO
+import train_files as Files
+let a=args()
+assert(len(a)==4 && a[0]=="fresh-model-probe","fresh-model-probe BASE DELTA OUT")
+let original=Dec.load_cfg(a[1]);let c=Dec.with_bt(original,1,8)
+assert(c.D<=64 & c.NL==8,"fresh model probe is tiny CPU fixture only")
+assert(-file_exists(a[3]) && Files.make_dir(a[3])==0,"fresh model probe existing output")
+IO.configure(c,original,a[1])
+let base=HT.load_params(c,a[1],20261108,true)
+let lp=Lat.load_training(a[2],c)
+assert(lp.layer==6 & lp.kmax==2 & lp.meta[6]==0 & tmax(tmax(abs(cast(lp.matrix.P,"int64"))))==0,"fresh model probe zero profile")
+let tr=LT.create(c,base,lp,false,1,0)
+LT.set_base_backward_seed(tr,20261108)
+LT.restore_optimizer(tr,a[2])
+let tokens=tensor([0,5,69,12,12,40,3,7],"int64")
+let targets=zeros("int64",[2,8])-1;targets[0][7]=68;targets[1][7]=9
+HM.clear_latent(tr.X);HM.forward(tr.X,base,tokens,contiguous(targets[0]))
+let hidden=zeros("int32",[8,c.D]);assign(hidden,tr.X.X[c.NL])
+let loss=zeros("int64",[8]);assign(loss,tr.X.LOSS)
+let tape=LT.forward(tr,tokens,targets,zeros("int32",[8,c.D]),zeros("int32",[1,c.D]))
+assert(tape.h[0]==hidden[7] & tape.h[1]==hidden[7] & tape.losses[0]==loss & tmax(tmax(abs(tape.z)))==0,"compiled fresh zero forward identity")
+LT.phase_forward(tr,tape,0);assert(tr.X.X[c.NL]==hidden,"compiled all hidden rows identity")
+save_tensor(a[3]+"/hidden.npy",hidden);save_tensor(a[3]+"/loss.npy",tape.losses)
+LT.backward(tr,tape,1)
+let nonzero=tsum(tsum(cast(ne(tr.grad,0),"int64")))
+assert(nonzero>0,"compiled fresh direct dW nonzero")
+save_tensor(a[3]+"/gradient.npy",tr.grad)
+let flips=LT.update(tr,65536,0)
+assert(tr.counters[0]==1 & tr.state.s[0]==1 & tr.state.s[2]>0 & tr.state.s[6]>0,"compiled first fresh U update")
+assert(tsum(tsum(cast(ne(tr.state.acc[0],0),"int64")))>0 | flips>0,"compiled first fresh U changed state")
+save_tensor(a[3]+"/metrics.npy",tensor([nonzero,flips,tr.counters[0],tr.state.s[2],tr.state.s[6],tsum(tsum(cast(ne(lp.matrix.W,0),"int64")))],"int64"))
+LT.save(tr,a[3]+"/updated")
+print(format("compiled fresh identity, nonzero dW{}, U1, flips{}",nonzero,flips))

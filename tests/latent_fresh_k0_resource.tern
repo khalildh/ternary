@@ -1,0 +1,68 @@
+# Unbound diagnostic, NOT a new model view or donor/producer admission.
+# Stage only: full D768 GPU invocation requires an explicit resource lease.
+# fresh-k0-resource BASE DELTA TOKENS TARGETS OUT EXPECTED_PARENT_INVENTORY [etrit=1]
+import json as J
+import hybrid_int_train as HT
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import latent_train as LT
+import latent_runtime as Lat
+import latent_policy as LP
+import latent_phase_io as IO
+import latent_schedule_portable as P
+import latent_bucket_schedule as B
+
+fn canonical(path:str)->str {
+    let p=realpath(path,ptr_null());assert(-ptr_is_null(p),"K0 resource path cannot resolve")
+    let value=ptr_str(p);free(p);return value
+}
+let a=args()
+assert(len(a)>=7 && a[0]=="fresh-k0-resource","fresh-k0-resource BASE DELTA TOKENS TARGETS OUT EXPECTED_PARENT_INVENTORY")
+assert(env("TERN_DEVICE")=="gpu","full K0 resource probe requires explicit GPU lease/device")
+let original=Dec.load_cfg(a[1])
+let tokens=load_tensor(a[3],"int64",1);let targets=load_tensor(a[4],"int64",1)
+let n=len(tokens)
+assert((n==256 | n==512) & len(targets)==n & original.D==768 & original.NL==12 & original.NG>0,"full K0 staged dimensions/profile")
+assert(tmin(tokens)>=0 & tmax(tokens)<original.V & tmin(targets)>=-1 & tmax(targets)<original.V & tsum(cast(ge(targets,0),"int64"))>0,"full K0 source/target bounds")
+let receipt=unwrap(J.read(a[2]+"/native_init.json"));P.digest(a[6])
+assert(B.string(receipt,"kind")=="native-fresh-latent-init-receipt" & B.string(receipt,"source_inventory_sha256")==a[6] & B.string(receipt,"source_cfg_sha256")==IO.data_hash(a[1]+"/cfg.npy"),"full K0 fresh parent/cfg receipt binding")
+let request=unwrap(J.read(a[2]+"/init.request.json"))
+assert(B.number(request,"base_seed")==20261108 & B.number(request,"latent_seed")==0,"full K0 seed profile")
+assert(-file_exists(a[1]+"/latent"),"full K0 diagnostic base must have no donor latent")
+let c=Dec.with_bt(original,1,n)
+IO.configure(c,original,a[1]);P.require_optimizer_inventory(a[1],c)
+IO.fresh_output_many(a[5],[a[1],a[2],a[3],a[4]],canonical)
+let lr=B.number(request,"lr")
+let base=HT.load_params(c,a[1],20261108,true)
+HT.setup_etrit(c,base,20261108,lr,a[1])
+HT.setup_ttrit(c,base,20261108,lr,a[1],a[5])
+let tr=LT.create(c,base,Lat.load_training(a[2],c),true,0,0)
+LT.set_base_backward_seed(tr,20261108);LT.restore_optimizer(tr,a[2])
+assert(tr.lp.layer==6 & tr.lp.kmax==2 & tr.counters[0]==0,"full K0 fresh latent profile")
+LT.assert_unchanged(tr,a[2])
+let policy=LP.create(tr)
+
+# Numeric controls use the same inputs and weights, with matched target masks.
+HM.clear_latent(tr.X);HM.set_dxin(false,tr.extra)
+gpu_batch_begin();HM.forward(tr.X,base,tokens,targets);gpu_batch_end()
+let hidden=zeros("int32",[n,c.D]);assign(hidden,tr.X.X[c.NL])
+let loss=zeros("int64",[n]);assign(loss,tr.X.LOSS)
+let tape=LT.forward(tr,tokens,reshape(targets,[1,n]),zeros("int32",[n,c.D]),zeros("int32",[1,c.D]))
+assert(tr.X.X[c.NL]==hidden & tape.losses[0]==loss,"full K0 zero-module/base numeric forward identity")
+let head=HM.hi(c)
+let before=zeros("int16",[shape(base.mats[head].P)[0],shape(base.mats[head].P)[1]])
+assign(before,base.mats[head].P)
+let rule_before=base.mats[head].st.t
+LP.ordinary_forward(policy,tokens,targets)
+LP.ordinary_backward(policy,tokens,65)
+let gradient_nonzero=tsum(tsum(cast(ne(policy.matrices[head],0),"int64")))
+assert(gradient_nonzero>0,"full K0 real grouped-head gradient")
+let update=LP.update_base(policy,lr,1)
+LT.assert_unchanged(tr,a[2])
+assert(tr.counters[0]==0 & tr.state.s[0]==0 & tr.X.N==n,"full K0 unused latent state/position preserved")
+let changed=tsum(tsum(cast(ne(before,base.mats[head].P),"int64")))
+assert(changed>0,"full K0 real base/head update")
+save_tensor(a[5]+"/metrics.npy",tensor([n,tsum(loss),gradient_nonzero,changed,rule_before,base.mats[head].st.t,tr.counters[0],update[0],update[1]],"int64"))
+save_tensor(a[5]+"/before.loss.npy",loss)
+write_file(a[5]+"/scope.json","{\"kind\":\"unbound-fresh-k0-resource-diagnostic\",\"base_checkpoint_written\":false,\"new_binding_created\":false,\"producer_admission\":false,\"model_promotion\":false,\"N\":"+str(n)+"}\n")
+print(format("full K0 N{} numeric identity, head gradients{}, changed{}, latentU0",n,gradient_nonzero,changed))
