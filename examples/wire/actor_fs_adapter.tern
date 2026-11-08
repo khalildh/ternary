@@ -8,7 +8,7 @@ type Adapter = { c: W.Circuit, inputs: list[int], outputs: list[int], size: int 
 # State active,op,stage,ticket,path_offset,path_len,text_offset,text_len,actor,epoch.
 # Input tail event,parser_valid,cap,op,actor,epoch,grant,ticket,argc,
 # max_args*6 typed records[key,type,int,offset,len,symbol],terminal_status.
-# Events start0/ack1/native_result2/cancel3.
+# Events start0/ack1/native_result2/cancel3/poll5 (no transition).
 # Output state then plan[kind,token,space,offset,len,cap,op,ticket,actor,epoch,error,terminal_status].
 # kind NONE0/TOKEN1/SPAN2/WAIT3/COMPLETE4/ERROR5; space4 is COMMON_CALL_BYTES.
 # Whole accepted SPAN is atomic on one GPU queue, with immutable ticket witness.
@@ -79,7 +79,8 @@ fn build(max_args: int, path_key: int, text_key: int, fs_lo: int, arena_bytes: i
     error = C.choose(c, C.band(c, start0, C.inv(c, start)), C.kon(c, 1), error)
     error = C.choose(c, C.band(c, active, C.band(c, C.inv(c, C.eqk(c, ev, 3)), C.inv(c, exact))), C.kon(c, 2), error)
     error = C.choose(c, C.band(c, active, C.band(c, C.eqk(c, ev, 1), waiting)), C.kon(c, 3), error)
-    let accepted_event = C.bor(c, start, C.bor(c, ack, C.bor(c, result, cancel)))
+    let poll = C.band(c, active, C.band(c, exact, C.eqk(c, ev, 5)))
+    let accepted_event = C.bor(c, poll, C.bor(c, start, C.bor(c, ack, C.bor(c, result, cancel))))
     error = C.choose(c, C.band(c, active, C.inv(c, accepted_event)), C.kon(c, 4), error)
     let kind = zero
     let token = zero

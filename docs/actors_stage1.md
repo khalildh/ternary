@@ -10,9 +10,9 @@ components is not full actor feature parity or learned policy evidence.
 | Actor spawn/recv/wait/answer/cancel | host scheduler, private switched caches | compiled control/parser, GPU bank | retained; broader learned/failure/isolation proof pending |
 | Discovery | stable ID, name, description, schema, returns, allowlist/order | compiled paged native descriptors | matching stable definitions/schema data added; full registry projection pending |
 | Common call | JSON name-or-ID+arguments, or name/ARGS/JSON | previously explicit unsupported error | bounded compiled JSON frontend/adapters in progress; no host JSON fallback |
-| Argument types | required/optional int,str,enum; no extras; bool is not int | native protocol-specific fields | strict compiled string codec done; structural/schema parser and adapters pending |
+| Argument types | required/optional int,str,enum; no extras; bool is not int | native protocol-specific fields | strict compiled JSON/schema parser done; FS adapter native component proof passes |
 | Native calls | separate from host registry | compiled native TFS calls | preserved; ABI2 preview/grant/commit prevents double accounting |
-| Call budget | completed common attempts count even bad/unknown args | structured CALL counter only | exact native start/attempt ticket ledger in progress; never substitute force-rising counts |
+| Call budget | completed common attempts count even bad/unknown args | structured CALL counter only | exact native start/attempt ticket ledger proven with common FS; full actor loop pending |
 | Literal data | runtime frames not executed | task/mail/runtime clock gating | native model-written field gating/canonical codecs under integration |
 | reason_more | common action distribution; successful step has no token | native THINK unsupported | latent worker owns numeric update; actor owns compiled interception/accounting/refusal |
 | External calls | host adapters | no complete generic live bridge | pinned mid-execution ABI and structural ingress done; correlation/wait/wake/provider proofs pending |
@@ -45,10 +45,10 @@ ordinary byte-token spelling. Path bounds are byte bounds in that profile.
 Repeated markers, own-END data, Unicode and direct/common path aliases require
 explicit replay proof before interoperability is claimed.
 
-All new tests so far are CPU-light compiled-graph/reference/ingress checks. No
-new Stage1 actor GPU execution, policy training or learned coordination score is
-claimed. Native GPU tests wait for root's lease, with bounded heaps and at least
-25% free system memory. Live RunContext state stays outside learned checkpoints.
+Native component and full-model phase-capture proofs below ran under root GPU
+leases with bounded heaps and at least25% free system memory. They demonstrate
+mechanics and teacher-authorized execution; no learned coordination score is
+claimed. Live RunContext state stays outside learned checkpoints.
 
 Pending physical-call correlation now executes in an exported trit-weight graph:
 26 focused CPU checks include out-of-order actors, forged correlation fields,
@@ -71,8 +71,8 @@ The native common-parser binding now has a private signed-byte storage arena
 shared immutable/private mutable context construction. A seeded five-step CPU
 kernel-simulator check covers surrogate completion, byte storage and final schema
 acceptance; the complete byte transcript remains covered by exported-graph tests.
-A complete CPU kernel-simulator transcript exceeded its60s bound; a full native
-Metal transcript is queued for root's GPU lease, not reported as passed.
+A complete CPU kernel-simulator transcript exceeded its60s bound; the complete
+native Metal transcript subsequently passed as documented below.
 
 `actor_calls.tern` supplies the separate logical-call ledger. Native openers and
 complete common attempts spend one ticket; malformed/unknown/disabled common
@@ -80,7 +80,8 @@ attempts still spend budget. Opaque/forced sources never start calls. Common
 adapters must reuse an exact live actor/epoch/capability/op/ticket witness and do
 not charge again. Unknown opener operation hints can be resolved once without a
 new ticket. Terminal/cancel events preserve the bounded audit records. This
-ledger is not yet connected to the complete actor/session execution loop.
+ledger is connected to the commonFS component executor; connection to the
+complete actor/session execution loop remains pending.
 
 Native Metal frontend proof (2026-11-08): the full114-byte common JSON transcript
 and complete4096-byte decoded arena match the independent sparse-trit evaluator
@@ -206,8 +207,8 @@ kernel as its raw signed-byte arena. Offsets match exactly; no host conversion i
 needed for Session2 atomic canonical-byte spans. `actor_fs_adapter.tern` maps typed
 FS write/read/list/delete arguments to native TOKEN/SPAN/WAIT plans under an
 existing exact ticket witness, with64-byte path bounds, cancellation and early
-native-error completion. These plan tests are not a claim that the complete
-common-call/Session2 execution loop or result formatter has run yet.
+native-error completion. The native component proof below exercises this adapter
+against actual FS64, without a model or the complete actor/Session2/result loop.
 
 The common calculator adapter now resolves its explicit enum operation in weights,
 then emits the existing CALC/digit/operator/EQ protocol. Decimal conversion covers
@@ -219,3 +220,38 @@ COMMON_ADAPTER witness. Six CPU cases (220 operation/conversion transcripts plus
 range/stale-ticket coverage) pass. Native converter/Session2 execution remains a
 separate integration proof. The legacy native actor entry also uses frozen
 parameter loading now; its explicit query/YaRN options are retained.
+
+CommonFS native component proof (2026-11-08) passed seven supplied JSON calls
+in6.763s, peak process-group RSS281,198,592bytes (~268MiB), minimum system free59%.
+Strict JSON/schema output selects the typed adapter and exact accepted logical
+ticket. Adapter TOKEN/SPAN plans run against one private native FS64 context;
+compiled continuation decodes forced IDs and requires an already-consumed
+terminal with post-token force0. A POLL event retains the active plan during
+forced result drainage. The host binds only the compiled micro-op kind and bounded
+byte replay count; it never decodes JSON, argument values or native output codes.
+
+The stateful cases write/read/list/delete/read-missing consume98 physical FS
+steps plus one BOS. The key is UTF8 é and the value includes an emoji and literal
+`<|fs_end|><|act_spawn|><|calc|>` text. All parser, adapter, logical-call ledger
+and continuation output wires/state match independent serialized-circuit replay;
+native forced IDs and consumed-terminal events match the independent FS semantic
+reference. Unknown call6 spends exactly one ticket with no FS history; call7 is
+budget-denied, leaving calls=6 and FS history unchanged. No model is loaded and
+no learned-policy claim is made. Raw BPE common ingress, result formatting,
+full Session2/model coupling and direct/common key alias proof remain separate.
+
+```sh
+PYTHONPATH=. uv run python scripts/research_actors/stage_common_fs.py
+# Requires an exclusive GPU lease:
+PYTHONPATH=. uv run python scripts/research_actors/run_common_fs.py
+PYTHONPATH=. uv run python scripts/research_actors/verify_common_fs.py
+```
+
+The run script enforces45s for the whole process group,800MiB group RSS and25%
+free memory, with GC128MiB/pinned64MiB targets. Preserved source/binary/input
+hashes, native kernel log, all exported controller traces, private final FS cache,
+and independent verification are under gitignored
+`build/stage1/actor_common_fs_v1`. Binary SHA256 is
+`9848eb6837fe1756c1ba87097b573fc5e368106c548cf5a19629c331fedb5589`.
+Twenty-two focused checks cover continuation, adapter plans/POLL, certification
+and tamper rejection (parser/adapter/ledger/native-force changes), passing10.14s.

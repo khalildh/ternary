@@ -1,0 +1,178 @@
+# Native common-call binding. These kernels copy descriptor fields; the parser,
+# schema, budget, adapter program, continuation and result choices are circuits.
+# Host dispatch reads only a bounded compiled micro-op kind, never JSON/values.
+import skill_runtime as S
+import actor_common as C
+import skill_fs_bytes as B
+
+type State = { graph: S.Engine, input: tensor[int64, 1], state: tensor[int64, 1], size: int }
+fn load_state(path: str, tail: int, outputs: int) -> State {
+    let graph = S.load(path)
+    let n = graph.inputs-tail
+    assert(n > 0 & len(graph.output) == n+outputs, "common recurrent binding shape")
+    return State { graph: graph, input: zeros("int64", [graph.inputs]), state: zeros("int64", [n]), size: n }
+}
+gpu kernel bind_state(state: buf[int64], input: buf[int64], n: int64) group 64 {
+    let i = int64(global_id())
+    if i < n { input[i] = state[i] }
+}
+gpu kernel feedback(output: buf[int64], state: buf[int64], n: int64) group 64 {
+    let i = int64(global_id())
+    if i < n { state[i] = output[i] }
+}
+fn queue(s: State) {
+    launch(bind_state, (s.size+32)/64, s.state, s.input, s.size)
+    launch(S.begin_position, 1, s.graph.clock, 0)
+    S.execute(s.graph, 0, s.input)
+    launch(feedback, (s.size+32)/64, s.graph.output, s.state, s.size)
+}
+gpu kernel initialize(input: buf[int64], n: int64) group 1 {
+    for j in uint32(0)..10 { input[n+int64(j)] = 0 }
+}
+gpu kernel attempt(input: buf[int64], parsed: buf[int64], identity: buf[int64], n: int64, p: int64) group 1 {
+    input[n] = 2
+    input[n+1] = identity[0]
+    input[n+2] = identity[1]
+    input[n+3] = parsed[p+8]
+    input[n+4] = parsed[p+9]
+    input[n+5] = 0
+    input[n+6] = 1
+    input[n+7] = parsed[p+7]
+    input[n+8] = -1
+    input[n+9] = 0
+}
+gpu kernel capture_ticket(witness: buf[int64], calls: buf[int64], parsed: buf[int64], identity: buf[int64], n: int64, p: int64) group 1 {
+    witness[0] = identity[0]
+    witness[1] = identity[1]
+    witness[2] = parsed[p+8]
+    witness[3] = parsed[p+9]
+    witness[4] = calls[n+1]
+}
+gpu kernel bind_ticket(input: buf[int64], witness: buf[int64], command: buf[int64], n: int64) group 1 {
+    input[n] = command[0]
+    for j in uint32(0)..4 { input[n+1+int64(j)] = witness[j] }
+    input[n+5] = 5
+    input[n+6] = 1
+    input[n+7] = 1
+    input[n+8] = witness[4]
+    input[n+9] = command[1]
+}
+gpu kernel adapter_input(input: buf[int64], parsed: buf[int64], calls: buf[int64], witness: buf[int64],
+                         command: buf[int64], n: int64, dimensions: buf[int64]) group 1 {
+    let p = dimensions[0]
+    let c = dimensions[1]
+    input[n] = command[0]
+    input[n+1] = parsed[p+7]
+    input[n+2] = witness[2]
+    input[n+3] = witness[3]
+    input[n+4] = witness[0]
+    input[n+5] = witness[1]
+    input[n+6] = calls[c]
+    input[n+7] = calls[c+1]
+    input[n+8] = parsed[20]
+    for j in uint32(0)..48 { input[n+9+int64(j)] = parsed[23+j] }
+    input[n+57] = command[1]
+}
+gpu kernel clock_input(input: buf[int64], plan: buf[int64], stable: buf[int64], event: buf[int64], nb: int64) group 1 {
+    for j in uint32(0)..12 { input[j] = plan[10+j] }
+    for j in int64(0)..nb+3 { input[12+j] = stable[j] }
+    for j in uint32(0)..12 { input[15+nb+int64(j)] = event[j] }
+}
+gpu kernel unpack(clock: buf[int64], token: buf[int64], role: buf[int64], ir: buf[int64], command: buf[int64]) group 1 {
+    token[0] = clock[1]
+    role[0] = clock[2]
+    for j in uint32(0)..3 { ir[j] = clock[3+j] }
+    command[0] = clock[6]
+    command[1] = clock[7]
+}
+gpu kernel grants(calls: buf[int64], grant: buf[int64], tickets: buf[int64], n: int64) group 1 {
+    grant[0] = calls[n]
+    tickets[0] = calls[n+1]
+}
+gpu kernel clear_event(event: buf[int64], empty: buf[int64]) group 1 {
+    for j in uint32(0)..12 { event[j] = empty[j] }
+}
+gpu kernel finish_command(clock: buf[int64], command: buf[int64]) group 1 {
+    command[0] = 3
+    command[1] = clock[7]
+}
+
+type Session = { parser: C.Common, calls: State, adapter: State, clock: S.Engine,
+    clock_input: tensor[int64, 1], witness: tensor[int64, 1], identity: tensor[int64, 1],
+    command: tensor[int64, 1], dimensions: tensor[int64, 1], grant: tensor[int64, 1], tickets: tensor[int64, 1],
+    token: tensor[int64, 1], role: tensor[int64, 1], ir: tensor[int64, 1] }
+fn load(directory: str) -> Session {
+    let parser = C.load(directory+"/parser.npy",4096)
+    let calls = load_state(directory+"/calls.npy",10,10)
+    let adapter = load_state(directory+"/adapter.npy",58,12)
+    let clock = S.load(directory+"/clock.npy")
+    gpu_batch_begin()
+    launch(initialize,1,calls.input,calls.size)
+    queue(calls)
+    gpu_batch_end()
+    return Session { parser: parser, calls: calls, adapter: adapter, clock: clock,
+        clock_input: zeros("int64",[clock.inputs]), witness: zeros("int64",[5]), identity: tensor([0,1],"int64"),
+        command: zeros("int64",[2]), dimensions: tensor([parser.size,calls.size],"int64"),
+        grant: zeros("int64",[18]), tickets: zeros("int64",[18]), token: zeros("int64",[1]),
+        role: zeros("int64",[1]), ir: zeros("int64",[3]) }
+}
+fn bind_call(s: Session, command: tensor[int64,1]) {
+    launch(bind_ticket,1,s.calls.input,s.witness,command,s.calls.size)
+    queue(s.calls)
+    launch(grants,1,s.calls.graph.output,s.grant,s.tickets,s.calls.size)
+}
+fn advance(s: Session) {
+    launch(adapter_input,1,s.adapter.input,s.parser.engine.output,s.calls.graph.output,s.witness,
+        s.command,s.adapter.size,s.dimensions)
+    queue(s.adapter)
+}
+fn begin(s: Session, bytes: tensor[int64,1], fs: B.Session) {
+    C.reset(s.parser)
+    let eof = tensor([0],"int64")
+    for i in 0..len(bytes) { let parsed = C.step(s.parser,contiguous(bytes[i..i+1]),eof) }
+    let parsed = C.step(s.parser,tensor([0],"int64"),tensor([1],"int64"))
+    s.command[0] = 0
+    s.command[1] = 0
+    gpu_batch_begin()
+    launch(attempt,1,s.calls.input,parsed,s.identity,s.calls.size,s.parser.size)
+    queue(s.calls)
+    launch(capture_ticket,1,s.witness,s.calls.graph.output,parsed,s.identity,s.calls.size,s.parser.size)
+    launch(clear_event,1,fs.front.event,fs.front.empty)
+    advance(s)
+    gpu_batch_end()
+}
+fn preview(s: Session, fs: B.Session) -> tensor[int64,1] {
+    gpu_batch_begin()
+    launch(clock_input,1,s.clock_input,s.adapter.graph.output,fs.stable,fs.front.event,fs.nb)
+    launch(S.begin_position,1,s.clock.clock,0)
+    S.execute(s.clock,0,s.clock_input)
+    launch(unpack,1,s.clock.output,s.token,s.role,s.ir,s.command)
+    gpu_batch_end()
+    return s.clock.output
+}
+# One bounded micro-op. A completed descriptor must never be replayed. This is
+# mechanical descriptor dispatch, with all argument/control fields still device.
+fn execute(s: Session, normal: B.Session, common: B.Session, kind: int) {
+    if kind == 1 | kind == 2 {
+        gpu_batch_begin()
+        bind_call(s,tensor([5,0],"int64"))
+        if kind == 1 {
+            B.queue_preview(normal,s.token,s.role)
+            B.queue_prepare(normal,s.grant,s.tickets)
+        } else {
+            B.queue_common_span(common,s.parser.byte_values,s.ir,s.grant,s.tickets)
+        }
+        gpu_batch_end()
+        if kind == 1 { let event = B.execute(normal) } else { let event = B.execute_common_span(common,s.parser.byte_values) }
+        gpu_batch_begin()
+        advance(s)
+        gpu_batch_end()
+    } else {
+        assert(kind == 4,"common adapter returned an error or stalled")
+        gpu_batch_begin()
+        advance(s)
+        launch(finish_command,1,s.clock.output,s.command)
+        bind_call(s,s.command)
+        gpu_batch_end()
+    }
+}

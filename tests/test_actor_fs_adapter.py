@@ -86,3 +86,12 @@ def test_native_error_aborts_mid_field_without_replaying_the_rest(parser,adapter
     r=Replay(adapter,parsed);r.step(0);r.step()
     done=r.step(2,terminal=2)
     assert done[0]==4 and done[11]==2 and r.state[0]==0
+
+
+def test_poll_preserves_active_plan_and_requires_same_live_ticket(parser,adapter):
+    parsed=parse(parser,dict(tool='fs.write',arguments=dict(path='f',text='data')))
+    r=Replay(adapter,parsed);plan=r.step(0).copy();state=r.state.copy()
+    np.testing.assert_array_equal(r.step(5),plan)
+    np.testing.assert_array_equal(r.state,state)
+    assert r.step(5,ticket=8)[0]==5
+    np.testing.assert_array_equal(r.state,state)
