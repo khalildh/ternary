@@ -1,0 +1,1780 @@
+{
+ "note": "SYNTHETIC regression; learning-rule gains A are the circuit's own tied weights",
+ "config": {
+  "d": 8,
+  "beta": 0.1,
+  "dmax": 0.001,
+  "amin": 0.0,
+  "amax": 1.0,
+  "a0": 0.05,
+  "noise": 0.01,
+  "scale_lo": 0.3,
+  "scale_hi": 1.5,
+  "T_phase": 1500,
+  "T_transfer": 200,
+  "n_test": 500,
+  "fixed_rate_grid": [
+   0.02,
+   0.05,
+   0.1,
+   0.2
+  ],
+  "checkpoints": [
+   0,
+   50,
+   100,
+   250,
+   500,
+   1000,
+   1500
+  ],
+  "seeds": [
+   0,
+   1,
+   2
+  ]
+ },
+ "manifest": {
+  "active_tensor": "A (learning-rule gains): Vm.data of tied blocks",
+  "amax": 1.0,
+  "amin": 0.0,
+  "beta": 0.1,
+  "blocks": [
+   {
+    "name": "ones",
+    "tied_active_A": false,
+    "width": 8
+   },
+   {
+    "name": "read_gains [ACTIVE A]",
+    "tied_active_A": true,
+    "width": 8
+   },
+   {
+    "name": "p=w.x",
+    "tied_active_A": false,
+    "width": 16
+   },
+   {
+    "name": "g=(p-y)x",
+    "tied_active_A": false,
+    "width": 16
+   },
+   {
+    "name": "apply_gains w-=A*g [ACTIVE A]",
+    "tied_active_A": true,
+    "width": 8
+   },
+   {
+    "name": "pv=w'.xv",
+    "tied_active_A": false,
+    "width": 16
+   },
+   {
+    "name": "q=(pv-yv)xv",
+    "tied_active_A": false,
+    "width": 16
+   },
+   {
+    "name": "m=beta*q*g  (= -beta dLv/dA)",
+    "tied_active_A": false,
+    "width": 16
+   },
+   {
+    "name": "u=a_r+clip(m,-dmax,dmax)",
+    "tied_active_A": false,
+    "width": 32
+   },
+   {
+    "name": "t=relu(u-amin)",
+    "tied_active_A": false,
+    "width": 8
+   },
+   {
+    "name": "a_new=amin+t-relu(t-(amax-amin))",
+    "tied_active_A": false,
+    "width": 16
+   }
+  ],
+  "d": 8,
+  "dmax": 0.001,
+  "layout": {
+   "a_new": [
+    84,
+    92
+   ],
+   "a_r": [
+    34,
+    42
+   ],
+   "dim": 92,
+   "g": [
+    43,
+    51
+   ],
+   "m": [
+    60,
+    68
+   ],
+   "one": [
+    26,
+    34
+   ],
+   "p": [
+    42,
+    43
+   ],
+   "pv": [
+    51,
+    52
+   ],
+   "q": [
+    52,
+    60
+   ],
+   "t": [
+    76,
+    84
+   ],
+   "u": [
+    68,
+    76
+   ],
+   "w": [
+    0,
+    8
+   ],
+   "x": [
+    8,
+    16
+   ],
+   "xv": [
+    17,
+    25
+   ],
+   "y": [
+    16,
+    17
+   ],
+   "yv": [
+    25,
+    26
+   ]
+  },
+  "proposal_slots": {
+   "A": "a_new",
+   "w": "w"
+  }
+ },
+ "runs": [
+  {
+   "seed": 0,
+   "scales_phase1": [
+    0.4751458826299737,
+    0.7525453659340557,
+    1.5,
+    0.5979705946916064,
+    0.9470775533383787,
+    0.377549685192548,
+    1.1918961070527783,
+    0.3
+   ],
+   "scales_phase2": [
+    0.9470775533383787,
+    0.377549685192548,
+    1.5,
+    1.1918961070527783,
+    0.7525453659340557,
+    0.5979705946916064,
+    0.3,
+    0.4751458826299737
+   ],
+   "meta": {
+    "fixed_hash": "9e8ed9571e04b2c2c362f9a8b6990b34f21b290c609a5fe08336130a226595a3",
+    "active_hash_start": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "time_s": 0.18387566698947921,
+    "phase1_test_mse": {
+     "0": 6.550868393445775,
+     "50": 0.7570193227353634,
+     "100": 0.26725633586332553,
+     "250": 0.020779355214768546,
+     "500": 0.000246806970235218,
+     "1000": 0.0001099597252789587,
+     "1500": 0.00010216615615579259
+    },
+    "phase2_test_mse": {
+     "0": 3.6124615211215017,
+     "50": 0.31289922978532675,
+     "100": 0.1439261133408752,
+     "250": 0.019146157993643113,
+     "500": 0.001893704512675008,
+     "1000": 0.00020584108241957657,
+     "1500": 0.00013771446854514953
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.06646708354255473,
+     0.040828178042982624,
+     0.04639495712199261,
+     0.05822342393943518,
+     0.06318148361994022,
+     0.06504732209200435,
+     0.030345995296527227,
+     0.12198921927365396
+    ],
+    "A_end_phase2": [
+     0.06744870376262826,
+     0.08490401565213104,
+     0.03518887762019803,
+     0.0625922165924896,
+     0.07792764558184322,
+     0.07451193484186697,
+     0.036436430200704154,
+     0.1184442405012714
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": 0.7866859263753652,
+    "corr_logA_vs_log_inv_curvature_phase2": 0.2406169667440495,
+    "active_hash_end": "107c4fdcebb4cc078b59cd6e68245a1d052a3fc920ba78e8fa0e6fcfe1c50ce0",
+    "fixed_hash_end": "9e8ed9571e04b2c2c362f9a8b6990b34f21b290c609a5fe08336130a226595a3",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": true,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": true,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.011548860073607337
+    }
+   },
+   "no_writeback": {
+    "fixed_hash": "9e8ed9571e04b2c2c362f9a8b6990b34f21b290c609a5fe08336130a226595a3",
+    "active_hash_start": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "time_s": 0.1829745839932002,
+    "phase1_test_mse": {
+     "0": 6.550868393445775,
+     "50": 0.774073922311401,
+     "100": 0.3379667793921284,
+     "250": 0.09003230111629947,
+     "500": 0.011169634419145306,
+     "1000": 0.0002583974913154504,
+     "1500": 0.00010324443070191696
+    },
+    "phase2_test_mse": {
+     "0": 3.6124615211215017,
+     "50": 0.3931632816310594,
+     "100": 0.16860093782773766,
+     "250": 0.024594990230971427,
+     "500": 0.0011146431986212145,
+     "1000": 0.00015091804393340508,
+     "1500": 0.00013129170659744975
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "A_end_phase2": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "fixed_hash_end": "9e8ed9571e04b2c2c362f9a8b6990b34f21b290c609a5fe08336130a226595a3",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 1,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "beta0_control": {
+    "fixed_hash": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "active_hash_start": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "time_s": 0.18499491701368243,
+    "phase1_test_mse": {
+     "0": 6.550868393445775,
+     "50": 0.774073922311401,
+     "100": 0.3379667793921284,
+     "250": 0.09003230111629947,
+     "500": 0.011169634419145306,
+     "1000": 0.0002583974913154504,
+     "1500": 0.00010324443070191696
+    },
+    "phase2_test_mse": {
+     "0": 3.6124615211215017,
+     "50": 0.3931632816310594,
+     "100": 0.16860093782773766,
+     "250": 0.024594990230971427,
+     "500": 0.0011146431986212145,
+     "1000": 0.00015091804393340508,
+     "1500": 0.00013129170659744975
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "A_end_phase2": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "fixed_hash_end": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "fixed_rate_0.02": {
+    "fixed_hash": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "active_hash_start": "318e8930830a2b3f97dc51a553f11df215a42b8aa4c93d2ca847505b3ae6d4de",
+    "time_s": 0.18275862495647743,
+    "phase1_test_mse": {
+     "0": 6.550868393445775,
+     "50": 0.9595734103236431,
+     "100": 0.5934352892841883,
+     "250": 0.3088743153495432,
+     "500": 0.1251641089682966,
+     "1000": 0.02317266376745944,
+     "1500": 0.003844630878008448
+    },
+    "phase2_test_mse": {
+     "0": 3.6124615211215017,
+     "50": 0.7054898403365008,
+     "100": 0.40703979432264265,
+     "250": 0.1476731511993113,
+     "500": 0.03631910041252741,
+     "1000": 0.0035277731602895196,
+     "1500": 0.00042345825895436076
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02
+    ],
+    "A_end_phase2": [
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "318e8930830a2b3f97dc51a553f11df215a42b8aa4c93d2ca847505b3ae6d4de",
+    "fixed_hash_end": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "fixed_rate_0.05": {
+    "fixed_hash": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "active_hash_start": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "time_s": 0.1843287090305239,
+    "phase1_test_mse": {
+     "0": 6.550868393445775,
+     "50": 0.774073922311401,
+     "100": 0.3379667793921284,
+     "250": 0.09003230111629947,
+     "500": 0.011169634419145306,
+     "1000": 0.0002583974913154504,
+     "1500": 0.00010324443070191696
+    },
+    "phase2_test_mse": {
+     "0": 3.6124615211215017,
+     "50": 0.3931632816310594,
+     "100": 0.16860093782773766,
+     "250": 0.024594990230971427,
+     "500": 0.0011146431986212145,
+     "1000": 0.00015091804393340508,
+     "1500": 0.00013129170659744975
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "A_end_phase2": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "fixed_hash_end": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "fixed_rate_0.1": {
+    "fixed_hash": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "active_hash_start": "04ff29bc2b78aa8227a8b2cdef552b0f537848c7027c0d7b802dc74f73efa2bc",
+    "time_s": 0.1842570420121774,
+    "phase1_test_mse": {
+     "0": 6.550868393445775,
+     "50": 0.8524147440285134,
+     "100": 0.13830913839431286,
+     "250": 0.014258028903731837,
+     "500": 0.000338954109857629,
+     "1000": 0.00015844147812892572,
+     "1500": 0.0001100373902263594
+    },
+    "phase2_test_mse": {
+     "0": 3.6124615211215017,
+     "50": 0.22351088755463375,
+     "100": 0.047982220630403756,
+     "250": 0.0019519847720817058,
+     "500": 0.00012199759897472232,
+     "1000": 0.00018398611987741566,
+     "1500": 0.00016567396957262263
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1
+    ],
+    "A_end_phase2": [
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "04ff29bc2b78aa8227a8b2cdef552b0f537848c7027c0d7b802dc74f73efa2bc",
+    "fixed_hash_end": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "fixed_rate_0.2": {
+    "fixed_hash": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "active_hash_start": "d1ae0d17a8968eee950f276e599c2af7718b32a392bedc2b8aacd9aca1d719bf",
+    "time_s": 0.18268883298151195,
+    "phase1_test_mse": {
+     "0": 6.550868393445775,
+     "50": 2.516804360295835,
+     "100": 1.1021705104452877,
+     "250": 0.006092388764177503,
+     "500": 0.0003218498753936697,
+     "1000": 0.00021631458943408246,
+     "1500": 0.0002891126711129772
+    },
+    "phase2_test_mse": {
+     "0": 3.6124615211215017,
+     "50": 0.6284977243896196,
+     "100": 0.019533672541711435,
+     "250": 0.0003966732481064483,
+     "500": 0.00017247690077880102,
+     "1000": 0.0005428515613035815,
+     "1500": 0.0006433624631616013
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2
+    ],
+    "A_end_phase2": [
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "d1ae0d17a8968eee950f276e599c2af7718b32a392bedc2b8aacd9aca1d719bf",
+    "fixed_hash_end": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "no_writeback_equals_beta0_bitwise": true,
+   "checkpoint": {
+    "file": "circuit_meta_seed0_learned_rule.npz",
+    "A_identical": true,
+    "fixed_hash_equals_original": true,
+    "fresh_probe_outputs_identical": true,
+    "original_file_still_has_a0": true
+   },
+   "transfer": {
+    "learned_rule_frozen": {
+     "test_mse": {
+      "0": 14.739155302016202,
+      "50": 0.2516451621127548,
+      "100": 0.10840616991868078,
+      "200": 0.029961814364025466
+     },
+     "diverged": false
+    },
+    "a0_rule": {
+     "test_mse": {
+      "0": 14.739155302016202,
+      "50": 0.3499380916328606,
+      "100": 0.20229073177405707,
+      "200": 0.04131147566054112
+     },
+     "diverged": false
+    },
+    "fixed_rate_0.02": {
+     "test_mse": {
+      "0": 14.739155302016202,
+      "50": 0.6417528161017929,
+      "100": 0.36571158269039994,
+      "200": 0.17682221193502892
+     },
+     "diverged": false
+    },
+    "fixed_rate_0.05": {
+     "test_mse": {
+      "0": 14.739155302016202,
+      "50": 0.3499380916328606,
+      "100": 0.20229073177405707,
+      "200": 0.04131147566054112
+     },
+     "diverged": false
+    },
+    "fixed_rate_0.1": {
+     "test_mse": {
+      "0": 14.739155302016202,
+      "50": 0.1559694095325803,
+      "100": 0.059227137577784375,
+      "200": 0.006074299792811707
+     },
+     "diverged": false
+    },
+    "fixed_rate_0.2": {
+     "test_mse": {
+      "0": 14.739155302016202,
+      "50": 0.03445014283491271,
+      "100": 0.013577543932530996,
+      "200": 0.0010715457926284441
+     },
+     "diverged": false
+    },
+    "reset_learned_rule_to_a0": {
+     "test_mse": {
+      "0": 14.739155302016202,
+      "50": 0.3499380916328606,
+      "100": 0.20229073177405707,
+      "200": 0.04131147566054112
+     },
+     "identical_to_a0_rule": true
+    },
+    "invalid_write": {
+     "accepted": false,
+     "active_hash_unchanged": true
+    }
+   }
+  },
+  {
+   "seed": 1,
+   "scales_phase1": [
+    0.377549685192548,
+    0.9470775533383787,
+    0.4751458826299737,
+    0.3,
+    0.7525453659340557,
+    1.1918961070527783,
+    0.5979705946916064,
+    1.5
+   ],
+   "scales_phase2": [
+    0.3,
+    1.1918961070527783,
+    0.7525453659340557,
+    1.5,
+    0.5979705946916064,
+    0.377549685192548,
+    0.4751458826299737,
+    0.9470775533383787
+   ],
+   "meta": {
+    "fixed_hash": "9e8ed9571e04b2c2c362f9a8b6990b34f21b290c609a5fe08336130a226595a3",
+    "active_hash_start": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "time_s": 0.18333100003656,
+    "phase1_test_mse": {
+     "0": 9.149928274134508,
+     "50": 0.3573359876256839,
+     "100": 0.16812553426619456,
+     "250": 0.011065671116540571,
+     "500": 0.0007151583271489372,
+     "1000": 0.0001322675772022205,
+     "1500": 9.994847945019423e-05
+    },
+    "phase2_test_mse": {
+     "0": 7.233929482364575,
+     "50": 0.28608325264451073,
+     "100": 0.06567264817509479,
+     "250": 0.000959057789893907,
+     "500": 0.00010023319953959779,
+     "1000": 0.00014375350981694335,
+     "1500": 0.00011890962647894345
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.07018617149521479,
+     0.036927340851008815,
+     0.07163578058507875,
+     0.06527176729900262,
+     0.03516809150006588,
+     0.043299234681456904,
+     0.056847775687693204,
+     0.04790204500907336
+    ],
+    "A_end_phase2": [
+     0.07292045950677799,
+     0.035917264827216966,
+     0.07767192970086756,
+     0.06965818880958985,
+     0.05827679804720704,
+     0.049901788587122936,
+     0.07538967525039802,
+     0.05274688735442209
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": 0.7253860558983816,
+    "corr_logA_vs_log_inv_curvature_phase2": 0.3018184704266202,
+    "active_hash_end": "c6c81fb1c91312392042883c9a20ace9e07bdcc254cddabd405c73749573c510",
+    "fixed_hash_end": "9e8ed9571e04b2c2c362f9a8b6990b34f21b290c609a5fe08336130a226595a3",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": true,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": true,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.010405099903984832
+    }
+   },
+   "no_writeback": {
+    "fixed_hash": "9e8ed9571e04b2c2c362f9a8b6990b34f21b290c609a5fe08336130a226595a3",
+    "active_hash_start": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "time_s": 0.18278958403971046,
+    "phase1_test_mse": {
+     "0": 9.149928274134508,
+     "50": 0.3618264334837554,
+     "100": 0.21972065144690975,
+     "250": 0.021061830508082274,
+     "500": 0.0015131013964080349,
+     "1000": 0.00014661313386144306,
+     "1500": 0.00010177955279445355
+    },
+    "phase2_test_mse": {
+     "0": 7.233929482364575,
+     "50": 0.3084835280919129,
+     "100": 0.052773283067959045,
+     "250": 0.0019476827698847042,
+     "500": 0.00010885324234087959,
+     "1000": 0.00011438721469741538,
+     "1500": 0.00011874472956157871
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "A_end_phase2": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "fixed_hash_end": "9e8ed9571e04b2c2c362f9a8b6990b34f21b290c609a5fe08336130a226595a3",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 1,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "beta0_control": {
+    "fixed_hash": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "active_hash_start": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "time_s": 0.18570575001649559,
+    "phase1_test_mse": {
+     "0": 9.149928274134508,
+     "50": 0.3618264334837554,
+     "100": 0.21972065144690975,
+     "250": 0.021061830508082274,
+     "500": 0.0015131013964080349,
+     "1000": 0.00014661313386144306,
+     "1500": 0.00010177955279445355
+    },
+    "phase2_test_mse": {
+     "0": 7.233929482364575,
+     "50": 0.3084835280919129,
+     "100": 0.052773283067959045,
+     "250": 0.0019476827698847042,
+     "500": 0.00010885324234087959,
+     "1000": 0.00011438721469741538,
+     "1500": 0.00011874472956157871
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "A_end_phase2": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "fixed_hash_end": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "fixed_rate_0.02": {
+    "fixed_hash": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "active_hash_start": "318e8930830a2b3f97dc51a553f11df215a42b8aa4c93d2ca847505b3ae6d4de",
+    "time_s": 0.18307454203022644,
+    "phase1_test_mse": {
+     "0": 9.149928274134508,
+     "50": 1.2969082378660126,
+     "100": 0.4252544757267534,
+     "250": 0.15783225156299438,
+     "500": 0.03676263632294469,
+     "1000": 0.0032012324935733476,
+     "1500": 0.0006251880938845778
+    },
+    "phase2_test_mse": {
+     "0": 7.233929482364575,
+     "50": 1.185362156552721,
+     "100": 0.43752252527308894,
+     "250": 0.06143290008069973,
+     "500": 0.0035909732799622963,
+     "1000": 0.00013021520139578326,
+     "1500": 9.68410453171644e-05
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02
+    ],
+    "A_end_phase2": [
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "318e8930830a2b3f97dc51a553f11df215a42b8aa4c93d2ca847505b3ae6d4de",
+    "fixed_hash_end": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "fixed_rate_0.05": {
+    "fixed_hash": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "active_hash_start": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "time_s": 0.18586195894749835,
+    "phase1_test_mse": {
+     "0": 9.149928274134508,
+     "50": 0.3618264334837554,
+     "100": 0.21972065144690975,
+     "250": 0.021061830508082274,
+     "500": 0.0015131013964080349,
+     "1000": 0.00014661313386144306,
+     "1500": 0.00010177955279445355
+    },
+    "phase2_test_mse": {
+     "0": 7.233929482364575,
+     "50": 0.3084835280919129,
+     "100": 0.052773283067959045,
+     "250": 0.0019476827698847042,
+     "500": 0.00010885324234087959,
+     "1000": 0.00011438721469741538,
+     "1500": 0.00011874472956157871
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "A_end_phase2": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "fixed_hash_end": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "fixed_rate_0.1": {
+    "fixed_hash": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "active_hash_start": "04ff29bc2b78aa8227a8b2cdef552b0f537848c7027c0d7b802dc74f73efa2bc",
+    "time_s": 0.1864592499914579,
+    "phase1_test_mse": {
+     "0": 9.149928274134508,
+     "50": 0.20117589805802452,
+     "100": 0.10918255463566001,
+     "250": 0.0011501170178195323,
+     "500": 0.00016227172248861694,
+     "1000": 0.00023542885127065502,
+     "1500": 0.00012400477558742812
+    },
+    "phase2_test_mse": {
+     "0": 7.233929482364575,
+     "50": 0.07421341633140435,
+     "100": 0.005836560798960267,
+     "250": 0.0002109997808939357,
+     "500": 0.00010071629864306994,
+     "1000": 0.0001995181728178302,
+     "1500": 0.00017037610143183697
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1
+    ],
+    "A_end_phase2": [
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "04ff29bc2b78aa8227a8b2cdef552b0f537848c7027c0d7b802dc74f73efa2bc",
+    "fixed_hash_end": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "fixed_rate_0.2": {
+    "fixed_hash": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "active_hash_start": "d1ae0d17a8968eee950f276e599c2af7718b32a392bedc2b8aacd9aca1d719bf",
+    "time_s": 0.18335437501082197,
+    "phase1_test_mse": {
+     "0": 9.149928274134508,
+     "50": 4.143752836727789,
+     "100": 0.02765595369450802,
+     "250": 0.0004936702489567586,
+     "500": 0.0003155456387593448,
+     "1000": 0.000750966903699817,
+     "1500": 0.0005610810561928241
+    },
+    "phase2_test_mse": {
+     "0": 7.233929482364575,
+     "50": 0.03859542436172503,
+     "100": 0.0015295080997600947,
+     "250": 0.0006896753995908176,
+     "500": 0.00043517403067086106,
+     "1000": 0.0010800690024825802,
+     "1500": 0.00019191667460532124
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2
+    ],
+    "A_end_phase2": [
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "d1ae0d17a8968eee950f276e599c2af7718b32a392bedc2b8aacd9aca1d719bf",
+    "fixed_hash_end": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "no_writeback_equals_beta0_bitwise": true,
+   "checkpoint": {
+    "file": "circuit_meta_seed1_learned_rule.npz",
+    "A_identical": true,
+    "fixed_hash_equals_original": true,
+    "fresh_probe_outputs_identical": true,
+    "original_file_still_has_a0": true
+   },
+   "transfer": {
+    "learned_rule_frozen": {
+     "test_mse": {
+      "0": 3.5314588664526707,
+      "50": 0.13340353197571475,
+      "100": 0.033263863449882844,
+      "200": 0.006033818385462231
+     },
+     "diverged": false
+    },
+    "a0_rule": {
+     "test_mse": {
+      "0": 3.5314588664526707,
+      "50": 0.20267179402341237,
+      "100": 0.052294936351875966,
+      "200": 0.013912768713424527
+     },
+     "diverged": false
+    },
+    "fixed_rate_0.02": {
+     "test_mse": {
+      "0": 3.5314588664526707,
+      "50": 0.7194267322297286,
+      "100": 0.1777044908481969,
+      "200": 0.07000028395935662
+     },
+     "diverged": false
+    },
+    "fixed_rate_0.05": {
+     "test_mse": {
+      "0": 3.5314588664526707,
+      "50": 0.20267179402341237,
+      "100": 0.052294936351875966,
+      "200": 0.013912768713424527
+     },
+     "diverged": false
+    },
+    "fixed_rate_0.1": {
+     "test_mse": {
+      "0": 3.5314588664526707,
+      "50": 0.0644094220197992,
+      "100": 0.016785294447415805,
+      "200": 0.002008750587427943
+     },
+     "diverged": false
+    },
+    "fixed_rate_0.2": {
+     "test_mse": {
+      "0": 3.5314588664526707,
+      "50": 0.025933028083285698,
+      "100": 0.0016864824465809773,
+      "200": 0.0001968756332246181
+     },
+     "diverged": false
+    },
+    "reset_learned_rule_to_a0": {
+     "test_mse": {
+      "0": 3.5314588664526707,
+      "50": 0.20267179402341237,
+      "100": 0.052294936351875966,
+      "200": 0.013912768713424527
+     },
+     "identical_to_a0_rule": true
+    },
+    "invalid_write": {
+     "accepted": false,
+     "active_hash_unchanged": true
+    }
+   }
+  },
+  {
+   "seed": 2,
+   "scales_phase1": [
+    1.1918961070527783,
+    0.7525453659340557,
+    0.377549685192548,
+    1.5,
+    0.5979705946916064,
+    0.4751458826299737,
+    0.9470775533383787,
+    0.3
+   ],
+   "scales_phase2": [
+    0.5979705946916064,
+    0.3,
+    0.9470775533383787,
+    1.5,
+    0.7525453659340557,
+    0.4751458826299737,
+    1.1918961070527783,
+    0.377549685192548
+   ],
+   "meta": {
+    "fixed_hash": "9e8ed9571e04b2c2c362f9a8b6990b34f21b290c609a5fe08336130a226595a3",
+    "active_hash_start": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "time_s": 0.18415608297800645,
+    "phase1_test_mse": {
+     "0": 3.740907165421214,
+     "50": 0.6226500982805823,
+     "100": 0.18541782511904417,
+     "250": 0.028468977608604562,
+     "500": 0.0006862341967516626,
+     "1000": 0.00010695632871774168,
+     "1500": 0.00010882035795520606
+    },
+    "phase2_test_mse": {
+     "0": 3.749903029942858,
+     "50": 0.19356405474366736,
+     "100": 0.030534326995294018,
+     "250": 0.0006846339430951663,
+     "500": 0.00020260049429874643,
+     "1000": 0.00011187240535769237,
+     "1500": 0.00012482227652812613
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.03420092023974713,
+     0.044550825650325566,
+     0.06618365959053668,
+     0.036033545978742,
+     0.06218928032425658,
+     0.0426626076563421,
+     0.05713235374626728,
+     0.09874463048222411
+    ],
+    "A_end_phase2": [
+     0.06611294781786545,
+     0.04454815606651925,
+     0.05866240377872285,
+     0.03480013764451634,
+     0.06497929289954638,
+     0.056225504912642534,
+     0.03756707660560682,
+     0.10782021464196313
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": 0.8056446552836605,
+    "corr_logA_vs_log_inv_curvature_phase2": 0.554777634730986,
+    "active_hash_end": "98e957fc8415783c3f501383b2b5b8c5a082d8d795954bfd65c1549d4f1d2bbf",
+    "fixed_hash_end": "9e8ed9571e04b2c2c362f9a8b6990b34f21b290c609a5fe08336130a226595a3",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": true,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": true,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.008045303047372915
+    }
+   },
+   "no_writeback": {
+    "fixed_hash": "9e8ed9571e04b2c2c362f9a8b6990b34f21b290c609a5fe08336130a226595a3",
+    "active_hash_start": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "time_s": 0.17902999999932945,
+    "phase1_test_mse": {
+     "0": 3.740907165421214,
+     "50": 0.6255550465770257,
+     "100": 0.1968337493833519,
+     "250": 0.05255869596774074,
+     "500": 0.007042319504958495,
+     "1000": 0.00017403611715886163,
+     "1500": 0.00011352790020921626
+    },
+    "phase2_test_mse": {
+     "0": 3.749903029942858,
+     "50": 0.2436268924499971,
+     "100": 0.0558378413497306,
+     "250": 0.007490024218725277,
+     "500": 0.0002658444215924263,
+     "1000": 0.00010949636944116922,
+     "1500": 0.00012420894064382114
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "A_end_phase2": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "fixed_hash_end": "9e8ed9571e04b2c2c362f9a8b6990b34f21b290c609a5fe08336130a226595a3",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 1,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "beta0_control": {
+    "fixed_hash": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "active_hash_start": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "time_s": 0.182439666998107,
+    "phase1_test_mse": {
+     "0": 3.740907165421214,
+     "50": 0.6255550465770257,
+     "100": 0.1968337493833519,
+     "250": 0.05255869596774074,
+     "500": 0.007042319504958495,
+     "1000": 0.00017403611715886163,
+     "1500": 0.00011352790020921626
+    },
+    "phase2_test_mse": {
+     "0": 3.749903029942858,
+     "50": 0.2436268924499971,
+     "100": 0.0558378413497306,
+     "250": 0.007490024218725277,
+     "500": 0.0002658444215924263,
+     "1000": 0.00010949636944116922,
+     "1500": 0.00012420894064382114
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "A_end_phase2": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "fixed_hash_end": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "fixed_rate_0.02": {
+    "fixed_hash": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "active_hash_start": "318e8930830a2b3f97dc51a553f11df215a42b8aa4c93d2ca847505b3ae6d4de",
+    "time_s": 0.1813652500277385,
+    "phase1_test_mse": {
+     "0": 3.740907165421214,
+     "50": 1.3060006014067396,
+     "100": 0.47214226072293247,
+     "250": 0.22695218014305582,
+     "500": 0.07873201050081406,
+     "1000": 0.011962789721586108,
+     "1500": 0.002044696808946258
+    },
+    "phase2_test_mse": {
+     "0": 3.749903029942858,
+     "50": 0.7215922450019637,
+     "100": 0.2732406980059216,
+     "250": 0.07702380294709774,
+     "500": 0.010279876100421324,
+     "1000": 0.0009064985844869606,
+     "1500": 0.00014917263044289026
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02
+    ],
+    "A_end_phase2": [
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02,
+     0.02
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "318e8930830a2b3f97dc51a553f11df215a42b8aa4c93d2ca847505b3ae6d4de",
+    "fixed_hash_end": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "fixed_rate_0.05": {
+    "fixed_hash": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "active_hash_start": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "time_s": 0.18124920799164101,
+    "phase1_test_mse": {
+     "0": 3.740907165421214,
+     "50": 0.6255550465770257,
+     "100": 0.1968337493833519,
+     "250": 0.05255869596774074,
+     "500": 0.007042319504958495,
+     "1000": 0.00017403611715886163,
+     "1500": 0.00011352790020921626
+    },
+    "phase2_test_mse": {
+     "0": 3.749903029942858,
+     "50": 0.2436268924499971,
+     "100": 0.0558378413497306,
+     "250": 0.007490024218725277,
+     "500": 0.0002658444215924263,
+     "1000": 0.00010949636944116922,
+     "1500": 0.00012420894064382114
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "A_end_phase2": [
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05,
+     0.05
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "6c9deae1f5845326b964ec994bee7d13cc02c614b935efc0de597593ce4940c0",
+    "fixed_hash_end": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "fixed_rate_0.1": {
+    "fixed_hash": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "active_hash_start": "04ff29bc2b78aa8227a8b2cdef552b0f537848c7027c0d7b802dc74f73efa2bc",
+    "time_s": 0.18368545797420666,
+    "phase1_test_mse": {
+     "0": 3.740907165421214,
+     "50": 0.29088851173496616,
+     "100": 0.07880129569521628,
+     "250": 0.007925170381596465,
+     "500": 0.0002853990097051526,
+     "1000": 0.00011375491042423377,
+     "1500": 0.00011634783889477353
+    },
+    "phase2_test_mse": {
+     "0": 3.749903029942858,
+     "50": 0.13656185189799425,
+     "100": 0.014461238184431903,
+     "250": 0.0006646910460714565,
+     "500": 0.00019180696893028828,
+     "1000": 0.0001247597530287622,
+     "1500": 0.0001935459967219106
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1
+    ],
+    "A_end_phase2": [
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1,
+     0.1
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "04ff29bc2b78aa8227a8b2cdef552b0f537848c7027c0d7b802dc74f73efa2bc",
+    "fixed_hash_end": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "fixed_rate_0.2": {
+    "fixed_hash": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "active_hash_start": "d1ae0d17a8968eee950f276e599c2af7718b32a392bedc2b8aacd9aca1d719bf",
+    "time_s": 0.18386516702594236,
+    "phase1_test_mse": {
+     "0": 3.740907165421214,
+     "50": 0.0929311511371622,
+     "100": 0.05482181096135159,
+     "250": 0.0005885221808348169,
+     "500": 0.0002497174914343233,
+     "1000": 0.0003688967680410804,
+     "1500": 0.0003719696530811609
+    },
+    "phase2_test_mse": {
+     "0": 3.749903029942858,
+     "50": 0.27457357706600705,
+     "100": 0.016655404938048422,
+     "250": 0.00044080733830188844,
+     "500": 0.0002573006136382353,
+     "1000": 0.00014713262156248447,
+     "1500": 0.0005022116586743535
+    },
+    "diverged": false,
+    "A_end_phase1": [
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2
+    ],
+    "A_end_phase2": [
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2,
+     0.2
+    ],
+    "corr_logA_vs_log_inv_curvature_phase1": null,
+    "corr_logA_vs_log_inv_curvature_phase2": null,
+    "active_hash_end": "d1ae0d17a8968eee950f276e599c2af7718b32a392bedc2b8aacd9aca1d719bf",
+    "fixed_hash_end": "7b5bef72e15e69fa663d32bc1fa95fc33a37281c6285ac2e38d02290fc90c2af",
+    "fixed_hash_unchanged": true,
+    "active_hash_changed": false,
+    "tied_views_ok": true,
+    "commits": {
+     "accepted": 3001,
+     "rejected": 0
+    },
+    "probe": {
+     "same_gradient": true,
+     "dw_changed": false,
+     "dw_before_equals_minus_Astart_g": true,
+     "dw_after_equals_minus_Aend_g": true,
+     "max_abs_dw_change": 0.0
+    }
+   },
+   "no_writeback_equals_beta0_bitwise": true,
+   "checkpoint": {
+    "file": "circuit_meta_seed2_learned_rule.npz",
+    "A_identical": true,
+    "fixed_hash_equals_original": true,
+    "fresh_probe_outputs_identical": true,
+    "original_file_still_has_a0": true
+   },
+   "transfer": {
+    "learned_rule_frozen": {
+     "test_mse": {
+      "0": 3.0284246083741784,
+      "50": 0.3714317617435508,
+      "100": 0.12694570014745374,
+      "200": 0.05835031164257802
+     },
+     "diverged": false
+    },
+    "a0_rule": {
+     "test_mse": {
+      "0": 3.0284246083741784,
+      "50": 0.6833474964220048,
+      "100": 0.255220546696937,
+      "200": 0.0855060124452548
+     },
+     "diverged": false
+    },
+    "fixed_rate_0.02": {
+     "test_mse": {
+      "0": 3.0284246083741784,
+      "50": 0.9309319936557828,
+      "100": 0.6522742761475528,
+      "200": 0.3511743846304577
+     },
+     "diverged": false
+    },
+    "fixed_rate_0.05": {
+     "test_mse": {
+      "0": 3.0284246083741784,
+      "50": 0.6833474964220048,
+      "100": 0.255220546696937,
+      "200": 0.0855060124452548
+     },
+     "diverged": false
+    },
+    "fixed_rate_0.1": {
+     "test_mse": {
+      "0": 3.0284246083741784,
+      "50": 0.5732302086373829,
+      "100": 0.10248775526238968,
+      "200": 0.014600985442076119
+     },
+     "diverged": false
+    },
+    "fixed_rate_0.2": {
+     "test_mse": {
+      "0": 3.0284246083741784,
+      "50": 0.26505591492174874,
+      "100": 0.13067034477600964,
+      "200": 0.011420252681187468
+     },
+     "diverged": false
+    },
+    "reset_learned_rule_to_a0": {
+     "test_mse": {
+      "0": 3.0284246083741784,
+      "50": 0.6833474964220048,
+      "100": 0.255220546696937,
+      "200": 0.0855060124452548
+     },
+     "identical_to_a0_rule": true
+    },
+    "invalid_write": {
+     "accepted": false,
+     "active_hash_unchanged": true
+    }
+   }
+  }
+ ],
+ "total_wall_s": 4.31508045794908,
+ "env": {
+  "python": "3.11.13",
+  "numpy": "2.4.3",
+  "node": "<mac-host-redacted>",
+  "threads": "1"
+ }
+}

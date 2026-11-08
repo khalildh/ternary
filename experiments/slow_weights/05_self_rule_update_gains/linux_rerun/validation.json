@@ -1,0 +1,80 @@
+{
+ "one_step_50_cases": {
+  "max_abs_err_w": 1.4210854715202004e-14,
+  "max_abs_err_A": 1.176836406102666e-14,
+  "meta_step_clip_active_entries": 378
+ },
+ "hypergradient_vs_finite_difference": {
+  "max_abs_err": 3.6184899243618673e-07,
+  "max_abs_hypergradient": 67.06970970782322
+ },
+ "trajectory_300_steps": {
+  "max_abs_divergence_w_and_A": 3.774758283725532e-15,
+  "A_moved": 0.03660983441242846
+ },
+ "fixed_weights": {
+  "stored_nonzeros": 400,
+  "pm1": 384,
+  "other": 16,
+  "all_ternary": false,
+  "n_blocks": 11,
+  "block_names": [
+   "ones",
+   "read_gains [ACTIVE A]",
+   "p=w.x",
+   "g=(p-y)x",
+   "apply_gains w-=A*g [ACTIVE A]",
+   "pv=w'.xv",
+   "q=(pv-yv)xv",
+   "m=beta*q*g  (= -beta dLv/dA)",
+   "u=a_r+clip(m,-dmax,dmax)",
+   "t=relu(u-amin)",
+   "a_new=amin+t-relu(t-(amax-amin))"
+  ],
+  "widths": [
+   8,
+   8,
+   16,
+   16,
+   8,
+   16,
+   16,
+   16,
+   32,
+   8,
+   16
+  ],
+  "stream_dim": 92,
+  "active_A_entries": 8,
+  "active_A_tied_into_blocks": [
+   "read_gains [ACTIVE A]",
+   "apply_gains w-=A*g [ACTIVE A]"
+  ]
+ },
+ "audit": {
+  "circuit.py": [],
+  "experiment.py": [],
+  "run": {
+   "binops": [
+    "Add",
+    "MatMult",
+    "Mult"
+   ],
+   "calls": [
+    "np.maximum"
+   ]
+  },
+  "commit_A": {
+   "binops": [],
+   "calls": [
+    "np.copyto",
+    "np.isfinite",
+    "np.isfinite(A_new).all"
+   ]
+  },
+  "checks": {
+   "run_allowlisted": true,
+   "commit_A_copy_only": true
+  }
+ }
+}
