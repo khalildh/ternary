@@ -229,3 +229,8 @@ def test_unavailable_peer_has_bounded_deadline(tmp_path):
         got = net.peers[0].command("wait", request=request, timeout=0.2)
         assert got["error"] == "TimeoutError"
         assert time.monotonic() - start < 2
+        if os.environ.get("TERN_LIFECYCLE_RECEIPTS"):
+            L.write_receipt(Path(os.environ["TERN_LIFECYCLE_RECEIPTS"]) / "unavailable_peer_receipt.json",
+                {"case": "stopped-peer", "request": request, "outcome": got,
+                 "elapsed_seconds": time.monotonic() - start, "cards": net.cards,
+                 "evidence": L.fixture_evidence(process_isolation=True, tls=True)})
