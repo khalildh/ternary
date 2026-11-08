@@ -130,7 +130,41 @@ def prepare(corpus, previous_valid, tokenizer, output):
                       "sources": len(selections), "targets": manifest["scored_targets"]}), flush=True)
 
 
+def score(manifest, losses, output):
+    """Offline metric accounting only; integer token losses are computed in Tern."""
+    manifest, losses, output = map(Path, (manifest, losses, output))
+    if output.exists():
+        raise FileExistsError(output)
+    pin = sha(manifest)
+    assert (manifest.parent / "SEALED.sha256").read_text().strip() == pin
+    m = json.loads(manifest.read_text())
+    assert sha(manifest.parent / "windows.npy") == m["windows_sha256"]
+    values = np.load(losses, allow_pickle=False)
+    assert values.dtype == np.int64 and values.shape == (m["scored_targets"] // m["sequence"], m["sequence"])
+    rows, weighted, covered = [], 0., 0
+    for source in m["sources"]:
+        lo, hi = source["flat_window_span"]
+        assert lo == covered and hi > lo
+        covered = hi
+        part = values[lo:hi]
+        total = int(part.sum())
+        ce = total / 65536 / part.size
+        rows.append(dict(source_id=source["source_id"], scored_targets=part.size,
+                         weight_per_mille=source["weight_per_mille"], loss_sum_q16=total, ce=ce))
+        weighted += ce * source["weight_per_mille"] / 1000
+    assert covered == len(values) and sum(s["weight_per_mille"] for s in rows) == 1000
+    report = dict(suite_sha256=pin, losses_sha256=sha(losses), scored_targets=values.size,
+                  weighted_ce=weighted, unweighted_ce=float(values.mean()) / 65536,
+                  minimum_token_loss_q16=int(values.min()), negative_token_losses=int((values < 0).sum()),
+                  sources=rows)
+    output.write_text(json.dumps(report, indent=2) + "\n")
+    return report
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 5 and sys.argv[1] == "--score":
+        print(json.dumps(score(*sys.argv[2:])))
+        sys.exit(0)
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("corpus", "previous_valid", "tokenizer", "output"):
         parser.add_argument(name, type=Path)
