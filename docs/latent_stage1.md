@@ -1,8 +1,8 @@
 # Stage 1 native latent recurrence and unrolled training
 
 Experimental implementation, not a demonstrated reasoning improvement. Native
-compiled CPU tests pass; GPU/full-model measurements and matched held-out
-controls remain pending. Production arithmetic is Tern; Python files are exact
+compiled CPU and tiny Metal exactness tests pass; full-model measurements and
+matched held-out controls remain pending. Production arithmetic is Tern; Python files are exact
 references, initialization/export glue and tests.
 
 ## Quantization and compatibility
@@ -120,7 +120,14 @@ for this same-position phase loss.
 - Explicit policy test: h0 THINK CE produces a nonzero grouped-head gradient;
   final-only supervision produces zero phase0 head gradient. Phase accumulation
   differs and input/context length does not change.
+- Tiny D32/L2 Metal: recurrence/capture/grouped scores/state restoration and
+  unrolled backward, dW/dg, phase h/z/loss, master/effective trit updates and
+  optimizer state match the reference exactly across three updates. Two GPU
+  tests passed in 10.21s (whole guarded process 10.41s), using the explicit
+  single-job lease. This is numeric correctness, not a full-model result.
+- Latest focused CPU run: 13 passed, 2 GPU-lease-gated tests skipped in 7.96s;
+  the two gated tests were run separately under the lease and passed.
 
-GPU/native full-model correctness, actual training benefit, matched K=0 and
+Native full-model correctness, actual training benefit, matched K=0 and
 zero-update extra-pass controls, autonomous THINK selection and retained-language
 results are still required. A tiny fitting fixture is not a full-model result.
