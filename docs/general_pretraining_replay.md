@@ -36,7 +36,7 @@ This ordinary local replay is not a trusted mixed-K0 producer receipt.
 Run only under the resource coordinator's explicit lease, using a fresh output:
 
 ```sh
-.venv/bin/python scripts/stage1_data_guard.py --seconds 60 --mib 256 \
+PYTHONPATH=. .venv/bin/python scripts/stage1_data_guard.py --seconds 60 --mib 256 \
   --report /Volumes/PRO-G40/Code/ternary/build/stage1/general_replay_v1.guard.json -- \
   .venv/bin/python scripts/stage1_general_replay.py run \
   /Volumes/PRO-G40/Code/ternary/data/next-small \
@@ -54,3 +54,24 @@ deduplication, phrase removal, whole-document budget behavior, raw large IDs,
 unterminated suffixes, all-target masks, fresh-output rejection, and added-token
 rejection. Real-source throughput and counts are reported only after the leased
 command succeeds.
+
+The first real preparation passed on source commit `3c481f7`. Its sealed output
+is `/Volumes/PRO-G40/Code/ternary/build/stage1/general_replay_v1/corpus`, with
+3,297 distinct complete documents and 1,999,986 raw/supervised tokens. The
+independent reference reconstructed the full selection and matched every output
+token, mask, canonical document hash, and source/output span. All 3,726 unique
+matching-validation document hashes were already included in the 3,823-document
+exclusion union; no selected document overlaps that union. The first four
+million tokens yielded 6,380 complete candidates, one rejected duplicate,
+3,082 documents too large for the remaining output budget, and an 839-token
+incomplete suffix. There were zero eligible exact heldout-phrase hits; the
+fixture independently exercises that rejection path.
+
+The guarded run took 5.049 seconds, peaked at 142,934,016 process-group RSS bytes,
+and retained at least 70% system free memory. No model or GPU was used. A first
+guard bootstrap lacked `PYTHONPATH=.` and failed before any child/source work;
+the corrected command above passed. The output seal is
+`8f9872491123e96e8c1ebffbfb77378c96bc2710332b40d268c9867368a21128`;
+train bytes are pinned by
+`bc4b033cda2e65057d668ac8c7481f808f974cd3fe7f064f2bf472503e832f2a`.
+This is a verified training-data source, not evidence of trained language quality.
