@@ -14,7 +14,7 @@ import numpy as np
 from ternary.paths import ROOT
 from tfs import tools
 from tfs.native import export_net,export_composition
-from tfs.session2 import prepare,verify_bundle
+from tfs.session2 import prepare,verify_bundle,refresh_router
 from tfs.native import file_sha256
 from tfs.skill_manifest import DECLARATIONS
 from test_skill_fs_bytes_plumbing import profile
@@ -138,3 +138,17 @@ def test_common_span_uses_same_global_owner_and_rejects_stale_or_opaque_witness(
     assert rows[:,6].tolist()==[2,5,5,6,6,6+len(body),7+len(body)]
     assert rows[:,7].tolist()==[1]*7  # no calculator history even on literal CALC text
     assert rows[-1,:6].tolist()==[-1,0,-1,-1,2,0]  # sink missing-result error clears global owner
+
+
+def test_router_revision_shares_only_unchanged_immutable_dependencies(tmp_path):
+    _,_,directory=fixture(tmp_path)
+    identity=file_sha256(directory/'manifest.json')
+    before=file_sha256(directory/'router/route.npy')
+    revised=tmp_path/'router-revision'
+    manifest=refresh_router(directory,identity,tmp_path/'catalog.json',revised)
+    assert manifest['previous_router_profile_sha256']==identity and manifest['router']['version']==3
+    assert file_sha256(directory/'router/route.npy')==before
+    assert file_sha256(directory/'manifest.json')==identity
+    assert (directory/'components/calc.npy').stat().st_ino==(revised/'components/calc.npy').stat().st_ino
+    assert (directory/'router/available.npy').stat().st_ino!=(revised/'router/available.npy').stat().st_ino
+    verify_bundle(revised,file_sha256(revised/'manifest.json'))

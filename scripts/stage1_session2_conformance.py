@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from tfs import calc
+from tfs import calc,echo
 from tfs.native import file_sha256
 from tfs.session2 import layouts,verify_bundle
 from stage1_fs_conformance import Reference
@@ -18,7 +18,7 @@ from stage1_fs_conformance import Reference
 UNKNOWN=-(1<<62)
 
 
-def build(step,bundle,bundle_identity,out):
+def build(step,bundle,bundle_identity,out,*,episode='literal-budget'):
     step,bundle,out=map(Path,(step,bundle,out))
     manifest=verify_bundle(bundle,bundle_identity)
     metadata=json.loads((step/'tools.json').read_text())
@@ -26,7 +26,10 @@ def build(step,bundle,bundle_identity,out):
     c=lite.get('calc').lay
     fs=Reference(bundle/'canonical_fs');f=fs.lay
     csp=calc.Spec(c)
+    e=lite.get('echo').lay
+    esp=echo.Spec(lite.get('echo').decl)
     calc_component=manifest['components'].index('calc')
+    echo_component=manifest['components'].index('echo')
     masks=lite.M<0
     owner=-1;mode=0;ticket=-1;operation=-1;next_token=None
     calls=0;records=[];tape=[];expected=[];annotations=[]
@@ -45,19 +48,19 @@ def build(step,bundle,bundle_identity,out):
         before=owner
         event=[-1,-1,-1,-1,0,0,-1,0,-1,-1,-1,1]
         admission=[0,-1,0,0]
-        requested={f.WRITE:(0,0),f.READ:(0,1),f.LIST:(0,2),f.DELETE:(0,3),c.CALC:(1,-1)}.get(token)
+        requested={f.WRITE:(0,0),f.READ:(0,1),f.LIST:(0,2),f.DELETE:(0,3),c.CALC:(1,-1),e.RES:(11,0)}.get(token)
         accepted=False
         current_owner=owner
         actor_enable=int(role==0 and before<0 and (not outer or (requested is None and not masks[token])))
         if outer and role==0 and owner<0 and requested:
             if calls<4:
-                calls+=1;ticket=calls;owner,operation=requested;mode=1;accepted=True
+                calls+=1;ticket=calls;owner,operation=requested;mode=3 if owner==11 else 1;accepted=True
                 records.append([ticket,0,1,owner,operation,1])
                 admission=[1,ticket,1,0];event[:3]=[owner,operation,ticket]
                 current_owner=owner
             else:admission=[0,-1,0,2]
         if token==0 and role==0 and outer and before<0 and not requested:
-            fs.feed(0);csp.feed(0)
+            fs.feed(0);csp.feed(0);esp.feed(0)
         if owner==0 and (accepted or before==0):
             # Reference performs canonical byte expansion/UTF8 checks, independent
             # of the compiled span/permission/router/controller graphs.
@@ -79,10 +82,20 @@ def build(step,bundle,bundle_identity,out):
                 event[3:6]=[1,status,1 if status==2 else 0]
                 records[ticket-1][5]=status+1
                 owner=-1;mode=0;ticket=-1;operation=-1
+        elif owner==11 and outer and role in (0,1):
+            next_token=esp.feed(token)
+            if role==1 and next_token is None:
+                event[3:6]=[11,1,0]
+                records[ticket-1][5]=2
+                owner=-1;mode=0;ticket=-1;operation=-1
+        # Independent declared-reader semantics: the calc EQ span opener is
+        # MODEL-written, then each result token is observed under its source.
+        if outer and ((before==1 and role==0 and token==c.EQ) or (before in (0,1) and role==1)):
+            esp.feed(token)
         if owner>=0:
             event[6:9]=[owner,mode,ticket];event[11]=0
         if next_token is not None:
-            event[9:11]=[owner,manifest['fs_component'] if owner==0 else calc_component]
+            event[9:11]=[owner,manifest['fs_component'] if owner==0 else echo_component if owner==11 else calc_component]
         row=[UNKNOWN]*32
         row[:3]=[token,role,outer]
         row[4]=int(next_token is not None)
@@ -99,6 +112,34 @@ def build(step,bundle,bundle_identity,out):
     put(0,label='BOS once')
     for token in (c.CALC,c.own[1],c.own[2],c.ADD,c.own[3],c.own[4],c.EQ):put(token,label='calc12+34')
     drain('actual GPU sampled calc result')
+    if episode=='calc-echo':
+        put(e.RES,label='native Echo copies preceding calculator result')
+        drain('actual GPU sampled Echo4,6,END')
+        assert calls==2 and owner<0
+    elif episode!='literal-budget':raise ValueError('unknown caller conformance episode')
+    if episode=='literal-budget':
+        literal_episode(put,drain,f,c,fs,spawn,find_piece)
+    assert calls==(4 if episode=='literal-budget' else 2) and owner<0 and all(record[5] in (2,3) for record in records)
+    out.mkdir(parents=True,exist_ok=False)
+    np.save(out/'tape.npy',np.array(tape,np.int64));np.save(out/'expected.npy',np.array(expected,np.int64))
+    np.save(out/'expected_records.npy',np.array(records,np.int64))
+    coverage=['calc positive','Echo declared MODEL boundary and forced-reader composition'] if episode=='calc-echo' else [
+        'calc positive','FS write/read shared state','BPE/direct canonical UTF8 key alias',
+        'opaque replay between UTF8 fragments','foreign tool and actor markers in native literal body',
+        'own marker text with ordinary byte IDs','own nonterminator marker as data','quoted forced copy',
+        'bad calculator arguments','exact opener tickets/op resolution/consumed terminals','budget denial']
+    result=dict(version=1,episode=episode,scope='supplied-action full-model caller conformance, not learned invocation/actor execution/live I/O',
+                step=str(step.resolve()),bundle=str(bundle.resolve()),bundle_manifest_sha256=bundle_identity,
+                tokenizer_sha256=json.loads((bundle/'canonical_fs/manifest.json').read_text())['tokenizer_sha256'],
+                positions=len(tape),accepted_calls=calls,budget_denials=int(episode=='literal-budget'),
+                sampled_continuations=sum(row[0]<0 for row in tape),annotations=annotations,
+                tape_sha256=file_sha256(out/'tape.npy'),expected_sha256=file_sha256(out/'expected.npy'),
+                expected_records_sha256=file_sha256(out/'expected_records.npy'),coverage=coverage)
+    (out/'manifest.json').write_text(json.dumps(result,indent=2)+'\n')
+    return result
+
+
+def literal_episode(put,drain,f,c,fs,spawn,find_piece):
     put(f.WRITE,label='native write opener')
     put(find_piece(b'key'),label='ordinary BPE path prefix')
     put(int(fs.byte_ids[0xc3]),label='UTF8 partial path')
@@ -116,23 +157,6 @@ def build(step,bundle,bundle_identity,out):
     for token in (c.CALC,c.own[1],c.DIV,c.own[0],c.EQ):put(token,label='invalid division arguments')
     drain('actual GPU sampled error terminal')
     put(c.CALC,label='fifth opener denied by four-call compiled budget')
-    assert calls==4 and owner<0 and all(record[5] in (2,3) for record in records)
-    out.mkdir(parents=True,exist_ok=False)
-    np.save(out/'tape.npy',np.array(tape,np.int64));np.save(out/'expected.npy',np.array(expected,np.int64))
-    np.save(out/'expected_records.npy',np.array(records,np.int64))
-    result=dict(version=1,scope='supplied-action full-model caller conformance, not learned invocation/actor execution/live I/O',
-                step=str(step.resolve()),bundle=str(bundle.resolve()),bundle_manifest_sha256=bundle_identity,
-                tokenizer_sha256=json.loads((bundle/'canonical_fs/manifest.json').read_text())['tokenizer_sha256'],
-                positions=len(tape),accepted_calls=4,budget_denials=1,
-                sampled_continuations=sum(row[0]<0 for row in tape),annotations=annotations,
-                tape_sha256=file_sha256(out/'tape.npy'),expected_sha256=file_sha256(out/'expected.npy'),
-                expected_records_sha256=file_sha256(out/'expected_records.npy'),
-                coverage=['calc positive','FS write/read shared state','BPE/direct canonical UTF8 key alias',
-                          'opaque replay between UTF8 fragments','foreign tool and actor markers in native literal body',
-                          'own marker text with ordinary byte IDs','own nonterminator marker as data','quoted forced copy',
-                          'bad calculator arguments','exact opener tickets/op resolution/consumed terminals','budget denial'])
-    (out/'manifest.json').write_text(json.dumps(result,indent=2)+'\n')
-    return result
 
 
 def check(directory,actual):
@@ -158,9 +182,10 @@ def main():
     sub=parser.add_subparsers(dest='command',required=True)
     b=sub.add_parser('build')
     for name in ('step','bundle','bundle_identity','out'):b.add_argument(name)
+    b.add_argument('--episode',choices=['literal-budget','calc-echo'],default='literal-budget')
     c=sub.add_parser('check');c.add_argument('directory');c.add_argument('actual')
     args=parser.parse_args()
-    result=build(args.step,args.bundle,args.bundle_identity,args.out) if args.command=='build' else check(args.directory,args.actual)
+    result=build(args.step,args.bundle,args.bundle_identity,args.out,episode=args.episode) if args.command=='build' else check(args.directory,args.actual)
     print(json.dumps(result,indent=2))
 
 

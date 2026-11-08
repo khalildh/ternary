@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import os
 from types import SimpleNamespace
 
 import numpy as np
@@ -18,7 +19,7 @@ from . import tools as T
 from .actor_artifact import normalize
 from .artifact_control import composition_owner,guard_artifact
 from .native import file_sha256,write_artifact
-from .native_router import compile_router,start_features
+from .native_router import compile_router,start_features,boundary_readers
 from .skill_control import CAPABILITY,compile_local,local_config
 from .skill_abi import schema_sha256
 
@@ -156,7 +157,7 @@ def prepare(step,base_artifacts,fs_profile,catalog_file,out,*,enabled_native=LOC
                            unavailable_ranges=unavailable)
     hashes['composition.npy']=comp['sha256']
     lite=layouts(metadata)
-    route=compile_router(out/'router',caps,available,start_features(lite,catalog))
+    route=compile_router(out/'router',caps,available,start_features(lite,catalog),boundary_map=boundary_readers(lite,catalog))
     hashes['router/route.npy']=route['artifact_sha256']
     hashes['commit.npy']=compile_wire('skill_route_commit',out/'commit.npy')['sha256']
     hashes['common_span.npy']=compile_wire('skill_common_span',out/'common_span.npy',[fsmeta['token_lo'],64])['sha256']
@@ -191,3 +192,37 @@ def prepare(step,base_artifacts,fs_profile,catalog_file,out,*,enabled_native=LOC
                 model_advance='exactly once per external raw token; no LM advance on internal common replay')
     (out/'manifest.json').write_text(json.dumps(plan,indent=2)+'\n')
     return plan
+
+
+def refresh_router(bundle,identity,catalog_file,out):
+    """Create an immutable router revision, sharing unchanged files by hard link.
+
+    Only the fresh router directory and top manifest are written. No linked
+    dependency is mutated. Source and destination must share a filesystem.
+    """
+    bundle,out,catalog_file=map(Path,(bundle,out,catalog_file))
+    old=verify_bundle(bundle,identity)
+    if out.exists():raise ValueError('router revision requires a fresh directory')
+    metadata_file=Path(old['source_checkpoint'])/'tools.json'
+    if file_sha256(metadata_file)!=old['source_tools_sha256']:
+        raise ValueError('router source layout metadata changed')
+    catalog=json.loads(catalog_file.read_text())
+    unsigned={key:value for key,value in catalog.items() if key!='sha256'}
+    catalog_hash=hashlib.sha256(json.dumps(unsigned,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    if catalog_hash!=old['registry_sha256'] or catalog.get('sha256')!=catalog_hash:
+        raise ValueError('router revision registry differs')
+    out.mkdir(parents=True)
+    for source in bundle.rglob('*'):
+        relative=source.relative_to(bundle)
+        if not source.is_file() or relative.parts[0]=='router' or relative==Path('manifest.json'):continue
+        target=out/relative;target.parent.mkdir(parents=True,exist_ok=True)
+        os.link(source,target)
+    lite=layouts(json.loads(metadata_file.read_text()))
+    route=compile_router(out/'router',old['component_caps'],old['available'],start_features(lite,catalog),
+                         boundary_map=boundary_readers(lite,catalog))
+    updated={**old,'router':route,'artifacts':{**old['artifacts'],'router/route.npy':route['artifact_sha256']},
+             'previous_router_profile_sha256':identity,
+             'passive_boundary_routing':'explicit owner ARGS close to declared readers; no literal/opaque or output ownership',
+             'scope':'router revision; inherited conformance stays historical until this profile is independently replayed'}
+    (out/'manifest.json').write_text(json.dumps(updated,indent=2)+'\n')
+    return updated

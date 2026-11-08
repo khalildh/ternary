@@ -494,8 +494,28 @@ that passive Echo currently sees forced result tokens but misses MODEL-written
 calc EQ/spell EQ/sort GO span openers. The independent Echo reference returns
 NONE for that incomplete history, and copies the result when the declared boundary
 is included. FS→Echo has a forced DATA opener and does not have this specific gap.
-A separately pinned router revision and composition proof are required before
-training or advertising general Echo replay; the passing v2 witness is retained.
+A separately pinned router revision supplies declared ARGS-close features to
+the already declared span readers. Literal fields, opaque replay and stale common
+tickets cannot create that boundary. Observer histories advance for the boundary,
+while their frontends and arbitration outputs stay disabled. No call count is
+inferred from a force edge, and no special token or external ABI offset changes.
+
+The v3 bundle manifest is
+`45623140bb4cc688012d6acc036298233ae5cd5ab8a81f19ad70b11d1979d208`.
+Its actual full-model replay of the old93 positions passed2,799 expected cells
+and was bit-identical to every one of the old32 captured columns. A new15-position
+actual calc→Echo composition passed447 expected cells: constrained GPU samples
+produce46, then Echo copies46/END under a second exact ticket. GPU runtimes were
+13.145 and4.214 seconds (19.48 seconds including checks), peak RSS2.21GiB,
+minimum free memory37%. `skill_session2_v3_native_report.json` pins both runs.
+This proves that declared calculator span composition; other advertised source
+operations still need their own positive/failure coverage before data sealing.
+
+Router-only refresh uses hardlinks for unchanged immutable files and writes only
+a fresh router directory and top manifest. The old profile dependencies were
+reverified unchanged. CPU refresh took2.508 seconds, peak group RSS133.7MiB,
+minimum free memory65%; a focused test checks that new router files never alias
+their source files. The separate v2 passing bundle/report remain preserved.
 
 The additional assistant-only validation manifest is
 `c1e71dcb07dd7e1355ed7c3e30a15def3f56be8b23d03c83fed5b39fbf672fd8`.
