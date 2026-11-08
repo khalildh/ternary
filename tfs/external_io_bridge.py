@@ -72,6 +72,10 @@ class MechanicalRequest:
     transport_byte_budget: int
     deadline_tick: int
     dispatch_tick: int
+    service_id: int
+    wire_protocol_id: int
+    wire_protocol_version: int
+    payload_codec_id: int
 
 
 @dataclass(frozen=True)
@@ -169,7 +173,9 @@ class ExternalIOBridge:
         call = MechanicalRequest(*(intent[k] for k in ("target_descriptor", "peer_descriptor", "source_owner",
                                  "actor_id", "actor_epoch")), payload,
                                  intent["reply_byte_limit"], intent["transport_byte_budget"],
-                                 self._bounded_tick(intent["deadline_tick"]), dispatch_tick)
+                                 self._bounded_tick(intent["deadline_tick"]), dispatch_tick,
+                                 **{k: intent[k] for k in ("service_id", "wire_protocol_id",
+                                                          "wire_protocol_version", "payload_codec_id")})
         completion = self.callbacks[intent["service_id"]](call)
         return self._complete(admitted, binding, payload, completion, dispatch_tick)
 

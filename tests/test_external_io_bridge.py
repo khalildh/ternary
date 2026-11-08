@@ -198,6 +198,8 @@ def test_explicit_v2_wire_profiles_keep_one_physical_callback_and_selected_targe
     receipts = [bridge.step(), bridge.step()]
     assert [c.target_descriptor for c in calls] == [5, 66]
     assert [c.payload for c in calls] == [b"old", b"new"]
+    assert [(c.service_id, c.wire_protocol_id, c.wire_protocol_version, c.payload_codec_id)
+            for c in calls] == [(100, 77, 1, 9), (100, 78, 2, 10)]
     assert [r["service"]["wire_protocol_id"] for r in receipts] == [77, 78]
     assert all(r["bootstrap_version"] == 2 and r["intent"]["ticket"] == 7 for r in receipts)
     assert all(r["actor_woken"] is False for r in receipts)
