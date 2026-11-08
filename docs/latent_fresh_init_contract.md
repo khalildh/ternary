@@ -1,0 +1,94 @@
+# Fresh latent initializer contract: request for external agreement
+
+Staging only: no initializer is enabled by this document. The accepted profile
+matches the actual v6 structural donor's metadata: zero-based layer6, kmax2,
+seed0. The donor is inspected for compatibility only; none of its trained
+parameters, U state, origin or history is imported. The actual donor meta starts
+`[2,6,2,1,768,1,2,17809,1,1]`, not kmax4.
+
+The native initializer will read only a complete source's small local cfg,
+clock metadata and the explicitly pinned mixed data declarations. It emits a
+fresh delta directory, never copies/updates any base learned or optimizer file,
+and never allocates a model context. External adaptation overlays the delta on
+an independently verified parent, compares every carried base/optimizer byte,
+and produces a new binding/package. No source with existing latent or phase
+continuation metadata may be silently reset by this profile.
+
+## Proposed exact request
+
+Strict keys (version1/kind `native-fresh-latent-init-request`):
+
+```json
+{
+  "version": 1,
+  "kind": "native-fresh-latent-init-request",
+  "training_profile": "integer-hybrid-joint-mixed-buckets-v1",
+  "source_inventory_sha256": "<trusted full parent file inventory pin>",
+  "source_cfg_sha256": "<raw BASE/cfg.npy SHA256>",
+  "logical_schedule_sha256": "<raw logical3 SHA256>",
+  "mapping_sha256": "<raw current mapping SHA256>",
+  "data_profile_sha256": "<raw fixed data-profile SHA256>",
+  "base_seed": 20261108,
+  "latent_seed": 0,
+  "layer": 6,
+  "kmax": 2,
+  "row_scale_q32": 16777216,
+  "norm_gain_q16": 65536,
+  "fraction_bits": 5,
+  "lr": 8589935,
+  "next_schedule_position": 0,
+  "bucket_cursors": [0]
+}
+```
+
+Cursor list has one explicit zero per logical bucket; all classes and global
+updates start at0. The example learning rate is not inferred from a base's
+counter or silently defaulted: it is an explicit future joint objective option.
+Local cfg is required so the full parent inventory binds the exact consumed
+model configuration; an external adapter must first materialize/pin a raw
+checkpoint that had only an unsigned parent cfg fallback. The native source
+inventory input is independently trusted by the package/job gate, not verified
+by hashing the full model in this lightweight writer.
+
+## Output state
+
+Eight complete latent-trit-v2 files: zero int16[D,D] master with effective zero
+trits; fixed int64[D] Q32 row scale1<<24 and Q16 gain1<<16; zero int8[D,D]
+fraction5 U accumulator; zero U step/flips/RMS/normalizer/bias/EMA limbs with
+seed0; train metadata `[2,0,0,0,0,0,1,1]`; canonical trained=false description.
+Meta is `[2,6,2,0,D,1,0,0,1,1]`. This is trainable zero output, not a zero-scale
+module or imported structural pilot. No runtime KV, actor h/z or private history
+is serialized; fresh state allocation is required when the module is installed.
+
+Mixed meta4 is `[4,0,0,0,lr,0,20261108,0,0,0]`; per-bucket cursors zero;
+classes/profiles/order come from the pinned logical3; seed vector `[20261108,0]`.
+Raw logical/mapping/profile and their pins are copied into the delta. Origin is
+versioned fresh-zero provenance bound to this initialization receipt and parent,
+never the old synthetic source. Base model E-U, SRM and gain domains retain all
+their original bytes and independent counter offsets; new joint counters are
+not substituted for those clocks.
+
+## Receipt proposal
+
+`native_init.json` version1/kind `native-fresh-latent-init-receipt` records:
+profile `fresh-zero-trit-v1`, raw request pin, trusted full parent inventory pin,
+raw local cfg/logical/mapping/data-profile pins, D/V/layer count, fixed module
+hyperparameters/seeds, zero new counters/history declaration and a small source
+base-clock inventory. Each source clock record names a configured matrix/gain
+`.ct.npy` and optional E-U `.tst.npy`, records its raw SHA and exact integer
+values; it does not require these independent domains to share a count.
+
+The output inventory is an ordered list of relative name/size/raw-SHA entries
+for every emitted file except the receipt itself. Its domain is
+`fresh-latent-delta-v1\n`, then one `relative_name:size:sha256\n` per file in ASCII
+name order. All lines end in LF. Hash that text with SHA256. The external package
+includes/pins the receipt itself in its final inventory, avoiding a self-hash
+cycle. The receipt is evidence/lineage, not a signature or permission to trust
+an arbitrary caller's source hash.
+
+Tiny CPU proof must precede enablement: exact base-forward identity at the
+zero module, nonzero direct latent dW from a real phase loss, first real trit/U
+update, exact serialized initial zeros, all source learned/optimizer bytes
+untouched, no donor state, source-clock preservation and explicit refusal of
+existing latent/phase state or mismatched pins. Work under the current256MiB
+CPU-only budget; no full-model copies, full parent rehash or GPU job.
