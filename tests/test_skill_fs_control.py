@@ -18,7 +18,9 @@ def frontend(tmp_path_factory):
     result = subprocess.run([sys.executable, "-m", "tern", str(ROOT / "examples/wire/skill_fs_control_export.tern"),
                              str(path), str(LO), str(CAP)], capture_output=True, text=True, cwd=ROOT, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
-    return WireGraph(path)
+    net = WireGraph(path)
+    net.directory = path
+    return net
 
 
 def reference(x):
@@ -44,22 +46,22 @@ def reference(x):
     if finished:
         newop, newmode, newticket = -1, 0, -1
     owner = CAP if newmode else -1
-    forcing = force and newmode == 3
+    forcing = (force or (mode == 3 and not consume)) and newmode == 3
     event = [CAP if accept else -1, callop if accept else -1, offered if accept else -1,
              CAP if finished else -1, (2 if error else 1) if finished else 0,
              (2 if missing else int(error)) if finished else 0,
              owner, newmode, newticket, CAP if forcing else -1, component if forcing else -1, int(newmode == 0)]
     return np.array([request, callop if request else -1, consume, control, actor,
-                     newop, newmode, newticket, *event], np.int64)
+                     newop, newmode, newticket, *event, CAP if (accept or field or response) else -1], np.int64)
 
 
 def checked(net, state, token, role=0, grant=1, ticket=41, force=0, copied=0):
-    x = [*state, token, role, grant, ticket, force, 2 if force else -1, copied]
+    x = [*state, token, role, grant, ticket, force, 2, copied]
     got = net.step(x)
     np.testing.assert_array_equal(got, reference(x))
     grants, tickets = [0]*5, [-1]*5
     grants[CAP], tickets[CAP] = grant, ticket
-    validate_event(got[8:], 5, 4, role=role, grant=grants, tickets=tickets)
+    validate_event(got[8:20], 5, 4, role=role, grant=grants, tickets=tickets)
     return got
 
 
@@ -113,3 +115,43 @@ def test_sparse_graph_random_differential(frontend):
         token = int(rng.choice([12, LO, LO+1, LO+2, LO+3, LO+4, LO+9, LO+10, LO+106, LO+300]))
         checked(frontend, state, token, role=int(rng.integers(8)), grant=int(rng.integers(2)),
                 ticket=int(rng.choice([-1, 41])), force=int(rng.integers(2)), copied=int(rng.integers(2)))
+
+
+def test_opaque_insert_preserves_pending_force(frontend):
+    for role in (0, 2, 3, 4, 5, 6, 7):
+        row = checked(frontend, [1, 3, 41], 12, role=role, copied=1)
+        assert row[2:5].tolist() == [0, 0, 0]
+        assert row[5:8].tolist() == [1, 3, 41]
+        assert row[17:20].tolist() == [CAP, 2, 0]
+        assert row[20] == -1
+
+
+def test_device_wiring_keeps_state_and_copy_permission_across_opaque_tokens(frontend, tmp_path, monkeypatch):
+    from tfs.actor_artifact import normalize
+    import os
+    monkeypatch.setenv("TERN_PATH", str(ROOT / "examples"))
+    path = tmp_path / "frontend.npy"
+    normalize(frontend.directory, path)
+    # Real GPU work is excluded from this test: Tern's interpreter executes the
+    # exact kernels/circuit using its CPU GPU-kernel simulator.
+    rows = np.array([
+        [LO,0,1,0,0],[12,0,1,0,0],[LO+3,0,1,0,0],[LO+9,0,1,0,0],
+        [LO+4,0,1,1,0],[LO+10,1,1,0,0],
+        [LO+1,0,1,0,0],[12,0,1,0,0],[LO+4,0,1,1,0],
+        [LO+6,1,1,1,1],[LO,3,1,0,0],[22,1,1,1,1],
+        [LO+9,1,1,1,0],[LO+7,1,1,0,0],
+    ],np.int64)
+    np.save(tmp_path / "rows.npy", rows)
+    state, copied, expected = [-1,0,-1], 0, []
+    for token, role, grant, force, nextcopy in rows:
+        out = reference([*state,token,role,grant,41,force,2,copied])
+        if out[2]:
+            copied = int(nextcopy)
+        expected.append([*out,token,out[3],out[2],copied])
+        state = out[5:8].tolist()
+    result = subprocess.run([sys.executable,"-m","tern",str(ROOT / "tests/skill_fs_frontend_run.tern"),
+                             str(path),str(tmp_path / "rows.npy"),str(tmp_path / "actual.npy")],
+                            cwd=ROOT,capture_output=True,text=True,timeout=30,
+                            env={**os.environ,"TERN_DEVICE":"cpu"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    np.testing.assert_array_equal(np.load(tmp_path / "actual.npy"),expected)

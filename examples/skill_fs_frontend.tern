@@ -1,0 +1,85 @@
+# Device wiring for the compiled FS ABI2 frontend. Each function queues only
+# mechanical copies and generic circuit execution into the caller's GPU batch.
+import skill_runtime as S
+
+type Frontend = { graph: S.Engine, input: tensor[int64, 1], tool_input: tensor[int64, 1],
+                  enabled: tensor[int64, 1], event: tensor[int64, 1], cap: int, component: int }
+
+fn load(path: str, capability: int, component: int) -> Frontend {
+    let e = S.load(path)
+    assert(e.inputs == 10 & len(e.output) == 21 & e.heads == 0, "FS ABI2 frontend shape differs")
+    assert(capability >= 0 & component >= 0, "FS ABI2 registry binding")
+    let input = zeros("int64", [10])
+    input[0] = -1
+    input[2] = -1
+    return Frontend { graph: e, input: input, tool_input: zeros("int64", [2]),
+        enabled: zeros("int64", [1]), event: zeros("int64", [12]), cap: capability, component: component }
+}
+
+fn new_context(parent: Frontend) -> Frontend {
+    let input = zeros("int64", [10])
+    input[0] = -1
+    input[2] = -1
+    return Frontend { graph: S.new_context(parent.graph), input: input, tool_input: zeros("int64", [2]),
+        enabled: zeros("int64", [1]), event: zeros("int64", [12]), cap: parent.cap, component: parent.component }
+}
+
+gpu kernel token_input(input: buf[int64], token: buf[int64], role: buf[int64]) group 1 {
+    input[3] = token[0]
+    input[4] = role[0]
+    input[5] = 0
+    input[6] = -1
+    input[7] = 0
+}
+gpu kernel grant_input(input: buf[int64], grant: buf[int64], tickets: buf[int64], cap: uint32) group 1 {
+    input[5] = grant[cap]
+    input[6] = tickets[cap]
+}
+gpu kernel permission_input(input: buf[int64], out: buf[int64], tool: buf[int64], enabled: buf[int64]) group 1 {
+    tool[0] = input[3]
+    tool[1] = out[3]
+    enabled[0] = out[2]
+}
+gpu kernel result_input(input: buf[int64], fs: buf[int64], nb: uint32, component: int64) group 1 {
+    input[7] = fs[nb]
+    input[8] = component
+}
+gpu kernel commit_input(input: buf[int64], out: buf[int64], fs: buf[int64], event: buf[int64], nb: uint32) group 1 {
+    for j in uint32(0)..3 { input[j] = out[5 + j] }
+    for j in uint32(0)..12 { event[j] = out[8 + j] }
+    if out[2] != 0 { input[9] = fs[nb + 2] }
+}
+
+fn queue_graph(f: Frontend) {
+    launch(S.begin_position, 1, f.graph.clock, 0)
+    S.execute(f.graph, 0, f.input)
+}
+
+# Result[0:2] is request/operation preview. No tool has consumed this token.
+fn queue_preview(f: Frontend, token: tensor[int64, 1], role: tensor[int64, 1]) -> tensor[int64, 1] {
+    assert(len(token) == 1 & len(role) == 1, "FS ABI2 current token/source shape")
+    launch(token_input, 1, f.input, token, role)
+    queue_graph(f)
+    return f.graph.output
+}
+
+# The actor's compiled call-budget circuit supplies registry-sized grant/tickets.
+# Return value[2:5] is consume/control/actor for this token, not the next token.
+fn queue_permissions(f: Frontend, grant: tensor[int64, 1], tickets: tensor[int64, 1]) -> tensor[int64, 1] {
+    assert(len(grant) == len(tickets) & len(grant) > f.cap, "FS ABI2 grant/ticket registry shape")
+    launch(grant_input, 1, f.input, grant, tickets, f.cap)
+    queue_graph(f)
+    launch(permission_input, 1, f.input, f.graph.output, f.tool_input, f.enabled)
+    return f.graph.output
+}
+
+# Run the actual controlled FS artifact with (tool_input,enabled) BEFORE commit.
+# Its outputs are [code[nb],fire,notfire,d_copy]. Existing composition maps must
+# account for this appended cell rather than guessing the legacy output width.
+fn queue_commit(f: Frontend, fs: tensor[int64, 1], nb: int) -> tensor[int64, 1] {
+    assert(len(fs) == nb + 3, "FS ABI2 output map requires named d_copy")
+    launch(result_input, 1, f.input, fs, nb, f.component)
+    queue_graph(f)
+    launch(commit_input, 1, f.input, f.graph.output, fs, f.event, nb)
+    return f.event
+}

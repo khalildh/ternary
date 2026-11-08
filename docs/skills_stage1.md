@@ -192,3 +192,13 @@ interface changes the component output width: it requires an ABI2 session and
 cannot be substituted into a legacy composition without re-exporting its maps.
 At this milestone, sparse-graph/serialization checks pass; the legacy Session
 still runs ABI1 and these new graphs are not yet connected to full-model decoding.
+
+The device wrapper `examples/skill_fs_frontend.tern` now queues preview, granted
+permissions, actual-result commit and state feedback into its caller's batch.
+Output20 is the **current** exclusive capability owner or-1; original0..19 offsets
+remain fixed. It must gate other component histories while paths and text are
+being supplied. The wrapper retains `d_copy` and pending force ownership across
+opaque actor tokens; opaque replay cannot clear an incomplete result's quotation
+or budget ticket. The interpreter GPU-kernel simulator checks these mechanical
+copies against an independent transition specification; native Metal/full-model
+execution and unified Session routing remain pending.
