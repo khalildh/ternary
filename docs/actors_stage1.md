@@ -132,3 +132,14 @@ answer bodies remain payload until END, then replay with opaque source roles.
 Raw END and the first CALL ARGS separator remain framing delimiters; their literal
 text uses ordinary base-byte token spelling. CALL JSON and numeric interception
 are still separate frontend hooks, not silently enabled by this framing profile.
+
+`python -m tfs.actor_phase_prefixes CORPUS PARSER_WIRE OUT` stages bounded exact-N/K
+prefix buckets from preserved episode-certified actor documents. It verifies
+source split/document hashes, replays idle MODEL parser boundaries, excludes
+THINK inputs and rejects duplicate prefixes across splits. The initial eight
+records cover train/valid nested delegation, ordinary delegation, cancellation
+and discovery with SUBJECT actors0/1. It writes no training targets/readiness
+arrays and explicitly marks authorization_captured=false. Only actual native
+full-model Dec/Lat readiness and compiled controller capture may promote these
+staged teacher-phase targets to a captured dataset. The existing ordinary actor
+corpus stays separate and unmodified.
