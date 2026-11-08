@@ -81,7 +81,7 @@ def main():
     if guard==package or package in guard.parents:raise ValueError('guard output must not modify package')
     binary=Path(q['binary']);directory=binary.parent
     for name,pin in q['source_pins'].items():
-        path=root/name
+        path=(root/name).resolve()
         if not path.is_relative_to(root) or hashlib.sha256(path.read_bytes()).hexdigest()!=pin:
             raise ValueError('native entry-point source differs')
     env={**os.environ,'TERN_THREADS':'1','TERN_GC_MAX_MB':'256','TERN_GC_GROWTH':'2',

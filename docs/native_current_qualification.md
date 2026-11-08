@@ -11,9 +11,26 @@ The guard reported no stop and no owned leftovers. Exact small receipts are in
 `verification/native_step32_archive_20261108/`. This proves current-state
 integrity for the local observed run, not native execution or quality promotion.
 
-The new eight-argument Tern entry point has not yet been compiled or run. The
-following stages are proposed only; each requires its own explicit main
-resource-owner lease and process-tree guard. No current lease authorizes them.
+The actual eight-argument entry point is now qualified for this one local probe.
+Host verification passed in2.524 seconds, compilation in3.755 seconds, and the
+full native Metal run in9.690 seconds (peak2617472 KiB group RSS,39% minimum free
+memory, no leftovers). It completed43 model positions, reporting23 runtime
+component slots. Its log records345030 queued kernel entries across59 names,
+including model and skill-runtime kernels, on an Apple M4 Pro, with no fallback
+mentions. These are log records, not a hardware-dispatch performance estimate.
+
+The main chat independently compared all1376 effective trace cells with the
+prior trusted raw-checkpoint run: exact equality. Trailing allocation-only rows
+were excluded because the earlier budget was larger. This is one old-checkpoint
+entry-point proof; it does not establish all-skill quality. The full source,
+binary pins, logs, outputs, three guard receipts and independent comparison are
+preserved under `verification/native_current_marker_gpu_20261108/`.
+
+The following commands describe the completed stages. Their exclusive lease is
+consumed and released; replay needs a new owner lease, fresh output paths and
+the same mechanical guards. The actual bounded commands used
+`scripts/native_qualification_guard.py` with `host-check`, `compile` and
+`gpu-probe` respectively; direct underlying commands below do not supply guards.
 
 ## Host verification stage
 
@@ -56,7 +73,7 @@ Under the separately authorized GPU guard, replace the literal binary-pin token
 with the independently reviewed compile-receipt SHA:
 
 ```sh
-TERN_NO_GPU=0 TERN_DEVICE=gpu TERN_THREADS=1 TERN_GPU_LOG=1 TERN_METAL_LOG=1 /Volumes/PRO-G40/Code/ternary/.venv/bin/python scripts/qualify_native_training_archive.py docs/verification/native_step32_qualification_request_20261108.json 3ae638d612f98588e29d409135da0130fbe5735c9c0c619343484e6ef640e9d3 BINARY_RAW_SHA_FROM_COMPILE_RECEIPT build/native_training_archive/step32_qualification_v1/case21.npy build/native_training_archive/step32_qualification_v1/execution.json --execute
+TERN_NO_GPU=0 TERN_DEVICE=gpu TERN_THREADS=1 TERN_GPU_LOG=1 TERN_METAL_LOG=1 /Volumes/PRO-G40/Code/ternary/.venv/bin/python scripts/qualify_native_training_archive.py docs/verification/native_step32_qualification_request_20261108.json 3ae638d612f98588e29d409135da0130fbe5735c9c0c619343484e6ef640e9d3 8ca768358926935ea85d2bd019c0e8b90e0c8da7e0be50fb6fb160fc52d70163 build/native_training_archive/step32_qualification_v1/case21.npy build/native_training_archive/step32_qualification_v1/execution.json --execute
 ```
 
 The existing launcher first verifies every archive file against the independently

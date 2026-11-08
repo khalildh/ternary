@@ -4,8 +4,10 @@ Status: local ordinary-SFT archive and explicit evaluation launcher implemented;
 Focused CPU fixtures pass. After a stopped first copy, the streaming preflight
 and second actual materialization passed complete current-archive integrity and
 unchanged-input checks (package `f58fd037…`). The stopped output is preserved.
-Native compilation and GPU evaluation of the eight-argument entry point have
-not run. No initializer, donor job admission
+Native compilation and one full-model Metal probe through the eight-argument
+entry point passed, with exact effective trace parity against a trusted raw run.
+This is local current-state inference evidence, not broader quality promotion.
+No initializer, donor job admission
 or serving admission is enabled.
 Branch base is PR315 head `1c43df704f3a480627e2f49e98f88fde5be18567`, which includes
 main `93cd16946e73ac3fdfe778c3002e3dd6cb9a2336`. PR315's flat positive-K format
@@ -326,7 +328,11 @@ second materialization under separate grants. Current package
 passed full integrity and unchanged-input checks in14.668 seconds (522864 KiB
 peak,55% minimum free memory, no leftovers). Exact evidence is in
 `verification/native_step32_archive_20261108/`. This is local-observed package
-integrity; native entry-point, GPU, quality and serving gates remain separate.
+integrity. Subsequent separately guarded native compilation and case21 Metal
+inference passed with exact1376-cell effective trace parity against the prior
+trusted raw run. The entry-point evidence is in
+`verification/native_current_marker_gpu_20261108/`; quality and serving gates
+remain separate.
 Main's trusted local raw-checkpoint skill evaluation proceeds independently of
 this portable archive work.
 

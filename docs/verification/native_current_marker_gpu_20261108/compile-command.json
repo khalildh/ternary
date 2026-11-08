@@ -1,0 +1,21 @@
+{
+  "command": [
+    "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+    "-m",
+    "tern.compiler",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-joint-native-binding-adapter/examples/skill_session2_generate.tern",
+    "-o",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-joint-native-binding-adapter/build/native_training_archive/step32_qualification_v1/skill_session2_generate"
+  ],
+  "lease": "Root authorized sequential qualification after host PASS; compile60s1GiB CPU, no run",
+  "seconds": 60,
+  "group_rss_limit_kib": 1048576,
+  "minimum_free_percent": 25,
+  "environment": {
+    "TERN_THREADS": "1",
+    "TERN_GC_MAX_MB": "256",
+    "TERN_GC_GROWTH": "2",
+    "TERN_NO_GPU": "1",
+    "TERN_DEVICE": "cpu"
+  }
+}

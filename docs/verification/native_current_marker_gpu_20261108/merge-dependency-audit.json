@@ -1,0 +1,28 @@
+{
+  "format": "tern-native-marker-merge-dependency-audit-v1",
+  "tested_source_commit": "5170331",
+  "incoming_main": "97b816f222a5c24705a67c3cfc3aa4a803880179",
+  "resolved_tern_imports": 16,
+  "dependency_sha256": {
+    "examples/hybrid_int_decode.tern": "4db1dcdc42c4332af05f01716aceccc3d09f7fb100918d254261289285191809",
+    "examples/hybrid_int_kernels.tern": "e619b1c6ef6d25c696e7471eaa61dee772febc424a0d088a17ae6c20053d5c13",
+    "examples/hybrid_int_model.tern": "bbeb16ce879ab2c7a191c9af2e11e05581ce2448ed918ed0d2f61a54902128c2",
+    "examples/int_params.tern": "9f5ae963579b5aa63f8a698b7c31e2f299eef91476828dce6fb89fe1c566502d",
+    "examples/latent_kernels.tern": "0c12d52d77cf03961c7db1ff98e8d8781f229c8cfdb5c4f5e1fb37bda2fa493f",
+    "examples/native_training_marker.tern": "9df983f94d7c78c2a7b9299ce95b84060a53ebb2b38f6f028cc269ce975ff936",
+    "examples/skill_calls.tern": "554b0b97b889924c709ff3b852c9856c967a36ba0943b2792adcea3ae94bf9cf",
+    "examples/skill_fs_bytes.tern": "16b91958b1c77af9fbd86c04bdc52531e921bd32312ca13641bab87ca27be5a3",
+    "examples/skill_fs_frontend.tern": "628c225d15292d763d5bf4e7454debfafe566cf801fdb83cd1d659fd51cc4b31",
+    "examples/skill_runtime.tern": "70bf92245f7bd6216963f8a2cb74ac0ff7f32e128df8388ff81b282fd3ee9a03",
+    "examples/skill_session2_generate.tern": "a029e757f11c95021fa38033f06874603cf248a82ba0535c58939d48a892ecff",
+    "examples/skill_session_v2.tern": "f26d6d5fd24604fcc054c2be0991175a345e9c33370712cec1a1390b1222123e",
+    "examples/trit_update.tern": "d604bbe75b138edaa3424d5faac1f92c3afbac66ea442ea3458607731db2fc33",
+    "tern/std/json.tern": "2c3637de403cf186ab2ac9bca502a5351a7eb2f64c6e4827f14fcb328771b93f",
+    "tern/std/ropeint.tern": "2ffd69198e32e24c1cfdca982f91af6770c4f647b0515fa373ac7f595a669ce1",
+    "tern/std/sha256.tern": "0f61189ff5f1c55f6ca5fe4db70a656c22d13a7ba2f1f82762c635d17d9cb1cc"
+  },
+  "incoming_import_changes": [],
+  "incoming_compiler_runtime_stdlib_changes": [],
+  "model_executed": false,
+  "GPU_executed": false
+}
