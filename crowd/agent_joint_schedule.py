@@ -2,16 +2,23 @@
 
 Implements the path-free logical shape in the numeric owner's 9fb3bc3 proposal.
 No paths are opened, model/data arrays read, cursors changed or jobs admitted.
-Physical mapping/native loader semantics remain a separate agreement.
+Mapping/transition metadata match committed native profile 94ab7aa; this
+external producer never executes the native loader or transition itself.
 """
 import hashlib
 import json
+from pathlib import Path
 
 from crowd import agent_package as P
 
 LOGICAL_FIELDS = {"version","kind","dataset_canonical_sha256","buckets","order"}
 LEGACY_FIELDS = {"version","kind","buckets","order"}
 LEGACY_OPTIONAL = {"dataset_canonical_sha256","purpose"}
+MAPPING_FIELDS = {"version","kind","logical_schedule_sha256","buckets"}
+TRANSITION_FIELDS = {"version","kind","legacy_schedule_sha256","logical_schedule_sha256",
+                     "source_continuation_sha256","legacy_bucket_ids"}
+CONTINUATION_FILES = ("bucket.meta.npy","bucket.cursors.npy","bucket.profiles.npy",
+                      "bucket.order.npy","policy.seeds.npy","schedule.pin")
 
 
 def _sha(raw,expected):
@@ -123,3 +130,96 @@ def make_logical(legacy_raw,*,expected_legacy_sha256,ordered_bucket_ids,dataset_
     projection = check_projection(legacy_raw,raw,expected_legacy_sha256=expected_legacy_sha256,
         expected_logical_sha256=pin,ordered_bucket_ids=ordered_bucket_ids)
     return raw,projection
+
+
+def validate_mapping(raw,*,expected_sha256,logical_raw,expected_logical_sha256,root=None):
+    """Validate current job mapping; optional containment never reads data bytes.
+
+    Source checkpoint mapping receipts are history, not a fallback locator. This
+    function always receives the CURRENT job's independently pinned raw bytes.
+    """
+    _sha(raw,expected_sha256)
+    logical=validate_logical(logical_raw,expected_sha256=expected_logical_sha256)
+    spec=_object(raw)
+    P._require(set(spec)==MAPPING_FIELDS and type(spec["version"]) is int and spec["version"]==1
+               and spec["kind"]=="exact-phase-physical-mapping","unsupported physical mapping schema")
+    P._require(spec["logical_schedule_sha256"]==expected_logical_sha256,"physical mapping logical pin differs")
+    entries=spec["buckets"]
+    P._require(type(entries) is list and len(entries)==len(logical["buckets"]),"physical mapping member count differs")
+    ids=[]
+    for entry in entries:
+        P._require(isinstance(entry,dict) and set(entry)=={"id","path"},"unknown/missing mapping entry fields")
+        ids.append(entry["id"])
+        P._relative(entry["path"])
+    _ids(ids,len(entries))
+    P._require(set(ids)=={e["id"] for e in logical["buckets"]},"physical mapping IDs differ")
+    if root is not None:
+        root=Path(root).resolve(strict=True)
+        P._require(root.is_dir(),"explicit mapping root must be a directory")
+        for entry in entries:
+            directory=root
+            for part in entry["path"].split("/"):
+                directory=directory / part
+                P._require(directory.is_dir() and not directory.is_symlink(),"mapping contains missing/symlinked component")
+            P._require(directory.resolve().is_relative_to(root),"mapping escaped explicit root")
+            for name in ("tokens.npy","targets.npy","ledger.npy","initial_z.npy",
+                         "phase_metadata.jsonl","phase_manifest.json"):
+                path=directory / name
+                P._require(not path.is_symlink(),"mapping data/optional sidecar is a symlink")
+                if name in ("tokens.npy","targets.npy","ledger.npy","initial_z.npy") or path.exists():
+                    P._require(path.is_file(),"mapped data/sidecar is missing or nonregular")
+    return spec
+
+
+def make_mapping(logical_raw,*,expected_logical_sha256,locations):
+    spec=dict(version=1,kind="exact-phase-physical-mapping",logical_schedule_sha256=expected_logical_sha256,
+              buckets=locations)
+    raw=P.canonical(spec)
+    validate_mapping(raw,expected_sha256=hashlib.sha256(raw).hexdigest(),logical_raw=logical_raw,
+                     expected_logical_sha256=expected_logical_sha256)
+    return raw
+
+
+def continuation_pin(source):
+    """Exact native fixed-name small inventory; never a full optimizer identity."""
+    source=Path(source)
+    lines=["phase-continuation-v1\n"]
+    for name in CONTINUATION_FILES:
+        path=source / name
+        P._require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 131072,
+                   "small continuation member missing/nonregular/oversized")
+        lines.append(f"{name}:{path.stat().st_size}:{P.J.file_sha(path)}\n")
+    return hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
+
+
+def validate_transition(raw,*,expected_sha256,source,legacy_raw,logical_raw,expected_legacy_sha256,
+                        expected_logical_sha256,ordered_bucket_ids):
+    """Check explicit transition inputs, not actual dataset/optimizer execution."""
+    _sha(raw,expected_sha256)
+    value=_object(raw)
+    P._require(set(value)==TRANSITION_FIELDS and type(value["version"]) is int and value["version"]==1
+               and value["kind"]=="exact-phase-schedule-transition","unsupported transition schema")
+    P._require(value["legacy_schedule_sha256"]==expected_legacy_sha256 and
+               value["logical_schedule_sha256"]==expected_logical_sha256 and
+               value["legacy_bucket_ids"]==ordered_bucket_ids and
+               value["source_continuation_sha256"]==continuation_pin(source),"transition source identity differs")
+    source=Path(source)
+    for name,expected in (("schedule.json",legacy_raw),("schedule.pin",expected_legacy_sha256.encode()+b"\n")):
+        path=source / name
+        P._require(path.is_file() and not path.is_symlink() and path.stat().st_size==len(expected)
+                   and path.read_bytes()==expected,"transition legacy source bytes differ")
+    check_projection(legacy_raw,logical_raw,expected_legacy_sha256=expected_legacy_sha256,
+                     expected_logical_sha256=expected_logical_sha256,ordered_bucket_ids=ordered_bucket_ids)
+    return value
+
+
+def make_transition(source,*,legacy_raw,logical_raw,expected_legacy_sha256,
+                    expected_logical_sha256,ordered_bucket_ids):
+    value=dict(version=1,kind="exact-phase-schedule-transition",legacy_schedule_sha256=expected_legacy_sha256,
+        logical_schedule_sha256=expected_logical_sha256,source_continuation_sha256=continuation_pin(source),
+        legacy_bucket_ids=ordered_bucket_ids)
+    raw=P.canonical(value)
+    validate_transition(raw,expected_sha256=hashlib.sha256(raw).hexdigest(),source=source,legacy_raw=legacy_raw,
+        logical_raw=logical_raw,expected_legacy_sha256=expected_legacy_sha256,
+        expected_logical_sha256=expected_logical_sha256,ordered_bucket_ids=ordered_bucket_ids)
+    return raw

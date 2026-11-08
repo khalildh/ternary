@@ -199,5 +199,17 @@ The actual four-bucket logical artifact and raw-pin projection are recorded in
 `verification/joint_logical_schedule_20261108.json`. The original schedule bytes
 remain unchanged. These checks do not read dataset arrays, verify optimizer
 state, change bucket metadata to v3 or supply a native transition receipt.
-Physical mapping schema/native runtime edits remain outside this producer and
-await the explicit agreement with the numeric owner.
+Physical mapping and explicit transition producers now match the agreed native
+profile `94ab7aa` (`latent_portable_schedules.md`). The mapping is pinned
+independently per job, covers every explicit ID once and uses contained relative
+directories with no symlinked components/data/optional sidecars. Validation of
+paths is not validation of dataset contents. The native loader recomputes the
+actual data pins before an update.
+
+The transition input carries the exact fixed-name small continuation inventory
+pin. It does not replace the full source parameter/U/SRM inventory. Unit cases
+explicitly show a changed base optimizer byte is invisible to that small pin,
+while full source-package validation rejects the change. Root's external
+producer reproduces the logical, mapping and transition bytes retained by the
+numeric owner's tiny native GPU proof exactly, without rerunning that proof.
+No native runtime code was changed by these external producers.
