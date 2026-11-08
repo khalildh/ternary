@@ -63,9 +63,8 @@ verify that the same GPU runner returns the new definition. Kernel simulation
 is also compared with native Metal. Results, hashes, inputs, outputs, generated
 Metal, and dispatch logs stay under the ignored output directory.
 
-This is a standalone compiled lookup circuit, **not yet a registered skill in
-the transformer decoder**. It does not test a learned policy's calls or use of
-definitions. Next integration work would add the token protocol/readout and
-merge adapter, certify native decoder replay, then train calls with held-out
-dictionary words. A larger dictionary needs measured circuit size and lookup
-costs; this fixture does not establish that scaling result.
+This initial measurement is a standalone compiled lookup circuit; it does not
+test a learned policy's calls or use of definitions. The token-stream skill and
+full-model policy experiment are described in [dictionary_policy.md](dictionary_policy.md).
+A larger dictionary needs measured circuit size and lookup costs; this fixture
+does not establish that scaling result.
