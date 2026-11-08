@@ -1,6 +1,6 @@
 """Bounded interpreter rejection controls against an owned tiny fixture."""
 from pathlib import Path
-import json,os,subprocess,sys
+import hashlib,json,os,subprocess,sys
 
 def check(root):
     root=Path(root);f=json.loads((root/'fixture.json').read_text());source=Path(f['source'])
@@ -30,5 +30,7 @@ def check(root):
         finally:
             if name=='history':(source/'latent').rmdir()
             if restore is not None:(source/'E.ct.npy').write_bytes(restore)
-    (root/'rejections.json').write_text(json.dumps(dict(passed=tested,scope='synthetic interpreter controls'),indent=2)+'\n')
+    actual={str(p.relative_to(source)):{'size':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in source.rglob('*') if p.is_file()}
+    assert actual==f['source_inventory']
+    (root/'rejections.json').write_text(json.dumps(dict(passed=tested,scope='synthetic interpreter controls',source_bytes_unchanged=True),indent=2)+'\n')
     print('fresh initializer rejection checks:',tested)
