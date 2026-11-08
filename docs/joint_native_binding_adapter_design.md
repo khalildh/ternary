@@ -1,8 +1,9 @@
 # Versioned native binding adapter for training
 
 Status: local ordinary-SFT archive and explicit evaluation launcher implemented;
-49 CPU fixture tests pass. Actual full-model rebinding, native compilation and GPU
-evaluation of this entry point have not run. No initializer, donor job admission
+63 combined CPU fixture tests pass. Actual source/candidate preflight passed;
+the first materialization hit its RSS cap and remains unverified. Native
+compilation and GPU evaluation of this entry point have not run. No initializer, donor job admission
 or serving admission is enabled.
 Branch base is PR315 head `1c43df704f3a480627e2f49e98f88fde5be18567`, which includes
 main `93cd16946e73ac3fdfe778c3002e3dd6cb9a2336`. PR315's flat positive-K format
@@ -286,7 +287,13 @@ preflight lease was revoked. A separately granted one-shot preflight subsequentl
 passed against the actual checkpoint in 3.863 seconds (392704 KiB peak group RSS,
 61% minimum free memory, no leftovers). Its source/candidate inventories and
 typed-array/RUN checks are preserved under
-`verification/native_step32_preflight_20261108/`. No current archive was copied.
+`verification/native_step32_preflight_20261108/`. A separately granted copy wrote
+an unverified partial archive, then the guard stopped it at its 512 MiB RSS cap.
+The exact stop receipt is preserved under
+`verification/native_step32_materialize_stop_20261108/`. No current archive is
+qualified. A bounded streaming replacement for embedding value checks passes
+all 63 combined CPU fixtures; a fresh pinned preflight and resource grant are
+required before trying the actual model again.
 Main's trusted local raw-checkpoint skill evaluation proceeds independently of
 this portable archive work.
 

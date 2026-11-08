@@ -19,7 +19,13 @@ then authorized one actual preflight: it passed in 3.863 seconds, peak group RSS
 392704 KiB and minimum free memory 61%, with no stop or owned leftovers. Its
 readiness raw SHA is `72e2e7df11e451f8624547b8f33dc89e333d1d5fdfc6a3b386bc9a0410f93b38`.
 Exact small evidence is in `verification/native_step32_preflight_20261108/`.
-**Materialization has not run.** Each invocation needs a fresh explicit lease from the
+The first separately granted materialization stopped at the RSS cap after
+11.378 seconds: 534896 KiB peak against the 524288 KiB limit, minimum free memory
+56%, terminated child and no owned leftovers. It wrote a partial manifest but
+did not complete final verification. The preserved `step32_current_v1` is **not
+a trusted current package**. Small stop evidence is in
+`verification/native_step32_materialize_stop_20261108/`.
+Each invocation needs a fresh explicit lease from the
 main resource owner; `--lease` records that authorization and cannot obtain it.
 The guard enforces CPU-only execution, group RSS at most 512 MiB and at least 25%
 free memory. It caps preflight at 45 seconds and materialization at 90 seconds,
@@ -40,10 +46,15 @@ The ready JSON's raw SHA is printed to stdout and must be reported alongside the
 terminal guard receipt before requesting materialization. No current archive is
 created by preflight.
 
-After a separate materialization grant, replace the literal ready-pin token in:
+The validator now streams every embedding master value in reads of at most
+1 MiB instead of memory-mapping the full embedding. All typed-value checks are
+retained. Because that changes a validator code hash, the old ready receipt must
+not be edited or reused for materialization. A newly granted preflight must use
+fresh `step32_preflight_v2` and `step32_preflight_guard_v2` directories. It has not
+run. After its separate materialization grant, use the new ready raw pin in:
 
 ```sh
-/Volumes/PRO-G40/Code/ternary/.venv/bin/python scripts/local_native_archive_guard.py materialize build/native_training_archive/step32_preflight_v1/ready.json READY_RAW_SHA_FROM_PREFLIGHT build/native_training_archive/step32_current_v1 build/native_training_archive/step32_materialize_guard_v1 --lease MAIN_GRANTED_MATERIALIZATION_WINDOW
+/Volumes/PRO-G40/Code/ternary/.venv/bin/python scripts/local_native_archive_guard.py materialize build/native_training_archive/step32_preflight_v2/ready.json READY_RAW_SHA_FROM_NEW_PREFLIGHT build/native_training_archive/step32_current_v2 build/native_training_archive/step32_materialize_guard_v2 --lease MAIN_GRANTED_MATERIALIZATION_WINDOW
 ```
 
 Materialization checks the ready files and operator/validator code pins, rechecks
@@ -58,6 +69,9 @@ covering selected/full-run counts, receipt and trainer tampering, source/clock
 linkage, and simulated time/RSS/free-memory/observation failure termination.
 These tests use a fake process and injected receipts; they do not claim actual
 guarded model processing. The archive/launcher has its separate 49-case CPU
-fixture result. Actual source processing now has the separately preserved
+fixture result. Following the streaming change, all 63 combined CPU cases passed
+in 18.09 seconds, including a last-chunk bad-trit refusal and an instrumented
+assertion that reads stay at most 1 MiB and no whole-array loader is used.
+Actual source processing now has the separately preserved
 read-only preflight receipt. Archive materialization, native compilation and GPU
 evaluation remain pending their own evidence and scheduling.

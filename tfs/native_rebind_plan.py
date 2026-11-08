@@ -42,6 +42,30 @@ def _payload_sha(path):
     return digest.hexdigest()
 
 
+def _embedding_values(path):
+    """Check every master value in bounded reads, without resident file mapping.
+
+    Mapping a large embedding can make repeated whole-archive verification
+    exceed the resource owner's RSS limit even when arithmetic uses small
+    slices. Streaming preserves the same complete value check.
+    """
+    with Path(path).open('rb') as stream:
+        version=np.lib.format.read_magic(stream)
+        P._require(version in ((1,0),(2,0)), 'unsupported NPY version')
+        reader=np.lib.format.read_array_header_1_0 if version==(1,0) else np.lib.format.read_array_header_2_0
+        shape,fortran,dtype=reader(stream,max_header_size=65536)
+        P._require(dtype==np.dtype('int16') and len(shape)==2 and not fortran,
+                   'unsupported embedding master representation')
+        remaining=shape[0]*shape[1]
+        while remaining:
+            count=min(remaining,1<<19)
+            block=np.frombuffer(stream.read(count*2),dtype=dtype)
+            P._require(len(block)==count and np.all((block==-256)|(block==0)|(block==256)),
+                       'implicit embedding conversion is forbidden')
+            remaining-=count
+        P._require(stream.read(1)==b'','embedding master has trailing bytes')
+
+
 def _settings(directory):
     path=Path(directory)/'E.tset.txt'
     P._require(path.stat().st_size<=4096,'bounded embedding settings required')
@@ -99,11 +123,7 @@ def _base(directory,fixed_paths=None):
     P._require((directory/'E.tset.txt').is_file(),'complete saved embedding settings required')
     roles['E.tset.txt']='continuation'
     if cfg.NG:add('groups.npy','int64',(cfg.V,),'protected')
-    matrix=np.load(directory/'E.npy',allow_pickle=False,mmap_mode='r')
-    rows=max(1,(1<<20)//cfg.D)
-    for start in range(0,cfg.V,rows):
-        block=matrix[start:start+rows]
-        P._require(np.all((block==-256)|(block==0)|(block==256)),'implicit embedding conversion is forbidden')
+    _embedding_values(directory/'E.npy')
     return dict(cfg=cfg_array.tolist(),roles=roles,base_rule_counters=counters,embedding_u_steps=u[0],
                 embedding_settings=_settings(directory))
 

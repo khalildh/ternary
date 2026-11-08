@@ -101,6 +101,30 @@ def test_plan_is_read_only_and_never_follows_borrowed_pointer(rebind_case):
     assert before==(P._files(parent),P._files(candidate))
 
 
+def test_embedding_validation_streams_every_value_without_a_resident_mapping(tmp_path,monkeypatch):
+    path=tmp_path/'E.npy'
+    values=np.zeros((3000,256),np.int16);values[-1,-1]=256;np.save(path,values)
+    original=Path.open;reads=[]
+    class Stream:
+        def __init__(self,stream):self.stream=stream
+        def read(self,size=-1):
+            assert 0<=size<=1<<20
+            reads.append(size);return self.stream.read(size)
+        def __getattr__(self,name):return getattr(self.stream,name)
+        def __enter__(self):return self
+        def __exit__(self,*args):self.stream.close()
+    def opened(self,*args,**kwargs):
+        stream=original(self,*args,**kwargs)
+        return Stream(stream) if self==path and args==('rb',) else stream
+    monkeypatch.setattr(Path,'open',opened)
+    monkeypatch.setattr(np,'load',lambda *a,**kw:pytest.fail('embedding validation must not map/load the whole array'))
+    R._embedding_values(path)
+    assert reads.count(1<<20)==1 and sum(reads)>=values.nbytes
+    # A forbidden value in the last chunk must still be detected.
+    values[-1,-1]=1;np.save(path,values)
+    with pytest.raises(ValueError,match='embedding conversion'):R._embedding_values(path)
+
+
 def test_archive_preserves_current_state_fixed_layout_and_historical_seal(rebind_case,tmp_path):
     parent,candidate,seal=rebind_case;before=P._files(parent),P._files(candidate)
     out=tmp_path/'archive';m=archive(rebind_case,out)
