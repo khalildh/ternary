@@ -1,3 +1,8 @@
+# Stage 1 native follow-up
+
+Version2 trit-native runtime and unrolled training: [latent_stage1.md](latent_stage1.md).
+The section below records the original PR284/version1 serve implementation and its limitations.
+
 # Latent reason_more (the integer hybrid's optional recurrence)
 
 Status: the recurrence runs in the numpy reference (tern/intref_latent.py) AND in the compiled decoder itself
