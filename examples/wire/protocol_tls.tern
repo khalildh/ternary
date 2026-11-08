@@ -99,17 +99,7 @@ fn hmac_net(klen: int, mlen: int) -> Crypto {
     return finish(s, hmac(s, key, msg), klen + mlen)
 }
 
-# Complete extract+expand, up to two expansion blocks. Runtime inputs are salt,
-# IKM, info bits (public exact lengths). Output PRK followed by requested OKM.
-# Both chaining and counters are wires in ONE circuit, not host HMAC calls.
-fn hkdf_net(saltlen: int, ikmlen: int, infolen: int, outlen: int) -> Crypto {
-    assert(saltlen >= 0 && saltlen <= 256 && ikmlen >= 0 && ikmlen <= 1024, "hkdf: key bounds")
-    assert(infolen >= 0 && infolen <= 256 && outlen >= 1 && outlen <= 64, "hkdf: info/output bounds")
-    let s = sha256_wire.sha_new(16)
-    let salt = inputs(s.c, saltlen)
-    let ikm = inputs(s.c, ikmlen)
-    let info = inputs(s.c, infolen)
-    let prk = hmac(s, salt, ikm)
+fn expand(s: sha256_wire.Sha, prk: list[list[int]], info: list[list[int]], outlen: int) -> list[list[int]] {
     let previous: list[list[int]] = []
     let okm: list[list[int]] = []
     let counter = 1
@@ -122,10 +112,58 @@ fn hkdf_net(saltlen: int, ikmlen: int, infolen: int, outlen: int) -> Crypto {
         for b in previous { push(okm, b) }
         counter = counter + 1
     }
+    return okm[0..outlen]
+}
+
+# Complete extract+expand, up to two expansion blocks. Runtime inputs are salt,
+# IKM, info bits (public exact lengths). Output PRK followed by requested OKM.
+# Both chaining and counters are wires in ONE circuit, not host HMAC calls.
+fn hkdf_net(saltlen: int, ikmlen: int, infolen: int, outlen: int) -> Crypto {
+    assert(saltlen >= 0 && saltlen <= 256 && ikmlen >= 0 && ikmlen <= 1024, "hkdf: key bounds")
+    assert(infolen >= 0 && infolen <= 256 && outlen >= 1 && outlen <= 64, "hkdf: info/output bounds")
+    let s = sha256_wire.sha_new(16)
+    let salt = inputs(s.c, saltlen)
+    let ikm = inputs(s.c, ikmlen)
+    let info = inputs(s.c, infolen)
+    let prk = hmac(s, salt, ikm)
+    let okm = expand(s, prk, info, outlen)
     let bytes: list[list[int]] = []
     for b in prk { push(bytes, b) }
     for i in 0..outlen { push(bytes, okm[i]) }
     return finish(s, bytes, saltlen + ikmlen + infolen)
+}
+
+# TLS1.3 HKDF-Expand-Label (RFC8446 section7.1): Length, "tls13 "
+# prefix, label/context vector lengths, context bytes and expand counters are
+# all in the graph. Only a public label/profile is specialized into weights.
+# Inputs: 32-byte secret followed by CONTEXTLEN bytes (usually transcript hash).
+fn label_expand(s: sha256_wire.Sha, secret: list[list[int]], label: str, context: list[list[int]], outlen: int) -> list[list[int]] {
+    assert(len(label) >= 1 && len(label) <= 249, "tls_label: label length")
+    assert(len(context) <= 255, "tls_label: context length")
+    assert(outlen >= 1 && outlen <= 64, "tls_label: output length")
+    let full = "tls13 " + label
+    let info = [byte(s.c, 0), byte(s.c, outlen), byte(s.c, len(full))]
+    for x in str_bytes(full) { push(info, byte(s.c, x)) }
+    push(info, byte(s.c, len(context)))
+    for b in context { push(info, b) }
+    return expand(s, secret, info, outlen)
+}
+fn tls_label_net(label: str, contextlen: int, outlen: int) -> Crypto {
+    assert(contextlen >= 0 && contextlen <= 255, "tls_label: context length")
+    let s = sha256_wire.sha_new(16)
+    let secret = inputs(s.c, 32)
+    let context = inputs(s.c, contextlen)
+    return finish(s, label_expand(s, secret, label, context, outlen), 32 + contextlen)
+}
+
+# Derive-Secret hashes runtime transcript bytes in the same graph, rather
+# than asking a host hash function to supply the context hash.
+fn tls_derive_net(label: str, transcriptlen: int) -> Crypto {
+    assert(transcriptlen >= 0 && transcriptlen <= 1024, "tls_derive: transcript length")
+    let s = sha256_wire.sha_new(16)
+    let secret = inputs(s.c, 32)
+    let transcript = inputs(s.c, transcriptlen)
+    return finish(s, label_expand(s, secret, label, sha(s, transcript), 32), 32 + transcriptlen)
 }
 
 fn run(n: Crypto, bytes: list[int]) -> list[int] {

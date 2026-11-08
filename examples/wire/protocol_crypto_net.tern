@@ -31,10 +31,26 @@ fn hex(bytes: list[int]) -> str {
     return out
 }
 let a = args()
-let k = parse_int(a[1])
-let m = parse_int(a[2])
+let k = 0
+let m = 0
+if a[0] != "label" && a[0] != "derive" {
+    k = parse_int(a[1])
+    m = parse_int(a[2])
+}
 let t0 = clock_ns()
-if a[0] == "hmac" || a[0] == "hmacexport" {
+if a[0] == "derive" {
+    let n = protocol_tls.tls_derive_net(a[1], parse_int(a[2]))
+    for row in split(read_file(a[3]), "\n") {
+        if len(row) > 0 { print(hex(protocol_tls.run(n, unhex(row)))) }
+    }
+    print(format("TLS derive: {} wires, {} ms", len(n.s.c.kind), (clock_ns() - t0) / 1000000))
+} else if a[0] == "label" {
+    let n = protocol_tls.tls_label_net(a[1], parse_int(a[2]), parse_int(a[3]))
+    for row in split(read_file(a[4]), "\n") {
+        if len(row) > 0 { print(hex(protocol_tls.run(n, unhex(row)))) }
+    }
+    print(format("TLS label: {} wires, {} ms", len(n.s.c.kind), (clock_ns() - t0) / 1000000))
+} else if a[0] == "hmac" || a[0] == "hmacexport" {
     let n = protocol_tls.hmac_net(k, m)
     if a[0] == "hmacexport" {
         protocol_tls.export(n, a[3])

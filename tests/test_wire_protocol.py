@@ -348,3 +348,49 @@ def test_hmac_metal_published_vector(crypto_exe, tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     assert 'gpu' in r.stderr.lower() or 'metal' in r.stderr.lower()
     np.testing.assert_array_equal(np.load(tmp_path / 'out.npy'), expected)
+
+
+def label_reference(secret, label, context, length):
+    import hashlib
+    import hmac
+    label = b'tls13 ' + label
+    info = struct.pack('!HB', length, len(label)) + label + bytes([len(context)]) + context
+    last, result = b'', b''
+    for counter in range(1, (length+31)//32+1):
+        last = hmac.digest(secret, last+info+bytes([counter]), hashlib.sha256)
+        result += last
+    return result[:length]
+
+
+@pytest.mark.parametrize('label,context,length', [(b'derived', 32, 32), (b'key', 0, 32),
+                                                (b'exporter', 32, 42)])
+def test_tls_expand_label_rfc8448_and_random(crypto_exe, tmp_path, label, context, length):
+    import hashlib
+    secret = bytes.fromhex('33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a')
+    ctx = hashlib.sha256(b'').digest() if context else b''
+    rows = [secret+ctx]
+    expected = [label_reference(secret, label, ctx, length)]
+    if label == b'derived':
+        assert expected[0].hex() == '6f2615a108c702c5678f54fc9dbab69716c076189c48250cebeac3576c3611ba'
+    rng = random.Random(8448)
+    for _ in range(2):
+        secret, ctx = rng.randbytes(32), rng.randbytes(context)
+        rows.append(secret+ctx)
+        expected.append(label_reference(secret, label, ctx, length))
+    assert crypto_run(crypto_exe, tmp_path, 'label', [label.decode(), context, length], rows) == expected
+
+
+@pytest.mark.parametrize('transcriptlen', [0, 89])
+def test_tls_derive_secret_hashes_runtime_transcript(crypto_exe, tmp_path, transcriptlen):
+    import hashlib
+    secret = bytes.fromhex('33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a')
+    rng = random.Random(8446)
+    rows, expected = [], []
+    for _ in range(3):
+        transcript = rng.randbytes(transcriptlen)
+        rows.append(secret+transcript)
+        expected.append(label_reference(secret, b'derived', hashlib.sha256(transcript).digest(), 32))
+        secret = rng.randbytes(32)
+    if transcriptlen == 0:
+        assert expected[0].hex() == '6f2615a108c702c5678f54fc9dbab69716c076189c48250cebeac3576c3611ba'
+    assert crypto_run(crypto_exe, tmp_path, 'derive', ['derived', transcriptlen], rows) == expected

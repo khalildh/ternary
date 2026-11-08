@@ -19,7 +19,8 @@ connection secrets are never baked into exported weights.
 | UDP/IPv4 receive | Raw eight-byte header decoding, actual/declared length agreement, truncation refusal, checksum verification, separate strict and IPv4-optional checksum verdicts | Native CPU, 96 raw-packet/corruption/truncation fixtures | Same IP/packet bridge work; zero checksum is accepted only in the explicitly labeled IPv4-optional output |
 | TCP control subset | Active-open SYN/SYN-ACK transition, 32-bit modular sequence/ACK arithmetic, stop-and-wait sends, peer-window gating, cumulative/partial ACKs, in-order receive, duplicate/out-of-order ACK response, explicit-clock retransmission | 18-step CPU recurrence including sequence wrap, malformed ACKs, partial ACK, timeout and zero-window rejection; nine-step Metal trace with recurrent state on device | Raw TCP header/checksum, payload buffers, general receive windows, reassembly, FIN/RST, options, congestion control, loss recovery and a packet bridge. **This is not an RFC-complete TCP implementation.** |
 | HMAC-SHA256 | Key preprocessing (including keys >64 bytes), ipad/opad XOR, SHA padding, block chaining, inner and outer hashes, byte output packing | RFC4231 cases1/2/6, empty key/message, random keys/messages using the same immutable graph; native CPU. Metal matches case1 and a second runtime key/message through the same exported graph | Recurrent size/performance optimization, side-channel review |
-| HKDF-SHA256 | Complete extract and expand, previous-block chaining and counters inside one graph; 1..64 output bytes | RFC5869 cases1 and3, including empty salt/info and a 42-byte two-block expansion | TLS HKDF-Expand-Label and full handshake schedule; broader bounds and recurrent implementation |
+| HKDF-SHA256 | Complete extract and expand, previous-block chaining and counters inside one graph; 1..64 output bytes | RFC5869 cases1 and3, including empty salt/info and a 42-byte two-block expansion | Full handshake schedule; broader bounds and recurrent implementation |
+| TLS key-derivation macros | HKDF-Expand-Label serialization/prefix/lengths and expansion; Derive-Secret includes SHA256 of runtime transcript bytes in the same graph | RFC8448 derived-secret vector; random keys/contexts/transcripts, empty context, a two-block label expansion; CPU | Full handshake state machine and complete key schedule; GPU measurements of these additional macros |
 | TLS1.3 record AEAD | Not implemented | Not tested | AES-GCM or ChaCha20-Poly1305 encryption and authentication, record nonces, fail-closed record parsing |
 | TLS1.3 handshake | Not implemented | Not tested | Client/server messages, negotiation, transcript state, ephemeral key exchange, Finished validation |
 | Certificates/identity | Not implemented | Not tested | DER/X.509, signature verification, trust path, hostname/SAN, validity time and policy |
@@ -60,6 +61,11 @@ lengths (key0..256, message0..1024). `hkdf_net(SALT_BYTES, IKM_BYTES, INFO_BYTES
 OUTPUT_BYTES)` accepts salt0..256, IKM0..1024, info0..256, output1..64. All key,
 message and info bits are runtime inputs. SHA padding depends on public fixed
 lengths and is encoded in weights, with SHA block chaining in the same graph.
+`tls_label_net(LABEL, CONTEXT_BYTES, OUTPUT_BYTES)` takes a runtime 32-byte
+secret and context; `tls_derive_net(LABEL, TRANSCRIPT_BYTES)` additionally hashes
+the runtime transcript inside the graph. The public TLS label selects a fixed
+profile. RFC8448's early-secret/empty-transcript fixture derives
+`6f2615a108c702c5678f54fc9dbab69716c076189c48250cebeac3576c3611ba`.
 The CPU harness merely changes hex/bytes into bit slots and reads packed output
 bytes; no crypto arithmetic runs in that harness.
 
@@ -104,6 +110,8 @@ additional exported HMAC Metal test passed in28.06seconds including graph
 build/export, offline conversion, native compilation and two GPU evaluations.
 HKDF currently has CPU coverage; it has not been run on Metal. No full model
 checkpoint is used by these protocol tests.
+After adding the TLS key-derivation macros, all 11 focused CPU crypto tests
+passed in 21.62seconds, including the existing HMAC/HKDF regression checks.
 
 Focused checks are intentional. The full pre-merge suite is skipped at the
 user's request. No new physical socket/packet I/O or real HTTPS is tested.
@@ -118,8 +126,9 @@ signature algorithm, SNI/hostname validation, and no0-RTT/resumption initially.
 This profile is a plan, not a compatibility claim; a server must negotiate a
 supported combination or the circuit must fail closed.
 
-1. Add TLS HKDF-Expand-Label, transcript hashing, ChaCha20/Poly1305 known-answer
-   circuits, record nonce/counter construction, tag verification and malformed
+1. Extend the implemented HKDF-Expand-Label and transcript-hashing macros with
+   ChaCha20/Poly1305 known-answer circuits, record nonce/counter construction,
+   tag verification and malformed
    record tests. Authentication failure must release no plaintext.
 2. Add X25519 with RFC7748 vectors and required invalid-shared-secret checks.
    Feed fresh OS/device entropy as an explicit input; keep ephemeral private
@@ -146,4 +155,5 @@ References: [UDP RFC768](https://www.rfc-editor.org/rfc/rfc768.html),
 [HMAC vectors RFC4231](https://www.rfc-editor.org/rfc/rfc4231.html),
 [HKDF RFC5869](https://www.rfc-editor.org/rfc/rfc5869.html),
 [TLS1.3 RFC8446](https://www.rfc-editor.org/rfc/rfc8446.html),
+[TLS1.3 trace vectors RFC8448](https://www.rfc-editor.org/rfc/rfc8448.html),
 [existing SHA circuit](wire_sha256.md), [recurrent wire VM](wire_vm.md).
