@@ -34,10 +34,14 @@ def metadata():
 
 
 def test_ingress_uses_captured_original_subject_and_never_reinterprets_body_markers(graphs):
-    x=np.zeros(22,np.int64);x[[0,9,20]]=1;x[1]=x[4]=x[8]=x[18]=x[21]=1;x[19]=178357
+    x=np.zeros(23,np.int64);x[[0,9,20]]=1;x[1]=x[4]=x[8]=x[18]=x[21]=1;x[19]=178357;x[22]=-1
     for flag,kind in [(11,1),(12,2),(13,3)]:
         x[11:14]=0;x[flag]=1
-        assert graphs['ingress'].step(x).tolist()==[kind,1,1,178357,1]
+        assert graphs['ingress'].step(x).tolist()==[kind,1,1,178357,1,0]
+    x[22]=0
+    assert graphs['ingress'].step(x)[0]==0
+    x[7]=1
+    assert graphs['ingress'].step(x)[0]==3
     x[11]=1
     assert graphs['ingress'].step(x)[0]==0
     x[11]=0;x[9]=0
@@ -67,6 +71,16 @@ def test_full_object_framing_error_survives_unknown_tool_denial_but_not_budget(g
     denied=graphs['scope'].step(np.r_[admission,[0,1,1,3],2])
     assert denied[:6].tolist()==[3,2,-1,-1,1,0] and denied[11]==132
     assert graphs['scope'].step(np.r_[admission,[0,-1,0,2],2])[11]==3
+
+
+@pytest.mark.parametrize('parser_error,error',[(1,121),(5,121),(6,120),(7,121)])
+def test_invalid_parser_capability_sentinel_does_not_erase_error_class(graphs,parser_error,error):
+    meta=metadata();meta[0]=0;meta[1:4]=[-1,-1,parser_error]
+    plan=np.array([5,0,0,0,0,-1,-1,0,3,2,120,0],np.int64)
+    admission=graphs['admission'].step(np.r_[meta,plan,np.zeros(18,np.int64)])
+    assert admission[7]==0 and admission[10]==error
+    scope=graphs['scope'].step(np.r_[admission,[0,1,1,3],1])
+    assert scope[5]==0 and scope[11]==error
 
 
 def test_adapter_replay_uses_original_scope_and_actual_permission(graphs):

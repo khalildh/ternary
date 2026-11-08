@@ -1,0 +1,59 @@
+"""Mechanical runtime kernel checks; assembled native program proof is pending."""
+import os
+import subprocess
+import sys
+
+import numpy as np
+
+from ternary.paths import ROOT
+
+
+def test_metadata_modes_and_one_shot_descriptor_latch_have_no_kernel_races(tmp_path):
+    source=tmp_path/'kernels.tern'
+    source.write_text('''import actor_common_program as P
+let p=args()[0]
+let parsed=zeros("int64",[108])
+parsed[20]=3
+for i in 0..48 { parsed[23+i]=100+i }
+parsed[103]=0;parsed[104]=-1;parsed[105]=-1;parsed[107]=7
+let descriptor=zeros("int64",[19])
+descriptor[0]=1;descriptor[1]=1;descriptor[18]=2
+let meta=zeros("int64",[56])
+let command=zeros("int64",[9])
+let ticket=zeros("int64",[33])
+ticket[25]=1
+let scope=tensor([1,1,0,2,7],"int64")
+let pending=zeros("int64",[11])
+let result=tensor([8,1,512,0,130],"int64")
+for i in 0..5 { ticket[26+i]=result[i] }
+gpu_batch_begin()
+launch(P.metadata,1,parsed,descriptor,meta,96)
+launch(P.mode,1,command,1,tensor([130],"int64"))
+launch(P.latch,1,ticket,scope,pending)
+gpu_batch_end()
+ticket[25]=0
+scope[0]=0
+gpu_batch_begin()
+launch(P.latch,1,ticket,scope,pending)
+launch(P.clear_pending,1,tensor([0],"int64"),pending)
+gpu_batch_end()
+save_tensor(p+"/metadata.npy",meta)
+save_tensor(p+"/command.npy",command)
+save_tensor(p+"/pending.npy",pending)
+gpu_batch_begin()
+launch(P.clear_pending,1,tensor([2],"int64"),pending)
+gpu_batch_end()
+save_tensor(p+"/cleared.npy",pending)
+''')
+    proc=subprocess.run([sys.executable,'-m','tern',str(source),str(tmp_path)],cwd=ROOT,
+                        env={**os.environ,'TERN_PATH':str(ROOT/'examples'),'TERN_NO_GPU':'1','TERN_DEVICE':'cpu'},
+                        capture_output=True,text=True,timeout=10)
+    assert proc.returncode==0,proc.stdout+proc.stderr
+    meta=np.load(tmp_path/'metadata.npy')
+    assert meta[:5].tolist()==[0,-1,-1,7,3] and meta[53:].tolist()==[1,1,2]
+    assert meta[5:53].tolist()==list(range(100,148))
+    assert np.load(tmp_path/'command.npy').tolist()==[1,130]+[0]*7
+    pending=np.load(tmp_path/'pending.npy')
+    assert pending.tolist()==[1,8,1,512,0,130,1,1,0,2,7]
+    cleared=pending.copy();cleared[0]=0
+    np.testing.assert_array_equal(np.load(tmp_path/'cleared.npy'),cleared)
