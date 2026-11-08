@@ -184,7 +184,8 @@ not record the inherited TERN_NO_GPU value. Direct Metal execution is therefore
 unconfirmed for v1. Source inspection shows that HT.GPU is true under DEVICEgpu
 and the mandatory GPU-kernel API errors without a Metal device; this supports
 a source-backed inference consistent with Metal, rather than a CPU claim. A
-fresh trace-backed replay is still needed. The original evidence bytes are
+The successful v3 trace-backed replay below now reproduces all numerical state.
+The original evidence bytes are
 preserved separately at `verification/fresh_mixed_896_pilot_v1_original_20261108.json`
 with raw SHA4bcd46f5…; the current evidence file qualifies the hardware scope.
 
@@ -224,5 +225,41 @@ The log raw SHA is
 `b91076154dcfe7fd52200a2965d090e2103850326607a383a8f63c73c459cf2f`;
 telemetry raw SHA
 `262c54aa61d18bd615ec0678d7ee6c646803dc7f542cec30e1e511cf43a3f48b`.
-All v1 artifacts remain intact. Full replay/optimizer equality remains pending
-another separately granted attempt with enough physical memory headroom.
+All v1 artifacts remain intact. The separately authorized v3 replay below
+completed after a stable prelaunch memory-headroom check.
+
+
+## Complete trace-backed Metal replay (v3)
+
+The root explicitly authorized one fresh retry after three bounded immediate
+prechecks measured62%,62%,61% free memory over2.018s. The c73d473-file input,
+logical/mapping/profile bytes,5a8fd native binary and GC512 settings were
+unchanged. The new output is `build/mixed_896_v1/train_metal_v3/step_16`;
+v1 and the resource-stopped v2 are preserved.
+
+The same monitored/authenticating child completed all16 native updates in
+14.5728s with NO_GPU0/DEVICEgpu and both trace controls explicitly recorded.
+Its log contains `tern: metal ready on Apple M4 Pro` plus21,770 named GPU
+kernel-dispatch records, with no CPU-fallback record. Minimum free memory was
+25%, peak process-group RSS5,990,048KiB/about5.71GiB; the25% floor held.
+Exit code was0, with no cleanup errors or remaining owned/group processes.
+
+An independent2.777s streaming comparison rehashed all443 original raw STEP
+files, every present fixed RUN member and all473 input members: every hash
+remained unchanged. **All470 saved checkpoint files are byte-identical to v1**,
+including every numerical parameter, optimizer member, latent file, seed,
+class/cursor counter and metadata file. Per-visit metrics are byte-identical
+too. All8 latent files remain byte-identical to fresh input/U0. Base/E-U clocks
+end314645, unused E-SRM remains0, classes are `[6,10,0]`, and cursors are
+`[2,4,2,2,4,2]`. Thus this complete direct-Metal execution independently
+reproduces the earlier numerical result without retroactively inventing
+missing v1 trace evidence.
+
+The complete native trace is stored losslessly as `native.log.gz` alongside
+telemetry, input authentication, prelaunch checks and independent comparison
+in `verification/fresh_mixed_896_metal_v3_20261108`. The raw trace SHA256 is
+`a39ee0cb4168115ccf6ff671275903c6298cbf88a86af74c2112dc2b619eed6b`. The saved checkpoint inventory digest is
+`f553cc2d0c390506e7bfce11b005e820d1ceaf2621f1b25c0708523faf6edebd`.
+The pilot proves native mixed ordinary-K0 execution/state continuity across
+N20/25/32/40/256/512; it makes no held-out quality, actor, autonomous THINK,
+portable-admission or serving-promotion claim.
