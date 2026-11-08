@@ -2,12 +2,17 @@
 
 import numpy as np
 import pytest
+import os
+import subprocess
+import sys
 from tokenizers import Tokenizer, models
 
 from grow import core as G
 from tern import intref_head2 as H2
 from tern import intref_hybrid as H
 from tfs.checkpoint import grow_vocabulary, vocabulary_shape
+from tern.compiler import build
+from ternary.paths import ROOT
 
 from test_grow import float_params
 
@@ -66,3 +71,17 @@ def test_source_run_cannot_be_overwritten(source):
 def test_real_checkpoint_group_shape():
     cfg = H.Cfg(177147, 768, 12, 8, 80, 4, 1, 1024, 45, 0, 768, 243)
     assert vocabulary_shape(cfg, cfg.V + 16) == (177876, 244)
+
+
+def test_native_actor_decoder_clone(source, tmp_path):
+    if sys.platform != "darwin" or os.environ.get("TERN_NO_GPU") == "1":
+        pytest.skip("native Metal requires macOS")
+    prog = ROOT / "tests/hybrid_actor_clone.tern"
+    binary = tmp_path / "actor_clone"
+    build(prog.read_text(), binary, prog)
+    # Copy cfg into step for the standalone driver, as real prepared steps have it.
+    np.save(source / "cfg.npy", np.load(source.parent / "cfg.npy"))
+    r = subprocess.run([str(binary), str(source)], capture_output=True, text=True, timeout=60,
+                       env={**os.environ, "TERN_DEVICE": "gpu"}, cwd=ROOT)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "logits exact" in r.stdout
