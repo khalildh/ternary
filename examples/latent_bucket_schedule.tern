@@ -5,7 +5,7 @@ import hybrid_int_train as HT
 import latent_phase_io as IO
 
 type Data = { tokens: tensor[int64,2], targets: tensor[int64,3], ledger: tensor[int32,3], initial_z: tensor[int32,2] }
-type Schedule = { paths: list[str], profiles: tensor[int64,2], order: tensor[int64,1], pin: str, bucket_pins: list[str] }
+type Schedule = { paths: list[str], profiles: tensor[int64,2], order: tensor[int64,1], pin: str, bucket_pins: list[str], version: int, ids: list[str], mapping: str, mapping_pin: str }
 fn field(v: J.Json, key: str) -> J.Json { return unwrap(J.get(v,key)) }
 fn number(v: J.Json, key: str) -> int { return unwrap(J.as_int(field(v,key))) }
 fn string(v: J.Json, key: str) -> str { return unwrap(J.as_str(field(v,key))) }
@@ -62,5 +62,5 @@ fn load(path: str, cfg: HM.Cfg, require_actor: logic) -> Schedule {
         assert(id>=0 & id<len(entries),"phase schedule bucket ID")
         order[i]=id
     }
-    return Schedule { paths: paths, profiles: profiles, order: order, pin: IO.data_hash(path)+"\n", bucket_pins: pins }
+    return Schedule { paths: paths, profiles: profiles, order: order, pin: IO.data_hash(path)+"\n", bucket_pins: pins, version: 1, ids: [], mapping: "", mapping_pin: "" }
 }

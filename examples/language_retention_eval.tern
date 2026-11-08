@@ -1,17 +1,24 @@
 # Frozen grouped-head language loss on independently framed windows, no updates.
-# retention-eval STEP WINDOWS.npy OUT.npy BATCH
+# retention-eval STEP WINDOWS.npy OUT.npy BATCH [TARGET_MASK.npy]
 # Each row contains T+1 original tokens; score all T next-token targets.
 import hybrid_int_train as HT
 import hybrid_int_model as HM
 import hybrid_int_decode as Dec
 
 let a = args()
-assert(len(a) == 5 && a[0] == "retention-eval", "retention-eval STEP WINDOWS.npy OUT.npy BATCH")
+assert((len(a) == 5 | len(a) == 6) && a[0] == "retention-eval", "retention-eval STEP WINDOWS.npy OUT.npy BATCH [TARGET_MASK.npy]")
 assert(-file_exists(a[3]), "retention: loss output already exists")
 let windows = load_tensor(a[2], "int64", 2)
 let rows = shape(windows)[0]
 let seq = shape(windows)[1] - 1
 let batch = parse_int(a[4])
+let masks = zeros("int64", [rows, seq + 1]) + 1
+if len(a) == 6 {
+    masks = load_tensor(a[5], "int64", 2)
+    assert(shape(masks)[0] == rows & shape(masks)[1] == seq + 1, "retention: target mask dimensions")
+    let bits = reshape(masks, [rows * (seq + 1)])
+    assert(tmin(bits) >= 0 & tmax(bits) <= 1, "retention: target mask is not binary")
+}
 assert(rows > 0 & seq > 0 & batch > 0 & rows % batch == 0, "retention: full independent batches required")
 let cfg = Dec.load_cfg(a[1])
 let c = Dec.with_bt(cfg, batch, seq)
@@ -35,7 +42,9 @@ for first in 0..rows / batch {
     let lo = first * batch
     let w = windows[lo..lo + batch]
     let tok = reshape(contiguous(HM.cols(w, 0, seq)), [batch * seq])
-    let tgt = reshape(contiguous(HM.cols(w, 1, seq + 1)), [batch * seq])
+    let target = HM.cols(w, 1, seq + 1)
+    let mask = HM.cols(masks[lo..lo + batch], 1, seq + 1)
+    let tgt = reshape(contiguous(where(eq(mask, 1), target, -1)), [batch * seq])
     gpu_batch_begin()
     HM.forward(X, P, tok, tgt)
     gpu_batch_end()
