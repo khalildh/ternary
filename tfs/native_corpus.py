@@ -28,7 +28,7 @@ from .skill_manifest import digest
 SPLITS=('train','valid','test')
 DAGS={'calc.add->echo':'train','calc.sub->echo':'valid','calc.div->echo':'test',
       'calc.add->calc.add':'train','calc.sub->calc.mul':'valid',
-      'fs.delete_list':'train','fs.delete':'test'}
+      'fs.delete_list':'train','fs.delete_only':'valid','fs.delete':'test'}
 FINITE={
     'fact':{'train':list(range(1,7)),'valid':[7,8],'test':[9]},
     'sum':{'train':list(range(1,14)),'valid':[14,15,16],'test':[17,18,19]},
@@ -70,17 +70,21 @@ def candidates(f,split,seed):
              *['spell.'+x for x in ('spell','rev','len','count','at')],
              *['big.'+x for x in ('add','sub','mul','cmp','div')],
              *['vm.'+x for x in ('sum','fact','fib','gcd','divzero')],
-             'fs.read','fs.list','fs.missing','fs.delete_list','fs.delete',
+             'fs.read','fs.list','fs.missing','fs.delete_list','fs.delete_only','fs.delete',
              'dictionary.lookup','dictionary.missing','json.object','json.boolean','json.array',
              'calc.add->echo','calc.sub->echo','calc.div->echo','calc.add->calc.add','calc.sub->calc.mul',
              'sha.sha256']
     entries=f.d.ts.get('dictionary').lay.entries
+    for key,body in entries:
+        owner=f.body_splits[hashlib.sha256(np.asarray(body,dtype='<u4').tobytes()).hexdigest()]
+        if owner==split:yield f.dictionary(key,body)
     for i in range(200000):
         recipe=recipes[i%len(recipes)];kind,op=recipe.split('.',1)
         if recipe in DAGS and DAGS[recipe]!=split:continue
         if recipe=='json.boolean' and split!='train':continue
         a,b,c=map(int,rng.integers(1,10000,3))
-        failure=bool(rng.integers(10)==0)
+        cycle=i//len(recipes)
+        failure=bool(cycle%5==0 or rng.integers(10)==0)
         if kind=='calc':
             if '->calc.' in recipe:
                 first,second=op.split('->calc.')
@@ -88,17 +92,23 @@ def candidates(f,split,seed):
             else:
                 echo='->echo' in op;op=op.split('->')[0]
                 if op=='div':a=a*b if not failure else a;b=b if not failure else 0
+                elif cycle%5==0:a=0
                 yield f.calc(op,a,b,echo=echo)
         elif kind=='sort':
             xs=list(map(int,rng.integers(0,1000,int(rng.integers(2,9)))))
+            if cycle%5==0:xs[0]=0
             xs[-1]=xs[0]
             arg=0 if failure else int(rng.integers(1,len(xs)+1)) if op=='kth' else xs[0]
             yield f.sort(op,xs,arg if op in ('kth','count') else None)
         elif kind=='spell':
-            word=''.join(chr(97+int(x)) for x in rng.integers(0,26,int(rng.integers(2,9))))
-            arg=word[0] if op=='count' else len(word)+1 if failure else int(rng.integers(1,len(word)+1))
+            word=''.join(chr(97+int(x)) for x in rng.integers(0,26,int(rng.integers(1,9))))
+            arg=(word[0] if cycle%2 else chr(97+int(rng.integers(26)))) if op=='count' else len(word)+1 if failure else int(rng.integers(1,len(word)+1))
             yield f.spell(op,word,arg if op in ('at','count') else None)
-        elif kind=='big':yield f.big(op,a*(97 if op=='mul' else 10001),b if not(op=='div' and failure) else 0)
+        elif kind=='big':
+            if op=='cmp':
+                x,y=(a,a) if cycle%3==0 else (min(a,b),max(a,b)+1) if cycle%3==1 else (max(a,b)+1,min(a,b))
+            else:x,y=a*(97 if op=='mul' else 10001),b*10001 if op=='sub' else b
+            yield f.big(op,x,y if not(op=='div' and failure) else 0)
         elif kind=='vm':
             args=(int(rng.integers(1,100)),int(rng.integers(1,100))) if op=='gcd' else (int(rng.choice(FINITE[op][split])),)
             yield f.machine(op,args)
@@ -114,7 +124,9 @@ def candidates(f,split,seed):
         elif kind=='json':
             arrays=JSON_ARRAYS[:18] if split=='train' else JSON_ARRAYS[18:23] if split=='valid' else JSON_ARRAYS[23:]
             yield f.json(op,'key'+str(a) if op=='object' else bool(a%2) if op=='boolean' else arrays[int(rng.integers(len(arrays)))])
-        else:yield f.sha(rng.integers(0,256,int(rng.integers(1,13)),dtype=np.uint8).tobytes())
+        else:
+            size=0 if cycle==0 and split=='train' else 55 if cycle==0 else int(rng.integers(1,13))
+            yield f.sha(rng.integers(0,256,size,dtype=np.uint8).tobytes())
 
 
 def legacy_exclusions(root,factory):
@@ -193,6 +205,7 @@ def build(package,seal,catalog,evaluations,replay,out,*,legacy,counts=(500,100,1
     bodies=sorted({hashlib.sha256(np.asarray(body,dtype='<u4').tobytes()).hexdigest()
                    for _,body in d.ts.get('dictionary').lay.entries})
     entity_splits={body:'train' if i<70 else 'valid' if i<85 else 'test' for i,body in enumerate(bodies)}
+    f.body_splits=entity_splits
     if len(bodies)!=100:raise ValueError('frozen dictionary body population differs')
     plan=dict(version=1,kind='verified-local-native-opcode-data',seed=seed,requested_documents=dict(zip(SPLITS,counts)),
               package_binding_sha256=seal,profile_sha256=operator['profile_sha256'],tokenizer_sha256=operator['tokenizer_sha256'],
@@ -212,6 +225,8 @@ def build(package,seal,catalog,evaluations,replay,out,*,legacy,counts=(500,100,1
               finite_argument_splits=FINITE,json_array_partitions={'train':JSON_ARRAYS[:18],'valid':JSON_ARRAYS[18:23],'test':JSON_ARRAYS[23:]},
               finite_holdout_limits={'json.boolean':'two possible values, both train-only controls; no independent primitive heldout claim',
                                      'vm.fact':'one test argument9; finite-domain evidence, not extrapolation'},
+              dictionary_coverage='enumerate every alias once under70/15/15 canonical-body ownership before weighted recipes',
+              entity_holdout_scope='generated native tasks only; separately pinned natural chat replay is not certified unseen factual knowledge',
               production='integer Tern/Metal; no Python production backend',model_policy_certified=False)
     planpin=digest(plan)
     ledger=Ledger(plan['profile_sha256'],plan['tokenizer_sha256'],heldout_families={digest(k):v for k,v in DAGS.items()},

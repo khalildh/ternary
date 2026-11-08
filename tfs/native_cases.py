@@ -198,11 +198,13 @@ class Factory:
         elif variant=='list':
             calls=[write,Call('fs',[lay.LIST,lay.END],'tokens',[lay.item(0),*keybytes,lay.DONE])]
             answer=f'The file list contains: {key}'
-        elif variant in ('delete','delete_list'):
-            calls=[write,Call('fs',[lay.DELETE,*keybytes,lay.END],'tokens',[lay.dele(0)]),
-                   Call('fs',[lay.READ,*keybytes,lay.END],'tokens',[lay.NONE]) if variant=='delete' else
-                   Call('fs',[lay.LIST,lay.END],'tokens',[lay.DONE])]
-            answer='The file was deleted; reading it returns no file.' if variant=='delete' else 'The file was deleted; the file list is empty.'
+        elif variant in ('delete','delete_list','delete_only'):
+            calls=[write,Call('fs',[lay.DELETE,*keybytes,lay.END],'tokens',[lay.dele(0)])]
+            if variant=='delete':calls.append(Call('fs',[lay.READ,*keybytes,lay.END],'tokens',[lay.NONE]))
+            if variant=='delete_list':calls.append(Call('fs',[lay.LIST,lay.END],'tokens',[lay.DONE]))
+            answer={'delete':'The file was deleted; reading it returns no file.',
+                    'delete_list':'The file was deleted; the file list is empty.',
+                    'delete_only':'The file was deleted successfully.'}[variant]
         elif variant=='missing':
             calls=[Call('fs',[lay.READ,*keybytes,lay.END],'tokens',[lay.NONE])]
             answer='The file does not exist in this session.'
