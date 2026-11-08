@@ -111,3 +111,23 @@ def test_v2_trained_claim_requires_effective_updates(tmp_path):
     lp.trained=True
     with pytest.raises(ValueError,match='effective trit updates'):
         LT.save(lp,tmp_path)
+
+
+@pytest.mark.skipif(os.environ.get('TERN_LATENT_GPU')!='1',reason='requires explicit single-job GPU lease')
+def test_gpu_native_recurrence(native_binary,tmp_path):
+    step=grouped_step(tmp_path);cfg,par=HD.load_params(str(step))
+    lp=LT.make_trit_params(cfg,0,init='random',seed=8,row_scale=1<<27);LT.save(lp,step)
+    prefix=native_run(native_binary,step,tmp_path,device='gpu')
+    d=HD.Decoder(cfg,par);st=LT.new_state(cfg);lg=d.prefill(TOKENS[:,None])
+    for k in range(3):
+        if k: lg=LT.reason_step(d,lp,st)
+        np.testing.assert_array_equal(saved(prefix,k,'z')[0],st.z)
+        np.testing.assert_array_equal(saved(prefix,k,'h'),d.xlast)
+        np.testing.assert_array_equal(saved(prefix,k,'logits'),lg)
+        np.testing.assert_array_equal(saved(prefix,k,'groups'),d.gl)
+        np.testing.assert_array_equal(saved(prefix,k,'position'),[len(TOKENS)]*2)
+        np.testing.assert_array_equal(saved(prefix,k,'token'),[TOKENS[-1]])
+    for path in tmp_path.glob('probe.2.*.npy'):
+        np.testing.assert_array_equal(np.load(path),np.load(tmp_path/path.name.replace('probe.2.','probe.refused.')))
+    for path in tmp_path.glob('probe.continued.*.npy'):
+        np.testing.assert_array_equal(np.load(path),np.load(tmp_path/path.name.replace('probe.continued.','probe.restored.')))

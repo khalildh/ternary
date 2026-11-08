@@ -63,3 +63,50 @@ gpu kernel reset_working(z: buf[int32], steer: buf[int64], d: uint32) group 256 
     let i = global_id()
     if i < d { z[i] = 0; steer[i] = 0 }
 }
+
+# Training helpers only route/copy integer tensors; the mathematical backward
+# remains the model's norm/linear/attention/codes operators.
+gpu kernel seed_last(row: buf[int32], matrix: buf[int32], n: uint32, d: uint32) group 256 {
+    let i = global_id()
+    if i < n * d {
+        let v: int32 = 0
+        if i >= (n - 1) * d { v = row[floormod(i, d)] }
+        matrix[i] = v
+    }
+}
+gpu kernel ledger(committed: buf[int32], z: buf[int32], out: buf[int32], n: uint32, d: uint32,
+                  replace_last: uint32) group 256 {
+    let i = global_id()
+    if i < n * d {
+        let v = committed[i]
+        if replace_last != 0 & i >= (n - 1) * d { v = z[floormod(i, d)] }
+        out[i] = v
+    }
+}
+gpu kernel copy64(source: buf[int64], target: buf[int64], n: uint32) group 256 {
+    let i = global_id()
+    if i < n { target[i] = source[i] }
+}
+gpu kernel recurrence_backward(model_dz: buf[int32], carry: buf[int32], zmask: buf[int8], umask: buf[int8],
+                               du: buf[int32], n: uint32, d: uint32) group 256 {
+    let i = global_id()
+    if i < n * d {
+        let v: int32 = 0
+        if i >= (n - 1) * d {
+            let j = floormod(i, d)
+            let total = clamp(int64(model_dz[i]) + int64(carry[j]), -2147483647, 2147483647)
+            let dz = int32(total) * int32(zmask[j])
+            carry[j] = dz
+            v = dz * int32(umask[j])
+        }
+        du[i] = v
+    }
+}
+gpu kernel gain_add(total: buf[int32], phase: buf[int64], d: uint32) group 256 {
+    let i = global_id()
+    if i < d { total[i] = int32(clamp(int64(total[i]) + phase[i], -2147483647, 2147483647)) }
+}
+gpu kernel zero32(x: buf[int32], n: uint32) group 256 {
+    let i = global_id()
+    if i < n { x[i] = 0 }
+}

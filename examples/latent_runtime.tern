@@ -32,6 +32,13 @@ fn load_mode(step: str, c: HM.Cfg, training: logic) -> Params {
     let kind = 0
     if meta[0] == 2 {
         assert(len(meta) >= 8 && meta[5] == 1, "latent version2: trit metadata required")
+        if len(meta) == 8 {
+            let extended = zeros("int64", [10])
+            assign(extended[0..8], meta)
+            extended[8] = 1                 # training profile: norm gains frozen
+            extended[9] = 1                 # training profile: row scales frozen
+            meta = extended
+        }
         kind = 1
     }
     let master = load_tensor(step + "/latent/lat.npy", "int16", 2)

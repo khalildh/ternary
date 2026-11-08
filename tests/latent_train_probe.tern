@@ -1,0 +1,39 @@
+# BASE_STEP LATENT_STEP TOKENS TARGETS LEDGER Z0 OUT STEPS [policy=1]
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import latent_runtime as Lat
+import latent_train as LT
+let a = args()
+let tokens = load_tensor(a[2], "int64", 1)
+let c = Dec.with_bt(Dec.load_cfg(a[0] + "/.."), 1, len(tokens))
+let base = Dec.load_params(c, a[0])
+let lp = Lat.load_training(a[1], c)
+let targets = load_tensor(a[3], "int64", 2)
+let ledger = load_tensor(a[4], "int32", 2)
+let z0 = load_tensor(a[5], "int32", 2)
+let tr = LT.create(c, base, lp, env("TERN_DEVICE") == "gpu", shape(targets)[0] - 1, 0)
+if file_exists(a[1] + "/latent/train.meta.npy") { LT.restore_optimizer(tr, a[1]) }
+let accumulated = zeros("int32", [max(c.NG, 1), c.D])
+fn collect(X: HM.Ctx, P: HM.Params, phase) {
+    let grad = P.mats[HM.hi(c)].G
+    save_tensor(a[6] + "/phase" + str(phase) + ".head.npy", grad)
+    assign(accumulated, cast(clamp(cast(accumulated, "int64") + cast(grad, "int64"), -HM.HI32, HM.HI32), "int32"))
+}
+for i in 0..parse_int(a[7]) {
+    let tape = LT.forward(tr, tokens, targets, ledger, z0)
+    if len(a) > 8 {
+        LT.backward_policy(tr, tape, tr.counters[0] + 1, true, collect)
+        save_tensor(a[6] + "/head.sum.npy", accumulated)
+    } else { LT.backward(tr, tape, tr.counters[0] + 1) }
+    let pre = a[6] + "/" + str(i)
+    save_tensor(pre + ".z.npy", tape.z)
+    save_tensor(pre + ".h.npy", tape.h)
+    save_tensor(pre + ".loss.npy", tape.losses)
+    save_tensor(pre + ".grad.npy", tr.grad)
+    save_tensor(pre + ".dg.npy", tr.gain_grad)
+    let flips = LT.update(tr, 65536, 0)
+    save_tensor(pre + ".master.npy", tr.lp.matrix.P)
+    save_tensor(pre + ".w.npy", tr.lp.matrix.W)
+    print(format("step {} flips {} loss {}", tr.counters[0], flips, tsum(reshape(tape.losses, [-1]))))
+}
+LT.save(tr, a[6] + "/saved")
