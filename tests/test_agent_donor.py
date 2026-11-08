@@ -176,7 +176,11 @@ const result={type:'result',id:'fixture',round:0,job_sha256:job,update_sha256:up
   reply:'accepted (verified; rolled back)',ms:1,tok_s:1,upload:1,down:1};
 const cases=[[gpu,result],[{...gpu,phase:'initialization'},result],[result],
   [{...gpu,job_sha256:'c'.repeat(64)},result],[gpu,{...result,reply:'rejected: replay mismatch'}],
-  [{...gpu,launches:0},result]];
+  [{...gpu,launches:0},result],
+  [gpu,{...result,reply:'accepted (unverified; rolled back)'}],
+  [gpu,{...result,reply:'rejected: unverified'}],
+  [gpu,{...result,reply:'rejected: accepted (verified; rolled back)'}],
+  [gpu,{...result,reply:'accepted (verified; rolled back) extra'}]];
 (async()=>{
   const outcomes=[];
   for(const events of cases) {
@@ -199,6 +203,6 @@ const cases=[[gpu,result],[{...gpu,phase:'initialization'},result],[result],
     run = subprocess.run([node, "-e", script], cwd=P.J.ROOT, capture_output=True, text=True, timeout=15)
     assert run.returncode == 0, run.stderr
     got = json.loads(run.stdout)
-    assert [x["exit"] for x in got] == [0, 1, 1, 1, 1, 1]
+    assert [x["exit"] for x in got] == [0, 1, 1, 1, 1, 1, 1, 1, 1, 1]
     assert all(x["consent"] for x in got)
     assert got[0]["verified"] == [{"job_sha256": "a" * 64, "update_sha256": "b" * 64, "dispatches": 3}]
