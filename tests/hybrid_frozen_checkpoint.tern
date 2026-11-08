@@ -1,0 +1,20 @@
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+
+let step = args()[0]
+let c = Dec.load_cfg(step)
+let trainable = Dec.load_params(c, step)
+let frozen = Dec.load_params_frozen(c, step)
+for i in 0..len(trainable.mats) {
+    let old = trainable.mats[i]
+    let new = frozen.mats[i]
+    assert(HM.is_frozen(new), "frozen checkpoint matrix owns a master")
+    assert(shape(new.P)[0] == 0 & shape(new.G)[0] == 0 & shape(new.M)[0] == 0, "frozen checkpoint training buffers")
+    assert(new.W == old.W & new.e == old.e, "frozen checkpoint weight conversion")
+}
+let ordinary = Dec.new(c, trainable, 1, 8, false)
+let lean = Dec.new(c, frozen, 1, 8, false)
+for token in [1, 2, 3, 4] {
+    assert(Dec.step(ordinary, tensor([token], "int64")) == Dec.step(lean, tensor([token], "int64")), "frozen decoder logits")
+}
+print("frozen weights/logits exact; no masters, gradients or momentum")
