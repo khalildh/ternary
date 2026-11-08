@@ -11,7 +11,7 @@ assert(env("TERN_DEVICE") == "gpu", "native Metal evaluator requires TERN_DEVICE
 let cfgdir = a[0]
 if -file_exists(cfgdir + "/cfg.npy") { cfgdir = cfgdir + "/.." }
 let c = Dec.load_cfg(cfgdir)
-let P = Dec.load_params(c, a[0])
+let P = Dec.load_params_frozen(c, a[0])
 Dec.load_window(c, a[0])
 let rg = Dec.load_rope_glob(a[0])
 HM.set_rope_glob(rg[0], rg[1])
