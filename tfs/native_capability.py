@@ -7,6 +7,7 @@ from . import msg_rt as MR
 
 EXT = "dev.ternary/native-skill/v1"
 PACKAGE_EXT = "dev.ternary/package/v1"
+EXTERNAL_ACTOR_TARGET_ABI = "7e5bb3bad20db560170289a8f89761ee4bc7632d2f4a0c3f32684fbc6f6d4555"
 SUPPORTED = frozenset(("calc", "sort"))
 BACKENDS = {"fixture-cpu": "fixture", "native-tern-metal": "native-replay"}
 
@@ -19,6 +20,14 @@ def file_hash(path):
         for block in iter(lambda: stream.read(1 << 20), b""):
             h.update(block)
     return h.hexdigest()
+
+def verify_external_abi_manifest(path):
+    """Offline target-schema pin, never admission of a live raw int64 record."""
+    manifest = json.loads(Path(path).read_text())
+    body = {k: v for k, v in manifest.items() if k != "sha256"}
+    if manifest.get("sha256") != EXTERNAL_ACTOR_TARGET_ABI or digest(body) != EXTERNAL_ACTOR_TARGET_ABI:
+        raise ValueError("unsupported external actor transport schema")
+    return manifest
 
 def build_descriptor(step, artifacts, *, skills=("calc", "sort"), evidence=(), binary=None):
     """Hash actual operands without loading model tensors; paths stay portable."""
@@ -99,6 +108,8 @@ def _descriptor(files, schemas, manifest, selected, evidence):
            "service_kind": "explicit-single-circuit", "provisional": True,
            "ticket_layer": "typed-rpc-host-transport", "wire_protocol": "ttl/0.1",
            "payload_codec": "native-token-ids/v1", "external_actor_abi_sha256": None,
+           "external_actor_target_abi_sha256": EXTERNAL_ACTOR_TARGET_ABI,
+           "external_actor_binding": "pending-compiled-controller",
            "result_projections": manifest.get("result_projections", {})}
     identity = digest({"pins": pins, "abi": abi})
     records = []

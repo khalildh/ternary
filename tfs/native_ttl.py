@@ -144,7 +144,7 @@ class NativeService:
             self.keys.refresh(peer, force=force)
 
     def request(self, peer_card, skill, tokens, *, max_output=128, lifetime_ms=120000,
-                nonce=None, deadline_ms=None):
+                nonce=None, ticket_id=None, deadline_ms=None):
         descriptor = NC.discover(peer_card, [self.table[i] for i in self.allow])
         if skill not in {s["name"] for s in descriptor["skills"]}:
             raise ValueError("skill not advertised")
@@ -159,6 +159,9 @@ class NativeService:
             raise ValueError("positive request lifetime required")
         nonce = [MR.secrets.randbits(32) for _ in range(4)] if nonce is None else nonce
         _nonce(nonce)
+        ticket_id = MR.secrets.randbits(32) if ticket_id is None else ticket_id
+        if type(ticket_id) is not int or not 0 <= ticket_id < 2 ** 32:
+            raise ValueError("logical ticket ID must be uint32")
         now = MR.now_ms()
         deadline_ms = now + life if deadline_ms is None else deadline_ms
         if type(deadline_ms) is not int or not now < deadline_ms <= now + self.max_lifetime_ms:
@@ -172,7 +175,8 @@ class NativeService:
         extension = {"version": 1, "capability_id": descriptor["descriptor_id"], "skill": skill,
                      "tokens": list(tokens), "max_output": limit, "max_steps": steps,
                      "vocabulary": descriptor["abi"]["vocabulary"]}
-        extension["ticket"] = {"version": 1, "nonce": list(nonce), "deadline_ms": deadline_ms}
+        extension["ticket"] = {"version": 1, "nonce": list(nonce), "ticket_id": ticket_id,
+                               "deadline_ms": deadline_ms}
         extension["wire_protocol"] = "ttl/0.1"
         extension["payload_codec"] = "native-token-ids/v1"
         extension["target_package_id"] = NC.package_of(peer_card, descriptor)
@@ -334,9 +338,11 @@ class NativeService:
             return "version_unsupported"
         ticket = request["ticket"]
         try:
-            if not isinstance(ticket, dict) or set(ticket) != {"version", "nonce", "deadline_ms"}:
+            if not isinstance(ticket, dict) or set(ticket) != {"version", "nonce", "ticket_id", "deadline_ms"}:
                 return "bad_body"
             _nonce(ticket["nonce"])
+            if type(ticket["ticket_id"]) is not int or not 0 <= ticket["ticket_id"] < 2 ** 32:
+                return "bad_body"
             if type(ticket["version"]) is not int or ticket["version"] != 1:
                 return "version_unsupported"
             deadline = ticket["deadline_ms"]
@@ -458,7 +464,8 @@ def _nonce(value):
 
 
 def _ticket_key(env):
-    return NC.digest({"sender": env["from"], "nonce": env["ext"][NC.EXT]["ticket"]["nonce"]})
+    ticket = env["ext"][NC.EXT]["ticket"]
+    return NC.digest({"sender": env["from"], "nonce": ticket["nonce"], "ticket_id": ticket["ticket_id"]})
 
 
 def _intent_hash(env):
