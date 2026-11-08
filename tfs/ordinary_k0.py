@@ -29,6 +29,7 @@ BASELINE = {'package_sha256':'4e70361267162dc6ef0759f7df054c3e1d9c9488705d2d900d
             'runtime_sha256':'7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76',
             'operator_sha256':'4ba50f2c770026d762997af8a71bfff759af77f8a3871f2b60e54467117be25f',
             'tokenizer_sha256':'010108602544f60adcd8ae2fad24fa3a62d4770ca588f54b5acb3f6c50527077'}
+DECODER = dict(query_levels=4, rope_int=1, trained_T0=1024, yarn_length=8192, probability_bits=15, KVQ=4)
 
 
 def sha(path):
@@ -281,14 +282,7 @@ def prepare(recipe, source_root, profile, decoder, out, *, n, records=1, documen
     source_root, out = Path(source_root).resolve(), Path(out)
     if out.exists():
         raise FileExistsError(out)
-    _keys(profile, PROFILE_KEYS); _keys(decoder, DECODER_KEYS)
-    if any(profile[k] != v for k,v in BASELINE.items()) or profile['latent_think_id'] != 178363:
-        raise ValueError('baseline capture/profile identity differs')
-    if profile['renderer_sha256'] != sha(Path(__file__).parents[1]/'ternary/tokens.py'):
-        raise ValueError('shared chat rendering reference differs')
-    expected_decoder = dict(query_levels=4, rope_int=1, trained_T0=1024, yarn_length=8192, probability_bits=15, KVQ=4)
-    if decoder != expected_decoder:
-        raise ValueError('actual source decoder profile differs')
+    capture_profile(profile,decoder)
     manifest_path = source_root/'manifest.json'
     if sha(manifest_path) != SOURCE_PINS[recipe]:
         raise ValueError('frozen source manifest differs')
@@ -339,6 +333,19 @@ def prepare(recipe, source_root, profile, decoder, out, *, n, records=1, documen
     return sha(out/'plan.json')
 
 
+def capture_profile(profile,decoder):
+    """Metadata-only capture identity, shared by staging and the independent gate."""
+    _keys(profile, PROFILE_KEYS); _keys(decoder, DECODER_KEYS)
+    if profile['version'] != 1 or profile['kind'] != 'exact-phase-mixed-data-profile':
+        raise ValueError('frozen mixed profile version differs')
+    if any(profile[k] != v for k,v in BASELINE.items()) or profile['latent_think_id'] != 178363:
+        raise ValueError('baseline capture/profile identity differs')
+    if profile['renderer_sha256'] != sha(Path(__file__).parents[1]/'ternary/tokens.py'):
+        raise ValueError('shared chat rendering reference differs')
+    if decoder != DECODER:
+        raise ValueError('actual source decoder profile differs')
+
+
 def validate_parent_source(plan):
     """Leased full-source inventory checks against the sealed original recipes.
 
@@ -347,6 +354,7 @@ def validate_parent_source(plan):
     package/profile and the receipt/verifier identity. It never opens model data.
     """
     source = plan['source']; recipe = source['recipe']
+    capture_profile(plan['profile'],plan['decoder_profile'])
     if recipe not in SOURCE_PINS or sha(source['manifest_path']) != SOURCE_PINS[recipe]:
         raise ValueError('unrecognized source identity')
     root = Path(source['manifest_path']).parent

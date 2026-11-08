@@ -1,7 +1,9 @@
-"""One selected sealed assistant document; no full source hash/compile/model/GPU.
+"""One selected sealed assistant document; no full source hash/model/GPU.
 
 Only diagnostic evidence. Strict mixed-bucket admission remains separately gated.
+Native mode compiles under its own explicit resource lease.
 """
+import argparse
 import hashlib
 import json
 import os
@@ -13,8 +15,10 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 def main():
-    if len(sys.argv)!=3:raise ValueError('ASSISTANT_SOURCE FRESH_OUT')
-    source,out=map(Path,sys.argv[1:])
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('source',type=Path);parser.add_argument('out',type=Path)
+    parser.add_argument('--native',action='store_true')
+    args=parser.parse_args();source,out=args.source,args.out
     if out.exists():raise FileExistsError(out)
     out.mkdir(parents=True)
     profile=dict(version=1,kind='exact-phase-mixed-data-profile',
@@ -27,8 +31,8 @@ def main():
     for name,obj in [('profile.json',profile),('decoder.json',decoder)]:
         (out/name).write_text(json.dumps(obj,sort_keys=True,separators=(',',':'))+'\n')
     env={**os.environ,'TERN_NO_GPU':'1','TERN_DEVICE':'cpu','TERN_PATH':str(ROOT/'examples')}
-    def run(command,name):
-        result=subprocess.run(command,cwd=ROOT,env=env,capture_output=True,text=True,timeout=10)
+    def run(command,name,timeout=10):
+        result=subprocess.run(command,cwd=ROOT,env=env,capture_output=True,text=True,timeout=timeout)
         (out/(name+'.log')).write_text(result.stdout+result.stderr)
         if result.returncode:raise RuntimeError(result.stdout+result.stderr)
     glue=str(ROOT/'scripts/stage1_ordinary_k0.py')
@@ -38,9 +42,20 @@ def main():
     if (desc['token_offset'],desc['length'],desc['document_sha256'])!=(0,1419,'447f296dddc7713a4b9382c94c5e4a801a96e5b922c3797e9563afe0914d9068'):
         raise ValueError('selected first source document differs')
     planpin=hashlib.sha256(planpath.read_bytes()).hexdigest()
-    run([sys.executable,'-m','tern',str(ROOT/'examples/build_ordinary_k0.tern'),str(out/'stage'),str(out/'bucket'),planpin],'writer')
+    writer=[sys.executable,'-m','tern',str(ROOT/'examples/build_ordinary_k0.tern')]
+    if args.native:
+        run([sys.executable,'-m','tern.compiler',str(ROOT/'examples/build_ordinary_k0.tern'),'-o',str(out/'writer')],'compile',15)
+        writer=[str(out/'writer')]
+    run([*writer,str(out/'stage'),str(out/'bucket'),planpin],'writer')
     run([sys.executable,glue,'selected-audit',str(out/'stage'),str(out/'bucket'),planpin,
          '6f02d9c96748c4f80fe9f354741c63677bd73508d0bd25e45f92cf8773ad3921',str(out/'receipt.json')],'audit')
+    execution=dict(kind='ordinary-selected-document-diagnostic-execution',version=1,
+                   backend='native-compiled-Tern' if args.native else 'Tern-interpreter',
+                   producer_source_sha256=hashlib.sha256((ROOT/'examples/build_ordinary_k0.tern').read_bytes()).hexdigest(),
+                   plan_sha256=planpin,receipt_sha256=hashlib.sha256((out/'receipt.json').read_bytes()).hexdigest(),
+                   trusted_admission=False,full_source_inventory=False)
+    if args.native:execution['producer_binary_sha256']=hashlib.sha256((out/'writer').read_bytes()).hexdigest()
+    (out/'execution.json').write_text(json.dumps(execution,sort_keys=True,indent=2)+'\n')
     print((out/'audit.log').read_text(),flush=True)
 
 

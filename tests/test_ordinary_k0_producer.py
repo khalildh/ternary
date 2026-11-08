@@ -151,6 +151,8 @@ def test_parent_reference_checks_whole_train_membership_and_original_byte_pins(t
     # fixture. These bytes never become an eligible real source or admission.
     import tfs.ordinary_k0 as ref
     stage,plan,_=fixture(tmp_path,'assistant-replay-v1')
+    plan['profile'].update(ref.BASELINE)
+    plan['profile']['renderer_sha256']=sha(ROOT/'ternary/tokens.py')
     source=plan['source'];root=Path(source['manifest_path']).parent
     row=dict(document_sha256=plan['documents'][0]['document_sha256'],output_token_span=[0,plan['documents'][0]['length']])
     (root/'accepted_documents.jsonl').write_text(json.dumps(row)+'\n')
