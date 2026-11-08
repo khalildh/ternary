@@ -1,6 +1,8 @@
 # Fresh latent initializer contract: request for external agreement
 
-Staging only: no initializer is enabled by this document. The accepted profile
+The standalone initializer requires an explicit experimental command/opt-in;
+no old initializer, model-serving or donor admission profile is broadened.
+The accepted profile
 matches the actual v6 structural donor's metadata: zero-based layer6, kmax2,
 seed0. The donor is inspected for compatibility only; none of its trained
 parameters, U state, origin or history is imported. The actual donor meta starts
@@ -103,6 +105,26 @@ name order. All lines end in LF. Hash that text with SHA256. The external packag
 includes/pins the receipt itself in its final inventory, avoiding a self-hash
 cycle. The receipt is evidence/lineage, not a signature or permission to trust
 an arbitrary caller's source hash.
+
+External byte/schema acknowledgement is recorded in
+`docs/verification/native_contract_review_20261108.json`, raw SHA
+`979f8b19b28a42b7917e02fc2f946f2fd1a647837316cbfcd54258ab8cd584c8`.
+It independently verifies the tiny 23-file/9,324-byte delta and seven typed
+latent arrays. It does not establish source-base rehash, compiled model proof,
+ordinary archive admission or quality. Canonical-document helper/golden raw
+hashes `d006aa9d8a65a3a954a7d866435691a2ab99c5d4e3967e666cc6a5b8345b33a4`
+and `4454e3df1964eaaf8d926e3be49472f191ff455afb1ebc78d58282439f8a6be9`
+are authority; an earlier shorthand commit label was imprecise.
+
+```text
+latent_fresh_init_cli fresh-latent-init-experimental BASE REQUEST LOGICAL MAPPING \
+  PROFILE CANONICAL_SOURCE_TABLE OUT EXPECTED_FULL_SOURCE_INVENTORY_SHA \
+  enable_fresh_init=1
+```
+
+This command never copies a complete model or old BOUND authority. An external
+adapter must verify the full parent/data trust, overlay the delta with every
+base byte unchanged and produce a new binding before admission.
 
 Tiny CPU proof must precede enablement: exact base-forward identity at the
 zero module, nonzero direct latent dW from a real phase loss, first real trit/U
