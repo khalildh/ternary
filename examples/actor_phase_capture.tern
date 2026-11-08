@@ -37,6 +37,27 @@ fn actor_event(e: Engine, event: int, actor: int, length: int) -> tensor[int64, 
     return out
 }
 
+
+# Complete private-state snapshots are verification artifacts, not scheduling.
+fn snapshot_other(d: Dec.Dec, st: Lat.State, pre: str) {
+    save_tensor(pre + ".z.npy", st.z)
+    save_tensor(pre + ".h.npy", st.h)
+    save_tensor(pre + ".token.npy", st.token)
+    save_tensor(pre + ".steer.npy", st.steer)
+    save_tensor(pre + ".ledger.npy", st.ledger)
+    save_tensor(pre + ".binding.npy", tensor([Dec.position(d),st.committed_position[0],st.valid[0]], "int64"))
+    for layer in 0..d.c.NL {
+        let cache = Dec.cache_of(d, layer, 64)
+        let name = pre + ".layer" + str(layer)
+        save_tensor(name + ".k.npy", cache.0)
+        save_tensor(name + ".v.npy", cache.1)
+        save_tensor(name + ".kw.npy", cache.2)
+        save_tensor(name + ".vw.npy", cache.3)
+        save_tensor(name + ".ks.npy", cache.4)
+        save_tensor(name + ".vs.npy", cache.5)
+    }
+}
+
 let a = args()
 assert(len(a) == 5 & env("TERN_DEVICE") == "gpu", "native actor_phase_capture BASE LATENT DATA AUTH CTRL_DIR")
 let cfg = Dec.load_cfg(a[0])
@@ -44,18 +65,24 @@ let c = Dec.with_bt(cfg, 1, 64)
 Dec.load_window(c, a[0])
 let rg = Dec.load_rope_glob(a[0])
 HM.set_rope_glob(rg[0], rg[1])
+let ri = 1
+let ql = 0
+let ry = tensor([0,0], "int64")
 for dir in [a[0] + "/..", a[0]] {
-    if file_exists(dir + "/ropeint.npy") { HM.set_rope_int(load_tensor(dir + "/ropeint.npy", "int64", 1)[0]) }
-    if file_exists(dir + "/qlevels.npy") { HM.set_qlevels(load_tensor(dir + "/qlevels.npy", "int64", 1)[0]) }
+    if file_exists(dir + "/ropeint.npy") { ri = load_tensor(dir + "/ropeint.npy", "int64", 1)[0]; HM.set_rope_int(ri) }
+    if file_exists(dir + "/qlevels.npy") { ql = load_tensor(dir + "/qlevels.npy", "int64", 1)[0]; HM.set_qlevels(ql) }
     if file_exists(dir + "/rope.npy") {
-        let r = load_tensor(dir + "/rope.npy", "int64", 1)
-        if r[0] > 0 { HM.set_yarn(r[0], r[1]) }
+        ry = load_tensor(dir + "/rope.npy", "int64", 1)
+        if ry[0] > 0 { HM.set_yarn(ry[0], ry[1]) }
     }
     if file_exists(dir + "/codegate.npy") { HM.set_codegate_rec(load_tensor(dir + "/codegate.npy", "int64", 1)) }
 }
 let params = Dec.load_params_frozen(c, a[0])
 HM.forward_only()
-let template = Dec.new(c, params, 1, 64, true)
+let cy = c
+if ry[0] > 0 { cy = Dec.with_bt(c, c.B, ry[0]) }
+let template = Dec.new_opts(cy, params, 1, 64, true, [ry[1],ql,0,0,-1,0,ri,15])
+save_tensor(a[2] + "/capture_decoder_profile.npy", tensor([cy.T,ry[1],ql,ri,15,64], "int64"))
 Dec.set_lazy(template, false)
 Dec.load_padding(template, a[0])
 let lp = Lat.load(a[1], c)
@@ -110,8 +137,13 @@ for row in 0..len(index) {
     }
     let fed = actor_event(ctl, 12, subject, n)
     let pre = a[2] + "/capture_" + str(number)
-    save_tensor(pre + ".initial_z.npy", st.z)
-    save_tensor(pre + ".ledger.npy", contiguous(st.ledger[0..n]))
+    let initial_z = zeros("int32", [1,c.D])
+    let committed_ledger = zeros("int32", [n,c.D])
+    assign(initial_z, st.z)
+    assign(committed_ledger, st.ledger[0..n])
+    save_tensor(pre + ".initial_z.npy", initial_z)
+    save_tensor(pre + ".ledger.npy", committed_ledger)
+    snapshot_other(decoders[other], numeric[other], pre + ".other_before")
     let hidden = zeros("int32", [k+1,c.D])
     assign(hidden[0], st.h[0])
     let greedy = zeros("int64", [k+1])
@@ -138,6 +170,7 @@ for row in 0..len(index) {
         assign(greedy[phase+1..phase+2], choice)
     }
     assert(ctl.output[1] == other & ctl.output[2] == k, "work rotation did not exercise SUBJECT isolation")
+    snapshot_other(decoders[other], numeric[other], pre + ".other_after")
     save_tensor(pre + ".auth_inputs.npy", audit)
     save_tensor(pre + ".auth_outputs.npy", auth_trace)
     save_tensor(pre + ".actor_outputs.npy", actor_trace)

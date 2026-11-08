@@ -144,43 +144,59 @@ full-model Dec/Lat readiness and compiled controller capture may promote these
 staged teacher-phase targets to a captured dataset. The existing ordinary actor
 corpus stays separate and unmodified.
 
-Actual full-model phase capture (2026-11-08) completed eight records/twelve
-compiled-authorized THINK steps on next6 D768/L12/V179334 using frozen
-`build/stage1/unified/prepared/step_00224`. The optional numeric module was the
-separately labelled two-update structural fixture; it is not held-out approved.
-The run took4.178s, peak child RSS588,742,656bytes (~561MiB), system free62%.
-It consumed239 committed prefix positions, with no accepted THINK input or new
-KV slot. On every record the final LATENT_WORK event rotated the scheduler to
-the other actor BEFORE re-encoding; the saved SUBJECT snapshot kept its original
-Dec/Lat binding. Direct OTHER-actor witnesses here are unchanged readiness0 and
-position0; complete OTHER-buffer export is a separate remaining isolation proof.
+Source-faithful full-model phase capture (2026-11-08) completed eight records/
+twelve compiled-authorized THINK steps on next6 D768/L12/V179334 using frozen
+`build/stage1/unified/prepared/step_00224`. The optional numeric module remains a
+separately labelled two-update structural fixture, not held-out approved. Decoder
+options are pinned: trainedT0=1024, YaRN8192, query-levels4, integerRoPE1,
+probability-bits15, capacity64 and per-token prefill. Capture and reference run in
+separate processes: LT.create changes global gathered-context allocation policy,
+so it must not be interleaved with later decoder context creation.
 
-Independent sparse-trit replay matches every captured authorization and actor
-work output. Ready exact-N/K arrays and sidecars are in
-`build/stage1/actor_phase_capture/{train,valid}_N*_K*`: tokens int64[S,N], targets
-int64[S,K+1,N], prior ledger int32[S,N,768], initial_z int32[S,768]. Only last-row
-phase targets are supervised: authorized THINK targets followed by the original
-teacher actor action. No padding tokens or fake extra phases are inserted.
-`phase_metadata.jsonl` and `phase_manifest.json` pin each bucket; the aggregate
-`phase_dataset.json` canonical SHA is
-`0840a5849c84bd203135ba9e32f2b31e2e9094dc349f251eae71c60ee56c2e3a`.
+The native pass took4.677s and the separate read-only LT reference4.382s
+(9.068s total); peak child RSS4,781,047,808bytes (~4.45GiB reference process),
+system free68%/61% before the two processes. No backward/update ran. Every h0..hK
+matches the source-faithful training forward exactly for all eight records.
+Independent sparse-trit replay also matches every authorization/scheduler-work
+output. All156 OTHER numeric/KV before/after files per record (1,248 files total)
+compare exactly. The final work event rotates to the other actor BEFORE numeric
+re-encoding; the original SUBJECT snapshot remains bound and no token/KV slot is
+appended. There are239 committed prefix positions and no accepted THINK inputs.
 
-This is execution/curriculum evidence. Baseline greedy chose THINK on0/8 initial
-decisions and matched the teacher final next-action target on0/8. Complete task
-accuracy was not measured. No native skill engine was loaded in this capture;
-raw prior skill tokens were restored committed model inputs. Learned actor
-coordination and benefit from reasoning remain unproved.
+Ready exact-N/K arrays are under `build/stage1/actor_phase_capture_v2_split`:
+tokens int64[S,N], targets int64[S,K+1,N], prior ledger int32[S,N,768], initial_z
+int32[S,768]. Only last-row targets are supervised: authorized THINK phases then
+the original teacher actor action. No padding tokens/fake extra phases are used.
+Per-bucket `phase_metadata.jsonl` and `phase_manifest.json` pin source profile,
+readiness/controller traces, reference h and full OTHER-buffer hashes. Aggregate
+`phase_dataset.json` canonical SHA:
+`bb270c0324e87f894e66b2986edf7876723468d2d6aca596aa4b1e5bf67f76a5`.
 
-Reproduction after staging certified prefixes and obtaining the GPU lease:
+This is execution/curriculum evidence. Greedy chose THINK on0/8 initial decisions
+and matched the final teacher next-action target on0/8; complete task accuracy was
+not measured. No skill engine was loaded in the phase capture. Prior skill IDs
+were restored committed model inputs. Learned actor coordination and benefit
+from reasoning remain unproved.
+
+The earlier0840… dataset is preserved and superseded for source-faithful training:
+its Dec.new constructor selected default query0/plainRoPE despite HM globals,
+and the independent trainer h guard rejected it before any update. The first
+corrected same-process attempt passed record0 then crashed after mixing trainer
+and decoder global allocation profiles. Its failure artifacts are also retained.
+Neither failed artifact is silently rewritten or used for training.
+
+Reproduce after staging certified prefixes and obtaining the GPU lease:
 
 ```sh
 uv run python -m tfs.actor_phase_capture stage PREFIX_DIR BASE_STEP LATENT_STEP
-PYTHONPATH=. uv run python scripts/research_actors/run_phase_capture.py
+PYTHONPATH=. uv run python scripts/research_actors/run_phase_capture.py PREFIX_DIR
 uv run python -m tfs.actor_phase_capture verify PREFIX_DIR
 ```
 
-The stage step compiles bounded inputs and uses the merged Dec/Lat APIs. The run
-script checks pins, enforces25% free memory, bounds the process group to90s and
-uses GC384MiB/pin128MiB/thread4 targets. Verification requires native execution
-receipt/kernel evidence plus independent serialized-controller replay before
-marking arrays captured. Teacher targets and model greedy choices remain separate.
+The stage step compiles both isolated programs. The runner checks pins, enforces
+25% free memory and a90s aggregate process-group deadline, with GC384MiB,
+pin128MiB/thread4 targets. Promotion requires two successful native receipts,
+actual kernel evidence, complete source-profile hidden and OTHER-buffer parity,
+and independent serialized-controller replay. CPU tests reject stale readiness,
+failed receipts, superseded profiles, changed reference h and OTHER-buffer writes.
+Teacher targets and actual model greedy choices remain separate.

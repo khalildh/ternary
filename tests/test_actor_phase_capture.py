@@ -11,7 +11,7 @@ from tfs.actor_phase_capture import verify
 
 @pytest.fixture
 def saved_capture(tmp_path):
-    source=BUILD/'stage1/actor_phase_capture'
+    source=BUILD/'stage1/actor_phase_capture_v2_split'
     if not (source/'capture_execution.json').exists():pytest.skip('actual authorized full-model capture not available locally')
     target=tmp_path/'capture';target.mkdir()
     staging=json.loads((source/'capture_staging.json').read_text())
@@ -50,4 +50,25 @@ def test_failed_native_receipt_cannot_be_promoted(saved_capture):
     file=saved_capture/'capture_execution.json';meta=json.loads(file.read_text());meta['exit_code']=1
     file.write_text(json.dumps(meta))
     with pytest.raises(ValueError,match='receipt'):
+        verify(saved_capture)
+
+
+def test_superseded_decoder_profile_is_rejected_before_any_promotion(tmp_path):
+    (tmp_path/'capture_staging.json').write_text(json.dumps(dict(version=1)))
+    with pytest.raises(ValueError,match='superseded'):
+        verify(tmp_path)
+    assert not (tmp_path/'phase_dataset.json').exists()
+
+
+def test_full_prefix_hidden_mismatch_cannot_be_promoted(saved_capture):
+    file=saved_capture/'capture_0.reference_hidden.npy';hidden=np.load(file)
+    hidden[0,0]+=1;np.save(file,hidden)
+    with pytest.raises(AssertionError,match='incremental/full-prefix'):
+        verify(saved_capture)
+
+
+def test_other_actor_buffer_mutation_cannot_be_promoted(saved_capture):
+    file=saved_capture/'capture_0.other_after.z.npy';z=np.load(file)
+    z[0,0]+=1;np.save(file,z)
+    with pytest.raises(AssertionError,match='other actor buffer changed'):
         verify(saved_capture)
