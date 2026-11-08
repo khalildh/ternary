@@ -443,6 +443,23 @@ def test_actual_latent_directory_cannot_be_silently_frozen_for_donation(tmp_path
                    expires_at=1000, curriculum_sha256=curriculum, opts="")
 
 
+def test_protected_lora_marker_cannot_change_full_weight_job_or_growth_semantics(tmp_path):
+    src = tiny_step(tmp_path / "source")
+    np.save(src / "lora.npy", np.array([2, 15], np.int64))
+    p = tmp_path / "adapter-package"
+    m = package_step(src, p)
+    # Protecting activation metadata does not stop native auto-loading of
+    # adapters, which freezes the base instead of performing a full-weight job.
+    m["files"]["lora.npy"]["role"] = "protected"
+    m = A._write_manifest(p, m)
+    data, curriculum = dataset(tmp_path, m)
+    with pytest.raises(ValueError, match="LoRA state requires"):
+        A.make_job(p, data, job_id="unsupported-adapters", steps=1, seq=4, seed=3,
+                   expires_at=1000, curriculum_sha256=curriculum, opts="")
+    with pytest.raises(ValueError, match="LoRA growth requires"):
+        A.validate_growth(p, p, np.array([[0, 1]], np.int64))
+
+
 @pytest.fixture(scope="module")
 def native_tools(tmp_path_factory):
     from tern import target

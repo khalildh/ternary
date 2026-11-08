@@ -105,6 +105,22 @@ def test_real_worker_http_replay_pinned_evaluate_promote_or_rollback(tmp_path, n
     assert co.outcome["evaluation"]["evidence_class"] == "fixture"
     assert co.outcome["native_replay_verified"] is True
     assert co.status()["browser_webgpu_certified"] is False
+    # Audit the actual uploaded bytes after the temporary reconstruction has
+    # been removed, without trusting an acceptance string or a verified flag.
+    upload = (co.dir / "accepted-upload.bundle.gz").read_bytes()
+    assert P.J.sha256_bytes(upload) == co.outcome["upload_sha256"]
+    assert json.loads((co.dir / "job.json").read_text()) == co.contract
+    metadata = {}
+    recovered = tmp_path / "recovered-upload"
+    L.apply_delta(gzip.decompress(upload), co.saved, recovered, metadata=metadata)
+    inventory = P._files(recovered)
+    assert co.outcome["replay_files"] == inventory
+    assert co.outcome["replay_sha256"] == co.outcome["update_sha256"] == P.digest(inventory)
+    assert metadata["agent_provenance"]["job_sha256"] == co.contract["job_sha256"]
+    assert metadata["agent_provenance"]["update_sha256"] == co.outcome["update_sha256"]
+    replay_event = next(e for e in co.events if e["kind"] == "native-replay-merged")
+    assert replay_event["replay_files"] == inventory
+    assert replay_event["update_sha256"] == P.digest(inventory)
     active = P.check_package(co.current)
     assert active["package_id"] == co.outcome["active_package_id"]
     if promoted:

@@ -89,6 +89,7 @@ class AgentCoordinator:
         self.contract = P.make_job(self.current, self.data, job_id=self.job_id, steps=steps, seq=seq,
                                    seed=seed, expires_at=int(time.time()) + ttl,
                                    curriculum_sha256=P.digest(curriculum), opts=opts)
+        (self.dir / "job.json").write_bytes(P.canonical(self.contract))
         self.names = self.contract["allowed_files"]
         self.state_names = sorted(p.name for p in self.saved.iterdir() if p.is_file())
         self.state_sha = J.manifest_sha(self.saved, self.state_names)
@@ -194,7 +195,8 @@ class AgentCoordinator:
             P._require(provenance.get("worker_id") == name, "donor provenance worker differs")
             P._require(J.free_memory_percent() >= 25, "native verification waits for 25 percent free memory")
             self._event("received", worker=name, job_sha256=self.contract["job_sha256"],
-                        update_sha256=provenance.get("update_sha256"), device_claim=provenance.get("device_claim"))
+                        update_sha256=provenance.get("update_sha256"), upload_sha256=J.sha256_bytes(body),
+                        device_claim=provenance.get("device_claim"))
             result = P.verify_and_merge(self.contract, self.saved, self.data, update, provenance, candidate,
                                         trainer=self.trainer, tool=self.tool,
                                         expected_job_sha256=self.contract["job_sha256"],
@@ -225,13 +227,20 @@ class AgentCoordinator:
                 P.restore(self.saved, self.current, expected_id=self.manifest["package_id"])
                 self._event("rolled-back", package_id=self.package_id,
                             reason="pinned-evaluation-rejected")
+            # Exactly one accepted round: keep its original upload after the
+            # native replay and judge, even when the judge selected rollback.
+            # Rejected/unverified uploads cannot grow an unbounded archive.
+            (self.dir / "accepted-upload.bundle.gz").write_bytes(body)
             self.outcome = dict(result, promoted=promoted, evaluation=evaluation,
                                 promotion_approved=promoted,
-                                advertisement_reissue_required=promoted, active_package_id=self.package_id)
+                                advertisement_reissue_required=promoted, active_package_id=self.package_id,
+                                upload_sha256=J.sha256_bytes(body))
             self.done = True
             return "accepted (verified; " + ("promoted" if promoted else "rolled back") + ")"
         except Exception as error:
             P.restore(self.saved, self.current, expected_id=self.manifest["package_id"])
+            self.package_id = self.manifest["package_id"]
+            self.outcome = None
             self._event("rejected", reason=str(error), package_id=self.manifest["package_id"])
             return "rejected: " + str(error)
         finally:

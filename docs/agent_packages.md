@@ -54,6 +54,11 @@ for donation and growth under this ABI, including when a caller leaves it marked
 protected. Merely freezing or archiving that directory cannot establish continued
 learning/preservation of the recurrence and its optimizer. Persisted U state and
 the final serializer remain Stage1 integration gates.
+Likewise, `lora.npy` is rejected for this ABI's donation and growth even when
+marked protected: the native trainer auto-detects it and switches to adapter
+training. Adapter parameters, rule state and adapter-aware forward/growth checks
+need their own versioned contract. Baking adapters changes quantized behavior
+and cannot silently substitute for preserving that state.
 
 `tfs.tools.weight_source(step, metadata=None)` resolves `native_bundle.json`
 chains using the same schema equality, version and cycle checks as
@@ -211,6 +216,14 @@ evaluation receipt. Dynamic signed discovery/serving advertisements remain a
 separate post-validation handoff. The adapter intentionally supports one job,
 serializes verification, caps package/upload bytes, and refuses work below 25%
 free memory. It binds to loopback and has no public hosting mode.
+
+The round retains `job.json` and the original `accepted-upload.bundle.gz`,
+including after a verified update is rejected by the judge and rolled back.
+Unverified uploads do not create an accumulating archive. The received event and
+outcome bind the upload hash; the native replay event binds the update hash and
+every replayed file's size/hash. These records let an independent audit recover
+the actual submitted update after temporary reconstruction files are removed.
+The acceptance string and replay boolean alone do not provide that evidence.
 
 When `--web` is supplied, browser JS/Wasm (and optional external WGSL) bytes are
 served only when they match `browser_js_sha256`, `browser_wasm_sha256`, and

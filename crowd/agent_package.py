@@ -457,6 +457,8 @@ def _check_native_roles(directory, manifest):
     _require(manifest.get("training_state_abi") == NATIVE_STATE_ABI, "unsupported native training-state ABI")
     _require(not any(n.startswith("latent/") for n in manifest["files"]),
              "latent parameter/optimizer state requires a separately versioned donor serializer")
+    _require("lora.npy" not in manifest["files"],
+             "LoRA state requires a separately versioned donor serializer; the trainer auto-detects adapters")
     parameters = {n + ".npy" for n in H.gain_names(cfg)}
     bases = list(H.gain_names(cfg))
     for n, _, _ in H.mat_names(cfg):
@@ -495,8 +497,10 @@ def verify_and_merge(job, package_dir, dataset_dir, update_dir, provenance, out,
         temp = Path(temp)
         replay, _ = J.run_job(trainer, temp / "run", package_dir, dataset_dir, job["steps"], job["seq"],
                               job["seed"], job["opts"], threads=1, device="cpu")
-        _require(all((replay / n).is_file() and J.file_sha(replay / n) == J.file_sha(Path(update_dir) / n)
-                     for n in names), "native replay mismatch")
+        replay_files = {n: dict(size=(replay / n).stat().st_size, sha256=J.file_sha(replay / n))
+                        for n in names if (replay / n).is_file()}
+        _require(replay_files == _files(update_dir) and digest(replay_files) == provenance["update_sha256"],
+                 "native replay mismatch")
         J.check(tool, names, package_dir, update_dir, job["steps"], temp / "names.txt")
         merged = temp / "merged"
         # mean in lambda/master space, reset momentum per crowd job; no trit averaging.
@@ -514,7 +518,8 @@ def verify_and_merge(job, package_dir, dataset_dir, update_dir, provenance, out,
             shutil.rmtree(out)
             raise
     return dict(package_id=result["package_id"], parent_package_id=m["package_id"],
-                job_sha256=job["job_sha256"], native_replay_verified=True,
+                job_sha256=job["job_sha256"], update_sha256=provenance["update_sha256"],
+                replay_files=replay_files, replay_sha256=digest(replay_files), native_replay_verified=True,
                 verified_evidence_class="native-replay",
                 donor_evidence_class=provenance["evidence_class"], promotion_approved=False,
                 capability_revalidation_required=True)
@@ -566,6 +571,8 @@ def validate_growth(source, candidate, tokens):
     a, b = check_package(source), check_package(candidate)
     _require(not any(n.startswith("latent/") for n in a["files"] | b["files"]),
              "latent growth requires a separately versioned serializer and recurrence validation")
+    _require("lora.npy" not in a["files"] | b["files"],
+             "LoRA growth requires adapter-aware serialization and forward validation")
     for key in ("capabilities", "replay_pins", "evaluation_pins"):
         _require(a[key] == b[key], f"growth changed protected {key}")
     structural = {"cfg.npy", "window.npy"}
