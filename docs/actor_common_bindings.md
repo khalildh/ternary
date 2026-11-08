@@ -94,6 +94,20 @@ shared-Session2 or full-model common-call proof. Offline definition tables in
 `tfs.actor_common_profile` pin the four new FS definitions and preserve the exact
 legacy PR285 calculator definition ID; declarations alone enable nothing.
 
+`wire/actor_common_result.tern` now composes both protected collectors. It keeps
+FS12, calculator7 and accepted-calculator-operation state separately, admits
+only one active collector, and freezes the unselected capability. The same
+int64 tensor command feeds both graphs; compiled cap/op/source/ownership gates
+select writes and publication. It computes absolute private-bank write addresses
+and the existing actor RESULT command `[8,actor,biased_pointer,length,app_error]`
+in weights, retaining an actor/epoch/ticket/cap/op witness alongside it. The
+model and scheduler are not advanced by collection. `actor_common_results.tern`
+performs generic bounded copies and exposes these device commands. Six CPU
+checks cover interleaved capabilities, unchanged other-collector state, original
+subject addresses, wrong operations/epochs, double opens, cancellation, disabled
+caps and the actual copy-kernel simulator. Both modules typecheck. Publication
+still requires forthcoming global-ledger and actor-controller binding.
+
 Remaining work includes shared-Session2 common ingress/ledger wiring, protected
 result bank publication, TOOLWAIT wake on the original actor, advertisement
 and sampling-profile pins, combined adverse execution cases and actual full-model

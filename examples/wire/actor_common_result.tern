@@ -1,0 +1,75 @@
+# Compiled FS/calc result arbitration and protected-bank addresses. A shared
+# event never opens both collectors; source/capability selection is in weights.
+import wire as W
+import actor_control as C
+import actor_system as A
+import actor_fs_result as F
+import actor_calc_result as K
+
+type Results = { c: W.Circuit,inputs: list[int],outputs: list[int],size: int }
+# State FS12 + calc7 + accepted_calc_op. Tail event,role,actor,epoch,ticket,token,terminal_cap,
+# terminal_status,post_force,grant,op,terminal_error,capability.
+# Output state,write_count,absolute_bank_offset,32tokens,
+# ready/frame/body_length/end/opaque_role/app_error,
+# actor-result event5,then immutable actor/epoch/ticket/cap/op witness.
+fn build(fs_lo: int,calc_ids: list[int],byte_ids: list[int],actor_lo: int,
+         capacity: int,actors: int,max_ticket: int,context: int) -> Results {
+    assert(len(calc_ids) == 13 & capacity >= 32 & actors > 0 & context > 0,"common result ABI")
+    let fs = F.build(fs_lo,byte_ids,actor_lo,capacity,actors,max_ticket)
+    let digits: list[int] = []
+    for i in 0..10 { push(digits,calc_ids[i]) }
+    let calc = K.build(digits,calc_ids[10],calc_ids[11],calc_ids[12],byte_ids,actor_lo,capacity)
+    let c = W.w_new()
+    let n = fs.size+calc.size+1
+    let x: list[int] = []
+    for i in 0..n+13 { push(x,W.w_input(c)) }
+    let zero = C.kon(c,0)
+    let one = C.kon(c,1)
+    let cap = x[n+12]
+    let f = C.eqk(c,cap,0)
+    let k = C.eqk(c,cap,1)
+    let idle = C.band(c,C.eqk(c,x[0],0),C.eqk(c,x[fs.size],0))
+    let opening = C.eqk(c,x[n],0)
+    let bounded = C.band(c,W.w_ge(c,x[n+2],zero),C.band(c,W.w_lt(c,x[n+2],C.kon(c,actors)),
+        C.band(c,W.w_ge(c,x[n+3],one),C.band(c,W.w_le(c,x[n+3],C.kon(c,4294967295)),
+        C.band(c,W.w_ge(c,x[n+4],one),W.w_le(c,x[n+4],C.kon(c,max_ticket)))))))
+    let op_valid = C.band(c,W.w_ge(c,x[n+10],zero),W.w_le(c,x[n+10],C.kon(c,3)))
+    let grant = C.band(c,C.eqk(c,x[n+9],1),C.band(c,bounded,C.band(c,op_valid,C.bor(c,C.inv(c,opening),idle))))
+    let calc_op = C.choose(c,C.band(c,opening,C.band(c,grant,k)),x[n+10],x[n-1])
+    let fi: list[int] = []
+    let ki: list[int] = []
+    for i in 0..fs.size { push(fi,x[i]) }
+    for i in 0..calc.size { push(ki,x[fs.size+i]) }
+    for i in 0..12 { push(fi,x[n+i]) }
+    for i in 0..10 { push(ki,x[n+i]) }
+    fi[fs.size+9] = C.band(c,grant,f)
+    ki[calc.size+9] = C.band(c,C.band(c,grant,k),C.bor(c,opening,W.w_eq(c,x[n+10],calc_op)))
+    let fo = A.mapped(A.inline_graph(c,fs.c,fi),fs.outputs)
+    let ko = A.mapped(A.inline_graph(c,calc.c,ki),calc.outputs)
+    let out: list[int] = []
+    for i in 0..fs.size { push(out,fo[i]) }
+    for i in 0..calc.size { push(out,ko[i]) }
+    push(out,calc_op)
+    let actor = C.choose(c,f,fo[2],C.choose(c,k,ko[2],zero))
+    let epoch = C.choose(c,f,fo[3],C.choose(c,k,ko[3],zero))
+    let ticket = C.choose(c,f,fo[4],C.choose(c,k,ko[4],zero))
+    let count = C.choose(c,f,fo[12],C.choose(c,k,ko[7],zero))
+    let offset = C.choose(c,f,fo[13],C.choose(c,k,ko[8],zero))
+    push(out,count)
+    push(out,W.w_add(c,W.w_scale(c,actor,capacity),offset))
+    for j in 0..32 {
+        let value = zero
+        if j < 9 { value = ko[9+j] }
+        push(out,C.choose(c,f,fo[14+j],C.choose(c,k,value,zero)))
+    }
+    let ready = C.choose(c,f,fo[46],C.choose(c,k,ko[18],zero))
+    let frame = C.choose(c,f,fo[47],C.choose(c,k,ko[19],zero))
+    let length = C.choose(c,f,fo[48],C.choose(c,k,ko[20],zero))
+    let error = C.choose(c,f,fo[51],C.band(c,C.band(c,k,ready),
+        C.choose(c,C.eqk(c,frame,actor_lo+11),C.kon(c,123),zero)))
+    for value in [ready,frame,length,C.kon(c,actor_lo+9),C.kon(c,7),error] { push(out,value) }
+    for value in [C.kon(c,8),actor,W.w_addk(c,W.w_scale(c,actor,capacity),actors*context),length,error] { push(out,value) }
+    for value in [actor,epoch,ticket,cap,C.choose(c,f,fo[7],calc_op)] { push(out,value) }
+    return Results { c: c,inputs: x,outputs: out,size: n }
+}
+fn export(net: Results,directory: str) { C.export_graph(net.c,net.inputs,net.outputs,[net.size],directory) }
