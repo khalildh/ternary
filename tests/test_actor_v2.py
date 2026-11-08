@@ -97,18 +97,18 @@ def test_native_handle_cancel_is_decided_in_weights(system_v2):
                            L.ANSWER, 120000, L.END])
     assert rows[2, 0] == 2
     assert rows[5, cfg.at(1)] == A.CANCELLED
-    assert rows[5, -7] == 0  # error immediately before six dispatch outputs + enable
+    assert rows[5, -11] == 0  # error immediately before six dispatch outputs + enable
     assert rows[-1, 5] == 1
-    assert rows[1, -1] == 0  # task payload is opaque to compiled skills
+    assert rows[1, -5] == 0  # task payload is opaque to compiled skills
 
 
 def test_v2_handle_authority_and_reserved_counts(system_v2):
     cfg, lay, _ = system_v2
     L = lay.framing
     rows = run(system_v2, [L.CANCEL, lay.handle(2), L.END, lay.count(1), L.CALL, 70000, L.END])
-    assert rows[2, -7] == 4  # not an allocated direct child
-    assert rows[3, -7] == 101  # count token is runtime-owned
-    assert rows[-1, -7] == 8  # no legacy host JSON fallback
+    assert rows[2, -11] == 4  # not an allocated direct child
+    assert rows[3, -11] == 101  # count token is runtime-owned
+    assert rows[-1, -11] == 8  # no legacy host JSON fallback
     assert rows[-1, 3] == 0
 
 
@@ -116,7 +116,7 @@ def test_native_tool_enable_is_emitted_by_weights(system_v2):
     _, lay, _ = system_v2
     L = lay.framing
     rows = run(system_v2, [lay.v0 - 1, L.SPAWN, lay.v0 - 1, L.END])
-    assert rows[:, -1].tolist() == [1, 0, 0, 0]
+    assert rows[:, -5].tolist() == [1, 0, 0, 0]
 
 
 def test_discovery_is_a_compiled_paged_action(system_v2):
@@ -124,7 +124,7 @@ def test_discovery_is_a_compiled_paged_action(system_v2):
     rows = run(system_v2, [lay.framing.TOOLS] * 3)
     assert rows[:, cfg.at(0, 10)].tolist() == [6, 6, 6]
     assert rows[:, cfg.at(0, 11)].tolist() == [0, 1, 0]
-    assert rows[:, -7].tolist() == [0, 0, 0]
+    assert rows[:, -11].tolist() == [0, 0, 0]
 
 
 def test_skill_forced_actor_tokens_cannot_spawn(system_v2):
@@ -134,8 +134,8 @@ def test_skill_forced_actor_tokens_cannot_spawn(system_v2):
     for token in [lay.framing.SPAWN, 70000, lay.framing.END, lay.framing.RET]:
         row = net(state, [16, -1, token, 0, 1])
         state = row[:ns]
-        assert row[-7] == 0
-        assert row[-1] == 1  # the originating skill still clocks its own reply
+        assert row[-11] == 0
+        assert row[-5] == 1  # the originating skill still clocks its own reply
     assert state[0] == 1
     assert not state[cfg.size:].any()  # no actor parser state changed
     assert state[2] == 4

@@ -5,12 +5,13 @@ wire circuit. Every runtime decision in this transition is a trit-weight ReGLU
 operation. The runner receives input wires and reads output wires; it does not
 interpret `spawn`, choose a runnable actor, traverse parents, or maintain an inbox.
 
-**Status:** controller, framing, native actor handles/cancellation, reply frames
-and paged discovery run as compiled trit circuits on Metal. A shared-weight GPU
-decoder bank feeds sampled tokens directly into the controller and commits each
-actor's private KV position. The complete prompt/reply replay loop and
-real-checkpoint coordination training remain integration work. These execution
-checks do not establish learned coordination.
+**Status:** native actor execution now runs end to end on Metal: compiled
+framing/control, native handles/cancellation, task initialization, token storage,
+reply frames, paged discovery and private model/skill contexts. The actual
+next6-l8 checkpoint passed a dependent three-actor execution with all22 native
+skill components loaded. Actor actions were supplied by a teacher execution tape;
+calculator response tokens came from real GPU constrained readout. Learned
+coordination training and evaluation remain undone.
 
 ## ABI 1
 
@@ -204,6 +205,51 @@ Native datasets require explicit v2 protocol, graph, descriptor, tokenizer and
 backend provenance. The preparation API supports one combined vocabulary growth
 for all native skill blocks and actor tokens, followed by export at final padded
 vocabulary width. No actor checkpoint has yet been trained by this implementation.
+
+## Complete native execution
+
+`tfs.actor_native` compiles bootstrap, system and reply artifacts for an explicitly
+prepared v2 checkpoint. Their immutable operands, descriptor/tokenizer hashes and
+protocol identity are recorded in `native_actor.json`.
+`examples/actor_execute.tern` connects these graphs to the decoder bank and one
+source-isolated `skill_session` per actor. Bootstrap descriptors write BOS and
+initial task spans. The token/control graph emits a generic token-write descriptor
+after its role bit; only successfully accounted model tokens enter the arena.
+Reply descriptors append runtime frames, and the generic replay loop feeds every
+new arena token through its selected model's KV cache before generating again.
+Replay bypasses both actor and tool parsers. Last active skill constraints survive
+opaque replay, preserving incomplete tool calls across scheduling changes.
+
+```sh
+uv run python -m tfs.actor_native PREPARED_STEP build/actor-native
+uv run python -m tern.compiler examples/actor_native_run.tern -o build/actor_native_run
+TERN_DEVICE=gpu build/actor_native_run PREPARED_STEP build/actor-native SKILL_ARTIFACTS prompt.npy run 128
+```
+
+The optional final teacher tape contains `[expected_actor, token]` rows. Actor IDs
+are assertions against the compiled scheduler, not scheduling inputs. A negative
+token means use actual GPU model/skill sampling at that position. The resulting
+trace distinguishes supplied policy tokens from forced skill output. Without a
+tape, all model choices use the GPU constrained sampler.
+
+**Actual checkpoint result (2026-11-07):** next6-l8 `step_03973`, D768,12 layers,
+V178605,8 actor slots, all22 compiled components loaded. In31 model tokens, root
+spawned a child, child spawned a grandchild, both parents waited, grandchild called
+native calculator12+34, and actual GPU samples4,6,DONE completed the result.
+Compiled mail frames carried46 back through child to root; all three answered46.
+Every token, selected actor, forced-source bit, mailbox frame and final physical
+KV position was checked. Elapsed12.6555s, peak resident2,065,694,720 bytes, peak
+process footprint2,685,095,368 bytes, zero swaps. Only calculator was actively
+invoked in this trace; loading all components does not certify every protocol.
+Evidence is under gitignored `build/skills_native_next6/actor_full_probe/`, with
+`result.json`, raw native logs, trace/state/arena/position arrays and graph hashes.
+
+The runtime still binds GPU decoder descriptors using a host index. Physical I/O
+capabilities, virtual paging, eviction and any unsupported native skill backend
+remain the shared runner's integration scope. The core call budget counts its
+structured CALL ABI; native TFS token calls do not yet report call accounting into
+that counter. Context/model-work/turn/actor/depth bounds are enforced by the actor
+graphs. No legacy host JSON registry semantics are implied by native v2.
 
 ```sh
 mkdir -p build/actor-system

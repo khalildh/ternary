@@ -59,7 +59,8 @@ class Layout:
                     discovery=["<|act_ret|>", "COUNT_HAS_MORE", "COMPILED_DESCRIPTOR_PAGE", "<|act_end|>"],
                     opaque="task, mail, and runtime replay; actor field tokens; model sees original token IDs",
                     parser_cells=7, raw_token_event=16,
-                    tool_enable_output="state_cells + 6 (after the six dispatch outputs)")
+                    tool_enable_output="state_cells + 6 (after the six dispatch outputs)",
+                    token_write_output="state_cells + 7: [literal-space0, token, arena-destination, committed]")
 
 
 def prepare(src, out, actors=8, inbox=8, seed=0):
