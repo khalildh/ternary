@@ -1,0 +1,139 @@
+# BASE LATENT INPUT_DIR NEW_OUTPUT -- numeric proof, no actor-policy learning.
+# Histories/steering are produced by real native feeds/reason steps only.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import latent_runtime as Lat
+import train_files as Files
+
+fn feed_prefix(d: Dec.Dec, st: Lat.State, prefix: tensor[int64,1], ids: tensor[int64,1]) {
+    for i in 0..len(prefix) {
+        let token=contiguous(prefix[i..i+1])
+        let logits=Dec.feed(d,[token])
+        Lat.capture_commit(d,st,token,Dec.position(d))
+        assign(ids[i..i+1],token)
+    }
+}
+fn reason(d: Dec.Dec, st: Lat.State, p: Lat.Params, actor, k, think) {
+    let position=Dec.position(d)
+    let committed=st.token[0]
+    d.TOK[0]=think                           # proposed THINK never becomes input
+    assert(Lat.reason_step(d,p,st,tensor([1,actor,0,k,k,k,k,6],"int64")),"numeric reason refused")
+    assert(Dec.position(d)==position & st.committed_position[0]==position & st.token[0]==committed,"reason changed committed input/position")
+    print(format("numeric reason actor{} k{} position{} unchanged",actor,k,position))
+}
+fn commit(d: Dec.Dec, st: Lat.State, ids: tensor[int64,1], think, upper) {
+    let position=Dec.position(d)
+    let token=zeros("int64",[1])
+    if d.gpu { assign(token,Dec.gpu_sample(d,0,0,0)) } else {
+        token[0]=Dec.sample_masked(d,d.X.LOG[0],d.X.GL[0],[0,0,0,position,0,1])
+    }                                       # actual model choice, not a stand-in
+    assert(token[0]!=think & token[0]>=0 & token[0]<upper,format("proof requires ordinary non-THINK commit: token{} think{} upper{}",token[0],think,upper))
+    let logits=Dec.feed(d,[token])
+    Lat.capture_commit(d,st,token,Dec.position(d))
+    assign(ids[position..position+1],token)
+    assert(Dec.position(d)==position+1,"real commit did not advance once")
+    print(format("native model commit token{} position{}",token[0],position+1))
+}
+
+# All latent buffers, readout/proposal buffers, activations, full K/V (including
+# unused positions), and private attention scratch; immutable model packs shared.
+fn snapshot(d: Dec.Dec, st: Lat.State, pre: str) {
+    save_tensor(pre+".z.npy",st.z); save_tensor(pre+".h.npy",st.h); save_tensor(pre+".u.npy",st.u)
+    save_tensor(pre+".steer.npy",st.steer); save_tensor(pre+".token.npy",st.token)
+    save_tensor(pre+".valid.npy",st.valid); save_tensor(pre+".numeric_position.npy",st.committed_position)
+    save_tensor(pre+".control.npy",st.control); save_tensor(pre+".qwords.npy",st.qwords); save_tensor(pre+".unit.npy",st.unit)
+    save_tensor(pre+".zmask.npy",st.zmask); save_tensor(pre+".umask.npy",st.umask); save_tensor(pre+".ledger.npy",st.ledger)
+    save_tensor(pre+".position.npy",tensor([Dec.position(d),st.binding[0]],"int64"))
+    save_tensor(pre+".QW.npy",d.QW); save_tensor(pre+".QA.npy",d.QA)
+    save_tensor(pre+".TOK.npy",d.TOK); save_tensor(pre+".OUT.npy",d.OUT)
+    save_tensor(pre+".RAW.npy",d.X.RAW); save_tensor(pre+".FQ.npy",d.X.FQ); save_tensor(pre+".FA.npy",d.X.FA)
+    save_tensor(pre+".GL.npy",d.X.GL); save_tensor(pre+".LOG.npy",d.X.LOG)
+    save_tensor(pre+".O32.npy",d.X.G.O32); save_tensor(pre+".SAT.npy",d.X.G.SAT)
+    for i in 0..len(d.PB) {
+        let p=d.PB[i]; let name=pre+".pb"+str(i)
+        save_tensor(name+".QB.npy",p.QB); save_tensor(name+".QS.npy",p.QS); save_tensor(name+".SB.npy",p.SB)
+        save_tensor(name+".MB.npy",p.MB); save_tensor(name+".MS.npy",p.MS); save_tensor(name+".PART.npy",p.PART); save_tensor(name+".SC.npy",p.SC)
+    }
+    for i in 0..len(d.AB) { save_tensor(pre+".ab"+str(i)+".npy",d.AB[i]) }
+    for l in 0..d.c.NL+1 { save_tensor(pre+".x"+str(l)+".npy",d.X.X[l]) }
+    for l in 0..d.c.NL {
+        let name=pre+".layer"+str(l)
+        let cache=Dec.cache_of(d,l,d.Tmax)
+        save_tensor(name+".k.npy",cache.0); save_tensor(name+".v.npy",cache.1)
+        save_tensor(name+".kw.npy",cache.2); save_tensor(name+".vw.npy",cache.3)
+        save_tensor(name+".ks.npy",cache.4); save_tensor(name+".vs.npy",cache.5)
+        save_tensor(name+".xm.npy",d.X.XM[l]); save_tensor(name+".qkv.npy",d.X.QKV[l]); save_tensor(name+".pc.npy",d.X.PC[l])
+        save_tensor(name+".c8.npy",d.X.C8[l]); save_tensor(name+".ac.npy",d.X.AC[l]); save_tensor(name+".nc.npy",d.X.NC[l])
+        save_tensor(name+".sv.npy",d.sv[l])
+    }
+}
+
+fn record(d: Dec.Dec, st: Lat.State, p: Lat.Params, ids: tensor[int64,1], pre: str, k, actor, think) {
+    let n=Dec.position(d)
+    assert(tmax(tmax(abs(st.z)))>0 & tmax(tmax(abs(st.ledger[0..n])))>0,"record lacks genuine nonzero state")
+    save_tensor(pre+".tokens.npy",contiguous(ids[0..n]))
+    save_tensor(pre+".ledger.npy",contiguous(st.ledger[0..n]))
+    save_tensor(pre+".initial_z.npy",st.z)
+    let h=zeros("int32",[k+1,d.c.D]); let z=zeros("int32",[k+1,d.c.D]); let positions=zeros("int64",[k+1])
+    assign(h[0],st.h[0]); assign(z[0],st.z[0]); positions[0]=n
+    for phase in 1..k+1 {
+        reason(d,st,p,actor,phase,think)
+        assign(h[phase],st.h[0]); assign(z[phase],st.z[0]); positions[phase]=Dec.position(d)
+    }
+    save_tensor(pre+".h.npy",h); save_tensor(pre+".z.npy",z); save_tensor(pre+".positions.npy",positions)
+}
+
+let a=args(); assert(len(a)==4,"BASE LATENT INPUT_DIR NEW_OUTPUT")
+assert(-file_exists(a[3]) && Files.make_dir(a[3])==0,"history proof output must be fresh")
+let cfg=Dec.load_cfg(a[0]); let c=Dec.with_bt(cfg,1,64)
+Dec.load_window(c,a[0]); let rg=Dec.load_rope_glob(a[0]); HM.set_rope_glob(rg[0],rg[1])
+let ri=1; let ql=0; let ry=tensor([0,0],"int64")
+for dir in [a[0]+"/..",a[0]] {
+    if file_exists(dir+"/ropeint.npy") { ri=load_tensor(dir+"/ropeint.npy","int64",1)[0]; HM.set_rope_int(ri) }
+    if file_exists(dir+"/qlevels.npy") { ql=load_tensor(dir+"/qlevels.npy","int64",1)[0]; HM.set_qlevels(ql) }
+    if file_exists(dir+"/rope.npy") { ry=load_tensor(dir+"/rope.npy","int64",1); if ry[0]>0 { HM.set_yarn(ry[0],ry[1]) } }
+    if file_exists(dir+"/codegate.npy") { HM.set_codegate_rec(load_tensor(dir+"/codegate.npy","int64",1)) }
+}
+let parameters=Dec.load_params_frozen(c,a[0]); HM.forward_only()
+let cy=c; if ry[0]>0 { cy=Dec.with_bt(c,1,ry[0]) }
+let gpu=env("TERN_DEVICE")=="gpu"
+let template=Dec.new_opts(cy,parameters,1,64,gpu,[ry[1],ql,0,0,-1,0,ri,15])
+Dec.set_lazy(template,false); Dec.load_padding(template,a[0])
+let pa=load_tensor(a[2]+"/tokens_A.npy","int64",1); let pb=load_tensor(a[2]+"/tokens_B.npy","int64",1)
+let think=load_tensor(a[2]+"/think.npy","int64",1)[0]; let upper=load_tensor(a[2]+"/ordinary_upper.npy","int64",1)[0]
+assert(len(pa)>0 & len(pb)>0 & len(pa)+3<64 & len(pb)+1<64,"history prefix bounds")
+assert(tsum(cast(eq(pa,think),"int64"))==0 & tsum(cast(eq(pb,think),"int64"))==0,"prefix contains THINK")
+let p=Lat.load(a[1],c)
+let A=Dec.new_actor(template); let B=Dec.new_actor(template)
+let sa=Lat.new_state(A,p); let sb=Lat.new_state(B,p)
+let ia=zeros("int64",[64]); let ib=zeros("int64",[64])
+feed_prefix(A,sa,pa,ia); feed_prefix(B,sb,pb,ib)
+reason(A,sa,p,0,1,think); reason(B,sb,p,1,1,think)
+assert(tmax(tmax(abs(sa.z)))>0 & tmax(tmax(abs(sb.z)))>0,"both actors must warm nonzero")
+snapshot(A,sa,a[3]+"/A_park_before")
+commit(B,sb,ib,think,upper); reason(B,sb,p,1,1,think)
+snapshot(A,sa,a[3]+"/A_park_after")
+snapshot(B,sb,a[3]+"/B_park_before")
+commit(A,sa,ia,think,upper); reason(A,sa,p,0,1,think); commit(A,sa,ia,think,upper)
+assert(-(sa.ledger[len(pa)-1]==sa.ledger[len(pa)]),"history needs two distinct actual nonzero steering rows")
+record(A,sa,p,ia,a[3]+"/record0",2,0,think)
+snapshot(B,sb,a[3]+"/B_park_after")
+snapshot(A,sa,a[3]+"/A_resume_before")
+record(B,sb,p,ib,a[3]+"/record1",1,1,think)
+snapshot(A,sa,a[3]+"/A_resume_after")
+snapshot(B,sb,a[3]+"/B_restore_before")
+commit(A,sa,ia,think,upper)
+Dec.save_cache(A,a[3]+"/saved_cache",contiguous(ia[0..Dec.position(A)]))
+Lat.save_state(sa,a[3]+"/saved_numeric",773)
+let restored=Dec.new_actor(template); let sr=Lat.new_state(restored,p)
+let loaded=Dec.load_cache(restored,a[3]+"/saved_cache")
+assert(loaded==contiguous(ia[0..Dec.position(restored)]),"restored committed history differs")
+Lat.restore_state(restored,sr,a[3]+"/saved_numeric",773)
+record(A,sa,p,ia,a[3]+"/record2",1,0,think)
+record(restored,sr,p,ia,a[3]+"/record3",1,0,think)
+snapshot(A,sa,a[3]+"/continued")
+snapshot(restored,sr,a[3]+"/restored")
+snapshot(B,sb,a[3]+"/B_restore_after")
+save_tensor(a[3]+"/profile.npy",tensor([c.D,c.NL,c.V,cy.T,ry[1],ql,ri,15,64],"int64"))
+write_file(a[3]+"/complete.txt","numeric nonzero committed history capture PASS\n")
+print("PASS native nonzero two-actor history/commit/late-resume/restore capture")
