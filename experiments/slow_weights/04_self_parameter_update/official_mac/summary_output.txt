@@ -1,0 +1,16 @@
+readout
+  init                           old_acc=0.050 old_loss=0.500 new_acc=0.083 new_loss=0.500 heldout_acc=0.017 heldout_loss=0.500
+  after_wake                     old_acc=1.000 old_loss=0.001 new_acc=0.056 new_loss=1.110 heldout_acc=0.033 heldout_loss=1.035
+  after_sleep_commit_on          old_acc=1.000 old_loss=0.049 new_acc=1.000 new_loss=0.016 heldout_acc=0.050 heldout_loss=1.012
+  fresh_reload_from_checkpoint   old_acc=1.000 old_loss=0.049 new_acc=1.000 new_loss=0.016 heldout_acc=0.050 heldout_loss=1.012
+  commit_off_same_schedule       old_acc=1.000 old_loss=0.001 new_acc=0.056 new_loss=1.110 heldout_acc=0.033 heldout_loss=1.035
+  reset_to_pre_sleep_tensors     old_acc=1.000 old_loss=0.001 new_acc=0.056 new_loss=1.110 heldout_acc=0.033 heldout_loss=1.035
+  checks {'active_hash_changed_by_sleep': True, 'same_param_objects_and_buffers': True, 'protected_hashes_unchanged': True, 'fresh_reload_identical': True, 'fresh_reload_differs_from_pre_sleep': True, 'invalid_rejected_unchanged': True, 'reset_restores_pre_sleep': True, 'commit_off_unchanged_though_proposal_identical': True, 'entries_changed_by_sleep': [{'W': 1536}, {'W': 1536}, {'W': 1440}], 'n_active_params': 1536, 'updater_sha256': '515456a8928b933226fe8062ac005837c836bb81fea9a6afea09df415a27779b', 'seed0_active_hash_wake_to_sleep': {'W': ['f86f662f38f0', '4f6622e7c1eb']}, 'sleep_time_s_mean': 0.03916380531154573}
+twolayer
+  init                           old_acc=0.050 old_loss=0.500 new_acc=0.083 new_loss=0.500 heldout_acc=0.017 heldout_loss=0.500
+  after_wake                     old_acc=1.000 old_loss=0.001 new_acc=0.056 new_loss=1.329 heldout_acc=0.100 heldout_loss=1.064
+  after_sleep_commit_on          old_acc=1.000 old_loss=0.053 new_acc=1.000 new_loss=0.015 heldout_acc=0.100 heldout_loss=1.079
+  fresh_reload_from_checkpoint   old_acc=1.000 old_loss=0.053 new_acc=1.000 new_loss=0.015 heldout_acc=0.100 heldout_loss=1.079
+  commit_off_same_schedule       old_acc=1.000 old_loss=0.001 new_acc=0.056 new_loss=1.329 heldout_acc=0.100 heldout_loss=1.064
+  reset_to_pre_sleep_tensors     old_acc=1.000 old_loss=0.001 new_acc=0.056 new_loss=1.329 heldout_acc=0.100 heldout_loss=1.064
+  checks {'active_hash_changed_by_sleep': True, 'same_param_objects_and_buffers': True, 'protected_hashes_unchanged': True, 'fresh_reload_identical': True, 'fresh_reload_differs_from_pre_sleep': True, 'invalid_rejected_unchanged': True, 'reset_restores_pre_sleep': True, 'commit_off_unchanged_though_proposal_identical': True, 'entries_changed_by_sleep': [{'W1': 1024, 'W2': 512}, {'W1': 1024, 'W2': 512}, {'W1': 1024, 'W2': 480}], 'n_active_params': 1536, 'updater_sha256': 'c5dc197e588f9b6b37e69cb80bbd40a37398ef57a8cfe91cd34d639c3c8a1e7c', 'seed0_active_hash_wake_to_sleep': {'W1': ['d29cdc17d051', 'aaab50639747'], 'W2': ['b95f94295532', 'df3a0317e531']}, 'sleep_time_s_mean': 0.059761027669689305}
