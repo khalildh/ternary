@@ -1,0 +1,27 @@
+{
+  "format": "tern-native-continuation-chain-staging-request-v1",
+  "prior_request": {
+    "path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-native-continuation-lineage/docs/verification/native_v3_continuation_staging_request_20261108.json",
+    "sha256": "c44ebcefc765f6e516a421733068f8ddd45088f07b6e8e3e135dff2b260c60eb"
+  },
+  "source_snapshot": "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_sft_v3/phase3_source_snapshot",
+  "immediate_source_inventory_sha256": "dc75aaa151c8f5ec30ac69a8e024a50bd6cf38530efe0b12a2d9dfd16b7d53b8",
+  "inputs": {
+    "config": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_sft_v3/phase3_configuration.json",
+      "sha256": "5b13186f30cfaa340f490c4e7c0bc3928a9adda10481fcef0488486f01f8c2b9"
+    },
+    "execution": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_sft_v3/phase3_execution.json",
+      "sha256": "acc30c3df49b4e474a01eadc343ea7aaae34c343797193c20a8fc6169fa8a55a"
+    },
+    "completion": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_sft_v3/phase3_verified_completion.json",
+      "sha256": "6fdb89dc25aab8cd6c8a1a5a43a1a9f6d072cd4d7d2f2a5a77e63ae304373882"
+    },
+    "source_state": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_sft_v3/phase3_source_inventory.json",
+      "sha256": "991e2cbd7a93e5b151f7e54b2fd67e5ecc09deb9e2173fea935225612e092e01"
+    }
+  }
+}
