@@ -20,6 +20,7 @@ from tokenizers import Tokenizer
 
 from tern.compiler import build
 from ternary.paths import ROOT
+from ternary.tokens import Tokenizer as ChatTokenizer, build_prompt
 
 PROMPTS = [
     "Write two sentences about a fox finding a lost key.",
@@ -31,6 +32,15 @@ PROMPTS = [
     "Give two polite ways to decline an invitation.",
     "Translate 'The train arrives tomorrow morning.' into Spanish.",
 ]
+
+
+def generation_prompts(tokenizer):
+    chat = ChatTokenizer(tokenizer)
+    return [dict(id=f"language_{i}", prompt=prompt,
+                 prefix=build_prompt(chat, [dict(role="user", content=prompt)])[0],
+                 framing="ternary.tokens.build_prompt/chat-v1",
+                 max_new_tokens=96, temperature=0, seed=0)
+            for i, prompt in enumerate(PROMPTS)]
 
 
 def sha(path):
@@ -101,11 +111,7 @@ def prepare(corpus, previous_valid, tokenizer, output):
         print(f"sealed {name}: {len(data)*512} targets, weight {weight}/1000", flush=True)
     assert sum(x["weight_per_mille"] for x in selections) == 1000
     np.save(output / "windows.npy", np.concatenate(windows))
-    generations = []
-    for i, prompt in enumerate(PROMPTS):
-        ids = [0, 2, *expanded.encode(" " + prompt, add_special_tokens=False).ids, 4, 3]
-        generations.append(dict(id=f"language_{i}", prompt=prompt, prefix=ids,
-                                max_new_tokens=96, temperature=0, seed=0))
+    generations = generation_prompts(tokenizer)
     (output / "generation_prompts.json").write_text(json.dumps(generations, indent=2) + "\n")
     manifest = dict(version=1, purpose="sealed-language-retention-not-training",
                     framing="uint32-le-eot0-v1", document_hash_algorithm="SHA256 of original uint32 LE bytes including EOT",
