@@ -67,3 +67,79 @@ def write_tokens(path, ids, vocabulary=None):
 
 def read_tokens(path):
     return corpus.read_tokens(path)
+
+
+def validate_dataset(directory, vocabulary, *, padding=(), provenance=None,
+                     require_disjoint=True, splits=("train", "valid")):
+    """Validate token/mask contract and write a content-addressed dataset manifest.
+
+    Documents are delimited by token0 (the repo's BOS/document separator).
+    Exact duplicate documents across splits are rejected when require_disjoint;
+    repeated documents within a split are recorded. Hashes cover stored bytes,
+    tokenizer and metadata. This reads token arrays via memmap, not a Python list.
+    """
+    import hashlib
+    directory = Path(directory)
+    meta = _meta(directory)
+    dtype = meta.get("dtype", "uint16")
+    if dtype not in ("uint16", "uint32"):
+        raise ValueError("unsupported token storage")
+    if vocabulary > 65536 and dtype != "uint32":
+        raise ValueError("full vocabulary datasets must explicitly use uint32")
+    pads = np.asarray(padding, np.int64)
+    seen, info = {}, {}
+
+    def digest(path):
+        h = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    for split in splits:
+        path, mp = directory / f"{split}.bin", directory / f"{split}.mask.bin"
+        if not path.exists() or not mp.exists():
+            raise ValueError(f"{split}: missing token or mask file")
+        if not path.stat().st_size or path.stat().st_size % np.dtype(dtype).itemsize:
+            raise ValueError(f"{split}: empty or misaligned token file")
+        ids = np.memmap(path, dtype=dtype, mode="r")
+        if mp.stat().st_size != len(ids):
+            raise ValueError(f"{split}: mask length differs from token count")
+        masks = np.memmap(mp, dtype=np.uint8, mode="r")
+        trained = 0
+        for i in range(0, len(ids), 1024 * 1024):
+            chunk, mask = ids[i:i + 1024 * 1024], masks[i:i + 1024 * 1024]
+            if int(chunk.max()) >= vocabulary:
+                raise ValueError(f"{split}: token outside vocabulary")
+            if pads.size and np.isin(chunk, pads).any():
+                raise ValueError(f"{split}: padding token in dataset")
+            if (mask > 1).any():
+                raise ValueError(f"{split}: nonbinary supervision mask")
+            trained += int(mask.sum())
+        if trained == 0:
+            raise ValueError(f"{split}: no supervised target")
+        starts = np.flatnonzero(ids == 0)
+        starts = np.unique(np.r_[0, starts, len(ids)])
+        documents, repeated, overlap = set(), 0, set()
+        for lo, hi in zip(starts[:-1], starts[1:]):
+            if hi - lo <= 1:
+                continue
+            h = hashlib.sha256(ids[lo:hi].tobytes()).hexdigest()
+            repeated += int(h in documents)
+            documents.add(h)
+            if h in seen:
+                overlap.add(seen[h])
+        if overlap and require_disjoint:
+            raise ValueError(f"{split}: exact document leakage from {sorted(overlap)}")
+        for h in documents:
+            seen.setdefault(h, split)
+        info[split] = dict(tokens=len(ids), supervised_tokens=trained,
+                           unique_documents=len(documents), repeated_documents=repeated,
+                           overlaps_with=sorted(overlap), tokens_sha256=digest(path), mask_sha256=digest(mp))
+    tj = directory / "tokenizer.json"
+    manifest = dict(version=1, vocabulary=int(vocabulary), dtype=dtype,
+                    tokenizer_sha256=digest(tj) if tj.exists() else None,
+                    meta_sha256=digest(directory / "meta.json"), splits=info,
+                    provenance=provenance or {})
+    (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    return manifest

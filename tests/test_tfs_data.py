@@ -47,3 +47,23 @@ def test_invalid_token_ids_are_rejected(tmp_path, values):
     with pytest.raises(ValueError):
         data.write_tokens(tmp_path / "train.bin", values)
     assert not (tmp_path / "train.bin").exists()
+
+
+def test_dataset_manifest_checks_masks_width_and_split_leakage(tmp_path):
+    from tfs.data import validate_dataset, write_tokens
+    write_tokens(tmp_path / "train.bin", [0, 70000, 3, 0], vocabulary=80000)
+    write_tokens(tmp_path / "valid.bin", [0, 70001, 4, 0], vocabulary=80000)
+    np.array([0, 1, 1, 0], np.uint8).tofile(tmp_path / "train.mask.bin")
+    np.array([0, 1, 1, 0], np.uint8).tofile(tmp_path / "valid.mask.bin")
+    manifest = validate_dataset(tmp_path, 80000, provenance={"seed": 3})
+    assert manifest["dtype"] == "uint32"
+    assert manifest["splits"]["train"]["supervised_tokens"] == 2
+    assert manifest["provenance"]["seed"] == 3
+    with pytest.raises(ValueError, match="padding"):
+        validate_dataset(tmp_path, 80000, padding=[70000])
+    write_tokens(tmp_path / "valid.bin", [0, 70000, 3, 0], vocabulary=80000)
+    with pytest.raises(ValueError, match="leakage"):
+        validate_dataset(tmp_path, 80000)
+    np.array([0, 2, 1, 0], np.uint8).tofile(tmp_path / "train.mask.bin")
+    with pytest.raises(ValueError, match="nonbinary"):
+        validate_dataset(tmp_path, 80000)
