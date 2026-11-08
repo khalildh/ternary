@@ -15,6 +15,12 @@ fn load(parser: C.Common,codec: str,selector: str) -> Tokens {
     return Tokens { parser: parser,graph: graph,input: zeros("int64",[6]),spans: reshape(spans,[2*len(spans)]),
         bytes: bytes,dimensions: dimensions,raw_count: zeros("int64",[1]),byte: zeros("int64",[1]),max_piece: largest }
 }
+fn new_context(parent: Tokens,parser: C.Common) -> Tokens {
+    assert(parser.size == parent.parser.size & parser.capacity == parent.parser.capacity,"common private parser profile")
+    return Tokens { parser: parser,graph: S.new_context(parent.graph),input: zeros("int64",[6]),
+        spans: parent.spans,bytes: parent.bytes,dimensions: parent.dimensions,raw_count: zeros("int64",[1]),
+        byte: zeros("int64",[1]),max_piece: parent.max_piece }
+}
 gpu kernel lookup(input: buf[int64],spans: buf[int64],dimensions: buf[int64],count: buf[int64],
                   token: buf[int64],outer: buf[int64]) group 1 {
     input[0] = count[0]

@@ -308,3 +308,26 @@ Literal/stale result sources cannot write or publish; cancellation retires the
 collector. Nine CPU checks pass1.53s including negative/zero/16digit product and
 non-exact/zero division. The projector is not yet bound to actual native execution
 or the model's common reply stream.
+
+Stage1 artifact export is now explicit in`tfs.actor_stage1.export_control`. It
+compiles the opt-in ABI3 controller, bootstrap and named-reply graphs with pinned
+immutable table/error data; metadata says advertised=false/runtime_bound=false.
+The inherited actor token IDs are unchanged. Event8's fifth field is a compiled
+application error code (0=success), allowing the exact TOOLWAIT subject to wake
+with a named error; raw transport status is never implicitly substituted.
+
+Common result bodies live in a separate protected per-actor bank. Source pointers
+are biased above the actor-context arena and validated against the selected
+actor's result slice. Reply descriptors use space4 for this bank; space3 remains
+prompt data. Context/reply capacity is checked before copying, so no temporary
+result write aliases or corrupts the context it will enter. Cross-actor pointers
+and overflow fail before any copy. Immutable named error spans replace binary
+count-bit errors only in the opt-in Stage1 profile; legacy v2 is unchanged.
+Twenty focused CPU checks pass13.73s across Stage1 control, protected reply
+ownership, immutable artifact pins, named/fallback errors and the generic GPU
+copy kernel simulator, plus retained legacy reply behavior. Common ingress
+contexts can share immutable token-piece tables while keeping private parser,
+byte budgets, staging tensors and graph histories. These are source/component
+checks, not yet a full actor/Session2/numeric executor proof or a Stage1 curriculum
+seal. New named-error data must carry ABI3 provenance; old corpus error labels
+are not silently replaced.

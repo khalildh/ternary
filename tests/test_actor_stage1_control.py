@@ -85,3 +85,13 @@ def test_invalid_bound_inputs_never_commit_token_work_or_call_count(compiled,cha
     r=Replay(compiled);row=r.token(r.lay.framing.CALL,**change)
     assert row[2]==0 and row[3]==0 and row[r.cfg.at(0,3)]==2
     assert row[r.n]>0 and row[r.n+10]==0
+
+def test_common_backend_error_wakes_exact_waiting_subject_with_named_error(compiled):
+    r=Replay(compiled);L=r.lay.framing
+    r.token(L.CALL);r.token(42);r.token(L.END)
+    assert r.state[r.cfg.at(0)]==6
+    row=r.step([8,0,128,0,123],calls=1)
+    assert row[r.cfg.at(0)]==1 and row[r.cfg.at(0,10):r.cfg.at(0,13)].tolist()==[5,123,0]
+    # The already-ready actor cannot consume a duplicated physical completion.
+    again=r.step([8,0,128,0,123],calls=1)
+    assert again[r.n]>0 and again[3]==1
