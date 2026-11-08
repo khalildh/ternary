@@ -1,4 +1,4 @@
-# latent-policy BASE_STEP LATENT_STEP DATA OUT STEPS [from_opt=1 lr=... etrit=1]
+# latent-policy BASE_STEP LATENT_STEP DATA OUT STEPS [from_opt=1 lr=... etrit=1 ckpt_every=100]
 # DATA: tokens[S,N], targets[S,K+1,N], ledger[S,N,D], initial_z[S,D].
 # Full base/head updates; bounded prefixes, no encoded THINK input or KV slot.
 import hybrid_int_train as HT
@@ -8,13 +8,28 @@ import latent_runtime as Lat
 import latent_train as LT
 import latent_policy as LP
 import train_files as Files
+import latent_phase_io as IO
 fn if_str(test: logic, yes: str, no: str) -> str { if test { return yes }; return no }
+
+fn canonical(path: str) -> str {
+    # HT declares the C realpath/free symbols once for the composed program.
+    let p = realpath(path, ptr_null())
+    assert(-ptr_is_null(p), "phase policy path cannot be resolved: " + path)
+    let result = ptr_str(p)
+    free(p)
+    return result
+}
 
 let a = args()
 assert(len(a) >= 6 && a[0] == "latent-policy", "latent-policy BASE LATENT DATA OUT STEPS")
 let src = a[1]
 let dst = a[4]
+let iterations = parse_int(a[5])
+let ckpt_every = parse_int(HT.opt("ckpt_every", "100"))
+assert(iterations > 0 & ckpt_every >= 0, "phase policy steps/cadence bounds")
+IO.fresh_output(dst, src, a[2], a[3], canonical)
 let seed = parse_int(HT.opt("seed", "0"))
+let base_seed = parse_int(HT.opt("base_seed", str(seed)))
 let lr = parse_int(HT.opt("lr", str(HM.LR)))
 let carry = HT.opt("from_opt", "1") == "1"
 let tk = load_tensor(a[3] + "/tokens.npy", "int64", 2)
@@ -24,12 +39,22 @@ let z0 = load_tensor(a[3] + "/initial_z.npy", "int32", 2)
 let ns = shape(tk)[0]
 let n = shape(tk)[1]
 let k = shape(targets)[1] - 1
+let pin = IO.dataset_pin(a[3], [shape(tk),shape(targets),shape(ledger),shape(z0)])
+if carry & file_exists(src + "/policy.meta.npy") {
+    assert(file_exists(src + "/dataset.pin"), "phase policy resume requires a pinned dataset")
+    assert(read_file(src + "/dataset.pin") == pin, "phase policy dataset pin mismatch")
+    if file_exists(src + "/policy.seeds.npy") {
+        let seeds = load_tensor(src + "/policy.seeds.npy","int64",1)
+        assert(len(seeds) == 2 && seeds[0] == base_seed & seeds[1] == seed, "phase policy base/latent seed mismatch")
+    } else { assert(base_seed == seed, "legacy phase policy coupled base/latent seeds") }
+}
 let cfg = Dec.load_cfg(src)
 let c = Dec.with_bt(cfg, 1, n)
 assert(ns > 0 & n > 0 & n <= 64 & k >= 1 & k <= 2, "phase policy bounded S/N/K")
 assert(shape(targets)[0] == ns & shape(targets)[2] == n & shape(ledger)[0] == ns & shape(ledger)[1] == n & shape(ledger)[2] == c.D & shape(z0)[0] == ns & shape(z0)[1] == c.D, "phase policy data dimensions")
-Files.make_dir(dst)
 save_tensor(dst + "/cfg.npy", HM.cfg_vec(cfg))
+write_file(dst + "/dataset.pin", pin)
+save_tensor(dst + "/policy.seeds.npy", tensor([base_seed,seed],"int64"))
 HT.setup_groups(c, src)
 HM.set_qlevels(HT.qlevels_of(HT.run_file(src, "qlevels.npy")))
 HM.set_rope_int(HT.ropeint_of(HT.run_file(src, "ropeint.npy")))
@@ -40,12 +65,15 @@ let ry = HT.yarn_of(c, HT.run_file(src, "rope.npy"), cfg.T)
 if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
 HT.rot_setup(c, HT.run_file(src, "rot.npy"))
 let cg = HT.codegate_train(HT.run_file(src, "codegate.npy"), false, 0, n)
-let base = HT.load_params(c, src, seed, carry)
+let base = HT.load_params(c, src, base_seed, carry)
 assert(-file_exists(src + "/E.tacc.npy") | HT.ETRIT, "carrying trit E requires etrit=1")
-HT.setup_etrit(c, base, seed, lr, if_str(carry, src, ""))
-HT.setup_ttrit(c, base, seed, lr, if_str(carry, src, ""), dst)
+HT.setup_etrit(c, base, base_seed, lr, if_str(carry, src, ""))
+HT.setup_ttrit(c, base, base_seed, lr, if_str(carry, src, ""), dst)
 let lp = Lat.load_training(a[2], c)
+let origin = IO.latent_origin(a[2],lp,carry)
+write_file(dst+"/latent_origin.json",origin)
 let tr = LT.create(c, base, lp, HT.GPU, k, seed)
+LT.set_base_backward_seed(tr, base_seed)
 if lp.meta[6] > 0 { LT.restore_optimizer(tr, a[2]) }
 let policy = LP.create(tr)
 let cursor = 0
@@ -60,34 +88,48 @@ if carry & file_exists(src + "/policy.meta.npy") {
     assert(cursor >= 0 & cursor < ns & tr.counters[0] == steps + latent_offset, "phase policy resume counters")
 }
 HT.NATIVE_METADATA[0] = src
-fn copy_bytes(source: str, dest: str) {
-    write_bytes(dest, ints_zeros(0))
-    let off = 0
-    let total = file_size(source)
-    while off < total {
-        let size = min(262144, total - off)
-        append_bytes(dest, read_bytes_at(source, off, size))
-        off = off + size
-    }
-}
-for _ in 0..parse_int(a[5]) {
+
+for iteration in 0..iterations {
+    let record_cursor = cursor
     let tape = LT.forward(tr, contiguous(tk[cursor]), contiguous(targets[cursor]), contiguous(ledger[cursor]), reshape(contiguous(z0[cursor]), [1,c.D]))
+    if iteration == 0 & HT.opt("capture_h", "") != "" {
+        let witness = load_tensor(HT.opt("capture_h", ""),"int32",2)
+        save_tensor(dst + "/capture_actual.h.npy", tape.h)
+        save_tensor(dst + "/capture_actual.z.npy", tape.z)
+        assert(shape(witness)[0] == k + 1 & shape(witness)[1] == c.D && witness == tape.h, "phase policy certified capture hidden mismatch before update")
+        write_file(dst + "/capture_match.txt", IO.data_hash(HT.opt("capture_h", "")) + "\n")
+    }
     LP.backward(policy, tape, steps + 1)
     let result = LP.update(policy, lr, 1, 65536, 0)
     steps = steps + 1
     cursor = cursor + 1
     if cursor == ns { cursor = 0 }
+    let loss_values: list[int] = []
+    let phase_counts: list[int] = []
+    for phase in 0..k + 1 {
+        push(loss_values, tsum(tape.losses[phase]))
+        push(phase_counts, tsum(cast(ge(targets[record_cursor][phase],0),"int64")))
+    }
+    let phase_losses = HT.json_ints(loss_values)
+    append_file(dst + "/metrics.jsonl", "{\"step\":" + str(steps) + ",\"N\":" + str(n) + ",\"K\":" + str(k) + ",\"record\":" + str(record_cursor) + ",\"next_cursor\":" + str(cursor) + ",\"phase_loss_q16\":" + phase_losses + ",\"phase_tokens\":" + HT.json_ints(phase_counts) + ",\"base_clipped\":" + str(result[1]) + ",\"latent_flips\":" + str(result[2]) + "}\n")
+    let checkpoint = iteration == iterations - 1
+    if ckpt_every > 0 { if steps % ckpt_every == 0 { checkpoint = true } }
+    print(format("phase policy step {} K{} N{} losses{} baseclip{} latentflips{}", steps,k,n,tsum(reshape(tape.losses,[-1])),result[1],result[2]))
+    if -checkpoint { continue }
     let out = dst + "/step_" + str(steps)
+    assert(-file_exists(out), "phase policy refuses existing checkpoint")
+    assert(Files.make_dir(out) == 0, "phase policy checkpoint reservation failed")
     HT.save_state(c, tr.X, base, out)
     LT.save(tr, out)
     save_tensor(out + "/cfg.npy", HM.cfg_vec(cfg))
     save_tensor(out + "/policy.meta.npy", tensor([1,steps,cursor,seed,lr,n,k,latent_offset], "int64"))
+    write_file(out + "/dataset.pin", pin)
+    write_file(out+"/latent_origin.json",origin)
+    save_tensor(out + "/policy.seeds.npy", tensor([base_seed,seed],"int64"))
     for name in ["tokenizer.json", "qlevels.npy", "ropeint.npy", "rope.npy", "rope_glob.npy", "window.npy", "rot.npy", "codegate.npy", "etrit.txt", "ttrit.txt"] {
         let path = HT.run_file(src, name)
-        if path != "" { copy_bytes(path, out + "/" + name) }
+        if path != "" { IO.copy_bytes(path, out + "/" + name) }
     }
-    if HM.ttrit() & file_exists(dst + "/ttrit.txt") { copy_bytes(dst + "/ttrit.txt", out + "/ttrit.txt") }
+    if HM.ttrit() & file_exists(dst + "/ttrit.txt") { IO.copy_bytes(dst + "/ttrit.txt", out + "/ttrit.txt") }
     write_file(out + "/policy.json", "{\"version\":1,\"kind\":\"same_position_phase_policy\",\"encoded_think_inputs\":false,\"base_optimizer\":\"existing_HM\",\"optimizer_restart\":" + if_str(carry,"false","true") + ",\"benefit\":\"unestablished\",\"source\":" + HT.json_str(src) + ",\"dataset\":" + HT.json_str(a[3]) + "}\n")
-    save_tensor(out + "/phase.loss.npy", tape.losses)
-    print(format("phase policy step {} K{} N{} losses{} baseclip{} latentflips{}", steps,k,n,tsum(reshape(tape.losses,[-1])),result[1],result[2]))
 }
