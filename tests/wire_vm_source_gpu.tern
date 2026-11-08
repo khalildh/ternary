@@ -1,0 +1,37 @@
+# Source parsing/building and the independent reference are OFFLINE CPU work.
+# The program's step-net evaluation, memory reads/writes and halt are on GPU.
+import vm
+import vmc
+import vmc_gen as G
+import vm_native as N
+
+let source = "fn make_adder(n: int) -> fn(int) -> int {\n fn add(x: int) -> int { return x + n }\n return add\n}\nfn sum_to(n: int) -> int {\n if n == 0 { return 0 }\n return n + sum_to(n - 1)\n}\nlet f = make_adder(5)\nprint(f(3), sum_to(4))\n"
+let compiled = vmc.compile(source)
+assert(compiled.err == "", "source compilation failed: " + compiled.err)
+let program = vmc.build(compiled, 512, 256)
+let P = program.prog
+assert(P.stat, "source compiler must supply its static range proof")
+let initial = G.init_state(program)
+let reference = vm.vm_run_opts(P, initial, program.mem0, vm.opts(256, false, vm.READ_INDEX, 0))
+assert(reference.halted & reference.err == 0, "source reference did not complete")
+let actual = N.create(P, initial, program.mem0, 256, 0)
+N.run(actual)
+assert(actual.control[0] == 1, "source GPU run did not halt")
+assert(actual.control[1] == reference.steps, "source GPU step count")
+assert(actual.control[3] == reference.reads, "source GPU read count")
+assert(actual.control[4] == len(reference.trace), "source GPU trace count")
+for i in 0..len(reference.last) { assert(actual.state[i] == reference.last[i], "source GPU final state") }
+let printed: list[int] = []
+for row in 0..len(reference.trace) {
+    for col in 0..P.nuser + 1 { assert(actual.trace[row][col] == reference.trace[row][col], "source GPU trace") }
+    # Source VM output kind1 is an integer; kind4 ends a line. Inspect actual
+    # GPU state rather than substituting the reference program's printed text.
+    if actual.trace[row][3] == 1 { push(printed, actual.trace[row][4]) }
+}
+assert_list_eq(printed, [8, 10])
+let memory = map_new()
+for row in 1..actual.control[2] { map_set(memory, actual.history[6 * row], actual.history[6 * row + 5]) }
+for address in 0..P.msize {
+    assert(map_get_or(memory, address, 0) == map_get_or(reference.mem, address, 0), "source GPU memory")
+}
+print(format("source closures+recursion: {} steps, {} reads, output={}, state/memory/trace exact", reference.steps, reference.reads, printed))
