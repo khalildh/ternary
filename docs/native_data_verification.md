@@ -50,3 +50,30 @@ Next is a representative real-tokenizer native-opcode corpus under the fresh
 canonical package binding, with source-isolated router/frontend/composition
 verification and per-operation counts. Broad generation or GPU jobs require a
 new shared resource lease. Common/actor/provider/latent sources remain excluded.
+
+The subsequent44-record catalogue passed on the fresh canonical package's asset
+paths:3,185 raw tokens,970 supervised targets (456 invocation/argument and514
+grounded answer/END),1,389 forced tokens and49 logical tickets. Actual component
+core/copy outputs, local frontends, router, composition, ownership commit and
+call ledger/binding/grant graphs matched independent expectations. Every970
+supervised next target had its actual composition deny bit0 and no forced source.
+The probe covers all ten enabled local capabilities, including all list/spelling/
+big-integer operations, four legacy VM program variants, SHA abc/hashlib,
+canonical filesystem read/list/delete/missing, dictionary present/missing and
+three native mask-only JSON forms. It is offline artifact evidence, with supplied
+opcodes; no model, GPU, policy-training or corpus-publication claim follows.
+
+The passing run took8.107 seconds, peak732.8MiB, minimum58% free memory, under an
+explicit800MiB CPU lease. Earlier600MiB guards stopped at SHA and their completed
+prefixes remain historical partial evidence. A headless-ledger preflight initially
+charged a quadratic attention buffer even though it has no heads; that estimate
+now applies only to attention graphs. The full receipt is summarized in
+`native_data_catalogue_probe.json`. Per-record compiled FS span/UTF replay is a
+further extension and is not retroactively attributed to that historical receipt.
+
+Literal answer encoding borrows the one BPE tokenizer with added-token matching
+temporarily disabled, restores its flag in `finally`, and checks all literal IDs
+are ordinary base pieces. The shared chat renderer keeps normal recognition for
+role framing. This avoids both unreachable actor-control labels in quoted text
+and a duplicate large tokenizer heap. The generator is deliberately one worker;
+concurrent access to that borrowed tokenizer is unsupported.

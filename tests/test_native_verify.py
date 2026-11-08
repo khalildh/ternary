@@ -60,5 +60,6 @@ def test_large_readout_is_selected_and_allocation_bounds_precede_work(tmp_path):
     with pytest.raises(ValueError,match='output map requires explicit'):
         circuit.evaluate(inputs)
     np.testing.assert_array_equal(circuit.evaluate(inputs,output_indices=[3,9]),np.full((4,2),7))
+    np.testing.assert_array_equal(circuit.evaluate(np.zeros((100,1),np.int64),output_indices=[3]),np.full((100,1),7))
     with pytest.raises(ValueError,match='work budget exceeded'):
-        circuit.evaluate(np.zeros((100,1),np.int64),output_indices=[3])
+        circuit.evaluate(np.zeros((1000,1),np.int64),output_indices=[3])

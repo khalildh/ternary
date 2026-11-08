@@ -71,11 +71,11 @@ class Circuit(N.Net):
         if rows.ndim!=2 or rows.shape[1]!=len(self.input_w):raise ValueError('normalized explicit input map differs')
         T=len(rows)
         if not T:raise ValueError('normalized verification needs a nonempty enabled history')
-        estimate=(8*self.n*T+16*self.max_layer*T+64*T*T+16*sum(head.hd for head in self.heads)*T+
+        estimate=(8*self.n*T+16*self.max_layer*T+(64*T*T if self.heads else 0)+16*sum(head.hd for head in self.heads)*T+
                   8*min(self.term_chunk,self.max_terms)*T)
         if estimate>self.max_work_bytes:raise ValueError('bounded normalized verifier work budget exceeded')
         position=rows[:,int(self.a[25])-1] if self.a[25] else (
-            np.arange(T) if self.heads or self.TREAL>1 else np.zeros(T,np.int64))
+            np.arange(T) if self.heads or len(self.pw) else np.zeros(T,np.int64))
         limit=int(self.a[27]) if self.a[25] and self.a[27] else self.TREAL
         if T and (position.min()<0 or position.max()>=limit):raise ValueError('normalized position exceeds artifact capacity')
         values=np.zeros((self.n,T),np.int64)
