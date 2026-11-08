@@ -86,7 +86,7 @@
     need(await digest(curriculum) === job.curriculum_sha256 && curriculum.package_id === m.package_id,
          "curriculum hash/base mismatch");
   }
-  async function checkPackage(m, assets, expectedId) {
+  async function checkManifest(m, expectedId, {forTraining = false} = {}) {
     const {package_id, ...body} = m;
     need(m.format === "tern-agent-package-v1" && package_id === expectedId && await digest(body) === package_id,
          "package hash/format mismatch");
@@ -95,13 +95,11 @@
     for (const p of m.capabilities.asset_paths || []) name(p);
     for (const pins of [m.replay_pins, m.evaluation_pins])
       need(Object.keys(pins).length && Object.values(pins).every(v => /^[a-f0-9]{64}$/.test(v)), "invalid pins");
-    if (assets.has("agent-package.json"))
-      need(equal(JSON.parse(dec.decode(assets.get("agent-package.json"))), m), "downloaded manifest differs");
-    const actual = await files(assets, true);
-    need(equal(Object.keys(actual).sort(), Object.keys(m.files).sort()), "package inventory changed");
     for (const [n, e] of Object.entries(m.files)) {
-      need(["learned", "optimizer", "protected"].includes(e.role) && equal(actual[n], {size: e.size, sha256: e.sha256}),
-           "package file hash/role mismatch: " + n);
+      name(n);
+      need(n !== "agent-package.json" && ["learned", "optimizer", "protected"].includes(e.role) &&
+           Number.isSafeInteger(e.size) && e.size >= 0 && /^[a-f0-9]{64}$/.test(e.sha256),
+           "package file metadata/role mismatch: " + n);
       if (e.role !== "protected")
         need(!n.includes("/") && n.endsWith(".npy") && !interfaceFiles.has(n), "mutable interface/circuit metadata");
     }
@@ -118,6 +116,20 @@
       need(/^[0-9a-f]{64}$/.test(pin) && m.files[p] && m.files[p].role === "protected" &&
            m.files[p].sha256 === pin, "capability asset pin mismatch");
     }
+    if (forTraining) {
+      need(!Object.keys(m.files).some(n => n.startsWith("latent/")), "latent state requires a separately versioned donor serializer");
+      need(!m.files["lora.npy"], "LoRA state requires a separately versioned donor serializer");
+    }
+    return m;
+  }
+  async function checkPackage(m, assets, expectedId, options = {}) {
+    await checkManifest(m, expectedId, options);
+    if (assets.has("agent-package.json"))
+      need(equal(JSON.parse(dec.decode(assets.get("agent-package.json"))), m), "downloaded manifest differs");
+    const actual = await files(assets, true);
+    need(equal(Object.keys(actual).sort(), Object.keys(m.files).sort()), "package inventory changed");
+    for (const [n, e] of Object.entries(m.files))
+      need(equal(actual[n], {size: e.size, sha256: e.sha256}), "package file hash/role mismatch: " + n);
     const cfg = npy(assets.get("cfg.npy"));
     need(cfg.dtype === "<i8" && Number(new DataView(assets.get("cfg.npy").buffer,
          assets.get("cfg.npy").byteOffset).getBigInt64(cfg.start, true)) === m.vocab_size, "vocabulary mismatch");
@@ -135,7 +147,7 @@
       "unsupported verification schedule");
     need(job.format === "tern-agent-job-v1" && job_sha256 === options.expectedJobSha256 &&
          await digest(body) === job_sha256, "job hash/format mismatch");
-    await checkPackage(m, assets, options.currentPackageId);
+    await checkPackage(m, assets, options.currentPackageId, {forTraining:true});
     need(job.training_state_abi === m.training_state_abi, "training-state ABI mismatch");
     need(job.package_id === options.currentPackageId, "stale package/base");
     need((options.now === undefined ? Date.now() / 1000 : options.now) < job.expires_at, "expired job");
@@ -172,7 +184,7 @@
       "sched=wsd", "warmup_tokens=0", `ckpt_every=${job.steps}`, `eval_tokens=${job.seq}`, "resume_dir=0",
       `seed=${job.seed}`, ...opts];
   }
-  const api = {canonical, digest, files, checkPackage, validateJob, validateUpdate, trainingArgs};
+  const api = {canonical, digest, files, checkManifest, checkPackage, validateJob, validateUpdate, trainingArgs};
   g.AgentPackage = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof self !== "undefined" ? self : globalThis);

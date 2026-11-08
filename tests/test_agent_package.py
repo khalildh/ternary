@@ -562,6 +562,45 @@ def test_native_jobdata_preserves_wide_vocabulary_and_masks(package, tmp_path, n
     A._check_dataset(data, 1, 4, 70001)
 
 
+def test_client_rejects_unsafe_manifest_before_asset_resolution(package, job):
+    """A valid hash cannot authorize path traversal before byte validation."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node unavailable")
+    _, manifest = package
+    contract, _ = job
+    manifest = copy.deepcopy(manifest)
+    manifest["files"]["../escape.npy"] = dict(role="protected",size=1,sha256=PIN)
+    manifest["package_id"] = A.digest({k:v for k,v in manifest.items() if k != "package_id"})
+    contract = {**contract,"package_id":manifest["package_id"]}
+    contract["job_sha256"] = A.digest({k:v for k,v in contract.items() if k != "job_sha256"})
+    script = r"""
+const x=JSON.parse(require('fs').readFileSync(0,'utf8'));
+const core=require('./crowd/static/llm_core.js');require('./crowd/static/agent_package.js');
+let requests=0,prepared=0,touched=0,error=null;
+global.fetch=async url=>{
+  requests++;
+  if(url.endsWith('/contract')) return {ok:true,json:async()=>x.job};
+  if(url.endsWith('/assets/agent-package.json')) return {ok:true,json:async()=>x.manifest};
+  if(url.includes('/api/llm/job?')) return {ok:true,text:async()=>
+    `job fixture\nstate 0\nmode full\nagent_contract /contract\nagent_assets /assets/\nagent_package_id ${x.manifest.package_id}\nagent_contract_sha ${x.job.job_sha256}\n`};
+  throw new Error('unexpected asset fetch');
+};
+const io={say:()=>{},prepare:async()=>{prepared++;},rmrf:async()=>{touched++;throw new Error('unexpected state touch');}};
+(async()=>{
+  try {await core.run('http://fixture.invalid','fixture',io,{},
+    {optedIn:true,requireProtectedAgent:true});} catch(e) {error=e.message;}
+  console.log(JSON.stringify({requests,prepared,touched,error}));
+})();
+"""
+    run = subprocess.run([node,"-e",script],cwd=A.J.ROOT,input=json.dumps(dict(manifest=manifest,job=contract)),
+                         capture_output=True,text=True,timeout=10)
+    assert run.returncode == 0, run.stderr
+    got = json.loads(run.stdout)
+    assert got["requests"] == 3 and got["prepared"] == got["touched"] == 0
+    assert "bad asset name" in got["error"]
+
+
 @pytest.mark.parametrize("schedule", [None, "staged"])
 def test_browser_contract_matches_python_and_rejects_unconsented_tamper(package, job, tmp_path, schedule):
     """Run browser-compatible JS in Node; this is explicitly not a browser GPU run."""
@@ -582,7 +621,8 @@ def test_browser_contract_matches_python_and_rejects_unconsented_tamper(package,
     def encoded(directory):
         return {n: base64.b64encode((directory / n).read_bytes()).decode() for n in A._files(directory)}
     payload = dict(m=m, job=j, assets=encoded(p), data=encoded(d), update=encoded(u),
-                   unicode={"/": "slash / vocabulary", "😀": 1, "\ue000": [2], "10": 10, "2": 2})
+                   unicode={"/": "slash / vocabulary", "😀": 1, "\ue000": [2], "10": 10, "2": 2,
+                            "__proto__": {"literal": "must remain in the canonical digest"}})
     script = r"""
 const A = require('./crowd/static/agent_package.js');
 let input = ''; process.stdin.setEncoding('utf8');
@@ -596,6 +636,14 @@ process.stdin.on('end', async () => {
     const checked=await A.validateJob(x.job,x.m,assets,data,options);
     const result=await A.validateUpdate(x.job,assets,update);
     let rejected=0;
+    for(const n of ['lora.npy','latent/lat.npy']) {
+      const unsupported={...x.m,files:{...x.m.files,[n]:{role:'protected',size:1,sha256:'a'.repeat(64)}}};
+      delete unsupported.package_id;
+      unsupported.package_id=await A.digest(unsupported);
+      await A.checkManifest(unsupported,unsupported.package_id); // archival metadata is distinct from training
+      try {await A.checkManifest(unsupported,unsupported.package_id,{forTraining:true});}
+      catch(e) {if(/separately versioned donor/.test(e.message)) rejected++;}
+    }
     const invalid={...x.job,verification_schedule:'automatic-unverified-promotion'};
     delete invalid.job_sha256;
     invalid.job_sha256=await A.digest(invalid);
@@ -617,6 +665,6 @@ process.stdin.on('end', async () => {
     got = json.loads(result.stdout)
     assert got["checked"]["validated"] is True and got["checked"]["webgpuCertified"] is False
     assert got["result"]["updateSha256"] == A.digest(A._files(u))
-    assert got["rejected"] == 4
+    assert got["rejected"] == 6
     assert got["unicodeSha"] == A.digest(payload["unicode"])
     assert got["args"] == ["train", "/run"] + A.J.job_args("/state", "/data", j["steps"], j["seq"], j["seed"], j["opts"])

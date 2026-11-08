@@ -14,19 +14,21 @@ const [root, name] = argv.filter((a, i) => !a.startsWith("--") &&
   !["--jobs", "--device", "--package-id", "--timeout", "--evidence", "--threads"].includes(argv[i - 1]));
 const jobs = Number(opt("--jobs", "1e9")), device = opt("--device", "auto");
 const protectedAgent = argv.includes("--agent-opt-in"), packageId = opt("--package-id", "");
-const deadlineMs = Number(opt("--timeout", "600")) * 1000, evidencePath = opt("--evidence", "");
-const threads = opt("--threads", "1");
+const deadlineMs = Number(opt("--timeout", protectedAgent ? "600" : "Infinity")) * 1000, evidencePath = opt("--evidence", "");
+const threads = opt("--threads", protectedAgent ? "1" : "");
 const stageOnly = argv.includes("--stage-only");
 if (stageOnly && !protectedAgent) throw new Error("--stage-only requires an explicit protected-agent job");
 const requireGpuWork = argv.includes("--require-gpu-work") || protectedAgent && device !== "cpu";
 (async () => {
-  const b = await chromium.launch({channel: "chrome", args: ["--enable-unsafe-webgpu", "--headless=new", "--renderer-process-limit=2"]});
+  const b = await chromium.launch({channel: "chrome", args: ["--enable-unsafe-webgpu", "--headless=new",
+    ...(protectedAgent ? ["--renderer-process-limit=2"] : [])]});
   const p = await b.newPage();
   p.on("console", m => { if (process.env.VERBOSE) process.stderr.write("[page] " + m.text() + "\n"); });
   let pageError = null;
   p.on("pageerror", e => { pageError = e; process.stderr.write("[page error] " + e + "\n"); });
   const url = `${root.replace(/\/$/, "")}/${protectedAgent ? "train-agent" : "train-llm"}?name=${encodeURIComponent(name)}` +
-    `&device=${device}&threads=${encodeURIComponent(threads)}` + (packageId ? `&package_id=${encodeURIComponent(packageId)}` : "") +
+    `&device=${device}` + (threads ? `&threads=${encodeURIComponent(threads)}` : "") +
+    (packageId ? `&package_id=${encodeURIComponent(packageId)}` : "") +
     (protectedAgent ? "" : "&auto=1");
   await p.goto(url);
   if (protectedAgent) {

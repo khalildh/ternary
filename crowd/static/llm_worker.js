@@ -12,7 +12,6 @@
 //
 // Messages to the page: {type: "status" | "device" | "job" | "result" | "progress" | "gpu" | "error" | "done", ...}.
 importScripts("/static/llm_core.js");    // CrowdLLM
-importScripts("/static/agent_package.js");
 
 let stopped = false, wasmModule = null, wgsl = "", env = null, device = null;
 const say = (type, extra) => postMessage({type, ...extra});
@@ -83,11 +82,18 @@ function progress(t) {
 const files = new Map();
 const under = (p, d) => p === d || p.startsWith(d + "/");
 
-async function start(name, threads, want, token, optedIn, expectedPackageId) {
+async function start(name, threads, want, token, optedIn, expectedPackageId, requireProtectedAgent) {
   if (!self.crossOriginIsolated) throw new Error("this page is not cross-origin isolated: WebAssembly threads need it");
-  await setup(threads, want);
+  if (requireProtectedAgent && !optedIn) throw new Error("protected jobs require explicit compute donation consent");
+  if (optedIn && !self.AgentPackage) importScripts("/static/agent_package.js");
+  if (!requireProtectedAgent) await setup(threads, want);
+  const deviceClaim = device || {device:"unknown", adapter:""};
   const io = {
-    device,
+    device: deviceClaim,
+    prepare: requireProtectedAgent ? async () => {
+      await setup(threads, want);
+      Object.assign(deviceClaim, device);
+    } : undefined,
     writeFile: async (p, b) => { files.set(p, b); },
     readFile: async p => { const b = files.get(p); if (!b) throw new Error(`no file ${p}`); return b; },
     listDir: async d => [...files.keys()].filter(p => under(p, d) && !p.slice(d.length + 1).includes("/"))
@@ -107,7 +113,8 @@ async function start(name, threads, want, token, optedIn, expectedPackageId) {
     say,
   };
   const dirs = {base: "/base", state: "/state", data: "/data", run: "/run"};
-  await CrowdLLM.run("", name, io, dirs, {stopped: () => stopped, token, optedIn, expectedPackageId});
+  await CrowdLLM.run("", name, io, dirs, {
+    stopped: () => stopped, token, optedIn, expectedPackageId, requireProtectedAgent});
   say("status", {text: "stopped"});
 }
 
@@ -117,6 +124,7 @@ onmessage = e => {
     stopped = false;
     const threads = Math.max(1, Math.min(8, Number(e.data.threads) || 2));
     start(e.data.name, threads, e.data.device || "auto", e.data.token || "", e.data.optedIn === true,
-      e.data.expectedPackageId || "").catch(err => say("error", {text: String(err && err.message || err)}));
+      e.data.expectedPackageId || "", e.data.requireProtectedAgent === true)
+      .catch(err => say("error", {text: String(err && err.message || err)}));
   }
 };

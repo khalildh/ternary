@@ -133,6 +133,7 @@ $("start").onclick = () => {
   // (?token=...: what the coordinator's --name-check hook reads on a new name's first job, e.g. an invite token)
   worker.postMessage({type: "start", name, threads: $("threads").value, device: $("device").value,
                       optedIn: $("agent-consent").checked,
+                      requireProtectedAgent: location.pathname === "/train-agent",
                       expectedPackageId: new URLSearchParams(location.search).get("package_id") || "",
                       token: new URLSearchParams(location.search).get("token") || ""});
   $("start").disabled = true;

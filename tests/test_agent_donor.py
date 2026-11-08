@@ -234,6 +234,111 @@ def test_browser_artifacts_must_match_pins_before_delivery(tmp_path, native_tool
     assert co.agent_get("/web/../unrelated")[0] == 404
 
 
+def test_protected_client_requires_contract_before_state_or_training():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node unavailable")
+    script = r"""
+const core=require('./crowd/static/llm_core.js');
+let requests=0,trained=0,prepared=0,error=null;
+global.fetch=async url=>{
+  requests++;
+  if(requests!==1) throw new Error('unexpected state/data download');
+  return {ok:true,text:async()=> 'job legacy\nstate 0\nmode full\nsteps 1\nseq 4\nargs train ignored\n'};
+};
+const io={say:()=>{},prepare:async()=>{prepared++;throw new Error('unexpected trainer setup');},
+  train:async()=>{trained++;throw new Error('unexpected training');}};
+(async()=>{
+  try {await core.run('http://fixture.invalid','fixture',io,{},
+    {optedIn:true,requireProtectedAgent:true});} catch(e) {error=e.message;}
+  console.log(JSON.stringify({requests,trained,prepared,error}));
+})();
+"""
+    run = subprocess.run([node,"-e",script],cwd=P.J.ROOT,capture_output=True,text=True,timeout=10)
+    assert run.returncode == 0, run.stderr
+    got = json.loads(run.stdout)
+    assert got["trained"] == got["prepared"] == 0 and got["requests"] == 1
+    assert "protected job contract is required" in got["error"]
+
+
+def test_browser_worker_enforces_protected_contract_before_wasm_setup():
+    """Execute the real worker/shared client in a VM; no browser/device is used."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node unavailable")
+    script = r"""
+const fs=require('fs'),vm=require('vm');
+const source=fs.readFileSync('crowd/static/llm_worker.js','utf8');
+(async()=>{
+  const outcomes=[];
+  for(const [optedIn,required] of [[true,true],[false,true],[false,false]]) {
+    const imports=[],requests=[],events=[];let compiles=0,trainers=0;
+    let finish;
+    const done=new Promise(r=>{finish=r;});
+    const ctx={TextEncoder,TextDecoder,Map,Set,Date,URL,Number,Uint8Array,encodeURIComponent,
+      crossOriginIsolated:true,postMessage:m=>{events.push(m);if(m.type==='error')finish();},
+      fetch:async url=>{requests.push(url);return {ok:true,text:async()=> 'job legacy\nstate 0\nmode full\n'};},
+      WebAssembly:{compileStreaming:async()=>{compiles++;throw new Error('fixture stops legacy setup');}},
+      Worker:class {constructor(){trainers++;throw new Error('unexpected trainer');}}};
+    ctx.self=ctx;
+    vm.createContext(ctx);
+    ctx.importScripts=url=>{imports.push(url);vm.runInContext(fs.readFileSync('crowd'+url,'utf8'),ctx);};
+    vm.runInContext(source,ctx);
+    ctx.onmessage({data:{type:'start',name:'fixture',threads:1,device:'cpu',optedIn,requireProtectedAgent:required}});
+    let timer;
+    await Promise.race([done,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('worker fixture timed out')),2000);})]);
+    clearTimeout(timer);
+    outcomes.push({imports,requests,compiles,trainers,error:events.find(m=>m.type==='error').text});
+  }
+  console.log(JSON.stringify(outcomes));
+})();
+"""
+    run = subprocess.run([node,"-e",script],cwd=P.J.ROOT,capture_output=True,text=True,timeout=10)
+    assert run.returncode == 0, run.stderr
+    protected, unconsented, legacy = json.loads(run.stdout)
+    assert "protected job contract is required" in protected["error"]
+    assert protected["compiles"] == protected["trainers"] == 0 and len(protected["requests"]) == 1
+    assert "explicit compute donation consent" in unconsented["error"]
+    assert unconsented["requests"] == [] and unconsented["compiles"] == unconsented["trainers"] == 0
+    assert "fixture stops legacy setup" in legacy["error"] and legacy["compiles"] == 1
+    assert legacy["imports"] == ["/static/llm_core.js"]
+
+
+def test_legacy_headless_defaults_remain_unbounded_and_use_page_threads():
+    """Mock control flow only; no Chrome or long-running job is started."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node unavailable")
+    script = r"""
+const fs=require('fs'),vm=require('vm');
+const source=fs.readFileSync('crowd/headless_worker.js','utf8');
+(async()=>{
+  const outcomes=[];
+  for(const extra of [[],['--timeout','5'],['--threads','4']]) {
+    let url=null,args=null,consent=false,ticks=0;
+    const exit=await new Promise(resolve=>{
+      const page={on:()=>{},goto:async x=>{url=x;},locator:()=>({check:async()=>{consent=true;},click:async()=>{}}),
+        evaluate:async()=>[{type:'result',id:'legacy',round:0,reply:'accepted (verified)',ms:700000,tok_s:1,upload:1,down:1}]};
+      const browser={newPage:async()=>page,close:async()=>{},version:()=> 'mock-fixture-only'};
+      vm.runInNewContext(source,{require:n=>n==='playwright'?{chromium:{launch:async x=>{args=x.args;return browser;}}}:{},
+        process:{argv:['node','driver','http://fixture.invalid','legacy','--jobs','1',...extra],env:{},exit:resolve,
+          stderr:{write:()=>{}}},console:{log:()=>{},error:()=>{}},setTimeout:r=>r(),
+        Date:{now:()=>ticks++?700001:0},Map,JSON,Number,encodeURIComponent});
+    });
+    outcomes.push({exit,url,args,consent});
+  }
+  console.log(JSON.stringify(outcomes));
+})();
+"""
+    run = subprocess.run([node,"-e",script],cwd=P.J.ROOT,capture_output=True,text=True,timeout=10)
+    assert run.returncode == 0, run.stderr
+    got = json.loads(run.stdout)
+    assert [x["exit"] for x in got] == [0,1,0]
+    assert all("/train-llm?" in x["url"] and "auto=1" in x["url"] and not x["consent"] for x in got)
+    assert "threads=" not in got[0]["url"] and "threads=4" in got[2]["url"]
+    assert all("--renderer-process-limit=2" not in x["args"] for x in got)
+
+
 def test_observer_gate_requires_job_dispatches_and_matching_native_acceptance():
     """Mock Playwright control flow only; these are not real browser observations."""
     node = shutil.which("node")

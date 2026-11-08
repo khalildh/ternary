@@ -281,19 +281,24 @@
       const wait = field(job, "wait");
       if (wait) { await sleep(Number(wait)); continue; }
       const id = field(job, "job"), round = field(job, "state"), mode = field(job, "mode");
+      if (opts.requireProtectedAgent === true && !field(job, "agent_contract"))
+        throw new Error("protected job contract is required before state, data or trainer use");
       let agent = null, agentManifest = null;
       if (field(job, "agent_contract")) {
         if (opts.optedIn !== true) throw new Error("protected jobs require explicit compute donation consent");
         if (!g.AgentPackage) throw new Error("protected package validator is unavailable");
         agent = await (await fetchOk(root + field(job, "agent_contract"))).json();
         agentManifest = await (await fetchOk(root + field(job, "agent_assets") + "agent-package.json")).json();
-        const {package_id, ...packageBody} = agentManifest, {job_sha256, ...jobBody} = agent;
-        if (package_id !== field(job, "agent_package_id") || await g.AgentPackage.digest(packageBody) !== package_id ||
-            job_sha256 !== field(job, "agent_contract_sha") || await g.AgentPackage.digest(jobBody) !== job_sha256)
+        await g.AgentPackage.checkManifest(agentManifest, field(job, "agent_package_id"), {forTraining:true});
+        const {job_sha256, ...jobBody} = agent;
+        if (job_sha256 !== field(job, "agent_contract_sha") || await g.AgentPackage.digest(jobBody) !== job_sha256)
           throw new Error("protected manifest/contract identity differs before asset resolution");
         if (opts.expectedPackageId && opts.expectedPackageId !== field(job, "agent_package_id"))
           throw new Error("protected package differs from the donor's external pin");
       }
+      // Protected browser setup is deferred until the required contract is
+      // present/pinned, before any model state or data is downloaded.
+      if (io.prepare) await io.prepare();
       if (mode === "lora" && !base) {
         io.say("status", {text: "downloading the base checkpoint (once)"});
         const b = await gunzip(await bytes(`${root}/llm/base`));
