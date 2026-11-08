@@ -15,7 +15,7 @@ type Train = {
     u: tensor[int32, 2], du: tensor[int32, 2], dh: tensor[int32, 2], carry: tensor[int32, 2],
     extra: tensor[int32, 2], shift: tensor[int32, 2], z: tensor[int32, 2], dummy: tensor[int64, 1],
     control: tensor[int64, 1], grad: tensor[int32, 2], gain_grad: tensor[int32, 2],
-    seed: int, index: int, state: U.TState, sums: tensor[int64, 1],
+    seed: int, base_backward_seed: list[int], index: int, state: U.TState, sums: tensor[int64, 1],
     gmul: tensor[int64, 1], flags: tensor[int32, 1], zero_k: tensor[int64, 1], counters: list[int]
 }
 type Tape = {
@@ -44,7 +44,7 @@ fn create(c: HM.Cfg, base: HM.Params, lp: Lat.Params, gpu: logic, max_k, seed) -
         dh: zeros("int32", [X.N, c.D]), carry: zeros("int32", [1, c.D]), extra: zeros("int32", [X.N, c.D]),
         shift: zeros("int32", [X.N, c.D]), z: zeros("int32", [1, c.D]), dummy: zeros("int64", [c.D]),
         control: tensor([1,0,0,0,0,0,0,4], "int64"), grad: zeros("int32", [c.D, c.D]), gain_grad: zeros("int32", [1, c.D]),
-        seed: seed, index: ix, state: U.state_frac(cast(lp.matrix.W, "ptrit"), seed, 5), sums: zeros("int64", [3 * c.D]),
+        seed: seed, base_backward_seed: [seed], index: ix, state: U.state_frac(cast(lp.matrix.W, "ptrit"), seed, 5), sums: zeros("int64", [3 * c.D]),
         gmul: tensor([65536], "int64"), flags: zeros("int32", [2]), zero_k: zeros("int64", [c.D]),
         counters: [lp.meta[6], max_k, 0, 0, 0] }
     if lp.meta[6] > 0 { t.counters[2] = 1 }    # restoring optimizer is mandatory before further updates
@@ -53,6 +53,10 @@ fn create(c: HM.Cfg, base: HM.Params, lp: Lat.Params, gpu: logic, max_k, seed) -
     HM.set_freeze(previous_freeze)
     return t
 }
+
+# Default preserves the prior numeric API. A joint wrapper can preserve the
+# base's gradient-quantization stream independently of latent recurrence/U.
+fn set_base_backward_seed(t: Train, seed: int) { t.base_backward_seed[0] = seed }
 
 # Reuse an existing context when restoring: avoids a second model allocation.
 fn restore(t: Train, step: str) {
@@ -183,7 +187,7 @@ fn backward_policy(t: Train, tape: Tape, optimizer_step, train_base: logic, call
         let counter = optimizer_step * 65 + phase
         HM.set_dxin(true, t.extra)
         if t.X.gpu { gpu_batch_begin() }
-        HM.backward(t.X, t.base, t.Bw, tape.tokens, counter, t.seed)
+        HM.backward(t.X, t.base, t.Bw, tape.tokens, counter, t.base_backward_seed[0])
         if t.X.gpu { gpu_batch_end() }
         HM.set_dxin(false, t.extra)
         callback(t.X, t.base, phase)               # includes phase0 THINK loss; no THINK token is fed
