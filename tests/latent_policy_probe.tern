@@ -1,0 +1,24 @@
+# BASE TOKENS TARGETS LEDGER Z0 OUT: one real joint update.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import latent_runtime as Lat
+import latent_train as LT
+import latent_policy as LP
+let a = args()
+let tokens = load_tensor(a[1], "int64", 1)
+let c = Dec.with_bt(Dec.load_cfg(a[0]), 1, len(tokens))
+let base = Dec.load_params(c, a[0])
+let tr = LT.create(c, base, Lat.load_training(a[0],c), env("TERN_DEVICE") == "gpu", 2, 0)
+let p = LP.create(tr)
+let tape = LT.forward(tr, tokens, load_tensor(a[2], "int64", 2), load_tensor(a[3], "int32", 2), load_tensor(a[4], "int32", 2))
+LP.backward(p, tape, 1)
+save_tensor(a[5] + "/head.grad.npy", p.matrices[HM.hi(c)])
+save_tensor(a[5] + "/before.head.npy", base.mats[HM.hi(c)].P)
+save_tensor(a[5] + "/before.E.npy", base.mats[0].P)
+let result = LP.update(p, HM.LR, 1, 65536, 0)
+save_tensor(a[5] + "/after.head.npy", base.mats[HM.hi(c)].P)
+save_tensor(a[5] + "/after.E.npy", base.mats[0].P)
+save_tensor(a[5] + "/before.loss.npy", tape.losses)
+let after = LT.forward(tr,tokens,tape.targets,tape.committed,reshape(tape.z[0],[1,c.D]))
+save_tensor(a[5] + "/after.loss.npy", after.losses)
+print(format("joint update: gmul{} clipped{} flips{}",result[0],result[1],result[2]))

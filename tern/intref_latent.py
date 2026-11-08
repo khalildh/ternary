@@ -61,14 +61,21 @@ class LatentParams:
     P: np.ndarray          # (D, D) int16 master (W8 = rshr(P, 8), as every matrix)
     e: np.ndarray          # (D,) int64 per-output-row exponents (real = W8 e / 2^32)
     g: np.ndarray          # (D,) int64 Q16 gains of the input norm
+    quantization: str = "legacy_w8"
+    training_steps: int = 0
+    effective_updates: int = 0
 
     @property
     def W8(self):
         return H.w8(np.asarray(self.P, I64))
 
     def meta(self):
-        return {"kind": "latent", "version": VERSION, "layer": int(self.layer), "kmax": int(self.kmax),
+        version = 2 if self.quantization == "trit" else VERSION
+        return {"kind": "latent", "version": version, "layer": int(self.layer), "kmax": int(self.kmax),
                 "trained": bool(self.trained), "D": int(self.P.shape[0]),
+                "quantization": self.quantization, "training_steps": int(self.training_steps),
+                "effective_updates": int(self.effective_updates),
+                "grouped_head": "original_factorized_distribution",
                 "equation": "z' = clampc(z + lin(inorm(h, g), W, e, 16)); h', logits = forward(t, p-1; steer layer += z')"}
 
 
@@ -76,8 +83,6 @@ def make_params(cfg, layer, kmax=4, init="zero", seed=0, scale=0.05):
     """New (untrained) latent parameters for a checkpoint of cfg: init "zero" (the identity: z stays 0) or "random"
     (N(0, scale) reals as integers, as the trainer stores matrices)."""
     D = cfg.D
-    if getattr(cfg, "NG", 0):
-        raise ValueError("a two-level head (cfg NG): latent steps are not supported")
     if not 0 <= layer < cfg.NL:
         raise ValueError(f"layer {layer}: 0 .. {cfg.NL - 1}")
     if not 1 <= kmax <= KMAX_LIMIT:
@@ -94,8 +99,34 @@ def make_params(cfg, layer, kmax=4, init="zero", seed=0, scale=0.05):
     return LatentParams(layer, kmax, False, P, e, np.full(D, 1 << 16, I64))
 
 
+def make_trit_params(cfg, layer, kmax=4, init="zero", seed=0, row_scale=1 << 24):
+    """Version2: actual trits, master=t<<8, fixed nonzero Q32 training scale.
+
+    Zero output preserves the base exactly without legacy zero fixture's e=1.
+    The row scale is an explicit integer hyperparameter, not a learned benefit.
+    """
+    if not 0 <= layer < cfg.NL or not 1 <= kmax <= KMAX_LIMIT:
+        raise ValueError("latent layer/kmax")
+    if not 1 <= row_scale < 1 << 29:
+        raise ValueError("trit latent row_scale: 1..2^29-1")
+    if init == "zero":
+        t = np.zeros((cfg.D, cfg.D), np.int16)
+    elif init == "random":
+        t = np.random.default_rng(seed).integers(-1, 2, (cfg.D, cfg.D), dtype=np.int16)
+    else:
+        raise ValueError("trit latent init: zero or random")
+    return LatentParams(layer, kmax, False, t << 8, np.full(cfg.D, row_scale, I64),
+                        np.full(cfg.D, 1 << 16, I64), "trit")
+
+
 def save(lp, step):
     """lp into STEP/latent/ (refuses an existing one; never touches the checkpoint's own files)."""
+    version = lp.meta()["version"]
+    if version == 2:
+        if not np.isin(lp.W8, [-1, 0, 1]).all() or not np.array_equal(lp.P, lp.W8 << 8):
+            raise ValueError("version2 requires trit weights and exact master=t<<8")
+        if lp.trained and (lp.training_steps < 1 or lp.effective_updates < 1 or not lp.W8.any()):
+            raise ValueError("trained version2 requires optimizer steps and nonzero effective trit updates")
     d = os.path.join(str(step), SUBDIR)
     if os.path.exists(d):
         raise FileExistsError(d)
@@ -106,7 +137,10 @@ def save(lp, step):
     with open(os.path.join(d, "latent.json"), "w") as f:
         json.dump(lp.meta(), f, indent=1)
     # the compiled decoder's copy (examples/hybrid_int_gen.tern lat_load): [version, layer, kmax, trained, D]
-    np.save(os.path.join(d, "meta.npy"), np.array([VERSION, lp.layer, lp.kmax, int(lp.trained), lp.P.shape[0]], I64))
+    meta = [version, lp.layer, lp.kmax, int(lp.trained), lp.P.shape[0]]
+    if version == 2:
+        meta += [1, lp.training_steps, lp.effective_updates]  # kind1=trit
+    np.save(os.path.join(d, "meta.npy"), np.array(meta, I64))
     return d
 
 
@@ -115,10 +149,8 @@ def load(step, cfg):
     d = os.path.join(str(step), SUBDIR)
     if not os.path.exists(os.path.join(d, "latent.json")):
         return None
-    if getattr(cfg, "NG", 0):
-        raise Unsupported(f"{d}: a two-level head (cfg NG): latent steps are not supported")
     m = json.load(open(os.path.join(d, "latent.json")))
-    if m.get("kind") != "latent" or m.get("version") != VERSION:
+    if m.get("kind") != "latent" or m.get("version") not in (1, 2):
         raise Unsupported(f"{d}: latent.json kind/version {m.get('kind')}/{m.get('version')} (want latent/{VERSION})")
     P = np.load(os.path.join(d, "lat.npy"))
     e, g = np.load(os.path.join(d, "lat.e.npy")).astype(I64), np.load(os.path.join(d, "lat.g.npy")).astype(I64)
@@ -126,7 +158,14 @@ def load(step, cfg):
         raise Unsupported(f"{d}: shapes {P.shape} {e.shape} {g.shape} for D = {cfg.D}")
     if not 0 <= m["layer"] < cfg.NL or not 1 <= m["kmax"] <= KMAX_LIMIT:
         raise Unsupported(f"{d}: layer {m['layer']} / kmax {m['kmax']} out of range")
-    return LatentParams(int(m["layer"]), int(m["kmax"]), bool(m["trained"]), P.astype(np.int16), e, g)
+    quantization = m.get("quantization", "legacy_w8")
+    if m["version"] == 2:
+        if quantization != "trit" or not np.isin(H.w8(P), [-1, 0, 1]).all() or not np.array_equal(P, H.w8(P) << 8):
+            raise Unsupported("version2 latent requires exact trit masters")
+    elif quantization != "legacy_w8":
+        raise Unsupported("version1 latent requires legacy_w8 quantization")
+    return LatentParams(int(m["layer"]), int(m["kmax"]), bool(m["trained"]), P.astype(np.int16), e, g,
+                        quantization, int(m.get("training_steps", 0)), int(m.get("effective_updates", 0)))
 
 
 @dataclass
