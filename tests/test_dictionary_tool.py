@@ -13,7 +13,7 @@ from tfs.native_dataset import Writer
 
 @pytest.fixture(scope='module')
 def tool(tmp_path_factory):
-    ts=TL.Toolset.plan(100,['dictionary'],configs={'dictionary':dict(entries=[([10],[20,21]),([10,11],[22]),([12,13,14],[23,24,25])])})
+    ts=TL.Toolset.plan(100,['dictionary'],configs={'dictionary':dict(entries=[([10],[20,21]),([10,11],[22]),([12,13,14],[23,24,25]),([15],[20,21])])})
     d=tmp_path_factory.mktemp('dictionary-tool')
     ts.export(d,log=lambda *_:None)
     return TL.Toolset.load(d)
@@ -38,7 +38,7 @@ def check(ts, inputs):
 
 def test_known_prefix_and_unknown_keys(tool):
     lay=tool.get('dictionary').lay
-    for key,result in [([10],[20,21,lay.DONE]),([10,11],[22,lay.DONE]),([12,13,14],[23,24,25,lay.DONE]),
+    for key,result in [([10],[20,21,lay.DONE]),([15],[20,21,lay.DONE]),([10,11],[22,lay.DONE]),([12,13,14],[23,24,25,lay.DONE]),
                        ([10,11,12],[lay.NONE]),([11],[lay.NONE]),([],[lay.NONE])]:
         prefix=[0,5,*lay.call(key)]
         writer=check(tool,prefix)
@@ -51,6 +51,23 @@ def test_multi_turn_silence_and_interrupted_call(tool):
     a=[0,lay.EQ,5,*lay.call([10]),5,lay.DEFINE,10,lay.DEFINE,12,13,14,lay.EQ,5]
     writer=check(tool,a)
     assert writer.ids.count(lay.NONE)==1 and writer.ids.count(lay.DONE)==2
+
+
+def test_aliases_share_one_compiled_answer_body(tool):
+    answer=next(h for h in tool.get('dictionary').net.heads if h.name=='answer')
+    assert len(tool.get('dictionary').lay.entries)==4
+    assert len(answer.v)==4  # one position + three unique bodies, not four copies
+
+
+def test_article_longer_than_old_generation_limit(tmp_path):
+    content=list(range(20,90))
+    ts=TL.Toolset.plan(100,['dictionary'],configs={'dictionary':dict(entries=[([10],content),([11,12],content)])})
+    ts.export(tmp_path,log=lambda *_:None);ts=TL.Toolset.load(tmp_path)
+    lay=ts.get('dictionary').lay
+    for key in ([10],[11,12]):
+        prefix=[0,*lay.call(key)]
+        writer=check(ts,prefix)
+        assert writer.ids[len(prefix):]==content+[lay.DONE]
 
 
 def test_invalid_dictionary_metadata():

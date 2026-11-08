@@ -1,5 +1,5 @@
-# Free-running full GPU transformer + dictionary circuit. Prefixes contain only
-# BOS/user questions/assistant role, never a supplied tool call or answer.
+# Full GPU transformer + dictionary circuit. Policy tests supply only user
+# prefixes; separately labeled execution controls may supply a tool call.
 import hybrid_int_model as HM
 import hybrid_int_decode as Dec
 import skill_session as Skills
