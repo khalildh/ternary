@@ -1,0 +1,72 @@
+{
+  "format": "tern-actual-native-local-current-archive-verification-v1",
+  "source_commit": "be7f2f3dc48757ac2c8017d4ba33bbccc4bbf283",
+  "status": "pass",
+  "package_id": "f58fd0371deea93e62b8d5a64d264319fecc69ffa2d59f37fc9a5e81fa90e363",
+  "package": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-joint-native-binding-adapter/build/native_training_archive/step32_current_v2",
+  "qualification": "native-local-run-observed",
+  "files": 1074,
+  "bytes": 3071231008,
+  "roles": {
+    "learned": 127,
+    "optimizer": 308,
+    "continuation": 1,
+    "protected": 631,
+    "provenance": 7
+  },
+  "tensor_payload_changes": {
+    "learned": 80,
+    "optimizer": 226
+  },
+  "full_archive_integrity_checked": true,
+  "inputs_replanned_unchanged": true,
+  "source_parent": {
+    "kind": "initial-native-binding",
+    "sha256": "4e70361267162dc6ef0759f7df054c3e1d9c9488705d2d900da592a57e06e3d6"
+  },
+  "session_steps_completed": 32,
+  "execution": {
+    "returncode": 0,
+    "seconds": 14.668124457995873,
+    "min_free_percent": 55,
+    "peak_group_rss_kib": 522864,
+    "stop_reason": null,
+    "leftover_owned_pids": [],
+    "observed_processes": {
+      "51215": {
+        "rss_kib": 296464,
+        "identity": "Sun Nov 8 10:30:10 2026"
+      }
+    },
+    "phase": "materialize"
+  },
+  "resource_lease_released": true,
+  "GPU_executed": false,
+  "model_executed": false,
+  "compiler_executed": false,
+  "independent_numerical_replay_verified": false,
+  "quality_promotion": false,
+  "serving_advertised": false,
+  "evidence_files": {
+    "command.json": {
+      "size": 564,
+      "sha256": "1fc3871f5a939ebaf3a9a93b72638e3e9900c0dab510441a46846bde1525b760"
+    },
+    "execution.json": {
+      "size": 312,
+      "sha256": "c3aeceeb8a7fc1cb019d09b6beca2c844a9b08ff2a2cbced38a3f32532b1baf0"
+    },
+    "stdout.log": {
+      "size": 312,
+      "sha256": "d976cf4120caf46898adb33c0d9a01d835b208744c7c1e4d61d993465500131d"
+    },
+    "stderr.log": {
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "training-package.json": {
+      "size": 165165,
+      "sha256": "7e78621c056989fcfc135fdde6fa1a144e5d3588a9caea93360343fb571007c8"
+    }
+  }
+}

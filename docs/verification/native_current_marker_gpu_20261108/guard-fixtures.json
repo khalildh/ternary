@@ -1,0 +1,8 @@
+{
+  "scope": "Synthetic guard failure fixtures; no actual child or GPU run",
+  "tests": 5,
+  "failures": 0,
+  "errors": 0,
+  "seconds": 0.07,
+  "junit_sha256": "14dd036e986ef27a4e44ca772cfe7e6ebb3fdc8e21b42418ca2c906865c9cff3"
+}

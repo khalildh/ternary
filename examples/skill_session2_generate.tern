@@ -5,14 +5,14 @@ import hybrid_int_model as HM
 import hybrid_int_decode as Dec
 import skill_session_v2 as Q
 import skill_calls as C
+import native_training_marker as NativeTraining
 
 extern { fn setenv(name: str, value: str, overwrite: int32) -> int32 }
 if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "gpu", 0) }
 assert(env("TERN_DEVICE") == "gpu", "Session2 full-model proof requires native GPU")
 HM.forward_only()
 let a = args()
-assert(len(a) == 6, "STEP PREFIXES.npy LENGTHS.npy CASE OUT.npy BUDGET")
-assert(file_exists(a[0] + "/BOUND.sha256"), "sealed native package required")
+NativeTraining.require_binding(a)
 assert(-file_exists(a[4]), "generation output already exists")
 let c = Dec.load_cfg(a[0])
 assert(c.D == 768 & c.NL == 12 & c.NG > 0, "actual full next6 checkpoint required")

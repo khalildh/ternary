@@ -1,0 +1,30 @@
+{
+  "returncode": 0,
+  "seconds": 3.7549299580277875,
+  "min_free_percent": 65,
+  "peak_group_rss_kib": 547728,
+  "stop_reason": null,
+  "leftover_owned_pids": [],
+  "observed_processes": {
+    "62034": {
+      "rss_kib": 36704,
+      "identity": "Sun Nov 8 11:01:28 2026"
+    },
+    "62037": {
+      "rss_kib": 4672,
+      "identity": "Sun Nov 8 11:01:28 2026"
+    },
+    "62040": {
+      "rss_kib": 436848,
+      "identity": "Sun Nov 8 11:01:29 2026"
+    },
+    "62065": {
+      "rss_kib": 16304,
+      "identity": "Sun Nov 8 11:01:30 2026"
+    },
+    "62066": {
+      "rss_kib": 114016,
+      "identity": "Sun Nov 8 11:01:30 2026"
+    }
+  }
+}

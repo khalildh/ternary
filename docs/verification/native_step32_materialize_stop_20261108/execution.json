@@ -1,0 +1,15 @@
+{
+  "returncode": -15,
+  "seconds": 11.378092417027801,
+  "min_free_percent": 56,
+  "peak_group_rss_kib": 534896,
+  "stop_reason": "group_rss_cap",
+  "leftover_owned_pids": [],
+  "observed_processes": {
+    "44812": {
+      "rss_kib": 0,
+      "identity": "Sun Nov 8 10:00:01 2026"
+    }
+  },
+  "phase": "materialize"
+}
