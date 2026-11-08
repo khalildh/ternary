@@ -1281,7 +1281,8 @@
     "source_backed_inference": "HT.GPU=true underDEVICEgpu and mandatory native GPU kernels error without Metal; successful run is consistent with Metal, but v1 retains no authoritative dispatch trace",
     "original_evidence": "docs/verification/fresh_mixed_896_pilot_v1_original_20261108.json",
     "original_evidence_sha256": "4bcd46f53b0ed9c5c1262a1d924bfb607bc2634e89dfc1aa99aabc974a17ae0c",
-    "new_trace_replay_pending": true
+    "new_trace_replay_pending": true,
+    "new_partial_forward_trace_available": true
   },
   "strict_delta_review_v1": {
     "exact_declared_outputs": 23,
@@ -1290,5 +1291,38 @@
     "path_or_inode_aliases": false,
     "output_inventory_sha256": "c95dc8e105133f019eec9558f3d1689065c517c230d6df34a25563173981fbe9",
     "model_payload_rehashed_in_this_review": false
+  },
+  "metal_v2_attempt": {
+    "scope": "direct Metal first-forward evidence only; resource stop before first completed update",
+    "outcome": "memory_floor_stop",
+    "completed_updates": 0,
+    "complete_16_update_replay": false,
+    "numeric_checkpoint_comparison_performed": false,
+    "evidence_directory": "docs/verification/fresh_mixed_896_metal_v2_stop_20261108",
+    "telemetry_sha256": "262c54aa61d18bd615ec0678d7ee6c646803dc7f542cec30e1e511cf43a3f48b",
+    "native_log_sha256": "b91076154dcfe7fd52200a2965d090e2103850326607a383a8f63c73c459cf2f",
+    "input_authentication": {
+      "inventory_sha256": "c73d2cf3dc0d47f87d86aa19d33b9f142f11b0f3e5efa0d6ffc1f3102ba039b2",
+      "regular_files": 473,
+      "all_member_bytes_authenticated": true
+    },
+    "metal": {
+      "readiness": [
+        "tern: metal ready on Apple M4 Pro in 20.2 ms"
+      ],
+      "kernel_dispatch_lines": 217,
+      "cpu_fallback_seen": false,
+      "confirmed": true
+    },
+    "stop": "memory_floor",
+    "code": -15,
+    "seconds": 6.831688749953173,
+    "min_free_percent": 24,
+    "peak_group_rss_kib": 2463456,
+    "leftover_group_pids": [],
+    "source_stat_unchanged": true,
+    "source_poststop_fullhash_repeated": false,
+    "v1_artifacts_preserved": true,
+    "automatic_retry": false
   }
 }

@@ -205,5 +205,24 @@ receipt, rejects duplicates, symlinks, inode/path aliases, undeclared members
 and invalid relative paths, and verifies the canonical inventory digest. A
 small inspection confirms the existing v1 delta already meets that exact24-file
 rule; its numerical proof need not be discarded. Small synthetic guard/delta
-fixtures run without a compiler, model or GPU. The revised replay is staged
-only and requires a fresh resource lease.
+fixtures run without a compiler, model or GPU. Model replay uses a separate
+resource lease, as recorded next.
+
+The separately granted `metal_v2` attempt then authenticated all473 existing
+c73d input members, recorded NO_GPU0/DEVICEgpu and both log controls, and
+reached actual Metal execution on Apple M4 Pro. The retained same-child log
+contains readiness and217 named kernel dispatch records, with no CPU fallback.
+It subsequently hit the25% free-memory guard at24% free and stopped in6.832s
+with SIGTERM, zero remaining owned/group processes and no cleanup errors. It
+completed no optimizer update and wrote no final checkpoint. Thus it provides
+direct hardware evidence for the partial first forward, not a successful
+16-update replay or numerical comparison against v1. No automatic retry ran.
+
+The failed attempt's complete small native log, telemetry and input-auth receipt
+are committed under `verification/fresh_mixed_896_metal_v2_stop_20261108`.
+The log raw SHA is
+`b91076154dcfe7fd52200a2965d090e2103850326607a383a8f63c73c459cf2f`;
+telemetry raw SHA
+`262c54aa61d18bd615ec0678d7ee6c646803dc7f542cec30e1e511cf43a3f48b`.
+All v1 artifacts remain intact. Full replay/optimizer equality remains pending
+another separately granted attempt with enough physical memory headroom.

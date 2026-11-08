@@ -1,0 +1,377 @@
+{
+  "code": -15,
+  "stop": "memory_floor",
+  "error": null,
+  "seconds": 6.831688749953173,
+  "sample_count": 52,
+  "samples": [
+    [
+      0.031019499991089106,
+      53,
+      4160
+    ],
+    [
+      0.15884645795449615,
+      53,
+      26320
+    ],
+    [
+      0.28812074998859316,
+      57,
+      26320
+    ],
+    [
+      0.41811854200204834,
+      55,
+      26320
+    ],
+    [
+      0.5487381249549799,
+      55,
+      27376
+    ],
+    [
+      0.6873217920074239,
+      55,
+      27376
+    ],
+    [
+      0.8155782079556957,
+      54,
+      27392
+    ],
+    [
+      0.9673220419790596,
+      50,
+      20976
+    ],
+    [
+      1.096220999956131,
+      50,
+      85840
+    ],
+    [
+      1.2237097079632804,
+      50,
+      101344
+    ],
+    [
+      1.350503082969226,
+      50,
+      113088
+    ],
+    [
+      1.478700207953807,
+      50,
+      113104
+    ],
+    [
+      1.6063893749960698,
+      53,
+      113296
+    ],
+    [
+      1.7338476669974625,
+      53,
+      133840
+    ],
+    [
+      1.8616998749785125,
+      53,
+      133968
+    ],
+    [
+      1.988747916999273,
+      53,
+      403584
+    ],
+    [
+      2.115507999958936,
+      53,
+      403584
+    ],
+    [
+      2.241996541968547,
+      53,
+      403584
+    ],
+    [
+      2.3727999999537133,
+      53,
+      403584
+    ],
+    [
+      2.5018022499862127,
+      53,
+      403584
+    ],
+    [
+      2.628941749979276,
+      53,
+      403584
+    ],
+    [
+      2.7737921249936335,
+      50,
+      615712
+    ],
+    [
+      2.9028364999685436,
+      50,
+      671776
+    ],
+    [
+      3.037190124974586,
+      50,
+      671776
+    ],
+    [
+      3.1652639999520034,
+      50,
+      671776
+    ],
+    [
+      3.292717707983684,
+      50,
+      671776
+    ],
+    [
+      3.4200733749894425,
+      50,
+      671776
+    ],
+    [
+      3.5476592499762774,
+      50,
+      671776
+    ],
+    [
+      3.6751927500008605,
+      49,
+      940528
+    ],
+    [
+      3.8027909999946132,
+      47,
+      941072
+    ],
+    [
+      3.92976779199671,
+      48,
+      941232
+    ],
+    [
+      4.057577374973334,
+      48,
+      941232
+    ],
+    [
+      4.19004124996718,
+      44,
+      940768
+    ],
+    [
+      4.31912891700631,
+      42,
+      963024
+    ],
+    [
+      4.446082666981965,
+      42,
+      1013680
+    ],
+    [
+      4.574456417001784,
+      41,
+      899696
+    ],
+    [
+      4.700828749977518,
+      41,
+      945376
+    ],
+    [
+      4.867023999977391,
+      41,
+      1420480
+    ],
+    [
+      4.9954949579550885,
+      37,
+      2014704
+    ],
+    [
+      5.1243439999525435,
+      37,
+      2286896
+    ],
+    [
+      5.251836832961999,
+      40,
+      2285488
+    ],
+    [
+      5.388478916953318,
+      42,
+      2285488
+    ],
+    [
+      5.517644916952122,
+      42,
+      2285488
+    ],
+    [
+      5.646695207979064,
+      40,
+      2283504
+    ],
+    [
+      5.776287499989849,
+      40,
+      2283504
+    ],
+    [
+      5.903928916959558,
+      38,
+      2327104
+    ],
+    [
+      6.056676667009015,
+      40,
+      2463456
+    ],
+    [
+      6.181555624993052,
+      37,
+      2229008
+    ],
+    [
+      6.344193917000666,
+      33,
+      2073408
+    ],
+    [
+      6.481049583002459,
+      29,
+      1922848
+    ],
+    [
+      6.635796166956425,
+      26,
+      1919888
+    ],
+    [
+      6.7677403329871595,
+      24,
+      1918240
+    ]
+  ],
+  "min_free_percent": 24,
+  "peak_group_rss_kib": 2463456,
+  "owned_processes": {
+    "86131": {
+      "rss_kib": 1918240,
+      "identity": "Sun Nov 8 13:45:17 2026"
+    }
+  },
+  "leftover_owned_pids": [],
+  "leftover_group_pids": [],
+  "cleanup_errors": [],
+  "metal": {
+    "readiness": [
+      "tern: metal ready on Apple M4 Pro in 20.2 ms"
+    ],
+    "kernel_dispatch_lines": 217,
+    "cpu_fallback_seen": false,
+    "confirmed": true
+  },
+  "python_executable": "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+  "version": 2,
+  "stage": "train",
+  "attempt": "metal_v2",
+  "command": [
+    "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/scripts/run_stage1_mixed_pilot_guard.py",
+    "_authenticate_exec",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/input",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/mixed_input_inventory.json",
+    "c73d2cf3dc0d47f87d86aa19d33b9f142f11b0f3e5efa0d6ffc1f3102ba039b2",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1.metal_v2.train.input_auth.json",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/latent_mixed_pilot",
+    "latent-mixed-experimental",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/input",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/logical.json",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/mapping.json",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/train_metal_v2",
+    "16",
+    "enable_mixed=1",
+    "from_opt=1",
+    "profile=/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/profile.json",
+    "source_inventory_sha256=c73d2cf3dc0d47f87d86aa19d33b9f142f11b0f3e5efa0d6ffc1f3102ba039b2",
+    "etrit=1",
+    "base_seed=20261108",
+    "seed=0",
+    "ckpt_every=100",
+    "attn=recompute",
+    "attn_chunk=128",
+    "layer_recompute=1"
+  ],
+  "pins": {
+    "pilot": "1d00068f4f18006267e55e1d11612a5c5801cdac5e18eb5264a5a774118de68b",
+    "materializer": "eef9489e164bc9f2ced84cef57b0cd37967042b89a4b27a247f33267fc21c29a",
+    "trainer_source": "69af504bffd898fd727a02cc37144322b513cee4cf19435df4ef882739360422",
+    "guard": "08d9ecde6415cf53929bdea7923a5d65a945a9f91a763338dde4a4c9d2541c37",
+    "binary": "5a8fd92cb1b22913d5961931ba656b2b9badeb0306c195ff5190c67de3985943"
+  },
+  "effective_environment": {
+    "TERN_DEVICE": "gpu",
+    "TERN_NO_GPU": "0",
+    "TERN_GPU_LOG": "1",
+    "TERN_METAL_LOG": "1",
+    "TERN_PATH": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/examples",
+    "TERN_GC_MAX_MB": "512",
+    "TERN_THREADS": "4",
+    "OMP_NUM_THREADS": "4",
+    "OPENBLAS_NUM_THREADS": "4",
+    "VECLIB_MAXIMUM_THREADS": "4"
+  },
+  "inherited_gpu_controls": {
+    "TERN_NO_GPU": null,
+    "TERN_DEVICE": null,
+    "TERN_GPU_LOG": null,
+    "TERN_METAL_LOG": null
+  },
+  "raw_STEP_RUN_sizes_mtime_inode_unchanged": true,
+  "RUN_stat_member_names": [
+    "cfg.npy",
+    "groups.npy",
+    "tokenizer.json",
+    "qlevels.npy",
+    "rope.npy",
+    "window.npy",
+    "padding.npy"
+  ],
+  "authenticated_training_input": null,
+  "native_command": [
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/latent_mixed_pilot",
+    "latent-mixed-experimental",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/input",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/logical.json",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/mapping.json",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/train_metal_v2",
+    "16",
+    "enable_mixed=1",
+    "from_opt=1",
+    "profile=/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/profile.json",
+    "source_inventory_sha256=c73d2cf3dc0d47f87d86aa19d33b9f142f11b0f3e5efa0d6ffc1f3102ba039b2",
+    "etrit=1",
+    "base_seed=20261108",
+    "seed=0",
+    "ckpt_every=100",
+    "attn=recompute",
+    "attn_chunk=128",
+    "layer_recompute=1"
+  ],
+  "serving_authority": false,
+  "scope": "provisional local fresh ordinary-K0 research pilot; no actor/donor/quality promotion"
+}
