@@ -149,3 +149,20 @@ def test_fetch_offsets_follow_actual_group_padded_vocabulary(source):
     configs["dns"] = merge.dns_config(12, kinds, configs, have, start=32)
     assert configs["fetch2"]["fetch_lo"] == configs["fetch3"]["fetch_lo"] == configs["dns"]["fetch_lo"] == 32
     assert configs["fetch3"]["fetch2_lo"] == configs["dns"]["fetch2_lo"] == 32 + tools._size("fetch", {})
+
+
+def test_actor_growth_can_rebuild_tool_features_at_final_v(source, tmp_path):
+    from tfs import merge, tools
+    from tfs.checkpoint import rebuild_tool_vocabulary
+    initial = tmp_path / "tools" / "step_1"
+    merge.merge(source, initial, tools=["calc"], log=lambda _: None)
+    final = tmp_path / "actors" / "step_1"
+    growth = grow_vocabulary(initial, final, 49)
+    assert growth.actual_v == 52
+    rebuilt = rebuild_tool_vocabulary(final, log=lambda _: None)
+    loaded = tools.Toolset.load(final)
+    assert rebuilt.V == loaded.V == 52
+    assert loaded.get("calc").net.ftable.shape[0] == 52
+    assert loaded.nb == 6
+    assert loaded.get("calc").lo == 12
+    assert set(loaded.padding) == {31, 49, 50, 51}

@@ -143,3 +143,20 @@ def test_native_calculator_all_wires(tmp_path, binary):
     r = run(tmp_path / "graph.npy", tmp_path / "tokens.npy", tmp_path / "out.npy", binary=binary)
     np.testing.assert_array_equal(np.load(tmp_path / "out.npy"), expected)
     assert "gpu" in r.stderr.lower() or "metal" in r.stderr.lower(), r.stderr
+
+
+def test_native_context_and_opaque_clock(tmp_path, monkeypatch):
+    if sys.platform != "darwin" or os.environ.get("TERN_NO_GPU") == "1":
+        pytest.skip("native Metal requires macOS")
+    p = tmp_path / "graph.npy"
+    write_artifact(p, wires=3, feature_wires=[1], features=[[11], [22], [33]],
+                   inputs=[0], outputs=[2], token_input=0, capacity=4,
+                   heads=[dict(depth=1, hd=1, q=[], k=[], v=[1], o=[2])])
+    monkeypatch.setenv("TERN_PATH", str(ROOT / "examples"))
+    prog = ROOT / "tests/skill_context.tern"
+    binary = tmp_path / "contexts"
+    build(prog.read_text(), binary, prog)
+    r = subprocess.run([str(binary), str(p)], capture_output=True, text=True, timeout=60,
+                       env={**os.environ, "TERN_DEVICE": "gpu"}, cwd=ROOT)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "opaque clock gating" in r.stdout
