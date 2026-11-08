@@ -54,3 +54,29 @@ provider/schema weights; it must not contain a live run's queue or decoder state
 This commit pins the schema/data boundary. Compiled ledger transitions, provider
 bindings and learned-policy execution are separate milestones and are not
 asserted implemented by the presence of these field maps.
+
+## Concrete physical map and arenas
+
+`docs/actor_provider_map_v1.json` and `examples/actor_provider_ids.tern` pin the
+numeric physical services, protocol/codec tags and byte-arena capacities.
+Intent.operation remains the accepted logical operation. Service IDs select
+SIGNED_SEND0, SIGNED_RECV1, TCP_CONNECT2, TCP_SEND3, TCP_RECV4, TCP_CLOSE5,
+UDP_OPEN6, UDP_SEND7, UDP_RECV8, UDP_CLOSE9, FILE_OPEN10, FILE_READ11,
+FILE_WRITE12, FILE_CLOSE13;14/15 are unbound. Every phase and target is selected
+by the compiled provider, not inferred from logical operation by the bridge.
+SIGNED_* uses an explicit existing handle. UTF8 is a codec declaration, not
+permission for a host call-value conversion.
+
+Arena0 is request TX,1 result RX,2 signed-frame scratch,3 projected text,
+4 common-call bytes,5 registry bytes,6 provider scratch,7 reserved. The default
+physical arenas total less than8MiB. These are hard physical bounds; UDP still
+requires its smaller65507-byte protocol limit, and larger TLS/HTTP streams need
+bounded chunks/pages. No response may be silently truncated to fit.
+
+The static map does not invent peers, endpoints, live handles or running services.
+Each RunContext bootstrap separately supplies and pins the approved provider,
+peer/target/handle, wire-codec and physical-arena bindings, nonce and tick unit.
+No slot declaration or unbound descriptor is an enabled public capability.
+Connection/auth transport caches may use sender+nonce+logical ticket; the GPU
+ledger still correlates each distinct physical request ID. A transport must not
+memoize different physical-phase responses solely by logical ticket.

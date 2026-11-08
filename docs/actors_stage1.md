@@ -1,0 +1,51 @@
+# Stage1 actor integration: compatibility and evidence
+
+The Stage1 actor worktree starts from consolidated main. It preserves the native
+direct TFS protocols and the existing versioned100066-token actor corpus.
+Registry functionality from PR285 must be reconciled explicitly; loading native
+components is not full actor feature parity or learned policy evidence.
+
+| Surface | Legacy PR285 | Existing native path | Stage1 status |
+|---|---|---|---|
+| Actor spawn/recv/wait/answer/cancel | host scheduler, private switched caches | compiled control/parser, GPU bank | retained; broader learned/failure/isolation proof pending |
+| Discovery | stable ID, name, description, schema, returns, allowlist/order | compiled paged native descriptors | matching stable definitions/schema data added; full registry projection pending |
+| Common call | JSON name-or-ID+arguments, or name/ARGS/JSON | previously explicit unsupported error | bounded compiled JSON frontend/adapters in progress; no host JSON fallback |
+| Argument types | required/optional int,str,enum; no extras; bool is not int | native protocol-specific fields | strict compiled string codec done; structural/schema parser and adapters pending |
+| Native calls | separate from host registry | compiled native TFS calls | preserved; ABI2 preview/grant/commit prevents double accounting |
+| Call budget | completed common attempts count even bad/unknown args | structured CALL counter only | exact native start/attempt ticket ledger in progress; never substitute force-rising counts |
+| Literal data | runtime frames not executed | task/mail/runtime clock gating | native model-written field gating/canonical codecs under integration |
+| reason_more | common action distribution; successful step has no token | native THINK unsupported | latent worker owns numeric update; actor owns compiled interception/accounting/refusal |
+| External calls | host adapters | no complete generic live bridge | pinned mid-execution ABI and structural ingress done; correlation/wait/wake/provider proofs pending |
+| Learned actors | no trained combined result | teacher execution proven on actual next6 | held-out model-chosen multi-step result still required |
+
+Successful THINK consumes one model-work/quantum unit, with no token, context,
+parser/tool history or new KV slot. Refused THINK preserves PR285 compatibility:
+commit the token, return ERR, spend model-work, and do not increment successful
+latent totals. Every actual token feed resets k and updates private committed
+token/h metadata. LATENT_REENCODE must not advance actor or tool logical clocks.
+
+Registry slot IDs and native component bindings are fixed in
+`actor_registry_catalog_v1.json`; these declarations are not a public allowlist.
+Only proof-bound entries may be advertised. The wider fixed-program `wire_vm`
+backend has a distinct reserved wire.execute slot and must not be advertised
+until its proof/adapter is ready. Legacy vm.execute remains separate.
+
+No extra action vocabulary is required: existing ACT_CALL/ARGS/THINK and framing
+tokens plus existing ordinary ByteLevel byte IDs suffice. Token pieces must be
+read as raw bytes; individually decoding partial UTF8 tokens is incorrect.
+The common string decoder handles JSON escapes, valid UTF8 and surrogate pairs
+in compiled trit weights. It rejects unpaired surrogates rather than forwarding
+non-scalar Unicode to a later backend. Integer/structural/schema parsing is a
+separate component, not implied by that codec.
+
+The final Stage1 FS profile uses canonical UTF8 bytes on both direct/common
+paths, without NFC; legacy token-identity mode remains separate. Raw own END is
+a delimiter and cannot simultaneously be field data. Literal marker text uses
+ordinary byte-token spelling. Path bounds are byte bounds in that profile.
+Repeated markers, own-END data, Unicode and direct/common path aliases require
+explicit replay proof before interoperability is claimed.
+
+All new tests so far are CPU-light compiled-graph/reference/ingress checks. No
+new Stage1 actor GPU execution, policy training or learned coordination score is
+claimed. Native GPU tests wait for root's lease, with bounded heaps and at least
+25% free system memory. Live RunContext state stays outside learned checkpoints.
