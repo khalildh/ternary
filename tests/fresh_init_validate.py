@@ -23,7 +23,11 @@ def validate(root, compiled=None):
     assert np.all(np.load(out/'latent/lat.e.npy')==1<<24) and np.all(np.load(out/'latent/lat.g.npy')==1<<16)
     assert np.load(out/'latent/trit.meta.npy').tolist()==[0,0,0,0,0,0,5,0,0,0]
     assert np.load(out/'latent/train.meta.npy').tolist()==[2,0,0,0,0,0,1,1]
-    cfg,par=HD.load_params(str(source));lp=L.load(out,cfg)
+    # The fixture intentionally has a legacy flat parent cfg and a newer local
+    # grouped cfg. Match Dec.load_cfg's local-first semantics explicitly;
+    # HD.load_params's default reads the parent and would test another model.
+    cfg,par=HD.load_params(str(source),cfg=H.Cfg.load(str(source)));lp=L.load(out,cfg)
+    assert (cfg.D,cfg.NL,cfg.NG)==(32,8,10)
     tokens=np.array([0,5,69,12,12,40,3,7],np.int64)
     targets=np.full((2,8),-1,np.int64);targets[0,-1]=68;targets[1,-1]=9
     tr=B.Unroll(cfg,par,lp,seed=0)
@@ -39,9 +43,9 @@ def validate(root, compiled=None):
     assert state.acc.any() or state.flips>0
     if compiled is not None:
         compiled=Path(compiled)
-        np.testing.assert_array_equal(np.load(compiled/'gradient.npy'),result['weight'])
         np.testing.assert_array_equal(np.load(compiled/'hidden.npy'),ordinary['x'])
         np.testing.assert_array_equal(np.load(compiled/'loss.npy'),np.asarray(tape.losses))
+        np.testing.assert_array_equal(np.load(compiled/'gradient.npy'),result['weight'])
         updated=compiled/'updated/latent'
         np.testing.assert_array_equal(np.load(updated/'lat.npy'),weights.astype(np.int16)<<8)
         np.testing.assert_array_equal(np.load(updated/'trit.acc.npy'),state.acc)

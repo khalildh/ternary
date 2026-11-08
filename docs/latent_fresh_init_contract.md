@@ -161,3 +161,22 @@ These synthetic fixture pins are not a real model package endorsement. Raw
 request/table/delta/receipt, reference metrics and refusal results are retained
 under ignored `build/fresh_init_cpu`; source pins and resource telemetry are in
 `build/fresh_init_cpu_telemetry.json`.
+
+The first compiled CPU run on `6bc3b01eeccf52bc885505de02fb45cbd3c5141d`
+finished in5.84s, minimum free62%, peak process-group894,992KiB. Both binaries
+compiled and executed: zero-module forward identity,1,024 nonzero direct dW,
+first U step1 and63 trit flips. Its final independent comparison failed, so
+native/reference gradient and update exactness are not yet established. The
+reference loader selected the legacy flat parent cfg instead of the newer
+local grouped cfg; the comparator now explicitly loads the local configuration
+and checks all hidden rows/losses before gradients. Earlier56-flip reference
+numbers above were obtained with that flat model and do not establish the
+grouped model's gradient parity. Failed artifacts are preserved under
+`build/fresh_init_native_case` and `build/fresh_init_native_telemetry.json`.
+
+Compiled initializer SHA256
+`c259d001aaca9fb9108858c14eeee06b55a3efb77f77885678be1f75ec47ed9f`
+(940,416 bytes); compiled tiny model SHA256
+`56bb9aeea56089817b8ede382b0787041b80fa2fa41d6f6614363c1c20c42867`
+(3,408,560 bytes). Corrected independent validation is queued against these
+preserved outputs; no binary/model rerun or full-model/GPU proof is implied.
