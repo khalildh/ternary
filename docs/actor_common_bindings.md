@@ -63,8 +63,39 @@ Calculator adapter event5 now polls without advancing decimal conversion or
 phase state under the exact live ticket, matching the existing FS adapter.
 This lets forced native result tokens drain while the typed call program waits.
 
+`wire/actor_fs_result.tern` now implements the protected fs64-common-v1 result
+format. Files are actor-private in-memory state with 32 lifetime slots, not
+physical disk. WRITE yields `new:N` or `ok:N`; DELETE yields `deleted:N`; READ
+yields exact UTF8 contents, including successful empty contents, or `not_found`.
+LIST yields JSON `[{"index":N,"path":"..."},...]` in alive-slot order. Quotes and
+backslashes are escaped; every control byte including NUL uses lowercase
+`\u00hh`. Non-ASCII UTF8 bytes remain unchanged. All result tokens are ordinary
+byte IDs, including literal actor/skill marker text; opaque result provenance
+protects them during replay. Capacity overflow returns `result_budget` rather
+than a truncated result. Native NONE is an OK native terminal but explicitly
+maps to the common `not_found` application error; native and common statuses
+must therefore be accounted separately. No host status/value converter is used.
+
+Each collector validates actor/epoch/ticket/op, actual forced-result provenance,
+grant, consumed terminal capability/status and post-force0 before one-shot
+publication. Wrong source, stale scope and cancelled collectors cannot write or
+publish. Actual canonical-FS frontend abort events100–106 are accepted without
+inventing a visible ERR token: the frontend has already drained its internal
+reset. Error106 becomes `tool_history_budget`; the full binding must retire the
+exhausted tool context, never silently recreate a filesystem and lose files.
+The named application codes125–130 are added to newly exported actor error
+tables; previously sealed artifacts remain unchanged.
+
+Twenty-one CPU collector checks pass against stateful FS-reference transcripts,
+including empty/missing distinctions, UTF8 and literal marker contents, stable
+indexes, all32 control bytes, JSON escaping, capacity overflow, stale ownership,
+cancellation and frontend aborts. The collector typechecks. This is not yet a
+shared-Session2 or full-model common-call proof. Offline definition tables in
+`tfs.actor_common_profile` pin the four new FS definitions and preserve the exact
+legacy PR285 calculator definition ID; declarations alone enable nothing.
+
 Remaining work includes shared-Session2 common ingress/ledger wiring, protected
-FS/calc result projection, TOOLWAIT wake on the original actor, advertisement
+result bank publication, TOOLWAIT wake on the original actor, advertisement
 and sampling-profile pins, combined adverse execution cases and actual full-model
 GPU conformance. The component checks do not establish that the model learned
 to choose CALL or coordinate actors.
