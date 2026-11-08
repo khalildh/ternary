@@ -29,11 +29,13 @@ gpu kernel init(a: buf[int64], x: buf[int64], inp: buf[int64], token: int64, pos
         return
     }
     if a[5] > 0 {
-        if token < 0 | token >= a[7] {
+        let id = token
+        if a[24] > 0 { id = inp[a[24] - 1] }
+        if id < 0 | id >= a[7] {
             gpu_fail(21)
             return
         }
-        for i in int64(0)..a[5] { x[a[a[11] + i]] = a[a[14] + token * a[5] + i] }
+        for i in int64(0)..a[5] { x[a[a[11] + i]] = a[a[14] + id * a[5] + i] }
     }
     for i in int64(0)..a[6] { x[a[a[21] + i]] = a[a[15] + pos * a[6] + i] }
     for i in int64(0)..a[13] { x[a[a[12] + 2 * i]] = a[a[12] + 2 * i + 1] }
