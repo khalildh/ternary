@@ -383,3 +383,73 @@ not emit a terminal event. A common WAIT executor finalizes only after a matchin
 terminal event and returned force0. Codec aborts emit terminal only after their
 internal reset fully drains. One-shot accepted/terminal events cannot repeat on
 an opaque or unselected private-controller step.
+
+### Session2 assembly and sealed preparation
+
+`skill_session_v2.tern` joins the compiled global request router, independent
+local protocol frontends, canonical FS replay, permission-controlled components
+and composition. `queue_preview(session, token, source_role, outer_enable)` exposes
+device request/op-hint vectors before dispatch. A compiled call ledger supplies
+the grants/tickets to `queue_prepare`; `execute` then returns the unchanged legacy
+control prefix and publishes the separate twelve-cell event. `current_owner` and
+`current_actor_enable` are available before actor/THINK interception. Provenance
+and outer field opacity remain independent. Every context requires exactly one
+explicit MODEL BOS bootstrap before opaque actor task replay.
+
+Opaque steps preserve ownership, histories and pending force/masks, but emit no
+repeated accepted/terminal event. An unowned ordinary prose token does not clock
+dormant skill histories. Denied openers never enter a skill history. A forced
+return can clock its declared readers; observer outputs cannot become another
+call. Literal control permissions preserve raw code features while neutralizing
+the tool-control features. Composition retains its old prefix and appends the
+exact priority winner. Private copy signals are excluded from composition's core
+input map. Context exhaustion emits error106 without advancing beyond capacity;
+such an exhausted generic tool context must be retired rather than reused.
+
+`new_context` shares immutable circuit and codec tensors while allocating private
+histories, frontend state, UTF8 fragments, counters and events. This does not
+duplicate the model weights. Model advancement remains the caller's responsibility:
+once per raw token, never for internal common TOKEN/SPAN replay.
+
+The focused CPU assembly test uses the actual compiled calculator and an explicitly
+labelled FS byte-history sink. It checks 12+34→4,6,DONE, one accepted call, denied
+openers, actor field opacity, preservation of a pending force, consumed-terminal
+completion, literal foreign marker isolation, fresh private contexts, and sealed
+descriptor tamper rejection. This is not a Metal, real FS or full-model proof.
+
+The first real-vocabulary bundle is `build/stage1/session2_v2`, with manifest SHA256
+`a16dcc1e9216db0ed042b9f0924578df5bd76494fe7dea22f2bde82f535243f5`.
+It pins V179334, all23 component positions, the proven canonical FS profile,
+registry ABI and56 runtime-loaded dependencies (1,909,003,015 bytes). Bounded
+offline staging took8.23 seconds in its child process, peak RSS165.14MiB and
+minimum system free memory64%. Verification additionally hashes every loaded
+dependency. A first fresh-directory attempt stopped on a missing lightweight
+Find layout binding; its failure log remains preserved. The successful preparation
+does not load or alter model weights, allocate a GPU context, or rewrite its
+source artifacts. See `skill_session2_stage_report.json` for scoped evidence.
+
+Preparation is reproducible with `PYTHONPATH=. uv run python
+scripts/stage1_session2_stage.py STEP BASE_ARTIFACTS CANONICAL_FS CATALOG OUT`,
+after acquiring the shared CPU lease. The process-group guard enforces45 seconds,
+800MiB RSS and the25% free-memory floor. `--plan-only` on
+`stage1_session2_profile.py` inspects metadata without copying large artifacts.
+`verify_bundle(out, expected_manifest_sha256)` requires a caller-pinned identity
+and checks all static descriptor maps as well as circuit tensors before use.
+
+Runtime backend availability is separate from the advertised capability allowlist.
+The initial Session2 backend enables only local FS, calc, JSON, spell, big, sort,
+legacy VM, echo, SHA, find and dictionary. Web/DNS/ask/msg and reserved text/wider-VM
+slots stay disabled and their native token namespaces masked. No positive web,
+common-adapter completion, model-chosen invocation, learned coordination or language
+quality claim follows from this preparation. Those require their own coupled
+native/full-model and held-out policy proofs.
+
+The final retention pin is v3 manifest
+`45f70dbfad89eade1d743995bf44790d57b32c7bb729fde453ce79a83ec29476`,
+with117 whole-document exclusions and shared chat-v1 generation framing. The
+separately counted existing assistant replay pin is
+`6f02d9c96748c4f80fe9f354741c63677bd73508d0bd25e45f92cf8773ad3921`:
+1,552 documents, 1,999,972 tokens and1,648,321 supervised assistant targets. It is
+existing chat replay, not independently fact-verified answers. Skill-grounded
+answers remain a separate source tied to verified results. Neither retention
+likelihood alone nor runtime conformance establishes usable instruction following.

@@ -1,0 +1,10 @@
+import skill_route as R
+let a = args()
+assert(len(a) == 3, "skill_route_export OUT COMPONENT_CAPS.npy AVAILABLE.npy")
+let comps = load_tensor(a[1], "int64", 1)
+let available = load_tensor(a[2], "int64", 1)
+let cp: list[int] = []
+let av: list[int] = []
+for i in 0..len(comps) { push(cp, comps[i]) }
+for i in 0..len(available) { push(av, available[i]) }
+R.export(R.build(len(av), cp, av), a[0])

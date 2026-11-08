@@ -8,7 +8,7 @@ type Config = { lo: int, size: int, cap: int, close: int, errors: list[int],
                 opens: list[(int, int)], operators: list[(int, int)], mode: int }
 type Frontend = { c: W.Circuit, inputs: list[int], outputs: list[int], cfg: Config }
 
-# Same ten inputs and twenty-one outputs as skill_fs_control. Config.mode is
+# Same eleven inputs and twenty-one outputs as skill_fs_control. Config.mode is
 # ARGS1 (close starts forcing), RETURN3 (opener immediately starts forcing), or
 # REGION4 (close completes a mask-only grammar region without requiring fire).
 # Missing control op_hint is-1 until an operator token is actually observed.
@@ -18,7 +18,7 @@ fn build(cfg: Config) -> Frontend {
     assert(len(cfg.opens) > 0, "native frontend requires an explicit opener")
     let c = W.w_new()
     let x: list[int] = []
-    for i in 0..10 { push(x, W.w_input(c)) }
+    for i in 0..11 { push(x, W.w_input(c)) }
     let z = C.kon(c, 0)
     let one = C.kon(c, 1)
     let absent = C.kon(c, -1)
@@ -51,7 +51,8 @@ fn build(cfg: Config) -> Frontend {
     let model_plain = C.band(c, C.band(c, model, idle), C.inv(c, own_marker))
     let force_field = C.band(c, forced, ret)
     let consume = C.bor(c, C.bor(c, starting, model_plain), C.bor(c, model_field, force_field))
-    let permission = C.band(c, consume, C.inv(c, C.band(c, force_field, x[9])))
+    let nested_opener = C.band(c, model_field, opener)
+    let permission = C.band(c, consume, C.inv(c, C.bor(c, nested_opener, C.band(c, force_field, x[9]))))
     let actor_enable = C.band(c, C.band(c, model, idle), C.inv(c, request))
     let next_op = C.choose(c, starting, startop, x[0])
     let next_mode = C.choose(c, starting, C.kon(c, cfg.mode), x[1])
@@ -67,22 +68,24 @@ fn build(cfg: Config) -> Frontend {
     if cfg.mode == 3 { immediate = starting }
     let missing = C.band(c, C.bor(c, ending, immediate), C.inv(c, x[7]))
     let region_end = C.band(c, C.band(c, written, region), close)
-    let finished = C.bor(c, region_end, C.bor(c, missing, C.band(c, force_field, C.inv(c, x[7]))))
+    let abort = C.band(c, W.w_gt(c, x[10], z), C.bor(c, C.inv(c, idle), starting))
+    let finished = C.bor(c, abort, C.bor(c, region_end, C.bor(c, missing, C.band(c, force_field, C.inv(c, x[7])))))
     let error_bits: list[int] = []
     for token in cfg.errors { push(error_bits, C.eqk(c, x[3], token)) }
-    let error = C.bor(c, missing, C.band(c, C.band(c, force_field, C.inv(c, x[9])), W.w_sum(c, error_bits)))
+    let error = C.bor(c, abort, C.bor(c, missing, C.band(c, C.band(c, force_field, C.inv(c, x[9])), W.w_sum(c, error_bits))))
     next_op = C.choose(c, finished, absent, next_op)
     next_mode = C.choose(c, finished, z, next_mode)
     next_ticket = C.choose(c, finished, absent, next_ticket)
     let owner = C.choose(c, C.eqk(c, next_mode, 0), absent, C.kon(c, cfg.cap))
     let retained_force = C.band(c, ret, C.inv(c, consume))
     let force = C.band(c, C.bor(c, x[7], retained_force), C.eqk(c, next_mode, 3))
-    let outputs = [request, C.choose(c, request, startop, absent), consume, permission, actor_enable,
+    let outputs = [request, C.choose(c, request, startop, absent),
+        C.band(c, consume, C.inv(c, abort)), C.band(c, permission, C.inv(c, abort)), actor_enable,
         next_op, next_mode, next_ticket,
         C.choose(c, accepted, C.kon(c, cfg.cap), absent), C.choose(c, accepted, startop, absent),
         C.choose(c, accepted, x[6], absent), C.choose(c, finished, C.kon(c, cfg.cap), absent),
         C.choose(c, finished, C.choose(c, error, C.kon(c, 2), one), z),
-        C.choose(c, finished, C.choose(c, missing, C.kon(c, 2), C.choose(c, error, one, z)), z),
+        C.choose(c, finished, C.choose(c, abort, x[10], C.choose(c, missing, C.kon(c, 2), C.choose(c, error, one, z))), z),
         owner, next_mode, next_ticket, C.choose(c, force, C.kon(c, cfg.cap), absent),
         C.choose(c, force, x[8], absent), C.eqk(c, next_mode, 0),
         C.choose(c, C.bor(c, starting, C.bor(c, model_field, force_field)), C.kon(c, cfg.cap), absent)]

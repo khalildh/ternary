@@ -18,23 +18,23 @@ from tfs.field_codec import byte_alphabet
 from tfs.skill_control import compile_fs_profile
 
 
-def profile(tmp_path):
+def profile(tmp_path, *, extra_tokens=(), code_bits=18):
     ids={character:byte for character,byte in byte_alphabet().items()}
     ids.update({'key':256,'<|fs_end|><|fs_write|>':257})
     ids.update({'dummy'+str(index):index for index in range(258,512)})
-    tool=tools.FsTool(512,651,path_slots=64)
+    tool=tools.FsTool(512,651+len(extra_tokens),path_slots=64)
     tokenizer=tmp_path/'tokenizer.json'
     tokenizer.write_text(json.dumps(dict(model=dict(type='BPE',vocab=ids),decoder=dict(type='ByteLevel'),
-        added_tokens=[dict(id=512+i,content=piece,special=True) for i,piece in enumerate(tool.tokens())])))
-    nb=18
-    features=np.array([[*[(2*((token>>bit)&1)-1) for bit in range(nb)],int(token>=512)] for token in range(651)],np.int64)
+        added_tokens=[dict(id=512+i,content=piece,special=True) for i,piece in enumerate([*tool.tokens(),*extra_tokens])])))
+    nb=code_bits
+    features=np.array([[*[(2*((token>>bit)&1)-1) for bit in range(nb)],int(token>=512)] for token in range(tool.V)],np.int64)
     empty=np.zeros(0,np.int64)
     head=SimpleNamespace(depth=1,hd=1,q=(empty,empty,empty),k=(empty,empty,empty),
                          v=list(range(nb)),o=list(range(22,22+nb)),name='record')
-    tool.net=SimpleNamespace(NS=64,TREAL=256,n=40,nb=nb,kind='fs',fw=list(range(19)),
+    tool.net=SimpleNamespace(NS=64,TREAL=256,n=4+2*nb,nb=nb,kind='fs',fw=list(range(nb+1)),
         fnames=[*[f'code{b}' for b in range(nb)],'MARK'],ftable=features,pw=[],pnames=[],
-        cw=[19,20,21],cv=[1,0,nb],op_w=[],op_d=[],op_l=(empty,empty,empty),op_g=(empty,empty,empty),
-        heads=[head],out_w=list(range(nb)),fire_w=20,notfire_w=21,names={'d_copy':20},
+        cw=[nb+1,nb+2,nb+3],cv=[1,0,nb],op_w=[],op_d=[],op_l=(empty,empty,empty),op_g=(empty,empty,empty),
+        heads=[SimpleNamespace(**{**vars(head),'o':list(range(nb+4,2*nb+4))})],out_w=list(range(nb)),fire_w=nb+2,notfire_w=nb+3,names={'d_copy':nb+2},
         pos_features=lambda positions:np.zeros((len(positions),0),np.int64))
     directory=tmp_path/'profile'
     compile_fs_profile(tool,directory,tokenizer,base_vocabulary=512,capability_id=0,component_id=0,
