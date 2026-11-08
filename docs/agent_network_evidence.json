@@ -264,6 +264,45 @@
     "compiled_actor_correlation": false,
     "actor_wake": false
   },
+  "signed_bytes_proposal": {
+    "source_commit": "535438f",
+    "proposal": "docs/signed_bytes_proposal.md",
+    "fixture": "tests/fixtures/signed_bytes_proposal_v1.json",
+    "junit": "build/agent_network_integration/signed_bytes_proposal_cpu_final.xml",
+    "junit_sha256": "a394b98de2ccda7ab87288a9a04217344ed013a33e37de8ad3764589580e0f76",
+    "passed": 22,
+    "seconds": 0.056,
+    "scope": "Offline exact opaque-body framing/signature fixture vectors and corruption/pin/limit rejection; no assigned live wire profile, native body encoder/parser, learned delegation or live transport approval."
+  },
+  "grouped_growth_guard": {
+    "source_commit": "4a2a190",
+    "junit": "build/agent_network_integration/grouped_growth_cpu.xml",
+    "junit_sha256": "baff8bd41e56319ebc63687f68b54dac7e15eef02e9c5e6ace6a4929d7cf0350",
+    "passed": 5,
+    "seconds": 0.734,
+    "regression": "Previous validator accepted a rehashed negated group head with identical word logits but different group scores. The new guard checks both reference group scores and the independent grouped decoder at every supplied probe.",
+    "full_package_growth_benefit": false
+  },
+  "staged_donor_handoff": {
+    "source_commit": "53bf0153ed0b34568c4aba8cc0c230c3e25c0367",
+    "command": "TERN_NO_GPU=1 TERN_DEVICE=cpu TERN_GC_MAX_MB=256 TERN_GC_GROWTH=2 TERN_THREADS=1 python -m pytest -q -n0 tests/test_agent_donor.py tests/test_agent_package.py",
+    "junit": "build/agent_network_integration/staged_donor_cpu.xml",
+    "junit_sha256": "184de65e3e6ff4d550ab4b35f598c6fd46b499d1880692a3b121bb04157864ab",
+    "passed": 63,
+    "seconds": 18.06,
+    "final_observer_followup": {
+      "passed": 1,
+      "seconds": 0.16,
+      "junit": "build/agent_network_integration/staged_observer_final.xml",
+      "junit_sha256": "3a55ba8bb29aa34cb928e6a1fb6c040ee89789600d253b265a4ecde4ee017c02",
+      "scope": "Additional mocked observer cases prove a later staged reply cannot erase an earlier error."
+    },
+    "scope": "Real tiny CPU donor upload stages without replay/merge/judge; after donor/server exit a separate operator call executes deterministic native replay and fixture-judge rollback. Pending/upload/update/judge tampering rejects before trainer invocation, low free memory preserves pending bytes, and Python/Node validators agree. Mock browser observation distinguishes submission from native verification.",
+    "gpu_disabled": true,
+    "actual_staged_browser_execution": false,
+    "full_joint_state_admitted": false,
+    "quality_promotion": false
+  },
   "native_latent_serializer_inspection": {
     "validator_commit": "bca92c50a1fd78b3362b6a8ce4bbc48ac75cb92d",
     "report": "docs/verification/latent_state_inspection_20261108.json",
