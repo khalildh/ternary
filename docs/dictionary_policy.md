@@ -4,6 +4,8 @@ This extends the [standalone 50-word circuit](dictionary_weights.md) into a
 registered token-stream skill coupled to the full native GPU transformer decoder.
 The experiment asks whether policy fine-tuning on some dictionary keys transfers
 to different keys whose definitions remain available in the compiled weights.
+The follow-up [dictionary and mini-encyclopedia](dictionary_encyclopedia.md) retains
+these definitions and adds article bodies, alternate titles and a direct query command.
 
 The base is the existing `runs/next6-l8/step_03973`: D768, 12 layers, trit
 embeddings and grouped head. Vocabulary preparation adds four dictionary tokens
