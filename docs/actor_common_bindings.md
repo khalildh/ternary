@@ -155,6 +155,20 @@ charged denials; generated openers are masked. Frozen bundles and legacy entry
 semantics stay unchanged. Until zero-retirement equivalence and native adverse
 proofs pass, retirement/recovery is component-only and CALL is unadvertised.
 
+The first profile4 routing/binding graphs are implemented. New explicit router
+inputs append per-context retired-cap bits; outputs preserve the request/op_hint
+prefix with actual operation IDs, then append sanitized owner-state5 and separate
+eligibility[Ncap]. A retired MODEL opener still produces a request, while grants,
+frontends, component clocks and eligibility stay disabled for that cap, including
+BOS and declared-reader routes. Matching owner/force state is sanitized without
+touching an unrelated owner. The new call binder consumes eligibility separately,
+and the opt-in checked ledger charges a native eligibility denial once and closes
+it in ERROR. Legacy constructors keep their original native-schema semantics.
+Four small CPU checks cover500 zero-retirement comparisons, source/BOS/observer
+gating, owner reset and real-ledger charged denial; four existing ledger checks
+also pass. Shared Q/frontend/codec/sampler integration is still pending, so these
+graphs alone do not constitute a working retirement profile.
+
 Remaining work includes shared-Session2 common ingress/ledger wiring, protected
 result bank publication, TOOLWAIT wake on the original actor, advertisement
 and sampling-profile pins, combined adverse execution cases and actual full-model
