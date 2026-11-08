@@ -70,6 +70,8 @@ class MechanicalRequest:
     payload: bytes
     reply_byte_limit: int
     transport_byte_budget: int
+    deadline_tick: int
+    dispatch_tick: int
 
 
 @dataclass(frozen=True)
@@ -93,12 +95,13 @@ class ExternalIOBridge:
     """
     def __init__(self, schema_path, bootstrap, *, expected_bootstrap_sha256, source, arena, callbacks, sink):
         self.schema = NC.verify_external_abi_manifest(schema_path)
-        if not isinstance(bootstrap, dict) or type(bootstrap.get("version")) is not int or bootstrap["version"] != 1 or \
+        if not isinstance(bootstrap, dict) or type(bootstrap.get("version")) is not int or bootstrap["version"] not in (1, 2) or \
                 bootstrap.get("external_abi_sha256") != NC.EXTERNAL_ACTOR_TARGET_ABI:
             raise ValueError("unsupported bridge bootstrap ABI")
         if NC.digest(bootstrap) != _hash(expected_bootstrap_sha256):
             raise ValueError("bridge bootstrap differs from configured pin")
         self.bootstrap_sha256 = expected_bootstrap_sha256
+        self.bootstrap_version = bootstrap["version"]
         if source.abi_sha256 != NC.EXTERNAL_ACTOR_TARGET_ABI or \
                 source.validator_sha256 != _hash(bootstrap["ingress_validator_sha256"]):
             raise ValueError("admission source differs from pinned ingress")
@@ -108,21 +111,30 @@ class ExternalIOBridge:
         if not isinstance(bootstrap.get("services"), list):
             raise ValueError("prebound services must be an explicit list")
         self.bindings = {}
+        service_names = {}
         for binding in bootstrap["services"]:
             if not isinstance(binding, dict) or set(binding) != {"service_id", "mechanical_name", "wire_protocol_id",
                     "wire_protocol_version", "payload_codec_id", "max_payload_bytes", "max_reply_bytes"} or \
                     not isinstance(binding.get("mechanical_name"), str):
                 raise ValueError("malformed prebound mechanical service descriptor")
             service = _u32(binding["service_id"])
-            if service in self.bindings:
-                raise ValueError("duplicate prebound service")
             for name in ("wire_protocol_id", "wire_protocol_version", "payload_codec_id",
                          "max_payload_bytes", "max_reply_bytes"):
                 _u32(binding[name])
+            key = tuple(binding[name] for name in ("service_id", "wire_protocol_id", "wire_protocol_version", "payload_codec_id"))
+            if self.bootstrap_version == 1 and service in service_names:
+                raise ValueError("duplicate prebound service; multiple wire tuples require bootstrap v2")
+            if key in self.bindings:
+                raise ValueError("duplicate prebound service wire tuple")
+            if service in service_names and service_names[service] != binding["mechanical_name"]:
+                raise ValueError("wire profiles cannot change a service's mechanical verb")
+            service_names[service] = binding["mechanical_name"]
             if max(binding["max_payload_bytes"], binding["max_reply_bytes"]) > 65536:
                 raise ValueError("service byte bound exceeds external ABI")
-            self.bindings[service] = MappingProxyType(dict(binding))
-        if set(callbacks) != set(self.bindings):
+            self.bindings[key] = MappingProxyType(dict(binding))
+        for service in callbacks:
+            _u32(service)
+        if set(callbacks) != set(service_names):
             raise ValueError("callbacks differ from pinned service descriptors")
         self.callbacks = dict(callbacks)
         self.source, self.arena, self.sink = source, arena, sink
@@ -142,12 +154,10 @@ class ExternalIOBridge:
             raise ValueError("admitted field schema differs")
         if intent["version"] != 1 or intent["valid"] != 1 or intent["reserved"] != 0:
             raise ValueError("source did not provide an active canonical admitted intent")
-        binding = self.bindings.get(intent["service_id"])
+        key = tuple(intent[name] for name in ("service_id", "wire_protocol_id", "wire_protocol_version", "payload_codec_id"))
+        binding = self.bindings.get(key)
         if binding is None:
-            raise ValueError("service is not prebound")
-        for name in ("wire_protocol_id", "wire_protocol_version", "payload_codec_id"):
-            if intent[name] != binding[name]:
-                raise ValueError("admitted protocol/codec differs from prebound service")
+            raise ValueError("service protocol/version/codec tuple is not prebound")
         # operation is the logical operation; never dispatch a physical phase by it.
         payload = self.arena.read_admitted(intent, admitted.admission_sha256)
         if type(payload) is not bytes or len(payload) != intent["payload_byte_length"]:
@@ -155,13 +165,21 @@ class ExternalIOBridge:
         if len(payload) > min(binding["max_payload_bytes"], intent["transport_byte_budget"]) or \
                 intent["reply_byte_limit"] > binding["max_reply_bytes"]:
             raise ValueError("admitted transport byte bound exceeded")
+        dispatch_tick = self._tick()
         call = MechanicalRequest(*(intent[k] for k in ("target_descriptor", "peer_descriptor", "source_owner",
                                  "actor_id", "actor_epoch")), payload,
-                                 intent["reply_byte_limit"], intent["transport_byte_budget"])
+                                 intent["reply_byte_limit"], intent["transport_byte_budget"],
+                                 intent["deadline_tick"], dispatch_tick)
         completion = self.callbacks[intent["service_id"]](call)
-        return self._complete(admitted, binding, payload, completion)
+        return self._complete(admitted, binding, payload, completion, dispatch_tick)
 
-    def _complete(self, admitted, binding, payload, completion):
+    def _tick(self):
+        tick = _u32(self.arena.relative_tick())
+        if tick > self.schema["defaults"]["max_tick"]:
+            raise ValueError("run tick exceeds bounded relative clock")
+        return tick
+
+    def _complete(self, admitted, binding, payload, completion, dispatch_tick):
         if not isinstance(completion, MechanicalCompletion):
             raise TypeError("service must return a transport completion, never an application result")
         intent = admitted.fields
@@ -174,7 +192,12 @@ class ExternalIOBridge:
         _u32(completion.evidence_ref, minus_one=True)
         _u32(completion.flags)
         _u32(completion.transport_bytes)
-        if not len(payload) + len(completion.payload) <= completion.transport_bytes <= intent["transport_byte_budget"]:
+        minimum_bytes = len(completion.payload)
+        if completion.transport_status == self.schema["transport_status"]["OK"]:
+            minimum_bytes += len(payload)
+        # A failed/partial send need not have transmitted the admitted payload.
+        # Its actual count still includes every returned byte and obeys budget.
+        if not minimum_bytes <= completion.transport_bytes <= intent["transport_byte_budget"]:
             raise ValueError("transport byte accounting exceeds admitted budget or omits payload bytes")
         span = self.arena.write_reply(intent["reply_space"], intent["reply_byte_limit"], completion.payload,
                                       intent["source_owner"], admitted.admission_sha256)
@@ -186,9 +209,7 @@ class ExternalIOBridge:
             raise ValueError("result arena changed controller-selected space or byte length")
         if span["byte_offset"] + span["byte_length"] > self.schema["defaults"]["max_arena_bytes"]:
             raise ValueError("result span exceeds external ABI arena bound")
-        tick = _u32(self.arena.relative_tick())
-        if tick > self.schema["defaults"]["max_tick"]:
-            raise ValueError("run tick exceeds bounded relative clock")
+        tick = self._tick()
         result = {name: 0 for name in self.schema["result"]}
         for name in self.schema["correlation"]:
             result[name] = intent[name]
@@ -199,6 +220,7 @@ class ExternalIOBridge:
                       io_descriptor=completion.io_descriptor, reserved=0)
         receipt = {"schema": "external-byte-bridge/v1", "abi_sha256": NC.EXTERNAL_ACTOR_TARGET_ABI,
                    "bootstrap_sha256": self.bootstrap_sha256, "admission_sha256": admitted.admission_sha256,
+                   "bootstrap_version": self.bootstrap_version, "dispatch_tick": dispatch_tick,
                    "ingress_validator_sha256": self.source.validator_sha256,
                    "provider_graph_sha256": self.provider_graph_sha256,
                    "evidence_class": admitted.evidence_class, "intent": dict(intent), "result": result,

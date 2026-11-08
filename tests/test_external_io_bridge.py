@@ -42,17 +42,18 @@ class Sink:
         self.records.append((dict(result), dict(receipt)))
 
 
-def setup(frames, callbacks=None):
+def setup(frames, callbacks=None, *, version=1, extra_services=()):
     schema = NC.verify_external_abi_manifest(SCHEMA)
     queue = [dict(x) for x in frames]
     source = CallbackFixtureSource(lambda: queue.pop(0) if queue else None,
                                   intent_fields=schema["intent"], validator_sha256="1"*64)
     names = ["TCP_CONNECT", "TCP_SEND", "TCP_RECV", "TCP_CLOSE"]
-    bootstrap = {"version": 1, "fixture_only": True, "external_abi_sha256": NC.EXTERNAL_ACTOR_TARGET_ABI,
+    bootstrap = {"version": version, "fixture_only": True, "external_abi_sha256": NC.EXTERNAL_ACTOR_TARGET_ABI,
                  "ingress_validator_sha256": "1"*64, "provider_graph_sha256": "2"*64,
                  "services": [{"service_id": 100+i, "mechanical_name": name,
                     "wire_protocol_id": 77, "wire_protocol_version": 1, "payload_codec_id": 9,
                     "max_payload_bytes": 128, "max_reply_bytes": 128} for i, name in enumerate(names)]}
+    bootstrap["services"].extend(copy.deepcopy(extra_services))
     arena, sink, calls = Arena(), Sink(), []
     def default(call):
         calls.append(call)
@@ -123,6 +124,7 @@ def test_callback_copy_cannot_upgrade_raw_cells_or_self_declared_admission():
     MechanicalCompletion(404),
     MechanicalCompletion(1, payload=b"x"*129, transport_bytes=129),
     MechanicalCompletion(1, payload=b"x", transport_bytes=0),
+    MechanicalCompletion(2, payload=b"x", transport_bytes=0),
     MechanicalCompletion(1, io_descriptor=2**32),
     MechanicalCompletion(1, transport_bytes=1025),
 ])
@@ -177,3 +179,94 @@ def test_arena_cannot_retarget_reply_and_io_fault_cannot_invent_wake():
     with pytest.raises(TimeoutError):
         bridge.step()
     assert arena.writes == [] and sink.records == []
+
+
+def wire_profile(**changes):
+    profile = dict(service_id=100, mechanical_name="TCP_CONNECT", wire_protocol_id=78,
+                   wire_protocol_version=2, payload_codec_id=10, max_payload_bytes=8, max_reply_bytes=16)
+    profile.update(changes)
+    return profile
+
+
+def test_explicit_v2_wire_profiles_keep_one_physical_callback_and_selected_targets():
+    schema = NC.verify_external_abi_manifest(SCHEMA)
+    frames = [intent(schema, request_id=1, payload_byte_length=3),
+              intent(schema, request_id=2, wire_protocol_id=78, wire_protocol_version=2,
+                     payload_codec_id=10, target_descriptor=66, payload_byte_length=3, reply_byte_limit=16)]
+    bridge, arena, sink, calls, _ = setup(frames, version=2, extra_services=[wire_profile()])
+    arena.payloads.update({1:b"old", 2:b"new"})
+    receipts = [bridge.step(), bridge.step()]
+    assert [c.target_descriptor for c in calls] == [5, 66]
+    assert [c.payload for c in calls] == [b"old", b"new"]
+    assert [r["service"]["wire_protocol_id"] for r in receipts] == [77, 78]
+    assert all(r["bootstrap_version"] == 2 and r["intent"]["ticket"] == 7 for r in receipts)
+    assert all(r["actor_woken"] is False for r in receipts)
+    assert len(bridge.callbacks) == 4 and len(bridge.bindings) == 5
+
+
+@pytest.mark.parametrize("profile", [wire_profile(), wire_profile(wire_protocol_id=77,
+                                  wire_protocol_version=1, payload_codec_id=9)])
+def test_v1_never_silently_accepts_second_wire_profile(profile):
+    with pytest.raises(ValueError, match="require bootstrap v2"):
+        setup([], extra_services=[profile])
+
+
+def test_v2_refuses_duplicate_tuple_or_changed_physical_verb():
+    with pytest.raises(ValueError, match="duplicate prebound service wire tuple"):
+        setup([], version=2, extra_services=[wire_profile(), wire_profile()])
+    with pytest.raises(ValueError, match="mechanical verb"):
+        setup([], version=2, extra_services=[wire_profile(mechanical_name="TCP_SEND")])
+
+
+@pytest.mark.parametrize("changes", [dict(wire_protocol_id=78, payload_codec_id=10),
+    dict(wire_protocol_id=77, wire_protocol_version=2, payload_codec_id=10),
+    dict(wire_protocol_id=78, wire_protocol_version=2, payload_codec_id=10, reply_byte_limit=17)])
+def test_v2_checks_whole_tuple_and_its_own_bounds_before_io(changes):
+    schema = NC.verify_external_abi_manifest(SCHEMA)
+    bridge, arena, sink, calls, _ = setup([intent(schema, **changes)], version=2, extra_services=[wire_profile()])
+    with pytest.raises(ValueError):
+        bridge.step()
+    assert calls == [] and arena.writes == [] and sink.records == []
+
+
+def test_mechanical_deadline_context_does_not_grant_actor_deadline_authority():
+    schema = NC.verify_external_abi_manifest(SCHEMA)
+    bridge, arena, sink, calls, _ = setup([intent(schema, deadline_tick=500)])
+    arena.relative_tick = lambda: 600
+    receipt = bridge.step()
+    assert calls[0].deadline_tick == 500 and calls[0].dispatch_tick == 600
+    assert receipt["dispatch_tick"] == receipt["result"]["received_tick"] == 600
+    # The compiled pending ledger must refuse this late completion. The host
+    # neither rewrites its deadline nor claims that an actor has been woken.
+    assert receipt["actor_woken"] is False and receipt["compiled_actor_correlation"] is False
+
+
+@pytest.mark.parametrize("tick", [-1, 2**32, True])
+def test_invalid_dispatch_clock_never_runs_io(tick):
+    schema = NC.verify_external_abi_manifest(SCHEMA)
+    bridge, arena, sink, calls, _ = setup([intent(schema)])
+    arena.relative_tick = lambda: tick
+    with pytest.raises(ValueError):
+        bridge.step()
+    assert calls == [] and arena.writes == [] and sink.records == []
+
+
+@pytest.mark.parametrize("status", [2, 3, 4, 5, 6])
+def test_expected_io_failure_can_report_unsent_payload_and_zero_actual_bytes(status):
+    schema = NC.verify_external_abi_manifest(SCHEMA)
+    callbacks = {i:(lambda call: MechanicalCompletion(status, transport_bytes=0)) for i in range(100,104)}
+    bridge, arena, sink, _, _ = setup([intent(schema, payload_byte_length=8)], callbacks)
+    arena.payloads[1] = b"not sent"
+    receipt = bridge.step()
+    assert receipt["result"]["transport_status"] == status
+    assert receipt["transport_bytes"] == 0 and receipt["result"]["payload_byte_length"] == 0
+    assert receipt["actor_woken"] is False and len(sink.records) == 1
+
+
+def test_partial_send_failure_accounts_actual_bytes_without_claiming_full_send():
+    schema = NC.verify_external_abi_manifest(SCHEMA)
+    callbacks = {i:(lambda call: MechanicalCompletion(2, payload=b"r", transport_bytes=2)) for i in range(100,104)}
+    bridge, arena, sink, _, _ = setup([intent(schema, payload_byte_length=8)], callbacks)
+    arena.payloads[1] = b"not sent"
+    receipt = bridge.step()
+    assert receipt["transport_bytes"] == 2 and arena.writes[0][1] == b"r"

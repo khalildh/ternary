@@ -7,8 +7,13 @@ no logical-ticket cache, provider phase machine, actor scheduler, token formatte
 or semantic call-value converter.
 
 The bridge loads the exact pinned schema and a separately pinned run bootstrap.
-Each configured `service_id` binds one callback plus protocol/version/codec and
-byte bounds. This selects a mechanical operation such as TCP_CONNECT/SEND/RECV/
+Each configured `service_id` binds one callback. Bootstrap version1 permits one
+protocol/version/codec tuple and byte bounds per service. Explicit bootstrap
+version2 permits several pinned tuples for that same service; the complete
+`(service_id, wire_protocol_id, wire_protocol_version, payload_codec_id)` selects
+its bounds. Duplicate tuples, mixed tuple fragments and a changed mechanical
+verb under the same service are rejected before I/O. Version1 never silently
+acquires version2 behavior. This selects a mechanical operation such as TCP_CONNECT/SEND/RECV/
 CLOSE. `Intent.operation` remains the accepted logical operation and never
 selects a mechanical phase. Different services and target handles under one
 ticket are valid; compiled provider weights choose them.
@@ -30,13 +35,23 @@ The required arena interface is:
 - `relative_tick() -> bounded run tick`: no absolute-time-to-Tern conversion.
 
 Callbacks receive only opaque target/peer handles, actor/owner identity for I/O
-ownership, bytes and byte limits. They return `MechanicalCompletion` with a
+ownership, bytes, byte limits, the admitted `deadline_tick` and the observed
+`dispatch_tick`. A driver can bound physical I/O using those ticks and the run's
+separately pinned tick unit. It cannot rewrite the deadline or grant actor
+timeout/wake authority. Both dispatch and completion clocks must be bounded
+uint32 run ticks. They return `MechanicalCompletion` with a
 transport-only status, raw bytes, measured transport-byte count and optional
 opaque connection/evidence handle. A transport OK response containing HTTP404
 stays transport OK; compiled projectors interpret application/protocol semantics.
 A callback must return an explicit completion for expected I/O failures. A
 callback exception is a driver fault, not invented byte accounting or an actor
 wake event.
+An error, timeout, cancellation, denial or over-limit completion can report zero
+bytes when none of its input payload was sent. Partial failures retain their
+actual transport count, which must still include all returned bytes and stay
+inside the admitted byte budget. Successful completion accounts for the full
+input and returned payload. Input reservation bounds and actual failure traffic
+are therefore distinct; failures do not invent a successful full send.
 
 `sink.submit_result(named_result24, receipt)` receives the correlated identity,
 four separate uint32 nonce limbs, copied result span and transport metadata.
@@ -45,7 +60,7 @@ before wake or model-visible projection. The bridge publishing a result does
 not establish either check. Actor epoch, cancellation, deadlines, ticket charges,
 source ownership enforcement and quotation remain compiled-controller work.
 
-Receipts retain full intent/result fields, bootstrap/provider/ingress pins,
+Receipts retain full intent/result fields, bootstrap version, dispatch tick, bootstrap/provider/ingress pins,
 admission reference, byte hashes and transport-byte count. Callback receipts
 explicitly set learned delegation, compiled actor correlation and actor wake to
 false. Run bootstrap, queues, handles, live arenas and receipts are ephemeral
