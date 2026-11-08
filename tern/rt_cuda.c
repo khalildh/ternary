@@ -33,6 +33,7 @@ typedef struct CUctx_st *CUcontext;
 typedef struct CUmod_st *CUmodule;
 typedef struct CUfunc_st *CUfunction;
 typedef struct CUstream_st *CUstream;
+typedef struct CUevent_st *CUevent;
 typedef unsigned long long CUdeviceptr;
 
 static struct {
@@ -53,6 +54,10 @@ static struct {
     // optional (an older driver may lack them): the transfers fall back to the synchronous, pageable path
     CUresult (*MemcpyHtoDAsync)(CUdeviceptr, const void *, size_t, CUstream);
     CUresult (*MemcpyDtoHAsync)(void *, CUdeviceptr, size_t, CUstream);
+    CUresult (*EventCreate)(CUevent *, unsigned);
+    CUresult (*EventRecord)(CUevent, CUstream);
+    CUresult (*EventSynchronize)(CUevent);
+    CUresult (*EventElapsedTime)(float *, CUevent, CUevent);
 } cu;
 
 static pthread_mutex_t cu_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -87,6 +92,10 @@ static int cu_load(void) {
 #define OPT(field, name, alt)     if (!(*(void **)&cu.field = dlsym(h, name))) *(void **)&cu.field = dlsym(h, alt);
     OPT(MemcpyHtoDAsync, "cuMemcpyHtoDAsync_v2", "cuMemcpyHtoDAsync")
     OPT(MemcpyDtoHAsync, "cuMemcpyDtoHAsync_v2", "cuMemcpyDtoHAsync")
+    OPT(EventCreate, "cuEventCreate", "cuEventCreate")
+    OPT(EventRecord, "cuEventRecord", "cuEventRecord")
+    OPT(EventSynchronize, "cuEventSynchronize", "cuEventSynchronize")
+    OPT(EventElapsedTime, "cuEventElapsedTime", "cuEventElapsedTime")
 #undef OPT
     CUdevice dev;
     if (cu.Init(0) || cu.DeviceGet(&dev, 0) || cu.DevicePrimaryCtxRetain(&cu_ctx, dev) || cu.CtxSetCurrent(cu_ctx)) {
@@ -525,6 +534,84 @@ int64_t rt_gpu_batch_end(void) {
     return 0;
 }
 
+// ---- TERN_GPU_BATCH_PROF: GPU time per gpu kernel, printed at exit (tern/rt_gpu_batch.m's, for Metal)
+//
+// 1: per kernel; 2: per kernel and grid, as NAME[gxxgyxgz]; 3: also the tern source lines of the three
+// innermost call sites, as NAME[...]@1093<1247<1296 -- the same keys as the Metal profile, so the two
+// machines' tables can be read side by side. A pair of CUDA events brackets the launch, so the figure is the
+// kernel's own GPU time, not the host's enqueue time (which is all TERN_GPU_LOG measures inside a batch,
+// where nothing waits). Reading the pair makes the host wait for the kernel, which serializes a batch: the
+// per-kernel times are honest but their sum exceeds the wall clock of an unprofiled run, exactly as Metal's
+// PROF=1 (one op per command buffer) does. Bytes are the host ranges of the launch's distinct buffers, so
+// GB/s is the traffic only if the kernel reads and writes each once: a scale, not a hardware figure.
+int rt_pos_line(const void *pc);  // tern/rt.c
+
+typedef struct { char name[224]; double us, bytes; int64_t n; } prof_t;
+static int prof_mode = -1;
+static CUevent prof_e0, prof_e1;
+static pthread_mutex_t prof_lock = PTHREAD_MUTEX_INITIALIZER;
+static prof_t prof[256];
+static int nprof;
+
+static void prof_dump(void) {
+    double tot = 0;
+    for (int i = 0; i < nprof && i < 256; i++) tot += prof[i].us;
+    int n = nprof < 256 ? nprof : 256;
+    for (int i = 0; i < n; i++)            // most expensive first: the order a profile is read in
+        for (int j = i + 1; j < n; j++)
+            if (prof[j].us > prof[i].us) {
+                prof_t t = prof[i];
+                prof[i] = prof[j], prof[j] = t;
+            }
+    fprintf(stderr, "\n---- TERN_GPU_BATCH_PROF=%d: %d gpu kernels, %.1f ms of GPU time ----\n", prof_mode, n,
+            tot / 1e3);
+    fprintf(stderr, "%-44s %9s %12s %7s %9s %9s\n", "kernel", "launches", "GPU us", "share", "GB", "GB/s");
+    for (int i = 0; i < n; i++) {
+        double gb = prof[i].bytes / 1073741824.0;
+        fprintf(stderr, "%-44s %9lld %12.1f %6.1f%% %9.3f %9.1f\n", prof[i].name, (long long)prof[i].n, prof[i].us,
+                tot > 0 ? 100 * prof[i].us / tot : 0, gb, prof[i].us > 0 ? gb / (prof[i].us / 1e6) : 0);
+    }
+    fprintf(stderr, "---- the sum exceeds an unprofiled run's wall clock: every launch is waited for ----\n");
+}
+
+static void prof_add(const char *name, double us, double bytes) {
+    pthread_mutex_lock(&prof_lock);
+    for (int i = 0; i < nprof && i < 256; i++)
+        if (!strcmp(prof[i].name, name)) {
+            prof[i].us += us, prof[i].bytes += bytes, prof[i].n++;
+            pthread_mutex_unlock(&prof_lock);
+            return;
+        }
+    if (nprof < 256) {
+        snprintf(prof[nprof].name, sizeof prof[nprof].name, "%s", name);
+        prof[nprof].us = us, prof[nprof].bytes = bytes, prof[nprof].n = 1, nprof++;
+    } else if (nprof++ == 256) {
+        fprintf(stderr, "TERN_GPU_BATCH_PROF: more than 256 distinct keys; %s and later ones are dropped\n", name);
+    }
+    pthread_mutex_unlock(&prof_lock);
+}
+
+// the mode, 0 when off; the first call creates the event pair (the CUDA context is current by then)
+static int prof_on(void) {
+    pthread_mutex_lock(&prof_lock);
+    if (prof_mode < 0) {
+        const char *e = getenv("TERN_GPU_BATCH_PROF");
+        prof_mode = e && *e >= '1' && *e <= '3' && !e[1] ? *e - '0' : 0;
+        if (prof_mode && !(cu.EventCreate && cu.EventRecord && cu.EventSynchronize && cu.EventElapsedTime)) {
+            fprintf(stderr, "TERN_GPU_BATCH_PROF: this CUDA driver has no event API; not profiling\n");
+            prof_mode = 0;
+        }
+        if (prof_mode && (cu.EventCreate(&prof_e0, 0) || cu.EventCreate(&prof_e1, 0))) {
+            fprintf(stderr, "TERN_GPU_BATCH_PROF: could not create the CUDA events; not profiling\n");
+            prof_mode = 0;
+        }
+        if (prof_mode) atexit(prof_dump);
+    }
+    int m = prof_mode;
+    pthread_mutex_unlock(&prof_lock);
+    return m;
+}
+
 // ---- `gpu kernel`: launch(k, groups, args...) (tern/gpuk.py; PTX from tern/gpuk_ptx.py)
 //
 // src: the PTX module of every gpu kernel / fn of the program; mname: the kernel's entry name; sig as for
@@ -732,7 +819,36 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
         params[np + a] = &vals[np + a];
     }
     double t0 = gpu_log ? now_us() : 0;
+    int pm = r ? 0 : prof_on();
+    if (pm) r = cu.EventRecord(prof_e0, NULL);
     if (!r) r = cu.LaunchKernel(fn, (unsigned)(g[0] * g[1] * g[2]), 1, 1, tx, ty, tz, 0, NULL, params, NULL);
+    if (!r && pm) {
+        float ms = 0;
+        if (!(r = cu.EventRecord(prof_e1, NULL)) && !(r = cu.EventSynchronize(prof_e1))
+                && !cu.EventElapsedTime(&ms, prof_e0, prof_e1)) {
+            double bytes = 0;
+            for (int k = 0; k < np; k++)     // the distinct buffers' host ranges: one entry per overlap group
+                if (ps[k].kind == 'b' && owner[k] == k && hi[k] > lo[k]) bytes += (double)(hi[k] - lo[k]);
+            char pn[256];
+            int o = snprintf(pn, sizeof pn, "%s", name);
+            if (pm >= 2)
+                o += snprintf(pn + o, sizeof pn - o, "[%lldx%lldx%lld]", (long long)g[0], (long long)g[1],
+                              (long long)g[2]);
+            if (pm == 3) {                   // the innermost tern call sites (rt_gpu_lang.m's walk)
+                void **fp = __builtin_frame_address(0);
+                int got = 0;
+                for (int d = 0; fp && d < 64 && got < 3; d++) {
+                    int line = rt_pos_line(fp[1]);
+                    if (line >= 0 && o < (int)sizeof pn - 1)
+                        o += snprintf(pn + o, sizeof pn - o, "%s%d", got ? "<" : "@", line), got++;
+                    void **next = fp[0];
+                    if (next <= fp || ((uintptr_t)next & 7)) break;   // the chain only goes up the stack
+                    fp = next;
+                }
+            }
+            prof_add(pn, ms * 1e3, bytes);
+        }
+    }
     if (!r && !batched) r = cu.CtxSynchronize();   // in a batch the wait is the batch's, at gpu_batch_end
     double t1 = gpu_log ? now_us() : 0;
     for (int k = 0; k < np && !r && !batched; k++)   // a buffer the kernel never writes needs no copy back
