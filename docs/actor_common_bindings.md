@@ -241,6 +241,18 @@ kernel check confirms later subject/controller rebinding leaves the captured
 actor/epoch/span unchanged. This is an ingress seam only: common_bound remains0
 in the original constructor, and no common job or result is dispatched yet.
 
+The new `actor_common_bind` graphs now define the remaining command wiring:
+typed preview resolves the operation before the sole admission charge; actual
+scope/permission fields must agree before adapter/collector replay; consumed
+terminal witnesses select result finalization; post-processing never spends a
+second microstep. The one-full-object framing profile produces an explicit
+`unsupported_framing` failure for NAME/ARGS input. Publication independently
+requires the original closed ledger record, pending scope, protected result span,
+settled retirement and original TOOLWAIT actor even after runnable selection
+rotates. Empty result bodies are valid; canceled/stale/foreign records cannot
+publish.20 small CPU boundary cases pass. These are new-only graphs, not yet a
+bound common runtime or an extension of the certified retirement proof.
+
 The real retirement proof passed on native Metal at V179334 with all23 existing
 components loaded. Staging took14.518s, peak182,026,240B RSS and minimum62% free,
 with no leftover processes. The two sequential native processes completed in
