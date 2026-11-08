@@ -12,7 +12,7 @@
   },
   "supported_evidence": [
     "Signed capability and native-RPC protocol contracts with corruption, identity, bounds, source-quotation, and package/result binding tests",
-    "Protected lexical result projection evaluated by the serialized-graph interpreter, not certified native GPU execution",
+    "Protected lexical result projection checked by the serialized-graph interpreter and one separately scheduled tiny native Metal calc/sort replay; full model/package remains unverified",
     "Two spawned same-host TLS fixture peers return 49 with externally pinned public-card hashes and independently verified signed request/reply and peer-log links",
     "Lightweight retry, replay, expiry, quoting, budget, stopped-peer, and unavailable-service failure fixtures",
     "Portable package handling of real-format borrowed-weight chains and tokenizer content, using small fixtures",
@@ -35,5 +35,33 @@
     "Stage 1 stable merged commit, checkpoint, tokenizer, and native actor/external-call ABI pins",
     "Explicit main-chat GPU allocation for native, browser, and full-model checks",
     "A versioned donor serializer for latent-v2 persistent state before training that state; ephemeral actor state is excluded"
-  ]
+  ],
+  "postmerge_validation": {
+    "tested_commit": "1f4c1887dee6cbf2abb2f2ef6326d233f1d47fe7",
+    "merged_foundation": "06bc696",
+    "command": "TERN_DEVICE=cpu TERN_NO_GPU=1 TERN_GC_MAX_MB=256 TERN_GC_GROWTH=2 TERN_THREADS=4 python -m pytest -q -n0 tests/test_native_ttl.py tests/test_lifecycle_network.py tests/test_lifecycle_boundary.py tests/test_agent_package.py -rs",
+    "passed": 71,
+    "skipped": 1,
+    "seconds": 13.32,
+    "junit_sha256": "41b637db15f039185d6b0af47aac1e09123c9b1dcf32ccb770f59cafad4d3299",
+    "scope": "No-GPU protocol, protected-package, tiny native CPU training/replay/merge, rollback, and same-host fixture lifecycle checks"
+  },
+  "native_metal_smoke": {
+    "returncode": 0,
+    "wall_seconds": 5.057325874979142,
+    "minimum_free_memory_percent": 65,
+    "interruption": null,
+    "tested_commit": "8b49a7e6f8f20535976d1228b995306f2acb590b",
+    "scope": "tiny compiled calculator/sorter + protected lexical projection on native Metal; no language model or learned routing",
+    "test": "tests/test_native_ttl.py::test_native_gpu_circuit_result_projection",
+    "passed": 1,
+    "test_seconds": 4.78,
+    "peak_footprint_bytes": 84574712,
+    "swaps": 0,
+    "command_sha256": "dfca924a44df93324dfd09b75abcd574a627cee31225a5df9e07478b40476449",
+    "stdout_sha256": "c67fe30f8f8f8ae09ea15e10be47e3e23e52194c8cca774be49fc984c6c2c5d9",
+    "stderr_sha256": "f021a18a6323a959c149e9ef7c909a6074114c41e4c8827c1fea438cf06299a9",
+    "language_model_loaded": false,
+    "learned_actions": false
+  }
 }
