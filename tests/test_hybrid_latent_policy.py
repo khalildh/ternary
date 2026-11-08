@@ -22,10 +22,10 @@ def policy_binary(tmp_path_factory):
     assert r.returncode==0,r.stdout+r.stderr
     return out
 
-def run(binary,base,latent,dataset,out,steps,carry=False,etrit=False):
+def run(binary,base,latent,dataset,out,steps,carry=False,etrit=False,device='cpu'):
     r=subprocess.run([str(binary),'latent-policy',str(base),str(latent),str(dataset),str(out),str(steps),
                       f'from_opt={int(carry)}',f'etrit={int(etrit)}','egamma=0.05'],cwd=ROOT,
-                     env={**os.environ,'TERN_DEVICE':'cpu','TERN_GC_MAX_MB':'512'},text=True,capture_output=True,timeout=45)
+                     env={**os.environ,'TERN_DEVICE':device,'TERN_GC_MAX_MB':'512'},text=True,capture_output=True,timeout=45)
     assert r.returncode==0,r.stdout+r.stderr
     return out/f'step_{steps+(1 if carry else 0)}'
 
@@ -81,3 +81,24 @@ def test_tiny_policy_learns_same_position_think_think_action(policy_binary,tmp_p
         choices.append(int(np.argmax(H2.logprobs(decoder.gl,logits,cfg.groups)[0])))
         assert decoder.pos==len(TOKENS)
     assert choices==[5,5,9]  # synthetic fixture IDs, not real actor autonomy
+
+
+@pytest.mark.skipif(os.environ.get('TERN_LATENT_GPU')!='1',reason='requires explicit single-job GPU lease')
+@pytest.mark.parametrize('etrit',[False,True])
+def test_gpu_phase_accumulation_matches_cpu_and_resume(policy_binary,tmp_path,etrit):
+    base=grouped_step(tmp_path);cfg,_=HD.load_params(str(base))
+    if etrit:
+        np.save(base/'E.npy',(np.sign(np.load(base/'E.npy'))*256).astype(np.int16))
+        np.save(base/'E.e.npy',np.full(cfg.V,1<<25,np.int64))
+    L.save(L.make_trit_params(cfg,0),base)
+    y,h,z=data(cfg,targets=(5,5,9))  # different head groups expose stale off-row G
+    d=tmp_path/'data';d.mkdir()
+    for name,v in [('tokens',TOKENS[None]),('targets',y[None]),('ledger',h[None]),('initial_z',z)]:
+        np.save(d/(name+'.npy'),v)
+    cpu=run(policy_binary,base,base,d,tmp_path/'cpu',2,etrit=etrit)
+    gpu=run(policy_binary,base,base,d,tmp_path/'gpu',2,etrit=etrit,device='gpu')
+    first=run(policy_binary,base,base,d,tmp_path/'first',1,etrit=etrit,device='gpu')
+    resumed=run(policy_binary,first,first,d,tmp_path/'resumed',1,carry=True,etrit=etrit,device='gpu')
+    for f in cpu.rglob('*.npy'):
+        np.testing.assert_array_equal(np.load(f),np.load(gpu/f.relative_to(cpu)),err_msg='cpu/gpu:'+str(f))
+        np.testing.assert_array_equal(np.load(gpu/f.relative_to(cpu)),np.load(resumed/f.relative_to(cpu)),err_msg='gpu resume:'+str(f))

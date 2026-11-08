@@ -9,6 +9,8 @@ fn snap(d: Dec.Dec, st: Lat.State, pre: str) {
     save_tensor(pre + ".logits.npy", d.X.LOG)
     save_tensor(pre + ".groups.npy", d.X.GL)
     save_tensor(pre + ".token.npy", st.token)
+    save_tensor(pre + ".numeric_position.npy", st.committed_position)
+    save_tensor(pre + ".valid.npy", st.valid)
     save_tensor(pre + ".control.npy", st.control)
     save_tensor(pre + ".ledger.npy", contiguous(st.ledger[0..Dec.position(d)]))
     save_tensor(pre + ".position.npy", tensor([Dec.position(d), st.binding[0]], "int64"))
@@ -32,11 +34,13 @@ let d = Dec.new(c, P, 1, 32, gpu)
 Dec.set_lazy(d, false)
 let lp = Lat.load(a[0], c)
 let st = Lat.new_state(d, lp)
+assert(st.valid[0] == 0 & st.committed_position[0] == 0, "fresh numeric readiness")
 let tokens = load_tensor(a[1], "int64", 1)
 for i in 0..len(tokens) {
     let token = contiguous(tokens[i..i + 1])
     let lg = Dec.feed(d, [token])
     Lat.capture_commit(d, st, token, i + 1)
+    assert(st.valid[0] == 1 & st.committed_position[0] == Dec.position(d), "numeric capture readiness")
 }
 snap(d, st, a[2] + ".0")
 for k in 1..parse_int(a[3]) + 1 {

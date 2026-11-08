@@ -12,7 +12,7 @@ type Params = {
 }
 type State = {
     z: tensor[int32, 2], h: tensor[int32, 2], u: tensor[int32, 2],
-    steer: tensor[int64, 1], token: tensor[int64, 1], valid: tensor[int64, 1],
+    steer: tensor[int64, 1], token: tensor[int64, 1], valid: tensor[int64, 1], committed_position: tensor[int64, 1],
     control: tensor[int64, 1], qwords: tensor[int32, 2], unit: tensor[int64, 1],
     zmask: tensor[int8, 2], umask: tensor[int8, 2],
     ledger: tensor[int32, 2], binding: list[int]
@@ -65,7 +65,7 @@ fn new_state(d: Dec.Dec, p: Params) -> State {
     assert(d.R == 1, "latent: one actor row")
     let n = d.c.D
     let st = State { z: zeros("int32", [1, n]), h: zeros("int32", [1, n]), u: zeros("int32", [1, n]),
-        steer: zeros("int64", [n]), token: zeros("int64", [1]), valid: zeros("int64", [1]),
+        steer: zeros("int64", [n]), token: zeros("int64", [1]), valid: zeros("int64", [1]), committed_position: zeros("int64", [1]),
         control: zeros("int64", [8]), qwords: zeros("int32", [1, HM.cdiv(n, 4)]), unit: zeros("int64", [1]),
         zmask: zeros("int8", [1, n]), umask: zeros("int8", [1, n]),
         ledger: zeros("int32", [d.Tmax, n]), binding: [0] }
@@ -93,13 +93,14 @@ fn capture_commit(d: Dec.Dec, st: State, committed_token: tensor[int64, 1], posi
     if d.gpu {
         gpu_batch_begin()
         launch(L.capture, HM.cdiv(d.c.D, 256), d.X.X[d.c.NL], committed_token, st.h, st.token,
-               st.valid, st.z, st.ledger, d.c.D, position, start)
+               st.valid, st.committed_position, st.z, st.ledger, d.c.D, position, start)
         gpu_batch_end()
     } else {
         assign(st.h, d.X.X[d.c.NL])
         assign(st.token, committed_token)
         for p in start..position { assign(st.ledger[p], st.z[0]) }
         st.valid[0] = 1
+        st.committed_position[0] = position
     }
     st.binding[0] = position
 }
@@ -114,7 +115,7 @@ fn reason_step(d: Dec.Dec, p: Params, st: State, control: tensor[int64, 1]) -> l
     if control[0] == 0 { return false }
     assert(p.enabled & st.valid[0] == 1, "latent: unavailable state")
     let pos = Dec.position(d)
-    assert(pos >= 1 & pos == st.binding[0], "latent: stale committed position")
+    assert(pos >= 1 & pos == st.binding[0] & pos == st.committed_position[0], "latent: stale committed position")
     assert(control[2] == 0 & control[3] >= 1 & control[3] <= p.kmax, "latent: unauthorized control")
     if d.gpu {
         gpu_batch_begin()
@@ -179,4 +180,5 @@ fn restore_state(d: Dec.Dec, st: State, pre: str, cache_identity: int) {
         assign(st.steer, cast(st.z[0], "int64"))
     } else { assign(st.steer, cast(st.z[0], "int64")) }
     st.binding[0] = m[1]
+    st.committed_position[0] = m[1]            # snapshot metadata, not latent arithmetic
 }

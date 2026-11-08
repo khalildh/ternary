@@ -30,16 +30,30 @@ gpu kernel add_gain_gradient(dx: buf[int64], extra: buf[int64], n: uint32) group
     if i < n { dx[i] = clamp(dx[i] + extra[i], -2147483647, 2147483647) }
 }
 
+# The gathered head leaves off-row gradients stale. Read only rows flagged by
+# this phase and retain their union for the single aggregate optimizer update.
+gpu kernel accumulate_head(sum: buf[int32], gradient: buf[int32], phase_rows: buf[int32],
+                           union_rows: buf[int32], d: uint32, n: uint32) group 256 {
+    let i = global_id()
+    if i < n {
+        let row = floordiv(i, d)
+        if phase_rows[row] != 0 {
+            sum[i] = int32(clamp(int64(sum[i]) + int64(gradient[i]), -2147483647, 2147483647))
+            if i - row * d == 0 { union_rows[row] = 1 }
+        }
+    }
+}
+
 # Copies remain device-to-device. last_token is separate from the sampler's
 # proposed-token buffer, so selecting THINK cannot replace committed identity.
 gpu kernel capture(hidden: buf[int32], token: buf[int64], h: buf[int32], last_token: buf[int64],
-                   valid: buf[int64], z: buf[int32], ledger: buf[int32], d: uint32, position: uint32, start: uint32) group 256 {
+                   valid: buf[int64], committed_position: buf[int64], z: buf[int32], ledger: buf[int32], d: uint32, position: uint32, start: uint32) group 256 {
     let i = global_id()
     if i < d {
         h[i] = hidden[i]
         for p in start..position { ledger[p * d + i] = z[i] }
     }
-    if i == 0 { last_token[0] = token[0]; valid[0] = 1 }
+    if i == 0 { last_token[0] = token[0]; valid[0] = 1; committed_position[0] = int64(position) }
 }
 
 gpu kernel copy_control(source: buf[int64], target: buf[int64]) group 256 {

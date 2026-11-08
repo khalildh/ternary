@@ -1,8 +1,9 @@
 # Stage 1 native latent recurrence and unrolled training
 
 Experimental implementation, not a demonstrated reasoning improvement. Native
-compiled CPU and tiny Metal exactness tests pass; full-model measurements and
-matched held-out controls remain pending. Production arithmetic is Tern; Python files are exact
+compiled CPU/tiny Metal exactness and a full-model frozen-base update/resume
+pilot pass; joint-policy GPU and matched held-out controls remain pending.
+Production arithmetic is Tern; Python files are exact
 references, initialization/export glue and tests.
 
 ## Quantization and compatibility
@@ -29,6 +30,11 @@ mean held-out benefit has been established.
 `capture_commit`, `reason_step`, `reset`, `save_state`, and `restore_state`.
 Shared parameters are immutable within a live session; each actor has private
 z/h, committed token, cache binding, controller metadata and steering ledger.
+`st.valid` and `st.committed_position` are int64[1] device witnesses written
+in the same capture kernel as h/token. Compiled authorization must require
+valid=1 and exact current position before spending a latent budget; fresh epoch
+uses a new private decoder/numeric state. Snapshot position is reconstructed
+from existing validated cache metadata, so the state serializer is compatible.
 Norm/matvec/update/capture use GPU kernels on the GPU route. Metadata dispatch
 checks may synchronize a control scalar; no host tensor norm/matmul updates z.
 
@@ -165,6 +171,10 @@ their ordinary master/gradient/momentum storage plus one gradient accumulator;
 it is considerably larger than frozen latent-only training. A full-model run
 still needs a separate resource lease and estimate. LoRA/head-only dispatch is
 not implemented by this module.
+The gathered GPU head's off-row gradients are stale by design. Phase
+accumulation masks those reads by each phase's RF, preserves the union of rows,
+and recomputes aggregate E row statistics before the optimizer. Its dedicated
+CPU/GPU/resume parity cases are gated on a separate small GPU lease.
 
 The new standalone CLI is:
 
