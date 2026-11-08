@@ -63,5 +63,21 @@
     "stderr_sha256": "f021a18a6323a959c149e9ef7c909a6074114c41e4c8827c1fea438cf06299a9",
     "language_model_loaded": false,
     "learned_actions": false
+  },
+  "combined_donor_validation": {
+    "tested_commit": "dd168fb5efa455f24f1c259d8be547ea8d267b28",
+    "junit": "build/agent_network_integration/combined_cpu_donor.xml",
+    "junit_sha256": "611e602ab2e5d9b3b38d133d31a621e6da080e4fb381aabed1aeacd33b35cc64",
+    "passed": 107,
+    "skipped": 1,
+    "seconds": 36.625,
+    "gpu_disabled": true,
+    "full_premerge_check_run": false,
+    "scope": "Integrated protected browser coordinator contracts, exact verified-acceptance observer grammar and job/update-bound dispatch evidence gates, tiny native CPU donor/replay/merge, fixture evaluator rejection/rollback, actor external-I/O ownership/epoch/arena failures, same-host TLS fixture and legacy crowd/checkpoint compatibility. No actual browser execution in this run."
+  },
+  "remaining_contract_work": {
+    "latent_native_v2": "Schema published in docs/latent_stage1.md at 615cbdf. Current integer-hybrid-full-v1 package/donor/growth ABI rejects latent state. A separate versioned serializer and training/replay/growth path must retain all U accumulators, metadata and matching base/tokenmap/component bindings.",
+    "live_actor_bridge": "Requires Stage 1 admitted-copy producer, arena allocator, compiled result-correlation sink and pinned endpoint bootstrap mapping. Numeric maps published at actor commit926fbaf; map presence is not runtime admission.",
+    "real_browser_job": "Integrated source and observer gates are tested; wasm64 build and actual opted-in WebGPU training still require exclusive queue phases."
   }
 }
