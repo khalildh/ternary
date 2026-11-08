@@ -1,0 +1,83 @@
+# Validation-only role-framed conversations, fixed hash rank and masked padding.
+# SOURCE_U32 OUT MAX_DOCUMENTS
+import assistant_replay_mask as M
+import tokfile
+import sha256 as H
+import train_files as Files
+import json as J
+from json import Json, JObj, JArr, JInt, JStr, JBool
+
+type Doc = { rank: str, digest: str, lo: int, hi: int, kept: int }
+fn compare(a: Doc, b: Doc) -> trit { return a.rank <=> b.rank }
+fn pair(a, b) -> Json { return JArr([JInt(a), JInt(b)]) }
+let a = args()
+assert(len(a) == 3, "SOURCE_U32 OUT MAX_DOCUMENTS")
+let n = tokfile.count_with(a[0], 4)
+let limit = parse_int(a[2])
+assert(file_size(a[0]) % 4 == 0 & n > 0 & n <= 4194304 & limit > 0 & limit <= 1024, "validation: bounds")
+assert(-file_exists(a[1] + "/manifest.json") & -file_exists(a[1] + "/windows.npy"), "validation: output exists")
+let ids = tokfile.load_with(a[0], 0, n, 4)
+let docs: list[Doc] = []
+let seen = map_new()
+let lo = 0
+let invalid = 0
+let no_targets = 0
+for i in 0..n {
+    assert(ids[i] >= 0 & ids[i] < 177147, "validation: original vocabulary required")
+    if ids[i] == 0 {
+        let hi = i + 1
+        let doc = ids[lo..hi]
+        let m = M.mask_document(doc)
+        if m.valid {
+            let kept = min(512, len(doc))
+            let targets = 0
+            for j in 0..kept { targets = targets + m.mask[j] }
+            if targets > 0 {
+                let digest = H.hex_bytes(read_bytes_at(a[0], 4 * lo, 4 * len(doc)))
+                if -map_get_or(seen, digest, false) {
+                    map_set(seen, digest, true)
+                    push(docs, Doc { rank: H.hex("stage1-assistant-validation-v1:" + digest),
+                                    digest: digest, lo: lo, hi: hi, kept: kept })
+                }
+            } else { no_targets = no_targets + 1 }
+        } else { invalid = invalid + 1 }
+        lo = hi
+    }
+}
+assert(len(docs) > 0, "validation: no eligible role-framed documents")
+sort_by(docs, compare)
+let count = min(limit, len(docs))
+let windows = zeros("int64", [count, 513])
+let masks = zeros("int64", [count, 513])
+let records: list[Json] = []
+let supervised = 0
+for row in 0..count {
+    let d = docs[row]
+    let m = M.mask_document(ids[d.lo..d.hi])
+    let targets = 0
+    for j in 0..d.kept {
+        windows[row][j + 1] = ids[d.lo + j]
+        masks[row][j + 1] = m.mask[j]
+        targets = targets + m.mask[j]
+    }
+    supervised = supervised + targets
+    push(records, JObj([
+        ("rank", JStr(d.rank)), ("document_sha256", JStr(d.digest)),
+        ("document_token_span", pair(d.lo, d.hi)), ("retained_source_span", pair(d.lo, d.lo + d.kept)),
+        ("real_tokens_including_bos", JInt(d.kept + 1)), ("supervised_targets", JInt(targets))
+    ]))
+}
+Files.make_dir(a[1])
+save_tensor(a[1] + "/windows.npy", windows)
+save_tensor(a[1] + "/target_mask.npy", masks)
+let manifest = JObj([
+    ("version", JInt(1)), ("purpose", JStr("assistant-validation-only")), ("training_forbidden", JBool(true)),
+    ("source_path", JStr(a[0])), ("source_sha256", JStr(H.hex_bytes(read_bytes(a[0])))),
+    ("eligible_documents", JInt(len(docs))), ("selected_documents", JInt(count)),
+    ("invalid_role_documents", JInt(invalid)), ("no_visible_assistant_target_documents", JInt(no_targets)),
+    ("unterminated_suffix_tokens", JInt(n - lo)), ("sequence", JInt(512)),
+    ("supervised_targets", JInt(supervised)), ("documents", JArr(records)),
+    ("framing", JStr("BOS0 + first up to512 original document tokens; zero tail padding has target mask0"))
+])
+write_file(a[1] + "/manifest.json", J.dump(manifest) + "\n")
+print(format("assistant validation documents {} supervised {} eligible {}", count, supervised, len(docs)))
