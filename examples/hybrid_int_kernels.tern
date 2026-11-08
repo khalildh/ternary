@@ -6458,7 +6458,8 @@ gpu fn pick(XS: shared[int64], WS: shared[int64], sel: shared[int64], red: share
 # PE: int8 words (et 0), or a trit E's packed 2-bit codes (et 1, dn_pack_t: D a multiple of 16; the same integers).
 gpu kernel dn_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[int64], PE: buf[int32], eE: buf[int64],
                     MEM: buf[int32], TOK: buf[int64], OUT: buf[int64], SAT: buf[atomic_uint32], KW: uint32, NG: uint32,
-                    S: uint32, tq: int64, k: uint32, key: uint32, R: uint32, slot: uint32, et: uint32) group 256 {
+                    S: uint32, tq: int64, k: uint32, key: uint32, R: uint32, slot: uint32, et: uint32,
+                    PAD: buf[int32], npad: uint32) group 256 {
     let GS = shared("int64", 1024)
     let XS = shared("int64", 1024)
     let WS = shared("int64", 1024)
@@ -6511,6 +6512,7 @@ gpu kernel dn_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[int6
                 let y = rshr(acc * rshr(a * eE[v], 24), 16)
                 ns = ns + clampn(y, 2147483647)
                 XS[j] = clamp(y, -2147483647, 2147483647)
+                if npad > 0 & PAD[v] != 0 { XS[j] = -1099511627776 }
             }
             j = j + 8
         }
@@ -6571,6 +6573,7 @@ gpu kernel dn_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[int6
                     let y = rshr(acc * rshr(a * eE[v], 24), 16)
                     ns = ns + clampn(y, 2147483647)
                     XS[j] = clamp(y, -2147483647, 2147483647)
+                    if npad > 0 & PAD[v] != 0 { XS[j] = -1099511627776 }
                 }
                 j = j + 8
             }
