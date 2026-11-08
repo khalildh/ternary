@@ -440,16 +440,31 @@ The native result is sealed by staging SHA
 `e6967304d319d040275938753666e1c01426d53087cec2c2bfd3e3e3ae985c10`
 and verified receipt SHA
 `b1ac61e36d1a328c3fc07ca81cbecfb6c41255c9bf5a891c49da38cb1c5b2474`.
-Its four raw hidden/state captures remain unpromoted pending separate-process
-full-prefix LT parity. The read-only reference harness stages exact copied
-inputs and authority witnesses, masks final targets with -1 and performs no
-backward/update or training authorization:
+Separate-process full-prefix LT parity subsequently passed for all four actual
+N9/15/25/35, K1 captures, including the two resumed actors with nonzero histories.
+All h0/h1 and z0/z1 pairs match bit for bit. The reference completed in 4.023
+seconds, with minimum free memory 37% and peak group RSS 3,960,684,544 bytes.
+Its verified receipt SHA is
+`387264879ee8e31a9d2d41c915df0ace8e93285e64f8f4f2136293c33ca5239e`.
+This closes numerical parity for the executed scenario. It grants no training
+authorization and does not measure learned action selection or quality benefit.
+The read-only harness stages exact copied inputs and authority witnesses, masks
+final targets with -1 and performs no backward/update:
 
 ```sh
 PYTHONPATH=. uv run python scripts/research_actors/stage_native_actor_reference.py
 # Only after a separate exclusive GPU lease:
 PYTHONPATH=. uv run python scripts/research_actors/run_native_actor_reference.py
 ```
+
+The existing eight-record first-THINK curriculum stays unchanged. These four
+executor captures are separate, parity-only artifacts. Common CALL/providers,
+complete discovery/common-result projection and full PR285 capability parity
+are still unbound or unproven in the combined executor. Explicit CANCEL and
+additional failure/budget cases also need combined execution coverage. The
+frozen local-native-v3 tool allowlist remains intact; Find and providers are
+unavailable. A follow-up must bind common FS/calc through the existing Session2
+TOKEN/SPAN/WAIT APIs before enabling CALL in an actor sampling profile.
 
 ```sh
 PYTHONPATH=. uv run python scripts/research_actors/preflight_native_actor.py
