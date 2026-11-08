@@ -2,6 +2,21 @@
 import hybrid_int_model as HM
 import hybrid_int_decode as Dec
 import latent_phase_io as IO
+# Metadata-only assertions. Never map/read the half payloads merely to test
+# lifetime; stop before any kernel can consume a malformed tensor descriptor.
+fn copies_ok(x: HM.Ctx, label: str, position) {
+    for i in 0..HM.n_mats(x.cfg) {
+        let sh=HM.mat_shape(x.cfg,i)
+        let expected_wh=HM.p64(sh[0])*HM.p64(sh[1])
+        let expected_wt=HM.wt_rows(x.cfg,x.KP,i)*HM.p64(sh[0])
+        let wh=len(x.G.WH[i]);let wt=len(x.G.WT[i])
+        if wh!=expected_wh | wt!=expected_wt {
+            print(format("copy lifetime BAD stage={} pos={} matrix={} WH={} expected={} WT={} expected={}",label,position,i,wh,expected_wh,wt,expected_wt))
+            assert(false,"derived weight descriptor corrupted before sync")
+        }
+    }
+    print(format("copy lifetime OK stage={} pos={} EWH={} EWT={}",label,position,len(x.G.WH[0]),len(x.G.WT[0])))
+}
 let a=args()
 assert(len(a)==3 & a[0]=="forward-parity","forward-parity SOURCE PLAN_DIR")
 assert(env("TERN_DEVICE")=="gpu" & env("TERN_NO_GPU")=="0","paired diagnostic needs explicitly traced native Metal")
@@ -15,7 +30,9 @@ assert(HM.qlevels()==4,"paired actual qlevels4")
 let params=Dec.load_params_frozen(original,a[1])
 HM.forward_only()
 let cy=Dec.with_bt(original,1,1024)
+print("copy lifetime checkpoint before Dec.new: no half descriptors exist yet")
 let d=Dec.new_opts(cy,params,1,512,true,[8192,4,0,0,-1,0,1,15])
+copies_ok(d.X,"after_Dec_new",0)
 # Raw STEP padding overrides RUN; retain the actual source hierarchy explicitly.
 if file_exists(a[1]+"/padding.npy") { Dec.load_padding(d,a[1]) } else { Dec.load_padding(d,a[1]+"/..") }
 Dec.set_lazy(d,false)
@@ -27,7 +44,11 @@ for record in 0..len(cases) {
     let n=len(tokens)
     assert(n==cases[record][0] & tmin(tokens)>=0 & tmax(tokens)<original.V,"paired prefix dimensions")
     Dec.reset(d)
-    for i in 0..n { let lg=Dec.feed(d,[contiguous(tokens[i..i+1])]) }
+    for i in 0..n {
+        copies_ok(d.X,"before_feed",i)
+        let lg=Dec.feed(d,[contiguous(tokens[i..i+1])])
+        copies_ok(d.X,"after_feed",i+1)
+    }
     let dec_layers=zeros("int32",[original.NL+1,original.D])
     for l in 0..original.NL+1 { assign(dec_layers[l],d.X.X[l][0]) }
     save_tensor(path+"/dec.layers.npy",dec_layers)
@@ -35,9 +56,13 @@ for record in 0..len(cases) {
     save_tensor(path+"/dec.groups.npy",d.X.GL)
     gpu_batch_begin();Dec.sample_launch(d,0,0,0,0);gpu_batch_end()
     save_tensor(path+"/dec.greedy.npy",d.TOK)
+    copies_ok(d.X,"after_sampler_and_capture",n)
     let c=Dec.with_bt(original,1,n)
     IO.configure(c,original,a[1])
+    copies_ok(d.X,"before_infer_ctx",n)
     let x=HM.infer_ctx(d.X,c)
+    copies_ok(d.X,"after_infer_ctx_parent",n)
+    copies_ok(x,"after_infer_ctx_child",n)
     let targets=zeros("int64",[n])-1
     targets[n-1]=cases[record][1]
     if record==0 {
