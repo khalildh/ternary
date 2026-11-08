@@ -407,5 +407,53 @@
     "junit_sha256": "b5e883a0e4dd5ca5d3654c8e38ac26df679788b346d827edce5249ab530b2ce0",
     "scope": "Focused protected package, donor/staged handoff, Python/JS parity, tiny native CPU replay/fixture judge/rollback, signed wrapper, physical stream fixtures and admitted-wire-profile bridge checks after merging phase-bucket/assistant-replay main. Actual browser proof remains pinned to its earlier tested commit; no new full-model/browser/GPU run.",
     "full_premerge_check_run": false
+  },
+  "protected_default_path_audit": {
+    "source_commit": "e5a934c0fcdf3a960b75acf641aae95aa5e9698c",
+    "audit": "docs/agent_network_default_paths.md",
+    "passed": 67,
+    "seconds": 18.371,
+    "gpu_disabled": true,
+    "junit": "build/agent_network_integration/default_manifest_donor_cpu.xml",
+    "junit_sha256": "7d12477e0d897f36295bfbfbeafb88a305d392d9e2698635911f64737e16d26f",
+    "scope": "Legacy headless defaults restored; explicit protected clients require contracts before setup/state/data/train; lazy validator, early metadata/path/profile validation, and browser latent/LoRA rejection. Shared telemetry/error-reporting changes documented. Canonical hashing algorithm unchanged; literal __proto__ parity checked."
+  },
+  "fresh_staged_browser_startup": {
+    "source_commit": "e5a934c0fcdf3a960b75acf641aae95aa5e9698c",
+    "job_sha256": "d410eda1b999871dfca32283c76b73cc27a53d7d32d2f97455397cc2789a02cd",
+    "package_id": "5edc83b67ae50235fa9e20b5004e209f64acb27a07e8a1bbfc227e0aeeb41891",
+    "candidate_package_id": "9a2b02f368cea28d1362f6fd7de38cf95e0ec3bd6cf29bf8193eac3fa37fdb87",
+    "update_sha256": "8c9b78086cd6b2fbfbf220cd5d6fbe905531025131686059b52f513208def698",
+    "upload_sha256": "c21d8785af6d498f33b02024dd9183a0a9fb7c39d00acda44154d5e840dee367",
+    "training_dispatches": 116,
+    "changed_files": {
+      "learned": 11,
+      "optimizer": 24,
+      "protected": 0
+    },
+    "execution": {
+      "returncode": 0,
+      "seconds": 17.951345000008587,
+      "minimum_free_percent": 59,
+      "stop_reason": null,
+      "leftover_owned_pids_cleaned": []
+    },
+    "browser_to_native_gap_seconds": 0.12091537500964478,
+    "legacy_http_node_compatibility": {
+      "passed": 1,
+      "seconds": 9.876,
+      "junit_sha256": "6d0b947171da4860a42e4f6f817f73870806ae3ec0dd3778bb25a1148726c054",
+      "scope": "Actual two-round legacy coordinator/Node worker workflow on tiny native model; not a full-model or separate Node-WASM claim"
+    },
+    "native_started_after_browser_exit": true,
+    "native_replay_exact": true,
+    "complete_package_rollback_exact": true,
+    "quality_promotion": false,
+    "full_joint_state_admitted": false,
+    "learned_delegation": false,
+    "physical_hosts": 1,
+    "report": "docs/verification/agent_browser_staged_startup_20261108.json",
+    "report_sha256": "696edde48557866b6d0406d3493455cd672aedca51c80b84e5eb19997e921fa0",
+    "previous_proof_preserved": "docs/verification/agent_browser_staged_20261108.json"
   }
 }
