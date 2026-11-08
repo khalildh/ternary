@@ -143,3 +143,44 @@ arrays and explicitly marks authorization_captured=false. Only actual native
 full-model Dec/Lat readiness and compiled controller capture may promote these
 staged teacher-phase targets to a captured dataset. The existing ordinary actor
 corpus stays separate and unmodified.
+
+Actual full-model phase capture (2026-11-08) completed eight records/twelve
+compiled-authorized THINK steps on next6 D768/L12/V179334 using frozen
+`build/stage1/unified/prepared/step_00224`. The optional numeric module was the
+separately labelled two-update structural fixture; it is not held-out approved.
+The run took4.178s, peak child RSS588,742,656bytes (~561MiB), system free62%.
+It consumed239 committed prefix positions, with no accepted THINK input or new
+KV slot. On every record the final LATENT_WORK event rotated the scheduler to
+the other actor BEFORE re-encoding; the saved SUBJECT snapshot kept its original
+Dec/Lat binding. Direct OTHER-actor witnesses here are unchanged readiness0 and
+position0; complete OTHER-buffer export is a separate remaining isolation proof.
+
+Independent sparse-trit replay matches every captured authorization and actor
+work output. Ready exact-N/K arrays and sidecars are in
+`build/stage1/actor_phase_capture/{train,valid}_N*_K*`: tokens int64[S,N], targets
+int64[S,K+1,N], prior ledger int32[S,N,768], initial_z int32[S,768]. Only last-row
+phase targets are supervised: authorized THINK targets followed by the original
+teacher actor action. No padding tokens or fake extra phases are inserted.
+`phase_metadata.jsonl` and `phase_manifest.json` pin each bucket; the aggregate
+`phase_dataset.json` canonical SHA is
+`0840a5849c84bd203135ba9e32f2b31e2e9094dc349f251eae71c60ee56c2e3a`.
+
+This is execution/curriculum evidence. Baseline greedy chose THINK on0/8 initial
+decisions and matched the teacher final next-action target on0/8. Complete task
+accuracy was not measured. No native skill engine was loaded in this capture;
+raw prior skill tokens were restored committed model inputs. Learned actor
+coordination and benefit from reasoning remain unproved.
+
+Reproduction after staging certified prefixes and obtaining the GPU lease:
+
+```sh
+uv run python -m tfs.actor_phase_capture stage PREFIX_DIR BASE_STEP LATENT_STEP
+PYTHONPATH=. uv run python scripts/research_actors/run_phase_capture.py
+uv run python -m tfs.actor_phase_capture verify PREFIX_DIR
+```
+
+The stage step compiles bounded inputs and uses the merged Dec/Lat APIs. The run
+script checks pins, enforces25% free memory, bounds the process group to90s and
+uses GC384MiB/pin128MiB/thread4 targets. Verification requires native execution
+receipt/kernel evidence plus independent serialized-controller replay before
+marking arrays captured. Teacher targets and model greedy choices remain separate.

@@ -1,0 +1,150 @@
+# BASE LATENT STAGED_PREFIX_DIR AUTH_ARTIFACT CTRL_ARTIFACT_DIR
+# Full native model, real device numeric readiness, teacher-authorized phase data.
+# Every SUBJECT descriptor is captured BEFORE work event18 can rotate scheduling.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import latent_runtime as Lat
+import skill_runtime as S
+from skill_runtime import Engine
+
+type Auth = { engine: Engine, input: tensor[int64, 1], size: int }
+gpu kernel auth_input(previous: buf[int64], input: buf[int64], command: buf[int64], valid: buf[int64], numeric_position: buf[int64], n: int64) group 64 {
+    let i = int64(global_id())
+    if i < n { input[i] = previous[i] }
+    if i < 10 { input[n+i] = command[i] }
+    if i == 0 { input[n+10] = valid[0]; input[n+11] = numeric_position[0] }
+}
+fn authorize(a: Auth, st: Lat.State, command: tensor[int64, 1]) -> tensor[int64, 1] {
+    gpu_batch_begin()
+    launch(auth_input, (a.size + 32) / 64, a.engine.output, a.input, command, st.valid, st.committed_position, a.size)
+    let out = S.step(a.engine, 0, 0, a.input)
+    gpu_batch_end()
+    return out
+}
+gpu kernel actor_input(previous: buf[int64], input: buf[int64], command: buf[int64], n: int64) group 64 {
+    let i = int64(global_id())
+    if i < n { input[i] = previous[i] }
+    if i < 5 { input[n+i] = command[i] }
+}
+fn actor_event(e: Engine, event: int, actor: int, length: int) -> tensor[int64, 1] {
+    let n = e.inputs - 5
+    let input = zeros("int64", [n+5])
+    let command = tensor([event,actor,0,length,0], "int64")
+    gpu_batch_begin()
+    launch(actor_input, (n + 32) / 64, e.output, input, command, n)
+    let out = S.step(e, 0, 0, input)
+    gpu_batch_end()
+    return out
+}
+
+let a = args()
+assert(len(a) == 5 & env("TERN_DEVICE") == "gpu", "native actor_phase_capture BASE LATENT DATA AUTH CTRL_DIR")
+let cfg = Dec.load_cfg(a[0])
+let c = Dec.with_bt(cfg, 1, 64)
+Dec.load_window(c, a[0])
+let rg = Dec.load_rope_glob(a[0])
+HM.set_rope_glob(rg[0], rg[1])
+for dir in [a[0] + "/..", a[0]] {
+    if file_exists(dir + "/ropeint.npy") { HM.set_rope_int(load_tensor(dir + "/ropeint.npy", "int64", 1)[0]) }
+    if file_exists(dir + "/qlevels.npy") { HM.set_qlevels(load_tensor(dir + "/qlevels.npy", "int64", 1)[0]) }
+    if file_exists(dir + "/rope.npy") {
+        let r = load_tensor(dir + "/rope.npy", "int64", 1)
+        if r[0] > 0 { HM.set_yarn(r[0], r[1]) }
+    }
+    if file_exists(dir + "/codegate.npy") { HM.set_codegate_rec(load_tensor(dir + "/codegate.npy", "int64", 1)) }
+}
+let params = Dec.load_params_frozen(c, a[0])
+HM.forward_only()
+let template = Dec.new(c, params, 1, 64, true)
+Dec.set_lazy(template, false)
+Dec.load_padding(template, a[0])
+let lp = Lat.load(a[1], c)
+assert(lp.enabled & lp.kmax >= 2, "phase capture requires enabled K2 numeric module")
+let index = load_tensor(a[2] + "/capture_index.npy", "int64", 2)
+for row in 0..len(index) {
+    let rec = contiguous(index[row])
+    let number = rec[0]
+    let owner = rec[1]
+    let epoch = rec[2]
+    let n = rec[3]
+    let k = rec[4]
+    let think = rec[6]
+    assert(owner >= 0 & owner < 2 & n > 0 & n <= 64 & k >= 1 & k <= 2, "phase capture record bounds")
+    let tokens = load_tensor(a[2] + "/capture_" + str(number) + ".tokens.npy", "int64", 1)
+    assert(len(tokens) == n & tmin(tokens) >= 0 & tmax(tokens) < c.V, "phase committed prefix bounds")
+    let decoders = [Dec.new_actor(template), Dec.new_actor(template)]
+    let numeric = [Lat.new_state(decoders[0], lp), Lat.new_state(decoders[1], lp)]
+    let ctl = S.load(a[4] + "/actor_K" + str(k) + ".npy")
+    let root_length = n - 1
+    let child_length = 1
+    if owner == 1 { root_length = 0; child_length = n - 1 }
+    let ci = actor_event(ctl, 0, 0, root_length)
+    let cs = actor_event(ctl, 2, 0, child_length)
+    if owner == 1 { let cy = actor_event(ctl, 10, 0, 0) }
+    # The snapshot is authoritative for all numeric and private arena operations.
+    # Event18 below may select the OTHER actor before numeric re-encoding runs.
+    let subject = ctl.output[1]
+    assert(subject == owner, "compiled SUBJECT differs from staged teacher record")
+    let decoder = decoders[subject]
+    let st = numeric[subject]
+    let other = 1 - subject
+    let engine = S.load(a[3])
+    let ns = engine.inputs - 12
+    let auth = Auth { engine: engine, input: zeros("int64", [ns+12]), size: ns }
+    let command = tensor([0,subject,epoch,think,0,1,-1,0,0,1], "int64")
+    let audit = zeros("int64", [n+k+2,ns+12])
+    let initial = authorize(auth, st, command)
+    assign(audit[0], auth.input)
+    command[0] = 3
+    let bound = authorize(auth, st, command)
+    assign(audit[1], auth.input)
+    assert(bound[ns+12] == 1, "numeric epoch reset witness missing")
+    for p in 0..n {
+        let token = contiguous(tokens[p..p+1])
+        let logits = Dec.feed(decoder, [token])
+        Lat.capture_commit(decoder, st, token, Dec.position(decoder))
+        command[0] = 2
+        command[8] = Dec.position(decoder)
+        let committed = authorize(auth, st, command)
+        assign(audit[p+2], auth.input)
+    }
+    let fed = actor_event(ctl, 12, subject, n)
+    let pre = a[2] + "/capture_" + str(number)
+    save_tensor(pre + ".initial_z.npy", st.z)
+    save_tensor(pre + ".ledger.npy", contiguous(st.ledger[0..n]))
+    let hidden = zeros("int32", [k+1,c.D])
+    assign(hidden[0], st.h[0])
+    let greedy = zeros("int64", [k+1])
+    let choices = Dec.gpu_sample(decoder, 0, 0, 0)
+    assign(greedy[0..1], choices)
+    let auth_trace = zeros("int64", [k, len(engine.output)])
+    let actor_trace = zeros("int64", [k, len(ctl.output)])
+    let identity = tensor([subject,epoch,n,numeric[other].valid[0],Dec.position(decoders[other])], "int64")
+    for phase in 0..k {
+        command[0] = 1
+        command[8] = Dec.position(decoder)
+        let permission = authorize(auth, st, command)
+        assign(audit[n+2+phase], auth.input)
+        assign(auth_trace[phase], permission)
+        let control = contiguous(permission[ns..ns+8])
+        assert(control[0] == 1 & permission[ns+9] == 0, "teacher THINK was not authorized before commit")
+        let work = actor_event(ctl, 18, subject, 0)
+        assign(actor_trace[phase], work)
+        assert(Lat.reason_step(decoder, lp, st, control), "authorized numeric recurrence did not execute")
+        assert(Dec.position(decoder) == n & st.committed_position[0] == n & st.token == contiguous(tokens[n-1..n]), "THINK appended or replaced committed input")
+        assert(numeric[other].valid[0] == 0 & Dec.position(decoders[other]) == 0, "THINK touched another actor")
+        assign(hidden[phase+1], st.h[0])
+        let choice = Dec.gpu_sample(decoder, 0, 0, phase+1)
+        assign(greedy[phase+1..phase+2], choice)
+    }
+    assert(ctl.output[1] == other & ctl.output[2] == k, "work rotation did not exercise SUBJECT isolation")
+    save_tensor(pre + ".auth_inputs.npy", audit)
+    save_tensor(pre + ".auth_outputs.npy", auth_trace)
+    save_tensor(pre + ".actor_outputs.npy", actor_trace)
+    save_tensor(pre + ".hidden.npy", hidden)
+    save_tensor(pre + ".greedy.npy", greedy)
+    save_tensor(pre + ".identity.npy", identity)
+    save_tensor(pre + ".position.npy", tensor([Dec.position(decoder),st.committed_position[0],Dec.position(decoders[other]),ctl.output[1]], "int64"))
+    print(format("record{} SUBJECT{} N{} K{} authorized; no token append; rotated{} numeric private",number,subject,n,k,ctl.output[1]))
+}
+print(format("captured {} teacher-authorized full-model phase records D{} NL{} V{}",len(index),c.D,c.NL,c.V))
