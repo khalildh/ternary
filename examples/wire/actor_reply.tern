@@ -1,0 +1,122 @@
+# Native v2 runtime frames, assembled by trit weights. The graph emits generic
+# memory segments, never host-formatted actor text. space0=literal token,
+# space1=actor token arena, space2=immutable compiled descriptor token table.
+# Inputs: actor_system v2 state. Outputs: next state, enable,actor,length,error,dest,
+# then ten [space,source-or-token,destination,length] segments (zero length=noop).
+# Pending records are acknowledged only after context accounting succeeds.
+import wire as W
+import actor_control as C
+import actor_system as S
+from actor_control import Config
+
+type Reply = { c: W.Circuit, cfg: Config, inputs: list[int], outputs: list[int], size: int }
+
+fn segment(c: W.Circuit, segments: list[int], index: int, condition: int, space: int, source: int, destination: int, length: int) {
+    let values = [C.kon(c, space), source, destination, length]
+    for f in 0..4 { segments[4 * index + f] = C.choose(c, condition, values[f], segments[4 * index + f]) }
+}
+
+fn build(cfg: Config, v0: int, starts: list[int], lengths: list[int], maxreply: int) -> Reply {
+    assert(len(starts) == len(lengths) & len(starts) > 0 & maxreply >= 10, "actor reply tables")
+    let core = C.build(cfg)
+    let c = W.w_new()
+    let n = core.size + 7 * cfg.actors
+    let input: list[int] = []
+    for i in 0..n { push(input, W.w_input(c)) }
+    let zero = C.kon(c, 0)
+    let one = C.kon(c, 1)
+    let actor = input[1]
+    let kind = C.pick(c, cfg, input, actor, 10)
+    let source = C.pick(c, cfg, input, actor, 11)
+    let amount = C.pick(c, cfg, input, actor, 12)
+    let sender = C.pick(c, cfg, input, actor, 13)
+    let requested = C.band(c, C.eqk(c, input[5], 0), C.band(c,
+        C.eqk(c, C.pick(c, cfg, input, actor, 0), C.READY),
+        C.band(c, W.w_ge(c, kind, one), W.w_le(c, kind, C.kon(c, 6)))))
+    let dest = W.w_add(c, W.w_scale(c, actor, cfg.context), C.pick(c, cfg, input, actor, 3))
+    let page_start = zero
+    let page_len = zero
+    let page_valid = zero
+    for p in 0..len(starts) {
+        assert(starts[p] >= 0 & lengths[p] >= 0 & lengths[p] + 3 <= maxreply, "descriptor page bounds")
+        let selected = C.eqk(c, source, p)
+        page_start = C.choose(c, selected, C.kon(c, starts[p]), page_start)
+        page_len = C.choose(c, selected, C.kon(c, lengths[p]), page_len)
+        page_valid = C.bor(c, page_valid, selected)
+    }
+    let total = zero
+    for pair in [(1, 3), (3, 6), (5, 10)] { total = C.choose(c, C.eqk(c, kind, pair.0), C.kon(c, pair.1), total) }
+    total = C.choose(c, C.eqk(c, kind, 2), W.w_addk(c, amount, 4), total)
+    total = C.choose(c, C.eqk(c, kind, 4), W.w_addk(c, amount, 2), total)
+    total = C.choose(c, C.eqk(c, kind, 6), W.w_addk(c, page_len, 3), total)
+    let span_ok = C.band(c, W.w_ge(c, source, zero), C.band(c, W.w_ge(c, amount, zero),
+        W.w_le(c, W.w_add(c, source, amount), C.kon(c, cfg.actors * cfg.context))))
+    let needs_span = C.bor(c, C.eqk(c, kind, 2), C.eqk(c, kind, 4))
+    let valid = C.band(c, W.w_le(c, total, C.kon(c, maxreply)),
+        C.band(c, C.bor(c, C.inv(c, needs_span), span_ok), C.bor(c, C.inv(c, C.eqk(c, kind, 6)), page_valid)))
+    let append: list[int] = []
+    for i in 0..core.size { push(append, input[i]) }
+    push(append, C.kon(c, 13)); push(append, actor); push(append, zero)
+    push(append, C.choose(c, valid, total, C.kon(c, cfg.context + 1))); push(append, zero)
+    let a = S.mapped(S.inline_graph(c, core.c, append), core.outputs)
+    let enabled = C.band(c, requested, C.eqk(c, a[core.size], 0))
+    let ack: list[int] = []
+    for i in 0..core.size { push(ack, a[i]) }
+    push(ack, C.kon(c, 11)); push(ack, actor); push(ack, zero); push(ack, zero); push(ack, zero)
+    let b = S.mapped(S.inline_graph(c, core.c, ack), core.outputs)
+    let out: list[int] = []
+    for i in 0..core.size { push(out, C.choose(c, requested, C.choose(c, enabled, b[i], a[i]), input[i])) }
+    for i in core.size..n { push(out, input[i]) }
+    push(out, enabled); push(out, actor); push(out, C.band(c, enabled, total))
+    push(out, C.band(c, requested, a[core.size]))
+    push(out, dest)
+    let segments: list[int] = []
+    for i in 0..40 { push(segments, zero) }
+    let child = C.band(c, enabled, C.eqk(c, kind, 1))
+    segment(c, segments, 0, child, 0, C.kon(c, v0 + 12), dest, one)
+    segment(c, segments, 1, child, 0, W.w_addk(c, source, v0 + 16), W.w_addk(c, dest, 1), one)
+    segment(c, segments, 2, child, 0, C.kon(c, v0 + 9), W.w_addk(c, dest, 2), one)
+    let message = C.band(c, enabled, C.eqk(c, kind, 2))
+    segment(c, segments, 0, message, 0, C.kon(c, v0 + 13), dest, one)
+    segment(c, segments, 1, message, 0, W.w_addk(c, sender, v0 + 16), W.w_addk(c, dest, 1), one)
+    segment(c, segments, 2, message, 0, C.kon(c, v0 + 14), W.w_addk(c, dest, 2), one)
+    segment(c, segments, 3, message, 1, source, W.w_addk(c, dest, 3), amount)
+    segment(c, segments, 4, message, 0, C.kon(c, v0 + 9), W.w_addk(c, W.w_add(c, dest, amount), 3), one)
+    let status = C.band(c, enabled, C.eqk(c, kind, 3))
+    let counts = [zero, zero, zero, C.pick(c, cfg, input, actor, 8)]
+    for j in 0..cfg.actors {
+        let allocated = W.w_lt(c, C.kon(c, j), input[0])
+        let mine = C.band(c, allocated, W.w_eq(c, input[C.at(cfg, j, 1)], actor))
+        let st = input[C.at(cfg, j, 0)]
+        counts[0] = W.w_add(c, counts[0], C.band(c, mine, C.live(c, st)))
+        counts[1] = W.w_add(c, counts[1], C.band(c, mine, C.eqk(c, st, C.DONE)))
+        counts[2] = W.w_add(c, counts[2], C.band(c, mine, C.bor(c, C.eqk(c, st, C.FAILED), C.eqk(c, st, C.CANCELLED))))
+    }
+    segment(c, segments, 0, status, 0, C.kon(c, v0 + 15), dest, one)
+    for f in 0..4 { segment(c, segments, f + 1, status, 0, W.w_addk(c, counts[f], v0 + 16 + cfg.actors), W.w_addk(c, dest, f + 1), one) }
+    segment(c, segments, 5, status, 0, C.kon(c, v0 + 9), W.w_addk(c, dest, 5), one)
+    let returned = C.band(c, enabled, C.eqk(c, kind, 4))
+    segment(c, segments, 0, returned, 0, C.kon(c, v0 + 10), dest, one)
+    segment(c, segments, 1, returned, 1, source, W.w_addk(c, dest, 1), amount)
+    segment(c, segments, 2, returned, 0, C.kon(c, v0 + 9), W.w_addk(c, W.w_add(c, dest, amount), 1), one)
+    let failure = C.band(c, enabled, C.eqk(c, kind, 5))
+    segment(c, segments, 0, failure, 0, C.kon(c, v0 + 11), dest, one)
+    let remainder = W.w_min(c, W.w_max(c, source, zero), C.kon(c, 255))
+    for bit in 0..8 {
+        let power = [128, 64, 32, 16, 8, 4, 2, 1][bit]
+        let digit = W.w_ge(c, remainder, C.kon(c, power))
+        remainder = W.w_sub(c, remainder, W.w_scale(c, digit, power))
+        segment(c, segments, bit + 1, failure, 0, W.w_addk(c, digit, v0 + 16 + cfg.actors), W.w_addk(c, dest, bit + 1), one)
+    }
+    segment(c, segments, 9, failure, 0, C.kon(c, v0 + 9), W.w_addk(c, dest, 9), one)
+    let discovery = C.band(c, enabled, C.eqk(c, kind, 6))
+    let more = W.w_lt(c, source, C.kon(c, len(starts) - 1))
+    segment(c, segments, 0, discovery, 0, C.kon(c, v0 + 10), dest, one)
+    segment(c, segments, 1, discovery, 0, W.w_addk(c, more, v0 + 16 + cfg.actors), W.w_addk(c, dest, 1), one)
+    segment(c, segments, 2, discovery, 2, page_start, W.w_addk(c, dest, 2), page_len)
+    segment(c, segments, 3, discovery, 0, C.kon(c, v0 + 9), W.w_addk(c, W.w_add(c, dest, page_len), 2), one)
+    for cell in segments { push(out, cell) }
+    return Reply { c: c, cfg: cfg, inputs: input, outputs: out, size: n }
+}
+
+fn export(net: Reply, dir: str) { C.export_graph(net.c, net.inputs, net.outputs, [net.cfg.actors, net.cfg.inbox, net.size], dir) }

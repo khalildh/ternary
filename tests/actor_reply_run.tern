@@ -1,0 +1,24 @@
+# Graph evaluation plus generic GPU memory transport; no actor token formatting.
+import skill_runtime as S
+import actor_memory as M
+extern { fn setenv(name: str, value: str, overwrite: int32) -> int32 }
+setenv("TERN_DEVICE", "gpu", 1)
+let a = args()
+assert(len(a) == 7, "reply_run ARTIFACT STATES ARENA TABLE OUTPUT FRAMES WIDTH")
+let engine = S.load(a[0])
+let states = load_tensor(a[1], "int64", 2)
+let arena = load_tensor(a[2], "int64", 1)
+let table = load_tensor(a[3], "int64", 1)
+let prompt = zeros("int64", [1])
+let width = parse_int(a[6])
+let ns = shape(states)[1]
+let result = zeros("int64", [shape(states)[0], len(engine.output)])
+let frames = zeros("int64", [shape(states)[0], width])
+for row in 0..shape(states)[0] {
+    let output = S.step(engine, 0, 0, contiguous(states[row]))
+    launch(M.copy_segments, (10 * width + 32) / 64, output, arena, table, prompt, ns + 5, 10, width, len(arena), len(table), len(prompt))
+    launch(M.record_window, (width + 32) / 64, output, arena, frames, ns, width, row)
+    result[row] = output
+}
+save_tensor(a[4], result)
+save_tensor(a[5], frames)

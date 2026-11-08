@@ -1041,7 +1041,10 @@ fn mvnorm(d: Dec, x: tensor[int32, 2], g: tensor[int64, 2]) {
 # the GPU step below MV_ROWS rows: eight dispatches per layer (examples/hybrid_int_kernels.tern dn_norm, dn_lin (qkv),
 # dn_attn, dn_quant, dn_lin (o), dn_norm, dn_lin (xy), dn_cube; past SPLIT_AT positions attn_split's four instead of
 # dn_attn; set_fuse: norms / quantizations fused into the products, 5 to 8)
-fn mv_step(d: Dec, tok: tensor[int64, 1]) {
+# Exact block-range interface for in-forward experiments. The caller owns the
+# GPU batch, embedding/final head and position advance. Original mv_step below
+# uses precisely the same kernels in the same order through this interface.
+fn mv_layers(d: Dec, lo: int, hi: int) {
     let c = d.c
     let X = d.X
     let G = X.G
@@ -1049,9 +1052,8 @@ fn mv_step(d: Dec, tok: tensor[int64, 1]) {
     let D = c.D
     let R = d.R
     let p = d.pos[0]
-    gpu_batch_begin()
-    embed_gpu(d, tok, X.X[0], R, G.SAT)
-    for l in 0..c.NL {
+    assert(lo >= 0 & hi >= lo & hi <= c.NL, "decoder layer range")
+    for l in lo..hi {
         let g0 = P.gains[HM.gi(l, 0)].g
         if c.GT > 0 {                                 # the output gate's z = lin(h, L.g) (the norm's words, then dn_lin)
             mvnorm(d, X.X[l], g0)
@@ -1082,8 +1084,14 @@ fn mv_step(d: Dec, tok: tensor[int64, 1]) {
         }
         steer_gpu(d, X.X[l + 1], l, R, steer_row(d, p, R))
     }
-    mvnorm(d, X.X[c.NL], P.gains[2 * c.NL].g)
-    mv_head(d, X)
+}
+
+fn mv_step(d: Dec, tok: tensor[int64, 1]) {
+    gpu_batch_begin()
+    embed_gpu(d, tok, d.X.X[0], d.R, d.X.G.SAT)
+    mv_layers(d, 0, d.c.NL)
+    mvnorm(d, d.X.X[d.c.NL], d.P.gains[2 * d.c.NL].g)
+    mv_head(d, d.X)
     gpu_batch_end()
 }
 

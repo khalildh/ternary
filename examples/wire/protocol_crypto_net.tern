@@ -1,0 +1,46 @@
+# Build once, run rows of public-profile inputs. All crypto arithmetic is in
+# the circuit; converting hex to input bits is representation only.
+import protocol_tls
+import sha256_wire
+
+from protocol_codec import unhex, hex
+
+let a = args()
+assert(len(a) >= 4, "protocol_crypto: insufficient arguments")
+assert(a[0] == "hmac" || a[0] == "hmacexport" || a[0] == "hkdf" || a[0] == "label" || a[0] == "derive", "protocol_crypto: unknown mode")
+let k = 0
+let m = 0
+if a[0] != "label" && a[0] != "derive" {
+    k = parse_int(a[1])
+    m = parse_int(a[2])
+}
+let t0 = clock_ns()
+if a[0] == "derive" {
+    let n = protocol_tls.tls_derive_net(a[1], parse_int(a[2]))
+    for row in split(read_file(a[3]), "\n") {
+        if len(row) > 0 { print(hex(protocol_tls.run(n, unhex(row)))) }
+    }
+    print(format("TLS derive: {} wires, {} ms", len(n.s.c.kind), (clock_ns() - t0) / 1000000))
+} else if a[0] == "label" {
+    let n = protocol_tls.tls_label_net(a[1], parse_int(a[2]), parse_int(a[3]))
+    for row in split(read_file(a[4]), "\n") {
+        if len(row) > 0 { print(hex(protocol_tls.run(n, unhex(row)))) }
+    }
+    print(format("TLS label: {} wires, {} ms", len(n.s.c.kind), (clock_ns() - t0) / 1000000))
+} else if a[0] == "hmac" || a[0] == "hmacexport" {
+    let n = protocol_tls.hmac_net(k, m)
+    if a[0] == "hmacexport" {
+        protocol_tls.export(n, a[3])
+    } else {
+        for row in split(read_file(a[3]), "\n") {
+            if len(row) > 0 { print(hex(protocol_tls.run(n, unhex(row)))) }
+        }
+    }
+    print(format("hmac: {} wires, {} ms", len(n.s.c.kind), (clock_ns() - t0) / 1000000))
+} else {
+    let n = protocol_tls.hkdf_net(k, m, parse_int(a[3]), parse_int(a[4]))
+    for row in split(read_file(a[5]), "\n") {
+        if len(row) > 0 { print(hex(protocol_tls.run(n, unhex(row)))) }
+    }
+    print(format("hkdf: {} wires, {} ms", len(n.s.c.kind), (clock_ns() - t0) / 1000000))
+}

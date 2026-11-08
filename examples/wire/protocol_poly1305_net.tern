@@ -1,0 +1,9 @@
+import protocol_poly1305 as Poly
+import protocol as P
+from protocol_codec import unhex, hex
+let a = args()
+let n = Poly.poly1305(parse_int(a[0]))
+for row in split(read_file(a[1]), "\n") {
+    if len(row) > 0 { print(hex(P.run(n, unhex(row)))) }
+}
+print(format("poly1305: {} wires", len(n.c.kind)))

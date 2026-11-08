@@ -177,50 +177,29 @@ def codec_for(step):
 
 
 def prepare(src, out, seed=0, log=print):
-    """A copy of checkpoint src with the act block appended (E grows by S rows, each a shuffled copy of a random old
-    row, as tfs/merge.py grows E for tools; cfg V += S; act.json beside it). The old tokens' logits are unchanged on
-    old inputs; the new rows are untrained, so the model does not yet use the protocol: fine-tune on write_sft data.
-    Refuses a two-level head (cfg NG), an E in trits (etrit), and a step that already has the block."""
-    import shutil
+    """Copy a checkpoint and append the untrained actor token block.
+
+    The shared growth path preserves old embedding/group rows, trit embedding
+    state and optimizer state. A grouped head grows by whole groups; padding
+    after the logical action block is recorded separately and must be masked by
+    the sampler. Raw old scores remain exact; normalized probabilities change
+    when new groups are introduced. This does not train the actor policy.
+    """
     from grow import core as G
-    from tern import intref_hybrid as H
+    from .checkpoint import grow_vocabulary, rebuild_tool_vocabulary
     src, out = str(src), str(out)
-    src_a, out_a = os.path.realpath(src), os.path.realpath(out)
-    run = os.path.dirname(out_a)
     if os.path.exists(os.path.join(src, "act.json")):
         raise ValueError(f"{src}: already has the act block")
-    if out_a == src_a or out_a.startswith(src_a + os.sep) or src_a.startswith(out_a + os.sep):
-        raise ValueError("prepare: out and src must not contain each other")
-    if run == os.path.dirname(src_a):
-        raise ValueError("prepare into another run dir: the source run's cfg.npy is never rewritten")
     cfg = G.load_cfg(src)
-    if cfg.NG:
-        raise ValueError("a two-level head (cfg NG): new tokens would need groups (not supported)")
-    if G.has_etrit(src):
-        raise ValueError("an E in trits (etrit): not supported by prepare yet")
-    if os.path.exists(out) and os.listdir(out):
-        raise FileExistsError(out)
     lay = Layout(cfg.V)
-    shutil.copytree(src, out, dirs_exist_ok=True)
-    cfg2 = H.Cfg(lay.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0, cfg.NG)
-    v2 = G.grown_cfg_vec(src, cfg2)
-    np.save(os.path.join(run, "cfg.npy"), v2)
-    np.save(os.path.join(out, "cfg.npy"), v2)
-    tj = G.run_file(src, "tokenizer.json")
-    if tj is not None:
-        from .merge import extend_tokenizer
-        extend_tokenizer(tj, os.path.join(out, "tokenizer.json"), cfg.V, 0, lay.tokens())
-    o = G.has_opt(src)
-    rng = np.random.default_rng(seed)
-    E = G.read(src, "E", False, o)
-    E2 = G.regrid(E, np.arange(cfg.V), lay.V, cfg.D, "zero", [(np.arange(cfg.V, lay.V), np.arange(cfg.V), "copy")],
-                  rng)
-    if not o:
-        E2 = G.Ten(E2.P, E2.e)
-    G.write(out, "E", E2)
+    grown = grow_vocabulary(src, out, lay.V, seed=seed, tokens=lay.tokens())
+    meta = {**lay.meta(), "checkpoint_v": grown.actual_v,
+            "padding_ids": [int(t) for t in grown.padding_ids]}
     with open(os.path.join(out, "act.json"), "w") as f:
-        json.dump(lay.meta(), f, indent=1)
-    log(f"prepared {src} (V {cfg.V}) -> {out} (V {lay.V}: + {S} act tokens, untrained)")
+        json.dump(meta, f, indent=1)
+    rebuild_tool_vocabulary(out, log=log)
+    log(f"prepared {src} (V {cfg.V}) -> {out} (V {grown.actual_v}: "
+        f"+ {S} act tokens, {grown.actual_v - lay.V} padding rows, untrained)")
     return lay
 
 
@@ -230,6 +209,8 @@ def layout_of(step):
     if not os.path.exists(p):
         return None
     m = json.load(open(p))
+    if m.get("native_protocol_version", 1) != 1:
+        raise ValueError("native actor protocol v2 requires its compiled runtime, not the legacy host protocol")
     assert m["kind"] == "act" and m["S"] == S and m["version"] == LAYOUT_VERSION, m
     return Layout(m["v0"])
 
@@ -268,14 +249,18 @@ def write_eval(out_dir, docs, eot=0):
     for d, m in docs:
         ids += list(d) + [eot]
         mask += list(m) + [0]
-    np.asarray(ids, np.int64).astype(np.uint16).tofile(os.path.join(out_dir, "eval.bin"))
+    from .data import write_tokens
+    write_tokens(os.path.join(out_dir, "eval.bin"), ids)
     np.asarray(mask, np.uint8).tofile(os.path.join(out_dir, "eval.mask.bin"))
     return out_dir
 
 
 def write_sft(out_dir, docs, valid_docs=(), eot=0):
-    """hybrid_int_train's data dir (tfs/sft.py's layout): train.bin / valid.bin uint16 ids, each document ending
-    with eot (mask 0); train.mask.bin / valid.mask.bin one byte per token. Ids must fit uint16."""
+    """Trainer data with uint16 or uint32 IDs selected safely for the whole directory.
+
+    Each document ends in eot (mask 0); mask files have one byte per token.
+    """
+    from .data import write_tokens
     os.makedirs(out_dir, exist_ok=True)
     if os.path.exists(os.path.join(out_dir, "eval.bin")):
         raise ValueError(f"{out_dir} holds held-out eval.bin: training data goes elsewhere")
@@ -285,9 +270,6 @@ def write_sft(out_dir, docs, valid_docs=(), eot=0):
             assert len(d) == len(m)
             ids += list(d) + [eot]
             mask += list(m) + [0]
-        a = np.asarray(ids, np.int64)
-        if len(a) and (a.min() < 0 or a.max() > 65535):
-            raise ValueError("ids past uint16: this data dir format cannot hold them")
-        a.astype(np.uint16).tofile(os.path.join(out_dir, f"{split}.bin"))
+        write_tokens(os.path.join(out_dir, f"{split}.bin"), ids)
         np.asarray(mask, np.uint8).tofile(os.path.join(out_dir, f"{split}.mask.bin"))
     return out_dir

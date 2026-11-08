@@ -1,0 +1,28 @@
+# Bind actual integer GPU inference to actor IDs produced by the controller graph.
+# The supplied trace is a test witness, not a host scheduler or trained policy.
+import hybrid_int_model as H
+import hybrid_int_decode as D
+import actor_model as A
+H.forward_only()
+let a = args()
+let cfg = D.load_cfg(a[0])
+let weights = D.load_params(cfg, a[0])
+let bank = A.bank(D.new(cfg, weights, 1, 32, true), 3)
+let control = load_tensor(a[1], "int64", 2)
+let tokens = load_tensor(a[2], "int64", 1)
+let output = zeros("int64", [len(tokens), 3])
+for tick in 0..len(tokens) {
+    let c = contiguous(control[tick])
+    if c[1] >= 0 {
+        let discard = A.feed(bank, c, contiguous(tokens[tick..tick + 1]))
+        let chosen = A.sample(bank, c, 0, 0, 0)
+        output[tick][0] = chosen[0]
+        output[tick][1] = c[1]
+        output[tick][2] = A.position(bank, c)
+    } else {
+        output[tick][0] = -1
+        output[tick][1] = -1
+    }
+}
+save_tensor(a[3], output)
+print("controller-selected actor model inference: resident private caches, shared weights")

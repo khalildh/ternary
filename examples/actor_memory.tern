@@ -1,0 +1,32 @@
+# Generic bounded GPU memory transport. Descriptors are produced by compiled
+# actor weights; these kernels contain no actor scheduler or token protocol.
+gpu kernel copy_segments(plan: buf[int64], arena: buf[int64], table: buf[int64], prompt: buf[int64], header: int64,
+        segments: int64, width: int64, arena_len: int64, table_len: int64, prompt_len: int64) group 64 {
+    let i = int64(global_id())
+    let row = quot(i, width)
+    let offset = i - row * width
+    if row < segments {
+        let base = header + 4 * row
+        let space = plan[base]
+        let src = plan[base + 1]
+        let dest = plan[base + 2] + offset
+        let count = plan[base + 3]
+        if offset < count & dest >= 0 & dest < arena_len {
+            if space == 0 { arena[dest] = src }
+            if space == 1 & src + offset >= 0 & src + offset < arena_len { arena[dest] = arena[src + offset] }
+            if space == 2 & src + offset >= 0 & src + offset < table_len { arena[dest] = table[src + offset] }
+            if space == 3 & src + offset >= 0 & src + offset < prompt_len { arena[dest] = prompt[src + offset] }
+        }
+    }
+}
+
+gpu kernel record_window(plan: buf[int64], arena: buf[int64], history: buf[int64], header: int64, width: int64, row: int64) group 64 {
+    let i = int64(global_id())
+    if i < width {
+        let value = int64(-1)
+        if plan[header] == 1 & i < plan[header + 2] { value = arena[plan[header + 4] + i] }
+        history[row * width + i] = value
+    }
+}
+
+gpu kernel read_cell(arena: buf[int64], token: buf[int64], offset: int64) group 1 { token[0] = arena[offset] }
