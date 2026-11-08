@@ -102,5 +102,20 @@ def test_native_multistep_actor_coordination_and_real_skill_sampling(source, tmp
     assert positions.tolist() == [state[cfg.at(i, 3)] for i in range(3)]
     assert "native GPU actors + compiled skills" in result.stdout
     assert "gpu" in result.stderr.lower() or "metal" in result.stderr.lower()
+    from tfs.actor_capture import capture
+    documents, identity = capture(actor, tmp_path / "run", tmp_path / "prompt.npy")
+    assert len(documents) == 3 and identity["supervised_tokens"] == len(tape) - 3
+    assert sum(sum(mask) for _, mask in documents) == len(tape) - 3
+    root_ids, root_mask = documents[0]
+    mail = root_ids.index(L.MSG)
+    assert root_mask[mail:mail + 6] == [0] * 6
+    child_ids, child_mask = documents[2]
+    eq = child_ids.index(C.EQ)
+    assert child_mask[eq + 1:eq + 4] == [0, 0, 0]
+    assert child_mask[-4:] == [1, 1, 1, 1]
+    assert identity["native_trace_sha256"] and identity["native_arena_sha256"]
+    np.save(tmp_path / "run_arena.npy", arena + 1)
+    with pytest.raises(ValueError, match="token arena differs"):
+        capture(actor, tmp_path / "run", tmp_path / "prompt.npy")
     (tmp_path / "run_provenance.json").write_text(json.dumps({**manifest,
         "actor_action_source": "teacher execution tape", "forced_skill_tokens": "actual GPU grouped readout"}))

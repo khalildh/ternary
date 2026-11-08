@@ -251,6 +251,36 @@ structured CALL ABI; native TFS token calls do not yet report call accounting in
 that counter. Context/model-work/turn/actor/depth bounds are enforced by the actor
 graphs. No legacy host JSON registry semantics are implied by native v2.
 
+## Trace capture and coordination curriculum
+
+`tfs.actor_capture` replays serialized actor weights using a generic sparse integer
+evaluator. It reconstructs token masks from compiled write descriptors and the
+native force-source trace, then requires exact state and token-arena equality
+with saved native outputs. Initial tasks, runtime notices/mail/discovery and skill
+forced tokens have loss0; free model tokens have loss1. This is offline data
+extraction from a native execution, not a Python production actor runtime.
+
+```sh
+uv run python -m tfs.actor_capture ACTOR_ARTIFACTS RUN_PREFIX prompt.npy EVAL_OUT
+uv run python -m tfs.actor_curriculum STEP ACTOR_ARTIFACTS TRAIN_OUT --tokens 100000 --valid-tokens 5000
+```
+
+The actual next6 execution captured three evaluation documents and28 supervised
+tokens. This small fixture is a regression artifact. The larger curriculum uses
+teacher programs with compiled actor graph execution and the complete
+source-isolated native-skill specification oracle. Six families cover direct
+calculator use, one-child delegation, nested delegation, empty inbox status,
+cancellation and paged discovery. Arithmetic values/operators vary; every root
+answer is checked. Per-actor documents include the exact compiled runtime frames,
+with every forced/runtime token masked0. Exact duplicate documents are rejected
+across train/valid, and final manifests check IDs, padding, masks, wide token
+storage and content hashes.
+
+Curriculum provenance says `offline-wire-and-composite-spec`, distinct from actual
+native GPU traces. This initial actor corpus coordinates calculator use; the
+separate nonactor corpus trains the other native skill protocols. No GPU actor
+training or learned coordination score is claimed.
+
 ```sh
 mkdir -p build/actor-system
 uv run python -m tern examples/wire/actor_system_export.tern build/actor-system 3 2 177147 1
