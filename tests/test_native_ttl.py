@@ -135,6 +135,15 @@ def test_logical_ticket_survives_physical_retry_without_reexecution(peers):
         a.request(b.card, "sort", [9], nonce=[2 ** 32, 0, 0, 0])
     assert calls == [[9, 2, 5]]
 
+def test_run_nonce_can_own_several_logical_tickets(peers):
+    (a, b), _, calls = peers
+    nonce = [0, 2 ** 32 - 1, 17, 23]
+    for ticket, tokens in [(1, [9, 2]), (2, [8, 3])]:
+        request = a.request(b.card, "sort", tokens, max_output=8, nonce=nonce, ticket_id=ticket)
+        b.serve_once()
+        assert a.wait(request, timeout=.1)["ext"][NC.EXT]["tokens"] == sorted(tokens)
+    assert calls == [[9, 2], [8, 3]]
+
 def test_package_card_binding_and_native_backend_guard(tmp_path, monkeypatch):
     desc, step, artifacts = descriptor(tmp_path)
     keys = MR.Ed25519Keys.generate(range(2), signing=True)
