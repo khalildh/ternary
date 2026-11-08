@@ -1,0 +1,28 @@
+# Build/export protocol circuits or evaluate input rows (CPU reference).
+import protocol
+import wbig
+
+let a = args()
+assert(len(a) >= 4, "usage: protocol_net export|run udp4 CAP PATH [OUTPUT] | ... tcp 0 PATH [OUTPUT]")
+assert(a[0] == "export" || a[0] == "run", "protocol_net: mode export|run")
+assert(a[1] == "udp4" || a[1] == "udp4rx" || a[1] == "tcp", "protocol_net: unknown graph")
+assert(a[0] == "export" || len(a) >= 5, "protocol_net run: output path required")
+let n = protocol.tcp_step()
+if a[1] == "udp4" { n = protocol.udp4(parse_int(a[2])) }
+if a[1] == "udp4rx" { n = protocol.udp4_receive(parse_int(a[2])) }
+if a[0] == "export" {
+    protocol.export(n, a[3])
+    print(wbig.bc_stats_str(wbig.bc_stats(n.c)))
+} else {
+    let lines: list[str] = []
+    for line in split(read_file(a[3]), "\n") {
+        if len(line) > 0 {
+            let xs: list[int] = []
+            for p in split(line, " ") { push(xs, parse_int(p)) }
+            let row: list[str] = []
+            for x in protocol.run(n, xs) { push(row, str(x)) }
+            push(lines, join(row, " "))
+        }
+    }
+    write_file(a[4], join(lines, "\n") + "\n")
+}

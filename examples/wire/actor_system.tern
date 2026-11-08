@@ -1,0 +1,156 @@
+# Composition of token framing and actor transitions into ONE recurrent graph.
+# Event16 is a raw model token in arg. Other events are actor_control ABI1.
+# V1 supports spawn/recv/wait/answer. Explicit native v2 adds handle cancellation
+# and compiled paged discovery; existing compiled TFS protocols are used directly.
+# JSON registry calls and latent think never fall back to a Python implementation.
+import wire as W
+import actor_control as C
+import actor_parser as P
+from actor_control import Config
+
+type System = { c: W.Circuit, cfg: Config, v0: int, inputs: list[int], outputs: list[int], size: int, parser_cells: int }
+
+fn inline_graph(dst: W.Circuit, src: W.Circuit, inputs: list[int]) -> list[int] {
+    assert(len(inputs) == len(src.inputs), "inlined circuit input count")
+    let map: list[int] = []
+    let next = 0
+    for w in 0..W.w_size(src) {
+        if src.kind[w] == 0 {
+            push(map, inputs[next])
+            next = next + 1
+        } else {
+            if src.kind[w] == 1 {
+                push(map, W.w_const(dst, src.cval[w]))
+            } else {
+                let left: list[(int, int)] = []
+                let gate: list[(int, int)] = []
+                for t in src.left[w] { push(left, (map[t.0], t.1)) }
+                for t in src.gate[w] { push(gate, (map[t.0], t.1)) }
+                push(map, W.w_reglu(dst, left, 0, gate, 0))
+            }
+        }
+    }
+    return map
+}
+
+fn mapped(map: list[int], outputs: list[int]) -> list[int] {
+    let result: list[int] = []
+    for w in outputs { push(result, map[w]) }
+    return result
+}
+
+fn build_opts(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: int) -> System {
+    let control = C.build(cfg)
+    let parser = P.build(v0, maxfield)
+    let c = W.w_new()
+    let ps = 6
+    if v2 { ps = 7 }
+    let n = control.size + ps * cfg.actors
+    let ins: list[int] = []
+    for i in 0..n + 5 { push(ins, W.w_input(c)) }
+    let model = C.eqk(c, ins[n], 16)
+    let selected = ins[1]
+    let first: list[int] = []
+    for i in 0..control.size { push(first, ins[i]) }
+    # Delay rotation until the completed action is applied, including when END
+    # lands exactly on a quantum boundary. Work/context still count every token.
+    first[6] = C.choose(c, model, C.kon(c, -1), first[6])
+    push(first, C.choose(c, model, C.kon(c, 1), ins[n]))
+    push(first, C.choose(c, model, selected, ins[n + 1]))
+    for i in 2..5 { push(first, ins[n + i]) }
+    let a = mapped(inline_graph(c, control.c, first), control.outputs)
+    let good = C.band(c, model, C.band(c, C.eqk(c, a[control.size], 0), C.eqk(c, a[5], 0)))
+    let skill_forced = C.kon(c, 0)
+    if v2 { skill_forced = C.band(c, model, W.w_gt(c, ins[n + 4], C.kon(c, 0))) }
+    let parse_good = C.band(c, good, C.inv(c, skill_forced))
+    let pp: list[int] = []
+    for field in 0..6 {
+        let parts: list[int] = []
+        for j in 0..cfg.actors { push(parts, C.band(c, C.eqk(c, selected, j), ins[control.size + ps * j + field])) }
+        push(pp, W.w_sum(c, parts))
+    }
+    push(pp, C.pick(c, cfg, ins, selected, 3))
+    push(pp, ins[n + 2])
+    let p = mapped(inline_graph(c, parser.c, pp), parser.outputs)
+    let extra_reserved = C.kon(c, 0)
+    let target = C.kon(c, -1)
+    let target_next = C.kon(c, 0)
+    if v2 {
+        let target_parts: list[int] = []
+        for j in 0..cfg.actors { push(target_parts, C.band(c, C.eqk(c, selected, j), ins[control.size + ps * j + 6])) }
+        target = W.w_sum(c, target_parts)
+        let handle = W.w_addk(c, ins[n + 2], -v0 - 16)
+        let is_handle = C.band(c, W.w_ge(c, handle, C.kon(c, 0)), W.w_lt(c, handle, C.kon(c, cfg.actors)))
+        let count_token = C.band(c, W.w_ge(c, handle, C.kon(c, cfg.actors)),
+            W.w_le(c, handle, C.kon(c, cfg.actors + max(cfg.actors, cfg.inbox))))
+        let body = C.band(c, C.eqk(c, pp[0], 9), C.eqk(c, pp[3], 0))
+        target_next = C.choose(c, body, C.choose(c, is_handle, handle, C.kon(c, -1)), target)
+        target_next = C.choose(c, C.eqk(c, p[0], 0), C.kon(c, 0), target_next)
+        target_next = C.choose(c, C.band(c, C.eqk(c, pp[0], 0), C.eqk(c, p[0], 9)), C.kon(c, -1), target_next)
+        extra_reserved = C.bor(c, count_token, C.band(c, is_handle, C.inv(c, C.eqk(c, pp[0], 9))))
+    }
+    let valid = C.band(c, parse_good, C.bor(c, p[6], extra_reserved))
+    let action = C.kon(c, 14)
+    for pair in [(3, 2), (4, 3), (5, 4), (6, 5)] {
+        action = C.choose(c, C.band(c, valid, C.eqk(c, p[7], pair.0)), C.kon(c, pair.1), action)
+    }
+    let unsupported_actions = [C.eqk(c, p[7], 1), C.eqk(c, p[7], 7)]
+    if -v2 { push(unsupported_actions, C.eqk(c, p[7], 0)); push(unsupported_actions, C.eqk(c, p[7], 8)) }
+    let unsupported = C.band(c, valid, W.w_sum(c, unsupported_actions))
+    let malformed = C.band(c, valid, C.bor(c, C.eqk(c, p[7], 16), extra_reserved))
+    action = C.choose(c, C.bor(c, unsupported, malformed), C.kon(c, 15), action)
+    let span = W.w_add(c, W.w_scale(c, selected, cfg.context), p[9])
+    span = C.choose(c, unsupported, C.kon(c, 8), span)
+    span = C.choose(c, malformed, W.w_addk(c, p[8], 100), span)
+    span = C.choose(c, C.band(c, parse_good, extra_reserved), C.kon(c, 101), span)
+    if v2 {
+        let discovering = C.band(c, valid, C.eqk(c, p[7], 0))
+        action = C.choose(c, discovering, C.kon(c, 17), action)
+        span = C.choose(c, discovering, C.kon(c, max(discovery_pages, 1)), span)
+        let cancelling = C.band(c, valid, C.eqk(c, p[7], 8))
+        let target_ok = C.band(c, C.eqk(c, p[10], 1), C.band(c, W.w_ge(c, target, C.kon(c, 0)), W.w_lt(c, target, C.kon(c, cfg.actors))))
+        action = C.choose(c, cancelling, C.choose(c, target_ok, C.kon(c, 6), C.kon(c, 15)), action)
+        span = C.choose(c, cancelling, C.choose(c, target_ok, target, C.kon(c, 4)), span)
+    }
+    let second: list[int] = []
+    for i in 0..control.size { push(second, a[i]) }
+    second[6] = W.w_addk(c, ins[6], 1)
+    push(second, action)
+    push(second, selected)
+    push(second, span)
+    push(second, p[10])
+    push(second, C.kon(c, 0))
+    let b = mapped(inline_graph(c, control.c, second), control.outputs)
+    let out: list[int] = []
+    for i in 0..control.size { push(out, C.choose(c, good, b[i], a[i])) }
+    for j in 0..cfg.actors {
+        let update = C.band(c, parse_good, C.eqk(c, selected, j))
+        for f in 0..6 {
+            let value = C.choose(c, extra_reserved, C.kon(c, 0), p[f])
+            push(out, C.choose(c, update, value, ins[control.size + ps * j + f]))
+        }
+        if v2 { push(out, C.choose(c, update, target_next, ins[control.size + ps * j + 6])) }
+    }
+    for i in control.size..control.size + 6 { push(out, C.choose(c, good, b[i], a[i])) }
+    if v2 {
+        # A tool's token-feature path receives this bit; the model still sees
+        # the original token. Task/mail/runtime replay has a separate opaque tag.
+        let base_token = C.band(c, W.w_ge(c, ins[n + 2], C.kon(c, 0)), W.w_lt(c, ins[n + 2], C.kon(c, v0)))
+        push(out, C.band(c, good, C.bor(c, skill_forced, C.band(c, C.eqk(c, pp[0], 0), base_token))))
+        # Generic arena write descriptor for the raw model token. The committed
+        # bit comes from the controller's token-accounting pass, including the
+        # final ANSWER token but excluding budget/context failures.
+        push(out, C.kon(c, 0))
+        push(out, ins[n + 2])
+        push(out, W.w_add(c, W.w_scale(c, selected, cfg.context), pp[6]))
+        push(out, good)
+    }
+    return System { c: c, cfg: cfg, v0: v0, inputs: ins, outputs: out, size: n, parser_cells: ps }
+}
+
+fn build(cfg: Config, v0: int, maxfield: int) -> System { return build_opts(cfg, v0, maxfield, false, 1) }
+fn build_v2(cfg: Config, v0: int, maxfield: int) -> System { return build_opts(cfg, v0, maxfield, true, 1) }
+
+fn export(net: System, dir: str) {
+    C.export_graph(net.c, net.inputs, net.outputs, [net.cfg.actors, net.cfg.inbox, net.v0, net.parser_cells], dir)
+}

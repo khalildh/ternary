@@ -1,0 +1,206 @@
+# TLS building blocks: whole bounded HMAC-SHA256 / HKDF-SHA256 circuits.
+# This file covers key derivation. AEAD/record primitives are in protocol_aead
+# and protocol_tls_record. Key exchange/certificate verification are incomplete.
+# Only public length bounds specialize the weights; key/message bits are inputs.
+import wire
+import sha256_wire
+from wire import w_new, w_input, w_const, w_lin
+
+type Crypto = { s: sha256_wire.Sha, out: list[int], nbytes: int }
+
+# A byte is eight bit wires, little-endian within the byte. Bytes stay in
+# network order; word_bits below changes only the representation for SHA.
+fn inputs(c: wire.Circuit, n: int) -> list[list[int]] {
+    let out: list[list[int]] = []
+    for _ in 0..n {
+        let b: list[int] = []
+        for _ in 0..8 { push(b, w_input(c)) }
+        push(out, b)
+    }
+    return out
+}
+fn byte(c: wire.Circuit, x: int) -> list[int] {
+    let b: list[int] = []
+    for k in 0..8 { push(b, w_const(c, sha256_wire.bit_of(x, k))) }
+    return b
+}
+fn digest_bytes(h: list[int]) -> list[list[int]] {
+    let out: list[list[int]] = []
+    for i in 0..8 {
+        for j in 0..4 {
+            let start = 32 * i + 8 * (3 - j)
+            push(out, h[start..start + 8])
+        }
+    }
+    return out
+}
+fn sha(s: sha256_wire.Sha, bytes: list[list[int]]) -> list[list[int]] {
+    let c = s.c
+    let n = len(bytes)
+    let padded: list[list[int]] = []
+    for b in bytes { push(padded, b) }
+    push(padded, byte(c, 128))
+    while sha256_wire.md(len(padded), 64) != 56 { push(padded, byte(c, 0)) }
+    for j in 0..8 {
+        push(padded, byte(c, bit_and(bit_shr(8 * n, 8 * (7 - j)), 255)))
+    }
+    let h: list[int] = []
+    for x in sha256_wire.IV {
+        for k in 0..32 { push(h, w_const(c, sha256_wire.bit_of(x, k))) }
+    }
+    for off in 0..len(padded) / 64 {
+        let msg: list[int] = []
+        for i in 0..16 {
+            for j in 0..4 {
+                for b in padded[64 * off + 4 * i + 3 - j] { push(msg, b) }
+            }
+        }
+        h = sha256_wire.compress(s, msg, h, 64)
+    }
+    return digest_bytes(h)
+}
+fn xor_constant(c: wire.Circuit, b: list[int], mask: int) -> list[int] {
+    let out: list[int] = []
+    for k in 0..8 {
+        let w = b[k]
+        if sha256_wire.bit_of(mask, k) == 1 { w = w_lin(c, [(w, -1)], 1) }
+        push(out, w)
+    }
+    return out
+}
+fn hmac(s: sha256_wire.Sha, key: list[list[int]], msg: list[list[int]]) -> list[list[int]] {
+    let k = key
+    if len(k) > 64 { k = sha(s, k) }
+    let inner: list[list[int]] = []
+    let outer: list[list[int]] = []
+    for i in 0..64 {
+        let b = byte(s.c, 0)
+        if i < len(k) { b = k[i] }
+        push(inner, xor_constant(s.c, b, 54))
+        push(outer, xor_constant(s.c, b, 92))
+    }
+    for b in msg { push(inner, b) }
+    for b in sha(s, inner) { push(outer, b) }
+    return sha(s, outer)
+}
+fn finish(s: sha256_wire.Sha, bytes: list[list[int]], nbytes: int) -> Crypto {
+    let out: list[int] = []
+    for b in bytes {
+        let ts: list[(int, int)] = []
+        for k in 0..8 { push(ts, (b[k], bit_shl(1, k))) }
+        push(out, w_lin(s.c, ts, 0))
+    }
+    return Crypto { s: s, out: out, nbytes: nbytes }
+}
+fn hmac_net(klen: int, mlen: int) -> Crypto {
+    assert(klen >= 0 && klen <= 256 && mlen >= 0 && mlen <= 1024, "hmac: bounded lengths")
+    let s = sha256_wire.sha_new(16)
+    let key = inputs(s.c, klen)
+    let msg = inputs(s.c, mlen)
+    return finish(s, hmac(s, key, msg), klen + mlen)
+}
+
+fn expand(s: sha256_wire.Sha, prk: list[list[int]], info: list[list[int]], outlen: int) -> list[list[int]] {
+    let previous: list[list[int]] = []
+    let okm: list[list[int]] = []
+    let counter = 1
+    while len(okm) < outlen {
+        let text: list[list[int]] = []
+        for b in previous { push(text, b) }
+        for b in info { push(text, b) }
+        push(text, byte(s.c, counter))
+        previous = hmac(s, prk, text)
+        for b in previous { push(okm, b) }
+        counter = counter + 1
+    }
+    return okm[0..outlen]
+}
+
+# Complete extract+expand, up to two expansion blocks. Runtime inputs are salt,
+# IKM, info bits (public exact lengths). Output PRK followed by requested OKM.
+# Both chaining and counters are wires in ONE circuit, not host HMAC calls.
+fn hkdf_net(saltlen: int, ikmlen: int, infolen: int, outlen: int) -> Crypto {
+    assert(saltlen >= 0 && saltlen <= 256 && ikmlen >= 0 && ikmlen <= 1024, "hkdf: key bounds")
+    assert(infolen >= 0 && infolen <= 256 && outlen >= 1 && outlen <= 64, "hkdf: info/output bounds")
+    let s = sha256_wire.sha_new(16)
+    let salt = inputs(s.c, saltlen)
+    let ikm = inputs(s.c, ikmlen)
+    let info = inputs(s.c, infolen)
+    let prk = hmac(s, salt, ikm)
+    let okm = expand(s, prk, info, outlen)
+    let bytes: list[list[int]] = []
+    for b in prk { push(bytes, b) }
+    for i in 0..outlen { push(bytes, okm[i]) }
+    return finish(s, bytes, saltlen + ikmlen + infolen)
+}
+
+# TLS1.3 HKDF-Expand-Label (RFC8446 section7.1): Length, "tls13 "
+# prefix, label/context vector lengths, context bytes and expand counters are
+# all in the graph. Only a public label/profile is specialized into weights.
+# Inputs: 32-byte secret followed by CONTEXTLEN bytes (usually transcript hash).
+fn label_expand(s: sha256_wire.Sha, secret: list[list[int]], label: str, context: list[list[int]], outlen: int) -> list[list[int]] {
+    assert(len(label) >= 1 && len(label) <= 249, "tls_label: label length")
+    assert(len(context) <= 255, "tls_label: context length")
+    assert(outlen >= 1 && outlen <= 64, "tls_label: output length")
+    let full = "tls13 " + label
+    let info = [byte(s.c, 0), byte(s.c, outlen), byte(s.c, len(full))]
+    for x in str_bytes(full) { push(info, byte(s.c, x)) }
+    push(info, byte(s.c, len(context)))
+    for b in context { push(info, b) }
+    return expand(s, secret, info, outlen)
+}
+fn tls_label_net(label: str, contextlen: int, outlen: int) -> Crypto {
+    assert(contextlen >= 0 && contextlen <= 255, "tls_label: context length")
+    let s = sha256_wire.sha_new(16)
+    let secret = inputs(s.c, 32)
+    let context = inputs(s.c, contextlen)
+    return finish(s, label_expand(s, secret, label, context, outlen), 32 + contextlen)
+}
+
+# Derive-Secret hashes runtime transcript bytes in the same graph, rather
+# than asking a host hash function to supply the context hash.
+fn tls_derive_net(label: str, transcriptlen: int) -> Crypto {
+    assert(transcriptlen >= 0 && transcriptlen <= 1024, "tls_derive: transcript length")
+    let s = sha256_wire.sha_new(16)
+    let secret = inputs(s.c, 32)
+    let transcript = inputs(s.c, transcriptlen)
+    return finish(s, label_expand(s, secret, label, sha(s, transcript), 32), 32 + transcriptlen)
+}
+
+fn run(n: Crypto, bytes: list[int]) -> list[int] {
+    assert(len(bytes) == n.nbytes, "crypto: input byte length")
+    let bits: list[int] = []
+    for b in bytes {
+        assert(b >= 0 && b <= 255, "crypto: byte range")
+        for k in 0..8 { push(bits, sha256_wire.bit_of(b, k)) }
+    }
+    let f = sha256_wire.fnet(n.s.c)
+    let v = sha256_wire.f_run(f, bits)
+    let out: list[int] = []
+    for w in n.out { push(out, v[w]) }
+    return out
+}
+
+# Same signed-trit graph envelope as protocol.tern. No input secret is emitted.
+fn export(n: Crypto, path: str) {
+    let c = n.s.c
+    let lines = [format("PROTOCOL_WEIGHTS_V1 {}", len(c.kind))]
+    for w in c.inputs { push(lines, format("I {} 0 1", w)) }
+    for w in 0..len(c.kind) {
+        if c.kind[w] == 1 { push(lines, format("C {} {}", w, c.cval[w])) }
+        if c.kind[w] == 2 {
+            let row = format("R {} {} {} {}", w, c.depth[w], len(c.left[w]), len(c.gate[w]))
+            for side in [c.left[w], c.gate[w]] {
+                for t in side {
+                    assert(t.1 == 1 || t.1 == -1, "crypto: nontrit coefficient")
+                    let encoded = t.0
+                    if t.1 == -1 { encoded = -1 - t.0 }
+                    row = row + " " + str(encoded)
+                }
+            }
+            push(lines, row)
+        }
+    }
+    for w in n.out { push(lines, format("O {}", w)) }
+    write_file(path, join(lines, "\n") + "\n")
+}

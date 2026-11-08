@@ -1,0 +1,120 @@
+# RFC8439 Poly1305, exact radix-2^26 integer circuit. No host big-int/crypto.
+# Key and message bytes are runtime inputs. Never reuse a live one-time key.
+import protocol as P
+from protocol import Net
+import wbig as B
+import wgad as G
+from wbig import BC, Aff, af_k, af_add, af_addk, af_scale, af_claim
+
+let RADIX = 67108864
+
+fn bits(c: BC, x: Aff, count: int) -> list[Aff] {
+    let out: list[Aff] = []
+    let remaining = x
+    for _ in 0..count {
+        let qr = G.g_divk(c, remaining, 2, true)
+        push(out, qr.1)
+        remaining = qr.0
+    }
+    return out
+}
+fn pack(xs: list[Aff], start: int, count: int) -> Aff {
+    let x = af_k(0)
+    for j in 0..count { x = af_add(x, af_scale(xs[start + j], bit_shl(1, j))) }
+    return x
+}
+fn limbs(xs: list[Aff]) -> list[Aff] {
+    let out: list[Aff] = []
+    for j in 0..5 { push(out, pack(xs, 26 * j, 26)) }
+    return out
+}
+fn carry(c: BC, h: list[Aff]) {
+    for i in 0..4 {
+        let qr = G.g_divk(c, h[i], RADIX, true)
+        h[i] = qr.1
+        h[i + 1] = af_add(h[i + 1], qr.0)
+    }
+    let qr = G.g_divk(c, h[4], RADIX, true)
+    h[4] = qr.1
+    h[0] = af_add(h[0], af_scale(qr.0, 5))
+}
+fn poly1305(n: int) -> P.Net {
+    assert(n >= 0 && n <= 1024, "poly1305: public message bound0..1024")
+    let c = B.bc_new()
+    let key: list[Aff] = []
+    for _ in 0..32 { push(key, P.input(c, 255)) }
+    let msg: list[Aff] = []
+    for _ in 0..n { push(msg, P.input(c, 255)) }
+    let masks = [255,255,255,15,252,255,255,15,252,255,255,15,252,255,255,15]
+    let rb: list[Aff] = []
+    for i in 0..16 {
+        let b = bits(c, key[i], 8)
+        for j in 0..8 {
+            if bit_and(masks[i], bit_shl(1, j)) == 0 { push(rb, af_k(0)) } else { push(rb, b[j]) }
+        }
+    }
+    push(rb, af_k(0))
+    push(rb, af_k(0))
+    let r = limbs(rb)
+    let h = [af_k(0),af_k(0),af_k(0),af_k(0),af_k(0)]
+    let off = 0
+    while off < n {
+        let length = min(16, n - off)
+        let mb: list[Aff] = []
+        for i in 0..length {
+            for b in bits(c, msg[off + i], 8) { push(mb, b) }
+        }
+        push(mb, af_k(1))
+        while len(mb) < 130 { push(mb, af_k(0)) }
+        let m = limbs(mb)
+        let a: list[Aff] = []
+        for i in 0..5 { push(a, af_add(h[i], m[i])) }
+        let d: list[Aff] = []
+        for i in 0..5 {
+            let sum = af_k(0)
+            for j in 0..5 {
+                let k = i - j
+                let factor = 1
+                if k < 0 { k = k + 5; factor = 5 }
+                sum = af_add(sum, af_scale(G.g_mul(c, a[j], r[k]), factor))
+            }
+            push(d, B.materialize(c, sum))
+        }
+        carry(c, d)
+        let qr = G.g_divk(c, d[0], RADIX, true)
+        d[0] = qr.1
+        d[1] = af_add(d[1], qr.0)
+        for i in 0..5 { h[i] = B.materialize(c, d[i]) }
+        off = off + length
+    }
+    # The multiplication reduction leaves h0<B, h1<B+bounded carry,
+    # h2..4<B. Three cyclic carry passes normalize every limb; a carry
+    # leaving limb4 adds five, and any second wrap leaves low limb <10.
+    for _ in 0..3 { carry(c, h) }
+    for i in 0..5 { h[i] = af_claim(h[i], 0, RADIX - 1) }
+    # Canonical reduction: h>=2^130-5 iff all high limbs are B-1 and h0>=B-5.
+    let reduce = G.g_step(c, h[0], RADIX - 5)
+    for i in 1..5 { reduce = P.both(c, reduce, P.eq(c, h[i], af_k(RADIX - 1))) }
+    h[0] = P.choose(c, reduce, af_addk(h[0], 5 - RADIX), h[0])
+    for i in 1..5 { h[i] = P.choose(c, reduce, af_k(0), h[i]) }
+    # Selecting the reduction branch tightens actual h0 to0..B-1.
+    h[0] = af_claim(h[0], 0, RADIX - 1)
+    let hb: list[Aff] = []
+    for limb in h { for b in bits(c, limb, 26) { push(hb, b) } }
+    let sb: list[Aff] = []
+    for i in 16..32 { for b in bits(c, key[i], 8) { push(sb, b) } }
+    let out: list[int] = []
+    let overflow = af_k(0)
+    for i in 0..8 {
+        let sum = af_add(af_add(pack(hb, 16 * i, 16), pack(sb, 16 * i, 16)), overflow)
+        let qr = G.g_divk(c, sum, 65536, true)
+        overflow = qr.0
+        P.bytepair(c, qr.1, out)
+        # bytepair emits big-endian. Poly1305 tags are little-endian.
+        let j = len(out) - 2
+        let tmp = out[j]
+        out[j] = out[j + 1]
+        out[j + 1] = tmp
+    }
+    return Net { c: c, out: out }
+}
