@@ -1,0 +1,51 @@
+noreason sel_step [4000, 4000, 4000] val [0.713, 0.763, 0.64] train_s [751, 757, 757]
+  easy_seen: success=[0.829, 0.805, 0.815] budget_exhausted=[0.0, 0.0, 0.0] exec_err=[0.0, 0.0, 0.0] stage1_ok=[0.822, 0.794, 0.807] reason_per_task=[0.0, 0.0, 0.0] reason_per_ext_action=[0.0, 0.0, 0.0] asks=[0.0, 0.0, 0.0] calls=[1.0, 1.0, 1.0]
+     s0 transitions {'call->result': 1000} reason_dist {'0': 1000}
+     s1 transitions {'call->result': 1000} reason_dist {'0': 1000}
+     s2 transitions {'call->result': 1000} reason_dist {'0': 1000}
+  hard_seen: success=[0.692, 0.724, 0.545] budget_exhausted=[0.0, 0.0, 0.0] exec_err=[0.002, 0.0, 0.0] stage1_ok=[0.846, 0.826, 0.845] stage2_ok=[0.69, 0.722, 0.529] reason_per_task=[0.0, 0.0, 0.0] reason_per_ext_action=[0.0, 0.0, 0.0] asks=[0.0, 0.598, 0.952] calls=[1.998, 2.0, 2.0]
+     s0 transitions {'call->call': 998, 'call->result': 998} reason_dist {'0': 1000}
+     s1 transitions {'ask->call': 598, 'call->call': 402, 'call->result': 1000} reason_dist {'0': 1000}
+     s2 transitions {'ask->call': 952, 'call->call': 48, 'call->result': 1000} reason_dist {'0': 1000}
+  hard_heldout_wording: success=[0.582, 0.611, 0.525] budget_exhausted=[0.0, 0.0, 0.0] exec_err=[0.0, 0.0, 0.0] stage1_ok=[0.645, 0.68, 0.741] stage2_ok=[0.578, 0.608, 0.509] reason_per_task=[0.0, 0.0, 0.0] reason_per_ext_action=[0.0, 0.0, 0.0] asks=[0.0, 0.582, 0.967] calls=[2.0, 2.0, 2.0]
+     s0 transitions {'call->call': 1000, 'call->result': 1000} reason_dist {'0': 1000}
+     s1 transitions {'ask->call': 582, 'call->call': 418, 'call->result': 1000} reason_dist {'0': 1000}
+     s2 transitions {'ask->call': 967, 'call->call': 33, 'call->result': 1000} reason_dist {'0': 1000}
+  hard_newcombo: success=[0.377, 0.363, 0.383] budget_exhausted=[0.0, 0.0, 0.0] exec_err=[0.0, 0.0, 0.0] stage1_ok=[0.623, 0.596, 0.659] stage2_ok=[0.354, 0.337, 0.356] reason_per_task=[0.0, 0.0, 0.0] reason_per_ext_action=[0.0, 0.0, 0.0] asks=[0.0, 0.475, 0.935] calls=[2.0, 2.0, 2.0]
+     s0 transitions {'call->call': 1000, 'call->result': 1000} reason_dist {'0': 1000}
+     s1 transitions {'ask->call': 475, 'call->call': 525, 'call->result': 1000} reason_dist {'0': 1000}
+     s2 transitions {'ask->call': 935, 'call->call': 65, 'call->result': 1000} reason_dist {'0': 1000}
+fixed sel_step [4000, 4000, 4000] val [0.963, 0.965, 0.513] train_s [1092, 1094, 1088]
+  easy_seen: success=[0.991, 0.987, 0.633] budget_exhausted=[0.0, 0.0, 0.0] exec_err=[0.0, 0.0, 0.0] stage1_ok=[0.99, 0.986, 0.614] reason_per_task=[4.0, 4.0, 4.0] reason_per_ext_action=[2.0, 2.0, 2.0] asks=[0.0, 0.0, 0.0] calls=[1.0, 1.0, 1.0]
+     s0 transitions {'call->result': 1000} reason_dist {'4': 1000}
+     s1 transitions {'call->result': 1000} reason_dist {'4': 1000}
+     s2 transitions {'call->result': 1000} reason_dist {'4': 1000}
+  hard_seen: success=[0.947, 0.94, 0.439] budget_exhausted=[0.0, 0.0, 0.0] exec_err=[0.0, 0.0, 0.0] stage1_ok=[0.965, 0.982, 0.672] stage2_ok=[0.947, 0.938, 0.429] reason_per_task=[6.0, 6.0, 6.0] reason_per_ext_action=[2.0, 2.0, 2.0] asks=[0.0, 0.581, 0.054] calls=[2.0, 2.0, 2.0]
+     s0 transitions {'call->call': 1000, 'call->result': 1000} reason_dist {'6': 1000}
+     s1 transitions {'ask->call': 581, 'call->call': 419, 'call->result': 1000} reason_dist {'6': 1000}
+     s2 transitions {'ask->call': 54, 'call->call': 946, 'call->result': 1000} reason_dist {'6': 1000}
+  hard_heldout_wording: success=[0.804, 0.821, 0.372] budget_exhausted=[0.0, 0.0, 0.0] exec_err=[0.0, 0.0, 0.0] stage1_ok=[0.782, 0.823, 0.539] stage2_ok=[0.806, 0.826, 0.369] reason_per_task=[6.0, 6.0, 6.0] reason_per_ext_action=[2.0, 2.0, 2.0] asks=[0.0, 0.618, 0.057] calls=[2.0, 2.0, 2.0]
+     s0 transitions {'call->call': 1000, 'call->result': 1000} reason_dist {'6': 1000}
+     s1 transitions {'ask->call': 618, 'call->call': 382, 'call->result': 1000} reason_dist {'6': 1000}
+     s2 transitions {'ask->call': 57, 'call->call': 943, 'call->result': 1000} reason_dist {'6': 1000}
+  hard_newcombo: success=[0.564, 0.335, 0.22] budget_exhausted=[0.0, 0.0, 0.0] exec_err=[0.0, 0.002, 0.008] stage1_ok=[0.768, 0.574, 0.454] stage2_ok=[0.55, 0.316, 0.195] reason_per_task=[6.0, 5.994, 5.976] reason_per_ext_action=[2.0, 2.0, 2.0] asks=[0.0, 0.581, 0.085] calls=[2.0, 1.999, 1.996]
+     s0 transitions {'call->call': 1000, 'call->result': 1000} reason_dist {'6': 1000}
+     s1 transitions {'ask->call': 581, 'call->call': 418, 'call->result': 998} reason_dist {'2': 2, '6': 997, '8': 1}
+     s2 transitions {'ask->call': 85, 'call->call': 911, 'call->result': 992} reason_dist {'2': 4, '4': 4, '6': 992}
+unified sel_step [4000, 4000, 4000] val [0.715, 0.877, 0.46] train_s [1112, 1107, 1112]
+  easy_seen: success=[0.771, 0.922, 0.587] budget_exhausted=[0.0, 0.0, 0.0] exec_err=[0.0, 0.0, 0.0] stage1_ok=[0.758, 0.918, 0.571] reason_per_task=[1.204, 1.043, 2.198] reason_per_ext_action=[0.602, 0.521, 1.099] asks=[0.0, 0.0, 0.0] calls=[1.0, 1.0, 1.0]
+     s0 transitions {'call->result': 1000, 'reason_more->call': 602, 'reason_more->reason_more': 602} reason_dist {'0': 398, '2': 602}
+     s1 transitions {'call->result': 1000, 'reason_more->call': 526, 'reason_more->reason_more': 517} reason_dist {'0': 474, '1': 9, '2': 517}
+     s2 transitions {'call->reason_more': 1000, 'reason_more->call': 602, 'reason_more->reason_more': 596, 'reason_more->result': 1000} reason_dist {'1': 398, '2': 6, '3': 596}
+  hard_seen: success=[0.678, 0.842, 0.385] budget_exhausted=[0.0, 0.0, 0.0] exec_err=[0.0, 0.0, 0.0] stage1_ok=[0.807, 0.914, 0.597] stage2_ok=[0.672, 0.84, 0.381] reason_per_task=[2.021, 1.148, 3.816] reason_per_ext_action=[0.674, 0.383, 1.272] asks=[0.01, 0.421, 0.724] calls=[2.0, 2.0, 2.0]
+     s0 transitions {'ask->call': 3, 'ask->reason_more': 7, 'call->call': 356, 'call->reason_more': 634, 'call->result': 1000, 'reason_more->ask': 10, 'reason_more->call': 1229, 'reason_more->reason_more': 782} reason_dist {'0': 140, '1': 196, '2': 285, '3': 261, '4': 118}
+     s1 transitions {'ask->call': 421, 'call->call': 579, 'call->result': 1000, 'reason_more->ask': 236, 'reason_more->call': 338, 'reason_more->reason_more': 574} reason_dist {'0': 426, '2': 574}
+     s2 transitions {'ask->reason_more': 724, 'call->reason_more': 1276, 'reason_more->ask': 552, 'reason_more->call': 1037, 'reason_more->reason_more': 1227, 'reason_more->result': 1000} reason_dist {'2': 142, '3': 269, '4': 220, '5': 369}
+  hard_heldout_wording: success=[0.587, 0.754, 0.355] budget_exhausted=[0.0, 0.0, 0.0] exec_err=[0.0, 0.0, 0.0] stage1_ok=[0.651, 0.779, 0.519] stage2_ok=[0.581, 0.757, 0.34] reason_per_task=[2.231, 1.198, 4.025] reason_per_ext_action=[0.744, 0.399, 1.342] asks=[0.005, 0.46, 0.783] calls=[2.0, 2.0, 2.0]
+     s0 transitions {'ask->call': 3, 'ask->reason_more': 2, 'call->call': 338, 'call->reason_more': 657, 'call->result': 1000, 'reason_more->ask': 5, 'reason_more->call': 1348, 'reason_more->reason_more': 878} reason_dist {'0': 94, '1': 155, '2': 304, '3': 320, '4': 127}
+     s1 transitions {'ask->call': 460, 'call->call': 540, 'call->result': 1000, 'reason_more->ask': 274, 'reason_more->call': 325, 'reason_more->reason_more': 599} reason_dist {'0': 401, '2': 599}
+     s2 transitions {'ask->reason_more': 783, 'call->reason_more': 1217, 'reason_more->ask': 652, 'reason_more->call': 1031, 'reason_more->reason_more': 1342, 'reason_more->result': 1000} reason_dist {'2': 101, '3': 216, '4': 240, '5': 443}
+  hard_newcombo: success=[0.283, 0.333, 0.151] budget_exhausted=[0.0, 0.0, 0.0] exec_err=[0.001, 0.001, 0.001] stage1_ok=[0.549, 0.583, 0.384] stage2_ok=[0.262, 0.325, 0.127] reason_per_task=[2.167, 1.041, 3.931] reason_per_ext_action=[0.724, 0.347, 1.31] asks=[0.014, 0.399, 0.73] calls=[1.999, 1.999, 1.999]
+     s0 transitions {'ask->call': 8, 'ask->reason_more': 6, 'call->call': 332, 'call->reason_more': 653, 'call->result': 999, 'reason_more->ask': 14, 'reason_more->call': 1302, 'reason_more->reason_more': 851} reason_dist {'0': 112, '1': 167, '2': 293, '3': 298, '4': 130}
+     s1 transitions {'ask->call': 399, 'call->call': 600, 'call->result': 999, 'reason_more->ask': 194, 'reason_more->call': 327, 'reason_more->reason_more': 520} reason_dist {'0': 479, '1': 1, '2': 520}
+     s2 transitions {'ask->reason_more': 730, 'call->reason_more': 1268, 'reason_more->ask': 595, 'reason_more->call': 1013, 'reason_more->reason_more': 1324, 'reason_more->result': 999} reason_dist {'0': 1, '2': 97, '3': 293, '4': 187, '5': 422}

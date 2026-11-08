@@ -1,0 +1,354 @@
+{
+  "files": [
+    {
+      "path": ".gitignore",
+      "bytes": 68,
+      "sha256": "335c8d83ae17bcbeb85e2b36cde7a33fd8efed523c793bb0a3e2a427c7f4e483"
+    },
+    {
+      "path": "README.md",
+      "bytes": 3819,
+      "sha256": "15fc7c4263a605ea91d064abeb3f740bca63304fbb6b9be59bcb84d8a16cc22a"
+    },
+    {
+      "path": "executor.py",
+      "bytes": 1263,
+      "sha256": "c8d4eb7a009456f97d499b3be797273672e5485fed511afe4619f68e686a2480"
+    },
+    {
+      "path": "manifests.json",
+      "bytes": 9966,
+      "sha256": "3e0ef196bb4d3492fbe657bd8901c95f53fbad18db182c0074f40509546421ba"
+    },
+    {
+      "path": "paraphrase/lang.py",
+      "bytes": 3396,
+      "sha256": "d45933eab5f0a6f773393816bfe06ce9d399b8a92208e81cb4e6e416c444c1dc"
+    },
+    {
+      "path": "registry_circuit.py",
+      "bytes": 1780,
+      "sha256": "57954e45bd2d7223583ffd7ac66c86fd2bc797a9830c885eb8d32b7f9b750f4f"
+    },
+    {
+      "path": "registry_v2.npz",
+      "bytes": 50438,
+      "sha256": "3e50d0bd81e84fb535f327ec7f474b9a86daec9ec3bc7a2c6a46076da25127fe"
+    },
+    {
+      "path": "requirements.txt",
+      "bytes": 175,
+      "sha256": "9a0b490d14146d628aa06d71e7d936181780c4dbd2633cecc706fa1502c87d28"
+    },
+    {
+      "path": "unified_actions/RESULTS.md",
+      "bytes": 974,
+      "sha256": "7ad368ee5198b4d7d1aef9a19c2ecb31431e4f05f456bd30c19d6d4c657d7460"
+    },
+    {
+      "path": "unified_actions/SUMMARY.txt",
+      "bytes": 8445,
+      "sha256": "36c03a411dee483dc3e52e56fcc5e161b8c5984bcec2b9407c2cd7cdbc11c3d8"
+    },
+    {
+      "path": "unified_actions/common.py",
+      "bytes": 1250,
+      "sha256": "854e06f833d9ed8791ab2a614e853f62aaeaee9541a529d9b1cf023b2b5db498"
+    },
+    {
+      "path": "unified_actions/eval_fixed_s1.py",
+      "bytes": 1293,
+      "sha256": "ff7c464efb81b04fbed869c496c733fbb343119db4ad18fc04e4bc46c51c6afa"
+    },
+    {
+      "path": "unified_actions/gen.py",
+      "bytes": 4678,
+      "sha256": "15a9d9ee040928d53fa4a78040eafc096bb2063b8e3a012fc05fd43b41c9b7be"
+    },
+    {
+      "path": "unified_actions/model.py",
+      "bytes": 2520,
+      "sha256": "7b3237c37fdc3d61e08ea982bdb32cd0ebc465cdfd30eb00c6442c9057ec5fa0"
+    },
+    {
+      "path": "unified_actions/res_fixed_s0.json",
+      "bytes": 1392,
+      "sha256": "8dd3a1f53b00a7ebdf2852eeb131816be52f5fd2afd7dfffcd78c19c27b32217"
+    },
+    {
+      "path": "unified_actions/res_fixed_s1.json",
+      "bytes": 1533,
+      "sha256": "1ee133d4cc6732445fd8c6ecc5e564ad527dda915f784de086b8683b7fc80092"
+    },
+    {
+      "path": "unified_actions/res_fixed_s2.json",
+      "bytes": 1482,
+      "sha256": "782c6e83c601041d365e965d17aecd883cf0780b0ccf78085db8bd8d5ccdc80c"
+    },
+    {
+      "path": "unified_actions/res_noreason_s0.json",
+      "bytes": 1397,
+      "sha256": "a1f33e898167e346cd16c502a8be9a3f6b35f70f3d749f9f31f4e3be17b0566b"
+    },
+    {
+      "path": "unified_actions/res_noreason_s1.json",
+      "bytes": 1461,
+      "sha256": "6ceeb849eee276fe282f63682fe8d33d196d5fc52a1aa89452c35f2c0719edff"
+    },
+    {
+      "path": "unified_actions/res_noreason_s2.json",
+      "bytes": 1458,
+      "sha256": "6fe93dd7fb096dc7624abc63863202114ac7a199eccf85b7bb2c63e1874b52cb"
+    },
+    {
+      "path": "unified_actions/res_unified_s0.json",
+      "bytes": 2146,
+      "sha256": "0781551f9c5a148c3e4127d104146443d00758e43538f2e69d3de14674c0bdd2"
+    },
+    {
+      "path": "unified_actions/res_unified_s1.json",
+      "bytes": 1893,
+      "sha256": "ac6d9b2c1b4ba5ee61e5e6f9817e8d995e7c263e9898eee87f2864705d03e298"
+    },
+    {
+      "path": "unified_actions/res_unified_s2.json",
+      "bytes": 2077,
+      "sha256": "2268a8f1ae80d5331592ac04c3dbf1a2ac040825b6316e687a9d356509571b4e"
+    },
+    {
+      "path": "unified_actions/summarize.py",
+      "bytes": 632,
+      "sha256": "f47ccada0f1841123e23f7416e73e7139bbb83fd425fbc81bbf59e7ceb85a384"
+    },
+    {
+      "path": "unified_actions/test_unified.py",
+      "bytes": 1071,
+      "sha256": "722d572ae788e82e99da26407aedde4034eb67bb42cfe3bf729104d8c9687143"
+    },
+    {
+      "path": "unified_actions/traces_fixed_s0.json",
+      "bytes": 10669,
+      "sha256": "ca2eb568f9839bbcd80c38ede44bf65882fc30dd238c81204ddb5c1fa5edadb7"
+    },
+    {
+      "path": "unified_actions/traces_fixed_s1.json",
+      "bytes": 11098,
+      "sha256": "6eeb1d64763affcf1a4999e8112ab80bdcf62560594f0209f0fea069b183b809"
+    },
+    {
+      "path": "unified_actions/traces_fixed_s2.json",
+      "bytes": 10718,
+      "sha256": "b7526b98930e69ec01c98275a2e93b89bd6376bb8b7f172e1cf2c8a7eb53da7b"
+    },
+    {
+      "path": "unified_actions/traces_noreason_s0.json",
+      "bytes": 10673,
+      "sha256": "9d7a2eb8e4a003a79971edd3e2880fbe836982eb823bc87e581585cf5463ca95"
+    },
+    {
+      "path": "unified_actions/traces_noreason_s1.json",
+      "bytes": 11097,
+      "sha256": "f3341641116f515fa1d7a7df35256b6bf9c7ce9233670ce958dd0a2a0cd3951e"
+    },
+    {
+      "path": "unified_actions/traces_noreason_s2.json",
+      "bytes": 11462,
+      "sha256": "b550465e90f0a7747b6ff0f1ce0f52130150558c07e7fad128d0dbc8a154318f"
+    },
+    {
+      "path": "unified_actions/traces_unified_s0.json",
+      "bytes": 11704,
+      "sha256": "97cdf2d3731ae97718ba32335ded7d22884ec0d8411d2b7e8755e0def8e8769d"
+    },
+    {
+      "path": "unified_actions/traces_unified_s1.json",
+      "bytes": 11820,
+      "sha256": "7e9807536b45369222282c7079a87609a1c69c0e34dd0701f9b278e0bfde5481"
+    },
+    {
+      "path": "unified_actions/traces_unified_s2.json",
+      "bytes": 13760,
+      "sha256": "42921005aacc92e37e28b2e6c8bb48cda6356a4c788e7c717faebbf4e48a68d0"
+    },
+    {
+      "path": "unified_actions/train.py",
+      "bytes": 10113,
+      "sha256": "87cba059396089fb7452f0b72d9bc0aaca7734bb0d3c018e48b6e8b3c8c5e7a3"
+    },
+    {
+      "path": "validate_snapshot.py",
+      "bytes": 1370,
+      "sha256": "73a7b97ee2a69eaad14645678061280240bcde4ba55fb788bf7180130852dd8c"
+    }
+  ],
+  "provenance": [
+    {
+      "path": "registry_circuit.py",
+      "source": "grok-tool-registry-experiment-20261106/registry_circuit.py",
+      "source_sha256": "57954e45bd2d7223583ffd7ac66c86fd2bc797a9830c885eb8d32b7f9b750f4f"
+    },
+    {
+      "path": "executor.py",
+      "source": "grok-tool-registry-experiment-20261106/executor.py",
+      "source_sha256": "c8d4eb7a009456f97d499b3be797273672e5485fed511afe4619f68e686a2480"
+    },
+    {
+      "path": "manifests.json",
+      "source": "grok-tool-registry-experiment-20261106/manifests.json",
+      "source_sha256": "3e0ef196bb4d3492fbe657bd8901c95f53fbad18db182c0074f40509546421ba"
+    },
+    {
+      "path": "registry_v2.npz",
+      "source": "grok-tool-registry-experiment-20261106/registry_v2.npz",
+      "source_sha256": "3e50d0bd81e84fb535f327ec7f474b9a86daec9ec3bc7a2c6a46076da25127fe"
+    },
+    {
+      "path": "paraphrase/lang.py",
+      "source": "grok-tool-registry-experiment-20261106/paraphrase/lang.py",
+      "source_sha256": "d45933eab5f0a6f773393816bfe06ce9d399b8a92208e81cb4e6e416c444c1dc"
+    },
+    {
+      "path": "unified_actions/traces_noreason_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/traces_noreason_s1.json",
+      "source_sha256": "f3341641116f515fa1d7a7df35256b6bf9c7ce9233670ce958dd0a2a0cd3951e"
+    },
+    {
+      "path": "unified_actions/eval_fixed_s1.py",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/eval_fixed_s1.py",
+      "source_sha256": "ff7c464efb81b04fbed869c496c733fbb343119db4ad18fc04e4bc46c51c6afa"
+    },
+    {
+      "path": "unified_actions/res_noreason_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/res_noreason_s1.json",
+      "source_sha256": "6ceeb849eee276fe282f63682fe8d33d196d5fc52a1aa89452c35f2c0719edff"
+    },
+    {
+      "path": "unified_actions/traces_unified_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/traces_unified_s0.json",
+      "source_sha256": "97cdf2d3731ae97718ba32335ded7d22884ec0d8411d2b7e8755e0def8e8769d"
+    },
+    {
+      "path": "unified_actions/model.py",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/model.py",
+      "source_sha256": "7b3237c37fdc3d61e08ea982bdb32cd0ebc465cdfd30eb00c6442c9057ec5fa0"
+    },
+    {
+      "path": "unified_actions/common.py",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/common.py",
+      "source_sha256": "854e06f833d9ed8791ab2a614e853f62aaeaee9541a529d9b1cf023b2b5db498"
+    },
+    {
+      "path": "unified_actions/res_unified_s2.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/res_unified_s2.json",
+      "source_sha256": "2268a8f1ae80d5331592ac04c3dbf1a2ac040825b6316e687a9d356509571b4e"
+    },
+    {
+      "path": "unified_actions/SUMMARY.txt",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/SUMMARY.txt",
+      "source_sha256": "36c03a411dee483dc3e52e56fcc5e161b8c5984bcec2b9407c2cd7cdbc11c3d8"
+    },
+    {
+      "path": "unified_actions/traces_unified_s2.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/traces_unified_s2.json",
+      "source_sha256": "42921005aacc92e37e28b2e6c8bb48cda6356a4c788e7c717faebbf4e48a68d0"
+    },
+    {
+      "path": "unified_actions/res_unified_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/res_unified_s0.json",
+      "source_sha256": "0781551f9c5a148c3e4127d104146443d00758e43538f2e69d3de14674c0bdd2"
+    },
+    {
+      "path": "unified_actions/traces_fixed_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/traces_fixed_s1.json",
+      "source_sha256": "6eeb1d64763affcf1a4999e8112ab80bdcf62560594f0209f0fea069b183b809"
+    },
+    {
+      "path": "unified_actions/traces_noreason_s2.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/traces_noreason_s2.json",
+      "source_sha256": "b550465e90f0a7747b6ff0f1ce0f52130150558c07e7fad128d0dbc8a154318f"
+    },
+    {
+      "path": "unified_actions/res_noreason_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/res_noreason_s0.json",
+      "source_sha256": "a1f33e898167e346cd16c502a8be9a3f6b35f70f3d749f9f31f4e3be17b0566b"
+    },
+    {
+      "path": "unified_actions/res_unified_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/res_unified_s1.json",
+      "source_sha256": "ac6d9b2c1b4ba5ee61e5e6f9817e8d995e7c263e9898eee87f2864705d03e298"
+    },
+    {
+      "path": "unified_actions/res_fixed_s2.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/res_fixed_s2.json",
+      "source_sha256": "782c6e83c601041d365e965d17aecd883cf0780b0ccf78085db8bd8d5ccdc80c"
+    },
+    {
+      "path": "unified_actions/traces_noreason_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/traces_noreason_s0.json",
+      "source_sha256": "9d7a2eb8e4a003a79971edd3e2880fbe836982eb823bc87e581585cf5463ca95"
+    },
+    {
+      "path": "unified_actions/traces_fixed_s2.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/traces_fixed_s2.json",
+      "source_sha256": "b7526b98930e69ec01c98275a2e93b89bd6376bb8b7f172e1cf2c8a7eb53da7b"
+    },
+    {
+      "path": "unified_actions/res_fixed_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/res_fixed_s0.json",
+      "source_sha256": "8dd3a1f53b00a7ebdf2852eeb131816be52f5fd2afd7dfffcd78c19c27b32217"
+    },
+    {
+      "path": "unified_actions/traces_unified_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/traces_unified_s1.json",
+      "source_sha256": "7e9807536b45369222282c7079a87609a1c69c0e34dd0701f9b278e0bfde5481"
+    },
+    {
+      "path": "unified_actions/RESULTS.md",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/RESULTS.md",
+      "source_sha256": "7ad368ee5198b4d7d1aef9a19c2ecb31431e4f05f456bd30c19d6d4c657d7460"
+    },
+    {
+      "path": "unified_actions/test_unified.py",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/test_unified.py",
+      "source_sha256": "722d572ae788e82e99da26407aedde4034eb67bb42cfe3bf729104d8c9687143"
+    },
+    {
+      "path": "unified_actions/gen.py",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/gen.py",
+      "source_sha256": "15a9d9ee040928d53fa4a78040eafc096bb2063b8e3a012fc05fd43b41c9b7be"
+    },
+    {
+      "path": "unified_actions/traces_fixed_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/traces_fixed_s0.json",
+      "source_sha256": "ca2eb568f9839bbcd80c38ede44bf65882fc30dd238c81204ddb5c1fa5edadb7"
+    },
+    {
+      "path": "unified_actions/summarize.py",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/summarize.py",
+      "source_sha256": "f47ccada0f1841123e23f7416e73e7139bbb83fd425fbc81bbf59e7ceb85a384"
+    },
+    {
+      "path": "unified_actions/train.py",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/train.py",
+      "source_sha256": "87cba059396089fb7452f0b72d9bc0aaca7734bb0d3c018e48b6e8b3c8c5e7a3"
+    },
+    {
+      "path": "unified_actions/res_noreason_s2.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/res_noreason_s2.json",
+      "source_sha256": "6fe93dd7fb096dc7624abc63863202114ac7a199eccf85b7bb2c63e1874b52cb"
+    },
+    {
+      "path": "unified_actions/res_fixed_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/unified_actions/res_fixed_s1.json",
+      "source_sha256": "1ee133d4cc6732445fd8c6ecc5e564ad527dda915f784de086b8683b7fc80092"
+    }
+  ],
+  "portability_changes": [],
+  "exclusions": [
+    "checkpoints",
+    "generated splits",
+    "runtime logs",
+    "candidate dumps over 250KB"
+  ],
+  "source_scope": "approved standalone home directories only"
+}

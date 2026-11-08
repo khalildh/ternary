@@ -1,0 +1,104 @@
+{
+ "arm": "unified",
+ "seed": 2,
+ "selected_step": 4000,
+ "val_success": 0.46,
+ "train_s": 1112,
+ "easy_seen": {
+  "success": 0.587,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.0,
+  "stage1_ok": 0.571,
+  "reason_per_task": 2.198,
+  "reason_per_ext_action": 1.099,
+  "asks": 0.0,
+  "calls": 1.0,
+  "transitions": {
+   "call->reason_more": 1000,
+   "reason_more->call": 602,
+   "reason_more->reason_more": 596,
+   "reason_more->result": 1000
+  },
+  "reason_count_dist": {
+   "1": 398,
+   "2": 6,
+   "3": 596
+  }
+ },
+ "hard_seen": {
+  "success": 0.385,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.0,
+  "stage1_ok": 0.597,
+  "stage2_ok": 0.381,
+  "reason_per_task": 3.816,
+  "reason_per_ext_action": 1.272,
+  "asks": 0.724,
+  "calls": 2.0,
+  "transitions": {
+   "ask->reason_more": 724,
+   "call->reason_more": 1276,
+   "reason_more->ask": 552,
+   "reason_more->call": 1037,
+   "reason_more->reason_more": 1227,
+   "reason_more->result": 1000
+  },
+  "reason_count_dist": {
+   "2": 142,
+   "3": 269,
+   "4": 220,
+   "5": 369
+  }
+ },
+ "hard_heldout_wording": {
+  "success": 0.355,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.0,
+  "stage1_ok": 0.519,
+  "stage2_ok": 0.34,
+  "reason_per_task": 4.025,
+  "reason_per_ext_action": 1.342,
+  "asks": 0.783,
+  "calls": 2.0,
+  "transitions": {
+   "ask->reason_more": 783,
+   "call->reason_more": 1217,
+   "reason_more->ask": 652,
+   "reason_more->call": 1031,
+   "reason_more->reason_more": 1342,
+   "reason_more->result": 1000
+  },
+  "reason_count_dist": {
+   "2": 101,
+   "3": 216,
+   "4": 240,
+   "5": 443
+  }
+ },
+ "hard_newcombo": {
+  "success": 0.151,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.001,
+  "stage1_ok": 0.384,
+  "stage2_ok": 0.127,
+  "reason_per_task": 3.931,
+  "reason_per_ext_action": 1.31,
+  "asks": 0.73,
+  "calls": 1.999,
+  "transitions": {
+   "ask->reason_more": 730,
+   "call->reason_more": 1268,
+   "reason_more->ask": 595,
+   "reason_more->call": 1013,
+   "reason_more->reason_more": 1324,
+   "reason_more->result": 999
+  },
+  "reason_count_dist": {
+   "0": 1,
+   "2": 97,
+   "3": 293,
+   "4": 187,
+   "5": 422
+  }
+ }
+}

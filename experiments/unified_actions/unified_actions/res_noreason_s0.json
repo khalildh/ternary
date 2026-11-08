@@ -1,0 +1,77 @@
+{
+ "arm": "noreason",
+ "seed": 0,
+ "selected_step": 4000,
+ "val_success": 0.713,
+ "train_s": 751,
+ "easy_seen": {
+  "success": 0.829,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.0,
+  "stage1_ok": 0.822,
+  "reason_per_task": 0.0,
+  "reason_per_ext_action": 0.0,
+  "asks": 0.0,
+  "calls": 1.0,
+  "transitions": {
+   "call->result": 1000
+  },
+  "reason_count_dist": {
+   "0": 1000
+  }
+ },
+ "hard_seen": {
+  "success": 0.692,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.002,
+  "stage1_ok": 0.846,
+  "stage2_ok": 0.69,
+  "reason_per_task": 0.0,
+  "reason_per_ext_action": 0.0,
+  "asks": 0.0,
+  "calls": 1.998,
+  "transitions": {
+   "call->call": 998,
+   "call->result": 998
+  },
+  "reason_count_dist": {
+   "0": 1000
+  }
+ },
+ "hard_heldout_wording": {
+  "success": 0.582,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.0,
+  "stage1_ok": 0.645,
+  "stage2_ok": 0.578,
+  "reason_per_task": 0.0,
+  "reason_per_ext_action": 0.0,
+  "asks": 0.0,
+  "calls": 2.0,
+  "transitions": {
+   "call->call": 1000,
+   "call->result": 1000
+  },
+  "reason_count_dist": {
+   "0": 1000
+  }
+ },
+ "hard_newcombo": {
+  "success": 0.377,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.0,
+  "stage1_ok": 0.623,
+  "stage2_ok": 0.354,
+  "reason_per_task": 0.0,
+  "reason_per_ext_action": 0.0,
+  "asks": 0.0,
+  "calls": 2.0,
+  "transitions": {
+   "call->call": 1000,
+   "call->result": 1000
+  },
+  "reason_count_dist": {
+   "0": 1000
+  }
+ }
+}
