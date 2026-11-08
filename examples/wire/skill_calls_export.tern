@@ -1,0 +1,7 @@
+# Offline parameterization of the unchanged actor ledger, not a second ledger.
+import actor_calls as C
+let a = args()
+let enabled = load_tensor(a[3], "int64", 1)
+let flags: list[int] = []
+for i in 0..len(enabled) { push(flags, enabled[i]) }
+C.export(C.build(parse_int(a[1]), len(flags), parse_int(a[2]), flags), a[0])

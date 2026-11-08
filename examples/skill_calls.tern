@@ -1,0 +1,95 @@
+# Native Session2 binding to the exact actor ledger. All admission, dynamic-op
+# resolution and terminal matching decisions are serialized trit graphs.
+import skill_runtime as S
+import skill_fs_bytes as B
+
+type Calls = { ledger: S.Engine, binding: S.Engine, grant_graph: S.Engine,
+    input: tensor[int64, 1], ledger_input: tensor[int64, 1], grant_input: tensor[int64, 1],
+    grants: tensor[int64, 1], tickets: tensor[int64, 1], admission: tensor[int64, 1],
+    caps: int, state_size: int }
+
+fn load(dir: str) -> Calls {
+    let cfg = load_tensor(dir + "/config.npy", "int64", 1)
+    assert(len(cfg) == 5 & cfg[0] == 1, "native call ledger config")
+    let ledger = S.load(dir + "/ledger.npy")
+    let binding = S.load(dir + "/binding.npy")
+    let grant = S.load(dir + "/grant.npy")
+    assert(ledger.inputs == cfg[4] + 10 & binding.inputs == cfg[4] + 2 * cfg[1] + 19,
+        "native call ledger/binding input map")
+    return Calls { ledger: ledger, binding: binding, grant_graph: grant,
+        input: zeros("int64", [binding.inputs]), ledger_input: zeros("int64", [ledger.inputs]),
+        grant_input: zeros("int64", [3]), grants: zeros("int64", [cfg[1]]),
+        tickets: zeros("int64", [cfg[1]]) - 1, admission: zeros("int64", [4]), caps: cfg[1], state_size: cfg[4] }
+}
+
+gpu kernel initial(input: buf[int64], actor: buf[int64], epoch: buf[int64], n: uint32, caps: uint32) group 1 {
+    let at = n + 2 * caps
+    input[at] = 0
+    input[at+1] = 1
+    input[at+2] = actor[0]
+    input[at+3] = epoch[0]
+    input[at+4] = 0
+}
+gpu kernel copy_prefix(src: buf[int64], dst: buf[int64], count: uint32) group 64 {
+    let j = global_id()
+    if j < count { dst[j] = src[j] }
+}
+fn queue_ledger(c: Calls) {
+    B.queue_graph(c.binding, c.input)
+    launch(copy_prefix, (len(c.ledger_input) + 32) / 64, c.binding.output, c.ledger_input, len(c.ledger_input))
+    B.queue_graph(c.ledger, c.ledger_input)
+    launch(copy_prefix, (c.state_size + 32) / 64, c.ledger.output, c.input, c.state_size)
+}
+fn queue_initialize(c: Calls, actor: tensor[int64, 1], epoch: tensor[int64, 1]) {
+    launch(initial, 1, c.input, actor, epoch, c.state_size, c.caps)
+    queue_ledger(c)
+}
+
+gpu kernel admission_input(input: buf[int64], router: buf[int64], role: buf[int64], outer: buf[int64],
+                           actor: buf[int64], epoch: buf[int64], n: uint32, caps: uint32) group 1 {
+    for j in uint32(0)..2*caps { input[n+j] = router[j] }
+    let at = n + 2*caps
+    input[at] = role[0]
+    input[at+1] = outer[0]
+    input[at+2] = actor[0]
+    input[at+3] = epoch[0]
+    input[at+4] = 1
+}
+gpu kernel grants_input(binding: buf[int64], ledger: buf[int64], input: buf[int64], admission: buf[int64], n: uint32) group 1 {
+    input[0] = binding[n+10]
+    input[1] = ledger[n]
+    input[2] = ledger[n+1]
+    for j in uint32(0)..4 { admission[j] = ledger[n+j] }
+}
+gpu kernel grants_output(out: buf[int64], grants: buf[int64], tickets: buf[int64], caps: uint32) group 64 {
+    let j = global_id()
+    if j < caps {
+        grants[j] = out[j]
+        tickets[j] = out[caps+j]
+    }
+}
+fn queue_admit(c: Calls, router: tensor[int64, 1], role: tensor[int64, 1], outer: tensor[int64, 1],
+               actor: tensor[int64, 1], epoch: tensor[int64, 1]) {
+    launch(admission_input, 1, c.input, router, role, outer, actor, epoch, c.state_size, c.caps)
+    queue_ledger(c)
+    launch(grants_input, 1, c.binding.output, c.ledger.output, c.grant_input, c.admission, c.state_size)
+    B.queue_graph(c.grant_graph, c.grant_input)
+    launch(grants_output, (c.caps + 32) / 64, c.grant_graph.output, c.grants, c.tickets, c.caps)
+}
+
+gpu kernel result_input(input: buf[int64], event: buf[int64], resolved_op: buf[int64], state: buf[int64],
+                        n: uint32, caps: uint32, phase: int64) group 1 {
+    let at = n + 2*caps
+    input[at+4] = phase
+    for j in uint32(0)..12 { input[at+5+j] = event[j] }
+    input[at+17] = resolved_op[0]
+    input[at+18] = state[0]
+}
+# Dynamic op is resolved once before exact terminal matching. Opaque or ordinary
+# non-call steps select no ledger event and cannot consume another budget unit.
+fn queue_complete(c: Calls, event: tensor[int64, 1], resolved_op: tensor[int64, 1], state: tensor[int64, 1]) {
+    launch(result_input, 1, c.input, event, resolved_op, state, c.state_size, c.caps, 2)
+    queue_ledger(c)
+    launch(result_input, 1, c.input, event, resolved_op, state, c.state_size, c.caps, 3)
+    queue_ledger(c)
+}

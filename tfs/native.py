@@ -17,6 +17,15 @@ HEAD = 13
 OP = 6
 
 
+def file_sha256(path):
+    """Bounded hashing for large immutable circuit tensors."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def write_artifact(path, *, wires, constants=(), operations=(), heads=(),
                    feature_wires=(), features=None, position_wires=(), positions=None,
                    inputs=(), outputs=(), capacity=1024, kind="transition", token_input=None, position_input=None, position_specs=None):
@@ -127,7 +136,7 @@ def write_artifact(path, *, wires, constants=(), operations=(), heads=(),
                 heads=len(hs), operations=len(os), capacity=capacity,
                 inputs=len(inputs), outputs=len(outputs), cache_bytes=cache_size * 8,
                 artifact_bytes=actual.stat().st_size,
-                sha256=hashlib.sha256(actual.read_bytes()).hexdigest())
+                sha256=file_sha256(actual))
     actual.with_suffix(".json").write_text(json.dumps(meta, indent=2) + "\n")
     return meta
 
@@ -146,7 +155,8 @@ def position_specs(names):
     return result
 
 
-def export_net(net, path, capacity=None, all_wires=False, device_token=False, virtual_capacity=0):
+def export_net(net, path, capacity=None, all_wires=False, device_token=False, virtual_capacity=0,
+               control_features=None, extra_outputs=()):
     """Materialize any tfs.net/Circuit instance, including its Python-built features.
 
     Runtime-specific virtual pages and ports are separate mutable inputs, not hidden
@@ -208,15 +218,44 @@ def export_net(net, path, capacity=None, all_wires=False, device_token=False, vi
                                                *getattr(net, "deny_w", [])]
     if not all_wires and hasattr(net, "active_w"):
         out.append(net.active_w)
+    if extra_outputs:
+        if all_wires:
+            raise ValueError("named extra outputs cannot be combined with all_wires")
+        if any(name not in net.names for name in extra_outputs):
+            raise ValueError("named extra output absent from graph")
+        out.extend(int(net.names[name]) for name in extra_outputs)
     token_wire = nwire
+    inputs = []
     if device_token:
+        inputs.append(token_wire)
         nwire += 1
-    return write_artifact(path, wires=nwire, constants=constants,
-                          inputs=[token_wire] if device_token else [],
+    feature_wires = net.fw
+    if control_features is not None:
+        from .feature_control import guard_features
+        permission_wire = nwire
+        inputs.append(permission_wire)
+        nwire += 1
+        feature_wires, guards = guard_features(net.fnames, net.fw, control_features, nwire, permission_wire)
+        nwire += len(guards)
+        # Reserve one complete level ahead of all graph and coefficient-lowering
+        # operations. No head may read a guarded feature before its ReGLU writes.
+        ops = [(d + 1, w, l, g) for d, w, l, g in ops] + guards
+        heads = [{**h, "depth": h["depth"] + 1} for h in heads]
+    meta = write_artifact(path, wires=nwire, constants=constants,
+                          inputs=inputs,
                           token_input=0 if device_token else None,
-                          operations=ops, heads=heads, feature_wires=net.fw, features=net.ftable,
+                          operations=ops, heads=heads, feature_wires=feature_wires, features=net.ftable,
                           position_wires=net.pw, positions=net.pos_features(np.arange(capacity)),
                           position_specs=position_specs(net.pnames), outputs=out, capacity=capacity, kind=getattr(net, "kind", "fs"))
+    if control_features is not None or extra_outputs:
+        meta["interface"] = dict(control_input=int(device_token) if control_features is not None else None,
+                                 control_features=list(control_features or ()),
+                                 extra_outputs={name: len(out) - len(extra_outputs) + i
+                                                for i, name in enumerate(extra_outputs)},
+                                 permission="binary current-token control permission; raw code preserved")
+        actual = Path(path) if Path(path).suffix == ".npy" else Path(path).with_suffix(Path(path).suffix + ".npy")
+        actual.with_suffix(".json").write_text(json.dumps(meta, indent=2) + "\n")
+    return meta
 
 
 def export_virtual_projector(net, path):

@@ -1,0 +1,104 @@
+# Exact logical-call accounting, separate from physical provider requests and
+# forced token episodes. Every accepted attempt has one immutable ticket slot.
+import wire as W
+import actor_control as C
+
+type Calls = { c: W.Circuit, inputs: list[int], outputs: list[int], size: int }
+# globals initialized,calls,next_ticket; records ticket,actor,epoch,cap,op,status
+# status unused0/active1/OK2/error3/cancelled4. Slots are never recycled within
+# the call budget. A bad complete common attempt spends one call, never dispatches.
+# events init0/native_opener1/common_attempt2/terminal3/cancel_actor4/adapter_bind5/resolve_op6
+# input tail event,actor,epoch,cap,op,source_role,control_enabled,schema_ok,ticket,status
+# output tail grant,ticket,charged,error,cancel_ticket_ids[max_calls]
+fn build(actors: int, capabilities: int, max_calls: int, enabled: list[int]) -> Calls {
+    assert(actors > 0 & max_calls > 0 & max_calls <= 1024 & len(enabled) == capabilities, "call ledger bounds")
+    let c = W.w_new()
+    let n = 3 + 6 * max_calls
+    let x: list[int] = []
+    for i in 0..n + 10 { push(x, W.w_input(c)) }
+    let out: list[int] = []
+    for i in 0..n { push(out, x[i]) }
+    let event = x[n]
+    let actor = x[n+1]
+    let epoch = x[n+2]
+    let cap = x[n+3]
+    let op = x[n+4]
+    let role = x[n+5]
+    let control = x[n+6]
+    let schema = x[n+7]
+    let ticket = x[n+8]
+    let terminal = x[n+9]
+    let zero = C.kon(c, 0)
+    let one = C.kon(c, 1)
+    let init = C.band(c, C.eqk(c, event, 0), C.eqk(c, x[0], 0))
+    let active = C.eqk(c, x[0], 1)
+    let actor_ok = C.band(c, W.w_ge(c, actor, zero), W.w_lt(c, actor, C.kon(c, actors)))
+    let epoch_ok = C.band(c, W.w_ge(c, epoch, zero), W.w_le(c, epoch, C.kon(c, 4294967295)))
+    let fields_ok = C.band(c, actor_ok, C.band(c, epoch_ok, C.band(c,
+        C.band(c, W.w_ge(c, cap, C.kon(c, -1)), W.w_lt(c, cap, C.kon(c, capabilities))),
+        C.band(c, W.w_ge(c, op, C.kon(c, -1)), W.w_le(c, op, C.kon(c, 255))))))
+    let model = C.band(c, C.eqk(c, role, 0), C.eqk(c, control, 1))
+    let attempt0 = C.band(c, active, C.bor(c, C.eqk(c, event, 1), C.eqk(c, event, 2)))
+    let attempt = C.band(c, attempt0, C.band(c, model, fields_ok))
+    let budget = W.w_lt(c, x[1], C.kon(c, max_calls))
+    let charged = C.band(c, attempt, budget)
+    let allowed = zero
+    for k in 0..capabilities {
+        assert(enabled[k] == 0 | enabled[k] == 1, "enabled capability bit")
+        if enabled[k] == 1 { allowed = C.bor(c, allowed, C.eqk(c, cap, k)) }
+    }
+    let schema_ok = C.bor(c, C.eqk(c, event, 1), C.eqk(c, schema, 1))
+    let accept = C.band(c, charged, C.band(c, allowed, schema_ok))
+    let bind = zero
+    let cancelled: list[int] = []
+    let terminal_matched = zero
+    let resolved = zero
+    for j in 0..max_calls {
+        let base = 3 + 6*j
+        let mine = C.band(c, W.w_eq(c, x[base+1], actor), W.w_eq(c, x[base+2], epoch))
+        let live = C.eqk(c, x[base+5], 1)
+        let exact = C.band(c, mine, C.band(c, W.w_eq(c, x[base], ticket),
+            C.band(c, W.w_eq(c, x[base+3], cap), W.w_eq(c, x[base+4], op))))
+        let bound = C.band(c, active, C.band(c, C.eqk(c, event, 5), C.band(c, exact,
+            C.band(c, live, C.band(c, C.eqk(c, role, 5), C.eqk(c, control, 1))))))
+        bind = C.bor(c, bind, bound)
+        let resolve = C.band(c, active, C.band(c, C.eqk(c, event, 6), C.band(c, live,
+            C.band(c, mine, C.band(c, W.w_eq(c, x[base], ticket), C.band(c, W.w_eq(c, x[base+3], cap),
+            C.band(c, C.eqk(c, x[base+4], -1), C.band(c, W.w_ge(c, op, zero), W.w_le(c, op, C.kon(c, 255))))))))))
+        resolved = C.bor(c, resolved, resolve)
+        C.set_if(c, out, base+4, resolve, op)
+        let finish = C.band(c, active, C.band(c, C.eqk(c, event, 3), C.band(c, exact,
+            C.band(c, live, C.band(c, W.w_ge(c, terminal, one), W.w_le(c, terminal, C.kon(c, 3)))))))
+        terminal_matched = C.bor(c, terminal_matched, finish)
+        let cancel = C.band(c, active, C.band(c, C.eqk(c, event, 4), C.band(c, live, mine)))
+        push(cancelled, C.choose(c, cancel, x[base], zero))
+        C.set_if(c, out, base+5, finish, W.w_addk(c, terminal, 1))
+        C.set_if(c, out, base+5, cancel, C.kon(c, 4))
+        let born = C.band(c, charged, C.eqk(c, x[1], j))
+        let values = [x[2],actor,epoch,cap,op,C.choose(c, accept, one, C.kon(c, 3))]
+        for f in 0..6 {
+            C.set_if(c, out, base+f, born, values[f])
+            C.set_if(c, out, base+f, init, zero)
+        }
+    }
+    C.set_if(c, out, 0, init, one)
+    C.set_if(c, out, 1, init, zero)
+    C.set_if(c, out, 2, init, one)
+    C.set_if(c, out, 1, charged, W.w_addk(c, x[1], 1))
+    C.set_if(c, out, 2, charged, W.w_addk(c, x[2], 1))
+    let error = zero
+    error = C.choose(c, C.band(c, attempt0, C.inv(c, model)), one, error)
+    error = C.choose(c, C.band(c, attempt, C.inv(c, budget)), C.kon(c, 2), error)
+    error = C.choose(c, C.band(c, charged, C.inv(c, allowed)), C.kon(c, 3), error)
+    error = C.choose(c, C.band(c, charged, C.band(c, allowed, C.inv(c, schema_ok))), C.kon(c, 4), error)
+    error = C.choose(c, C.band(c, active, C.band(c, C.eqk(c, event, 5), C.inv(c, bind))), C.kon(c, 5), error)
+    error = C.choose(c, C.band(c, active, C.band(c, C.eqk(c, event, 3), C.inv(c, terminal_matched))), C.kon(c, 5), error)
+    error = C.choose(c, C.band(c, active, C.band(c, C.eqk(c, event, 6), C.inv(c, resolved))), C.kon(c, 5), error)
+    error = C.choose(c, C.band(c, attempt0, C.inv(c, fields_ok)), C.kon(c, 6), error)
+    push(out, C.bor(c, accept, bind))
+    push(out, C.choose(c, bind, ticket, C.choose(c, charged, x[2], C.kon(c, -1))))
+    push(out, charged); push(out, error)
+    for id in cancelled { push(out, id) }
+    return Calls { c: c, inputs: x, outputs: out, size: n }
+}
+fn export(net: Calls, directory: str) { C.export_graph(net.c, net.inputs, net.outputs, [net.size], directory) }

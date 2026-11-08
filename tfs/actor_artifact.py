@@ -49,7 +49,7 @@ class WireGraph:
         return values[self.outputs]
 
 
-def normalize(source, output, capacity=1):
+def normalize(source, output, capacity=1, *, feature_wires=(), features=None, token_input=None):
     source = Path(source)
     read = lambda name: np.load(source / (name + ".npy"))
     meta = read("meta")
@@ -65,4 +65,5 @@ def normalize(source, output, capacity=1):
                           constants=list(zip(read("const_w"), read("const_v"))),
                           operations=[(int(d), int(w), l, g) for d, w, l, g in zip(od, ow, left, gate)],
                           inputs=read("input_w"), outputs=read("output_w"), capacity=capacity,
+                          feature_wires=feature_wires, features=features, token_input=token_input,
                           kind="actor-control")

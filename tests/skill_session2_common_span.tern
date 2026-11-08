@@ -1,0 +1,61 @@
+import skill_session_v2 as Q
+let a = args()
+let s = Q.load(a[0])
+let arena = load_tensor(a[1], "int64", 1)
+let grants = tensor([1,0], "int64")
+let tickets = tensor([41,-1], "int64")
+let token = zeros("int64", [1])
+let role = zeros("int64", [1])
+let outer = tensor([1], "int64")
+let rows = zeros("int64", [7,8])
+fn put(t: int, r: int) {
+    token[0] = t
+    role[0] = r
+    gpu_batch_begin()
+    Q.queue_preview(s, token, role, outer)
+    Q.queue_prepare(s, grants, tickets)
+    gpu_batch_end()
+    Q.execute(s)
+}
+fn span(offset: int, length: int) {
+    gpu_batch_begin()
+    Q.queue_common_span(s, arena, tensor([4,offset,length], "int64"), grants, tickets, outer)
+    gpu_batch_end()
+    Q.execute_common_span(s, arena)
+}
+gpu kernel capture(rows: buf[int64], state: buf[int64], event: buf[int64], ctrl: buf[int64],
+                   clock: buf[int64], calc: buf[int64], p: uint32) group 1 {
+    rows[8*p] = state[0]
+    rows[8*p+1] = state[1]
+    rows[8*p+2] = state[2]
+    rows[8*p+3] = event[0]
+    rows[8*p+4] = event[4]
+    rows[8*p+5] = ctrl[0]
+    rows[8*p+6] = clock[0]
+    rows[8*p+7] = calc[0]
+}
+fn snap(p: int) {
+    gpu_batch_begin()
+    launch(capture, 1, rows, s.route_input, s.event, s.control, s.fs.fs.clock, s.engines[1].clock, p)
+    gpu_batch_end()
+}
+put(0,0)
+put(512,5)
+snap(0)
+span(0,3)
+snap(1)
+tickets[0] = 42
+span(3,2)
+snap(2)
+tickets[0] = 41
+put(515,5)
+snap(3)
+outer[0] = 0
+span(3,2)
+snap(4)
+outer[0] = 1
+span(3,len(arena)-3)
+snap(5)
+put(516,5)
+snap(6)
+save_tensor(a[2],rows)

@@ -1,0 +1,4 @@
+import skill_fs_control as F
+let a = args()
+assert(len(a) == 3, "skill_fs_control_export OUT FS_LO CAP_ID")
+F.export(F.build(parse_int(a[1]), parse_int(a[2])), a[0])
