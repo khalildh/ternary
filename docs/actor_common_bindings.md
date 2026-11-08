@@ -179,6 +179,15 @@ checks verify importer input-order/zero-wire behavior and sampler/route gating,
 including exact zero-retirement outputs. No model or GPU is loaded by these
 checks; shared-Q integration and real-profile equivalence are still pending.
 
+The matching reset graph now computes monotonic retired bits, owner/force reset,
+event clearing, source routes, frontend enable values and opener denials. It
+preserves an unrelated current owner/event/frontend and never takes a tool cache
+or codec history as a writable input. A non-bit request yields no valid apply
+witness; the forthcoming runtime hook must reject that witness before copying.
+Four CPU checks cover matching/unrelated ownership, zero-change identity,
+monotonicity and invalid requests. This is still a control-graph proof, not
+evidence that a retired Q filesystem stays frozen across subsequent native steps.
+
 Remaining work includes shared-Session2 common ingress/ledger wiring, protected
 result bank publication, TOOLWAIT wake on the original actor, advertisement
 and sampling-profile pins, combined adverse execution cases and actual full-model

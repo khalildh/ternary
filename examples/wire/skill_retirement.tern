@@ -1,0 +1,63 @@
+# Monotonic per-context retirement and matching owner/readout reset, in weights.
+# No frontend, codec or tool cache is reinitialized or replayed by this graph.
+import wire as W
+import actor_control as C
+type Reset = { c: W.Circuit,inputs: list[int],outputs: list[int] }
+fn retired(c: W.Circuit,bits: list[int],owner: int) -> int {
+    let out = C.kon(c,0)
+    for cap in 0..len(bits) { out = C.bor(c,out,C.band(c,bits[cap],C.eqk(c,owner,cap))) }
+    return out
+}
+# Input old_caps[N],requested_caps[N],owner-state5,control2,event12,
+# source_routes[C],front_active[N],old_opener_denials[K].
+# Output new_caps[N],state5,control2,event12,routes[C],front_active[N],
+# opener_denials[K],valid. All other sampler entries and histories are untouched.
+fn build(caps: int,component_caps: list[int],starts: list[(int,int)]) -> Reset {
+    assert(caps > 0 & len(component_caps) > 0,"retirement catalogue")
+    let components = len(component_caps)
+    let c = W.w_new()
+    let route = 2*caps
+    let control = route+5
+    let event = control+2
+    let sources = event+12
+    let fronts = sources+components
+    let denies = fronts+caps
+    let x: list[int] = []
+    for i in 0..denies+len(starts) { push(x,W.w_input(c)) }
+    let zero = C.kon(c,0)
+    let one = C.kon(c,1)
+    let absent = C.kon(c,-1)
+    let valid = one
+    let bits: list[int] = []
+    let output: list[int] = []
+    for cap in 0..caps {
+        let old = C.eqk(c,x[cap],1)
+        let requested = C.eqk(c,x[caps+cap],1)
+        valid = C.band(c,valid,C.bor(c,C.eqk(c,x[cap],0),old))
+        valid = C.band(c,valid,C.bor(c,C.eqk(c,x[caps+cap],0),requested))
+        let bit = C.bor(c,old,requested)
+        push(bits,bit);push(output,bit)
+    }
+    let owner = retired(c,bits,x[route])
+    let force = C.bor(c,owner,retired(c,bits,x[route+3]))
+    for pair in [(0,absent),(1,zero),(2,absent)] { push(output,C.choose(c,owner,pair.1,x[route+pair.0])) }
+    for i in 3..5 { push(output,C.choose(c,force,absent,x[route+i])) }
+    for i in 0..2 { push(output,C.choose(c,force,zero,x[control+i])) }
+    let clear_event = C.bor(c,owner,force)
+    for field in [0,3,6,9] { clear_event = C.bor(c,clear_event,retired(c,bits,x[event+field])) }
+    let empty = [-1,-1,-1,-1,0,0,-1,0,-1,-1,-1,1]
+    for i in 0..12 { push(output,C.choose(c,clear_event,C.kon(c,empty[i]),x[event+i])) }
+    for comp in 0..components {
+        let cap = component_caps[comp]
+        assert(cap >= 0 & cap < caps,"retirement component capability")
+        push(output,C.band(c,x[sources+comp],C.inv(c,bits[cap])))
+    }
+    for cap in 0..caps { push(output,C.choose(c,bits[cap],zero,x[fronts+cap])) }
+    for i in 0..len(starts) {
+        assert(starts[i].0 >= 0 & starts[i].0 < caps & starts[i].1 >= 0,"retirement opener map")
+        push(output,C.bor(c,x[denies+i],bits[starts[i].0]))
+    }
+    push(output,valid)
+    return Reset { c: c,inputs: x,outputs: output }
+}
+fn export(net: Reset,directory: str) { C.export_graph(net.c,net.inputs,net.outputs,[],directory) }
