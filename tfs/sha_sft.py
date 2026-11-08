@@ -25,6 +25,8 @@ Python because it encodes with the run's Hugging Face tokenizer, checks against 
     uv run python -m tfs.sha_sft score RUN/step_N --n 40 [--no-tools]
 """
 
+from . import data as DATA
+
 import argparse
 import hashlib
 import json
@@ -147,12 +149,12 @@ def build(tokenizer_path, out, sessions, valid, seed=0, maxlen=MAXLEN, call_only
                 session(rng, lay, enc, tm, elay, words, maxlen)
             ids += a
             mask += m
-        np.asarray(ids, np.uint16).tofile(out / f"{split}.bin")
+        DATA.write_tokens(out / f"{split}.bin", ids)
         np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
         stats[split] = {"sessions": n, "tokens": len(ids), "trained": int(np.sum(mask))}
     shutil.copyfile(tokenizer_path, out / "tokenizer.json")
-    (out / "meta.json").write_text(json.dumps({"kind": "sha-sft", "lo": lay.lo, "maxlen": maxlen, "call_only": call_only,
-                                              **stats}, indent=1))
+    DATA.write_meta(out, {"kind": "sha-sft", "lo": lay.lo, "maxlen": maxlen, "call_only": call_only,
+                                              **stats})
     return stats
 
 
