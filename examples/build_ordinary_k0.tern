@@ -6,18 +6,26 @@ import ordinary_k0_format as F
 import assistant_replay_mask as Chat
 import tokfile
 import train_files as Files
+import ordinary_k0_windows as W
 
 let a=args()
 assert(len(a)==3,"STAGE OUT PLAN_SHA256")
 let stage=a[0]; let out=a[1]
 assert(F.bounded_hash(stage+"/plan.json")==a[2],"ordinary producer plan pin")
 let plan=unwrap(J.read(stage+"/plan.json"))
-F.object(plan,["version","kind","class","N","limit_records","D","V","profile","decoder_profile","source","documents","exclusions_sha256"])
-assert(F.number(plan,"version")==1 & F.string(plan,"kind")=="ordinary-k0-source-plan","ordinary producer plan version")
+let complete=F.number(plan,"version")==2
+let keys=["version","kind","class","N","limit_records","D","V","profile","decoder_profile","source","documents","exclusions_sha256"]
+if complete { push(keys,"window_recipe") }
+F.object(plan,keys)
+assert((F.number(plan,"version")==1 & F.string(plan,"kind")=="ordinary-k0-source-plan") |
+       (complete & F.string(plan,"kind")=="ordinary-k0-complete-source-shard"),"ordinary producer plan version")
+let recipe_windows="grid-only-v1"
+if complete { recipe_windows=F.string(plan,"window_recipe"); assert(recipe_windows=="whole-document-v1" | recipe_windows=="grid-and-end-v1","ordinary complete recipe") }
 let class=F.string(plan,"class")
 assert(class=="skill_sft" | class=="language_sft","ordinary producer class")
 let n=F.number(plan,"N"); let limit=F.number(plan,"limit_records"); let v=F.number(plan,"V")
-assert(n>0 & n<=512 & limit>0 & limit<=32 & F.number(plan,"D")>0 & v>0,"ordinary producer bounded dimensions")
+assert(n>0 & n<=512 & limit>0 & F.number(plan,"D")>0 & v>0,"ordinary producer bounded dimensions")
+if complete { assert(limit*n<=131072,"ordinary complete shard cell bound") } else { assert(limit<=32,"ordinary legacy record bound") }
 let profile=F.field(plan,"profile")
 F.object(profile,["version","kind","renderer_sha256","tokenizer_sha256","package_sha256","runtime_sha256","operator_sha256","latent_think_id"])
 assert(F.number(profile,"version")==1 & F.string(profile,"kind")=="exact-phase-mixed-data-profile","ordinary producer frozen profile")
@@ -56,8 +64,10 @@ let tokens=zeros("int64",[limit,n]); let targets=zeros("int64",[limit,1,n])
 write_file(out+"/sft_metadata.jsonl",""); write_file(out+"/producer_windows.jsonl","")
 let seen=map_new(); let selected=0; let checked=0; let all_masked=0; let tail_tokens=0
 for desc in docs {
-    if selected==limit { break }
-    F.object(desc,["document_id","document_sha256","token_offset","length","question_offset","question_length","body_offset","body_length"])
+    if -complete & selected==limit { break }
+    let doc_keys=["document_id","document_sha256","token_offset","length","question_offset","question_length","body_offset","body_length"]
+    if complete { push(doc_keys,"first_window"); push(doc_keys,"window_count") }
+    F.object(desc,doc_keys)
     let id=F.string(desc,"document_id"); let expected=F.string(desc,"document_sha256"); F.digest(expected)
     let off=F.number(desc,"token_offset"); let length=F.number(desc,"length")
     assert(id!="" & len(id)<=256 & off>=0 & length>1 & length<=65536,"ordinary producer document bounds")
@@ -91,11 +101,20 @@ for desc in docs {
         for i in 0..length { assert(ids[i]<177147 & mask[i]==semantic.mask[i],"ordinary producer assistant role mask differs"); if mask[i]==1 { origin[i]=1 } }
     }
     checked=checked+1
-    let start=0
-    while start+n<length & selected<limit {
+    let starts=W.starts(length,n,recipe_windows)
+    let first=0; let count=len(starts)
+    if complete {
+        first=F.number(desc,"first_window"); count=F.number(desc,"window_count")
+        assert(first>=0 & count>=0 & first+count<=len(starts),"ordinary complete window range")
+    }
+    let after=0
+    for w in first..first+count {
+        if -complete & selected==limit { break }
+        let start=starts[w]
         let trained=0
         for i in 0..n { trained=trained+mask[start+i+1] }
         if trained==0 { all_masked=all_masked+1 } else {
+            assert(selected<limit,"ordinary complete shard would truncate")
             let origins: list[J.Json]=[]; let masks: list[J.Json]=[]
             let role_names=["prompt","policy","tool","runtime"]
             for i in 0..n {
@@ -117,11 +136,12 @@ for desc in docs {
                 ("record",record)]))+"\n")
             selected=selected+1
         }
-        start=start+n
+        after=start+n
     }
-    tail_tokens=tail_tokens+max(0,length-start-1)
+    tail_tokens=tail_tokens+max(0,length-after-1)
 }
-assert(selected>0,"ordinary producer no supervised complete windows")
+if -complete { assert(selected>0,"ordinary producer no supervised complete windows") }
+if selected>0 {
 save_tensor(out+"/tokens.npy",contiguous(tokens[0..selected]))
 save_tensor(out+"/targets.npy",contiguous(targets[0..selected]))
 let fields: list[(str,J.Json)]=[("version",JInt(1)),("kind",JStr("ordinary-zero-state-sft-bucket")),
@@ -131,9 +151,10 @@ for name in ["renderer_sha256","tokenizer_sha256","package_sha256","runtime_sha2
 for pair in [("source_sha256",JStr(source_pin)),("certified_zero_history",JBool(true)),("successful_latent_steps",JInt(0)),
     ("latent_think_id",JInt(think)),("decoder_profile",decoder)] { push(fields,pair) }
 write_file(out+"/sft_manifest.json",J.dump(JObj(fields))+"\n")
+write_file(out+"/bucket.pin",F.content_pin(out,class,"implicit_zero")+"\n")
+}
 write_file(out+"/producer_summary.json",J.dump(JObj([("version",JInt(1)),("kind",JStr("ordinary-k0-native-emission")),
     ("plan_sha256",JStr(a[2])),("S",JInt(selected)),("documents_checked",JInt(checked)),
     ("all_masked_windows_skipped",JInt(all_masked)),("unwindowed_tail_tokens",JInt(tail_tokens)),
     ("trusted_admission",JBool(false))]))+"\n")
-write_file(out+"/bucket.pin",F.content_pin(out,class,"implicit_zero")+"\n")
 print(format("ordinary K0 {} windows from {} whole source documents",selected,checked))

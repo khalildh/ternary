@@ -1,0 +1,69 @@
+# Supplied frozen VALID token/source tape, actual Q/Calls on Metal, NO LM.
+# BUNDLE CALLS CASES.tsv OUTPUT_DIRECTORY. No runtime profile is edited.
+import skill_session_v2 as Q
+import skill_calls as C
+
+let a=args()
+assert(len(a)==4 & env("TERN_DEVICE")=="gpu","gold component probe requires explicit leased GPU")
+let template=Q.load(a[0])
+
+gpu kernel prepare(tape:buf[int64],token:buf[int64],role:buf[int64],outer:buf[int64],
+    ctrl:buf[int64],out:buf[int64],p:int64,width:int64) group 1 {
+    let t=tape[4*p]
+    token[0]=t;role[0]=tape[4*p+1];outer[0]=tape[4*p+2]
+    let at=p*width
+    for j in int64(0)..4 { out[at+j]=tape[4*p+j] }
+    out[at+4]=ctrl[0];out[at+5]=ctrl[1];out[at+6]=ctrl[2+t]
+}
+gpu kernel record(out:buf[int64],ctrl:buf[int64],event:buf[int64],state:buf[int64],owner:buf[int64],
+    enabled:buf[int64],resolved:buf[int64],routes:buf[int64],ledger:buf[int64],admission:buf[int64],
+    p:int64,width:int64,components:int64,ledger_size:int64) group 1 {
+    let at=p*width
+    out[at+7]=ctrl[0];out[at+8]=ctrl[1];out[at+9]=state[4]
+    for j in int64(0)..12 { out[at+10+j]=event[j] }
+    for j in int64(0)..5 { out[at+22+j]=state[j] }
+    out[at+27]=owner[0];out[at+28]=enabled[0];out[at+29]=resolved[0]
+    for j in int64(0)..components { out[at+30+j]=routes[j] }
+    let ls=at+30+2*components
+    for j in int64(0)..ledger_size { out[ls+j]=ledger[j] }
+    for j in int64(0)..4 { out[ls+ledger_size+j]=admission[j] }
+}
+gpu kernel clock_record(out:buf[int64],clock:buf[int64],at:int64) group 1 { out[at]=clock[0] }
+
+fn run(template:Q.Session,calls_path:str,tape_path:str,out_path:str) {
+    assert(-file_exists(out_path+"/actual.npy"),"gold diagnostic refuses previous output")
+    let s=Q.new_context(template)
+    let calls=C.load(calls_path)
+    let tape=load_tensor(tape_path,"int64",2)
+    assert(shape(tape)[1]==4 & len(tape)>0 & len(tape)<=1536,"gold component tape bounds")
+    let width=34+2*s.components+calls.state_size
+    let rows=zeros("int64",[len(tape),width])
+    let actor=tensor([0],"int64");let epoch=tensor([1],"int64")
+    let token=zeros("int64",[1]);let role=zeros("int64",[1]);let outer=zeros("int64",[1])
+    gpu_batch_begin();C.queue_initialize(calls,actor,epoch);gpu_batch_end()
+    for p in 0..len(tape) {
+        gpu_batch_begin()
+        launch(prepare,1,tape,token,role,outer,s.control,rows,p,width)
+        Q.queue_preview(s,token,role,outer)
+        C.queue_admit(calls,s.router.output,role,outer,actor,epoch)
+        Q.queue_prepare(s,calls.grants,calls.tickets)
+        gpu_batch_end()
+        Q.execute(s)
+        gpu_batch_begin()
+        C.queue_complete(calls,s.event,s.resolved_operation,s.route_input)
+        launch(record,1,rows,s.control,s.event,s.route_input,s.current_owner,s.current_actor_enable,
+            s.resolved_operation,s.source_routes,calls.ledger.output,calls.admission,p,width,s.components,calls.state_size)
+        for i in 0..s.components { launch(clock_record,1,rows,s.engines[i].clock,p*width+30+s.components+i) }
+        gpu_batch_end()
+    }
+    save_tensor(out_path+"/actual.npy",rows)
+    save_tensor(out_path+"/actual.npy.ledger.npy",calls.ledger.output)
+    print(format("gold supplied component tape {} rows{}",tape_path,len(tape)))
+}
+let lines=split(trim(read_file(a[2])),"\n")
+for line in lines {
+    let pair=split(line,"\t")
+    assert(len(pair)==2,"gold case tape/output descriptor")
+    run(template,a[1],pair[0],pair[1])
+}
+write_file(a[3]+"/native.complete",str(len(lines)))
