@@ -1,0 +1,165 @@
+"""Offline identities in existing signed TTL cards; evidence is not attestation."""
+import copy
+import hashlib
+import json
+from pathlib import Path
+from . import msg_rt as MR
+
+EXT = "dev.ternary/native-skill/v1"
+SUPPORTED = frozenset(("calc", "sort"))
+BACKENDS = {"fixture-cpu": "fixture", "native-tern-metal": "native-replay"}
+
+def digest(value):
+    return hashlib.sha256(MR.canon(value)).hexdigest()
+
+def file_hash(path):
+    h = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+def build_descriptor(step, artifacts, *, skills=("calc", "sort"), evidence=(), binary=None):
+    """Hash actual operands without loading model tensors; paths stay portable."""
+    step, artifacts = Path(step), Path(artifacts)
+    manifest = json.loads((artifacts / "manifest.json").read_text())
+    schemas = json.loads((step / "tools.json").read_text())
+    if manifest.get("version") != 2 or manifest.get("composition_semantics") != "source-isolated-v1":
+        raise ValueError("unsupported native composition ABI")
+    if manifest.get("tools") != schemas or manifest.get("vocabulary") != schemas.get("V"):
+        raise ValueError("checkpoint and circuit schemas differ")
+    selected = list(skills)
+    if not selected or len(set(selected)) != len(selected) or not set(selected) <= SUPPORTED:
+        raise ValueError("unsupported or duplicate remotely callable skill")
+    available = {c["kind"] for c in manifest["circuits"]}
+    if not set(selected) <= available or not manifest.get("composition"):
+        raise ValueError("missing native skill/composition artifact")
+    files = []
+    def pin(scope, name, path):
+        files.append({"scope": scope, "name": name, "sha256": file_hash(path)})
+    for path in sorted(step.glob("*.npy")):
+        pin("checkpoint", path.name, path)
+    if not files:
+        raise ValueError("checkpoint contains no tensors")
+    for name in ("cfg.npy", "tokenizer.json", "groups.npy", "members.npy", "padding.npy", "window.npy",
+                 "qlevels.npy", "rope.npy", "ropeint.npy", "rope_glob.npy"):
+        path = next((p / name for p in (step, step.parent) if (p / name).is_file()), None)
+        if path is None:
+            if name in ("cfg.npy", "tokenizer.json"):
+                raise ValueError(f"missing native identity file: {name}")
+            continue
+        if not any(p["scope"] == "checkpoint" and p["name"] == name for p in files):
+            pin("checkpoint", name, path)
+    for name in ("tools.json", "actor_v2.json"):
+        if (step / name).is_file():
+            pin("schema", name, step / name)
+    for circuit in manifest["circuits"]:
+        name = circuit["file"]
+        if Path(name).name != name or not name.endswith(".npy"):
+            raise ValueError("circuit path must be a local filename")
+        pin("artifacts", name, artifacts / name)
+        if files[-1]["sha256"] != circuit["sha256"]:
+            raise ValueError("native circuit hash differs from export manifest")
+    pin("artifacts", "composition.npy", artifacts / "composition.npy")
+    if files[-1]["sha256"] != manifest["composition"]["sha256"]:
+        raise ValueError("native composition hash differs from export manifest")
+    for name, projection in manifest.get("result_projections", {}).items():
+        filename = projection["file"]
+        if name not in SUPPORTED or Path(filename).name != filename or projection.get("format") != "safe-base-result-v1":
+            raise ValueError("unsupported result projection")
+        pin("artifacts", filename, artifacts / filename)
+        if files[-1]["sha256"] != projection["sha256"]:
+            raise ValueError("native result projection hash differs")
+    root = Path(__file__).resolve().parent.parent
+    for name in ("examples/skill_runtime.tern", "examples/native_skill_rpc.tern", "tfs/native_result.py"):
+        pin("runtime", name, root / name)
+    if binary is not None:
+        pin("executable", "native_skill_rpc", binary)
+    files.sort(key=lambda p: (p["scope"], p["name"]))
+    return _descriptor(files, schemas, manifest, selected, evidence)
+
+
+def _descriptor(files, schemas, manifest, selected, evidence):
+    by_scope = lambda scope: [p for p in files if p["scope"] == scope]
+    tokenizer = next(p["sha256"] for p in files if p["name"] == "tokenizer.json")
+    pins = {"checkpoint_sha256": digest(by_scope("checkpoint")), "tokenizer_sha256": tokenizer,
+            "schema_sha256": digest(by_scope("schema")), "circuits_sha256": digest(by_scope("artifacts")),
+            "composition_sha256": next(p["sha256"] for p in files if p["name"] == "composition.npy"),
+            "runtime_sha256": digest(by_scope("runtime"))}
+    if by_scope("executable"):
+        pins["executable_sha256"] = by_scope("executable")[0]["sha256"]
+    abi = {"artifact_version": 2, "composition_semantics": "source-isolated-v1",
+           "schema_sha256": pins["schema_sha256"], "vocabulary": schemas["V"], "base_vocabulary": schemas["v0"],
+           "components": [c["kind"] for c in manifest["circuits"]], "capacity": manifest["capacity"],
+           "service_kind": "explicit-single-circuit", "provisional": True,
+           "result_projections": manifest.get("result_projections", {})}
+    identity = digest({"pins": pins, "abi": abi})
+    records = []
+    for name in selected:
+        receipts = [copy.deepcopy(e) for e in evidence if e.get("skill") == name]
+        for receipt in receipts:
+            validate_evidence(receipt, identity)
+        records.append({"name": name, "evidence": receipts,
+                        "certified": any(e["backend"] == "native-tern-metal" for e in receipts)})
+    result = {"protocol": "native-skill", "version": 1, "engine": "compiled-skill-rpc",
+              "learned_delegation": False, "abi": abi, "abi_sha256": digest(abi), "pins": pins,
+              "tokenizer_sha256": tokenizer, "identity_sha256": identity, "files": files, "skills": records}
+    return {**result, "descriptor_id": digest(result)}
+
+def verify_files(descriptor, step, artifacts, *, binary=None):
+    verify_descriptor(descriptor)
+    expected = build_descriptor(step, artifacts, skills=[s["name"] for s in descriptor["skills"]],
+                                evidence=[e for s in descriptor["skills"] for e in s["evidence"]], binary=binary)
+    if descriptor != expected:
+        raise ValueError("native files no longer match descriptor")
+    return descriptor
+
+def validate_evidence(receipt, identity):
+    if receipt.get("identity_sha256") != identity or receipt.get("backend") not in BACKENDS:
+        raise ValueError("evidence identity/backend differs")
+    if receipt.get("evidence_class") != BACKENDS[receipt["backend"]] or receipt.get("passed") is not True:
+        raise ValueError("nonpositive or incompatible evidence")
+    if type(receipt.get("cases")) is not int or receipt["cases"] < 1:
+        raise ValueError("positive test cases required")
+    for field in ("trace_sha256", "verifier_sha256"):
+        value = receipt.get(field, "")
+        if len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+            raise ValueError("evidence hash missing")
+
+def verify_descriptor(descriptor):
+    if descriptor.get("protocol") != "native-skill" or descriptor.get("version") != 1:
+        raise ValueError("unsupported native capability version")
+    if digest({k: v for k, v in descriptor.items() if k != "descriptor_id"}) != descriptor.get("descriptor_id"):
+        raise ValueError("native descriptor hash differs")
+    if descriptor.get("engine") != "compiled-skill-rpc" or descriptor.get("learned_delegation") is not False:
+        raise ValueError("unsupported native execution engine")
+    if digest(descriptor["abi"]) != descriptor.get("abi_sha256"):
+        raise ValueError("native ABI hash differs")
+    if digest({"pins": descriptor["pins"], "abi": descriptor["abi"]}) != descriptor.get("identity_sha256"):
+        raise ValueError("native identity hash differs")
+    names = []
+    for skill in descriptor["skills"]:
+        names.append(skill["name"])
+        if skill["name"] not in SUPPORTED:
+            raise ValueError("unsupported remotely callable skill")
+        for receipt in skill["evidence"]:
+            validate_evidence(receipt, descriptor["identity_sha256"])
+        if skill.get("certified") != any(e["backend"] == "native-tern-metal" for e in skill["evidence"]):
+            raise ValueError("certification has no native positive evidence")
+    if not names or len(set(names)) != len(names):
+        raise ValueError("duplicate or missing native skills")
+    return descriptor
+
+def attach_card(body, descriptor):
+    verify_descriptor(descriptor)
+    return {**body, "ext": {**body.get("ext", {}), EXT: copy.deepcopy(descriptor)}}
+
+def discover(card, pinned, *, certified=False, verifier_pins=()):
+    why = MR.verify_card(card, pinned=set(pinned))
+    if why:
+        raise ValueError(f"TTL card: {why}")
+    descriptor = verify_descriptor(card.get("ext", {}).get(EXT, {}))
+    if certified and not any(e["backend"] == "native-tern-metal" and e["verifier_sha256"] in verifier_pins
+                             for s in descriptor["skills"] for e in s["evidence"]):
+        raise ValueError("no native replay evidence from a pinned verifier")
+    return copy.deepcopy(descriptor)
