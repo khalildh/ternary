@@ -28,6 +28,8 @@ TRANSITION = "schedule.transition.json"
 FIELDS = {"format","training_state_abi","executor_profile","source_package_id","source_profile",
     "source_continuation","inputs","trainer_sha256","steps","ckpt_every","receipt","receipt_sha256",
     "max_package_bytes","max_input_bytes","purpose","browser_profile_verified","quality_promotion","job_sha256"}
+RUNTIME_FALLBACKS=("groups.npy","qlevels.npy","ropeint.npy","rope.npy","rope_glob.npy","window.npy",
+                   "rot.npy","codegate.npy","tokenizer.json","etrit.txt","ttrit.txt")
 
 
 def _raw(path):
@@ -37,6 +39,14 @@ def _raw(path):
 def _native_profile(package):
     P._require(not any("/" not in n and n.endswith((".tacc.npy",".tst.npy")) and not n.startswith("E.")
                        for n in package["files"]),"other trit-rule families need their own reviewed serializer")
+
+
+def _no_ambient_fallback(source,package):
+    # HT.run_file historically searches the run directory when a checkpoint
+    # lacks optional metadata. A package job must not borrow unpinned siblings.
+    source=Path(source).resolve()
+    P._require(not any(name not in package["files"] and (source.parent / name).exists()
+                       for name in RUNTIME_FALLBACKS),"native joint package would borrow ambient run metadata")
 
 
 def inspect_inputs(root, package, *, max_input_bytes=32<<20):
@@ -128,6 +138,7 @@ def make_job(source,inputs,*,expected_package_id,steps,trainer,receipt,receipt_v
     P._disjoint(source,inputs)
     package=J.check_source_package(source,expected_package_id,max_package_bytes=max_package_bytes)
     _native_profile(package)
+    _no_ambient_fallback(source,package)
     trainer_sha=P.J.file_sha(trainer)
     P._require(package["replay_pins"].get("joint_trainer_sha256")==trainer_sha,
                "joint native executable differs from source replay pin")
@@ -169,6 +180,7 @@ def validate_job(job,source,inputs,*,expected_job_sha256,current_package_id,opte
     P._require(current_package_id==job["source_package_id"],"joint source package is stale")
     package=J.check_source_package(source,current_package_id,max_package_bytes=job["max_package_bytes"])
     _native_profile(package)
+    _no_ambient_fallback(source,package)
     P._require(package["profile"]==job["source_profile"] and package["continuation"]==job["source_continuation"],
                "joint source continuation differs")
     P._require(package["replay_pins"].get("joint_trainer_sha256")==job["trainer_sha256"],

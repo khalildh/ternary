@@ -4,7 +4,6 @@ No optimizer averaging, zeroing, serving switch, browser registration or quality
 promotion occurs here. The operator owns data authorization and resource leases.
 The checked candidate remains an unqualified source snapshot for a frozen judge.
 """
-import json
 from pathlib import Path
 import shutil
 import tempfile
@@ -159,7 +158,11 @@ def materialize_candidate(job,source,inputs,donor,replay,out,*,expected_job_sha2
             protected_source_files=description["unclassified_source_files"],capabilities=parent["capabilities"],
             replay_pins=parent["replay_pins"],evaluation_pins=parent["evaluation_pins"],
             max_source_bytes=job["max_package_bytes"],max_package_bytes=job["max_package_bytes"])
-    for name,entry in parent["files"].items():
-        if entry["role"]=="protected" and name not in expected:
-            P._require(candidate["files"].get(name)==entry,"candidate changed protected parent bytes")
+    try:
+        for name,entry in parent["files"].items():
+            if entry["role"]=="protected" and name not in expected:
+                P._require(candidate["files"].get(name)==entry,"candidate changed protected parent bytes")
+    except Exception:
+        shutil.rmtree(out)
+        raise
     return candidate,comparison

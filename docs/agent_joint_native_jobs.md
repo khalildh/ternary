@@ -11,7 +11,9 @@ source package, a native trainer pinned by that package, current immutable
 logical schedule bytes, a separately pinned physical mapping and all mapped data
 bytes. Raw-v1 parents also require the explicit legacy-to-logical transition;
 logical-v2 parents forbid a second transition. Saved mappings are historical
-bytes, never fallback paths for a new job.
+bytes, never fallback paths for a new job. A missing optional metadata file must
+not silently resolve from the package's parent run directory: preflight rejects
+any such unpinned fallback before native dispatch.
 
 The caller supplies a data receipt binding the current parent, capability/profile
 identity and full input inventory. A trusted external verifier authenticates this
@@ -57,7 +59,27 @@ The result gets a fresh complete package identity and remains unqualified.
 This is the continuation/replay/selection portion of the lifecycle. Actual native
 run evidence, an independently certified current data source, the fixed held-out
 judge, resource measurements and promotion/rollback are separate requirements.
+Pinning the executable alone does not certify separately loaded shader sources
+or every ambient runtime setting; those dependencies also belong to the reviewed
+protected runtime profile before production admission.
 The full-model source must first carry its versioned self-contained protected
 runtime/profile. No full-model, browser-joint or quality certification follows
 from the serializer fixtures in `test_agent_joint_jobs.py` and
 `test_agent_joint_replay.py`.
+
+## Restricted mechanics runner
+
+`python -m crowd.verify_joint_native_mechanics --help` describes the reproducible
+native fixture runner. It accepts only a nonzero native D32/V70/L2 raw checkpoint,
+its externally expected inventory SHA and the retained two-bucket numeric data.
+It works in a fresh output directory, compiles the native program if a pinned
+binary is not supplied, then performs one GPU update, a separate CPU replay and
+exact candidate selection. A GPU lease and `--opt-in` are mandatory. Enable
+`TERN_GPU_LOG=1` to retain actual native dispatch observations. Wrap the complete
+command in the operator's process-tree RSS/free-memory/time guard.
+
+This runner adds an explicitly fixture-only tokenizer and fixed metadata to its
+owned source copy. It never relabels those as real tokenizer/circuit assets, never
+changes the retained numeric evidence, and never runs the production quality
+judge. Its receipt records these limits, requested backends, actual observed GPU
+dispatch lines, exact state inventories and every class-specific counter.

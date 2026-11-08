@@ -154,3 +154,9 @@ def test_run_rejects_gpu_under_cpu_lease_before_process_dispatch(job_case,tmp_pa
     with pytest.raises(ValueError,match="GPU execution"):
         W.execute_native(job,package,data,tmp_path / "out",trainer=trainer,
             expected_job_sha256=job["job_sha256"],current_package_id=m["package_id"],opted_in=True,device="gpu")
+
+
+def test_native_run_cannot_borrow_unpinned_optional_metadata_from_parent(job_case):
+    package=job_case[0]
+    np.save(package.parent / "qlevels.npy",np.ones(1,np.int64))
+    with pytest.raises(ValueError,match="ambient run metadata"):validate(job_case)

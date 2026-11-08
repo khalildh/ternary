@@ -1,0 +1,54 @@
+{
+  "base_commit": "498c6579458598a0f33bd70e804f4923e6950fa6",
+  "boundaries": {
+    "browser_joint_profile_verified": false,
+    "frozen_quality_judge_executed": false,
+    "full_model_executed": false,
+    "production_donor_admission": false,
+    "quality_promotion": false,
+    "real_model_peer_network_executed": false
+  },
+  "guard_limits": {
+    "maximum_process_tree_rss_kib": 1048576,
+    "minimum_free_percent": 25,
+    "seconds": 45
+  },
+  "guard_sha256": "43af1034856efbeddadc31dbdb531382fd3ede412cab2cc782ce91d4666d046d",
+  "mechanics_runner_status": "prepared-not-executed-awaiting-exclusive-resource-lease",
+  "native_schedule_commit": "94ab7aa54c1d89213d89d8108f89f9a9de12a0b2",
+  "next_required": [
+    "Actual bounded native GPU donor and independent CPU replay through these APIs",
+    "Self-contained versioned full-model runtime/profile binding and resource-authorized full-model execution",
+    "Certified current data receipt and fixed held-out quality evaluation before promotion",
+    "Real model-driven same-host authenticated peer coordination, independent identities/state and sockets/TLS"
+  ],
+  "scope": "joint-native-job-and-candidate-serializer-fixtures",
+  "source_sha256": {
+    "crowd/agent_joint_contract.py": "2bba438a2d9621c7255e1fd43595f0f31b05135f35881fb6c6c5ab05bc5806ee",
+    "crowd/agent_joint_jobs.py": "64f27a94572c35114072c29d13c89d5f28ef58c8eabab955f4af413d302b973d",
+    "crowd/agent_joint_package.py": "e690afa305edd4fe38e4a0445a6977a11e2392c36e648935add0611bfbc55777",
+    "crowd/agent_joint_replay.py": "46c1fcaef5dc1443ed9eac9cfe7f7077b583d36ddb3d9ffb248d4116067d39fc",
+    "crowd/agent_joint_schedule.py": "dc50ce12d489857c5a1144dc14d77f6be596224ffd8cf7d07a606e4e684612c9",
+    "crowd/verify_joint_native_mechanics.py": "6aac01b069620beb2e27ade5ec9d0b040f8f4a7960022589c1dc6651cb486481",
+    "tests/test_agent_joint_contract.py": "e64ec6aee85dc7d26eb49504c59d55ca90370ac7a8acb92b38fb46bc0973209e",
+    "tests/test_agent_joint_jobs.py": "8d38e05205a1f9837e2ffbd6f307486459d5e40b4272e75c66a889f3b0a058fa",
+    "tests/test_agent_joint_mapping.py": "d9eded60d14a6f4cfdcf0f65caa6f6fc2f6dbbc0a6a7dbe2e5b773ac190dbba7",
+    "tests/test_agent_joint_package.py": "c5a7d35a09e91685dd2f5a16043590c89ff96040880226bf3f2a6831e6660b6e",
+    "tests/test_agent_joint_replay.py": "8047104b1f1e272b3e77cbf9a54d13c0fa518504c5792c08fec5bfe3fdb79ea8",
+    "tests/test_agent_joint_schedule.py": "468758420c5bcea4d89c84ecb314b0b2b7017f5e323e8d6c106acb72de898849"
+  },
+  "test_result": {
+    "backend_environment": {
+      "TERN_DEVICE": "cpu",
+      "TERN_NO_GPU": "1",
+      "TERN_THREADS": "1"
+    },
+    "errors": 0,
+    "failures": 0,
+    "junit_path": "docs/verification/joint_native_job_fixtures_20261108.xml",
+    "junit_sha256": "58122e56986cb5ea08e4c5fd55b42f2eccc59442a7c18fcc4b935771ea9ffbd9",
+    "native_training_executed": false,
+    "seconds": "12.411",
+    "tests": 129
+  }
+}
