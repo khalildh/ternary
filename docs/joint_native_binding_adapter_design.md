@@ -1,6 +1,9 @@
 # Versioned native binding adapter for training
 
-Status: staged design, no new loader, initializer, job or serving admission enabled.
+Status: local ordinary-SFT archive and explicit evaluation launcher implemented;
+49 CPU fixture tests pass. Actual full-model rebinding, native compilation and GPU
+evaluation of this entry point have not run. No initializer, donor job admission
+or serving admission is enabled.
 Branch base is PR315 head `1c43df704f3a480627e2f49e98f88fde5be18567`, which includes
 main `93cd16946e73ac3fdfe778c3002e3dd6cb9a2336`. PR315's flat positive-K format
 continues to reject sealed native sources and mixed K0. No schema is relaxed.
@@ -37,11 +40,12 @@ Do not edit that old receipt or copy those claims into the new current state.
 
 ## Proposed separate layout
 
-Provisional shared outer format: `tern-agent-bound-native-training-package-v1`.
+Agreed shared outer format: `tern-agent-bound-native-training-package-v1`.
 Its state-profile selector must be explicit: local ordinary SFT reuses the native
 base SRM/E-U serializer without latent state; joint initialization/mixed training
 uses `integer-hybrid-joint-mixed-buckets-v1` and its separate validator. Exact
-ordinary profile and outer-format names require owner agreement before code.
+ordinary profile is `integer-hybrid-ordinary-sft-continuation-v1`, with counter
+profile `ordinary_hybrid_session_v1`; the root owner approved these names.
 Sharing immutable-asset materialization does not make those update/counter/data
 profiles interchangeable or enable an existing full-v1 browser executor.
 
@@ -114,10 +118,12 @@ binding SHA as a semantic hash produced by a different JSON serializer. Its raw
 bytes remain the trust input.
 
 A post-training binder must not reuse old preserved-weight hashes as its current
-inventory or retain an inaccurate unchanged-state claim. It authenticates the
-full returned state against independent native replay, preserves fixed bytes and
-issues a new current receipt. A signed/hashed training result alone establishes
-neither improved quality nor permission to advertise a service.
+inventory or retain an inaccurate unchanged-state claim. A donor result requires
+independent native replay. A trusted local run may instead authenticate origin
+through a separately supplied local observer, while explicitly recording
+`independent_numerical_replay_verified=false`. Both preserve fixed bytes and
+issue a new current receipt. Neither establishes improved quality or permission
+to advertise a service.
 
 ## Local ordinary-SFT output rebinding
 
@@ -249,12 +255,36 @@ history/capture certificate remains a separate agreement and admission gate.
 
 ## Validation and staged activation
 
-First implement only tiny filesystem/schema fixtures for the new format:
+The local ordinary path now implements tiny filesystem/schema fixtures for:
 historical raw-pin checks, complete role inventory, layout containment, unchanged
 relative tool/runtime resolution and negative tests proving both old readers
 reject it. Reject incomplete/extra state, stale parents, partial receipts and
 rewritten fixed assets before a native run. Do not call full-model hashing from
 a metadata-only preflight.
+
+`tfs.native_rebind_plan` authenticates the initial seal, explicit candidate
+inventory and pinned RUN metadata without writing a checkpoint.
+`tfs.native_training_archive` preserves current learned/optimizer bytes and
+relative fixed assets in the new layout. Its externally supplied observer must
+authenticate the selected local execution and source parent. The current receipt
+distinguishes the selected checkpoint update count from the full run's completed
+count, and compares modifications against the immutable initial binding.
+`tfs.native_training_launcher` verifies the complete archive and separately
+pinned executable/prompt bytes before preparing the explicit eight-argument
+evaluation entry point. The native metadata guard checks that mode and the raw
+manifest pin before loading model parameters. The existing six-argument initial
+binding gate remains available.
+
+The 49 focused CPU fixture cases passed in 18.580 seconds with zero failures or
+errors. They include injected mock observations, not actual native execution.
+The pure Tern marker was interpreted by those cases; its compiler parser/checker
+also passed. No native binary or full-model artifact was produced by these checks.
+Reproduce with `TERN_NO_GPU=1 TERN_DEVICE=cpu TERN_THREADS=1` and the repository
+Python environment running `pytest -q -n0 tests/test_native_training_archive.py
+tests/test_native_training_launcher.py`. The unused actual-model read-only
+preflight lease was revoked; it has not run, and no current archive was copied.
+Main's trusted local raw-checkpoint skill evaluation proceeds independently of
+this portable archive work.
 
 Then pair the numeric owner's tiny initializer and mixed K0/positive proofs with
 exact package input/output inventories. Check independent base clocks, per-class
