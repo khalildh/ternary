@@ -1,0 +1,290 @@
+# Experimental ABI3 actor/Session2/latent executor. Common registry adapters and
+# external providers remain UNBOUND (common_bound=0) in this constructor. Native
+# TFS, actor framing and latent decisions are compiled; host work binds completed
+# descriptor indices and submits their private decoder/state buffers.
+import actor_model as A
+import actor_stage1_core as C
+import actor_stage1_memory as M
+import hybrid_int_decode as D
+import latent_runtime as Lat
+import skill_runtime as S
+import skill_session_v2 as Q
+import skill_calls as Calls
+
+type Runtime = { bank: A.Bank,core: C.Core,skills: list[Q.Session],numeric: list[Lat.State],params: Lat.Params,calls: Calls.Calls,
+    lifecycle: S.Engine,lifecycle_input: tensor[int64,1],retired_subject: tensor[int64,1],
+    mask: S.Engine,mask_input: tensor[int64,1],constraints: list[tensor[int64,1]],
+    mask_inputs: list[tensor[int64,1]],mask_outputs: list[tensor[int64,1]],
+    arena: tensor[int64,1],table: tensor[int64,1],prompt: tensor[int64,1],results: tensor[int64,1],dimensions: tensor[int64,1],
+    role: tensor[int64,1],token: tensor[int64,1],actors: int,context: int }
+gpu kernel role_from_force(control: buf[int64],role: buf[int64]) group 1 { role[0] = control[0] }
+gpu kernel read_token(arena: buf[int64],token: buf[int64],position: int64) group 1 { token[0] = arena[position] }
+gpu kernel record(out: buf[int64],subject: buf[int64],token: buf[int64],force: buf[int64],control: buf[int64],auth: buf[int64],
+                  ns: int64,na: int64,action: int64,position: int64,calls: buf[int64],committed: int64,error: int64,denied: buf[int64],bound: buf[int64]) group 1 {
+    out[0] = subject[0]
+    out[1] = token[0]
+    out[2] = force[0]
+    out[3] = action
+    out[4] = control[2]
+    out[5] = calls[1]
+    out[6] = position
+    out[7] = control[1]
+    out[8] = control[5]
+    out[9] = auth[na+3]
+    out[10] = auth[na+4]
+    out[11] = auth[na+5]
+    out[12] = error
+    out[13] = committed
+    out[14] = denied[0]
+    out[15] = bound[0]
+}
+fn call_count(rt: Runtime) -> tensor[int64,1] { return contiguous(rt.calls.ledger.output[1..2]) }
+fn event(rt: Runtime,kind: int,actor: int,source: int,length: int) {
+    let command = tensor([kind,actor,source,length,0],"int64")
+    C.queue_event(rt.core,command,call_count(rt))
+}
+fn make(bank: A.Bank,artifacts: str,skills: str,calls: str,params: Lat.Params,prompt: tensor[int64,1]) -> Runtime {
+    let core = C.load(artifacts)
+    assert(bank.slots == core.config[1] & len(prompt) < core.config[3],"Stage1 model/context bank binding")
+    let template = Q.load(skills)
+    assert(template.vocabulary == bank.decoders[0].c.V,"Stage1 Session2/model vocabulary")
+    let sessions: list[Q.Session] = [template]
+    for i in 1..bank.slots { push(sessions,Q.new_context(template)) }
+    # All decoder siblings must exist before installing private latent steering.
+    let numeric: list[Lat.State] = []
+    let latent_profile = load_tensor(artifacts+"/latent_profile.npy","int64",1)
+    assert(len(latent_profile) == 4,"Stage1 latent profile")
+    if latent_profile[0] == 1 { assert(params.enabled & params.kmax >= latent_profile[1],"declared latent capability lacks matching numeric module") }
+    for decoder in bank.decoders {
+        assert(D.position(decoder) == 0,"Stage1 run requires a fresh private decoder bank")
+        push(numeric,Lat.new_state(decoder,params))
+    }
+    let ledger = Calls.load(calls)
+    assert(ledger.caps == template.caps,"Stage1 native ledger capability binding")
+    let table = load_tensor(artifacts+"/table.npy","int64",1)
+    let arena_size = bank.slots*core.config[3]
+    let result_size = bank.slots*core.config[6]
+    let lifecycle = S.load(artifacts+"/lifecycle.npy")
+    assert(lifecycle.inputs == bank.slots+core.ns & len(lifecycle.output) == 3*bank.slots+1,"Stage1 retirement wire map")
+    let mask = S.load(artifacts+"/mask.npy")
+    assert(mask.inputs == core.ns+3 & len(mask.output) == 18+core.config[13]+core.config[14],"Stage1 actor namespace mask binding")
+    let constraints: list[tensor[int64,1]] = []
+    for i in 0..bank.slots { push(constraints,zeros("int64",[template.vocabulary+2])) }
+    let rt = Runtime { bank: bank,core: core,skills: sessions,numeric: numeric,params: params,calls: ledger,
+        lifecycle: lifecycle,lifecycle_input: zeros("int64",[lifecycle.inputs]),retired_subject: zeros("int64",[9]),
+        mask: mask,mask_input: zeros("int64",[mask.inputs]),constraints: constraints,mask_inputs: [],mask_outputs: [],
+        arena: zeros("int64",[arena_size]),table: table,prompt: prompt,results: zeros("int64",[result_size]),
+        dimensions: tensor([arena_size,len(table),len(prompt),result_size],"int64"),
+        role: zeros("int64",[1]),token: zeros("int64",[1]),actors: bank.slots,context: core.config[3] }
+    gpu_batch_begin()
+    Calls.queue_initialize(ledger,tensor([0],"int64"),tensor([1],"int64"))
+    C.queue_initialize(core,len(prompt),call_count(rt))
+    gpu_batch_end()
+    return rt
+}
+gpu kernel mask_input(state: buf[int64],input: buf[int64],route: buf[int64],control: buf[int64],bound: buf[int64],n: int64) group 64 {
+    let i = int64(global_id())
+    if i < n { input[i] = state[i] }
+    if i == 0 { input[n] = route[0];input[n+1] = control[0];input[n+2] = bound[0] }
+}
+gpu kernel compose_mask(control: buf[int64],permissions: buf[int64],output: buf[int64],vocabulary: int64,lo: int64,tokens: int64) group 64 {
+    let i = int64(global_id())
+    if i == 0 { output[0] = control[0];output[1] = control[1] }
+    if i < vocabulary {
+        output[2+i] = control[2+i]
+        if permissions[0] == 1 {
+            if i >= lo & i < lo+tokens { output[2+i] = permissions[2+i-lo] } else {
+                if permissions[1] == 1 { output[2+i] = 1 }
+            }
+        }
+    }
+}
+fn constraints(rt: Runtime,actor: int) -> tensor[int64,1] {
+    let s = rt.skills[actor]
+    let tokens = 16+rt.core.config[13]+rt.core.config[14]
+    gpu_batch_begin()
+    launch(mask_input,(rt.core.ns+32)/64,rt.core.control.output,rt.mask_input,s.route_input,s.control,rt.core.common_bound,rt.core.ns)
+    C.queue_graph(rt.mask,rt.mask_input)
+    push(rt.mask_inputs,C.snapshot(rt.mask_input));push(rt.mask_outputs,C.snapshot(rt.mask.output))
+    launch(compose_mask,(s.vocabulary+32)/64,s.control,rt.mask.output,rt.constraints[actor],s.vocabulary,rt.core.config[8],tokens)
+    gpu_batch_end()
+    return rt.constraints[actor]
+}
+gpu kernel proposal_denial(control: buf[int64],token: buf[int64],output: buf[int64],vocabulary: int64) group 1 {
+    output[0] = 1
+    if token[0] >= 0 & token[0] < vocabulary { output[0] = control[2+token[0]] }
+    if control[0] == 1 {
+        output[0] = 1
+        if token[0] == control[1] { output[0] = 0 } else { gpu_fail(72) }
+    }
+}
+gpu kernel lifecycle_input(previous: buf[int64],control: buf[int64],input: buf[int64],actors: int64,ns: int64) group 64 {
+    let i = int64(global_id())
+    if i < actors { input[i] = previous[i] }
+    if i < ns { input[actors+i] = control[i] }
+}
+gpu kernel retirement_snapshot(output: buf[int64],snapshot: buf[int64],actors: int64,index: int64) group 1 {
+    for j in uint32(0)..9 { snapshot[j] = 0 }
+    snapshot[0] = output[actors+1+2*index]
+    snapshot[1] = output[actors+2+2*index]
+}
+gpu kernel cancel_call_input(previous: buf[int64],input: buf[int64],snapshot: buf[int64],n: int64) group 64 {
+    let i = int64(global_id())
+    if i < n { input[i] = previous[i] }
+    if i == 0 {
+        input[n] = 4
+        input[n+1] = snapshot[0]
+        input[n+2] = snapshot[1]
+        input[n+3] = 0
+        input[n+4] = 0
+        input[n+5] = 4
+        input[n+6] = 1
+        input[n+7] = 0
+        input[n+8] = -1
+        input[n+9] = 0
+    }
+}
+fn retire(rt: Runtime) {
+    gpu_batch_begin()
+    launch(lifecycle_input,(rt.core.ns+32)/64,rt.lifecycle.output,rt.core.control.output,rt.lifecycle_input,rt.actors,rt.core.ns)
+    C.queue_graph(rt.lifecycle,rt.lifecycle_input)
+    gpu_batch_end()
+    let count = rt.lifecycle.output[rt.actors]
+    assert(count >= 0 & count <= rt.actors,"compiled bounded retirement count")
+    for i in 0..count {
+        let actor = rt.lifecycle.output[rt.actors+1+2*i]
+        assert(actor >= 0 & actor < rt.actors,"compiled retired actor descriptor")
+        gpu_batch_begin()
+        launch(retirement_snapshot,1,rt.lifecycle.output,rt.retired_subject,rt.actors,i)
+        C.queue_authority_snapshot(rt.core,rt.numeric[actor],rt.retired_subject,tensor([0],"int64"),
+            tensor([4],"int64"),tensor([-1],"int64"),tensor([0],"int64"),4)
+        launch(cancel_call_input,(rt.calls.state_size+32)/64,rt.calls.ledger.output,rt.calls.ledger_input,
+            rt.retired_subject,rt.calls.state_size)
+        C.queue_graph(rt.calls.ledger,rt.calls.ledger_input)
+        launch(Calls.copy_prefix,(rt.calls.state_size+32)/64,rt.calls.ledger.output,rt.calls.input,rt.calls.state_size)
+        gpu_batch_end()
+    }
+}
+
+fn clock_bos(rt: Runtime,actor: int) {
+    let s = rt.skills[actor]
+    let source = tensor([0],"int64")
+    let outer = tensor([1],"int64")
+    gpu_batch_begin()
+    Q.queue_preview(s,rt.token,source,outer)
+    Calls.queue_admit(rt.calls,s.router.output,source,outer,contiguous(rt.core.subject[0..1]),contiguous(rt.core.subject[1..2]))
+    Q.queue_prepare(s,rt.calls.grants,rt.calls.tickets)
+    gpu_batch_end()
+    Q.execute(s)
+    gpu_batch_begin()
+    Calls.queue_complete(rt.calls,s.event,s.resolved_operation,s.route_input)
+    gpu_batch_end()
+}
+
+# Materialize pending actor frames/task spans, then feed them only to the LM and
+# numeric commit capture. Skill/actor parsers are not clocked by opaque replay.
+fn prepare(rt: Runtime) -> logic {
+    let c = rt.core
+    let initial = S.step(c.bootstrap,0,0,contiguous(c.control.output[0..c.ns]))
+    launch(M.copy_segments,(2*rt.actors*rt.context+32)/64,initial,rt.arena,rt.table,rt.prompt,rt.results,
+        0,2*rt.actors,rt.context,rt.dimensions)
+    let reply = S.step(c.reply,0,0,contiguous(c.control.output[0..c.ns]))
+    launch(M.copy_segments,(10*c.config[5]+32)/64,reply,rt.arena,rt.table,rt.prompt,rt.results,
+        c.ns+5,10,c.config[5],rt.dimensions)
+    launch(C.prefix,(c.ns+32)/64,reply,c.control.output,c.ns)
+    if c.control.output[5] != 0 { retire(rt); return false }
+    let actor = c.control.output[1]
+    assert(actor >= 0 & actor < rt.actors,"Stage1 idle requires a compiled pending-provider completion")
+    let decoder = rt.bank.decoders[actor]
+    let st = rt.numeric[actor]
+    let base = 8+actor*(15+3*c.config[2])
+    let position = c.control.output[base+9]
+    let end = c.control.output[base+3]
+    assert(D.position(decoder) == position,"Stage1 decoder/controller cache binding")
+    gpu_batch_begin()
+    C.queue_snapshot(c,tensor([4],"int64"))
+    C.queue_authority(c,st,rt.token,tensor([4],"int64"),tensor([-1],"int64"),tensor([0],"int64"),3)
+    gpu_batch_end()
+    if c.auth.output[c.na+12] != 0 {
+        assert(position == 0 & st.valid[0] == 0,"new actor epoch requires fresh private numeric/cache state")
+    }
+    for p in position..end {
+        launch(read_token,1,rt.arena,rt.token,actor*rt.context+p)
+        D.step(decoder,rt.token)
+        Lat.capture_commit(decoder,st,rt.token,D.position(decoder))
+        gpu_batch_begin()
+        C.queue_commit(c,st,rt.token,tensor([4],"int64"))
+        gpu_batch_end()
+        if p == 0 { clock_bos(rt,actor) }
+    }
+    if end > position {
+        gpu_batch_begin()
+        event(rt,12,actor,0,end-position)
+        gpu_batch_end()
+    }
+    return true
+}
+
+fn consume(rt: Runtime,token: tensor[int64,1]) -> tensor[int64,1] {
+    let c = rt.core
+    let actor = c.control.output[1]
+    assert(actor >= 0 & actor < rt.actors,"Stage1 consume needs compiled runnable descriptor")
+    # These references remain the original SUBJECT throughout possible rotation.
+    let decoder = rt.bank.decoders[actor]
+    let st = rt.numeric[actor]
+    let s = rt.skills[actor]
+    let trace = zeros("int64",[16])
+    let effective = constraints(rt,actor)
+    let denied = zeros("int64",[1])
+    gpu_batch_begin()
+    launch(proposal_denial,1,effective,token,denied,s.vocabulary)
+    launch(role_from_force,1,s.control,rt.role)
+    C.queue_snapshot(c,rt.role)
+    Q.queue_preview(s,token,rt.role,contiguous(c.subject[3..4]))
+    Calls.queue_admit(rt.calls,s.router.output,rt.role,contiguous(c.subject[3..4]),
+        contiguous(c.subject[0..1]),contiguous(c.subject[1..2]))
+    Q.queue_prepare(s,rt.calls.grants,rt.calls.tickets)
+    C.queue_authority(c,st,token,rt.role,s.current_owner,s.control,1)
+    gpu_batch_end()
+    if c.auth.output[c.na] == 1 {
+        let control = C.latent_control(c)
+        gpu_batch_begin()
+        C.queue_latent_work(c,call_count(rt))
+        gpu_batch_end()
+        let before = D.position(decoder)
+        # LATENT_REENCODE: only the numeric module feeds the committed token at
+        # its old last position. No Session2/actor/parser/arena API runs here.
+        assert(Lat.reason_step(decoder,rt.params,st,control),"authorized numeric recurrence refused")
+        assert(D.position(decoder) == before,"successful THINK appended a model position")
+        launch(record,1,trace,c.subject,token,rt.role,c.control.output,c.auth.output,c.ns,c.na,1,before,rt.calls.ledger.output,0,c.control.output[c.ns],denied,c.common_bound)
+        retire(rt)
+        return trace
+    }
+    gpu_batch_begin()
+    C.queue_token(c,token,s.control,s.current_actor_enable,call_count(rt))
+    launch(M.copy_segments,1,c.control.output,rt.arena,rt.table,rt.prompt,rt.results,
+        c.ns+7,1,1,rt.dimensions)
+    gpu_batch_end()
+    let committed = c.control.output[c.ns+10]
+    let error = c.control.output[c.ns]
+    if committed == 1 {
+        D.step(decoder,token)
+        Lat.capture_commit(decoder,st,token,D.position(decoder))
+        gpu_batch_begin()
+        C.queue_fed(c,1,call_count(rt))
+        C.queue_commit(c,st,token,rt.role)
+        gpu_batch_end()
+        Q.execute(s)
+        gpu_batch_begin()
+        Calls.queue_complete(rt.calls,s.event,s.resolved_operation,s.route_input)
+        gpu_batch_end()
+    }
+    launch(record,1,trace,c.subject,token,rt.role,c.control.output,c.auth.output,c.ns,c.na,0,D.position(decoder),rt.calls.ledger.output,committed,error,denied,c.common_bound)
+    retire(rt)
+    return trace
+}
+fn advance(rt: Runtime) -> tensor[int64,1] {
+    let actor = rt.core.control.output[1]
+    let token = D.skill_sample(rt.bank.decoders[actor],constraints(rt,actor))
+    return consume(rt,token)
+}

@@ -1,0 +1,180 @@
+# Device binding for Stage1 actor/token/latent authorization graphs. Every
+# scheduling, budget and framing decision remains a circuit output. Descriptor
+# selection and actual decoder submission belong to the executor using this API.
+import skill_runtime as S
+import latent_runtime as Lat
+
+type Core = { control: S.Engine,gate: S.Engine,auth: S.Engine,reply: S.Engine,bootstrap: S.Engine,
+    input: tensor[int64,1],gate_input: tensor[int64,1],auth_input: tensor[int64,1],
+    subject: tensor[int64,1],common_bound: tensor[int64,1],config: tensor[int64,1],ns: int,na: int,
+    control_inputs: list[tensor[int64,1]],control_outputs: list[tensor[int64,1]],
+    gate_inputs: list[tensor[int64,1]],gate_outputs: list[tensor[int64,1]],
+    auth_inputs: list[tensor[int64,1]],auth_outputs: list[tensor[int64,1]] }
+fn load(directory: str) -> Core {
+    let cfg = load_tensor(directory+"/config.npy","int64",1)
+    assert(len(cfg) == 15 & cfg[0] == 3,"Stage1 actor artifact ABI")
+    let control = S.load(directory+"/system.npy")
+    let gate = S.load(directory+"/gate.npy")
+    let auth = S.load(directory+"/auth.npy")
+    let reply = S.load(directory+"/reply.npy")
+    let bootstrap = S.load(directory+"/bootstrap.npy")
+    let ns = cfg[4]
+    let na = 3+4*cfg[1]
+    assert(control.inputs == ns+9 & len(control.output) == ns+21,"Stage1 control wire map")
+    assert(gate.inputs == ns+1 & len(gate.output) == 9,"Stage1 pre-token gate wire map")
+    assert(auth.inputs == na+12 & len(auth.output) == na+13,"Stage1 latent authority wire map")
+    assert(reply.inputs == ns & len(reply.output) == ns+45 & bootstrap.inputs == ns,"Stage1 reply/bootstrap wire map")
+    return Core { control: control,gate: gate,auth: auth,reply: reply,bootstrap: bootstrap,
+        input: zeros("int64",[ns+9]),gate_input: zeros("int64",[ns+1]),auth_input: zeros("int64",[na+12]),
+        subject: zeros("int64",[9]),common_bound: zeros("int64",[1]),config: cfg,ns: ns,na: na,
+        control_inputs: [],control_outputs: [],gate_inputs: [],gate_outputs: [],auth_inputs: [],auth_outputs: [] }
+}
+gpu kernel prefix(src: buf[int64],dst: buf[int64],count: int64) group 64 {
+    let i = int64(global_id())
+    if i < count { dst[i] = src[i] }
+}
+fn queue_graph(e: S.Engine,input: tensor[int64,1]) {
+    launch(S.begin_position,1,e.clock,0)
+    S.execute(e,0,input)
+}
+fn snapshot(input: tensor[int64,1]) -> tensor[int64,1] {
+    let copy = zeros("int64",[len(input)])
+    launch(prefix,(len(input)+32)/64,input,copy,len(input))
+    return copy
+}
+gpu kernel event_input(previous: buf[int64],input: buf[int64],command: buf[int64],calls: buf[int64],bound: buf[int64],n: int64) group 64 {
+    let i = int64(global_id())
+    if i < n { input[i] = previous[i] }
+    if i < 5 { input[n+i] = command[i] }
+    if i == 0 { input[n+5] = 1; input[n+6] = calls[0]; input[n+7] = bound[0]; input[n+8] = 0 }
+}
+fn queue_event(c: Core,command: tensor[int64,1],calls_before: tensor[int64,1]) {
+    assert(len(command) == 5 & len(calls_before) == 1,"Stage1 mechanical event binding")
+    launch(event_input,(c.ns+32)/64,c.control.output,c.input,command,calls_before,c.common_bound,c.ns)
+    queue_graph(c.control,c.input)
+    push(c.control_inputs,snapshot(c.input));push(c.control_outputs,snapshot(c.control.output))
+}
+gpu kernel auth_init(input: buf[int64],n: int64) group 64 {
+    let i = int64(global_id())
+    if i < n+12 { input[i] = 0 }
+}
+fn queue_initialize(c: Core,prompt_length: int,calls_before: tensor[int64,1]) {
+    queue_event(c,tensor([0,0,0,prompt_length,0],"int64"),calls_before)
+    launch(auth_init,(c.na+44)/64,c.auth_input,c.na)
+    queue_graph(c.auth,c.auth_input)
+    push(c.auth_inputs,snapshot(c.auth_input));push(c.auth_outputs,snapshot(c.auth.output))
+}
+gpu kernel gate_input(previous: buf[int64],input: buf[int64],role: buf[int64],n: int64) group 64 {
+    let i = int64(global_id())
+    if i < n { input[i] = previous[i] }
+    if i == 0 { input[n] = role[0] }
+}
+# SUBJECT is copied before later token/action/work events can rotate scheduling.
+fn queue_snapshot(c: Core,role: tensor[int64,1]) {
+    assert(len(role) == 1,"Stage1 source role shape")
+    launch(gate_input,(c.ns+32)/64,c.control.output,c.gate_input,role,c.ns)
+    queue_graph(c.gate,c.gate_input)
+    push(c.gate_inputs,snapshot(c.gate_input));push(c.gate_outputs,snapshot(c.gate.output))
+    launch(prefix,1,c.gate.output,c.subject,9)
+}
+gpu kernel auth_input(previous: buf[int64],input: buf[int64],subject: buf[int64],token: buf[int64],source: buf[int64],
+    owner: buf[int64],force: buf[int64],valid: buf[int64],position: buf[int64],n: int64,event: int64) group 64 {
+    let i = int64(global_id())
+    if i < n { input[i] = previous[i] }
+    if i == 0 {
+        input[n] = event
+        input[n+1] = subject[0]
+        input[n+2] = subject[1]
+        input[n+3] = token[0]
+        input[n+4] = source[0]
+        input[n+5] = subject[2]
+        input[n+6] = owner[0]
+        input[n+7] = force[0]
+        input[n+8] = subject[7]
+        input[n+9] = subject[4]
+        input[n+10] = valid[0]
+        input[n+11] = position[0]
+    }
+}
+fn queue_authority(c: Core,st: Lat.State,token: tensor[int64,1],source: tensor[int64,1],owner: tensor[int64,1],force: tensor[int64,1],event: int) {
+    queue_authority_snapshot(c,st,c.subject,token,source,owner,force,event)
+}
+fn queue_authority_snapshot(c: Core,st: Lat.State,subject_state: tensor[int64,1],token: tensor[int64,1],source: tensor[int64,1],owner: tensor[int64,1],force: tensor[int64,1],event: int) {
+    assert(len(token) == 1 & len(source) == 1 & len(owner) == 1 & len(force) >= 1,"Stage1 latent authority tensors")
+    launch(auth_input,(c.na+32)/64,c.auth.output,c.auth_input,subject_state,token,source,owner,force,
+        st.valid,st.committed_position,c.na,event)
+    queue_graph(c.auth,c.auth_input)
+    push(c.auth_inputs,snapshot(c.auth_input));push(c.auth_outputs,snapshot(c.auth.output))
+}
+gpu kernel token_input(previous: buf[int64],input: buf[int64],subject: buf[int64],token: buf[int64],force: buf[int64],
+    actor_enable: buf[int64],calls: buf[int64],bound: buf[int64],authority: buf[int64],n: int64,na: int64) group 64 {
+    let i = int64(global_id())
+    if i < n { input[i] = previous[i] }
+    if i == 0 {
+        input[n] = 16
+        input[n+1] = subject[0]
+        input[n+2] = token[0]
+        input[n+3] = 0
+        input[n+4] = force[0]
+        input[n+5] = actor_enable[0]
+        input[n+6] = calls[0]
+        input[n+7] = bound[0]
+        input[n+8] = authority[na+2]
+    }
+}
+fn queue_token(c: Core,token: tensor[int64,1],force: tensor[int64,1],actor_enable: tensor[int64,1],calls_before: tensor[int64,1]) {
+    assert(len(token) == 1 & len(force) >= 1 & len(actor_enable) == 1 & len(calls_before) == 1,"Stage1 committed token binding")
+    # Proposal batch must be finished before descriptor dispatch. A successful
+    # latent action is never allowed to enter even the actor token-write graph.
+    assert(c.auth.output[c.na] == 0,"successful latent action cannot commit a token")
+    launch(token_input,(c.ns+32)/64,c.control.output,c.input,c.subject,token,force,actor_enable,calls_before,
+        c.common_bound,c.auth.output,c.ns,c.na)
+    queue_graph(c.control,c.input)
+    push(c.control_inputs,snapshot(c.input));push(c.control_outputs,snapshot(c.control.output))
+}
+# An actual NEW token feed/capture_commit must finish before this authorization
+# commit. Never call it for the internal same-position LATENT_REENCODE feed.
+# The old SUBJECT snapshot stays bound even when the actor controller rotated.
+gpu kernel captured_position(subject: buf[int64],position: buf[int64]) group 1 { subject[7] = position[0] }
+fn queue_commit(c: Core,st: Lat.State,token: tensor[int64,1],source: tensor[int64,1]) {
+    launch(captured_position,1,c.subject,st.committed_position)
+    queue_authority(c,st,token,source,tensor([-1],"int64"),tensor([0],"int64"),2)
+}
+gpu kernel subject_command(subject: buf[int64],command: buf[int64],kind: int64,amount: int64) group 1 {
+    command[0] = kind
+    command[1] = subject[0]
+    command[2] = 0
+    command[3] = amount
+    command[4] = 0
+}
+fn queue_latent_work(c: Core,calls_before: tensor[int64,1]) {
+    assert(c.auth.output[c.na] == 1,"latent work requires completed compiled authorization")
+    let command = zeros("int64",[5])
+    launch(subject_command,1,c.subject,command,18,0)
+    queue_event(c,command,calls_before)
+    # This may rotate control[1]. The executor MUST retain the decoder/Lat.State
+    # selected from subject[0] BEFORE this call for numeric reason_step; only the
+    # next proposal may bind the newly selected runnable actor.
+}
+fn latent_control(c: Core) -> tensor[int64,1] { return contiguous(c.auth.output[c.na..c.na+8]) }
+fn queue_fed(c: Core,amount: int,calls_before: tensor[int64,1]) {
+    assert(amount > 0,"actual committed cache increment")
+    let command = zeros("int64",[5])
+    launch(subject_command,1,c.subject,command,12,amount)
+    queue_event(c,command,calls_before)
+}
+fn save_audit(c: Core,pre: str) {
+    for kind in [0,1,2] {
+        let inputs = c.control_inputs
+        let outputs = c.control_outputs
+        let name = "control"
+        if kind == 1 { inputs = c.gate_inputs;outputs = c.gate_outputs;name = "gate" }
+        if kind == 2 { inputs = c.auth_inputs;outputs = c.auth_outputs;name = "auth" }
+        assert(len(inputs) == len(outputs) & len(inputs) > 0,"Stage1 audit record alignment")
+        let xi = zeros("int64",[len(inputs),len(inputs[0])])
+        let yo = zeros("int64",[len(outputs),len(outputs[0])])
+        for i in 0..len(inputs) { assign(xi[i],inputs[i]);assign(yo[i],outputs[i]) }
+        save_tensor(pre+"."+name+"_input.npy",xi)
+        save_tensor(pre+"."+name+"_output.npy",yo)
+    }
+}

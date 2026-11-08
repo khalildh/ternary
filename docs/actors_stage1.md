@@ -331,3 +331,51 @@ byte budgets, staging tensors and graph histories. These are source/component
 checks, not yet a full actor/Session2/numeric executor proof or a Stage1 curriculum
 seal. New named-error data must carry ABI3 provenance; old corpus error labels
 are not silently replaced.
+
+The experimental`actor_stage1_native.tern` executor now connects the new control
+core to private real decoder, Session2 and numeric contexts. A compiled pre-token
+gate owns native/parser permissions and committed-cache readiness. Numeric
+authorization consumes actual device valid/position tensors. Successful THINK
+uses a saved SUBJECT through event18/scheduling rotation and numerical re-encode;
+the ordinary token-write API rejects that path. Actual committed feeds alone
+update token/KV/latent capture. One-shot compiled retirement descriptors cancel
+live logical tickets and retire authorization on actor or run termination.
+Common registry adapters and external providers remain explicitly unbound in
+this constructor; CALL is unsupported, so this is not full PR285 parity.
+
+Sampling uses a separate compiled actor permission artifact. It enables only
+implemented idle actions, requires a bound common adapter for CALL, preserves
+native field/forced-return grammar and provider restrictions, and restricts
+CANCEL to actual child handles. Actor field literal permissions remain governed
+by parser/source state. Runtime actor capacity is independent of the immutable
+prepared handle/count namespace, so bounded experiments do not shift token IDs.
+The frozen local-only profile/data are untouched. Supplied actions may bypass
+generation masks for conformance; trace columns record effective denial and
+forced source explicitly. Thirty-two focused CPU checks pass20.11s, including
+legacy v1/v2 behavior, physical namespace stability, mask/provider isolation,
+retirement, final-answer cache ACK and protected replies. The complete new entry
+point typechecks; its full-model run is staged but not yet executed.
+
+CPU-only`stage_native_actor.py FRESH_OUT` seals a40-action supplied coordination
+fixture on the actual next6 source, with eight context slots and two positively
+exercised actors. It covers spawn/task quotation, wait/mail wake, actual sampled
+calculator continuations, nonzero parked/resumed latent history, scheduler
+rotation, four same-position successful steps and one committed refusal. This
+is controller conformance, never learned coordination. The native entry records
+all control/gate/authority/mask graph input/output wires and asserts exact OTHER
+numeric/KV/skill buffers around THINK; it also saves raw phase captures for later
+independent full-prefix parity. None of these new assertions is reported passed
+until the exclusive GPU run and offline certification complete.
+
+```sh
+PYTHONPATH=. uv run python scripts/research_actors/stage_native_actor.py FRESH_OUT
+# Only after the exclusive full-model GPU lease is granted:
+PYTHONPATH=. uv run python scripts/research_actors/run_native_actor.py FRESH_OUT
+PYTHONPATH=. uv run python scripts/research_actors/verify_native_actor.py FRESH_OUT
+```
+
+The runner caps its process group at90s/6GiB and requires25% free system memory.
+The staged source checkpoint, numeric fixture, decoder profile, source commit,
+binary/input/artifact hashes and exact supplied-vs-sampled scope are pinned.
+Raw phase captures are not automatically promoted as training data and still
+require independent read-only LT.forward parity.

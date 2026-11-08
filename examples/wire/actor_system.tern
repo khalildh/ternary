@@ -39,7 +39,8 @@ fn mapped(map: list[int], outputs: list[int]) -> list[int] {
     return result
 }
 
-fn build_profile_ext(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: int, literal_fields: logic, stage1: logic) -> System {
+fn build_profile_ext(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: int, literal_fields: logic, stage1: logic, namespace: (int,int)) -> System {
+    assert(namespace.0 >= cfg.actors & namespace.1 > max(cfg.actors,cfg.inbox),"actor token namespace cannot shrink runtime capacity")
     let control = C.build(cfg)
     let parser = P.build(v0, maxfield)
     if literal_fields { parser = P.build_literal(v0, maxfield) }
@@ -66,6 +67,14 @@ fn build_profile_ext(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_p
     }
     let first: list[int] = []
     for i in 0..control.size { push(first, ins[i]) }
+    let terminal_feed = C.kon(c,0)
+    if stage1 {
+        # The final committed ANSWER token is physically fed after its action
+        # terminates the run. Permit only cache acknowledgement, preserving the
+        # terminal run state; no further token/action/work is enabled.
+        terminal_feed = C.band(c,C.eqk(c,ins[n],12),W.w_gt(c,ins[5],C.kon(c,0)))
+        first[5] = C.choose(c,terminal_feed,C.kon(c,0),first[5])
+    }
     # Stage1's independent exact logical ledger owns the call count. The old
     # control cell is its bounded mirror, never a force-episode counter. A
     # completed common action below mirrors its ONE newly accepted attempt.
@@ -78,6 +87,7 @@ fn build_profile_ext(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_p
     for i in 2..5 { push(first, ins[n + i]) }
     if stage1 { first[control.size] = C.choose(c,input_ok,first[control.size],C.kon(c,-1)) }
     let a = mapped(inline_graph(c, control.c, first), control.outputs)
+    if stage1 { a[5] = C.choose(c,terminal_feed,ins[5],a[5]) }
     if stage1 {
         # Event8's fifth cell is an application error code in ABI3 (0=success).
         # The compiled backend projector supplies it; transport status is never
@@ -115,13 +125,14 @@ fn build_profile_ext(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_p
         target = W.w_sum(c, target_parts)
         let handle = W.w_addk(c, ins[n + 2], -v0 - 16)
         let is_handle = C.band(c, W.w_ge(c, handle, C.kon(c, 0)), W.w_lt(c, handle, C.kon(c, cfg.actors)))
-        let count_token = C.band(c, W.w_ge(c, handle, C.kon(c, cfg.actors)),
-            W.w_le(c, handle, C.kon(c, cfg.actors + max(cfg.actors, cfg.inbox))))
+        let reserved_handle = C.band(c,W.w_ge(c,handle,C.kon(c,0)),W.w_lt(c,handle,C.kon(c,namespace.0)))
+        let count_token = C.band(c, W.w_ge(c, handle, C.kon(c, namespace.0)),
+            W.w_lt(c, handle, C.kon(c, namespace.0 + namespace.1)))
         let body = C.band(c, C.eqk(c, pp[0], 9), C.eqk(c, pp[3], 0))
         target_next = C.choose(c, body, C.choose(c, is_handle, handle, C.kon(c, -1)), target)
         target_next = C.choose(c, C.eqk(c, p[0], 0), C.kon(c, 0), target_next)
         target_next = C.choose(c, C.band(c, C.eqk(c, pp[0], 0), C.eqk(c, p[0], 9)), C.kon(c, -1), target_next)
-        extra_reserved = C.bor(c, count_token, C.band(c, is_handle, C.inv(c, C.eqk(c, pp[0], 9))))
+        extra_reserved = C.bor(c, count_token, C.band(c, reserved_handle, C.inv(c, C.eqk(c, pp[0], 9))))
     }
     if literal_fields { extra_reserved = C.band(c, extra_reserved, C.eqk(c, pp[0], 0)) }
     let valid = C.band(c, parse_good, C.bor(c, p[6], extra_reserved))
@@ -210,7 +221,7 @@ fn build_profile_ext(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_p
 }
 
 fn build_profile(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: int, literal_fields: logic) -> System {
-    return build_profile_ext(cfg,v0,maxfield,v2,discovery_pages,literal_fields,false)
+    return build_profile_ext(cfg,v0,maxfield,v2,discovery_pages,literal_fields,false,(cfg.actors,max(cfg.actors,cfg.inbox)+1))
 }
 
 # Explicit new artifact ABI: old v1/v2 constructors and outputs remain unchanged.
@@ -219,7 +230,10 @@ fn build_profile(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages
 # Suffix after old state+11 outputs: SUBJECT,prekind,common_start,common_body,
 # common_complete,field0_span,len,field1_span,len,nfields. THINK stays precommit.
 fn build_stage1(cfg: Config,v0: int,maxfield: int,pages: int) -> System {
-    return build_profile_ext(cfg,v0,maxfield,true,pages,true,true)
+    return build_profile_ext(cfg,v0,maxfield,true,pages,true,true,(cfg.actors,max(cfg.actors,cfg.inbox)+1))
+}
+fn build_stage1_namespace(cfg: Config,v0: int,maxfield: int,pages: int,namespace: (int,int)) -> System {
+    return build_profile_ext(cfg,v0,maxfield,true,pages,true,true,namespace)
 }
 
 fn build_opts(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: int) -> System {

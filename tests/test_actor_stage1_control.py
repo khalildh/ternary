@@ -95,3 +95,12 @@ def test_common_backend_error_wakes_exact_waiting_subject_with_named_error(compi
     # The already-ready actor cannot consume a duplicated physical completion.
     again=r.step([8,0,128,0,123],calls=1)
     assert again[r.n]>0 and again[3]==1
+
+def test_final_answer_feed_ack_updates_cache_without_reopening_terminal_run(compiled):
+    r=Replay(compiled);L=r.lay.framing
+    r.token(L.ANSWER);r.token(42);row=r.token(L.END)
+    assert row[5]==1
+    length=int(row[r.cfg.at(0,3)])
+    row=r.step([12,0,0,length,0])
+    assert row[5]==1 and row[r.cfg.at(0,9)]==length and row[2]==3
+    assert row[r.n+10]==0
