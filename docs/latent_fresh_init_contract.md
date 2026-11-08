@@ -178,5 +178,20 @@ Compiled initializer SHA256
 `c259d001aaca9fb9108858c14eeee06b55a3efb77f77885678be1f75ec47ed9f`
 (940,416 bytes); compiled tiny model SHA256
 `56bb9aeea56089817b8ede382b0787041b80fa2fa41d6f6614363c1c20c42867`
-(3,408,560 bytes). Corrected independent validation is queued against these
-preserved outputs; no binary/model rerun or full-model/GPU proof is implied.
+(3,408,560 bytes).
+
+Corrected independent validation on `9ca4f506d7fdd5edcaa4a16b4418fe811f61f450`
+passed against those preserved binaries' outputs: explicit local D32/L8/NG10,
+every hidden row, both phase losses, all1,024 dW entries, updated int16 master,
+U accumulator, all10 U metadata entries and all8 training metadata entries
+match exactly. U step1 has63 trit flips,63 nonzero trits and RMS50,235,080.
+The complete tiny source inventory and initial delta inventory remain unchanged.
+The corrected reference-only process took0.3944s, peak85,280KiB, minimum
+free61%, with no cap. No binary/model rerun was necessary. Corrected telemetry
+and log are retained separately at `build/fresh_init_reference_corrected`;
+`build/fresh_init_native_case/validation.json` records the successful comparison.
+Validator source SHA256:
+`f67283e8ee9916c8a3f380063900acfa762bd83fefe8b62dc05e37fb236946aa`.
+This proves the compiled tiny CPU zero-module and first-update path, including
+separate base/latent seed domains. It establishes no full-model, GPU resource,
+ordinary archive admission, learned actor autonomy or quality result.
