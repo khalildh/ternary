@@ -101,9 +101,11 @@ class NativeService:
             raise ValueError("positive native I/O limits required")
         self.seen = seen if seen is not None else MR.SeenSet()
         self._busy = threading.Lock()  # one GPU invocation per process; no semantic routing
+        self._handle_lock = threading.Lock()
         self.card = None
         self.records = []
         self.replies = {}
+        self.tickets = {}
         self.keys.fetch = self.tr.card
         if hasattr(self.tr, "attach"):
             self.tr.attach(self)
@@ -113,6 +115,7 @@ class NativeService:
         body = self.keys.card_body(self.me, name or f"native-{self.me}", self.descriptor["abi_sha256"],
                                    self.descriptor["tokenizer_sha256"], ["ask"], endpoints,
                                    limits={"qmax": self.max_input, "max_answer": self.max_output,
+                                           "max_active_tickets": 64, "max_ticket_requests": 4,
                                            "max_lifetime_ms": self.max_lifetime_ms})
         # TTL token enforcement is not identity/signing/transport enforcement.
         body["block"] = {"block_id": self.descriptor["abi_sha256"], "enforcement": "none"}
@@ -136,7 +139,8 @@ class NativeService:
         for peer in self.allow:
             self.keys.refresh(peer, force=force)
 
-    def request(self, peer_card, skill, tokens, *, max_output=128, lifetime_ms=120000):
+    def request(self, peer_card, skill, tokens, *, max_output=128, lifetime_ms=120000,
+                nonce=None, deadline_ms=None):
         descriptor = NC.discover(peer_card, [self.table[i] for i in self.allow])
         if skill not in {s["name"] for s in descriptor["skills"]}:
             raise ValueError("skill not advertised")
@@ -146,6 +150,15 @@ class NativeService:
         limit = min(int(max_output), self.max_output, int(peer_card["limits"]["max_answer"]))
         if limit < 1:
             raise ValueError("positive response limit required")
+        life = min(int(lifetime_ms), self.max_lifetime_ms, int(peer_card["limits"]["max_lifetime_ms"]))
+        if life < 1:
+            raise ValueError("positive request lifetime required")
+        nonce = [MR.secrets.randbits(32) for _ in range(4)] if nonce is None else nonce
+        _nonce(nonce)
+        now = MR.now_ms()
+        deadline_ms = now + life if deadline_ms is None else deadline_ms
+        if type(deadline_ms) is not int or not now < deadline_ms <= now + self.max_lifetime_ms:
+            raise ValueError("logical ticket deadline outside bounded lifetime")
         why = self.keys.update_card(peer_card)
         if why:
             raise ValueError(why)
@@ -155,20 +168,40 @@ class NativeService:
         extension = {"version": 1, "capability_id": descriptor["descriptor_id"], "skill": skill,
                      "tokens": list(tokens), "max_output": limit, "max_steps": steps,
                      "vocabulary": descriptor["abi"]["vocabulary"]}
+        extension["ticket"] = {"version": 1, "nonce": list(nonce), "deadline_ms": deadline_ms}
+        extension["wire_protocol"] = "ttl/0.1"
+        extension["payload_codec"] = "native-token-ids/v1"
         extension["target_package_id"] = NC.package_of(peer_card, descriptor)
         extension["source_package_id"] = self.package_id
         projection = descriptor["abi"].get("result_projections", {}).get(skill)
         extension["max_projection_steps"] = limit if projection else 0
         extension["data_abi"] = _data_abi(descriptor, skill)
-        env = self.keys.sign(MR.envelope(self.id, peer_card["agent_id"], "ask", [], depth=1,
+        env = MR.envelope(self.id, peer_card["agent_id"], "ask", [], depth=1,
                          budget={"calls": 0, "tokens": steps + extension["max_projection_steps"]},
                          vocab=descriptor["tokenizer_sha256"],
-                         lifetime_ms=min(int(lifetime_ms), self.max_lifetime_ms,
-                                         int(peer_card["limits"]["max_lifetime_ms"])), ext={NC.EXT: extension}))
+                         lifetime_ms=min(life, deadline_ms - now), ext={NC.EXT: extension})
+        env["exp"] = min(env["exp"], deadline_ms)
+        env = self.keys.sign(env)
         if len(MR.canon(env)) > MR.MAX_ENVELOPE:
             raise ValueError("native envelope too large")
         self.tr.send(env)
         self.records.append({"event": "sent", "env": env})
+        return env
+
+    def retry(self, request):
+        """New physical envelope, same exact logical intent and browser-safe nonce."""
+        if request.get("from") != self.id or not self.keys.verify(request):
+            raise ValueError("retry is not this agent's signed request")
+        deadline = request["ext"][NC.EXT]["ticket"]["deadline_ms"]
+        remaining = deadline - MR.now_ms()
+        if remaining <= 0:
+            raise TimeoutError("logical ticket deadline expired")
+        fields = {k: copy.deepcopy(request[k]) for k in ("body", "depth", "budget", "text", "vocab", "ext")}
+        env = MR.envelope(self.id, request["to"], "ask", lifetime_ms=remaining, **fields)
+        env["exp"] = min(env["exp"], deadline)
+        env = self.keys.sign(env)
+        self.tr.send(env)
+        self.records.append({"event": "retried", "env": env})
         return env
 
     def serve_once(self):
@@ -181,18 +214,40 @@ class NativeService:
         return True
 
     def handle(self, env):
+        # Mechanical admission/cache atomicity, not compiled actor scheduling.
+        with self._handle_lock:
+            return self._handle(env)
+
+    def _handle(self, env):
         if not isinstance(env, dict) or not self.keys.verify(env):
             return None
         if not MR.FIELDS["id"](env.get("id")) or not isinstance(env.get("from"), str):
             return None
         self.replies = {k: v for k, v in self.replies.items() if v[1]["exp"] >= MR.now_ms()}
+        self.tickets = {k: v for k, v in self.tickets.items() if v["expires"] >= MR.now_ms()}
         saved = self.replies.get(env.get("id"))
         if saved and saved[0] == MR.env_hash(env) and env.get("exp", 0) >= MR.now_ms():
             return copy.deepcopy(saved[1])
         why = self._refusal(env)
         extension = None
         cut = False
+        reused = False
+        ticket_key = intent_hash = None
         if why is None:
+            ticket_key, intent_hash = _ticket_key(env), _intent_hash(env)
+            previous = self.tickets.get(ticket_key)
+            if previous:
+                if previous["intent_sha256"] != intent_hash:
+                    why = "replayed"
+                elif len(previous["requests"]) >= 4:
+                    why = "rate_limited"
+                else:
+                    extension, cut = copy.deepcopy(previous["result"]), previous["cut"]
+                    extension["request_sha256"] = MR.env_hash(env)
+                    reused = True
+            elif len(self.tickets) >= 64:
+                why = "rate_limited"
+        if why is None and extension is None:
             request = env["ext"][NC.EXT]
             if not self._busy.acquire(blocking=False):
                 why = "rate_limited"
@@ -225,6 +280,10 @@ class NativeService:
                     why = "internal"
                 finally:
                     self._busy.release()
+        if why is None:
+            extension["intent_sha256"] = intent_hash
+            extension["ticket_layer"] = "typed-rpc-host-transport"
+            extension["execution_reused"] = reused
         fields = {"error": why, "ext": {NC.EXT: {"version": 1, "request_sha256": MR.env_hash(env)}}} if why \
                  else {"ext": {NC.EXT: extension}}
         reply = self.keys.sign(MR.envelope(self.id, env["from"], "answer", [],
@@ -235,6 +294,10 @@ class NativeService:
         self.records = self.records[-256:]
         if why is None:
             self.replies[env["id"]] = (MR.env_hash(env), copy.deepcopy(reply))
+            if ticket_key not in self.tickets:
+                self.tickets[ticket_key] = {"intent_sha256": intent_hash, "result": copy.deepcopy(extension),
+                    "cut": cut, "requests": [], "expires": env["ext"][NC.EXT]["ticket"]["deadline_ms"]}
+            self.tickets[ticket_key]["requests"].append(env["id"])
         self.replies = {k: v for k, v in self.replies.items() if v[1]["exp"] >= MR.now_ms()}
         return reply
 
@@ -259,10 +322,25 @@ class NativeService:
         request = env.get("ext", {}).get(NC.EXT, {})
         if not isinstance(request, dict) or set(request) != {
                 "version", "capability_id", "skill", "tokens", "max_output", "max_steps", "vocabulary",
-                "max_projection_steps", "data_abi", "target_package_id", "source_package_id"}:
+                "max_projection_steps", "data_abi", "target_package_id", "source_package_id",
+                "ticket", "wire_protocol", "payload_codec"}:
             return "bad_body"
         if type(request.get("version")) is not int or request["version"] != 1:
             return "version_unsupported"
+        if request["wire_protocol"] != "ttl/0.1" or request["payload_codec"] != "native-token-ids/v1":
+            return "version_unsupported"
+        ticket = request["ticket"]
+        try:
+            if not isinstance(ticket, dict) or set(ticket) != {"version", "nonce", "deadline_ms"}:
+                return "bad_body"
+            _nonce(ticket["nonce"])
+            if type(ticket["version"]) is not int or ticket["version"] != 1:
+                return "version_unsupported"
+            deadline = ticket["deadline_ms"]
+            if type(deadline) is not int or not now < deadline <= now + self.max_lifetime_ms or env["exp"] > deadline:
+                return "stale"
+        except ValueError:
+            return "bad_body"
         if request.get("capability_id") != self.descriptor["descriptor_id"]:
             return "bad_body"
         if request.get("target_package_id") != self.package_id:
@@ -302,7 +380,7 @@ class NativeService:
             return "bad_body"
         if env["budget"]["calls"] != 0 or env["budget"]["tokens"] < steps + projection_steps:
             return "budget_exhausted"
-        if len(self.replies) >= 64:
+        if len(self.replies) >= 256:
             return "rate_limited"
         if not self.seen.add_new(env["id"], env["exp"]):
             return "replayed"
@@ -335,6 +413,10 @@ class NativeService:
                         result.get("skill") != original["skill"] or result.get("learned_delegation") is not False or \
                         result.get("request_sha256") != MR.env_hash(request):
                     continue
+                if result.get("intent_sha256") != _intent_hash(request) or \
+                        result.get("ticket_layer") != "typed-rpc-host-transport" or \
+                        type(result.get("execution_reused")) is not bool:
+                    continue
                 try:
                     _tokens(result.get("tokens"), original["vocabulary"], original["max_output"], empty=True)
                 except ValueError:
@@ -365,6 +447,20 @@ def _tokens(tokens, vocabulary, limit, *, empty=False):
     if not isinstance(tokens, list) or not (0 if empty else 1) <= len(tokens) <= limit or \
             any(type(t) is not int or not 0 <= t < vocabulary for t in tokens):
         raise ValueError("native tokens outside bounded ABI")
+
+
+def _nonce(value):
+    if not isinstance(value, list) or len(value) != 4 or any(type(x) is not int or not 0 <= x < 2 ** 32 for x in value):
+        raise ValueError("ticket nonce must be four browser-safe uint32 limbs")
+
+
+def _ticket_key(env):
+    return NC.digest({"sender": env["from"], "nonce": env["ext"][NC.EXT]["ticket"]["nonce"]})
+
+
+def _intent_hash(env):
+    # No semantic fields are normalized away. Only the physical envelope changes.
+    return NC.digest({k: env[k] for k in ("from", "to", "kind", "body", "text", "vocab", "depth", "budget", "ext")})
 
 
 def _data_abi(descriptor, skill):

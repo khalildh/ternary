@@ -114,6 +114,27 @@ def test_signed_malformed_native_extensions_fail_closed(peers):
         assert reply["status"] == "fail"
     assert calls == []
 
+def test_logical_ticket_survives_physical_retry_without_reexecution(peers):
+    (a, b), keys, calls = peers
+    nonce = [0, 2 ** 32 - 1, 42, 99]
+    first = a.request(b.card, "sort", [9, 2, 5], max_output=8, nonce=nonce)
+    b.serve_once()
+    r1 = a.wait(first, timeout=.1)
+    retry = a.retry(first)
+    assert retry["id"] != first["id"]
+    assert retry["ext"][NC.EXT]["ticket"]["nonce"] == nonce
+    b.serve_once()
+    r2 = a.wait(retry, timeout=.1)
+    assert r2["ext"][NC.EXT]["tokens"] == r1["ext"][NC.EXT]["tokens"]
+    assert r2["ext"][NC.EXT]["intent_sha256"] == r1["ext"][NC.EXT]["intent_sha256"]
+    assert r2["ext"][NC.EXT]["execution_reused"] is True
+    assert calls == [[9, 2, 5]]
+    changed = {**retry, "id": MR.secrets.token_hex(16), "budget": {"calls": 0, "tokens": 999}}
+    assert b.handle(keys.only(0).sign(changed))["error"] == "replayed"
+    with pytest.raises(ValueError, match="uint32"):
+        a.request(b.card, "sort", [9], nonce=[2 ** 32, 0, 0, 0])
+    assert calls == [[9, 2, 5]]
+
 def test_package_card_binding_and_native_backend_guard(tmp_path, monkeypatch):
     desc, step, artifacts = descriptor(tmp_path)
     keys = MR.Ed25519Keys.generate(range(2), signing=True)
