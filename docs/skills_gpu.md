@@ -121,3 +121,28 @@ Tokenizer collisions are checked before copying checkpoint weights.
 padding exclusion, binary masks and matching lengths, supervised targets, and
 exact document leakage across splits. It writes SHA256 token/mask/tokenizer hashes
 and explicit provenance to `manifest.json`.
+
+## Source isolation between skills
+
+A token forced from one tool's literal result must not enter unrelated parsers.
+For example, copying a filesystem value ending in a literal calculator call must
+not execute that call after `fs_done`. Priority alone leaves parser history behind.
+
+The composition graph now appends one `next_tool_enable` wire per component after
+`[force,token,deny[V]]`. Compiled ReGLUs produce these from the winning source.
+The source's own components continue; declared protocol readers (including the
+DNS/fetch pipeline and quote-aware echo/find readers) continue; unrelated histories
+are clock-gated. With no forcing source, every component sees model-written tokens.
+`skill_session.tern` consumes those permission wires and actor outer-enable on GPU,
+with private per-tool logical clocks. `new_context` shares immutable artifact buffers.
+This is explicitly versioned `source-isolated-v1` native composition semantics.
+
+`tfs.native_dataset` generates offline traces using the complete priority-ordered
+specifications and this source-isolation contract. It does not concatenate forced
+responses generated under incompatible individual toolsets. Families are balanced
+by task tokens, masks exclude every forced token, and exact duplicate documents are
+removed across train/valid. Matching-tokenizer language replay records source spans.
+Native actor v2 coordination data is a separate versioned source; compiled TFS
+ask/msg examples retain their distinct native skill protocols. Default external
+fixture capabilities fail explicitly; positive live transport and GPU tape parity
+must be certified separately.

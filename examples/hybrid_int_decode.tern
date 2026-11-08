@@ -2131,7 +2131,7 @@ fn sample_launch(d: Dec, slot, temp, top_k, seed) {
 # The final norm words must have been produced by step/steps; set_lazy may skip E.
 fn skill_sample(d: Dec, ctrl: tensor[int64, 1]) -> tensor[int64, 1] {
     assert(d.mv & d.h2, "compiled skill readout requires GPU matrix-vector grouped decoder")
-    assert(len(ctrl) == d.c.V + 2, "compiled skill control vocabulary mismatch")
+    assert(len(ctrl) >= d.c.V + 2, "compiled skill control vocabulary mismatch")
     let pe = d.PW[0]
     if len(d.ET) > 0 { pe = d.ET[0] }
     let ng = HM.hi(d.c)

@@ -215,7 +215,8 @@ def export_toolset(step, out, capacity=1024, kinds=None):
     complete = selected == {t.kind for t in ts.tools}
     composition = export_composition(ts, out / "composition.npy", capacity) if complete else None
     (out / "components.txt").write_text("".join(c["kind"] + "\n" for c in artifacts))
-    manifest = dict(composition=composition, version=VERSION, checkpoint=str(Path(step).resolve()), vocabulary=ts.V,
+    manifest = dict(composition=composition, composition_semantics="source-isolated-v1",
+                    control_layout="force,token,deny[V],next_tool_enable[components]", version=VERSION, checkpoint=str(Path(step).resolve()), vocabulary=ts.V,
                     capacity=capacity, tools=ts.meta(), circuits=artifacts,
                     scope="compiled graphs; paging, I/O and decoder composition require their runtime integration")
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
@@ -291,8 +292,15 @@ def export_composition(ts, path, capacity=1024):
         if pattern not in patterns:
             patterns[pattern] = op([(one, 1)], terms) if terms else zero
         token_wires.append(patterns[pattern])
+    from .flow import readers
+    # Source permissions for the NEXT consumed token; model-written tokens
+    # (no forcing source) advance every tool. These are graph outputs, not host policy.
+    routes = []
+    for target in ts.tools:
+        denied_sources = [f for owner, f in zip(ts.tools, gated_fire) if not readers(owner.kind, target.kind)]
+        routes.append(op([(one, 1), *((f, -1) for f in denied_sources)]))
     return write_artifact(path, wires=len(depth), constants=constants, operations=operations,
-                          inputs=inputs, outputs=[force, forced_id, *token_wires],
+                          inputs=inputs, outputs=[force, forced_id, *token_wires, *routes],
                           capacity=capacity, kind="skill-composition")
 
 
