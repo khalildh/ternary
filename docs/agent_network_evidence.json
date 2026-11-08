@@ -17,7 +17,8 @@
     "Lightweight retry, replay, expiry, quoting, budget, stopped-peer, and unavailable-service failure fixtures",
     "Portable package handling of real-format borrowed-weight chains and tokenizer content, using small fixtures",
     "Actual small native-CPU donor training, deterministic replay, native lambda-space merge, and rejection of a malicious self-rehashed update",
-    "Protected asset and versioned mutable-state contracts, whole-package rollback, JSON/JavaScript contract parity, and small growth-helper checks"
+    "Protected asset and versioned mutable-state contracts, whole-package rollback, JSON/JavaScript contract parity, and small growth-helper checks",
+    "Actual opted-in headless Chrome WebGPU one-step job (116 post-selftest training dispatches), exact native replay with retained per-file/upload/job hashes, existing merge, deliberately rejecting fixture evaluator, and byte-exact complete-package rollback; tiny V8/D8 model only"
   ],
   "corrections": [
     "Explicit compiled GPU-kernel launch requires Metal even when TERN_DEVICE is cpu. The original compiled-CPU label was withdrawn; the test is now gated by explicit native-GPU opt-in and honors TERN_NO_GPU."
@@ -25,11 +26,11 @@
   "not_established": [
     "Learned native-model TTL delegation and result consumption",
     "Broad full-model GPU skill and actor certification after Stage 1 consolidation",
-    "A real opted-in browser WebGPU consolidation job through this package contract",
     "A real candidate passing the independent quality gate and being served after promotion",
     "Full combined-agent package growth and measured useful capacity gain",
     "Learned network specialization or favorable total resource costs",
-    "Two physical hosts, public-internet operation, or frontier-equivalent capability"
+    "Two physical hosts, public-internet operation, or frontier-equivalent capability",
+    "Browser consolidation of the full Stage1 package and its latent-v2 persistent training state"
   ],
   "integration_dependencies": [
     "Stage 1 stable merged commit, checkpoint, tokenizer, and native actor/external-call ABI pins",
@@ -78,7 +79,7 @@
   "remaining_contract_work": {
     "latent_native_v2": "Main intends full-base/head integer SRM plus E-trit U and native latent-v2 U, with no LoRA deliverable; persistent profile remains provisional. A versioned donor/joint-forward/replay/merge/growth path is required for latent-v2 state, bound to base/tokenmap/components. Current full-v1 rejects unsupported latent or LoRA state.",
     "live_actor_bridge": "Requires Stage 1 admitted-copy producer, arena allocator, compiled result-correlation sink and pinned endpoint bootstrap mapping. Numeric maps published at actor commit926fbaf; map presence is not runtime admission.",
-    "real_browser_job": "Wasm64 trainer build and wasm64/wasm32 libc regression passed. Actual opted-in WebGPU training, matching native replay receipt and rollback still require separately granted browser queue phase."
+    "real_browser_job": "Tiny real WebGPU job passed with retained native replay and exact whole-package rollback. Full Stage1 package, verified learned coordination curriculum, latent-v2 joint training ABI, quality promotion and serving remain pending."
   },
   "browser_trainer_build": {
     "source_commit": "e0bb1559dac51ec423063a3368cbaf5f92e3982f",
@@ -187,5 +188,40 @@
     "dictionary_controls": 4,
     "dictionary_all_exact": true,
     "scope": "Preserved-policy calculator/sort workflow evaluation and supplied-key dictionary controls on expanded intermediate model; not broad learned skill, actor or TTL certification."
+  },
+  "real_browser_backend": {
+    "report": "docs/verification/agent_browser_backend_20261108.json",
+    "report_sha256": "0e1a21aed5d2babd639fa47fa60fcd3cb74b03deb56d6ed75330fea85e3fb20d",
+    "source_commit": "a6c1e539012a38fc3ccce1257658ce968f1ff385",
+    "browser_version": "157.0.8103.38",
+    "job_sha256": "2fe042efe0b02cfad01166c169642cf1a8802763e98afa242431f9abf65eb0ac",
+    "package_id": "0d7f3e70d657cecf2120329620ea31d1d97f5cb4e64d0f8d568d038ea1305521",
+    "candidate_package_id": "64b59a6b56a4f5fd8c34c65da2688fb535d2a7b39c434bce8bc0f0114998a679",
+    "update_sha256": "8c9b78086cd6b2fbfbf220cd5d6fbe905531025131686059b52f513208def698",
+    "training_dispatches": 116,
+    "changed_learned_files": 11,
+    "changed_optimizer_files": 24,
+    "changed_protected_files": 0,
+    "native_replay_exact": true,
+    "complete_package_rollback_exact": true,
+    "quality_promotion": false,
+    "judge_evidence_class": "fixture",
+    "execution": {
+      "returncode": 0,
+      "seconds": 11.646934832970146,
+      "minimum_free_percent": 62,
+      "stop_reason": null,
+      "leftover_owned_pids_cleaned": []
+    },
+    "shape": {
+      "V": 8,
+      "D": 8,
+      "layers": 1,
+      "heads": 1,
+      "F": 2,
+      "seq": 4,
+      "steps": 1
+    },
+    "physical_hosts": 1
   }
 }

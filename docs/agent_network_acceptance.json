@@ -67,7 +67,9 @@
       "id": "M2",
       "name": "Versioned discovery and native TTL",
       "owner": "native_ttl_agents",
-      "depends_on": ["M1"],
+      "depends_on": [
+        "M1"
+      ],
       "state": "pending",
       "requires": [
         "Capability descriptors bind signed identities and tested circuit, composition, schema, tokenizer, checkpoint, package, and service versions",
@@ -82,7 +84,10 @@
       "id": "M3",
       "name": "Authenticated same-host distributed workflow",
       "owner": "lifecycle_network",
-      "depends_on": ["M1", "M2"],
+      "depends_on": [
+        "M1",
+        "M2"
+      ],
       "state": "pending",
       "requires": [
         "Two independent native-agent processes have distinct identities, private state, and verified TLS endpoints",
@@ -97,8 +102,12 @@
       "id": "M4",
       "name": "Real browser consolidation, verification, and promotion",
       "owner": "browser_consolidation with lifecycle harness",
-      "depends_on": ["M1", "M2", "M3"],
-      "state": "pending",
+      "depends_on": [
+        "M1",
+        "M2",
+        "M3"
+      ],
+      "state": "partial: tiny real browser backend/replay/merge/rollback verified; full Stage1 package, learned curriculum and quality promotion pending",
       "requires": [
         "Portable packages separate learned parameters and optimizer state from protected circuits, vocabulary, schema, actor interfaces, and evaluation pins",
         "Selected materialized task and coordination traces have verified token origins, loss masks, split provenance, and language replay; structured event witnesses alone cannot become token SFT",
@@ -115,7 +124,10 @@
       "id": "M5",
       "name": "Measured selective growth and continued learning",
       "owner": "browser_consolidation and Stage 1 model owner",
-      "depends_on": ["M1", "M4"],
+      "depends_on": [
+        "M1",
+        "M4"
+      ],
       "state": "pending",
       "requires": [
         "A measured capacity hypothesis names the selected agent and distinguishes routing, data, and invocation failures from model-capacity limits",
@@ -130,7 +142,12 @@
       "id": "M6",
       "name": "Measured network routing and specialization",
       "owner": "lifecycle_network and independent coordinator",
-      "depends_on": ["M1", "M2", "M3", "M4"],
+      "depends_on": [
+        "M1",
+        "M2",
+        "M3",
+        "M4"
+      ],
       "state": "pending",
       "requires": [
         "Fixed workload and seeds compare a capable single-agent baseline, simpler routing, and learned specialist delegation",
