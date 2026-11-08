@@ -6,6 +6,9 @@ The transport receives the complete actor-selected request unchanged.
 """
 
 from dataclasses import dataclass
+import hashlib
+import json
+from pathlib import Path
 from typing import Protocol
 
 from . import lifecycle_network as L
@@ -13,6 +16,23 @@ from . import msg as M
 from . import msg_rt as MR
 from . import native_capability as NC
 from . import native_ttl as NT
+
+
+def load_actor_abi(path, *, expected_sha256):
+    """Pin main's authoritative schema; never validate/narrow raw tensor cells here."""
+    manifest = json.loads(Path(path).read_text())
+    body = {k: v for k, v in manifest.items() if k != "sha256"}
+    actual = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if actual != expected_sha256 or manifest.get("sha256") != expected_sha256:
+        raise ValueError("external actor ABI hash differs")
+    if manifest.get("version") != 1:
+        raise ValueError("unsupported external actor ABI")
+    for name, size in (("intent", 32), ("result", 24)):
+        fields = manifest[name]
+        if (len(fields) != size or set(fields.values()) != set(range(size)) or
+                fields.get("reserved") != size - 1):
+            raise ValueError("external actor tensor field map differs")
+    return manifest
 
 
 class ActorCodec(Protocol):

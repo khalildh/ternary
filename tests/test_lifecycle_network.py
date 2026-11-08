@@ -224,24 +224,36 @@ def test_changed_signed_replay_cannot_consume_cached_success(network):
         "scope": "HTTP may retain old same-ID reply; caller rejects mismatched signed request hash", "executions": 0})
 
 
-def test_physical_retry_cache_does_not_establish_logical_ticket_idempotency(network):
-    """A concrete negative gate for the pending compiled actor ticket ledger."""
+def test_physical_and_logical_retry_layers_remain_distinct(network):
+    from tfs import native_capability as NC
     before = len(network.peers[1].command("stats")["calls"])
-    ticket = [7, 11, 13, 17]  # fixture four-limb nonce; not a guessed Intent tensor layout
-    pairs = []
-    for _ in range(2):
-        network.peers[0].command("fault", drop_requests=1)
-        request = network.request(0, 1, "sort", [0, 6, 2], max_output=2)["request"]
-        request["ext"][L.SCHEMA] = {"logical_ticket": ticket, "origin": "fixture-script"}
-        request = network.peers[0].command("sign", envelope=request)["envelope"]
-        network.peers[0].command("resend", request=request)
-        reply = network.peers[0].command("wait", request=request)["reply"]
-        pairs.append((request, reply))
-    assert pairs[0][0]["id"] != pairs[1][0]["id"]
-    assert len(network.peers[1].command("stats")["calls"]) == before + 2
-    network.failure_receipts.append({"case": "logical-ticket-across-new-physical-ids", "pairs": pairs,
-        "logical_ticket": ticket, "executions": 2, "logical_idempotency_established": False,
-        "gap": "typed RPC deduplicates physical envelopes; compiled model-agent ticket ledger still required"})
+    nonce = [7, 11, 13, 17]
+    request = network.request(0, 1, "sort", [0, 6, 2], max_output=2, nonce=nonce,
+                              deadline_ms=MR.now_ms() + 3000)["request"]
+    reply = network.peers[0].command("wait", request=request)["reply"]
+    network.peers[0].command("resend", request=request)
+    same = network.peers[0].command("wait", request=request)["reply"]
+    assert same == reply
+    retry = network.peers[0].command("logical_retry", request=request)["request"]
+    reused = network.peers[0].command("wait", request=retry)["reply"]
+    assert retry["id"] != request["id"]
+    assert retry["ext"][NC.EXT]["ticket"] == request["ext"][NC.EXT]["ticket"]
+    assert reply["ext"][NC.EXT]["execution_reused"] is False
+    assert reused["ext"][NC.EXT]["execution_reused"] is True
+    assert reused["ext"][NC.EXT]["intent_sha256"] == reply["ext"][NC.EXT]["intent_sha256"]
+    assert len(network.peers[1].command("stats")["calls"]) == before + 1
+    network.peers[0].command("fault", drop_requests=1)
+    changed = network.peers[0].command("logical_retry", request=request)["request"]
+    changed["ext"][NC.EXT]["tokens"] = [0, 8, 1]
+    changed = network.peers[0].command("sign", envelope=changed)["envelope"]
+    network.peers[0].command("resend", request=changed)
+    refused = network.peers[0].command("wait", request=changed)["reply"]
+    assert refused["error"] == "replayed"
+    assert len(network.peers[1].command("stats")["calls"]) == before + 1
+    network.failure_receipts.append({"case": "physical-and-logical-ticket-retries",
+        "pairs": [(request, reply), (retry, reused), (changed, refused)], "nonce": nonce, "executions": 1,
+        "ticket_layer": "typed-rpc-host-transport", "compiled_actor_ticket_idempotency": False,
+        "gap": "bounded in-process transport cache; compiled actor ledger/restart behavior still pending"})
 
 
 def test_remote_special_tokens_are_quoted_data(network):
