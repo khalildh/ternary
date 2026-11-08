@@ -10,6 +10,8 @@ const fs = require("fs");
 const path = require("path");
 const {spawn} = require("child_process");
 const core = require("./static/llm_core.js");
+const optedIn = process.argv.includes("--agent-opt-in");
+if (optedIn) require("./static/agent_package.js");
 
 const argv = process.argv.slice(2);
 const maxJobs = argv.includes("--jobs") ? Number(argv[argv.indexOf("--jobs") + 1]) : Infinity;
@@ -62,6 +64,7 @@ const io = {
   },
 };
 const dirs = {base: `${work}/base`, state: `${work}/state`, data: `${work}/data`, run: `${work}/run`};
-core.run(root.replace(/\/$/, ""), name, io, dirs, {stopped: () => done >= maxJobs, token})
+core.run(root.replace(/\/$/, ""), name, io, dirs, {
+  stopped: () => done >= maxJobs, token, optedIn, requireProtectedAgent: optedIn})
   .then(n => { console.log(`${name}: ${n} jobs`); process.exit(0); })
   .catch(e => { console.error(`${name}: ${e && e.stack || e}`); process.exit(1); });
