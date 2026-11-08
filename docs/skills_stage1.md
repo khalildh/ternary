@@ -157,3 +157,229 @@ file/actor compositions, duplicate documents, profile/tokenizer drift, structure
 event witnesses passed off as token SFT, and synthetic tasks labeled as language.
 It validates supplied provenance; independent execution verification remains
 upstream and cannot be replaced by an annotation.
+
+The first ABI2 semantic producer is `examples/wire/skill_fs_control.tern`.
+Its initial state is `[op=-1,mode=CONTROL,ticket=-1]`. Inputs are state3,
+raw token, source role, grant, offered ticket, the filesystem's own post-token
+force bit/component, and its **previous** `d_copy` output. The latter tags the
+current forced token as copied payload independently of that token's ID. It must
+come from the compiled filesystem graph, never a decoded token heuristic.
+
+Outputs0..1 are grant-independent request/operation preview. After supplying a
+grant, outputs2..4 give current history consumption, control-feature permission,
+and actor interception. Outputs5..7 give next state and8..19 the event12 record.
+The outputs for next state/event are committed only after actual component
+execution supplies the post-token force bit. Requests charge FS operations in
+order write0/read1/list2/delete3, with capability ID supplied by the registry.
+The graph currently handles native MODEL starts and SKILL_FORCED continuations;
+COMMON_ADAPTER needs its accepted-ticket binding before it can enter this path.
+
+An accepted write opens ARGS and its TEXT delimiter opens LITERAL. In LITERAL,
+the filesystem's END alone retains control meaning; every other marker keeps its
+raw token code while losing all filesystem control features. Unrelated components
+must not clock this field. A copied response token (`d_copy=1`) likewise keeps its
+code and loses control features, including copied filesystem markers. Actual END
+responses and final response markers retain control. Denied starts and idle
+reserved filesystem tokens have no filesystem history entry. Opaque actor roles
+freeze the frontend and the filesystem.
+
+`export_net(...,control_features=filesystem_controls(net),extra_outputs=['d_copy'])`
+serializes the permission as a new explicit binary input after the optional token
+input. Feature permission is applied with trit ReGLUs before any original head or
+coefficient-lowering operation. Raw code columns cannot be selected for gating.
+The artifact sidecar pins permission input and extra-output offsets. This opt-in
+interface changes the component output width: it requires an ABI2 session and
+cannot be substituted into a legacy composition without re-exporting its maps.
+At this milestone, sparse-graph/serialization checks pass; the legacy Session
+still runs ABI1 and these new graphs are not yet connected to full-model decoding.
+
+The device wrapper `examples/skill_fs_frontend.tern` now queues preview, granted
+permissions, actual-result commit and state feedback into its caller's batch.
+Output20 is the **current** exclusive capability owner or-1; original0..19 offsets
+remain fixed. It must gate other component histories while paths and text are
+being supplied. The wrapper retains `d_copy` and pending force ownership across
+opaque actor tokens; opaque replay cannot clear an incomplete result's quotation
+or budget ticket. The interpreter GPU-kernel simulator checks these mechanical
+copies against an independent transition specification; native Metal/full-model
+execution and unified Session routing remain pending.
+
+The local-protocol boundary compiler `tfs/skill_control.py` additionally emits
+ABI2 frontends for calc, sort, spell, big, the legacy VM, SHA, JSON, find and
+dictionary. Each declaration binds existing token IDs and the registry operation
+order; unsupported provider protocols are rejected rather than treating a force
+pause as completion. Calculator/big operations resolve after the opener without
+another charge. VM trace instructions, SHA rounds and forced result tokens never
+create requests. JSON BEGIN creates a REGION call even though it never forces;
+END closes that scope. Grammar validity remains enforced by the actual mask and
+independent tool validator, not asserted by the boundary alone. The focused
+boundary suite currently constructs eight local layouts (find's compact-page
+layout remains for integration coverage). Full semantic/tool and GPU policy
+coverage still comes from the evidence matrix, not these tests.
+
+The native token-identity filesystem contract has no escape for the **raw END
+ID**: it is always a delimiter, even inside text. Marker strings such as
+`<|fs_end|>` can instead be data when represented using ordinary base-token bytes.
+A common JSON adapter cannot promise direct/native key aliases merely by emitting
+byte IDs: the legacy filesystem compares token identity. The next canonical
+UTF8-byte profile will normalize both direct and common fields, preserve exact
+bytes without NFC, and declare its path bound separately. It must be proven before
+any direct/common interoperability or complete literal-text coverage is claimed.
+
+`FsTool(path_slots=64)` now opts into64 path slots while preserving the139-token
+block and32 file slots. `Layout`, `Spec`, graph export/load and explicit image-save
+bounds carry the value; defaults remain8 token slots. This parameter alone does
+not change token identity into byte identity. The canonical profile will count
+UTF8 bytes after device expansion and therefore has an explicit64-byte bound.
+
+The bounded CPU proof used the real prepared tokenizer's canonical ordinary
+byte IDs,18-bit code width, a64-byte key represented by7 BPE tokens versus the
+same common UTF8 bytes, repeated marker-text payload bytes and a65-byte failure.
+All249 positions/26 forced outputs matched the independent spec. The graph has
+8,836 wires,4,196 ReGLUs,107 heads and22 original depths; at native capacity1024
+its KV/work cache is110,029,216 bytes per context (880,233,728 for8 contexts).
+This was a CPU graph proof with a shifted FS marker block, not a full-model GPU
+or runtime-expander result. It took5.306 seconds; peak RSS342.39MiB exceeded the
+initial300MiB estimate and is recorded as such in the local probe report.
+
+`tfs/field_codec.py` freezes ByteLevel token→raw-byte spans and the256 ordinary
+base-byte IDs. The table distinguishes raw special-token spellings from ByteLevel
+pieces, preserves partial UTF8 fragments until complete-field validation, and
+never applies NFC. It also renders control-marker *text* as ordinary bytes; raw
+END is still a control delimiter at the protocol layer. These immutable tables
+require compiled routing, streaming UTF8/bounds validation and replay integration
+before the canonical profile is operational. Exact-length replay may read only a
+compiled bounded span length on the host to enqueue generic GPU steps; this is an
+explicit mechanical-dispatch limitation, not fully device-scheduled execution.
+
+The canonical pipeline source is now `examples/skill_fs_bytes.tern`, built by
+`tfs.skill_control.compile_fs_profile`. It shares the actor frontend's
+`tfs.token_bytes` tables; the earlier duplicate ByteLevel table builder has been
+removed. The FS frontend appends input10 `abort_error` (0 normally), preserving
+all21 output offsets. COMMON_ADAPTER binds a validated existing grant/ticket into
+field state without producing a request or another accepted call start.
+
+Canonical replay uses two compiled descriptors. The initial descriptor selects
+raw protocol control, a token's immutable byte span, or the internal reset span.
+After byte replay a second descriptor selects a reset only if streaming UTF8
+validation failed. The host reads only each descriptor's bounded count. Every
+byte, control flag, field owner/mode, bound and error choice remains on device;
+raw LM token advancement stays the caller's single separate operation. Contexts
+share immutable graph/byte tables and allocate private FS caches and parser state.
+
+The streaming UTF8 graph accepts partial pieces between model tokens but rejects
+an incomplete code point before TEXT/END can commit a field. It rejects overlong
+encodings, surrogate scalars and values above U+10FFFF, with no normalization.
+The span graph rejects invalid token tables, paths over64 bytes, payload overflow
+and tool-history exhaustion before scheduling a field span. Codes100–106 are
+UTF8/field/token/noncanonical/table/scalar/history errors; FS1/2 remain unchanged.
+Three history cells are reserved for the compiled internal WRITE,END,ERR reset.
+That reset has an empty path/no TEXT and cannot allocate or modify a file. It
+retains the original ticket and bypasses new-call/actor parsing. If a context
+cannot accommodate even a reset, the history-exhaustion event terminates further
+use of that context; it must not be described as reusable after recovery.
+
+The reset proof runs the real exported FS graph: incomplete path/body and an
+interrupted copied read are reset, committed files remain intact, and subsequent
+valid write/read operations match the independent specification. Source and
+interface tests currently pass, including1,280 UTF8 leading-byte/suffix cases.
+The canonical runtime has typechecked but its native GPU execution, unified
+Session integration, real-model token advancement and live provider interactions
+remain pending. These distinctions are part of the profile manifest, not inferred
+from having source files or serialized weights.
+
+The initial strict web provider target is separately versioned as
+`strict-http-example-v1`: origin `http://example.com`, start URL with trailing `/`,
+compiled DNS numeric-address/public-guard handoff, raw UDP/TCP services, compiled
+HTTP request bytes and response/body parsing. `tfs/skill_provider_profile.py`
+produces a reviewable metadata/configuration proposal bound to the current source
+hash and preserving every vocabulary/token ID. It requires explicit re-exports of
+fetch/fetch2/fetch3/fetch3_mask/dns and composition; it does not edit a checkpoint,
+bind a provider or enable a capability. Provider intent projection, raw-byte
+source routing, live success/failures and model policy remain pending proofs.
+
+Strict HTTPS is unavailable: existing cryptographic/record primitives do not
+constitute a compiled TLS handshake/session/certificate validator. Host-TLS HTTPS
+compatibility would need a separate named profile and cannot count as strict
+all-protocol-logic-in-weights coverage. Redirects (including HTTPS upgrades) are
+also an explicit unsupported/failure stratum until a compiled rejection gate and
+its dispatch proof are present. Empty network allowlists in the intermediate
+all23 preparation remain unchanged by this proposal.
+
+The isolated canonical FS64 runtime now has an actual native Metal proof on the
+real179334-token vocabulary, documented in `skill_fs64_native_report.json`.
+Three independent episodes preserve all cross-call state within each episode:
+77/78/63 raw-token positions and139/117/136 FS-byte positions. All21 captured
+output/state columns match the independent UTF8+FS reference exactly. Native
+runtimes were9.014/6.473/8.307 seconds; total with checks24.536 seconds, minimum
+system free memory65%, peak processgroup RSS330MiB. They cover64-byte and16-byte
+direct/common key aliases, opaque insertion between UTF8 fragments, repeated own
+END text and raw foreign CALC marker data, NFC-distinct missing key,65-byte and
+invalid-UTF8 failures, idle raw END suppression and same-context recovery.
+
+The source profile is
+`5f98a2531039fd3229c1e195a6f8f585585d37d23672ac821089b5f0b560adff`.
+No LM or other skill component was present in this isolated proof. An earlier
+253-row monolithic trace hit the60-second cap before final save; it has no
+completion claim. The sharded proof is not evidence for longer-context runtime
+performance. `stage1_fs_native_check.py` bounds each native processgroup to45s,
+whole native lease to150s, RSS to800MiB and system free memory to at least25%, and
+requires Metal kernel logs plus complete saved output per episode. The probe
+also checkpoints all columns every16 rows, while final parity checks require the
+complete output. No unchecked prefix is promoted to an episode pass.
+
+Artifact serialization now hashes large files in1MiB chunks. The first staging
+attempt crossed its800MiB guard before execution; streaming hashing brought the
+successful staging peak to709.09MiB. The complete FS tensor saved by the stopped
+first attempt and the successful retry have identical SHA256 bytes. COMMON_ADAPTER
+field tokens also now revalidate the live grant and exact current ticket on every
+raw field unit; stale witnesses cannot advance either the frontend or FS history.
+An atomic common-STRING span may reuse one prevalidated immutable witness for its
+bounded same-queue replay; that optimization is approved but not part of this proof.
+
+`skill_binding.canonical_fs_plan` verifies the actual artifact/codec/config/proof
+hashes and actor catalogue, then produces an explicit FS-only replacement plan
+at the unchanged unified vocabulary. It requires the D768/L12 source config,
+sets `field_codec=utf8-bytes-v2`, `path_slots=64`, and
+`native_runtime.required=skill-session-v2`; it does not apply the change. The FS
+component output has21 cells while the existing composition consumes only the
+first20; `d_copy` stays a private frontend signal. The plan distinguishes proven
+isolated native FS from pending combined Session/full-model proofs.
+
+Legacy `Toolset.load` rejects canonical or Session2-required metadata before
+loading circuit weights. Its `allow_canonical=True` opt-in is for graph-only
+native preparation and does not retrofit legacy decoders. `FsTool.spec` also
+rejects canonical execution through the token-identity spec. Legacy defaults and
+old metadata remain compatible. A correctly tagged new profile therefore cannot
+silently fall back to the old path.
+
+The data ledger accepts a pinned retention-manifest hash and full-document token
+hash exclusions. These documents cannot enter any unified SFT mixture split;
+the separate sealed judge files remain outside that ledger. Exclusion hashes
+refer to complete documents even when the retention suite scores only a span.
+Canonical hashing is uint32 little-endian IDs with stored framing, not decoded
+text; per-source IDs/file hashes and scored-span offsets are recorded separately.
+
+Common FS replay now has a typed private-arena API. Create a common view with
+`B.common_view(normal_fs, common_span_selector)`; it shares that actor's mutable
+FS/frontend/UTF8 state while keeping the common selector private. The selector is
+built by `skill_common_span_export.tern` and permits a valid zero-length STRING.
+Normal token-selector artifact bytes remain identical to the proven profile.
+`queue_common_span[_enabled](view, byte_values, [4,offset,length], grant, tickets
+[,outer])` then `execute_common_span(view,byte_values)` perform no LM advancement.
+The byte-values mirror is device int64 with the same byte offsets as space4's raw
+arena. It must be immutable during one already actor/epoch/cap/op/ticket-validated
+atomic span. No per-byte host conversion or rebind occurs. The enabled variant
+preserves origin while a Session2 route disables private execution/feedback.
+
+A light CPU simulator fixture verifies source offsets, direct/common state
+sharing, UTF8 marker text, live-ticket rejection and empty STRINGs. Its one-head
+recording sink is explicitly not a filesystem capability proof; full common
+parser/ledger/adapter/FS native execution remains a separate pending proof.
+The normal FS path still has the earlier actual FS64 Metal evidence.
+
+`terminal_status` means a terminal token has already been consumed/clocked and
+its actual post-token force is0. Merely forcing the *next* NEW/ERR/DONE/NONE does
+not emit a terminal event. A common WAIT executor finalizes only after a matching
+terminal event and returned force0. Codec aborts emit terminal only after their
+internal reset fully drains. One-shot accepted/terminal events cannot repeat on
+an opaque or unselected private-controller step.

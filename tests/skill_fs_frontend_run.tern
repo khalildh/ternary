@@ -1,0 +1,40 @@
+# ABI wiring fixture only: component result tape supplied by the independent
+# test. The production wrapper queues no token decoding or phase branches.
+import skill_fs_frontend as F
+let a = args()
+let f = F.load(a[0], 3, 2)
+let rows = load_tensor(a[1], "int64", 2)
+let result = zeros("int64", [len(rows), 25])
+let token = zeros("int64", [1])
+let role = zeros("int64", [1])
+let grant = zeros("int64", [5])
+let tickets = zeros("int64", [5])
+let fs = zeros("int64", [21])
+gpu kernel prepare(rows: buf[int64], token: buf[int64], role: buf[int64], grant: buf[int64], tickets: buf[int64], fs: buf[int64], p: uint32) group 1 {
+    let offset = p * 5
+    token[0] = rows[offset]
+    role[0] = rows[offset + 1]
+    grant[3] = rows[offset + 2]
+    tickets[3] = 41
+    for j in uint32(0)..21 { fs[j] = 0 }
+    fs[18] = rows[offset + 3]
+    fs[20] = rows[offset + 4]
+}
+gpu kernel capture(out: buf[int64], tool: buf[int64], enabled: buf[int64], input: buf[int64], result: buf[int64], p: uint32) group 1 {
+    let offset = p * 25
+    for j in uint32(0)..21 { result[offset + j] = out[j] }
+    result[offset + 21] = tool[0]
+    result[offset + 22] = tool[1]
+    result[offset + 23] = enabled[0]
+    result[offset + 24] = input[9]
+}
+for p in 0..len(rows) {
+    gpu_batch_begin()
+    launch(prepare, 1, rows, token, role, grant, tickets, fs, p)
+    F.queue_preview(f, token, role)
+    F.queue_permissions(f, grant, tickets)
+    F.queue_commit(f, fs, 18)
+    launch(capture, 1, f.graph.output, f.tool_input, f.enabled, f.input, result, p)
+    gpu_batch_end()
+}
+save_tensor(a[2], result)

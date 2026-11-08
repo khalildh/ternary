@@ -1,0 +1,19 @@
+# Internal parser reset under the original accepted ticket. The three control
+# tokens cannot allocate/write a file: WRITE has an empty path and no TEXT.
+# State phase0 idle; phase1 END; phase2 ERR. error is latched by the caller.
+import wire as W
+import actor_control as C
+type Reset = { c: W.Circuit, inputs: list[int], outputs: list[int], lo: int }
+fn build(lo: int) -> Reset {
+    let c = W.w_new()
+    let phase = W.w_input(c)
+    let error = W.w_input(c)
+    let active = C.bor(c, W.w_gt(c, error, C.kon(c, 0)), W.w_gt(c, phase, C.kon(c, 0)))
+    let token = C.choose(c, C.eqk(c, phase, 0), C.kon(c, lo),
+        C.choose(c, C.eqk(c, phase, 1), C.kon(c, lo + 4), C.kon(c, lo + 9)))
+    let last = C.band(c, active, C.eqk(c, phase, 2))
+    let next = C.choose(c, C.bor(c, last, C.inv(c, active)), C.kon(c, 0), W.w_addk(c, phase, 1))
+    return Reset { c: c, inputs: [phase, error], outputs: [next, active,
+        C.choose(c, active, token, C.kon(c, -1)), last], lo: lo }
+}
+fn export(net: Reset, dir: str) { C.export_graph(net.c, net.inputs, net.outputs, [net.lo], dir) }

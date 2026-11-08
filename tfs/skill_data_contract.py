@@ -9,18 +9,29 @@ from .skill_manifest import _hash
 
 class Ledger:
     def __init__(self, profile_sha256, tokenizer_sha256, *, heldout_families=None,
-                 entity_splits=None, max_documents=100000):
+                 entity_splits=None, max_documents=100000, retention_manifest_sha256=None,
+                 retention_document_hashes=()):
         _hash(profile_sha256, "profile")
         _hash(tokenizer_sha256, "tokenizer")
         self.profile, self.tokenizer = profile_sha256, tokenizer_sha256
         self.heldout = dict(heldout_families or {})
         self.entities = dict(entity_splits or {})
+        self.retention = frozenset(retention_document_hashes)
+        self.retention_manifest = retention_manifest_sha256
+        if self.retention or retention_manifest_sha256 is not None:
+            _hash(retention_manifest_sha256, "retention manifest")
+        if len(self.retention) > max_documents:
+            raise ValueError("bounded retention exclusion ledger limit reached")
+        for digest in self.retention:
+            _hash(digest, "retention document")
         self.limit = max_documents
         self.documents, self.families = {}, {}
         self.counts = {split: 0 for split in ("train", "valid", "test")}
 
     def add(self, document_sha256, split, provenance):
         _hash(document_sha256, "document")
+        if document_sha256 in self.retention:
+            raise ValueError("sealed retention document is excluded from unified SFT mixtures")
         if split not in self.counts:
             raise ValueError("unknown semantic split")
         if len(self.documents) >= self.limit:
@@ -68,4 +79,5 @@ class Ledger:
         return dict(documents=len(self.documents), counts=dict(self.counts),
                     dag_families=len(self.families), entity_groups=len(self.entities),
                     duplicate_documents=0, cross_split_leakage=0,
+                    retention_excluded_documents=len(self.retention), retention_manifest_sha256=self.retention_manifest,
                     scope="checks supplied annotations; requires independent trace verification upstream")

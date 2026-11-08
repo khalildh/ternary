@@ -40,8 +40,11 @@ KIDX = ("new", "ok", "item", "del")     # the tokens that carry a file index
 
 
 class Layout:
-    def __init__(self, v0, nb=None):
+    def __init__(self, v0, nb=None, path_slots=NS):
         """nb: the net's code width when the merged vocabulary goes past this block (at least the block's own)."""
+        if type(path_slots) is not int or not 1 <= path_slots <= 64:
+            raise ValueError("filesystem path_slots must be1..64")
+        self.path_slots = path_slots
         self.v0 = v0
         self.V = v0 + S
         self.nb = max((self.V - 1).bit_length(), nb or 0)
@@ -132,7 +135,7 @@ class Spec:
             self.call = pos
         if k in ("text", "mount"):
             path = tuple(self.toks[self.call + 1:pos])
-            ok = prev is not None and prev[0] == "write" and 1 <= len(path) <= NS
+            ok = prev is not None and prev[0] == "write" and 1 <= len(path) <= lay.path_slots
             self.text = (pos, path, ok, k == "mount")
         if k == "end":
             self.queue = self.respond(prev, pos)
@@ -159,7 +162,7 @@ class Spec:
             return [lay.new(len(self.files) - 1)]
         if pk in ("read", "delete"):
             path = tuple(self.toks[self.call + 1:e])
-            if not 1 <= len(path) <= NS:
+            if not 1 <= len(path) <= lay.path_slots:
                 return [lay.ERR]
             k = self.index.get(path)
             if k is None or not self.live[k]:
