@@ -1,0 +1,4 @@
+import actor_external_ledger as L
+let a = args()
+assert(len(a) == 1, "actor_external_ledger_export OUT")
+L.export(L.build(4, 8, 1048576), a[0])

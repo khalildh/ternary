@@ -227,3 +227,18 @@ def test_native_metal_recurrent_controller(tmp_path, controller):
     np.testing.assert_array_equal(np.load(tmp_path / "out.npy"), expected)
     assert "gpu" in result.stderr.lower() or "metal" in result.stderr.lower(), result.stderr
     assert expected[-1][5] == 1
+
+
+def test_latent_forward_spends_work_and_quantum_without_context_or_cache(tmp_path):
+    cfg = A.Config(actors=2,inbox=1,work=2,quantum=1)
+    net = export(tmp_path/'latent_work',cfg)
+    s,_ = step(net,cfg,A.initial(cfg),A.INIT,actor=0,length=1)
+    s,_ = step(net,cfg,s,A.SPAWN,arg=10,length=1)
+    lengths=s[[cfg.at(0,3),cfg.at(0,9),cfg.at(1,3),cfg.at(1,9)]].copy()
+    s,_ = step(net,cfg,s,A.LATENT_WORK)
+    assert s[2] == 1 and s[1] == 1
+    s,_ = step(net,cfg,s,A.LATENT_WORK)
+    assert s[2] == 2 and s[1] == 0
+    np.testing.assert_array_equal(s[[cfg.at(0,3),cfg.at(0,9),cfg.at(1,3),cfg.at(1,9)]],lengths)
+    s,_ = step(net,cfg,s,A.LATENT_WORK)
+    assert s[5] == 2 and s[2] == 2  # work exhaustion stops, never appends

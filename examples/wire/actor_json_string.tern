@@ -1,0 +1,153 @@
+# Strict bounded JSON string decoding as recurrent trit weights. This is a
+# registry lexer component, not a host JSON parser or semantic dispatcher.
+# State: phase,hex_remaining,hex_value,high_surrogate,utf_remaining,min,max,length,error.
+# Input adds byte,eof. Output adds count,byte0,byte1,byte2,byte3,done.
+# Phases: start0,string1,escape2,hex3,high_slash4,high_u5,done6.
+import wire as W
+import actor_control as C
+type Decoder = { c: W.Circuit, inputs: list[int], outputs: list[int], size: int }
+
+fn between(c: W.Circuit, value: int, lo: int, hi: int) -> int {
+    return C.band(c, W.w_ge(c, value, C.kon(c, lo)), W.w_le(c, value, C.kon(c, hi)))
+}
+
+fn utf8(c: W.Circuit, scalar: int) -> list[int] {
+    let powers = [1048576, 524288, 262144, 131072, 65536, 32768, 16384, 8192, 4096, 2048, 1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1]
+    let bits: list[int] = []
+    let remaining = scalar
+    for power in powers {
+        let bit = W.w_ge(c, remaining, C.kon(c, power))
+        push(bits, bit)
+        remaining = W.w_sub(c, remaining, W.w_scale(c, bit, power))
+    }
+    let chunks: list[int] = []
+    for bounds in [(15, 21), (9, 15), (3, 9), (0, 3)] {
+        let terms: list[(int, int)] = []
+        let weight = 1
+        let width = bounds.1 - bounds.0
+        for j in 0..width { push(terms, (bits[bounds.1 - 1 - j], weight)); weight = weight * 2 }
+        push(chunks, W.w_lin(c, terms, 0))
+    }
+    let n1 = W.w_lt(c, scalar, C.kon(c, 128))
+    let n2 = between(c, scalar, 128, 2047)
+    let n3 = between(c, scalar, 2048, 65535)
+    let n4 = W.w_ge(c, scalar, C.kon(c, 65536))
+    let count = W.w_lin(c, [(n1, 1), (n2, 2), (n3, 3), (n4, 4)], 0)
+    let b0 = C.choose(c, n1, scalar, C.choose(c, n2, W.w_addk(c, chunks[1], 192), C.choose(c, n3,
+        W.w_addk(c, chunks[2], 224), W.w_addk(c, chunks[3], 240))))
+    let b1 = C.choose(c, n2, W.w_addk(c, chunks[0], 128), C.choose(c, n3, W.w_addk(c, chunks[1], 128), W.w_addk(c, chunks[2], 128)))
+    let b2 = C.choose(c, n3, W.w_addk(c, chunks[0], 128), W.w_addk(c, chunks[1], 128))
+    return [count, b0, b1, b2, W.w_addk(c, chunks[0], 128)]
+}
+
+fn apply(c: W.Circuit, x: list[int], limit: int) -> list[int] {
+    assert(len(x) == 11 & limit > 0, "JSON string input shape")
+    let output: list[int] = []
+    for i in 0..9 { push(output, x[i]) }
+    let byte = x[9]
+    let zero = C.kon(c, 0)
+    let live = C.band(c, C.eqk(c, x[8], 0), C.inv(c, C.eqk(c, x[0], 6)))
+    let active = C.band(c, live, C.eqk(c, x[10], 0))
+    let error = zero
+    let count = zero
+    let bytes = [zero, zero, zero, zero]
+    let done = zero
+    let start = C.band(c, active, C.eqk(c, x[0], 0))
+    C.set_if(c, output, 0, start, C.kon(c, 1))
+    error = C.choose(c, C.band(c, start, C.inv(c, C.eqk(c, byte, 34))), C.kon(c, 1), error)
+    let plain = C.band(c, active, C.eqk(c, x[0], 1))
+    let continuation = C.band(c, plain, W.w_gt(c, x[4], zero))
+    let continuation_ok = C.band(c, W.w_ge(c, byte, x[5]), W.w_le(c, byte, x[6]))
+    count = C.choose(c, C.band(c, continuation, continuation_ok), C.kon(c, 1), count)
+    bytes[0] = C.choose(c, continuation, byte, bytes[0])
+    C.set_if(c, output, 4, continuation, W.w_addk(c, x[4], -1))
+    C.set_if(c, output, 5, continuation, C.kon(c, 128))
+    C.set_if(c, output, 6, continuation, C.kon(c, 191))
+    error = C.choose(c, C.band(c, continuation, C.inv(c, continuation_ok)), C.kon(c, 2), error)
+    let leading = C.band(c, plain, C.eqk(c, x[4], 0))
+    let quote = C.band(c, leading, C.eqk(c, byte, 34))
+    let slash = C.band(c, leading, C.eqk(c, byte, 92))
+    C.set_if(c, output, 0, quote, C.kon(c, 6))
+    C.set_if(c, output, 0, slash, C.kon(c, 2))
+    done = quote
+    let ascii = C.band(c, between(c, byte, 32, 127), C.inv(c, C.bor(c, C.eqk(c, byte, 34), C.eqk(c, byte, 92))))
+    let two = between(c, byte, 194, 223)
+    let three = between(c, byte, 224, 239)
+    let four = between(c, byte, 240, 244)
+    let raw = C.band(c, leading, C.bor(c, ascii, C.bor(c, two, C.bor(c, three, four))))
+    count = C.choose(c, raw, C.kon(c, 1), count)
+    bytes[0] = C.choose(c, raw, byte, bytes[0])
+    C.set_if(c, output, 4, leading, W.w_lin(c, [(two, 1), (three, 2), (four, 3)], 0))
+    C.set_if(c, output, 5, leading, C.choose(c, C.eqk(c, byte, 224), C.kon(c, 160), C.choose(c, C.eqk(c, byte, 240), C.kon(c, 144), C.kon(c, 128))))
+    C.set_if(c, output, 6, leading, C.choose(c, C.eqk(c, byte, 237), C.kon(c, 159), C.choose(c, C.eqk(c, byte, 244), C.kon(c, 143), C.kon(c, 191))))
+    error = C.choose(c, C.band(c, leading, C.inv(c, C.bor(c, raw, C.bor(c, quote, slash)))), C.kon(c, 2), error)
+    let escape = C.band(c, active, C.eqk(c, x[0], 2))
+    let escaped = zero
+    for pair in [(34, 34), (47, 47), (92, 92), (98, 8), (102, 12), (110, 10), (114, 13), (116, 9)] {
+        let selected = C.band(c, escape, C.eqk(c, byte, pair.0))
+        escaped = C.bor(c, escaped, selected)
+        count = C.choose(c, selected, C.kon(c, 1), count)
+        bytes[0] = C.choose(c, selected, C.kon(c, pair.1), bytes[0])
+    }
+    let unicode = C.band(c, escape, C.eqk(c, byte, 117))
+    C.set_if(c, output, 0, escaped, C.kon(c, 1))
+    C.set_if(c, output, 0, unicode, C.kon(c, 3))
+    C.set_if(c, output, 1, unicode, C.kon(c, 4))
+    C.set_if(c, output, 2, unicode, zero)
+    error = C.choose(c, C.band(c, escape, C.inv(c, C.bor(c, escaped, unicode))), C.kon(c, 3), error)
+    let hex = C.band(c, active, C.eqk(c, x[0], 3))
+    let digit = C.kon(c, -1)
+    for pair in [(48, 0), (65, 10), (97, 10)] {
+        let width = 6
+        if pair.0 == 48 { width = 10 }
+        digit = C.choose(c, between(c, byte, pair.0, pair.0 + width - 1), W.w_addk(c, byte, pair.1 - pair.0), digit)
+    }
+    error = C.choose(c, C.band(c, hex, C.eqk(c, digit, -1)), C.kon(c, 4), error)
+    let scalar16 = W.w_add(c, W.w_scale(c, x[2], 16), digit)
+    C.set_if(c, output, 1, hex, W.w_addk(c, x[1], -1))
+    C.set_if(c, output, 2, hex, scalar16)
+    let complete = C.band(c, hex, C.eqk(c, x[1], 1))
+    let had_high = W.w_gt(c, x[3], zero)
+    let high = between(c, scalar16, 55296, 56319)
+    let low = between(c, scalar16, 56320, 57343)
+    let hold_high = C.band(c, complete, C.band(c, C.inv(c, had_high), high))
+    C.set_if(c, output, 0, hold_high, C.kon(c, 4))
+    C.set_if(c, output, 3, hold_high, scalar16)
+    let scalar = C.choose(c, had_high, W.w_lin(c, [(x[3], 1024), (scalar16, 1)], 65536 - 55296 * 1024 - 56320), scalar16)
+    let valid_scalar = C.choose(c, had_high, low, C.inv(c, C.bor(c, high, low)))
+    let encoded = utf8(c, scalar)
+    let emit_unicode = C.band(c, complete, valid_scalar)
+    count = C.choose(c, emit_unicode, encoded[0], count)
+    for i in 0..4 { bytes[i] = C.choose(c, emit_unicode, encoded[i + 1], bytes[i]) }
+    C.set_if(c, output, 0, emit_unicode, C.kon(c, 1))
+    C.set_if(c, output, 3, emit_unicode, zero)
+    error = C.choose(c, C.band(c, complete, C.inv(c, C.bor(c, valid_scalar, hold_high))), C.kon(c, 4), error)
+    let high_slash = C.band(c, active, C.eqk(c, x[0], 4))
+    let high_u = C.band(c, active, C.eqk(c, x[0], 5))
+    C.set_if(c, output, 0, high_slash, C.kon(c, 5))
+    C.set_if(c, output, 0, high_u, C.kon(c, 3))
+    C.set_if(c, output, 1, high_u, C.kon(c, 4))
+    C.set_if(c, output, 2, high_u, zero)
+    error = C.choose(c, C.bor(c, C.band(c, high_slash, C.inv(c, C.eqk(c, byte, 92))), C.band(c, high_u, C.inv(c, C.eqk(c, byte, 117)))), C.kon(c, 4), error)
+    let length = W.w_add(c, x[7], count)
+    error = C.choose(c, C.band(c, active, W.w_gt(c, length, C.kon(c, limit))), C.kon(c, 5), error)
+    error = C.choose(c, C.band(c, live, C.eqk(c, x[10], 1)), C.kon(c, 6), error)
+    C.set_if(c, output, 7, active, length)
+    C.set_if(c, output, 8, live, error)
+    for i in 0..9 { output[i] = C.choose(c, live, output[i], x[i]) }
+    let good = C.band(c, active, C.eqk(c, error, 0))
+    push(output, C.band(c, good, count))
+    for i in 0..4 { push(output, C.band(c, good, bytes[i])) }
+    push(output, C.band(c, good, done))
+    return output
+}
+
+fn build(limit: int) -> Decoder {
+    assert(limit > 0, "JSON decoded string bound")
+    let c = W.w_new()
+    let x: list[int] = []
+    for i in 0..11 { push(x, W.w_input(c)) }
+    return Decoder { c: c, inputs: x, outputs: apply(c, x, limit), size: 9 }
+}
+
+fn export(net: Decoder, directory: str) { C.export_graph(net.c, net.inputs, net.outputs, [net.size], directory) }

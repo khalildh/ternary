@@ -1,0 +1,177 @@
+# Bounded common-call object parser/schema matcher compiled to trit weights.
+# Offline definitions select immutable patterns and bindings. Runtime parses raw
+# bytes, checks exact strings/schema and emits a typed argument IR; no host JSON.
+import wire as W
+import actor_control as C
+import actor_json_lexer as L
+
+type Field = { key: int, kind: int, required: logic, enums: list[int] }
+# kind integer1/string2/enum3; string IR stores decoded UTF8 arena spans.
+type Definition = { name: int, id: int, capability: int, operation: int, fields: list[Field] }
+type Parser = { c: W.Circuit, inputs: list[int], outputs: list[int], size: int }
+# Frame state phase,error,tool_seen,args_seen,root_key,tool_symbol,arg_key,
+# argc,arena_tail,string_start; then max_args records[key,type,int,offset,len,symbol].
+# phases root_open0/root_key1/root_colon2/root_value3/root_after4/root_key_required5/
+# arg_key6/arg_colon7/arg_value8/arg_after9/arg_key_required10/done11.
+fn frame(c: W.Circuit, x: list[int], ev: int, value: int, symbol: int, span: list[int], max_args: int) -> list[int] {
+    let out: list[int] = []
+    for cell in x { push(out, cell) }
+    let zero = C.kon(c, 0)
+    let live = C.band(c, C.eqk(c, x[1], 0), W.w_gt(c, ev, zero))
+    let matched = zero
+    for rule in [(0,1,1),(2,3,3),(4,4,5),(4,2,11),(7,3,8),(9,4,10)] {
+        let yes = C.band(c, live, C.band(c, C.eqk(c, x[0], rule.0), C.eqk(c, ev, rule.1)))
+        C.set_if(c, out, 0, yes, C.kon(c, rule.2))
+        matched = C.bor(c, matched, yes)
+    }
+    let root_key = C.band(c, live, C.band(c, C.bor(c, C.eqk(c, x[0], 1), C.eqk(c, x[0], 5)), C.eqk(c, ev, 5)))
+    C.set_if(c, out, 0, root_key, C.kon(c, 2))
+    C.set_if(c, out, 4, root_key, W.w_addk(c, symbol, 1))
+    matched = C.bor(c, matched, root_key)
+    let known_key = C.bor(c, C.eqk(c, symbol, 0), C.eqk(c, symbol, 1))
+    let duplicate_root = C.bor(c, C.band(c, C.eqk(c, symbol, 0), x[2]), C.band(c, C.eqk(c, symbol, 1), x[3]))
+    C.set_if(c, out, 1, C.band(c, root_key, C.bor(c, C.inv(c, known_key), duplicate_root)), C.kon(c, 2))
+    let tool = C.band(c, live, C.band(c, C.eqk(c, x[0], 3), C.band(c, C.eqk(c, x[4], 1), C.eqk(c, ev, 5))))
+    C.set_if(c, out, 0, tool, C.kon(c, 4))
+    C.set_if(c, out, 2, tool, C.kon(c, 1))
+    C.set_if(c, out, 5, tool, symbol)
+    matched = C.bor(c, matched, tool)
+    let args = C.band(c, live, C.band(c, C.eqk(c, x[0], 3), C.band(c, C.eqk(c, x[4], 2), C.eqk(c, ev, 1))))
+    C.set_if(c, out, 0, args, C.kon(c, 6))
+    matched = C.bor(c, matched, args)
+    let empty_root = C.band(c, live, C.band(c, C.eqk(c, x[0], 1), C.eqk(c, ev, 2)))
+    C.set_if(c, out, 0, empty_root, C.kon(c, 11))
+    matched = C.bor(c, matched, empty_root)
+    let args_done = C.band(c, live, C.band(c, C.bor(c, C.eqk(c, x[0], 6), C.eqk(c, x[0], 9)), C.eqk(c, ev, 2)))
+    C.set_if(c, out, 0, args_done, C.kon(c, 4))
+    C.set_if(c, out, 3, args_done, C.kon(c, 1))
+    matched = C.bor(c, matched, args_done)
+    let arg_key = C.band(c, live, C.band(c, C.bor(c, C.eqk(c, x[0], 6), C.eqk(c, x[0], 10)), C.eqk(c, ev, 5)))
+    C.set_if(c, out, 0, arg_key, C.kon(c, 7))
+    C.set_if(c, out, 6, arg_key, symbol)
+    matched = C.bor(c, matched, arg_key)
+    let duplicate_arg = zero
+    for j in 0..max_args {
+        duplicate_arg = C.bor(c, duplicate_arg, C.band(c, W.w_gt(c, x[7], C.kon(c, j)), W.w_eq(c, x[10 + 6*j], symbol)))
+    }
+    C.set_if(c, out, 1, C.band(c, arg_key, duplicate_arg), C.kon(c, 3))
+    let arg_value = C.band(c, live, C.band(c, C.eqk(c, x[0], 8), C.bor(c, C.eqk(c, ev, 5), C.eqk(c, ev, 6))))
+    C.set_if(c, out, 0, arg_value, C.kon(c, 9))
+    C.set_if(c, out, 7, arg_value, W.w_addk(c, x[7], 1))
+    C.set_if(c, out, 1, C.band(c, arg_value, W.w_ge(c, x[7], C.kon(c, max_args))), C.kon(c, 4))
+    matched = C.bor(c, matched, arg_value)
+    for j in 0..max_args {
+        let write = C.band(c, arg_value, C.eqk(c, x[7], j))
+        let values = [x[6], C.choose(c, C.eqk(c, ev, 6), C.kon(c, 1), C.kon(c, 2)), value,
+                      C.choose(c, C.eqk(c, ev, 5), span[0], zero), C.choose(c, C.eqk(c, ev, 5), span[1], zero), symbol]
+        for f in 0..6 { C.set_if(c, out, 10 + 6*j + f, write, values[f]) }
+    }
+    C.set_if(c, out, 1, C.band(c, live, C.inv(c, matched)), C.kon(c, 1))
+    return out
+}
+
+fn build(patterns: list[list[int]], definitions: list[Definition], arena_bytes: int, max_args: int) -> Parser {
+    assert(len(patterns) >= 2 & list_eq(patterns[0], [116,111,111,108]) & list_eq(patterns[1], [97,114,103,117,109,101,110,116,115]), "root pattern slots")
+    assert(arena_bytes > 0 & max_args > 0 & max_args <= 32, "common call bounds")
+    let c = W.w_new()
+    let ps = 13
+    let ms = ps + 10 + 6 * max_args
+    let n = ms + len(patterns)
+    let x: list[int] = []
+    for i in 0..n + 2 { push(x, W.w_input(c)) }
+    let lx: list[int] = []
+    for i in 0..13 { push(lx, x[i]) }
+    push(lx, x[n]); push(lx, x[n + 1])
+    let lex = L.apply(c, lx, arena_bytes)
+    let out: list[int] = []
+    for i in 0..n { push(out, x[i]) }
+    for i in 0..13 { out[i] = lex[i] }
+    let begin = lex[21]
+    let count = lex[16]
+    let zero = C.kon(c, 0)
+    let length = C.choose(c, begin, zero, x[11])
+    let symbol = C.kon(c, -1)
+    for j in 0..len(patterns) {
+        let good = C.choose(c, begin, C.kon(c, 1), x[ms+j])
+        for lane in 0..4 {
+            let at = W.w_addk(c, length, lane)
+            let expected = C.kon(c, -1)
+            for k in 0..len(patterns[j]) { expected = C.choose(c, C.eqk(c, at, k), C.kon(c, patterns[j][k]), expected) }
+            good = C.band(c, good, C.bor(c, W.w_le(c, count, C.kon(c, lane)), W.w_eq(c, expected, lex[17+lane])))
+        }
+        out[ms+j] = good
+        let exact = C.band(c, good, C.eqk(c, lex[11], len(patterns[j])))
+        symbol = C.choose(c, exact, C.kon(c, j), symbol)
+    }
+    let f: list[int] = []
+    for i in ps..ms { push(f, x[i]) }
+    let tail = W.w_add(c, f[8], count)
+    C.set_if(c, f, 9, begin, f[8])
+    C.set_if(c, f, 8, C.kon(c, 1), tail)
+    let span = [f[9],lex[11]]
+    f = frame(c, f, lex[13], lex[14], symbol, span, max_args)
+    f = frame(c, f, lex[15], zero, C.kon(c, -1), span, max_args)
+    let codec_error = C.bor(c, W.w_gt(c, lex[1], zero), W.w_gt(c, tail, C.kon(c, arena_bytes)))
+    C.set_if(c, f, 1, codec_error, C.kon(c, 4))
+    # The complete call may put arguments before tool. Validate only after both
+    # root fields have been framed, using exact typed records and immutable data.
+    let known = zero
+    let schema_ok = zero
+    let capability = C.kon(c, -1)
+    let operation = C.kon(c, -1)
+    let entry = C.kon(c, -1)
+    for d in 0..len(definitions) {
+        let def = definitions[d]
+        let selected = C.bor(c, C.eqk(c, f[5], def.name), C.eqk(c, f[5], def.id))
+        known = C.bor(c, known, selected)
+        let good = C.kon(c, 1)
+        for field in def.fields {
+            let present = zero
+            for j in 0..max_args {
+                let base = 10 + 6*j
+                let exists = W.w_gt(c, f[7], C.kon(c, j))
+                let key = C.band(c, exists, C.eqk(c, f[base], field.key))
+                present = C.bor(c, present, key)
+                let type_ok = C.eqk(c, f[base+1], field.kind)
+                if field.kind == 3 {
+                    let enum_ok = zero
+                    for item in field.enums { enum_ok = C.bor(c, enum_ok, C.eqk(c, f[base+5], item)) }
+                    type_ok = C.band(c, C.eqk(c, f[base+1], 2), enum_ok)
+                }
+                good = C.band(c, good, C.bor(c, C.inv(c, key), type_ok))
+            }
+            if field.required { good = C.band(c, good, present) }
+        }
+        for j in 0..max_args {
+            let allowed = zero
+            for field in def.fields { allowed = C.bor(c, allowed, C.eqk(c, f[10+6*j], field.key)) }
+            good = C.band(c, good, C.bor(c, W.w_le(c, f[7], C.kon(c, j)), allowed))
+        }
+        schema_ok = C.bor(c, schema_ok, C.band(c, selected, good))
+        capability = C.choose(c, selected, C.kon(c, def.capability), capability)
+        operation = C.choose(c, selected, C.kon(c, def.operation), operation)
+        entry = C.choose(c, selected, C.kon(c, d), entry)
+    }
+    let complete = C.band(c, C.eqk(c, f[0], 11), C.eqk(c, f[1], 0))
+    let root_ok = C.band(c, C.eqk(c, f[2], 1), C.eqk(c, f[3], 1))
+    let valid = C.band(c, C.eqk(c, x[n+1], 1), C.band(c, complete, C.band(c, root_ok, schema_ok)))
+    let error = f[1]
+    let final = C.eqk(c, x[n+1], 1)
+    error = C.choose(c, C.band(c, final, C.band(c, C.eqk(c, error, 0), C.inv(c, complete))), C.kon(c, 1), error)
+    error = C.choose(c, C.band(c, final, C.band(c, C.eqk(c, error, 0), C.inv(c, root_ok))), C.kon(c, 5), error)
+    error = C.choose(c, C.band(c, final, C.band(c, C.eqk(c, error, 0), C.inv(c, known))), C.kon(c, 6), error)
+    error = C.choose(c, C.band(c, final, C.band(c, C.eqk(c, error, 0), C.inv(c, schema_ok))), C.kon(c, 7), error)
+    # Sticky framing errors prevent later input from rewriting an invalid IR.
+    let live = C.eqk(c, x[ps+1], 0)
+    for i in ps..ms { out[i] = C.choose(c, live, f[i-ps], x[i]) }
+    let emit = C.band(c, live, C.eqk(c, f[1], 0))
+    push(out, C.band(c, emit, count)); push(out, x[ps+8])
+    for lane in 0..4 { push(out, C.band(c, emit, lex[17+lane])) }
+    push(out, complete); push(out, valid)
+    push(out, C.choose(c, valid, capability, C.kon(c, -1)))
+    push(out, C.choose(c, valid, operation, C.kon(c, -1)))
+    push(out, C.choose(c, valid, entry, C.kon(c, -1)))
+    push(out, error)
+    return Parser { c: c, inputs: x, outputs: out, size: n }
+}
+fn export(net: Parser, directory: str) { C.export_graph(net.c, net.inputs, net.outputs, [net.size], directory) }
