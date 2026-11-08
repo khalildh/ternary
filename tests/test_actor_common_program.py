@@ -4,8 +4,25 @@ import subprocess
 import sys
 
 import numpy as np
+import pytest
 
 from ternary.paths import ROOT
+
+
+def test_preparer_rejects_a_stale_wire_map_before_packaging(tmp_path):
+    from tfs.actor_common_program import _normalize
+
+    source=tmp_path/'export.tern'
+    source.write_text('import actor_common_bind as B\nB.export(B.ingress(2),args()[0])\n')
+    proc=subprocess.run([sys.executable,'-m','tern',str(source),str(tmp_path)],cwd=ROOT,
+                        env={**os.environ,'TERN_PATH':str(ROOT/'examples/wire'),'TERN_NO_GPU':'1'},
+                        capture_output=True,text=True,timeout=10)
+    assert proc.returncode==0,proc.stdout+proc.stderr
+    with pytest.raises(ValueError,match='wire ABI'):
+        _normalize(tmp_path,tmp_path/'wrong.npy',(24,6))
+    assert not (tmp_path/'wrong.npy').exists()
+    meta=_normalize(tmp_path,tmp_path/'native.npy',(23,6))
+    assert (meta['inputs'],meta['outputs'])==(23,6)
 
 
 def test_metadata_modes_and_one_shot_descriptor_latch_have_no_kernel_races(tmp_path):
