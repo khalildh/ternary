@@ -102,7 +102,7 @@ All final hidden rows and per-position losses match the zero-module control
 exactly. The genuine ordinary update has188,912 nonzero grouped-head gradient
 entries and23,732 changed head master entries. This count concerns master
 weights; effective quantized changes were not separately measured here.
-Grouped/base SRM increments313701→313702, embedding U313701→313702, embedding
+Grouped-head SRM increments313701→313702, embedding U313701→313702, embedding
 SRM remains0 and latent U remains0. The complete unused latent numeric state
 matches its initial files after the update. Source sizes/mtime/inode remain
 unchanged; no source-content rehash or saved model checkpoint is claimed.
@@ -110,5 +110,22 @@ unchanged; no source-content rehash or saved model checkpoint is claimed.
 Retained command/input pins are in `build/resource_N256/plan.json`; guard
 logs/telemetry and `gpu_result/metrics.npy` refuse overwrite. This is one
 unbound ordinary-resource update, with no learned actor/THINK selection,
-quality, serving or producer-admission claim. N512 inputs may be staged from
-the same source document, but execution requires a new lease after this result.
+quality, serving or producer-admission claim.
+
+N512 then passed under two new separate leases, with its own logical/request
+and fresh delta. Its source513-token window has465 supervised targets and uses
+the same complete TRAIN document witness. Plan raw SHA
+`396625ecfb033760a4d8b3194bceac0cf565728ca987321afbfd21a85afaab5e`;
+fresh receipt raw SHA
+`69845a7a9bd56ca21933affa73b216c5c6106eade6efc475278fea5938bcbaec`;
+delta inventory SHA
+`b96c69d83b6e1abfb8a1d73ebf0f8289d38603765e4130671d620943b4c11d20`.
+The initializer took0.2723s, peak34,432KiB, minimum free58%. The same pinned
+resource binary then passed N512 in6.0941s, peak4,879,232KiB (about4.65GiB),
+minimum free32%, exit0/no cap. Every hidden row and loss matches its zero-module
+control;188,912 nonzero head gradients and24,137 changed head master entries
+prove an actual update. Grouped-head SRM and embedding U313701→313702,
+embedding SRM0→0 and latent U0 are exact. All unused latent numeric state and
+source stat identities remain unchanged. N256/N512 timings and sampled RSS
+reflect separate cache/system conditions, not a throughput comparison.
+Neither run saves a model, modifies the source, or admits a training bucket.
