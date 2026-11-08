@@ -30,6 +30,7 @@ fn create(c: HM.Cfg, base: HM.Params, lp: Lat.Params, gpu: logic, max_k, seed) -
     assert(c.B == 1 & max_k >= 0 & max_k <= lp.kmax, "latent training: one prefix and bounded K")
     assert(shape(lp.matrix.G)[0] == c.D, "latent training: load_training required")
     assert(len(lp.meta) >= 10 && lp.meta[8] == 1 & lp.meta[9] == 1, "latent training: gains/scales must be frozen")
+    let previous_freeze = HM.FRZ[0]
     HM.set_freeze(1)
     if c.NG > 0 { HM.use_gathered() }
     let X = HM.ctx(c, gpu)
@@ -50,7 +51,22 @@ fn create(c: HM.Cfg, base: HM.Params, lp: Lat.Params, gpu: logic, max_k, seed) -
     if lp.meta[6] > 0 { t.counters[2] = 1 }    # restoring optimizer is mandatory before further updates
     HM.set_latent(X, lp.layer, t.shift)
     refresh(t)
+    HM.set_freeze(previous_freeze)
     return t
+}
+
+# Reuse an existing context when restoring: avoids a second model allocation.
+fn restore(t: Train, step: str) {
+    let loaded = Lat.load_training(step, t.X.cfg)
+    assert(loaded.version == 2 & loaded.layer == t.lp.layer & loaded.kmax == t.lp.kmax, "latent restore: parameter profile")
+    assign(t.lp.meta, loaded.meta)
+    assign(t.lp.matrix.P, loaded.matrix.P)
+    assign(t.lp.matrix.W, loaded.matrix.W)
+    assign(t.lp.matrix.e, loaded.matrix.e)
+    assign(t.lp.gain, loaded.gain)
+    assign(t.gain.g, reshape(loaded.gain, [1, t.X.cfg.D]))
+    restore_optimizer(t, step)
+    refresh(t)
 }
 
 fn refresh(t: Train) {

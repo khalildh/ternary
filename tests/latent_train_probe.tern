@@ -11,7 +11,9 @@ let lp = Lat.load_training(a[1], c)
 let targets = load_tensor(a[3], "int64", 2)
 let ledger = load_tensor(a[4], "int32", 2)
 let z0 = load_tensor(a[5], "int32", 2)
+let prior_freeze = HM.FRZ[0]
 let tr = LT.create(c, base, lp, env("TERN_DEVICE") == "gpu", shape(targets)[0] - 1, 0)
+assert(HM.FRZ[0] == prior_freeze, "latent create leaked global freeze")
 if file_exists(a[1] + "/latent/train.meta.npy") { LT.restore_optimizer(tr, a[1]) }
 let accumulated = zeros("int32", [max(c.NG, 1), c.D])
 fn collect(X: HM.Ctx, P: HM.Params, phase) {
