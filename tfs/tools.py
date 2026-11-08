@@ -82,21 +82,21 @@ class FsTool:
     kind, priority, dirname = "fs", 0, "tfs"
 
     @staticmethod
-    def size():
+    def size(**_):
         return ref.S                     # read when used (tfs/ref.py's layout: 139 tokens since delete)
 
-    def __init__(self, lo, V, **_):
+    def __init__(self, lo, V, path_slots=ref.NS, **_):
         self.lo, self.V, self.S = lo, V, ref.S
         # the code is the merged vocabulary's width: a vocabulary that grows past 2^k (tools after the filesystem's
         # block, e.g. fetch v3: docs/tfs_fetch3.md) widens it and the merge exports the net again at that width
-        self.lay = FsLayout(lo, (V - 1).bit_length())
+        self.lay = FsLayout(lo, (V - 1).bit_length(), path_slots=path_slots)
         if self.lay.nb != (V - 1).bit_length():
             raise ValueError(f"the filesystem net's code has {self.lay.nb} bits, the vocabulary {V} needs "
                              f"{(V - 1).bit_length()}")
         self.net = None
 
     def config(self):
-        return {}
+        return {} if self.lay.path_slots == ref.NS else {"path_slots": self.lay.path_slots}
 
     def tokens(self):
         return self.lay.tokens()
@@ -105,10 +105,13 @@ class FsTool:
         return [t for t in range(self.lo, self.lo + self.S) if self.lay.reserved(t)]
 
     def export(self, d):
-        return N.export(d, self.lo, self.lay.nb if self.lay.nb != (self.lo + ref.S - 1).bit_length() else None)
+        return N.export(d, self.lo, self.lay.nb if self.lay.nb != (self.lo + ref.S - 1).bit_length() else None,
+                        path_slots=self.lay.path_slots)
 
     def load(self, d):
         self.net = adopt(N.Net(d), self.lay, self.V)
+        if self.net.NS != self.lay.path_slots:
+            raise ValueError("filesystem path_slots metadata differs from exported graph")
         return self.net
 
     def spec(self):
@@ -505,7 +508,7 @@ class Toolset:
         if not p.exists():
             assert (step / "tfs").is_dir(), f"{step}: no tools.json and no tfs/"
             net = N.Net(step / "tfs")
-            t = FsTool(net.v0, net.lay.V)
+            t = FsTool(net.v0, net.lay.V, path_slots=net.NS)
             t.net = adopt(net, t.lay, t.V)
             return Toolset(net.v0, [t])
         m = json.loads(p.read_text())

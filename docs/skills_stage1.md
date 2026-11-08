@@ -224,3 +224,29 @@ byte IDs: the legacy filesystem compares token identity. The next canonical
 UTF8-byte profile will normalize both direct and common fields, preserve exact
 bytes without NFC, and declare its path bound separately. It must be proven before
 any direct/common interoperability or complete literal-text coverage is claimed.
+
+`FsTool(path_slots=64)` now opts into64 path slots while preserving the139-token
+block and32 file slots. `Layout`, `Spec`, graph export/load and explicit image-save
+bounds carry the value; defaults remain8 token slots. This parameter alone does
+not change token identity into byte identity. The canonical profile will count
+UTF8 bytes after device expansion and therefore has an explicit64-byte bound.
+
+The bounded CPU proof used the real prepared tokenizer's canonical ordinary
+byte IDs,18-bit code width, a64-byte key represented by7 BPE tokens versus the
+same common UTF8 bytes, repeated marker-text payload bytes and a65-byte failure.
+All249 positions/26 forced outputs matched the independent spec. The graph has
+8,836 wires,4,196 ReGLUs,107 heads and22 original depths; at native capacity1024
+its KV/work cache is110,029,216 bytes per context (880,233,728 for8 contexts).
+This was a CPU graph proof with a shifted FS marker block, not a full-model GPU
+or runtime-expander result. It took5.306 seconds; peak RSS342.39MiB exceeded the
+initial300MiB estimate and is recorded as such in the local probe report.
+
+`tfs/field_codec.py` freezes ByteLevel token→raw-byte spans and the256 ordinary
+base-byte IDs. The table distinguishes raw special-token spellings from ByteLevel
+pieces, preserves partial UTF8 fragments until complete-field validation, and
+never applies NFC. It also renders control-marker *text* as ordinary bytes; raw
+END is still a control delimiter at the protocol layer. These immutable tables
+require compiled routing, streaming UTF8/bounds validation and replay integration
+before the canonical profile is operational. Exact-length replay may read only a
+compiled bounded span length on the host to enqueue generic GPU steps; this is an
+explicit mechanical-dispatch limitation, not fully device-scheduled execution.
