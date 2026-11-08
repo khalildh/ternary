@@ -19,12 +19,14 @@ from . import actor_v2 as V2
 from . import data as D
 from .actor_artifact import WireGraph
 from .actor_capture import copy_segments
+from .actor_native import verify
 from .native_dataset import Writer, describe
 
 
 class Oracle:
     def __init__(self, artifacts, toolset):
         self.artifacts = Path(artifacts)
+        self.manifest = verify(self.artifacts)
         version, self.actors, self.inbox, self.context, self.bos, self.ns, self.width = map(
             int, np.load(self.artifacts / "native_config.npy"))
         if version != 2:
@@ -145,6 +147,10 @@ def build(step, artifacts, out, *, tokens=100000, valid_tokens=5000, seed=0, log
     tokenizer_file = G.run_file(str(step), "tokenizer.json")
     tokenizer = Tokenizer.from_file(str(tokenizer_file))
     oracle, rng = Oracle(artifacts, ts), np.random.default_rng(seed)
+    if oracle.manifest["layout"]["tokens"] != layout.tokens():
+        raise ValueError("actor artifact token layout differs from checkpoint")
+    if hashlib.sha256(Path(tokenizer_file).read_bytes()).hexdigest() != oracle.manifest["tokenizer_sha256"]:
+        raise ValueError("actor artifact tokenizer differs from checkpoint")
     if tokens < 1 or valid_tokens < 1:
         raise ValueError("actor curriculum needs positive train and validation token targets")
     docs, counts, family_counts, seen, records = {"train": [], "valid": []}, Counter(), Counter(), set(), []

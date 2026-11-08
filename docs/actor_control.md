@@ -211,6 +211,9 @@ vocabulary width. No actor checkpoint has yet been trained by this implementatio
 `tfs.actor_native` compiles bootstrap, system and reply artifacts for an explicitly
 prepared v2 checkpoint. Their immutable operands, descriptor/tokenizer hashes and
 protocol identity are recorded in `native_actor.json`.
+Offline capture/curriculum verifies normalized artifact hashes and wire-operand
+hashes against that manifest before evaluating the graphs; descriptor and
+tokenizer identities are checked as well.
 `examples/actor_execute.tern` connects these graphs to the decoder bank and one
 source-isolated `skill_session` per actor. Bootstrap descriptors write BOS and
 initial task spans. The token/control graph emits a generic token-write descriptor

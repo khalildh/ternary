@@ -1,5 +1,11 @@
 # Actions: one host protocol for tools, delegation and messages
 
+This page describes the legacy v1 host JSON protocol. The separate
+[native actor v2 architecture](actor_control.md) compiles actor control and frame
+materialization into trit weights and has run with the full next6 model on Metal.
+Its existing TFS skill token protocols replace the v1 JSON registry explicitly;
+the v1 GPU status below does not describe that native execution path.
+
 **Status: a runtime foundation, not a trained combined model.** The protocol, the host runtime, the compiled tool
 nets behind one call interface, closed-loop SFT traces, randomized tool-definition episodes with a held-out-family
 split, and checkpoint preparation exist and are tested. No checkpoint has been trained on any of it, so nothing here

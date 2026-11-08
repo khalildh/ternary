@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from .actor_artifact import WireGraph
+from .actor_native import verify
 from .actor_v2 import write_eval
 
 
@@ -35,6 +36,7 @@ def copy_segments(plan, arena, table, prompt):
 
 def replay(artifacts, prompt, trace):
     artifacts = Path(artifacts)
+    verify(artifacts)
     version, actors, inbox, context, bos, ns, width = map(int, np.load(artifacts / "native_config.npy"))
     if version != 2:
         raise ValueError("native trace requires protocol v2")

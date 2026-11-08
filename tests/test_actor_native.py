@@ -42,6 +42,12 @@ def test_compiled_artifact_identity_and_token_write_abi(source, tmp_path):
     plan = bootstrap(state, []).reshape(-1, 4)
     assert plan[:2].tolist() == [[0, 0, 0, 1], [3, 0, 1, 3]]
     assert not plan[2:, 3].any()
+    from tfs.actor_native import verify
+    assert verify(actor)["graphs"] == manifest["graphs"]
+    operands = actor / "system_wire/const_v.npy"
+    np.save(operands, np.load(operands) + 1)
+    with pytest.raises(ValueError, match="wire operand hash differs"):
+        verify(actor)
 
 
 def test_native_multistep_actor_coordination_and_real_skill_sampling(source, tmp_path, monkeypatch):
