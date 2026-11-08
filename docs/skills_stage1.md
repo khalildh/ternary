@@ -157,3 +157,38 @@ file/actor compositions, duplicate documents, profile/tokenizer drift, structure
 event witnesses passed off as token SFT, and synthetic tasks labeled as language.
 It validates supplied provenance; independent execution verification remains
 upstream and cannot be replaced by an annotation.
+
+The first ABI2 semantic producer is `examples/wire/skill_fs_control.tern`.
+Its initial state is `[op=-1,mode=CONTROL,ticket=-1]`. Inputs are state3,
+raw token, source role, grant, offered ticket, the filesystem's own post-token
+force bit/component, and its **previous** `d_copy` output. The latter tags the
+current forced token as copied payload independently of that token's ID. It must
+come from the compiled filesystem graph, never a decoded token heuristic.
+
+Outputs0..1 are grant-independent request/operation preview. After supplying a
+grant, outputs2..4 give current history consumption, control-feature permission,
+and actor interception. Outputs5..7 give next state and8..19 the event12 record.
+The outputs for next state/event are committed only after actual component
+execution supplies the post-token force bit. Requests charge FS operations in
+order write0/read1/list2/delete3, with capability ID supplied by the registry.
+The graph currently handles native MODEL starts and SKILL_FORCED continuations;
+COMMON_ADAPTER needs its accepted-ticket binding before it can enter this path.
+
+An accepted write opens ARGS and its TEXT delimiter opens LITERAL. In LITERAL,
+the filesystem's END alone retains control meaning; every other marker keeps its
+raw token code while losing all filesystem control features. Unrelated components
+must not clock this field. A copied response token (`d_copy=1`) likewise keeps its
+code and loses control features, including copied filesystem markers. Actual END
+responses and final response markers retain control. Denied starts and idle
+reserved filesystem tokens have no filesystem history entry. Opaque actor roles
+freeze the frontend and the filesystem.
+
+`export_net(...,control_features=filesystem_controls(net),extra_outputs=['d_copy'])`
+serializes the permission as a new explicit binary input after the optional token
+input. Feature permission is applied with trit ReGLUs before any original head or
+coefficient-lowering operation. Raw code columns cannot be selected for gating.
+The artifact sidecar pins permission input and extra-output offsets. This opt-in
+interface changes the component output width: it requires an ABI2 session and
+cannot be substituted into a legacy composition without re-exporting its maps.
+At this milestone, sparse-graph/serialization checks pass; the legacy Session
+still runs ABI1 and these new graphs are not yet connected to full-model decoding.
