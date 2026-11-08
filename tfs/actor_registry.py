@@ -57,10 +57,15 @@ def tern_catalog():
 
 
 
-def definition(name, description, params, returns, capability, operation=0):
+def definition(name, description, params, returns, capability, operation=0, *, operation_field=None):
     """Match PR285's stable definition ID; add an explicit compiled binding."""
-    if not 0 <= capability <= 4294967295 or not 0 <= operation <= 255:
+    if not 0 <= capability <= 4294967295 or not -1 <= operation <= 255:
         raise ValueError("compiled registry binding outside bounded capability/op range")
+    if operation == -1:
+        if operation_field not in params or not params[operation_field].lstrip("?").startswith("enum:"):
+            raise ValueError("dynamic operation needs an explicit enum argument field")
+    elif operation_field is not None:
+        raise ValueError("operation field requires dynamic operation=-1")
     properties, required = {}, []
     for key, typ in params.items():
         if not typ.startswith("?"):
@@ -75,8 +80,11 @@ def definition(name, description, params, returns, capability, operation=0):
     schema = {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
     record = dict(name=name, description=description, input_schema=schema, returns=returns)
     canonical = json.dumps(record, sort_keys=True, separators=(",", ":"))
+    binding = {"capability": int(capability), "operation": int(operation)}
+    if operation_field is not None:
+        binding["operation_field"] = operation_field
     return {"id": hashlib.sha256(canonical.encode()).hexdigest()[:12], **record,
-            "binding": {"capability": int(capability), "operation": int(operation)}, "where": "compiled-weights"}
+            "binding": binding, "where": "compiled-weights"}
 
 
 def export_common_parser(records, directory, *, max_args=8, arena_bytes=4096):
@@ -129,8 +137,10 @@ def export_common_parser(records, directory, *, max_args=8, arena_bytes=4096):
             kind = 1 if typ == "integer" else 2 if enums is None else 3
             fields.append(f'Field {{ key: {symbol(key)}, kind: {kind}, required: {str(key in required).lower()}, enums: {enum_ids} }}')
         cap, op = binding["capability"], binding["operation"]
-        if type(cap) is not int or type(op) is not int or not 0 <= cap <= 4294967295 or not 0 <= op <= 255:
+        if type(cap) is not int or type(op) is not int or not 0 <= cap <= 4294967295 or not -1 <= op <= 255:
             raise ValueError("invalid compiled capability binding")
+        if op == -1 and (binding.get("operation_field") not in properties or "enum" not in properties[binding["operation_field"]]):
+            raise ValueError("dynamic operation requires an explicit compiled enum selector")
         expressions.append(f'Definition {{ name: {symbol(record["name"])}, id: {symbol(record["id"])}, capability: {cap}, operation: {op}, fields: [{", ".join(fields)}] }}')
         entries.append(record)
     directory = Path(directory)

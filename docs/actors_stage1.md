@@ -208,3 +208,14 @@ FS write/read/list/delete arguments to native TOKEN/SPAN/WAIT plans under an
 existing exact ticket witness, with64-byte path bounds, cancellation and early
 native-error completion. These plan tests are not a claim that the complete
 common-call/Session2 execution loop or result formatter has run yet.
+
+The common calculator adapter now resolves its explicit enum operation in weights,
+then emits the existing CALC/digit/operator/EQ protocol. Decimal conversion covers
+0..99,999,999 exactly, including zero/leading-place boundaries; out-of-domain
+operands fail before a native opener. Dynamic operation bindings use op=-1 plus
+an explicit enum operation_field, preserving the PR285 stable definition ID.
+The logical ledger resolves that op once before issuing the existing-ticket
+COMMON_ADAPTER witness. Six CPU cases (220 operation/conversion transcripts plus
+range/stale-ticket coverage) pass. Native converter/Session2 execution remains a
+separate integration proof. The legacy native actor entry also uses frozen
+parameter loading now; its explicit query/YaRN options are retained.
