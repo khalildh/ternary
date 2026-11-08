@@ -64,3 +64,24 @@ tokens and index spans in that original sequence. Plain general-pretraining
 documents are rejected by this implementation: the frozen321 shared chat-renderer
 profile cannot silently be relabeled as plaintext. A general source would require
 a separately approved renderer/profile contract; none is added here.
+
+Eleven small interpreter/reference fixtures pass, covering both source recipes,
+the unchanged82e81 pin golden, every masked/unmasked target and role, last-target
+tampering, forbidden THINK outside the chosen window, source-mask and origin
+tampering, exclusion/duplicate/unsupported-source rejection, and sealed-parent
+whole-TRAIN-document membership. Their synthetic manifests are not eligible
+production sources. No model/trainer is imported by the native writer or pin
+helper.
+
+The first selected actual assistant diagnostic stopped at its10-second inner
+interpreter timeout while hashing the3823-document exclusion metadata. It emitted
+no bucket or receipt. Whole guarded elapsed time was10.128 seconds, sampled
+process-group peak65,404,928 bytes and minimum62% free memory. The failed output
+directory and metadata plan remain at ignored
+`build/stage1/ordinary_k0_selected_assistant_v1`; its plan pin is
+`4defee34747eb395daab218a126cb4f14ba84b99d2f8bdaf6e33754c83ba72ce`.
+The strict exclusion check was not weakened. A separately leased
+`stage1_ordinary_k0_diagnostic.py --native` run will compile the Tern writer and
+verify the same first complete assistant document plus one N256 window, emitting
+explicit selected-document-only evidence. Full original-source hashing and
+independent authenticated producer admission remain separate later gates.
