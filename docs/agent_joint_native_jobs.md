@@ -27,6 +27,10 @@ All training arithmetic executes in the pinned native `latent-buckets` program.
 The dispatch fixes `from_opt=1 etrit=1`, carries both seed domains and the saved
 learning-rate profile, and passes mapping/transition explicitly. It does not
 zero momentum, reconstruct U state, average optimizers or synthesize counters.
+Before dispatch, bounded embedding slices must contain exact trit masters
+(`-256`, `0`, `256`): the native trainer's automatic conversion of a nontrit E is
+forbidden for continuation jobs even if that source archive was authenticated.
+Phase and latent-step advancement must remain within serializer counter bounds.
 Fixture jobs alone pass `allow_synthetic=1`. The operator must separately own the
 exclusive compute lease and guard the complete process tree and free-memory floor.
 The requested backend is recorded without claiming that it proves GPU execution.

@@ -36,9 +36,22 @@ def _raw(path):
     return C._text(path)
 
 
-def _native_profile(package):
+def _native_profile(package,source,steps):
     P._require(not any("/" not in n and n.endswith((".tacc.npy",".tst.npy")) and not n.startswith("E.")
                        for n in package["files"]),"other trit-rule families need their own reviewed serializer")
+    continuation=package["continuation"]
+    P._require(continuation["phase_steps"]+steps <= 2**53-1 and continuation["latent_u_steps"]+steps <= 2**53-1,
+               "joint continuation would exceed serialized counter bounds")
+    # HT.setup_etrit otherwise silently ternarizes a nontrit saved E before
+    # carrying its U state. That is a fresh conversion, not exact continuation.
+    # Scan bounded slices after full package authentication; full-model calls
+    # already require the operator's explicit large-source resource lease.
+    embedding=np.load(Path(source) / "E.npy",allow_pickle=False,mmap_mode="r")
+    rows=max(1,(1<<20)//package["profile"]["D"])
+    for start in range(0,package["profile"]["V"],rows):
+        block=embedding[start:start+rows]
+        P._require(np.all((block==-256)|(block==0)|(block==256)),
+                   "exact embedding-U continuation forbids implicit E ternarization")
 
 
 def _no_ambient_fallback(source,package):
@@ -137,7 +150,7 @@ def make_job(source,inputs,*,expected_package_id,steps,trainer,receipt,receipt_v
     source,inputs=Path(source),Path(inputs)
     P._disjoint(source,inputs)
     package=J.check_source_package(source,expected_package_id,max_package_bytes=max_package_bytes)
-    _native_profile(package)
+    _native_profile(package,source,steps)
     _no_ambient_fallback(source,package)
     trainer_sha=P.J.file_sha(trainer)
     P._require(package["replay_pins"].get("joint_trainer_sha256")==trainer_sha,
@@ -179,7 +192,7 @@ def validate_job(job,source,inputs,*,expected_job_sha256,current_package_id,opte
     P._disjoint(source,inputs)
     P._require(current_package_id==job["source_package_id"],"joint source package is stale")
     package=J.check_source_package(source,current_package_id,max_package_bytes=job["max_package_bytes"])
-    _native_profile(package)
+    _native_profile(package,source,job["steps"])
     _no_ambient_fallback(source,package)
     P._require(package["profile"]==job["source_profile"] and package["continuation"]==job["source_continuation"],
                "joint source continuation differs")

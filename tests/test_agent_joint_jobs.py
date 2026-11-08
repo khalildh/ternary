@@ -160,3 +160,22 @@ def test_native_run_cannot_borrow_unpinned_optional_metadata_from_parent(job_cas
     package=job_case[0]
     np.save(package.parent / "qlevels.npy",np.ones(1,np.int64))
     with pytest.raises(ValueError,match="ambient run metadata"):validate(job_case)
+
+
+def test_authenticated_unqualified_source_cannot_trigger_implicit_embedding_conversion(job_case):
+    package,data,_,m,_,job=job_case
+    # A publisher may authenticate an archival snapshot that is not an eligible
+    # exact continuation. Rehashing it does not authorize native initialization.
+    path=package / "E.npy";array=np.load(path);array[0,0]=255;np.save(path,array)
+    entry=dict(size=path.stat().st_size,sha256=P.J.file_sha(path))
+    m["files"]["E.npy"].update(entry);m["source_files"]["E.npy"]=entry
+    m["source_inventory_sha256"]=P.digest(m["source_files"])
+    m=P._write_manifest(package,m)
+    assert J.check_source_package(package,m["package_id"])==m
+    job=copy.deepcopy(job);job["source_package_id"]=m["package_id"]
+    job["receipt"]["source_package_id"]=m["package_id"]
+    job["receipt_sha256"]=P.digest(job["receipt"])
+    job["job_sha256"]=P.digest({k:v for k,v in job.items() if k!="job_sha256"})
+    with pytest.raises(ValueError,match="implicit E ternarization"):
+        W.validate_job(job,package,data,expected_job_sha256=job["job_sha256"],
+                       current_package_id=m["package_id"],opted_in=True)
