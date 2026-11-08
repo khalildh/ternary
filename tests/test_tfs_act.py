@@ -586,7 +586,8 @@ def test_heldout_is_eval_only_and_runs_split_whole(tmp_path):
     r = subprocess.run(py + ["data", str(tmp_path / "h"), "--split", str(sp), "--which", "heldout", "--n", "5",
                              "--v0", "300"], **kw)
     assert r.returncode == 0, r.stderr
-    assert sorted(os.listdir(tmp_path / "h")) == ["eval.bin", "eval.mask.bin", "tooldesc_meta.json"]
+    assert sorted(os.listdir(tmp_path / "h")) == ["eval.bin", "eval.mask.bin", "meta.json", "tooldesc_meta.json"]
+    assert json.loads((tmp_path / "h" / "meta.json").read_text())["dtype"] == "uint16"
     with pytest.raises(ValueError):
         A.write_sft(tmp_path / "h", [([1], [1])])
     (tmp_path / "t").mkdir()
