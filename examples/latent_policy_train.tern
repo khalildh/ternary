@@ -146,6 +146,11 @@ fn copy_bytes(source: str, dest: str) {
 for iteration in 0..iterations {
     let record_cursor = cursor
     let tape = LT.forward(tr, contiguous(tk[cursor]), contiguous(targets[cursor]), contiguous(ledger[cursor]), reshape(contiguous(z0[cursor]), [1,c.D]))
+    if iteration == 0 & HT.opt("capture_h", "") != "" {
+        let witness = load_tensor(HT.opt("capture_h", ""),"int32",2)
+        assert(shape(witness)[0] == k + 1 & shape(witness)[1] == c.D && witness == tape.h, "phase policy certified capture hidden mismatch before update")
+        write_file(dst + "/capture_match.txt", data_hash(HT.opt("capture_h", "")) + "\n")
+    }
     LP.backward(policy, tape, steps + 1)
     let result = LP.update(policy, lr, 1, 65536, 0)
     steps = steps + 1

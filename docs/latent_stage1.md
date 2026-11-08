@@ -252,7 +252,16 @@ step versus only the final save, and against a two-plus-resumed-two split, for
 SRM E and trit E. Every model/optimizer array matches; the independent
 three-example cursor and phase metrics match. Source/alias preservation,
 wrong dtype and changed-data/authorization resume rejection also pass. The
-corresponding GPU sparse-cadence tests require a separate lease.
+corresponding GPU sparse-cadence tests passed under a separate lease: two
+SRM/trit-E cases in6.31s (whole guarded process6.68s, minimum free64%). Every
+numeric parameter/optimizer file agrees with CPU, dense cadence and resumed
+execution after four unsaved updates, including distinct base123/latent0 seeds.
+
+Optional `capture_h=FILE` compares the first forward's complete phase hidden
+tape against a certified decoder capture before any backward/update. A mismatch
+stops with evidence; a match writes its SHA256 to run-level capture_match.txt.
+The CPU reference match/tamper rejection test passes. This permits a full-model
+smoke to verify the exact actor context instead of padding or changing data.
 
 The next variable-bucket dispatcher will preserve exact N/K, use an immutable
 ordered schedule plus a pin per bucket, and checkpoint global schedule position
