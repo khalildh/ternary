@@ -46,7 +46,9 @@ Runtime/call/operator logical pins remain respectively
 Preparation including actual FS re-export took9.15 seconds, peak683MiB RSS,
 minimum57% free system memory. Independent full-inventory verification took
 1.77 seconds and33MiB RSS. Resource receipts are under
-`build/stage1/native_binding_v2/ (preparation) and `build/stage1/native_binding_v1/` (the earlier independent inventory verifier resource receipt)`.
+`build/stage1/native_binding_v2/` (preparation) and
+`build/stage1/native_binding_v1/` (the earlier independent inventory verifier
+resource receipt). The final v2 inventory was also independently verified.
 
 This is an unpromoted ten-capability local runtime candidate. Actors, latent
 serving, common-call adapters, page search, providers and live I/O stay disabled.
