@@ -1,0 +1,63 @@
+# STEP ACTOR_ARTIFACTS SKILL_ARTIFACTS PROMPT.npy OUT_PREFIX STEPS [TEACHER_TAPE.npy]
+# Tape is [expected actor, token] rows for execution checks. Without it every
+# token comes from real GPU model+compiled-skill constrained sampling.
+import hybrid_int_model as H
+import hybrid_int_decode as D
+import actor_model as A
+import actor_execute as R
+
+extern { fn setenv(name: str, value: str, overwrite: int32) -> int32 }
+if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "gpu", 0) }
+assert(env("TERN_DEVICE") == "gpu", "native actor runner requires Metal")
+H.forward_only()
+let a = args()
+assert(len(a) == 6 | len(a) == 7, "STEP ACTOR_ARTIFACTS SKILL_ARTIFACTS PROMPT OUT STEPS [TAPE]")
+let cfg = D.load_cfg(a[0])
+assert(cfg.NG > 0, "native actor skills require grouped readout")
+let weights = D.load_params(cfg, a[0])
+D.load_window(cfg, a[0])
+let rg = D.load_rope_glob(a[0])
+H.set_rope_glob(rg[0], rg[1])
+let ri = 1
+let ql = 0
+let ry = tensor([0, 0], "int64")
+for dir in [a[0] + "/..", a[0]] {
+    if file_exists(dir + "/ropeint.npy") { ri = load_tensor(dir + "/ropeint.npy", "int64", 1)[0] }
+    if file_exists(dir + "/qlevels.npy") { ql = load_tensor(dir + "/qlevels.npy", "int64", 1)[0] }
+    if file_exists(dir + "/rope.npy") { ry = load_tensor(dir + "/rope.npy", "int64", 1) }
+}
+H.set_rope_int(ri)
+let cy = cfg
+if ry[0] > 0 { cy = D.with_bt(cfg, cfg.B, ry[0]) }
+let meta = load_ints(a[1] + "/native_config.npy")
+let decoder = D.new_opts(cy, weights, 1, meta[3], true, [ry[1], ql, 32, 0, -1, 0, ri, 15])
+D.load_padding(decoder, a[0])
+assert(decoder.mv, "native actor runner needs GPU matrix-vector decoder")
+D.set_lazy(decoder, true)
+let bank = A.bank(decoder, meta[1])
+let components: list[str] = []
+for name in split(read_file(a[2] + "/components.txt"), "\n") { if len(name) > 0 { push(components, name) } }
+let rt = R.make(bank, a[1], a[2], components, load_tensor(a[3], "int64", 1))
+let steps = parse_int(a[5])
+let tape = zeros("int64", [0, 2])
+if len(a) == 7 { tape = load_tensor(a[6], "int64", 2) }
+let trace = zeros("int64", [steps, 7]) - 1
+let done = 0
+for tick in 0..steps {
+    if -R.prepare(rt) { break }
+    let row = zeros("int64", [7])
+    if tick < shape(tape)[0] {
+        assert(rt.control.output[1] == tape[tick][0], "teacher tape actor differs from circuit selection")
+        if tape[tick][1] >= 0 { row = R.consume(rt, contiguous(tape[tick][1..2]))
+        } else { row = R.advance(rt) }
+    } else { row = R.advance(rt) }
+    trace[tick] = row
+    done = done + 1
+}
+save_tensor(a[4] + "_trace.npy", trace)
+save_tensor(a[4] + "_state.npy", rt.control.output)
+save_tensor(a[4] + "_arena.npy", rt.arena)
+let positions: list[int] = []
+for d in bank.decoders { push(positions, D.position(d)) }
+save_ints(a[4] + "_positions.npy", positions)
+print(format("native GPU actors + compiled skills: {} model tokens, result={}, D={}, layers={}, V={}", done, rt.control.output[5], cfg.D, cfg.NL, cfg.V))

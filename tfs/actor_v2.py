@@ -15,7 +15,7 @@ from . import act
 from .checkpoint import grow_vocabulary, rebuild_tool_vocabulary
 
 VERSION = 2
-UNSUPPORTED = ("tools", "call", "args", "think")
+UNSUPPORTED = ("call", "args", "think")
 
 
 class Layout:
@@ -48,16 +48,19 @@ class Layout:
         return dict(kind="actor-native", version=VERSION, v0=self.v0, S=self.S, V=self.V,
                     actors=self.actors, inbox=self.inbox, framing=self.framing.meta(),
                     handle_lo=self.handle_lo, count_lo=self.count_lo, count_values=self.counts,
-                    tokens=self.tokens(), model_actions=["spawn", "recv", "wait", "answer", "cancel"],
+                    tokens=self.tokens(), model_actions=["tools", "spawn", "recv", "wait", "answer", "cancel"],
                     unsupported=list(UNSUPPORTED),
                     skill_calls="native TFS token protocols, private context per actor",
                     cancel=["<|act_cancel|>", "<|act_id_i|>", "<|act_end|>"],
                     child=["<|act_child|>", "<|act_id_i|>", "<|act_end|>"],
                     message=["<|act_msg|>", "<|act_id_sender|>", "<|act_sep|>", "PAYLOAD", "<|act_end|>"],
                     status=["<|act_status|>", "COUNT_RUNNING", "COUNT_DONE", "COUNT_FAILED", "COUNT_INBOX", "<|act_end|>"],
+                    error=["<|act_err|>", "8_COUNT_BINARY_DIGITS_MSB_FIRST", "<|act_end|>"],
+                    discovery=["<|act_ret|>", "COUNT_HAS_MORE", "COMPILED_DESCRIPTOR_PAGE", "<|act_end|>"],
                     opaque="task, mail, and runtime replay; actor field tokens; model sees original token IDs",
                     parser_cells=7, raw_token_event=16,
-                    tool_enable_output="state_cells + 6 (after the six dispatch outputs)")
+                    tool_enable_output="state_cells + 6 (after the six dispatch outputs)",
+                    token_write_output="state_cells + 7: [literal-space0, token, arena-destination, committed]")
 
 
 def prepare(src, out, actors=8, inbox=8, seed=0):
@@ -104,13 +107,15 @@ def layout_of(step):
     return lay
 
 
-def descriptor_table(toolset, tokenizer, path):
+def descriptor_table(toolset, tokenizer, path, page_tokens=125):
     """Compile immutable discovery text into token tables offline.
 
     Discovery execution must copy these compiled table spans, not call Python to
     construct a listing. This function does not execute tools or actor logic.
     """
     path = Path(path)
+    if page_tokens < 1:
+        raise ValueError("descriptor page length must be positive")
     path.mkdir(parents=True, exist_ok=True)
     records, tokens, offsets = [], [], []
     for tool in toolset.tools:
@@ -124,7 +129,10 @@ def descriptor_table(toolset, tokenizer, path):
         records.append({**description, "sha256": hashlib.sha256(canonical.encode()).hexdigest()})
     np.save(path / "descriptor_tokens.npy", np.asarray(tokens, np.int64))
     np.save(path / "descriptor_spans.npy", np.asarray(offsets, np.int64).reshape(-1, 2))
+    pages = [(start, min(page_tokens, len(tokens) - start)) for start in range(0, len(tokens), page_tokens)] or [(0, 0)]
+    np.save(path / "descriptor_pages.npy", np.asarray(pages, np.int64))
     manifest = {"protocol": "actor-native", "version": VERSION, "records": records,
+                "page_tokens": page_tokens, "page_count": len(pages),
                 "tokens_sha256": hashlib.sha256((path / "descriptor_tokens.npy").read_bytes()).hexdigest()}
     (path / "descriptor_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
