@@ -1035,5 +1035,6 @@
     "VM factor test has only argument9; bounded legacy VM, no arbitrary-source or extrapolation claim",
     "valid/test outcome counts are offline compiled/reference evidence, not model-generated evaluation",
     "no fixed-window latent-zero-history producer certification; raw origin/boundary records retained for separate adapter"
-  ]
+  ],
+  "count_scope": "named exposed graph output/state cells; not every internal wire or neural activation"
 }

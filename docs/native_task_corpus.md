@@ -10,7 +10,7 @@ documents/9,906 tokens and100 test documents/10,871 tokens. Train supervision is
 49,760 native invocation/argument targets plus46,719 grounded answer/END targets;
 98,560 forced train tokens are masked. Each supervised target passes the actual
 compiled composition deny bit and force/source checks. Across all splits,
-143,465,125 graph cells and103,911 target-mask bits match independent definitions.
+143,465,125 exposed graph output/state cells and103,911 target-mask bits match independent definitions.
 
 Python supplies independent protocol expectations, exact normalized int64 math,
 HF tokenization and process glue. The compiled Tern writer assembles chat frames,
@@ -28,6 +28,8 @@ JSON arrays use disjoint18/5/4 sequences; both primitive boolean values are
 train-only controls. Dictionary holdouts do not establish unseen pretraining
 knowledge, and factorial's single test argument9 is a bounded finite test.
 The full operation/outcome/count table is in `native_corpus_250k_report.json`.
+Counts cover named component/controller/routing/composition/ledger outputs, not
+every internal circuit wire or model activation.
 
 The source excludes both sealed language evaluation suites (245 whole documents),
 the original validation exclusion union (3,823 documents), exact heldout phrases,
