@@ -11,7 +11,6 @@ fn validate(request: J.Json, source: str, schedule: M.Schedule, cfg: M.Cfg, inve
     M.object(request,["version","kind","training_profile","source_inventory_sha256","source_cfg_sha256","logical_schedule_sha256","mapping_sha256","data_profile_sha256","base_seed","latent_seed","layer","kmax","row_scale_q32","norm_gain_q16","fraction_bits","lr","next_schedule_position","bucket_cursors"])
     assert(M.number(request,"version")==1 & M.string(request,"kind")=="native-fresh-latent-init-request" & M.string(request,"training_profile")=="integer-hybrid-joint-mixed-buckets-v1","fresh latent request profile")
     M.digest(inventory.pin)
-    assert(M.data_hash(inventory.path)==inventory.pin,"fresh init source table pin mismatch")
     assert(M.string(request,"source_inventory_sha256")==inventory.pin,"fresh latent parent inventory binding")
     assert(file_exists(source+"/cfg.npy") & M.string(request,"source_cfg_sha256")==M.data_hash(source+"/cfg.npy"),"fresh latent local cfg binding")
     assert(M.cfg_vec(cfg)==M.cfg_vec(M.load_cfg(source)),"fresh latent effective cfg differs from source")
@@ -24,6 +23,7 @@ fn validate(request: J.Json, source: str, schedule: M.Schedule, cfg: M.Cfg, inve
     assert(len(cursors)==len(schedule.ids),"fresh latent cursor inventory")
     for x in cursors { assert(unwrap(J.as_int(x))==0,"fresh latent requires zero initial cursors") }
     assert(-file_exists(source+"/latent") & -file_exists(source+"/bucket.meta.npy") & -file_exists(source+"/policy.meta.npy"),"fresh latent refuses existing module/phase history")
+    assert(M.data_hash(inventory.path)==inventory.pin,"fresh init source table pin mismatch")
 }
 fn description(layer,kmax,d) -> str {
     return format("{{\"kind\":\"latent\",\"version\":2,\"layer\":{},\"kmax\":{},\"D\":{},\"trained\":false,\"quantization\":\"trit\",\"training_steps\":0,\"effective_updates\":0,\"gains_frozen\":true,\"scales_frozen\":true,\"backward\":\"unrolled_ste_reencode\",\"truncation\":\"prior_commits\",\"benefit\":\"unestablished\"}}\n",layer,kmax,d)

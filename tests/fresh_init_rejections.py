@@ -1,8 +1,10 @@
 """Bounded interpreter rejection controls against an owned tiny fixture."""
 from pathlib import Path
-import hashlib,json,os,subprocess,sys
+import hashlib,json,os,subprocess,sys,signal
 
 def check(root):
+    def stop(signum,frame):raise SystemExit(143)
+    signal.signal(signal.SIGTERM,stop)
     root=Path(root);f=json.loads((root/'fixture.json').read_text());source=Path(f['source'])
     request=json.loads(Path(f['request']).read_text());tested=[]
     env={**os.environ,'TERN_PATH':str(Path('examples').resolve()),'TERN_DEVICE':'cpu'}
