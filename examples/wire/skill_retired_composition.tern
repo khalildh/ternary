@@ -1,0 +1,36 @@
+# Offline composition wrapper: existing exact readout + retired-cap sampler gates.
+import wire as W
+import actor_control as C
+import native_graph as N
+type Composition = { c: W.Circuit,inputs: list[int],outputs: list[int],old_inputs: int }
+fn build(source: str,caps: int,component_caps: list[int],starts: list[(int,int)]) -> Composition {
+    let base = N.load(source)
+    let components = len(component_caps)
+    let vocabulary = len(base.outputs)-3-components
+    assert(caps > 0 & vocabulary > 0,"retired composition shape")
+    let c = W.w_new()
+    let input: list[int] = []
+    for i in 0..len(base.inputs)+caps { push(input,W.w_input(c)) }
+    let old: list[int] = []
+    for i in 0..len(base.inputs) { push(old,input[i]) }
+    let output = N.inline(c,base,old)
+    let retired: list[int] = []
+    for cap in 0..caps { push(retired,C.eqk(c,input[len(base.inputs)+cap],1)) }
+    for pair in starts {
+        assert(pair.0 >= 0 & pair.0 < caps & pair.1 >= 0 & pair.1 < vocabulary,"retired sampler opener map")
+        output[2+pair.1] = C.bor(c,output[2+pair.1],retired[pair.0])
+    }
+    let owner = output[vocabulary+2+components]
+    let clear = C.kon(c,0)
+    for i in 0..components {
+        let cap = component_caps[i]
+        assert(cap >= 0 & cap < caps,"retired composition capability")
+        clear = C.bor(c,clear,C.band(c,C.eqk(c,owner,i),retired[cap]))
+        output[vocabulary+2+i] = C.band(c,output[vocabulary+2+i],C.inv(c,retired[cap]))
+    }
+    output[0] = C.band(c,output[0],C.inv(c,clear))
+    output[1] = C.choose(c,clear,C.kon(c,0),output[1])
+    output[vocabulary+2+components] = C.choose(c,clear,C.kon(c,-1),owner)
+    return Composition { c: c,inputs: input,outputs: output,old_inputs: len(base.inputs) }
+}
+fn export(net: Composition,directory: str) { C.export_graph(net.c,net.inputs,net.outputs,[net.old_inputs],directory) }

@@ -169,6 +169,16 @@ gating, owner reset and real-ledger charged denial; four existing ledger checks
 also pass. Shared Q/frontend/codec/sampler integration is still pending, so these
 graphs alone do not constitute a working retirement profile.
 
+The retirement composition wrapper is also compiled in Tern. An offline generic
+importer reads only feed-forward native control graphs (attention/features/
+positions are excluded), preserves explicit input/output maps and all trit
+operands, and treats undefined cleared wires as zero. The wrapper adds private
+retired-cap inputs, denies their native opener IDs, removes their source routes
+and suppresses a retired winner while preserving unrelated readout. Two CPU
+checks verify importer input-order/zero-wire behavior and sampler/route gating,
+including exact zero-retirement outputs. No model or GPU is loaded by these
+checks; shared-Q integration and real-profile equivalence are still pending.
+
 Remaining work includes shared-Session2 common ingress/ledger wiring, protected
 result bank publication, TOOLWAIT wake on the original actor, advertisement
 and sampling-profile pins, combined adverse execution cases and actual full-model
