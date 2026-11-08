@@ -96,13 +96,26 @@ existing flat job validators are never made to infer this layout.
 ## Current-state receipt
 
 Current authority binds the complete new inventory and separately trusted parent
-identity. Distinguish an initial-native-seal parent from a current-training-package
-parent with an explicit identity kind; do not overload two different SHA domains.
+identity. Distinguish an initial-native-seal parent, a current-training-package
+parent and a raw checkpoint inventory with explicit identity kinds; do not
+overload their SHA domains. The main owner approved
+`raw-native-checkpoint-inventory` for the v3 run whose actual source was raw
+checkpoint32 (inventory `118f9eaec6356f228950ee9687d8369156223f5206c107a36788c343e27fbed7`).
+That source kind requires pinned `source-state.json` evidence and a trusted
+observer that authenticates the complete raw snapshot, explicitly resolved fixed
+RUN metadata, common initial binding and actual invocation/configuration. An
+inventory alone does not qualify a package or establish exact data-RNG resume.
+Every carried clock domain must be checked against that actual source, not just
+the earlier initial binding. Settings changes and a fresh objective/data RNG
+session must be declared explicitly rather than called an exact resume.
+The immutable initial seal remains the protected-asset/comparison baseline,
+even when a later run actually starts from a different raw checkpoint.
 It records, without recursive hashes:
 
 - Outer format, training ABI, numeric executor and initializer profile IDs.
 - Immutable initial raw binding SHA and relative historical receipt locations.
-- Parent current package ID, or an explicit first-initialization operation.
+- Actual source parent with its explicit identity kind, independently of the
+  initial protected-asset baseline.
 - Current protected asset pins and current learned/optimizer/continuation hashes.
 - Exact source and target schedule/mapping/data identities and qualification.
 - Native initializer or replay executable/source pins and independently verified

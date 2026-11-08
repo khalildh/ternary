@@ -145,6 +145,46 @@ def test_archive_preserves_current_state_fixed_layout_and_historical_seal(rebind
     assert before==(P._files(parent),P._files(candidate))
 
 
+@pytest.mark.parametrize('fault',('none','missing-source-evidence','changed-source','changed-effective-metadata'))
+def test_raw_checkpoint_parent_is_distinct_and_requires_external_snapshot_authentication(rebind_case,tmp_path,fault):
+    parent,_,seal=rebind_case
+    initial=tmp_path/'initial-archive';archive(rebind_case,initial)
+    observation=R._json(initial/'provenance/local-observation.json')
+    raw=tmp_path/'raw-source';shutil.copytree(parent,raw)
+    for name in R.SEALS:(raw/name).unlink()
+    source_files=P._files(raw);pin=P.digest(source_files)
+    source_parent=dict(kind='raw-native-checkpoint-inventory',sha256=pin)
+    # This fixture explicitly pins the effective fixed metadata. Production
+    # observers additionally bind the actual source invocation/run receipts.
+    trusted_state=dict(fixture_only=True,checkpoint_inventory_sha256=pin,
+        fixed_metadata={'cfg.npy':source_files['cfg.npy']},initial_binding_sha256=seal)
+    state=copy.deepcopy(trusted_state)
+    if fault=='changed-effective-metadata':state['fixed_metadata']['cfg.npy']['sha256']='f'*64
+    source_receipt=tmp_path/'source-state.json';A._write(source_receipt,state)
+    observation['source_parent']=source_parent
+    observation['evidence_files']={'source-state.json':dict(size=source_receipt.stat().st_size,
+        sha256=P.J.file_sha(source_receipt))}
+    sources={'source-state.json':source_receipt}
+    if fault=='missing-source-evidence':observation['evidence_files']={};sources={}
+    if fault=='changed-source':(raw/'E.tset.txt').write_text('changed source fixture\n')
+    def observer(proposed,record):
+        return (record==observation and proposed['initial_binding_sha256']==seal and
+            record['source_parent']==source_parent and P.digest(P._files(raw))==pin and
+            R._json(source_receipt)==trusted_state)
+    out=tmp_path/'raw-parent-archive'
+    args=dict(observation=observation,expected_observation_sha256=P.digest(observation),
+        expected_source_parent=source_parent,observation_verifier=observer,evidence_sources=sources)
+    if fault!='none':
+        with pytest.raises(ValueError):archive(rebind_case,out,**args)
+        assert not out.exists()
+    else:
+        result=archive(rebind_case,out,**args)
+        assert result['source_parent']==source_parent and result['initial_binding_sha256']==seal
+        assert result['modification_summary']['comparison_baseline']=='immutable-initial-native-binding'
+        assert not result['independent_numerical_replay_verified'] and not result['quality_promotion']
+        assert A.check_local_archive(out,result['package_id'])==result
+
+
 def test_cfg_header_normalization_is_explicit_and_does_not_rewrite_model_state(rebind_case,tmp_path):
     parent,candidate,_=rebind_case
     path=candidate/'cfg.npy';value=np.load(path)

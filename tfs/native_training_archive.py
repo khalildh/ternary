@@ -40,7 +40,7 @@ def _write(path,value):
 
 def _source_parent(value,initial_sha256):
     P._require(isinstance(value,dict) and set(value)=={'kind','sha256'} and
-        value['kind'] in ('initial-native-binding','bound-native-training-package') and
+        value['kind'] in ('initial-native-binding','bound-native-training-package','raw-native-checkpoint-inventory') and
         isinstance(value['sha256'],str) and P.SHA.fullmatch(value['sha256']), 'typed source parent identity required')
     if value['kind']=='initial-native-binding':
         P._require(value['sha256']==initial_sha256,'initial source parent identity differs')
@@ -66,6 +66,9 @@ def _observation(value,plan,expected_class):
             evidence['config.json']['sha256']==value['config_sha256'] and
             evidence['native-execution.json']['sha256']==value['native_execution_sha256'],
             'native local observation requires pinned config/execution receipts')
+    if value['source_parent']['kind']=='raw-native-checkpoint-inventory':
+        P._require('source-state.json' in evidence,
+                   'raw source requires separately pinned source snapshot and effective metadata evidence')
     P._require(value['initial_binding_sha256']==plan['initial_binding_sha256'] and
         value['candidate_inventory_sha256']==plan['candidate_inventory_sha256'] and
         value['run_metadata_inventory_sha256']==P.digest(plan['expected_run_files']),
@@ -89,6 +92,12 @@ def archive_local_sft(parent,candidate,out,*,expected_initial_binding_sha256,
     Fixture evidence has its own explicit class and cannot become a native claim.
     For a current-package source parent, that verifier also authenticates its
     ordinary ABI, shared initial binding and actual execution-source linkage.
+    A raw-checkpoint parent has a distinct inventory-hash domain. Its verifier
+    must authenticate the complete source snapshot, explicitly resolved fixed
+    metadata, shared initial binding and actual invocation through the pinned
+    source-state.json evidence, including every actual source clock domain and
+    the declared continuation/settings changes. It never inherits current-package qualification
+    or an exact data-RNG-resume claim from an inventory hash.
     """
     parent,candidate,out=Path(parent),Path(candidate),Path(out)
     P._require(not out.exists() and not out.is_symlink(),'fresh native training archive output required')
