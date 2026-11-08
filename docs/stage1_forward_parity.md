@@ -1,0 +1,59 @@
+# Full raw896 training-forward versus incremental decoder diagnostic
+
+This frozen diagnostic compares the actual D768/L12/V179334/NG246 model on
+identical held-out prefixes using one shared frozen parameter object. It calls
+HM.forward (with only the last target supervised), saves every layer's final
+residual row, then recomputes its ordinary head on the unchanged tape because
+CE overwrites LOG/GL with gradients. The incremental path feeds one identical
+token at a time, with prefill disabled, and saves all12 layer rows plus embedding,
+all179334 token logits and all246 group scores. No runtime/model/trainer changes,
+optimizer, latent module, Q circuit, forced policy target or weight update occurs.
+
+Source RUN metadata remains B4/T512, qlevels4, integer RoPE1, trained T01024,
+YaRN8192, KVQ4. Decoder probabilities use pbits15 and actual padding. The HM
+context is B1/exact prefix N; context length is not substituted for trained T0.
+Existing metadata/configuration helpers load window/rot/codegate/rope-global
+settings from the actual STEP/RUN hierarchy. Inference contexts share derived
+weight buffers without modifying the frozen parameters.
+
+Gold prefixes are reconstructed from the original verified VALID records,
+including BOS/user/assistant framing and the actual native argument opener.
+The source document hash, split span, body/index agreement and gold call bytes
+are checked. Four positions are pinned:
+
+- spell31 after opener: N16, target177341 (d), observed177342 (e).
+- VM factorial42 after opener: N18, target/observed177437.
+- VM factorial42 at the first instruction divergence: N23, target177460,
+  observed177452. The earlier actual/gold prefixes agree exactly.
+- SHA55 after opener: N121, target178302 (dc), actual raw896 prediction178338
+  (another opener). The earlier raw512 GO178339 remains a separate historical
+  score comparator; it is not relabeled as raw896 behavior.
+
+The complete paired token/group scores determine the entire grouped joint
+readout. A separate reference check computes both full Q30 probability vectors
+with the existing independent integer softmax specification, excluding actual
+padding within each group while keeping group probabilities unchanged. It
+compares their argmax to the existing native grouped GPU sampler and records
+both group and token scores/probabilities for the gold and observed wrong token.
+Raw token-logit maxima alone do not determine the grouped argmax. This proves
+numerical equivalence only at the pinned positions; it does not infer learned
+skill quality or equivalence across all contexts/masks.
+
+The metadata stage never hashes model payloads. It copies the previously
+verified raw896443-file inventory (ebe6bde4...) as inherited evidence. The
+leased native phase reauthenticates all original source bytes in its monitored
+child before execing the native binary in that same process group. Source
+size/mtime/inode snapshots cover every STEP file and every present FIXED RUN
+metadata member before/after. No checkpoint output is written. The guard reuses
+the hardened pilot observer/cleanup implementation, explicitly sets NO_GPU0,
+DEVICEgpu and both trace controls, and requires readiness plus named Metal
+kernel-dispatch records. Compile is separately capped60s/1GiB, native run
+60s/4GiB with25%free floor/heap512/four threads, and offline check30s/1GiB.
+Every attempt requires fresh log/evidence/output names and never retries itself.
+
+Source is provisional raw896; no source selection, quality promotion or serving
+binding is changed. At source-staging time the program has not been compiled or
+executed. The four prefixes total178 tokens, with largest full-context row
+count121. Estimated shared frozen/packed model+derived weights1–2GiB;4GiB is a
+hard measured process-group bound, not an asserted result. Actual Metal/logit
+parity and resource results await an explicit lease.
