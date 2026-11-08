@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "acceptance_ledger": "docs/agent_network_acceptance.json",
+  "tested_commit": "7e27161",
+  "validation": {
+    "command": "TERN_DEVICE=cpu TERN_NO_GPU=1 python -m pytest -q -n0 tests/test_native_ttl.py tests/test_lifecycle_network.py tests/test_agent_package.py -rs",
+    "passed": 65,
+    "skipped": 1,
+    "seconds": 7.78,
+    "skipped_scope": "Native Metal replay requires an explicit GPU-queue opt-in",
+    "full_premerge_check_run": false
+  },
+  "supported_evidence": [
+    "Signed capability and native-RPC protocol contracts with corruption, identity, bounds, source-quotation, and package/result binding tests",
+    "Protected lexical result projection evaluated by the serialized-graph interpreter, not certified native GPU execution",
+    "Two spawned same-host TLS fixture peers return 49 with externally pinned public-card hashes and independently verified signed request/reply and peer-log links",
+    "Lightweight retry, replay, expiry, quoting, budget, stopped-peer, and unavailable-service failure fixtures",
+    "Portable package handling of real-format borrowed-weight chains and tokenizer content, using small fixtures",
+    "Actual small native-CPU donor training, deterministic replay, native lambda-space merge, and rejection of a malicious self-rehashed update",
+    "Protected asset and versioned mutable-state contracts, whole-package rollback, JSON/JavaScript contract parity, and small growth-helper checks"
+  ],
+  "corrections": [
+    "Explicit compiled GPU-kernel launch requires Metal even when TERN_DEVICE is cpu. The original compiled-CPU label was withdrawn; the test is now gated by explicit native-GPU opt-in and honors TERN_NO_GPU."
+  ],
+  "not_established": [
+    "Learned native-model TTL delegation and result consumption",
+    "Broad full-model GPU skill and actor certification after Stage 1 consolidation",
+    "A real opted-in browser WebGPU consolidation job through this package contract",
+    "A real candidate passing the independent quality gate and being served after promotion",
+    "Full combined-agent package growth and measured useful capacity gain",
+    "Learned network specialization or favorable total resource costs",
+    "Two physical hosts, public-internet operation, or frontier-equivalent capability"
+  ],
+  "integration_dependencies": [
+    "Stage 1 stable merged commit, checkpoint, tokenizer, and native actor/external-call ABI pins",
+    "Explicit main-chat GPU allocation for native, browser, and full-model checks",
+    "A versioned donor serializer for latent-v2 persistent state before training that state; ephemeral actor state is excluded"
+  ]
+}
