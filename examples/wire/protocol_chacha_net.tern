@@ -1,0 +1,17 @@
+# CPU fixture driver: block INPUT_HEX_ROWS | stream BYTES INPUT_HEX_ROWS
+import protocol_chacha as C
+import protocol_tls as T
+from protocol_codec import unhex, hex
+let a = args()
+assert(len(a) >= 2 && (a[0] == "block" || a[0] == "stream"), "chacha: block|stream arguments")
+let t0 = clock_ns()
+let n = C.block_net()
+let path = a[1]
+if a[0] == "stream" {
+    n = C.stream_net(parse_int(a[1]))
+    path = a[2]
+}
+for row in split(read_file(path), "\n") {
+    if len(row) > 0 { print(hex(T.run(n, unhex(row)))) }
+}
+print(format("chacha: {} wires, {} ms", len(n.s.c.kind), (clock_ns() - t0) / 1000000))

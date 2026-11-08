@@ -3,7 +3,7 @@
 # Each depth runs heads before ReGLUs, matching tfs/net.py exactly.
 
 type Engine = { a: tensor[int64, 1], x: tensor[int64, 1], cache: tensor[int64, 1],
-                output: tensor[int64, 1], pages: tensor[int64, 1], clock: tensor[int64, 1], depths: int, heads: int, ops: int, capacity: int }
+                output: tensor[int64, 1], pages: tensor[int64, 1], clock: tensor[int64, 1], depths: int, heads: int, ops: int, capacity: int, inputs: int }
 
 gpu fn round_shift(v: int64, s: uint32) -> int64 {
     if s == 0 { return v }
@@ -167,14 +167,14 @@ fn load(path: str) -> Engine {
     assert(a[0] == 1 | a[0] == 2, "skill artifact: unsupported version")
     assert(a[1] > 0 & a[8] > 0, "skill artifact: invalid shape")
     return Engine { a: a, x: zeros("int64", [a[1]]), cache: zeros("int64", [max(a[20], 1)]),
-                    output: zeros("int64", [a[19]]), pages: zeros("int64", [a[3]]), clock: zeros("int64", [2]), depths: a[2], heads: a[3], ops: a[4], capacity: a[8] }
+                    output: zeros("int64", [a[19]]), pages: zeros("int64", [a[3]]), clock: zeros("int64", [2]), depths: a[2], heads: a[3], ops: a[4], capacity: a[8], inputs: a[17] }
 }
 
 # Share immutable circuit/feature weights; keep mutable state private per actor.
 fn new_context(e: Engine) -> Engine {
     return Engine { a: e.a, x: zeros("int64", [len(e.x)]), cache: zeros("int64", [len(e.cache)]),
                     output: zeros("int64", [len(e.output)]), pages: zeros("int64", [e.heads]), clock: zeros("int64", [2]),
-                    depths: e.depths, heads: e.heads, ops: e.ops, capacity: e.capacity }
+                    depths: e.depths, heads: e.heads, ops: e.ops, capacity: e.capacity, inputs: e.inputs }
 }
 
 gpu kernel begin_position(clock: buf[int64], pos: int64) group 1 {
@@ -199,7 +199,7 @@ fn execute(e: Engine, token: int, inputs: tensor[int64, 1]) {
 
 fn step(e: Engine, token: int, position: int, inputs: tensor[int64, 1]) -> tensor[int64, 1] {
     assert(position >= 0 & position < e.capacity, "skill runtime: position out of range")
-    assert(len(inputs) == e.a[17], "skill runtime: explicit input count differs")
+    assert(len(inputs) == e.inputs, "skill runtime: explicit input count differs")
     gpu_batch_begin()
     launch(begin_position, 1, e.clock, position)
     execute(e, token, inputs)
@@ -211,14 +211,21 @@ fn step(e: Engine, token: int, position: int, inputs: tensor[int64, 1]) -> tenso
 # The model/actor parser consumes the original token independently. Reported tool
 # outputs are zero; x/cache remain untouched, including any incomplete tool call.
 # Each enabled token advances the tool's private device clock exactly once.
-fn step_enabled(e: Engine, inputs: tensor[int64, 1], enabled: tensor[int64, 1]) -> tensor[int64, 1] {
-    assert(len(inputs) == e.a[17] & len(enabled) == 1, "skill runtime: enabled input shape differs")
-    gpu_batch_begin()
+# Queue into a caller-owned GPU batch. Immutable header counts are cached on the
+# host so validating a shape does not synchronize the shared artifact buffer.
+fn queue_enabled(e: Engine, inputs: tensor[int64, 1], enabled: tensor[int64, 1]) -> tensor[int64, 1] {
+    assert(len(inputs) == e.inputs & len(enabled) == 1, "skill runtime: enabled input shape differs")
     launch(begin_enabled, 1, e.clock, enabled)
     execute(e, 0, inputs)
     launch(finish_enabled, 1, e.clock)
-    gpu_batch_end()
     return e.output
+}
+
+fn step_enabled(e: Engine, inputs: tensor[int64, 1], enabled: tensor[int64, 1]) -> tensor[int64, 1] {
+    gpu_batch_begin()
+    let out = queue_enabled(e, inputs, enabled)
+    gpu_batch_end()
+    return out
 }
 
 # Mechanical K/V page transfer. desc=[head,slot,keyOffset,valueOffset,clear].
