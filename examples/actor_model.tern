@@ -60,6 +60,17 @@ fn sample(b: Bank, control: tensor[int64, 1], temperature: int, topk: int, seed:
 
 fn position(b: Bank, control: tensor[int64, 1]) -> int { return D.position(descriptor(b, control)) }
 
+# External teacher tokens use the same device-token transport as model samples.
+# This is useful for execution/dataset validation; it is not learned coordination.
+fn accept(engine: Engine, token: tensor[int64, 1], source: tensor[int64, 1]) -> Choice {
+    let actor = engine.output[1]
+    let ns = engine.a[17] - 5
+    let input = zeros("int64", [ns + 5])
+    launch(choice_input, (ns + 5 + 32) / 64, engine.output, token, source, input, ns)
+    let next = S.step(engine, 0, 0, input)
+    return Choice { actor: actor, token: token, control: next }
+}
+
 # Requires current logits for the selected actor (its pending input already fed).
 # The returned token must be appended/fed by the generic context engine before
 # that actor chooses again. Runtime reply materialization is not implemented here.
@@ -78,13 +89,8 @@ fn advance(b: Bank, engine: Engine, temperature: int, topk: int, seed: int) -> C
 # The skill composer supplies its force bit along with token constraints. A
 # forced token clocks its skill protocol but cannot become an actor action.
 fn advance_with_skills(b: Bank, engine: Engine, constraints: tensor[int64, 1]) -> Choice {
-    let actor = engine.output[1]
     let token = D.skill_sample(descriptor(b, engine.output), constraints)
-    let ns = engine.a[17] - 5
-    let input = zeros("int64", [ns + 5])
-    launch(choice_input, (ns + 5 + 32) / 64, engine.output, token, constraints, input, ns)
-    let next = S.step(engine, 0, 0, input)
-    return Choice { actor: actor, token: token, control: next }
+    return accept(engine, token, constraints)
 }
 
 # Complete the physical cache write, then report it to the controller weights.

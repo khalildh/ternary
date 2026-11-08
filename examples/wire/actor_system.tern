@@ -137,6 +137,13 @@ fn build_opts(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: i
         # the original token. Task/mail/runtime replay has a separate opaque tag.
         let base_token = C.band(c, W.w_ge(c, ins[n + 2], C.kon(c, 0)), W.w_lt(c, ins[n + 2], C.kon(c, v0)))
         push(out, C.band(c, good, C.bor(c, skill_forced, C.band(c, C.eqk(c, pp[0], 0), base_token))))
+        # Generic arena write descriptor for the raw model token. The committed
+        # bit comes from the controller's token-accounting pass, including the
+        # final ANSWER token but excluding budget/context failures.
+        push(out, C.kon(c, 0))
+        push(out, ins[n + 2])
+        push(out, W.w_add(c, W.w_scale(c, selected, cfg.context), pp[6]))
+        push(out, good)
     }
     return System { c: c, cfg: cfg, v0: v0, inputs: ins, outputs: out, size: n, parser_cells: ps }
 }

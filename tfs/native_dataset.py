@@ -79,7 +79,7 @@ class Writer:
             self.feed(self.nxt, False)
 
 
-def task(ts, tok, rng, family):
+def task(ts, tok, rng, family, case=None):
     enc = lambda text: tok.encode(text, add_special_tokens=False).ids
     tm = sft.template(tok)
     w = Writer(ts)
@@ -128,7 +128,7 @@ def task(ts, tok, rng, family):
     elif family == "vm":
         from . import vm_sft as VS
         from . import vm as VM
-        kind, values = VS.problem(rng, VS.WIDE)
+        kind, values = case if case is not None else VS.problem(rng, VS.WIDE)
         question = f"Run an integer program for {kind} on {values}."
         call = lay.program(VM.PROGRAMS[kind](*values))
     elif family == "json":
@@ -178,8 +178,40 @@ def task(ts, tok, rng, family):
     return w
 
 
+def _family_shard(args):
+    """Independent CPU-only oracle shard; fixed family seeds make workers deterministic."""
+    step, family, train_budget, valid_budget, seed = args
+    step = Path(step)
+    ts = describe(step)
+    tok = Tokenizer.from_file(str(step / "tokenizer.json"))
+    hashes, cases, output = set(), set(), {}
+    for split, budget in (("valid", valid_budget), ("train", train_budget)):
+        rng = np.random.default_rng(seed + int(split == "valid"))
+        ids, masks, forced, stalled = [], [], Counter(), 0
+        while len(ids) < budget:
+            case = None
+            if family == "vm":
+                from . import vm_sft as VS
+                case = VS.problem(rng, VS.WIDE)
+                if case in cases:
+                    continue
+                cases.add(case)
+            w = task(ts, tok, rng, family, case=case)
+            h = hashlib.sha256(np.asarray(w.ids, np.uint32).tobytes()).digest()
+            if h in hashes:
+                stalled += 1
+                if stalled > 10000:
+                    raise ValueError(f"{family} exhausted distinct examples")
+                continue
+            stalled = 0
+            hashes.add(h)
+            ids.extend(w.ids); masks.extend(w.mask); forced.update(w.forced_by)
+        output[split] = (np.asarray(ids, np.uint32), np.asarray(masks, np.uint8), dict(forced))
+    return family, output
+
+
 def build(step, out, *, task_tokens=10000000, replay=None, replay_tokens=1000000,
-          valid_tokens=100000, seed=20261107, families=None):
+          valid_tokens=100000, seed=20261107, families=None, workers=1):
     step, out = Path(step), Path(out)
     if (out / "train.bin").exists():
         raise FileExistsError("dataset output already contains train.bin")
@@ -190,27 +222,38 @@ def build(step, out, *, task_tokens=10000000, replay=None, replay_tokens=1000000
         raise ValueError("no task families selected")
     out.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(step / "tokenizer.json", out / "tokenizer.json")
+    # Each family owns its train/valid seed stream and dedup set. Oracle work is
+    # CPU-only; model/GPU execution never runs in these worker processes.
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+    jobs = [(str(step), family, (task_tokens + len(families)-1)//len(families),
+             (valid_tokens + len(families)-1)//len(families), seed + 1000*i)
+            for i, family in enumerate(families)]
+    shards = {}
+    if workers > 1:
+        with ProcessPoolExecutor(max_workers=min(workers, len(jobs))) as pool:
+            pending = [pool.submit(_family_shard, job) for job in jobs]
+            for future in as_completed(pending):
+                family, shard = future.result()
+                shards[family] = shard
+                print(f"oracle family {family}: train={len(shard['train'][0])} valid={len(shard['valid'][0])}", flush=True)
+    else:
+        shards = dict(_family_shard(job) for job in jobs)
     hashes, stats = set(), {}
     for split, budget in (("valid", valid_tokens), ("train", task_tokens)):
-        rng = np.random.default_rng(seed + (1 if split == "valid" else 0))
         ids, masks, counts, forced = [], [], Counter(), Counter()
-        attempts = 0
-        stalled = 0
-        while len(ids) < budget:
-            family = min(families, key=lambda name: counts[name])
-            attempts += 1
-            w = task(ts, tok, rng, family)
-            fingerprint = hashlib.sha256(np.asarray(w.ids, np.uint32).tobytes()).digest()
-            if fingerprint in hashes:
-                stalled += 1
-                if stalled > 10000:
-                    raise ValueError("task family exhausted its distinct examples")
-                continue
-            stalled = 0
-            hashes.add(fingerprint)
-            ids.extend(w.ids); masks.extend(w.mask)
-            counts[family] += len(w.ids)
-            forced.update(w.forced_by)
+        for family in families:
+            values, mask, family_forced = shards[family][split]
+            starts = np.unique(np.r_[0, np.flatnonzero(values == 0), len(values)])
+            for lo, hi in zip(starts[:-1], starts[1:]):
+                h = hashlib.sha256(values[lo:hi].tobytes()).digest()
+                if h in hashes:
+                    continue
+                hashes.add(h)
+                ids.extend(values[lo:hi].tolist()); masks.extend(mask[lo:hi].tolist())
+                counts[family] += int(hi-lo)
+            forced.update(family_forced)
+        if len(ids) < budget:
+            raise ValueError("cross-family dedup reduced corpus below requested budget")
         task_count = len(ids)
         replay_count = replay_tokens if split == "train" else min(replay_tokens // 20, valid_tokens)
         if replay is not None and replay_count:
@@ -267,9 +310,10 @@ def main():
     p.add_argument("--valid-tokens", type=int, default=100000)
     p.add_argument("--replay"); p.add_argument("--replay-tokens", type=int, default=1000000)
     p.add_argument("--seed", type=int, default=20261107)
+    p.add_argument("--workers", type=int, default=4)
     a = p.parse_args()
     print(json.dumps(build(a.step, a.out, task_tokens=a.task_tokens, replay=a.replay,
-                           replay_tokens=a.replay_tokens, valid_tokens=a.valid_tokens, seed=a.seed), indent=2))
+                           replay_tokens=a.replay_tokens, valid_tokens=a.valid_tokens, seed=a.seed, workers=a.workers), indent=2))
 
 
 if __name__ == "__main__":

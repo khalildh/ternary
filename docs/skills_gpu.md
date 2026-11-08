@@ -110,7 +110,7 @@ preserving every tool token ID and configuration.
 
 ## Combined checkpoint preparation
 
-`python -m tfs.prepare_native BASE_STEP OUT_STEP` reserves all16 root blocks
+`python -m tfs.prepare_native BASE_STEP OUT_STEP` reserves all 16 root blocks
 (22 registered components) and native actor v2 in one vocabulary growth. Nets
 are exported at final group-padded V; actor descriptors and untrained status are
 recorded. DNS qualified marker names (`<|d_go|>`, etc.) avoid the legacy DNS/VM
@@ -146,3 +146,63 @@ Native actor v2 coordination data is a separate versioned source; compiled TFS
 ask/msg examples retain their distinct native skill protocols. Default external
 fixture capabilities fail explicitly; positive live transport and GPU tape parity
 must be certified separately.
+
+## Native virtual K/V pages
+
+`export_virtual_projector` produces another trit ReGLU artifact for a net's
+virtual readers. Token pages take `[token,virtual_position]`; byte tapes take
+`[unused_token,virtual_position,window_values...]`. Token features are immutable
+weights and positional features use serialized integer base32 descriptors.
+The projector outputs each reader's exact K/V cells, without a Python callback.
+
+Export a main graph with `virtual_capacity=N`. `S.page_commit(engine,desc,projected)`
+copies projected device values into private virtual cache slots;
+`desc=[head,slot,key_offset,value_offset,clear]` may be circuit-generated.
+Attention includes real causal rows plus the live virtual rows, using the same
+integer softmax. Slots are bounded and contiguous; replacing a page begins at 0.
+New actor contexts have independent page counts and cache contents.
+
+A native Metal mounted-filesystem fixture compares every original wire and
+projected K/V with the independent reference (2.65s). This establishes token-page
+projection and attention; byte-tape fixture coverage, circuit-selected page loads,
+physical capability bridges, ports and eviction still require their integration.
+
+The full all 22 model smoke also passed at D768/12layers/V178605 in 11.449 s. Its
+11-position calculator call exercised the full base transformer and all 22 graphs,
+with compiled source routing. Individual positive paths remain separate checks.
+
+## Corpus and training metadata
+
+The local generated corpus `build/skills_native_next6/dataset_all_v2` validated:
+10,000,706 task tokens plus 1,000,298 matching-tokenizer replay tokens in train,
+157,904 tokens in valid, uint32/V178605, 4,637,615 supervised train targets, zero
+padding/out-of-range IDs, and zero repeated/cross-split duplicate documents.
+`manifest.json` hashes tokens, masks, tokenizer and generation provenance.
+External fixtures in this initial corpus cover explicit failure paths; actor-native
+v2 data is a separate source with its own graph/backend identity.
+
+The native trainer can mix these sources with `sources=TASK_DIR:80,ACTOR_DIR:20`
+and report each source via `val_sources=1`. Policy training remains an outstanding
+milestone; dataset generation and supplied-action GPU execution do not establish it.
+
+Trainer saves now propagate padding and tool/actor schemas. `native_bundle.json`
+explicitly references the immutable exported skill-weight source; `Toolset.load`
+follows and validates those references and rejects cycles/schema mismatches.
+This avoids copying circuit bundles at every policy checkpoint. Referenced sources
+must remain available for offline re-export; serialized native runtime artifacts
+remain independently loadable. A focused CPU train/save/reload check exercises
+actual optimizer execution and grouped/trit metadata preservation.
+
+A positive HTTP byte-tape fixture now also passes native Metal parity: compiled
+window inputs produce exact virtual K/V, and the HTTP request/header/body parser
+matches every reference wire at every token. Both token-page and HTTP tape tests
+passed in 13.48 s. The response is a recorded fixture, with a fixed activation
+position; circuit-selected page loading and a real capability bridge remain.
+
+`--virtual-capacity N` exports bounded cache slots and a `KIND_virtual.npy`
+projector for each eligible reader. Artifacts using these extensions are version2;
+the current runner accepts versions1 and2, and older runners reject version2.
+
+Source routing currently isolates forced results. Model-written literal control
+tokens inside another native tool's payload field still need explicit compiled
+field-quotation semantics. Actor task/mail opacity is a separate, completed path.

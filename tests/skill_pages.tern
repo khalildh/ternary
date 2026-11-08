@@ -1,0 +1,35 @@
+import skill_runtime as S
+let a = args()
+let real = S.load(a[0])
+let projector = S.load(a[1])
+let rows = load_tensor(a[2], "int64", 2)
+let maps = load_tensor(a[3], "int64", 2)
+let tokens = load_tensor(a[4], "int64", 1)
+let projections = zeros("int64", [shape(rows)[0], len(projector.output)])
+let desc = zeros("int64", [5])
+let at = 0
+if len(a) > 7 { at = parse_int(a[7]) }
+let result = zeros("int64", [len(tokens), len(real.output)])
+for p in 0..len(tokens) {
+    if p == at {
+        for slot in 0..shape(rows)[0] {
+            let values = S.step_enabled(projector, contiguous(rows[slot]), tensor([1], "int64"))
+            projections[slot] = values
+            for j in 0..shape(maps)[0] {
+                launch(page_desc, 1, maps, desc, j, slot)
+                S.page_commit(real, desc, values)
+            }
+        }
+    }
+    result[p] = S.step(real, tokens[p], p, zeros("int64", [real.a[17]]))
+}
+save_tensor(a[5], result)
+save_tensor(a[6], projections)
+print("native GPU virtual projection and paged attention exact")
+
+gpu kernel page_desc(maps: buf[int64], desc: buf[int64], row: uint32, slot: int64) group 1 {
+    for i in uint32(0)..5 { desc[i] = maps[5 * row + i] }
+    desc[1] = slot
+    desc[4] = 0
+    if slot == 0 { desc[4] = 1 }
+}
