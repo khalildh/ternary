@@ -358,3 +358,28 @@ the separate sealed judge files remain outside that ledger. Exclusion hashes
 refer to complete documents even when the retention suite scores only a span.
 Canonical hashing is uint32 little-endian IDs with stored framing, not decoded
 text; per-source IDs/file hashes and scored-span offsets are recorded separately.
+
+Common FS replay now has a typed private-arena API. Create a common view with
+`B.common_view(normal_fs, common_span_selector)`; it shares that actor's mutable
+FS/frontend/UTF8 state while keeping the common selector private. The selector is
+built by `skill_common_span_export.tern` and permits a valid zero-length STRING.
+Normal token-selector artifact bytes remain identical to the proven profile.
+`queue_common_span[_enabled](view, byte_values, [4,offset,length], grant, tickets
+[,outer])` then `execute_common_span(view,byte_values)` perform no LM advancement.
+The byte-values mirror is device int64 with the same byte offsets as space4's raw
+arena. It must be immutable during one already actor/epoch/cap/op/ticket-validated
+atomic span. No per-byte host conversion or rebind occurs. The enabled variant
+preserves origin while a Session2 route disables private execution/feedback.
+
+A light CPU simulator fixture verifies source offsets, direct/common state
+sharing, UTF8 marker text, live-ticket rejection and empty STRINGs. Its one-head
+recording sink is explicitly not a filesystem capability proof; full common
+parser/ledger/adapter/FS native execution remains a separate pending proof.
+The normal FS path still has the earlier actual FS64 Metal evidence.
+
+`terminal_status` means a terminal token has already been consumed/clocked and
+its actual post-token force is0. Merely forcing the *next* NEW/ERR/DONE/NONE does
+not emit a terminal event. A common WAIT executor finalizes only after a matching
+terminal event and returned force0. Codec aborts emit terminal only after their
+internal reset fully drains. One-shot accepted/terminal events cannot repeat on
+an opaque or unselected private-controller step.

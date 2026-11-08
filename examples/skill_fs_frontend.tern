@@ -3,7 +3,7 @@
 import skill_runtime as S
 
 type Frontend = { graph: S.Engine, input: tensor[int64, 1], tool_input: tensor[int64, 1],
-                  enabled: tensor[int64, 1], event: tensor[int64, 1], cap: int, component: int }
+                  enabled: tensor[int64, 1], event: tensor[int64, 1], active: tensor[int64, 1], empty: tensor[int64, 1], cap: int, component: int }
 
 fn load(path: str, capability: int, component: int) -> Frontend {
     let e = S.load(path)
@@ -13,7 +13,8 @@ fn load(path: str, capability: int, component: int) -> Frontend {
     input[0] = -1
     input[2] = -1
     return Frontend { graph: e, input: input, tool_input: zeros("int64", [2]),
-        enabled: zeros("int64", [1]), event: zeros("int64", [12]), cap: capability, component: component }
+        enabled: zeros("int64", [1]), event: zeros("int64", [12]), active: tensor([1], "int64"),
+        empty: tensor([-1,-1,-1,-1,0,0,-1,0,-1,-1,-1,1], "int64"), cap: capability, component: component }
 }
 
 fn new_context(parent: Frontend) -> Frontend {
@@ -21,7 +22,8 @@ fn new_context(parent: Frontend) -> Frontend {
     input[0] = -1
     input[2] = -1
     return Frontend { graph: S.new_context(parent.graph), input: input, tool_input: zeros("int64", [2]),
-        enabled: zeros("int64", [1]), event: zeros("int64", [12]), cap: parent.cap, component: parent.component }
+        enabled: zeros("int64", [1]), event: zeros("int64", [12]), active: tensor([1], "int64"),
+        empty: parent.empty, cap: parent.cap, component: parent.component }
 }
 
 gpu kernel token_input(input: buf[int64], token: buf[int64], role: buf[int64]) group 1 {
@@ -45,7 +47,12 @@ gpu kernel result_input(input: buf[int64], fs: buf[int64], nb: uint32, component
     input[7] = fs[nb]
     input[8] = component
 }
-gpu kernel commit_input(input: buf[int64], out: buf[int64], fs: buf[int64], event: buf[int64], nb: uint32) group 1 {
+gpu kernel commit_input(input: buf[int64], out: buf[int64], fs: buf[int64], event: buf[int64], nb: uint32,
+                        active: buf[int64], empty: buf[int64]) group 1 {
+    if active[0] == 0 {
+        for j in uint32(0)..12 { event[j] = empty[j] }
+        return
+    }
     for j in uint32(0)..3 { input[j] = out[5 + j] }
     for j in uint32(0)..12 { event[j] = out[8 + j] }
     if out[2] != 0 { input[9] = fs[nb + 2] }
@@ -54,15 +61,22 @@ gpu kernel commit_input(input: buf[int64], out: buf[int64], fs: buf[int64], even
 
 fn queue_graph(f: Frontend) {
     launch(S.begin_position, 1, f.graph.clock, 0)
+    launch(S.begin_enabled, 1, f.graph.clock, f.active)
     S.execute(f.graph, 0, f.input)
 }
 
 # Result[0:2] is request/operation preview. No tool has consumed this token.
-fn queue_preview(f: Frontend, token: tensor[int64, 1], role: tensor[int64, 1]) -> tensor[int64, 1] {
+fn queue_current(f: Frontend, token: tensor[int64, 1], role: tensor[int64, 1]) -> tensor[int64, 1] {
     assert(len(token) == 1 & len(role) == 1, "FS ABI2 current token/source shape")
     launch(token_input, 1, f.input, token, role)
     queue_graph(f)
     return f.graph.output
+}
+
+gpu kernel enable_front(active: buf[int64]) group 1 { active[0] = 1 }
+fn queue_preview(f: Frontend, token: tensor[int64, 1], role: tensor[int64, 1]) -> tensor[int64, 1] {
+    launch(enable_front, 1, f.active)
+    return queue_current(f, token, role)
 }
 
 # The actor's compiled call-budget circuit supplies registry-sized grant/tickets.
@@ -82,14 +96,18 @@ fn queue_commit(f: Frontend, fs: tensor[int64, 1], nb: int) -> tensor[int64, 1] 
     assert(len(fs) == nb + 3, "FS ABI2 output map requires named d_copy")
     launch(result_input, 1, f.input, fs, nb, f.component)
     queue_graph(f)
-    launch(commit_input, 1, f.input, f.graph.output, fs, f.event, nb)
+    launch(commit_input, 1, f.input, f.graph.output, fs, f.event, nb, f.active, f.empty)
     return f.event
 }
 
 gpu kernel abort_input(input: buf[int64], error: buf[int64]) group 1 {
     input[10] = error[0]
 }
-gpu kernel abort_commit(input: buf[int64], out: buf[int64], event: buf[int64]) group 1 {
+gpu kernel abort_commit(input: buf[int64], out: buf[int64], event: buf[int64], active: buf[int64], empty: buf[int64]) group 1 {
+    if active[0] == 0 {
+        for j in uint32(0)..12 { event[j] = empty[j] }
+        return
+    }
     for j in uint32(0)..3 { input[j] = out[5 + j] }
     for j in uint32(0)..12 { event[j] = out[8 + j] }
     input[9] = 0
@@ -100,6 +118,54 @@ fn queue_finish_abort(f: Frontend, error: tensor[int64, 1]) -> tensor[int64, 1] 
     assert(len(error) == 1, "FS abort error shape")
     launch(abort_input, 1, f.input, error)
     queue_graph(f)
-    launch(abort_commit, 1, f.input, f.graph.output, f.event)
+    launch(abort_commit, 1, f.input, f.graph.output, f.event, f.active, f.empty)
+    return f.event
+}
+
+gpu kernel set_outer(active: buf[int64], outer: buf[int64]) group 1 {
+    active[0] = outer[0]
+}
+# New Session2 path: origin remains unchanged; disabled private controllers do
+# not commit state and expose no repeated one-shot event. Public global owner/
+# force state is preserved by the Session2 router, not inferred from quiet output.
+fn queue_preview_enabled(f: Frontend, token: tensor[int64, 1], role: tensor[int64, 1], outer: tensor[int64, 1]) -> tensor[int64, 1] {
+    assert(len(outer) == 1, "FS frontend outer enable shape")
+    launch(set_outer, 1, f.active, outer)
+    return queue_current(f, token, role)
+}
+
+gpu kernel checked_abort(input: buf[int64], abort: buf[int64]) group 1 { input[10] = abort[0] }
+# Generic local frontends use the same state/event ABI. Context exhaustion is
+# terminal for that tool context; no underlying token is clocked after its bound.
+fn queue_permissions_checked(f: Frontend, grant: tensor[int64, 1], tickets: tensor[int64, 1], abort: tensor[int64, 1]) -> tensor[int64, 1] {
+    assert(len(grant) == len(tickets) & len(grant) > f.cap & len(abort) == 1, "native frontend grant/abort shape")
+    launch(grant_input, 1, f.input, grant, tickets, f.cap)
+    launch(checked_abort, 1, f.input, abort)
+    queue_graph(f)
+    launch(permission_input, 1, f.input, f.graph.output, f.tool_input, f.enabled)
+    return f.graph.output
+}
+
+gpu kernel generic_result(input: buf[int64], result: buf[int64]) group 1 {
+    input[7] = result[0]
+    input[8] = result[1]
+}
+gpu kernel generic_commit(input: buf[int64], out: buf[int64], result: buf[int64], event: buf[int64], active: buf[int64], empty: buf[int64]) group 1 {
+    if active[0] == 0 {
+        for j in uint32(0)..12 { event[j] = empty[j] }
+        return
+    }
+    for j in uint32(0)..3 { input[j] = out[5 + j] }
+    for j in uint32(0)..12 { event[j] = out[8 + j] }
+    if out[2] != 0 { input[9] = result[2] }
+    if out[6] == 0 { input[9] = 0 }
+}
+# result=[force_bit,winning_component,next_copy_payload], already selected by
+# composition weights. Only the currently owned frontend is enabled by router.
+fn queue_result_commit(f: Frontend, result: tensor[int64, 1]) -> tensor[int64, 1] {
+    assert(len(result) == 3, "native frontend result map")
+    launch(generic_result, 1, f.input, result)
+    queue_graph(f)
+    launch(generic_commit, 1, f.input, f.graph.output, result, f.event, f.active, f.empty)
     return f.event
 }

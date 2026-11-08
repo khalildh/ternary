@@ -182,3 +182,28 @@ def test_common_adapter_cannot_write_under_a_stale_ticket(frontend):
         row=checked(frontend,[0,2,41],12,role=5,grant=grant,ticket=ticket)
         assert row[2:5].tolist()==[0,0,0]
         assert row[5:8].tolist()==[0,2,41]
+
+
+def test_model_origin_outer_opacity_freezes_private_state_and_oneshots(frontend,tmp_path,monkeypatch):
+    from tfs.actor_artifact import normalize
+    import os
+    monkeypatch.setenv('TERN_PATH',str(ROOT/'examples'))
+    normalize(frontend.directory,tmp_path/'front.npy')
+    rows=np.array([[LO,0,1,0],[LO+4,0,0,1],[LO+3,0,1,0],[LO+4,0,0,1],
+                   [LO,0,1,0],[LO+4,0,1,1],[LO+7,1,0,0],[LO+7,1,1,0],
+                   [12,0,0,0],[LO,0,0,0]],np.int64)
+    np.save(tmp_path/'rows.npy',rows)
+    result=subprocess.run([sys.executable,'-m','tern',str(ROOT/'tests/skill_fs_outer.tern'),
+                            str(tmp_path/'front.npy'),str(tmp_path/'rows.npy'),str(tmp_path/'actual.npy')],
+                           cwd=ROOT,capture_output=True,text=True,timeout=30,
+                           env={**os.environ,'TERN_DEVICE':'cpu'})
+    assert result.returncode==0,result.stdout+result.stderr
+    actual=np.load(tmp_path/'actual.npy')
+    assert actual[:,1].tolist()==[1,1,2,2,2,3,3,0,0,1]
+    for p in (1,3,6,8):
+        np.testing.assert_array_equal(actual[p,:3],actual[p-1,:3])
+        assert actual[p,3:6].tolist()==[-1,-1,-1]
+        assert actual[p,15:17].tolist()==[0,0]
+    # The legacy default method explicitly reenables a previously gated context.
+    assert actual[-1,3:6].tolist()==[CAP,0,41]
+    assert actual[-1,15:17].tolist()==[1,1]

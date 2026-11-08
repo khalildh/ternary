@@ -81,3 +81,35 @@ def test_cpu_simulator_records_canonical_bytes_opaque_utf8_and_abort(tmp_path,mo
     assert np.count_nonzero(capture[:,0]>=0)==4  # common adapter did not charge a native opener
     invalid_row=next(index for index,row in enumerate(rows) if row[0]==ord('a'))
     assert capture[invalid_row,3:6].tolist()==[0,2,100]
+
+
+def test_atomic_common_span_private_arena_mirror_empty_and_stale_ticket(tmp_path,monkeypatch):
+    from tfs.actor_artifact import normalize
+    tool,directory=profile(tmp_path)
+    wire=tmp_path/'common-wire';wire.mkdir()
+    build=subprocess.run([sys.executable,'-m','tern',str(ROOT/'examples/wire/skill_common_span_export.tern'),
+                          str(wire),str(tool.lo),'64'],cwd=ROOT,capture_output=True,text=True,timeout=30)
+    assert build.returncode==0,build.stdout+build.stderr
+    normalize(wire,tmp_path/'common.npy')
+    body='é<|fs_end|>'.encode()
+    arena=np.frombuffer(b'key'+body,dtype=np.uint8).astype(np.int64)
+    np.save(tmp_path/'arena.npy',arena)
+    monkeypatch.setenv('TERN_PATH',str(ROOT/'examples'))
+    result=subprocess.run([sys.executable,'-m','tern',str(ROOT/'tests/skill_fs_common_span.tern'),str(directory),
+                           str(tmp_path/'common.npy'),str(tmp_path/'arena.npy'),str(tmp_path/'rows.npy'),str(tmp_path/'cache.npy')],
+                          cwd=ROOT,capture_output=True,text=True,timeout=30,env={**os.environ,'TERN_DEVICE':'cpu'})
+    assert result.returncode==0,result.stdout+result.stderr
+    rows=np.load(tmp_path/'rows.npy')
+    assert rows[:,0].tolist()==[2,5,6,6,6+len(body),7+len(body)]
+    assert rows[:,1].tolist()==[0,3,0,0,len(body),0]
+    assert rows[:,2].tolist()==[1,1,2,2,2,0]
+    assert (rows[:,3]==-1).all()  # existing COMMON ticket never charges a native start
+    assert rows[3,4:6].tolist()==[0,0]  # valid empty STRING is not TOKEN_INVALID
+    # The sink deliberately produces no result at END; this fixture proves byte
+    # plumbing only. Actual FS semantics have separate CPU/native Metal proofs.
+    assert rows[-1,4:6].tolist()==[2,2]
+    artifact=np.load(directory/'fs.npy');cache=np.load(tmp_path/'cache.npy');h=artifact[9]
+    offset=int(artifact[h+10]);expected=[0,512,*b'key',515,*body,516]
+    codes=cache[offset:offset+len(expected)*18].reshape(-1,18)
+    actual=[sum(1<<bit for bit,value in enumerate(row) if value>0) for row in codes]
+    assert actual==expected

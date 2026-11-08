@@ -8,7 +8,11 @@ type Selector = { c: W.Circuit, inputs: list[int], outputs: list[int], lo: int, 
 # payload_limit,enabled,raw_control_permission,codec_error,post_stage,prior_error.
 # Outputs: count,kind(raw0/bytes1/reset2),offset,control,error,next_field_bytes,final.
 # Errors:100 UTF8,101 field length,102 invalid token,106 history exhausted.
-fn build(lo: int, path_limit: int) -> Selector {
+fn bad_length(c: W.Circuit, length: int, zero: int, allow_empty: logic) -> int {
+    if allow_empty { return W.w_lt(c, length, zero) }
+    return W.w_le(c, length, zero)
+}
+fn build_opts(lo: int, path_limit: int, allow_empty: logic) -> Selector {
     assert(lo >= 0 & path_limit >= 1 & path_limit <= 64, "canonical FS span configuration")
     let c = W.w_new()
     let x: list[int] = []
@@ -28,7 +32,7 @@ fn build(lo: int, path_limit: int) -> Selector {
     let total = W.w_add(c, x[8], x[5])
     let required = C.choose(c, expand, x[5], one)
     let invalid = C.band(c, expand, C.bor(c, C.inv(c, x[6]),
-        C.bor(c, W.w_le(c, x[5], z), W.w_lt(c, x[4], z))))
+        C.bor(c, bad_length(c, x[5], z, allow_empty), W.w_lt(c, x[4], z))))
     let long = C.band(c, expand, W.w_gt(c, total, limit))
     let exhausted = W.w_gt(c, W.w_addk(c, required, 3), x[7])
     let error = z
@@ -50,6 +54,8 @@ fn build(lo: int, path_limit: int) -> Selector {
     return Selector { c: c, inputs: x, outputs: [count, kind, offset, permission, C.choose(c, C.band(c, post, W.w_gt(c, x[14], z)), x[14], error), next_bytes,
         C.band(c, enabled, boundary)], lo: lo, path_limit: path_limit }
 }
+fn build(lo: int, path_limit: int) -> Selector { return build_opts(lo, path_limit, false) }
+
 fn export(net: Selector, dir: str) {
     C.export_graph(net.c, net.inputs, net.outputs, [net.lo, net.path_limit], dir)
 }
