@@ -8336,3 +8336,138 @@ gpu kernel sp_sel(QB: buf[int32], QS: buf[int64], KMX: buf[int64], KMN: buf[int6
         }
     }
 }
+
+# Compiled-skill readout: CTRL=[force,token,deny...] from circuit weights.
+# Greedy chooses original jointQ30 maximum among allowed tokens. Padding is
+# excluded from member normalizers; skill denials only filter candidates.
+gpu kernel skill_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[int64], PE: buf[int32], eE: buf[int64],
+                  MEM: buf[int32], TOK: buf[int64], OUT: buf[int64], SAT: buf[atomic_uint32], PAD: buf[int32],
+                  CTRL: buf[int64], KW: uint32, NG: uint32, S: uint32, R: uint32, et: uint32) group 256 {
+    let GS = shared("int64", 1024)
+    let XS = shared("int64", 1024)
+    let WS = shared("int64", 1024)
+    let sel = shared("int64", 2)
+    let r1 = shared("int64", 8)
+    let r2 = shared("int64", 8)
+    let r3 = shared("int64", 8)
+    let r4 = shared("int64", 8)
+    let r5 = shared("int64", 8)
+    let row = group_id()
+    let t = local_index()
+    if CTRL[0] > 0 {
+        if CTRL[1] < 0 | CTRL[1] >= int64(NG * S) { gpu_fail(25) }
+        if t == 0 { TOK[row] = CTRL[1]
+            OUT[row] = CTRL[1]
+        }
+        return
+    }
+    let sg = simd_id()
+    let qo = uint64(row) * uint64(KW)
+    let a = QA[row]
+    let ns: uint32 = 0
+    let g = sg
+    while g < NG {
+        let acc = dot_row(QW, qo, PG, uint64(g) * uint64(KW), KW)
+        if simd_is_first() {
+            let y = rshr(acc * rshr(a * eG[g], 24), 16)
+            ns = ns + clampn(y, 2147483647)
+            GS[g] = clamp(y, -2147483647, 2147483647)
+        }
+        g = g + 8
+    }
+    barrier()
+    let mg = int64(-4611686018427387904)
+    let i = t
+    while i < NG {
+        mg = max(mg, GS[i])
+        i = i + 256
+    }
+    mg = red_max(mg, r1)
+    # greedy: pg (Q30) per group into WS (-1 once scored)
+    let sg_ = int64(0)
+    i = t
+    while i < NG {
+        sg_ = sg_ + iexp(GS[i] - mg)
+        i = i + 256
+    }
+    let Sg = red_sum(sg_, r2)
+    i = t
+    while i < NG {
+        WS[i] = divq(bit_shl(iexp(GS[i] - mg), 30) + bit_shr(Sg, 1), Sg)
+        i = i + 256
+    }
+    barrier()
+    let best_p = int64(-1)
+    let best_t = int64(-1)
+    let go = true
+    while go {
+        # the next group: the largest pg, the lower id first (key pg 2^11 + 2047 - g; scored groups -1)
+        let kb = int64(-1)
+        i = t
+        while i < NG {
+            if WS[i] >= 0 { kb = max(kb, WS[i] * 2048 + 2047 - int64(i)) }
+            i = i + 256
+        }
+        kb = red_max(kb, r3)
+        let pgs = bit_shr(kb, 11)
+        if kb < 0 | pgs < best_p {
+            go = false
+        } else {
+            let gs = uint32(2047 - (kb - pgs * 2048))
+            let mb = uint64(gs) * uint64(S)
+            let j = sg
+            while j < S {
+                let v = uint64(MEM[mb + uint64(j)])
+                let acc = dot_e(QW, qo, PE, v, KW, et)
+                if simd_is_first() {
+                    let y = rshr(acc * rshr(a * eE[v], 24), 16)
+                    ns = ns + clampn(y, 2147483647)
+                    XS[j] = clamp(y, -2147483647, 2147483647)
+                    if PAD[v] != 0 { XS[j] = -1099511627776 }
+                }
+                j = j + 8
+            }
+            if floormod(gs, 256) == t { WS[gs] = -1 }
+            barrier()
+            let mt = int64(-4611686018427387904)
+            i = t
+            while i < S {
+                mt = max(mt, XS[i])
+                i = i + 256
+            }
+            mt = red_max(mt, r4)
+            let st = int64(0)
+            i = t
+            while i < S {
+                st = st + iexp(XS[i] - mt)
+                i = i + 256
+            }
+            let St = red_sum(st, r5)
+            # the group's best (p desc, id asc): key p 2^18 + 2^18 - 1 - id
+            let kc = int64(-1)
+            i = t
+            while i < S {
+                let pt = divq(bit_shl(iexp(XS[i] - mt), 30) + bit_shr(St, 1), St)
+                let p = rshr(pgs * pt, 30)
+                if CTRL[2 + uint64(MEM[mb + uint64(i)])] == 0 & PAD[uint64(MEM[mb + uint64(i)])] == 0 {
+                    kc = max(kc, p * 262144 + 262143 - int64(MEM[mb + uint64(i)]))
+                }
+                i = i + 256
+            }
+            kc = red_max(kc, r1)
+            let cp = bit_shr(kc, 18)
+            let ct = 262143 - (kc - cp * 262144)
+            if cp > best_p | (cp == best_p & ct < best_t) {
+                best_p = cp
+                best_t = ct
+            }
+        }
+        barrier()                                       # (the reductions' arrays and XS reused)
+    }
+    if best_t < 0 { gpu_fail(24) }
+    if t == 0 {
+        TOK[row] = best_t
+        OUT[row] = best_t
+    }
+    add_cnt(SAT, 1, ns)
+}

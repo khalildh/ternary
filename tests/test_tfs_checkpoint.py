@@ -102,3 +102,50 @@ def test_native_actor_decoder_clone(source, tmp_path, monkeypatch):
                        env={**os.environ, "TERN_DEVICE": "gpu"}, cwd=ROOT)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "logits exact" in r.stdout
+
+
+def test_native_model_and_compiled_skill_readout(source, tmp_path, monkeypatch):
+    """Actual GPU model scores, compiled feature/circuit/priority, exact joint readout."""
+    if sys.platform != "darwin" or os.environ.get("TERN_NO_GPU") == "1":
+        pytest.skip("native Metal requires macOS")
+    from tfs import calc, merge
+    from tfs.native import export_toolset
+    out = tmp_path / "skills" / "step_1"
+    merge.merge(source, out, tools=["calc"], log=lambda _: None)
+    artifacts = tmp_path / "artifacts"
+    export_toolset(out, artifacts, capacity=32)
+    lay = calc.Layout(12)
+    prefix = [0, *lay.call(12, "add", 34)]
+    spec = calc.Spec(lay)
+    for t in prefix:
+        nxt = spec.feed(t)
+    forced = []
+    while nxt is not None:
+        forced.append(nxt)
+        nxt = spec.feed(nxt)
+    np.save(tmp_path / "tokens.npy", np.array(prefix, np.int64))
+    monkeypatch.setenv("TERN_PATH", str(ROOT / "examples"))
+    prog = ROOT / "examples/skill_model_run.tern"
+    binary = tmp_path / "model_skills"
+    build(prog.read_text(), binary, prog)
+    r = subprocess.run([str(binary), str(out), str(artifacts), "calc", str(tmp_path / "tokens.npy"),
+                        str(tmp_path / "out.npy"), str(len(prefix) + len(forced)), "check"],
+                       capture_output=True, text=True, timeout=90,
+                       env={**os.environ, "TERN_DEVICE": "gpu", "TERN_GPU_LOG": "1"}, cwd=ROOT)
+    assert r.returncode == 0, r.stdout + r.stderr
+    result = np.load(tmp_path / "out.npy")
+    np.testing.assert_array_equal(result[len(prefix)-1:len(prefix)-1+len(forced), 0], forced)
+    assert "native GPU model + compiled skills" in r.stdout
+    assert "gpu" in r.stderr.lower() or "metal" in r.stderr.lower()
+
+
+def test_fetch_offsets_follow_actual_group_padded_vocabulary(source):
+    from tfs import merge, tools
+    have = [{"kind": "calc", "lo": 12, "S": 19}]
+    kinds = ["fetch", "fetch2", "fetch3", "dns"]
+    configs = {"fetch2": {"words": []}, "fetch3": {"words": []}}
+    configs["fetch2"] = merge.fetch2_config(source, 12, kinds, configs, have, start=32)
+    configs["fetch3"] = merge.fetch3_config(source, 12, kinds, configs, have, start=32)
+    configs["dns"] = merge.dns_config(12, kinds, configs, have, start=32)
+    assert configs["fetch2"]["fetch_lo"] == configs["fetch3"]["fetch_lo"] == configs["dns"]["fetch_lo"] == 32
+    assert configs["fetch3"]["fetch2_lo"] == configs["dns"]["fetch2_lo"] == 32 + tools._size("fetch", {})

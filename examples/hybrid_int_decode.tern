@@ -2125,6 +2125,22 @@ fn sample_launch(d: Dec, slot, temp, top_k, seed) {
            HM.prng_key(seed, d.pos[0]), d.R, slot)
 }
 
+# Exact greedy joint-Q30 selection constrained by compiled circuit outputs.
+# CTRL=[force,token,deny0,...]. Forced tokens bypass distribution; denial filters
+# candidates without renormalizing groups. Padding is excluded from member softmax.
+# The final norm words must have been produced by step/steps; set_lazy may skip E.
+fn skill_sample(d: Dec, ctrl: tensor[int64, 1]) -> tensor[int64, 1] {
+    assert(d.mv & d.h2, "compiled skill readout requires GPU matrix-vector grouped decoder")
+    assert(len(ctrl) == d.c.V + 2, "compiled skill control vocabulary mismatch")
+    let pe = d.PW[0]
+    if len(d.ET) > 0 { pe = d.ET[0] }
+    let ng = HM.hi(d.c)
+    launch(K.skill_head2, d.R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, pe, d.P.mats[0].e,
+           HM.GMEM32[0], d.TOK, d.OUT, d.X.G.SAT, d.padding, ctrl, HM.cdiv(d.c.D, 4), d.c.NG,
+           HM.fdiv(d.c.V, d.c.NG), d.R, etrit(d))
+    return d.TOK
+}
+
 # sample (below) on the GPU: the tokens (R) drawn from the current logits (ctr = the position), kept on the GPU as
 # the next input
 fn gpu_sample(d: Dec, temp, top_k, seed) -> tensor[int64, 1] {

@@ -13,7 +13,7 @@ from tern.compiler import build
 from ternary.paths import ROOT
 from tfs import calc as C
 from tfs import circuit as CI
-from tfs.native import export_net, write_artifact
+from tfs.native import export_composition, export_net, write_artifact
 
 
 def run(path, tokens, out, *, binary=None, inputs=None):
@@ -62,6 +62,50 @@ def test_device_input_selects_feature_row(tmp_path):
     np.save(tmp_path / "inputs.npy", np.array([[2], [1]], np.int64))
     run(p, tmp_path / "tokens.npy", tmp_path / "out.npy", inputs=tmp_path / "inputs.npy")
     np.testing.assert_array_equal(np.load(tmp_path / "out.npy"), [[33], [22]])
+
+
+def test_composition_is_executed_as_weights(tmp_path):
+    from types import SimpleNamespace
+    from tfs import tools as TL
+    ts = TL.Toolset.plan(70, ["calc", "json", "fs"])
+    for t in ts.tools:
+        if TL.mode(t) == "mask":
+            t.net = SimpleNamespace(deny_w=list(range(ts.Mk[t.kind].shape[1])), active_w=0)
+        else:
+            t.net = SimpleNamespace()
+    rows, expected = [], []
+    for case in range(3):
+        fields, outs, masks = [], [], []
+        for i, t in enumerate(ts.tools):
+            fire = int(case == 1 and TL.mode(t) != "mask")
+            token = i + 3
+            code = np.array([2 * ((token >> b) & 1) - 1 for b in range(ts.nb)]) * fire
+            outs.append((code, fire))
+            fields.extend([*code, fire, ts.nb * (1 - fire)])
+            if TL.mode(t) == "mask":
+                deny = np.zeros(len(t.net.deny_w), np.int64)
+                deny[-1] = int(case == 2)
+                active = int(case == 2)
+                fields.extend([*deny, active])
+                masks.append((deny, active))
+            else:
+                masks.append(None)
+        gated = ts.arbitrate(outs)
+        code = sum(c for c, _ in gated)
+        forced_id = sum(1 << b for b in range(ts.nb) if code[b] > 0)
+        denied = -ts.M.copy()
+        if not any(f for _, f in outs):
+            for t, mask in zip(ts.tools, masks):
+                if mask is not None:
+                    d, active = mask
+                    denied += ts.Mk[t.kind] @ d - ts.U[t.kind] * active
+        expected.append([sum(f for _, f in gated), forced_id, *np.maximum(denied, 0)])
+        rows.append(fields)
+    export_composition(ts, tmp_path / "graph.npy", capacity=3)
+    np.save(tmp_path / "tokens.npy", np.zeros(3, np.int64))
+    np.save(tmp_path / "inputs.npy", np.asarray(rows, np.int64))
+    run(tmp_path / "graph.npy", tmp_path / "tokens.npy", tmp_path / "out.npy", inputs=tmp_path / "inputs.npy")
+    np.testing.assert_array_equal(np.load(tmp_path / "out.npy"), expected)
 
 
 def test_native_soft_attention_tie(tmp_path, binary):
