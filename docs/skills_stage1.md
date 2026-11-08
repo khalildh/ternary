@@ -453,3 +453,39 @@ separately counted existing assistant replay pin is
 existing chat replay, not independently fact-verified answers. Skill-grounded
 answers remain a separate source tied to verified results. Neither retention
 likelihood alone nor runtime conformance establishes usable instruction following.
+
+Session2 now also exposes `queue_common_span(s, byte_values, [4,offset,length],
+grant, tickets, outer)` followed by `execute_common_span(s, byte_values)`. This
+checks global role5 routing and exact field ticket before using the shared private
+FS view, then runs the same composition and global event/owner commit as TOKEN
+execution. Calling the private FS view alone is not a completed Session2 step.
+COMMON TOKEN controls use normal preview/prepare/execute with role5 and an existing
+bound grant; WAIT consumes force-selected tokens with role1. None of these internal
+adapter steps advances the LM or charges another native opener. The focused CPU
+assembly check covers global owner/force feedback, stale tickets, opaque spans and
+UTF8 marker data; the FS sink remains explicitly limited to plumbing evidence.
+
+`skill_calls.tern` binds Session2 to the actor owner's unchanged `actor_calls`
+graph from5357331. The new binding graph turns opener requests into event1 before
+tool history, resolves a formerly unknown operator once via event6, and matches
+an already-consumed terminal through exact actor/epoch/cap/op/ticket event3. It
+never counts a force rising edge. CPU integration accepts two calls, checks their
+resolved operations and closed records, then denies a third opener without clocking
+the calculator. Common attempted-call charging and cancellation remain owned by
+the actor/common runtime rather than this native-only binding.
+
+The staged full-model caller harness uses the actual D768/L12 checkpoint and all23
+component artifacts. Its supplied-action tape contains93 raw model positions,
+51 GPU-sampled constrained continuations and a four-call budget: calculator
+success, canonical FS write/read with literal marker and UTF8 tests, calculator
+failure, then a denied fifth opener. Independent FS/calculator definitions supply
+the per-position expectations and final exact ledger records. Native execution is
+still pending at this commit; supplied call controls cannot establish learned
+invocation, actor execution or live I/O. The harness checkpoints every8 positions
+and rejects incomplete output, missing Metal evidence or any mismatched cell.
+
+The additional assistant-only validation manifest is
+`c1e71dcb07dd7e1355ed7c3e30a15def3f56be8b23d03c83fed5b39fbf672fd8`.
+All128 evaluation documents are forbidden in every training mixture alongside
+the117 retention documents; this supplements the retention pin rather than
+replacing it. It scores13,198 assistant targets without claiming factual accuracy.
