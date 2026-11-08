@@ -16,7 +16,14 @@ fn save_forward(p: LP.Policy, prefix: str) {
     save_tensor(prefix+".groups.npy",X.GL)
 }
 fn save_gradients(p: LP.Policy, prefix: str) {
-    for i in 0..len(p.latent.base.mats) { save_tensor(prefix+".m"+str(i)+".npy",p.latent.base.mats[i].G) }
+    for i in 0..len(p.latent.base.mats) {
+        if i==0 & HM.efast(p.latent.X) {
+            # The direct fast head retains scratch outside RF; those rows are
+            # not gradient state and must not enter a canonical comparison.
+            let mask=reshape(cast(p.latent.X.H2B[0].RF,"int32"),[-1,1])
+            save_tensor(prefix+".m"+str(i)+".npy",p.latent.base.mats[i].G*mask)
+        } else { save_tensor(prefix+".m"+str(i)+".npy",p.latent.base.mats[i].G) }
+    }
     for i in 0..len(p.latent.base.gains) { save_tensor(prefix+".g"+str(i)+".npy",p.latent.base.gains[i].G) }
 }
 fn save_model(p: LP.Policy, c: HM.Cfg, out: str, payload: str) {

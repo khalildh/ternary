@@ -42,13 +42,13 @@ def fixture(tmp_path, etrit):
 
 
 def invoke(binary, base, tmp_path, name, *, etrit, mode='policy', steps=4, carry=False, start=0, dense=False,
-           mutate=False, expected=None):
+           mutate=False, expected=None, device=None):
     out = tmp_path / name; out.mkdir()
     args = [str(binary), 'ordinary-probe', str(base), str(tmp_path / 'tokens.npy'), str(tmp_path / 'targets.npy'),
             str(out), str(steps), 'mode=' + mode, f'carry={int(carry)}', f'start={start}',
             f'dense={int(dense)}', f'etrit={int(etrit)}', 'egamma=0.05', 'source=' + str(base), f'mutate={int(mutate)}']
     p = subprocess.run(args, cwd=ROOT, text=True, capture_output=True, timeout=30,
-                       env={**os.environ, 'TERN_DEVICE': 'cpu', 'TERN_PATH': str(ROOT / 'examples'),
+                       env={**os.environ, 'TERN_DEVICE': device or os.environ.get('TERN_K0_DEVICE', 'cpu'), 'TERN_PATH': str(ROOT / 'examples'),
                             'TERN_GC_MAX_MB': '512', 'TERN_THREADS': '4'})
     if expected is None:
         assert p.returncode == 0, p.stdout + p.stderr
@@ -146,3 +146,17 @@ def test_k0_save_preserves_valid_source_formatting_and_rejects_changed_u(binary,
     invoke(binary, source, tmp_path, 'bad', etrit=True, carry=True, start=1, steps=1,
            mutate=True, expected='unchanged save accumulator mismatch')
     assert state_bytes(source / 'latent') == before
+
+
+@pytest.mark.skipif(os.environ.get('TERN_LATENT_GPU') != '1', reason='requires explicit exclusive GPU lease')
+def test_gpu_k0_direct_hm_latent_bytes_and_resume(binary, tmp_path, monkeypatch):
+    monkeypatch.setenv('TERN_K0_DEVICE', 'gpu')
+    for name, case in [('numeric', test_k0_direct_hm_parity_masking_and_latent_bytes),
+                       ('resume', test_k0_sparse_dense_and_split_resume_keep_latent_state)]:
+        path = tmp_path / name; path.mkdir()
+        case(binary, path, True)
+    path = tmp_path / 'numeric'
+    cpu = invoke(binary, path / 'model/step_00001', path, 'cpu', etrit=True, device='cpu')
+    numeric_equal(path / 'policy/result', cpu / 'result')
+    path = tmp_path / 'formatting'; path.mkdir()
+    test_k0_save_preserves_valid_source_formatting_and_rejects_changed_u(binary, path)
