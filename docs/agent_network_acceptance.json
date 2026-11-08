@@ -1,0 +1,165 @@
+{
+  "version": 1,
+  "purpose": "Independent acceptance ledger for the versioned ternary-agent network lifecycle",
+  "north_star": "Small integer/ternary agents reliably choose and compose exact fixed compiled skills, coordinate through compiled actor logic, communicate through TTL, consolidate verified experience using opt-in browser compute, and selectively grow when measured capacity limits justify it.",
+  "deployment_scope": {
+    "current_target": "two isolated native-agent processes on one Mac",
+    "physical_hosts_available": 1,
+    "second_host": "User reports no second machine and authorizes process-based emulation",
+    "internet_and_physical_multihost_evidence": "deferred until a second host is available",
+    "donor": "opted-in local browser on an awake computer, scheduled separately from native GPU work"
+  },
+  "ownership": {
+    "stage_1_and_main_merges": "Review the ternary repo, thread 01a1b4b8-8fea-71d2-98da-4c632faf8f10",
+    "capabilities_and_native_ttl": "native_ttl_agents",
+    "package_browser_consolidation_and_growth": "browser_consolidation",
+    "process_network_harness_and_specialization": "lifecycle_network",
+    "independent_acceptance_and_downstream_integration": "network lifecycle coordinator"
+  },
+  "execution_rules": [
+    "Stage 1 owns the sole heavy-GPU queue; downstream workers request a slot before execution",
+    "Stop the owned heavy process below 25 percent free system memory",
+    "Use bounded heaps, bounded jobs, preserved checkpoints, and isolated worktrees",
+    "Do not alter pinned graders or held-out data to make a proposal pass",
+    "Do not acquire paid resources, expose public services, or modify system network configuration for this demonstration"
+  ],
+  "existing_work": [
+    {
+      "id": "completed_policy_training",
+      "state": "completed before this lifecycle integration",
+      "processed_tokens": 2097152,
+      "selection_receipt": "build/fuzzer_policy_training/selected_checkpoint.json",
+      "selected_evaluation": "build/fuzzer_policy_training/selected_eval_v2/report.json",
+      "baseline_evaluation": "build/fuzzer_policy_training/baseline_heldout_eval/report.json",
+      "scope": "Small free-running calculator/sort workflow evaluation; not broad skill coverage or learned actor/network coordination"
+    }
+  ],
+  "evidence_rules": [
+    "A loaded graph is not a positively exercised capability",
+    "A supplied call, teacher action tape, or scripted router is not a learned policy decision",
+    "A typed compiled-skill RPC and a model-agent request are different service kinds",
+    "Self-declared verified or learned flags are not evidence; bind receipts to trusted verification and exact package, checkpoint, input, output, and origin hashes",
+    "TTL token enforcement, host identity/signing, transport, and local actor mailboxes have separate evidence",
+    "Localhost TLS does not prove internet or two-physical-host operation",
+    "Native training or replay does not prove browser WebGPU execution",
+    "A verified numerical update does not by itself prove improved model quality",
+    "Initially exact model growth does not by itself prove preservation of the combined agent package or useful capacity gains",
+    "Negative results are retained; no frontier-equivalent capability or cost advantage is presumed"
+  ],
+  "milestones": [
+    {
+      "id": "M1",
+      "name": "Reliable native GPU skill and actor policy",
+      "owner": "Stage 1 main chat",
+      "depends_on": [],
+      "state": "pending current Stage 1 delivery",
+      "requires": [
+        "Stable merged commit and loadable versioned checkpoint with tokenizer, grouped head, padding, circuit, actor, and reason_more interfaces explicitly recorded",
+        "Broad positive and failure coverage for every advertised supported capability, with exact circuit-output checks",
+        "Held-out natural requests and dependent workflows use model-selected calls and arguments on the full native GPU model",
+        "Multi-step actor coordination uses model-selected actions and verified compiled spawn, wait, wake, mailbox, cancellation, and budget behavior",
+        "Literal data cannot initiate control actions; native skill calls count against declared actor budgets",
+        "Language retention and protected fixed circuit weights are checked",
+        "The wider Tern VM is versioned separately from the bounded four-register token VM and tested at its claimed scope"
+      ]
+    },
+    {
+      "id": "M2",
+      "name": "Versioned discovery and native TTL",
+      "owner": "native_ttl_agents",
+      "depends_on": ["M1"],
+      "state": "pending",
+      "requires": [
+        "Capability descriptors bind signed identities and tested circuit, composition, schema, tokenizer, checkpoint, package, and service versions",
+        "Unsupported or incompatible capability versions fail closed",
+        "Native GPU requests and results pass through existing authenticated TTL transport without bypassing base-token quotation rules",
+        "Returned remote content re-enters the caller as opaque quoted data",
+        "The host bridge performs external mechanics rather than reimplementing skill or actor semantics",
+        "Recorded learned delegation and result consumption are distinguished from explicit compiled RPC fixtures"
+      ]
+    },
+    {
+      "id": "M3",
+      "name": "Authenticated same-host distributed workflow",
+      "owner": "lifecycle_network",
+      "depends_on": ["M1", "M2"],
+      "state": "pending",
+      "requires": [
+        "Two independent native-agent processes have distinct identities, private state, and verified TLS endpoints",
+        "A model-selected dependent workflow crosses process and TTL boundaries and produces the correct result",
+        "The supplied-actions development fixture is not counted as the learned end-to-end result",
+        "Disconnect, latency, retry, idempotency, expiry, replay, identity forgery, quoting, budget, and unavailable-peer cases have concrete receipts",
+        "An independent verifier links request, response, task, package, and result hashes across both logs",
+        "Receipts explicitly state one physical host and no public-internet validation"
+      ]
+    },
+    {
+      "id": "M4",
+      "name": "Real browser consolidation, verification, and promotion",
+      "owner": "browser_consolidation with lifecycle harness",
+      "depends_on": ["M1", "M2", "M3"],
+      "state": "pending",
+      "requires": [
+        "Portable packages separate learned parameters and optimizer state from protected circuits, vocabulary, schema, actor interfaces, and evaluation pins",
+        "Selected materialized task and coordination traces have verified token origins, loss masks, split provenance, and language replay; structured event witnesses alone cannot become token SFT",
+        "An explicitly opted-in browser executes a bounded WebGPU training job against the exact versioned package and curriculum",
+        "The returned update has an independently verified deterministic native replay and cannot alter protected assets or undeclared files",
+        "Stale, corrupt, unverified, or incompatible updates are rejected",
+        "Existing integer merge semantics produce the candidate checkpoint with full provenance",
+        "A pinned independent evaluator determines promotion or rejection without consulting sealed test data during training or selection",
+        "At least one real candidate passes the predeclared promotion gate and is served under its new package version",
+        "Rollback restores the previous complete package and behavior exactly"
+      ]
+    },
+    {
+      "id": "M5",
+      "name": "Measured selective growth and continued learning",
+      "owner": "browser_consolidation and Stage 1 model owner",
+      "depends_on": ["M1", "M4"],
+      "state": "pending",
+      "requires": [
+        "A measured capacity hypothesis names the selected agent and distinguishes routing, data, and invocation failures from model-capacity limits",
+        "A supported growth candidate preserves original logits and grouped scores before further learning",
+        "The full package retains and revalidates fixed circuits, token IDs, schema, actor interfaces, and capability semantics",
+        "A grown candidate and a further-trained original-size control use matched declared budgets and held-out evaluation",
+        "The result records memory, compute, task quality, and an evidence-based keep or reject decision; all specialists are not automatically enlarged",
+        "Continued training and promotion remain replayable and versioned"
+      ]
+    },
+    {
+      "id": "M6",
+      "name": "Measured network routing and specialization",
+      "owner": "lifecycle_network and independent coordinator",
+      "depends_on": ["M1", "M2", "M3", "M4"],
+      "state": "pending",
+      "requires": [
+        "Fixed workload and seeds compare a capable single-agent baseline, simpler routing, and learned specialist delegation",
+        "Aggregate success, calls, model and circuit work, memory, latency, communication bytes, retries, and training-verification costs are recorded",
+        "Per-process RSS, aggregate host footprint, estimated operation counts, and measured timings are labeled distinctly",
+        "Same-host GPU serialization and injected network delays are explicit limitations of scaling claims",
+        "The report identifies useful regimes and failures without presuming frontier-equivalent capability or lower cost"
+      ]
+    }
+  ],
+  "smallest_lifecycle_demo": [
+    "A advertises calculator and B sorting under pinned tested versions",
+    "A receives a natural request to sort [9,2,5], add the two smallest values, and multiply by seven",
+    "A discovers and delegates to B over authenticated TTL; B returns [2,5,9]; A executes the dependent calculator calls and returns 49",
+    "Independent receipts establish sampled actions, exact forced outputs, process separation, quoting, budgets, and failure recovery",
+    "Selected verified traces produce an opted-in real browser training job while the donor computer remains awake",
+    "The update is verified, merged, evaluated, promoted if it passes, and exercised by serving again",
+    "A corrupt update is rejected and a complete-package rollback is demonstrated"
+  ],
+  "parallel_research": {
+    "mid_layer_bridge": {
+      "required_for_working_network": false,
+      "current_evidence": "Exact dedicated in-forward reads and downstream causal effects; an untrained bridge did not solve the held-out answer task",
+      "next_gate": "Compare trained output-connected and internal bridges on identical tasks, budgets, base checkpoints, and fresh evaluation, with disabled and causal controls"
+    },
+    "compiled_transport_crypto": {
+      "required_for_first_authenticated_network": false,
+      "current_evidence": "UDP/TCP and TLS crypto/record primitives are partial implementations, not complete TCP/TLS",
+      "first_network_boundary": "Existing host TLS is permitted and must be labeled accurately"
+    }
+  }
+}
