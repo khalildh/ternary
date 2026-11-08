@@ -265,4 +265,46 @@ pieces neither append bytes nor change the raw-byte budget. It never decodes an
 individual partial UTF8 token as a Unicode string. Two focused CPU checks pass
 (500 random descriptor cases plus a native-binding kernel-simulator transcript
 with a four-byte emoji split over three pieces and interleaved disabled pieces).
-This new token ingress has not yet run in the combined native FS/model proof.
+The token-native FS component proof below now passes; model coupling remains separate.
+
+Token-native CommonFS Metal repeat passed in6.534s with real preparedV179334
+ByteLevel token IDs, device piece gathering and strict parser admission. Peak
+process-group RSS370,688,000bytes (~353.5MiB), minimum system free61%. All seven
+cases and98FSsteps+1BOS certify against the same independent graph/FS references.
+The ordinary UTF8 and added special-token pieces reconstruct the exact raw JSON.
+Every downstream adapter/ledger/continuation trace hash is identical to the
+previous Unicode-escaped byte-input proof. Preserved evidence lives separately
+at`build/stage1/actor_common_fs_tokens_v1`; raw v1 was not overwritten. Binary
+SHA256`e01edc2e76f334142046c61ef7b475aa84f02ca87e10ace218a60ae04f0455b9`.
+Reproduce CPU staging with`stage_common_fs_tokens.py FRESH_OUT`, then the shared
+`run_common_fs.py FRESH_OUT` under a lease and`verify_common_fs.py FRESH_OUT`.
+Neither proof loads a language model or measures policy learning.
+
+The opt-in`actor_system.build_stage1` emits a new, currently unadvertised control
+ABI3 while leaving v1/v2 constructors unchanged. It accepts event5 followed by
+`current_actor_enable, exact_calls_before, common_bound, latent_refusal_code`.
+The exact logical ledger owns the call count; the core count is its bounded
+mirror. Owned native fields still account raw MODEL work/context while suppressing
+actor/common interception. A bound completed CALL suspends SUBJECT in TOOLWAIT;
+extra outputs retain SUBJECT, common start/body/completion and both field spans
+across scheduler rotation. NAME/ARGS spans are available, but the alternate common
+parser adapter is not implemented.20focused CPU checks pass10.61s, including
+v1/v2 behavior, native-field gating, bounded inputs and common suspension.
+
+Successful THINK is intercepted before this token graph and has no THINK feed or
+new KV slot. A refused idle THINK retains PR285 compatibility: the graph emits
+an actual raw-token write/work charge and the compiled110–114 error reason. The
+intended full executor must feed that refused token to its original SUBJECT and
+then replay an opaque error frame; no successful numerical recurrence/count is
+claimed. Work/context exhaustion blocks the write. Repeated refusals spend model
+work/context rather than retrying indefinitely at one position. This remains
+controller-descriptor evidence, not a completed executor/decoder proof.
+
+`actor_calc_result.tern` projects protected native calculator digits/minus into
+ordinary byte tokens for the PR285 decimal-string result, or native ERR into
+`not_exact`, and emits ACT_RET/ACT_ERR+END metadata. It requires the exact live
+actor/epoch/ticket, role1 and an already-consumed matching terminal with force0.
+Literal/stale result sources cannot write or publish; cancellation retires the
+collector. Nine CPU checks pass1.53s including negative/zero/16digit product and
+non-exact/zero division. The projector is not yet bound to actual native execution
+or the model's common reply stream.

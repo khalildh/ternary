@@ -39,7 +39,7 @@ fn mapped(map: list[int], outputs: list[int]) -> list[int] {
     return result
 }
 
-fn build_profile(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: int, literal_fields: logic) -> System {
+fn build_profile_ext(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: int, literal_fields: logic, stage1: logic) -> System {
     let control = C.build(cfg)
     let parser = P.build(v0, maxfield)
     if literal_fields { parser = P.build_literal(v0, maxfield) }
@@ -48,22 +48,37 @@ fn build_profile(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages
     if v2 { ps = 7 }
     let n = control.size + ps * cfg.actors
     let ins: list[int] = []
-    for i in 0..n + 5 { push(ins, W.w_input(c)) }
+    let tail = 5
+    if stage1 { assert(v2 & literal_fields,"Stage1 requires literal native framing"); tail = 9 }
+    for i in 0..n + tail { push(ins, W.w_input(c)) }
     let model = C.eqk(c, ins[n], 16)
     let selected = ins[1]
+    let input_ok = C.kon(c,1)
+    if stage1 {
+        input_ok = C.band(c,W.w_ge(c,ins[n+6],C.kon(c,0)),W.w_le(c,ins[n+6],C.kon(c,cfg.calls)))
+        for field in [n+5,n+7] { input_ok = C.band(c,input_ok,C.bor(c,C.eqk(c,ins[field],0),C.eqk(c,ins[field],1))) }
+        input_ok = C.band(c,input_ok,C.bor(c,C.eqk(c,ins[n+8],0),C.band(c,
+            W.w_ge(c,ins[n+8],C.kon(c,110)),W.w_le(c,ins[n+8],C.kon(c,114)))))
+    }
     let first: list[int] = []
     for i in 0..control.size { push(first, ins[i]) }
+    # Stage1's independent exact logical ledger owns the call count. The old
+    # control cell is its bounded mirror, never a force-episode counter. A
+    # completed common action below mirrors its ONE newly accepted attempt.
+    if stage1 { first[3] = C.choose(c,input_ok,ins[n+6],first[3]) }
     # Delay rotation until the completed action is applied, including when END
     # lands exactly on a quantum boundary. Work/context still count every token.
     first[6] = C.choose(c, model, C.kon(c, -1), first[6])
     push(first, C.choose(c, model, C.kon(c, 1), ins[n]))
     push(first, C.choose(c, model, selected, ins[n + 1]))
     for i in 2..5 { push(first, ins[n + i]) }
+    if stage1 { first[control.size] = C.choose(c,input_ok,first[control.size],C.kon(c,-1)) }
     let a = mapped(inline_graph(c, control.c, first), control.outputs)
     let good = C.band(c, model, C.band(c, C.eqk(c, a[control.size], 0), C.eqk(c, a[5], 0)))
     let skill_forced = C.kon(c, 0)
     if v2 { skill_forced = C.band(c, model, W.w_gt(c, ins[n + 4], C.kon(c, 0))) }
     let parse_good = C.band(c, good, C.inv(c, skill_forced))
+    if stage1 { parse_good = C.band(c, parse_good, C.eqk(c, ins[n+5], 1)) }
     let pp: list[int] = []
     for field in 0..6 {
         let parts: list[int] = []
@@ -96,7 +111,9 @@ fn build_profile(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages
     for pair in [(3, 2), (4, 3), (5, 4), (6, 5)] {
         action = C.choose(c, C.band(c, valid, C.eqk(c, p[7], pair.0)), C.kon(c, pair.1), action)
     }
-    let unsupported_actions = [C.eqk(c, p[7], 1), C.eqk(c, p[7], 7)]
+    let unsupported_call = C.eqk(c, p[7], 1)
+    if stage1 { unsupported_call = C.band(c, unsupported_call, C.inv(c, C.eqk(c, ins[n+7], 1))) }
+    let unsupported_actions = [unsupported_call, C.eqk(c, p[7], 7)]
     if -v2 { push(unsupported_actions, C.eqk(c, p[7], 0)); push(unsupported_actions, C.eqk(c, p[7], 8)) }
     let unsupported = C.band(c, valid, W.w_sum(c, unsupported_actions))
     let malformed = C.band(c, valid, C.bor(c, C.eqk(c, p[7], 16), extra_reserved))
@@ -105,6 +122,14 @@ fn build_profile(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages
     span = C.choose(c, unsupported, C.kon(c, 8), span)
     span = C.choose(c, malformed, W.w_addk(c, p[8], 100), span)
     span = C.choose(c, C.band(c, parse_good, extra_reserved), C.kon(c, 101), span)
+    if stage1 {
+        # Successful THINK never reaches this committed-token graph. Refused
+        # idle proposals retain PR285 token/work accounting and named error.
+        let refused_think = C.band(c, valid, C.eqk(c,p[7],7))
+        let reason_code = C.choose(c,C.band(c,W.w_ge(c,ins[n+8],C.kon(c,110)),
+            W.w_le(c,ins[n+8],C.kon(c,114))),ins[n+8],C.kon(c,110))
+        span = C.choose(c,refused_think,reason_code,span)
+    }
     if v2 {
         let discovering = C.band(c, valid, C.eqk(c, p[7], 0))
         action = C.choose(c, discovering, C.kon(c, 17), action)
@@ -113,6 +138,11 @@ fn build_profile(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages
         let target_ok = C.band(c, C.eqk(c, p[10], 1), C.band(c, W.w_ge(c, target, C.kon(c, 0)), W.w_lt(c, target, C.kon(c, cfg.actors))))
         action = C.choose(c, cancelling, C.choose(c, target_ok, C.kon(c, 6), C.kon(c, 15)), action)
         span = C.choose(c, cancelling, C.choose(c, target_ok, target, C.kon(c, 4)), span)
+    }
+    let common = C.kon(c, 0)
+    if stage1 {
+        common = C.band(c, valid, C.band(c, C.eqk(c, p[7], 1), C.eqk(c, ins[n+7], 1)))
+        action = C.choose(c, common, C.kon(c, 7), action)
     }
     let second: list[int] = []
     for i in 0..control.size { push(second, a[i]) }
@@ -147,7 +177,31 @@ fn build_profile(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages
         push(out, W.w_add(c, W.w_scale(c, selected, cfg.context), pp[6]))
         push(out, good)
     }
+    if stage1 {
+        # ABI3 suffix preserves the sampled SUBJECT even when action completion
+        # selects another runnable actor. All span addresses are GPU arena cells.
+        let common_bound = C.band(c, parse_good, C.eqk(c, ins[n+7], 1))
+        let call_start = C.band(c, common_bound, C.band(c, C.eqk(c, pp[0], 0), C.eqk(c, ins[n+2], v0+1)))
+        let call_body = C.band(c, common_bound, C.band(c, C.eqk(c, pp[0], 2), C.inv(c,
+            C.bor(c, C.eqk(c, ins[n+2], v0+9), C.band(c, C.eqk(c, pp[1], 0), C.eqk(c, ins[n+2], v0+2))))))
+        let call_accepted = C.band(c, common, C.eqk(c, b[control.size], 0))
+        for value in [selected,pp[0],call_start,call_body,call_accepted,span,p[10],
+                      W.w_add(c,W.w_scale(c,selected,cfg.context),p[11]),p[12],p[13]] { push(out,value) }
+    }
     return System { c: c, cfg: cfg, v0: v0, inputs: ins, outputs: out, size: n, parser_cells: ps }
+}
+
+fn build_profile(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: int, literal_fields: logic) -> System {
+    return build_profile_ext(cfg,v0,maxfield,v2,discovery_pages,literal_fields,false)
+}
+
+# Explicit new artifact ABI: old v1/v2 constructors and outputs remain unchanged.
+# Inputs state+event5+[current_actor_enable,exact_calls_before,common_bound,
+#                     latent_refusal_code(0 when absent)].
+# Suffix after old state+11 outputs: SUBJECT,prekind,common_start,common_body,
+# common_complete,field0_span,len,field1_span,len,nfields. THINK stays precommit.
+fn build_stage1(cfg: Config,v0: int,maxfield: int,pages: int) -> System {
+    return build_profile_ext(cfg,v0,maxfield,true,pages,true,true)
 }
 
 fn build_opts(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: int) -> System {
