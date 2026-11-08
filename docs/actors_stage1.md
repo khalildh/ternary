@@ -65,3 +65,19 @@ legacy Python arbitrary-size integers are not silently claimed equivalent.
 The alternate NAME/ACT_ARGS framing and compiled native dispatch/result adapters
 remain pending. An accepted parser binding is not an enabled capability;
 exported parser metadata explicitly records native_adapter_enabled=false.
+
+The native common-parser binding now has a private signed-byte storage arena
+(the underlying eight bits preserve UTF8 exactly), device state feedback and
+shared immutable/private mutable context construction. A seeded five-step CPU
+kernel-simulator check covers surrogate completion, byte storage and final schema
+acceptance; the complete byte transcript remains covered by exported-graph tests.
+A complete CPU kernel-simulator transcript exceeded its60s bound; a full native
+Metal transcript is queued for root's GPU lease, not reported as passed.
+
+`actor_calls.tern` supplies the separate logical-call ledger. Native openers and
+complete common attempts spend one ticket; malformed/unknown/disabled common
+attempts still spend budget. Opaque/forced sources never start calls. Common
+adapters must reuse an exact live actor/epoch/capability/op/ticket witness and do
+not charge again. Unknown opener operation hints can be resolved once without a
+new ticket. Terminal/cancel events preserve the bounded audit records. This
+ledger is not yet connected to the complete actor/session execution loop.

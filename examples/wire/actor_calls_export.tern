@@ -1,0 +1,4 @@
+import actor_calls as C
+let a = args()
+assert(len(a) == 1, "actor_calls_export OUT")
+C.export(C.build(8, 4, 4, [1,1,0,1]), a[0])

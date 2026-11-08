@@ -13,7 +13,9 @@ def parser(tmp_path_factory):
     records = [definition("calc", "integer arithmetic", {"a":"int","b":"int","op":"enum:add|sub","label":"?str"}, "int", 1),
                definition("fs.write", "canonical byte file", {"path":"str","text":"str"}, "str", 0)]
     meta = export_common_parser(records,path)
-    return WireGraph(path),meta
+    graph = WireGraph(path)
+    graph.directory = path
+    return graph,meta
 
 
 def parse(parser, obj, *, raw=None):
@@ -89,3 +91,33 @@ def test_random_argument_order_and_utf8_ir_roundtrip(parser):
         obj = dict(arguments=dict(fields),tool="calc")
         got = parse(parser,obj)
         assert got["valid"] == 1 and got["args"] == obj["arguments"]
+
+
+def test_native_common_parser_device_arena_cpu_simulator(parser,tmp_path,monkeypatch):
+    import os,subprocess,sys
+    from ternary.paths import ROOT
+    from tfs.actor_artifact import normalize
+    graph,meta = parser
+    normalize(graph.directory,tmp_path/'parser.npy')
+    raw = json.dumps(dict(tool='fs.write',arguments=dict(path='é',text='😀')),ensure_ascii=True).encode()
+    cut = raw.index(b'\\ude00') + 5
+    state = np.zeros(meta['state_size'],np.int64)
+    arena_seed = bytearray(4096)
+    for byte in raw[:cut]:
+        row = graph.step(np.r_[state,byte,0]); state = row[:meta['state_size']]
+        count,off = row[meta['state_size']:meta['state_size']+2]
+        arena_seed[off:off+count] = bytes(row[meta['state_size']+2:meta['state_size']+2+count].tolist())
+    np.save(tmp_path/'state.npy',state)
+    np.save(tmp_path/'arena_seed.npy',np.frombuffer(arena_seed,np.int8))
+    source = np.array([*((byte,0) for byte in raw[cut:]),(0,1)],np.int64)
+    np.save(tmp_path/'input.npy',source)
+    proc = subprocess.run([sys.executable,'-m','tern',str(ROOT/'tests/actor_common_probe.tern'),
+        str(tmp_path/'parser.npy'),str(tmp_path/'input.npy'),str(tmp_path/'output.npy'),str(tmp_path/'arena.npy'),str(tmp_path/'state.npy'),str(tmp_path/'arena_seed.npy')],
+        cwd=ROOT,env={**os.environ,'TERN_PATH':str(ROOT/'examples'),'TERN_DEVICE':'cpu','TERN_NO_GPU':'1'},
+        capture_output=True,text=True,timeout=60)
+    assert proc.returncode == 0,proc.stdout+proc.stderr
+    out,arena = np.load(tmp_path/'output.npy'),np.load(tmp_path/'arena.npy').view(np.uint8)
+    assert out[meta['state_size']+7] == 1
+    for j,text in enumerate(['é','😀']):
+        off,length = out[23+6*j+3:23+6*j+5]
+        assert bytes(arena[off:off+length]) == text.encode()
