@@ -10,13 +10,14 @@ import latent_runtime as Lat
 import skill_runtime as S
 import skill_session_v2 as Q
 import skill_calls as Calls
+import actor_common_capture as CommonCapture
 
 type Runtime = { bank: A.Bank,core: C.Core,skills: list[Option[Q.Session]],template: Q.Session,numeric: list[Lat.State],params: Lat.Params,calls: Calls.Calls,
     lifecycle: S.Engine,lifecycle_input: tensor[int64,1],retired_subject: tensor[int64,1],
     mask: S.Engine,mask_input: tensor[int64,1],constraints: list[tensor[int64,1]],
     mask_inputs: list[tensor[int64,1]],mask_outputs: list[tensor[int64,1]],
     arena: tensor[int64,1],table: tensor[int64,1],prompt: tensor[int64,1],results: tensor[int64,1],dimensions: tensor[int64,1],
-    role: tensor[int64,1],token: tensor[int64,1],actors: int,context: int }
+    role: tensor[int64,1],token: tensor[int64,1],common_descriptor: tensor[int64,1],actors: int,context: int }
 gpu kernel role_from_force(control: buf[int64],role: buf[int64]) group 1 { role[0] = control[0] }
 gpu kernel read_token(arena: buf[int64],token: buf[int64],position: int64) group 1 { token[0] = arena[position] }
 gpu kernel record(out: buf[int64],subject: buf[int64],token: buf[int64],force: buf[int64],control: buf[int64],auth: buf[int64],
@@ -75,8 +76,9 @@ fn make(bank: A.Bank,artifacts: str,skills: str,calls: str,params: Lat.Params,pr
         mask: mask,mask_input: zeros("int64",[mask.inputs]),constraints: constraints,mask_inputs: [],mask_outputs: [],
         arena: zeros("int64",[arena_size]),table: table,prompt: prompt,results: zeros("int64",[result_size]),
         dimensions: tensor([arena_size,len(table),len(prompt),result_size],"int64"),
-        role: zeros("int64",[1]),token: zeros("int64",[1]),actors: bank.slots,context: core.config[3] }
+        role: zeros("int64",[1]),token: zeros("int64",[1]),common_descriptor: zeros("int64",[19]),actors: bank.slots,context: core.config[3] }
     gpu_batch_begin()
+    launch(CommonCapture.clear,1,rt.common_descriptor)
     Calls.queue_initialize(ledger,tensor([0],"int64"),tensor([1],"int64"))
     C.queue_initialize(core,len(prompt),call_count(rt))
     gpu_batch_end()
@@ -251,6 +253,7 @@ fn consume(rt: Runtime,token: tensor[int64,1]) -> tensor[int64,1] {
     let effective = constraints(rt,actor)
     let denied = zeros("int64",[1])
     gpu_batch_begin()
+    launch(CommonCapture.clear,1,rt.common_descriptor)
     launch(proposal_denial,1,effective,token,denied,s.vocabulary)
     launch(role_from_force,1,s.control,rt.role)
     C.queue_snapshot(c,rt.role)
@@ -276,6 +279,7 @@ fn consume(rt: Runtime,token: tensor[int64,1]) -> tensor[int64,1] {
     }
     gpu_batch_begin()
     C.queue_token(c,token,s.control,s.current_actor_enable,call_count(rt))
+    launch(CommonCapture.capture,1,c.subject,c.control.output,rt.common_descriptor,c.ns)
     launch(M.copy_segments,1,c.control.output,rt.arena,rt.table,rt.prompt,rt.results,
         c.ns+7,1,1,rt.dimensions)
     gpu_batch_end()

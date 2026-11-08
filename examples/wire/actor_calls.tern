@@ -10,7 +10,7 @@ type Calls = { c: W.Circuit, inputs: list[int], outputs: list[int], size: int }
 # events init0/native_opener1/common_attempt2/terminal3/cancel_actor4/adapter_bind5/resolve_op6
 # input tail event,actor,epoch,cap,op,source_role,control_enabled,schema_ok,ticket,status
 # output tail grant,ticket,charged,error,cancel_ticket_ids[max_calls]
-fn build(actors: int, capabilities: int, max_calls: int, enabled: list[int]) -> Calls {
+fn build_profile(actors: int,capabilities: int,max_calls: int,enabled: list[int],native_validity: logic) -> Calls {
     assert(actors > 0 & max_calls > 0 & max_calls <= 1024 & len(enabled) == capabilities, "call ledger bounds")
     let c = W.w_new()
     let n = 3 + 6 * max_calls
@@ -48,6 +48,7 @@ fn build(actors: int, capabilities: int, max_calls: int, enabled: list[int]) -> 
         if enabled[k] == 1 { allowed = C.bor(c, allowed, C.eqk(c, cap, k)) }
     }
     let schema_ok = C.bor(c, C.eqk(c, event, 1), C.eqk(c, schema, 1))
+    if native_validity { schema_ok = C.eqk(c,schema,1) }
     let accept = C.band(c, charged, C.band(c, allowed, schema_ok))
     let bind = zero
     let cancelled: list[int] = []
@@ -100,5 +101,13 @@ fn build(actors: int, capabilities: int, max_calls: int, enabled: list[int]) -> 
     push(out, charged); push(out, error)
     for id in cancelled { push(out, id) }
     return Calls { c: c, inputs: x, outputs: out, size: n }
+}
+fn build(actors: int,capabilities: int,max_calls: int,enabled: list[int]) -> Calls {
+    return build_profile(actors,capabilities,max_calls,enabled,false)
+}
+# New profile only: native MODEL attempts carry compiled eligibility, so a
+# retired opener charges one closed denial without dispatching a native stream.
+fn build_checked(actors: int,capabilities: int,max_calls: int,enabled: list[int]) -> Calls {
+    return build_profile(actors,capabilities,max_calls,enabled,true)
 }
 fn export(net: Calls, directory: str) { C.export_graph(net.c, net.inputs, net.outputs, [net.size], directory) }

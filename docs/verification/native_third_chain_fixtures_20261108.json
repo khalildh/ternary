@@ -1,0 +1,15 @@
+{
+  "format": "tern-native-third-chain-staging-fixture-verification-v1",
+  "scope": "Old/new small metadata fixtures; no model data scan or native training rerun",
+  "tests": 33,
+  "failures": 0,
+  "errors": 0,
+  "seconds": 1.064,
+  "junit_sha256": "51b1cc2d9deb988302c520bf46a123d510b3a6ce4e5193b283138d1edb62a231",
+  "prior_checker_scope_unchanged": 512,
+  "new_chain_total": 1024,
+  "actual_full_model_bytes_verified": false,
+  "candidate_selected": false,
+  "current_archive_written": false,
+  "GPU_executed": false
+}

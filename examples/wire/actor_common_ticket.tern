@@ -1,0 +1,99 @@
+# Common lifecycle owns exactly-once close/publication and bounded microsteps.
+# A Q terminal alone is not authority: the immutable logical ticket must still
+# belong to this private actor/epoch and the current global ledger record.
+import wire as W
+import actor_control as C
+type Ticket = { c: W.Circuit,inputs: list[int],outputs: list[int],size: int }
+# State last_ticket,published,active,actor,epoch,retired,steps,born_error,admission_error.
+# Inputs state9,global-ledger(3+6*max_calls),scope5(actor,epoch,cap,op,ticket),
+# mode/error/producer_ready/producer_length,producer_witness5(actor,epoch,ticket,cap,op),retirement_applied.
+# Modes begin0/bind1/result2/cancel3/error4/retirement_ack5. Outputs state,ledger-tail10,
+# replay-permission6,publish,actor-result-command5,application-error,retired.
+fn build(actors: int,caps: int,max_calls: int,microsteps: int,context: int,result_capacity: int) -> Ticket {
+    assert(actors > 0 & caps > 1 & max_calls > 0 & microsteps > 0 & context > 0 & result_capacity >= 32,"common lifecycle bounds")
+    let c = W.w_new()
+    let n = 9
+    let ledger = 3+6*max_calls
+    let p = n+ledger
+    let q = p+5
+    let x: list[int] = []
+    for i in 0..q+10 { push(x,W.w_input(c)) }
+    let out: list[int] = []
+    for i in 0..n { push(out,x[i]) }
+    let zero = C.kon(c,0)
+    let one = C.kon(c,1)
+    let live = zero
+    let failed = zero
+    let exact_records = zero
+    for j in 0..max_calls {
+        let at = n+3+6*j
+        let exact = W.w_eq(c,x[at],x[p+4])
+        for pair in [(1,0),(2,1),(3,2),(4,3)] { exact = C.band(c,exact,W.w_eq(c,x[at+pair.0],x[p+pair.1])) }
+        exact_records = W.w_add(c,exact_records,exact)
+        live = C.bor(c,live,C.band(c,exact,C.eqk(c,x[at+5],1)))
+        failed = C.bor(c,failed,C.band(c,exact,C.eqk(c,x[at+5],3)))
+    }
+    let bounded = C.band(c,W.w_ge(c,x[p],zero),C.band(c,W.w_lt(c,x[p],C.kon(c,actors)),
+        C.band(c,W.w_ge(c,x[p+1],one),C.band(c,W.w_le(c,x[p+1],C.kon(c,4294967295)),
+        C.band(c,W.w_ge(c,x[p+2],C.kon(c,-1)),C.band(c,W.w_lt(c,x[p+2],C.kon(c,caps)),
+        C.band(c,W.w_ge(c,x[p+3],C.kon(c,-1)),C.band(c,W.w_le(c,x[p+3],C.kon(c,255)),
+        C.band(c,W.w_ge(c,x[p+4],one),W.w_le(c,x[p+4],C.kon(c,max_calls)))))))))))
+    let same_owner = C.band(c,W.w_eq(c,x[p],x[3]),W.w_eq(c,x[p+1],x[4]))
+    let error_valid = C.band(c,W.w_ge(c,x[q+1],one),W.w_le(c,x[q+1],C.kon(c,255)))
+    let begin = C.band(c,C.eqk(c,x[q],0),C.band(c,C.eqk(c,x[2],0),C.band(c,C.eqk(c,x[5],0),
+        C.band(c,bounded,C.band(c,W.w_gt(c,x[p+4],x[0]),C.band(c,
+        C.bor(c,C.eqk(c,x[0],0),same_owner),C.bor(c,live,C.band(c,failed,error_valid))))))))
+    let initial = [x[p+4],zero,one,x[p],x[p+1],zero,zero,failed,C.choose(c,failed,x[q+1],zero)]
+    for i in 0..n { C.set_if(c,out,i,begin,initial[i]) }
+    let active = C.band(c,C.eqk(c,x[2],1),C.band(c,C.eqk(c,x[1],0),C.band(c,C.eqk(c,x[5],0),
+        C.band(c,bounded,C.band(c,same_owner,W.w_eq(c,x[p+4],x[0]))))))
+    let binding = C.eqk(c,x[q],1)
+    let result = C.eqk(c,x[q],2)
+    let cancel = C.band(c,active,C.eqk(c,x[q],3))
+    let error_mode = C.eqk(c,x[q],4)
+    let ready = C.eqk(c,x[q+2],1)
+    let producer_exact = C.band(c,W.w_ge(c,x[q+3],zero),C.band(c,W.w_le(c,x[q+3],C.kon(c,result_capacity)),
+        C.band(c,W.w_ge(c,x[q+1],zero),W.w_le(c,x[q+1],C.kon(c,255)))))
+    for pair in [(0,0),(1,1),(2,3),(3,4),(4,2)] {
+        producer_exact = C.band(c,producer_exact,W.w_eq(c,x[p+pair.0],x[q+4+pair.1]))
+    }
+    let closed_admission = C.band(c,failed,C.band(c,C.eqk(c,x[7],1),C.band(c,error_valid,W.w_eq(c,x[q+1],x[8]))))
+    let work = C.band(c,active,C.band(c,binding,C.band(c,live,C.band(c,C.inv(c,error_valid),W.w_lt(c,x[6],C.kon(c,microsteps))))))
+    let timeout = C.band(c,active,C.band(c,binding,C.band(c,live,C.band(c,C.inv(c,error_valid),W.w_ge(c,x[6],C.kon(c,microsteps))))))
+    let success = C.band(c,active,C.band(c,result,C.band(c,ready,C.band(c,producer_exact,live))))
+    let failure = C.band(c,active,C.band(c,C.bor(c,error_mode,binding),C.band(c,error_valid,C.bor(c,live,closed_admission))))
+    let publish = C.bor(c,timeout,C.bor(c,success,failure))
+    let error = C.choose(c,timeout,C.kon(c,131),C.choose(c,publish,x[q+1],zero))
+    let forged = C.band(c,active,C.band(c,result,C.band(c,ready,C.inv(c,producer_exact))))
+    let observing = C.bor(c,binding,C.bor(c,result,error_mode))
+    let revoked = C.band(c,active,C.band(c,observing,C.inv(c,C.bor(c,live,
+        C.band(c,C.bor(c,error_mode,binding),closed_admission)))))
+    let retire_error = zero
+    for code in [125,129,130,131] { retire_error = C.bor(c,retire_error,C.eqk(c,error,code)) }
+    let retire = C.bor(c,cancel,C.bor(c,forged,C.bor(c,revoked,C.band(c,publish,retire_error))))
+    C.set_if(c,out,6,work,W.w_addk(c,x[6],1))
+    C.set_if(c,out,1,C.bor(c,publish,retire),one)
+    C.set_if(c,out,2,C.bor(c,publish,retire),zero)
+    C.set_if(c,out,5,retire,one)
+    # Only the actual Q reset's safe-retired device witness releases the
+    # transaction context. The retired capability itself remains unavailable.
+    let acknowledged = C.band(c,C.eqk(c,x[q],5),C.band(c,C.eqk(c,x[2],0),
+        C.band(c,C.eqk(c,x[1],1),C.band(c,C.eqk(c,x[5],1),C.band(c,bounded,
+        C.band(c,same_owner,C.band(c,W.w_eq(c,x[p+4],x[0]),
+        C.band(c,C.eqk(c,exact_records,1),C.eqk(c,x[q+9],1)))))))))
+    C.set_if(c,out,5,acknowledged,zero)
+    let command = C.choose(c,work,C.kon(c,5),C.kon(c,7))
+    command = C.choose(c,C.band(c,publish,live),C.kon(c,3),command)
+    command = C.choose(c,C.band(c,C.bor(c,cancel,forged),live),C.kon(c,4),command)
+    let terminal = C.choose(c,publish,C.choose(c,C.eqk(c,error,0),one,C.kon(c,2)),zero)
+    for value in [command,x[p],x[p+1],x[p+2],x[p+3],C.choose(c,C.eqk(c,command,4),C.kon(c,4),C.kon(c,5)),
+        one,one,x[p+4],terminal] { push(out,value) }
+    for value in [work,x[p+4],x[p+2],x[p+3],x[p],x[p+1]] { push(out,value) }
+    push(out,publish)
+    let length = C.choose(c,success,x[q+3],zero)
+    for value in [C.kon(c,8),x[p],W.w_addk(c,W.w_scale(c,x[p],result_capacity),actors*context),length,error] { push(out,value) }
+    push(out,error)
+    push(out,out[5])
+    return Ticket { c: c,inputs: x,outputs: out,size: n }
+}
+fn export(net: Ticket,directory: str) { C.export_graph(net.c,net.inputs,net.outputs,[net.size],directory) }

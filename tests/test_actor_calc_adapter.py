@@ -72,3 +72,18 @@ def test_stale_ticket_cannot_advance_digit_stream(compiled):
     assert r.step(ticket=2)[0]==5
     np.testing.assert_array_equal(r.state,before)
     assert r.step()[1]==20007  # first digit1, no accidental advance past it
+
+
+def test_forced_return_poll_preserves_program_and_exact_ticket(compiled):
+    r=Replay(compiled,12,34,'add');r.step(4,grant=0);plan=r.step(0)
+    before=r.state.copy()
+    np.testing.assert_array_equal(r.step(5),plan)
+    np.testing.assert_array_equal(r.state,before)
+    for _ in range(12):
+        if plan[0]==3:break
+        plan=r.step()
+    assert plan[0]==3
+    before=r.state.copy()
+    np.testing.assert_array_equal(r.step(5),plan)
+    assert r.step(5,ticket=2)[0]==5
+    np.testing.assert_array_equal(r.state,before)

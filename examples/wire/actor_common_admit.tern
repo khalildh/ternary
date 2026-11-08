@@ -1,0 +1,82 @@
+# Common parser/typed preview -> exactly one global ledger attempt.
+# These are control graphs, not host schema/status converters.
+import wire as W
+import actor_control as C
+type Graph = { c: W.Circuit,inputs: list[int],outputs: list[int] }
+fn inputs(c: W.Circuit,n: int) -> list[int] {
+    let out: list[int] = []
+    for i in 0..n { push(out,W.w_input(c)) }
+    return out
+}
+# Input parser-valid,cap,resolved-op,preview-kind,preview-error,actor,epoch,
+# parser-error. Output ledger-tail10,application-error,semantic-valid.
+fn attempt_profile(eligibility_caps: int) -> Graph {
+    assert(eligibility_caps == 0 | (eligibility_caps >= 2 & eligibility_caps <= 64),"common eligibility catalogue")
+    let c = W.w_new()
+    let x = inputs(c,8+eligibility_caps)
+    let zero = C.kon(c,0)
+    let one = C.kon(c,1)
+    let known = C.bor(c,C.eqk(c,x[1],0),C.eqk(c,x[1],1))
+    let typed = C.band(c,known,C.band(c,C.eqk(c,x[0],1),
+        C.band(c,C.eqk(c,x[3],0),C.eqk(c,x[4],0))))
+    let eligible = one
+    if eligibility_caps > 0 {
+        eligible = zero
+        for cap in 0..eligibility_caps {
+            eligible = C.bor(c,eligible,C.band(c,C.eqk(c,x[1],cap),C.eqk(c,x[8+cap],1)))
+        }
+    }
+    let valid = typed
+    if eligibility_caps > 0 { valid = C.band(c,typed,eligible) }
+    let error = C.choose(c,C.eqk(c,x[4],0),zero,x[4])
+    error = C.choose(c,C.inv(c,C.eqk(c,x[0],1)),C.kon(c,121),error)
+    error = C.choose(c,C.bor(c,C.inv(c,known),C.eqk(c,x[7],6)),C.kon(c,120),error)
+    if eligibility_caps > 0 {
+        error = C.choose(c,C.band(c,typed,C.inv(c,eligible)),C.kon(c,122),error)
+    }
+    return Graph { c: c,inputs: x,outputs: [C.kon(c,2),x[5],x[6],x[1],
+        C.choose(c,known,x[2],C.kon(c,-1)),zero,one,valid,C.kon(c,-1),zero,error,valid] }
+}
+fn attempt() -> Graph { return attempt_profile(0) }
+# New profile only. Append fresh private Q eligibility[Ncap] after the legacy
+# eight parser/preview inputs. Retired common calls are charged closed denials,
+# before native TOKEN/SPAN/WAIT work, rather than accepted streams that time out.
+fn attempt_checked(caps: int) -> Graph { return attempt_profile(caps) }
+# Input above12 outputs + actual ledger grant/ticket/charged/error4.
+# Output immutable scope5(actor,epoch,cap,op,ticket), replay permission6,
+# application-error. Budget denial and closed-at-birth errors need no backend.
+fn scope() -> Graph {
+    let c = W.w_new()
+    let x = inputs(c,16)
+    let zero = C.kon(c,0)
+    let grant = C.band(c,C.eqk(c,x[12],1),C.band(c,C.eqk(c,x[11],1),
+        C.band(c,C.eqk(c,x[14],1),C.eqk(c,x[15],0))))
+    let known = C.bor(c,C.eqk(c,x[3],0),C.eqk(c,x[3],1))
+    let error = C.choose(c,W.w_gt(c,x[10],zero),x[10],C.kon(c,129))
+    error = C.choose(c,C.eqk(c,x[15],2),C.kon(c,3),error)
+    error = C.choose(c,C.eqk(c,x[15],3),C.choose(c,known,C.kon(c,122),C.kon(c,120)),error)
+    error = C.choose(c,C.eqk(c,x[15],4),C.choose(c,W.w_gt(c,x[10],zero),x[10],C.kon(c,121)),error)
+    error = C.choose(c,C.eqk(c,x[15],6),C.kon(c,129),error)
+    error = C.choose(c,grant,zero,error)
+    return Graph { c: c,inputs: x,outputs: [x[1],x[2],x[3],x[4],x[13],
+        grant,x[13],x[3],x[4],x[1],x[2],error] }
+}
+# Input adapter-plan12,admission-error,scope5. Output effective-plan12.
+fn plan() -> Graph {
+    let c = W.w_new()
+    let x = inputs(c,18)
+    let zero = C.kon(c,0)
+    let failed = W.w_gt(c,x[12],zero)
+    let error = C.choose(c,W.w_le(c,x[12],C.kon(c,255)),x[12],C.kon(c,125))
+    let out: list[int] = []
+    for i in 0..12 { push(out,x[i]) }
+    C.set_if(c,out,0,failed,C.kon(c,5))
+    C.set_if(c,out,5,failed,x[15])
+    C.set_if(c,out,6,failed,x[16])
+    C.set_if(c,out,7,failed,x[17])
+    C.set_if(c,out,8,failed,x[13])
+    C.set_if(c,out,9,failed,x[14])
+    C.set_if(c,out,10,failed,error)
+    return Graph { c: c,inputs: x,outputs: out }
+}
+fn export(net: Graph,directory: str) { C.export_graph(net.c,net.inputs,net.outputs,[],directory) }
