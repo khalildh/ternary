@@ -78,8 +78,8 @@
   },
   "remaining_contract_work": {
     "latent_native_v2": "Read-only native-v2 inspector passes on actual full-model run3 trained/resumed state and corruption fixtures. Joint donor admission remains disabled: authorized materialized phase data, full base/latent binding, policy continuation/cadence schema, exact native/browser joint replay and merge/growth contract still need explicit versioning.",
-    "live_actor_bridge": "Host bridge v1/v2 tuple and timing contracts pass CPU fixtures. Stage1 still must supply native compiled-admitted copy producer, owner-aware arena, compiled correlation/projector/wake sink, and approved pinned endpoint bootstrap. Standalone compiled ledger/frontend proofs are distinct from the live model-agent path.",
-    "real_browser_job": "Tiny real WebGPU job passed with retained native replay and exact whole-package rollback. Full Stage1 package, verified learned coordination curriculum, latent-v2 joint training ABI, quality promotion and serving remain pending."
+    "live_actor_bridge": "Host bridge v1/v2 and exact admitted tuple copies pass CPU fixtures. Unregistered signed-stream driver passes actual same-process socket/TLS fixtures with explicit uncertain-count/taint receipts. Native compiled-admitted producer, owner-aware arena, compiled body/replay/correlation/projector/wake sink, approved package/peer/handle/session/tick bootstrap and a reviewed versioned uncertainty/taint mapping are still required for live model-agent operation.",
+    "real_browser_job": "Tiny real inline and staged WebGPU jobs passed with retained upload/job/replay hashes and exact whole-package fixture rollback. Staged proof confirms observed browser-process exit before native verification. Full Stage1 package, verified learned curriculum, joint persistent-state ABI, independent quality promotion and serving remain pending."
   },
   "browser_trainer_build": {
     "source_commit": "e0bb1559dac51ec423063a3368cbaf5f92e3982f",
@@ -369,5 +369,32 @@
     "live_binding": false,
     "native_semantic_parser_tested": false,
     "scope": "Offline schema/canonical package digest, LE body bytes/token bounds/digest limbs, and unchanged opaque signed-wrapper roundtrips; synthetic fixture identities only. Revised session/replay/cancellation design reviewed; runtime conformance and approved live package/bootstrap remain required."
+  },
+  "bridge_wire_profile_copy": {
+    "source_commit": "e3115ce",
+    "junit": "build/agent_network_integration/bridge_wire_profile_cpu.xml",
+    "junit_sha256": "e27dc75acf35bec52222e6b8eaab1bed5ecc7d6b952635c6afc414b8046f2513",
+    "passed": 58,
+    "seconds": 0.16,
+    "gpu_disabled": true,
+    "scope": "MechanicalRequest carries the exact admitted service/protocol/version/codec to the physical callback; no profile guessing or host actor routing. Existing multi-profile regression failed on old code and passes after the copy is added."
+  },
+  "unregistered_signed_stream": {
+    "source_commit": "cda5f6c",
+    "junit": "build/agent_network_integration/signed_stream_cpu.xml",
+    "junit_sha256": "e8c8073e6d496790ef65cc9b175a22e942d78879866c3f991b1805a7f263f716",
+    "passed": 83,
+    "seconds": 0.232,
+    "gpu_disabled": true,
+    "actual_socketpair_io": true,
+    "actual_loopback_tls13_io": true,
+    "peer_keys_checked": true,
+    "physical_hosts": 1,
+    "independent_native_model_processes": false,
+    "live_tuple_bound": false,
+    "result24_adapter_registered": false,
+    "compiled_body_parser_executed": false,
+    "learned_delegation": false,
+    "scope": "Opaque signed frames over short-I/O socketpair and already mutually authenticated loopback TCP/TLS1.3 with fixed peer-key checks; same-process host transport fixtures only. Failure counts explicitly report confirmed bytes/uncertainty and taint, with no live Result24 mapping, reconnect, retry, actor admission or wake."
   }
 }
