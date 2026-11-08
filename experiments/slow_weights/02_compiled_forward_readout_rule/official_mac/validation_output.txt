@@ -1,0 +1,131 @@
+{
+ "one_step_50_cases": {
+  "max_abs_err_prediction": 3.552713678800501e-15,
+  "max_abs_err_Wnext": 2.220446049250313e-15,
+  "max_err_relative_to_update_size": 1.4446646521768108e-15
+ },
+ "trajectory_300_steps": {
+  "max_abs_divergence": 2.220446049250313e-15,
+  "final_W_norm": 23.67057035670704,
+  "final_distance_from_start": 27.901597663151
+ },
+ "zero_lr_graph_W_unchanged": true,
+ "fixed_weights": {
+  "total_entries_dense": 14385280,
+  "nonzero": 16512,
+  "nonzero_in_{-1,+1}": 10368,
+  "nonzero_other_values": 6144,
+  "all_ternary": false,
+  "per_block_shapes": [
+   {
+    "G": [
+     64,
+     1152
+    ],
+    "bg": [
+     64
+    ],
+    "Vm": [
+     64,
+     1152
+    ],
+    "bv": [
+     64
+    ],
+    "U": [
+     1152,
+     64
+    ]
+   },
+   {
+    "G": [
+     2048,
+     1152
+    ],
+    "bg": [
+     2048
+    ],
+    "Vm": [
+     2048,
+     1152
+    ],
+    "bv": [
+     2048
+    ],
+    "U": [
+     1152,
+     2048
+    ]
+   },
+   {
+    "G": [
+     2048,
+     1152
+    ],
+    "bg": [
+     2048
+    ],
+    "Vm": [
+     2048,
+     1152
+    ],
+    "bv": [
+     2048
+    ],
+    "U": [
+     1152,
+     2048
+    ]
+   }
+  ]
+ },
+ "graph_hash_constant": true,
+ "graph_sha256": "21edf91230300fea64fb283b4ddad3284e0f34250d33e99a21f9faa018528123",
+ "source_audit": {
+  "evaluator.py": {
+   "imports": [
+    "hashlib",
+    "json",
+    "numpy"
+   ],
+   "forbidden_identifier_hits": []
+  },
+  "runtime.py": {
+   "imports": [
+    "evaluator",
+    "numpy",
+    "run"
+   ],
+   "forbidden_identifier_hits": []
+  },
+  "experiment.py": {
+   "imports": [
+    "compile_graph",
+    "evaluator",
+    "graph_hash",
+    "json",
+    "load_graph",
+    "numpy",
+    "os",
+    "platform",
+    "runtime",
+    "save_graph",
+    "sys",
+    "time"
+   ],
+   "forbidden_identifier_hits": []
+  },
+  "evaluator.run": {
+   "binops": [
+    "Add",
+    "MatMult",
+    "Mult"
+   ],
+   "calls": [
+    "np.maximum"
+   ],
+   "allowlisted": true
+  }
+ },
+ "wall_s": 0.5329744999762625
+}
