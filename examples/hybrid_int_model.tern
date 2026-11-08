@@ -1458,6 +1458,7 @@ fn p64(x) { return cdiv(x, 64) * 64 }
 
 # the K split of a dW GEMM (M x N outputs, K terms): [splits, steps of 8 per split]
 fn split_of(M, N, K) -> list[int] {
+    assert(M > 0 & N > 0 & K > 0, format("dW split requires positive dimensions: M{} N{} K{}", M, N, K))
     let tiles = cdiv(M, 64) * cdiv(N, 64)
     let steps = cdiv(K, 8)
     let sp = 1
@@ -4410,6 +4411,7 @@ fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], XH: tensor[int16, 1], 
     let A = ia[1]
     let out = shape(M.G)[0]
     let cols = shape(M.G)[1]
+    assert(out > 0 & cols > 0 & X.N > 0, format("gdw requires trainable gradient storage: G{}x{} W{}x{} N{}", out, cols, shape(M.W)[0], shape(M.W)[1], X.N))
     let kp = 0
     if in8 != cols { kp = fdiv(in8, 2) }
     let fl = 128

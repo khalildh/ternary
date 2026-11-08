@@ -25,16 +25,31 @@ def train_binary(tmp_path_factory):
     return out
 
 
-def run_train(binary,base,latent,out,targets,ledger,z0,steps=3,policy=False,device='cpu'):
+def run_train(binary,base,latent,out,targets,ledger,z0,steps=3,policy=False,device='cpu',frozen=False):
     out.mkdir()
     for name,value in [('tokens',TOKENS),('targets',targets),('ledger',ledger.astype(np.int32)),('z0',z0.astype(np.int32))]:
         np.save(out/(name+'.npy'),value)
     args=[str(binary),str(base),str(latent),*[str(out/(s+'.npy')) for s in ['tokens','targets','ledger','z0']],
           str(out),str(steps),*(['policy=1'] if policy else [])]
-    r=subprocess.run(args,cwd=ROOT,env={**os.environ,'TERN_PATH':str(ROOT/'examples'),'TERN_DEVICE':device,'TERN_GC_MAX_MB':'512'},
+    r=subprocess.run(args,cwd=ROOT,env={**os.environ,'TERN_PATH':str(ROOT/'examples'),'TERN_DEVICE':device,'TERN_GC_MAX_MB':'512',
+                                     'TERN_LATENT_FROZEN':str(int(frozen))},
                      text=True,capture_output=True,timeout=90)
     assert r.returncode==0,r.stdout+r.stderr
     return out
+
+
+def test_native_frozen_base_keeps_latent_trainable(train_binary,tmp_path):
+    base=grouped_step(tmp_path)
+    cfg,par=HD.load_params(str(base))
+    lp=L.make_trit_params(cfg,0,init='zero',seed=2)
+    L.save(lp,base)
+    phase,ledger,z0=data(cfg)
+    out=run_train(train_binary,base,base,tmp_path/'frozen',phase,ledger,z0,steps=2,frozen=True)
+    reference=B.TritTrainer(cfg,par,lp,gain_lr=0)
+    for i in range(2):
+        result=reference.step(TOKENS,phase,ledger,z0[0])
+        np.testing.assert_array_equal(np.load(out/f'{i}.grad.npy'),result['weight'])
+        np.testing.assert_array_equal(np.load(out/f'{i}.master.npy'),reference.lp.P)
 
 
 def data(cfg,targets=(5,5,9),history=False):

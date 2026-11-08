@@ -7,6 +7,7 @@ let a = args()
 let tokens = load_tensor(a[2], "int64", 1)
 let c = Dec.with_bt(Dec.load_cfg(a[0] + "/.."), 1, len(tokens))
 let base = Dec.load_params(c, a[0])
+if env("TERN_LATENT_FROZEN") == "1" { base = Dec.load_params_frozen(c, a[0]) }
 let lp = Lat.load_training(a[1], c)
 let targets = load_tensor(a[3], "int64", 2)
 let ledger = load_tensor(a[4], "int32", 2)

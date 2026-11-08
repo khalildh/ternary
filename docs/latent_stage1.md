@@ -127,6 +127,12 @@ for this same-position phase loss.
   single-job lease. This is numeric correctness, not a full-model result.
 - Latest focused CPU run: 13 passed, 2 GPU-lease-gated tests skipped in 7.96s;
   the two gated tests were run separately under the lease and passed.
+- The first full D768/L12/V179334, N8/K2 Metal pilot loaded the frozen
+  checkpoint and passed K0/K1/K2 zero-update hidden/grouped-loss parity, then
+  failed with division by zero during its first backward. No update or trained
+  checkpoint was accepted. It exited after 5.08s with at least 62% free memory;
+  the failure is under investigation. A separate tiny compiled CPU frozen-base
+  regression matches reference gradients and masters across two latent updates.
 
 Native full-model correctness, actual training benefit, matched K=0 and
 zero-update extra-pass controls, autonomous THINK selection and retained-language
