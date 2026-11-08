@@ -73,7 +73,7 @@ TERN_DEVICE=gpu TERN_THREADS=4 TERN_GC_MAX_MB=2048 TERN_GC_GROWTH=2 \
 ```
 
 The run wrapper additionally monitors system free memory and stops below the
-repository's25% floor; do not run another heavy process alongside training.
+repository's 25% floor; do not run another heavy process alongside training.
 
 The environment is `TERN_DEVICE=gpu TERN_THREADS=4 TERN_GC_MAX_MB=2048
 TERN_GC_GROWTH=2`, with `layer_recompute=1`. A monitor stops the owned process group
@@ -136,3 +136,52 @@ Verification includes interpreter fixtures, native circuit/readout regression
 checks, and bit-exact comparison with previously captured full-model traces before
 using the batched path for final evaluation. Raw results and final metrics are
 kept under `build/fuzzer_policy_training/`.
+
+## Completed run and observed results
+
+The capped run completed all 2097152 tokens in881.6 seconds, with32 checkpoints,
+no swapping, and a sampled minimum of31% free system memory. It processed1894912
+workflow tokens and202240 language tokens. Peak measured process footprint was
+3356036360 bytes. All GPU jobs were sequential and the slot was released afterwards.
+
+On the fixed generation cases, the full model selected its own calls and arguments:
+
+| checkpoint | training controls | validation-family answers | test-family answers | exact test reference workflows |
+|---|---:|---:|---:|---:|
+| original prepared checkpoint | not rerun | not rerun |0/8|0/8|
+| validation-selected step224 |1/4|4/4|8/8|6/8|
+| predeclared final step1024 |4/4|4/4|8/8|7/8|
+
+The final checkpoint made real native skill calls on all eight test cases; the
+original made none. The final mismatch used reversal instead of sorting before a
+count, leaving the final answer unchanged. Correct final answers therefore do not
+establish exact execution of every requested node. This is one training seed and
+eight bounded synthetic test prompts, not a broad capability benchmark.
+
+Every force decision and all97 forced tokens across1145 final-model positions
+matched the independent full source-isolated specification. Calculator and sort
+were positively invoked; loading22 components does not mean every skill was
+tested or trained. No host skill implementation supplied model actions.
+
+Teacher-forced masked cross-entropy on8192 positions per source:
+
+| checkpoint | workflow validation | language replay | workflow test |
+|---|---:|---:|---:|
+| original |8.8724|3.1435|8.5954|
+| validation-selected |0.0985|3.2160|0.2852|
+| final |0.0838|3.4817|0.3090|
+
+Longer training improved the four generation controls but worsened language
+retention. The earlier checkpoint remains selected by the predeclared validation
+mixture objective; the final checkpoint is reported separately, without selecting
+it using test scores. Keep both to inspect the tradeoff.
+
+The final model is `runs/pr289-policy-next6-20261108-capped/step_01024`; the
+validation-selected model is `step_00224` in the same run. The compact checked-in
+evidence is [verification/pr289_policy_training.json](verification/pr289_policy_training.json).
+Full generation traces, per-source loss reports, executable hashes and data
+manifests remain in the gitignored experiment directory.
+
+Validation completed:10 focused native circuit/model tests,3 interpreter fixtures,
+72 gold scorer documents, and212 bit-exact original positions across four full-model
+trace comparisons. The repository-wide pre-merge check was not run.
