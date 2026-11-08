@@ -76,6 +76,8 @@ CPU proof uses exact N6/K1/S2 and N8/K2/S3 buckets. Six uninterrupted updates
 with five context transitions match dense checkpoint cadence, a completely
 separate save/resume process after every update, and a three-plus-three resume,
 for both SRM E and trit E. All numeric model/optimizer files and independent
-cursors match. Combined fixed/bucket CPU tests passed12 cases in9.18s. Actual
-GPU transition proof and full-model variable-bucket memory measurements remain
-pending; the earlier full-model fixed-bucket smoke is separate evidence.
+cursors match. Combined fixed/bucket CPU tests passed12 cases in9.18s. The two
+actual Metal transition cases also passed in9.08s (whole guarded process9.75s,
+minimum free64%, peak child RSS about786MiB), matching CPU and every explicit
+save/resume array. Full-model variable-bucket memory measurements and quality
+remain pending; the earlier fixed-bucket full-model smoke is separate evidence.
