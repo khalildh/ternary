@@ -267,6 +267,9 @@ def test_native_gpu_circuit_result_projection(tmp_path):
     assert all(t < 70 and t not in (0, 1) for t in answer["data_tokens"])
     assert answer["backend"] == "native-tern-metal"
     assert not answer["cut"]
+    cases = [{"skill": "sort", "input_tokens": sort.call("sort", [9, 2, 5]),
+              "raw_tokens": answer["tokens"], "projected_tokens": answer["data_tokens"],
+              "expected_raw_tokens": sort.answer([2, 5, 9]), "expected_text": "2,5,9"}]
     calc = toolset.get("calc").lay
     answer = runner.run("calc", calc.call(7, "mul", 7), 16)
     assert answer["tokens"] == [*calc.number(49), calc.DONE]
@@ -275,3 +278,19 @@ def test_native_gpu_circuit_result_projection(tmp_path):
     reply = {"status": "ok", "cut": False, "ext": {NC.EXT: answer}}
     assert NT.quoted_page(reply, lay) == [lay.ACK, *answer["data_tokens"]]
     assert not answer["cut"]
+    cases.append({"skill": "calc", "input_tokens": calc.call(7, "mul", 7),
+                  "raw_tokens": answer["tokens"], "projected_tokens": answer["data_tokens"],
+                  "expected_raw_tokens": [*calc.number(49), calc.DONE], "expected_text": "49"})
+    receipt_out = os.environ.get("TERN_NATIVE_TTL_RECEIPT_OUT")
+    if receipt_out:
+        from pathlib import Path
+        body = {"schema": "native-ttl-fixture-replay/v1", "backend": answer["backend"],
+                "service_kind": "explicit-single-circuit", "ticket_layer": "typed-rpc-host-transport",
+                "learned_delegation": False, "scope": "these two explicit vectors only",
+                "verifier_sha256": NC.file_hash(__file__), "descriptor": desc,
+                "descriptor_id": desc["descriptor_id"], "pins": desc["pins"], "cases": cases,
+                "passed": True, "full_model": False, "package_serving": False, "network": False}
+        receipt = {**body, "receipt_sha256": NC.digest(body)}
+        path = Path(receipt_out)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        MR._write_atomic(path, json.dumps(receipt, indent=2) + "\n")

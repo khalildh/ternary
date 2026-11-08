@@ -74,6 +74,13 @@ commit `8b49a7e`: one passed in 4.78 seconds, minimum free memory 65 percent,
 tiny calc/sort and protected projection vectors only; it is not full-model,
 package-serving, learned delegation or network evidence. No further GPU slot is
 implied by that receipt.
+For future authorized native checks, `TERN_NATIVE_TTL_RECEIPT_OUT=/path/receipt.json`
+enables durable receipt emission after the native test's assertions pass. It
+retains the complete descriptor (including executable/circuit/projection pins),
+exact input/raw/projected token vectors, expected results, backend and verifier
+source hash. Its explicit-vector scope does not establish full-model, package,
+network or learned-agent behavior. No additional GPU run is needed to add this
+optional logging interface.
 
 The optional `package_id` service argument binds the finalized package and
 descriptor together in a separate signed `dev.ternary/package/v1` card extension,
