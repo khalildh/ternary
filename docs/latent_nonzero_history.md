@@ -8,8 +8,9 @@ Those records remain unchanged.
 
 The targeted numeric proof uses two private decoders sharing immutable model
 parameters. Both acquire nonzero z through native reason_step. Commits are actual
-greedy model choices, copied into history and explicitly checked to exclude
-THINK/control markers. Actor A commits at two new positions under distinct
+greedy model choices, copied into history and checked to exclude the added
+latent-THINK/control namespace. They can include legacy base-vocabulary
+delimiters. Actor A commits at two new positions under distinct
 nonzero steering, then re-encodes again. Actor B is parked with nonzero state
 and later resumes at its own new committed position. Each direction checks
 all latent buffers, readout/proposal buffers, per-layer activations, full K/V
@@ -32,8 +33,11 @@ The toy CPU native proof passes in8.58s. Actual full-model Metal execution also
 passed at9775d49, with D768/L12/V179334 and the explicit profile above. The
 runtime capture, separate readonly LT process and verification completed in
 12.62s, minimum free memory36%, peak child RSS about3.74GiB; no guard fired.
-The actual greedy committed token IDs were A[237,6,237], B[237], all outside
-THINK/appended control markers. No THINK was appended to committed histories.
+The actual greedy committed token IDs were A[237,6,237], B[237]. Token6 is the
+legacy `<|/think|>` closing delimiter: these are committable base-vocabulary
+tokens, not all ordinary text. The added latent-THINK token178363 and appended
+control namespace were excluded. The legacy closing token is a real commit;
+successful numeric reason steps still append no token/KV position.
 
 The four captured records are N23/K2, N31/K1, N24/K1 and restored N24/K1.
 Each initial_z has623 nonzero coordinates. They contain3/2/4/4 nonzero committed
@@ -51,7 +55,8 @@ remain included in unchanged-OTHER comparisons.
 
 Reproduction uses a fresh output directory and four input .npy files:
 tokens_A/tokens_B int64 committed prefixes, think int64[1], ordinary_upper
-int64[1] (the boundary before appended control markers). Compile and run:
+int64[1] (historically named ordinary_upper, it only bounds the appended
+namespace and permits legacy delimiters). Compile and run:
 
 ```text
 latent_history_probe BASE LATENT INPUT_DIR NEW_CAPTURE

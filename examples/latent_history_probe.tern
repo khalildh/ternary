@@ -27,7 +27,7 @@ fn commit(d: Dec.Dec, st: Lat.State, ids: tensor[int64,1], think, upper) {
     if d.gpu { assign(token,Dec.gpu_sample(d,0,0,0)) } else {
         token[0]=Dec.sample_masked(d,d.X.LOG[0],d.X.GL[0],[0,0,0,position,0,1])
     }                                       # actual model choice, not a stand-in
-    assert(token[0]!=think & token[0]>=0 & token[0]<upper,format("proof requires ordinary non-THINK commit: token{} think{} upper{}",token[0],think,upper))
+    assert(token[0]!=think & token[0]>=0 & token[0]<upper,format("proof requires base-vocabulary non-latent-THINK commit: token{} think{} upper{}",token[0],think,upper))
     let logits=Dec.feed(d,[token])
     Lat.capture_commit(d,st,token,Dec.position(d))
     assign(ids[position..position+1],token)
