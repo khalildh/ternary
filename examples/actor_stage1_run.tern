@@ -8,35 +8,40 @@ import actor_model as A
 import actor_stage1_core as C
 import actor_stage1_native as R
 
-fn private_snapshot(rt: R.Runtime,actor: int) -> list[tensor[int64,1]] {
+fn private_snapshot(rt: R.Runtime,actor: int,copy: logic) -> list[tensor[int64,1]] {
     let st = rt.numeric[actor]
     let d = rt.bank.decoders[actor]
-    let s = rt.skills[actor]
     let out: list[tensor[int64,1]] = []
     for x in [reshape(cast(st.z,"int64"),[-1]),reshape(cast(st.h,"int64"),[-1]),reshape(cast(st.u,"int64"),[-1]),
               st.steer,st.token,st.valid,st.committed_position,st.control,reshape(cast(st.ledger,"int64"),[-1]),
               reshape(cast(st.qwords,"int64"),[-1]),st.unit,reshape(cast(st.zmask,"int64"),[-1]),reshape(cast(st.umask,"int64"),[-1]),
-              d.TOK,tensor([D.position(d),st.binding[0]],"int64")] { push(out,C.snapshot(x)) }
+              d.TOK,tensor([D.position(d),st.binding[0]],"int64")] { push(out,x) }
     for layer in 0..d.c.NL {
         let kv = D.cache_of(d,layer,d.Tmax)
-        push(out,C.snapshot(reshape(cast(kv.0,"int64"),[-1])))
-        push(out,C.snapshot(reshape(cast(kv.1,"int64"),[-1])))
-        push(out,C.snapshot(reshape(cast(kv.2,"int64"),[-1])))
-        push(out,C.snapshot(reshape(cast(kv.3,"int64"),[-1])))
-        push(out,C.snapshot(reshape(cast(kv.4,"int64"),[-1])))
-        push(out,C.snapshot(reshape(cast(kv.5,"int64"),[-1])))
+        push(out,reshape(cast(kv.0,"int64"),[-1]))
+        push(out,reshape(cast(kv.1,"int64"),[-1]))
+        push(out,reshape(cast(kv.2,"int64"),[-1]))
+        push(out,reshape(cast(kv.3,"int64"),[-1]))
+        push(out,reshape(cast(kv.4,"int64"),[-1]))
+        push(out,reshape(cast(kv.5,"int64"),[-1]))
     }
-    for engine in s.engines { for x in [engine.x,engine.cache,engine.output,engine.clock,engine.pages] { push(out,C.snapshot(x)) } }
-    for front in s.fronts {
-        for x in [front.input,front.tool_input,front.enabled,front.event,front.active,front.graph.x,front.graph.output,front.graph.clock] { push(out,C.snapshot(x)) }
+    let present = match rt.skills[actor] { Some(s) => 1, None => 0 }
+    if present == 1 {
+        let s = unwrap(rt.skills[actor])
+        for engine in s.engines { for x in [engine.x,engine.cache,engine.output,engine.clock,engine.pages] { push(out,x) } }
+        for front in s.fronts {
+            for x in [front.input,front.tool_input,front.enabled,front.event,front.active,front.graph.x,front.graph.cache,front.graph.output,front.graph.clock,front.graph.pages] { push(out,x) }
+        }
+        for engine in [s.router,s.commit,s.composition,s.fs.span,s.common_fs.span,s.fs.utf,s.fs.reset] {
+            for x in [engine.x,engine.cache,engine.output,engine.clock,engine.pages] { push(out,x) }
+        }
+        for x in [s.route_input,s.commit_input,s.fields,s.control,s.event,s.source_routes,s.current_owner,s.current_actor_enable,s.resolved_operation,
+                  s.fs.span_input,s.common_fs.span_input,s.fs.utf_input,s.fs.reset_input,s.fs.field_bytes,s.fs.tool_input,s.fs.enabled,s.fs.stable] { push(out,x) }
+        for xs in [s.flags,s.aborts,s.inputs,s.results] { for x in xs { push(out,x) } }
     }
-    for engine in [s.router,s.commit,s.composition,s.fs.span,s.common_fs.span,s.fs.utf,s.fs.reset] {
-        for x in [engine.x,engine.cache,engine.output,engine.clock,engine.pages] { push(out,C.snapshot(x)) }
-    }
-    for x in [s.route_input,s.commit_input,s.fields,s.control,s.event,s.source_routes,s.current_owner,s.current_actor_enable,s.resolved_operation,
-              s.fs.span_input,s.common_fs.span_input,s.fs.utf_input,s.fs.reset_input,s.fs.field_bytes,s.fs.tool_input,s.fs.enabled,s.fs.stable] { push(out,C.snapshot(x)) }
-    for xs in [s.flags,s.aborts,s.inputs,s.results] { for x in xs { push(out,C.snapshot(x)) } }
-    push(out,C.snapshot(rt.constraints[actor]))
+    push(out,tensor([present],"int64"))
+    push(out,rt.constraints[actor])
+    if copy { for i in 0..len(out) { out[i] = C.snapshot(out[i]) } }
     return out
 }
 fn same_private(before: list[tensor[int64,1]],after: list[tensor[int64,1]]) {
@@ -81,7 +86,7 @@ for tick in 0..len(tape) {
     let other = 1-actor
     let check = teacher == metadata[8]+7 & rt.actors >= 2 & actor < 2
     let before: list[tensor[int64,1]] = []
-    if check { before=private_snapshot(rt,other) }
+    if check { before=private_snapshot(rt,other,true) }
     let position = D.position(bank.decoders[actor])
     if check {
         let pre=a[7]+".phase"+str(tick)
@@ -100,9 +105,12 @@ for tick in 0..len(tape) {
     } else { row=R.advance(rt) }
     assign(trace[tick],row)
     if check {
-        same_private(before,private_snapshot(rt,other))
+        let after=private_snapshot(rt,other,false)
+        same_private(before,after)
+        let compared = len(before)
+        while len(before) > 0 { let released = pop(before) }
         isolation[tick][0]=1
-        isolation[tick][1]=len(before)
+        isolation[tick][1]=compared
         isolation[tick][2]=position
         isolation[tick][3]=D.position(bank.decoders[actor])
         if row[3] == 1 {

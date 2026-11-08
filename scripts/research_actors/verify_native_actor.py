@@ -41,7 +41,11 @@ def verify(directory):
     thinks=np.flatnonzero(trace[:,1]==think);accepted=np.flatnonzero(trace[:,3]==1)
     assert len(thinks)==5 and len(accepted)==4 and np.count_nonzero(trace[thinks,12]==111)==1
     isolation=load('isolation')
-    assert np.all(isolation[thinks,0]==1) and np.all(isolation[thinks,1]>100)
+    # An actor not started yet has no skill context. Its numeric/KV buffers and
+    # context-presence witness are still checked; a live sibling must additionally
+    # exercise the complete private skill history comparison.
+    assert np.all(isolation[thinks,0]==1) and np.all(isolation[thinks,1]>=89)
+    assert np.any(isolation[thinks,1]>500),'no live sibling skill-history isolation check'
     assert np.any(trace[accepted,0]!=trace[accepted,7]),'no actual scheduler rotation at latent step'
     phases=[]
     for tick in accepted:

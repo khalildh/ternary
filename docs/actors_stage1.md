@@ -354,7 +354,8 @@ generation masks for conformance; trace columns record effective denial and
 forced source explicitly. Thirty-two focused CPU checks pass20.11s, including
 legacy v1/v2 behavior, physical namespace stability, mask/provider isolation,
 retirement, final-answer cache ACK and protected replies. The complete new entry
-point typechecks; its full-model run is staged but not yet executed.
+point typechecks; the initial full-model attempt and memory revision are recorded
+below.
 
 CPU-only`stage_native_actor.py FRESH_OUT` seals a40-action supplied coordination
 fixture on the actual next6 source, with eight context slots and two positively
@@ -379,3 +380,35 @@ The staged source checkpoint, numeric fixture, decoder profile, source commit,
 binary/input/artifact hashes and exact supplied-vs-sampled scope are pinned.
 Raw phase captures are not automatically promoted as training data and still
 require independent read-only LT.forward parity.
+
+The first full-model attempt, preserved at `build/stage1/native_actor_v5`, was
+stopped by the system memory floor after 5.978 seconds (exit -9, minimum free
+memory 25%, peak process-group RSS 2,255,486,976 bytes). It produced no completed
+trace or certification. Process RSS does not include all Metal/system pressure;
+this attempt establishes no executor correctness or learned-policy result.
+
+The revised experimental runtime keeps eight actor IDs and private decoder/
+numeric contexts, but creates private Session2 histories only when an actor
+starts. Compiled allocation/status descriptors authorize creation; compiled
+retirement descriptors release that actor's history, and IDs are not reused.
+Immutable artifacts remain shared. Isolation checks take one copied BEFORE
+snapshot and compare AFTER buffer views, avoiding a second full history copy.
+An unstarted sibling has an explicit absent-context witness; a live sibling must
+still exercise the complete private-history comparison.
+
+`preflight_native_actor.py` inspects NumPy mmap headers without loading a model
+or allocating GPU buffers. The frozen local-native-v3 bundle has 23 components:
+their caches alone require 298,053,280 bytes per context, including FS64
+110,029,216 and SHA 7,820,000 bytes. One/two/eight live contexts require
+298,053,280 / 596,106,560 / 2,384,426,240 cache bytes. Component scratch/output/
+clock/page tensors raise those lower bounds to 299,811,056 / 599,622,112 /
+2,398,488,448 bytes. The 1,896,873,816 bytes of immutable component tensors are
+shared. Decoder/KV/numeric state, auxiliary graphs, codecs, binding tensors,
+snapshots, audit tapes and allocator/Metal overhead are additional. These are
+allocation lower bounds, not a prediction of peak RSS or system memory usage;
+the measured free-memory guard remains authoritative. A new full-model attempt
+requires a fresh staged directory and an exclusive GPU lease.
+
+```sh
+PYTHONPATH=. uv run python scripts/research_actors/preflight_native_actor.py
+```

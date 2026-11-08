@@ -11,7 +11,7 @@ import skill_runtime as S
 import skill_session_v2 as Q
 import skill_calls as Calls
 
-type Runtime = { bank: A.Bank,core: C.Core,skills: list[Q.Session],numeric: list[Lat.State],params: Lat.Params,calls: Calls.Calls,
+type Runtime = { bank: A.Bank,core: C.Core,skills: list[Option[Q.Session]],template: Q.Session,numeric: list[Lat.State],params: Lat.Params,calls: Calls.Calls,
     lifecycle: S.Engine,lifecycle_input: tensor[int64,1],retired_subject: tensor[int64,1],
     mask: S.Engine,mask_input: tensor[int64,1],constraints: list[tensor[int64,1]],
     mask_inputs: list[tensor[int64,1]],mask_outputs: list[tensor[int64,1]],
@@ -48,8 +48,8 @@ fn make(bank: A.Bank,artifacts: str,skills: str,calls: str,params: Lat.Params,pr
     assert(bank.slots == core.config[1] & len(prompt) < core.config[3],"Stage1 model/context bank binding")
     let template = Q.load(skills)
     assert(template.vocabulary == bank.decoders[0].c.V,"Stage1 Session2/model vocabulary")
-    let sessions: list[Q.Session] = [template]
-    for i in 1..bank.slots { push(sessions,Q.new_context(template)) }
+    let sessions: list[Option[Q.Session]] = [Some(template)]
+    for i in 1..bank.slots { push(sessions,None) }
     # All decoder siblings must exist before installing private latent steering.
     let numeric: list[Lat.State] = []
     let latent_profile = load_tensor(artifacts+"/latent_profile.npy","int64",1)
@@ -70,7 +70,7 @@ fn make(bank: A.Bank,artifacts: str,skills: str,calls: str,params: Lat.Params,pr
     assert(mask.inputs == core.ns+3 & len(mask.output) == 18+core.config[13]+core.config[14],"Stage1 actor namespace mask binding")
     let constraints: list[tensor[int64,1]] = []
     for i in 0..bank.slots { push(constraints,zeros("int64",[template.vocabulary+2])) }
-    let rt = Runtime { bank: bank,core: core,skills: sessions,numeric: numeric,params: params,calls: ledger,
+    let rt = Runtime { bank: bank,core: core,skills: sessions,template: template,numeric: numeric,params: params,calls: ledger,
         lifecycle: lifecycle,lifecycle_input: zeros("int64",[lifecycle.inputs]),retired_subject: zeros("int64",[9]),
         mask: mask,mask_input: zeros("int64",[mask.inputs]),constraints: constraints,mask_inputs: [],mask_outputs: [],
         arena: zeros("int64",[arena_size]),table: table,prompt: prompt,results: zeros("int64",[result_size]),
@@ -81,6 +81,17 @@ fn make(bank: A.Bank,artifacts: str,skills: str,calls: str,params: Lat.Params,pr
     C.queue_initialize(core,len(prompt),call_count(rt))
     gpu_batch_end()
     return rt
+}
+fn create_session(rt: Runtime,actor: int) -> Q.Session {
+    assert(actor >= 0 & actor < rt.core.control.output[0],"private skill allocation requires compiled allocated actor")
+    let status = rt.core.control.output[8+actor*(15+3*rt.core.config[2])]
+    assert(status == 1 | status == 2 | status == 6,"retired actor cannot recreate a skill context")
+    let child = Q.new_context(rt.template)
+    rt.skills[actor] = Some(child)
+    return child
+}
+fn session(rt: Runtime,actor: int) -> Q.Session {
+    return match rt.skills[actor] { Some(s) => s, None => create_session(rt,actor) }
 }
 gpu kernel mask_input(state: buf[int64],input: buf[int64],route: buf[int64],control: buf[int64],bound: buf[int64],n: int64) group 64 {
     let i = int64(global_id())
@@ -100,7 +111,7 @@ gpu kernel compose_mask(control: buf[int64],permissions: buf[int64],output: buf[
     }
 }
 fn constraints(rt: Runtime,actor: int) -> tensor[int64,1] {
-    let s = rt.skills[actor]
+    let s = session(rt,actor)
     let tokens = 16+rt.core.config[13]+rt.core.config[14]
     gpu_batch_begin()
     launch(mask_input,(rt.core.ns+32)/64,rt.core.control.output,rt.mask_input,s.route_input,s.control,rt.core.common_bound,rt.core.ns)
@@ -163,11 +174,14 @@ fn retire(rt: Runtime) {
         C.queue_graph(rt.calls.ledger,rt.calls.ledger_input)
         launch(Calls.copy_prefix,(rt.calls.state_size+32)/64,rt.calls.ledger.output,rt.calls.input,rt.calls.state_size)
         gpu_batch_end()
+        # Circuit retirement is authoritative; IDs are not reused in this run.
+        # Dropping only this private history never releases shared graph weights.
+        rt.skills[actor] = None
     }
 }
 
 fn clock_bos(rt: Runtime,actor: int) {
-    let s = rt.skills[actor]
+    let s = session(rt,actor)
     let source = tensor([0],"int64")
     let outer = tensor([1],"int64")
     gpu_batch_begin()
@@ -232,7 +246,7 @@ fn consume(rt: Runtime,token: tensor[int64,1]) -> tensor[int64,1] {
     # These references remain the original SUBJECT throughout possible rotation.
     let decoder = rt.bank.decoders[actor]
     let st = rt.numeric[actor]
-    let s = rt.skills[actor]
+    let s = session(rt,actor)
     let trace = zeros("int64",[16])
     let effective = constraints(rt,actor)
     let denied = zeros("int64",[1])
