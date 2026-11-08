@@ -78,7 +78,7 @@
   },
   "remaining_contract_work": {
     "latent_native_v2": "Main intends full-base/head integer SRM plus E-trit U and native latent-v2 U, with no LoRA deliverable; persistent profile remains provisional. A versioned donor/joint-forward/replay/merge/growth path is required for latent-v2 state, bound to base/tokenmap/components. Current full-v1 rejects unsupported latent or LoRA state.",
-    "live_actor_bridge": "Requires Stage 1 admitted-copy producer, arena allocator, compiled result-correlation sink and pinned endpoint bootstrap mapping. Numeric maps published at actor commit926fbaf; map presence is not runtime admission.",
+    "live_actor_bridge": "Host bridge v1/v2 tuple and timing contracts pass CPU fixtures. Stage1 still must supply native compiled-admitted copy producer, owner-aware arena, compiled correlation/projector/wake sink, and approved pinned endpoint bootstrap. Standalone compiled ledger/frontend proofs are distinct from the live model-agent path.",
     "real_browser_job": "Tiny real WebGPU job passed with retained native replay and exact whole-package rollback. Full Stage1 package, verified learned coordination curriculum, latent-v2 joint training ABI, quality promotion and serving remain pending."
   },
   "browser_trainer_build": {
@@ -233,5 +233,35 @@
     "gpu_disabled": true,
     "junit_sha256": "a31d8374ffd1baacb718bbe3e9f76abbfbe366dfc4413dbfac7141999811ee25",
     "scope": "Interpreter and native CPU frozen grouped/trit checkpoint loading preserves outputs and omits trainable buffers. No broad suite or new GPU run."
+  },
+  "bridge_multituple_and_timing": {
+    "source_commits": [
+      "fa2d8df",
+      "3bce9dc"
+    ],
+    "external_abi_sha256": "7e5bb3bad20db560170289a8f89761ee4bc7632d2f4a0c3f32684fbc6f6d4555",
+    "bootstrap_versions": [
+      1,
+      2
+    ],
+    "behavior": "Explicit v2 exact wire tuples share one physical callback per service; v1 single-profile behavior preserved. Callbacks receive bounded relative deadline and dispatch ticks. Failed/partial I/O reports actual bytes without falsely charging a full successful send. No host actor/provider policy.",
+    "combined_cpu": {
+      "passed": 48,
+      "skipped": 1,
+      "seconds": 5.49,
+      "junit": "build/agent_network_integration/bridge_v2_cpu_final.xml",
+      "junit_sha256": "1c0313a9be96c30e50714f0a5d7f3f9926bacf81f8b1388f42a616a684be3d2c",
+      "skip": "Metal execution requires a separate explicit queue lease"
+    },
+    "final_bounded_tick_cpu": {
+      "passed": 36,
+      "seconds": 0.14,
+      "junit": "build/agent_network_integration/bridge_v2_deadline_cpu.xml",
+      "junit_sha256": "acc226d958a011b31624714f3e9d73192621de05d39cc6434fcb45d5ba66d261"
+    },
+    "native_admission": false,
+    "learned_delegation": false,
+    "compiled_actor_correlation": false,
+    "actor_wake": false
   }
 }
