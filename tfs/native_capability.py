@@ -211,6 +211,9 @@ def discover(card, pinned, *, certified=False, verifier_pins=()):
     why = MR.verify_card(card, pinned=set(pinned))
     if why:
         raise ValueError(f"TTL card: {why}")
+    if not isinstance(card.get("versions"), list) or MR.TTL not in card["versions"] or \
+            not isinstance(card.get("kinds"), list) or "ask" not in card["kinds"]:
+        raise ValueError("TTL card does not support this native transport version/kind")
     descriptor = verify_descriptor(card.get("ext", {}).get(EXT, {}))
     package_of(card, descriptor)
     if certified and not any(e["backend"] == "native-tern-metal" and e["verifier_sha256"] in verifier_pins

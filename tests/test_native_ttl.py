@@ -178,6 +178,9 @@ def test_descriptor_files_evidence_and_pinned_card(tmp_path):
         NC.discover(card, [keys.ids()[1]])
     with pytest.raises(ValueError, match="bad signature"):
         NC.discover({**card, "name": "forged"}, [keys.ids()[0]])
+    incompatible = keys.sign_card(0, {**card, "versions": ["9"]})
+    with pytest.raises(ValueError, match="transport version"):
+        NC.discover(incompatible, [keys.ids()[0]])
 
 def test_result_projection_interpreter_preserves_meaning(tmp_path):
     import os

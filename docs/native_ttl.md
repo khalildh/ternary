@@ -68,6 +68,12 @@ test also requires `TERN_NATIVE_TTL_GPU=1` after the operator grants a GPU slot.
 The initial development run incorrectly called a compiled run CPU evidence.
 That observation is withdrawn as CPU evidence and is not a certification receipt.
 The current bounded check reports ten passed and one explicit Metal test skip.
+The integration coordinator also exercised the explicit Metal test on integration
+commit `8b49a7e`: one passed in 4.78 seconds, minimum free memory 65 percent,
+84.6 MB peak process footprint and no swaps. This is positive evidence for those
+tiny calc/sort and protected projection vectors only; it is not full-model,
+package-serving, learned delegation or network evidence. No further GPU slot is
+implied by that receipt.
 
 The optional `package_id` service argument binds the finalized package and
 descriptor together in a separate signed `dev.ternary/package/v1` card extension,
