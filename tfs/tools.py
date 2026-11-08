@@ -397,6 +397,30 @@ def _cfg(e):
     return {k: v for k, v in e.items() if k not in ("kind", "lo", "S", "dir")}
 
 
+def weight_source(step, metadata=None):
+    """Resolve a borrowed native circuit bundle without loading its weight arrays.
+
+    Shared by Toolset.load and portable packaging: every hop must retain exactly
+    the checkpoint's tool schema, with the existing version and cycle checks.
+    """
+    weights = Path(step).resolve()
+    m = metadata if metadata is not None else json.loads((weights / "tools.json").read_text())
+    seen = set()
+    while (weights / "native_bundle.json").exists():
+        if weights in seen:
+            raise ValueError("cycle in native tool weight source references")
+        seen.add(weights)
+        bundle = json.loads((weights / "native_bundle.json").read_text())
+        if bundle.get("version") != 1:
+            raise ValueError("unsupported native bundle version")
+        source = Path(bundle["tool_weights"])
+        weights = (weights / source).resolve() if not source.is_absolute() else source.resolve()
+        origin = json.loads((weights / "tools.json").read_text())
+        if origin != m:
+            raise ValueError("native tool weight source schema differs from checkpoint")
+    return weights
+
+
 def entries(step):
     """A merged step's tools as tools.json entries ([] for a plain hybrid step; the filesystem for a step with tfs/
     only)."""
@@ -487,20 +511,7 @@ class Toolset:
         m = json.loads(p.read_text())
         # Training checkpoints retain schemas and borrow the immutable exported
         # circuit bundle explicitly, without copying gigabytes at every save.
-        weights = step.resolve()
-        seen = set()
-        while (weights / "native_bundle.json").exists():
-            if weights in seen:
-                raise ValueError("cycle in native tool weight source references")
-            seen.add(weights)
-            bundle = json.loads((weights / "native_bundle.json").read_text())
-            if bundle.get("version") != 1:
-                raise ValueError("unsupported native bundle version")
-            source = Path(bundle["tool_weights"])
-            weights = (weights / source).resolve() if not source.is_absolute() else source.resolve()
-            origin = json.loads((weights / "tools.json").read_text())
-            if origin != m:
-                raise ValueError("native tool weight source schema differs from checkpoint")
+        weights = weight_source(step, m)
         tools = []
         for e in m["tools"]:
             t = KINDS[e["kind"]](e["lo"], m["V"], **_cfg(e), v0=m["v0"])
