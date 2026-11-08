@@ -4,7 +4,7 @@
 import skill_runtime as S
 from skill_runtime import Engine
 
-type Common = { engine: Engine, state: tensor[int64, 1], input: tensor[int64, 1], arena: tensor[int8, 1], size: int, capacity: int }
+type Common = { engine: Engine, state: tensor[int64, 1], input: tensor[int64, 1], arena: tensor[int8, 1], byte_values: tensor[int64, 1], size: int, capacity: int }
 gpu kernel bind(state: buf[int64], input: buf[int64], byte: buf[int64], eof: buf[int64], n: int64) group 64 {
     let i = int64(global_id())
     if i < n { input[i] = state[i] }
@@ -14,11 +14,14 @@ gpu kernel feedback(out: buf[int64], state: buf[int64], n: int64) group 64 {
     let i = int64(global_id())
     if i < n { state[i] = out[i] }
 }
-gpu kernel store_bytes(out: buf[int64], arena: buf[int8], n: int64, capacity: int64) group 1 {
+gpu kernel store_bytes(out: buf[int64], arena: buf[int8], byte_values: buf[int64], n: int64, capacity: int64) group 1 {
     let count = out[n]
     let offset = out[n + 1]
     if count >= 0 & count <= 4 & offset >= 0 & offset + count <= capacity {
-        for lane in 0..count { arena[offset + lane] = int8(out[n + 2 + lane]) }
+        for lane in 0..count {
+            arena[offset + lane] = int8(out[n + 2 + lane])
+            byte_values[offset + lane] = out[n + 2 + lane]
+        }
     }
 }
 gpu kernel clear(state: buf[int64], n: int64) group 64 {
@@ -29,12 +32,12 @@ fn load(directory: str, capacity: int) -> Common {
     let engine = S.load(directory)
     let n = len(engine.output) - 12
     assert(n > 23 & engine.inputs == n + 2 & capacity > 0, "common parser artifact shape")
-    return Common { engine: engine, state: zeros("int64", [n]), input: zeros("int64", [n+2]), arena: zeros("int8", [capacity]), size: n, capacity: capacity }
+    return Common { engine: engine, state: zeros("int64", [n]), input: zeros("int64", [n+2]), arena: zeros("int8", [capacity]), byte_values: zeros("int64", [capacity]), size: n, capacity: capacity }
 }
 fn new_context(template: Common) -> Common {
     let engine = S.new_context(template.engine)
     let n = template.size
-    return Common { engine: engine, state: zeros("int64", [n]), input: zeros("int64", [n+2]), arena: zeros("int8", [template.capacity]), size: n, capacity: template.capacity }
+    return Common { engine: engine, state: zeros("int64", [n]), input: zeros("int64", [n+2]), arena: zeros("int8", [template.capacity]), byte_values: zeros("int64", [template.capacity]), size: n, capacity: template.capacity }
 }
 # Reset is mechanical and must be gated/selected by compiled actor lifecycle.
 # Old bytes beyond the graph's bounded arena_tail are inaccessible argument data.
@@ -45,7 +48,7 @@ fn step(p: Common, byte: tensor[int64, 1], eof: tensor[int64, 1]) -> tensor[int6
     launch(bind, (p.size + 32) / 64, p.state, p.input, byte, eof, p.size)
     let output = S.step(p.engine, 0, 0, p.input)
     launch(feedback, (p.size + 32) / 64, output, p.state, p.size)
-    launch(store_bytes, 1, output, p.arena, p.size, p.capacity)
+    launch(store_bytes, 1, output, p.arena, p.byte_values, p.size, p.capacity)
     gpu_batch_end()
     return output
 }

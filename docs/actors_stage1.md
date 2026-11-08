@@ -200,3 +200,11 @@ actual kernel evidence, complete source-profile hidden and OTHER-buffer parity,
 and independent serialized-controller replay. CPU tests reject stale readiness,
 failed receipts, superseded profiles, changed reference h and OTHER-buffer writes.
 Teacher targets and actual model greedy choices remain separate.
+
+The native common parser now writes an int64 byte-value mirror in the same GPU
+kernel as its raw signed-byte arena. Offsets match exactly; no host conversion is
+needed for Session2 atomic canonical-byte spans. `actor_fs_adapter.tern` maps typed
+FS write/read/list/delete arguments to native TOKEN/SPAN/WAIT plans under an
+existing exact ticket witness, with64-byte path bounds, cancellation and early
+native-error completion. These plan tests are not a claim that the complete
+common-call/Session2 execution loop or result formatter has run yet.

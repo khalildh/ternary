@@ -118,6 +118,7 @@ def test_native_common_parser_device_arena_cpu_simulator(parser,tmp_path,monkeyp
     assert proc.returncode == 0,proc.stdout+proc.stderr
     out,arena = np.load(tmp_path/'output.npy'),np.load(tmp_path/'arena.npy').view(np.uint8)
     assert out[meta['state_size']+7] == 1
+    np.testing.assert_array_equal(np.load(tmp_path/'arena.npy.values.npy'),arena.astype(np.int64))
     for j,text in enumerate(['é','😀']):
         off,length = out[23+6*j+3:23+6*j+5]
         assert bytes(arena[off:off+length]) == text.encode()
