@@ -1,0 +1,88 @@
+# Mechanical bindings for the separately versioned retirement control graphs.
+# The graph computes caps/owner/force/event/mask changes; no tool state resets.
+import skill_runtime as S
+type Context = { reset: S.Engine,input: tensor[int64,1],caps: tensor[int64,1],safe_caps: tensor[int64,1],
+    front_active: tensor[int64,1],starts: tensor[int64,2],config: tensor[int64,1],
+    capabilities: int,components: int,vocabulary: int,router_inputs: int,composition_inputs: int }
+fn load(path: str,caps: int,components: int,vocabulary: int,router_inputs: int,composition_inputs: int) -> Context {
+    let cfg = load_tensor(path+"/config.npy","int64",1)
+    assert(len(cfg) == 12 & cfg[0] == 1 & caps > 0 & caps <= 64,"retirement extension config")
+    assert(cfg[1] == caps & cfg[2] == components & cfg[3] == vocabulary &
+        cfg[4] == router_inputs & cfg[6] == composition_inputs,"retirement source interface")
+    let starts = load_tensor(path+"/starts.npy","int64",2)
+    assert(len(starts) == cfg[11] & shape(starts)[1] == 2,"retirement opener descriptors")
+    for i in 0..len(starts) {
+        assert(starts[i][0] >= 0 & starts[i][0] < caps & starts[i][1] >= 0 & starts[i][1] < vocabulary,"retirement opener bounds")
+        for j in 0..i { assert(starts[i][1] != starts[j][1],"duplicate retirement opener") }
+    }
+    let reset = S.load(path+"/reset.npy")
+    assert(reset.inputs == 3*caps+19+components+len(starts) &
+        len(reset.output) == 3*caps+20+components+len(starts),"retirement reset wire map")
+    return Context { reset: reset,input: zeros("int64",[reset.inputs]),caps: zeros("int64",[caps]),
+        safe_caps: zeros("int64",[caps]),front_active: zeros("int64",[caps]),starts: starts,config: cfg,
+        capabilities: caps,components: components,vocabulary: vocabulary,
+        router_inputs: router_inputs,composition_inputs: composition_inputs }
+}
+fn new_context(parent: Context) -> Context {
+    return Context { reset: S.new_context(parent.reset),input: zeros("int64",[parent.reset.inputs]),
+        caps: zeros("int64",[parent.capabilities]),safe_caps: zeros("int64",[parent.capabilities]),
+        front_active: zeros("int64",[parent.capabilities]),starts: parent.starts,config: parent.config,
+        capabilities: parent.capabilities,components: parent.components,vocabulary: parent.vocabulary,
+        router_inputs: parent.router_inputs,composition_inputs: parent.composition_inputs }
+}
+gpu kernel copy_to(src: buf[int64],dst: buf[int64],count: int64,offset: int64) group 64 {
+    let i = int64(global_id())
+    if i < count { dst[offset+i] = src[i] }
+}
+fn queue_router(r: Context,input: tensor[int64,1]) {
+    assert(len(input) == r.router_inputs+r.capabilities,"retirement router input map")
+    launch(copy_to,1,r.caps,input,r.capabilities,r.router_inputs)
+}
+fn queue_composition(r: Context,input: tensor[int64,1]) {
+    assert(len(input) == r.composition_inputs+r.capabilities,"retirement composition input map")
+    launch(copy_to,1,r.caps,input,r.capabilities,r.composition_inputs)
+}
+gpu kernel capture_front(active: buf[int64],all: buf[int64],cap: int64) group 1 { all[cap] = active[0] }
+gpu kernel apply_front(all: buf[int64],active: buf[int64],cap: int64) group 1 { active[0] = all[cap] }
+gpu kernel prepare(input: buf[int64],old: buf[int64],requested: buf[int64],state: buf[int64],
+    control: buf[int64],event: buf[int64],routes: buf[int64],fronts: buf[int64],starts: buf[int64],
+    caps: int64,components: int64,count: int64) group 64 {
+    let i = int64(global_id())
+    if i < caps { input[i] = old[i];input[caps+i] = requested[i] }
+    if i < 5 { input[2*caps+i] = state[i] }
+    if i < 2 { input[2*caps+5+i] = control[i] }
+    if i < 12 { input[2*caps+7+i] = event[i] }
+    if i < components { input[2*caps+19+i] = routes[i] }
+    if i < caps { input[2*caps+19+components+i] = fronts[i] }
+    if i < count { input[3*caps+19+components+i] = control[2+starts[2*i+1]] }
+}
+gpu kernel apply(output: buf[int64],caps_out: buf[int64],safe: buf[int64],state: buf[int64],
+    control: buf[int64],event: buf[int64],routes: buf[int64],fronts: buf[int64],starts: buf[int64],
+    caps: int64,components: int64,count: int64,vocabulary: int64) group 64 {
+    let i = int64(global_id())
+    if output[3*caps+19+components+count] != 1 { gpu_fail(74);return }
+    if i < caps { caps_out[i] = output[i] }
+    if i < 5 { state[i] = output[caps+i] }
+    if i < 2 { control[i] = output[caps+5+i] }
+    if i < 12 { event[i] = output[caps+7+i] }
+    if i < components {
+        let route = output[caps+19+i]
+        routes[i] = route
+        control[vocabulary+2+i] = route
+    }
+    if i < caps { fronts[i] = output[caps+19+components+i] }
+    if i < count { control[2+starts[2*i+1]] = output[2*caps+19+components+i] }
+    if i < caps { safe[i] = output[2*caps+19+components+count+i] }
+}
+fn queue(r: Context,requested: tensor[int64,1],state: tensor[int64,1],control: tensor[int64,1],
+         event: tensor[int64,1],routes: tensor[int64,1]) {
+    assert(len(requested) == r.capabilities & len(state) >= 5 & len(event) == 12 & len(routes) == r.components &
+        len(control) == r.vocabulary+2+r.components,"retirement live tensor shapes")
+    let groups = (max(r.capabilities,max(r.components,len(r.starts)))+32)/64
+    launch(prepare,groups,r.input,r.caps,requested,state,control,event,routes,r.front_active,r.starts,
+        r.capabilities,r.components,len(r.starts))
+    launch(S.begin_position,1,r.reset.clock,0)
+    S.execute(r.reset,0,r.input)
+    launch(apply,groups,r.reset.output,r.caps,r.safe_caps,state,control,event,routes,r.front_active,r.starts,
+        r.capabilities,r.components,len(r.starts),r.vocabulary)
+}

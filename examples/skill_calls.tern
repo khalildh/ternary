@@ -6,7 +6,7 @@ import skill_fs_bytes as B
 type Calls = { ledger: S.Engine, binding: S.Engine, grant_graph: S.Engine,
     input: tensor[int64, 1], ledger_input: tensor[int64, 1], grant_input: tensor[int64, 1],
     grants: tensor[int64, 1], tickets: tensor[int64, 1], admission: tensor[int64, 1],
-    caps: int, state_size: int }
+    caps: int, state_size: int, eligibility_offset: int }
 
 fn load(dir: str) -> Calls {
     let cfg = load_tensor(dir + "/config.npy", "int64", 1)
@@ -19,7 +19,26 @@ fn load(dir: str) -> Calls {
     return Calls { ledger: ledger, binding: binding, grant_graph: grant,
         input: zeros("int64", [binding.inputs]), ledger_input: zeros("int64", [ledger.inputs]),
         grant_input: zeros("int64", [3]), grants: zeros("int64", [cfg[1]]),
-        tickets: zeros("int64", [cfg[1]]) - 1, admission: zeros("int64", [4]), caps: cfg[1], state_size: cfg[4] }
+        tickets: zeros("int64", [cfg[1]]) - 1, admission: zeros("int64", [4]), caps: cfg[1], state_size: cfg[4],eligibility_offset: -1 }
+}
+
+# New profile only, at run startup. Preserve initialized state and the old
+# artifact files; native eligibility is checked only by these explicit weights.
+fn with_retirement(c: Calls,extension: str) -> Calls {
+    let cfg = load_tensor(extension+"/config.npy","int64",1)
+    assert(len(cfg) == 12 & cfg[0] == 1 & cfg[1] == c.caps & cfg[8] == c.state_size &
+        cfg[9] == c.binding.inputs & c.eligibility_offset == -1,"retirement call interface")
+    assert(c.ledger.output[0] == 1 & c.ledger.output[1] == 0,"cannot change live logical call semantics")
+    let ledger = S.load(extension+"/ledger.npy")
+    let binding = S.load(extension+"/binding.npy")
+    assert(ledger.inputs == c.ledger.inputs & len(ledger.output) == len(c.ledger.output) &
+        binding.inputs == c.binding.inputs+c.caps & len(binding.output) == len(c.binding.output),"checked call extension shape")
+    let input = zeros("int64",[binding.inputs])
+    gpu_batch_begin()
+    launch(copy_prefix,(len(c.input)+32)/64,c.input,input,len(c.input))
+    launch(copy_prefix,(len(c.ledger.output)+32)/64,c.ledger.output,ledger.output,len(c.ledger.output))
+    gpu_batch_end()
+    return Calls { ledger: ledger,binding: binding,input: input,eligibility_offset: cfg[5]+5,..c }
 }
 
 gpu kernel initial(input: buf[int64], actor: buf[int64], epoch: buf[int64], n: uint32, caps: uint32) group 1 {
@@ -55,6 +74,10 @@ gpu kernel admission_input(input: buf[int64], router: buf[int64], role: buf[int6
     input[at+3] = epoch[0]
     input[at+4] = 1
 }
+gpu kernel eligibility_input(input: buf[int64],router: buf[int64],source: uint32,dest: uint32,caps: uint32) group 64 {
+    let cap = global_id()
+    if cap < caps { input[dest+cap] = router[source+cap] }
+}
 gpu kernel grants_input(binding: buf[int64], ledger: buf[int64], input: buf[int64], admission: buf[int64], n: uint32) group 1 {
     input[0] = binding[n+10]
     input[1] = ledger[n]
@@ -71,6 +94,10 @@ gpu kernel grants_output(out: buf[int64], grants: buf[int64], tickets: buf[int64
 fn queue_admit(c: Calls, router: tensor[int64, 1], role: tensor[int64, 1], outer: tensor[int64, 1],
                actor: tensor[int64, 1], epoch: tensor[int64, 1]) {
     launch(admission_input, 1, c.input, router, role, outer, actor, epoch, c.state_size, c.caps)
+    if c.eligibility_offset >= 0 {
+        assert(len(router) == c.eligibility_offset+c.caps,"checked call router eligibility map")
+        launch(eligibility_input,(c.caps+32)/64,c.input,router,c.eligibility_offset,c.state_size+2*c.caps+19,c.caps)
+    }
     queue_ledger(c)
     launch(grants_input, 1, c.binding.output, c.ledger.output, c.grant_input, c.admission, c.state_size)
     B.queue_graph(c.grant_graph, c.grant_input)

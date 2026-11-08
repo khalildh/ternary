@@ -1,0 +1,146 @@
+# Serialized glue between the strict parser, typed adapters, exact ledger,
+# Session2 continuation and protected collectors. No host field conversion.
+import wire as W
+import actor_control as C
+from actor_control import Config
+import actor_system as System
+import actor_common_admit as Admission
+type Graph = { c: W.Circuit,inputs: list[int],outputs: list[int] }
+# Metadata56: valid,cap,registered_op,parser_error,argc,typed_args48,actor,epoch,
+# framing_fields. The new profile supports one full JSON object, not NAME/ARGS.
+fn preview() -> Graph {
+    let c=W.w_new();let x=Admission.inputs(c,56)
+    let z=C.kon(c,0)
+    let out=[C.kon(c,4),C.band(c,x[0],C.eqk(c,x[55],1)),x[1],x[2],x[53],x[54],z,C.kon(c,-1),x[4]]
+    for i in 0..48 { push(out,x[5+i]) }
+    push(out,z)
+    return Graph { c:c,inputs:x,outputs:out }
+}
+# Metadata56,typed_preview_plan12,private_retired_caps[N] -> admission12.
+fn admission(caps: int) -> Graph {
+    let c=W.w_new();let x=Admission.inputs(c,68+caps)
+    let argv=[x[0],x[1],x[62],x[56],x[66],x[53],x[54],x[3]]
+    for cap in 0..caps { push(argv,C.eqk(c,x[68+cap],0)) }
+    let a=Admission.attempt_checked(caps)
+    let out=System.mapped(System.inline_graph(c,a.c,argv),a.outputs)
+    let bad=C.inv(c,C.eqk(c,x[55],1))
+    out[7]=C.band(c,out[7],C.inv(c,bad))
+    out[10]=C.choose(c,bad,C.kon(c,132),out[10])
+    out[11]=C.band(c,out[11],C.inv(c,bad))
+    return Graph { c:c,inputs:x,outputs:out }
+}
+# Admission12,actual_ledger_flags4,framing_fields -> scope/permission/error12.
+fn scope() -> Graph {
+    let c=W.w_new();let x=Admission.inputs(c,17)
+    let args: list[int]=[]
+    for i in 0..16 { push(args,x[i]) }
+    let a=Admission.scope()
+    let out=System.mapped(System.inline_graph(c,a.c,args),a.outputs)
+    let framed=C.band(c,C.inv(c,C.eqk(c,x[16],1)),C.band(c,C.eqk(c,x[14],1),
+        C.band(c,W.w_ge(c,x[13],C.kon(c,1)),C.bor(c,C.eqk(c,x[15],3),C.eqk(c,x[15],4)))))
+    out[11]=C.choose(c,framed,C.kon(c,132),out[11])
+    return Graph { c:c,inputs:x,outputs:out }
+}
+# Metadata56,immutable_scope5,actual_permission6,adapter_event/status2.
+fn adapter() -> Graph {
+    let c=W.w_new();let x=Admission.inputs(c,69)
+    let exact=C.eqk(c,x[61],1)
+    for pair in [(62,60),(63,58),(64,59),(65,56),(66,57)] { exact=C.band(c,exact,W.w_eq(c,x[pair.0],x[pair.1])) }
+    let out=[x[67],x[0],x[58],x[59],x[56],x[57],exact,C.choose(c,exact,x[62],C.kon(c,-1)),x[4]]
+    for i in 0..48 { push(out,x[5+i]) }
+    push(out,x[68])
+    return Graph { c:c,inputs:x,outputs:out }
+}
+# Scope5,dispatch12,live_permission6,latched_terminal13,current_event12,ctrl2.
+# Output adapter_event/status2,protected_collector_command13.
+fn after_dispatch() -> Graph {
+    let c=W.w_new();let x=Admission.inputs(c,50)
+    let z=C.kon(c,0);let one=C.kon(c,1)
+    let kind=x[5]
+    let token=C.eqk(c,kind,1)
+    let done=C.eqk(c,kind,4)
+    let failed=C.eqk(c,kind,5)
+    let ae=C.choose(c,failed,C.kon(c,3),x[12])
+    let ev=C.choose(c,token,one,C.choose(c,done,C.kon(c,2),C.choose(c,failed,C.kon(c,3),C.kon(c,4))))
+    let role=C.choose(c,done,one,x[7])
+    let terminal_cap=C.choose(c,done,x[26],x[39])
+    let terminal_status=C.choose(c,done,x[27],x[40])
+    let native_error=C.choose(c,done,x[28],x[41])
+    let exact=C.eqk(c,x[17],1)
+    for pair in [(18,4),(19,2),(20,3),(21,0),(22,1)] { exact=C.band(c,exact,W.w_eq(c,x[pair.0],x[pair.1])) }
+    let out=[ae,x[13],ev,role,x[0],x[1],x[4],x[6],terminal_cap,terminal_status,x[48],exact,x[3],native_error,x[2]]
+    return Graph { c:c,inputs:x,outputs:out }
+}
+# Dispatch12,protected_collector_output70 -> ticket mode/error/ready/length/
+# producer_witness5. Quiet work must NOT spend another BIND/model-work unit.
+fn finish_ticket() -> Graph {
+    let c=W.w_new();let x=Admission.inputs(c,82)
+    let z=C.kon(c,0)
+    let done=C.eqk(c,x[0],4)
+    let producer=C.eqk(c,x[66],1)
+    let missing=C.band(c,done,C.inv(c,producer))
+    let failure=C.bor(c,C.eqk(c,x[0],5),missing)
+    let explicit=C.band(c,W.w_ge(c,x[9],C.kon(c,120)),W.w_le(c,x[9],C.kon(c,255)))
+    let error=C.choose(c,explicit,x[9],C.choose(c,C.eqk(c,x[9],3),C.kon(c,129),C.kon(c,125)))
+    error=C.choose(c,missing,C.kon(c,129),error)
+    let mode=C.choose(c,failure,C.kon(c,4),C.choose(c,done,C.kon(c,2),C.kon(c,6)))
+    let out=[mode,C.choose(c,failure,error,C.choose(c,done,x[71],z)),
+        C.band(c,done,producer),x[68]]
+    for i in 0..5 { push(out,x[77+i]) }
+    return Graph { c:c,inputs:x,outputs:out }
+}
+# Ticket state9,immutable scope5 -> retirement descriptor[N],actual safe bit.
+# The safe bit is a separate graph below so no host scalar selects it.
+fn retirement(caps: int) -> Graph {
+    let c=W.w_new();let x=Admission.inputs(c,14)
+    let exact=C.band(c,W.w_eq(c,x[0],x[13]),C.band(c,W.w_eq(c,x[3],x[9]),W.w_eq(c,x[4],x[10])))
+    let pending=C.band(c,exact,C.eqk(c,x[5],1))
+    let out: list[int]=[]
+    for cap in 0..caps { push(out,C.band(c,pending,C.eqk(c,x[11],cap))) }
+    return Graph { c:c,inputs:x,outputs:out }
+}
+fn acknowledgement(caps: int) -> Graph {
+    let c=W.w_new();let x=Admission.inputs(c,5+caps)
+    let out=C.kon(c,0)
+    for cap in 0..caps { out=C.bor(c,out,C.band(c,C.eqk(c,x[2],cap),C.eqk(c,x[5+cap],1))) }
+    return Graph { c:c,inputs:x,outputs:[out] }
+}
+# Actor state ABI3,Ticket9,Scope5,pending[valid,command5,original_scope5],
+# global ledger -> descriptor kind(quiet0/publish1/discard2),RESULT command5.
+# Epoch1 is explicit: this actor ABI allocates IDs monotonically, without reuse.
+fn publication(actors: int,inbox: int,calls: int,context: int,capacity: int) -> Graph {
+    let cfg=Config { actors:actors,inbox:inbox,depth:0,context:context,work:1,calls:calls,quantum:1,turns:1 }
+    let ns=C.size(cfg)+7*actors
+    let t=ns
+    let s=t+9
+    let p=s+5
+    let l=p+11
+    let c=W.w_new();let x=Admission.inputs(c,l+3+6*calls)
+    let z=C.kon(c,0);let one=C.kon(c,1)
+    let pending=C.eqk(c,x[p],1)
+    let exact=C.band(c,W.w_eq(c,x[t],x[s+4]),C.band(c,W.w_eq(c,x[t+3],x[s]),W.w_eq(c,x[t+4],x[s+1])))
+    for i in 0..5 { exact=C.band(c,exact,W.w_eq(c,x[p+6+i],x[s+i])) }
+    let records=z
+    for j in 0..calls {
+        let at=l+3+6*j
+        let row_exact=W.w_eq(c,x[at],x[s+4])
+        for pair in [(1,0),(2,1),(3,2),(4,3)] { row_exact=C.band(c,row_exact,W.w_eq(c,x[at+pair.0],x[s+pair.1])) }
+        let status=C.bor(c,C.band(c,C.eqk(c,x[at+5],2),C.eqk(c,x[p+5],0)),
+            C.band(c,C.eqk(c,x[at+5],3),C.band(c,W.w_ge(c,x[p+5],one),W.w_le(c,x[p+5],C.kon(c,255)))))
+        records=W.w_add(c,records,C.band(c,row_exact,status))
+    }
+    exact=C.band(c,exact,C.band(c,C.eqk(c,x[l],1),C.eqk(c,records,1)))
+    let bounded=C.band(c,W.w_ge(c,x[s],z),C.band(c,W.w_lt(c,x[s],x[0]),
+        C.band(c,W.w_lt(c,x[s],C.kon(c,actors)),C.eqk(c,x[s+1],1))))
+    let command=C.band(c,C.eqk(c,x[p+1],8),C.band(c,W.w_eq(c,x[p+2],x[s]),
+        C.band(c,W.w_eq(c,x[p+3],W.w_addk(c,W.w_scale(c,x[s],capacity),actors*context)),
+        C.band(c,W.w_ge(c,x[p+4],z),W.w_le(c,x[p+4],C.kon(c,capacity))))))
+    let settled=C.band(c,C.eqk(c,x[t+1],1),C.band(c,C.eqk(c,x[t+2],0),C.eqk(c,x[t+5],0)))
+    let actor=C.band(c,C.eqk(c,x[5],0),C.eqk(c,C.pick(c,cfg,x,x[s],0),C.TOOLWAIT))
+    let ready=C.band(c,pending,C.band(c,settled,C.band(c,exact,C.band(c,bounded,C.band(c,command,actor)))))
+    let discard=C.band(c,pending,C.band(c,settled,C.inv(c,ready)))
+    let out=[C.choose(c,ready,one,C.choose(c,discard,C.kon(c,2),z))]
+    for i in 0..5 { push(out,x[p+1+i]) }
+    return Graph { c:c,inputs:x,outputs:out }
+}
+fn export(g: Graph,path: str) { C.export_graph(g.c,g.inputs,g.outputs,[],path) }
