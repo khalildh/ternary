@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = 1
+VERSION = 2
 HEADER = 32
 HEAD = 13
 OP = 6
@@ -19,7 +19,7 @@ OP = 6
 
 def write_artifact(path, *, wires, constants=(), operations=(), heads=(),
                    feature_wires=(), features=None, position_wires=(), positions=None,
-                   inputs=(), outputs=(), capacity=1024, kind="transition", token_input=None):
+                   inputs=(), outputs=(), capacity=1024, kind="transition", token_input=None, position_input=None, position_specs=None):
     """Serialize a graph. Terms are (wire, trit); head forms are (coord,wire,trit).
 
     operations: (depth, output_wire, left_terms, gate_terms).
@@ -41,11 +41,16 @@ def write_artifact(path, *, wires, constants=(), operations=(), heads=(),
         raise ValueError("token_input must name an explicit input cell")
     if any(int(o[0]) < 1 for o in operations) or any(int(h["depth"]) < 1 for h in heads):
         raise ValueError("operation/head depth must be positive")
+    if position_input is not None and not 0 <= position_input < len(inputs):
+        raise ValueError("position_input must name an explicit input cell")
+    specs = None if position_specs is None else np.asarray(position_specs, np.int64).reshape(-1, 2)
+    if specs is not None and (len(specs) != len(position_wires) or not np.isin(specs[:, 0], np.arange(9)).all()):
+        raise ValueError("position encoding/map shape or opcode differs")
     features = np.zeros((0, 0), np.int64) if features is None else np.asarray(features, np.int64)
     positions = np.zeros((capacity, 0), np.int64) if positions is None else np.asarray(positions, np.int64)
     if features.ndim != 2 or features.shape[1] != len(feature_wires):
         raise ValueError("feature table/map shape mismatch")
-    if positions.ndim != 2 or positions.shape[1] != len(position_wires) or len(positions) < capacity:
+    if specs is None and (positions.ndim != 2 or positions.shape[1] != len(position_wires) or len(positions) < capacity):
         raise ValueError("position table/map shape mismatch")
     blocks = [np.zeros(HEADER, np.int64)]
     size = HEADER
@@ -83,10 +88,13 @@ def write_artifact(path, *, wires, constants=(), operations=(), heads=(),
             if any(not 0 <= int(t[0]) < hd for t in ts):
                 raise ValueError("head coordinate out of range")
         vp, op = add(h["v"]), add(h["o"])
+        vcap = int(h.get("virtual_capacity", 0))
+        if vcap < 0:
+            raise ValueError("negative virtual capacity")
         kc = cache_size
-        vc = kc + capacity * hd
-        sc = vc + capacity * nv
-        qc = sc + capacity
+        vc = kc + (capacity + vcap) * hd
+        sc = vc + (capacity + vcap) * nv
+        qc = sc + capacity + vcap
         cache_size = qc + hd
         hs.append([h["depth"], hd, nv, qp, nq, kp, nk, vp, op, kc, vc, sc, qc])
     os = []
@@ -96,7 +104,8 @@ def write_artifact(path, *, wires, constants=(), operations=(), heads=(),
         os.append([depth, out, lp, nl, gp, ng])
     hptr, optr = add(hs), add(os)
     fw, cw = add(feature_wires), add(constants)
-    ef, pf, pw = add(features), add(positions[:capacity]), add(position_wires)
+    ef, pf, pw = add(features), add(positions[:capacity] if specs is None else specs), add(position_wires)
+    vptr = add([int(h.get("virtual_capacity", 0)) for h in heads])
     iw, ow = add(inputs), add(outputs)
     depths = [h[0] for h in hs] + [o[0] for o in os]
     header = blocks[0]
@@ -105,6 +114,10 @@ def write_artifact(path, *, wires, constants=(), operations=(), heads=(),
                    hptr, optr, fw, cw, len(constants), ef, pf, iw, len(inputs),
                    ow, len(outputs), cache_size, pw, HEADER]
     header[24] = 0 if token_input is None else token_input + 1
+    header[25] = 0 if position_input is None else position_input + 1
+    header[26] = int(specs is not None)
+    header[27] = 32768 if specs is not None else capacity
+    header[28] = vptr if len(heads) else 0
     data = np.concatenate(blocks)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -119,7 +132,21 @@ def write_artifact(path, *, wires, constants=(), operations=(), heads=(),
     return meta
 
 
-def export_net(net, path, capacity=None, all_wires=False, device_token=False):
+def position_specs(names):
+    """Compile the existing base32 positional embedding into fixed integer descriptors."""
+    result = []
+    codes = {"a": 2, "b": 3, "c": 4, "aa": 5, "bb": 6, "cc": 7, "ss": 8}
+    for name in names:
+        if name in ("pos", "bos"):
+            result.append((0 if name == "pos" else 1, 0))
+        else:
+            offset, digit = name[1:].split("_")
+            offset = -int(offset[1:]) if offset.startswith("m") else int(offset)
+            result.append((codes[digit], offset))
+    return result
+
+
+def export_net(net, path, capacity=None, all_wires=False, device_token=False, virtual_capacity=0):
     """Materialize any tfs.net/Circuit instance, including its Python-built features.
 
     Runtime-specific virtual pages and ports are separate mutable inputs, not hidden
@@ -175,7 +202,8 @@ def export_net(net, path, capacity=None, all_wires=False, device_token=False):
     heads = []
     for h in net.heads:
         q, k = normalized_form(h.q, h.depth), normalized_form(h.k, h.depth)
-        heads.append(dict(depth=3 * h.depth, hd=h.hd, q=q, k=k, v=h.v, o=h.o))
+        heads.append(dict(depth=3 * h.depth, hd=h.hd, q=q, k=k, v=h.v, o=h.o,
+                          virtual_capacity=virtual_capacity if h.name == "copy" or h.name in getattr(net, "vheads", ()) else 0))
     out = list(range(net.n)) if all_wires else [*net.out_w, net.fire_w, net.notfire_w,
                                                *getattr(net, "deny_w", [])]
     if not all_wires and hasattr(net, "active_w"):
@@ -188,10 +216,86 @@ def export_net(net, path, capacity=None, all_wires=False, device_token=False):
                           token_input=0 if device_token else None,
                           operations=ops, heads=heads, feature_wires=net.fw, features=net.ftable,
                           position_wires=net.pw, positions=net.pos_features(np.arange(capacity)),
-                          outputs=out, capacity=capacity, kind=getattr(net, "kind", "fs"))
+                          position_specs=position_specs(net.pnames), outputs=out, capacity=capacity, kind=getattr(net, "kind", "fs"))
 
 
-def export_toolset(step, out, capacity=1024, kinds=None):
+def export_virtual_projector(net, path):
+    """Compile virtual token/tape K/V projection into an explicit-input trit graph.
+
+    Outputs concatenate K and V for each virtual reader in real-head order.
+    Inputs are [token,virtual_position] for token pages; tape pages additionally
+    carry the byte-window cells. No Python feature callback runs when paging.
+    """
+    eligible = [(i, h) for i, h in enumerate(net.heads)
+                if h.name == "copy" or h.name in getattr(net, "vheads", ())]
+    if not eligible:
+        return None
+    nwire, constants, operations = net.n, list(zip(net.cw, net.cv)), []
+    constant_map, scaled = {}, {}
+
+    def wire():
+        nonlocal nwire
+        w = nwire
+        nwire += 1
+        return w
+
+    def constant(value):
+        if value not in constant_map:
+            constant_map[value] = wire()
+            constants.append((constant_map[value], value))
+        return constant_map[value]
+
+    one = constant(1)
+    token, position = wire(), wire()
+    tape = hasattr(net, "win") and hasattr(net, "wt")
+    inputs = [token, position]
+    fw, ft = net.fw, net.ftable
+    if tape:
+        inputs.extend(int(net.fw[i]) for i in net.win)
+        constants.append((int(net.fw[net.wt]), 1))
+        fw, ft = [], None
+
+    def linear(terms):
+        normalized = []
+        for w, c in terms:
+            w, c = int(w), int(c)
+            if c in (-1, 0, 1):
+                normalized.append((w, c))
+            else:
+                key = w, c
+                if key not in scaled:
+                    cp, positive, negative, value = constant(c), wire(), wire(), wire()
+                    operations.extend([(1, positive, [(cp, 1)], [(w, 1)]),
+                                       (1, negative, [(cp, 1)], [(w, -1)]),
+                                       (2, value, [(positive, 1), (negative, -1)], [(one, 1)])])
+                    scaled[key] = value
+                normalized.append((scaled[key], 1))
+        out = wire()
+        operations.append((3, out, normalized, [(one, 1)]))
+        return out
+
+    outputs, mapping = [], []
+    for index, head in eligible:
+        key_offset = len(outputs)
+        coord, wi, coef = head.k
+        for d in range(head.hd):
+            outputs.append(linear([(w, c) for k, w, c in zip(coord, wi, coef) if k == d]))
+        value_offset = len(outputs)
+        outputs.extend(int(w) for w in head.v)
+        mapping.append(dict(head=index, name=head.name, key_offset=key_offset,
+                            value_offset=value_offset, key_width=head.hd, value_width=len(head.v)))
+    meta = write_artifact(path, wires=nwire, constants=constants, operations=operations,
+                          feature_wires=fw, features=ft, position_wires=net.pw,
+                          position_specs=position_specs(net.pnames), inputs=inputs, outputs=outputs,
+                          token_input=None if tape else 0, position_input=1, capacity=1,
+                          kind="virtual-tape-projection" if tape else "virtual-token-projection")
+    meta.update(head_map=mapping, input_layout="token,position,window[]" if tape else "token,position")
+    actual = Path(path)
+    actual.with_suffix(".json").write_text(json.dumps(meta, indent=2) + "\n")
+    return meta
+
+
+def export_toolset(step, out, capacity=1024, kinds=None, virtual_capacity=0):
     """Freeze feature callbacks and all graph operands from a merged checkpoint.
 
     This loads no language-model weights. The result is a runner artifact per
@@ -210,7 +314,10 @@ def export_toolset(step, out, capacity=1024, kinds=None):
     for t in ts.tools:
         if t.kind not in selected:
             continue
-        meta = export_net(t.net, out / f"{t.kind}.npy", capacity=capacity, device_token=True)
+        meta = export_net(t.net, out / f"{t.kind}.npy", capacity=capacity, device_token=True,
+                          virtual_capacity=virtual_capacity)
+        if virtual_capacity:
+            meta["virtual_projector"] = export_virtual_projector(t.net, out / f"{t.kind}_virtual.npy")
         artifacts.append({**meta, "kind": t.kind, "file": f"{t.kind}.npy", "mode": TL.mode(t), "priority": t.priority})
     complete = selected == {t.kind for t in ts.tools}
     composition = export_composition(ts, out / "composition.npy", capacity) if complete else None
@@ -310,9 +417,10 @@ def main():
     p.add_argument("step")
     p.add_argument("out")
     p.add_argument("--capacity", type=int, default=1024)
+    p.add_argument("--virtual-capacity", type=int, default=0, help="bounded virtual K/V rows per reader")
     p.add_argument("--tools", help="comma-separated component names; default every component in tools.json")
     a = p.parse_args()
-    manifest = export_toolset(a.step, a.out, a.capacity, a.tools.split(",") if a.tools else None)
+    manifest = export_toolset(a.step, a.out, a.capacity, a.tools.split(",") if a.tools else None, a.virtual_capacity)
     print(json.dumps(dict(vocabulary=manifest["vocabulary"],
                          circuits=[c["kind"] for c in manifest["circuits"]],
                          cache_bytes=sum(c["cache_bytes"] for c in manifest["circuits"])), indent=2))

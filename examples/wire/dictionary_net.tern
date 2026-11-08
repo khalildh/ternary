@@ -1,0 +1,162 @@
+# Compile a finite dictionary and exact byte lookup into trit ReGLU weights.
+# The exported graph has only ONE constant cell, 1. Word/definition bytes are
+# encoded by connections with coefficients -1/0/+1, never a runtime text table.
+# Input: 16 UTF-8 bytes as 128 bits, 5 length bits, 7 definition-offset bits.
+# Output: found, emit, done, 8 next-byte bits. Matching is case sensitive.
+import wire as W
+
+let M = 16
+let LB = 5
+let PB = 7
+
+fn product(c: W.Circuit, a: int, b: int) -> int {
+    return W.w_reglu(c, [(a, 1)], 0, [(b, 1)], 0)
+}
+
+fn conjunction(c: W.Circuit, values: list[int]) -> int {
+    if len(values) == 0 { return W.w_const(c, 1) }
+    let level = values
+    while len(level) > 1 {
+        let next: list[int] = []
+        let i = 0
+        while i < len(level) {
+            if i + 1 < len(level) { push(next, product(c, level[i], level[i + 1])) } else { push(next, level[i]) }
+            i = i + 2
+        }
+        level = next
+    }
+    return level[0]
+}
+
+fn bits_equal(c: W.Circuit, positive: list[int], negative: list[int], value: int) -> int {
+    let bits: list[int] = []
+    let x = value
+    for i in 0..len(positive) {
+        if x % 2 != 0 { push(bits, positive[i]) } else { push(bits, negative[i]) }
+        x = (x - abs(x % 2)) / 2
+    }
+    return conjunction(c, bits)
+}
+
+fn save_ints(path: str, values: list[int]) { save_tensor(path, tensor(values, "int64")) }
+
+let argv = args()
+assert(len(argv) == 2, "usage: dictionary_net.tern DICTIONARY.tsv EXISTING_OUTPUT_DIR")
+let entries: list[(str, str)] = []
+let seen: map[str, int] = map_new()
+let maxdef = 0
+for line in split(read_file(argv[0]), "\n") {
+    if len(line) > 0 {
+        let fields = split(line, "\t")
+        assert(len(fields) == 2, "dictionary: expected word TAB definition")
+        let word = fields[0]
+        let definition = fields[1]
+        assert(len(word) > 0 & len(word) <= M, "dictionary: word must fit 16 bytes")
+        assert(len(definition) > 0 & len(definition) < 128, "dictionary: definition must fit 127 bytes")
+        assert(-map_has(seen, word), "dictionary: duplicate word")
+        map_set(seen, word, len(entries))
+        push(entries, (word, definition))
+        maxdef = max(maxdef, len(definition))
+    }
+}
+assert(len(entries) > 0, "dictionary: empty input")
+let c = W.w_new()
+let inputs: list[int] = []
+let negative: list[int] = []
+for i in 0..M * 8 + LB + PB {
+    let w = W.w_input(c)
+    push(inputs, w)
+    push(negative, W.w_lin(c, [(w, -1)], 1))
+}
+let length_pos = inputs[M * 8..M * 8 + LB]
+let length_neg = negative[M * 8..M * 8 + LB]
+let offset_pos = inputs[M * 8 + LB..len(inputs)]
+let offset_neg = negative[M * 8 + LB..len(inputs)]
+let offsets: list[int] = []
+for j in 0..maxdef + 1 { push(offsets, bits_equal(c, offset_pos, offset_neg, j)) }
+let lengths: map[int, int] = map_new()
+let chars: map[int, int] = map_new()
+let prefixes: map[str, int] = map_new()
+map_set(prefixes, "", 0)                # circuit wire 0 is constant 1
+let found: list[(int, int)] = []
+let emit: list[(int, int)] = []
+let done: list[(int, int)] = []
+let byte: list[list[(int, int)]] = []
+for b in 0..8 { push(byte, []) }
+for entry in entries {
+    let word = entry.0
+    let text = entry.1
+    let prefix = 0
+    for i in 0..len(word) {
+        let key = substr(word, 0, i + 1)
+        match map_get(prefixes, key) {
+            Some(w) => { prefix = w }
+            None => {
+                let ck = i * 256 + word[i]
+                let ch = match map_get(chars, ck) {
+                    Some(w) => w
+                    None => {
+                        let w = bits_equal(c, inputs[i * 8..i * 8 + 8], negative[i * 8..i * 8 + 8], word[i])
+                        map_set(chars, ck, w)
+                        w
+                    }
+                }
+                prefix = product(c, prefix, ch)
+                map_set(prefixes, key, prefix)
+            }
+        }
+    }
+    let le = match map_get(lengths, len(word)) {
+        Some(w) => w
+        None => {
+            let w = bits_equal(c, length_pos, length_neg, len(word))
+            map_set(lengths, len(word), w)
+            w
+        }
+    }
+    let match_word = product(c, prefix, le)
+    push(found, (match_word, 1))
+    for j in 0..len(text) {
+        let slot = product(c, match_word, offsets[j])
+        push(emit, (slot, 1))
+        let ch = text[j]
+        for b in 0..8 {
+            if ch % 2 != 0 { push(byte[b], (slot, 1)) }
+            ch = (ch - abs(ch % 2)) / 2
+        }
+    }
+    push(done, (product(c, match_word, offsets[len(text)]), 1))
+}
+let outputs = [W.w_lin(c, found, 0), W.w_lin(c, emit, 0), W.w_lin(c, done, 0)]
+for b in 0..8 { push(outputs, W.w_lin(c, byte[b], 0)) }
+
+# Operations in topological layers; each operation is [out, left_begin, gate_begin, end].
+let ops: list[int] = []
+let tw: list[int] = []
+let tc: list[int] = []
+let layers: list[int] = []
+for d in 1..W.w_layers(c) + 1 {
+    let start = len(ops) / 4
+    for w in 0..W.w_size(c) {
+        if c.kind[w] == 1 { assert(w == 0 & c.cval[w] == 1, "dictionary: only constant 1 may be exported") }
+        if c.kind[w] == 2 & c.depth[w] == d {
+            push(ops, w)
+            push(ops, len(tw))
+            for t in c.left[w] { push(tw, t.0); push(tc, t.1) }
+            push(ops, len(tw))
+            for t in c.gate[w] { push(tw, t.0); push(tc, t.1) }
+            push(ops, len(tw))
+        }
+    }
+    push(layers, start)
+    push(layers, len(ops) / 4 - start)
+}
+let out = argv[1]
+save_ints(out + "/meta.npy", [1, W.w_size(c), len(inputs), len(outputs), W.w_layers(c), len(entries), M, LB, PB, maxdef])
+save_ints(out + "/input_w.npy", inputs)
+save_ints(out + "/output_w.npy", outputs)
+save_ints(out + "/ops.npy", ops)
+save_ints(out + "/term_w.npy", tw)
+save_tensor(out + "/term_c.npy", tensor(tc, "trit"))
+save_ints(out + "/layers.npy", layers)
+print(format("dictionary: {} entries, {} wires, {} layers, {} trit connections", len(entries), W.w_size(c), W.w_layers(c), len(tc)))
