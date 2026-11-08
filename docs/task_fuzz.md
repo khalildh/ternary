@@ -77,3 +77,53 @@ replacing it with another unchecked oracle.
 An execution mismatch writes the complete seeded case to `failure.json` and stops
 the build before corpus export. Failed certification never silently becomes a
 training example. Automatic shrinking of counterexamples is not implemented yet.
+
+## Real-vocabulary policy training integration
+
+`tfs.task_fuzz_training` keeps the original narrow verifier guard intact. It loads
+all 22 component layouts, masks and the actor v2 V178605 tokenizer from the
+prepared next6 checkpoint. A separate integration verifier replays the complete
+source-isolated oracle and reference grammar masks, rejects every passive control
+ID or unexpected passive forcing event, and evaluates the actual exported
+calculator/sort graphs on each component's logical token history.
+
+The batched verifier checks raw code, fire and silence at each enabled position.
+It maps disabled positions to the native clock-gating contract, verifies chosen
+priority and actual compiled composition force/routing outputs, and rejects any
+divergence from the full oracle. The composition artifact's output dependencies
+are checked so unchecked passive-mask wire values cannot affect these selected
+outputs. Passive component graphs themselves are **not** replayed or GPU certified.
+Materialized active feature-weight hashes, composition hashes, full checkpoint
+schema/tokenizer identity, generator identity, and witness hashes are recorded.
+No checkpoint or vocabulary metadata is rewritten.
+
+```sh
+python -m tfs.task_fuzz_training PREPARED_STEP OUT \
+  --composition ALL_ARTIFACTS/composition.npy --documents-per-split 24
+
+# Bounded CPU verification shards; each family stays in its original split.
+python -m tfs.task_fuzz_training PREPARED_STEP OUT \
+  --composition ALL_ARTIFACTS/composition.npy --shards 4 \
+  --train-documents 1200 --heldout-documents 50 --workers 4
+```
+
+Four shards produced 298,833 distinct
+verified training tokens (91,488 supervised), 17,266 validation tokens, and 16,713
+separate held-out test tokens. 818 duplicate training candidates were removed;
+no family crossed a split. The local output is
+`build/fuzzer_policy_training/verified_250k`.
+
+Each selected document is direct or no-tool; delegated structured-event witnesses
+are excluded before execution and cannot enter the merge. Calls and final answers
+are supervised, forced results and prompts are masked. Test data only appears in
+`heldout/eval.bin`, and is never given a training filename. Actor-v2 curriculum
+remains separately versioned and is not mixed into this first task-graph run.
+The parent training job uses only these verified PR289 documents and separately
+verified language replay, avoiding generic calculator-chain sources that could
+cross the graph-family holdout boundary.
+
+On the same 72 real-tokenizer documents (5,648 tokens), batched verification took
+7.374s versus 49.372s incremental; token and mask files were byte-identical.
+Focused tests compare both evaluators and reject passive control injection,
+corrupted forced masks and witness changes. Generation remains CPU-only;
+model training/evaluation is a separate native GPU job.
