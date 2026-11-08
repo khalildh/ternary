@@ -37,7 +37,7 @@ def verify(plan_dir,pin,full=False):
 
 def run(a):
     root=Path(__file__).resolve().parents[1];directory=a.directory.resolve();p,_=verify(directory,a.plan_sha256)
-    binary=root/'build/full_forward_parity_probe'
+    binary=a.binary_path.resolve() if a.binary_path else root/'build/full_forward_parity_probe'
     if a.stage=='compile':assert not binary.exists(),'preserve previous compiled binary'
     if a.stage=='gpu':
         assert a.binary_sha256 and sha(binary)==a.binary_sha256
@@ -58,7 +58,7 @@ def run(a):
     evidence.update(version=1,stage=a.stage,command=commands[a.stage],effective_environment=controls,
         inherited_gpu_controls={k:os.environ.get(k) for k in ['TERN_NO_GPU','TERN_DEVICE','TERN_GPU_LOG','TERN_METAL_LOG']},
         source_stats_unchanged=before==snapshot(),scope=p['scope'],pins=dict(plan=a.plan_sha256,probe=sha(root/'tests/full_forward_parity_probe.tern'),
-        guard=sha(Path(__file__)),stager=sha(root/'scripts/stage1_forward_parity.py'),shared_guard=sha(root/'scripts/run_stage1_mixed_pilot_guard.py')))
+        guard=sha(Path(__file__)),stager=sha(root/'scripts/stage1_forward_parity.py'),shared_guard=sha(root/'scripts/run_stage1_mixed_pilot_guard.py'),model=sha(root/'examples/hybrid_int_model.tern'),decoder=sha(root/'examples/hybrid_int_decode.tern'),runtime_mapping=sha(root/'tern/rt_metal.m'),runtime_binding=sha(root/'tern/rt_gpu_lang.m')))
     if evidence['code']==0 and a.stage in ('compile','gpu'):evidence['pins']['binary']=sha(binary)
     receipt.write_text(json.dumps(evidence,indent=2)+'\n')
     print(json.dumps({k:v for k,v in evidence.items() if k!='samples'},indent=2))
@@ -72,5 +72,5 @@ if __name__=='__main__':
         with Path(sys.argv[4]).open('x') as f:json.dump(auth,f,indent=2)
         os.execvpe(sys.argv[5],sys.argv[5:],os.environ)
     parser=argparse.ArgumentParser();parser.add_argument('stage',choices=['compile','gpu','check']);parser.add_argument('directory',type=Path)
-    parser.add_argument('--plan-sha256',required=True);parser.add_argument('--binary-sha256')
+    parser.add_argument('--plan-sha256',required=True);parser.add_argument('--binary-sha256');parser.add_argument('--binary-path',type=Path)
     raise SystemExit(run(parser.parse_args()))

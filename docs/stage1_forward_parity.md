@@ -57,3 +57,15 @@ executed. The four prefixes total178 tokens, with largest full-context row
 count121. Estimated shared frozen/packed model+derived weights1–2GiB;4GiB is a
 hard measured process-group bound, not an asserted result. Actual Metal/logit
 parity and resource results await an explicit lease.
+
+
+The first v2 native attempt stopped after the spell decoder capture, before any
+HM.forward layer ran: rt_metal refused a no-copy mapping while binding the first
+w2h call. No parity conclusion follows. Source authentication and stat checks
+passed;4.699s/min38%free, no surviving process. The saved spell decoder argmax
+177342 matches the earlier raw896 trace. The next diagnostic adds failure-only
+mapping metadata (exact kernel argument/shape/base/end/bytes/heap-window status
+and device limits), plus tensor dimensions before first sync. It changes no
+allocation, kernel, mathematical operation, model setting or execution order.
+The first compiled binary/output remain preserved; v3 has a fresh binary path
+and evidence directory.

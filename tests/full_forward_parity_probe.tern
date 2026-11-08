@@ -40,6 +40,11 @@ for record in 0..len(cases) {
     let x=HM.infer_ctx(d.X,c)
     let targets=zeros("int64",[n])-1
     targets[n-1]=cases[record][1]
+    if record==0 {
+        print(format("first HM sync: E.W{}x{} WH{} WT{} sync{} sharedWH{} sharedWT{}",
+            shape(params.mats[0].W)[0],shape(params.mats[0].W)[1],len(x.G.WH[0]),len(x.G.WT[0]),
+            x.G.sync[0],len(d.X.G.WH[0]),len(d.X.G.WT[0])))
+    }
     gpu_batch_begin();HM.forward(x,params,tokens,targets);gpu_batch_end()
     let hm_layers=zeros("int32",[original.NL+1,original.D])
     for l in 0..original.NL+1 { assign(hm_layers[l],x.X[l][n-1]) }
