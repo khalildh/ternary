@@ -2,7 +2,8 @@
 
 Experimental implementation, not a demonstrated reasoning improvement. Native
 compiled CPU/tiny Metal exactness and a full-model frozen-base update/resume
-pilot pass; joint-policy GPU and matched held-out controls remain pending.
+pilot pass; tiny joint-policy GPU update/resume checks also pass. Matched
+held-out controls remain pending.
 Production arithmetic is Tern; Python files are exact
 references, initialization/export glue and tests.
 
@@ -174,7 +175,12 @@ not implemented by this module.
 The gathered GPU head's off-row gradients are stale by design. Phase
 accumulation masks those reads by each phase's RF, preserves the union of rows,
 and recomputes aggregate E row statistics before the optimizer. Its dedicated
-CPU/GPU/resume parity cases are gated on a separate small GPU lease.
+CPU/GPU/resume parity cases passed under a separate small GPU lease: both SRM E
+and trit E match every saved numeric parameter/optimizer array after two
+updates, and GPU split continuation is exact. Together with the new readiness
+runtime GPU case, three tests passed in10.49s (whole guarded process10.78s,
+minimum free memory67%). This is D32/L2 evidence, separate from the frozen-base
+full-model pilot.
 
 The new standalone CLI is:
 
