@@ -1,0 +1,91 @@
+"""Actual exported skill weights through the native integer Tern circuit engine."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from tern import target
+from tern.compiler import build
+from ternary.paths import ROOT
+from tfs import calc as C
+from tfs import circuit as CI
+from tfs.native import export_net, write_artifact
+
+
+def run(path, tokens, out, *, binary=None, inputs=None):
+    argv = [str(path), str(tokens), str(out), *([str(inputs)] if inputs is not None else [])]
+    cmd = [str(binary)] if binary else [sys.executable, "-m", "tern", str(ROOT / "examples/skill_run.tern")]
+    r = subprocess.run([*cmd, *argv], cwd=ROOT, capture_output=True, text=True, timeout=90,
+                       env={**os.environ, "TERN_DEVICE": "gpu", "TERN_GPU_LOG": "1"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r
+
+
+@pytest.fixture(scope="module")
+def binary(tmp_path_factory):
+    if not target.RUNS_COMPILED or sys.platform != "darwin":
+        pytest.skip("native Metal requires macOS")
+    if os.environ.get("TERN_NO_GPU") == "1":
+        pytest.skip("GPU disabled")
+    exe = tmp_path_factory.mktemp("native_skill_bin") / "skill_run"
+    source = ROOT / "examples/skill_run.tern"
+    build(source.read_text(), exe, source)
+    return exe
+
+
+def test_explicit_transition_artifact(tmp_path):
+    p = tmp_path / "graph.npy"
+    write_artifact(p, wires=5, constants=[(0, 1)], inputs=[1, 2], outputs=[3, 4],
+                   operations=[(1, 3, [(1, 1), (2, -1)], [(0, 1)]),
+                               (2, 4, [(3, 1)], [(3, 1)])], capacity=3)
+    np.save(tmp_path / "tokens.npy", np.zeros(3, np.int64))
+    np.save(tmp_path / "inputs.npy", np.array([[5, 2], [-3, 4], [2, 2]], np.int64))
+    run(p, tmp_path / "tokens.npy", tmp_path / "out.npy", inputs=tmp_path / "inputs.npy")
+    np.testing.assert_array_equal(np.load(tmp_path / "out.npy"), [[3, 9], [-7, 0], [0, 0]])
+
+
+def test_nontrit_coefficient_rejected(tmp_path):
+    with pytest.raises(ValueError, match="trit"):
+        write_artifact(tmp_path / "bad.npy", wires=3, constants=[(0, 1)], outputs=[2],
+                       operations=[(1, 2, [(1, 2)], [(0, 1)])])
+
+
+def test_native_soft_attention_tie(tmp_path, binary):
+    p = tmp_path / "graph.npy"
+    write_artifact(p, wires=3, inputs=[1], outputs=[2], capacity=2,
+                   heads=[dict(depth=1, hd=1, q=[], k=[], v=[1], o=[2])])
+    np.save(tmp_path / "tokens.npy", np.zeros(2, np.int64))
+    np.save(tmp_path / "inputs.npy", np.array([[0], [3]], np.int64))
+    run(p, tmp_path / "tokens.npy", tmp_path / "out.npy", binary=binary, inputs=tmp_path / "inputs.npy")
+    # Actual integer softmax averages two equal keys, then rounds half up.
+    # An argmax replacement incorrectly returns0 for the second position.
+    np.testing.assert_array_equal(np.load(tmp_path / "out.npy"), [[0], [2]])
+
+
+def test_native_calculator_all_wires(tmp_path, binary):
+    """8-digit multiplication exceeds float32/float64 exact integer ranges.
+
+    Every wire (including unused/inexact attention reads) is compared, not merely
+    the answer. This detects replacing integer softmax with argmax.
+    """
+    lay = C.Layout(70)
+    C.export(tmp_path / "calc", lay, 70 + C.S)
+    net = CI.Circuit(tmp_path / "calc", C.features(lay), 70 + C.S)
+    tokens = [0, *lay.call(99999999, "mul", 99999999)]
+    spec = C.Spec(lay)
+    nxt = None
+    for t in tokens:
+        nxt = spec.feed(t)
+    while nxt is not None:
+        tokens.append(nxt)
+        nxt = spec.feed(nxt)
+    expected = net.forward(tokens)["vals"].T
+    export_net(net, tmp_path / "graph.npy", capacity=len(tokens), all_wires=True)
+    np.save(tmp_path / "tokens.npy", np.array(tokens, np.int64))
+    r = run(tmp_path / "graph.npy", tmp_path / "tokens.npy", tmp_path / "out.npy", binary=binary)
+    np.testing.assert_array_equal(np.load(tmp_path / "out.npy"), expected)
+    assert "gpu" in r.stderr.lower() or "metal" in r.stderr.lower(), r.stderr
