@@ -35,7 +35,7 @@ def _inside(directory, name):
     return path
 
 
-def _verify_calls(directory, identity, session_identity):
+def verify_calls(directory, identity, session_identity):
     directory = Path(directory)
     if file_sha256(directory/'manifest.json') != identity:
         raise ValueError('retirement source call manifest identity differs')
@@ -59,7 +59,7 @@ def prepare(bundle, bundle_identity, calls, calls_identity, out):
     if any(source.resolve() == out.resolve() or source.resolve() in out.resolve().parents for source in (bundle,calls)):
         raise ValueError('retirement output must be outside sealed source profiles')
     base = verify_bundle(bundle, bundle_identity)
-    ledger = _verify_calls(calls, calls_identity, bundle_identity)
+    ledger = verify_calls(calls, calls_identity, bundle_identity)
     if out.exists() and any(out.iterdir()):
         raise ValueError('retirement preparation requires a fresh versioned directory')
     n, components, vocabulary = len(base['available']), len(base['components']), int(base['vocabulary'])

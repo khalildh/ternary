@@ -71,6 +71,8 @@ save_tensor(p+"/child-safe.npy",child.safe_caps)
     packed = np.r_[np.zeros(3,np.int64), rows['requested'], state, control[:2], event,
                    rows['routes'], rows['fronts'], control[2+np.array([40,50,60])]]
     expected = WireGraph(tmp_path).step(packed)
+    from scripts.research_actors.verify_common_retirement import Control
+    np.testing.assert_array_equal(Control(tmp_path/'reset.npy').step(packed),expected)
     np.testing.assert_array_equal(read('actual-input'), packed)
     np.testing.assert_array_equal(read('actual-output'), expected)
     for name, lo, hi in [('caps',0,3),('state',3,8),('event',10,22),('routes',22,25),
@@ -200,3 +202,16 @@ save_tensor(p+"/retired.npy",ret.caps)
     assert np.load(tmp_path/'retired.npy').tolist()==[1,0]
     assert np.load(tmp_path/'safe.npy').tolist()==[1,0]
     assert np.load(tmp_path/'owner.npy')[0]==-1
+
+
+def test_independent_native_reference_respects_device_feature_input_map(tmp_path):
+    from scripts.research_actors.verify_common_retirement import Control
+    from tfs.native import write_artifact
+    artifact=tmp_path/'reference.npy'
+    write_artifact(artifact,wires=8,constants=[(0,1)],inputs=[3,2],outputs=[7,6],
+                   operations=[(1,6,[(2,1),(4,-1)],[(0,1)]),(2,7,[(6,1)],[(5,1)])],
+                   feature_wires=[4,5],features=[[3,1],[8,-1],[1,1]],token_input=1,capacity=1)
+    ref=Control(artifact)
+    assert ref.step(np.array([999,2],np.int64)).tolist()==[1,1]
+    assert ref.step(np.array([999,1],np.int64)).tolist()==[0,-7]
+    assert ref.step(np.array([999,0],np.int64)).tolist()==[-3,-3]
