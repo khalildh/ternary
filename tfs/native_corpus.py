@@ -198,6 +198,7 @@ def build(package,seal,catalog,evaluations,replay,out,*,legacy,counts=(500,100,1
                   'tfs/native_corpus.py','tfs/native_cases.py','tfs/native_trace.py','tfs/native_trace_verify.py','tfs/native_verify.py',
                   'tfs/skill_data_contract.py','ternary/tokens.py')},
               source_order=list(SPLITS),source='offline protocol definitions + serialized int64 graph verification',
+              sha_document_fraction_cap=.02,
               production='integer Tern/Metal; no Python production backend',model_policy_certified=False)
     planpin=digest(plan)
     ledger=Ledger(plan['profile_sha256'],plan['tokenizer_sha256'],heldout_families={digest(k):v for k,v in DAGS.items()},
@@ -213,6 +214,7 @@ def build(package,seal,catalog,evaluations,replay,out,*,legacy,counts=(500,100,1
             total=Counter();families=Counter();capstats={};accepted=0
             with (reference/(split+'.bin')).open('wb') as tokens,(reference/(split+'.mask.bin')).open('wb') as masks:
                 for case in candidates(f,split,seed):
+                    if case.family=='sha.sha256' and families[case.family]>=max(1,goal//50):continue
                     arguments=digest(dict(family=case.family,arguments=case.arguments))
                     if arguments in tasks:continue
                     if any(entity_splits[body]!=split for body in case.entity_ids):continue

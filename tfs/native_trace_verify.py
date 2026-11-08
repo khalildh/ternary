@@ -16,7 +16,7 @@ from .session2 import verify_bundle
 
 
 class Verifier:
-    def __init__(self,bundle,identity,*,calls=None,calls_identity=None,max_work_bytes=400*1024**2):
+    def __init__(self,bundle,identity,*,calls=None,calls_identity=None,max_work_bytes=400*1024**2,telemetry=None):
         self.bundle=Path(bundle)
         self.meta=verify_bundle(bundle,identity)
         self.identity=identity;self.max_work_bytes=max_work_bytes
@@ -25,6 +25,7 @@ class Verifier:
         self.components=(self.bundle/'component_files.txt').read_text().split()
         self.fronts=(self.bundle/'controller_files.txt').read_text().split()
         self.loaded={}
+        self.telemetry=telemetry
         self.calls=None
         if calls is not None:
             directory=Path(calls)
@@ -88,7 +89,9 @@ class Verifier:
         fields=np.zeros((T,sum(self.widths)),np.int64)
         counts=Counter();component_cells=0;offsets=np.cumsum([0,*self.widths])
         for cap in d.tools:
+            if self.telemetry:self.telemetry('before_component:'+d.tools[cap].kind)
             raw,physical,cells=self._component(cap,trace)
+            if self.telemetry:self.telemetry('after_component:'+d.tools[cap].kind)
             counts[d.tools[cap].kind]=physical;component_cells+=cells
             comp=d.components[cap]
             for position,output in raw.items():
@@ -142,6 +145,7 @@ class Verifier:
                 supervised_checks+=1
                 trace.verified_admissible[i+1]=1
         router=self.graph('router/route.npy').evaluate(router_input)
+        if self.telemetry:self.telemetry('after_router')
         np.testing.assert_array_equal(router,router_expected,err_msg='serialized router/source isolation')
         committed=self.graph('commit.npy').evaluate(commit_input)
         np.testing.assert_array_equal(committed,commit_expected,err_msg='serialized ownership commit')
@@ -159,6 +163,7 @@ class Verifier:
         if trace.mask[0] or supervised_checks!=sum(trace.mask):
             raise ValueError('supervised target is missing its preceding checked context')
         ledger=self.verify_calls(trace)
+        if self.telemetry:self.telemetry('after_calls')
         return dict(**summary,artifact_verified=True,model_present=False,gpu_executed=False,**ledger,
                     backend='offline exact normalized int64 graphs plus independent protocol specifications',
                     bundle_manifest_sha256=self.identity,component_positions=dict(counts),

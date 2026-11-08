@@ -65,20 +65,29 @@ class Circuit(N.Net):
             self.by_depth.append((rows[:,1],*terms,[head for head in self.heads if head.depth==depth]))
         self.max_layer=max(len(layer[0]) for layer in self.by_depth)
         self.max_terms=max(max(len(layer[1][0]),len(layer[2][0])) for layer in self.by_depth)
+        self._values_work=None;self._left_work=None;self._gate_work=None;self._causal=None
+
+    @staticmethod
+    def bucket(length):return 1<<(max(1,length)-1).bit_length()
 
     def inputs(self,rows):
         rows=np.asarray(rows,np.int64)
         if rows.ndim!=2 or rows.shape[1]!=len(self.input_w):raise ValueError('normalized explicit input map differs')
         T=len(rows)
         if not T:raise ValueError('normalized verification needs a nonempty enabled history')
-        estimate=(8*self.n*T+16*self.max_layer*T+(64*T*T if self.heads else 0)+16*sum(head.hd for head in self.heads)*T+
+        work_T=self.bucket(T) if 8*self.n*T>8*1024**2 else T
+        estimate=(8*self.n*work_T+16*self.max_layer*work_T+(64*min(T,32)*T if self.heads else 0)+16*sum(head.hd for head in self.heads)*T+
                   8*min(self.term_chunk,self.max_terms)*T)
         if estimate>self.max_work_bytes:raise ValueError('bounded normalized verifier work budget exceeded')
         position=rows[:,int(self.a[25])-1] if self.a[25] else (
             np.arange(T) if self.heads or len(self.pw) else np.zeros(T,np.int64))
         limit=int(self.a[27]) if self.a[25] and self.a[27] else self.TREAL
         if T and (position.min()<0 or position.max()>=limit):raise ValueError('normalized position exceeds artifact capacity')
-        values=np.zeros((self.n,T),np.int64)
+        if work_T==T and 8*self.n*T<=8*1024**2:values=np.zeros((self.n,T),np.int64)
+        else:
+            if self._values_work is None or self._values_work.shape[1]<T:
+                self._values_work=np.zeros((self.n,work_T),np.int64)
+            values=self._values_work[:,:T];values.fill(0)
         if len(self.fw):
             if not self.a[24]:raise ValueError('verification requires explicit device token input')
             ids=rows[:,int(self.a[24])-1]
@@ -102,7 +111,14 @@ class Circuit(N.Net):
         outputs,left_terms,gate_terms,_=self.by_depth[depth]
         if not len(outputs):return
         T=values.shape[1]
-        left=np.zeros((len(outputs),T),np.int64);gate=np.zeros_like(left)
+        if 8*self.n*T>8*1024**2:
+            work_T=self.bucket(T)
+            if self._left_work is None or self._left_work.shape[1]<T:
+                self._left_work=np.empty((self.max_layer,work_T),np.int64)
+                self._gate_work=np.empty_like(self._left_work)
+            left=self._left_work[:len(outputs),:T];gate=self._gate_work[:len(outputs),:T]
+            left.fill(0);gate.fill(0)
+        else:left=np.zeros((len(outputs),T),np.int64);gate=np.zeros_like(left)
         for (rows,wires,coefficients),target in ((left_terms,left),(gate_terms,gate)):
             for begin in range(0,len(rows),self.term_chunk):
                 end=begin+self.term_chunk
@@ -120,13 +136,29 @@ class Circuit(N.Net):
         qmax=max(abs(int(Q.min(initial=0))),abs(int(Q.max(initial=0))))
         kmax=max(abs(int(K.min(initial=0))),abs(int(K.max(initial=0))))
         if qmax*kmax*h.hd>np.iinfo(np.int64).max:raise ValueError('uncertified int64 attention score range')
-        if sparse is not None and h.hd>64:
-            scores=(sparse.csr_matrix(Q)@sparse.csr_matrix(K).T).toarray()
-        else:scores=Q@K.T
-        p=N.R.isoftmax(scores,mask)
-        out=N.R.sat(N.R.rshr(N.R._mm(p,V,exact=True),N.R.F_P+N.R.F_H-N.R.F_X),32)
-        exact=(p.max(axis=1)==1<<N.R.F_P)&np.all(out%32==0,axis=1)
-        return N.R.rshr(out,5),exact
+        result=np.empty((len(Q),V.shape[1]),np.int64);exact=np.empty(len(Q),bool)
+        keys=sparse.csr_matrix(K).T if sparse is not None and h.hd>64 else K.T
+        for start in range(0,len(Q),32):
+            end=start+32
+            scores=(sparse.csr_matrix(Q[start:end])@keys).toarray() if sparse is not None and h.hd>64 else Q[start:end]@keys
+            p=N.R.isoftmax(scores,None if mask is None else mask[start:end])
+            out=N.R.sat(N.R.rshr(N.R._mm(p,V,exact=True),N.R.F_P+N.R.F_H-N.R.F_X),32)
+            exact[start:end]=(p.max(axis=1)==1<<N.R.F_P)&np.all(out%32==0,axis=1)
+            result[start:end]=N.R.rshr(out,5)
+        return result,exact
+
+    def forward_values(self,rows):
+        values=self.inputs(rows);T=values.shape[1]
+        if self.heads:
+            if self._causal is None or len(self._causal)<T:self._causal=np.tri(self.bucket(T),dtype=bool)
+            causal=self._causal[:T,:T]
+        for depth in range(1,self.depth+1):
+            for head in self.by_depth[depth][3]:
+                query,key=head.form(head.q,values),head.form(head.k,values)
+                output,_=self.attend(head,query,key,values[head.v].T,causal)
+                values[head.o]=output.T
+            self.ops(depth,values)
+        return values
 
     def evaluate(self,rows,*,output_indices=None):
         # Large-vocabulary composition only materializes explicitly requested
@@ -134,5 +166,11 @@ class Circuit(N.Net):
         selected=self.output_w if output_indices is None else self.output_w[np.asarray(output_indices,np.intp)]
         if 8*len(selected)*len(rows)>self.max_work_bytes:
             raise ValueError('bounded verifier output map requires explicit selected cells')
-        result=super().forward(rows)
-        return result['vals'][selected].T
+        # Explicit-state controllers/composition have no temporal dependency.
+        # Keep their temporary wire buffers bounded independently of a long
+        # SHA/VM document's number of physical positions or ledger phases.
+        if not self.heads and not len(self.pw) and len(rows)>64:
+            return np.concatenate([self.evaluate(rows[start:start+64],output_indices=output_indices)
+                                   for start in range(0,len(rows),64)])
+        values=self.forward_values(rows)
+        return values[selected].T

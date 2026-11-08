@@ -42,7 +42,7 @@ def test_sparse_integer_attention_matches_dense_reference_with_soft_ties(tmp_pat
     from tfs import net as N
     path=tmp_path/'dummy.npy';meta=write_artifact(path,wires=2,constants=[(0,1)],inputs=[1],outputs=[0,0],capacity=1)
     circuit=Circuit(path,expected_sha256=meta['sha256'])
-    rng=np.random.default_rng(9);T=11
+    rng=np.random.default_rng(9);T=67
     q=np.zeros((T,256),np.int64);k=np.zeros_like(q)
     q[:,:5]=rng.integers(-3,4,(T,5));k[:,:5]=rng.integers(-3,4,(T,5))
     v=rng.integers(-4,5,(T,7));mask=np.tril(np.ones((T,T),bool))
@@ -50,6 +50,15 @@ def test_sparse_integer_attention_matches_dense_reference_with_soft_ties(tmp_pat
     actual=circuit.attend(head,q,k,v,mask)
     expected=N.Net.attend(circuit,head,q,k,v,mask)
     for a,b in zip(actual,expected):np.testing.assert_array_equal(a,b)
+
+
+def test_large_reused_wire_workspace_preserves_cross_record_values(tmp_path):
+    path=tmp_path/'reuse.npy'
+    meta=write_artifact(path,wires=20000,constants=[(0,7)],inputs=[1],outputs=[0,1],capacity=1)
+    circuit=Circuit(path,expected_sha256=meta['sha256'])
+    for count,value in ((65,11),(91,19),(67,23)):
+        rows=np.full((count,1),value,np.int64)
+        np.testing.assert_array_equal(circuit.evaluate(rows),np.column_stack([np.full(count,7),rows[:,0]]))
 
 
 def test_large_readout_is_selected_and_allocation_bounds_precede_work(tmp_path):
@@ -61,5 +70,6 @@ def test_large_readout_is_selected_and_allocation_bounds_precede_work(tmp_path):
         circuit.evaluate(inputs)
     np.testing.assert_array_equal(circuit.evaluate(inputs,output_indices=[3,9]),np.full((4,2),7))
     np.testing.assert_array_equal(circuit.evaluate(np.zeros((100,1),np.int64),output_indices=[3]),np.full((100,1),7))
+    np.testing.assert_array_equal(circuit.evaluate(np.zeros((300,1),np.int64),output_indices=[3]),np.full((300,1),7))
     with pytest.raises(ValueError,match='work budget exceeded'):
-        circuit.evaluate(np.zeros((300,1),np.int64),output_indices=[3])
+        circuit.inputs(np.zeros((300,1),np.int64))

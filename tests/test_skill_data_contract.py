@@ -85,3 +85,26 @@ def test_primitive_arguments_are_disjoint_while_composed_dag_holds_stay_mandator
     item['family_sha256']='9'*64
     with pytest.raises(ValueError,match='held-out graph'):
         ledger.add('4'*64,'train',item)
+
+
+def test_every_composed_leaf_is_disjoint_from_primitive_and_auxiliary_sources():
+    ledger=Ledger(H,H)
+    primitive=source(argument_sha256='7'*64,leaf_argument_sha256s=['6'*64]);primitive['split_axis']='argument'
+    ledger.add('2'*64,'train',primitive)
+    composed=source(leaf_argument_sha256s=['5'*64,'6'*64])
+    with pytest.raises(ValueError,match='composed leaf arguments cross'):
+        ledger.add('3'*64,'test',composed)
+    assert ledger.summary()['documents']==1 and ledger.summary()['leaf_argument_groups']==1
+
+
+def test_canonical_document_hash_goldens_pin_exact_bytes_and_rejected_frames():
+    import json
+    from pathlib import Path
+    import numpy as np
+    from tfs.skill_data_contract import document_sha256
+    fixtures=json.loads((Path(__file__).parents[1]/'docs/canonical_document_hash_v1.json').read_text())['fixtures']
+    for row in fixtures:
+        assert np.asarray(row['ids'],dtype='<u4').tobytes().hex()==row['input_uint32_le_hex']
+        if row['accepted']:assert document_sha256(row['ids'],row['framing'])==row['sha256']
+        else:
+            with pytest.raises(ValueError):document_sha256(row['ids'],row['framing'])
