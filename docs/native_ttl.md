@@ -28,7 +28,8 @@ by input/output/context/projection limits and the envelope byte limit, and its
 full signed request hash is bound into the reply. Identical retransmissions use
 the cached signed response; changed content cannot reuse a successful response.
 Transport TLS, host signatures/identity, native token execution and actor-local
-mailboxes are separate mechanisms. Card enforcement is labeled host-adapter.
+mailboxes are separate mechanisms. TTL L0 enforcement is `none` for this host
+bridge; the extension separately describes exact compiled skill execution.
 
 `NativeRunner` launches the compiled `examples/native_skill_rpc.tern`, loads
 only the explicitly addressed immutable skill and maintains private state.
@@ -57,7 +58,7 @@ Explicit compiled `launch` requires Metal even with `TERN_DEVICE=cpu`.
 test also requires `TERN_NATIVE_TTL_GPU=1` after the operator grants a GPU slot.
 The initial development run incorrectly called a compiled run CPU evidence.
 That observation is withdrawn as CPU evidence and is not a certification receipt.
-The current bounded check reports eight passed and one explicit Metal test skip.
+The current bounded check reports nine passed and one explicit Metal test skip.
 
 The optional `package_id` service argument binds the finalized package and
 descriptor together in a separate signed `dev.ternary/package/v1` card extension,
