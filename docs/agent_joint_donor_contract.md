@@ -186,3 +186,18 @@ browser, switch serving or issue an advertisement. Its qualification is fixed to
 behavior only; they cannot certify a training source. In particular, the current
 raw model's legacy FS metadata cannot stand in for the new prepared canonical
 FS64/runtime/profile that Stage1 is explicitly versioning.
+
+`crowd.agent_joint_schedule` implements the external path-free logical-v2
+producer and structural legacy-to-logical projection check from numeric proposal
+`9fb3bc3`. It requires the original raw SHA, explicit ordered IDs and dataset
+identity; IDs are never inferred from old path spellings. It rejects duplicate
+keys, unknown fields, changed bucket/profile/pin/order and unsafe integer types.
+The producer writes separate canonical bytes; validators preserve raw pins and
+never silently reserialize a pinned input.
+
+The actual four-bucket logical artifact and raw-pin projection are recorded in
+`verification/joint_logical_schedule_20261108.json`. The original schedule bytes
+remain unchanged. These checks do not read dataset arrays, verify optimizer
+state, change bucket metadata to v3 or supply a native transition receipt.
+Physical mapping schema/native runtime edits remain outside this producer and
+await the explicit agreement with the numeric owner.
