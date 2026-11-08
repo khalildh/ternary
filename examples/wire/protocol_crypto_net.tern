@@ -6,6 +6,8 @@ import sha256_wire
 from protocol_codec import unhex, hex
 
 let a = args()
+assert(len(a) >= 4, "protocol_crypto: insufficient arguments")
+assert(a[0] == "hmac" || a[0] == "hmacexport" || a[0] == "hkdf" || a[0] == "label" || a[0] == "derive", "protocol_crypto: unknown mode")
 let k = 0
 let m = 0
 if a[0] != "label" && a[0] != "derive" {

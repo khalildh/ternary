@@ -1,5 +1,6 @@
 # TLS building blocks: whole bounded HMAC-SHA256 / HKDF-SHA256 circuits.
-# This is NOT a TLS client. No AEAD, key exchange or certificate verification yet.
+# This file covers key derivation. AEAD/record primitives are in protocol_aead
+# and protocol_tls_record. Key exchange/certificate verification are incomplete.
 # Only public length bounds specialize the weights; key/message bits are inputs.
 import wire
 import sha256_wire

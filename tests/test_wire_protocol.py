@@ -551,3 +551,85 @@ def test_aead_export_is_one_generic_trit_graph(aead_exe,tmp_path):
     graph = read_graph(path)
     bits = [(b>>k)&1 for b in key+nonce for k in range(8)]
     assert generic(graph,bits) == list(expected)
+
+
+@pytest.fixture(scope='module')
+def record_exe(tmp_path_factory):
+    p = tmp_path_factory.mktemp('record') / 'run'
+    command([sys.executable, '-m', 'tern.compiler',
+             str(ROOT / 'examples/wire/protocol_tls_record_net.tern'), '-o', str(p)])
+    return p
+
+
+def record_reference(key,iv,sequence,inner,header=None):
+    from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+    nonce = bytes(a^b for a,b in zip(iv,sequence.to_bytes(12,'big')))
+    if header is None: header = b'\x17\x03\x03'+struct.pack('!H',len(inner)+16)
+    return header+ChaCha20Poly1305(key).encrypt(nonce,inner,header)
+
+
+def record_rows(exe,tmp_path,mode,n,pad,rows):
+    return crypto_run(exe,tmp_path,mode,[n,pad],rows)
+
+
+@pytest.mark.parametrize('length,padding',[(0,0),(0,31),(1,0),(15,0),(16,16),(63,0),
+                                         (64,1),(127,128),(255,0)])
+def test_tls_record_seal_open_sequence_padding(record_exe,tmp_path,length,padding):
+    rng = random.Random(8446+length*1000+padding)
+    enc,dec,want_enc,want_dec = [],[],[],[]
+    innerlen = length+1+padding
+    for i,seq in enumerate([0,255,2**32-1,2**63,2**64-2,2**64-1]):
+        key,iv,msg = rng.randbytes(32),rng.randbytes(12),rng.randbytes(length)
+        kind = [21,22,23][i%3]
+        inner = msg+bytes([kind])+bytes(padding)
+        record = record_reference(key,iv,seq,inner)
+        prefix = key+iv+seq.to_bytes(8,'big')
+        enc.append(prefix+bytes([kind])+msg)
+        dec.append(prefix+len(record).to_bytes(2,'big')+record)
+        if seq == 2**64-1:
+            want_enc.append(b'\0'+seq.to_bytes(8,'big')+bytes(len(record)))
+            want_dec.append(b'\0'+seq.to_bytes(8,'big')+bytes(innerlen+1))
+        else:
+            want_enc.append(b'\1'+(seq+1).to_bytes(8,'big')+record)
+            want_dec.append(b'\1'+(seq+1).to_bytes(8,'big')+bytes([kind,length])+msg+bytes(padding))
+    assert record_rows(record_exe,tmp_path,'seal',length,padding,enc) == want_enc
+    assert record_rows(record_exe,tmp_path,'open',innerlen,0,dec) == want_dec
+
+
+def test_tls_record_invalid_authenticated_headers_and_inner_types(record_exe,tmp_path):
+    key,iv,seq = bytes(range(32)),bytes(range(12)),7
+    prefix = key+iv+seq.to_bytes(8,'big')
+    inner = b'abc\0def\0'+b'\x17'+bytes(3)
+    good = record_reference(key,iv,seq,inner)
+    rows = []
+    for i in range(5):
+        header = bytearray(good[:5])
+        header[i] ^= 1
+        # Recompute a VALID AEAD tag for the invalid outer header. The record
+        # layer must reject on syntax/version/type/length, independently of MAC.
+        bad = record_reference(key,iv,seq,inner,bytes(header))
+        rows.append(prefix+len(bad).to_bytes(2,'big')+bad)
+    for kind in [0,1,20,24,255]:
+        bad_inner = bytes(len(inner)-1)+bytes([kind])
+        bad = record_reference(key,iv,seq,bad_inner)
+        rows.append(prefix+len(bad).to_bytes(2,'big')+bad)
+    for actual in [0,4,len(good)-1,len(good)+1]:
+        rows.append(prefix+actual.to_bytes(2,'big')+good)
+    for i in range(len(good)):
+        bad = bytearray(good)
+        bad[i] ^= 1
+        rows.append(prefix+len(bad).to_bytes(2,'big')+bad)
+    for i in range(32,52):
+        bad = bytearray(prefix)
+        bad[i] ^= 1
+        rows.append(bytes(bad)+len(good).to_bytes(2,'big')+good)
+    out = record_rows(record_exe,tmp_path,'open',len(inner),0,rows)
+    for row,result in zip(rows,out):
+        assert result == b'\0'+row[44:52]+bytes(len(inner)+1)
+
+
+def test_tls_record_refuses_invalid_content_type_before_sealing(record_exe,tmp_path):
+    prefix = bytes(range(32))+bytes(range(12))+bytes(8)
+    rows = [prefix+bytes([kind])+b'abc' for kind in [0,1,20,24,255]]
+    out = record_rows(record_exe,tmp_path,'seal',3,0,rows)
+    assert out == [bytes(9+5+4+16)]*len(rows)
