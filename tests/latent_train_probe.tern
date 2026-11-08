@@ -13,6 +13,13 @@ let targets = load_tensor(a[3], "int64", 2)
 let ledger = load_tensor(a[4], "int32", 2)
 let z0 = load_tensor(a[5], "int32", 2)
 let prior_freeze = HM.FRZ[0]
+if c.DI > 0 {
+    HM.set_freeze(1)
+    assert(HM.trains(c, HM.pi(c)) & -HM.trains(c,0), "existing projector-only freeze changed")
+    HM.set_freeze(2)
+    for i in 0..len(base.mats) { assert(-HM.trains(c,i), "freeze-all leaves a base matrix trainable") }
+    HM.set_freeze(prior_freeze)
+}
 let tr = LT.create(c, base, lp, env("TERN_DEVICE") == "gpu", shape(targets)[0] - 1, 0)
 assert(HM.FRZ[0] == prior_freeze, "latent create leaked global freeze")
 if file_exists(a[1] + "/latent/train.meta.npy") { LT.restore_optimizer(tr, a[1]) }

@@ -38,8 +38,14 @@ def run_train(binary,base,latent,out,targets,ledger,z0,steps=3,policy=False,devi
     return out
 
 
-def test_native_frozen_base_keeps_latent_trainable(train_binary,tmp_path):
+@pytest.mark.parametrize('image_width',[0,32])
+def test_native_frozen_base_keeps_latent_trainable(train_binary,tmp_path,image_width):
     base=grouped_step(tmp_path)
+    if image_width:
+        cfgv=np.load(base.parent/'cfg.npy');cfgv[9]=image_width
+        np.save(base.parent/'cfg.npy',cfgv)
+        np.save(base/'proj.npy',np.zeros((32,image_width),np.int16))
+        np.save(base/'proj.e.npy',np.full(32,1<<24,np.int64))
     cfg,par=HD.load_params(str(base))
     lp=L.make_trit_params(cfg,0,init='zero',seed=2)
     L.save(lp,base)

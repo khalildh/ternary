@@ -267,7 +267,9 @@ fn mat_name(c: Cfg, i) {
 }
 
 # Freezing (docs/vlm.md stage 1): FRZ[0] = 1 trains only the image projector (the other matrices get no gradient, no
-# tensor of the language model is updated; the clipping norm is the projector's). set_freeze before the first step.
+# tensor of the language model is updated; the clipping norm is the projector's).
+# FRZ[0] = 2 freezes ALL base parameters, including a present image projector.
+# Set the mode before the first step; latent training scopes/restores it.
 let FRZ = ints_zeros(1)
 fn set_freeze(f) { FRZ[0] = f }
 
@@ -292,7 +294,7 @@ fn set_dxin(on: logic, d: tensor[int32, 2]) {
 fn trains(c: Cfg, i) -> logic {                                          # matrix i
     if is_router(c, i) { return false }   # the rule never steps a router (is_router, above)
     if i == 0 & SKE[0] == 1 { return false }   # (E stepped by another model: an MTP block's, set_shared_e)
-    return -lora_on() & (FRZ[0] == 0 | (c.DI > 0 & i == pi(c)))
+    return -lora_on() & (FRZ[0] == 0 | (FRZ[0] == 1 & c.DI > 0 & i == pi(c)))
 }
 fn trains_gains() { return FRZ[0] == 0 & -lora_on() }
 

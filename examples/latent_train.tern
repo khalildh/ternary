@@ -30,7 +30,7 @@ fn create(c: HM.Cfg, base: HM.Params, lp: Lat.Params, gpu: logic, max_k, seed) -
     assert(shape(lp.matrix.G)[0] == c.D, "latent training: load_training required")
     assert(len(lp.meta) >= 10 && lp.meta[8] == 1 & lp.meta[9] == 1, "latent training: gains/scales must be frozen")
     let previous_freeze = HM.FRZ[0]
-    HM.set_freeze(1)
+    HM.set_freeze(2)                         # all base parameters, including DI>0 projector
     if c.NG > 0 { HM.use_gathered() }
     let X = HM.ctx(c, gpu)
     let ix = len(base.mats)
@@ -162,7 +162,7 @@ fn backward_policy(t: Train, tape: Tape, optimizer_step, train_base: logic, call
     if train_base {
         for m in t.base.mats { assert(shape(m.G)[0] == shape(m.W)[0], "latent policy backward: frozen base has no gradient buffers") }
         HM.set_freeze(0)
-    } else { HM.set_freeze(1) }
+    } else { HM.set_freeze(2) }
     let n = t.X.N
     let d = t.X.cfg.D
     let ds = d * d

@@ -131,8 +131,12 @@ for this same-position phase loss.
   checkpoint and passed K0/K1/K2 zero-update hidden/grouped-loss parity, then
   failed with division by zero during its first backward. No update or trained
   checkpoint was accepted. It exited after 5.08s with at least 62% free memory;
-  the failure is under investigation. A separate tiny compiled CPU frozen-base
-  regression matches reference gradients and masters across two latent updates.
+  an instrumented repeat identified the latent trainer's freeze-mode mismatch:
+  mode1 trains an image projector, and the real checkpoint has DI768. The
+  frozen projector has no gradient storage. Explicit mode2 now freezes all base
+  parameters while preserving mode1's projector-only behavior. Tiny compiled CPU
+  regressions with DI0 and DI32 match reference gradients/masters over two
+  latent updates; the corrected full-model GPU retry is still pending.
 
 Native full-model correctness, actual training benefit, matched K=0 and
 zero-update extra-pass controls, autonomous THINK selection and retained-language
