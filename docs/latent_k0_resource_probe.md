@@ -96,5 +96,19 @@ free62%, without model execution. Resource source SHA
 `4f56386eabd796a0313ea0ac20173a4d7229ac37f9912cb7a1acd4f628cad275`;
 compiled binary SHA
 `68358d7b8b716cd65b5a41d04eef32b61b2c23650529c55739739a91917edc14`.
-No full-model/GPU resource execution has yet occurred. Retained command/input
-pins are in `build/resource_N256/plan.json`; guard logs/telemetry refuse overwrite.
+The subsequent separately leased N256 native Metal probe passed in8.0186s,
+peak process-group5,122,576KiB (about4.89GiB), minimum free36%, exit0/no cap.
+All final hidden rows and per-position losses match the zero-module control
+exactly. The genuine ordinary update has188,912 nonzero grouped-head gradient
+entries and23,732 changed head master entries. This count concerns master
+weights; effective quantized changes were not separately measured here.
+Grouped/base SRM increments313701→313702, embedding U313701→313702, embedding
+SRM remains0 and latent U remains0. The complete unused latent numeric state
+matches its initial files after the update. Source sizes/mtime/inode remain
+unchanged; no source-content rehash or saved model checkpoint is claimed.
+
+Retained command/input pins are in `build/resource_N256/plan.json`; guard
+logs/telemetry and `gpu_result/metrics.npy` refuse overwrite. This is one
+unbound ordinary-resource update, with no learned actor/THINK selection,
+quality, serving or producer-admission claim. N512 inputs may be staged from
+the same source document, but execution requires a new lease after this result.
