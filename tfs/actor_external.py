@@ -51,3 +51,22 @@ def manifest():
                   live_state="ephemeral RunContext GPU buffers; never learned/checkpoint parameters")
     canonical = json.dumps(schema, sort_keys=True, separators=(",", ":"))
     return {**schema, "sha256": hashlib.sha256(canonical.encode()).hexdigest()}
+
+
+def signed_result_profile():
+    """Optional Result24 profile, separate from the unchanged generic ABI pin."""
+    schema=dict(version=1,name='signed-stream-result-flags-v1',status='unbound; compiled provider binding required',
+        result_schema_sha256=manifest()['sha256'],services=[0,1],
+        flags=dict(HANDLE_TAINTED=1,TRANSFER_COUNT_INEXACT=2),allowed_flags=[0,1,3],
+        rules=['inexact implies tainted; flag2 alone and unknown bits rejected',
+               'OK requires flags0; nonOK requires payload_byte_length0',
+               'io_descriptor echoes the exact prebound Intent.target_descriptor on every status',
+               'tainted or invalid profile result requires compiled CLOSE of the prebound handle; no hidden reuse/retry'],
+        byte_count='confirmed_bytes and byte_count_exact are audit receipt fields only; never encode them as payload length, evidence_ref, reserved or arbitrary flag bits',
+        byte_budget='reserve and charge the FULL admitted transport-byte bound at ISSUE; no refund based on incomplete counts; aggregate logical/run reservation enforcement required before live binding',
+        scope='socket application-frame bytes; any explicitly allowed host TLS/handshake traffic requires separate physical-budget metrics',
+        no_host_policy='bridge signs/verifies/transports/copies; controller selects explicit CLOSE or subsequent action',
+        decoder='physical int64 ingress validation precedes trit graph; transport status never substitutes semantic RPC/HTTP status',
+        live_binding=False)
+    canonical=json.dumps(schema,sort_keys=True,separators=(',',':'))
+    return {**schema,'sha256':hashlib.sha256(canonical.encode()).hexdigest()}
