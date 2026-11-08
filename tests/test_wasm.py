@@ -91,6 +91,30 @@ def on_wasm(src, tmp_path, env=None, bits=64):
     return r.stdout, r.returncode, r.stderr
 
 
+@needs_wasm
+@pytest.mark.parametrize("bits", [64, 32])
+def test_libc_realpath_allocated_result_and_missing_path(tmp_path, bits):
+    """Checkpoint metadata resolves paths and releases libc-owned buffers."""
+    src = '''
+extern {
+    fn realpath(path: str, resolved: ptr) -> ptr
+    fn free(p: ptr)
+}
+let resolved = realpath(".", ptr_null())
+assert(-ptr_is_null(resolved), "existing directory resolves")
+let absolute = ptr_str(resolved)
+assert(starts_with(absolute, "/"), "resolved path is absolute")
+free(resolved)
+let missing = realpath("/tern-wasm-missing-checkpoint-parent/child", ptr_null())
+assert(ptr_is_null(missing), "missing path returns null")
+free(missing)
+print("realpath allocation and failure passed")
+'''
+    out, code, err = on_wasm(src, tmp_path, bits=bits)
+    assert code == 0, err
+    assert out == "realpath allocation and failure passed\n"
+
+
 def wasm_cases():
     from tests.test_x86 import CASES
     cases = dict(CASES)
