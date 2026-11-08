@@ -9,7 +9,7 @@ type ParserNet = { c: W.Circuit, inputs: list[int], outputs: list[int], v0: int,
 # Outputs: next six state cells,valid,action,error,start0,len0,start1,len1,nfields.
 # action is the opener offset in act.NAMES; malformed action=16.
 # error: reserved=1,unexpected=2,nested=3,empty=4,field-too-long=5.
-fn build(v0: int, maxfield: int) -> ParserNet {
+fn build_opts(v0: int, maxfield: int, literal_fields: logic) -> ParserNet {
     assert(v0 >= 0 & maxfield > 0, "actor parser bounds")
     let c = W.w_new()
     let x: list[int] = []
@@ -25,14 +25,19 @@ fn build(v0: int, maxfield: int) -> ParserNet {
         C.eqk(c, t, 5), C.eqk(c, t, 6), C.eqk(c, t, 7), C.eqk(c, t, 8)])
     let bare = W.w_sum(c, [C.eqk(c, t, 0), C.eqk(c, t, 4), C.eqk(c, t, 5), C.eqk(c, t, 7)])
     let start = C.band(c, idle, C.band(c, openers, C.inv(c, bare)))
-    let plain = C.band(c, inside, C.inv(c, inact))
     let sep = C.band(c, inside, C.band(c, C.eqk(c, x[0], 2), C.band(c, C.eqk(c, x[1], 0), C.eqk(c, t, 2))))
     let end = C.band(c, inside, C.eqk(c, t, 9))
+    let plain = C.band(c, inside, C.inv(c, inact))
+    if literal_fields {
+        plain = C.band(c, inside, C.inv(c, C.bor(c, sep, end)))
+        reserved = C.band(c, reserved, idle)
+    }
     let length = C.choose(c, C.eqk(c, x[1], 0), x[3], x[5])
     let too_long = C.band(c, plain, W.w_ge(c, length, C.kon(c, maxfield)))
     let empty = C.band(c, end, C.eqk(c, W.w_add(c, x[3], x[5]), 0))
     let unexpected = C.band(c, idle, C.band(c, inact, C.inv(c, openers)))
     let nested = C.band(c, inside, C.band(c, inact, C.inv(c, C.bor(c, sep, end))))
+    if literal_fields { nested = z }
     let error = z
     error = C.choose(c, unexpected, C.kon(c, 2), error)
     error = C.choose(c, nested, C.kon(c, 3), error)
@@ -61,5 +66,11 @@ fn build(v0: int, maxfield: int) -> ParserNet {
     push(nxt, C.choose(c, inside, W.w_addk(c, x[1], 1), z))
     return ParserNet { c: c, inputs: x, outputs: nxt, v0: v0, maxfield: maxfield }
 }
+
+# The literal profile preserves raw payload IDs except framing END and the
+# first CALL ARGS separator. Their literal text uses ordinary base-byte IDs.
+# Legacy parser semantics are retained by build(); callers opt in explicitly.
+fn build(v0: int, maxfield: int) -> ParserNet { return build_opts(v0, maxfield, false) }
+fn build_literal(v0: int, maxfield: int) -> ParserNet { return build_opts(v0, maxfield, true) }
 
 fn export(net: ParserNet, dir: str) { C.export_graph(net.c, net.inputs, net.outputs, [net.v0, net.maxfield], dir) }

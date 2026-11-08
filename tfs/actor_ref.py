@@ -15,6 +15,7 @@ INIT, TOKEN, SPAWN, RECV, WAIT, ANSWER, CANCEL, CALL, RESULT, FAIL, YIELD, ACK =
 FEED, APPEND = 12, 13
 CONTINUE, ERROR = 14, 15
 DISCOVER = 17
+LATENT_WORK = 18
 LIVE = {READY, WAITING, TOOLWAIT}
 
 
@@ -64,7 +65,7 @@ def transition(state, event, cfg=Config()):
     running = run == 0 and n > 0
     valid = 0 <= actor < n
     active = running and valid and actor == cursor and slots[actor, 0] == READY and kind in {
-        TOKEN, SPAWN, RECV, WAIT, ANSWER, CANCEL, CALL, FAIL, YIELD, ACK, FEED, APPEND, CONTINUE, ERROR, DISCOVER}
+        TOKEN, SPAWN, RECV, WAIT, ANSWER, CANCEL, CALL, FAIL, YIELD, ACK, FEED, APPEND, CONTINUE, ERROR, DISCOVER, LATENT_WORK}
     result = running and valid and kind == RESULT and slots[actor, 0] == TOOLWAIT
     external_feed = running and valid and kind == FEED
     error = 0 if (init or active or result or external_feed) else 1
@@ -84,8 +85,9 @@ def transition(state, event, cfg=Config()):
     append_ok = not active or (arglen >= 0 and slots[actor, 3] + arglen <= cfg.context)
     feed_ok = not external_feed or (arglen >= 0 and slots[actor, 9] + arglen <= slots[actor, 3])
     context_fail = active and ((kind == TOKEN and slots[actor, 3] >= cfg.context) or (kind == APPEND and not append_ok))
-    budget = active and kind == TOKEN and work >= cfg.work
+    budget = active and kind in {TOKEN, LATENT_WORK} and work >= cfg.work
     token = active and kind == TOKEN and not context_fail and not budget
+    latent_work = active and kind == LATENT_WORK and not budget
     failing = active and (kind == FAIL or context_fail)
     call = active and kind == CALL and calls < cfg.calls
     cancel = active and kind == CANCEL and 0 <= arg < n and slots[arg, 1] == actor
@@ -107,6 +109,7 @@ def transition(state, event, cfg=Config()):
         out[0:2] = [1, 0]
     if token:
         rows[actor, 3] += 1
+    if token or latent_work:
         out[2] += 1
     if active and kind == APPEND and append_ok:
         rows[actor, 3] += arglen
@@ -172,7 +175,7 @@ def transition(state, event, cfg=Config()):
     if (active or external_feed) and error:
         rows[actor, 10:12] = [5, error]
 
-    q = quantum + int(token)
+    q = quantum + int(token or latent_work)
     rotate = (active and kind == YIELD) or q >= cfg.quantum or not (0 <= cursor < cfg.actors and rows[cursor, 0] == READY)
     if active or result:
         chosen = -1

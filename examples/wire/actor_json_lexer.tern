@@ -1,0 +1,94 @@
+# Strict bounded JSON-call lexer in exact recurrent trit weights.
+# Supports objects, strings and signed32 integers; arrays/bool/null/floats are
+# outside the flat PR285 argument schema. This does not perform schema dispatch.
+import wire as W
+import actor_control as C
+import actor_json_string as J
+
+type Lexer = { c: W.Circuit, inputs: list[int], outputs: list[int], size: int }
+# State: mode,error,magnitude,negative,string_decoder[9]. mode idle0/string1/
+# minus2/zero3/digits4. Input adds byte,eof. Output adds event,integer,event2,
+# decoded_count,bytes[4],string_begin. Event none0/{1/}2/:3/,4/string5/int6.
+# A number ending at punctuation emits INTEGER then that punctuation in the
+# SAME device step; downstream framing unrolls both events, without host replay.
+fn punctuation(c: W.Circuit, byte: int) -> int {
+    let ev = C.kon(c, 0)
+    for pair in [(123,1),(125,2),(58,3),(44,4)] { ev = C.choose(c, C.eqk(c, byte, pair.0), C.kon(c, pair.1), ev) }
+    return ev
+}
+fn whitespace(c: W.Circuit, byte: int) -> int {
+    return C.bor(c, C.bor(c, C.eqk(c, byte, 32), C.eqk(c, byte, 9)), C.bor(c, C.eqk(c, byte, 10), C.eqk(c, byte, 13)))
+}
+fn apply(c: W.Circuit, x: list[int], limit: int) -> list[int] {
+    assert(len(x) == 15 & limit > 0, "JSON lexer input shape")
+    let out: list[int] = []
+    for i in 0..13 { push(out, x[i]) }
+    let zero = C.kon(c, 0)
+    let one = C.kon(c, 1)
+    let byte = x[13]
+    let eof = C.eqk(c, x[14], 1)
+    let live = C.eqk(c, x[1], 0)
+    let idle = C.band(c, live, C.eqk(c, x[0], 0))
+    let active = C.band(c, live, C.inv(c, eof))
+    let digit = J.between(c, byte, 48, 57)
+    let value = W.w_addk(c, byte, -48)
+    let ws = whitespace(c, byte)
+    let punct = punctuation(c, byte)
+    let has_punct = W.w_gt(c, punct, zero)
+    let quote = C.eqk(c, byte, 34)
+    let minus = C.eqk(c, byte, 45)
+    let begin = C.band(c, C.band(c, idle, C.inv(c, eof)), quote)
+    let string = C.band(c, live, C.bor(c, C.eqk(c, x[0], 1), begin))
+    let sx: list[int] = []
+    for i in 0..9 { push(sx, C.choose(c, begin, zero, x[4 + i])) }
+    push(sx, byte); push(sx, x[14])
+    let decoded = J.apply(c, sx, limit)
+    for i in 0..9 { C.set_if(c, out, 4 + i, string, decoded[i]) }
+    C.set_if(c, out, 0, begin, one)
+    let string_done = C.band(c, string, decoded[14])
+    C.set_if(c, out, 0, string_done, zero)
+    let started = C.band(c, C.band(c, idle, C.inv(c, eof)), digit)
+    let negative = C.band(c, C.band(c, idle, C.inv(c, eof)), minus)
+    C.set_if(c, out, 0, negative, C.kon(c, 2))
+    C.set_if(c, out, 2, negative, zero)
+    C.set_if(c, out, 3, negative, one)
+    C.set_if(c, out, 3, started, zero)
+    let after_minus = C.band(c, active, C.eqk(c, x[0], 2))
+    let first = C.bor(c, started, C.band(c, after_minus, digit))
+    C.set_if(c, out, 0, first, C.choose(c, C.eqk(c, byte, 48), C.kon(c, 3), C.kon(c, 4)))
+    C.set_if(c, out, 2, first, value)
+    let number = C.band(c, live, C.bor(c, C.eqk(c, x[0], 3), C.eqk(c, x[0], 4)))
+    let extend = C.band(c, C.band(c, number, C.inv(c, eof)), digit)
+    let magnitude = W.w_add(c, W.w_scale(c, x[2], 10), value)
+    C.set_if(c, out, 2, extend, magnitude)
+    let finish = C.band(c, number, C.bor(c, eof, C.inv(c, digit)))
+    C.set_if(c, out, 0, finish, zero)
+    let error = zero
+    error = C.choose(c, C.band(c, C.band(c, idle, C.inv(c, eof)), C.inv(c,
+        C.bor(c, ws, C.bor(c, has_punct, C.bor(c, quote, C.bor(c, minus, digit)))))), one, error)
+    error = C.choose(c, C.band(c, after_minus, C.inv(c, digit)), one, error)
+    error = C.choose(c, C.band(c, C.band(c, live, eof), C.eqk(c, x[0], 2)), one, error)
+    error = C.choose(c, C.band(c, extend, C.eqk(c, x[0], 3)), one, error)
+    error = C.choose(c, C.band(c, finish, C.inv(c, C.bor(c, eof, C.bor(c, ws, has_punct)))), one, error)
+    error = C.choose(c, C.band(c, extend, W.w_gt(c, magnitude, C.kon(c, 2147483648))), C.kon(c, 2), error)
+    error = C.choose(c, C.band(c, finish, C.band(c, C.eqk(c, x[3], 0), W.w_gt(c, x[2], C.kon(c, 2147483647)))), C.kon(c, 2), error)
+    error = C.choose(c, C.band(c, string, W.w_gt(c, decoded[8], zero)), C.kon(c, 3), error)
+    C.set_if(c, out, 1, live, error)
+    let good = C.band(c, live, C.eqk(c, error, 0))
+    let event = C.choose(c, finish, C.kon(c, 6), C.choose(c, string_done, C.kon(c, 5),
+        C.choose(c, C.band(c, idle, C.inv(c, eof)), punct, zero)))
+    push(out, C.band(c, good, event))
+    push(out, C.band(c, C.band(c, good, finish), C.choose(c, C.eqk(c, x[3], 1), W.w_neg(c, x[2]), x[2])))
+    push(out, C.band(c, C.band(c, good, C.band(c, finish, C.inv(c, eof))), punct))
+    push(out, C.band(c, C.band(c, good, string), decoded[9]))
+    for i in 0..4 { push(out, C.band(c, C.band(c, good, string), decoded[10 + i])) }
+    push(out, C.band(c, good, begin))
+    return out
+}
+fn build(limit: int) -> Lexer {
+    let c = W.w_new()
+    let x: list[int] = []
+    for i in 0..15 { push(x, W.w_input(c)) }
+    return Lexer { c: c, inputs: x, outputs: apply(c, x, limit), size: 13 }
+}
+fn export(net: Lexer, directory: str) { C.export_graph(net.c, net.inputs, net.outputs, [net.size], directory) }

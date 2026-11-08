@@ -1,0 +1,4 @@
+import actor_latent_control as L
+let a = args()
+assert(len(a) == 1, "actor_latent_control_export OUT")
+L.export(L.build(2, 107, 2, 3, 4, true), a[0])

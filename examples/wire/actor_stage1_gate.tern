@@ -1,0 +1,33 @@
+# Pre-token permissions from actual compiled actor state, not host predicates.
+import wire as W
+import actor_control as C
+from actor_control import Config
+type Gate = { c: W.Circuit,inputs: list[int],outputs: list[int] }
+# Input ABI3 state + source_role. Output subject,epoch,parser_idle,native_outer,
+# work_ready,parser_kind,context_length,committed_cache_position,token_ready.
+# A full context can still authorize same-position latent work; it cannot start
+# a native call or commit another token. Current IDs are monotonic per run, so
+# allocated actors have epoch1 and are never rebound after retirement.
+fn build(cfg: Config) -> Gate {
+    let c = W.w_new()
+    let core = C.size(cfg)
+    let n = core+7*cfg.actors
+    let x: list[int] = []
+    for i in 0..n+1 { push(x,W.w_input(c)) }
+    let zero = C.kon(c,0)
+    let subject = x[1]
+    let allocated = C.band(c,W.w_ge(c,subject,zero),W.w_lt(c,subject,x[0]))
+    let ready = C.band(c,allocated,C.band(c,C.eqk(c,x[5],0),C.eqk(c,C.pick(c,cfg,x,subject,0),C.READY)))
+    let context = C.pick(c,cfg,x,subject,3)
+    let cache = C.pick(c,cfg,x,subject,9)
+    let work = C.band(c,ready,C.band(c,W.w_eq(c,cache,context),W.w_lt(c,x[2],C.kon(c,cfg.work))))
+    let token_ready = C.band(c,work,W.w_lt(c,context,C.kon(c,cfg.context)))
+    let kind = zero
+    for j in 0..cfg.actors { kind = W.w_add(c,kind,C.band(c,C.eqk(c,subject,j),x[core+7*j])) }
+    let idle = C.eqk(c,kind,0)
+    let source = C.bor(c,C.eqk(c,x[n],0),C.eqk(c,x[n],1))
+    let outer = C.band(c,token_ready,C.band(c,idle,source))
+    return Gate { c: c,inputs: x,outputs: [subject,C.band(c,allocated,C.kon(c,1)),idle,outer,work,kind,context,
+        cache,token_ready] }
+}
+fn export(net: Gate,directory: str) { C.export_graph(net.c,net.inputs,net.outputs,[],directory) }

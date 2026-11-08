@@ -1,0 +1,69 @@
+# Native calculator returns -> common scalar result token arena, in weights.
+# This pins PR285 calc's decimal-string / not_exact behavior; no host conversion.
+import wire as W
+import actor_control as C
+type Collector = { c: W.Circuit, inputs: list[int], outputs: list[int], size: int }
+# State active,length,actor,epoch,ticket,error,seen_terminal(0/OK1/ERR2).
+# Tail event(open0/token1/terminal2/cancel3),role,actor,epoch,ticket,token,
+# terminal_cap,status,post_force,grant. All writes target this private result arena.
+# Output state + write_count,write_offset,9tokenIDs,ready,frame_token,body_length,
+# end_token,opaque_body_role. A terminal token must already be consumed.
+fn build(digit_ids: list[int], minus_id: int, done_id: int, err_id: int,
+         byte_ids: list[int], actor_lo: int, capacity: int) -> Collector {
+    assert(len(digit_ids) == 10 & len(byte_ids) == 256 & capacity >= 17,"calc result profile")
+    let c = W.w_new()
+    let x: list[int] = []
+    for i in 0..17 { push(x,W.w_input(c)) }
+    let out: list[int] = []
+    for i in 0..7 { push(out,x[i]) }
+    let zero = C.kon(c,0)
+    let one = C.kon(c,1)
+    let event = x[7]
+    let scope = C.band(c,C.eqk(c,x[16],1),C.band(c,W.w_eq(c,x[9],x[2]),
+        C.band(c,W.w_eq(c,x[10],x[3]),W.w_eq(c,x[11],x[4]))))
+    let open = C.band(c,C.eqk(c,event,0),C.band(c,C.eqk(c,x[0],0),C.band(c,C.eqk(c,x[16],1),
+        C.band(c,W.w_ge(c,x[9],zero),C.band(c,W.w_ge(c,x[10],one),W.w_ge(c,x[11],one))))))
+    let token = C.band(c,C.eqk(c,event,1),C.band(c,C.eqk(c,x[0],1),C.band(c,scope,C.eqk(c,x[8],1))))
+    let char = C.kon(c,-1)
+    for d in 0..10 { char = C.choose(c,C.eqk(c,x[12],digit_ids[d]),C.kon(c,byte_ids[48+d]),char) }
+    char = C.choose(c,C.eqk(c,x[12],minus_id),C.kon(c,byte_ids[45]),char)
+    let digit = W.w_ge(c,char,zero)
+    let done = C.eqk(c,x[12],done_id)
+    let failed = C.eqk(c,x[12],err_id)
+    let fresh = C.eqk(c,x[6],0)
+    let append = C.band(c,token,C.band(c,fresh,C.band(c,digit,W.w_lt(c,x[1],C.kon(c,capacity)))))
+    let native_error = C.band(c,token,C.band(c,fresh,failed))
+    let finish = C.band(c,C.eqk(c,event,2),C.band(c,C.eqk(c,x[0],1),C.band(c,scope,
+        C.band(c,C.eqk(c,x[13],1),C.band(c,C.eqk(c,x[15],0),C.band(c,W.w_eq(c,x[14],x[6]),
+        C.band(c,W.w_ge(c,x[14],one),W.w_le(c,x[14],C.kon(c,2)))))))))
+    let cancel = C.band(c,C.eqk(c,event,3),C.band(c,C.eqk(c,x[0],1),C.band(c,
+        W.w_eq(c,x[9],x[2]),W.w_eq(c,x[10],x[3]))))
+    let values = [one,zero,x[9],x[10],x[11],zero,zero]
+    for i in 0..7 { C.set_if(c,out,i,open,values[i]) }
+    C.set_if(c,out,1,append,W.w_addk(c,x[1],1))
+    C.set_if(c,out,1,native_error,C.kon(c,9))
+    C.set_if(c,out,5,native_error,C.kon(c,4))
+    C.set_if(c,out,6,C.band(c,token,C.band(c,fresh,done)),one)
+    C.set_if(c,out,6,native_error,C.kon(c,2))
+    C.set_if(c,out,0,C.bor(c,finish,cancel),zero)
+    let bad_token = C.band(c,token,C.inv(c,C.band(c,fresh,C.bor(c,digit,C.bor(c,done,failed)))))
+    let overflow = C.band(c,token,C.band(c,digit,W.w_ge(c,x[1],C.kon(c,capacity))))
+    C.set_if(c,out,5,bad_token,one)
+    C.set_if(c,out,5,overflow,C.kon(c,2))
+    # Invalid scope/source is a no-op: protected skill results cannot be forged
+    # by literal MODEL/task/mail tokens or a stale actor/ticket.
+    let count = C.choose(c,native_error,C.kon(c,9),C.band(c,append,one))
+    let offset = C.choose(c,native_error,zero,x[1])
+    push(out,count);push(out,offset)
+    let error_text = "not_exact"
+    for j in 0..9 { push(out,C.choose(c,native_error,C.kon(c,byte_ids[error_text[j]]),C.choose(c,C.eqk(c,C.kon(c,j),0),char,zero))) }
+    let successful = C.band(c,C.eqk(c,x[6],1),C.band(c,C.eqk(c,x[5],0),W.w_gt(c,x[1],zero)))
+    let ready = C.band(c,finish,C.bor(c,successful,C.band(c,C.eqk(c,x[6],2),C.eqk(c,x[5],4))))
+    push(out,ready)
+    push(out,C.choose(c,successful,C.kon(c,actor_lo+10),C.kon(c,actor_lo+11)))
+    push(out,C.band(c,ready,x[1]))
+    push(out,C.kon(c,actor_lo+9))
+    push(out,C.kon(c,7))
+    return Collector { c: c,inputs: x,outputs: out,size: 7 }
+}
+fn export(net: Collector,directory: str) { C.export_graph(net.c,net.inputs,net.outputs,[net.size],directory) }

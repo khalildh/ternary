@@ -1,0 +1,68 @@
+# Supplied-JSON component conformance; no language model/policy in this probe.
+import actor_common_fs as A
+import actor_common_tokens as T
+import skill_fs_bytes as B
+import skill_runtime as S
+let a = args()
+assert(len(a) == 2,"actor_common_fs_probe STAGE FS_PROFILE")
+let s = A.load(a[0])
+let normal = B.load(a[1])
+let common = B.common_view(normal,S.load(a[0]+"/common_span.npy"))
+let ingress = T.load(s.parser,a[1]+"/codec",a[0]+"/piece.npy")
+let index = load_tensor(a[0]+"/index.npy","int64",1)
+gpu kernel pretrace(input: buf[int64], output: buf[int64], trace: buf[int64], at: uint32) group 1 {
+    for j in uint32(0)..45 { trace[275*at+j] = input[j] }
+    for j in uint32(0)..9 { trace[275*at+45+j] = output[j] }
+}
+gpu kernel posttrace(adapter_in: buf[int64], adapter_out: buf[int64], calls_in: buf[int64], calls_out: buf[int64],
+                     event: buf[int64], stable: buf[int64], trace: buf[int64], at: uint32) group 1 {
+    for j in uint32(0)..68 { trace[275*at+54+j] = adapter_in[j] }
+    for j in uint32(0)..22 { trace[275*at+122+j] = adapter_out[j] }
+    for j in uint32(0)..49 { trace[275*at+144+j] = calls_in[j] }
+    for j in uint32(0)..49 { trace[275*at+193+j] = calls_out[j] }
+    for j in uint32(0)..12 { trace[275*at+242+j] = event[j] }
+    for j in uint32(0)..21 { trace[275*at+254+j] = stable[j] }
+}
+# Explicit standalone BOS once, before any accepted call/task replay.
+gpu_batch_begin()
+B.queue_preview(normal,tensor([0],"int64"),tensor([0],"int64"))
+B.queue_prepare(normal,s.grant,s.tickets)
+gpu_batch_end()
+let bos_event = B.execute(normal)
+for i in 0..len(index) {
+    let pre = a[0]+"/case_"+str(i)
+    let bytes = load_tensor(pre+".bytes.npy","int64",1)
+    let initial_clock = normal.fs.clock[0]
+    T.reset(ingress)
+    let tokens = load_tensor(pre+".tokens.npy","int64",1)
+    for t in 0..len(tokens) { T.feed(ingress,contiguous(tokens[t..t+1]),tensor([1],"int64")) }
+    let parsed = T.finish(ingress)
+    A.accept_parsed(s,normal)
+    save_tensor(pre+".parsed.npy",s.parser.engine.output)
+    save_tensor(pre+".arena.npy",s.parser.byte_values)
+    save_tensor(pre+".attempt_input.npy",s.calls.input)
+    save_tensor(pre+".attempt_output.npy",s.calls.graph.output)
+    let trace = zeros("int64",[128,275])
+    let count = 0
+    for step in 0..128 {
+        let command = A.preview(s,normal)
+        gpu_batch_begin()
+        launch(pretrace,1,s.clock_input,command,trace,step)
+        gpu_batch_end()
+        let kind = command[0]
+        assert(kind == 1 | kind == 2 | kind == 4 | kind == 5,"invalid compiled descriptor kind")
+        if kind != 5 { A.execute(s,normal,common,kind) }
+        gpu_batch_begin()
+        launch(posttrace,1,s.adapter.input,s.adapter.graph.output,s.calls.input,s.calls.graph.output,
+            normal.front.event,normal.stable,trace,step)
+        gpu_batch_end()
+        count = step+1
+        if kind == 4 | kind == 5 { break }
+    }
+    assert(count < 128,"common adapter bounded micro-op budget exhausted")
+    save_tensor(pre+".trace.npy",contiguous(trace[0..count]))
+    save_tensor(pre+".summary.npy",tensor([initial_clock,normal.fs.clock[0],count,s.calls.state[1]],"int64"))
+    write_file(a[0]+"/progress",str(i+1))
+}
+save_tensor(a[0]+"/final_fs_cache.npy",normal.fs.cache)
+print("common FS component trace complete")

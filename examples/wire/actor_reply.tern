@@ -16,7 +16,8 @@ fn segment(c: W.Circuit, segments: list[int], index: int, condition: int, space:
     for f in 0..4 { segments[4 * index + f] = C.choose(c, condition, values[f], segments[4 * index + f]) }
 }
 
-fn build(cfg: Config, v0: int, starts: list[int], lengths: list[int], maxreply: int) -> Reply {
+fn build_ext(cfg: Config, v0: int, starts: list[int], lengths: list[int], maxreply: int, result_cells: int, error_spans: list[(int,int,int)],namespace_actors: int) -> Reply {
+    assert(namespace_actors >= cfg.actors,"reply token namespace actor bound")
     assert(len(starts) == len(lengths) & len(starts) > 0 & maxreply >= 10, "actor reply tables")
     let core = C.build(cfg)
     let c = W.w_new()
@@ -49,8 +50,30 @@ fn build(cfg: Config, v0: int, starts: list[int], lengths: list[int], maxreply: 
     total = C.choose(c, C.eqk(c, kind, 2), W.w_addk(c, amount, 4), total)
     total = C.choose(c, C.eqk(c, kind, 4), W.w_addk(c, amount, 2), total)
     total = C.choose(c, C.eqk(c, kind, 6), W.w_addk(c, page_len, 3), total)
+    let error_start = zero
+    let error_length = zero
+    if len(error_spans) > 0 {
+        assert(error_spans[0].0 == -1,"named error fallback first")
+        error_start = C.kon(c,error_spans[0].1)
+        error_length = C.kon(c,error_spans[0].2)
+        for entry in error_spans {
+            assert(entry.1 >= 0 & entry.2 > 0 & entry.2+2 <= maxreply,"named error span bound")
+            error_start = C.choose(c,C.eqk(c,source,entry.0),C.kon(c,entry.1),error_start)
+            error_length = C.choose(c,C.eqk(c,source,entry.0),C.kon(c,entry.2),error_length)
+        }
+        total = C.choose(c,C.eqk(c,kind,5),W.w_addk(c,error_length,2),total)
+    }
     let span_ok = C.band(c, W.w_ge(c, source, zero), C.band(c, W.w_ge(c, amount, zero),
         W.w_le(c, W.w_add(c, source, amount), C.kon(c, cfg.actors * cfg.context))))
+    let protected_result = C.kon(c,0)
+    if result_cells > 0 {
+        assert(result_cells % cfg.actors == 0,"private result banks divide actor slots")
+        let width = result_cells/cfg.actors
+        let owner_start = W.w_addk(c,W.w_scale(c,actor,width),cfg.actors*cfg.context)
+        protected_result = C.band(c,C.eqk(c,kind,4),C.band(c,W.w_ge(c,source,owner_start),
+            C.band(c,W.w_ge(c,amount,zero),W.w_le(c,W.w_add(c,source,amount),W.w_addk(c,owner_start,width)))))
+        span_ok = C.bor(c,span_ok,protected_result)
+    }
     let needs_span = C.bor(c, C.eqk(c, kind, 2), C.eqk(c, kind, 4))
     let valid = C.band(c, W.w_le(c, total, C.kon(c, maxreply)),
         C.band(c, C.bor(c, C.inv(c, needs_span), span_ok), C.bor(c, C.inv(c, C.eqk(c, kind, 6)), page_valid)))
@@ -93,30 +116,56 @@ fn build(cfg: Config, v0: int, starts: list[int], lengths: list[int], maxreply: 
         counts[2] = W.w_add(c, counts[2], C.band(c, mine, C.bor(c, C.eqk(c, st, C.FAILED), C.eqk(c, st, C.CANCELLED))))
     }
     segment(c, segments, 0, status, 0, C.kon(c, v0 + 15), dest, one)
-    for f in 0..4 { segment(c, segments, f + 1, status, 0, W.w_addk(c, counts[f], v0 + 16 + cfg.actors), W.w_addk(c, dest, f + 1), one) }
+    for f in 0..4 { segment(c, segments, f + 1, status, 0, W.w_addk(c, counts[f], v0 + 16 + namespace_actors), W.w_addk(c, dest, f + 1), one) }
     segment(c, segments, 5, status, 0, C.kon(c, v0 + 9), W.w_addk(c, dest, 5), one)
     let returned = C.band(c, enabled, C.eqk(c, kind, 4))
     segment(c, segments, 0, returned, 0, C.kon(c, v0 + 10), dest, one)
     segment(c, segments, 1, returned, 1, source, W.w_addk(c, dest, 1), amount)
+    if result_cells > 0 {
+        segment(c,segments,1,C.band(c,returned,protected_result),4,W.w_addk(c,source,-cfg.actors*cfg.context),W.w_addk(c,dest,1),amount)
+    }
     segment(c, segments, 2, returned, 0, C.kon(c, v0 + 9), W.w_addk(c, W.w_add(c, dest, amount), 1), one)
     let failure = C.band(c, enabled, C.eqk(c, kind, 5))
     segment(c, segments, 0, failure, 0, C.kon(c, v0 + 11), dest, one)
-    let remainder = W.w_min(c, W.w_max(c, source, zero), C.kon(c, 255))
-    for bit in 0..8 {
-        let power = [128, 64, 32, 16, 8, 4, 2, 1][bit]
-        let digit = W.w_ge(c, remainder, C.kon(c, power))
-        remainder = W.w_sub(c, remainder, W.w_scale(c, digit, power))
-        segment(c, segments, bit + 1, failure, 0, W.w_addk(c, digit, v0 + 16 + cfg.actors), W.w_addk(c, dest, bit + 1), one)
+    if len(error_spans) > 0 {
+        segment(c,segments,1,failure,2,error_start,W.w_addk(c,dest,1),error_length)
+        segment(c,segments,2,failure,0,C.kon(c,v0+9),W.w_addk(c,W.w_add(c,dest,error_length),1),one)
+    } else {
+        let remainder = W.w_min(c, W.w_max(c, source, zero), C.kon(c, 255))
+        for bit in 0..8 {
+            let power = [128, 64, 32, 16, 8, 4, 2, 1][bit]
+            let digit = W.w_ge(c, remainder, C.kon(c, power))
+            remainder = W.w_sub(c, remainder, W.w_scale(c, digit, power))
+            segment(c, segments, bit + 1, failure, 0, W.w_addk(c, digit, v0 + 16 + namespace_actors), W.w_addk(c, dest, bit + 1), one)
+        }
+        segment(c, segments, 9, failure, 0, C.kon(c, v0 + 9), W.w_addk(c, dest, 9), one)
     }
-    segment(c, segments, 9, failure, 0, C.kon(c, v0 + 9), W.w_addk(c, dest, 9), one)
     let discovery = C.band(c, enabled, C.eqk(c, kind, 6))
     let more = W.w_lt(c, source, C.kon(c, len(starts) - 1))
     segment(c, segments, 0, discovery, 0, C.kon(c, v0 + 10), dest, one)
-    segment(c, segments, 1, discovery, 0, W.w_addk(c, more, v0 + 16 + cfg.actors), W.w_addk(c, dest, 1), one)
+    segment(c, segments, 1, discovery, 0, W.w_addk(c, more, v0 + 16 + namespace_actors), W.w_addk(c, dest, 1), one)
     segment(c, segments, 2, discovery, 2, page_start, W.w_addk(c, dest, 2), page_len)
     segment(c, segments, 3, discovery, 0, C.kon(c, v0 + 9), W.w_addk(c, W.w_add(c, dest, page_len), 2), one)
     for cell in segments { push(out, cell) }
     return Reply { c: c, cfg: cfg, inputs: input, outputs: out, size: n }
+}
+
+fn build(cfg: Config,v0: int,starts: list[int],lengths: list[int],maxreply: int) -> Reply {
+    return build_ext(cfg,v0,starts,lengths,maxreply,0,[],cfg.actors)
+}
+# Protected common-result arena has its own descriptor space4. It is never
+# copied into the model context before the ordinary append/context bound passes.
+fn build_stage1(cfg: Config,v0: int,starts: list[int],lengths: list[int],maxreply: int,result_cells: int) -> Reply {
+    assert(result_cells > 0,"Stage1 result arena bound")
+    return build_ext(cfg,v0,starts,lengths,maxreply,result_cells,[],cfg.actors)
+}
+fn build_stage1_named(cfg: Config,v0: int,starts: list[int],lengths: list[int],maxreply: int,result_cells: int,error_spans: list[(int,int,int)]) -> Reply {
+    assert(result_cells > 0 & len(error_spans) > 0,"Stage1 named reply profile")
+    return build_ext(cfg,v0,starts,lengths,maxreply,result_cells,error_spans,cfg.actors)
+}
+fn build_stage1_named_namespace(cfg: Config,v0: int,starts: list[int],lengths: list[int],maxreply: int,result_cells: int,error_spans: list[(int,int,int)],namespace_actors: int) -> Reply {
+    assert(result_cells > 0 & len(error_spans) > 0,"Stage1 named reply profile")
+    return build_ext(cfg,v0,starts,lengths,maxreply,result_cells,error_spans,namespace_actors)
 }
 
 fn export(net: Reply, dir: str) { C.export_graph(net.c, net.inputs, net.outputs, [net.cfg.actors, net.cfg.inbox, net.size], dir) }
