@@ -179,3 +179,14 @@ parity, then one full-model N256 K0/actor1/skill0/actor2 cycle with one final
 checkpoint and independent resumed comparison, then N512 if the measured floor
 allows. No GPU/full-model mixed run, trusted donor acceptance, learned actor
 autonomy or language-quality preservation is claimed yet.
+
+The tiny synthetic native Metal stage has now passed on
+`634d0879d646147b885a64a85b10a98e31632491`: one test in 10.03 seconds, whole
+guarded process 10.676 seconds, minimum 62% free memory, peak sampled group RSS
+972,416 KiB below 1 GiB, no stop/cap. Whole/dense/split GPU runs equal independent
+CPU replay for every numeric array, source bytes remain unchanged, and each K0
+visit preserves all eight latent files exactly. This does not supply actor or
+producer authentication for those synthetic fixtures. Telemetry/source pins,
+full source/result inventories, logical/mapping/profile/transition pins and
+complete fixtures are retained under ignored `build/mixed_gpu_telemetry.json`,
+`build/mixed_gpu_evidence.json`, `build/mixed_gpu.log`, `build/mixed_gpu_case`.
