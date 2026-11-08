@@ -1,0 +1,28 @@
+# Hex/byte representation shared by protocol CLI fixtures. No protocol semantics.
+fn unhex(h: str) -> list[int] {
+    let out: list[int] = []
+    if h == "-" { return out }
+    assert(len(h) % 2 == 0, "hex input length")
+    let digits = "0123456789abcdef"
+    for i in 0..len(h) / 2 {
+        let a = -1
+        let b = -1
+        for j in 0..16 {
+            if h[2 * i] == digits[j] { a = j }
+            if h[2 * i + 1] == digits[j] { b = j }
+        }
+        assert(a >= 0 && b >= 0, "hex input")
+        push(out, 16 * a + b)
+    }
+    return out
+}
+fn hex(bytes: list[int]) -> str {
+    let d = "0123456789abcdef"
+    let out = ""
+    for x in bytes {
+        let hi = bit_shr(x, 4)
+        let lo = bit_and(x, 15)
+        out = out + substr(d, hi, hi + 1) + substr(d, lo, lo + 1)
+    }
+    return out
+}

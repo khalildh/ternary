@@ -21,7 +21,9 @@ connection secrets are never baked into exported weights.
 | HMAC-SHA256 | Key preprocessing (including keys >64 bytes), ipad/opad XOR, SHA padding, block chaining, inner and outer hashes, byte output packing | RFC4231 cases1/2/6, empty key/message, random keys/messages using the same immutable graph; native CPU. Metal matches case1 and a second runtime key/message through the same exported graph | Recurrent size/performance optimization, side-channel review |
 | HKDF-SHA256 | Complete extract and expand, previous-block chaining and counters inside one graph; 1..64 output bytes | RFC5869 cases1 and3, including empty salt/info and a 42-byte two-block expansion | Full handshake schedule; broader bounds and recurrent implementation |
 | TLS key-derivation macros | HKDF-Expand-Label serialization/prefix/lengths and expansion; Derive-Secret includes SHA256 of runtime transcript bytes in the same graph | RFC8448 derived-secret vector; random keys/contexts/transcripts, empty context, a two-block label expansion; CPU | Full handshake state machine and complete key schedule; GPU measurements of these additional macros |
-| TLS1.3 record AEAD | Not implemented | Not tested | AES-GCM or ChaCha20-Poly1305 encryption and authentication, record nonces, fail-closed record parsing |
+| ChaCha20 | All quarter rounds, 32-bit modular adds/XOR/rotations, counter advancement, message XOR, counter-exhaustion rejection | RFC8439 block and random independent OpenSSL reference cases; message lengths0/1/63/64/65/114/256; CPU | TLS record nonces and framing; GPU measurements |
+| Poly1305 | Runtime-key clamping, message block encoding, exact radix-2^26 multiply/reduce, canonical modular reduction, final128-bit pad addition | RFC8439 tag; 180 random/zero/all-ones/carry-edge cases, lengths0..1024; CPU | Broader bounds and GPU measurements |
+| ChaCha20-Poly1305 AEAD | One graph joins the ChaCha20 one-time-key/ciphertext circuits and Poly1305; AAD/ciphertext padding and length encoding, tag verification, failed-authentication plaintext suppression | RFC8439 encrypt/decrypt, 10 public-length profiles vs independent cryptography library, every key/nonce/AAD/ciphertext/tag byte tampered separately, generic exported trit-graph replay; CPU | TLS record nonce/counter/framing integration; GPU measurements and side-channel review |
 | TLS1.3 handshake | Not implemented | Not tested | Client/server messages, negotiation, transcript state, ephemeral key exchange, Finished validation |
 | Certificates/identity | Not implemented | Not tested | DER/X.509, signature verification, trust path, hostname/SAN, validity time and policy |
 | Live web through new stack | Not implemented | Not tested | Integration of all required stages above; existing host TLS remains existing host TLS |
@@ -112,6 +114,11 @@ HKDF currently has CPU coverage; it has not been run on Metal. No full model
 checkpoint is used by these protocol tests.
 After adding the TLS key-derivation macros, all 11 focused CPU crypto tests
 passed in 21.62seconds, including the existing HMAC/HKDF regression checks.
+Additional CPU checks: ChaCha20 8 tests in4.01seconds; Poly1305 11 tests
+in1.49seconds; complete AEAD 13 tests in22.51seconds. Authentication failures
+return a zero validity flag and zero every plaintext output slot. Crypto from
+the independent Python cryptography library is a test oracle only; the Tern
+execution path calls only the generic circuit evaluator.
 
 Focused checks are intentional. The full pre-merge suite is skipped at the
 user's request. No new physical socket/packet I/O or real HTTPS is tested.
@@ -126,9 +133,8 @@ signature algorithm, SNI/hostname validation, and no0-RTT/resumption initially.
 This profile is a plan, not a compatibility claim; a server must negotiate a
 supported combination or the circuit must fail closed.
 
-1. Extend the implemented HKDF-Expand-Label and transcript-hashing macros with
-   ChaCha20/Poly1305 known-answer circuits, record nonce/counter construction,
-   tag verification and malformed
+1. Extend the implemented key-derivation and authenticated-encryption circuits
+   with TLS record nonce/counter construction and malformed
    record tests. Authentication failure must release no plaintext.
 2. Add X25519 with RFC7748 vectors and required invalid-shared-secret checks.
    Feed fresh OS/device entropy as an explicit input; keep ephemeral private
@@ -156,4 +162,5 @@ References: [UDP RFC768](https://www.rfc-editor.org/rfc/rfc768.html),
 [HKDF RFC5869](https://www.rfc-editor.org/rfc/rfc5869.html),
 [TLS1.3 RFC8446](https://www.rfc-editor.org/rfc/rfc8446.html),
 [TLS1.3 trace vectors RFC8448](https://www.rfc-editor.org/rfc/rfc8448.html),
+[ChaCha20/Poly1305 RFC8439](https://www.rfc-editor.org/rfc/rfc8439.html),
 [existing SHA circuit](wire_sha256.md), [recurrent wire VM](wire_vm.md).

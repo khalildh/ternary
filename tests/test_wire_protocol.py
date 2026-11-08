@@ -394,3 +394,160 @@ def test_tls_derive_secret_hashes_runtime_transcript(crypto_exe, tmp_path, trans
     if transcriptlen == 0:
         assert expected[0].hex() == '6f2615a108c702c5678f54fc9dbab69716c076189c48250cebeac3576c3611ba'
     assert crypto_run(crypto_exe, tmp_path, 'derive', ['derived', transcriptlen], rows) == expected
+
+
+@pytest.fixture(scope='module')
+def chacha_exe(tmp_path_factory):
+    p = tmp_path_factory.mktemp('chacha') / 'run'
+    command([sys.executable, '-m', 'tern.compiler',
+             str(ROOT / 'examples/wire/protocol_chacha_net.tern'), '-o', str(p)])
+    return p
+
+
+def test_chacha20_rfc8439_block_and_random(chacha_exe, tmp_path):
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
+    row = bytes(range(32))+bytes.fromhex('000000090000004a00000000')+struct.pack('<I',1)
+    rows = [row]
+    expected = [bytes.fromhex('10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4e'
+                              'd2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e')]
+    rng = random.Random(8439)
+    for _ in range(12):
+        key, nonce, counter = rng.randbytes(32), rng.randbytes(12), rng.randbytes(4)
+        rows.append(key+nonce+counter)
+        expected.append(Cipher(algorithms.ChaCha20(key, counter+nonce), mode=None).encryptor().update(bytes(64)))
+    assert crypto_run(chacha_exe, tmp_path, 'block', [], rows) == expected
+
+
+@pytest.mark.parametrize('length', [0, 1, 63, 64, 65, 114, 256])
+def test_chacha20_stream_and_counter_exhaustion(chacha_exe, tmp_path, length):
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
+    rows, expected = [], []
+    rng = random.Random(8439+length)
+    blocks = (length+63)//64
+    for count in [0,1,2**32-max(1,blocks),2**32-1]:
+        key, nonce, msg = rng.randbytes(32), rng.randbytes(12), rng.randbytes(length)
+        counter = struct.pack('<I', count)
+        rows.append(key+nonce+counter+msg)
+        if count + blocks > 2**32:
+            expected.append(bytes(1+length))
+        else:
+            expected.append(b'\1'+Cipher(algorithms.ChaCha20(key,counter+nonce),mode=None).encryptor().update(msg))
+    assert crypto_run(chacha_exe, tmp_path, 'stream', [length], rows) == expected
+
+
+@pytest.fixture(scope='module')
+def poly_exe(tmp_path_factory):
+    p = tmp_path_factory.mktemp('poly') / 'run'
+    command([sys.executable, '-m', 'tern.compiler',
+             str(ROOT / 'examples/wire/protocol_poly1305_net.tern'), '-o', str(p)])
+    return p
+
+
+def poly_rows(exe, tmp_path, length, rows):
+    import os
+    p = tmp_path / 'polyinput'
+    p.write_text(''.join(r.hex()+'\n' for r in rows))
+    r = subprocess.run([str(exe), str(length), str(p)], cwd=ROOT,
+                       text=True, capture_output=True, timeout=90,
+                       env={**os.environ, 'TERN_GC_MAX_MB': '4096'})
+    assert r.returncode == 0, r.stdout + r.stderr
+    return [bytes.fromhex(row) for row in r.stdout.splitlines()[:-1]]
+
+
+def test_poly1305_rfc8439(poly_exe, tmp_path):
+    key = bytes.fromhex('85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b')
+    assert poly_rows(poly_exe, tmp_path, 34, [key+b'Cryptographic Forum Research Group']) == [
+        bytes.fromhex('a8061dc1305136c6c22b8baf0c0127a9')]
+
+
+@pytest.mark.parametrize('length', [0, 1, 15, 16, 17, 31, 32, 64, 255, 1024])
+def test_poly1305_random_and_carry_edges(poly_exe, tmp_path, length):
+    from cryptography.hazmat.primitives.poly1305 import Poly1305
+    rng = random.Random(1305+length)
+    rows = [bytes(32+length), bytes([255])*(32+length), bytes([255])*16+bytes(16+length),
+            bytes(16)+bytes([255])*(16+length), b'\1'+bytes(31)+bytes([255])*length,
+            b'\2'+bytes(31)+bytes([255])*length]
+    rows.extend(rng.randbytes(32+length) for _ in range(12))
+    expected = [Poly1305.generate_tag(row[:32], row[32:]) for row in rows]
+    assert poly_rows(poly_exe, tmp_path, length, rows) == expected
+
+
+@pytest.fixture(scope='module')
+def aead_exe(tmp_path_factory):
+    p = tmp_path_factory.mktemp('aead') / 'run'
+    command([sys.executable, '-m', 'tern.compiler',
+             str(ROOT / 'examples/wire/protocol_aead_net.tern'), '-o', str(p)])
+    return p
+
+
+def aead_rows(exe, tmp_path, decrypt, aadlen, length, rows, export=None):
+    import os
+    p = tmp_path / 'aeadinput'
+    p.write_text(''.join(r.hex()+'\n' for r in rows))
+    argv = [str(exe), 'decrypt' if decrypt else 'encrypt', str(aadlen),str(length),str(p)]
+    if export is not None: argv.append(str(export))
+    r = subprocess.run(argv, cwd=ROOT, text=True, capture_output=True, timeout=120,
+                       env={**os.environ, 'TERN_GC_MAX_MB': '4096'})
+    assert r.returncode == 0, r.stdout + r.stderr
+    return [bytes.fromhex(row) for row in r.stdout.splitlines()[:-1]]
+
+
+def rfc_aead_fixture():
+    key = bytes(range(128,160))
+    nonce = bytes.fromhex('070000004041424344454647')
+    aad = bytes.fromhex('50515253c0c1c2c3c4c5c6c7')
+    msg = b'Ladies and Gentlemen of the class of \'99: If I could offer you only one tip for the future, sunscreen would be it.'
+    ct = bytes.fromhex('d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d6'
+                       '3dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b369'
+                       '2ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4'
+                       'def08e4b7a9de576d26586cec64b6116')
+    tag = bytes.fromhex('1ae10b594f09e26a7e902ecbd0600691')
+    return key,nonce,aad,msg,ct+tag
+
+
+def test_aead_rfc8439_encrypt_and_authenticated_decrypt(aead_exe,tmp_path):
+    key,nonce,aad,msg,ct = rfc_aead_fixture()
+    assert aead_rows(aead_exe,tmp_path,False,len(aad),len(msg),[key+nonce+aad+msg]) == [ct]
+    assert aead_rows(aead_exe,tmp_path,True,len(aad),len(msg),[key+nonce+aad+ct]) == [b'\1'+msg]
+
+
+@pytest.mark.parametrize('aadlen,length', [(0,0),(0,1),(1,0),(15,16),(16,15),(17,17),
+                                         (63,65),(64,64),(65,63),(256,256)])
+def test_aead_random_profiles(aead_exe,tmp_path,aadlen,length):
+    from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+    rng = random.Random(8439+aadlen*1000+length)
+    enc,dec,wants = [],[],[]
+    for _ in range(4):
+        key,nonce,aad,msg = rng.randbytes(32),rng.randbytes(12),rng.randbytes(aadlen),rng.randbytes(length)
+        ct = ChaCha20Poly1305(key).encrypt(nonce,msg,aad)
+        enc.append(key+nonce+aad+msg)
+        dec.append(key+nonce+aad+ct)
+        wants.append((msg,ct))
+    assert aead_rows(aead_exe,tmp_path,False,aadlen,length,enc) == [ct for _,ct in wants]
+    assert aead_rows(aead_exe,tmp_path,True,aadlen,length,dec) == [b'\1'+m for m,_ in wants]
+
+
+def test_aead_every_input_byte_tamper_rejects_and_withholds_plaintext(aead_exe,tmp_path):
+    key,nonce,aad,msg,ct = rfc_aead_fixture()
+    valid = key+nonce+aad+ct
+    rows = [valid]
+    # Change every key, nonce, AAD, ciphertext and tag byte separately. None of
+    # these malformed inputs may expose even a prefix of unauthenticated text.
+    for i in range(len(valid)):
+        bad = bytearray(valid)
+        bad[i] ^= 1
+        rows.append(bytes(bad))
+    out = aead_rows(aead_exe,tmp_path,True,len(aad),len(msg),rows)
+    assert out[0] == b'\1'+msg
+    assert out[1:] == [bytes(1+len(msg))]*(len(rows)-1)
+
+
+def test_aead_export_is_one_generic_trit_graph(aead_exe,tmp_path):
+    from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+    key,nonce = bytes(range(32)),bytes(range(12))
+    path = tmp_path / 'aead.weights'
+    expected = ChaCha20Poly1305(key).encrypt(nonce,b'',b'')
+    assert aead_rows(aead_exe,tmp_path,False,0,0,[key+nonce],export=path) == [expected]
+    graph = read_graph(path)
+    bits = [(b>>k)&1 for b in key+nonce for k in range(8)]
+    assert generic(graph,bits) == list(expected)

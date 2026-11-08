@@ -1,0 +1,12 @@
+# encrypt|decrypt AAD_BYTES MESSAGE_BYTES INPUT_HEX_ROWS [EXPORT_PATH]
+import protocol_aead as A
+import protocol_tls as T
+from protocol_codec import unhex, hex
+let a = args()
+let t0 = clock_ns()
+let n = A.aead_net(parse_int(a[1]), parse_int(a[2]), a[0] == "decrypt")
+if len(a) > 4 { T.export(n, a[4]) }
+for row in split(read_file(a[3]), "\n") {
+    if len(row) > 0 { print(hex(T.run(n, unhex(row)))) }
+}
+print(format("aead: {} wires, {} ms", len(n.s.c.kind), (clock_ns() - t0) / 1000000))
