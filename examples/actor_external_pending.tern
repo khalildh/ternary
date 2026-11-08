@@ -1,0 +1,45 @@
+# Generic native device binding for the compiled pending-request ledger.
+# No token parsing, provider phase, correlation or wake decision lives here.
+import skill_runtime as S
+import actor_external_ingress as E
+from skill_runtime import Engine
+from actor_external_ingress import Validated
+
+type Pending = { engine: Engine, state: tensor[int64, 1], input: tensor[int64, 1], size: int, slots: int, actors: int }
+
+gpu kernel bind(state: buf[int64], input: buf[int64], fields: buf[int64], verdict: buf[int64], event: buf[int64], authority: buf[int64], n: int64) group 1 {
+    for i in 0..n { input[i] = state[i] }
+    input[n] = event[0]
+    for i in 0..56 { input[n + 1 + i] = fields[i] }
+    input[n + 57] = fields[56]
+    input[n + 58] = authority[0]
+    input[n + 59] = verdict[0]
+    input[n + 60] = verdict[1]
+    input[n + 61] = authority[1]
+    input[n + 62] = authority[2]
+    input[n + 63] = authority[3]
+}
+gpu kernel feedback(out: buf[int64], state: buf[int64], n: int64) group 64 {
+    let i = int64(global_id())
+    if i < n { state[i] = out[i] }
+}
+
+fn load(directory: str, slots: int, actors: int) -> Pending {
+    let engine = S.load(directory)
+    let size = 7 + slots * 58
+    assert(engine.inputs == size + 64 & len(engine.output) == size + 35 + actors + slots, "pending ledger artifact shape")
+    return Pending { engine: engine, state: zeros("int64", [size]), input: zeros("int64", [size + 64]), size: size, slots: slots, actors: actors }
+}
+
+# validated must be produced by physical ingress+structural graph. authority is
+# compiled actor state [authorized,actor,epoch,ack_request_id]; never a bridge's
+# declaration that a raw call is authorized. event is also a device tensor.
+fn step(p: Pending, validated: Validated, event: tensor[int64, 1], authority: tensor[int64, 1]) -> tensor[int64, 1] {
+    assert(len(event) == 1 & len(authority) == 4 & len(validated.fields) >= 57, "pending ledger binding shape")
+    gpu_batch_begin()
+    launch(bind, 1, p.state, p.input, validated.fields, validated.verdict, event, authority, p.size)
+    let result = S.step(p.engine, 0, 0, p.input)
+    launch(feedback, (p.size + 32) / 64, result, p.state, p.size)
+    gpu_batch_end()
+    return result
+}

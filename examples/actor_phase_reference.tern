@@ -1,0 +1,53 @@
+# BASE LATENT DATA -- separate read-only source-faithful trainer reference.
+# Never instantiate decoder contexts in this process: LT.create changes global
+# gathered-buffer allocation policy. No backward/update is invoked.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import latent_runtime as Lat
+import latent_train as LT
+let a = args()
+assert(len(a) == 3 & env("TERN_DEVICE") == "gpu", "native actor_phase_reference BASE LATENT DATA")
+let cfg = Dec.load_cfg(a[0])
+let c = cfg
+Dec.load_window(c, a[0])
+let rg = Dec.load_rope_glob(a[0])
+HM.set_rope_glob(rg[0], rg[1])
+let ri = 1
+let ql = 0
+let ry = tensor([0,0], "int64")
+for dir in [a[0] + "/..", a[0]] {
+    if file_exists(dir + "/ropeint.npy") { ri = load_tensor(dir + "/ropeint.npy", "int64", 1)[0]; HM.set_rope_int(ri) }
+    if file_exists(dir + "/qlevels.npy") { ql = load_tensor(dir + "/qlevels.npy", "int64", 1)[0]; HM.set_qlevels(ql) }
+    if file_exists(dir + "/rope.npy") {
+        ry = load_tensor(dir + "/rope.npy", "int64", 1)
+        if ry[0] > 0 { HM.set_yarn(ry[0], ry[1]) }
+    }
+    if file_exists(dir + "/codegate.npy") { HM.set_codegate_rec(load_tensor(dir + "/codegate.npy", "int64", 1)) }
+}
+let params = Dec.load_params_frozen(c, a[0])
+HM.forward_only()
+let index = load_tensor(a[2] + "/capture_index.npy", "int64", 2)
+for row in 0..len(index) {
+    let record = contiguous(index[row])
+    let n = record[3]
+    let k = record[4]
+    let think = record[6]
+    let pre = a[2] + "/capture_" + str(record[0])
+    let tokens = load_tensor(pre + ".tokens.npy", "int64", 1)
+    let ledger = load_tensor(pre + ".ledger.npy", "int32", 2)
+    let initial_z = load_tensor(pre + ".initial_z.npy", "int32", 2)
+    let native_hidden = load_tensor(pre + ".hidden.npy", "int32", 2)
+    let reference_cfg = Dec.with_bt(cfg, 1, n)
+    let reference_lp = Lat.load_training(a[1], reference_cfg)
+    let reference = LT.create(reference_cfg, params, reference_lp, true, k, 0)
+    let targets = zeros("int64", [k+1,n]) - 1
+    for phase in 0..k { targets[phase][n-1] = think }
+    targets[k][n-1] = record[5]
+    let tape = LT.forward(reference, tokens, targets, ledger, initial_z)
+    save_tensor(pre + ".reference_hidden.npy", tape.h)
+    save_tensor(pre + ".reference_z.npy", tape.z)
+    save_tensor(pre + ".reference_loss.npy", tape.losses)
+    assert(tape.h == native_hidden, "source-profile incremental/full-prefix hidden mismatch")
+    print(format("record{} N{} K{} all h0..hK exact full-prefix parity",record[0],n,k))
+}
+print("all native actor phase captures match source-faithful training forward")

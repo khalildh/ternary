@@ -1,0 +1,4 @@
+import actor_json_string as J
+let a = args()
+assert(len(a) == 2, "actor_json_string_export OUT DECODED_BYTE_LIMIT")
+J.export(J.build(parse_int(a[1])), a[0])

@@ -1,0 +1,86 @@
+# Lightweight frozen321 metadata/pin helpers; no model/trainer imports.
+import json as J
+from json import JObj, JArr, JInt, JStr
+import sha256 as H
+
+fn object(value: J.Json, keys: list[str]) {
+    match value {
+        JObj(pairs) => {
+            assert(len(pairs)==len(keys),"ordinary producer object keys")
+            let seen: list[str]=[]
+            for (key,v) in pairs {
+                assert(has(keys,key) & -has(seen,key),"ordinary producer duplicate/unknown key")
+                push(seen,key)
+            }
+        }
+        _ => { panic("ordinary producer requires object") }
+    }
+}
+fn field(v: J.Json, key: str) -> J.Json { return unwrap(J.get(v,key)) }
+fn number(v: J.Json, key: str) -> int { return unwrap(J.as_int(field(v,key))) }
+fn string(v: J.Json, key: str) -> str { return unwrap(J.as_str(field(v,key))) }
+fn digest(value: str) {
+    assert(len(value)==64,"ordinary producer digest length")
+    for c in value { assert(c>=48 & c<=57 | c>=97 & c<=102,"ordinary producer digest encoding") }
+}
+fn bounded_hash(path: str) -> str {
+    assert(file_size(path)<=8388608,"ordinary producer file pin bound")
+    return H.hex_bytes(read_bytes(path))
+}
+fn dimensions(shape: list[int]) -> str {
+    let parts: list[str]=[]
+    for n in shape { push(parts,str(n)) }
+    return "["+join(parts,", ")+"]"
+}
+fn dtype(path: str, name: str) {
+    let b=read_bytes_at(path,0,12)
+    assert(b[0]==147 & b[1]==78 & b[2]==85 & b[3]==77 & b[4]==80 & b[5]==89,"ordinary producer NPY magic")
+    let offset=10; let size=b[8]+256*b[9]
+    if b[6]!=1 { offset=12; size=size+65536*b[10]+16777216*b[11] }
+    assert(size>0 & size<=2048,"ordinary producer NPY header bound")
+    let text=bytes_str(read_bytes_at(path,offset,size))
+    assert(contains(text,"'descr': '"+name+"'"),"ordinary producer NPY dtype")
+}
+fn content_pin(path: str, class: str, state: str) -> str {
+    assert(has(["language_sft","skill_sft","actor_phase"],class),"ordinary pin class")
+    assert(state=="implicit_zero" | state=="dense_committed","ordinary pin state")
+    let text="phase-mixed-bucket-v1\nclass:"+class+"\nstate_encoding:"+state+"\n"
+    let names=["tokens.npy","targets.npy","ledger.npy","initial_z.npy","sft_metadata.jsonl","sft_manifest.json","phase_metadata.jsonl","phase_manifest.json"]
+    let types=["<i8","<i8","<i4","<i4"]
+    for i in 0..len(names) {
+        let p=path+"/"+names[i]
+        if -file_exists(p) { text=text+names[i]+":absent\n"; continue }
+        let tag="utf8"; let dims="-"
+        if i<4 {
+            tag=types[i]; dtype(p,tag)
+            if i==0 { dims=dimensions(shape(load_tensor(p,"int64",2))) }
+            if i==1 { dims=dimensions(shape(load_tensor(p,"int64",3))) }
+            if i==2 { dims=dimensions(shape(load_tensor(p,"int32",3))) }
+            if i==3 { dims=dimensions(shape(load_tensor(p,"int32",2))) }
+        }
+        text=text+names[i]+":"+tag+":"+dims+":"+str(file_size(p))+":"+bounded_hash(p)+"\n"
+    }
+    return H.hex(text)
+}
+fn bytes32(ids: ints) -> ints {
+    let bytes=ints_zeros(4*len(ids))
+    for i in 0..len(ids) {
+        assert(ids[i]>=0 & ids[i]<=4294967295,"ordinary producer uint32 token range")
+        for j in 0..4 { bytes[4*i+j]=bit_and(bit_shr(ids[i],8*j),255) }
+    }
+    return bytes
+}
+fn document_hash(ids: ints, framing: str) -> str {
+    let zeros=0
+    for n in ids { if n==0 { zeros=zeros+1 } }
+    assert(len(ids)>1 & zeros==1,"ordinary producer whole-document separator")
+    let canonical=ids
+    if framing=="chat-v1-bos" {
+        assert(ids[0]==0,"ordinary producer missing BOS")
+        canonical=ints_zeros(len(ids))
+        for i in 1..len(ids) { canonical[i-1]=ids[i] }
+    } else {
+        assert(framing=="uint32-le-eot0-v1" & ids[len(ids)-1]==0,"ordinary producer missing EOT")
+    }
+    return H.hex_bytes(bytes32(canonical))
+}

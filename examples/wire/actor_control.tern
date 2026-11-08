@@ -20,7 +20,8 @@ let TOOLWAIT = 6
 # then inbox_capacity triples (sender,span_ref,span_len), in FIFO order.
 # events: init=0,token=1,spawning=2,recv=3,wait=4,answer=5,cancel=6,
 #         call=7,result=8,fail=9,yield=10,ack_pending=11,feed_cache=12,append_runtime=13,
-#         continue=14,error=15,discover=17 (arg=compiled descriptor page count)
+#         continue=14,error=15,discover=17 (arg=compiled descriptor page count),
+#         latent_work=18 (one authorized forward, no token/context/KV append)
 # event record: kind,actor,arg0,arg1,tool_id (all nonnegative except actor)
 # outputs: next state, followed by error,dispatch_kind,actor,arg0,arg1,tool_id
 # dispatch: none=0,model=1,tool=2,finished=3,idle=4
@@ -83,7 +84,7 @@ fn build(cfg: Config) -> Controller {
     let valid_id = band(c, W.w_ge(c, actor, zero), W.w_lt(c, actor, ins[0]))
     let st = pick(c, cfg, ins, actor, 0)
     let current = W.w_eq(c, ins[1], actor)
-    let known = band(c, W.w_ge(c, ev, one), band(c, W.w_le(c, ev, kon(c, 17)),
+    let known = band(c, W.w_ge(c, ev, one), band(c, W.w_le(c, ev, kon(c, 18)),
         inv(c, bor(c, eqk(c, ev, 8), eqk(c, ev, 16)))))
     let active = band(c, band(c, running, valid_id), band(c, known, band(c, current, eqk(c, st, READY))))
     let result = band(c, band(c, running, valid_id), band(c, eqk(c, ev, 8), eqk(c, st, TOOLWAIT)))
@@ -92,7 +93,9 @@ fn build(cfg: Config) -> Controller {
     let error = band(c, inv(c, accepted), inv(c, eqk(c, ins[5], 0)))
     error = choose(c, band(c, running, inv(c, bor(c, external_feed, bor(c, active, result)))), kon(c, 1), error)
     let token0 = band(c, active, eqk(c, ev, 1))
-    let budget = band(c, token0, W.w_ge(c, ins[2], kon(c, cfg.work)))
+    let latent0 = band(c, active, eqk(c, ev, 18))
+    let work0 = bor(c, token0, latent0)
+    let budget = band(c, work0, W.w_ge(c, ins[2], kon(c, cfg.work)))
     let append0 = band(c, active, eqk(c, ev, 13))
     let context_len = pick(c, cfg, ins, actor, 3)
     let append_ok = band(c, W.w_ge(c, arglen, zero), W.w_le(c, W.w_add(c, context_len, arglen), kon(c, cfg.context)))
@@ -102,6 +105,8 @@ fn build(cfg: Config) -> Controller {
     let fed = band(c, feed0, feed_ok)
     let context_fail = bor(c, band(c, token0, W.w_ge(c, context_len, kon(c, cfg.context))), band(c, append0, inv(c, append_ok)))
     let token = band(c, token0, inv(c, bor(c, budget, context_fail)))
+    let latent_work = band(c, latent0, inv(c, budget))
+    let model_work = bor(c, token, latent_work)
     let spawn0 = band(c, active, eqk(c, ev, 2))
     let spawning = band(c, spawn0, band(c, W.w_lt(c, ins[0], kon(c, cfg.actors)),
         band(c, W.w_lt(c, pick(c, cfg, ins, actor, 2), kon(c, cfg.depth)),
@@ -201,9 +206,9 @@ fn build(cfg: Config) -> Controller {
     set_if(c, out, 0, spawning, W.w_addk(c, ins[0], 1))
     set_if(c, out, 0, init, one)
     set_if(c, out, 1, init, zero)
-    out[2] = W.w_add(c, ins[2], token)
+    out[2] = W.w_add(c, ins[2], model_work)
     out[3] = W.w_add(c, ins[3], call)
-    let q = W.w_add(c, ins[6], token)
+    let q = W.w_add(c, ins[6], model_work)
     let rotate = bor(c, band(c, active, eqk(c, ev, 10)), bor(c, W.w_ge(c, q, kon(c, cfg.quantum)),
         inv(c, eqk(c, pick(c, cfg, out, ins[1], 0), READY))))
     let next = kon(c, -1)

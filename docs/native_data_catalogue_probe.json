@@ -1,0 +1,880 @@
+{
+  "status": "passed",
+  "scope": "offline supplied opcode/answer record verification; no model/GPU or published SFT",
+  "package_seal": "4e70361267162dc6ef0759f7df054c3e1d9c9488705d2d900da592a57e06e3d6",
+  "bundle_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+  "calls_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+  "tokenizer_sha256": "010108602544f60adcd8ae2fad24fa3a62d4770ca588f54b5acb3f6c50527077",
+  "records": 44,
+  "counts": {
+    "tokens": 3185,
+    "supervised_tokens": 970,
+    "supervised_invocation_tokens": 456,
+    "supervised_answer_tokens": 514,
+    "forced_tokens": 1389
+  },
+  "calls": 49,
+  "selected_supervised_mask_checks": 970,
+  "lease": {
+    "returncode": 0,
+    "stop_reason": null,
+    "seconds": 8.107135125028435,
+    "peak_group_rss_bytes": 768393216,
+    "min_free_percent": 58,
+    "command": [
+      ".venv/bin/python",
+      "scripts/stage1_native_catalogue_probe.py",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_prepared_v2/step_00224",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_prepared_v2/step_00224/native_session",
+      "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_prepared_v2/step_00224/native_calls",
+      "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/actor_registry_catalog_v1.json",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/native_catalogue_probe_v5"
+    ],
+    "requested_seconds": 30.0,
+    "requested_rss_mib": 800,
+    "device": "cpu",
+    "gpu_executed": false
+  },
+  "cases": [
+    {
+      "family": "calc.add",
+      "tokens": 35,
+      "supervised_tokens": 14,
+      "forced_tokens": 3,
+      "component_positions": {
+        "echo": 5,
+        "fs": 1,
+        "sha": 1,
+        "calc": 10,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 1.5220594580168836
+    },
+    {
+      "family": "calc.sub",
+      "tokens": 35,
+      "supervised_tokens": 14,
+      "forced_tokens": 3,
+      "component_positions": {
+        "echo": 5,
+        "fs": 1,
+        "sha": 1,
+        "calc": 10,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.05841079098172486
+    },
+    {
+      "family": "calc.mul",
+      "tokens": 37,
+      "supervised_tokens": 15,
+      "forced_tokens": 4,
+      "component_positions": {
+        "echo": 6,
+        "fs": 1,
+        "sha": 1,
+        "calc": 11,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.059710083005484194
+    },
+    {
+      "family": "calc.div",
+      "tokens": 35,
+      "supervised_tokens": 14,
+      "forced_tokens": 3,
+      "component_positions": {
+        "echo": 5,
+        "fs": 1,
+        "sha": 1,
+        "calc": 10,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.05763474997365847
+    },
+    {
+      "family": "calc.div",
+      "tokens": 41,
+      "supervised_tokens": 23,
+      "forced_tokens": 1,
+      "component_positions": {
+        "echo": 3,
+        "fs": 1,
+        "sha": 1,
+        "calc": 7,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.05995612504193559
+    },
+    {
+      "family": "calc.div",
+      "tokens": 41,
+      "supervised_tokens": 23,
+      "forced_tokens": 1,
+      "component_positions": {
+        "echo": 3,
+        "fs": 1,
+        "sha": 1,
+        "calc": 7,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.0591807080199942
+    },
+    {
+      "family": "calc.add->echo",
+      "tokens": 47,
+      "supervised_tokens": 16,
+      "forced_tokens": 6,
+      "component_positions": {
+        "echo": 9,
+        "fs": 1,
+        "sha": 1,
+        "calc": 11,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.062145625008270144
+    },
+    {
+      "family": "sort.sort",
+      "tokens": 51,
+      "supervised_tokens": 25,
+      "forced_tokens": 8,
+      "component_positions": {
+        "echo": 10,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 18,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.07273258297936991
+    },
+    {
+      "family": "sort.desc",
+      "tokens": 51,
+      "supervised_tokens": 25,
+      "forced_tokens": 8,
+      "component_positions": {
+        "echo": 10,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 18,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.07221208297414705
+    },
+    {
+      "family": "sort.uniq",
+      "tokens": 51,
+      "supervised_tokens": 22,
+      "forced_tokens": 6,
+      "component_positions": {
+        "echo": 8,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 16,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.07096466701477766
+    },
+    {
+      "family": "sort.rev",
+      "tokens": 50,
+      "supervised_tokens": 25,
+      "forced_tokens": 8,
+      "component_positions": {
+        "echo": 10,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 18,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.0716374579933472
+    },
+    {
+      "family": "sort.min",
+      "tokens": 38,
+      "supervised_tokens": 16,
+      "forced_tokens": 2,
+      "component_positions": {
+        "echo": 4,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 12,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.0647112499573268
+    },
+    {
+      "family": "sort.max",
+      "tokens": 38,
+      "supervised_tokens": 16,
+      "forced_tokens": 2,
+      "component_positions": {
+        "echo": 4,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 12,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.0651336659793742
+    },
+    {
+      "family": "sort.kth",
+      "tokens": 48,
+      "supervised_tokens": 18,
+      "forced_tokens": 2,
+      "component_positions": {
+        "echo": 4,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 14,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.07040562498150393
+    },
+    {
+      "family": "sort.count",
+      "tokens": 42,
+      "supervised_tokens": 18,
+      "forced_tokens": 2,
+      "component_positions": {
+        "echo": 4,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 14,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.06873054202878848
+    },
+    {
+      "family": "sort.kth",
+      "tokens": 46,
+      "supervised_tokens": 23,
+      "forced_tokens": 1,
+      "component_positions": {
+        "echo": 3,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 9,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.06555412500165403
+    },
+    {
+      "family": "spell.spell",
+      "tokens": 38,
+      "supervised_tokens": 15,
+      "forced_tokens": 8,
+      "component_positions": {
+        "echo": 10,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 18,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.059834917017724365
+    },
+    {
+      "family": "spell.rev",
+      "tokens": 35,
+      "supervised_tokens": 17,
+      "forced_tokens": 8,
+      "component_positions": {
+        "echo": 10,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 18,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.058734166028443724
+    },
+    {
+      "family": "spell.len",
+      "tokens": 30,
+      "supervised_tokens": 16,
+      "forced_tokens": 2,
+      "component_positions": {
+        "echo": 4,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 12,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.056681084039155394
+    },
+    {
+      "family": "spell.count",
+      "tokens": 36,
+      "supervised_tokens": 18,
+      "forced_tokens": 2,
+      "component_positions": {
+        "echo": 4,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 14,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.05853504198603332
+    },
+    {
+      "family": "spell.at",
+      "tokens": 37,
+      "supervised_tokens": 17,
+      "forced_tokens": 2,
+      "component_positions": {
+        "echo": 4,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 14,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.05861554195871577
+    },
+    {
+      "family": "spell.at",
+      "tokens": 42,
+      "supervised_tokens": 23,
+      "forced_tokens": 1,
+      "component_positions": {
+        "echo": 3,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 9,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.059756166010629386
+    },
+    {
+      "family": "big.add",
+      "tokens": 62,
+      "supervised_tokens": 21,
+      "forced_tokens": 20,
+      "component_positions": {
+        "echo": 22,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 31,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.07707024994306266
+    },
+    {
+      "family": "big.sub",
+      "tokens": 71,
+      "supervised_tokens": 21,
+      "forced_tokens": 29,
+      "component_positions": {
+        "echo": 31,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 40,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.08379608299583197
+    },
+    {
+      "family": "big.mul",
+      "tokens": 77,
+      "supervised_tokens": 22,
+      "forced_tokens": 34,
+      "component_positions": {
+        "echo": 36,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 45,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.08757008297834545
+    },
+    {
+      "family": "big.cmp",
+      "tokens": 62,
+      "supervised_tokens": 16,
+      "forced_tokens": 25,
+      "component_positions": {
+        "echo": 27,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 36,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.07931949995690957
+    },
+    {
+      "family": "big.div",
+      "tokens": 67,
+      "supervised_tokens": 22,
+      "forced_tokens": 24,
+      "component_positions": {
+        "echo": 26,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 35,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.0874660830013454
+    },
+    {
+      "family": "big.div",
+      "tokens": 37,
+      "supervised_tokens": 19,
+      "forced_tokens": 1,
+      "component_positions": {
+        "echo": 3,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 8,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.06152579199988395
+    },
+    {
+      "family": "vm.sum",
+      "tokens": 90,
+      "supervised_tokens": 25,
+      "forced_tokens": 48,
+      "component_positions": {
+        "echo": 50,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 66,
+        "dictionary": 1
+      },
+      "seconds": 0.08299362502293661
+    },
+    {
+      "family": "vm.fact",
+      "tokens": 111,
+      "supervised_tokens": 29,
+      "forced_tokens": 65,
+      "component_positions": {
+        "echo": 67,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 86,
+        "dictionary": 1
+      },
+      "seconds": 0.09475108300102875
+    },
+    {
+      "family": "vm.fib",
+      "tokens": 179,
+      "supervised_tokens": 37,
+      "forced_tokens": 125,
+      "component_positions": {
+        "echo": 127,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 155,
+        "dictionary": 1
+      },
+      "seconds": 0.13549316703574732
+    },
+    {
+      "family": "vm.gcd",
+      "tokens": 91,
+      "supervised_tokens": 36,
+      "forced_tokens": 33,
+      "component_positions": {
+        "echo": 35,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 63,
+        "dictionary": 1
+      },
+      "seconds": 0.08128162496723235
+    },
+    {
+      "family": "vm.divzero",
+      "tokens": 40,
+      "supervised_tokens": 20,
+      "forced_tokens": 4,
+      "component_positions": {
+        "echo": 6,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 13,
+        "dictionary": 1
+      },
+      "seconds": 0.06018837500596419
+    },
+    {
+      "family": "sha.sha256",
+      "tokens": 946,
+      "supervised_tokens": 71,
+      "forced_tokens": 850,
+      "component_positions": {
+        "echo": 852,
+        "fs": 1,
+        "sha": 856,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 1.9147252080147155
+    },
+    {
+      "family": "fs.read",
+      "tokens": 91,
+      "supervised_tokens": 40,
+      "forced_tokens": 26,
+      "component_positions": {
+        "echo": 28,
+        "fs": 65,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.12008612498175353
+    },
+    {
+      "family": "fs.list",
+      "tokens": 58,
+      "supervised_tokens": 25,
+      "forced_tokens": 8,
+      "component_positions": {
+        "echo": 10,
+        "fs": 42,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.08612579200416803
+    },
+    {
+      "family": "fs.delete",
+      "tokens": 70,
+      "supervised_tokens": 42,
+      "forced_tokens": 3,
+      "component_positions": {
+        "echo": 6,
+        "fs": 49,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.09518137498525903
+    },
+    {
+      "family": "fs.missing",
+      "tokens": 34,
+      "supervised_tokens": 17,
+      "forced_tokens": 1,
+      "component_positions": {
+        "echo": 3,
+        "fs": 9,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.06052204198203981
+    },
+    {
+      "family": "dictionary.lookup",
+      "tokens": 31,
+      "supervised_tokens": 13,
+      "forced_tokens": 4,
+      "component_positions": {
+        "echo": 6,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 8
+      },
+      "seconds": 0.061360708030406386
+    },
+    {
+      "family": "dictionary.lookup",
+      "tokens": 33,
+      "supervised_tokens": 14,
+      "forced_tokens": 5,
+      "component_positions": {
+        "echo": 7,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 9
+      },
+      "seconds": 0.06231737497728318
+    },
+    {
+      "family": "dictionary.lookup",
+      "tokens": 36,
+      "supervised_tokens": 18,
+      "forced_tokens": 1,
+      "component_positions": {
+        "echo": 3,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 1,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 8
+      },
+      "seconds": 0.0630837919889018
+    },
+    {
+      "family": "json.boolean",
+      "tokens": 23,
+      "supervised_tokens": 10,
+      "forced_tokens": 0,
+      "component_positions": {
+        "echo": 1,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 4,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.05256516701774672
+    },
+    {
+      "family": "json.array",
+      "tokens": 37,
+      "supervised_tokens": 20,
+      "forced_tokens": 0,
+      "component_positions": {
+        "echo": 1,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 10,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.0574286250048317
+    },
+    {
+      "family": "json.object",
+      "tokens": 35,
+      "supervised_tokens": 19,
+      "forced_tokens": 0,
+      "component_positions": {
+        "echo": 1,
+        "fs": 1,
+        "sha": 1,
+        "calc": 1,
+        "json": 10,
+        "big": 1,
+        "spell": 1,
+        "sort": 1,
+        "vm": 1,
+        "dictionary": 1
+      },
+      "seconds": 0.05657333298586309
+    }
+  ],
+  "result_sha256": "00f9691a24851b6fb84582fc51941a8923e3acf843f1a4c2c47a1b15d8e932fc",
+  "additional_codec_graph_replay": "new followup code; not included in this historical v5 witness"
+}

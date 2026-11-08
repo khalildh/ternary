@@ -1,0 +1,60 @@
+# Metadata-only support; deliberately no model/decoder/trainer imports.
+import json as J
+from json import JObj
+import sha256 as Hash
+import train_files as Files
+type Cfg = { V:int,D:int,NL:int }
+type Inventory = { path:str,pin:str }
+type Schedule = { ids:list[str],profiles:tensor[int64,2],classes:tensor[int64,1],order:tensor[int64,1],pin:str,mapping:str,mapping_pin:str,profile_path:str,profile_pin:str }
+fn field(v:J.Json,k:str)->J.Json { return unwrap(J.get(v,k)) }
+fn number(v:J.Json,k:str)->int { return unwrap(J.as_int(field(v,k))) }
+fn string(v:J.Json,k:str)->str { return unwrap(J.as_str(field(v,k))) }
+fn json_str(s:str)->str { return J.dump(J.JStr(s)) }
+fn json_ints(v:list[int])->str { let out:list[str]=[];for n in v { push(out,str(n)) };return "["+join(out,", ")+"]" }
+fn object(v:J.Json,keys:list[str]) {
+    match v {
+        JObj(pairs) => { assert(len(pairs)==len(keys),"fresh init object keys");let seen:list[str]=[];for (k,x) in pairs { assert(has(keys,k) & -has(seen,k),"fresh init duplicate/unknown key");push(seen,k) } }
+        _ => { panic("fresh init object required") }
+    }
+}
+fn digest(s:str) { assert(len(s)==64,"fresh init SHA length");for c in s { assert(c>=48 & c<=57 | c>=97 & c<=102,"fresh init SHA encoding") } }
+fn data_hash(path:str)->str { assert(file_size(path)<=8388608,"fresh init bounded file hash");return Hash.hex_bytes(read_bytes(path)) }
+fn copy_bytes(source:str,out:str) { write_bytes(out,ints_zeros(0));let off=0;let total=file_size(source);while off<total { let n=min(262144,total-off);append_bytes(out,read_bytes_at(source,off,n));off=off+n } }
+fn relative(s:str) { assert(s!="" & -starts_with(s,"/") & -contains(s,"\\"),"fresh init relative path");for part in split(s,"/") { assert(part!="" & part!="." & part!="..","fresh init path segment") };for c in s { assert(c>=33,"fresh init path control/space") } }
+fn parent(path:str)->str { let i=len(path)-1;while i>=0 && path[i]!=47 { i=i-1 };if i<0 { return "." };if i==0 { return "/" };return substr(path,0,i) }
+fn fresh_output_many(path:str,inputs:list[str],canonical) {
+    assert(-file_exists(path),"fresh init existing output");let p=parent(path);let at=len(p)+1;if p=="." { at=0 };if p=="/" { at=1 }
+    let name=substr(path,at,len(path));relative(name);assert(-contains(name,"/"),"fresh init output basename")
+    let dest=canonical(p)+"/"+name
+    for source in inputs { let original=canonical(source);assert(dest!=original & -starts_with(dest,original+"/"),"fresh init output aliases/descends source") }
+    assert(Files.make_dir(path)==0,"fresh init fresh output mkdir")
+}
+fn load_cfg(source:str)->Cfg { let v=load_tensor(source+"/cfg.npy","int64",1);assert(len(v)>=8 && v[0]>0 & v[1]>0 & v[1]<=1024 & v[2]>6,"fresh init cfg dimensions");return Cfg { V:v[0],D:v[1],NL:v[2] } }
+fn cfg_vec(c:Cfg)->tensor[int64,1] { return tensor([c.V,c.D,c.NL],"int64") }
+fn load(logical:str,mapping:str,profile:str)->Schedule {
+    let s=unwrap(J.read(logical));let m=unwrap(J.read(mapping));let p=unwrap(J.read(profile))
+    object(s,["version","kind","training_profile","gradient_counter_profile","dataset_canonical_sha256","buckets","order"])
+    assert(number(s,"version")==3 & string(s,"kind")=="exact-phase-mixed-schedule" & string(s,"training_profile")=="integer-hybrid-joint-mixed-buckets-v1" & string(s,"gradient_counter_profile")=="phase_stride65_global_v1","fresh init logical profile");digest(string(s,"dataset_canonical_sha256"))
+    object(m,["version","kind","logical_schedule_sha256","buckets"])
+    let pin=data_hash(logical)+"\n"
+    assert(number(m,"version")==1 & string(m,"kind")=="exact-phase-physical-mapping" & string(m,"logical_schedule_sha256")==trim(pin),"fresh init mapping binding")
+    object(p,["version","kind","renderer_sha256","tokenizer_sha256","package_sha256","runtime_sha256","operator_sha256","latent_think_id"])
+    assert(number(p,"version")==1 & string(p,"kind")=="exact-phase-mixed-data-profile","fresh init data profile")
+    for name in ["renderer_sha256","tokenizer_sha256","package_sha256","runtime_sha256","operator_sha256"] { digest(string(p,name)) }
+    let entries=unwrap(J.as_list(field(s,"buckets")));let locations=unwrap(J.as_list(field(m,"buckets")));let order=unwrap(J.as_list(field(s,"order")))
+    assert(len(entries)>0 & len(entries)<=256 & len(locations)==len(entries) & len(order)>0 & len(order)<=4096,"fresh init schedule bounds")
+    let ids:list[str]=[];let mapped:list[str]=[];let profiles=zeros("int64",[len(entries),3]);let classes=zeros("int64",[len(entries)])
+    for i in 0..len(entries) {
+        let e=entries[i];object(e,["id","class","state_encoding","N","K","S","pin"])
+        let id=string(e,"id");assert(id!="" & len(id)<=256 & -has(ids,id),"fresh init duplicate/invalid ID");push(ids,id);digest(string(e,"pin"))
+        let n=number(e,"N");let k=number(e,"K");let ns=number(e,"S");let class=string(e,"class");assert(n>0 & ns>0,"fresh init bucket dimensions")
+        if class=="actor_phase" { assert(n<=64 & k>=1 & k<=2 & string(e,"state_encoding")=="dense_committed","fresh init actor profile");classes[i]=2 } else {
+            assert((class=="language_sft" | class=="skill_sft") & n<=512 & k==0 & string(e,"state_encoding")=="implicit_zero","fresh init ordinary profile");if class=="skill_sft" { classes[i]=1 }
+        }
+        profiles[i][0]=n;profiles[i][1]=k;profiles[i][2]=ns
+    }
+    for e in locations { object(e,["id","path"]);let id=string(e,"id");assert(has(ids,id) & -has(mapped,id),"fresh init mapping IDs");relative(string(e,"path"));push(mapped,id) }
+    let visits=zeros("int64",[len(order)])
+    for i in 0..len(order) { let x=unwrap(J.as_int(order[i]));assert(x>=0 & x<len(entries),"fresh init order ID");visits[i]=x }
+    return Schedule { ids:ids,profiles:profiles,classes:classes,order:visits,pin:pin,mapping:mapping,mapping_pin:data_hash(mapping)+"\n",profile_path:profile,profile_pin:data_hash(profile)+"\n" }
+}

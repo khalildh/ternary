@@ -1,0 +1,1040 @@
+{
+  "status": "passed",
+  "kind": "verified-native-SFT-data-not-policy-evaluation",
+  "corpus_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+  "source_commit": "8865ca7",
+  "package_binding_sha256": "4e70361267162dc6ef0759f7df054c3e1d9c9488705d2d900da592a57e06e3d6",
+  "plan_logical_sha256": "54e67df50f7fbffff521288365b5534d5b9e0c81ba45f28207b9a65c1f47a292",
+  "native_receipt": {
+    "version": 1,
+    "accepted": 3200,
+    "rejected": 0,
+    "supervised_targets": 103911,
+    "plan_file_sha256": "b646c810b7af891187db3f1f93322f8318ce2f99abc3fcf991d7d265b30f3f92",
+    "producer": "native Tern chat assembly/split acceptance/source masks/uint32 emission"
+  },
+  "lease": {
+    "returncode": 0,
+    "stop_reason": null,
+    "seconds": 452.7567244580132,
+    "peak_group_rss_bytes": 805699584,
+    "min_free_percent": 56,
+    "command": [
+      ".venv/bin/python",
+      "scripts/stage1_native_corpus.py",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/local_native_prepared_v2/step_00224",
+      "4e70361267162dc6ef0759f7df054c3e1d9c9488705d2d900da592a57e06e3d6",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/actor_registry_catalog_v1.json",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/retention_v3/manifest.json",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/assistant_validation_v1/manifest.json",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/assistant_replay_v1",
+      "/Volumes/PRO-G40/Code/ternary/build/fuzzer_policy_training",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/native_corpus_250k_v1",
+      "--train",
+      "3000",
+      "--valid",
+      "100",
+      "--test",
+      "100"
+    ],
+    "requested_seconds": 600.0,
+    "requested_rss_mib": 800,
+    "device": "cpu",
+    "gpu_executed": false
+  },
+  "counts": {
+    "train": {
+      "documents": 3000,
+      "counts": {
+        "tokens": 273166,
+        "supervised_tokens": 96479,
+        "supervised_invocation_tokens": 49760,
+        "supervised_answer_tokens": 46719,
+        "forced_tokens": 98560
+      },
+      "families": {
+        "dictionary.lookup": 196,
+        "calc.add": 91,
+        "calc.sub": 91,
+        "calc.mul": 91,
+        "calc.div": 91,
+        "sort.sort": 91,
+        "sort.desc": 91,
+        "sort.uniq": 88,
+        "sort.rev": 88,
+        "sort.min": 90,
+        "sort.max": 89,
+        "sort.kth": 88,
+        "sort.count": 88,
+        "spell.spell": 91,
+        "spell.rev": 85,
+        "spell.len": 90,
+        "spell.count": 89,
+        "spell.at": 87,
+        "big.add": 90,
+        "big.sub": 90,
+        "big.mul": 90,
+        "big.cmp": 90,
+        "big.div": 90,
+        "vm.sum": 13,
+        "vm.fact": 6,
+        "vm.fib": 13,
+        "vm.gcd": 90,
+        "vm.divzero": 6,
+        "fs.read": 90,
+        "fs.list": 90,
+        "fs.missing": 89,
+        "fs.delete_list": 90,
+        "json.object": 89,
+        "json.boolean": 2,
+        "json.array": 17,
+        "calc.add->echo": 90,
+        "calc.add->calc.add": 90,
+        "sha.sha256": 60
+      },
+      "per_capability": {
+        "assistant_answer_or_prompt": {
+          "raw_tokens": 124846,
+          "supervised_tokens": 46719,
+          "forced_tokens": 0
+        },
+        "dictionary.lookup": {
+          "raw_tokens": 6306,
+          "supervised_tokens": 1099,
+          "forced_tokens": 5207
+        },
+        "calc": {
+          "raw_tokens": 10371,
+          "supervised_tokens": 6865,
+          "forced_tokens": 3506
+        },
+        "sort": {
+          "raw_tokens": 22655,
+          "supervised_tokens": 14922,
+          "forced_tokens": 7733
+        },
+        "spell": {
+          "raw_tokens": 4845,
+          "supervised_tokens": 3315,
+          "forced_tokens": 1530
+        },
+        "big": {
+          "raw_tokens": 24434,
+          "supervised_tokens": 6410,
+          "forced_tokens": 18024
+        },
+        "vm.execute": {
+          "raw_tokens": 9342,
+          "supervised_tokens": 3376,
+          "forced_tokens": 5966
+        },
+        "fs": {
+          "raw_tokens": 16979,
+          "supervised_tokens": 11870,
+          "forced_tokens": 5109
+        },
+        "json": {
+          "raw_tokens": 1310,
+          "supervised_tokens": 1310,
+          "forced_tokens": 0
+        },
+        "echo": {
+          "raw_tokens": 575,
+          "supervised_tokens": 90,
+          "forced_tokens": 485
+        },
+        "sha": {
+          "raw_tokens": 51503,
+          "supervised_tokens": 503,
+          "forced_tokens": 51000
+        }
+      }
+    },
+    "valid": {
+      "documents": 100,
+      "counts": {
+        "tokens": 9906,
+        "supervised_tokens": 3531,
+        "supervised_invocation_tokens": 1401,
+        "supervised_answer_tokens": 2130,
+        "forced_tokens": 3970
+      },
+      "families": {
+        "dictionary.lookup": 23,
+        "calc.add": 3,
+        "calc.sub": 3,
+        "calc.mul": 3,
+        "calc.div": 3,
+        "sort.sort": 3,
+        "sort.desc": 3,
+        "sort.rev": 3,
+        "sort.min": 3,
+        "sort.max": 3,
+        "sort.count": 2,
+        "spell.spell": 2,
+        "spell.rev": 2,
+        "spell.len": 2,
+        "spell.count": 2,
+        "spell.at": 2,
+        "big.add": 2,
+        "big.sub": 2,
+        "big.mul": 2,
+        "big.cmp": 2,
+        "big.div": 2,
+        "vm.sum": 1,
+        "vm.fact": 1,
+        "vm.fib": 1,
+        "vm.gcd": 2,
+        "vm.divzero": 2,
+        "fs.read": 2,
+        "fs.list": 2,
+        "fs.missing": 2,
+        "fs.delete_only": 2,
+        "json.object": 2,
+        "json.array": 2,
+        "calc.sub->echo": 2,
+        "calc.sub->calc.mul": 2,
+        "sha.sha256": 2,
+        "sort.uniq": 2,
+        "sort.kth": 1
+      },
+      "per_capability": {
+        "assistant_answer_or_prompt": {
+          "raw_tokens": 4535,
+          "supervised_tokens": 2130,
+          "forced_tokens": 0
+        },
+        "dictionary.lookup": {
+          "raw_tokens": 982,
+          "supervised_tokens": 105,
+          "forced_tokens": 877
+        },
+        "calc": {
+          "raw_tokens": 271,
+          "supervised_tokens": 177,
+          "forced_tokens": 94
+        },
+        "sort": {
+          "raw_tokens": 605,
+          "supervised_tokens": 395,
+          "forced_tokens": 210
+        },
+        "spell": {
+          "raw_tokens": 109,
+          "supervised_tokens": 72,
+          "forced_tokens": 37
+        },
+        "big": {
+          "raw_tokens": 512,
+          "supervised_tokens": 140,
+          "forced_tokens": 372
+        },
+        "vm.execute": {
+          "raw_tokens": 697,
+          "supervised_tokens": 140,
+          "forced_tokens": 557
+        },
+        "fs": {
+          "raw_tokens": 374,
+          "supervised_tokens": 262,
+          "forced_tokens": 112
+        },
+        "json": {
+          "raw_tokens": 44,
+          "supervised_tokens": 44,
+          "forced_tokens": 0
+        },
+        "echo": {
+          "raw_tokens": 13,
+          "supervised_tokens": 2,
+          "forced_tokens": 11
+        },
+        "sha": {
+          "raw_tokens": 1764,
+          "supervised_tokens": 64,
+          "forced_tokens": 1700
+        }
+      }
+    },
+    "test": {
+      "documents": 100,
+      "counts": {
+        "tokens": 10871,
+        "supervised_tokens": 3901,
+        "supervised_invocation_tokens": 1426,
+        "supervised_answer_tokens": 2475,
+        "forced_tokens": 4578
+      },
+      "families": {
+        "dictionary.lookup": 25,
+        "calc.add": 3,
+        "calc.sub": 3,
+        "calc.mul": 3,
+        "calc.div": 3,
+        "sort.sort": 3,
+        "sort.desc": 3,
+        "sort.uniq": 3,
+        "sort.rev": 3,
+        "sort.min": 2,
+        "sort.max": 2,
+        "sort.kth": 2,
+        "sort.count": 2,
+        "spell.spell": 2,
+        "spell.rev": 2,
+        "spell.len": 2,
+        "spell.count": 2,
+        "spell.at": 2,
+        "big.add": 2,
+        "big.sub": 2,
+        "big.mul": 2,
+        "big.cmp": 2,
+        "big.div": 2,
+        "vm.sum": 2,
+        "vm.fact": 1,
+        "vm.fib": 1,
+        "vm.gcd": 2,
+        "vm.divzero": 1,
+        "fs.read": 2,
+        "fs.list": 2,
+        "fs.missing": 2,
+        "fs.delete": 2,
+        "json.object": 2,
+        "json.array": 2,
+        "calc.div->echo": 2,
+        "sha.sha256": 2
+      },
+      "per_capability": {
+        "assistant_answer_or_prompt": {
+          "raw_tokens": 4867,
+          "supervised_tokens": 2475,
+          "forced_tokens": 0
+        },
+        "dictionary.lookup": {
+          "raw_tokens": 1255,
+          "supervised_tokens": 117,
+          "forced_tokens": 1138
+        },
+        "calc": {
+          "raw_tokens": 201,
+          "supervised_tokens": 138,
+          "forced_tokens": 63
+        },
+        "sort": {
+          "raw_tokens": 678,
+          "supervised_tokens": 411,
+          "forced_tokens": 267
+        },
+        "spell": {
+          "raw_tokens": 116,
+          "supervised_tokens": 77,
+          "forced_tokens": 39
+        },
+        "big": {
+          "raw_tokens": 501,
+          "supervised_tokens": 139,
+          "forced_tokens": 362
+        },
+        "vm.execute": {
+          "raw_tokens": 1039,
+          "supervised_tokens": 149,
+          "forced_tokens": 890
+        },
+        "fs": {
+          "raw_tokens": 402,
+          "supervised_tokens": 289,
+          "forced_tokens": 113
+        },
+        "json": {
+          "raw_tokens": 44,
+          "supervised_tokens": 44,
+          "forced_tokens": 0
+        },
+        "echo": {
+          "raw_tokens": 8,
+          "supervised_tokens": 2,
+          "forced_tokens": 6
+        },
+        "sha": {
+          "raw_tokens": 1760,
+          "supervised_tokens": 60,
+          "forced_tokens": 1700
+        }
+      }
+    }
+  },
+  "coverage": {
+    "train": {
+      "records": 3000,
+      "canonical_bodies": 70,
+      "dictionary_aliases": 106,
+      "dictionary_positive": 106,
+      "dictionary_missing": 90,
+      "operations": {
+        "dictionary.lookup/define": {
+          "calls": 196,
+          "terminal_OK": 196,
+          "forced_targets": 5207,
+          "supervised_invocation_targets": 1099
+        },
+        "calc/add": {
+          "calls": 361,
+          "terminal_OK": 361,
+          "forced_targets": 2009,
+          "supervised_invocation_targets": 3840
+        },
+        "calc/sub": {
+          "calls": 91,
+          "terminal_OK": 91,
+          "forced_targets": 490,
+          "supervised_invocation_targets": 931
+        },
+        "calc/mul": {
+          "calls": 91,
+          "terminal_OK": 91,
+          "forced_targets": 653,
+          "supervised_invocation_targets": 926
+        },
+        "calc/div": {
+          "calls": 91,
+          "terminal_ERROR": 24,
+          "forced_targets": 354,
+          "supervised_invocation_targets": 1168,
+          "terminal_OK": 67
+        },
+        "sort/sort": {
+          "calls": 91,
+          "terminal_OK": 91,
+          "forced_targets": 1822,
+          "supervised_invocation_targets": 1913
+        },
+        "sort/desc": {
+          "calls": 91,
+          "terminal_OK": 91,
+          "forced_targets": 1721,
+          "supervised_invocation_targets": 1812
+        },
+        "sort/uniq": {
+          "calls": 88,
+          "terminal_OK": 88,
+          "forced_targets": 1447,
+          "supervised_invocation_targets": 1847
+        },
+        "sort/rev": {
+          "calls": 88,
+          "terminal_OK": 88,
+          "forced_targets": 1671,
+          "supervised_invocation_targets": 1759
+        },
+        "sort/min": {
+          "calls": 90,
+          "terminal_OK": 90,
+          "forced_targets": 290,
+          "supervised_invocation_targets": 1784
+        },
+        "sort/max": {
+          "calls": 89,
+          "terminal_OK": 89,
+          "forced_targets": 353,
+          "supervised_invocation_targets": 1855
+        },
+        "sort/kth": {
+          "calls": 88,
+          "terminal_ERROR": 31,
+          "forced_targets": 253,
+          "supervised_invocation_targets": 1899,
+          "terminal_OK": 57
+        },
+        "sort/count": {
+          "calls": 88,
+          "terminal_OK": 88,
+          "forced_targets": 176,
+          "supervised_invocation_targets": 2053
+        },
+        "spell/spell": {
+          "calls": 91,
+          "terminal_OK": 91,
+          "forced_targets": 552,
+          "supervised_invocation_targets": 643
+        },
+        "spell/rev": {
+          "calls": 85,
+          "terminal_OK": 85,
+          "forced_targets": 468,
+          "supervised_invocation_targets": 553
+        },
+        "spell/len": {
+          "calls": 90,
+          "terminal_OK": 90,
+          "forced_targets": 180,
+          "supervised_invocation_targets": 605
+        },
+        "spell/count": {
+          "calls": 89,
+          "terminal_OK": 89,
+          "forced_targets": 178,
+          "supervised_invocation_targets": 737
+        },
+        "spell/at": {
+          "calls": 87,
+          "terminal_ERROR": 22,
+          "forced_targets": 152,
+          "supervised_invocation_targets": 777,
+          "terminal_OK": 65
+        },
+        "big/add": {
+          "calls": 90,
+          "terminal_OK": 90,
+          "forced_targets": 2577,
+          "supervised_invocation_targets": 1333
+        },
+        "big/sub": {
+          "calls": 90,
+          "terminal_OK": 90,
+          "forced_targets": 3994,
+          "supervised_invocation_targets": 1691
+        },
+        "big/mul": {
+          "calls": 90,
+          "terminal_OK": 90,
+          "forced_targets": 6224,
+          "supervised_invocation_targets": 1150
+        },
+        "big/cmp": {
+          "calls": 90,
+          "terminal_OK": 90,
+          "forced_targets": 1882,
+          "supervised_invocation_targets": 980
+        },
+        "big/div": {
+          "calls": 90,
+          "terminal_ERROR": 24,
+          "forced_targets": 3347,
+          "supervised_invocation_targets": 1256,
+          "terminal_OK": 66
+        },
+        "vm.execute/execute": {
+          "calls": 128,
+          "terminal_OK": 122,
+          "forced_targets": 5966,
+          "supervised_invocation_targets": 3376,
+          "terminal_ERROR": 6
+        },
+        "fs/write": {
+          "calls": 270,
+          "terminal_OK": 270,
+          "forced_targets": 270,
+          "supervised_invocation_targets": 7770
+        },
+        "fs/read": {
+          "calls": 179,
+          "terminal_OK": 179,
+          "forced_targets": 3410,
+          "supervised_invocation_targets": 2487
+        },
+        "fs/list": {
+          "calls": 180,
+          "terminal_OK": 180,
+          "forced_targets": 1339,
+          "supervised_invocation_targets": 360
+        },
+        "fs/delete": {
+          "calls": 90,
+          "terminal_OK": 90,
+          "forced_targets": 90,
+          "supervised_invocation_targets": 1253
+        },
+        "json/region": {
+          "calls": 108,
+          "terminal_OK": 108,
+          "forced_targets": 0,
+          "supervised_invocation_targets": 1310
+        },
+        "echo/copy_latest": {
+          "calls": 90,
+          "terminal_OK": 90,
+          "forced_targets": 485,
+          "supervised_invocation_targets": 90
+        },
+        "sha/sha256": {
+          "calls": 60,
+          "terminal_OK": 60,
+          "forced_targets": 51000,
+          "supervised_invocation_targets": 503
+        }
+      },
+      "answer_attribution": {
+        "dictionary.lookup": 6833,
+        "calc": 5955,
+        "sort": 13027,
+        "spell": 3362,
+        "big": 5741,
+        "vm.execute": 955,
+        "fs": 5370,
+        "json": 1447,
+        "sha": 4029
+      },
+      "mask_checks": 96479,
+      "graph_cells": 133138665
+    },
+    "valid": {
+      "records": 100,
+      "canonical_bodies": 15,
+      "dictionary_aliases": 21,
+      "dictionary_positive": 21,
+      "dictionary_missing": 2,
+      "operations": {
+        "dictionary.lookup/define": {
+          "calls": 23,
+          "terminal_OK": 23,
+          "forced_targets": 877,
+          "supervised_invocation_targets": 105
+        },
+        "calc/add": {
+          "calls": 3,
+          "terminal_OK": 3,
+          "forced_targets": 16,
+          "supervised_invocation_targets": 29
+        },
+        "calc/sub": {
+          "calls": 7,
+          "terminal_OK": 7,
+          "forced_targets": 37,
+          "supervised_invocation_targets": 68
+        },
+        "calc/mul": {
+          "calls": 5,
+          "terminal_OK": 5,
+          "forced_targets": 35,
+          "supervised_invocation_targets": 50
+        },
+        "calc/div": {
+          "calls": 3,
+          "terminal_ERROR": 2,
+          "forced_targets": 6,
+          "supervised_invocation_targets": 30,
+          "terminal_OK": 1
+        },
+        "sort/sort": {
+          "calls": 3,
+          "terminal_OK": 3,
+          "forced_targets": 66,
+          "supervised_invocation_targets": 69
+        },
+        "sort/desc": {
+          "calls": 3,
+          "terminal_OK": 3,
+          "forced_targets": 54,
+          "supervised_invocation_targets": 57
+        },
+        "sort/rev": {
+          "calls": 3,
+          "terminal_OK": 3,
+          "forced_targets": 49,
+          "supervised_invocation_targets": 52
+        },
+        "sort/min": {
+          "calls": 3,
+          "terminal_OK": 3,
+          "forced_targets": 9,
+          "supervised_invocation_targets": 74
+        },
+        "sort/max": {
+          "calls": 3,
+          "terminal_OK": 3,
+          "forced_targets": 12,
+          "supervised_invocation_targets": 63
+        },
+        "sort/count": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 4,
+          "supervised_invocation_targets": 32
+        },
+        "spell/spell": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 9,
+          "supervised_invocation_targets": 11
+        },
+        "spell/rev": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 17,
+          "supervised_invocation_targets": 19
+        },
+        "spell/len": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 4,
+          "supervised_invocation_targets": 10
+        },
+        "spell/count": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 4,
+          "supervised_invocation_targets": 17
+        },
+        "spell/at": {
+          "calls": 2,
+          "terminal_ERROR": 1,
+          "forced_targets": 3,
+          "supervised_invocation_targets": 15,
+          "terminal_OK": 1
+        },
+        "big/add": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 58,
+          "supervised_invocation_targets": 30
+        },
+        "big/sub": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 87,
+          "supervised_invocation_targets": 38
+        },
+        "big/mul": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 135,
+          "supervised_invocation_targets": 25
+        },
+        "big/cmp": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 38,
+          "supervised_invocation_targets": 20
+        },
+        "big/div": {
+          "calls": 2,
+          "terminal_ERROR": 1,
+          "forced_targets": 54,
+          "supervised_invocation_targets": 27,
+          "terminal_OK": 1
+        },
+        "vm.execute/execute": {
+          "calls": 7,
+          "terminal_OK": 5,
+          "forced_targets": 557,
+          "supervised_invocation_targets": 140,
+          "terminal_ERROR": 2
+        },
+        "fs/write": {
+          "calls": 6,
+          "terminal_OK": 6,
+          "forced_targets": 6,
+          "supervised_invocation_targets": 174
+        },
+        "fs/read": {
+          "calls": 4,
+          "terminal_OK": 4,
+          "forced_targets": 76,
+          "supervised_invocation_targets": 56
+        },
+        "fs/list": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 28,
+          "supervised_invocation_targets": 4
+        },
+        "fs/delete": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 2,
+          "supervised_invocation_targets": 28
+        },
+        "json/region": {
+          "calls": 4,
+          "terminal_OK": 4,
+          "forced_targets": 0,
+          "supervised_invocation_targets": 44
+        },
+        "echo/copy_latest": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 11,
+          "supervised_invocation_targets": 2
+        },
+        "sha/sha256": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 1700,
+          "supervised_invocation_targets": 64
+        },
+        "sort/uniq": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 12,
+          "supervised_invocation_targets": 22
+        },
+        "sort/kth": {
+          "calls": 1,
+          "terminal_OK": 1,
+          "forced_targets": 4,
+          "supervised_invocation_targets": 26
+        }
+      },
+      "answer_attribution": {
+        "dictionary.lookup": 1025,
+        "calc": 184,
+        "sort": 349,
+        "spell": 82,
+        "big": 127,
+        "vm.execute": 67,
+        "fs": 110,
+        "json": 52,
+        "sha": 134
+      },
+      "mask_checks": 3531,
+      "graph_cells": 4913282
+    },
+    "test": {
+      "records": 100,
+      "canonical_bodies": 15,
+      "dictionary_aliases": 23,
+      "dictionary_positive": 23,
+      "dictionary_missing": 2,
+      "operations": {
+        "dictionary.lookup/define": {
+          "calls": 25,
+          "terminal_OK": 25,
+          "forced_targets": 1138,
+          "supervised_invocation_targets": 117
+        },
+        "calc/add": {
+          "calls": 3,
+          "terminal_OK": 3,
+          "forced_targets": 16,
+          "supervised_invocation_targets": 28
+        },
+        "calc/sub": {
+          "calls": 3,
+          "terminal_OK": 3,
+          "forced_targets": 16,
+          "supervised_invocation_targets": 30
+        },
+        "calc/mul": {
+          "calls": 3,
+          "terminal_OK": 3,
+          "forced_targets": 19,
+          "supervised_invocation_targets": 29
+        },
+        "calc/div": {
+          "calls": 5,
+          "terminal_ERROR": 3,
+          "forced_targets": 12,
+          "supervised_invocation_targets": 51,
+          "terminal_OK": 2
+        },
+        "sort/sort": {
+          "calls": 3,
+          "terminal_OK": 3,
+          "forced_targets": 69,
+          "supervised_invocation_targets": 72
+        },
+        "sort/desc": {
+          "calls": 3,
+          "terminal_OK": 3,
+          "forced_targets": 63,
+          "supervised_invocation_targets": 66
+        },
+        "sort/uniq": {
+          "calls": 3,
+          "terminal_OK": 3,
+          "forced_targets": 38,
+          "supervised_invocation_targets": 50
+        },
+        "sort/rev": {
+          "calls": 3,
+          "terminal_OK": 3,
+          "forced_targets": 74,
+          "supervised_invocation_targets": 77
+        },
+        "sort/min": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 6,
+          "supervised_invocation_targets": 41
+        },
+        "sort/max": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 8,
+          "supervised_invocation_targets": 31
+        },
+        "sort/kth": {
+          "calls": 2,
+          "terminal_ERROR": 1,
+          "forced_targets": 5,
+          "supervised_invocation_targets": 50,
+          "terminal_OK": 1
+        },
+        "sort/count": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 4,
+          "supervised_invocation_targets": 24
+        },
+        "spell/spell": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 11,
+          "supervised_invocation_targets": 13
+        },
+        "spell/rev": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 17,
+          "supervised_invocation_targets": 19
+        },
+        "spell/len": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 4,
+          "supervised_invocation_targets": 14
+        },
+        "spell/count": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 4,
+          "supervised_invocation_targets": 17
+        },
+        "spell/at": {
+          "calls": 2,
+          "terminal_ERROR": 1,
+          "forced_targets": 3,
+          "supervised_invocation_targets": 14,
+          "terminal_OK": 1
+        },
+        "big/add": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 58,
+          "supervised_invocation_targets": 30
+        },
+        "big/sub": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 90,
+          "supervised_invocation_targets": 38
+        },
+        "big/mul": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 118,
+          "supervised_invocation_targets": 24
+        },
+        "big/cmp": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 42,
+          "supervised_invocation_targets": 20
+        },
+        "big/div": {
+          "calls": 2,
+          "terminal_ERROR": 1,
+          "forced_targets": 54,
+          "supervised_invocation_targets": 27,
+          "terminal_OK": 1
+        },
+        "vm.execute/execute": {
+          "calls": 7,
+          "terminal_OK": 6,
+          "forced_targets": 890,
+          "supervised_invocation_targets": 149,
+          "terminal_ERROR": 1
+        },
+        "fs/write": {
+          "calls": 6,
+          "terminal_OK": 6,
+          "forced_targets": 6,
+          "supervised_invocation_targets": 173
+        },
+        "fs/read": {
+          "calls": 6,
+          "terminal_OK": 6,
+          "forced_targets": 77,
+          "supervised_invocation_targets": 84
+        },
+        "fs/list": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 28,
+          "supervised_invocation_targets": 4
+        },
+        "fs/delete": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 2,
+          "supervised_invocation_targets": 28
+        },
+        "json/region": {
+          "calls": 4,
+          "terminal_OK": 4,
+          "forced_targets": 0,
+          "supervised_invocation_targets": 44
+        },
+        "echo/copy_latest": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 6,
+          "supervised_invocation_targets": 2
+        },
+        "sha/sha256": {
+          "calls": 2,
+          "terminal_OK": 2,
+          "forced_targets": 1700,
+          "supervised_invocation_targets": 60
+        }
+      },
+      "answer_attribution": {
+        "dictionary.lookup": 1298,
+        "calc": 167,
+        "sort": 432,
+        "spell": 83,
+        "big": 126,
+        "vm.execute": 66,
+        "fs": 119,
+        "json": 50,
+        "sha": 134
+      },
+      "mask_checks": 3901,
+      "graph_cells": 5413178
+    }
+  },
+  "ledger": {
+    "documents": 3200,
+    "counts": {
+      "train": 3000,
+      "valid": 100,
+      "test": 100
+    },
+    "dag_families": 8,
+    "entity_groups": 100,
+    "duplicate_documents": 0,
+    "cross_split_leakage": 0,
+    "retention_excluded_documents": 0,
+    "retention_manifest_sha256": null,
+    "evaluation_manifests": {
+      "retention_v3": "45f70dbfad89eade1d743995bf44790d57b32c7bb729fde453ce79a83ec29476",
+      "assistant_validation_v1": "c1e71dcb07dd7e1355ed7c3e30a15def3f56be8b23d03c83fed5b39fbf672fd8"
+    },
+    "evaluation_excluded_documents": 3823,
+    "total_excluded_documents": 3823,
+    "argument_groups": 2770,
+    "leaf_argument_groups": 3760,
+    "scope": "checks supplied annotations; requires independent trace verification upstream"
+  },
+  "model_present": false,
+  "gpu_executed": false,
+  "learned_policy_claim": false,
+  "limitations": [
+    "local-native-v3 ten capabilities only; actor/common/provider/latent/physical I/O unavailable",
+    "dictionary holdout applies to generated source body/alias ownership, not unseen pretraining facts",
+    "JSON boolean true/false are train-only controls; no primitive boolean heldout claim",
+    "VM factor test has only argument9; bounded legacy VM, no arbitrary-source or extrapolation claim",
+    "valid/test outcome counts are offline compiled/reference evidence, not model-generated evaluation",
+    "no fixed-window latent-zero-history producer certification; raw origin/boundary records retained for separate adapter"
+  ],
+  "count_scope": "named exposed graph output/state cells; not every internal wire or neural activation"
+}

@@ -1,0 +1,133 @@
+{
+  "version": 1,
+  "external_abi_sha256": "7e5bb3bad20db560170289a8f89761ee4bc7632d2f4a0c3f32684fbc6f6d4555",
+  "registry_catalog_sha256": "2bbf014c34de1690c77c436f034c980aff4e58d481fda2f772ef53d7bfd9cac3",
+  "service_ids": {
+    "SIGNED_SEND": 0,
+    "SIGNED_RECV": 1,
+    "TCP_CONNECT": 2,
+    "TCP_SEND": 3,
+    "TCP_RECV": 4,
+    "TCP_CLOSE": 5,
+    "UDP_OPEN": 6,
+    "UDP_SEND": 7,
+    "UDP_RECV": 8,
+    "UDP_CLOSE": 9,
+    "FILE_OPEN": 10,
+    "FILE_READ": 11,
+    "FILE_WRITE": 12,
+    "FILE_CLOSE": 13
+  },
+  "reserved_service_ids": [
+    14,
+    15
+  ],
+  "protocol_ids": {
+    "RAW": 0,
+    "NATIVE_TTL_NUMERIC": 1,
+    "DNS_WIRE": 2,
+    "TLS_RECORD": 3,
+    "HTTP_WIRE": 4,
+    "MODEL_RPC": 5,
+    "FILE_BYTES": 6
+  },
+  "protocol_versions": {
+    "RAW": 1,
+    "NATIVE_TTL_NUMERIC": 1,
+    "DNS_WIRE": 1,
+    "TLS_RECORD": 1,
+    "HTTP_WIRE": 1,
+    "MODEL_RPC": 1,
+    "FILE_BYTES": 1
+  },
+  "codec_ids": {
+    "OPAQUE_BYTES": 0,
+    "U32_LE": 1,
+    "I64_LE": 2,
+    "UTF8": 3
+  },
+  "arenas": [
+    {
+      "id": 0,
+      "name": "TX_REQUESTS",
+      "slots": 32,
+      "slot_bytes": 65536,
+      "capacity": 2097152
+    },
+    {
+      "id": 1,
+      "name": "RX_RESULTS",
+      "slots": 32,
+      "slot_bytes": 65536,
+      "capacity": 2097152
+    },
+    {
+      "id": 2,
+      "name": "SIGNED_SCRATCH",
+      "slots": 32,
+      "slot_bytes": 66048,
+      "capacity": 2113536
+    },
+    {
+      "id": 3,
+      "name": "PROJECTED_TEXT",
+      "slots": 32,
+      "slot_bytes": 4096,
+      "capacity": 131072
+    },
+    {
+      "id": 4,
+      "name": "COMMON_CALL_BYTES",
+      "slots": 8,
+      "slot_bytes": 4096,
+      "capacity": 32768
+    },
+    {
+      "id": 5,
+      "name": "REGISTRY_BYTES",
+      "slots": 1,
+      "slot_bytes": 65536,
+      "capacity": 65536
+    },
+    {
+      "id": 6,
+      "name": "PROVIDER_SCRATCH",
+      "slots": 1,
+      "slot_bytes": 1048576,
+      "capacity": 1048576
+    },
+    {
+      "id": 7,
+      "name": "RESERVED",
+      "slots": 0,
+      "slot_bytes": 0,
+      "capacity": 0
+    }
+  ],
+  "total_arena_bytes": 7585792,
+  "operation": "accepted logical operation; service_id selects the complete physical transport verb",
+  "signed_target": "existing explicit transport handle; never implicit CONNECT, target selection or semantic reuse",
+  "bytes": "request/result spans address raw bytes; UTF8/U32/I64 tags do not authorize host semantic conversion",
+  "physical_limits": {
+    "max_payload_bytes": 65536,
+    "udp_max_payload_bytes": 65507,
+    "larger_streams": "bounded chunks/pages; never silent truncation"
+  },
+  "live_binding": "none implied: approved provider/peer/target/handle tables are separately pinned in RunContext bootstrap",
+  "bootstrap_required": [
+    "run_nonce_u32x4",
+    "tick_period_ns",
+    "tick_origin",
+    "peer_table_sha256",
+    "target_table_sha256",
+    "provider_bindings_sha256",
+    "wire_codec_bindings_sha256",
+    "arena_bindings_sha256",
+    "external_abi_sha256",
+    "provider_map_sha256",
+    "registry_catalog_sha256"
+  ],
+  "correlation": "compiled pending ledger checks physical request ID, nonce, actor/epoch, ticket, peer, owner and codec",
+  "transport_cache": "connection/auth cache may use sender+nonce+ticket; distinct physical-phase results must not be memoized by ticket alone",
+  "sha256": "f138fbc7d7c5bf7410d7b340c37b1c2313faea11cb6bc8453efd971f19d616b4"
+}

@@ -1,0 +1,17 @@
+# Same driver runs in the kernel simulator or as native Metal; no host decisions.
+import actor_external_pending as P
+import actor_external_ingress as E
+import skill_runtime as S
+let a = args()
+let validator = S.load(a[0])
+let pending = P.load(a[1], 4, 8)
+let frames = load_tensor(a[2], "int64", 2)
+let controls = load_tensor(a[3], "int64", 2)
+let trace = zeros("int64", [len(frames), len(pending.engine.output)])
+for i in 0..len(frames) {
+    let valid = E.validate(validator, contiguous(frames[i]))
+    let row = contiguous(controls[i])
+    let out = P.step(pending, valid, contiguous(row[0..1]), contiguous(row[1..5]))
+    assign(trace[i], out)
+}
+save_tensor(a[4], trace)

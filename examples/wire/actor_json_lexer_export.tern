@@ -1,0 +1,4 @@
+import actor_json_lexer as L
+let a = args()
+assert(len(a) == 1, "actor_json_lexer_export OUT")
+L.export(L.build(4096), a[0])
