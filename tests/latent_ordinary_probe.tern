@@ -1,0 +1,127 @@
+# Numeric-only fixture; never an accepted mixed dataset or trainer CLI.
+# ordinary-probe BASE TOKENS TARGETS OUT STEPS mode=policy|direct carry=0|1
+import hybrid_int_train as HT
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import latent_runtime as Lat
+import latent_train as LT
+import latent_policy as LP
+import train_files as Files
+
+fn save_forward(p: LP.Policy, prefix: str) {
+    let X=p.latent.X
+    save_tensor(prefix+".h.npy",X.X[X.cfg.NL])
+    save_tensor(prefix+".loss.npy",X.LOSS)
+    save_tensor(prefix+".head.npy",X.LOG)
+    save_tensor(prefix+".groups.npy",X.GL)
+}
+fn save_gradients(p: LP.Policy, prefix: str) {
+    for i in 0..len(p.latent.base.mats) {
+        if i==0 & HM.efast(p.latent.X) {
+            # The direct fast head retains scratch outside RF; those rows are
+            # not gradient state and must not enter a canonical comparison.
+            let mask=reshape(cast(p.latent.X.H2B[0].RF,"int32"),[-1,1])
+            save_tensor(prefix+".m"+str(i)+".npy",p.latent.base.mats[i].G*mask)
+        } else { save_tensor(prefix+".m"+str(i)+".npy",p.latent.base.mats[i].G) }
+    }
+    for i in 0..len(p.latent.base.gains) { save_tensor(prefix+".g"+str(i)+".npy",p.latent.base.gains[i].G) }
+}
+fn save_model(p: LP.Policy, c: HM.Cfg, out: str, payload: str) {
+    HT.save_state(c,p.latent.X,p.latent.base,out)
+    LT.save_unchanged(p.latent,payload,out)
+    save_tensor(out+"/cfg.npy",HM.cfg_vec(c))
+    for name in ["qlevels.npy","ropeint.npy","rope.npy","rope_glob.npy","window.npy","rot.npy","codegate.npy"] {
+        let path=HT.run_file(HT.opt("source",""),name)
+        if path!="" { write_bytes(out+"/"+name,read_bytes(path)) }
+    }
+}
+let a=args()
+assert(len(a)>=6 && a[0]=="ordinary-probe","ordinary-probe BASE TOKENS TARGETS OUT STEPS")
+let tokens=load_tensor(a[2],"int64",1)
+let targets=load_tensor(a[3],"int64",1)
+let c=Dec.with_bt(Dec.load_cfg(a[1]),1,len(tokens))
+let carry=HT.opt("carry","0")=="1"
+let seed=123
+HT.setup_groups(c,a[1])
+let base=HT.load_params(c,a[1],seed,carry)
+let source=""
+if carry { source=a[1] }
+HT.setup_etrit(c,base,seed,HM.LR,source)
+let tr=LT.create(c,base,Lat.load_training(a[1],c),HT.GPU,2,0)
+LT.set_base_backward_seed(tr,seed)
+if tr.lp.meta[6]>0 { LT.restore_optimizer(tr,a[1]) }
+let p=LP.create(tr)
+let n=c.T
+let phase=zeros("int64",[3,n])-1
+phase[0][n-1]=5; phase[1][n-1]=5; phase[2][n-1]=9
+if -carry {
+    for warm in 0..2 {
+        let tape=LT.step(tr,tokens,phase,zeros("int32",[n,c.D]),zeros("int32",[1,c.D]),65536,0)
+    }
+}
+if carry { LT.save_unchanged(tr,a[1],a[4]+"/before") } else { LT.save(tr,a[4]+"/before") }
+let first=parse_int(HT.opt("start","0"))
+let count=parse_int(a[5])
+for i in 0..count {
+    let index=first+i+1
+    let prefix=a[4]+"/step"+str(index)
+    if HT.opt("mode","policy")=="policy" {
+        LP.ordinary_forward(p,tokens,targets)
+        save_forward(p,prefix)
+        LP.ordinary_backward(p,tokens,65*index)
+        save_gradients(p,prefix)
+        let result=LP.update_base(p,HM.LR,1)
+    } else {
+        HM.clear_latent(tr.X)
+        HM.set_dxin(false,tr.extra)
+        HM.set_freeze(0)
+        HM.forward(tr.X,base,tokens,targets)
+        save_forward(p,prefix)
+        HM.backward(tr.X,base,tr.Bw,tokens,65*index,seed)
+        save_gradients(p,prefix)
+        let result=HM.update(tr.X,base,HM.LR,1)
+    }
+    LT.save_unchanged(tr,a[4]+"/before",a[4]+"/latent_after_"+str(index))
+    if HT.opt("dense","0")=="1" { save_model(p,c,a[4]+"/dense_"+str(index),a[4]+"/before") }
+}
+save_model(p,c,a[4]+"/result",a[4]+"/before")
+
+# K0 with nonzero history remains a different numeric mode from ordinary SFT.
+let history=zeros("int32",[n,c.D])+17
+let initial=zeros("int32",[1,c.D])+31
+if HT.opt("mode","policy")=="policy" {
+    let tape=LT.forward(tr,tokens,reshape(targets,[1,n]),history,initial)
+    assert(len(tr.X.latent.shift)==1,"explicit latent forward restores hook")
+    save_forward(p,a[4]+"/dense_k0")
+    LP.backward(p,tape,first+count+1)
+    assert(tmax(tmax(abs(tr.grad)))==0 & tmax(tmax(abs(tr.gain_grad)))==0,"K0 has no recurrence gradients")
+} else {
+    assign(history[n-1],initial[0])
+    HM.set_latent(tr.X,tr.lp.layer,history)
+    HM.set_dxin(false,tr.extra)
+    HM.forward(tr.X,base,tokens,targets)
+    save_forward(p,a[4]+"/dense_k0")
+    HM.backward(tr.X,base,tr.Bw,tokens,65*(first+count+1),seed)
+}
+save_gradients(p,a[4]+"/dense_k0")
+LT.save_unchanged(tr,a[4]+"/before",a[4]+"/after_dense_k0")
+
+# Explicit saturation boundary demonstrates why zero hook != ordinary backward.
+assign(tr.X.X[tr.lp.layer+1],0)
+tr.X.X[tr.lp.layer+1][0][0]=HM.HI32
+tr.X.X[tr.lp.layer+1][0][1]=-HM.HI32
+let dx=zeros("int32",[n,c.D])+1
+HM.set_latent(tr.X,tr.lp.layer,zeros("int32",[n,c.D]))
+HM.latent_forward(tr.X,tr.lp.layer)
+HM.latent_backward(tr.X,dx,tr.lp.layer)
+save_tensor(a[4]+"/saturation_hook.npy",dx)
+assign(dx,1)
+LP.ordinary_forward(p,tokens,targets)
+assert(len(tr.X.latent.shift)==0,"ordinary forward removes latent hook")
+HM.latent_backward(tr.X,dx,tr.lp.layer)
+save_tensor(a[4]+"/saturation_ordinary.npy",dx)
+if HT.opt("mutate","0")=="1" {
+    if tr.state.acc[0][0][0]==0 { tr.state.acc[0][0][0]=1 } else { tr.state.acc[0][0][0]=0 }
+    LT.save_unchanged(tr,a[4]+"/before",a[4]+"/invalid")
+}
+print("ordinary numeric probe complete")
