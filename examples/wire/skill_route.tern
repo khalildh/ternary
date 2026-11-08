@@ -1,0 +1,113 @@
+# Global ABI2 native request/ownership routing. All decisions are trit ReGLUs;
+# immutable token features contain start_cap/op_hint/reserved/close_cap.
+import wire as W
+import actor_control as C
+type Router = { c: W.Circuit, inputs: list[int], outputs: list[int], features: list[int], caps: int, components: int }
+
+# Explicit inputs: state[owner,mode,ticket,force_cap,force_component],token,role,
+# outer,grant[Ncap],ticket[Ncap],history_left[Ncap],source_routes[Ncomponent].
+# Outputs: request[Ncap],op_hint[Ncap],current_owner,selected_target,
+# native_actor_enable,update_control,front_enable[Ncap],clock_routes[Ncomp],
+# output_eligible[Ncomp],abort_error[Ncap].
+fn build(caps: int, component_caps: list[int], available: list[int], boundary_readers: list[int]) -> Router {
+    assert(caps > 0 & len(available) == caps & len(component_caps) > 0, "skill router catalogue shape")
+    for value in available { assert(value == 0 | value == 1, "skill router availability bit") }
+    for cap in component_caps { assert(cap >= 0 & cap < caps, "skill router component capability") }
+    let c = W.w_new()
+    let ncomp = len(component_caps)
+    assert(len(boundary_readers) == caps * ncomp, "skill router boundary reader map")
+    for value in boundary_readers { assert(value == 0 | value == 1, "skill router boundary reader bit") }
+    let x: list[int] = []
+    for i in 0..8 + 3 * caps + ncomp { push(x, W.w_input(c)) }
+    let features = [W.w_input(c), W.w_input(c), W.w_input(c), W.w_input(c)]
+    let start_cap = features[0]
+    let op_hint = features[1]
+    let reserved = features[2]
+    let close_cap = features[3]
+    let z = C.kon(c, 0)
+    let absent = C.kon(c, -1)
+    let owner_active = W.w_ge(c, x[0], z)
+    let idle = C.inv(c, owner_active)
+    let start_known = C.band(c, W.w_ge(c, start_cap, z), W.w_lt(c, start_cap, C.kon(c, caps)))
+    let model = C.band(c, C.eqk(c, x[6], 0), W.w_lt(c, x[3], z))
+    let adapter = C.eqk(c, x[6], 5)
+    let request = C.band(c, x[7], C.band(c, model, C.band(c, idle, start_known)))
+    let start_grant = z
+    let start_ticket = absent
+    let start_available = z
+    let field_grant = z
+    let field_ticket = absent
+    for cap in 0..caps {
+        let start = C.eqk(c, start_cap, cap)
+        let own = C.eqk(c, x[0], cap)
+        start_grant = W.w_add(c, start_grant, C.band(c, start, x[8 + cap]))
+        start_ticket = C.choose(c, start, x[8 + caps + cap], start_ticket)
+        start_available = W.w_add(c, start_available, W.w_scale(c, start, available[cap]))
+        field_grant = W.w_add(c, field_grant, C.band(c, own, x[8 + cap]))
+        field_ticket = C.choose(c, own, x[8 + caps + cap], field_ticket)
+    }
+    let ticket_ok = C.band(c, W.w_ge(c, start_ticket, z), W.w_le(c, start_ticket, C.kon(c, 4294967295)))
+    let starting = C.band(c, C.band(c, idle, start_known), C.band(c, start_grant, C.band(c, start_available, ticket_ok)))
+    starting = C.band(c, starting, C.bor(c, model, adapter))
+    starting = C.band(c, starting, x[7])
+    let adapter_field = C.band(c, adapter, C.band(c, owner_active,
+        C.band(c, field_grant, W.w_eq(c, field_ticket, x[2]))))
+    adapter_field = C.band(c, adapter_field, W.w_lt(c, x[3], z))
+    let force = C.band(c, C.eqk(c, x[6], 1), C.band(c, owner_active,
+        C.band(c, W.w_eq(c, x[0], x[3]), W.w_ge(c, x[4], z))))
+    let field = C.band(c, owner_active, C.bor(c, model, C.bor(c, adapter_field, force)))
+    let selected = C.choose(c, starting, start_cap, C.choose(c, C.band(c, field, x[7]), x[0], absent))
+    let current_owner = C.choose(c, owner_active, x[0], C.choose(c, starting, start_cap, absent))
+    # Only BOS initializes otherwise idle private histories. Ordinary unowned
+    # model prose is silent to dormant circuits; admitted fields/results carry
+    # all positions that their relative attention reads require.
+    let plain = C.band(c, C.eqk(c, x[5], 0), C.band(c, x[7],
+        C.band(c, C.band(c, model, idle), C.band(c, C.inv(c, start_known), C.inv(c, reserved)))))
+    let actor_enable = C.band(c, C.band(c, model, idle),
+        C.bor(c, C.inv(c, x[7]), C.band(c, C.inv(c, start_known), C.inv(c, reserved))))
+    let update = C.band(c, x[7], C.bor(c, model, C.bor(c, adapter_field, C.bor(c, force, starting))))
+    let output: list[int] = []
+    for cap in 0..caps { push(output, C.band(c, request, C.eqk(c, start_cap, cap))) }
+    for cap in 0..caps { push(output, C.choose(c, C.band(c, request, C.eqk(c, start_cap, cap)), op_hint, absent)) }
+    push(output, current_owner)
+    push(output, selected)
+    push(output, actor_enable)
+    push(output, update)
+    let fronts: list[int] = []
+    for cap in 0..caps {
+        let enabled = C.band(c, C.kon(c, available[cap]), C.bor(c, C.eqk(c, selected, cap), plain))
+        push(fronts, enabled)
+        push(output, enabled)
+    }
+    # Span readers need declared MODEL-written EQ/GO boundaries as well as the
+    # subsequent forced return. A literal field or opaque source cannot provide
+    # such a boundary. This does not activate the observer's own frontend/output.
+    let boundary = C.band(c, C.eqk(c, x[1], 1), C.band(c, W.w_eq(c, close_cap, selected),
+        C.band(c, W.w_ge(c, selected, z), C.bor(c, model, adapter_field))))
+    for comp in 0..ncomp {
+        let cap = component_caps[comp]
+        let source = C.band(c, x[7], C.band(c, force, x[8 + 3 * caps + comp]))
+        let declared = z
+        for owner in 0..caps {
+            if boundary_readers[owner * ncomp + comp] == 1 {
+                declared = C.bor(c, declared, C.eqk(c, selected, owner))
+            }
+        }
+        let observe = C.band(c, boundary, declared)
+        let route = C.bor(c, fronts[cap], C.band(c, C.kon(c, available[cap]), C.bor(c, source, observe)))
+        push(output, C.band(c, route, W.w_gt(c, x[8 + 2 * caps + cap], z)))
+    }
+    for comp in 0..ncomp {
+        push(output, C.band(c, C.kon(c, available[component_caps[comp]]), C.eqk(c, selected, component_caps[comp])))
+    }
+    for cap in 0..caps {
+        let exhausted = C.band(c, C.eqk(c, selected, cap), W.w_le(c, x[8 + 2 * caps + cap], z))
+        push(output, C.choose(c, exhausted, C.kon(c, 106), z))
+    }
+    return Router { c: c, inputs: x, outputs: output, features: features, caps: caps, components: ncomp }
+}
+
+fn export(net: Router, dir: str) {
+    C.export_graph(net.c, net.inputs, net.outputs, [net.caps, net.components], dir)
+    save_ints(dir + "/feature_w.npy", net.features)
+}

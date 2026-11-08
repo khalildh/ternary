@@ -27,7 +27,7 @@
 #     live(i)        the latest event (ack or delete) of file i, one head per file: is file i live;
 # - ReGLU circuits (wire.tern) between them: the parse, the cases, the output code.
 #
-#     uv run python -m tern examples/wire/fs_net.tern [V0] [OUT_DIR] [NB]  # V0: the base vocabulary (default 512)
+#     uv run python -m tern examples/wire/fs_net.tern [V0] [OUT_DIR] [NB] [PATH_SLOTS]  # V0: the base vocabulary (default 512)
 #     NB: the code width, when the merged vocabulary goes past the filesystem's block (other tools after it, e.g.
 #     fetch v3 widening a 9-bit model to 10 bits: docs/tfs_fetch3.md); default bitlen(V0 + S - 1)
 import wire
@@ -50,7 +50,10 @@ let T_ITEM0 = 74
 let T_DELETE = 106     # the model writes it (appended after the first 106: older ids unchanged)
 let T_DEL0 = 107       # reserved
 let NF = 32            # files
-let NS = 8             # path slots (tokens)
+let NS = 8             # legacy default path slots (tokens)
+let path_options = args()
+if len(path_options) > 3 { NS = parse_int(path_options[3]) }
+assert(NS >= 1 & NS <= 64, "filesystem path_slots must be1..64")
 let TREAL = 16384      # real positions 0 .. TREAL - 1
 let VB = 16384         # mounted files' text: virtual positions VB + VSTRIDE k + 1 ..
 let VSTRIDE = 512
@@ -65,7 +68,8 @@ let CREC = 4294967296             # 2^32
 
 let FLAGS = ["WRITE", "READ", "LIST", "TEXT", "MOUNT", "END", "DATA", "DONE", "NONE", "ERR", "NEW", "OK", "ITEM",
     "KIDX", "MARK", "CALL", "ACK", "DELETE", "DEL"]
-let OFFS = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8]          # position table: digits of j + o
+let OFFS = [-1]
+for offset in 0..NS + 1 { push(OFFS, offset) }       # position table: digits of j + o
 let DIG = ["a", "aa", "b", "bb", "c", "cc", "ss"]
 
 type Head = { name: str, q: list[list[(int, int)]], k: list[list[(int, int)]], v: list[int], out: list[int],

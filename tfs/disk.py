@@ -37,12 +37,14 @@ def _bytes(ids):
     return b"".join(int(t).to_bytes(3, "little") for t in ids)
 
 
-def save(path, v0, files):
+def save(path, v0, files, *, path_slots=ref.NS):
     """files: [(path ids, text ids)] in file-index order. Atomic: written to a temporary file in the same directory, then
     renamed over the image, so a reader sees the old image or the new one, never a part."""
+    if type(path_slots) is not int or not 1 <= path_slots <= 64:
+        raise ValueError("filesystem path_slots must be1..64")
     out = [MAGIC, struct.pack("<II", v0, len(files))]
     for p, text in files:
-        assert 1 <= len(p) <= ref.NS
+        assert 1 <= len(p) <= path_slots
         out += [struct.pack("<B", len(p)), _bytes(p), struct.pack("<I", len(text)), _bytes(text)]
     path = Path(path)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")

@@ -1,0 +1,4 @@
+import skill_call_control as F
+let a = args()
+assert(len(a) == 2, "skill_call_control_export OUT CONFIG.npy")
+F.export(F.build(F.read_config(a[1])), a[0])

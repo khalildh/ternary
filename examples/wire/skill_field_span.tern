@@ -1,0 +1,61 @@
+# Compiled canonical FS field span selection and bounds. Host code may read only
+# output0(count) to enqueue that many generic steps; it never inspects the bytes,
+# mode, owner, error or source kind. Three history slots are reserved for abort.
+import wire as W
+import actor_control as C
+type Selector = { c: W.Circuit, inputs: list[int], outputs: list[int], lo: int, path_limit: int }
+# Inputs: op,mode,token,role,offset,length,table_valid,history_left,field_bytes,
+# payload_limit,enabled,raw_control_permission,codec_error,post_stage,prior_error.
+# Outputs: count,kind(raw0/bytes1/reset2),offset,control,error,next_field_bytes,final.
+# Errors:100 UTF8,101 field length,102 invalid token,106 history exhausted.
+fn bad_length(c: W.Circuit, length: int, zero: int, allow_empty: logic) -> int {
+    if allow_empty { return W.w_lt(c, length, zero) }
+    return W.w_le(c, length, zero)
+}
+fn build_opts(lo: int, path_limit: int, allow_empty: logic) -> Selector {
+    assert(lo >= 0 & path_limit >= 1 & path_limit <= 64, "canonical FS span configuration")
+    let c = W.w_new()
+    let x: list[int] = []
+    for i in 0..15 { push(x, W.w_input(c)) }
+    let z = C.kon(c, 0)
+    let one = C.kon(c, 1)
+    let post = C.eqk(c, x[13], 1)
+    let enabled = C.band(c, x[10], C.choose(c, post,
+        C.band(c, C.eqk(c, x[14], 0), W.w_gt(c, x[12], z)), one))
+    let field = C.bor(c, C.eqk(c, x[1], 1), C.eqk(c, x[1], 2))
+    let written = C.bor(c, C.eqk(c, x[3], 0), C.eqk(c, x[3], 5))
+    let end = C.eqk(c, x[2], lo + 4)
+    let text = C.band(c, C.band(c, C.eqk(c, x[1], 1), C.eqk(c, x[0], 0)), C.eqk(c, x[2], lo + 3))
+    let boundary = C.band(c, C.band(c, field, written), C.bor(c, end, text))
+    let expand = C.band(c, C.band(c, field, written), C.inv(c, boundary))
+    let limit = C.choose(c, C.eqk(c, x[1], 1), C.kon(c, path_limit), x[9])
+    let total = W.w_add(c, x[8], x[5])
+    let required = C.choose(c, expand, x[5], one)
+    let invalid = C.band(c, expand, C.bor(c, C.inv(c, x[6]),
+        C.bor(c, bad_length(c, x[5], z, allow_empty), W.w_lt(c, x[4], z))))
+    let long = C.band(c, expand, W.w_gt(c, total, limit))
+    let exhausted = W.w_gt(c, W.w_addk(c, required, 3), x[7])
+    let error = z
+    error = C.choose(c, exhausted, C.kon(c, 106), error)
+    error = C.choose(c, long, C.kon(c, 101), error)
+    error = C.choose(c, invalid, C.kon(c, 102), error)
+    error = C.choose(c, W.w_gt(c, x[12], z), x[12], error)
+    error = C.choose(c, enabled, error, z)
+    let failed = W.w_gt(c, error, z)
+    let reset = C.band(c, C.band(c, failed, C.inv(c, C.eqk(c, x[1], 0))), W.w_ge(c, x[7], C.kon(c, 3)))
+    let count = C.choose(c, failed, C.choose(c, reset, C.kon(c, 3), z), C.choose(c, enabled, required, z))
+    let kind = C.choose(c, reset, C.kon(c, 2), C.choose(c, expand, one, z))
+    let offset = C.choose(c, C.band(c, expand, C.inv(c, failed)), x[4], z)
+    let permission = C.choose(c, reset, one, C.choose(c, expand, z, x[11]))
+    let next_bytes = C.choose(c, expand, total, x[8])
+    next_bytes = C.choose(c, C.bor(c, boundary, C.eqk(c, x[1], 0)), z, next_bytes)
+    next_bytes = C.choose(c, failed, z, next_bytes)
+    next_bytes = C.choose(c, enabled, next_bytes, x[8])
+    return Selector { c: c, inputs: x, outputs: [count, kind, offset, permission, C.choose(c, C.band(c, post, W.w_gt(c, x[14], z)), x[14], error), next_bytes,
+        C.band(c, enabled, boundary)], lo: lo, path_limit: path_limit }
+}
+fn build(lo: int, path_limit: int) -> Selector { return build_opts(lo, path_limit, false) }
+
+fn export(net: Selector, dir: str) {
+    C.export_graph(net.c, net.inputs, net.outputs, [net.lo, net.path_limit], dir)
+}

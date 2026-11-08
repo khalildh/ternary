@@ -1,0 +1,57 @@
+import skill_fs_bytes as B
+import skill_runtime as S
+let a = args()
+let normal = B.load(a[0])
+let common = B.common_view(normal, S.load(a[1]))
+let arena = load_tensor(a[2], "int64", 1)
+let grant = tensor([1], "int64")
+let tickets = tensor([41], "int64")
+let token = zeros("int64", [1])
+let role = zeros("int64", [1])
+let rows = zeros("int64", [6, 6])
+fn put(t: int, source: int) {
+    token[0] = t
+    role[0] = source
+    gpu_batch_begin()
+    B.queue_preview(normal, token, role)
+    B.queue_prepare(normal, grant, tickets)
+    gpu_batch_end()
+    B.execute(normal)
+}
+fn span(offset: int, length: int) {
+    gpu_batch_begin()
+    B.queue_common_span(common, arena, tensor([4,offset,length], "int64"), grant, tickets)
+    gpu_batch_end()
+    B.execute_common_span(common, arena)
+}
+gpu kernel capture(clock: buf[int64], field: buf[int64], front: buf[int64], event: buf[int64], rows: buf[int64], p: uint32) group 1 {
+    rows[6*p] = clock[0]
+    rows[6*p+1] = field[0]
+    rows[6*p+2] = front[1]
+    rows[6*p+3] = event[0]
+    rows[6*p+4] = event[4]
+    rows[6*p+5] = event[5]
+}
+fn snap(p: int) {
+    gpu_batch_begin()
+    launch(capture,1,normal.fs.clock,normal.field_bytes,normal.front.input,normal.front.event,rows,p)
+    gpu_batch_end()
+}
+put(0,0)
+put(512,5)
+grant[0] = 0
+span(0,3)
+snap(0)
+grant[0] = 1
+span(0,3)
+snap(1)
+put(515,5)
+snap(2)
+span(3,0)
+snap(3)
+span(3,len(arena)-3)
+snap(4)
+put(516,5)
+snap(5)
+save_tensor(a[3],rows)
+save_tensor(a[4],normal.fs.cache)
