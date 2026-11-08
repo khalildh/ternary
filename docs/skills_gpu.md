@@ -87,3 +87,23 @@ The full base transformer executed at every position. The report and kernel log
 are under gitignored `build/skills_native_next6/coupled_probe/`. This demonstrates
 real model/skill execution; the call was supplied, and the policy has not yet been
 trained to choose skill or actor actions.
+
+## Actor payload isolation
+
+`S.new_context(template)` shares the immutable artifact and allocates private
+wires, caches, output and logical clock. `S.step_enabled(context, inputs, enabled)`
+takes its enable bit from a device tensor. Disabled opaque actor/task/mail payloads
+produce zero tool output and change neither wires nor attention history nor the
+tool's logical clock. The base model still consumes the original token. This
+preserves an incomplete native tool parse across an opaque actor frame. Tool
+contexts need their own initial BOS, just as ordinary standalone transcripts do.
+
+Actor parsing must reciprocally ignore skill-forced output as actor control:
+file contents may contain literal actor protocol tokens. That force bit must be
+transported from compiled composition to actor circuit input on GPU. A model-written
+native filesystem content field remains enabled for the filesystem itself.
+
+After actor vocabulary growth, call `tfs.checkpoint.rebuild_tool_vocabulary(step)`
+to re-export existing skill blocks at final cfg.V before native serialization.
+This regenerates code width, feature rows, classes and padding metadata while
+preserving every tool token ID and configuration.

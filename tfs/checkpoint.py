@@ -113,3 +113,25 @@ def grow_vocabulary(src, out, requested_v, seed=0, tokens=None, force=False):
             requested_v=requested_v, actual_v=actual, old_groups=cfg.NG, groups=ng,
             padding=padding.tolist(), seed=seed), indent=2) + "\n")
     return Growth(cfg2, requested_v, actual, padding)
+
+
+def rebuild_tool_vocabulary(step, log=print):
+    """Re-export existing tool blocks at a grown checkpoint's FINAL actual V.
+
+    Use after actor-only growth of a checkpoint containing tools. Token IDs and
+    configurations stay fixed; feature rows, code widths, masks and tools.json
+    are regenerated for cfg.V, including checkpoint padding. No model is loaded.
+    Returns None if the checkpoint has no tool manifest.
+    """
+    from . import tools as TL
+    step = Path(step)
+    manifest = step / "tools.json"
+    if not manifest.exists():
+        return None
+    cfg = G.load_cfg(str(step))
+    meta = json.loads(manifest.read_text())
+    pad = step / "padding.npy"
+    padding = np.load(pad).tolist() if pad.exists() else meta.get("padding", [])
+    ts = TL.Toolset.plan(meta["v0"], [], have=meta["tools"], start=cfg.V, padding=padding)
+    ts.export(step, log=log)
+    return ts
