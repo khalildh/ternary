@@ -118,12 +118,27 @@ fn load_cfg(run) -> HM.Cfg {
     return HM.cfg_of(load_tensor(path, "int64", 1))
 }
 fn load_params(c: HM.Cfg, dir) -> HM.Params {
+    return _load_params(c, dir, false)
+}
+
+# Frozen bases need W8 and row scales for forward/backward-through only. Avoid
+# allocating masters, full matrix gradients and momentum for inference or a
+# separate latent-module training pilot. The default loader remains trainable.
+fn load_params_frozen(c: HM.Cfg, dir) -> HM.Params {
+    return _load_params(c, dir, true)
+}
+
+fn _load_params(c: HM.Cfg, dir, frozen: logic) -> HM.Params {
     if c.NG > 0 { load_groups(c, dir) }
     let mats = []
     let gains = []
     for i in 0..HM.n_mats(c) {
         let p = dir + "/" + mat_name(c, i)
-        push(mats, HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), 0))
+        let master = load_tensor(p + ".npy", "int16", 2)
+        let scales = load_tensor(p + ".e.npy", "int64", 1)
+        if frozen {
+            push(mats, HM.mat_frozen(cast(rshr(cast(master, "int64"), 8), "int8"), scales, 0))
+        } else { push(mats, HM.mat_of(master, scales, 0)) }
     }
     for i in 0..2 * c.NL + 1 {
         push(gains, HM.gain_of(load_tensor(dir + "/" + gain_name(c, i) + ".npy", "int64", 1), 0))
