@@ -1,0 +1,143 @@
+# Generic execution of serialized trit-weight circuits. No skill-specific branches.
+# Artifact layout: tfs/native.py. All computation is integer, including attention.
+# Each depth runs heads before ReGLUs, matching tfs/net.py exactly.
+
+type Engine = { a: tensor[int64, 1], x: tensor[int64, 1], cache: tensor[int64, 1],
+                output: tensor[int64, 1], depths: int, heads: int, ops: int, capacity: int }
+
+gpu fn round_shift(v: int64, s: uint32) -> int64 {
+    if s == 0 { return v }
+    return bit_shr(v + bit_shl(int64(1), s - 1), s)
+}
+
+gpu fn exp_exact(d: int64) -> int64 {
+    if d > 0 { gpu_fail(11) }
+    if d <= -1862466 { return 0 }
+    let z = floordiv(uint32(0 - d), 45426)
+    let r = d + int64(z) * 45426
+    let y = int64(127494503)
+    y = round_shift(y * r, 16) + 515997870
+    y = round_shift(y * r, 16) + 1070942615
+    y = round_shift(y * r, 16) + 1073682383
+    return round_shift(y, z)
+}
+
+gpu kernel init(a: buf[int64], x: buf[int64], inp: buf[int64], token: int64, pos: int64) group 1 {
+    for w in int64(0)..a[1] { x[w] = 0 }
+    if pos < 0 | pos >= a[8] {
+        gpu_fail(20)
+        return
+    }
+    if a[5] > 0 {
+        if token < 0 | token >= a[7] {
+            gpu_fail(21)
+            return
+        }
+        for i in int64(0)..a[5] { x[a[a[11] + i]] = a[a[14] + token * a[5] + i] }
+    }
+    for i in int64(0)..a[6] { x[a[a[21] + i]] = a[a[15] + pos * a[6] + i] }
+    for i in int64(0)..a[13] { x[a[a[12] + 2 * i]] = a[a[12] + 2 * i + 1] }
+    for i in int64(0)..a[17] { x[a[a[16] + i]] = inp[i] }
+}
+
+gpu kernel reglu(a: buf[int64], x: buf[int64], depth: int64) group 64 {
+    let i = int64(global_id())
+    if i >= a[4] { return }
+    let p = a[10] + 6 * i
+    if a[p] != depth { return }
+    let left = int64(0)
+    let gate = int64(0)
+    for j in int64(0)..a[p + 3] {
+        let q = a[p + 2] + 2 * j
+        left = left + a[q + 1] * x[a[q]]
+    }
+    for j in int64(0)..a[p + 5] {
+        let q = a[p + 4] + 2 * j
+        gate = gate + a[q + 1] * x[a[q]]
+    }
+    x[a[p + 1]] = left * max(gate, 0)
+}
+
+# Head widths are 4^m, query scales 2^(6+m), inverse-sqrt 2^(15-m).
+# In the spec's score rshr(dot * query_scale * inverse_sqrt, 21), these
+# factors cancel exactly. Using dot directly also avoids an oversized temporary.
+gpu kernel attend(a: buf[int64], x: buf[int64], c: buf[int64], depth: int64, pos: int64) group 64 {
+    let i = int64(global_id())
+    if i >= a[3] { return }
+    let p = a[9] + 13 * i
+    if a[p] != depth { return }
+    let hd = a[p + 1]
+    let nv = a[p + 2]
+    let kc = a[p + 9]
+    let vc = a[p + 10]
+    let sc = a[p + 11]
+    let qc = a[p + 12]
+    for d in int64(0)..hd {
+        c[qc + d] = 0
+        c[kc + pos * hd + d] = 0
+    }
+    for j in int64(0)..a[p + 4] {
+        let t = a[p + 3] + 3 * j
+        c[qc + a[t]] = c[qc + a[t]] + a[t + 2] * x[a[t + 1]]
+    }
+    for j in int64(0)..a[p + 6] {
+        let t = a[p + 5] + 3 * j
+        let ix = kc + pos * hd + a[t]
+        c[ix] = c[ix] + a[t + 2] * x[a[t + 1]]
+    }
+    for d in int64(0)..nv { c[vc + pos * nv + d] = x[a[a[p + 7] + d]] }
+    let m = int64(-4000000000000000000)
+    for row in int64(0)..pos + 1 {
+        let s = int64(0)
+        for d in int64(0)..hd { s = s + c[qc + d] * c[kc + row * hd + d] }
+        c[sc + row] = s
+        m = max(m, s)
+    }
+    let total = int64(0)
+    for row in int64(0)..pos + 1 {
+        let e = exp_exact(c[sc + row] - m)
+        c[sc + row] = e
+        total = total + e
+    }
+    if total <= 0 {
+        gpu_fail(22)
+        return
+    }
+    for row in int64(0)..pos + 1 {
+        c[sc + row] = floordiv(bit_shl(c[sc + row], 15) + bit_shr(total, 1), total)
+    }
+    for d in int64(0)..nv {
+        let sum = int64(0)
+        for row in int64(0)..pos + 1 { sum = sum + c[sc + row] * c[vc + row * nv + d] }
+        let raw = clamp(round_shift(sum, 10), -2147483648, 2147483647)
+        x[a[a[p + 8] + d]] = round_shift(raw, 5)
+    }
+}
+
+gpu kernel read_output(a: buf[int64], x: buf[int64], out: buf[int64]) group 64 {
+    let i = int64(global_id())
+    if i < a[19] { out[i] = x[a[a[18] + i]] }
+}
+
+fn load(path: str) -> Engine {
+    let a = load_tensor(path, "int64", 1)
+    assert(len(a) >= 32, "skill artifact: short header")
+    assert(a[0] == 1, "skill artifact: unsupported version")
+    assert(a[1] > 0 & a[8] > 0, "skill artifact: invalid shape")
+    return Engine { a: a, x: zeros("int64", [a[1]]), cache: zeros("int64", [max(a[20], 1)]),
+                    output: zeros("int64", [a[19]]), depths: a[2], heads: a[3], ops: a[4], capacity: a[8] }
+}
+
+fn step(e: Engine, token: int, position: int, inputs: tensor[int64, 1]) -> tensor[int64, 1] {
+    assert(position >= 0 & position < e.capacity, "skill runtime: position out of range")
+    assert(len(inputs) == e.a[17], "skill runtime: explicit input count differs")
+    gpu_batch_begin()
+    launch(init, 1, e.a, e.x, inputs, token, position)
+    for d in 1..e.depths + 1 {
+        if e.heads > 0 { launch(attend, (e.heads + 32) / 64, e.a, e.x, e.cache, d, position) }
+        if e.ops > 0 { launch(reglu, (e.ops + 32) / 64, e.a, e.x, d) }
+    }
+    launch(read_output, (len(e.output) + 32) / 64, e.a, e.x, e.output)
+    gpu_batch_end()
+    return e.output
+}
