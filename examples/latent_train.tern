@@ -298,10 +298,8 @@ fn save(t: Train, out: str) {
 # Ordinary-only checkpoints must retain the source payload's exact bytes,
 # including valid JSON formatting/NPY headers. Validate numeric equality first;
 # a changed recurrence/U state requires the ordinary save path instead.
-fn save_unchanged(t: Train, source: str, out: str) {
+fn assert_unchanged(t: Train, source: str) {
     let from=source+"/latent"
-    let path=out+"/latent"
-    assert(-file_exists(path+"/meta.npy"),"latent unchanged save refuses existing checkpoint")
     assert(t.lp.matrix.P==cast(shl(cast(t.lp.matrix.W,"int64"),8),"int16") & reshape(t.gain.g,[-1])==t.lp.gain,"latent unchanged save effective parameter mismatch")
     assert(load_tensor(from+"/meta.npy","int64",1)==t.lp.meta & load_tensor(from+"/lat.npy","int16",2)==t.lp.matrix.P & load_tensor(from+"/lat.e.npy","int64",1)==t.lp.matrix.e & load_tensor(from+"/lat.g.npy","int64",1)==t.lp.gain,"latent unchanged save parameter mismatch")
     assert(load_tensor(from+"/trit.acc.npy","int8",2)==t.state.acc[0],"latent unchanged save accumulator mismatch")
@@ -312,6 +310,12 @@ fn save_unchanged(t: Train, source: str, out: str) {
     let train=tensor([2,t.counters[0],t.seed,t.counters[3],t.counters[4],0,1,1],"int64")
     assert(load_tensor(from+"/trit.meta.npy","int64",1)==rule & load_tensor(from+"/train.meta.npy","int64",1)==train,"latent unchanged save optimizer mismatch")
     assert(file_exists(from+"/latent.json"),"latent unchanged save missing description")
+}
+fn save_unchanged(t: Train, source: str, out: str) {
+    let from=source+"/latent"
+    let path=out+"/latent"
+    assert(-file_exists(path+"/meta.npy"),"latent unchanged save refuses existing checkpoint")
+    assert_unchanged(t,source)
     Files.make_dir(out)
     assert(Files.make_dir(path)==0,"latent unchanged save requires fresh payload directory")
     for name in ["meta.npy","lat.npy","lat.e.npy","lat.g.npy","trit.acc.npy","trit.meta.npy","train.meta.npy","latent.json"] {
