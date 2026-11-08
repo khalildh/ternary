@@ -1,0 +1,67 @@
+# Generic integer sparse ReGLU evaluation. No dictionary, word matching, text
+# table, or host lookup appears in this runner. Only exported graph parameters.
+# Compiled launch() requires Metal; the interpreter simulates kernels instead.
+gpu kernel seed(X: buf[int64], I: buf[int64], V: buf[int64], P: buf[int64]) group 64 {
+    let t = int64(global_id())
+    let ni = P[2]
+    if t < P[1] * (ni + 1) {
+        let row = quot(t, ni + 1)
+        let col = rem(t, ni + 1)
+        if col == ni { V[row * P[0]] = 1 } else { V[row * P[0] + I[col]] = X[row * ni + col] }
+    }
+}
+
+gpu kernel reglu(V: buf[int64], O: buf[int64], T: buf[int64], C: buf[int8], P: buf[int64]) group 64 {
+    let t = int64(global_id())
+    if t < P[1] * P[3] {
+        let row = quot(t, P[3])
+        let op = (P[2] + rem(t, P[3])) * 4
+        let base = row * P[0]
+        let left = int64(0)
+        let gate = int64(0)
+        for k in O[op + 1]..O[op + 2] { left = left + int64(C[k]) * V[base + T[k]] }
+        for k in O[op + 2]..O[op + 3] { gate = gate + int64(C[k]) * V[base + T[k]] }
+        V[base + O[op]] = left * max(gate, int64(0))
+    }
+}
+
+gpu kernel gather(V: buf[int64], Y: buf[int64], W: buf[int64], P: buf[int64]) group 64 {
+    let t = int64(global_id())
+    if t < P[1] * P[2] { Y[t] = V[quot(t, P[2]) * P[0] + W[rem(t, P[2])]] }
+}
+
+fn groups(n: int) -> int {
+    let x = n + 63
+    let q = x / 64
+    if x % 64 < 0 { return q - 1 }
+    return q
+}
+let a = args()
+assert(len(a) == 3, "usage: dictionary_gpu WEIGHTS_DIR INPUT_BITS.npy OUTPUT.npy")
+let m = load_tensor(a[0] + "/meta.npy", "int64", 1)
+assert(m[0] == 1, "unsupported dictionary graph version")
+let iw = load_tensor(a[0] + "/input_w.npy", "int64", 1)
+let ow = load_tensor(a[0] + "/output_w.npy", "int64", 1)
+let ops = load_tensor(a[0] + "/ops.npy", "int64", 1)
+let terms = load_tensor(a[0] + "/term_w.npy", "int64", 1)
+let coeff = load_tensor(a[0] + "/term_c.npy", "int8", 1)
+let layers = load_tensor(a[0] + "/layers.npy", "int64", 1)
+let X = load_tensor(a[1], "int64", 2)
+assert(shape(X)[1] == m[2], "wrong circuit input width")
+assert(tsum(tsum(cast(lt(X, 0), "int64"))) + tsum(tsum(cast(gt(X, 1), "int64"))) == 0, "input values must be bits")
+let batch = shape(X)[0]
+assert(batch > 0 & batch <= 4096 & batch * m[1] < 32000000, "batch exceeds 256 MB wire-state cap")
+let V = zeros("int64", [batch * m[1]])
+let Y = zeros("int64", [batch * m[3]])
+let t0 = clock_ns()
+gpu_batch_begin()
+launch(seed, groups(batch * (m[2] + 1)), reshape(X, [-1]), iw, V, tensor([m[1], batch, m[2]], "int64"))
+for d in 0..m[4] {
+    let start = layers[2 * d]
+    let count = layers[2 * d + 1]
+    launch(reglu, groups(batch * count), V, ops, terms, coeff, tensor([m[1], batch, start, count], "int64"))
+}
+launch(gather, groups(batch * m[3]), V, Y, ow, tensor([m[1], batch, m[3]], "int64"))
+gpu_batch_end()
+save_tensor(a[2], reshape(Y, [batch, m[3]]))
+print(format("integer circuit: {} rows, {} layers, {} us including dispatch", batch, m[4], (clock_ns() - t0) / 1000))

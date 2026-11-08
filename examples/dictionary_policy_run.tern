@@ -1,0 +1,69 @@
+# Free-running full GPU transformer + dictionary circuit. Prefixes contain only
+# BOS/user questions/assistant role, never a supplied tool call or answer.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import skill_session as Skills
+extern { fn setenv(name: str, value: str, overwrite: int32) -> int32 }
+if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "gpu", 0) }
+assert(env("TERN_DEVICE") == "gpu", "dictionary policy evaluation requires GPU")
+HM.forward_only()
+let a = args()
+assert(len(a) == 7, "STEP ARTIFACTS PREFIXES.npy LENGTHS.npy OUT.npy END_ID MAX_GENERATED")
+let config_dir = a[0]
+if -file_exists(config_dir + "/cfg.npy") { config_dir = a[0] + "/.." }
+let c = Dec.load_cfg(config_dir)
+let P = Dec.load_params(c, a[0])
+Dec.load_window(c, a[0])
+let rg = Dec.load_rope_glob(a[0])
+HM.set_rope_glob(rg[0], rg[1])
+let ri = 1
+let ql = 0
+let ry = tensor([0, 0], "int64")
+for dir in [a[0] + "/..", a[0]] {
+    if file_exists(dir + "/ropeint.npy") { ri = load_tensor(dir + "/ropeint.npy", "int64", 1)[0] }
+    if file_exists(dir + "/qlevels.npy") { ql = load_tensor(dir + "/qlevels.npy", "int64", 1)[0] }
+    if file_exists(dir + "/rope.npy") { ry = load_tensor(dir + "/rope.npy", "int64", 1) }
+}
+HM.set_rope_int(ri)
+let cy = Dec.with_bt(c, 1, 128)
+if ry[0] > 0 { cy = Dec.with_bt(c, 1, ry[0]) }
+let prefixes = load_tensor(a[2], "int64", 2)
+let lengths = load_tensor(a[3], "int64", 1)
+let count = len(lengths)
+let end = parse_int(a[5])
+let generated = parse_int(a[6])
+let cap = shape(prefixes)[1] + generated
+let template = Skills.load(a[1], "dictionary")
+assert(template.vocabulary == c.V, "dictionary/model vocabulary differs")
+let enabled = tensor([1], "int64")
+let result = zeros("int64", [count, cap, 4]) - 1
+for q in 0..count {
+    let d = Dec.new_opts(cy, P, 1, cap, true, [ry[1], ql, 32, 0, -1, 0, ri, 15])
+    Dec.load_padding(d, a[0])
+    assert(d.mv, "GPU matrix-vector decoder required")
+    Dec.set_lazy(d, true)
+    let skills = Skills.new_context(template)
+    let n = lengths[q]
+    for p in 0..n + generated {
+        let input = d.TOK
+        if p < n { input = contiguous(prefixes[q][p..p + 1]) }
+        let recorded_input = input + 0
+        let discard = Dec.step(d, input)
+        let ctrl = Skills.step(skills, input, enabled)
+        let sample = Dec.skill_sample(d, ctrl)
+        launch(record, 1, recorded_input, d.TOK, ctrl, reshape(result, [-1]), tensor([q, p, cap], "int64"))
+        # Host EOS termination only; calls, matching, forced text, and token
+        # feedback are computed on the device. Never inspect a dictionary key.
+        if p >= n - 1 & d.TOK[0] == end { break }
+    }
+    print(format("evaluated question {} of {} on full D{} L{} GPU model", q + 1, count, c.D, c.NL))
+}
+save_tensor(a[4], result)
+
+gpu kernel record(input: buf[int64], tok: buf[int64], ctrl: buf[int64], out: buf[int64], where: buf[int64]) group 1 {
+    let j = (where[0] * where[2] + where[1]) * 4
+    out[j] = input[0]
+    out[j + 1] = tok[0]
+    out[j + 2] = ctrl[0]
+    out[j + 3] = ctrl[1]
+}

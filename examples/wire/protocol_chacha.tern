@@ -1,0 +1,114 @@
+# RFC8439 ChaCha20 as exact trit-weight circuits. This stream cipher alone
+# provides NO authentication; AEAD requires Poly1305 and validated records.
+import wire
+import sha256_wire as S
+import protocol_tls as T
+
+fn word(bytes: list[list[int]], off: int) -> list[int] {
+    let out: list[int] = []
+    for j in 0..4 {
+        for w in bytes[off + j] { push(out, w) }
+    }
+    return out
+}
+fn constant(c: wire.Circuit, x: int) -> list[int] {
+    let out: list[int] = []
+    for k in 0..32 { push(out, wire.w_const(c, S.bit_of(x, k))) }
+    return out
+}
+fn add(s: S.Sha, a: list[int], b: list[int]) -> list[int] {
+    return S.add(s, [S.scale(s, S.word_plain(a)), S.scale(s, S.word_plain(b))], 0)
+}
+fn xor(c: wire.Circuit, a: int, b: int) -> int {
+    let product = wire.w_reglu(c, [(a, 1)], 0, [(b, 1)], 0)
+    return wire.w_lin(c, [(a, 1), (b, 1), (product, -2)], 0)
+}
+fn xor_rotate(c: wire.Circuit, a: list[int], b: list[int], k: int) -> list[int] {
+    let out: list[int] = []
+    for j in 0..32 {
+        let p = S.md(j + 32 - k, 32)
+        push(out, xor(c, a[p], b[p]))
+    }
+    return out
+}
+fn quarter(s: S.Sha, st: list[list[int]], a: int, b: int, c: int, d: int) {
+    st[a] = add(s, st[a], st[b])
+    st[d] = xor_rotate(s.c, st[d], st[a], 16)
+    st[c] = add(s, st[c], st[d])
+    st[b] = xor_rotate(s.c, st[b], st[c], 12)
+    st[a] = add(s, st[a], st[b])
+    st[d] = xor_rotate(s.c, st[d], st[a], 8)
+    st[c] = add(s, st[c], st[d])
+    st[b] = xor_rotate(s.c, st[b], st[c], 7)
+}
+fn block(s: S.Sha, key: list[list[int]], nonce: list[list[int]], counter: list[int]) -> list[list[int]] {
+    let initial: list[list[int]] = []
+    for x in [1634760805, 857760878, 2036477234, 1797285236] { push(initial, constant(s.c, x)) }
+    for i in 0..8 { push(initial, word(key, 4 * i)) }
+    push(initial, counter)
+    for i in 0..3 { push(initial, word(nonce, 4 * i)) }
+    let st: list[list[int]] = []
+    for w in initial { push(st, w) }
+    for _ in 0..10 {
+        quarter(s, st, 0, 4, 8, 12)
+        quarter(s, st, 1, 5, 9, 13)
+        quarter(s, st, 2, 6, 10, 14)
+        quarter(s, st, 3, 7, 11, 15)
+        quarter(s, st, 0, 5, 10, 15)
+        quarter(s, st, 1, 6, 11, 12)
+        quarter(s, st, 2, 7, 8, 13)
+        quarter(s, st, 3, 4, 9, 14)
+    }
+    let out: list[list[int]] = []
+    for i in 0..16 {
+        let w = add(s, st[i], initial[i])
+        for j in 0..4 { push(out, w[8 * j..8 * j + 8]) }
+    }
+    return out
+}
+# Runtime inputs: key32, nonce12, little-endian counter4. Output: block64.
+fn block_net() -> T.Crypto {
+    let s = S.sha_new(16)
+    let key = T.inputs(s.c, 32)
+    let nonce = T.inputs(s.c, 12)
+    let counter = word(T.inputs(s.c, 4), 0)
+    return T.finish(s, block(s, key, nonce, counter), 48)
+}
+# Runtime inputs: key32, nonce12, counter4, messageN. Output: valid byte,
+# ciphertextN. Counter exhaustion invalidates the call and zeros all output.
+fn stream_net(n: int) -> T.Crypto {
+    assert(n >= 0 && n <= 256, "chacha: message bound0..256")
+    let s = S.sha_new(16)
+    let key = T.inputs(s.c, 32)
+    let nonce = T.inputs(s.c, 12)
+    let counter = word(T.inputs(s.c, 4), 0)
+    let msg = T.inputs(s.c, n)
+    let terms: list[(int, int)] = []
+    for j in 0..32 { push(terms, (counter[j], bit_shl(1, j))) }
+    let count = wire.w_lin(s.c, terms, 0)
+    let blocks = S.md(n, 64)
+    blocks = (n - blocks) / 64
+    if n % 64 != 0 { blocks = blocks + 1 }
+    let max_count = 4294967295
+    if blocks > 0 { max_count = max_count - blocks + 1 }
+    let valid = wire.w_le(s.c, count, wire.w_const(s.c, max_count))
+    let vbyte = T.byte(s.c, 0)
+    vbyte[0] = valid
+    let out = [vbyte]
+    for b in 0..blocks {
+        let bc = S.add(s, [S.scale(s, S.word_plain(counter))], b)
+        let stream = block(s, key, nonce, bc)
+        for j in 0..64 {
+            let p = 64 * b + j
+            if p < n {
+                let byte: list[int] = []
+                for k in 0..8 {
+                    let x = xor(s.c, msg[p][k], stream[j][k])
+                    push(byte, wire.w_reglu(s.c, [(x, 1)], 0, [(valid, 1)], 0))
+                }
+                push(out, byte)
+            }
+        }
+    }
+    return T.finish(s, out, 48 + n)
+}
