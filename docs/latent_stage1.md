@@ -230,6 +230,16 @@ The offset supports starting policy training from a separately trained latent
 module; resumed latent_steps must equal policy_steps+offset. The surrounding
 integration must bind source/dataset/component hashes in the final manifest.
 
+`seed` owns latent U and latent recurrence quantization. `base_seed` (default
+`seed`) independently owns base rule-state reconstruction/E U and the HM
+backward gradient quantizer. `policy.seeds.npy` int64[2] persists both values and
+resume validates them. Generic LT defaults retain their prior coupled behavior;
+the joint wrapper explicitly sets `LT.set_base_backward_seed`. The preserved
+PR289 base uses20261108 while the structural latent module uses0, so its joint
+pilot must pass `base_seed=20261108 seed=0`. No state is restarted to resolve
+that mismatch. Joint phase quantization uses its own global step*65+phase
+counter; this new phase objective does not reproduce an ordinary SFT step.
+
 Tiny CPU fitting establishes a concrete training path: 20 same-position
 updates changed a D32/L2 fixture's exact grouped choices from its initial
 non-THINK choice to [THINK,THINK,action], with no position advance. These are

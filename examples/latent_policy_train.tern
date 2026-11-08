@@ -76,6 +76,7 @@ let ckpt_every = parse_int(HT.opt("ckpt_every", "100"))
 assert(iterations > 0 & ckpt_every >= 0, "phase policy steps/cadence bounds")
 fresh_output(dst, src, a[2], a[3])
 let seed = parse_int(HT.opt("seed", "0"))
+let base_seed = parse_int(HT.opt("base_seed", str(seed)))
 let lr = parse_int(HT.opt("lr", str(HM.LR)))
 let carry = HT.opt("from_opt", "1") == "1"
 let tk = load_tensor(a[3] + "/tokens.npy", "int64", 2)
@@ -89,6 +90,10 @@ let pin = dataset_pin(a[3], [shape(tk),shape(targets),shape(ledger),shape(z0)])
 if carry & file_exists(src + "/policy.meta.npy") {
     assert(file_exists(src + "/dataset.pin"), "phase policy resume requires a pinned dataset")
     assert(read_file(src + "/dataset.pin") == pin, "phase policy dataset pin mismatch")
+    if file_exists(src + "/policy.seeds.npy") {
+        let seeds = load_tensor(src + "/policy.seeds.npy","int64",1)
+        assert(len(seeds) == 2 && seeds[0] == base_seed & seeds[1] == seed, "phase policy base/latent seed mismatch")
+    } else { assert(base_seed == seed, "legacy phase policy coupled base/latent seeds") }
 }
 let cfg = Dec.load_cfg(src)
 let c = Dec.with_bt(cfg, 1, n)
@@ -96,6 +101,7 @@ assert(ns > 0 & n > 0 & n <= 64 & k >= 1 & k <= 2, "phase policy bounded S/N/K")
 assert(shape(targets)[0] == ns & shape(targets)[2] == n & shape(ledger)[0] == ns & shape(ledger)[1] == n & shape(ledger)[2] == c.D & shape(z0)[0] == ns & shape(z0)[1] == c.D, "phase policy data dimensions")
 save_tensor(dst + "/cfg.npy", HM.cfg_vec(cfg))
 write_file(dst + "/dataset.pin", pin)
+save_tensor(dst + "/policy.seeds.npy", tensor([base_seed,seed],"int64"))
 HT.setup_groups(c, src)
 HM.set_qlevels(HT.qlevels_of(HT.run_file(src, "qlevels.npy")))
 HM.set_rope_int(HT.ropeint_of(HT.run_file(src, "ropeint.npy")))
@@ -106,12 +112,13 @@ let ry = HT.yarn_of(c, HT.run_file(src, "rope.npy"), cfg.T)
 if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
 HT.rot_setup(c, HT.run_file(src, "rot.npy"))
 let cg = HT.codegate_train(HT.run_file(src, "codegate.npy"), false, 0, n)
-let base = HT.load_params(c, src, seed, carry)
+let base = HT.load_params(c, src, base_seed, carry)
 assert(-file_exists(src + "/E.tacc.npy") | HT.ETRIT, "carrying trit E requires etrit=1")
-HT.setup_etrit(c, base, seed, lr, if_str(carry, src, ""))
-HT.setup_ttrit(c, base, seed, lr, if_str(carry, src, ""), dst)
+HT.setup_etrit(c, base, base_seed, lr, if_str(carry, src, ""))
+HT.setup_ttrit(c, base, base_seed, lr, if_str(carry, src, ""), dst)
 let lp = Lat.load_training(a[2], c)
 let tr = LT.create(c, base, lp, HT.GPU, k, seed)
+LT.set_base_backward_seed(tr, base_seed)
 if lp.meta[6] > 0 { LT.restore_optimizer(tr, a[2]) }
 let policy = LP.create(tr)
 let cursor = 0
@@ -164,6 +171,7 @@ for iteration in 0..iterations {
     save_tensor(out + "/cfg.npy", HM.cfg_vec(cfg))
     save_tensor(out + "/policy.meta.npy", tensor([1,steps,cursor,seed,lr,n,k,latent_offset], "int64"))
     write_file(out + "/dataset.pin", pin)
+    save_tensor(out + "/policy.seeds.npy", tensor([base_seed,seed],"int64"))
     for name in ["tokenizer.json", "qlevels.npy", "ropeint.npy", "rope.npy", "rope_glob.npy", "window.npy", "rot.npy", "codegate.npy", "etrit.txt", "ttrit.txt"] {
         let path = HT.run_file(src, name)
         if path != "" { copy_bytes(path, out + "/" + name) }

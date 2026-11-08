@@ -23,9 +23,9 @@ def policy_binary(tmp_path_factory):
     assert r.returncode==0,r.stdout+r.stderr
     return out
 
-def run(binary,base,latent,dataset,out,steps,carry=False,etrit=False,device='cpu',cadence=100):
+def run(binary,base,latent,dataset,out,steps,carry=False,etrit=False,device='cpu',cadence=100,base_seed=0):
     r=subprocess.run([str(binary),'latent-policy',str(base),str(latent),str(dataset),str(out),str(steps),
-                      f'from_opt={int(carry)}',f'etrit={int(etrit)}','egamma=0.05',f'ckpt_every={cadence}'],cwd=ROOT,
+                      f'from_opt={int(carry)}',f'etrit={int(etrit)}','egamma=0.05',f'ckpt_every={cadence}',f'base_seed={base_seed}'],cwd=ROOT,
                      env={**os.environ,'TERN_DEVICE':device,'TERN_GC_MAX_MB':'512'},text=True,capture_output=True,timeout=45)
     assert r.returncode==0,r.stdout+r.stderr
     initial=int(np.load(base/'policy.meta.npy')[1]) if carry and (base/'policy.meta.npy').exists() else 0
@@ -42,12 +42,12 @@ def cadence_case(binary,tmp_path,etrit,device):
     d=tmp_path/'data';d.mkdir()
     for name,v in [('tokens',np.repeat(TOKENS[None],3,axis=0)),('targets',ys),('ledger',np.repeat(h[None],3,axis=0)),('initial_z',np.repeat(z,3,axis=0))]:
         np.save(d/(name+'.npy'),v)
-    dense=run(binary,base,base,d,tmp_path/'dense',4,etrit=etrit,device=device,cadence=1)
-    sparse=run(binary,base,base,d,tmp_path/'sparse',4,etrit=etrit,device=device)
-    first=run(binary,base,base,d,tmp_path/'first',2,etrit=etrit,device=device,cadence=0)
-    resumed=run(binary,first,first,d,tmp_path/'resumed',2,carry=True,etrit=etrit,device=device)
+    dense=run(binary,base,base,d,tmp_path/'dense',4,etrit=etrit,device=device,cadence=1,base_seed=123)
+    sparse=run(binary,base,base,d,tmp_path/'sparse',4,etrit=etrit,device=device,base_seed=123)
+    first=run(binary,base,base,d,tmp_path/'first',2,etrit=etrit,device=device,cadence=0,base_seed=123)
+    resumed=run(binary,first,first,d,tmp_path/'resumed',2,carry=True,etrit=etrit,device=device,base_seed=123)
     others=[dense,resumed]
-    if device=='gpu':others.append(run(binary,base,base,d,tmp_path/'cpu',4,etrit=etrit))
+    if device=='gpu':others.append(run(binary,base,base,d,tmp_path/'cpu',4,etrit=etrit,base_seed=123))
     for f in sparse.rglob('*.npy'):
         for other in others:
             np.testing.assert_array_equal(np.load(f),np.load(other/f.relative_to(sparse)),err_msg=str(other)+':'+str(f))
@@ -61,6 +61,7 @@ def cadence_case(binary,tmp_path,etrit,device):
     assert [m['step'] for m in sparse_metrics]==[1,2,3,4]
     assert [m['next_cursor'] for m in sparse_metrics]==[1,2,0,1]
     assert np.load(sparse/'policy.meta.npy')[2]==1
+    assert np.load(sparse/'policy.seeds.npy').tolist()==[123,0]
     inventory='phase-bucket-v1\n'
     for name,dtype in [('tokens.npy','<i8'),('targets.npy','<i8'),('ledger.npy','<i4'),('initial_z.npy','<i4')]:
         f=d/name;raw=f.read_bytes()
@@ -104,11 +105,12 @@ def test_resume_rejects_changed_data_or_authorization_and_wrong_dtype(policy_bin
     (d/'phase_metadata.jsonl').write_text('{"authorized":true}\n')
     (d/'phase_manifest.json').write_text('{"kind":"synthetic_test"}\n')
     first=run(policy_binary,base,base,d,tmp_path/'first',1)
-    def refuse(out,expected):
-        r=subprocess.run([str(policy_binary),'latent-policy',str(first),str(first),str(d),str(out),'1','from_opt=1'],
+    def refuse(out,expected,base_seed=0):
+        r=subprocess.run([str(policy_binary),'latent-policy',str(first),str(first),str(d),str(out),'1','from_opt=1',f'base_seed={base_seed}'],
                          cwd=ROOT,env={**os.environ,'TERN_DEVICE':'cpu'},text=True,capture_output=True,timeout=10)
         assert r.returncode!=0
         assert expected in r.stderr,r.stdout+r.stderr
+    refuse(tmp_path/'seed_changed','base/latent seed mismatch',base_seed=7)
     (d/'phase_metadata.jsonl').write_text('{"authorized":false}\n')
     refuse(tmp_path/'metadata_changed','dataset pin mismatch')
     (d/'phase_metadata.jsonl').write_text('{"authorized":true}\n')
