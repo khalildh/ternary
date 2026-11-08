@@ -83,6 +83,7 @@ fixture result. Following the streaming change, all 63 combined CPU cases passed
 in 18.09 seconds, including a last-chunk bad-trit refusal and an instrumented
 assertion that reads stay at most 1 MiB and no whole-array loader is used.
 Actual source processing now has the separately preserved
-read-only preflight and materialization receipts. Native compilation and GPU
-evaluation remain pending their own evidence and scheduling, as specified in
-`native_current_qualification.md`.
+read-only preflight and materialization receipts. Subsequent native compilation
+and one Metal inference through the current-marker entry point also passed,
+including exact effective trace parity against a trusted raw run. Their scope
+and separately guarded commands are in `native_current_qualification.md`.
