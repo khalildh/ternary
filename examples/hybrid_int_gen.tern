@@ -720,6 +720,166 @@ fn drop_to(cached: list[int], n) {
     }
 }
 
+# ---------------------------------------------------------------- serve=1: latent reason_more (docs/latent_reason.md)
+#
+# Opt-in per checkpoint: CKPT/latent/ (meta.npy [version, layer, kmax, trained, D], lat.npy, lat.e.npy, lat.g.npy:
+# tern/intref_latent.py save); not for a two-level head (cfg NG > 0: `latent` reports 0). Where it runs: the update
+# (inorm + lin of one row, the clamp) is HOST tensor ops (HM.inorm / HM.lin); the re-encoding is the decoder's step
+# (the GPU's mv_step / gpu_step + steer_add with TERN_DEVICE=gpu, cpu_step on the CPU). Without it every request below but `latent` answers `error latent unsupported` and
+# gen / save / load / reset are what they always were. The state of the actor whose cache is loaded: z (D) int64, h the
+# final residual of the last fed position (captured after every feed), k reason steps since the last commit, total.
+#
+#   reason [temp=0]   one latent step (greedy only): z = clamp(z + lin(inorm(h, g), W, e, 16), +-HI32); the last cached
+#                     token RE-ENCODED in its own slot (position p - 1, set_steer row `layer` = z: CPU cpu_step, GPU
+#                     steer_add), pos stays p, no token cached: `t <argmax>` then
+#                     `end reason <k> <total> <sum of the logits> <sum_i (i + 1) z_i> <cached>`; past kmax / the total:
+#                     `error latent_budget ...` (nothing changed)
+#   latent_reset      z = 0, k = 0, steering off: `latent_reset 0`
+#   latent            `latent <loaded> <layer> <kmax> <k> <total> <total_max> <h valid> <version>`
+# gen commits (k = 0) and feeds its ids steered by z (z = 0: unsteered); a gen with steer= while z != 0 is refused.
+# save pre=PRE also writes PRE_latent.npy ([version, k, total, total_max, h valid, layer, n, checksum of the n ids],
+# z, h); load restores it only when it belongs to the loaded cache (same length and ids; else, or absent: the zero
+# state, no h). A gen with steer= marks the actor user-steered: reason is refused until a gen without it.
+let LATV = 1
+let LAT = [0, 0, 0, 0, 0, 0, 0]          # loaded, layer, kmax, k, total, total_max, h valid
+let LATM: list[HM.Mat] = []
+let LATG: list[tensor[int64, 1]] = []
+let LATZ = [zeros("int64", [c.D])]
+let LATH = [zeros("int64", [1, c.D])]
+let LATU = [0]                           # 1: the last gen was steered by steer= (user steering): reason refused
+
+# a checksum of the first n cached ids (a saved state belongs to the cache saved with it)
+fn lat_idsum(cached: list[int], n) -> int {
+    let s = 0
+    for i in 0..n { s = (s * 1000003 + cached[i] + 1) % 2147483629 }     # (< 2^31: no int64 overflow)
+    return s
+}
+
+fn lat_load() {
+    let f = CK + "/latent/meta.npy"
+    if -file_exists(f) { return () }
+    if c.NG > 0 { return () }                       # a two-level head: not supported (its greedy is greedy2's)
+    let m = load_tensor(f, "int64", 1)
+    if m[0] != LATV { panic(format("{}: latent version {} (this decoder reads {})", f, m[0], LATV)) }
+    if m[4] != c.D | m[1] < 0 | m[1] >= c.NL | m[2] < 1 | m[2] > 64 {
+        panic(format("{}: latent layer {} kmax {} D {} for NL {} D {}", f, m[1], m[2], m[4], c.NL, c.D))
+    }
+    push(LATM, HM.mat_of(load_tensor(CK + "/latent/lat.npy", "int16", 2), load_tensor(CK + "/latent/lat.e.npy", "int64", 1), 0))
+    push(LATG, load_tensor(CK + "/latent/lat.g.npy", "int64", 1))
+    if shape(LATM[0].P)[0] != c.D | shape(LATM[0].P)[1] != c.D | len(LATM[0].e) != c.D | len(LATG[0]) != c.D {
+        panic(format("{}/latent: shapes for D = {}", CK, c.D))
+    }
+    LAT[0] = 1
+    LAT[1] = m[1]
+    LAT[2] = m[2]
+    LAT[5] = parse_int(opt("latent_total", "256"))
+}
+
+fn lat_zero() {
+    LATZ[0] = zeros("int64", [c.D])
+    LATH[0] = zeros("int64", [1, c.D])
+    LAT[3] = 0
+    LAT[4] = 0
+    LAT[6] = 0
+    LATU[0] = 0
+}
+
+fn lat_on() -> logic { return LAT[0] == 1 & tmax(abs(LATZ[0])) > 0 }
+
+# the decoder's steering from z (z = 0 or no latent parameters: none)
+fn lat_steer() {
+    if -lat_on() {
+        unsteer()
+        return ()
+    }
+    let V = zeros("int64", [c.NL, c.D])
+    assign(V[LAT[1]..LAT[1] + 1], reshape(LATZ[0], [1, c.D]))
+    Dec.set_steer(D, V, 0)
+}
+
+# h: the final residual of the last fed position (valid when the decoder's position is that of the cache): d.X.X[NL],
+# which every step path writes (cpu_step; mv_step's dn_cube and gpu_step's last layer on the GPU; prefill's pf_copy of
+# its last row). Read by a tensor op (slice + contiguous: it waits for queued GPU work, docs/LANGUAGE.md "GPU batches";
+# never element indexing), after the step's gpu_batch_end. The copy is the host's: the update below runs on the host.
+fn lat_capture(cached: list[int]) {
+    if LAT[0] == 0 { return () }
+    if Dec.position(D) == len(cached) & len(cached) > 0 {
+        LATH[0] = cast(contiguous(D.X.X[c.NL][0..1]), "int64")
+        LAT[6] = 1
+    } else {
+        LAT[6] = 0
+    }
+}
+
+fn serve_reason(f: list[str], cached: list[int]) {
+    if LAT[0] == 0 {
+        print("error latent unsupported: the checkpoint has no latent/ parameters")
+        return ()
+    }
+    if Dec.q16(field(f, "temp", "0")) != 0 {
+        print("error reason: greedy only (temp=0)")
+        return ()
+    }
+    let p = len(cached)
+    if p < 1 | LAT[6] == 0 | Dec.position(D) != p {
+        print("error latent no_hidden: feed a token (gen) first")
+        return ()
+    }
+    if LATU[0] == 1 {
+        print("error latent steered: the last gen used steer= (user steering and latent state are not combined)")
+        return ()
+    }
+    if LAT[3] >= LAT[2] | LAT[4] >= LAT[5] {
+        print(format("error latent_budget k {} kmax {} total {} total_max {}", LAT[3], LAT[2], LAT[4], LAT[5]))
+        return ()
+    }
+    let q = zeros("int8", [1, c.D])
+    let a = zeros("int64", [1])
+    HM.inorm(cast(LATH[0], "int32"), LATG[0][0..c.D], q, a, c.D0)
+    let u = zeros("int32", [1, c.D])
+    HM.lin(q, a, LATM[0], u, 16, HM.HI32, u, false)
+    LATZ[0] = clamp(LATZ[0] + reshape(cast(u, "int64"), [c.D]), -HM.HI32, HM.HI32)
+    LAT[3] = LAT[3] + 1
+    LAT[4] = LAT[4] + 1
+    lat_steer()
+    Dec.set_lazy(D, false)                          # the full head (no lazy two-level skip): LOG is this step's
+    set_pos(p - 1)
+    let lg = Dec.feed(D, [row_ids(cached[p - 1])])  # the decoder's own step path: cpu_step, or (GPU) mv_step / gpu_step
+                                                    # with steer_add, inside its gpu_batch_begin / _end
+    lat_capture(cached)
+    let row = contiguous(lg[0])
+    let tok = Dec.sample(row, 0, 0, 1, p, 0)
+    let zw = tsum(LATZ[0] * (HM.range_t(c.D) + 1))
+    print(format("t {}", tok))
+    print(format("end reason {} {} {} {} {}", LAT[3], LAT[4], tsum(cast(row, "int64")), zw, p))
+}
+
+fn lat_save(pre: str, n, cached: list[int]) {
+    if LAT[0] == 0 { return () }
+    let hv = LAT[6]
+    if n != len(cached) { hv = 0 }
+    let v = [LATV, LAT[3], LAT[4], LAT[5], hv, LAT[1], n, lat_idsum(cached, n)]
+    for i in 0..c.D { push(v, LATZ[0][i]) }
+    for i in 0..c.D { push(v, LATH[0][0][i]) }
+    save_tensor(pre + "_latent.npy", tensor(v, "int64"))
+}
+
+fn lat_restore(pre: str, cached: list[int]) {
+    lat_zero()
+    if LAT[0] == 0 { return () }
+    let f = pre + "_latent.npy"
+    if -file_exists(f) { return () }
+    let t = load_tensor(f, "int64", 1)
+    if t[0] != LATV | t[5] != LAT[1] | len(t) != 8 + 2 * c.D { panic(format("{}: a latent state of another version / layer / width", f)) }
+    if t[6] != len(cached) | t[7] != lat_idsum(cached, len(cached)) { return () }   # another cache's (stale): zero
+    LAT[3] = t[1]
+    LAT[4] = t[2]
+    LAT[5] = t[3]
+    LATZ[0] = contiguous(t[8..8 + c.D])
+    LATH[0] = reshape(contiguous(t[8 + c.D..8 + 2 * c.D]), [1, c.D])
+    if t[4] == 1 { LAT[6] = 1 }
+}
+
 fn serve_gen(f: list[str], cached: list[int]) {
     let keep = parse_int(field(f, "keep", "0"))
     let ids = ids_of(field(f, "ids", ""))
@@ -736,11 +896,18 @@ fn serve_gen(f: list[str], cached: list[int]) {
         return ()
     }
     let sf = field(f, "steer", "")
+    if sf != "" & lat_on() {
+        print("error steer=: the latent state steers this actor (latent_reset first)")
+        return ()
+    }
     if sf != "" {
         Dec.set_steer(D, load_tensor(sf, "int64", 2), parse_int(field(f, "start", "0")))
+        LATU[0] = 1
     } else {
-        unsteer()
+        LATU[0] = 0
+        lat_steer()                                 # (no latent state: unsteer(), as before)
     }
+    LAT[3] = 0                                      # commit: the reason steps since the last commit
     drop_to(cached, keep)
     set_pos(keep)
     let tq = Dec.q16(field(f, "temp", "0.8"))
@@ -760,7 +927,9 @@ fn serve_gen(f: list[str], cached: list[int]) {
         push(cached, g.outs[0][i])
         i = i + 1
     }
+    let ran = Dec.position(D)
     set_pos(valid)
+    if ran == valid { lat_capture(cached) } else { LAT[6] = 0 }
     print(format("end {} {} {} {}", g.why, len(g.outs[0]), g.gen_ns / 1000000, valid))
 }
 
@@ -785,6 +954,7 @@ fn serve_line(line: str, cached: list[int]) -> logic {
         let ids = []
         for i in 0..n { push(ids, cached[i]) }
         Dec.save_cache(D, field(f, "pre", "kv"), tensor(ids, "int64"))
+        lat_save(field(f, "pre", "kv"), n, cached)
         set_pos(p)
         print(format("saved {} {}", n, ms(t0)))
     } else if cmd == "load" {
@@ -793,11 +963,22 @@ fn serve_line(line: str, cached: list[int]) -> logic {
         Dec.reset(D)
         drop_to(cached, 0)
         for i in to_ints(Dec.load_cache(D, field(f, "pre", "kv"))) { push(cached, i) }
+        lat_restore(field(f, "pre", "kv"), cached)
         print(format("loaded {} {}", len(cached), ms(t0)))
     } else if cmd == "reset" {
         Dec.reset(D)
         drop_to(cached, 0)
+        lat_zero()
         print("reset 0")
+    } else if cmd == "reason" {
+        serve_reason(f, cached)
+    } else if cmd == "latent_reset" {
+        LATZ[0] = zeros("int64", [c.D])         # (h and the total kept: tern/intref_latent.py reset)
+        LAT[3] = 0
+        if LAT[0] == 1 { unsteer() }
+        print("latent_reset 0")
+    } else if cmd == "latent" {
+        print(format("latent {} {} {} {} {} {} {} {}", LAT[0], LAT[1], LAT[2], LAT[3], LAT[4], LAT[5], LAT[6], LATV))
     } else if cmd == "quit" {
         return false
     } else {
@@ -944,6 +1125,7 @@ if opt("serve", "0") == "1" {
     if R != 1 { panic("serve=1: one row (rows=1)") }
     if DIFF | DRAFT { panic("serve=1: the step-by-step decoder (not with diffusion=1, spec=1 or remask=)") }
     let cached: list[int] = []
+    lat_load()
     print(format("ready {}", TMAX))
     let going = [true]
     while going[0] {
