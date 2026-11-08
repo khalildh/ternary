@@ -266,6 +266,15 @@ be joined by the same job, update and upload hashes. Without `--stage-only`, a
 staged reply fails the normal verified-result gate. The schedule does not extend
 the supported full-v1 training-state ABI to latent recurrence.
 
+The actual staged backend check is recorded in
+`docs/verification/agent_browser_staged_20261108.json`, with exact tested runner
+and resource-guard source artifacts beside it. Chrome recorded 116 training
+dispatches on the tiny V8/D8 fixture, submitted it as unverified, and exited
+before native verification started. Replay matched every mutable byte; the
+deliberately rejecting fixture evaluator restored the complete saved package.
+That receipt establishes this handoff on the browser backend, not admission or
+quality of the full joint model.
+
 When `--web` is supplied, browser JS/Wasm (and optional external WGSL) bytes are
 served only when they match `browser_js_sha256`, `browser_wasm_sha256`, and
 `browser_kernels_sha256` replay pins respectively. The worker records GPU dispatch

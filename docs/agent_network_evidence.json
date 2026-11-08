@@ -299,7 +299,7 @@
     },
     "scope": "Real tiny CPU donor upload stages without replay/merge/judge; after donor/server exit a separate operator call executes deterministic native replay and fixture-judge rollback. Pending/upload/update/judge tampering rejects before trainer invocation, low free memory preserves pending bytes, and Python/Node validators agree. Mock browser observation distinguishes submission from native verification.",
     "gpu_disabled": true,
-    "actual_staged_browser_execution": false,
+    "actual_staged_browser_execution": true,
     "full_joint_state_admitted": false,
     "quality_promotion": false
   },
@@ -329,5 +329,45 @@
       "junit_sha256": "121440680566e696e52b1db59a816b5a8c99b2972877ce1a2320910bc714adb4",
       "scope": "New serializer inspector, protected package, real tiny CPU donor/replay/fixture evaluation/rollback and frozen-loader checks after native latent runtime merge."
     }
+  },
+  "real_staged_browser_backend": {
+    "source_commit": "5f783f2d62ef0c8aa83029499bc9abbfde496cc6",
+    "job_sha256": "8254bebc0064b8363dd82389dc91479db9e0b30cddefd2986eae8857b727bfd7",
+    "package_id": "f287ed3439590ecc97d854034425c44c2f35d8bc0d6d461e1b82f0010212b163",
+    "candidate_package_id": "149270110ff6f63b90dcae7def70bb065a383de9d15d29955044bbcc314c347c",
+    "update_sha256": "8c9b78086cd6b2fbfbf220cd5d6fbe905531025131686059b52f513208def698",
+    "upload_sha256": "b73891a63406b523338882088e138adc6208d2f4dd773adf31f2e8ce57e3ede1",
+    "training_dispatches": 116,
+    "changed_files": {
+      "learned": 11,
+      "optimizer": 24,
+      "protected": 0
+    },
+    "execution": {
+      "returncode": 0,
+      "seconds": 7.888243832974695,
+      "minimum_free_percent": 68,
+      "stop_reason": null,
+      "leftover_owned_pids_cleaned": []
+    },
+    "native_started_after_browser_exit": true,
+    "native_replay_exact": true,
+    "complete_package_rollback_exact": true,
+    "quality_promotion": false,
+    "full_joint_state_admitted": false,
+    "learned_delegation": false,
+    "physical_hosts": 1,
+    "report": "docs/verification/agent_browser_staged_20261108.json",
+    "report_sha256": "fb09a1a0687ca3aa5f40db5173e3ccbfba1c39c4631b3071b15f1f7720bf36a8"
+  },
+  "actor_rpc_body_review": {
+    "source_commit": "72cd581",
+    "schema_sha256": "1a45d6299a30e271418ce68db0ad522b9b94c25387e74fab70231210e10488a1",
+    "vectors_file_sha256": "349104db600280297e7509ce6cf96b712f3f2ac2b2a25a06d3097df9669cde83",
+    "independently_checked_fixture_vectors": 5,
+    "exact_signed_wrapper_roundtrips": 5,
+    "live_binding": false,
+    "native_semantic_parser_tested": false,
+    "scope": "Offline schema/canonical package digest, LE body bytes/token bounds/digest limbs, and unchanged opaque signed-wrapper roundtrips; synthetic fixture identities only. Revised session/replay/cancellation design reviewed; runtime conformance and approved live package/bootstrap remain required."
   }
 }
