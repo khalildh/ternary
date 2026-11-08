@@ -2,8 +2,8 @@
 
 Experimental implementation, not a demonstrated reasoning improvement. Native
 compiled CPU/tiny Metal exactness and a full-model frozen-base update/resume
-pilot pass; tiny joint-policy GPU update/resume checks also pass. Matched
-held-out controls remain pending.
+pilot pass; joint-policy GPU update/resume checks and a genuine-prefix
+full-model two-update smoke also pass. Matched held-out controls remain pending.
 Production arithmetic is Tern; Python files are exact
 references, initialization/export glue and tests.
 
@@ -269,6 +269,21 @@ globals, which left its explicit decoder options at plain RoPE/querylevels0,
 while the checkpoint requires YaRN[1024,8192]/querylevels4. Inputs and failed
 evidence were preserved for corrected decoder capture. No trained checkpoint
 was produced by that attempt (8.25s, minimum free44%, peak RSS about2.57GiB).
+Corrected capture dataset `bb270c0324e87f894e66b2986edf7876723468d2d6aca596aa4b1e5bf67f76a5`
+uses explicit querylevels4/trainedT01024/YaRN8192, and all eight phase tapes
+match independent training forward passes before certification. The corrected
+full D768/L12/V179334 N21/K1 joint smoke passed its independent pre-update
+capture guard and performed two base/head+latent updates from carried optimizer
+state, with one final checkpoint. It took6.71s, minimum free34%, peak child
+RSS about4.17GiB. Inspection found59,615,809 changed masters and501,783 changed
+effective W8 entries (including744 group-head entries and2 actual E trits),
+5,392 changed gain entries, and17,639 changed latent trits. Source E/group/gain
+rule steps313701 advanced to313703; latent steps2 advanced to4, preserving
+base20261108/latent0 streams. These counts include the existing optimizer's
+momentum/decay behavior, not only newly supervised gradient contributions.
+The per-phase fitting losses were h0THINK1044230→1043626 and final-action
+990638→921312 Q16. This is mechanics/fitting evidence; full-model autonomous
+THINK choice, held-out reasoning and retained-language benefit remain unproven.
 
 The next variable-bucket dispatcher will preserve exact N/K, use an immutable
 ordered schedule plus a pin per bucket, and checkpoint global schedule position
