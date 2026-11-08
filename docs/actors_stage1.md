@@ -255,3 +255,14 @@ and independent verification are under gitignored
 `9848eb6837fe1756c1ba87097b573fc5e368106c548cf5a19629c331fedb5589`.
 Twenty-two focused checks cover continuation, adapter plans/POLL, certification
 and tamper rejection (parser/adapter/ledger/native-force changes), passing10.14s.
+
+Token-native common ingress is implemented separately in
+`actor_common_tokens.tern`. Immutable ByteLevel token-piece offsets and raw bytes
+are gathered on device. A compiled selector validates vocabulary/table/span/raw
+byte bounds and outer framing before emitting a bounded replay length; invalid
+enabled pieces inject an invalid byte into the sticky strict parser. Disabled
+pieces neither append bytes nor change the raw-byte budget. It never decodes an
+individual partial UTF8 token as a Unicode string. Two focused CPU checks pass
+(500 random descriptor cases plus a native-binding kernel-simulator transcript
+with a four-byte emoji split over three pieces and interleaved disabled pieces).
+This new token ingress has not yet run in the combined native FS/model proof.
