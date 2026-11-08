@@ -1985,6 +1985,23 @@ def clip_of(S2, N):
     return (nt << 16) // math.isqrt(S2), S2
 
 
+def latent_inject(x, ledger, layer, tape):
+    """Opt-in per-position residual steering; zero subgradient at clamp boundaries.
+
+    Earlier positions must contain their own committed steering, not the current
+    actor's z broadcast over history. The ledger is an explicit constant for
+    this forward; its current-row gradient is captured by backward.
+    """
+    if ledger is None or layer not in ledger:
+        return x
+    shift = np.asarray(ledger[layer], I64)
+    if shift.shape != x.shape:
+        raise ValueError(f"latent ledger shape {shift.shape}, want {x.shape}")
+    raw = np.asarray(x, I64) + shift
+    tape["latent_mask"] = (raw > -I32MAX) & (raw < I32MAX)
+    return clampc(raw, I32MAX)
+
+
 class Trainer:
     """Integer parameters and rule states, data, one step at a time (the spec of examples/hybrid_int_train.tern)."""
 
@@ -2245,7 +2262,7 @@ class Trainer:
         return out
 
     # -------------------------------------------------------------- forward with the tape
-    def forward(self, tok, tgt, img=None, x_in=None):
+    def forward(self, tok, tgt, img=None, x_in=None, latent=None):
         """img = (F8 (N, DI) int8 values, FA (N) Q24 units) of a model with images (image_rows; None: no image rows):
         x0 = satc(embed(tok) + lin(F8, FA, proj) -> Q16), the projected features added to the embedding of the
         rows' placeholder token (zero where FA = 0). x_in (N, D) Q16: x0 = satc(embed(tok) + x_in) (a multi-token
@@ -2309,6 +2326,7 @@ class Trainer:
                 h8, ah = quant(h if rot is None else rot_in(h, rot[1]))
                 L.update(p=p, h8=h8, ah=ah)
                 x = lin(h8, ah, self.W8(f"{l}.C"), self.e(f"{l}.C"), 16, I32MAX, res=xm)
+                x = latent_inject(x, latent, l, L)
                 tape.append(L)
                 continue
             if self.has_lora(l, "xy"):
@@ -2325,6 +2343,7 @@ class Trainer:
             if self.has_lora(l, "C"):
                 self.lora_z(L, l, "C", xy if self.thr is None else sparse_pairs(xy, axy, self.thr[l]), axy, pair=True)
                 x = self.lora_y(L, l, "C", 16, res=x)
+            x = latent_inject(x, latent, l, L)
             tape.append(L)
         fq, fa, _ = RT.inorm(x, self.g("gf"), cfg.D0)
         if getattr(self, "groups", None) is not None and getattr(self, "dense_head", False):
@@ -2381,6 +2400,9 @@ class Trainer:
         rot = getattr(self, "rot", None)
         for l in reversed(range(cfg.NL)):
             L = f["layers"][l]
+            if "latent_mask" in L:
+                dx = dx * L["latent_mask"]
+                f.setdefault("latent_grad", {})[l] = dx.copy()
             j = 4 * l
             if getattr(cfg, "FK", 0):           # SwiGLU: dh through W_down, [dg | du] (glu_bwd), dhm through Wxy
                 dh = lin_dx(dx, self.e(f"{l}.C"), self.W8(f"{l}.C"), se, ctr(j + 3, 0))

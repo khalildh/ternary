@@ -16,6 +16,7 @@
 
 import int_params as IP
 import hybrid_int_kernels as K
+import latent_kernels as LK
 import trit_update as U
 import ropeint
 
@@ -266,7 +267,9 @@ fn mat_name(c: Cfg, i) {
 }
 
 # Freezing (docs/vlm.md stage 1): FRZ[0] = 1 trains only the image projector (the other matrices get no gradient, no
-# tensor of the language model is updated; the clipping norm is the projector's). set_freeze before the first step.
+# tensor of the language model is updated; the clipping norm is the projector's).
+# FRZ[0] = 2 freezes ALL base parameters, including a present image projector.
+# Set the mode before the first step; latent training scopes/restores it.
 let FRZ = ints_zeros(1)
 fn set_freeze(f) { FRZ[0] = f }
 
@@ -291,7 +294,7 @@ fn set_dxin(on: logic, d: tensor[int32, 2]) {
 fn trains(c: Cfg, i) -> logic {                                          # matrix i
     if is_router(c, i) { return false }   # the rule never steps a router (is_router, above)
     if i == 0 & SKE[0] == 1 { return false }   # (E stepped by another model: an MTP block's, set_shared_e)
-    return -lora_on() & (FRZ[0] == 0 | (c.DI > 0 & i == pi(c)))
+    return -lora_on() & (FRZ[0] == 0 | (FRZ[0] == 1 & c.DI > 0 & i == pi(c)))
 }
 fn trains_gains() { return FRZ[0] == 0 & -lora_on() }
 
@@ -1312,6 +1315,11 @@ fn rope_tables(c: Cfg) -> Rope {
 
 # ---------------------------------------------------------------- buffers of one step
 
+type LatentHook = {
+    layer: list[int], shift: list[tensor[int32, 2]],
+    mask: list[tensor[int8, 2]], grad: list[tensor[int32, 2]]
+}
+
 type Ctx = {
     cfg: Cfg, N: int, DH: int, gpu: logic, isq: int, sqd: int, rope: Rope, KP: int,
     rc: int, TC: int,                                # the recomputed attention (GPU; ATT): 1, its chunk of query rows
@@ -1342,7 +1350,48 @@ type Ctx = {
     H2S: list[H2Step],                               # (gathered) the step's target rows (h2_step)
     H2B: list[H2Buf],                                # (gathered, GPU) the gathered head's buffers
     GZ: list[tensor[int32, 2]], GM: list[tensor[int64, 2]],    # (GT > 0) per layer the gates' z (N x H, Q16), m (Q15)
-    OG: list[tensor[int32, 2]]                       # (GT > 0) per layer the ungated attention output O (N x D, Q16)
+    OG: list[tensor[int32, 2]],                      # (GT > 0) per layer the ungated attention output O (N x D, Q16)
+    latent: LatentHook                              # opt-in per-position steering ledger; empty by default
+}
+
+# A ledger records each earlier position's COMMITTED steering, with only the
+# current re-encoded row replaced by its new z. Never broadcast current z over
+# the history. Context-local hooks cannot affect teacher/other-actor contexts.
+fn set_latent(X: Ctx, layer, ledger: tensor[int32, 2]) {
+    assert(layer >= 0 & layer < X.cfg.NL, "latent hook: layer")
+    assert(shape(ledger)[0] == X.N & shape(ledger)[1] == X.cfg.D, "latent hook: ledger shape")
+    X.latent.layer[0] = layer
+    if len(X.latent.shift) == 0 { push(X.latent.shift, ledger) } else { X.latent.shift[0] = ledger }
+    if len(X.latent.mask) == 0 {
+        push(X.latent.mask, zeros("int8", [X.N, X.cfg.D]))
+        push(X.latent.grad, zeros("int32", [X.N, X.cfg.D]))
+    }
+}
+
+fn clear_latent(X: Ctx) {
+    while len(X.latent.shift) > 0 { let a = pop(X.latent.shift) }
+    X.latent.layer[0] = -1
+}
+
+fn latent_forward(X: Ctx, l) {
+    if len(X.latent.shift) == 0 || X.latent.layer[0] != l { return () }
+    if X.gpu {
+        launch(LK.steer_forward, cdiv(X.N * X.cfg.D, 256), X.X[l + 1], X.latent.shift[0], X.latent.mask[0], X.N * X.cfg.D)
+    } else {
+        let raw = cast(X.X[l + 1], "int64") + cast(X.latent.shift[0], "int64")
+        assign(X.latent.mask[0], cast(cast(gt(raw, -HI32), "int32") * cast(lt(raw, HI32), "int32"), "int8"))
+        assign(X.X[l + 1], cast(clamp(raw, -HI32, HI32), "int32"))
+    }
+}
+
+fn latent_backward(X: Ctx, dx: tensor[int32, 2], l) {
+    if len(X.latent.shift) == 0 || X.latent.layer[0] != l { return () }
+    if X.gpu {
+        launch(LK.steer_backward, cdiv(X.N * X.cfg.D, 256), dx, X.latent.mask[0], X.latent.grad[0], X.N * X.cfg.D)
+    } else {
+        assign(dx, dx * cast(X.latent.mask[0], "int32"))
+        assign(X.latent.grad[0], dx)
+    }
 }
 
 # The gathered head's tables of one step (h2_step, from the targets): keep (N, 1 where the target is >= 0), each row's
@@ -1411,6 +1460,7 @@ fn p64(x) { return cdiv(x, 64) * 64 }
 
 # the K split of a dW GEMM (M x N outputs, K terms): [splits, steps of 8 per split]
 fn split_of(M, N, K) -> list[int] {
+    assert(M > 0 & N > 0 & K > 0, format("dW split requires positive dimensions: M{} N{} K{}", M, N, K))
     let tiles = cdiv(M, 64) * cdiv(N, 64)
     let steps = cdiv(K, 8)
     let sp = 1
@@ -1735,7 +1785,8 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         RAW: zeros("int32", [N, 3 * D]), RAWG: zeros("int32", [N * llama_n(c), wq(c)]),
         G: gbufs(c, N, KP, gpu, TC, rc, TW),
         IMG8: [zeros("int8", [N, c.DI])], IMGA: [zeros("int64", [N])], H2S: [], H2B: h2_bufs(c, N, gpu),
-        GZ: GZ, GM: GM, OG: OG
+        GZ: GZ, GM: GM, OG: OG,
+        latent: LatentHook { layer: [-1], shift: [], mask: [], grad: [] }
     }
 }
 
@@ -2890,6 +2941,7 @@ fn cpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
             lin(X.MQ[l], X.MA[l], P.mats[mi(l, 2)], X.PC[l], 20, QKV_MAX, none, false)
             glu_fwd(X, l)
             lin(X.C8[l], X.AXY[l], P.mats[mi(l, 3)], X.X[l + 1], 16, HI32, X.XM[l], true)
+            latent_forward(X, l)
             continue
         }
         if lora_has(l, 2) {
@@ -2906,6 +2958,7 @@ fn cpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
             lora_z(l, 3, X.XY[l], X.AXY[l])
             assign(X.X[l + 1], cast(clampc(cast(X.X[l + 1], "int64") + lora_y(l, 3, 16), HI32, 1), "int32"))
         }
+        latent_forward(X, l)
     }
     if head { cpu_head(X, P) }
 }
@@ -3339,6 +3392,7 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     if len(DXIN) > 0 { add_into(Bw.DX, DXIN[0]) }
     let l = c.NL - 1
     while l >= 0 {
+        latent_backward(X, Bw.DX, l)
         let j = 4 * l
         # FFN
         let MC = P.mats[mi(l, 3)]
@@ -4092,7 +4146,10 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     } else if emb {
         launch(K.embed, cdiv(N * D, 256), E.W, E.e, tok, X.X[0], N, D, G.SAT)
     }
-    for l in 0..c.NL { gpu_layer(X, P, l) }
+    for l in 0..c.NL {
+        gpu_layer(X, P, l)
+        latent_forward(X, l)
+    }
     if head { gpu_head(X, P) }
 }
 
@@ -4356,6 +4413,7 @@ fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], XH: tensor[int16, 1], 
     let A = ia[1]
     let out = shape(M.G)[0]
     let cols = shape(M.G)[1]
+    assert(out > 0 & cols > 0 & X.N > 0, format("gdw requires trainable gradient storage: G{}x{} W{}x{} N{}", out, cols, shape(M.W)[0], shape(M.W)[1], X.N))
     let kp = 0
     if in8 != cols { kp = fdiv(in8, 2) }
     let fl = 128
@@ -4409,13 +4467,16 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         if fr { gdw(X, X.GL, X.FA, G.FH, [D, 24], MG, prng_key(se, 256 * t + 2 * (jh + 2) + 1), 0) }
     }
     gnorm_bwd(X, X.X[c.NL], P.gains[2 * c.NL], Bw.DH, Bw.DX, Bw.DX2, 0)
+    if len(DXIN) > 0 { launch(LK.add_gradient, cdiv(N * D, 256), Bw.DX, DXIN[0], N * D) }
     let l = c.NL - 1
     while l >= 0 {
         if lrec(true) & l < c.NL - 1 {                # (set_layer_recompute: layer l's activations again, its
             launch(K.pf_copy, 1, G.SAT, CKSAT, 0, 3)  # saturation counts taken back)
             gpu_layer(X, P, l)
+            latent_forward(X, l)
             launch(K.pf_copy, 1, CKSAT, G.SAT, 0, 3)
         }
+        latent_backward(X, Bw.DX, l)
         let wo = win_off(c, l)                        # (local / global attention: the windows of layer l)
         let j = 4 * l
         let MC = P.mats[mi(l, 3)]

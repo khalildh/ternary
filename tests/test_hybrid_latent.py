@@ -362,11 +362,11 @@ def test_compiled_reason_commits_nothing(lstep, tmp_path):
     assert gens(lines)[1] == g
 
 
-def test_two_level_head_refused():
+def test_two_level_head_parameters_supported():
     class C:
         D, NL, NG = 32, 2, 16
-    with pytest.raises(ValueError):
-        LT.make_params(C, 0)
+    assert LT.make_params(C, 0).P.shape == (32, 32)
+    assert LT.make_trit_params(C, 0).quantization == "trit"
 
 
 def test_serve_source_device_contract():
