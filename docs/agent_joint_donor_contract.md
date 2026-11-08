@@ -143,3 +143,46 @@ The new package identity must feed a newly verified signed capability descriptor
 before serving. Signed stream result flags, compiled replay/correlation/wake,
 aggregate issue-time reservation and approved live bootstrap remain separate
 network bindings. No new ABI name or source inspection bypasses those gates.
+
+## Implemented unqualified source container
+
+`crowd.agent_joint_package.create_source_package` now materializes a
+`tern-agent-joint-source-package-v1` with kind
+`unqualified-raw-bucket-source`. It wraps the current raw-v1 schedule/bucket-v2
+source, not the proposed qualified logical-v2/bucket-v3 executor profile.
+`check_source_package` always requires an externally trusted package ID. The
+existing full-v1 validator rejects this different format.
+
+Creation requires a trusted SHA256 of the **complete original file inventory**,
+including every parameter, optimizer, latent and continuation byte. Every source
+file not classified by the native header schema needs an explicit protected
+classification. The existing portable materializer resolves circuits/discovery
+tables, rewrites functional tool directories and removes the active borrowing
+pointer. All resulting circuit/discovery/explicit-runtime assets, plus the
+rewritten functional `tools.json`, require complete independently supplied
+capability pins. Missing pins reject the output; merely copying an old locator
+cannot certify a new runtime/profile.
+
+The manifest retains the original source inventory. Validation compares every
+source snapshot byte except those explicit locator transformations, checks every
+materialized byte/role/static pin, and re-derives immutable profile and current
+class-specific continuation metadata. Source files are checked again after the
+copy. Role changes, mismatched pair/counters, self-rehashed graph corruption,
+unknown or duplicate manifest keys and caller-invented qualification fields are
+rejected. Latent master/U/continuation fields have explicit roles; fixed scales,
+graphs, schemas and namespace metadata remain protected.
+
+Both source and materialization budgets default to64MiB, checked before wide
+hashing/copying. Materialization uses a conservative size upper bound and this
+first profile requires regular symlink-free input trees. The actual23 source
+component directories inspected for feasibility satisfy that constraint. Full
+model copying/hashing requires explicit larger budgets and the external resource
+lease. No such wide copy has been performed for this prototype.
+
+The container does not validate actual dataset contents, run an update, perform
+the logical schedule transition, construct a verified donor candidate, qualify a
+browser, switch serving or issue an advertisement. Its qualification is fixed to
+`unqualified-source-snapshot`. Synthetic fixture tests prove byte/role/binding
+behavior only; they cannot certify a training source. In particular, the current
+raw model's legacy FS metadata cannot stand in for the new prepared canonical
+FS64/runtime/profile that Stage1 is explicitly versioning.
