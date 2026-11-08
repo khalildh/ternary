@@ -86,6 +86,17 @@ The manifest's package binding is the fixed capture/producer baseline package,
 not the ID of every later trained candidate/parent. The current parent inventory
 is independently bound by the job/transition.
 
+Agreed scalar hash domains are raw native binding for baseline package, raw
+runtime manifest, semantic operator profile (raw profile separately parent
+bound), raw tokenizer, and the shared `ternary/tokens.py` rendering-reference
+file. Source SHA is the raw dataset manifest inventorying tokens, mask and
+lineage. Document SHA uses the pinned canonical helper: chat-v1-bos moves the
+single leading BOS0 to terminal EOT0; uint32-le-eot0-v1 is already canonical.
+Hash unsigned-u32 little-endian bytes, with no ASCII domain prefix. Spans index
+the actual rendered sequence, with width N+1 and target origin at start+i+1.
+The last target must be checked against independent trusted source at start+N;
+there is no extra unauthenticated last-target self-witness field.
+
 Decoder profile keys are query_levels,rope_int,trained_T0,yarn_length,
 probability_bits,KVQ. They must match the configured source model with Q15.
 Each metadata JSONL record has exact index,document_id,document_sha256,span,

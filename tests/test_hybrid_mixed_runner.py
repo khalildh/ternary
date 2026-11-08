@@ -88,7 +88,10 @@ def make_data(tmp_path):
         canonical(path/'sft_manifest.json',dict(version=1,kind='ordinary-zero-state-sft-bucket',split='train',
             **{'class':kind},N=n,K=0,S=s,D=cfg.D,V=cfg.V,state_encoding='implicit_zero',**PINS,
             source_sha256='f'*64,certified_zero_history=True,successful_latent_steps=0,latent_think_id=68,decoder_profile=decoder))
-        rows=[dict(index=i,document_id='fixture'+str(i),document_sha256=hashlib.sha256(source.tobytes()).hexdigest(),
+        # Agreed chat-v1-bos domain: move its one leading BOS0 to terminal EOT0,
+        # then unsigned-u32 little-endian bytes; no ASCII hash prefix.
+        document=np.concatenate([source[1:],np.array([0],np.int64)]).astype('<u4')
+        rows=[dict(index=i,document_id='fixture'+str(i),document_sha256=hashlib.sha256(document.tobytes()).hexdigest(),
                    span=[0,n+1],origin=['prompt']*2+['policy']*(n-2),mask=[0]*2+[1]*(n-2),successful_latent_steps=0,initial_state='zero') for i in range(s)]
         (path/'sft_metadata.jsonl').write_text(''.join(json.dumps(r,sort_keys=True,separators=(',',':'))+'\n' for r in rows))
         entries.append(dict(id=name,**{'class':kind},state_encoding='implicit_zero',N=n,K=0,S=s,pin=bucket_pin(path,kind)))
@@ -125,7 +128,7 @@ def invoke(binary,source,logical,mapping,profile,out,count,inventory,receipt=Non
              'etrit=1','egamma=0.05','ckpt_every='+str(cadence)]
     if receipt is not None:command.append('transition='+str(receipt))
     r=subprocess.run(command,cwd=ROOT,text=True,capture_output=True,timeout=30,
-                     env={**os.environ,'TERN_DEVICE':'cpu','TERN_GC_MAX_MB':'512','TERN_THREADS':'4'})
+                     env={**os.environ,'TERN_DEVICE':os.environ.get('TERN_MIXED_DEVICE','cpu'),'TERN_GC_MAX_MB':'512','TERN_THREADS':'4'})
     if expected:
         assert r.returncode!=0 and expected in r.stdout+r.stderr,r.stdout+r.stderr
         assert not list(out.glob('step_*'))
@@ -219,3 +222,16 @@ def test_old_positive_profiles_keep_rejecting_new_mixed(positive_binary,tmp_path
                      text=True,capture_output=True,timeout=10)
     assert p.returncode!=0 and 'object keys' in p.stdout+p.stderr,p.stdout+p.stderr
     assert not list((tmp_path/'bad').glob('step_*'))
+
+
+@pytest.mark.skipif(os.environ.get('TERN_LATENT_GPU')!='1',reason='requires explicit exclusive GPU lease')
+def test_gpu_mixed_native_resume_and_cpu_replay(mixed_binary,positive_binary,tmp_path,monkeypatch):
+    monkeypatch.setenv('TERN_MIXED_DEVICE','gpu')
+    test_cpu_mixed_whole_sparse_dense_and_resume(mixed_binary,positive_binary,tmp_path)
+    source=tmp_path/'source/step_3'
+    receipt=tmp_path/'transition.json'
+    identity=json.loads(receipt.read_text())['source_inventory_sha256']
+    monkeypatch.setenv('TERN_MIXED_DEVICE','cpu')
+    cpu=invoke(mixed_binary,source,tmp_path/'mixed.json',tmp_path/'mapping.json',tmp_path/'profile.json',
+               tmp_path/'cpu',5,identity,receipt)
+    equal(tmp_path/'whole/step_8',cpu)
