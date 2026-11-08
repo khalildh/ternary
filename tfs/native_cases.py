@@ -96,6 +96,7 @@ class Factory:
     def byte(self,text):return [int(self.byte_ids[value]) for value in text.encode()]
 
     def calc(self,op,a,b,*,echo=False):
+        if not 0<=a<10**8 or not 0<=b<10**8:raise ValueError('calculator task exceeds frozen operand bounds')
         lay=self.d.ts.get('calc').lay
         value={'add':lambda:a+b,'sub':lambda:a-b,'mul':lambda:a*b,
                'div':lambda:a//b if b and a%b==0 else None}[op]()
@@ -144,6 +145,10 @@ class Factory:
                     [Call('spell',lay.call(op,lay.word(word),argument),'tokens',expected)],dict(op=op,word=word,arg=arg))
 
     def big(self,op,a,b):
+        digits_a,digits_b=len(str(a)),len(str(b))
+        limit_a,limit_b=(6,6) if op=='mul' else (12,6) if op=='div' else (12,12)
+        if min(a,b)<0 or digits_a>limit_a or digits_b>limit_b:
+            raise ValueError('big-integer task exceeds frozen candidate operand bounds')
         lay=self.d.ts.get('big').lay
         if op=='add':value=str(a+b)
         elif op=='sub':value=str(a-b)
@@ -156,7 +161,7 @@ class Factory:
 
     def machine(self,variant,args):
         lay=self.d.ts.get('vm').lay
-        if variant=='divzero':program=[('set','a',1),('div','a',0)];value=None
+        if variant=='divzero':program=[('set','a',args[0] if args else 1),('div','a',0)];value=None
         else:
             program=vm.PROGRAMS[variant](*args)
             n=args[0]
@@ -230,8 +235,12 @@ class Factory:
         lay=self.d.ts.get('json').lay
         if variant=='boolean':middle=[lay.TRUE if value else lay.FALSE];rendered='true' if value else 'false'
         elif variant=='array':
-            middle=[lay.AO[1],lay.TRUE,lay.COMMA,lay.FALSE,lay.COMMA,lay.NULL,lay.AC[1]]
-            rendered='[true,false,null]'
+            values=[True,False,None] if value is None else value
+            middle=[lay.AO[1]]
+            for i,item in enumerate(values):
+                if i:middle.append(lay.COMMA)
+                middle.append(lay.TRUE if item is True else lay.FALSE if item is False else lay.NULL)
+            middle.append(lay.AC[1]);rendered=json.dumps(values,separators=(',',':'))
         elif variant=='object':
             middle=[lay.OO[1],lay.KEY,*self.enc(value),lay.Q,lay.COLON,lay.TRUE,lay.OC[1]]
             rendered=json.dumps({value:True},separators=(',',':'))

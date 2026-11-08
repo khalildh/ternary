@@ -1,6 +1,7 @@
 """Offline streaming verified native-opcode corpus under a sealed package."""
 from collections import Counter
 import hashlib
+import itertools
 import json
 from pathlib import Path
 import shutil
@@ -28,6 +29,13 @@ SPLITS=('train','valid','test')
 DAGS={'calc.add->echo':'train','calc.sub->echo':'valid','calc.div->echo':'test',
       'calc.add->calc.add':'train','calc.sub->calc.mul':'valid',
       'fs.delete_list':'train','fs.delete':'test'}
+FINITE={
+    'fact':{'train':list(range(1,7)),'valid':[7,8],'test':[9]},
+    'sum':{'train':list(range(1,14)),'valid':[14,15,16],'test':[17,18,19]},
+    'fib':{'train':list(range(1,14)),'valid':[14,15,16],'test':[17,18,19]},
+    'divzero':{'train':list(range(1,7)),'valid':[7,8],'test':[9]},
+}
+JSON_ARRAYS=[list(x) for x in itertools.product((True,False,None),repeat=3)]
 
 
 def leaf_arguments(case,factory):
@@ -70,6 +78,7 @@ def candidates(f,split,seed):
     for i in range(200000):
         recipe=recipes[i%len(recipes)];kind,op=recipe.split('.',1)
         if recipe in DAGS and DAGS[recipe]!=split:continue
+        if recipe=='json.boolean' and split!='train':continue
         a,b,c=map(int,rng.integers(1,10000,3))
         failure=bool(rng.integers(10)==0)
         if kind=='calc':
@@ -89,10 +98,9 @@ def candidates(f,split,seed):
             word=''.join(chr(97+int(x)) for x in rng.integers(0,26,int(rng.integers(2,9))))
             arg=word[0] if op=='count' else len(word)+1 if failure else int(rng.integers(1,len(word)+1))
             yield f.spell(op,word,arg if op in ('at','count') else None)
-        elif kind=='big':yield f.big(op,a*10001,b if not(op=='div' and failure) else 0)
+        elif kind=='big':yield f.big(op,a*(97 if op=='mul' else 10001),b if not(op=='div' and failure) else 0)
         elif kind=='vm':
-            args=() if op=='divzero' else (int(rng.integers(1,100)),int(rng.integers(1,100))) if op=='gcd' else (
-                int(rng.integers(1,10 if op=='fact' else 20)),)
+            args=(int(rng.integers(1,100)),int(rng.integers(1,100))) if op=='gcd' else (int(rng.choice(FINITE[op][split])),)
             yield f.machine(op,args)
         elif kind=='fs':
             key=f'note/{a}-é'
@@ -103,7 +111,9 @@ def candidates(f,split,seed):
             else:
                 key=f.enc('unknown'+str(a))
                 if len(key)<=8 and tuple(key) not in {tuple(k) for k,_ in entries}:yield f.dictionary(key)
-        elif kind=='json':yield f.json(op,'key'+str(a) if op=='object' else bool(a%2) if op=='boolean' else None)
+        elif kind=='json':
+            arrays=JSON_ARRAYS[:18] if split=='train' else JSON_ARRAYS[18:23] if split=='valid' else JSON_ARRAYS[23:]
+            yield f.json(op,'key'+str(a) if op=='object' else bool(a%2) if op=='boolean' else arrays[int(rng.integers(len(arrays)))])
         else:yield f.sha(rng.integers(0,256,int(rng.integers(1,13)),dtype=np.uint8).tobytes())
 
 
@@ -199,6 +209,9 @@ def build(package,seal,catalog,evaluations,replay,out,*,legacy,counts=(500,100,1
                   'tfs/skill_data_contract.py','ternary/tokens.py')},
               source_order=list(SPLITS),source='offline protocol definitions + serialized int64 graph verification',
               sha_document_fraction_cap=.02,
+              finite_argument_splits=FINITE,json_array_partitions={'train':JSON_ARRAYS[:18],'valid':JSON_ARRAYS[18:23],'test':JSON_ARRAYS[23:]},
+              finite_holdout_limits={'json.boolean':'two possible values, both train-only controls; no independent primitive heldout claim',
+                                     'vm.fact':'one test argument9; finite-domain evidence, not extrapolation'},
               production='integer Tern/Metal; no Python production backend',model_policy_certified=False)
     planpin=digest(plan)
     ledger=Ledger(plan['profile_sha256'],plan['tokenizer_sha256'],heldout_families={digest(k):v for k,v in DAGS.items()},

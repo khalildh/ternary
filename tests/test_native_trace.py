@@ -94,3 +94,15 @@ def test_literal_encoder_borrows_model_and_restores_special_recognition():
     assert not tokenizer.encode_special_tokens and tokenizer.encode(text).ids==normal
     with pytest.raises(TypeError):ordinary.encode(None)
     assert not tokenizer.encode_special_tokens and tokenizer.encode(text).ids==normal
+
+
+def test_finite_program_and_json_argument_domains_are_reserved_before_sampling():
+    from tfs.native_corpus import FINITE,JSON_ARRAYS
+    for variant,parts in FINITE.items():
+        train,valid,test=(set(parts[name]) for name in ('train','valid','test'))
+        assert train and valid and test and not(train&valid or train&test or valid&test)
+        assert train|valid|test==set(range(1,10 if variant in ('fact','divzero') else 20))
+    assert len({str(values) for values in JSON_ARRAYS})==27
+    from tfs.native_cases import Factory
+    with pytest.raises(ValueError,match='frozen candidate operand bounds'):
+        Factory.__new__(Factory).big('mul',1000000,2)
