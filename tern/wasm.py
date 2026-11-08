@@ -342,7 +342,8 @@ def runtime_symbols():
 
 # C library functions that programs declare themselves with extern "C" (tern/ffi.py): Emscripten's libc has them
 LIBC_FUNCS = {"setenv": (("i64", "i64", "i32"), ("i32",)), "mkdir": (("i64", "i32"), ("i32",)),
-              "rename": (("i64", "i64"), ("i32",)), "rmdir": (("i64",), ("i32",)), "remove": (("i64",), ("i32",))}
+              "rename": (("i64", "i64"), ("i32",)), "rmdir": (("i64",), ("i32",)), "remove": (("i64",), ("i32",)),
+              "realpath": (("i64", "i64"), ("i64",)), "free": (("i64",), ())}
 
 
 # ------------------------------------------------------------------ the translation: ARM64 assembly -> C

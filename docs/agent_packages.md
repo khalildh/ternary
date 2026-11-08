@@ -234,8 +234,18 @@ scheduled phase and disclose it. This cannot certify the full Stage1 model.
 Build from this same checkout, one compiler process and a 128MB GC heap:
 
 ```
+mkdir -p build/agent-web128
 TERN_WASM_JOBS=1 TERN_WASM_HEAP_MB=128 uv run python -m tern.wasm examples/hybrid_int_train.tern --web -o build/agent-web128/hybrid_int_train.js
 ```
+
+On this Mac, the existing Homebrew toolchain needs per-command overrides for
+the Linux defaults: `TERN_EMCC=/opt/homebrew/opt/emscripten/libexec/emcc`,
+`TERN_EM_CONFIG=/opt/homebrew/opt/emscripten/libexec/.emscripten`,
+`TERN_SIMDE_INCLUDE=/opt/homebrew/opt/simde/include`, and
+`EMSDK_PYTHON=/opt/homebrew/opt/python@3.11/bin/python3.11`. Use `TERN_NO_GPU=1`
+while building. No system configuration change is required. The recorded build
+used Emscripten6.0.13 and SIMDe0.8.2; its JS/Wasm hashes must be pinned when
+creating the donor package. A successful build is not browser execution evidence.
 
 For a fixture-only same-host backend check, start the following bounded server.
 The fixture evaluator is deliberately rejecting: this observes real browser
