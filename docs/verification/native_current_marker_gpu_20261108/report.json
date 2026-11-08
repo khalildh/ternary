@@ -1,0 +1,268 @@
+{
+  "format": "tern-actual-native-current-marker-metal-verification-v1",
+  "tested_source_commit": "51703311ed29423af00ad0041a4e30fb4184524f",
+  "current_package_id": "f58fd0371deea93e62b8d5a64d264319fecc69ffa2d59f37fc9a5e81fa90e363",
+  "current_manifest_raw_sha256": "7e78621c056989fcfc135fdde6fa1a144e5d3588a9caea93360343fb571007c8",
+  "binary_sha256": "8ca768358926935ea85d2bd019c0e8b90e0c8da7e0be50fb6fb160fc52d70163",
+  "status": "pass",
+  "scope": "One actual full native Metal inference through explicit current-state eight-argument entry point; old v2-run checkpoint32, frozen VALID case21",
+  "model": {
+    "D": 768,
+    "layers": 12,
+    "vocabulary": 179334,
+    "runtime_component_slots_reported": 23
+  },
+  "case": 21,
+  "budget": 64,
+  "prompt_tokens": 20,
+  "model_positions": 43,
+  "generated_positions": 23,
+  "trace_columns": 32,
+  "generated_forced_role1_positions": 5,
+  "device_evidence": [
+    "tern: metal ready on Apple M4 Pro in 700.8 ms"
+  ],
+  "queued_kernel_log_records": 345030,
+  "unique_logged_kernels": 59,
+  "kernel_record_counts": {
+    "audit_masks": 43,
+    "hybrid_int_kernels.dn_cube": 516,
+    "hybrid_int_kernels.dn_lin": 1548,
+    "hybrid_int_kernels.dn_norm": 1075,
+    "hybrid_int_kernels.dn_pack": 50,
+    "hybrid_int_kernels.dn_pack_t": 1,
+    "hybrid_int_kernels.dn_quant": 516,
+    "hybrid_int_kernels.embed_t": 43,
+    "hybrid_int_kernels.pf_out": 516,
+    "hybrid_int_kernels.pf_pv": 516,
+    "hybrid_int_kernels.pf_rope": 516,
+    "hybrid_int_kernels.pf_sct": 516,
+    "hybrid_int_kernels.pf_sm": 516,
+    "hybrid_int_kernels.skill_head2": 43,
+    "prepare": 43,
+    "record": 43,
+    "skill_calls.admission_input": 43,
+    "skill_calls.copy_prefix": 260,
+    "skill_calls.grants_input": 43,
+    "skill_calls.grants_output": 43,
+    "skill_calls.initial": 1,
+    "skill_calls.result_input": 86,
+    "skill_fs_bytes.byte_dispatch_record": 1,
+    "skill_fs_bytes.dispatch": 1,
+    "skill_fs_bytes.finalize_utf": 43,
+    "skill_fs_bytes.finish": 43,
+    "skill_fs_bytes.micro_commit": 1,
+    "skill_fs_bytes.post_piece": 43,
+    "skill_fs_bytes.prepare_byte": 1,
+    "skill_fs_bytes.reset_request": 1,
+    "skill_fs_bytes.setup": 43,
+    "skill_fs_bytes.utf_feedback": 43,
+    "skill_fs_frontend.checked_abort": 731,
+    "skill_fs_frontend.commit_input": 43,
+    "skill_fs_frontend.generic_commit": 731,
+    "skill_fs_frontend.generic_result": 731,
+    "skill_fs_frontend.grant_input": 774,
+    "skill_fs_frontend.permission_input": 774,
+    "skill_fs_frontend.result_input": 43,
+    "skill_runtime.attend": 130013,
+    "skill_runtime.begin_enabled": 2495,
+    "skill_runtime.begin_position": 2197,
+    "skill_runtime.finish_enabled": 947,
+    "skill_runtime.init": 3144,
+    "skill_runtime.read_output": 3144,
+    "skill_runtime.reglu": 185765,
+    "skill_session_v2.commit_setup": 43,
+    "skill_session_v2.component_descriptor": 989,
+    "skill_session_v2.core_fields": 989,
+    "skill_session_v2.expose_current": 86,
+    "skill_session_v2.feedback": 43,
+    "skill_session_v2.front_current": 774,
+    "skill_session_v2.front_descriptor": 774,
+    "skill_session_v2.history_left": 989,
+    "skill_session_v2.local_result": 731,
+    "skill_session_v2.route_begin": 43,
+    "skill_session_v2.route_grant": 43,
+    "skill_session_v2.selected_event": 774,
+    "stop": 23
+  },
+  "fallback_log_mentions": 0,
+  "native_metal_log_raw_sha256": "a8472b7505e23e1cbf120fa79aa65b5af38acb0b8fa50b2f3ca6a953a9f85d18",
+  "native_metal_log_raw_bytes": 25466076,
+  "metal_execution_observed": true,
+  "independent_raw_comparison": {
+    "effective_cells_exact": 1376,
+    "trailing_allocation_rows_not_compared": true,
+    "receipt": "independent-raw-parity.json"
+  },
+  "guards": {
+    "host": {
+      "returncode": 0,
+      "seconds": 2.5236905839992687,
+      "min_free_percent": 65,
+      "peak_group_rss_kib": 520208,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "61944": {
+          "rss_kib": 520208,
+          "identity": "Sun Nov 8 11:00:45 2026"
+        }
+      }
+    },
+    "compile": {
+      "returncode": 0,
+      "seconds": 3.7549299580277875,
+      "min_free_percent": 65,
+      "peak_group_rss_kib": 547728,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "62034": {
+          "rss_kib": 36704,
+          "identity": "Sun Nov 8 11:01:28 2026"
+        },
+        "62037": {
+          "rss_kib": 4672,
+          "identity": "Sun Nov 8 11:01:28 2026"
+        },
+        "62040": {
+          "rss_kib": 436848,
+          "identity": "Sun Nov 8 11:01:29 2026"
+        },
+        "62065": {
+          "rss_kib": 16304,
+          "identity": "Sun Nov 8 11:01:30 2026"
+        },
+        "62066": {
+          "rss_kib": 114016,
+          "identity": "Sun Nov 8 11:01:30 2026"
+        }
+      }
+    },
+    "gpu": {
+      "returncode": 0,
+      "seconds": 9.690362708002795,
+      "min_free_percent": 39,
+      "peak_group_rss_kib": 2617472,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "62203": {
+          "rss_kib": 208416,
+          "identity": "Sun Nov 8 11:03:12 2026"
+        },
+        "62238": {
+          "rss_kib": 2471088,
+          "identity": "Sun Nov 8 11:03:14 2026"
+        }
+      }
+    }
+  },
+  "resource_lease_released": true,
+  "independent_log_review_recorded_here": true,
+  "whole_skill_set_tested": false,
+  "quality_promotion": false,
+  "serving_advertised": false,
+  "independent_numerical_training_replay": false,
+  "evidence_files": {
+    "compile-execution.json": {
+      "size": 646,
+      "sha256": "34e0c3f55bed61e4fdda1909080f7c5bf0f87128a0bdc61568c9dbd6024daf30"
+    },
+    "native-metal.log.gz": {
+      "size": 185107,
+      "sha256": "f7bcfacb0528851ed3d0fdb6bf914ec364fbfeccafae95f160bb51640b70dfa9"
+    },
+    "host-stderr.log": {
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "compile-receipt.json": {
+      "size": 1532,
+      "sha256": "67312ef0e6718f8fc63ec97d98dda0c5e384878e1d710ec4071217602397ca62"
+    },
+    "host-execution.json": {
+      "size": 286,
+      "sha256": "5879d4e838c8c8f839ea3f576a73b2892f32238d2e302bfbbfa08390c9ced04f"
+    },
+    "compile-command.json": {
+      "size": 747,
+      "sha256": "d3922132d5f1b832ca25559c50f144eebfedba25ba951558690cb75c8408b6ab"
+    },
+    "compile-stderr.log": {
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "host-verified-inputs.json": {
+      "size": 1576,
+      "sha256": "f9f6e663d08233d9db85708dfa4e43cad78ea6f4f296769a478ba87fee40bb27"
+    },
+    "gpu-execution.json": {
+      "size": 378,
+      "sha256": "6ac71c90e9f8e89e3d3476ef3805cf571de31a23403788a06180e7023e7e28e2"
+    },
+    "case21.ledger.npy": {
+      "size": 408,
+      "sha256": "6c429778c330753fce3aff0a06f4645a7a054ee2bf876298da0a8ada4bc39db2"
+    },
+    "gpu-stderr.log": {
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "host-stdout.log": {
+      "size": 65,
+      "sha256": "39f4e7564b0ef4ad76ba8e71e3e488ef4ff7f2fdd07b6bb21c5c1009e4a6baf0"
+    },
+    "gpu-command.json": {
+      "size": 1167,
+      "sha256": "151f155c7876182fbbc0054f0fe657fe788ec133544e8d2749a5f670bc98dea5"
+    },
+    "launcher-execution.json": {
+      "size": 1814,
+      "sha256": "69b09880773ffd7b7cc71cb6192b723e38d6bcce9d078e43a9684fd296d57195"
+    },
+    "case21.progress": {
+      "size": 2,
+      "sha256": "44cb730c420480a0477b505ae68af508fb90f96cf0ec54c6ad16949dd427f13a"
+    },
+    "case21.stopped": {
+      "size": 1,
+      "sha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+    },
+    "case21.npy": {
+      "size": 21632,
+      "sha256": "fbbe13a92f4edd2381bff97e5c6d20060d93f7121b677760d9298f5d2e58f189"
+    },
+    "independent-raw-parity.json": {
+      "size": 624,
+      "sha256": "a0af0b885eba089dda2035b3216a7dd57687ba543ce3ca93e8064b3b9db0797d"
+    },
+    "host-command.json": {
+      "size": 892,
+      "sha256": "a699c2887d4dcc5993b2026594a76a2697bdb66d6cd59ee1f6d3a9a19a0772e4"
+    },
+    "compile-stdout.log": {
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "native-stdout.log": {
+      "size": 73,
+      "sha256": "dfc0e3a040b989eb6ec3a5936ee0f680c7085d7736ae65ceac5e108d76699b55"
+    },
+    "gpu-stdout.log": {
+      "size": 65,
+      "sha256": "dee6476c8b220bcb0f5025a6ebc95bf0555ec50b40fe189bbb1b1b51abc243dc"
+    },
+    "merge-dependency-audit.json": {
+      "size": 2017,
+      "sha256": "5c53dc04b9ba7b166ce1c0778f90b201235f00169a3521f1a0d82280d630129d"
+    },
+    "guard-fixtures.json": {
+      "size": 229,
+      "sha256": "c735078f925a0c3d61867543692496ba9a719e4c8ece00510636259841a1ab95"
+    }
+  },
+  "launcher_gpu_execution_certified": false,
+  "launcher_receipt_preserved_unchanged": true,
+  "stop_code": 1
+}
