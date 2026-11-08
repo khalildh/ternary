@@ -1,0 +1,119 @@
+# Dedicated read layer inside the full transformer's native forward pass.
+# Router registers/QK channels are exact int64 and excluded from RMSNorm/int8.
+# The bridge adds a Q16 model-embedding value into the natural D-wide residual;
+# every remaining transformer block then normalizes/quantizes it normally.
+import skill_runtime as S
+import hybrid_int_decode as D
+import hybrid_int_model as H
+from hybrid_int_decode import Dec
+from skill_runtime import Engine
+
+# Same integer Q16->Q30 exponential as the native skill/transformer kernels.
+gpu fn exp_graft(d: int64) -> int64 {
+    if d > 0 { gpu_fail(11) }
+    if d <= -1862466 { return 0 }
+    let z = floordiv(uint32(0 - d), 45426)
+    let r = d + int64(z) * 45426
+    let y = int64(127494503)
+    y = bit_shr(y * r + 32768, 16) + 515997870
+    y = bit_shr(y * r + 32768, 16) + 1070942615
+    y = bit_shr(y * r + 32768, 16) + 1073682383
+    if z == 0 { return y }
+    return bit_shr(y + bit_shl(int64(1), z - 1), z)
+}
+
+type Graft = { router: Engine, state: tensor[int64, 1], memory: tensor[int64, 2],
+    keys: tensor[int64, 2], read: tensor[int64, 1], scores: tensor[int64, 2],
+    projection: tensor[int32, 2], before: tensor[int32, 2], after: tensor[int32, 2],
+    next: tensor[int32, 2], qkv: tensor[int32, 2], attention: tensor[int32, 2], addresses: tensor[int64, 1], values: tensor[int64, 1],
+    rows: int, hops: int, cut: int, alpha: int }
+
+gpu kernel attend(route: buf[int64], memory: buf[int64], keys: buf[int64], read: buf[int64], scores: buf[int64], rows: int64, hop: int64) group 1 {
+    let maximum = int64(-1000000000)
+    for j in int64(0)..rows {
+        let score = int64(0)
+        for bit in int64(0)..6 { score = score + route[7 + bit] * keys[6 * j + bit] }
+        score = score * 64 * 65536
+        scores[hop * rows + j] = score
+        maximum = max(maximum, score)
+    }
+    let denominator = int64(0)
+    for j in int64(0)..rows {
+        let weight = int64(0)
+        if route[6] != 0 { weight = exp_graft(scores[hop * rows + j] - maximum) }
+        scores[hop * rows + j] = weight
+        denominator = denominator + weight
+    }
+    for field in int64(0)..2 {
+        let total = int64(0)
+        for j in int64(0)..rows { total = total + scores[hop * rows + j] * memory[2 * j + field] }
+        read[field] = floordiv(total + quot(denominator, 2), max(denominator, 1))
+    }
+}
+gpu kernel commit(route: buf[int64], read: buf[int64], state: buf[int64], addresses: buf[int64], values: buf[int64], hop: int64) group 1 {
+    for i in int64(0)..5 { state[i] = route[i] }
+    state[2] = read[0]
+    state[3] = read[1]
+    addresses[hop] = route[5]
+    values[hop] = read[1]
+}
+gpu kernel bridge(x: buf[int32], value: buf[int32], output: buf[int32], route: buf[int64], alpha: int64, width: int64) group 64 {
+    let i = int64(global_id())
+    if i < width {
+        let delta = bit_shr(int64(value[i]) * alpha * route[6] + 32768, 16)
+        output[i] = int32(clamp(int64(x[i]) + delta, -2147483648, 2147483647))
+    }
+}
+gpu kernel copy32(src: buf[int32], dst: buf[int32], width: int64) group 64 {
+    let i = int64(global_id())
+    if i < width { dst[i] = src[i] }
+}
+
+fn make(router: str, keys: tensor[int64, 2], rows: int, hops: int, cut: int, width: int, alpha: int) -> Graft {
+    return Graft { router: S.load(router), state: zeros("int64", [5]), memory: zeros("int64", [rows, 2]), keys: keys,
+        read: zeros("int64", [2]), scores: zeros("int64", [hops, rows]), projection: zeros("int32", [1, width]),
+        before: zeros("int32", [1, width]), after: zeros("int32", [1, width]), next: zeros("int32", [1, width]),
+        qkv: zeros("int32", [1, 3 * width]),
+        attention: zeros("int32", [1, width]),
+        addresses: zeros("int64", [hops]), values: zeros("int64", [hops]), rows: rows, hops: hops, cut: cut, alpha: alpha }
+}
+
+fn read_memory(g: Graft) {
+    for hop in 0..g.hops {
+        let route = S.step(g.router, 0, 0, g.state)
+        launch(attend, 1, route, g.memory, g.keys, g.read, g.scores, g.rows, hop)
+        launch(commit, 1, route, g.read, g.state, g.addresses, g.values, hop)
+    }
+}
+
+fn inject(d: Dec, g: Graft, layer: int) {
+    # This is the model's existing integer embedding operator, not a host lookup.
+    D.embed_gpu(d, contiguous(g.read[1..2]), g.projection, 1, d.X.G.SAT)
+    launch(copy32, H.cdiv(d.c.D, 64), d.X.X[layer], g.before, d.c.D)
+    launch(bridge, H.cdiv(d.c.D, 64), d.X.X[layer], g.projection, d.X.X[layer], g.router.output, g.alpha, d.c.D)
+    launch(copy32, H.cdiv(d.c.D, 64), d.X.X[layer], g.after, d.c.D)
+}
+
+# mode0 disabled;1 output-connected force;2 final-residual;3 mid-layer;4 mid alpha0.
+# No token forcing occurs in modes0/2/3. Queries are explicit teacher inputs;
+# all subsequent routing/attention reads are produced on GPU by compiled weights.
+fn step(d: Dec, token: tensor[int64, 1], g: Graft, mode: int) {
+    assert(d.mv & d.R == 1 & d.pos[0] < d.Tmax, "dedicated graft native matrix-vector path")
+    gpu_batch_begin()
+    D.embed_gpu(d, token, d.X.X[0], 1, d.X.G.SAT)
+    D.mv_layers(d, 0, g.cut)
+    launch(copy32, H.cdiv(d.c.D, 64), d.X.X[g.cut], g.before, d.c.D)
+    launch(copy32, H.cdiv(d.c.D, 64), d.X.X[g.cut], g.after, d.c.D)
+    if mode == 3 | mode == 4 { read_memory(g); inject(d, g, g.cut) }
+    D.mv_layers(d, g.cut, g.cut + 1)
+    launch(copy32, H.cdiv(d.c.D, 64), d.X.X[g.cut + 1], g.next, d.c.D)
+    launch(copy32, H.cdiv(3 * d.c.D, 64), d.X.RAW, g.qkv, 3 * d.c.D)
+    launch(copy32, H.cdiv(d.c.D, 64), d.X.G.O32, g.attention, d.c.D)
+    D.mv_layers(d, g.cut + 1, d.c.NL)
+    if mode == 1 | mode == 2 { read_memory(g) }
+    if mode == 2 { inject(d, g, d.c.NL) }
+    D.mvnorm(d, d.X.X[d.c.NL], d.P.gains[2 * d.c.NL].g)
+    D.mv_head(d, d.X)
+    gpu_batch_end()
+    d.pos[0] = d.pos[0] + 1
+}

@@ -1,5 +1,10 @@
 # Grafting exact wire modules into a ternary transformer
 
+For the separate full next6-l8 Metal experiment, see [compiled attention inside
+the actual forward](attention_graft.md). It demonstrates exact dedicated reads
+and causal downstream attention changes, with disabled-path bit parity; its
+untrained bridge does not solve the held-out answer task.
+
 Experiment #2 for [wire](wire.md): a compiled wire module (an integer program as an exact net of trit-weight
 ReGLU layers) lives inside a ternary transformer's forward pass and gives it an exact skill, and the project's
 trit training learns to route through it.
