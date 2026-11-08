@@ -83,3 +83,120 @@ save_tensor(p+"/child-safe.npy",child.safe_caps)
     np.testing.assert_array_equal(read('actual-composition'), np.r_[np.full(12,-9),expected[:3]])
     assert read('actual-safe').tolist() == [1,0,0]
     assert not np.any(read('child-caps')) and not np.any(read('child-safe'))
+
+
+def test_opt_in_session_preserves_zero_retire_and_freezes_partial_utf8_fs(tmp_path):
+    # This uses the labelled one-head FS plumbing sink, not actual FS semantics,
+    # Metal, a real model or learned actions. It exercises the shared Q wrapper.
+    from test_skill_session_v2 import fixture
+    from tfs.native import file_sha256
+    from tfs.skill_calls import prepare as prepare_calls
+    from tfs.skill_retirement import prepare, verify_extension
+    fs, calc, bundle = fixture(tmp_path)
+    calls, extension = tmp_path/'calls', tmp_path/'retirement'
+    identity = file_sha256(bundle/'manifest.json')
+    prepare_calls(bundle,identity,calls,max_calls=4,actors=1)
+    call_identity = file_sha256(calls/'manifest.json')
+    prepare(bundle,identity,calls,call_identity,extension)
+    verify_extension(extension,file_sha256(extension/'manifest.json'),identity,call_identity)
+    c, f = calc.lay, fs.lay
+    baseline = np.array([[0,0],[f.WRITE,0],[0xc3,0]],np.int64)
+    np.save(tmp_path/'baseline.npy',baseline)
+    np.save(tmp_path/'continuation.npy',np.array([[token,role] for token,role in
+        [(c.CALC,0),(c.own[1],0),(c.ADD,0),(c.own[2],0),(c.EQ,0),(c.own[3],1),(c.DONE,1)]],np.int64))
+    source=tmp_path/'session.tern'
+    source.write_text('''import skill_session_v2 as Q
+import skill_calls as C
+import skill_fs_bytes as B
+import skill_retirement_runtime as Ret
+fn step(s: Q.Session,c: C.Calls,t: int,r: int) {
+    let token=tensor([t],"int64")
+    let role=tensor([r],"int64")
+    let outer=tensor([1],"int64")
+    let actor=tensor([0],"int64")
+    let epoch=tensor([1],"int64")
+    gpu_batch_begin()
+    Q.queue_preview(s,token,role,outer)
+    C.queue_admit(c,s.router.output,role,outer,actor,epoch)
+    Q.queue_prepare(s,c.grants,c.tickets)
+    gpu_batch_end()
+    Q.execute(s)
+    gpu_batch_begin()
+    C.queue_complete(c,s.event,s.resolved_operation,s.route_input)
+    gpu_batch_end()
+}
+fn save_fs(s: Q.Session,p: str) {
+    save_tensor(p+".cache.npy",s.fs.fs.cache)
+    save_tensor(p+".utf.npy",s.fs.utf_input[0..4])
+    save_tensor(p+".field.npy",s.fs.field_bytes)
+    save_tensor(p+".state.npy",s.fs.front.input[0..3])
+    save_tensor(p+".copy.npy",s.fs.front.input[9..10])
+    save_tensor(p+".clock.npy",s.fs.fs.clock[0..1])
+    save_tensor(p+".stable.npy",s.fs.stable)
+}
+let p=args()[0]
+let old=Q.load(p+"/session2")
+let fresh=Q.new_context(old)
+let s=Q.with_retirement(fresh,p+"/retirement")
+let oldc=C.load(p+"/calls")
+let freshc=C.load(p+"/calls")
+gpu_batch_begin()
+C.queue_initialize(oldc,tensor([0],"int64"),tensor([1],"int64"))
+C.queue_initialize(freshc,tensor([0],"int64"),tensor([1],"int64"))
+gpu_batch_end()
+let c=C.with_retirement(freshc,p+"/retirement")
+let baseline=load_tensor(p+"/baseline.npy","int64",2)
+for row in 0..len(baseline) {
+    step(old,oldc,baseline[row][0],baseline[row][1])
+    step(s,c,baseline[row][0],baseline[row][1])
+    assert(old.control == s.control & old.event == s.event,"zero-retire control differs")
+    assert(oldc.ledger.output == c.ledger.output,"zero-retire logical ledger differs")
+    assert(old.fs.fs.cache == s.fs.fs.cache & old.fs.utf_input == s.fs.utf_input,"zero-retire private FS differs")
+}
+save_fs(s,p+"/before")
+save_fs(old,p+"/other-before")
+# Controller cancellation precedes Q owner/event retirement. It is a supplied
+# graph command here, not a host policy or a successful backend completion.
+let cancel=tensor([4,0,1,0,0,4,1,1,1,4],"int64")
+gpu_batch_begin()
+launch(C.copy_prefix,1,c.ledger.output,c.ledger_input,c.state_size)
+launch(Ret.copy_to,1,cancel,c.ledger_input,10,c.state_size)
+B.queue_graph(c.ledger,c.ledger_input)
+launch(C.copy_prefix,1,c.ledger.output,c.input,c.state_size)
+Q.queue_retire(s,tensor([1,0],"int64"))
+gpu_batch_end()
+let continuation=load_tensor(p+"/continuation.npy","int64",2)
+for row in 0..len(continuation) { step(s,c,continuation[row][0],continuation[row][1]) }
+step(s,c,512,0)
+save_tensor(p+"/denied-admission.npy",c.admission)
+step(s,c,0,0)
+gpu_batch_begin()
+Q.queue_common_span(s,tensor([169],"int64"),tensor([4,0,1],"int64"),
+    tensor([1,0],"int64"),tensor([2,-1],"int64"),tensor([1],"int64"))
+gpu_batch_end()
+Q.execute_common_span(s,tensor([169],"int64"))
+save_fs(s,p+"/after")
+save_fs(old,p+"/other-after")
+save_tensor(p+"/ledger.npy",c.ledger.output)
+save_tensor(p+"/control.npy",s.control)
+save_tensor(p+"/owner.npy",s.route_input)
+let ret=match s.retirement { Some(r)=>r,None=>panic("missing retirement") }
+save_tensor(p+"/safe.npy",ret.safe_caps)
+save_tensor(p+"/retired.npy",ret.caps)
+''')
+    proc=subprocess.run([sys.executable,'-m','tern',str(source),str(tmp_path)],cwd=ROOT,
+                        env={**os.environ,'TERN_PATH':str(ROOT/'examples'),'TERN_NO_GPU':'1','TERN_DEVICE':'cpu'},
+                        capture_output=True,text=True,timeout=30)
+    assert proc.returncode==0,proc.stdout+proc.stderr
+    for name in ('cache','utf','field','state','copy','clock','stable'):
+        np.testing.assert_array_equal(np.load(tmp_path/f'before.{name}.npy'),np.load(tmp_path/f'after.{name}.npy'))
+        np.testing.assert_array_equal(np.load(tmp_path/f'other-before.{name}.npy'),np.load(tmp_path/f'other-after.{name}.npy'))
+    assert np.load(tmp_path/'before.utf.npy')[0]==1  # genuinely incomplete UTF8
+    assert np.load(tmp_path/'denied-admission.npy').tolist()==[0,3,1,4]
+    ledger=np.load(tmp_path/'ledger.npy')
+    assert ledger[1:3].tolist()==[3,4] and ledger[8]==4 and ledger[14]==2 and ledger[20]==3
+    assert np.load(tmp_path/'control.npy')[2+f.WRITE]==1
+    assert np.load(tmp_path/'control.npy')[2+c.CALC]==0
+    assert np.load(tmp_path/'retired.npy').tolist()==[1,0]
+    assert np.load(tmp_path/'safe.npy').tolist()==[1,0]
+    assert np.load(tmp_path/'owner.npy')[0]==-1

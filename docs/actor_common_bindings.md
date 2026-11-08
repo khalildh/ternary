@@ -211,6 +211,27 @@ assembly also passes unchanged. No native profile was compiled or GPU run for
 this attachment yet; persistent FS/codec/history freeze and real-vocabulary
 zero-retirement equivalence remain required before binding CALL publicly.
 
+The additional small Session2 CPU integration uses a labelled FS plumbing sink
+and real calculator. Old/new zero-retirement controls, ledger and FS cache match;
+after an incomplete UTF8 field, compiled ledger cancellation precedes retirement.
+FS history, logical clock, parser/field/UTF8 state and stable output then remain
+unchanged across another calculator call, a denied FS opener, BOS and stale
+common-span replay. The calculator completes, the denied opener is charged once,
+its sampler entry is blocked and the unrelated context stays unchanged. This
+fixture passes in21.30s and is not an actual FS64, Metal or model result.
+
+The new common admission constructor also consumes fresh private eligibility.
+A valid retired common call is a charged born-ERROR denial (`disabled`,122), not
+an accepted backend stream that waits for timeout. Other capabilities and actors
+remain admissible. Legacy admission stays separately callable. The retirement
+acknowledgement additionally requires one exact ledger cap/op record, preventing
+substitution of another capability's safe flag under the same ticket.20 focused
+CPU admission/lifecycle cases cover these boundaries. The executor must close or
+cancel the original ledger ticket before retiring its Q context, and queue a
+fresh Q preview before every subsequent admission; router outputs are snapshots,
+not reusable permissions. The actual device witness must come from the validated
+original capability in the same private Q context.
+
 Remaining work includes shared-Session2 common ingress/ledger wiring, protected
 result bank publication, TOOLWAIT wake on the original actor, advertisement
 and sampling-profile pins, combined adverse execution cases and actual full-model

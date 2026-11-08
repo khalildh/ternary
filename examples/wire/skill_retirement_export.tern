@@ -1,0 +1,35 @@
+# Offline compiler entry for a new, explicitly pinned retirement profile.
+# Existing component weights and sealed source directories are never rewritten.
+import skill_route as Route
+import skill_retired_composition as Composition
+import skill_retirement as Reset
+import skill_call_binding as Binding
+import actor_calls as Ledger
+fn ints(path: str) -> list[int] {
+    let a=load_tensor(path,"int64",1)
+    let out: list[int]=[]
+    for i in 0..len(a) { push(out,a[i]) }
+    return out
+}
+let a=args()
+assert(len(a) == 4,"skill_retirement_export OUT CONFIG_DIRECTORY KIND SOURCE_COMPOSITION")
+let p=a[1]
+let cfg=ints(p+"/config.npy")
+assert(len(cfg) == 12 & cfg[0] == 1,"retirement export config")
+let components=ints(p+"/component_caps.npy")
+let available=ints(p+"/available.npy")
+let table=load_tensor(p+"/starts.npy","int64",2)
+let starts: list[(int,int)]=[]
+for i in 0..len(table) { push(starts,(table[i][0],table[i][1])) }
+assert(len(available) == cfg[1] & len(components) == cfg[2] & len(starts) == cfg[11],"retirement descriptors")
+if a[2] == "route" {
+    Route.export(Route.build_retired(cfg[1],components,available,ints(p+"/boundary_readers.npy")),a[0])
+} else { if a[2] == "composition" {
+    Composition.export(Composition.build(a[3],cfg[1],components,starts),a[0])
+} else { if a[2] == "reset" {
+    Reset.export(Reset.build(cfg[1],components,starts),a[0])
+} else { if a[2] == "binding" {
+    Binding.export(Binding.build_retired(cfg[1],cfg[10]),a[0])
+} else { if a[2] == "ledger" {
+    Ledger.export(Ledger.build_checked(parse_int(read_file(p+"/actors.txt")),cfg[1],cfg[10],ints(p+"/enabled.npy")),a[0])
+} else { panic("unknown retirement export kind") } } } } }

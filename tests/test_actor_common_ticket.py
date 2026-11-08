@@ -10,11 +10,12 @@ from tfs.actor_artifact import WireGraph
 @pytest.fixture(scope='module')
 def graphs(tmp_path_factory):
     p=tmp_path_factory.mktemp('common_ticket')
-    names=('attempt','scope','plan','ticket','calls')
+    names=('attempt','attempt_checked','scope','plan','ticket','calls')
     for name in names:(p/name).mkdir()
     source=p/'export.tern'
     source.write_text('import actor_common_admit as A\nimport actor_common_ticket as T\nimport actor_calls as C\nlet a=args()\n'+
         'A.export(A.attempt(),a[0]+"/attempt")\nA.export(A.scope(),a[0]+"/scope")\nA.export(A.plan(),a[0]+"/plan")\n'+
+        'A.export(A.attempt_checked(18),a[0]+"/attempt_checked")\n'+
         'T.export(T.build(8,18,4,2,128,256),a[0]+"/ticket")\n'+
         'C.export(C.build(8,18,4,[1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]),a[0]+"/calls")\n')
     proc=subprocess.run([sys.executable,'-m','tern',str(source),str(p)],cwd=ROOT,
@@ -60,6 +61,28 @@ def test_resolved_attempt_charges_once_and_adapter_binding_never_recharges(graph
     assert out[25]==1 and out[26:31].tolist()==[8,3,1024+3*256,2,0]
     assert calls.state[1]==1 and calls.state[8]==2
     assert ticket.step(2,ready=1,length=2)[25]==0
+
+def test_retired_common_call_is_one_closed_denial_without_backend_permission(graphs):
+    calls=Calls(graphs['calls'])
+    availability=[0,1]+[0]*16
+    admission=graphs['attempt_checked'].step([1,0,1,0,0,3,2,0,*availability])
+    flags=calls.apply(admission[:10]);scope=graphs['scope'].step(np.r_[admission,flags[:4]])
+    assert calls.state[1]==1 and calls.state[8]==3 and scope[5]==0 and scope[11]==122
+    ticket=Ticket(graphs,calls,scope[:5]);ticket.step(0,error=122)
+    out=ticket.step(1,error=122)
+    assert out[19]==0 and out[25]==1 and out[30]==122 and calls.state[1]==1
+    assert ticket.step(1,error=122)[25]==0
+    # Different cap and another private actor still admit through the same ledger.
+    calc=graphs['attempt_checked'].step([1,1,0,0,0,3,2,0,*availability])
+    assert calls.apply(calc[:10])[:3].tolist()==[1,2,1]
+    other=graphs['attempt_checked'].step([1,0,1,0,0,4,2,0,*([1,1]+[0]*16)])
+    assert calls.apply(other[:10])[:3].tolist()==[1,3,1]
+    assert calls.state[14]==calls.state[20]==1 and calls.state[8]==3
+
+def test_checked_admission_with_all_eligible_preserves_legacy_outputs(graphs):
+    for row in ([1,0,1,0,0,3,2,0],[1,1,2,0,0,3,2,0],[0,0,0,5,121,3,2,7],
+                [0,-1,-1,5,120,3,2,6],[1,1,0,5,124,3,2,0]):
+        np.testing.assert_array_equal(graphs['attempt_checked'].step([*row,*([1]*18)]),graphs['attempt'].step(row))
 
 @pytest.mark.parametrize('proposal,error',[
     ([0,-1,-1,5,120,3,2,6],120),([1,1,0,5,124,3,2,0],124),([0,0,1,5,121,3,2,7],121)])
