@@ -186,7 +186,7 @@ The new standalone CLI is:
 
 ```text
 latent_policy_train latent-policy BASE_STEP LATENT_STEP DATA OUT STEPS \
-    from_opt=1 lr=... etrit=1
+    from_opt=1 lr=... etrit=1 ckpt_every=100
 ```
 
 The explicit `latent-policy` first argument avoids the imported existing
@@ -199,13 +199,32 @@ S examples. Controller source/permission/budget authorization and held-out split
 IDs must accompany real actor data in its independently checked metadata; these
 raw arrays alone do not establish that a successful THINK was authorized.
 
+`OUT` must be a new directory with an existing parent. Existing directories,
+symlink aliases and descendants of base/latent/data inputs are refused before
+metadata writes. Each checkpoint directory is exclusively reserved before its
+first write. Resume always writes to a fresh run; it never rewrites its source.
+`ckpt_every=100` saves at global step multiples of100 and always at the final
+step of this invocation; `0` saves only the last. Per-step phase losses/counts,
+record/next cursor and update counters append to run-level `metrics.jsonl`,
+outside each immutable checkpoint's model inventory.
+
+Fixed-bucket dataset pinning uses canonical ordering of the four array files,
+binding declared exact dtype/shape, byte length and actual SHA256 file bytes.
+Optional `phase_metadata.jsonl` and `phase_manifest.json` are included, with
+absence bound explicitly for synthetic fixtures. `dataset.pin` is the SHA256
+of the resulting versioned inventory, saved with the run and checkpoint;
+changed arrays/authorization metadata or an unpinned legacy policy resume are
+refused. Hashing uses the existing Tern SHA implementation with an8MiB per-file
+limit for this bounded pilot, avoiding a giant byte-to-integer allocation for
+future dense ledgers. Larger datasets require streamed/sharded input handling.
+
 `from_opt=1` carries existing base optimizer state. Explicit `from_opt=0`
 restarts that optimizer and is recorded as such; it does not erase a loaded
 latent optimizer. Ternary E requires `etrit=1` when its prior U state exists;
 the existing trainer saves/restores that state and its settings. Checkpoints
 contain full base parameters/rules, latent parameters/U state, model cfg,
-tokenizer/feature metadata, original native metadata source reference, phase
-losses and `policy.meta.npy` int64[8]:
+tokenizer/feature metadata, original native metadata source reference,
+`dataset.pin` and `policy.meta.npy` int64[8]:
 `[1,policy_steps,data_cursor,seed,lr,N,K,latent_step_offset]`.
 The offset supports starting policy training from a separately trained latent
 module; resumed latent_steps must equal policy_steps+offset. The surrounding
@@ -217,6 +236,19 @@ non-THINK choice to [THINK,THINK,action], with no position advance. These are
 synthetic fixture IDs. Two-update continuation is exact across every saved
 numeric parameter/optimizer array for both SRM E and trit E profiles. This
 does not establish generalization, real actor autonomy or full-model benefit.
+
+Sparse-cadence CPU checks compare four uninterrupted updates with a save every
+step versus only the final save, and against a two-plus-resumed-two split, for
+SRM E and trit E. Every model/optimizer array matches; the independent
+three-example cursor and phase metrics match. Source/alias preservation,
+wrong dtype and changed-data/authorization resume rejection also pass. The
+corresponding GPU sparse-cadence tests require a separate lease.
+
+The next variable-bucket dispatcher will preserve exact N/K, use an immutable
+ordered schedule plus a pin per bucket, and checkpoint global schedule position
+and independent bucket cursors/profiles. It must reconcile authoritative GPU
+model/member-order E/U state before replacing the one active model context.
+The fixed-bucket trainer does not yet switch profiles on resume.
 
 ## Checkpoint serializer schema (native version2)
 
