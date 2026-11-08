@@ -223,5 +223,15 @@
       "steps": 1
     },
     "physical_hosts": 1
+  },
+  "latest_main_reconciliation": {
+    "main_commit": "1321afb",
+    "integration_merge_commit": "5479fc8",
+    "check": "tests/test_native_frozen_checkpoint.py",
+    "passed": 2,
+    "seconds": 5.1,
+    "gpu_disabled": true,
+    "junit_sha256": "a31d8374ffd1baacb718bbe3e9f76abbfbe366dfc4413dbfac7141999811ee25",
+    "scope": "Interpreter and native CPU frozen grouped/trit checkpoint loading preserves outputs and omits trainable buffers. No broad suite or new GPU run."
   }
 }
