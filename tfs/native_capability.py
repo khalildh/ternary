@@ -152,7 +152,9 @@ def verify_descriptor(descriptor):
     abi = descriptor["abi"]
     if abi.get("fixture_only") is not True:
         if abi.get("artifact_version") != 2 or abi.get("composition_semantics") != "source-isolated-v1" or \
-                abi.get("service_kind") != "explicit-single-circuit":
+                abi.get("service_kind") != "explicit-single-circuit" or \
+                abi.get("ticket_layer") != "typed-rpc-host-transport" or \
+                abi.get("wire_protocol") != "ttl/0.1" or abi.get("payload_codec") != "native-token-ids/v1":
             raise ValueError("unsupported native execution ABI")
         if type(abi.get("base_vocabulary")) is not int or type(abi.get("vocabulary")) is not int or \
                 not 0 < abi["base_vocabulary"] < abi["vocabulary"] < 2 ** 24:
