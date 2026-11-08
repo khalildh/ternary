@@ -46,7 +46,8 @@ streamed separately from the collection receipt. The audit checks the accounting
 identities `emitted_policy = unique_policy + duplicated_policy` and the analogous
 masked-target identity per family.
 
-No production recipe or dataset is sealed yet. Small fixtures cover exact short
+The production recipe and dataset now have a verified content seal, described
+below; independent external producer admission remains separate. Fixtures cover exact short
 answers, long end alignment, sharding, duplication accounting, zero padding,
 empty-shard rejection and missing-source/window rejection. Full conversion and
 source hashing require a separately granted resource lease. The staged command
@@ -93,7 +94,7 @@ producer artifacts into a fresh directory, authenticates full source inventories
 before/after, checks every output against source, and requires exactly 1,744,800
 unique policy targets across all 4,552 documents with zero uncovered. It also
 requires the entire original producer tree to remain byte-identical. New seals
-are written only after those checks. This command has **not run**:
+are written only after those checks. This command passed on verifier `6d46949`:
 
 ```sh
 PYTHONPATH=. /Volumes/PRO-G40/Code/ternary/.venv/bin/python \
@@ -106,3 +107,30 @@ PYTHONPATH=. /Volumes/PRO-G40/Code/ternary/.venv/bin/python \
   db0dae6d0923e740943198aa67cd3dd69811dd5d411ff649c3a4fb5a8a66577a \
   175f90dfadad12bc8713e6635cc02c2c104a96583de766afa1d76c7cf9e2cb7c
 ```
+
+The audit-only recovery passed in 9.587 seconds, peak 144,474,112 process-group
+RSS bytes, minimum 62% free memory. It generated no native arrays, compiled no
+program and loaded no model/GPU. All original v1 files remained byte-identical.
+Fresh paths are immutable hardlinks to the original producer output.
+
+The content seal at `build/stage1/ordinary_k0_complete_audit_v2/CONTENT.sha256` is
+`0404973938ff1d58d05c02fb07927d086c560b8fa975b291d9c4ef7c7fdf9e5b`.
+The receipt is
+`9341c0fa5c45173ecd5169992cc3cdd655da849314a9a4ce2772b75d84ce995d`.
+All 237 buckets and 4,552 complete source documents passed. Their 15,677 emitted
+windows preserve all 1,744,800 unique supervised source positions, with zero
+uncovered labels across all 38 native TRAIN families and assistant replay.
+There are 433 omitted all-masked windows. Every last target, source token,
+origin/mask and declared overlap was independently checked; raw N+1 witnesses are
+in `receipt.windows.jsonl`, SHA
+`a22d9d63599b179538cc68b481cdcd464742ab5f3949be5ea0fd57722869db90`.
+
+Intentional profile/end-alignment overlap adds 2,108,669 duplicated supervised
+positions: the emitted supervised count is 3,853,469, distinct from 1,744,800
+unique source labels. There are 778,628 emitted masked target positions. The
+per-family source/covered/duplicated counts and resource report are recorded in
+`docs/ordinary_k0_complete_report.json`; the full receipt includes per-N tail,
+context-truncation and overlap counts. Source provenance is verified before and
+after, with both raw and semantic plan domains authenticated. The files still
+declare `trusted_admission=false`: this is no model-quality, mixed-training,
+actor-execution or externally trusted producer claim.
