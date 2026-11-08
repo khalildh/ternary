@@ -1,0 +1,37 @@
+{
+  "format": "external-native-portability-artifact-parity-v1",
+  "numeric_commit": "94ab7aa54c1d89213d89d8108f89f9a9de12a0b2",
+  "artifact_root": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-schedule-runtime/build/portability_gpu_evidence",
+  "source_continuation_sha256": "32707b7be28c21310271032d5cb1d8d42948e7b78e0bd9d4ea1f48c4e0b220de",
+  "legacy_schedule_sha256": "37c32e9ff55845261c419d9886d065bd0ea9bd37bf43061cbfb278098e70b814",
+  "logical_sha256": "560c8adc394877f9a8ffac26e2ce13a1eb254217d68b332737760da4bad46dcf",
+  "mapping_sha256": "de832892c550f5e3eac6ae59ca8ecb61036a3b6f79132623479fd4e83c04b57b",
+  "transition_sha256": "7d8a0bbdf2a7cee977955a34e5415086cb64c2f1f04649e35db5c251b8b6889d",
+  "logical_bytes_identical": true,
+  "mapping_bytes_identical": true,
+  "transition_bytes_identical": true,
+  "mapped_path_checks_passed": true,
+  "native_gpu_run_reexecuted": false,
+  "full_model_executed": false,
+  "dataset_certificate_verified": false,
+  "donor_admission": false,
+  "source_code_sha256": "dc50ce12d489857c5a1144dc14d77f6be596224ffd8cf7d07a606e4e684612c9",
+  "scope": "Read-only external producers exactly reproduce logical/mapping/transition bytes from numeric owner retained tiny native GPU evidence; no new model execution or production qualification",
+  "validation": {
+    "passed": 77,
+    "seconds": 2.38,
+    "gpu_disabled": true,
+    "junit_sha256": "92b9b8aa40f4085d7f0a9f097608629d1164a7b9fb457e3c68dc186cab8118bd"
+  },
+  "numeric_owner_telemetry": {
+    "commit": "94ab7aa54c1d89213d89d8108f89f9a9de12a0b2",
+    "exit_code": 0,
+    "stop": null,
+    "seconds": 7.479098541953135,
+    "min_free_percent": 61,
+    "child_ru_maxrss": 840531968,
+    "sampled_peak_group_rss_kib": 958320,
+    "sha256": "a58c3d3aad6b227b95a9c41678ed7bd001e4dbffef43c60ab62b8f5748a3a871",
+    "attribution": "Retained numeric-owner run; not rerun by this thread"
+  }
+}

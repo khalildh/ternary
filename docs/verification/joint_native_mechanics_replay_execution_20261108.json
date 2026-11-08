@@ -1,0 +1,22 @@
+{
+  "browser_profile_verified": false,
+  "donor_evidence_class": "fixture",
+  "donor_inventory_sha256": "260e22ea195e264f1c0997bca362bfa19dec8263614318c8fab105506c84c818",
+  "exact_state_files": 114,
+  "exact_state_inventory_sha256": "4e22b3e9b317acb9981ea6fc41f953db2d071cdc043922256a7a5d2e8c32d12b",
+  "job_sha256": "83b57502468961048b78f8f91cab01daa4f7fc3bc825cce12fcbe96e08c49af0",
+  "native_execution": {
+    "device_requested": "cpu",
+    "donor_evidence_class": "fixture",
+    "gpu_execution_certified": false,
+    "job_sha256": "83b57502468961048b78f8f91cab01daa4f7fc3bc825cce12fcbe96e08c49af0",
+    "quality_promotion": false,
+    "source_package_id": "d11014699950d7cc764899b32698df0569b3a8310ec19e25270f2f8545fca33e",
+    "stderr": "",
+    "stdout": "etrit: the trit update's state of /Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-agent-joint-donor/build/agent_joint_donor/native_mechanics_v1/proof/parent-package (step 3)\netrit: E ternary (2162 of 2240 nonzero), trit update egamma=0.05 etau=0.05 efrac=5 elr=0: eta 131072 gamma 3277 (Q16) frac 5, row scales frozen\nbucket step4 bucket1 N8 K2 record1 nextschedule0 flips137\n"
+  },
+  "native_replay_executed": true,
+  "quality_promotion": false,
+  "replay_inventory_sha256": "260e22ea195e264f1c0997bca362bfa19dec8263614318c8fab105506c84c818",
+  "source_package_id": "d11014699950d7cc764899b32698df0569b3a8310ec19e25270f2f8545fca33e"
+}
