@@ -59,6 +59,8 @@ a { color: var(--accent); }
       <button id="start" type="button">Start</button>
       <button id="stop" type="button" disabled>Stop</button>
     </div>
+    <label id="agent-consent-label" hidden><input id="agent-consent" type="checkbox">
+      I agree to donate this device's compute for this protected training job.</label>
     <div id="state" class="sub" style="margin:8px 0 0"></div>
     <progress id="bar" max="1" value="0" aria-label="job progress"></progress>
   </div>
@@ -86,6 +88,9 @@ const log = (text, cls) => {
   $("log").prepend(d);
 };
 $("start").onclick = () => {
+  if (location.pathname === "/train-agent" && !$("agent-consent").checked) {
+    $("state").textContent = "Check the compute donation consent box before starting."; return;
+  }
   const name = $("name").value.trim();
   if (!/^[A-Za-z0-9._-]{1,40}$/.test(name)) { $("state").textContent = "Pick a name: 1-40 letters, digits, - _ ."; return; }
   try { localStorage.setItem("crowd-name", name); } catch (e) {}
@@ -127,6 +132,8 @@ $("start").onclick = () => {
   };
   // (?token=...: what the coordinator's --name-check hook reads on a new name's first job, e.g. an invite token)
   worker.postMessage({type: "start", name, threads: $("threads").value, device: $("device").value,
+                      optedIn: $("agent-consent").checked,
+                      expectedPackageId: new URLSearchParams(location.search).get("package_id") || "",
                       token: new URLSearchParams(location.search).get("token") || ""});
   $("start").disabled = true;
   $("stop").disabled = false;
@@ -141,7 +148,9 @@ $("stop").onclick = stop;
 window.events = [];
 // ?name=NAME&auto=1 starts at once (&device=cpu: the CPU; &token=T: the coordinator's new-name check)
 const qp = new URLSearchParams(location.search);
+$("agent-consent-label").hidden = location.pathname !== "/train-agent";
 if (qp.get("device")) $("device").value = qp.get("device");
+if (qp.get("threads")) $("threads").value = qp.get("threads");
 if (qp.get("name")) $("name").value = qp.get("name");
 if (qp.has("auto")) $("start").click();
 </script>

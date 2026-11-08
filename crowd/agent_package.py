@@ -77,6 +77,11 @@ def _disjoint(a, b):
 
 def _capability_assets(capabilities):
     """Constrain declared asset resolution, never vocabulary or historical text."""
+    _require(not {"native_descriptor", "signed_advertisements", "package_id", "checkpoint_sha256"} & capabilities.keys(),
+             "dynamic checkpoint/package advertisements must stay outside package capabilities")
+    for key in ("external_actor_target_abi_sha256", "external_actor_abi_sha256"):
+        value = capabilities.get(key)
+        _require(value is None or isinstance(value, str) and SHA.fullmatch(value), "invalid external actor ABI hash")
     for name in capabilities.get("asset_paths", []):
         _relative(name)
     for name, pin in capabilities.get("asset_pins", {}).items():
@@ -94,6 +99,7 @@ def _files(directory, *, package=False):
     out = {}
     for p in sorted(directory.rglob("*")):
         _require(not p.is_symlink(), f"package contains a symlink: {p.name}")
+        _require(p.is_file() or p.is_dir(), "nonregular asset in package/dataset/update")
         if p.is_file():
             name = _relative(p.relative_to(directory).as_posix())
             if not package or name != MANIFEST:
@@ -141,6 +147,7 @@ def create_package(checkpoint, out, *, learned, optimizer, capabilities, replay_
             if not (out / n).exists() and (checkpoint.parent / n).is_file():
                 shutil.copyfile(checkpoint.parent / n, out / n)
         tj = out / "tools.json"
+        _require(not (out / "native_bundle.json").exists() or tj.exists(), "borrowed native bundle lacks tool schema")
         if tj.exists():
             from tfs.tools import weight_source
             tools = json.loads(tj.read_text())
@@ -290,18 +297,17 @@ def select_curriculum(records, receipts, package, *, verifier_pins, receipt_veri
             _require(any(x["record"]["language"] == language and x["record"]["split"] == split
                          for x in selected), f"missing language retention replay: {language}/{split}")
     return dict(format="tern-agent-curriculum-v1", package_id=package["package_id"],
-                tokenizer_sha256=tokenizer, abi_sha256=abi, examples=selected)
+                vocab_size=package["vocab_size"], tokenizer_sha256=tokenizer, abi_sha256=abi, examples=selected)
 
 
 def prepare_job_data(tool, curriculum, out, *, steps, seq, seed):
     """Serialize selected SFT through the existing writer and native jobdata tool.
 
-    Existing act.write_sft supplies token origins' masks; crowd_llm_tool selects
-    the windows and copies those masks. Heldout test conversations never enter a
-    donor package. This deliberately retains the existing uint16 SFT writer's
-    vocabulary limit rather than silently truncating larger token IDs.
+    Existing tfs.data writers preserve wide token IDs; crowd_llm_tool selects
+    the windows and copies the masks. Heldout test conversations never enter a
+    donor package. Only file serialization lives here, not a training algorithm.
     """
-    from tfs.act import write_sft
+    from tfs.data import write_tokens
     out = Path(out)
     _require(not out.exists(), "job dataset output exists")
     docs = {"train": [], "valid": []}
@@ -313,7 +319,13 @@ def prepare_job_data(tool, curriculum, out, *, steps, seq, seed):
     try:
         with tempfile.TemporaryDirectory(prefix="agent-curriculum-") as temp:
             corpus = Path(temp) / "corpus"
-            write_sft(str(corpus), docs["train"], docs["valid"])
+            for split in ("train", "valid"):
+                ids, mask = [], []
+                for tokens, loss in docs[split]:
+                    ids.extend([*tokens, 0])
+                    mask.extend([*loss, 0])
+                write_tokens(corpus / f"{split}.bin", ids, vocabulary=curriculum["vocab_size"])
+                np.asarray(mask, np.uint8).tofile(corpus / f"{split}.mask.bin")
             J.run([tool, "jobdata", corpus / "train.bin", out, steps, seq, seed,
                    corpus / "valid.bin", seq], threads=1)
         # jobdata records its input path; replace that path with its content ID so
@@ -443,6 +455,8 @@ def _check_native_roles(directory, manifest):
     from tern import intref_hybrid as H
     cfg = G.load_cfg(directory)
     _require(manifest.get("training_state_abi") == NATIVE_STATE_ABI, "unsupported native training-state ABI")
+    _require(not any(n.startswith("latent/") for n in manifest["files"]),
+             "latent parameter/optimizer state requires a separately versioned donor serializer")
     parameters = {n + ".npy" for n in H.gain_names(cfg)}
     bases = list(H.gain_names(cfg))
     for n, _, _ in H.mat_names(cfg):
@@ -550,6 +564,8 @@ def validate_growth(source, candidate, tokens):
     from tern import intref_hybrid_decode as HD
 
     a, b = check_package(source), check_package(candidate)
+    _require(not any(n.startswith("latent/") for n in a["files"] | b["files"]),
+             "latent growth requires a separately versioned serializer and recurrence validation")
     for key in ("capabilities", "replay_pins", "evaluation_pins"):
         _require(a[key] == b[key], f"growth changed protected {key}")
     structural = {"cfg.npy", "window.npy"}

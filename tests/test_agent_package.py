@@ -26,6 +26,7 @@ def package(tmp_path):
     circuits = tmp_path / "borrowed-circuit"
     circuits.mkdir()
     np.save(circuits / "fixed.npy", np.array([-1, 0, 1], np.int8))
+    np.save(circuits / "opaque64.npy", np.array([2**63 - 1, -(2**63), 4294967295], np.int64))
     # Exercise both an absolute borrowed dir and symlinked checkpoint metadata.
     (step / "tools.json").write_text(json.dumps({"tools": [{"kind": "fixture", "dir": str(circuits)}]}))
     (step / "act.json").write_text('{"version":2,"schema":{"field":"common-call"}}')
@@ -102,6 +103,17 @@ def test_interface_cannot_be_misclassified_as_learned(package, tmp_path, name):
     with pytest.raises(ValueError, match="cannot be mutable"):
         A.create_package(p, tmp_path / "bad-role", learned=["learned.npy", name], optimizer=["learned.m.npy"],
                          capabilities=m["capabilities"], replay_pins=m["replay_pins"], evaluation_pins=m["evaluation_pins"])
+
+
+def test_dynamic_advertisements_and_json_precision_loss_fail_closed(package, tmp_path):
+    p, m = package
+    with pytest.raises(ValueError, match="advertisements must stay outside"):
+        A.create_package(p, tmp_path / "dynamic-cap", learned=["learned.npy"], optimizer=["learned.m.npy"],
+                         capabilities={**m["capabilities"], "native_descriptor": {"checkpoint_sha256": PIN}},
+                         replay_pins=m["replay_pins"], evaluation_pins=m["evaluation_pins"])
+    with pytest.raises(ValueError, match="browser-safe integers"):
+        A.canonical({"opaque_int64_cell": 2**63 - 1})
+    assert json.loads(A.canonical({"nonce_limbs": [0, 4294967295, 1, 2]}))["nonce_limbs"][1] == 4294967295
 
 
 def test_external_result_projection_is_copied_and_pinned(package, tmp_path):
@@ -414,6 +426,23 @@ def test_unrecognized_or_ephemeral_state_is_not_donor_trainable(tmp_path, name):
                    curriculum_sha256=ch, opts="")
 
 
+@pytest.mark.parametrize("version", [1, 2])
+def test_actual_latent_directory_cannot_be_silently_frozen_for_donation(tmp_path, version):
+    src = tiny_step(tmp_path / "source")
+    latent = src / "latent"
+    latent.mkdir()
+    np.save(latent / "meta.npy", np.array([version, 0, 4, 0, 8, 1, 0, 0], np.int64))
+    np.save(latent / "lat.npy", np.zeros((8, 8), np.int16))
+    np.save(latent / "lat.e.npy", np.ones(8, np.int64))
+    np.save(latent / "lat.g.npy", np.ones(8, np.int64))
+    p = tmp_path / "latent-package"
+    m = package_step(src, p)
+    data, curriculum = dataset(tmp_path, m)
+    with pytest.raises(ValueError, match="latent parameter/optimizer state requires"):
+        A.make_job(p, data, job_id="unsupported-latent", steps=1, seq=4, seed=3,
+                   expires_at=1000, curriculum_sha256=curriculum, opts="")
+
+
 @pytest.fixture(scope="module")
 def native_tools(tmp_path_factory):
     from tern import target
@@ -464,6 +493,25 @@ def test_actual_tiny_native_donor_replay_merge_and_reject(package, tmp_path, nat
     assert not (tmp_path / "rejected-candidate").exists()
 
 
+def test_native_jobdata_preserves_wide_vocabulary_and_masks(package, tmp_path, native_tools):
+    p, m = package
+    cfg = np.load(p / "cfg.npy")
+    cfg[0] = 70001
+    np.save(p / "cfg.npy", cfg)
+    m["vocab_size"] = 70001
+    m["files"]["cfg.npy"].update(size=(p / "cfg.npy").stat().st_size, sha256=A.J.file_sha(p / "cfg.npy"))
+    m = A._write_manifest(p, m)
+    train, valid = record(m), record(m, "valid", "run-valid", "trace-valid")
+    train["token_ids"] = valid["token_ids"] = [0, 65536, 70000, 65537, 69999, 65538]
+    c = select(m, [train, valid])
+    data = tmp_path / "wide-data"
+    A.prepare_job_data(native_tools["tool"], c, data, steps=1, seq=4, seed=3)
+    ids = np.fromfile(data / "train.bin", "<u4")
+    assert ids.max() == 70000 and 65536 in ids
+    assert set(np.fromfile(data / "train.mask.bin", np.uint8)) == {0, 1}
+    A._check_dataset(data, 1, 4, 70001)
+
+
 def test_browser_contract_matches_python_and_rejects_unconsented_tamper(package, job, tmp_path):
     """Run browser-compatible JS in Node; this is explicitly not a browser GPU run."""
     node = shutil.which("node")
@@ -494,7 +542,8 @@ process.stdin.on('end', async () => {
     try {await A.validateJob(x.job,x.m,assets,data,options);} catch(e) {rejected++;}
     update.set('act.json',new Uint8Array([1]));
     try {await A.validateUpdate(x.job,assets,update);} catch(e) {rejected++;}
-    console.log(JSON.stringify({checked,result,rejected,unicodeSha:await A.digest(x.unicode)}));
+    console.log(JSON.stringify({checked,result,rejected,unicodeSha:await A.digest(x.unicode),
+      args:A.trainingArgs(x.job,{run:'/run',state:'/state',data:'/data'})}));
   } catch(e) {console.error(e.stack); process.exitCode=1;}
 });
 """
@@ -506,3 +555,4 @@ process.stdin.on('end', async () => {
     assert got["result"]["updateSha256"] == A.digest(A._files(u))
     assert got["rejected"] == 3
     assert got["unicodeSha"] == A.digest(payload["unicode"])
+    assert got["args"] == ["train", "/run"] + A.J.job_args("/state", "/data", j["steps"], j["seq"], j["seed"], j["opts"])
