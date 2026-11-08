@@ -79,6 +79,13 @@ cost. Missing measurements stay `null`, so absent work is not reported as a
 free improvement. A scripted router never establishes learned specialization,
 and these measurements make no frontier-equivalence claim.
 
+The passive `TrialRecorder` snapshots its pinned workload and each verified
+measurement row. Verifiers receive detached case/row copies, and report
+construction rechecks the recorded row hashes. Returned reports and comparison
+inputs are detached as well, so later caller or callback mutations cannot change
+previously authenticated costs. This preserves receipt integrity; the independent
+verifier must still establish the actual measurements and action origins.
+
 Per-peer and operator high-water RSS are reported separately. The sum of peer
 RSS peaks is neither a concurrent aggregate host peak nor a GPU allocation
 measurement; shared pages may overlap and maxima may occur at different times.

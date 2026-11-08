@@ -1,0 +1,40 @@
+{
+  "all_checkpoint_files_byte_identical_to_v1": true,
+  "all_numeric_optimizer_latent_metadata_cursor_bytes_identical": true,
+  "checkpoint_file_count": 470,
+  "checkpoint_inventory_sha256": "f553cc2d0c390506e7bfce11b005e820d1ceaf2621f1b25c0708523faf6edebd",
+  "combined_input_full_inventory_unchanged": true,
+  "fixed_RUN_full_hashes_unchanged": true,
+  "latent_eight_files_byte_identical_to_input": true,
+  "metadata_files": {
+    "bucket.cursors.npy": [
+      2,
+      4,
+      2,
+      2,
+      4,
+      2
+    ],
+    "bucket.meta.npy": [
+      4,
+      16,
+      0,
+      0,
+      67109,
+      0,
+      20261108,
+      6,
+      10,
+      0
+    ],
+    "policy.seeds.npy": [
+      20261108,
+      0
+    ]
+  },
+  "metrics_bytes_identical": true,
+  "raw_STEP_full_inventory_unchanged": true,
+  "scope": "same immutable input/native binary complete Metal replay; mechanics only",
+  "seconds": 2.7774497080245055,
+  "version": 1
+}

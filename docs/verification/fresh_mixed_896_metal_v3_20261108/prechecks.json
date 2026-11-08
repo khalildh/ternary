@@ -1,0 +1,20 @@
+{
+  "passed": true,
+  "minimum_required": 60,
+  "samples": [
+    {
+      "seconds": 1.4579854905605316e-06,
+      "free_percent": 62
+    },
+    {
+      "seconds": 1.008109082991723,
+      "free_percent": 62
+    },
+    {
+      "seconds": 2.0184849170036614,
+      "free_percent": 61
+    }
+  ],
+  "observer_timeout_seconds": 2,
+  "one_attempt": true
+}

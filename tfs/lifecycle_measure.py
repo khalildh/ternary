@@ -1,5 +1,6 @@
 """Passive matched-workload receipts. No router, actor actions or model execution."""
 
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 
 from . import lifecycle_network as L
@@ -38,6 +39,7 @@ class RunAuthentication:
 class TrialRecorder:
     def __init__(self, plan, arm, *, expected_plan_id, verifier, expected_verifier_sha256,
                  actor_abi_sha256=None, actor_abi_file_sha256=None):
+        plan = deepcopy(plan)
         if (plan.get("plan_id") != expected_plan_id or
                 L.digest({k: v for k, v in plan.items() if k != "plan_id"}) != expected_plan_id):
             raise ValueError("experiment plan changed")
@@ -46,11 +48,18 @@ class TrialRecorder:
         if arm == "learned-specialist-delegation" and (not actor_abi_sha256 or not actor_abi_file_sha256):
             raise ValueError("learned arm requires the pinned compiled actor ABI")
         self.plan, self.arm, self.verifier = plan, arm, verifier
+        self.plan_id = expected_plan_id
         self.verifier_pin, self.actor_pin = expected_verifier_sha256, actor_abi_sha256
         self.actor_file_pin = actor_abi_file_sha256
         self.rows, self.authentication = {}, {}
 
+    def _check_plan(self):
+        if (self.plan.get("plan_id") != self.plan_id or
+                L.digest({k: v for k, v in self.plan.items() if k != "plan_id"}) != self.plan_id):
+            raise ValueError("experiment plan changed")
+
     def record(self, case_id, answer, measurements, witness):
+        self._check_plan()
         case = next((c for c in self.plan["cases"] if c["case_id"] == case_id), None)
         if case is None or case_id in self.rows:
             raise ValueError("unknown or duplicate workload case")
@@ -62,9 +71,10 @@ class TrialRecorder:
             if measurements[name] is not None and measurements[name] > self.plan["budget"][cap]:
                 raise ValueError("matched task budget exceeded")
         row = {"case_id": case_id, "case_sha256": L.digest(case), "plan_id": self.plan["plan_id"],
-               "answer": answer, "exact_success": answer == case["answer"], "measurements": measurements}
-        auth = self.verifier(case, row, witness)
-        if (not isinstance(auth, RunAuthentication) or auth.row_sha256 != L.digest(row) or
+               "answer": answer, "exact_success": answer == case["answer"], "measurements": deepcopy(measurements)}
+        row_sha256 = L.digest(row)
+        auth = self.verifier(deepcopy(case), deepcopy(row), witness)
+        if (not isinstance(auth, RunAuthentication) or auth.row_sha256 != row_sha256 or
                 auth.verifier_sha256 != self.verifier_pin or not auth.action_trace_sha256 or
                 not auth.package_ids or not auth.descriptor_ids):
             raise ValueError("independently authenticated row/trace/package/descriptor binding required")
@@ -82,17 +92,21 @@ class TrialRecorder:
         self.rows[case_id], self.authentication[case_id] = row, asdict(auth)
 
     def finish(self):
+        self._check_plan()
         order = [c["case_id"] for c in self.plan["cases"]]
-        if set(self.rows) != set(order):
+        if set(self.rows) != set(order) or set(self.authentication) != set(order):
             raise ValueError("workload incomplete; cases cannot be silently dropped")
-        rows = [self.rows[k] for k in order]
+        for key in order:
+            if self.authentication[key]["row_sha256"] != L.digest(self.rows[key]):
+                raise ValueError("authenticated row changed after verification")
+        rows = deepcopy([self.rows[k] for k in order])
         missing = [name for name in FIELDS if any(r["measurements"][name] is None for r in rows)]
         total = {name: None if name in missing else sum(r["measurements"][name] for r in rows)
                  for name in FIELDS if name != "peak_memory_bytes"}
         total["peak_memory_bytes"] = None if "peak_memory_bytes" in missing else max(
             r["measurements"]["peak_memory_bytes"] for r in rows)
         body = {"plan_id": self.plan["plan_id"], "arm": self.arm, "rows": rows,
-                "authentication": [self.authentication[k] for k in order], "totals": total,
+                "authentication": deepcopy([self.authentication[k] for k in order]), "totals": total,
                 "exact_successes": sum(r["exact_success"] for r in rows), "unmeasured": missing,
                 "memory_scope": "aggregate host peak only if measured; per-process RSS belongs in separate evidence",
                 "compute_scope": "model_compute is estimated integer operations; circuit_steps observed; latency_us wall time",
@@ -101,6 +115,7 @@ class TrialRecorder:
 
 
 def compare_reports(plan, reports, *, expected_plan_id, authenticate_report):
+    plan, reports = deepcopy(plan), deepcopy(reports)
     if (plan.get("plan_id") != expected_plan_id or
             L.digest({k: v for k, v in plan.items() if k != "plan_id"}) != expected_plan_id):
         raise ValueError("externally pinned workload plan differs")
@@ -112,7 +127,7 @@ def compare_reports(plan, reports, *, expected_plan_id, authenticate_report):
         if (report["plan_id"] != plan["plan_id"] or report["arm"] not in plan["arms"] or
                 L.digest({k: v for k, v in report.items() if k != "report_sha256"}) != report["report_sha256"]):
             raise ValueError("unmatched or changed report")
-        if authenticate_report(report) is not True:
+        if authenticate_report(deepcopy(report)) is not True:
             raise ValueError("report is not authenticated by the trusted coordinator")
     return {"plan_id": plan["plan_id"], "reports": reports,
             "pending_arms": [a for a in plan["arms"] if a not in {r["arm"] for r in reports}],
