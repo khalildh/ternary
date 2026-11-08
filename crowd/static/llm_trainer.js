@@ -41,7 +41,7 @@ function walk(FS, d, out) {
 }
 
 onmessage = async e => {
-  const {module, env, wgsl, files, args, probe} = e.data;
+  const {module, env, wgsl, files, args, probe, job = {}} = e.data;
   const lines = [], out = {type: "done", code: 1, lines, files: [], gpu: null, stats: null};
   const say = t => { lines.push(t); postMessage({type: "line", text: t}); };
   let mod = null, written = false;
@@ -68,11 +68,15 @@ onmessage = async e => {
         written = true;
       }
       const t0 = performance.now();
+      // Snapshot after device initialization/self-tests, immediately before the
+      // actual job. Adapter availability and startup dispatches are not learning.
+      const beforeGPU = mod.ternGPU.device ? {...mod.ternGPU.stats} : null;
       out.code = (await mod.callMain(args)) || 0;   // (JSPI: a promise)
       out.ms = performance.now() - t0;
       if (mod.ternGPU.device) {
         const s = mod.ternGPU.stats;
-        out.stats = {launches: s.launches, up: s.up, down: s.down};
+        out.stats = {launches: s.launches - beforeGPU.launches, up: s.up - beforeGPU.up, down: s.down - beforeGPU.down,
+          phase: "training", job_sha256: job.job_sha256, package_id: job.package_id};
       }
     }
   } catch (err) {

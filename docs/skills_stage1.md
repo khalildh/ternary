@@ -522,3 +522,46 @@ The additional assistant-only validation manifest is
 All128 evaluation documents are forbidden in every training mixture alongside
 the117 retention documents; this supplements the retention pin rather than
 replacing it. It scores13,198 assistant targets without claiming factual accuracy.
+
+### Frozen bounded local candidate
+
+`local_native_v3_operator_profile.json` is the explicit native-opcode candidate
+contract. Its logical identity is
+`4ba50f2c770026d762997af8a71bfff759af77f8a3871f2b60e54467117be25f`;
+the file SHA256 is
+`c215457de0a448927ba990e59c60cac107fc1c51d7fe5c77d95f45e3c9456406`.
+It selects FS, calc, JSON region masking, spell, big, sort, legacy VM, Echo, SHA
+and dictionary. This is a candidate operation/data contract, not an assertion of
+per-operation policy success. The separate coverage matrix must retain that distinction.
+
+The restricted runtime manifest is
+`7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76`,
+with logical-call manifest
+`400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea`.
+Every post-base ID outside enabled native protocol blocks is denied. This covers
+Find/providers and the actor/common/THINK block, including actor handles, plus
+padding. Disabled native capabilities are also rejected by routing and the call
+ledger. There is no actor executor, common CALL adapter, latent executor or live
+provider in this profile; preserving their old token-layout metadata is history.
+
+The restricted actual D768/L12 model replay passed all93 positions and2,799
+expected cells in14.557 seconds; all32 captured columns remained bit-identical
+to v3. A GPU shader checked1,578 denied IDs after every position:146,754 mask
+assertions, with93 logged audit launches. Peak group RSS2.17GiB, minimum free38%.
+See `local_native_v3_mask_report.json`. Its source v3 bundle remains unchanged.
+
+The bounded candidate has four logical calls per context and1024 private history
+positions per tool. The contract distinguishes supported/curriculum argument
+bounds, e.g. canonical FS64 paths and512-byte body limit subject to remaining
+history, small exact arithmetic, six-digit legacy VM state, and single-block SHA
+messages of0..55 bytes. Multi-block SHA does not fit this context profile; it is
+not advertised here. Native dictionary keys retain exact approved token identity,
+not the FS byte codec. Sort `kth` means kth largest, one-based.
+
+The next package must preserve learned and optimizer arrays while explicitly
+binding these runtime/profile assets and replacing only the raw FS source with
+the canonical FS64 export. Legacy loading must reject the new semantics. Broad
+native operation data will separately report supervised invocations/arguments and
+grounded answers versus forced/masked trace tokens, with the245 sealed evaluation
+documents excluded. No actor/common/provider data is silently folded into this
+local candidate.

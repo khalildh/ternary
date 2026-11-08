@@ -17,7 +17,7 @@ import numpy as np
 from ternary.paths import ROOT
 from . import tools as T
 from .actor_artifact import normalize
-from .artifact_control import composition_owner,guard_artifact
+from .artifact_control import composition_owner,guard_artifact,deny_namespaces
 from .native import file_sha256,write_artifact
 from .native_router import compile_router,start_features,boundary_readers
 from .skill_control import CAPABILITY,compile_local,local_config
@@ -194,7 +194,19 @@ def prepare(step,base_artifacts,fs_profile,catalog_file,out,*,enabled_native=LOC
     return plan
 
 
-def refresh_router(bundle,identity,catalog_file,out):
+def unbound_namespace_ranges(metadata,component_caps,enabled):
+    """Deny every post-base ID not owned by an enabled native token protocol."""
+    owned=np.zeros(metadata['V'],np.int8)
+    if len(component_caps)!=len(metadata['tools']):raise ValueError('namespace component map differs')
+    for row,cap in zip(metadata['tools'],component_caps):
+        if not 0<=row['lo']<=row['lo']+row['S']<=metadata['V']:raise ValueError('namespace outside vocabulary')
+        if enabled[cap]:owned[row['lo']:row['lo']+row['S']]=1
+    denied=1-owned;denied[:metadata['v0']]=0
+    delta=np.diff(np.r_[np.int8(0),denied,np.int8(0)])
+    return list(zip(map(int,np.flatnonzero(delta==1)),map(int,np.flatnonzero(delta==-1))))
+
+
+def refresh_router(bundle,identity,catalog_file,out,*,enabled=None,mask_unbound=False):
     """Create an immutable router revision, sharing unchanged files by hard link.
 
     Only the fresh router directory and top manifest are written. No linked
@@ -211,18 +223,41 @@ def refresh_router(bundle,identity,catalog_file,out):
     catalog_hash=hashlib.sha256(json.dumps(unsigned,sort_keys=True,separators=(',',':')).encode()).hexdigest()
     if catalog_hash!=old['registry_sha256'] or catalog.get('sha256')!=catalog_hash:
         raise ValueError('router revision registry differs')
+    available=np.array(old['available'],np.int64)
+    restricted=available if enabled is None else np.array(enabled,np.int64)
+    if restricted.shape!=available.shape or not np.isin(restricted,[0,1]).all() or (restricted>available).any():
+        raise ValueError('router revision can restrict but cannot silently enable a capability')
+    changed=bool((restricted!=available).any())
+    metadata=json.loads(metadata_file.read_text())
+    ranges=[(row['lo'],row['lo']+row['S']) for row,cap in zip(metadata['tools'],old['component_caps'])
+            if row['S'] and available[cap] and not restricted[cap]]
+    if mask_unbound:
+        ranges=unbound_namespace_ranges(metadata,old['component_caps'],restricted)
+        changed=True
     out.mkdir(parents=True)
     for source in bundle.rglob('*'):
         relative=source.relative_to(bundle)
         if not source.is_file() or relative.parts[0]=='router' or relative==Path('manifest.json'):continue
+        if changed and relative in (Path('composition.npy'),Path('available.npy')):continue
         target=out/relative;target.parent.mkdir(parents=True,exist_ok=True)
         os.link(source,target)
-    lite=layouts(json.loads(metadata_file.read_text()))
-    route=compile_router(out/'router',old['component_caps'],old['available'],start_features(lite,catalog),
+    lite=layouts(metadata)
+    route=compile_router(out/'router',old['component_caps'],restricted,start_features(lite,catalog),
                          boundary_map=boundary_readers(lite,catalog))
     updated={**old,'router':route,'artifacts':{**old['artifacts'],'router/route.npy':route['artifact_sha256']},
              'previous_router_profile_sha256':identity,
              'passive_boundary_routing':'explicit owner ARGS close to declared readers; no literal/opaque or output ownership',
              'scope':'router revision; inherited conformance stays historical until this profile is independently replayed'}
+    if changed:
+        composition=deny_namespaces(bundle/'composition.npy',out/'composition.npy',vocabulary=old['vocabulary'],
+                                    expected_sha256=old['artifacts']['composition.npy'],ranges=ranges)
+        np.save(out/'available.npy',restricted)
+        updated.update(available=restricted.tolist(),composition=composition,
+                       enabled_native=[name for name,bit in zip(catalog['capability_order'],restricted) if bit],
+                       additional_restricted_namespaces=ranges,unbound_control_namespaces_masked=bool(mask_unbound))
+        updated['artifacts']['composition.npy']=composition['sha256']
+        updated['artifacts']['available.npy']=file_sha256(out/'available.npy')
+        np.save(out/'blocked_ranges.npy',np.array(ranges,np.int64).reshape(-1,2))
+        updated['artifacts']['blocked_ranges.npy']=file_sha256(out/'blocked_ranges.npy')
     (out/'manifest.json').write_text(json.dumps(updated,indent=2)+'\n')
     return updated

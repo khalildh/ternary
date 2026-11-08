@@ -1,0 +1,12 @@
+{
+  "browser_profile_verified": false,
+  "donor_evidence_class": "fixture",
+  "donor_inventory_sha256": "260e22ea195e264f1c0997bca362bfa19dec8263614318c8fab105506c84c818",
+  "exact_state_files": 114,
+  "exact_state_inventory_sha256": "4e22b3e9b317acb9981ea6fc41f953db2d071cdc043922256a7a5d2e8c32d12b",
+  "job_sha256": "83b57502468961048b78f8f91cab01daa4f7fc3bc825cce12fcbe96e08c49af0",
+  "native_replay_executed": false,
+  "quality_promotion": false,
+  "replay_inventory_sha256": "260e22ea195e264f1c0997bca362bfa19dec8263614318c8fab105506c84c818",
+  "source_package_id": "d11014699950d7cc764899b32698df0569b3a8310ec19e25270f2f8545fca33e"
+}

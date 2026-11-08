@@ -1,0 +1,60 @@
+{
+  "format": "native-latent-v2-independent-inspection-v1",
+  "scope": "Read-only complete serializer, integer range and inventory checks against actual native full-model Metal training artifacts and exact resumed state. Not a full joint-base update, donor admission, base-parameter binding certificate or quality result.",
+  "validator_sha256": "2b4e141f99cddbba369cc17f2e366b49b22f5aeaa98e2ea448db252110d33f22",
+  "base_step": "/Volumes/PRO-G40/Code/ternary/build/stage1/unified/prepared/step_00224",
+  "native_run": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-latent/build/latent_next6_pilot/run3",
+  "native_telemetry_sha256": "abe0386d51469938759275210d1a1ed6c568b6478a1155faaeaa08a318e77876",
+  "native_source_commit": "a15f43a857f7f05f83687c3bf52a4b6a9d3fefdd",
+  "state": {
+    "format": "native-latent-trit-v2-inspection",
+    "files": {
+      "lat.e.npy": {
+        "size": 6272,
+        "sha256": "d009c7aa0eabb1dbdb45009b4b38318d08bb42b2407a46dc6b9d6711cfffd6ad"
+      },
+      "lat.g.npy": {
+        "size": 6272,
+        "sha256": "567dd1665dacb977fb6437f17007aa731ec136817b8a991029b730de5fb4c090"
+      },
+      "lat.npy": {
+        "size": 1179776,
+        "sha256": "b96fb3d00f60c3878902300712172a70c4d6b1a8c9e55b45bef446ea40754c3d"
+      },
+      "latent.json": {
+        "size": 270,
+        "sha256": "571a335cc60a7b204d7720ffe12c254a86bb00b8918441eb54eb1dc76137bbca"
+      },
+      "meta.npy": {
+        "size": 208,
+        "sha256": "b98d5c80b2fcaab54449bc41ac1d0caf936db565960c59f5cf13db5f87345603"
+      },
+      "train.meta.npy": {
+        "size": 192,
+        "sha256": "ad4600e174fb3dce626ad8cf025aafefcf7ca36b57f4cac92f9932c1411896f4"
+      },
+      "trit.acc.npy": {
+        "size": 589952,
+        "sha256": "0bf3df40cd67807a4eaceb51d59c53b96236a6c1d7c9cfc3f2903d58158f2ff9"
+      },
+      "trit.meta.npy": {
+        "size": 208,
+        "sha256": "fe39e220f044fb9d51cf6c8181d26ddc4e3b1a1e47b14992da3df7b508e2ce86"
+      }
+    },
+    "inventory_sha256": "53817b1b7c468ed3a3493cdeaf74823caa9cf2fd868b53625b19ea519be06292",
+    "D": 768,
+    "layers": 12,
+    "layer": 6,
+    "kmax": 2,
+    "trained": true,
+    "optimizer_steps": 2,
+    "effective_flips": 17809,
+    "external_inventory_pin_checked": false,
+    "base_parameter_binding_verified": false,
+    "donor_admission": false,
+    "quality_established": false
+  },
+  "resumed_inventory_exact": true,
+  "validator_source_commit": "bca92c50a1fd78b3362b6a8ce4bbc48ac75cb92d"
+}

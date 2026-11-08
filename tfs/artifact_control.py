@@ -142,3 +142,25 @@ def composition_owner(source,target,core_widths,*,vocabulary,code_bits,expected_
               winner_component_output=len(outputs),unavailable_ranges=[list(pair) for pair in unavailable_ranges])
     target.with_suffix('.json').write_text(json.dumps(meta,indent=2)+'\n')
     return meta
+
+
+def deny_namespaces(source,target,*,vocabulary,expected_sha256,ranges):
+    """Restrict an already owner-extended composition without changing its ABI."""
+    source,target=Path(source),Path(target)
+    if source.resolve()==target.resolve() or file_sha256(source)!=expected_sha256:
+        raise ValueError('composition restriction source path/hash differs')
+    a=np.load(source,mmap_mode='r');header=a[:32].copy()
+    if header[19]<vocabulary+3:raise ValueError('composition restriction requires appended owner output')
+    constants=a[header[12]:header[12]+2*header[13]].reshape(-1,2).copy()
+    ones=constants[constants[:,1]==1,0]
+    if not len(ones):raise ValueError('composition lacks canonical constant1')
+    outputs=a[header[18]:header[18]+header[19]].copy()
+    for lo,hi in ranges:
+        if not 0<=lo<=hi<=vocabulary:raise ValueError('restricted namespace outside vocabulary')
+        outputs[2+lo:2+hi]=ones[0]
+    header[18]=len(a)
+    write_extension(source,target,a,header,[outputs],len(a)+len(outputs))
+    return dict(kind='restricted-skill-composition',version=int(header[0]),source_sha256=expected_sha256,
+                sha256=file_sha256(target),vocabulary=vocabulary,outputs=int(header[19]),
+                legacy_prefix_cells=int(header[19])-1,winner_component_output=int(header[19])-1,
+                additional_denied_ranges=[list(pair) for pair in ranges])

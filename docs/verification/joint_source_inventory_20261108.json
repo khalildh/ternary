@@ -1,0 +1,371 @@
+{
+  "format": "joint-bucket-source-feasibility-v1",
+  "proposed_training_state_abi": "integer-hybrid-joint-buckets-v1",
+  "D": 768,
+  "V": 179334,
+  "layers": 12,
+  "header_inventory_sha256": "5c969b11dbc2393a33508e46133919d7fcc4fc9f0d5a9f4d4ece2c7423fcd715",
+  "base_rule_domains": {
+    "E": {
+      "bias_q32": 0,
+      "steps": 0
+    },
+    "0.qkv": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "0.o": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "0.xy": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "0.C": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "1.qkv": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "1.o": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "1.xy": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "1.C": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "2.qkv": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "2.o": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "2.xy": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "2.C": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "3.qkv": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "3.o": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "3.xy": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "3.C": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "4.qkv": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "4.o": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "4.xy": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "4.C": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "5.qkv": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "5.o": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "5.xy": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "5.C": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "6.qkv": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "6.o": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "6.xy": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "6.C": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "7.qkv": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "7.o": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "7.xy": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "7.C": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "8.qkv": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "8.o": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "8.xy": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "8.C": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "9.qkv": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "9.o": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "9.xy": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "9.C": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "10.qkv": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "10.o": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "10.xy": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "10.C": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "11.qkv": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "11.o": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "11.xy": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "11.C": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "proj": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "grp": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "0.ga": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "0.gm": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "1.ga": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "1.gm": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "2.ga": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "2.gm": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "3.ga": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "3.gm": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "4.ga": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "4.gm": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "5.ga": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "5.gm": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "6.ga": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "6.gm": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "7.ga": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "7.gm": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "8.ga": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "8.gm": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "9.ga": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "9.gm": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "10.ga": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "10.gm": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "11.ga": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "11.gm": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    },
+    "gf": {
+      "bias_q32": 4294967296,
+      "steps": 313707
+    }
+  },
+  "embedding_u_steps": 313707,
+  "phase_steps": 6,
+  "latent_offset": 2,
+  "next_schedule_position": 0,
+  "bucket_cursors": [
+    0,
+    0,
+    0,
+    0
+  ],
+  "seeds_i64_decimal": [
+    "20261108",
+    "0"
+  ],
+  "schedule_sha256": "e45c47f2e798d8ea304ae15f4e29047505632d880442a2f53df4e6721fe96b0b",
+  "absolute_bucket_paths_present": true,
+  "origin": {
+    "version": 1,
+    "initial_latent_source": "/Volumes/PRO-G40/Code/ternary/runs/stage1-phase-smoke-20261108-4ec605e/step_2",
+    "initialization_declaration": "carried_synthetic_run3_and_actor_smoke_unreviewed",
+    "initial_optimizer_steps": 4,
+    "initial_effective_flips": 35611,
+    "certificate_verified": false,
+    "benefit": "unestablished"
+  },
+  "unclassified_source_files": [
+    "E.tset.txt",
+    "act.json",
+    "actor_v2.json",
+    "groups.npy",
+    "native_bundle.json",
+    "native_preparation.json",
+    "padding.npy",
+    "policy.json",
+    "qlevels.npy",
+    "rope.npy",
+    "tokenizer.json",
+    "tools.json",
+    "window.npy"
+  ],
+  "full_weight_hashes_checked": false,
+  "base_parameter_values_checked": false,
+  "base_parameter_binding_verified": false,
+  "donor_admission": false,
+  "browser_profile_verified": false,
+  "quality_established": false,
+  "source_checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/stage1-bucket-smoke-20261108-ee9fa2f/step_6",
+  "code_sha256": "207094989ca427e61effa8badd9a022149e70281baec140ff08c00186a9d9a46",
+  "required_header_count": 440,
+  "latent_inventory_sha256": "930e33cc5152c5ef13f541a12e72e21aa55fa27c977f50ec69f0c0831892e572",
+  "latent_u_steps": 8,
+  "tests": {
+    "passed": 13,
+    "seconds": 0.35,
+    "junit_sha256": "391e1357eb9f5a093f046135ea7a5e7c0d0d050be0fb3913142f0f91cc08fdc7"
+  },
+  "scope": "Read-only metadata/header feasibility on an actual full-model checkpoint; base weight bytes not read/hashed, no training/replay/package/admission/quality proof"
+}

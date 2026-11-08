@@ -1,0 +1,85 @@
+"""Start only after the main resource owner grants this exact exclusive lease."""
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import time
+
+ROOT=Path(__file__).resolve().parents[3]
+OUT=Path(__file__).resolve().parent
+NUMERIC=ROOT.parent / "codex-stage1-schedule-runtime/build/portability_gpu_evidence"
+sys.path.insert(0,str(ROOT))
+from crowd import agent_package as P
+
+
+def processes():
+    found={}
+    for line in subprocess.check_output(["ps","-axo","pid=,ppid=,rss=,lstart=,comm="],text=True).splitlines():
+        p=line.split(None,8)
+        if len(p)==9:found[int(p[0])]=dict(ppid=int(p[1]),rss_kib=int(p[2]),identity=" ".join(p[3:8]),command=p[8])
+    return found
+
+
+def free():
+    result=subprocess.run(["memory_pressure","-Q"],capture_output=True,text=True,timeout=3)
+    match=re.search(r"free percentage:\s*(\d+)%",result.stdout)
+    if result.returncode or not match:raise RuntimeError("memory-pressure guard unavailable")
+    return int(match[1])
+
+
+source=NUMERIC / "first/step_3"
+command=[sys.executable,"-m","crowd.verify_joint_native_mechanics","--source",str(source),
+    "--expected-source-inventory-sha256",P.digest(P._files(source)),"--data-root",str(NUMERIC / "relocated"),
+    "--out",str(OUT / "proof"),"--opt-in"]
+env={**os.environ,"TERN_DEVICE":"cpu","TERN_THREADS":"1","TERN_GC_MAX_MB":"256","TERN_GC_GROWTH":"2",
+     "OMP_NUM_THREADS":"1","VECLIB_MAXIMUM_THREADS":"1","TERN_GPU_LOG":"1","TERN_METAL_LOG":"1"}
+env.pop("TERN_NO_GPU",None)
+(OUT / "command.json").write_text(json.dumps(dict(command=command,source_inventory_sha256=command[6],
+    limits=dict(seconds=45,minimum_free_percent=25,maximum_owned_rss_kib=1048576),
+    environment={k:env[k] for k in ("TERN_THREADS","TERN_GC_MAX_MB","TERN_GPU_LOG","TERN_METAL_LOG")}),indent=2)+"\n")
+minimum=free()
+if minimum<25:raise RuntimeError("initial free-memory floor")
+started=time.monotonic();owned={};samples=[];stop=None
+with (OUT / "stdout.log").open("x") as stdout,(OUT / "stderr.log").open("x") as stderr:
+    child=subprocess.Popen(command,cwd=ROOT,env=env,stdout=stdout,stderr=stderr,start_new_session=True)
+    try:
+        while child.poll() is None:
+            current=processes()
+            if child.pid in current:owned.setdefault(child.pid,current[child.pid])
+            changed=True
+            while changed:
+                changed=False
+                for pid,p in current.items():
+                    if pid not in owned and p["ppid"] in owned:
+                        owned[pid]=p;changed=True
+            rss=sum(current[p]["rss_kib"] for p in owned if p in current and current[p]["identity"]==owned[p]["identity"])
+            minimum=min(minimum,free());elapsed=time.monotonic()-started
+            samples.append(dict(seconds=elapsed,free_percent=minimum,owned_rss_kib=rss))
+            if minimum<25:stop="free_memory_floor"
+            elif elapsed>45:stop="time_cap"
+            elif rss>1048576:stop="process_tree_rss_cap"
+            if stop:
+                try:os.killpg(child.pid,signal.SIGTERM)
+                except ProcessLookupError:pass
+                break
+            time.sleep(.25)
+        try:child.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            try:os.killpg(child.pid,signal.SIGKILL)
+            except ProcessLookupError:pass
+            child.wait(timeout=3)
+    finally:
+        current=processes()
+        leftovers=[p for p in owned if p in current and current[p]["identity"]==owned[p]["identity"]]
+        for pid in leftovers:
+            try:os.kill(pid,signal.SIGKILL)
+            except ProcessLookupError:pass
+        telemetry=dict(returncode=child.returncode,stop_reason=stop,seconds=time.monotonic()-started,
+            minimum_free_percent=minimum,peak_owned_rss_kib=max((s["owned_rss_kib"] for s in samples),default=0),
+            leftover_owned_pids_cleaned=leftovers,observed_owned_processes=owned,samples=samples)
+        (OUT / "execution.json").write_text(json.dumps(telemetry,indent=2)+"\n")
+print(json.dumps({k:v for k,v in telemetry.items() if k not in ("observed_owned_processes","samples")}),flush=True)
+raise SystemExit(child.returncode or int(stop is not None))

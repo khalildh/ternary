@@ -134,6 +134,9 @@ fn forward(t: Train, tokens: tensor[int64, 1], targets: tensor[int64, 2], ledger
     let d = t.X.cfg.D
     assert(len(tokens) == t.X.N & shape(targets)[1] == t.X.N & k >= 0 & k <= t.counters[1], "latent forward: dimensions/K")
     assert(shape(ledger)[0] == t.X.N & shape(ledger)[1] == d & shape(initial_z)[0] == 1 & shape(initial_z)[1] == d, "latent forward: state shape")
+    # An ordinary SFT call may have cleared this context's hook. Every explicit
+    # latent unroll restores its own steering before touching model state.
+    HM.set_latent(t.X,t.lp.layer,t.shift)
     let tape = Tape { tokens: tokens, targets: targets, committed: ledger,
         z: zeros("int32", [k + 1, d]), h: zeros("int32", [k + 1, d]), zmask: zeros("int8", [k, d]),
         umask: zeros("int8", [k, d]), losses: zeros("int64", [k + 1, t.X.N]), k: k }
@@ -290,6 +293,38 @@ fn save(t: Train, out: str) {
     if t.lp.meta[3] != 0 { trained = "true" }
     write_file(path + "/latent.json", format("{{\"kind\":\"latent\",\"version\":2,\"layer\":{},\"kmax\":{},\"D\":{},\"trained\":{},\"quantization\":\"trit\",\"training_steps\":{},\"effective_updates\":{},\"gains_frozen\":true,\"scales_frozen\":true,\"backward\":\"unrolled_ste_reencode\",\"truncation\":\"prior_commits\",\"benefit\":\"unestablished\"}}\n",
         t.lp.layer, t.lp.kmax, t.X.cfg.D, trained, t.counters[0], s[U.S_FLIPS]))
+}
+
+# Ordinary-only checkpoints must retain the source payload's exact bytes,
+# including valid JSON formatting/NPY headers. Validate numeric equality first;
+# a changed recurrence/U state requires the ordinary save path instead.
+fn save_unchanged(t: Train, source: str, out: str) {
+    let from=source+"/latent"
+    let path=out+"/latent"
+    assert(-file_exists(path+"/meta.npy"),"latent unchanged save refuses existing checkpoint")
+    assert(t.lp.matrix.P==cast(shl(cast(t.lp.matrix.W,"int64"),8),"int16") & reshape(t.gain.g,[-1])==t.lp.gain,"latent unchanged save effective parameter mismatch")
+    assert(load_tensor(from+"/meta.npy","int64",1)==t.lp.meta & load_tensor(from+"/lat.npy","int16",2)==t.lp.matrix.P & load_tensor(from+"/lat.e.npy","int64",1)==t.lp.matrix.e & load_tensor(from+"/lat.g.npy","int64",1)==t.lp.gain,"latent unchanged save parameter mismatch")
+    assert(load_tensor(from+"/trit.acc.npy","int8",2)==t.state.acc[0],"latent unchanged save accumulator mismatch")
+    let s=t.state.s
+    let high=cast(floordiv(t.state.r2[0],4611686018427387904),"int64")[0]
+    let low=cast(t.state.r2[0]-shl(U.wide(high),62),"int64")[0]
+    let rule=tensor([s[U.S_T],s[U.S_FLIPS],s[U.S_RMS],s[U.S_K],s[U.S_S],s[U.S_C],s[U.S_F],s[U.S_SEED],high,low],"int64")
+    let train=tensor([2,t.counters[0],t.seed,t.counters[3],t.counters[4],0,1,1],"int64")
+    assert(load_tensor(from+"/trit.meta.npy","int64",1)==rule & load_tensor(from+"/train.meta.npy","int64",1)==train,"latent unchanged save optimizer mismatch")
+    assert(file_exists(from+"/latent.json"),"latent unchanged save missing description")
+    Files.make_dir(out)
+    assert(Files.make_dir(path)==0,"latent unchanged save requires fresh payload directory")
+    for name in ["meta.npy","lat.npy","lat.e.npy","lat.g.npy","trit.acc.npy","trit.meta.npy","train.meta.npy","latent.json"] {
+        let input=from+"/"+name
+        let output=path+"/"+name
+        write_bytes(output,ints_zeros(0))
+        let off=0; let total=file_size(input)
+        while off<total {
+            let size=min(262144,total-off)
+            append_bytes(output,read_bytes_at(input,off,size))
+            off=off+size
+        }
+    }
 }
 
 fn restore_optimizer(t: Train, step: str) {

@@ -1,0 +1,14 @@
+{
+  "actual_native_package_archive_receipt_sha256": "c68eb37eb208670c5aea0a498b8cc915701cf729584232cd51f8dd101e7f4afb",
+  "archive_code_sha256": "a70fb77dc03ac1e4ee5cef3b7734a23fd3863147293aac91553869a20e2f08c3",
+  "live_serving_switch": false,
+  "native_model_behavior_reexecuted": false,
+  "native_proof_job_sha256": "83b57502468961048b78f8f91cab01daa4f7fc3bc825cce12fcbe96e08c49af0",
+  "quality_promotion": false,
+  "scope": "whole unqualified joint archive byte restoration",
+  "tests": {
+    "junit_sha256": "ba74030e7233045a62fe29c089de16018fa6042155a1d8ba3fd705d845cccf5d",
+    "passed": 10,
+    "seconds": "5.954"
+  }
+}

@@ -77,7 +77,8 @@ async function refresh() {
                                                                          (w.device + " " + (w.device === "webgpu" ? w.adapter : "")).trim(),
                                                                          w.job_s || "", w.tok_s || ""])).join("");
     $("events").textContent = "";
-    for (const e of s.events.slice().reverse()) { const d = document.createElement("div"); d.textContent = e; $("events").append(d); }
+    for (const e of s.events.slice().reverse()) { const d = document.createElement("div");
+      d.textContent = typeof e === "string" ? e : JSON.stringify(e); $("events").append(d); }
   } catch (e) { /* the next refresh */ }
 }
 refresh();
