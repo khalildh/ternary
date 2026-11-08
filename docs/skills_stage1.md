@@ -1,0 +1,159 @@
+# Stage1 skill bundle: pinned interfaces, coverage and data
+
+Status at provisional base `d7bf5b3`: schema/catalogue work only. This document is
+an inventory and implementation contract, not certification of a unified agent.
+The completed 2,097,152-token PR289 run, its final checkpoint and validation-selected
+checkpoint 224 remain immutable controls. Dictionary policy weights have a different
+token-ID/group layout and must not be blended into them. Final unified vocabulary,
+including dictionary/wider-VM additions, will be pinned separately.
+
+## Current evidence matrix
+
+"Full-model positive" below means a supplied-call native Metal continuation on
+D768/L12, unless stated otherwise. It does not imply model-chosen invocation or
+coverage of every operation. Historical evidence does not automatically populate a
+new profile's claims; exact checkpoint, vocabulary and artifacts must match.
+
+| Public skill | Implemented components | Full-model positive evidence | Policy evidence | Live I/O / remaining positive scope |
+|---|---|---|---|---|
+| Filesystem | fs | in-context write ACK/read; literal READ copy | no FS supervision in completed PR289 run | physical provider not joined; list/delete, quota, literal-field isolation and post-copy quiescence need coverage |
+| Calculator | calc | exact multiply and other supplied arithmetic | completed PR289 call/argument training; evaluated separately | deterministic; all ops/domain boundaries must be separately covered |
+| List operations | sort | ascending list with duplicate values | PR289 rev/count/min/max families exposed; sort opcode not positively supervised in that run | desc/uniq/kth and argument/failure cases need explicit coverage |
+| Spelling | spell | reverse "ternary" | no spelling supervision in PR289 run | spell/len/count/at and multi-token arguments need coverage |
+| Big integers | big | long integer arithmetic | no big-integer supervision in PR289 run | all ops, divisor bound/remainder and long operands need coverage |
+| Token VM | vm | factorial 6 -> 720, 65 forced tokens | no VM supervision in PR289 run | sum/fib/gcd, all 11 instructions, branches, custom programs and errors need coverage |
+| Wider wire VM | root-owned adapter | not yet a unified native token capability | none claimed | shared explicit-wire GPU runner exists; root chooses program/input interface |
+| SHA-256 | sha | abc, 850 forced tokens, exact hashlib digest | no SHA supervision in PR289 run | block boundaries/long messages; declared 1000-byte bound exceeds old 1024-position bundle in general |
+| JSON region | json (mask only) | no sealed full-model positive case yet | no native grammar-call supervision in PR289 run | BEGIN must count as a call even without forced output; semantic extraction/abort cases needed |
+| Echo | echo | offline composite oracle positives; full-model suite not sealed | no echo supervision in PR289 run | copy current correct span; missing/held/quoted spans and quiescence |
+| Browsing | dns/fetch/fetch2/fetch3/fetch3_mask | standalone native HTTP recorded-tape all-wire fixture; combined bundle had empty allowlist | no positive browser policy training claimed | join compiled providers and real transport; model arguments, redirects, paging, links and failures |
+| Standalone DNS | dns with distinct intent/profile | not a separate native public call yet | none claimed | explicit resolve counts separately; internal web DNS keeps web ticket; prevent unwanted HTTP continuation |
+| Find | find/find_mask | failure/NONE fixtures; no sealed positive full-model page search | none claimed | positive current-page hits, labels/passages, query argument and navigation masks |
+| Self-call | ask/ask_copy/ask_mask | old bundle providers default to failure | native actors are a separate protocol/source | compiled model/TTL provider must supply positive child results; no host scheduling/conversion |
+| Messaging | msg/msg_copy/msg_mask | old bundle allow/provider defaults deny/fail | native actors are a separate protocol/source | positive ask/get/list/put, peer capabilities, timeouts and transport |
+| Dictionary | dictionary on separate checkpoint; PR298 authored 150-key/100-body package pending | full native dictionary path; compiled 50-key table | separate completed pilot: 9/20 held-out exact calls, 6/6 controls; argument selection remains partial | rebind into unified vocabulary; key/definition and multi-token-key controls |
+| Native actors | actor-owned controller/registry | supplied root/child/grandchild chain and calc 46 on actual model | separate versioned curriculum; not PR289 delegated-event SFT | model-chosen coordination, complete registry and new intent/result binding |
+
+Root's historical full-model probe is
+`build/skills_native_next6/skill_readiness/report.json`: 9 supplied-call continuations
+were token-exact, including 850 SHA forced tokens. Its three natural baseline
+requests made no tool calls within 48 generated tokens. The report explicitly
+shows calculator activation inside a MODEL-written FS_WRITE literal field; the
+literal READ test did not establish post-DONE quiescence. This evidence predates
+new Stage1 training and must stay labeled as its original checkpoint/profile.
+
+The matrix separates internal execution components from public capabilities.
+Copy/mask companions and DNS/HTTP pipeline stages do not consume separate logical
+call budgets. Unsupported providers remain visible; loading their graphs is not
+a substitute for their positive path.
+
+## Skill control ABI2
+
+Authoritative offline schema: `tfs/skill_abi.py`; production constants:
+`examples/skill_abi.tern`. These files do not themselves implement a parser,
+controller, budget grant or capability. Capability/operation IDs and component
+order come from the sealed registry/bundle.
+
+Preview reads the **current** token and **pre-state**, and emits `request[Ncap]`
+and `op_hint[Ncap]`. A compiled actor front-end selects at most one canonical
+request and supplies `grant[Ncap]` plus `ticket[Ncap]`. The ticket is a run-global
+monotonic bounded ID. Denied openers must not enter tool history or dispatch.
+Commit emits the 12 int64 cells:
+
+| Index | Field | Meaning |
+|---|---|---|
+| 0 |accepted_cap|new accepted native initiation, or -1|
+| 1 |accepted_op|operation hint, or -1 if undetermined/absent|
+| 2 |accepted_ticket|granted ticket, or -1|
+| 3 |terminal_cap|finished invocation owner, or -1|
+| 4 |terminal_status|NONE=0, OK=1, ERROR=2, CANCEL=3|
+| 5 |error_code|positive on ERROR; otherwise 0|
+| 6 |next_field_owner|owner of the next token's native field, or -1|
+| 7 |next_field_mode|CONTROL=0, ARGS=1, LITERAL=2, RETURN=3, REGION=4|
+| 8 |next_field_ticket|existing accepted ticket, or -1|
+| 9 |force_cap|canonical capability producing the next forced token, or -1|
+| 10 |force_component|internal component producing it, or -1|
+| 11 |next_actor_enable|native interception permission for the next token|
+
+Legacy `[force,token,deny[V],source_routes[Ncomponent]]` offsets remain unchanged.
+`next_model_routes[Ncomponent]` is a separate tensor. The source-role enum is
+MODEL=0, SKILL_FORCED=1, ACTOR_TASK=2, ACTOR_MAIL=3, ACTOR_RUNTIME=4,
+COMMON_ADAPTER=5, LATENT_REENCODE=6, CAPABILITY_RESULT=7. Origin is independent of
+field mode. Common adapters carry an existing cap/op/ticket; generated internal
+openers are not charged again. Returns are projected by compiled graphs, not host
+semantic conversion. JSON/mask-only region starts count; independent DNS counts;
+internal DNS/HTTP phases, retries, rounds, copy/mask companions and trace records
+do not count as new calls. Invalid/unknown/schema common calls retain their
+separately declared attempted-call accounting at completed CALL framing.
+
+A native literal field preserves original model/storage token IDs. The owning
+protocol still consumes its contents; unrelated tools and actor interception are
+gated. Control-feature ReGLUs must suppress owned WRITE/etc markers too, while
+retaining the declared END terminator. Common JSON string adapters instead
+preserve decoded text bytes, which need not have the same token segmentation.
+Both invariants need separate tests. No force-rising surrogate is accepted as a
+call-start signal.
+
+External transport uses the actor owner's separately pinned intent/result ABI:
+byte spans, bounded nonce limbs, protocol/version/codec IDs and opaque I/O handles.
+The bridge signs/transports/copies; compiled logic chooses providers, converts
+semantic results, validates request/ticket/epoch/nonce, waits and wakes. Use the
+shared `tfs.tools.weight_source` resolver once consolidated; do not duplicate its
+version/cycle/schema checks in new loaders.
+
+## Bundle and promotion pins
+
+`tfs/skill_manifest.py` records requested operations, missing components and
+separate evidence counts for implementation, loading, positive/failure execution,
+policy training, model-chosen success, live I/O, quotation and call accounting.
+Export presence never becomes a support claim. A changed profile relegates old
+results to historical evidence. Model-chosen claims require separate invocation,
+argument and final-result outcomes; recorded bytes cannot claim live I/O.
+
+Before training, seal checkpoint/group/padding/tokenizer identity; circuit and
+capability artifact hashes; registry and all interface versions; actual per-skill
+context/virtual-page/byte limits; capability-provider profiles; every data source;
+independent evaluation suites and fixed language generations. Context capacity is
+a memory budget, not merely a compiler theoretical bound. Plan per-skill capacities
+and bounded actor arenas, rather than multiplying the maximum of every skill by
+all actors. The 25% free-memory floor and root's single-GPU queue apply.
+
+The predeclared promotion guard is both
+`language_CE <= starting_candidate_CE +0.03` and
+`language_CE <= original_prepared_CE +0.08`, measured on the **same sealed suite**
+with per-source breakdown and fixed generations. Append-only vocabulary growth
+requires remeasurement of the structural baselines before learning; preserve old
+published values separately. The completed final run's 3.4817 versus 3.1435 baseline
+fails this guard; that does not erase its completed status or selected 224 control.
+An initial 55% unchanged language / 35% skills / 10% versioned actors mix is the
+starting proposal. Only sealed validation may tune it or choose checkpoints.
+
+## Unified data/evaluation boundary
+
+Every advertised opcode must receive primitive grounding in TRAIN through families
+that do not duplicate the held-out DAG families. Keep unseen-opcode evaluation a
+separate stratum. A semantic family ledger spans all auxiliary sources, rather
+than allowing generic calculator chains to reintroduce held-out graphs. Dictionary
+keys, definitions, argument ranges, natural prompt wording, failures, literal
+control payloads and transport fixtures each need pinned independent splits.
+
+Complete traces retain provenance; chosen calls/arguments and model answers have
+mask 1, forced bytes/tokens and prompts mask 0. Balance by supervised targets as
+well as total tokens so long SHA/VM traces do not dominate merely by length.
+Positive recorded providers and positive live providers are different evidence.
+Python is offline tokenizer/reference/process glue only. Production control,
+projection, routing and execution remain compiled integer Tern.
+
+PR298's authored encyclopedia package adds 150 keys/100 canonical bodies and aliases.
+Its V177876 dictionary-only artifacts collide with the combined skill IDs and
+will be append/re-exported by root. Authored-body retrieval, alias resolution,
+missing keys and malformed/error paths require separate cases. Entity/body IDs
+group all aliases in the entity holdout; an optional known-entity/novel-alias test
+is separately labeled. No incompatible model or artifact is reused unchanged.
+
+`tfs/skill_data_contract.py` is an offline bounded annotation ledger. It rejects
+held-out DAG families from auxiliary sources, held-out body IDs carried through
+file/actor compositions, duplicate documents, profile/tokenizer drift, structured
+event witnesses passed off as token SFT, and synthetic tasks labeled as language.
+It validates supplied provenance; independent execution verification remains
+upstream and cannot be replaced by an annotation.
