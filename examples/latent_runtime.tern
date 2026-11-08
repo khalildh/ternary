@@ -1,0 +1,174 @@
+# Native optional reason_more: fixed parameters, private per-actor numeric state.
+# Actor controller owns action choice/budgets/refusal/model-work accounting.
+# Successful steps re-encode the committed last slot, never a THINK token.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import hybrid_int_kernels as K
+import latent_kernels as L
+
+type Params = {
+    enabled: logic, version: int, layer: int, kmax: int, kind: int,
+    meta: tensor[int64, 1], matrix: HM.Mat, gain: tensor[int64, 1], words: tensor[int32, 2], sat: tensor[int32, 1]
+}
+type State = {
+    z: tensor[int32, 2], h: tensor[int32, 2], u: tensor[int32, 2],
+    steer: tensor[int64, 1], token: tensor[int64, 1], valid: tensor[int64, 1],
+    control: tensor[int64, 1], qwords: tensor[int32, 2], unit: tensor[int64, 1],
+    zmask: tensor[int8, 2], umask: tensor[int8, 2],
+    ledger: tensor[int32, 2], binding: list[int]
+}
+
+fn load_mode(step: str, c: HM.Cfg, training: logic) -> Params {
+    let path = step + "/latent/meta.npy"
+    if -file_exists(path) {
+        return Params { enabled: false, version: 0, layer: 0, kmax: 0, kind: 0,
+            meta: zeros("int64", [0]), matrix: HM.mat_frozen(zeros("int8", [0, 0]), zeros("int64", [0]), 0),
+            gain: zeros("int64", [0]), words: zeros("int32", [0, 0]), sat: zeros("int32", [3]) }
+    }
+    let meta = load_tensor(path, "int64", 1)
+    assert(len(meta) >= 5, "latent: metadata length")
+    assert(meta[0] == 1 || meta[0] == 2, "latent: unsupported parameter version")
+    assert(meta[1] >= 0 & meta[1] < c.NL & meta[2] >= 1 & meta[2] <= 64 & meta[4] == c.D, "latent: metadata bounds")
+    let kind = 0
+    if meta[0] == 2 {
+        assert(len(meta) >= 8 && meta[5] == 1, "latent version2: trit metadata required")
+        kind = 1
+    }
+    let master = load_tensor(step + "/latent/lat.npy", "int16", 2)
+    let e = load_tensor(step + "/latent/lat.e.npy", "int64", 1)
+    let gain = load_tensor(step + "/latent/lat.g.npy", "int64", 1)
+    assert(shape(master)[0] == c.D & shape(master)[1] == c.D & len(e) == c.D & len(gain) == c.D, "latent: shape")
+    let w = cast(rshr(cast(master, "int64"), 8), "int8")
+    if kind == 1 {
+        assert(tmax(tmax(abs(cast(w, "int64")))) <= 1 && cast(master, "int64") == shl(cast(w, "int64"), 8), "latent version2: master must equal trit<<8")
+        if meta[3] != 0 { assert(meta[6] > 0 & meta[7] > 0 & tmax(tmax(abs(cast(w, "int64")))) > 0, "latent: trained claim without effective updates") }
+    }
+    let matrix = HM.mat_frozen(w, e, 0)
+    if training { matrix = HM.mat_of(master, e, 0) }
+    return Params { enabled: true, version: meta[0], layer: meta[1], kmax: meta[2], kind: kind,
+        meta: meta, matrix: matrix, gain: gain, words: zeros("int32", [c.D, HM.cdiv(c.D, 4)]), sat: zeros("int32", [3]) }
+}
+fn load(step: str, c: HM.Cfg) -> Params { return load_mode(step, c, false) }
+fn load_training(step: str, c: HM.Cfg) -> Params { return load_mode(step, c, true) }
+
+# Install a reference to resident steering once. Keeping the selected layer on
+# even when z=0 avoids host reductions or value-dependent dispatch in recurrence.
+fn new_state(d: Dec.Dec, p: Params) -> State {
+    assert(d.R == 1, "latent: one actor row")
+    let n = d.c.D
+    let st = State { z: zeros("int32", [1, n]), h: zeros("int32", [1, n]), u: zeros("int32", [1, n]),
+        steer: zeros("int64", [n]), token: zeros("int64", [1]), valid: zeros("int64", [1]),
+        control: zeros("int64", [8]), qwords: zeros("int32", [1, HM.cdiv(n, 4)]), unit: zeros("int64", [1]),
+        zmask: zeros("int8", [1, n]), umask: zeros("int8", [1, n]),
+        ledger: zeros("int32", [d.Tmax, n]), binding: [0] }
+    if p.enabled {
+        for flag in d.so { assert(flag == 0, "latent: user steering conflict") }
+        while len(d.sv) > 0 { let a = pop(d.sv); let b = pop(d.so) }
+        for l in 0..d.c.NL {
+            if l == p.layer { push(d.sv, st.steer); push(d.so, 1) } else { push(d.sv, zeros("int64", [n])); push(d.so, 0) }
+        }
+        d.st[0] = 0
+        if d.gpu {
+            gpu_batch_begin()
+            launch(K.dn_pack, HM.cdiv(n * HM.cdiv(n, 4), 256), p.matrix.W, p.words, n, n, n, HM.cdiv(n, 4))
+            gpu_batch_end()
+        }
+    }
+    return st
+}
+
+# Must be called after every REAL feed, including opaque runtime replay.
+# A sampled proposal never enters this API until the actor commits it.
+fn capture_commit(d: Dec.Dec, st: State, committed_token: tensor[int64, 1], position: int) {
+    assert(position == Dec.position(d) & position >= 1 & position <= d.Tmax, "latent capture: cache binding")
+    let start = min(st.binding[0], position - 1)
+    if d.gpu {
+        gpu_batch_begin()
+        launch(L.capture, HM.cdiv(d.c.D, 256), d.X.X[d.c.NL], committed_token, st.h, st.token,
+               st.valid, st.z, st.ledger, d.c.D, position, start)
+        gpu_batch_end()
+    } else {
+        assign(st.h, d.X.X[d.c.NL])
+        assign(st.token, committed_token)
+        for p in start..position { assign(st.ledger[p], st.z[0]) }
+        st.valid[0] = 1
+    }
+    st.binding[0] = position
+}
+
+# control ABI: [allow,actor,error,k_after,actor_total_after,run_total_after,
+# distribution_revision,LATENT_REENCODE]. Metadata dispatch reads are not policy
+# arithmetic. A refused control is a strict no-op, before any state/cache write.
+# Caller wraps this feed as LATENT_REENCODE so compiled tool/actor histories do
+# not advance. Resident QW/QA (or CPU LOG/GL) remain ready for Dec.skill_sample.
+fn reason_step(d: Dec.Dec, p: Params, st: State, control: tensor[int64, 1]) -> logic {
+    assert(len(control) == 8, "latent: control ABI")
+    if control[0] == 0 { return false }
+    assert(p.enabled & st.valid[0] == 1, "latent: unavailable state")
+    let pos = Dec.position(d)
+    assert(pos >= 1 & pos == st.binding[0], "latent: stale committed position")
+    assert(control[2] == 0 & control[3] >= 1 & control[3] <= p.kmax, "latent: unauthorized control")
+    if d.gpu {
+        gpu_batch_begin()
+        launch(K.dn_norm, 1, st.h, p.gain, st.qwords, st.unit, d.c.D, d.c.D0, HM.cdiv(d.c.D, 4))
+        launch(K.dn_lin, [HM.cdiv(d.c.D, 8), 1], st.qwords, st.unit, p.words, p.matrix.e, st.u, st.u,
+               p.sat, 1, d.c.D, HM.cdiv(d.c.D, 4), 16, HM.HI32, 0, 1)
+        launch(L.update, HM.cdiv(d.c.D, 256), st.z, st.u, st.steer, control, st.zmask, st.umask, d.c.D)
+        launch(L.copy_control, 1, control, st.control)
+        gpu_batch_end()
+    } else {
+        let q = zeros("int8", [1, d.c.D])
+        HM.inorm(st.h, p.gain, q, st.unit, d.c.D0)
+        HM.lin(q, st.unit, p.matrix, st.u, 16, HM.HI32, st.u, false)
+        let raw = cast(st.z, "int64") + cast(st.u, "int64")
+        assign(st.z, cast(clamp(raw, -HM.HI32, HM.HI32), "int32"))
+        assign(st.steer, cast(st.z[0], "int64"))
+        assign(st.control, control)
+    }
+    d.pos[0] = pos - 1
+    let logits = Dec.feed(d, [st.token])
+    assert(Dec.position(d) == pos, "latent: re-encoding advanced context")
+    capture_commit(d, st, st.token, pos)
+    return true
+}
+
+fn reset(d: Dec.Dec, st: State) {
+    # Match legacy latent_reset: working z resets; the last committed hidden,
+    # cache identity and historical steering stay valid. Actor owns counters.
+    if d.gpu {
+        gpu_batch_begin()
+        launch(L.reset_working, HM.cdiv(d.c.D, 256), st.z, st.steer, d.c.D)
+        gpu_batch_end()
+    } else {
+        assign(st.z, zeros("int32", [1, d.c.D]))
+        assign(st.steer, zeros("int64", [d.c.D]))
+    }
+}
+
+# Snapshot uses explicit cache identity supplied by the actor owner. Budget
+# state travels alongside numeric state rather than being independently reset.
+fn save_state(st: State, pre: str, cache_identity: int) {
+    save_tensor(pre + ".latent_meta.npy", tensor([2, st.binding[0], cache_identity], "int64"))
+    save_tensor(pre + ".latent_z.npy", st.z)
+    save_tensor(pre + ".latent_h.npy", st.h)
+    save_tensor(pre + ".latent_token.npy", st.token)
+    save_tensor(pre + ".latent_valid.npy", st.valid)
+    save_tensor(pre + ".latent_control.npy", st.control)
+    save_tensor(pre + ".latent_ledger.npy", contiguous(st.ledger[0..st.binding[0]]))
+}
+fn restore_state(d: Dec.Dec, st: State, pre: str, cache_identity: int) {
+    let m = load_tensor(pre + ".latent_meta.npy", "int64", 1)
+    assert(len(m) == 3 && m[0] == 2 & m[1] == Dec.position(d) & m[2] == cache_identity, "latent restore: cache identity mismatch")
+    assert(m[1] >= 0 & m[1] <= d.Tmax, "latent restore: positions")
+    assign(st.z, load_tensor(pre + ".latent_z.npy", "int32", 2))
+    assign(st.h, load_tensor(pre + ".latent_h.npy", "int32", 2))
+    assign(st.token, load_tensor(pre + ".latent_token.npy", "int64", 1))
+    assign(st.valid, load_tensor(pre + ".latent_valid.npy", "int64", 1))
+    assign(st.control, load_tensor(pre + ".latent_control.npy", "int64", 1))
+    assign(st.ledger[0..m[1]], load_tensor(pre + ".latent_ledger.npy", "int32", 2))
+    if d.gpu {
+        # Cast/copy for restore only; inference arithmetic remains device kernels.
+        assign(st.steer, cast(st.z[0], "int64"))
+    } else { assign(st.steer, cast(st.z[0], "int64")) }
+    st.binding[0] = m[1]
+}

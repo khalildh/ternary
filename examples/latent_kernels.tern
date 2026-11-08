@@ -1,0 +1,65 @@
+# Native integer latent-state and opt-in training-hook kernels.
+# Norm/matvec and backward reuse hybrid_int_kernels' exact integer operators.
+
+gpu kernel steer_forward(x: buf[int32], shift: buf[int32], mask: buf[int8], n: uint32) group 256 {
+    let i = global_id()
+    if i < n {
+        let v = int64(x[i]) + int64(shift[i])
+        mask[i] = int8(select(v > -2147483647 & v < 2147483647, 1, 0))
+        x[i] = int32(clamp(v, -2147483647, 2147483647))
+    }
+}
+
+gpu kernel steer_backward(dx: buf[int32], mask: buf[int8], dz: buf[int32], n: uint32) group 256 {
+    let i = global_id()
+    if i < n {
+        let v = dx[i] * int32(mask[i])
+        dx[i] = v
+        dz[i] = v
+    }
+}
+
+gpu kernel add_gradient(dx: buf[int32], extra: buf[int32], n: uint32) group 256 {
+    let i = global_id()
+    if i < n { dx[i] = int32(clamp(int64(dx[i]) + int64(extra[i]), -2147483647, 2147483647)) }
+}
+
+# Copies remain device-to-device. last_token is separate from the sampler's
+# proposed-token buffer, so selecting THINK cannot replace committed identity.
+gpu kernel capture(hidden: buf[int32], token: buf[int64], h: buf[int32], last_token: buf[int64],
+                   valid: buf[int64], z: buf[int32], ledger: buf[int32], d: uint32, position: uint32, start: uint32) group 256 {
+    let i = global_id()
+    if i < d {
+        h[i] = hidden[i]
+        for p in start..position { ledger[p * d + i] = z[i] }
+    }
+    if i == 0 { last_token[0] = token[0]; valid[0] = 1 }
+}
+
+gpu kernel copy_control(source: buf[int64], target: buf[int64]) group 256 {
+    let i = global_id()
+    if i < 8 { target[i] = source[i] }
+}
+
+gpu kernel update(z: buf[int32], u: buf[int32], steer: buf[int64], control: buf[int64],
+                  zmask: buf[int8], umask: buf[int8], d: uint32) group 256 {
+    let i = global_id()
+    if i < d & control[0] != 0 {
+        let v = int64(z[i]) + int64(u[i])
+        zmask[i] = int8(select(v > -2147483647 & v < 2147483647, 1, 0))
+        umask[i] = int8(select(u[i] > -2147483647 & u[i] < 2147483647, 1, 0))
+        z[i] = int32(clamp(v, -2147483647, 2147483647))
+        steer[i] = int64(z[i])
+    }
+}
+
+gpu kernel clear(z: buf[int32], h: buf[int32], steer: buf[int64], valid: buf[int64], d: uint32) group 256 {
+    let i = global_id()
+    if i < d { z[i] = 0; h[i] = 0; steer[i] = 0 }
+    if i == 0 { valid[0] = 0 }
+}
+
+gpu kernel reset_working(z: buf[int32], steer: buf[int64], d: uint32) group 256 {
+    let i = global_id()
+    if i < d { z[i] = 0; steer[i] = 0 }
+}

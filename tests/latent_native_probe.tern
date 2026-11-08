@@ -1,0 +1,70 @@
+# STEP TOKENS.npy OUTPUT_PREFIX K; CPU unless TERN_DEVICE=gpu.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import latent_runtime as Lat
+
+fn snap(d: Dec.Dec, st: Lat.State, pre: str) {
+    save_tensor(pre + ".z.npy", st.z)
+    save_tensor(pre + ".h.npy", st.h)
+    save_tensor(pre + ".logits.npy", d.X.LOG)
+    save_tensor(pre + ".groups.npy", d.X.GL)
+    save_tensor(pre + ".token.npy", st.token)
+    save_tensor(pre + ".control.npy", st.control)
+    save_tensor(pre + ".ledger.npy", contiguous(st.ledger[0..Dec.position(d)]))
+    save_tensor(pre + ".position.npy", tensor([Dec.position(d), st.binding[0]], "int64"))
+    for l in 0..d.c.NL {
+        let c = Dec.cache_of(d, l, d.Tmax)
+        save_tensor(format("{}.k{}.npy", pre, l), c.0)
+        save_tensor(format("{}.v{}.npy", pre, l), c.1)
+        save_tensor(format("{}.kw{}.npy", pre, l), c.2)
+        save_tensor(format("{}.vw{}.npy", pre, l), c.3)
+        save_tensor(format("{}.ks{}.npy", pre, l), c.4)
+        save_tensor(format("{}.vs{}.npy", pre, l), c.5)
+    }
+}
+let a = args()
+let c = Dec.load_cfg(a[0] + "/..")
+let P = Dec.load_params(c, a[0])
+HM.forward_only()
+Dec.load_window(c, a[0])
+let gpu = env("TERN_DEVICE") == "gpu"
+let d = Dec.new(c, P, 1, 32, gpu)
+Dec.set_lazy(d, false)
+let lp = Lat.load(a[0], c)
+let st = Lat.new_state(d, lp)
+let tokens = load_tensor(a[1], "int64", 1)
+for i in 0..len(tokens) {
+    let token = contiguous(tokens[i..i + 1])
+    let lg = Dec.feed(d, [token])
+    Lat.capture_commit(d, st, token, i + 1)
+}
+snap(d, st, a[2] + ".0")
+for k in 1..parse_int(a[3]) + 1 {
+    # A sampled THINK/proposal must never replace the stored committed token.
+    d.TOK[0] = 37
+    let ctrl = tensor([1, 0, 0, k, k, k, k, 4], "int64")
+    assert(Lat.reason_step(d, lp, st, ctrl), "reason not executed")
+    snap(d, st, a[2] + "." + str(k))
+}
+let refused = Lat.reason_step(d, lp, st, tensor([0, 0, 1, 0, 0, 0, 999, 4], "int64"))
+assert(-refused, "refused step executed")
+snap(d, st, a[2] + ".refused")
+let real = tensor([9], "int64")
+let lg = Dec.feed(d, [real])
+Lat.capture_commit(d, st, real, Dec.position(d))
+snap(d, st, a[2] + ".commit")
+let ids = zeros("int64", [len(tokens) + 1])
+for i in 0..len(tokens) { ids[i] = tokens[i] }
+ids[len(tokens)] = 9
+Dec.save_cache(d, a[2] + ".cache", ids)
+Lat.save_state(st, a[2] + ".saved", 12345)
+let other = Dec.new_actor(d)
+let other_state = Lat.new_state(other, lp)
+let loaded = Dec.load_cache(other, a[2] + ".cache")
+Lat.restore_state(other, other_state, a[2] + ".saved", 12345)
+let ctrl = tensor([1, 0, 0, 1, 100, 100, 100, 4], "int64")
+assert(Lat.reason_step(d, lp, st, ctrl), "continuation")
+assert(Lat.reason_step(other, lp, other_state, ctrl), "restored continuation")
+snap(d, st, a[2] + ".continued")
+snap(other, other_state, a[2] + ".restored")
+print("native latent recurrence complete")
