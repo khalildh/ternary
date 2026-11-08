@@ -1,0 +1,65 @@
+# Pinned exact-N/K schedules; no padding and no synthetic latent input tokens.
+import json as J
+import hybrid_int_model as HM
+import hybrid_int_train as HT
+import latent_phase_io as IO
+
+type Data = { tokens: tensor[int64,2], targets: tensor[int64,3], ledger: tensor[int32,3], initial_z: tensor[int32,2] }
+type Schedule = { paths: list[str], profiles: tensor[int64,2], order: tensor[int64,1], pin: str, bucket_pins: list[str] }
+fn field(v: J.Json, key: str) -> J.Json { return unwrap(J.get(v,key)) }
+fn number(v: J.Json, key: str) -> int { return unwrap(J.as_int(field(v,key))) }
+fn string(v: J.Json, key: str) -> str { return unwrap(J.as_str(field(v,key))) }
+fn boolean(v: J.Json, key: str) -> logic { return unwrap(J.as_bool(field(v,key))) }
+
+fn read_data(path: str) -> Data {
+    return Data { tokens: load_tensor(path+"/tokens.npy","int64",2), targets: load_tensor(path+"/targets.npy","int64",3),
+        ledger: load_tensor(path+"/ledger.npy","int32",3), initial_z: load_tensor(path+"/initial_z.npy","int32",2) }
+}
+fn check_data(d: Data, n, k, s, dim) {
+    assert(shape(d.tokens)[0] == s & shape(d.tokens)[1] == n & shape(d.targets)[0] == s & shape(d.targets)[1] == k+1 & shape(d.targets)[2] == n,"phase bucket tokens/targets profile")
+    assert(shape(d.ledger)[0] == s & shape(d.ledger)[1] == n & shape(d.ledger)[2] == dim & shape(d.initial_z)[0] == s & shape(d.initial_z)[1] == dim,"phase bucket ledger/z profile")
+}
+fn verify_bucket(path: str, n, k, s, dim, require_actor: logic) -> str {
+    let data = read_data(path)
+    check_data(data,n,k,s,dim)
+    if require_actor {
+        let m = unwrap(J.read(path+"/phase_manifest.json"))
+        assert(number(m,"version") == 2 & string(m,"kind") == "actor-authorized-phase-bucket" & string(m,"split") == "train","phase schedule requires certified training buckets")
+        assert(boolean(m,"authorization_captured") & boolean(m,"source_profile_hidden_parity") & boolean(m,"full_other_buffer_parity"),"phase bucket authorization/profile/OTHER evidence missing")
+        assert(number(m,"N") == n & number(m,"K") == k & number(m,"S") == s & number(m,"D") == dim,"phase manifest profile mismatch")
+        let p = field(m,"decoder_profile")
+        let yarn = HM.yarn_len()
+        assert(number(p,"query_levels") == HM.qlevels() & number(p,"rope_int") == HM.rope_int() & number(p,"trained_T0") == yarn[1] & number(p,"yarn_length") == yarn[0] & number(p,"probability_bits") == 15,"phase bucket decoder profile differs from training")
+    }
+    return IO.dataset_pin(path,[shape(data.tokens),shape(data.targets),shape(data.ledger),shape(data.initial_z)])
+}
+fn load(path: str, dim, require_actor: logic) -> Schedule {
+    let spec = unwrap(J.read(path))
+    assert(number(spec,"version") == 1 & string(spec,"kind") == "exact-phase-schedule","phase schedule schema")
+    let entries = unwrap(J.as_list(field(spec,"buckets")))
+    let ids = unwrap(J.as_list(field(spec,"order")))
+    assert(len(entries)>0 & len(entries)<=256 & len(ids)>0 & len(ids)<=4096,"phase schedule bounds")
+    let parent = IO.parent(path)
+    let paths: list[str] = []
+    let pins: list[str] = []
+    let profiles = zeros("int64",[len(entries),3])
+    for i in 0..len(entries) {
+        let e = entries[i]
+        let name = string(e,"path")
+        let dir = parent + "/" + name
+        if starts_with(name,"/") { dir = name }
+        let n = number(e,"N"); let k = number(e,"K"); let s = number(e,"S")
+        assert(n>0 & n<=64 & k>=1 & k<=2 & s>0,"phase schedule exact N/K/S bounds")
+        let pin = verify_bucket(dir,n,k,s,dim,require_actor)
+        assert(trim(pin) == string(e,"pin"),"phase schedule bucket pin mismatch")
+        profiles[i][0]=n; profiles[i][1]=k; profiles[i][2]=s
+        push(paths,dir); push(pins,pin)
+    }
+    let order = zeros("int64",[len(ids)])
+    for i in 0..len(ids) {
+        let id = unwrap(J.as_int(ids[i]))
+        assert(id>=0 & id<len(entries),"phase schedule bucket ID")
+        order[i]=id
+    }
+    return Schedule { paths: paths, profiles: profiles, order: order, pin: IO.data_hash(path)+"\n", bucket_pins: pins }
+}

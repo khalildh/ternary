@@ -1,0 +1,140 @@
+# latent-buckets BASE LATENT SCHEDULE.json NEW_OUT STEPS [from_opt=1 etrit=1 ...]
+# Every bucket has exact N/K. A single active context is reconciled then dropped
+# before another is allocated; base, U state and gradient storage are shared.
+import hybrid_int_train as HT
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import latent_runtime as Lat
+import latent_train as LT
+import latent_policy as LP
+import latent_phase_io as IO
+import latent_phase_state as State
+import latent_bucket_schedule as Buckets
+import train_files as Files
+
+fn canonical(path: str) -> str {
+    let p = realpath(path,ptr_null())
+    assert(-ptr_is_null(p),"phase path cannot be resolved: "+path)
+    let value = ptr_str(p); free(p); return value
+}
+fn text(test: logic, yes: str, no: str) -> str { if test { return yes }; return no }
+fn begin(c: HM.Cfg, p: HM.Params, lp: Lat.Params, gpu: logic, k, seed, base_seed, source: str) -> list[LP.Policy] {
+    let t = LT.create(c,p,lp,gpu,k,seed)
+    LT.set_base_backward_seed(t,base_seed)
+    if lp.meta[6]>0 { LT.restore_optimizer(t,source) }
+    return [LP.create(t)]
+}
+type StepResult = { loss: tensor[int64,2], counts: list[int], update: list[int] }
+fn train_one(active: list[LP.Policy], data: Buckets.Data, cursor, step) -> StepResult {
+    let p = active[0]
+    let d = p.latent.X.cfg.D
+    let tape = LT.forward(p.latent,contiguous(data.tokens[cursor]),contiguous(data.targets[cursor]),contiguous(data.ledger[cursor]),reshape(contiguous(data.initial_z[cursor]),[1,d]))
+    LP.backward(p,tape,step)
+    let update = LP.update(p,parse_int(HT.opt("lr",str(HM.LR))),1,65536,0)
+    let counts: list[int]=[]
+    for phase in 0..tape.k+1 { push(counts,tsum(cast(ge(data.targets[cursor][phase],0),"int64"))) }
+    return StepResult { loss: tape.losses, counts: counts, update: update }
+}
+fn save_model(active: list[LP.Policy], original: HM.Cfg, out: str) {
+    assert(-file_exists(out) && Files.make_dir(out)==0,"bucket trainer refuses existing checkpoint")
+    let t = active[0].latent
+    HT.save_state(t.X.cfg,t.X,t.base,out)
+    LT.save(t,out)
+    save_tensor(out+"/cfg.npy",HM.cfg_vec(original))
+}
+
+let a=args()
+assert(len(a)>=6 && a[0]=="latent-buckets","latent-buckets BASE LATENT SCHEDULE OUT STEPS")
+let source=a[1]; let output=a[4]
+let iterations=parse_int(a[5]); let cadence=parse_int(HT.opt("ckpt_every","100"))
+let seed=parse_int(HT.opt("seed","0")); let base_seed=parse_int(HT.opt("base_seed",str(seed)))
+let lr=parse_int(HT.opt("lr",str(HM.LR))); let carry=HT.opt("from_opt","1")=="1"
+assert(iterations>0 & cadence>=0,"bucket trainer steps/cadence")
+let original=Dec.load_cfg(source)
+IO.configure(Dec.with_bt(original,1,1),original,source)
+let schedule=Buckets.load(a[3],original.D,HT.opt("allow_synthetic","0")!="1")
+let scopes=[source,a[2],a[3]]
+for dir in schedule.paths { push(scopes,dir) }
+IO.fresh_output_many(output,scopes,canonical)
+save_tensor(output+"/cfg.npy",HM.cfg_vec(original))
+write_file(output+"/schedule.pin",schedule.pin)
+write_file(output+"/schedule.json",read_file(a[3]))
+
+let steps=0; let position=0; let offset=0
+let cursors=zeros("int64",[len(schedule.paths)])
+if carry & file_exists(source+"/bucket.meta.npy") {
+    let m=load_tensor(source+"/bucket.meta.npy","int64",1)
+    assert(len(m)==7 && m[0]==2 & m[3]==seed & m[4]==lr & m[6]==base_seed,"bucket resume optimizer profile")
+    assert(read_file(source+"/schedule.pin")==schedule.pin,"bucket resume schedule pin mismatch")
+    assert(load_tensor(source+"/bucket.profiles.npy","int64",2)==schedule.profiles && load_tensor(source+"/bucket.order.npy","int64",1)==schedule.order,"bucket resume profiles/order mismatch")
+    let restored=load_tensor(source+"/bucket.cursors.npy","int64",1)
+    assert(len(restored)==len(cursors),"bucket resume cursor count")
+    assign(cursors,restored)
+    steps=m[1]; position=m[2]; offset=m[5]
+} else if carry & file_exists(source+"/policy.meta.npy") {
+    assert(HT.opt("from_fixed","0")=="1","fixed-to-bucket transition requires from_fixed=1")
+    let m=load_tensor(source+"/policy.meta.npy","int64",1)
+    let seeds=load_tensor(source+"/policy.seeds.npy","int64",1)
+    assert(len(m)==8 && m[0]==1 & m[3]==seed & m[4]==lr && len(seeds)==2 && seeds[0]==base_seed & seeds[1]==seed,"fixed-to-bucket optimizer profile mismatch")
+    steps=m[1]; offset=m[7]
+}
+assert(position>=0 & position<len(schedule.order),"bucket resume schedule cursor")
+for i in 0..len(cursors) { assert(cursors[i]>=0 & cursors[i]<schedule.profiles[i][2],"bucket resume record cursor") }
+let first=schedule.order[position]
+let c=Dec.with_bt(original,1,schedule.profiles[first][0])
+IO.configure(c,original,source)
+let base=HT.load_params(c,source,base_seed,carry)
+assert(-file_exists(source+"/E.tacc.npy") | HT.ETRIT,"bucket training carried trit E requires etrit=1")
+HT.setup_etrit(c,base,base_seed,lr,text(carry,source,""))
+HT.setup_ttrit(c,base,base_seed,lr,text(carry,source,""),output)
+let lp=Lat.load_training(a[2],c)
+let origin=IO.latent_origin(a[2],lp,carry)
+write_file(output+"/latent_origin.json",origin)
+let active=begin(c,base,lp,HT.GPU,schedule.profiles[first][1],seed,base_seed,a[2])
+let shared=State.preserve(active[0])
+if steps==0 { offset=shared.counters[0] }
+assert(shared.counters[0]==steps+offset,"bucket resume latent/base phase counter relation")
+let active_n=c.T; let active_k=schedule.profiles[first][1]
+HT.NATIVE_METADATA[0]=source
+
+for iteration in 0..iterations {
+    let bucket=schedule.order[position]
+    let n=schedule.profiles[bucket][0]; let k=schedule.profiles[bucket][1]
+    let switched=0
+    if n!=active_n | k!=active_k {
+        State.drop(active)
+        assert(len(active)==0,"old context retained in active descriptors")
+        c=Dec.with_bt(original,1,n)
+        IO.configure(c,original,source)
+        push(active,State.attach(shared,c,HT.GPU,k))
+        active_n=n; active_k=k; switched=1
+    }
+    let data=Buckets.read_data(schedule.paths[bucket])
+    Buckets.check_data(data,n,k,schedule.profiles[bucket][2],original.D)
+    let cursor=cursors[bucket]
+    let result=train_one(active,data,cursor,steps+1)
+    steps=steps+1
+    cursors[bucket]=cursor+1
+    if cursors[bucket]==schedule.profiles[bucket][2] { cursors[bucket]=0 }
+    position=position+1
+    if position==len(schedule.order) { position=0 }
+    let losses: list[int]=[]
+    for phase in 0..k+1 { push(losses,tsum(result.loss[phase])) }
+    append_file(output+"/metrics.jsonl","{\"step\":"+str(steps)+",\"bucket\":"+str(bucket)+",\"record\":"+str(cursor)+",\"N\":"+str(n)+",\"K\":"+str(k)+",\"context_rebuilt\":"+str(switched)+",\"phase_loss_q16\":"+HT.json_ints(losses)+",\"phase_tokens\":"+HT.json_ints(result.counts)+",\"latent_flips\":"+str(result.update[2])+"}\n")
+    print(format("bucket step{} bucket{} N{} K{} record{} nextschedule{} flips{}",steps,bucket,n,k,cursor,position,result.update[2]))
+    let checkpoint=iteration==iterations-1
+    if cadence>0 { if steps%cadence==0 { checkpoint=true } }
+    if -checkpoint { continue }
+    let out=output+"/step_"+str(steps)
+    save_model(active,original,out)
+    save_tensor(out+"/bucket.meta.npy",tensor([2,steps,position,seed,lr,offset,base_seed],"int64"))
+    save_tensor(out+"/bucket.cursors.npy",cursors)
+    save_tensor(out+"/bucket.profiles.npy",schedule.profiles)
+    save_tensor(out+"/bucket.order.npy",schedule.order)
+    save_tensor(out+"/policy.seeds.npy",tensor([base_seed,seed],"int64"))
+    write_file(out+"/schedule.pin",schedule.pin)
+    write_file(out+"/schedule.json",read_file(a[3]))
+    write_file(out+"/latent_origin.json",origin)
+    IO.copy_model_metadata(source,out,output)
+    write_file(out+"/policy.json","{\"version\":2,\"kind\":\"same_position_bucket_policy\",\"encoded_think_inputs\":false,\"optimizer_restart\":"+text(carry,"false","true")+",\"benefit\":\"unestablished\",\"source\":"+HT.json_str(source)+",\"schedule\":"+HT.json_str(a[3])+"}\n")
+}
