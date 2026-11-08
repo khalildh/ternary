@@ -166,3 +166,37 @@ def test_actor_growth_can_rebuild_tool_features_at_final_v(source, tmp_path):
     assert loaded.nb == 6
     assert loaded.get("calc").lo == 12
     assert set(loaded.padding) == {31, 49, 50, 51}
+
+
+def test_combined_tools_and_native_actors_grow_once(source, tmp_path):
+    from tfs.prepare_native import prepare
+    from tfs.actor_v2 import layout_of
+    from tfs import tools
+    step = tmp_path / "combined" / "step_1"
+    manifest = prepare(source, step, kinds=["calc"], actors=3, inbox=2, log=lambda _: None)
+    lay = layout_of(step)
+    assert lay.v0 == 31  # no intermediate group padding before the actor block
+    assert manifest["requested_v"] == lay.V == 54
+    assert manifest["vocabulary"] == 56
+    np.testing.assert_array_equal(np.load(step / "padding.npy"), [54, 55])
+    ts = tools.Toolset.load(step)
+    assert ts.V == 56 and ts.get("calc").net.ftable.shape[0] == 56
+    assert (step / "actor_descriptors/descriptor_tokens.npy").exists()
+    assert manifest["trained"] is False
+
+
+def test_token_name_collision_fails_before_copy(source, tmp_path):
+    out = tmp_path / "bad_names" / "step_1"
+    with pytest.raises(ValueError, match="requested ID"):
+        grow_vocabulary(source, out, 14, tokens=["<|dup|>", "<|dup|>"])
+    assert not out.exists()
+
+
+def test_qualified_dns_names_compose_with_vm():
+    from tfs import dns, vm
+    legacy = dns.DnsTool(70, 500, fetch_lo=1)
+    qualified = dns.DnsTool(70, 500, fetch_lo=1, qualified=True)
+    assert "<|go|>" in legacy.tokens()
+    assert "<|d_go|>" in qualified.tokens()
+    assert not set(qualified.tokens()) & set(vm.Layout(500).tokens())
+    assert qualified.config()["qualified"] is True

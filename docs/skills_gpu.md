@@ -107,3 +107,17 @@ After actor vocabulary growth, call `tfs.checkpoint.rebuild_tool_vocabulary(step
 to re-export existing skill blocks at final cfg.V before native serialization.
 This regenerates code width, feature rows, classes and padding metadata while
 preserving every tool token ID and configuration.
+
+## Combined checkpoint preparation
+
+`python -m tfs.prepare_native BASE_STEP OUT_STEP` reserves all16 root blocks
+(22 registered components) and native actor v2 in one vocabulary growth. Nets
+are exported at final group-padded V; actor descriptors and untrained status are
+recorded. DNS qualified marker names (`<|d_go|>`, etc.) avoid the legacy DNS/VM
+`<|go|>` naming collision. Existing DNS checkpoints retain their old token names.
+Tokenizer collisions are checked before copying checkpoint weights.
+
+`data.validate_dataset` checks uint32 storage for the real vocabulary, ID bounds,
+padding exclusion, binary masks and matching lengths, supervised targets, and
+exact document leakage across splits. It writes SHA256 token/mask/tokenizer hashes
+and explicit provenance to `manifest.json`.
