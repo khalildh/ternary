@@ -155,7 +155,22 @@
     }
     return {updateSha256: await digest(await files(update)), webgpuCertified: false};
   }
-  const api = {canonical, digest, files, checkPackage, validateJob, validateUpdate};
+  function trainingArgs(job, dirs) {
+    // Serialization of crowd.llm_jobs.job_args, covered by cross-language parity.
+    const allowed = new Set(["etrit", "mixed", "dlen", "dblock", "mask_id", "lr", "egamma", "gamma"]);
+    const seen = new Set(), opts = job.opts.split(" ").filter(Boolean);
+    for (const option of opts) {
+      const [key, value, extra] = option.split("=");
+      need(allowed.has(key) && /^\d+$/.test(value) && extra === undefined && !seen.has(key), "unsafe trainer option");
+      if (key === "etrit") need(value === "0" || value === "1", "unsupported embedding optimizer mode");
+      seen.add(key);
+    }
+    return ["train", dirs.run, `from=${dirs.state}`, "from_opt=1", `data=${dirs.data}`,
+      `starts=${dirs.data}/starts.npy`, "batch=1", `seq=${job.seq}`, `tokens=${job.steps * job.seq}`,
+      "sched=wsd", "warmup_tokens=0", `ckpt_every=${job.steps}`, `eval_tokens=${job.seq}`, "resume_dir=0",
+      `seed=${job.seed}`, ...opts];
+  }
+  const api = {canonical, digest, files, checkPackage, validateJob, validateUpdate, trainingArgs};
   g.AgentPackage = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof self !== "undefined" ? self : globalThis);

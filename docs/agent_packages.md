@@ -9,7 +9,8 @@ coordinator. No judge, grader or heldout set is changed here.
 
 This contract is provisional until the combined skill/actor model's checkpoint,
 runtime and ABI are frozen. The tests use tiny CPU fixtures, a real tiny native
-CPU donor/replay/merge, and browser-compatible JavaScript executed in Node.
+CPU donor/replay/merge over the existing HTTP/shared-JS worker path, and
+browser-compatible JavaScript executed in Node.
 These establish neither full-model correctness nor actual browser/WebGPU
 execution, learned delegation, natural-language retention or a capacity benefit.
 Peers on this Mac are **same-host simulations**, not internet/multihost evidence.
@@ -32,7 +33,7 @@ The manifest contains:
 | `package_id` | SHA-256 of canonical JSON excluding this field |
 | `vocab_size` | Exact `cfg.npy` vocabulary size |
 | `files[path]` | Relative name, byte size, SHA-256, role |
-| `capabilities` | Versioned ABI, interfaces and advertisements; `abi_version` required |
+| `capabilities` | Static versioned ABI, interfaces and graph pins; `abi_version` required |
 | `replay_pins` | External pins including `trainer_sha256`, `tool_sha256` for native replay |
 | `evaluation_pins` | Root/main-owned frozen judge, heldout and evaluation configuration hashes |
 
@@ -48,6 +49,11 @@ glob of arbitrary NPY files. Provisional latent-v2 W/scales/gains/U have no dono
 serializer in this ABI; actor z/k/ledger are ephemeral runtime state and must not
 be nominated as donor-trainable checkpoint tensors. Legacy latent state does not
 silently acquire v2 semantics. New state requires a distinct, tested ABI.
+The actual `latent/lat.npy`, `lat.e.npy`, `lat.g.npy`, `meta.npy` layout is rejected
+for donation and growth under this ABI, including when a caller leaves it marked
+protected. Merely freezing or archiving that directory cannot establish continued
+learning/preservation of the recurrence and its optimizer. Persisted U state and
+the final serializer remain Stage1 integration gates.
 
 `tfs.tools.weight_source(step, metadata=None)` resolves `native_bundle.json`
 chains using the same schema equality, version and cycle checks as
@@ -64,6 +70,21 @@ can bind these through `capabilities.asset_paths` (relative files/directories) a
 `capabilities.asset_pins` (relative file → SHA-256); validation checks existence,
 protection and matching pins. Keep these paths aligned with the native capability
 descriptor's artifact/runtime scopes.
+
+Only static capability interfaces and projection/provider/ingress graph pins go
+inside the package. Full `native_descriptor` objects, signed advertisements and
+checkpoint/package-dependent identities are rejected from capabilities. After
+validation, rebuild/reverify the dynamic descriptor from the candidate checkpoint,
+then sign the external `{descriptor_id, package_id}` advertisement. It never
+describes changed weights under the old signed checkpoint identity.
+
+External actor ABI1 can pin the target spec
+`7e5bb3bad20db560170289a8f89761ee4bc7632d2f4a0c3f32684fbc6f6d4555`
+through static capability fields. Its Intent32/Result24 int64 buffers remain
+binary assets; four uint32 nonce limbs fit safe JSON integers. Larger int64
+cells must not be converted to JavaScript Numbers. Hashing, copies, native delta
+bundles and validation preserve their raw bytes. A target hash does not certify
+the pending compiled controller, suspend/wake path or result admission.
 
 Canonical JSON uses sorted Unicode keys, UTF-8, compact separators and safe
 integer values; floats are excluded so Python and JavaScript produce the same
@@ -95,14 +116,20 @@ verifier hash alone cannot authenticate a receipt: the external
 checking a trusted verification log/signature or deterministic replay. Missing
 verification fails closed. Actor `verified=True` fields provide no authority.
 No evidence class is automatically upgraded.
+Real Stage1 admission must additionally use its pinned
+`tfs.skill_data_contract.Ledger` from the verification callback: preserve profile,
+source-manifest and semantic DAG/entity holdout annotations, require native-token
+replay for actor SFT, and admit natural language only from pinned natural-language
+replay. SourceRole.MODEL tokens map to policy targets; forced skills, actor
+mail/task/runtime, common-adapter replay and capability-result tokens are masked.
+A structured event witness remains ineligible even when its transport is signed.
 
 `prepare_job_data(tool, curriculum, out, *, steps, seq, seed)` serializes through
-the existing SFT writer and calls native `crowd_llm_tool jobdata`. Original
+the existing wide-ID `tfs.data` writers and calls native `crowd_llm_tool jobdata`. Original
 train/valid masks follow their selected windows. The selected curriculum and
 receipts are included as `curriculum.json`; its hash binds the job to the token
-selection. The existing SFT writer currently rejects IDs above 65535; this path
-fails explicitly instead of truncating them. The native job windows themselves
-use uint32 and a checked `meta.json`.
+selection. IDs beyond 65535 remain exact: source width is selected from vocabulary
+and IDs, and native job windows use uint32 with a checked `meta.json`.
 
 ## Donation, verification and version changes
 
@@ -131,11 +158,11 @@ use uint32 and a checked `meta.json`.
    native replay says nothing about whether a browser or WebGPU was used. Actual
    browser evidence requires a separately observed browser execution plus native
    replay, tied to the same job and update.
-6. Before promotion, checkpoint-dependent capability descriptor pins and signed
-   advertisements must be reverified/rebound to the candidate. Static ABI,
-   token IDs, circuit graphs and actor interfaces stay protected. A descriptor
-   pinned to the old checkpoint cannot certify the new learned state. Root/main
-   chooses and records version promotion or rejection.
+6. Root/main chooses and records local version promotion or rejection using the
+   frozen evaluation. Before serving/advertising that new version, external
+   checkpoint-dependent descriptors and signed advertisements must be reverified
+   and reissued. Static ABI, token IDs, circuit graphs and actor interfaces stay
+   protected. An old signed checkpoint identity cannot certify new learned state.
 7. `snapshot(package_dir, destination)` creates an independently copied rollback
    point. `restore(saved, destination, expected_id=...)` validates the saved
    package before replacing the candidate through a staged directory rename.
@@ -145,10 +172,113 @@ use uint32 and a checked `meta.json`.
 
 `crowd/static/agent_package.js` provides the matching browser-compatible
 `checkPackage`, `validateJob` and `validateUpdate` preflights over file-byte Maps.
-It requires explicit opt-in and trusted expected IDs. It does not start training,
-grant consent, or produce WebGPU certification. Integrating it with live donor
-delivery is a separate scheduled phase; legacy crowd routes do not silently
-become protected-agent routes by loading this module.
+It requires explicit opt-in and trusted expected IDs. The validator itself does
+not grant consent or produce WebGPU certification.
+
+## Existing coordinator/browser adapter
+
+`crowd.agent_donor.AgentCoordinator` implements one bounded protected round on
+the existing `crowd.llm.make_handler` surface and `CrowdLLM.run` client. It uses
+the same `/api/llm/job`, `/llm/state`, `/llm/data` and `/api/llm/result` routes,
+Web Worker, WebAssembly trainer and native job helpers. Extra job/package routes
+serve the pinned contract and nested fixed assets. Full learned/optimizer uploads
+carry a provenance entry alongside the existing delta-bundle manifest. Native
+metadata emitted by the trainer does not become an allowed protected update.
+
+`/train-agent` requires a separate unchecked compute-donation checkbox before
+creating the worker; `?auto=1` cannot grant consent. The shared client requires
+the same explicit opt-in in protected mode and validates all package assets,
+dataset masks, job identity and training arguments before calling the trainer.
+Native Node donation uses an explicit `--agent-opt-in` flag. Ordinary legacy
+jobs retain their existing path; a legacy-worker compatibility test exercises it.
+
+The adapter requires an external `evaluator(base, candidate, pins)` and its
+source path plus `evaluation_files` mapping for dependencies, configuration and
+heldout data. Required pins are `judge_sha256`, `judge_entrypoint_sha256`,
+`judge_dependencies_sha256`, `judge_config_sha256`, and `heldout_sha256`.
+Entrypoint identity is `digest({module: fn.__module__, qualname: fn.__qualname__})`.
+`evaluation_file_pin(path)` hashes a file's bytes or a directory's file inventory;
+files are checked before and after evaluation. The receipt must bind the exact
+source and candidate package IDs, the complete pins and an explicit decision.
+Wrong-candidate scores or changed code/config/heldout inputs cannot promote.
+This adapter creates no grader and changes no heldout set. Its CPU tests use an
+explicit fixture gate, not a production model-quality judge.
+
+On acceptance it calls mandatory native replay/check/merge, then the evaluator,
+and either stages the full candidate into `current/` or restores the full saved
+package. The append-only round events bind job, update and package IDs and the
+evaluation receipt. Dynamic signed discovery/serving advertisements remain a
+separate post-validation handoff. The adapter intentionally supports one job,
+serializes verification, caps package/upload bytes, and refuses work below 25%
+free memory. It binds to loopback and has no public hosting mode.
+
+When `--web` is supplied, browser JS/Wasm (and optional external WGSL) bytes are
+served only when they match `browser_js_sha256`, `browser_wasm_sha256`, and
+`browser_kernels_sha256` replay pins respectively. The worker records GPU dispatch
+counter deltas *after initialization/self-tests* and ties them to the exact job.
+`headless_worker.js --agent-opt-in --require-gpu-work` requires a positive training
+dispatch counter plus a matching job/update hash and verified native result.
+Adapter availability, requested backend and startup self-tests cannot satisfy it.
+Raw browser observations can be written through `--evidence`; no full-model or
+learned-coordination certificate is manufactured by the client or server.
+
+## Scheduled browser backend check
+
+Do not execute this recipe until the root/main resource owner grants the phase.
+The first shape is the tiny CPU-tested fixture: V8, D8, one layer/head, F2, seq4,
+one training step. `TERN_DEVICE=gpu` forces the existing GPU trainer path, but the
+observer must still see job-bound dispatches. If dispatches are zero, the attempt
+fails the evidence gate; choose the smallest eligible shape in a subsequent
+scheduled phase and disclose it. This cannot certify the full Stage1 model.
+
+Build from this same checkout, one compiler process and a 128MB GC heap:
+
+```
+TERN_WASM_JOBS=1 TERN_WASM_HEAP_MB=128 uv run python -m tern.wasm examples/hybrid_int_train.tern --web -o build/agent-web128/hybrid_int_train.js
+```
+
+For a fixture-only same-host backend check, start the following bounded server.
+The fixture evaluator is deliberately rejecting: this observes real browser
+learning/replay and bit-exact rollback without claiming model-quality promotion.
+Its code, entrypoint, dependency/config and heldout fixtures are pinned by the
+same helper used in the CPU lifecycle tests. Native binaries use a private output
+directory; no shared main-thread trainer binary is overwritten.
+
+```python
+# Run with TERN_NO_GPU=1 uv run python (native coordinator/replay is CPU).
+import sys
+from pathlib import Path
+from http.server import ThreadingHTTPServer
+sys.path.insert(0, "tests")
+from test_agent_donor import coordinator, reject_fixture
+from crowd import llm, llm_jobs as J
+from tern.compiler import build
+
+native = Path("build/agent-browser-native")
+native.mkdir(parents=True, exist_ok=True)
+tools = {}
+for name, source in (("trainer", J.TRAINER_SRC), ("tool", J.TOOL_SRC)):
+    tools[name] = native / name
+    build(source.read_text(), str(tools[name]), source)
+co = coordinator(Path("build/agent-browser-fixture"), tools, reject_fixture,
+                 web=Path("build/agent-web128"))
+print("PACKAGE_ID=" + co.package_id, flush=True)
+ThreadingHTTPServer(("127.0.0.1", 8771), llm.make_handler(co)).serve_forever()
+```
+
+Use the printed package ID, a locally available Playwright module and Chrome:
+
+```
+NODE_PATH=/path/to/existing/node_modules node crowd/headless_worker.js http://127.0.0.1:8771 same-host-browser --agent-opt-in --package-id PACKAGE_ID --require-gpu-work --jobs 1 --threads 1 --timeout 120 --evidence build/agent-browser-observation.json
+```
+
+Expected budget: one browser/trainer job, one CPU replay, tiny checkpoint/graph
+assets, 128MB collector heap, initial Wasm memory64MB, two-renderer limit and one
+training thread. Reserve up to 2GB resident for browser/GPU/native overhead and
+120s for the observation (one-time build separately, about 1–2GB working memory
+as a conservative estimate). Measure actual memory and stop if free memory drops
+below 25%; these are estimates, not measured browser results. No browser build,
+dispatch or WebGPU evidence is claimed by the CPU tests.
 
 ## Selective growth gate
 
@@ -180,7 +310,7 @@ automatic judge modification or full-model benefit is claimed by this contract.
 ## Validation
 
 ```
-TERN_NO_GPU=1 uv run pytest -n0 -q tests/test_agent_package.py
+TERN_NO_GPU=1 uv run pytest -n0 -q tests/test_agent_package.py tests/test_agent_donor.py tests/test_tfs_checkpoint.py::test_native_metadata_survives_training_checkpoint tests/test_crowd_llm.py::test_end_to_end_full
 ```
 
 The suite includes full-package byte rollback, artifact tamper and metadata loss,

@@ -12,6 +12,7 @@
 //
 // Messages to the page: {type: "status" | "device" | "job" | "result" | "progress" | "gpu" | "error" | "done", ...}.
 importScripts("/static/llm_core.js");    // CrowdLLM
+importScripts("/static/agent_package.js");
 
 let stopped = false, wasmModule = null, wgsl = "", env = null, device = null;
 const say = (type, extra) => postMessage({type, ...extra});
@@ -82,7 +83,7 @@ function progress(t) {
 const files = new Map();
 const under = (p, d) => p === d || p.startsWith(d + "/");
 
-async function start(name, threads, want, token) {
+async function start(name, threads, want, token, optedIn, expectedPackageId) {
   if (!self.crossOriginIsolated) throw new Error("this page is not cross-origin isolated: WebAssembly threads need it");
   await setup(threads, want);
   const io = {
@@ -93,12 +94,12 @@ async function start(name, threads, want, token) {
       .map(p => p.slice(d.length + 1)),
     mkdir: async () => {},
     rmrf: async d => { for (const p of [...files.keys()]) if (under(p, d)) files.delete(p); },
-    train: async args => {
+    train: async (args, job = {}) => {
       const give = [...files].filter(([p]) => !under(p, "/run"));
       const seen = new Set(), transfer = [];
       for (const [, b] of give) if (!seen.has(b.buffer)) { seen.add(b.buffer); transfer.push(b.buffer); }
       for (const [p] of give) files.delete(p);
-      const r = await runTrainer({module: wasmModule, env, wgsl, files: give, args, probe: false}, transfer);
+      const r = await runTrainer({module: wasmModule, env, wgsl, files: give, args, probe: false, job}, transfer);
       for (const [p, b] of r.files || []) files.set(p, b);
       if (r.stats) say("gpu", r.stats);
       return {code: r.code, lines: r.lines};
@@ -106,7 +107,7 @@ async function start(name, threads, want, token) {
     say,
   };
   const dirs = {base: "/base", state: "/state", data: "/data", run: "/run"};
-  await CrowdLLM.run("", name, io, dirs, {stopped: () => stopped, token});
+  await CrowdLLM.run("", name, io, dirs, {stopped: () => stopped, token, optedIn, expectedPackageId});
   say("status", {text: "stopped"});
 }
 
@@ -115,6 +116,7 @@ onmessage = e => {
   if (e.data.type === "start") {
     stopped = false;
     const threads = Math.max(1, Math.min(8, Number(e.data.threads) || 2));
-    start(e.data.name, threads, e.data.device || "auto", e.data.token || "").catch(err => say("error", {text: String(err && err.message || err)}));
+    start(e.data.name, threads, e.data.device || "auto", e.data.token || "", e.data.optedIn === true,
+      e.data.expectedPackageId || "").catch(err => say("error", {text: String(err && err.message || err)}));
   }
 };
