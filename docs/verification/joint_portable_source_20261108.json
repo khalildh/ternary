@@ -1,0 +1,39 @@
+{
+  "D": 32,
+  "V": 70,
+  "layers": 2,
+  "phase_steps": 6,
+  "latent_offset": 0,
+  "next_schedule_position": 2,
+  "bucket_cursors": [
+    1,
+    0
+  ],
+  "embedding_u_steps": 6,
+  "schedule_version": 2,
+  "bucket_metadata_version": 3,
+  "native_continuation_profile": "logical-schedule-v2/bucket-meta-v3",
+  "historical_mapping_sha256": "de832892c550f5e3eac6ae59ca8ecb61036a3b6f79132623479fd4e83c04b57b",
+  "historical_transition_sha256": "7d8a0bbdf2a7cee977955a34e5415086cb64c2f1f04649e35db5c251b8b6889d",
+  "historical_legacy_schedule_sha256": "37c32e9ff55845261c419d9886d065bd0ea9bd37bf43061cbfb278098e70b814",
+  "source_transition_state_verified": false,
+  "donor_admission": false,
+  "browser_profile_verified": false,
+  "quality_established": false,
+  "format": "portable-joint-source-inspection-v1",
+  "source_checkpoint": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-schedule-runtime/build/portability_gpu_evidence/portable/step_6",
+  "numeric_source_commit": "94ab7aa54c1d89213d89d8108f89f9a9de12a0b2",
+  "tiny_native_artifact_inventory_sha256": "4a97635a0683dcb1a6c8c5d2e44deca189f883a0d26186e604819d3096208724",
+  "header_count": 94,
+  "source_code_sha256": "2bba438a2d9621c7255e1fd43595f0f31b05135f35881fb6c6c5ab05bc5806ee",
+  "package_code_sha256": "e690afa305edd4fe38e4a0445a6977a11e2392c36e648935add0611bfbc55777",
+  "validation": {
+    "passed": 84,
+    "seconds": 3.34,
+    "gpu_disabled": true,
+    "junit_sha256": "461aadba5efba8cc015a9dcdb5033a43c756aff498251aa0504f7a7fc105eba2"
+  },
+  "full_model_executed": false,
+  "native_transition_reexecuted": false,
+  "scope": "Read-only inspection of numeric owner retained tiny portable native checkpoint plus synthetic source-package/history corruption tests. Existing native output archived only as evidence; no native update/replay/admission or full-model/broad quality proof performed here."
+}

@@ -1,0 +1,34 @@
+{
+  "full_model_executed": false,
+  "invariants": [
+    "Reject native_binding.json or BOUND.sha256 before wide inventory/copy",
+    "Do not invalidate a relative runtime layout by legacy flattening or pointer removal",
+    "Do not keep an old unchanged-weights seal after learned-state updates"
+  ],
+  "mixed_admission_enabled": false,
+  "next_profile": "Owner-approved versioned fresh-zero latent initialization from preserved base224 under a separate mixed ABI",
+  "observed_upstream_binding": {
+    "bucket_state_present": false,
+    "declared_files": 1066,
+    "declared_preserved_files": 454,
+    "latent_state_present": false,
+    "raw_native_binding_sha256": "4e70361267162dc6ef0759f7df054c3e1d9c9488705d2d900da592a57e06e3d6",
+    "whole_inventory_reverified_here": false
+  },
+  "quality_promotion": false,
+  "scope": "reject model-inclusive native seals in the old flat joint format",
+  "source_sha256": {
+    "crowd/agent_joint_package.py": "762971708235a756de4c75cfa1de50a8e2c26f754c3cb92fd5734f3e03450f3c",
+    "tests/test_agent_joint_package.py": "9b614afc424289358ed11f177b7c254b894c7b88efb6f8c9f3147e36f41374b5"
+  },
+  "tests": {
+    "environment": {
+      "TERN_DEVICE": "cpu",
+      "TERN_NO_GPU": "1",
+      "TERN_THREADS": "1"
+    },
+    "junit_sha256": "8f1e1c34ea3bd249e41cdc7835c4b4dce07c4c67c76dd9c49adc5a816e1044ec",
+    "passed": 81,
+    "seconds": "18.809"
+  }
+}

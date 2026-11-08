@@ -10,8 +10,20 @@ import latent_policy as LP
 import latent_phase_io as IO
 import latent_phase_state as State
 import latent_bucket_schedule as Buckets
+import latent_schedule_portable as Portable
 import train_files as Files
 
+extern {
+    fn malloc(size: int) -> ptr
+    fn readlink(path: str, buffer: ptr, size: int) -> int
+}
+fn no_symlink(path: str) {
+    let buffer=malloc(1)
+    assert(-ptr_is_null(buffer),"physical mapping path-check allocation")
+    let count=readlink(path,buffer,1)
+    free(buffer)
+    assert(count<0,"physical mapping symlink rejected: "+path)
+}
 fn canonical(path: str) -> str {
     let p = realpath(path,ptr_null())
     assert(-ptr_is_null(p),"phase path cannot be resolved: "+path)
@@ -52,34 +64,51 @@ let lr=parse_int(HT.opt("lr",str(HM.LR))); let carry=HT.opt("from_opt","1")=="1"
 assert(iterations>0 & cadence>=0,"bucket trainer steps/cadence")
 let original=Dec.load_cfg(source)
 IO.configure(Dec.with_bt(original,1,1),original,source)
-let schedule=Buckets.load(a[3],original,HT.opt("allow_synthetic","0")!="1")
+let mapping=HT.opt("mapping",""); let receipt=HT.opt("transition","")
+let schedule=Portable.load(a[3],original,HT.opt("allow_synthetic","0")!="1",mapping,canonical,no_symlink)
+if receipt!="" { Portable.regular(receipt,canonical,no_symlink) }
 let scopes=[source,a[2],a[3]]
+if mapping!="" { push(scopes,mapping) }
+if receipt!="" { push(scopes,receipt) }
 for dir in schedule.paths { push(scopes,dir) }
 IO.fresh_output_many(output,scopes,canonical)
 save_tensor(output+"/cfg.npy",HM.cfg_vec(original))
-write_file(output+"/schedule.pin",schedule.pin)
-write_file(output+"/schedule.json",read_file(a[3]))
 
 let steps=0; let position=0; let offset=0
 let cursors=zeros("int64",[len(schedule.paths)])
 if carry & file_exists(source+"/bucket.meta.npy") {
     let m=load_tensor(source+"/bucket.meta.npy","int64",1)
-    assert(len(m)==7 && m[0]==2 & m[3]==seed & m[4]==lr & m[6]==base_seed,"bucket resume optimizer profile")
-    assert(read_file(source+"/schedule.pin")==schedule.pin,"bucket resume schedule pin mismatch")
+    assert(len(m)==7 && (m[0]==2 | m[0]==3) & m[3]==seed & m[4]==lr & m[6]==base_seed,"bucket resume optimizer profile")
+    if schedule.version==2 {
+        let seeds=load_tensor(source+"/policy.seeds.npy","int64",1)
+        assert(len(seeds)==2 && seeds[0]==base_seed & seeds[1]==seed,"logical resume seed vector mismatch")
+    }
+    if m[0]==2 & schedule.version==2 {
+        Portable.transition(source,schedule,receipt)
+    } else {
+        assert(receipt=="","schedule transition not applicable")
+        assert(m[0]==schedule.version+1,"bucket resume schedule version mismatch")
+        assert(read_file(source+"/schedule.pin")==schedule.pin,"bucket resume schedule pin mismatch")
+    }
     assert(load_tensor(source+"/bucket.profiles.npy","int64",2)==schedule.profiles && load_tensor(source+"/bucket.order.npy","int64",1)==schedule.order,"bucket resume profiles/order mismatch")
     let restored=load_tensor(source+"/bucket.cursors.npy","int64",1)
     assert(len(restored)==len(cursors),"bucket resume cursor count")
     assign(cursors,restored)
     steps=m[1]; position=m[2]; offset=m[5]
 } else if carry & file_exists(source+"/policy.meta.npy") {
+    assert(receipt=="","schedule transition requires legacy bucket checkpoint")
     assert(HT.opt("from_fixed","0")=="1","fixed-to-bucket transition requires from_fixed=1")
     let m=load_tensor(source+"/policy.meta.npy","int64",1)
     let seeds=load_tensor(source+"/policy.seeds.npy","int64",1)
     assert(len(m)==8 && m[0]==1 & m[3]==seed & m[4]==lr && len(seeds)==2 && seeds[0]==base_seed & seeds[1]==seed,"fixed-to-bucket optimizer profile mismatch")
     steps=m[1]; offset=m[7]
+} else {
+    assert(receipt=="","schedule transition requires carried legacy bucket checkpoint")
 }
 assert(position>=0 & position<len(schedule.order),"bucket resume schedule cursor")
 for i in 0..len(cursors) { assert(cursors[i]>=0 & cursors[i]<schedule.profiles[i][2],"bucket resume record cursor") }
+if schedule.version==2 & carry { Portable.require_optimizer_inventory(source,original) }
+Portable.save(schedule,a[3],output,source,receipt)
 let first=schedule.order[position]
 let c=Dec.with_bt(original,1,schedule.profiles[first][0])
 IO.configure(c,original,source)
@@ -127,14 +156,13 @@ for iteration in 0..iterations {
     if -checkpoint { continue }
     let out=output+"/step_"+str(steps)
     save_model(active,original,out)
-    save_tensor(out+"/bucket.meta.npy",tensor([2,steps,position,seed,lr,offset,base_seed],"int64"))
+    save_tensor(out+"/bucket.meta.npy",tensor([schedule.version+1,steps,position,seed,lr,offset,base_seed],"int64"))
     save_tensor(out+"/bucket.cursors.npy",cursors)
     save_tensor(out+"/bucket.profiles.npy",schedule.profiles)
     save_tensor(out+"/bucket.order.npy",schedule.order)
     save_tensor(out+"/policy.seeds.npy",tensor([base_seed,seed],"int64"))
-    write_file(out+"/schedule.pin",schedule.pin)
-    write_file(out+"/schedule.json",read_file(a[3]))
+    Portable.save(schedule,a[3],out,source,receipt)
     write_file(out+"/latent_origin.json",origin)
     IO.copy_model_metadata(source,out,output)
-    write_file(out+"/policy.json","{\"version\":2,\"kind\":\"same_position_bucket_policy\",\"encoded_think_inputs\":false,\"optimizer_restart\":"+text(carry,"false","true")+",\"benefit\":\"unestablished\",\"source\":"+HT.json_str(source)+",\"schedule\":"+HT.json_str(a[3])+"}\n")
+    write_file(out+"/policy.json","{\"version\":"+str(schedule.version+1)+",\"kind\":\"same_position_bucket_policy\",\"encoded_think_inputs\":false,\"optimizer_restart\":"+text(carry,"false","true")+",\"benefit\":\"unestablished\",\"source\":"+HT.json_str(source)+",\"schedule\":"+HT.json_str(a[3])+"}\n")
 }
