@@ -202,3 +202,25 @@ opaque actor tokens; opaque replay cannot clear an incomplete result's quotation
 or budget ticket. The interpreter GPU-kernel simulator checks these mechanical
 copies against an independent transition specification; native Metal/full-model
 execution and unified Session routing remain pending.
+
+The local-protocol boundary compiler `tfs/skill_control.py` additionally emits
+ABI2 frontends for calc, sort, spell, big, the legacy VM, SHA, JSON, find and
+dictionary. Each declaration binds existing token IDs and the registry operation
+order; unsupported provider protocols are rejected rather than treating a force
+pause as completion. Calculator/big operations resolve after the opener without
+another charge. VM trace instructions, SHA rounds and forced result tokens never
+create requests. JSON BEGIN creates a REGION call even though it never forces;
+END closes that scope. Grammar validity remains enforced by the actual mask and
+independent tool validator, not asserted by the boundary alone. The focused
+boundary suite currently constructs eight local layouts (find's compact-page
+layout remains for integration coverage). Full semantic/tool and GPU policy
+coverage still comes from the evidence matrix, not these tests.
+
+The native token-identity filesystem contract has no escape for the **raw END
+ID**: it is always a delimiter, even inside text. Marker strings such as
+`<|fs_end|>` can instead be data when represented using ordinary base-token bytes.
+A common JSON adapter cannot promise direct/native key aliases merely by emitting
+byte IDs: the legacy filesystem compares token identity. The next canonical
+UTF8-byte profile will normalize both direct and common fields, preserve exact
+bytes without NFC, and declare its path bound separately. It must be proven before
+any direct/common interoperability or complete literal-text coverage is claimed.
