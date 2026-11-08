@@ -46,13 +46,8 @@ def _text(path):
     return path.read_bytes()
 
 
-def describe_checkpoint(step):
-    """Describe native bucket state without granting NEW or legacy admission.
-
-    Per-file byte hashes of the full base, portable skill assets, dataset receipts
-    and the future physical mapping remain required. The header digest below is
-    deliberately distinct from a package or full byte-inventory identity.
-    """
+def _base_state(step):
+    """Shared representation checks; callers retain separate continuation ABIs."""
     step = Path(step)
     P._require(step.is_dir() and not step.is_symlink(), "joint checkpoint directory required")
     P._require(not (step / "lora.npy").exists(), "joint bucket ABI does not admit LoRA")
@@ -96,6 +91,18 @@ def describe_checkpoint(step):
         add(name,"int64",(1,),"optimizer")
     etrit = _small(step / "E.tst.npy","int64",(7,)).tolist()
     P._require(0 <= etrit[0] <= 2**53-1 and etrit[6]==5,"unsupported E U counter/fraction profile")
+    return cfg,latent,headers,rules,etrit,add
+
+
+def describe_checkpoint(step):
+    """Describe native bucket state without granting NEW or legacy admission.
+
+    Per-file byte hashes of the full base, portable skill assets, dataset receipts
+    and the future physical mapping remain required. The header digest below is
+    deliberately distinct from a package or full byte-inventory identity.
+    """
+    step = Path(step)
+    cfg,latent,headers,rules,etrit,add = _base_state(step)
 
     schedule_bytes = _text(step / "schedule.json")
     schedule_sha = hashlib.sha256(schedule_bytes).hexdigest()
