@@ -50,6 +50,16 @@ checkpoint that had only an unsigned parent cfg fallback. The native source
 inventory input is independently trusted by the package/job gate, not verified
 by hashing the full model in this lightweight writer.
 
+That pin also authenticates a separate canonical source-file table input: raw
+canonical JSON `{relative_name:{size,sha256},...}` with no trailing LF, whose raw
+SHA equals the full parent inventory pin. This is the existing external file
+inventory domain. The writer verifies actual cfg and flat `.ct.npy`/`.tst.npy`
+clock bytes against this table, without reading any base matrix/momentum/RMS
+payload. Source completeness, signatures, full model bytes and actual dataset
+arrays/decoder/producer receipts remain the external gate and mixed loader's
+responsibility. The initializer checks logical registry/mapping/profile metadata
+and raw pins; it deliberately imports no model/trainer just to emit zero arrays.
+
 ## Output state
 
 Eight complete latent-trit-v2 files: zero int16[D,D] master with effective zero
@@ -74,8 +84,8 @@ not substituted for those clocks.
 profile `fresh-zero-trit-v1`, raw request pin, trusted full parent inventory pin,
 raw local cfg/logical/mapping/data-profile pins, D/V/layer count, fixed module
 hyperparameters/seeds, zero new counters/history declaration and a small source
-base-clock inventory. Each source clock record names a configured matrix/gain
-`.ct.npy` and optional E-U `.tst.npy`, records its raw SHA and exact integer
+base-clock inventory. Each source clock record names a flat matrix/gain
+`.ct.npy` or trit-U `.tst.npy` from the trusted complete source inventory, records its raw SHA and exact integer
 values; it does not require these independent domains to share a count.
 
 The output inventory is an ordered list of relative name/size/raw-SHA entries
@@ -92,3 +102,11 @@ update, exact serialized initial zeros, all source learned/optimizer bytes
 untouched, no donor state, source-clock preservation and explicit refusal of
 existing latent/phase state or mismatched pins. Work under the current256MiB
 CPU-only budget; no full-model copies, full parent rehash or GPU job.
+
+The first attempt imported full model/trainer code into the interpreter and was
+stopped at the 224MiB child-memory cap before proof. The standalone writer was
+then tested under that same bound: its initial complete metadata run peaked
+82,448KiB, emitted only the delta, and left all source bytes unchanged. Separate
+reference CPU model math using that emitted module established exact forward
+identity, 1,024 nonzero direct dW entries, first U step1 with56 trit flips. These
+reference numbers are not a compiled-model proof; that remains separately queued.

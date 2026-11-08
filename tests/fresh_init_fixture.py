@@ -45,12 +45,13 @@ def prepare(root):
     for suffix in ['.tr2hi.npy','.tr2lo.npy']:np.save(source/('E'+suffix),np.zeros(1,np.int64))
     inventory=byte_inventory(source)
     identity=hashlib.sha256(json.dumps(inventory,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    table=root/'source_inventory.json';canonical(table,inventory)
     request=root/'request.json'
     canonical(request,dict(version=1,kind='native-fresh-latent-init-request',training_profile='integer-hybrid-joint-mixed-buckets-v1',
         source_inventory_sha256=identity,source_cfg_sha256=sha(source/'cfg.npy'),logical_schedule_sha256=sha(logical),
         mapping_sha256=sha(mapping),data_profile_sha256=sha(profile),base_seed=20261108,latent_seed=0,layer=6,kmax=2,
         row_scale_q32=1<<24,norm_gain_q16=1<<16,fraction_bits=5,lr=8589935,next_schedule_position=0,bucket_cursors=[0]*4))
     body=dict(source=str(source),request=str(request),logical=str(logical),mapping=str(mapping),profile=str(profile),
-              source_inventory_sha256=identity,source_inventory=inventory,output=str(root/'delta'))
+              source_inventory_sha256=identity,source_inventory=inventory,inventory_table=str(table),output=str(root/'delta'))
     (root/'fixture.json').write_text(json.dumps(body,indent=2)+'\n')
     return body

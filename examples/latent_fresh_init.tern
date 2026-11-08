@@ -2,29 +2,25 @@
 # Parent full inventory/trust is externally verified; only small clock headers
 # and new output files are read here. No base parameter or model context load.
 import json as J
+from json import JObj
 import sha256 as Hash
-import hybrid_int_model as HM
-import hybrid_int_decode as Dec
-import hybrid_int_train as HT
-import latent_phase_io as IO
-import latent_schedule_portable as P
-import latent_bucket_schedule as B
-import latent_mixed_data as D
+import latent_fresh_support as M
 import train_files as Files
 
-fn validate(request: J.Json, source: str, schedule: D.Schedule, cfg: HM.Cfg, inventory: str) {
-    P.object(request,["version","kind","training_profile","source_inventory_sha256","source_cfg_sha256","logical_schedule_sha256","mapping_sha256","data_profile_sha256","base_seed","latent_seed","layer","kmax","row_scale_q32","norm_gain_q16","fraction_bits","lr","next_schedule_position","bucket_cursors"])
-    assert(B.number(request,"version")==1 & B.string(request,"kind")=="native-fresh-latent-init-request" & B.string(request,"training_profile")=="integer-hybrid-joint-mixed-buckets-v1","fresh latent request profile")
-    P.digest(inventory)
-    assert(B.string(request,"source_inventory_sha256")==inventory,"fresh latent parent inventory binding")
-    assert(file_exists(source+"/cfg.npy") & B.string(request,"source_cfg_sha256")==IO.data_hash(source+"/cfg.npy"),"fresh latent local cfg binding")
-    assert(HM.cfg_vec(cfg)==HM.cfg_vec(Dec.load_cfg(source)),"fresh latent effective cfg differs from source")
-    assert(B.string(request,"logical_schedule_sha256")==trim(schedule.pin) & B.string(request,"mapping_sha256")==trim(schedule.mapping_pin) & B.string(request,"data_profile_sha256")==trim(schedule.profile_pin),"fresh latent input pins")
-    assert(B.number(request,"base_seed")==20261108 & B.number(request,"latent_seed")==0 & B.number(request,"layer")==6 & B.number(request,"kmax")==2,"fresh latent fixed seed/layer/budget profile")
-    assert(B.number(request,"row_scale_q32")==16777216 & B.number(request,"norm_gain_q16")==65536 & B.number(request,"fraction_bits")==5,"fresh latent fixed gain/scale/fraction profile")
+fn validate(request: J.Json, source: str, schedule: M.Schedule, cfg: M.Cfg, inventory: M.Inventory) {
+    M.object(request,["version","kind","training_profile","source_inventory_sha256","source_cfg_sha256","logical_schedule_sha256","mapping_sha256","data_profile_sha256","base_seed","latent_seed","layer","kmax","row_scale_q32","norm_gain_q16","fraction_bits","lr","next_schedule_position","bucket_cursors"])
+    assert(M.number(request,"version")==1 & M.string(request,"kind")=="native-fresh-latent-init-request" & M.string(request,"training_profile")=="integer-hybrid-joint-mixed-buckets-v1","fresh latent request profile")
+    M.digest(inventory.pin)
+    assert(M.data_hash(inventory.path)==inventory.pin,"fresh init source table pin mismatch")
+    assert(M.string(request,"source_inventory_sha256")==inventory.pin,"fresh latent parent inventory binding")
+    assert(file_exists(source+"/cfg.npy") & M.string(request,"source_cfg_sha256")==M.data_hash(source+"/cfg.npy"),"fresh latent local cfg binding")
+    assert(M.cfg_vec(cfg)==M.cfg_vec(M.load_cfg(source)),"fresh latent effective cfg differs from source")
+    assert(M.string(request,"logical_schedule_sha256")==trim(schedule.pin) & M.string(request,"mapping_sha256")==trim(schedule.mapping_pin) & M.string(request,"data_profile_sha256")==trim(schedule.profile_pin),"fresh latent input pins")
+    assert(M.number(request,"base_seed")==20261108 & M.number(request,"latent_seed")==0 & M.number(request,"layer")==6 & M.number(request,"kmax")==2,"fresh latent fixed seed/layer/budget profile")
+    assert(M.number(request,"row_scale_q32")==16777216 & M.number(request,"norm_gain_q16")==65536 & M.number(request,"fraction_bits")==5,"fresh latent fixed gain/scale/fraction profile")
     assert(cfg.D>0 & cfg.D<=1024 & cfg.NL>6,"fresh latent model dimensions/layer")
-    assert(B.number(request,"lr")>=0 & B.number(request,"lr")<2147483648 & B.number(request,"next_schedule_position")==0,"fresh latent explicit LR/position")
-    let cursors=unwrap(J.as_list(B.field(request,"bucket_cursors")))
+    assert(M.number(request,"lr")>=0 & M.number(request,"lr")<2147483648 & M.number(request,"next_schedule_position")==0,"fresh latent explicit LR/position")
+    let cursors=unwrap(J.as_list(M.field(request,"bucket_cursors")))
     assert(len(cursors)==len(schedule.ids),"fresh latent cursor inventory")
     for x in cursors { assert(unwrap(J.as_int(x))==0,"fresh latent requires zero initial cursors") }
     assert(-file_exists(source+"/latent") & -file_exists(source+"/bucket.meta.npy") & -file_exists(source+"/policy.meta.npy"),"fresh latent refuses existing module/phase history")
@@ -32,31 +28,37 @@ fn validate(request: J.Json, source: str, schedule: D.Schedule, cfg: HM.Cfg, inv
 fn description(layer,kmax,d) -> str {
     return format("{{\"kind\":\"latent\",\"version\":2,\"layer\":{},\"kmax\":{},\"D\":{},\"trained\":false,\"quantization\":\"trit\",\"training_steps\":0,\"effective_updates\":0,\"gains_frozen\":true,\"scales_frozen\":true,\"backward\":\"unrolled_ste_reencode\",\"truncation\":\"prior_commits\",\"benefit\":\"unestablished\"}}\n",layer,kmax,d)
 }
-fn clocks(source: str, cfg: HM.Cfg) -> str {
+fn clocks(source: str, table_path: str) -> str {
+    let table=unwrap(J.read(table_path))
     let records: list[str]=[]
-    for i in 0..HM.n_mats(cfg)+2*cfg.NL+1 {
-        let name=""
-        if i<HM.n_mats(cfg) { name=HM.mat_name(cfg,i) } else { name=HT.gain_name(cfg,i-HM.n_mats(cfg)) }
-        for suffix in [".ct.npy",".tst.npy"] {
-            let path=source+"/"+name+suffix
-            if suffix==".ct.npy" { assert(file_exists(path),"fresh latent requires carried base clock headers") }
-            if suffix==".tst.npy" & file_exists(source+"/"+name+".tacc.npy") { assert(file_exists(path),"fresh latent missing carried trit U clock") }
-            if file_exists(path) {
-                assert(file_size(path)<=4096,"fresh latent base clock header bound")
-                let values: list[int]=[]
-                for x in to_ints(load_tensor(path,"int64",1)) { push(values,x) }
-                assert((suffix==".ct.npy" & len(values)==2) | (suffix==".tst.npy" & len(values)==7),"fresh latent base clock shape")
-                push(records,"{\"path\":"+HT.json_str(name+suffix)+",\"sha256\":"+HT.json_str(IO.data_hash(path))+",\"values\":"+HT.json_ints(values)+"}")
+    match table {
+        JObj(entries) => {
+            let seen: list[str]=[]
+            for (name,value) in entries {
+                M.relative(name);assert(-has(seen,name),"fresh init duplicate source name");push(seen,name)
+                M.object(value,["size","sha256"]);M.digest(M.string(value,"sha256"));assert(M.number(value,"size")>=0,"fresh init source size")
+                if -contains(name,"/") & (ends_with(name,".ct.npy") | ends_with(name,".tst.npy")) {
+                    let path=source+"/"+name
+                    assert(file_size(path)<=4096 & file_size(path)==M.number(value,"size") & M.data_hash(path)==M.string(value,"sha256"),"fresh init source clock byte/pin mismatch")
+                    let values: list[int]=[];for x in to_ints(load_tensor(path,"int64",1)) { push(values,x) }
+                    assert((ends_with(name,".ct.npy") & len(values)==2) | (ends_with(name,".tst.npy") & len(values)==7),"fresh init base clock shape")
+                    push(records,"{\"path\":"+M.json_str(name)+",\"sha256\":"+M.json_str(M.data_hash(path))+",\"values\":"+M.json_ints(values)+"}")
+                }
             }
+            assert(has(seen,"cfg.npy") & has(seen,"E.ct.npy"),"fresh init inventory cfg/E clock missing")
         }
+        _ => { panic("fresh init source inventory object required") }
     }
+    assert(M.data_hash(source+"/cfg.npy")==M.string(M.field(table,"cfg.npy"),"sha256"),"fresh init cfg not in source pin")
     return "["+join(records,",")+"]"
 }
-fn emit(request_path: str, source: str, logical: str, schedule: D.Schedule, cfg: HM.Cfg, inventory: str, out: str, canonical) {
+
+fn emit(request_path: str, source: str, logical: str, schedule: M.Schedule, cfg: M.Cfg, inventory: M.Inventory, out: str, canonical) {
+    assert(-file_exists(out),"fresh latent delta requires fresh output")
     let request=unwrap(J.read(request_path))
     validate(request,source,schedule,cfg,inventory)
-    let clock_inventory=clocks(source,cfg)
-    IO.fresh_output_many(out,[source,request_path,logical,schedule.mapping,schedule.profile_path],canonical)
+    let clock_inventory=clocks(source,inventory.path)
+    M.fresh_output_many(out,[source,request_path,logical,schedule.mapping,schedule.profile_path,inventory.path],canonical)
     assert(Files.make_dir(out+"/latent")==0,"fresh latent payload directory")
     let d=cfg.D
     save_tensor(out+"/latent/meta.npy",tensor([2,6,2,0,d,1,0,0,1,1],"int64"))
@@ -67,25 +69,25 @@ fn emit(request_path: str, source: str, logical: str, schedule: D.Schedule, cfg:
     save_tensor(out+"/latent/trit.meta.npy",tensor([0,0,0,0,0,0,5,0,0,0],"int64"))
     save_tensor(out+"/latent/train.meta.npy",tensor([2,0,0,0,0,0,1,1],"int64"))
     write_file(out+"/latent/latent.json",description(6,2,d))
-    let request_pin=IO.data_hash(request_path)
-    save_tensor(out+"/bucket.meta.npy",tensor([4,0,0,0,B.number(request,"lr"),0,20261108,0,0,0],"int64"))
+    let request_pin=M.data_hash(request_path)
+    save_tensor(out+"/bucket.meta.npy",tensor([4,0,0,0,M.number(request,"lr"),0,20261108,0,0,0],"int64"))
     save_tensor(out+"/bucket.cursors.npy",zeros("int64",[len(schedule.ids)]))
     save_tensor(out+"/bucket.profiles.npy",schedule.profiles)
     save_tensor(out+"/bucket.classes.npy",schedule.classes)
     save_tensor(out+"/bucket.order.npy",schedule.order)
     save_tensor(out+"/policy.seeds.npy",tensor([20261108,0],"int64"))
-    IO.copy_bytes(logical,out+"/schedule.json"); write_file(out+"/schedule.pin",schedule.pin)
-    IO.copy_bytes(schedule.mapping,out+"/schedule.mapping.json"); write_file(out+"/schedule.mapping.pin",schedule.mapping_pin)
-    IO.copy_bytes(schedule.profile_path,out+"/dataset.profile.json"); write_file(out+"/dataset.profile.pin",schedule.profile_pin)
-    IO.copy_bytes(request_path,out+"/init.request.json")
-    write_file(out+"/latent_origin.json","{\"version\":2,\"initialization_declaration\":\"fresh_zero\",\"initialization_profile\":\"fresh-zero-trit-v1\",\"initial_latent_source\":\"native:fresh-zero-trit-v1\",\"initial_optimizer_steps\":0,\"initial_effective_flips\":0,\"source_inventory_sha256\":"+HT.json_str(inventory)+",\"init_request_sha256\":"+HT.json_str(request_pin)+",\"certificate_verified\":false,\"benefit\":\"unestablished\"}\n")
+    M.copy_bytes(logical,out+"/schedule.json"); write_file(out+"/schedule.pin",schedule.pin)
+    M.copy_bytes(schedule.mapping,out+"/schedule.mapping.json"); write_file(out+"/schedule.mapping.pin",schedule.mapping_pin)
+    M.copy_bytes(schedule.profile_path,out+"/dataset.profile.json"); write_file(out+"/dataset.profile.pin",schedule.profile_pin)
+    M.copy_bytes(request_path,out+"/init.request.json")
+    write_file(out+"/latent_origin.json","{\"version\":2,\"initialization_declaration\":\"fresh_zero\",\"initialization_profile\":\"fresh-zero-trit-v1\",\"initial_latent_source\":\"native:fresh-zero-trit-v1\",\"initial_optimizer_steps\":0,\"initial_effective_flips\":0,\"source_inventory_sha256\":"+M.json_str(inventory.pin)+",\"init_request_sha256\":"+M.json_str(request_pin)+",\"certificate_verified\":false,\"benefit\":\"unestablished\"}\n")
     write_file(out+"/policy.json","{\"version\":4,\"kind\":\"fresh_mixed_policy\",\"training_profile\":\"integer-hybrid-joint-mixed-buckets-v1\",\"base_optimizer_restart\":false,\"fresh_latent\":true,\"benefit\":\"unestablished\"}\n")
     let names=["bucket.classes.npy","bucket.cursors.npy","bucket.meta.npy","bucket.order.npy","bucket.profiles.npy","dataset.profile.json","dataset.profile.pin","init.request.json","latent/lat.e.npy","latent/lat.g.npy","latent/lat.npy","latent/latent.json","latent/meta.npy","latent/train.meta.npy","latent/trit.acc.npy","latent/trit.meta.npy","latent_origin.json","policy.json","policy.seeds.npy","schedule.json","schedule.mapping.json","schedule.mapping.pin","schedule.pin"]
     let records: list[str]=[]; let preimage="fresh-latent-delta-v1\n"
     for name in names {
-        let path=out+"/"+name; let pin=IO.data_hash(path); let size=file_size(path)
-        push(records,"{\"path\":"+HT.json_str(name)+",\"size\":"+str(size)+",\"sha256\":"+HT.json_str(pin)+"}")
+        let path=out+"/"+name; let pin=M.data_hash(path); let size=file_size(path)
+        push(records,"{\"path\":"+M.json_str(name)+",\"size\":"+str(size)+",\"sha256\":"+M.json_str(pin)+"}")
         preimage=preimage+name+":"+str(size)+":"+pin+"\n"
     }
-    write_file(out+"/native_init.json","{\"version\":1,\"kind\":\"native-fresh-latent-init-receipt\",\"profile\":\"fresh-zero-trit-v1\",\"request_sha256\":"+HT.json_str(request_pin)+",\"source_inventory_sha256\":"+HT.json_str(inventory)+",\"source_cfg_sha256\":"+HT.json_str(B.string(request,"source_cfg_sha256"))+",\"logical_schedule_sha256\":"+HT.json_str(trim(schedule.pin))+",\"mapping_sha256\":"+HT.json_str(trim(schedule.mapping_pin))+",\"data_profile_sha256\":"+HT.json_str(trim(schedule.profile_pin))+",\"D\":"+str(d)+",\"V\":"+str(cfg.V)+",\"layers\":"+str(cfg.NL)+",\"layer\":6,\"kmax\":2,\"latent_seed\":0,\"base_seed\":20261108,\"row_scale_q32\":16777216,\"norm_gain_q16\":65536,\"fraction_bits\":5,\"global_updates\":0,\"class_counts\":[0,0,0],\"latent_u_steps\":0,\"runtime_history\":\"fresh_allocation_required\",\"base_files_modified\":false,\"base_clock_inventory\":"+clock_inventory+",\"output_inventory\":["+join(records,",")+"],\"output_inventory_sha256\":"+HT.json_str(Hash.hex(preimage))+"}\n")
+    write_file(out+"/native_init.json","{\"version\":1,\"kind\":\"native-fresh-latent-init-receipt\",\"profile\":\"fresh-zero-trit-v1\",\"request_sha256\":"+M.json_str(request_pin)+",\"source_inventory_sha256\":"+M.json_str(inventory.pin)+",\"source_cfg_sha256\":"+M.json_str(M.string(request,"source_cfg_sha256"))+",\"logical_schedule_sha256\":"+M.json_str(trim(schedule.pin))+",\"mapping_sha256\":"+M.json_str(trim(schedule.mapping_pin))+",\"data_profile_sha256\":"+M.json_str(trim(schedule.profile_pin))+",\"D\":"+str(d)+",\"V\":"+str(cfg.V)+",\"layers\":"+str(cfg.NL)+",\"layer\":6,\"kmax\":2,\"latent_seed\":0,\"base_seed\":20261108,\"row_scale_q32\":16777216,\"norm_gain_q16\":65536,\"fraction_bits\":5,\"global_updates\":0,\"class_counts\":[0,0,0],\"latent_u_steps\":0,\"runtime_history\":\"fresh_allocation_required\",\"base_files_modified\":false,\"base_clock_inventory\":"+clock_inventory+",\"output_inventory\":["+join(records,",")+"],\"output_inventory_sha256\":"+M.json_str(Hash.hex(preimage))+"}\n")
 }

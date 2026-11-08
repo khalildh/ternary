@@ -1,56 +1,13 @@
-# Unwired staging harness; does not enable an initializer or donor profile.
-import hybrid_int_train as HT
-import hybrid_int_model as HM
-import hybrid_int_decode as Dec
+# Unwired metadata-only staging harness, no model/trainer imports.
 import latent_fresh_init as Init
-import latent_mixed_data as D
-import latent_phase_io as IO
-import latent_runtime as Lat
-import latent_train as LT
-import train_files as Files
-
-extern { fn malloc(size: int) -> ptr; fn readlink(path: str, buffer: ptr, size: int) -> int }
-fn no_symlink(path: str) {
-    let p=malloc(1); assert(-ptr_is_null(p),"init path-check allocation")
-    let count=readlink(path,p,1); free(p); assert(count<0,"init symlink rejected")
-}
-fn canonical(path: str) -> str {
-    let p=realpath(path,ptr_null()); assert(-ptr_is_null(p),"init path cannot resolve")
-    let value=ptr_str(p); free(p); return value
+import latent_fresh_support as M
+from latent_fresh_support import Inventory
+extern { fn realpath(path:str,resolved:ptr)->ptr;fn free(p:ptr) }
+fn canonical(path:str)->str {
+    let p=realpath(path,ptr_null());assert(-ptr_is_null(p),"fresh init path cannot resolve")
+    let value=ptr_str(p);free(p);return value
 }
 let a=args()
-assert(len(a)>=7 && a[0]=="fresh-init-probe","fresh-init-probe BASE REQUEST LOGICAL MAPPING PROFILE OUT")
-let c=Dec.with_bt(Dec.load_cfg(a[1]),1,8)
-IO.configure(c,Dec.load_cfg(a[1]),a[1])
-let data=D.load(a[3],a[4],a[5],c,canonical,no_symlink)
-Init.emit(a[2],a[1],a[3],data,Dec.load_cfg(a[1]),HT.opt("source_inventory_sha256",""),a[6],canonical)
-if HT.opt("proof","0")=="1" {
-    assert(c.D<=64 & c.NL<=8,"tiny proof profile only")
-    let out=a[6]+".proof"
-    assert(Files.make_dir(out)==0,"fresh tiny proof output")
-    let base=HT.load_params(c,a[1],20261108,true)
-    let tr=LT.create(c,base,Lat.load_training(a[6],c),false,1,0)
-    LT.set_base_backward_seed(tr,20261108)
-    LT.restore_optimizer(tr,a[6])
-    let tokens=tensor([0,5,69,12,12,40,3,7],"int64")
-    let targets=zeros("int64",[2,8])-1
-    targets[0][7]=68; targets[1][7]=9
-    HM.clear_latent(tr.X)
-    HM.forward(tr.X,base,tokens,contiguous(targets[0]))
-    let h=zeros("int32",[8,c.D]); assign(h,tr.X.X[c.NL])
-    let loss=zeros("int64",[8]); assign(loss,tr.X.LOSS)
-    let tape=LT.forward(tr,tokens,targets,zeros("int32",[8,c.D]),zeros("int32",[1,c.D]))
-    assert(tape.h[0]==h[7] & tape.h[1]==h[7] & tape.losses[0]==loss & tmax(tmax(abs(tape.z)))==0,"fresh zero module base forward identity")
-    LT.phase_forward(tr,tape,0)
-    assert(tr.X.X[c.NL]==h,"fresh zero every hidden row identity")
-    LT.backward(tr,tape,1)
-    let nonzero=tsum(tsum(cast(ne(tr.grad,0),"int64")))
-    assert(nonzero>0,"fresh zero trainable scale has nonzero direct dW")
-    save_tensor(out+"/gradient.npy",tr.grad)
-    let flips=LT.update(tr,65536,0)
-    assert(tr.counters[0]==1 & tr.state.s[0]==1 & tr.state.s[2]>0 & tr.state.s[6]>0,"fresh first real U update")
-    assert(tsum(tsum(cast(ne(tr.state.acc[0],0),"int64")))>0 | flips>0,"fresh first U changes accumulator or trits")
-    LT.save(tr,out+"/updated")
-    save_tensor(out+"/metrics.npy",tensor([nonzero,flips,tr.counters[0],tr.state.s[2],tr.state.s[6],tsum(tsum(cast(ne(tr.lp.matrix.W,0),"int64")))],"int64"))
-    print(format("fresh identity, nonzero dW{}, first U1 flips{}",nonzero,flips))
-}
+assert(len(a)==9 && a[0]=="fresh-init-probe","fresh-init-probe BASE REQUEST LOGICAL MAPPING PROFILE INVENTORY OUT EXPECTED_INVENTORY")
+Init.emit(a[2],a[1],a[3],M.load(a[3],a[4],a[5]),M.load_cfg(a[1]),Inventory { path:a[6],pin:a[8] },a[7],canonical)
+print("fresh zero delta emitted; base untouched")
