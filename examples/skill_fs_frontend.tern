@@ -7,9 +7,9 @@ type Frontend = { graph: S.Engine, input: tensor[int64, 1], tool_input: tensor[i
 
 fn load(path: str, capability: int, component: int) -> Frontend {
     let e = S.load(path)
-    assert(e.inputs == 10 & len(e.output) == 21 & e.heads == 0, "FS ABI2 frontend shape differs")
+    assert(e.inputs == 11 & len(e.output) == 21 & e.heads == 0, "FS ABI2 frontend shape differs")
     assert(capability >= 0 & component >= 0, "FS ABI2 registry binding")
-    let input = zeros("int64", [10])
+    let input = zeros("int64", [11])
     input[0] = -1
     input[2] = -1
     return Frontend { graph: e, input: input, tool_input: zeros("int64", [2]),
@@ -17,7 +17,7 @@ fn load(path: str, capability: int, component: int) -> Frontend {
 }
 
 fn new_context(parent: Frontend) -> Frontend {
-    let input = zeros("int64", [10])
+    let input = zeros("int64", [11])
     input[0] = -1
     input[2] = -1
     return Frontend { graph: S.new_context(parent.graph), input: input, tool_input: zeros("int64", [2]),
@@ -30,6 +30,7 @@ gpu kernel token_input(input: buf[int64], token: buf[int64], role: buf[int64]) g
     input[5] = 0
     input[6] = -1
     input[7] = 0
+    input[10] = 0
 }
 gpu kernel grant_input(input: buf[int64], grant: buf[int64], tickets: buf[int64], cap: uint32) group 1 {
     input[5] = grant[cap]
@@ -48,6 +49,7 @@ gpu kernel commit_input(input: buf[int64], out: buf[int64], fs: buf[int64], even
     for j in uint32(0)..3 { input[j] = out[5 + j] }
     for j in uint32(0)..12 { event[j] = out[8 + j] }
     if out[2] != 0 { input[9] = fs[nb + 2] }
+    if out[6] == 0 { input[9] = 0 }
 }
 
 fn queue_graph(f: Frontend) {
@@ -81,5 +83,23 @@ fn queue_commit(f: Frontend, fs: tensor[int64, 1], nb: int) -> tensor[int64, 1] 
     launch(result_input, 1, f.input, fs, nb, f.component)
     queue_graph(f)
     launch(commit_input, 1, f.input, f.graph.output, fs, f.event, nb)
+    return f.event
+}
+
+gpu kernel abort_input(input: buf[int64], error: buf[int64]) group 1 {
+    input[10] = error[0]
+}
+gpu kernel abort_commit(input: buf[int64], out: buf[int64], event: buf[int64]) group 1 {
+    for j in uint32(0)..3 { input[j] = out[5 + j] }
+    for j in uint32(0)..12 { event[j] = out[8 + j] }
+    input[9] = 0
+}
+# Call ONLY after the compiled internal WRITE/END/ERR reset has completed on
+# the actual FS graph, under this same ticket, or a clean unopened context.
+fn queue_finish_abort(f: Frontend, error: tensor[int64, 1]) -> tensor[int64, 1] {
+    assert(len(error) == 1, "FS abort error shape")
+    launch(abort_input, 1, f.input, error)
+    queue_graph(f)
+    launch(abort_commit, 1, f.input, f.graph.output, f.event)
     return f.event
 }

@@ -250,3 +250,39 @@ require compiled routing, streaming UTF8/bounds validation and replay integratio
 before the canonical profile is operational. Exact-length replay may read only a
 compiled bounded span length on the host to enqueue generic GPU steps; this is an
 explicit mechanical-dispatch limitation, not fully device-scheduled execution.
+
+The canonical pipeline source is now `examples/skill_fs_bytes.tern`, built by
+`tfs.skill_control.compile_fs_profile`. It shares the actor frontend's
+`tfs.token_bytes` tables; the earlier duplicate ByteLevel table builder has been
+removed. The FS frontend appends input10 `abort_error` (0 normally), preserving
+all21 output offsets. COMMON_ADAPTER binds a validated existing grant/ticket into
+field state without producing a request or another accepted call start.
+
+Canonical replay uses two compiled descriptors. The initial descriptor selects
+raw protocol control, a token's immutable byte span, or the internal reset span.
+After byte replay a second descriptor selects a reset only if streaming UTF8
+validation failed. The host reads only each descriptor's bounded count. Every
+byte, control flag, field owner/mode, bound and error choice remains on device;
+raw LM token advancement stays the caller's single separate operation. Contexts
+share immutable graph/byte tables and allocate private FS caches and parser state.
+
+The streaming UTF8 graph accepts partial pieces between model tokens but rejects
+an incomplete code point before TEXT/END can commit a field. It rejects overlong
+encodings, surrogate scalars and values above U+10FFFF, with no normalization.
+The span graph rejects invalid token tables, paths over64 bytes, payload overflow
+and tool-history exhaustion before scheduling a field span. Codes100–106 are
+UTF8/field/token/noncanonical/table/scalar/history errors; FS1/2 remain unchanged.
+Three history cells are reserved for the compiled internal WRITE,END,ERR reset.
+That reset has an empty path/no TEXT and cannot allocate or modify a file. It
+retains the original ticket and bypasses new-call/actor parsing. If a context
+cannot accommodate even a reset, the history-exhaustion event terminates further
+use of that context; it must not be described as reusable after recovery.
+
+The reset proof runs the real exported FS graph: incomplete path/body and an
+interrupted copied read are reset, committed files remain intact, and subsequent
+valid write/read operations match the independent specification. Source and
+interface tests currently pass, including1,280 UTF8 leading-byte/suffix cases.
+The canonical runtime has typechecked but its native GPU execution, unified
+Session integration, real-model token advancement and live provider interactions
+remain pending. These distinctions are part of the profile manifest, not inferred
+from having source files or serialized weights.

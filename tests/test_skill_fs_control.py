@@ -24,39 +24,42 @@ def frontend(tmp_path_factory):
 
 
 def reference(x):
-    op, mode, ticket, token, role, grant, offered, force, component, copied = map(int, x)
+    op, mode, ticket, token, role, grant, offered, force, component, copied, abort_error = map(int, x)
     callop = {LO: 0, LO+1: 1, LO+2: 2, LO+106: 3}.get(token, -1)
     request = int(mode == 0 and role == 0 and callop >= 0)
     accept = bool(request and grant and offered >= 0)
+    bound = bool(mode == 0 and role == 5 and callop >= 0 and grant and offered >= 0)
+    starting = accept or bound
     plain = role == 0 and mode == 0 and not LO <= token < LO+139
-    field = role == 0 and mode in (1, 2)
+    field = role in (0,5) and mode in (1, 2)
     response = role == 1 and mode == 3
-    consume = int(accept or plain or field or response)
-    control = int(accept or plain or (field and (mode == 1 or token == LO+4)) or (response and not copied))
+    consume = int(starting or plain or field or response)
+    control = int(starting or plain or (field and (mode == 1 or token == LO+4)) or (response and not copied))
     actor = int(role == 0 and mode == 0 and not request)
-    newop, newmode, newticket = (callop, 1, offered) if accept else (op, mode, ticket)
-    if role == 0 and mode == 1 and op == 0 and token == LO+3:
+    newop, newmode, newticket = (callop, 1, offered) if starting else (op, mode, ticket)
+    if role in (0,5) and mode == 1 and op == 0 and token == LO+3:
         newmode = 2
     ending = field and token == LO+4
     if ending:
         newmode = 3
     missing = ending and not force
-    finished = bool(missing or (response and not force))
-    error = bool(missing or (response and not copied and token == LO+9))
+    abort = bool(abort_error and (mode != 0 or starting))
+    finished = bool(abort or missing or (response and not force))
+    error = bool(abort or missing or (response and not copied and token == LO+9))
     if finished:
         newop, newmode, newticket = -1, 0, -1
     owner = CAP if newmode else -1
     forcing = (force or (mode == 3 and not consume)) and newmode == 3
     event = [CAP if accept else -1, callop if accept else -1, offered if accept else -1,
              CAP if finished else -1, (2 if error else 1) if finished else 0,
-             (2 if missing else int(error)) if finished else 0,
+             (abort_error if abort else 2 if missing else int(error)) if finished else 0,
              owner, newmode, newticket, CAP if forcing else -1, component if forcing else -1, int(newmode == 0)]
-    return np.array([request, callop if request else -1, consume, control, actor,
-                     newop, newmode, newticket, *event, CAP if (accept or field or response) else -1], np.int64)
+    return np.array([request, callop if request else -1, 0 if abort else consume, 0 if abort else control, actor,
+                     newop, newmode, newticket, *event, CAP if (starting or field or response) else -1], np.int64)
 
 
-def checked(net, state, token, role=0, grant=1, ticket=41, force=0, copied=0):
-    x = [*state, token, role, grant, ticket, force, 2, copied]
+def checked(net, state, token, role=0, grant=1, ticket=41, force=0, copied=0, abort=0):
+    x = [*state, token, role, grant, ticket, force, 2, copied, abort]
     got = net.step(x)
     np.testing.assert_array_equal(got, reference(x))
     grants, tickets = [0]*5, [-1]*5
@@ -89,8 +92,8 @@ def test_denied_start_and_opaque_roles_have_no_history_entry(frontend):
     for role in range(8):
         for granted in (0, 1):
             row = checked(frontend, [-1, 0, -1], LO, role=role, grant=granted)
-            assert row[2] == int(role == 0 and granted == 1)
-            if role != 0 or granted == 0:
+            assert row[2] == int(role in (0,5) and granted == 1)
+            if role not in (0,5) or granted == 0:
                 assert row[5:8].tolist() == [-1, 0, -1]
                 assert row[8] == -1
     for reserved in (LO+3, LO+4, LO+9, LO+10):
@@ -144,7 +147,7 @@ def test_device_wiring_keeps_state_and_copy_permission_across_opaque_tokens(fron
     np.save(tmp_path / "rows.npy", rows)
     state, copied, expected = [-1,0,-1], 0, []
     for token, role, grant, force, nextcopy in rows:
-        out = reference([*state,token,role,grant,41,force,2,copied])
+        out = reference([*state,token,role,grant,41,force,2,copied,0])
         if out[2]:
             copied = int(nextcopy)
         expected.append([*out,token,out[3],out[2],copied])
@@ -155,3 +158,20 @@ def test_device_wiring_keeps_state_and_copy_permission_across_opaque_tokens(fron
                             env={**os.environ,"TERN_DEVICE":"cpu"})
     assert result.returncode == 0, result.stdout + result.stderr
     np.testing.assert_array_equal(np.load(tmp_path / "actual.npy"),expected)
+
+
+def test_common_adapter_binds_original_ticket_without_second_charge(frontend):
+    row = checked(frontend, [-1,0,-1], LO, role=5, ticket=51)
+    assert row[0:2].tolist() == [0,-1]
+    assert row[5:8].tolist() == [0,1,51]
+    assert row[8:11].tolist() == [-1,-1,-1]
+    assert checked(frontend,row[5:8],LO+3,role=5)[6] == 2
+
+
+def test_codec_abort_clears_frontend_after_underlying_reset(frontend):
+    for mode in (1,2,3):
+        row=checked(frontend,[0,mode,41],12,abort=100)
+        assert row[2:4].tolist()==[0,0]
+        assert row[5:8].tolist()==[-1,0,-1]
+        assert row[11:14].tolist()==[CAP,2,100]
+        assert row[17:20].tolist()==[-1,-1,1]

@@ -1,0 +1,207 @@
+# Canonical UTF8-byte FS execution. Token/field/source/bounds decisions are
+# compiled circuits. Host dispatch reads only bounded compiled replay counts.
+# The caller advances its model exactly once with the original raw token.
+import skill_runtime as S
+import skill_fs_frontend as F
+
+type Session = { front: F.Frontend, fs: S.Engine, span: S.Engine, utf: S.Engine, reset: S.Engine,
+    spans: tensor[int64, 1], bytes: tensor[int64, 1], byte_ids: tensor[int64, 1], params: tensor[int64, 1],
+    span_input: tensor[int64, 1], utf_input: tensor[int64, 1], reset_input: tensor[int64, 1],
+    field_bytes: tensor[int64, 1], tool_input: tensor[int64, 1], enabled: tensor[int64, 1],
+    stable: tensor[int64, 1], nb: int, max_replay: int }
+
+fn load(dir: str) -> Session {
+    # config=[version,capacity,nb,capability,component,payload_limit,path_slots,V]
+    let cfg = load_tensor(dir + "/config.npy", "int64", 1)
+    assert(len(cfg) == 8 & cfg[0] == 2 & cfg[6] == 64, "canonical FS profile config")
+    let fs = S.load(dir + "/fs.npy")
+    let front = F.load(dir + "/frontend.npy", cfg[3], cfg[4])
+    let span = S.load(dir + "/span.npy")
+    let utf = S.load(dir + "/utf8.npy")
+    let reset = S.load(dir + "/reset.npy")
+    assert(fs.capacity == cfg[1] & fs.inputs == 2 & len(fs.output) == cfg[2] + 3, "canonical FS artifact interface")
+    assert(span.inputs == 15 & len(span.output) == 7 & utf.inputs == 7 & len(utf.output) == 5,
+        "canonical FS span/UTF8 interface")
+    assert(reset.inputs == 2 & len(reset.output) == 4, "canonical FS reset interface")
+    let offsets = load_tensor(dir + "/codec/token_piece_offsets.npy", "int64", 2)
+    let bytes = load_tensor(dir + "/codec/token_piece_bytes.npy", "int64", 1)
+    let byte_ids = load_tensor(dir + "/codec/byte_token_ids.npy", "int64", 1)
+    assert(len(offsets) == cfg[7] & len(byte_ids) == 256, "canonical FS tokenizer table shape")
+    let params = zeros("int64", [4])
+    params[0] = cfg[1]
+    params[1] = cfg[7]
+    params[2] = cfg[5]
+    params[3] = len(bytes)
+    let utf_input = zeros("int64", [7])
+    utf_input[1] = 128
+    utf_input[2] = 191
+    return Session { front: front, fs: fs, span: span, utf: utf, reset: reset,
+        spans: reshape(offsets, [len(offsets) * 2]), bytes: bytes, byte_ids: byte_ids, params: params,
+        span_input: zeros("int64", [15]), utf_input: utf_input, reset_input: zeros("int64", [2]),
+        field_bytes: zeros("int64", [1]), tool_input: zeros("int64", [2]), enabled: zeros("int64", [1]),
+        stable: zeros("int64", [len(fs.output)]), nb: cfg[2], max_replay: max(cfg[5], 64) }
+}
+
+fn new_context(parent: Session) -> Session {
+    let utf_input = zeros("int64", [7])
+    utf_input[1] = 128
+    utf_input[2] = 191
+    return Session { front: F.new_context(parent.front), fs: S.new_context(parent.fs), span: S.new_context(parent.span),
+        utf: S.new_context(parent.utf), reset: S.new_context(parent.reset), spans: parent.spans, bytes: parent.bytes,
+        byte_ids: parent.byte_ids, params: parent.params, span_input: zeros("int64", [15]), utf_input: utf_input,
+        reset_input: zeros("int64", [2]), field_bytes: zeros("int64", [1]), tool_input: zeros("int64", [2]),
+        enabled: zeros("int64", [1]), stable: zeros("int64", [len(parent.stable)]), nb: parent.nb, max_replay: parent.max_replay }
+}
+
+fn queue_graph(e: S.Engine, input: tensor[int64, 1]) {
+    launch(S.begin_position, 1, e.clock, 0)
+    S.execute(e, 0, input)
+}
+
+gpu kernel setup(front: buf[int64], permissions: buf[int64], clock: buf[int64], offsets: buf[int64],
+                 params: buf[int64], input: buf[int64], field: buf[int64], utf: buf[int64]) group 1 {
+    input[0] = front[0]
+    input[1] = front[1]
+    input[2] = front[3]
+    input[3] = front[4]
+    input[4] = 0
+    input[5] = 0
+    input[6] = 0
+    let token = front[3]
+    if token >= 0 & token < params[1] {
+        let offset = offsets[2 * token]
+        let length = offsets[2 * token + 1]
+        if offset >= 0 & length > 0 & offset + length <= params[3] {
+            input[4] = offset
+            input[5] = length
+            input[6] = 1
+        }
+    }
+    input[7] = params[0] - clock[0]
+    input[8] = field[0]
+    input[9] = params[2]
+    input[10] = permissions[2]
+    input[11] = permissions[3]
+    input[12] = utf[3]
+    input[13] = 0
+    input[14] = 0
+}
+gpu kernel finalize_utf(input: buf[int64], descriptor: buf[int64]) group 1 {
+    input[4] = 0
+    input[5] = 0
+    input[6] = descriptor[6]
+}
+gpu kernel utf_feedback(input: buf[int64], output: buf[int64], span: buf[int64]) group 1 {
+    for j in uint32(0)..4 { input[j] = output[j] }
+    span[12] = output[3]
+}
+
+fn queue_preview(s: Session, token: tensor[int64, 1], role: tensor[int64, 1]) -> tensor[int64, 1] {
+    return F.queue_preview(s.front, token, role)
+}
+
+# Caller queues the compiled actor budget between preview and prepare.
+fn queue_prepare(s: Session, grant: tensor[int64, 1], tickets: tensor[int64, 1]) {
+    F.queue_permissions(s.front, grant, tickets)
+    launch(setup, 1, s.front.input, s.front.graph.output, s.fs.clock, s.spans, s.params, s.span_input, s.field_bytes, s.utf_input)
+    queue_graph(s.span, s.span_input)
+    # Validate a completed field BEFORE its raw TEXT/END can commit side effects.
+    launch(finalize_utf, 1, s.utf_input, s.span.output)
+    queue_graph(s.utf, s.utf_input)
+    launch(utf_feedback, 1, s.utf_input, s.utf.output, s.span_input)
+    queue_graph(s.span, s.span_input)
+}
+
+gpu kernel reset_request(input: buf[int64], descriptor: buf[int64]) group 1 {
+    input[1] = 0
+    if descriptor[1] == 2 { input[1] = descriptor[4] }
+}
+gpu kernel prepare_byte(input: buf[int64], descriptor: buf[int64], bytes: buf[int64], cursor: uint32) group 1 {
+    input[4] = 0
+    input[5] = 0
+    input[6] = 0
+    if descriptor[1] == 1 {
+        input[4] = bytes[descriptor[2] + int64(cursor)]
+        input[5] = 1
+    }
+}
+gpu kernel dispatch(front: buf[int64], descriptor: buf[int64], utf: buf[int64], reset: buf[int64],
+                    byte_ids: buf[int64], tool: buf[int64], enabled: buf[int64]) group 1 {
+    tool[0] = front[3]
+    tool[1] = descriptor[3]
+    enabled[0] = 1
+    if descriptor[1] == 1 {
+        tool[0] = byte_ids[utf[4]]
+        enabled[0] = utf[3]
+        # utf output[4] is the compiled accept flag; descriptor permission is0.
+    }
+    if descriptor[1] == 2 { tool[0] = reset[2] }
+}
+# Input to dispatch packs [byte,unused,unused,accept] mechanically from UTF output.
+gpu kernel byte_dispatch_record(input: buf[int64], output: buf[int64], record: buf[int64]) group 1 {
+    record[4] = input[4]
+    record[3] = output[4]
+}
+gpu kernel micro_commit(utf: buf[int64], output: buf[int64], reset_input: buf[int64], reset: buf[int64],
+                        enabled: buf[int64], fs: buf[int64], stable: buf[int64], count: uint32) group 1 {
+    for j in uint32(0)..4 { utf[j] = output[j] }
+    reset_input[0] = reset[0]
+    if reset[3] != 0 {
+        utf[0] = 0
+        utf[1] = 128
+        utf[2] = 191
+        utf[3] = 0
+    }
+    if enabled[0] != 0 { for j in uint32(0)..count { stable[j] = fs[j] } }
+}
+
+fn replay_descriptor(s: Session) {
+    # Approved mechanical host dispatch limitation: read only the compiled count.
+    let count = s.span.output[0]
+    assert(count >= 0 & count <= s.max_replay, "compiled FS replay count exceeds profile")
+    let dispatch_record = zeros("int64", [5])
+    gpu_batch_begin()
+    for cursor in 0..count {
+        launch(reset_request, 1, s.reset_input, s.span.output)
+        queue_graph(s.reset, s.reset_input)
+        launch(prepare_byte, 1, s.utf_input, s.span.output, s.bytes, cursor)
+        queue_graph(s.utf, s.utf_input)
+        launch(byte_dispatch_record, 1, s.utf_input, s.utf.output, dispatch_record)
+        launch(dispatch, 1, s.front.input, s.span.output, dispatch_record, s.reset.output, s.byte_ids, s.tool_input, s.enabled)
+        S.queue_enabled(s.fs, s.tool_input, s.enabled)
+        launch(micro_commit, 1, s.utf_input, s.utf.output, s.reset_input, s.reset.output, s.enabled,
+            s.fs.output, s.stable, len(s.stable))
+    }
+    gpu_batch_end()
+}
+
+gpu kernel post_piece(input: buf[int64], descriptor: buf[int64], utf: buf[int64], clock: buf[int64],
+                      params: buf[int64], field: buf[int64]) group 1 {
+    input[7] = params[0] - clock[0]
+    input[8] = descriptor[5]
+    field[0] = descriptor[5]
+    input[12] = utf[3]
+    input[13] = 1
+    input[14] = descriptor[4]
+}
+gpu kernel finish(input: buf[int64], descriptor: buf[int64], field: buf[int64]) group 1 {
+    input[10] = descriptor[4]
+    field[0] = descriptor[5]
+}
+
+# Call after the batch containing queue_prepare has ended. At most two bounded
+# descriptor reads: initial span/control/reset, then a UTF8-triggered reset.
+# Internal reset tokens retain the original ticket and never pass actor parsing.
+fn execute(s: Session) -> tensor[int64, 1] {
+    replay_descriptor(s)
+    gpu_batch_begin()
+    launch(post_piece, 1, s.span_input, s.span.output, s.utf_input, s.fs.clock, s.params, s.field_bytes)
+    queue_graph(s.span, s.span_input)
+    gpu_batch_end()
+    replay_descriptor(s)
+    gpu_batch_begin()
+    launch(finish, 1, s.front.input, s.span.output, s.field_bytes)
+    let event = F.queue_commit(s.front, s.stable, s.nb)
+    gpu_batch_end()
+    return event
+}
