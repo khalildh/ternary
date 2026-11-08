@@ -2,8 +2,8 @@
 
 Experimental implementation, not a demonstrated reasoning improvement. Native
 compiled CPU/tiny Metal exactness and a full-model frozen-base update/resume
-pilot pass; tiny joint-policy GPU update/resume checks also pass. Matched
-held-out controls remain pending.
+pilot pass; joint-policy GPU update/resume checks and a genuine-prefix
+full-model two-update smoke also pass. Matched held-out controls remain pending.
 Production arithmetic is Tern; Python files are exact
 references, initialization/export glue and tests.
 
@@ -186,7 +186,7 @@ The new standalone CLI is:
 
 ```text
 latent_policy_train latent-policy BASE_STEP LATENT_STEP DATA OUT STEPS \
-    from_opt=1 lr=... etrit=1
+    from_opt=1 lr=... etrit=1 ckpt_every=100
 ```
 
 The explicit `latent-policy` first argument avoids the imported existing
@@ -199,17 +199,46 @@ S examples. Controller source/permission/budget authorization and held-out split
 IDs must accompany real actor data in its independently checked metadata; these
 raw arrays alone do not establish that a successful THINK was authorized.
 
+`OUT` must be a new directory with an existing parent. Existing directories,
+symlink aliases and descendants of base/latent/data inputs are refused before
+metadata writes. Each checkpoint directory is exclusively reserved before its
+first write. Resume always writes to a fresh run; it never rewrites its source.
+`ckpt_every=100` saves at global step multiples of100 and always at the final
+step of this invocation; `0` saves only the last. Per-step phase losses/counts,
+record/next cursor and update counters append to run-level `metrics.jsonl`,
+outside each immutable checkpoint's model inventory.
+
+Fixed-bucket dataset pinning uses canonical ordering of the four array files,
+binding declared exact dtype/shape, byte length and actual SHA256 file bytes.
+Optional `phase_metadata.jsonl` and `phase_manifest.json` are included, with
+absence bound explicitly for synthetic fixtures. `dataset.pin` is the SHA256
+of the resulting versioned inventory, saved with the run and checkpoint;
+changed arrays/authorization metadata or an unpinned legacy policy resume are
+refused. Hashing uses the existing Tern SHA implementation with an8MiB per-file
+limit for this bounded pilot, avoiding a giant byte-to-integer allocation for
+future dense ledgers. Larger datasets require streamed/sharded input handling.
+
 `from_opt=1` carries existing base optimizer state. Explicit `from_opt=0`
 restarts that optimizer and is recorded as such; it does not erase a loaded
 latent optimizer. Ternary E requires `etrit=1` when its prior U state exists;
 the existing trainer saves/restores that state and its settings. Checkpoints
 contain full base parameters/rules, latent parameters/U state, model cfg,
-tokenizer/feature metadata, original native metadata source reference, phase
-losses and `policy.meta.npy` int64[8]:
+tokenizer/feature metadata, original native metadata source reference,
+`dataset.pin` and `policy.meta.npy` int64[8]:
 `[1,policy_steps,data_cursor,seed,lr,N,K,latent_step_offset]`.
 The offset supports starting policy training from a separately trained latent
 module; resumed latent_steps must equal policy_steps+offset. The surrounding
 integration must bind source/dataset/component hashes in the final manifest.
+
+`seed` owns latent U and latent recurrence quantization. `base_seed` (default
+`seed`) independently owns base rule-state reconstruction/E U and the HM
+backward gradient quantizer. `policy.seeds.npy` int64[2] persists both values and
+resume validates them. Generic LT defaults retain their prior coupled behavior;
+the joint wrapper explicitly sets `LT.set_base_backward_seed`. The preserved
+PR289 base uses20261108 while the structural latent module uses0, so its joint
+pilot must pass `base_seed=20261108 seed=0`. No state is restarted to resolve
+that mismatch. Joint phase quantization uses its own global step*65+phase
+counter; this new phase objective does not reproduce an ordinary SFT step.
 
 Tiny CPU fitting establishes a concrete training path: 20 same-position
 updates changed a D32/L2 fixture's exact grouped choices from its initial
@@ -217,6 +246,50 @@ non-THINK choice to [THINK,THINK,action], with no position advance. These are
 synthetic fixture IDs. Two-update continuation is exact across every saved
 numeric parameter/optimizer array for both SRM E and trit E profiles. This
 does not establish generalization, real actor autonomy or full-model benefit.
+
+Sparse-cadence CPU checks compare four uninterrupted updates with a save every
+step versus only the final save, and against a two-plus-resumed-two split, for
+SRM E and trit E. Every model/optimizer array matches; the independent
+three-example cursor and phase metrics match. Source/alias preservation,
+wrong dtype and changed-data/authorization resume rejection also pass. The
+corresponding GPU sparse-cadence tests passed under a separate lease: two
+SRM/trit-E cases in6.31s (whole guarded process6.68s, minimum free64%). Every
+numeric parameter/optimizer file agrees with CPU, dense cadence and resumed
+execution after four unsaved updates, including distinct base123/latent0 seeds.
+
+Optional `capture_h=FILE` compares the first forward's complete phase hidden
+tape against a certified decoder capture before any backward/update. A mismatch
+stops with evidence; a match writes its SHA256 to run-level capture_match.txt.
+The CPU reference match/tamper rejection test passes. This permits a full-model
+smoke to verify the exact actor context instead of padding or changing data.
+Actual phase hidden/z tapes are saved outside checkpoint inventory even on
+mismatch. The first genuine N21/K1 full joint smoke stopped at this assertion
+before any update: the capture driver had called Dec.new after setting HM
+globals, which left its explicit decoder options at plain RoPE/querylevels0,
+while the checkpoint requires YaRN[1024,8192]/querylevels4. Inputs and failed
+evidence were preserved for corrected decoder capture. No trained checkpoint
+was produced by that attempt (8.25s, minimum free44%, peak RSS about2.57GiB).
+Corrected capture dataset `bb270c0324e87f894e66b2986edf7876723468d2d6aca596aa4b1e5bf67f76a5`
+uses explicit querylevels4/trainedT01024/YaRN8192, and all eight phase tapes
+match independent training forward passes before certification. The corrected
+full D768/L12/V179334 N21/K1 joint smoke passed its independent pre-update
+capture guard and performed two base/head+latent updates from carried optimizer
+state, with one final checkpoint. It took6.71s, minimum free34%, peak child
+RSS about4.17GiB. Inspection found59,615,809 changed masters and501,783 changed
+effective W8 entries (including744 group-head entries and2 actual E trits),
+5,392 changed gain entries, and17,639 changed latent trits. Source E/group/gain
+rule steps313701 advanced to313703; latent steps2 advanced to4, preserving
+base20261108/latent0 streams. These counts include the existing optimizer's
+momentum/decay behavior, not only newly supervised gradient contributions.
+The per-phase fitting losses were h0THINK1044230→1043626 and final-action
+990638→921312 Q16. This is mechanics/fitting evidence; full-model autonomous
+THINK choice, held-out reasoning and retained-language benefit remain unproven.
+
+The next variable-bucket dispatcher will preserve exact N/K, use an immutable
+ordered schedule plus a pin per bucket, and checkpoint global schedule position
+and independent bucket cursors/profiles. It must reconcile authoritative GPU
+model/member-order E/U state before replacing the one active model context.
+The fixed-bucket trainer does not yet switch profiles on resume.
 
 ## Checkpoint serializer schema (native version2)
 

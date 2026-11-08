@@ -1,0 +1,46 @@
+# Strict role framing for whole original-vocabulary chat documents.
+# Mask positions are TARGET positions, matching the trainer's mask-file contract.
+type Masked = { mask: ints, valid: logic, supervised: int, users: int, assistants: int }
+fn mask_document(ids: ints) -> Masked {
+    let mask = ints_zeros(len(ids))
+    let valid = len(ids) > 0
+    let role = 0
+    let previous = 0
+    let users = 0
+    let assistants = 0
+    let supervised = 0
+    let body = 0
+    for i in 0..len(ids) {
+        let token = ids[i]
+        if token < 0 | token >= 177147 { valid = false }
+        if token == 0 {
+            if i != len(ids) - 1 | role != 0 | previous != 3 { valid = false }
+        } else if token >= 1 & token <= 3 {
+            if role != 0 { valid = false }
+            if token == 1 & previous != 0 { valid = false }
+            if token == 2 {
+                if previous == 2 { valid = false }
+                users = users + 1
+            }
+            if token == 3 {
+                if previous != 2 { valid = false }
+                assistants = assistants + 1
+            }
+            role = token
+            body = 0
+        } else if token == 4 {
+            if role == 0 { valid = false }
+            if (role == 2 | role == 3) & body == 0 { valid = false }
+            if role == 3 { mask[i] = 1; supervised = supervised + 1 }
+            previous = role
+            role = 0
+        } else {
+            if role == 0 { valid = false }
+            body = body + 1
+            if role == 3 { mask[i] = 1; supervised = supervised + 1 }
+        }
+    }
+    if len(ids) == 0 { valid = false } else if ids[len(ids) - 1] != 0 { valid = false }
+    if users == 0 | assistants == 0 | supervised == 0 { valid = false }
+    return Masked { mask: mask, valid: valid, supervised: supervised, users: users, assistants: assistants }
+}
