@@ -39,9 +39,10 @@ fn mapped(map: list[int], outputs: list[int]) -> list[int] {
     return result
 }
 
-fn build_opts(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: int) -> System {
+fn build_profile(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: int, literal_fields: logic) -> System {
     let control = C.build(cfg)
     let parser = P.build(v0, maxfield)
+    if literal_fields { parser = P.build_literal(v0, maxfield) }
     let c = W.w_new()
     let ps = 6
     if v2 { ps = 7 }
@@ -89,6 +90,7 @@ fn build_opts(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: i
         target_next = C.choose(c, C.band(c, C.eqk(c, pp[0], 0), C.eqk(c, p[0], 9)), C.kon(c, -1), target_next)
         extra_reserved = C.bor(c, count_token, C.band(c, is_handle, C.inv(c, C.eqk(c, pp[0], 9))))
     }
+    if literal_fields { extra_reserved = C.band(c, extra_reserved, C.eqk(c, pp[0], 0)) }
     let valid = C.band(c, parse_good, C.bor(c, p[6], extra_reserved))
     let action = C.kon(c, 14)
     for pair in [(3, 2), (4, 3), (5, 4), (6, 5)] {
@@ -146,6 +148,13 @@ fn build_opts(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: i
         push(out, good)
     }
     return System { c: c, cfg: cfg, v0: v0, inputs: ins, outputs: out, size: n, parser_cells: ps }
+}
+
+fn build_opts(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: int) -> System {
+    return build_profile(cfg, v0, maxfield, v2, discovery_pages, false)
+}
+fn build_literal_v2(cfg: Config, v0: int, maxfield: int, discovery_pages: int) -> System {
+    return build_profile(cfg, v0, maxfield, true, discovery_pages, true)
 }
 
 fn build(cfg: Config, v0: int, maxfield: int) -> System { return build_opts(cfg, v0, maxfield, false, 1) }

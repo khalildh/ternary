@@ -104,3 +104,31 @@ and sets GC128MiB/pinned64MiB targets. Artifacts, source/binary hashes, kernel l
 commands, timings and verification are under gitignored
 `build/stage1/actor_native_proof`. This proof is independent of learned task
 accuracy and does not replace the required combined full-model actor evaluation.
+
+The compiled precommit latent controller now emits the agreed eight-cell numeric
+control record. Authorization requires a live actor epoch, MODEL source, idle
+actor parser, no native field owner/skill force, available work, configured
+module/budgets and device numeric-valid/committed-position witnesses. Success
+increments k, actor/run successful totals and distribution revision, with no token
+commit. A refusal commits THINK and requests runtime ERR, consumes model work and
+does not increment successful totals. Actual token commits reset k and advance
+the distribution revision; LATENT_REENCODE does neither. Cancellation tombstones
+actor epochs; a newer binding requests fresh private numeric state before use.
+Provisional error names are110 unsupported_latent,111 latent_budget,
+112 no_committed_token_or_stale_numeric_binding,113 actor_binding and114 work_budget.
+The named runtime-frame formatter and complete numeric-runner wiring remain pending.
+
+Actor control event18 LATENT_WORK now spends one model-work/quantum unit and can
+rotate scheduling without changing token/context/cache positions. Existing
+producer events retain their behavior. This event is specifically for an already
+authorized successful same-position recurrence; it does not append a fake THINK
+or token placeholder. Independent reference/controller checks cover exhaustion
+and rotation with unchanged context/KV lengths.
+
+The opt-in actor-token-literal-v1 framing profile is now composable using
+`actor_system.build_literal_v2`; legacy parser/system entry points retain their
+previous semantics. Actor/control/runtime/handle/count markers inside spawn and
+answer bodies remain payload until END, then replay with opaque source roles.
+Raw END and the first CALL ARGS separator remain framing delimiters; their literal
+text uses ordinary base-byte token spelling. CALL JSON and numeric interception
+are still separate frontend hooks, not silently enabled by this framing profile.

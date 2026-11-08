@@ -1,0 +1,91 @@
+# Precommit latent-action authorization/accounting in compiled trit weights.
+# Numeric recurrence is latent_runtime.tern; this graph never changes model math.
+import wire as W
+import actor_control as C
+
+type Controller = { c: W.Circuit, inputs: list[int], outputs: list[int], size: int }
+# State initialized,run_successes,distribution_revision; per actor epoch,k,total,alive.
+# Events init0/proposal1/actual_commit2/bind_actor3/cancel_actor4.
+# Inputs add event,actor,epoch,token,source,parser_idle,field_owner,skill_force,
+# committed_position,work_available,numeric_valid,numeric_committed_position. Source LATENT_REENCODE never clocks commits.
+# Outputs state,latent_ctrl[8],intercept,commit_token,refusal,model_work,reset_numeric.
+# Errors110 unsupported_latent,111 latent_budget,112 no committed token,
+# 113 invalid actor binding,114 work budget. Success is intercepted before token,
+# context/KV/parser/tool commit. Refusal commits THINK then produces runtime ERR.
+fn build(actors: int, think_id: int, kmax: int, actor_limit: int, run_limit: int, capable: logic) -> Controller {
+    assert(actors > 0 & actors <= 64 & kmax >= 0 & actor_limit >= 0 & run_limit >= 0, "latent control bounds")
+    let c = W.w_new()
+    let n = 3 + 4 * actors
+    let x: list[int] = []
+    for i in 0..n + 12 { push(x, W.w_input(c)) }
+    let out: list[int] = []
+    for i in 0..n { push(out, x[i]) }
+    let ev = x[n]
+    let actor = x[n+1]
+    let epoch = x[n+2]
+    let role = x[n+4]
+    let zero = C.kon(c, 0)
+    let one = C.kon(c, 1)
+    let init = C.band(c, C.eqk(c, ev, 0), C.eqk(c, x[0], 0))
+    let active = C.eqk(c, x[0], 1)
+    let valid_id = C.band(c, W.w_ge(c, actor, zero), W.w_lt(c, actor, C.kon(c, actors)))
+    let stored_epoch = C.kon(c, -1)
+    let alive = zero
+    let k = zero
+    let total = zero
+    for a in 0..actors {
+        let selected = C.eqk(c, actor, a)
+        stored_epoch = C.choose(c, selected, x[3+4*a], stored_epoch)
+        alive = C.choose(c, selected, x[6+4*a], alive)
+        k = C.choose(c, selected, x[4+4*a], k)
+        total = C.choose(c, selected, x[5+4*a], total)
+    }
+    let epoch_ok = C.band(c, W.w_ge(c, epoch, one), W.w_le(c, epoch, C.kon(c, 4294967295)))
+    let bound = C.band(c, C.eqk(c, alive, 1), C.band(c, valid_id, C.band(c, epoch_ok, W.w_eq(c, epoch, stored_epoch))))
+    let bind = C.band(c, active, C.band(c, C.eqk(c, ev, 3), C.band(c, valid_id,
+        C.band(c, epoch_ok, W.w_gt(c, epoch, stored_epoch)))))
+    let cancel = C.band(c, active, C.band(c, C.eqk(c, ev, 4), bound))
+    let proposal = C.band(c, active, C.band(c, C.eqk(c, ev, 1), C.band(c, bound, C.inv(c, C.eqk(c, role, 6)))))
+    let work = C.band(c, proposal, C.eqk(c, x[n+9], 1))
+    let candidate = C.band(c, work, C.band(c, C.eqk(c, x[n+3], think_id),
+        C.band(c, C.eqk(c, role, 0), C.band(c, C.eqk(c, x[n+5], 1),
+        C.band(c, C.eqk(c, x[n+6], -1), C.eqk(c, x[n+7], 0))))))
+    let budget = C.band(c, W.w_lt(c, k, C.kon(c, kmax)), C.band(c,
+        W.w_lt(c, total, C.kon(c, actor_limit)), W.w_lt(c, x[1], C.kon(c, run_limit))))
+    let position_ok = C.band(c, W.w_gt(c, x[n+8], zero), C.band(c, C.eqk(c, x[n+10], 1), W.w_eq(c, x[n+8], x[n+11])))
+    let allow = C.band(c, candidate, C.band(c, budget, position_ok))
+    if -capable { allow = zero }
+    let refusal = C.band(c, candidate, C.inv(c, allow))
+    let commit = C.band(c, work, C.inv(c, allow))
+    let committed = C.band(c, active, C.band(c, C.eqk(c, ev, 2), C.band(c, bound, C.inv(c, C.eqk(c, role, 6)))))
+    for a in 0..actors {
+        let selected = C.eqk(c, actor, a)
+        let born = C.band(c, bind, selected)
+        C.set_if(c, out, 3+4*a, born, epoch)
+        C.set_if(c, out, 6+4*a, born, one)
+        C.set_if(c, out, 6+4*a, C.band(c, cancel, selected), zero)
+        C.set_if(c, out, 4+4*a, C.bor(c, born, C.band(c, committed, selected)), zero)
+        C.set_if(c, out, 5+4*a, born, zero)
+        C.set_if(c, out, 4+4*a, C.band(c, allow, selected), W.w_addk(c, k, 1))
+        C.set_if(c, out, 5+4*a, C.band(c, allow, selected), W.w_addk(c, total, 1))
+        # Keep retired epochs as tombstones: rebinding requires a newer epoch.
+        for f in 0..4 { C.set_if(c, out, 3+4*a+f, init, zero) }
+    }
+    C.set_if(c, out, 0, init, one)
+    C.set_if(c, out, 1, init, zero)
+    C.set_if(c, out, 2, init, zero)
+    C.set_if(c, out, 1, allow, W.w_addk(c, x[1], 1))
+    C.set_if(c, out, 2, C.bor(c, allow, committed), W.w_addk(c, x[2], 1))
+    let error = zero
+    error = C.choose(c, refusal, C.kon(c, 111), error)
+    error = C.choose(c, C.band(c, refusal, C.inv(c, position_ok)), C.kon(c, 112), error)
+    if -capable { error = C.choose(c, refusal, C.kon(c, 110), error) }
+    error = C.choose(c, C.band(c, proposal, C.inv(c, C.eqk(c, x[n+9], 1))), C.kon(c, 114), error)
+    error = C.choose(c, C.band(c, active, C.band(c, C.eqk(c, ev, 1), C.inv(c, bound))), C.kon(c, 113), error)
+    let ctrl = [allow,actor,error,C.choose(c, allow, W.w_addk(c, k, 1), k),
+        C.choose(c, allow, W.w_addk(c, total, 1), total),out[1],out[2],C.kon(c, 6)]
+    for value in ctrl { push(out, value) }
+    for value in [candidate,commit,refusal,work,bind] { push(out, value) }
+    return Controller { c: c, inputs: x, outputs: out, size: n }
+}
+fn export(net: Controller, directory: str) { C.export_graph(net.c, net.inputs, net.outputs, [net.size], directory) }
