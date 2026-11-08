@@ -81,3 +81,26 @@ adapters must reuse an exact live actor/epoch/capability/op/ticket witness and d
 not charge again. Unknown opener operation hints can be resolved once without a
 new ticket. Terminal/cancel events preserve the bounded audit records. This
 ledger is not yet connected to the complete actor/session execution loop.
+
+Native Metal frontend proof (2026-11-08): the full114-byte common JSON transcript
+and complete4096-byte decoded arena match the independent sparse-trit evaluator
+on every exported output wire. The six-step external ingress/ledger trace also
+matches every exported output, including a forged ticket, valid completion,
+cancellation of an unconsumed result and ACK cleanup. GPU time at process level
+was0.819s+0.376s (1.202s total); peak child RSS42,844,160bytes, system free69%.
+No language model or native tool adapter was loaded in this component proof.
+
+Reproduce from this worktree (the run step requires the shared GPU lease):
+
+```sh
+PYTHONPATH=. uv run python scripts/research_actors/stage_frontend_proof.py
+PYTHONPATH=. uv run python scripts/research_actors/run_frontend_proof.py
+PYTHONPATH=. uv run python scripts/research_actors/verify_frontend_proof.py
+```
+
+The stage script only compiles and writes bounded fixtures. The run script checks
+staged hashes, enforces25% free memory, caps the total child process groups at30s
+and sets GC128MiB/pinned64MiB targets. Artifacts, source/binary hashes, kernel logs,
+commands, timings and verification are under gitignored
+`build/stage1/actor_native_proof`. This proof is independent of learned task
+accuracy and does not replace the required combined full-model actor evaluation.
