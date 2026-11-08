@@ -50,6 +50,7 @@ from . import fetch as F
 from . import fetch2 as F2
 from . import fetch3 as F3
 from . import dns as DN
+from . import dictionary as DI
 from . import find as FD
 from . import jsonmask as JM
 from . import msg as MS
@@ -306,6 +307,7 @@ KINDS["fetch3_mask"] = F3.Fetch3MaskTool
 # DNS in the net (docs/tfs_dns.md): the query, the answer's parse, the address choice and its public check in the
 # weights, before fetch v3 / v2 at an allowed call (an option: off unless merged with --tools dns and given a resolver)
 KINDS["dns"] = DN.DnsTool
+KINDS["dictionary"] = DI.DictionaryTool
 # the self-call tool (docs/tfs_ask.md): three parts on one block, the call last in priority, the copy first, the mask
 # (ask_copy and ask_mask have no tokens of their own; Toolset.plan adds them with ask: its `companions`)
 KINDS["ask"] = AK.AskTool
