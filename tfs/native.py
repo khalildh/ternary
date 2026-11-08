@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = 1
+VERSION = 2
 HEADER = 32
 HEAD = 13
 OP = 6
@@ -295,7 +295,7 @@ def export_virtual_projector(net, path):
     return meta
 
 
-def export_toolset(step, out, capacity=1024, kinds=None):
+def export_toolset(step, out, capacity=1024, kinds=None, virtual_capacity=0):
     """Freeze feature callbacks and all graph operands from a merged checkpoint.
 
     This loads no language-model weights. The result is a runner artifact per
@@ -314,7 +314,10 @@ def export_toolset(step, out, capacity=1024, kinds=None):
     for t in ts.tools:
         if t.kind not in selected:
             continue
-        meta = export_net(t.net, out / f"{t.kind}.npy", capacity=capacity, device_token=True)
+        meta = export_net(t.net, out / f"{t.kind}.npy", capacity=capacity, device_token=True,
+                          virtual_capacity=virtual_capacity)
+        if virtual_capacity:
+            meta["virtual_projector"] = export_virtual_projector(t.net, out / f"{t.kind}_virtual.npy")
         artifacts.append({**meta, "kind": t.kind, "file": f"{t.kind}.npy", "mode": TL.mode(t), "priority": t.priority})
     complete = selected == {t.kind for t in ts.tools}
     composition = export_composition(ts, out / "composition.npy", capacity) if complete else None
@@ -414,9 +417,10 @@ def main():
     p.add_argument("step")
     p.add_argument("out")
     p.add_argument("--capacity", type=int, default=1024)
+    p.add_argument("--virtual-capacity", type=int, default=0, help="bounded virtual K/V rows per reader")
     p.add_argument("--tools", help="comma-separated component names; default every component in tools.json")
     a = p.parse_args()
-    manifest = export_toolset(a.step, a.out, a.capacity, a.tools.split(",") if a.tools else None)
+    manifest = export_toolset(a.step, a.out, a.capacity, a.tools.split(",") if a.tools else None, a.virtual_capacity)
     print(json.dumps(dict(vocabulary=manifest["vocabulary"],
                          circuits=[c["kind"] for c in manifest["circuits"]],
                          cache_bytes=sum(c["cache_bytes"] for c in manifest["circuits"])), indent=2))

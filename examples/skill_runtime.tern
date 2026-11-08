@@ -164,7 +164,7 @@ gpu kernel read_output(a: buf[int64], x: buf[int64], out: buf[int64], clock: buf
 fn load(path: str) -> Engine {
     let a = load_tensor(path, "int64", 1)
     assert(len(a) >= 32, "skill artifact: short header")
-    assert(a[0] == 1, "skill artifact: unsupported version")
+    assert(a[0] == 1 | a[0] == 2, "skill artifact: unsupported version")
     assert(a[1] > 0 & a[8] > 0, "skill artifact: invalid shape")
     return Engine { a: a, x: zeros("int64", [a[1]]), cache: zeros("int64", [max(a[20], 1)]),
                     output: zeros("int64", [a[19]]), pages: zeros("int64", [a[3]]), clock: zeros("int64", [2]), depths: a[2], heads: a[3], ops: a[4], capacity: a[8] }

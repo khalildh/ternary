@@ -8355,7 +8355,12 @@ gpu kernel skill_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[i
     let row = group_id()
     let t = local_index()
     if CTRL[0] > 0 {
-        if CTRL[1] < 0 | CTRL[1] >= int64(NG * S) { gpu_fail(25) }
+        if CTRL[1] < 0 | CTRL[1] >= int64(NG * S) { gpu_fail(25)
+            return
+        }
+        if PAD[uint64(CTRL[1])] != 0 { gpu_fail(25)
+            return
+        }
         if t == 0 { TOK[row] = CTRL[1]
             OUT[row] = CTRL[1]
         }

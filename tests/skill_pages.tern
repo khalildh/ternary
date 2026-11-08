@@ -7,16 +7,22 @@ let maps = load_tensor(a[3], "int64", 2)
 let tokens = load_tensor(a[4], "int64", 1)
 let projections = zeros("int64", [shape(rows)[0], len(projector.output)])
 let desc = zeros("int64", [5])
-for slot in 0..shape(rows)[0] {
-    let values = S.step_enabled(projector, contiguous(rows[slot]), tensor([1], "int64"))
-    projections[slot] = values
-    for j in 0..shape(maps)[0] {
-        launch(page_desc, 1, maps, desc, j, slot)
-        S.page_commit(real, desc, values)
-    }
-}
+let at = 0
+if len(a) > 7 { at = parse_int(a[7]) }
 let result = zeros("int64", [len(tokens), len(real.output)])
-for p in 0..len(tokens) { result[p] = S.step(real, tokens[p], p, zeros("int64", [real.a[17]])) }
+for p in 0..len(tokens) {
+    if p == at {
+        for slot in 0..shape(rows)[0] {
+            let values = S.step_enabled(projector, contiguous(rows[slot]), tensor([1], "int64"))
+            projections[slot] = values
+            for j in 0..shape(maps)[0] {
+                launch(page_desc, 1, maps, desc, j, slot)
+                S.page_commit(real, desc, values)
+            }
+        }
+    }
+    result[p] = S.step(real, tokens[p], p, zeros("int64", [real.a[17]]))
+}
 save_tensor(a[5], result)
 save_tensor(a[6], projections)
 print("native GPU virtual projection and paged attention exact")
