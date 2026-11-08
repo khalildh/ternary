@@ -91,11 +91,13 @@ storage, multi-token title transfer, or reasoning from retrieved articles.
 
 ## Reproduction
 
-Run from the dictionary-policy worktree, with exclusive GPU access:
+Run from the dictionary-policy worktree, with exclusive GPU access. Supply the
+absolute path to the existing checkpoint; ignored `runs/` directories are not
+copied into new worktrees.
 
 ```sh
 uv run python -m scripts.research_dictionary.policy prepare \
-  --step runs/next6-l8/step_03973 --out build/dictionary-policy
+  --step /absolute/path/to/next6-l8/step_03973 --out build/dictionary-policy
 
 uv run python -m scripts.research_dictionary.policy evaluate \
   --step build/dictionary-policy/prepared/step_00000 \
