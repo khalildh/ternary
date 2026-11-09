@@ -256,11 +256,15 @@ class RangeAnalysis:
             self.loops.pop()
             back = join_states([entry, end, *ctx.continues])
             new = {k: v for k, v in back.items() if k in keys}
+            if round_ >= 2:
+                # Widen: from here a bound only grows. One still moving outwards goes to the end of the range;
+                # one moving inwards keeps the head's value (sound: the head is the wider range). The fixpoint
+                # test is on the widened state: the raw state of x = (x + c) / 2 keeps halving its distance to
+                # the head and never equals it, so testing it first ran every such loop into the round cap.
+                new = {k: (head[k][0] if v[0] >= head[k][0] else -INT_MAX, head[k][1] if v[1] <= head[k][1] else INT_MAX)
+                       if k in head else v for k, v in new.items()}
             if new == head:
                 return join_states([out, *ctx.breaks])
-            if round_ >= 2:  # widen: a bound still moving goes to the end of the range
-                new = {k: (v[0] if v[0] >= head[k][0] else -INT_MAX, v[1] if v[1] <= head[k][1] else INT_MAX)
-                       for k, v in new.items()}
             head = new
         raise AssertionError("range analysis did not converge")
 
