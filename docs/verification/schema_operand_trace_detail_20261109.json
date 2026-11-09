@@ -1,0 +1,3107 @@
+{
+  "format": "POST-HOC-schema-operand-trace-detail-v1",
+  "reason": "Initial episodes showed that strict format failure can coexist with a correct leading argument map, and duplicate keys can hide partial raw value presence.",
+  "result_sha256": "7494982e4506fb8e22f45930810194f61b281b8268fdce899c6a4046af6f709e",
+  "plan_sha256": "fc408ef0ec38ecf62eb49f788ecaacddff2fe78b2d11c6f490e38b776a9a9f75",
+  "code_sha256": "f4897c0b45fa9f0e26b4a6febd73005b4e829f5e74a201738c54b9f59757f8e6",
+  "summary": {
+    "joint": {
+      "placeholder_chain": {
+        "cases": 8,
+        "raw_all_values_present": 4,
+        "unique_field_map_exact": 3,
+        "duplicate_key_objects": 3
+      },
+      "concrete_chain": {
+        "cases": 8,
+        "raw_all_values_present": 2,
+        "unique_field_map_exact": 1,
+        "duplicate_key_objects": 2
+      },
+      "sort_only": {
+        "cases": 8,
+        "raw_all_values_present": 2,
+        "unique_field_map_exact": 1,
+        "duplicate_key_objects": 4
+      },
+      "arguments_only": {
+        "cases": 8,
+        "raw_all_values_present": 2,
+        "unique_field_map_exact": 1,
+        "duplicate_key_objects": 2
+      }
+    },
+    "repair": {
+      "placeholder_chain": {
+        "cases": 8,
+        "raw_all_values_present": 3,
+        "unique_field_map_exact": 0,
+        "duplicate_key_objects": 1
+      },
+      "concrete_chain": {
+        "cases": 8,
+        "raw_all_values_present": 3,
+        "unique_field_map_exact": 1,
+        "duplicate_key_objects": 2
+      },
+      "sort_only": {
+        "cases": 8,
+        "raw_all_values_present": 4,
+        "unique_field_map_exact": 2,
+        "duplicate_key_objects": 5
+      },
+      "arguments_only": {
+        "cases": 8,
+        "raw_all_values_present": 4,
+        "unique_field_map_exact": 3,
+        "duplicate_key_objects": 3
+      }
+    }
+  },
+  "rows": [
+    {
+      "case": "schema-n2-001",
+      "checkpoint": "joint",
+      "condition": "placeholder_chain",
+      "length": 2,
+      "registered_probe_pass": null,
+      "registered_all_operands": true,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          13
+        ],
+        [
+          "b",
+          5
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          13
+        ],
+        [
+          "b",
+          5
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": true,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n2-001",
+      "checkpoint": "repair",
+      "condition": "placeholder_chain",
+      "length": 2,
+      "registered_probe_pass": null,
+      "registered_all_operands": true,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "b",
+          5
+        ],
+        [
+          "op",
+          "add"
+        ],
+        [
+          "a",
+          13
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "b",
+          5
+        ],
+        [
+          "a",
+          13
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n3-001",
+      "checkpoint": "repair",
+      "condition": "concrete_chain",
+      "length": 3,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          16
+        ],
+        [
+          "b",
+          284
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          16
+        ],
+        [
+          "b",
+          284
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        10
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n3-001",
+      "checkpoint": "joint",
+      "condition": "concrete_chain",
+      "length": 3,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          16
+        ],
+        [
+          "b",
+          284
+        ],
+        [
+          "a",
+          16
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "a"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          16
+        ],
+        [
+          "b",
+          284
+        ],
+        [
+          "a",
+          16
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        10
+      ],
+      "raw_extra_values": [
+        16
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n5-001",
+      "checkpoint": "joint",
+      "condition": "placeholder_chain",
+      "length": 5,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          7
+        ],
+        [
+          "b",
+          792
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          7
+        ],
+        [
+          "b",
+          792
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        5,
+        8,
+        9
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n5-001",
+      "checkpoint": "repair",
+      "condition": "placeholder_chain",
+      "length": 5,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": null,
+      "parse_error": null,
+      "raw_pairs": null,
+      "ambiguous_arguments_field": true,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        5,
+        7,
+        8,
+        9,
+        792
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n3-001",
+      "checkpoint": "joint",
+      "condition": "arguments_only",
+      "length": 3,
+      "registered_probe_pass": false,
+      "registered_all_operands": false,
+      "source": "first_object_arguments_wrapper",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          16
+        ],
+        [
+          "b",
+          284
+        ],
+        [
+          "op",
+          "mul"
+        ],
+        [
+          "b",
+          25
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "b"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          16
+        ],
+        [
+          "b",
+          284
+        ],
+        [
+          "b",
+          25
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        10
+      ],
+      "raw_extra_values": [
+        25
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n3-001",
+      "checkpoint": "repair",
+      "condition": "arguments_only",
+      "length": 3,
+      "registered_probe_pass": false,
+      "registered_all_operands": false,
+      "source": "first_bare_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          16
+        ],
+        [
+          "b",
+          284
+        ],
+        [
+          "c",
+          10
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          16
+        ],
+        [
+          "b",
+          284
+        ],
+        [
+          "c",
+          10
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": true,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n5-001",
+      "checkpoint": "repair",
+      "condition": "sort_only",
+      "length": 5,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          7
+        ],
+        [
+          "b",
+          792
+        ],
+        [
+          "c",
+          8
+        ],
+        [
+          "a",
+          7
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "a"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          7
+        ],
+        [
+          "b",
+          792
+        ],
+        [
+          "c",
+          8
+        ],
+        [
+          "a",
+          7
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        5,
+        9
+      ],
+      "raw_extra_values": [
+        7
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n5-001",
+      "checkpoint": "joint",
+      "condition": "sort_only",
+      "length": 5,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          792
+        ],
+        [
+          "b",
+          792
+        ],
+        [
+          "c",
+          8
+        ],
+        [
+          "a",
+          792
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "a"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          792
+        ],
+        [
+          "b",
+          792
+        ],
+        [
+          "c",
+          8
+        ],
+        [
+          "a",
+          792
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        5,
+        7,
+        9
+      ],
+      "raw_extra_values": [
+        792,
+        792
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n5-000",
+      "checkpoint": "repair",
+      "condition": "placeholder_chain",
+      "length": 5,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "b",
+          21
+        ],
+        [
+          "a",
+          8
+        ],
+        [
+          "c",
+          10
+        ],
+        [
+          "a",
+          8
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "a"
+      ],
+      "integer_field_occurrences": [
+        [
+          "b",
+          21
+        ],
+        [
+          "a",
+          8
+        ],
+        [
+          "c",
+          10
+        ],
+        [
+          "a",
+          8
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        2,
+        9
+      ],
+      "raw_extra_values": [
+        8
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n5-000",
+      "checkpoint": "joint",
+      "condition": "placeholder_chain",
+      "length": 5,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "b",
+          9
+        ],
+        [
+          "a",
+          8
+        ],
+        [
+          "d",
+          9
+        ],
+        [
+          "d",
+          21
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "d"
+      ],
+      "integer_field_occurrences": [
+        [
+          "b",
+          9
+        ],
+        [
+          "a",
+          8
+        ],
+        [
+          "d",
+          9
+        ],
+        [
+          "d",
+          21
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        2,
+        10
+      ],
+      "raw_extra_values": [
+        9
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n4-001",
+      "checkpoint": "repair",
+      "condition": "arguments_only",
+      "length": 4,
+      "registered_probe_pass": false,
+      "registered_all_operands": false,
+      "source": "first_object_arguments_wrapper",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          12
+        ],
+        [
+          "b",
+          19
+        ],
+        [
+          "c",
+          434
+        ],
+        [
+          "a",
+          12
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "a"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          12
+        ],
+        [
+          "b",
+          19
+        ],
+        [
+          "c",
+          434
+        ],
+        [
+          "a",
+          12
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        9
+      ],
+      "raw_extra_values": [
+        12
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n4-001",
+      "checkpoint": "joint",
+      "condition": "arguments_only",
+      "length": 4,
+      "registered_probe_pass": false,
+      "registered_all_operands": false,
+      "source": "first_object_arguments_wrapper",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          12
+        ],
+        [
+          "b",
+          19
+        ],
+        [
+          "c",
+          434
+        ],
+        [
+          "a",
+          12
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "a"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          12
+        ],
+        [
+          "b",
+          19
+        ],
+        [
+          "c",
+          434
+        ],
+        [
+          "a",
+          12
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        9
+      ],
+      "raw_extra_values": [
+        12
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n2-001",
+      "checkpoint": "repair",
+      "condition": "arguments_only",
+      "length": 2,
+      "registered_probe_pass": false,
+      "registered_all_operands": true,
+      "source": "first_object_arguments_wrapper",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          13
+        ],
+        [
+          "b",
+          5
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          13
+        ],
+        [
+          "b",
+          5
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": true,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n2-001",
+      "checkpoint": "joint",
+      "condition": "arguments_only",
+      "length": 2,
+      "registered_probe_pass": false,
+      "registered_all_operands": true,
+      "source": "first_object_arguments_wrapper",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          13
+        ],
+        [
+          "b",
+          5
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          13
+        ],
+        [
+          "b",
+          5
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": true,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n4-000",
+      "checkpoint": "repair",
+      "condition": "placeholder_chain",
+      "length": 4,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "b",
+          17
+        ],
+        [
+          "a",
+          25
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "b",
+          17
+        ],
+        [
+          "a",
+          25
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        2,
+        16
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n4-000",
+      "checkpoint": "joint",
+      "condition": "placeholder_chain",
+      "length": 4,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "b",
+          17
+        ],
+        [
+          "a",
+          25
+        ],
+        [
+          "c",
+          16
+        ],
+        [
+          "b",
+          17
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "b"
+      ],
+      "integer_field_occurrences": [
+        [
+          "b",
+          17
+        ],
+        [
+          "a",
+          25
+        ],
+        [
+          "c",
+          16
+        ],
+        [
+          "b",
+          17
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        2
+      ],
+      "raw_extra_values": [
+        17
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n2-001",
+      "checkpoint": "joint",
+      "condition": "sort_only",
+      "length": 2,
+      "registered_probe_pass": null,
+      "registered_all_operands": true,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          13
+        ],
+        [
+          "b",
+          5
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          13
+        ],
+        [
+          "b",
+          5
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": true,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n2-001",
+      "checkpoint": "repair",
+      "condition": "sort_only",
+      "length": 2,
+      "registered_probe_pass": null,
+      "registered_all_operands": true,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          13
+        ],
+        [
+          "b",
+          5
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          13
+        ],
+        [
+          "b",
+          5
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": true,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n2-000",
+      "checkpoint": "joint",
+      "condition": "arguments_only",
+      "length": 2,
+      "registered_probe_pass": false,
+      "registered_all_operands": true,
+      "source": "first_object_arguments_wrapper",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          14
+        ],
+        [
+          "b",
+          3
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          14
+        ],
+        [
+          "b",
+          3
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n2-000",
+      "checkpoint": "repair",
+      "condition": "arguments_only",
+      "length": 2,
+      "registered_probe_pass": false,
+      "registered_all_operands": false,
+      "source": "first_object_arguments_wrapper",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          14
+        ],
+        [
+          "b",
+          3
+        ],
+        [
+          "c",
+          29
+        ],
+        [
+          "a",
+          14
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "a"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          14
+        ],
+        [
+          "b",
+          3
+        ],
+        [
+          "c",
+          29
+        ],
+        [
+          "a",
+          14
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [
+        14,
+        29
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n2-000",
+      "checkpoint": "joint",
+      "condition": "concrete_chain",
+      "length": 2,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          14
+        ],
+        [
+          "b",
+          3
+        ],
+        [
+          "a",
+          14
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "a"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          14
+        ],
+        [
+          "b",
+          3
+        ],
+        [
+          "a",
+          14
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [
+        14
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n2-000",
+      "checkpoint": "repair",
+      "condition": "concrete_chain",
+      "length": 2,
+      "registered_probe_pass": null,
+      "registered_all_operands": true,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          14
+        ],
+        [
+          "b",
+          3
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          14
+        ],
+        [
+          "b",
+          3
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n3-000",
+      "checkpoint": "joint",
+      "condition": "concrete_chain",
+      "length": 3,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          9
+        ],
+        [
+          "b",
+          30
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          9
+        ],
+        [
+          "b",
+          30
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        11
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n3-000",
+      "checkpoint": "repair",
+      "condition": "concrete_chain",
+      "length": 3,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          9
+        ],
+        [
+          "b",
+          30
+        ],
+        [
+          "c",
+          11
+        ],
+        [
+          "a",
+          9
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "a"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          9
+        ],
+        [
+          "b",
+          30
+        ],
+        [
+          "c",
+          11
+        ],
+        [
+          "a",
+          9
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [
+        9
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n3-001",
+      "checkpoint": "joint",
+      "condition": "sort_only",
+      "length": 3,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          0
+        ],
+        [
+          "b",
+          1
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          0
+        ],
+        [
+          "b",
+          1
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        10,
+        16,
+        284
+      ],
+      "raw_extra_values": [
+        0,
+        1
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n3-001",
+      "checkpoint": "repair",
+      "condition": "sort_only",
+      "length": 3,
+      "registered_probe_pass": null,
+      "registered_all_operands": true,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          16
+        ],
+        [
+          "b",
+          284
+        ],
+        [
+          "c",
+          10
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          16
+        ],
+        [
+          "b",
+          284
+        ],
+        [
+          "c",
+          10
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": true,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n4-000",
+      "checkpoint": "joint",
+      "condition": "concrete_chain",
+      "length": 4,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          25
+        ],
+        [
+          "b",
+          17
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          25
+        ],
+        [
+          "b",
+          17
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        2,
+        16
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n4-000",
+      "checkpoint": "repair",
+      "condition": "concrete_chain",
+      "length": 4,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          25
+        ],
+        [
+          "b",
+          17
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          25
+        ],
+        [
+          "b",
+          17
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        2,
+        16
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n3-001",
+      "checkpoint": "joint",
+      "condition": "placeholder_chain",
+      "length": 3,
+      "registered_probe_pass": null,
+      "registered_all_operands": true,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "b",
+          284
+        ],
+        [
+          "a",
+          16
+        ],
+        [
+          "c",
+          10
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "b",
+          284
+        ],
+        [
+          "a",
+          16
+        ],
+        [
+          "c",
+          10
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": true,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n3-001",
+      "checkpoint": "repair",
+      "condition": "placeholder_chain",
+      "length": 3,
+      "registered_probe_pass": null,
+      "registered_all_operands": true,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          16
+        ],
+        [
+          "b",
+          284
+        ],
+        [
+          "d",
+          10
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          16
+        ],
+        [
+          "b",
+          284
+        ],
+        [
+          "d",
+          10
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n5-000",
+      "checkpoint": "joint",
+      "condition": "arguments_only",
+      "length": 5,
+      "registered_probe_pass": false,
+      "registered_all_operands": false,
+      "source": "first_object_arguments_wrapper",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          8
+        ],
+        [
+          "b",
+          21
+        ],
+        [
+          "c",
+          10
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          8
+        ],
+        [
+          "b",
+          21
+        ],
+        [
+          "c",
+          10
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        2,
+        9
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n5-000",
+      "checkpoint": "repair",
+      "condition": "arguments_only",
+      "length": 5,
+      "registered_probe_pass": false,
+      "registered_all_operands": false,
+      "source": "first_object_arguments_wrapper",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          8
+        ],
+        [
+          "b",
+          21
+        ],
+        [
+          "c",
+          10
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          8
+        ],
+        [
+          "b",
+          21
+        ],
+        [
+          "c",
+          10
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        2,
+        9
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n4-000",
+      "checkpoint": "repair",
+      "condition": "sort_only",
+      "length": 4,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          25
+        ],
+        [
+          "b",
+          17
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          25
+        ],
+        [
+          "b",
+          17
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        2,
+        16
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n4-000",
+      "checkpoint": "joint",
+      "condition": "sort_only",
+      "length": 4,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          25
+        ],
+        [
+          "b",
+          17
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          25
+        ],
+        [
+          "b",
+          17
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        2,
+        16
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n4-001",
+      "checkpoint": "repair",
+      "condition": "concrete_chain",
+      "length": 4,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          12
+        ],
+        [
+          "b",
+          19
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          12
+        ],
+        [
+          "b",
+          19
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        9,
+        434
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n4-001",
+      "checkpoint": "joint",
+      "condition": "concrete_chain",
+      "length": 4,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          12
+        ],
+        [
+          "b",
+          19
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          12
+        ],
+        [
+          "b",
+          19
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        9,
+        434
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n4-001",
+      "checkpoint": "repair",
+      "condition": "placeholder_chain",
+      "length": 4,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "b",
+          19
+        ],
+        [
+          "a",
+          12
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "b",
+          19
+        ],
+        [
+          "a",
+          12
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        9,
+        434
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n4-001",
+      "checkpoint": "joint",
+      "condition": "placeholder_chain",
+      "length": 4,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "b",
+          19
+        ],
+        [
+          "a",
+          12
+        ],
+        [
+          "d",
+          434
+        ],
+        [
+          "b",
+          434
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "b"
+      ],
+      "integer_field_occurrences": [
+        [
+          "b",
+          19
+        ],
+        [
+          "a",
+          12
+        ],
+        [
+          "d",
+          434
+        ],
+        [
+          "b",
+          434
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        9
+      ],
+      "raw_extra_values": [
+        434
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n5-001",
+      "checkpoint": "joint",
+      "condition": "concrete_chain",
+      "length": 5,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          7
+        ],
+        [
+          "b",
+          792
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          7
+        ],
+        [
+          "b",
+          792
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        5,
+        8,
+        9
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n5-001",
+      "checkpoint": "repair",
+      "condition": "concrete_chain",
+      "length": 5,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          7
+        ],
+        [
+          "b",
+          792
+        ],
+        [
+          "op",
+          "add"
+        ],
+        [
+          "b",
+          792
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "b"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          7
+        ],
+        [
+          "b",
+          792
+        ],
+        [
+          "b",
+          792
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        5,
+        8,
+        9
+      ],
+      "raw_extra_values": [
+        792
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n4-001",
+      "checkpoint": "joint",
+      "condition": "sort_only",
+      "length": 4,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          0
+        ],
+        [
+          "b",
+          1
+        ],
+        [
+          "d",
+          9
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          0
+        ],
+        [
+          "b",
+          1
+        ],
+        [
+          "d",
+          9
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        12,
+        19,
+        434
+      ],
+      "raw_extra_values": [
+        0,
+        1
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n4-001",
+      "checkpoint": "repair",
+      "condition": "sort_only",
+      "length": 4,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          12
+        ],
+        [
+          "b",
+          19
+        ],
+        [
+          "c",
+          434
+        ],
+        [
+          "a",
+          12
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "a"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          12
+        ],
+        [
+          "b",
+          19
+        ],
+        [
+          "c",
+          434
+        ],
+        [
+          "a",
+          12
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        9
+      ],
+      "raw_extra_values": [
+        12
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n2-001",
+      "checkpoint": "joint",
+      "condition": "concrete_chain",
+      "length": 2,
+      "registered_probe_pass": null,
+      "registered_all_operands": true,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          13
+        ],
+        [
+          "b",
+          5
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          13
+        ],
+        [
+          "b",
+          5
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": true,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n2-001",
+      "checkpoint": "repair",
+      "condition": "concrete_chain",
+      "length": 2,
+      "registered_probe_pass": null,
+      "registered_all_operands": true,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          13
+        ],
+        [
+          "b",
+          5
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          13
+        ],
+        [
+          "b",
+          5
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": true,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n2-000",
+      "checkpoint": "joint",
+      "condition": "placeholder_chain",
+      "length": 2,
+      "registered_probe_pass": null,
+      "registered_all_operands": true,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "b",
+          3
+        ],
+        [
+          "a",
+          14
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "b",
+          3
+        ],
+        [
+          "a",
+          14
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n2-000",
+      "checkpoint": "repair",
+      "condition": "placeholder_chain",
+      "length": 2,
+      "registered_probe_pass": null,
+      "registered_all_operands": true,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "b",
+          3
+        ],
+        [
+          "a",
+          14
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "b",
+          3
+        ],
+        [
+          "a",
+          14
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n5-000",
+      "checkpoint": "joint",
+      "condition": "sort_only",
+      "length": 5,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          8
+        ],
+        [
+          "b",
+          21
+        ],
+        [
+          "c",
+          10
+        ],
+        [
+          "a",
+          8
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "a"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          8
+        ],
+        [
+          "b",
+          21
+        ],
+        [
+          "c",
+          10
+        ],
+        [
+          "a",
+          8
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        2,
+        9
+      ],
+      "raw_extra_values": [
+        8
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n5-000",
+      "checkpoint": "repair",
+      "condition": "sort_only",
+      "length": 5,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          8
+        ],
+        [
+          "b",
+          21
+        ],
+        [
+          "c",
+          10
+        ],
+        [
+          "a",
+          8
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "a"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          8
+        ],
+        [
+          "b",
+          21
+        ],
+        [
+          "c",
+          10
+        ],
+        [
+          "a",
+          8
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        2,
+        9
+      ],
+      "raw_extra_values": [
+        8
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n3-000",
+      "checkpoint": "repair",
+      "condition": "sort_only",
+      "length": 3,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          9
+        ],
+        [
+          "b",
+          30
+        ],
+        [
+          "c",
+          11
+        ],
+        [
+          "a",
+          9
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "a"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          9
+        ],
+        [
+          "b",
+          30
+        ],
+        [
+          "c",
+          11
+        ],
+        [
+          "a",
+          9
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [
+        9
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n3-000",
+      "checkpoint": "joint",
+      "condition": "sort_only",
+      "length": 3,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          9
+        ],
+        [
+          "b",
+          30
+        ],
+        [
+          "a",
+          9
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "a"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          9
+        ],
+        [
+          "b",
+          30
+        ],
+        [
+          "a",
+          9
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        11
+      ],
+      "raw_extra_values": [
+        9
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n2-000",
+      "checkpoint": "joint",
+      "condition": "sort_only",
+      "length": 2,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          14
+        ],
+        [
+          "b",
+          3
+        ],
+        [
+          "a",
+          14
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "a"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          14
+        ],
+        [
+          "b",
+          3
+        ],
+        [
+          "a",
+          14
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [
+        14
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n2-000",
+      "checkpoint": "repair",
+      "condition": "sort_only",
+      "length": 2,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          14
+        ],
+        [
+          "b",
+          3
+        ],
+        [
+          "op",
+          "add"
+        ],
+        [
+          "b",
+          3
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "b"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          14
+        ],
+        [
+          "b",
+          3
+        ],
+        [
+          "b",
+          3
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [
+        3
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n4-000",
+      "checkpoint": "joint",
+      "condition": "arguments_only",
+      "length": 4,
+      "registered_probe_pass": false,
+      "registered_all_operands": false,
+      "source": "first_object_arguments_wrapper",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          25
+        ],
+        [
+          "b",
+          17
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          25
+        ],
+        [
+          "b",
+          17
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        2,
+        16
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n4-000",
+      "checkpoint": "repair",
+      "condition": "arguments_only",
+      "length": 4,
+      "registered_probe_pass": false,
+      "registered_all_operands": false,
+      "source": "first_bare_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "op",
+          "mul"
+        ],
+        [
+          "a",
+          25
+        ],
+        [
+          "b",
+          17
+        ],
+        [
+          "c",
+          16
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          25
+        ],
+        [
+          "b",
+          17
+        ],
+        [
+          "c",
+          16
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        2
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n5-000",
+      "checkpoint": "repair",
+      "condition": "concrete_chain",
+      "length": 5,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          8
+        ],
+        [
+          "b",
+          21
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          8
+        ],
+        [
+          "b",
+          21
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        2,
+        9,
+        10
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n5-000",
+      "checkpoint": "joint",
+      "condition": "concrete_chain",
+      "length": 5,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          8
+        ],
+        [
+          "b",
+          21
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          8
+        ],
+        [
+          "b",
+          21
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        2,
+        9,
+        10
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n5-001",
+      "checkpoint": "joint",
+      "condition": "arguments_only",
+      "length": 5,
+      "registered_probe_pass": false,
+      "registered_all_operands": false,
+      "source": "first_object_arguments_wrapper",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          7
+        ],
+        [
+          "b",
+          792
+        ],
+        [
+          "d",
+          9
+        ],
+        [
+          "e",
+          8
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          7
+        ],
+        [
+          "b",
+          792
+        ],
+        [
+          "d",
+          9
+        ],
+        [
+          "e",
+          8
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        5
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n5-001",
+      "checkpoint": "repair",
+      "condition": "arguments_only",
+      "length": 5,
+      "registered_probe_pass": false,
+      "registered_all_operands": false,
+      "source": "first_object_arguments_wrapper",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          7
+        ],
+        [
+          "b",
+          792
+        ],
+        [
+          "c",
+          8
+        ],
+        [
+          "a",
+          7
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [
+        "a"
+      ],
+      "integer_field_occurrences": [
+        [
+          "a",
+          7
+        ],
+        [
+          "b",
+          792
+        ],
+        [
+          "c",
+          8
+        ],
+        [
+          "a",
+          7
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        5,
+        9
+      ],
+      "raw_extra_values": [
+        7
+      ],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n3-000",
+      "checkpoint": "repair",
+      "condition": "placeholder_chain",
+      "length": 3,
+      "registered_probe_pass": null,
+      "registered_all_operands": false,
+      "source": null,
+      "parse_error": null,
+      "raw_pairs": null,
+      "ambiguous_arguments_field": true,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        9,
+        11,
+        30
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n3-000",
+      "checkpoint": "joint",
+      "condition": "placeholder_chain",
+      "length": 3,
+      "registered_probe_pass": null,
+      "registered_all_operands": true,
+      "source": "first_attempt_arguments_object",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "b",
+          30
+        ],
+        [
+          "a",
+          9
+        ],
+        [
+          "c",
+          11
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "b",
+          30
+        ],
+        [
+          "a",
+          9
+        ],
+        [
+          "c",
+          11
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": true,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n3-000",
+      "checkpoint": "joint",
+      "condition": "arguments_only",
+      "length": 3,
+      "registered_probe_pass": false,
+      "registered_all_operands": false,
+      "source": "first_object_arguments_wrapper",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          9
+        ],
+        [
+          "b",
+          30
+        ],
+        [
+          "op",
+          "add"
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          9
+        ],
+        [
+          "b",
+          30
+        ]
+      ],
+      "raw_all_values_present": false,
+      "raw_missing_values": [
+        11
+      ],
+      "raw_extra_values": [],
+      "unique_field_map_exact": false,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    },
+    {
+      "case": "schema-n3-000",
+      "checkpoint": "repair",
+      "condition": "arguments_only",
+      "length": 3,
+      "registered_probe_pass": false,
+      "registered_all_operands": true,
+      "source": "first_object_arguments_wrapper",
+      "parse_error": null,
+      "raw_pairs": [
+        [
+          "a",
+          9
+        ],
+        [
+          "b",
+          30
+        ],
+        [
+          "c",
+          11
+        ]
+      ],
+      "ambiguous_arguments_field": false,
+      "duplicate_keys": [],
+      "integer_field_occurrences": [
+        [
+          "a",
+          9
+        ],
+        [
+          "b",
+          30
+        ],
+        [
+          "c",
+          11
+        ]
+      ],
+      "raw_all_values_present": true,
+      "raw_missing_values": [],
+      "raw_extra_values": [],
+      "unique_field_map_exact": true,
+      "scope": "Raw content only. Duplicate bindings and invalid surrounding text remain invalid; no registered-score or execution credit."
+    }
+  ],
+  "primary_scores_unchanged": true,
+  "additional_episodes": 0,
+  "training_started": false,
+  "promoted": false,
+  "limitation": "Exploratory content inspection added after observing initial outcomes. Not preregistered, not an acceptance test, and not evidence of valid execution."
+}
