@@ -101,6 +101,8 @@ def prepare(a):
         raise ValueError("parent RAW896 reference receipt differs")
     if a.checkpoint.name!="step_00896" or a.checkpoint.parent.name!="stage1-local-native-20261108-v3":
         raise ValueError("continuation requires the measured RAW896 checkpoint")
+    if digest(a.valid)!=data["diagnostic_validation_tokens_sha256"]:
+        raise ValueError("in-trainer validation bytes differ from the original excluded source")
     if not all((a.checkpoint/f).is_file() for f in ("E.tst.npy","E.tacc.npy","E.tr2hi.npy","E.tr2lo.npy","E.ct.npy","E.tset.txt")):
         raise ValueError("parent optimizer state incomplete")
     source_settings=dict(r.split("=") for r in (a.checkpoint/"E.tset.txt").read_text().splitlines())
@@ -142,6 +144,7 @@ def prepare(a):
                     for v in train_options if not v.startswith(("from=","from_opt="))]
     manifest=dict(version=1,kind="stage1-quality-raw896-continuation",training_started=False,
         checkpoint=str(a.checkpoint),previous_source_inventory_sha256=RAW896,
+        reference_inventory_receipt_sha256=digest(a.raw896_receipt),launch_environment={"TERN_DEVICE":"gpu"},
         parent_inventory_requirement="reverify all RAW896 members immediately before actual training; prepared plan is not an authentication or authorization",
         inherited_optimizer=current_opt,window_pools_sha256=a.windows_pin,tokenizer_sha256=TOKENIZER,
         source_order=list(SOURCES),source_weights={k:v[0] for k,v in SOURCES.items()},

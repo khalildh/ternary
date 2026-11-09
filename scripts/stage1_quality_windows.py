@@ -152,9 +152,12 @@ def materialize(a):
     out.mkdir(parents=True,exist_ok=False)
     labels={}
     inputs=[]
+    original_valid_pin=None
     for name,root,pin in (("chat",a.chat,CHAT),("general",a.general,GENERAL),
                           ("native_old",a.native_old,OLD_NATIVE),("native_fresh",a.native_fresh,a.fresh_pin)):
-        source,_,inventory,docs=require_parent(root,name,pin)
+        source,source_meta,inventory,docs=require_parent(root,name,pin)
+        if name=="chat":
+            original_valid_pin=source_meta["validation_inventory"]["valid.bin"]["sha256"]
         verify_bytes(source,inventory)
         inputs.append((source,inventory))
         recipes=[(name,docs,False)] if name!="general" else [
@@ -173,7 +176,7 @@ def materialize(a):
     for source,inventory in inputs:
         verify_bytes(source,inventory)
     report=dict(version=1,kind="stage1-quality-8192-start-pools",sequence=W.N,pack_seed=W.SEED,
-                tokenizer_sha256=TOKENIZER,pools=labels,
+                tokenizer_sha256=TOKENIZER,pools=labels,diagnostic_validation_tokens_sha256=original_valid_pin,
                 provenance="N+1 exact original rows or same-source within-document long grid; no padding or new labels",
                 executables={"pack":digest(a.pack_bin),"long":digest(a.long_bin)})
     seal=dump(out/"manifest.json",report)
