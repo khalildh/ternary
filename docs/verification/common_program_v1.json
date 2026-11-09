@@ -1,0 +1,175 @@
+{
+  "version": 1,
+  "status": "certified supplied component execution",
+  "tested_git_head": "a01857aa4a9e2ab6c5cace236e0def1166c30efb",
+  "scope": "teacher-supplied COMPONENT common pipeline; no LM/KV/latent/learning or serving promotion",
+  "vocabulary": 179334,
+  "native_components_loaded": 23,
+  "positive_skills": [
+    "FS64",
+    "calculator"
+  ],
+  "native_allowlist": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    1,
+    0,
+    1,
+    0,
+    0,
+    0
+  ],
+  "common_capabilities": [
+    0,
+    1
+  ],
+  "serving_authority": false,
+  "learned_actions": false,
+  "binary_sha256": "4389ebf0a383a914da4bb39e0d474d91e8a03fa7202e8b6f2bcb0fd8115018ca",
+  "program_sha256": "d05c2a288e557438889c54f7275141c08625440ce3973419d763077f65d66e7a",
+  "pins": {
+    "staging": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/common_program_v1/staging.json",
+      "sha256": "a457a5d86658bcad5e14f9bc531ac5f24caddc65578c284ffdcfb5bdf2d32ffa"
+    },
+    "source": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/common_program_v1/source_receipt.json",
+      "sha256": "a9aad0c953817bed4d2d984f973e3d1b23a6901b21367ce1289865d7a58e1137"
+    },
+    "stage_guard": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/common_program_v1.stage-guard.json",
+      "sha256": "c2f46c8d8a0ca0061c976a06a502bbccbfaacba2508bae7340cf9870a0182640"
+    },
+    "gpu_guard": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/common_program_v1.gpu-fs-empty_calc-denied-guard.json",
+      "sha256": "f5a513a18feb7ee65db2d88b7ffabb5895b0e260336c8bd587bfdf06ae4f2abb"
+    },
+    "execution": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/common_program_v1/execution-fs-empty_calc-denied.json",
+      "sha256": "c20e4624b349cf4d02dcc46386aa6aa204d732d8113f53370c33c934dbe1bb85"
+    },
+    "v1_failed_guard": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/common_program_v1.cpu-verify-guard.json",
+      "sha256": "a25b5d842225d4b4466999ac165ec78921deef1f22343723650d0fb618a67691"
+    },
+    "v2_guard": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/common_program_v1.cpu-verify-v2-guard.json",
+      "sha256": "1289fcc6ca92f840dbfe02f6f9701096d04ae5889adc6e986829a68be167821e"
+    },
+    "certificate": {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/common_program_v1/verified-v2-fs-empty_calc-denied.json",
+      "sha256": "e32069171f4d9f5f111697b54fafa315ff1e543779872684109d9eccfff76c65"
+    }
+  },
+  "stages": {
+    "stage_guard": {
+      "status": "exited",
+      "seconds": 57.80125583399786,
+      "min_free_percent": 38,
+      "peak_group_rss_bytes": 778944512,
+      "leftovers_after_cleanup": []
+    },
+    "gpu_guard": {
+      "status": "exited",
+      "seconds": 64.00142029201379,
+      "min_free_percent": 28,
+      "peak_group_rss_bytes": 2918760448,
+      "leftovers_after_cleanup": []
+    }
+  },
+  "native_cases": [
+    {
+      "case": "fs",
+      "returncode": 0,
+      "seconds": 33.7352366669802,
+      "metal": {
+        "readiness": [
+          "tern: metal ready on Apple M4 Pro in 376.4 ms"
+        ],
+        "kernel_dispatch_lines": 3138039,
+        "cpu_fallback_seen": false,
+        "confirmed": true
+      }
+    },
+    {
+      "case": "empty_calc",
+      "returncode": 0,
+      "seconds": 15.879915458033793,
+      "metal": {
+        "readiness": [
+          "tern: metal ready on Apple M4 Pro in 44.1 ms"
+        ],
+        "kernel_dispatch_lines": 1793620,
+        "cpu_fallback_seen": false,
+        "confirmed": true
+      }
+    },
+    {
+      "case": "denied",
+      "returncode": 0,
+      "seconds": 12.955929958960041,
+      "metal": {
+        "readiness": [
+          "tern: metal ready on Apple M4 Pro in 44.3 ms"
+        ],
+        "kernel_dispatch_lines": 1614695,
+        "cpu_fallback_seen": false,
+        "confirmed": true
+      }
+    }
+  ],
+  "exact_transitions": 5804,
+  "exact_output_cells": 870047,
+  "cases": [
+    {
+      "case": "fs",
+      "attempts": 4,
+      "exact_reply_tokens": 107,
+      "root_actions": 121,
+      "peer_actions": 128,
+      "backend_microsteps": 75,
+      "exact_graph_transitions": 2937,
+      "exact_graph_output_cells": 391679,
+      "other_private_buffers_min": 565
+    },
+    {
+      "case": "empty_calc",
+      "attempts": 4,
+      "exact_reply_tokens": 27,
+      "root_actions": 74,
+      "peer_actions": 80,
+      "backend_microsteps": 29,
+      "exact_graph_transitions": 1620,
+      "exact_graph_output_cells": 241473,
+      "other_private_buffers_min": 565
+    },
+    {
+      "case": "denied",
+      "attempts": 4,
+      "exact_reply_tokens": 64,
+      "root_actions": 75,
+      "peer_actions": 88,
+      "backend_microsteps": 4,
+      "exact_graph_transitions": 1247,
+      "exact_graph_output_cells": 236895,
+      "other_private_buffers_min": 565
+    }
+  ],
+  "denials": "one ERROR-only close step each; no native TOKEN/SPAN, grant, retirement, force or protected write; no direct root history snapshot claim",
+  "untested": [
+    "history/deadline/actor-cancellation assembly cases",
+    "model arbitration and action availability",
+    "learned held-out actor tasks",
+    "providers"
+  ]
+}
