@@ -1,0 +1,180 @@
+"""Offline projection of sealed source tapes to the existing mixed-v4 K0 ABI."""
+import argparse
+from collections import defaultdict
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+
+from .ordinary_k0 import content_pin
+from .skill_data_contract import document_sha256
+
+CAP=524288
+
+
+def sha(path):
+    with Path(path).open("rb") as f:
+        return hashlib.file_digest(f,"sha256").hexdigest()
+
+
+def dump(path,obj):
+    path.write_text(json.dumps(obj,sort_keys=True,separators=(",",":"))+"\n")
+    return sha(path)
+
+
+def windows(length):
+    """All next-token positions appear, including the end-aligned tail."""
+    targets=length-1
+    if targets<1:
+        return []
+    n=min(512,1<<(targets.bit_length()-1))
+    starts=list(range(0,targets-n+1,n))
+    if starts[-1]!=targets-n:
+        starts.append(targets-n)
+    return [(n,s) for s in starts]
+
+
+def read_source(root, kind, source_pin):
+    manifest=root/"manifest.json"
+    pin=sha(manifest)
+    expected=source_pin if source_pin is not None else (root/"SEALED.sha256").read_text().strip()
+    if expected!=pin:
+        raise ValueError("source corpus seal differs")
+    data=json.loads(manifest.read_bytes())
+    if kind in ("skill","actor","browser"):
+        p=root
+        records=p/("contexts.jsonl" if kind=="actor" else "train.jsonl")
+        inventory={"train.bin":data["splits"]["train"]["tokens_sha256"],
+                   "train.mask.bin":data["splits"]["train"]["mask_sha256"]}
+        if kind=="skill":
+            inventory[records.name]=data["provenance"]["train_jsonl_sha256"]
+        elif kind=="actor":
+            inventory[records.name]=data["contexts_sha256"]
+        else:
+            inventory[records.name]=data["train_jsonl_sha256"]
+    else:
+        p=root/"corpus"
+        records=p/"documents.jsonl"
+        inventory=data["output"]
+    for name,expected in inventory.items():
+        if sha(p/name)!=expected:
+            raise ValueError("source member differs: "+name)
+    return p,pin,records
+
+
+def source_group(kind, row):
+    family=row.get("family","")
+    if kind=="skill":
+        return "echo" if family.endswith("->echo") else family.split(".",1)[0]
+    if kind in ("actor","browser"):
+        label=row.get("capability",family.split(".",1)[0])
+        if kind=="actor":
+            label="ask" if family.startswith(("ask","self_ask")) else "msg" if family.startswith("msg") else "actor"
+        return label.replace("-","_")
+    return kind
+
+
+def prepare(root,kind,template,out,source_pin=None):
+    """Emit exact mixed-v4 ordinary arrays and role metadata.
+
+    Input must be a sealed CPU-reference source or the sealed chat/broad tape.
+    Actor K1/K2 are produced by separate capture code, not fabricated here.
+    """
+    p,pin,records=read_source(root,kind,source_pin)
+    reference=json.loads(template.read_bytes())
+    think=reference["latent_think_id"]
+    v=reference["V"]
+    ids=np.memmap(p/"train.bin",mode="r",dtype="<u4")
+    masks=np.memmap(p/"train.mask.bin",mode="r",dtype="u1")
+    if len(ids)!=len(masks):
+        raise ValueError("source token/mask count differs")
+    out.mkdir(parents=True,exist_ok=False)
+    groups=defaultdict(list)
+    descriptions=[]
+    seen=set(); offset=0
+    unique_targets=0; first_target_dropped=0
+    tool_source=kind in ("skill","actor","browser")
+    framing="chat-v1-bos" if tool_source else "uint32-le-eot0-v1"
+    with records.open() as f:
+        for line in f:
+            r=json.loads(line)
+            if kind=="actor" and r.get("split")!="train":
+                continue
+            if r.get("split","train")!="train":
+                raise ValueError("K0 stage received a nontrain record")
+            lo,hi=r["span" if tool_source else "output_span"]
+            if not 0<=lo==offset<hi<=len(ids):
+                raise ValueError("source document spans are not a complete partition")
+            offset=hi
+            d=ids[lo:hi]; mask=masks[lo:hi]
+            h=document_sha256(d,framing)
+            if h!=r["document_sha256"] or h in seen or d.max()>=v or (d==think).any() or (mask>1).any():
+                raise ValueError("source identity, duplicated document, vocabulary or mask")
+            seen.add(h)
+            # Origin is derived from source framing and verified mask. A
+            # zero-loss interval after a call is tool output, never policy.
+            first_target_dropped+=int(mask[0])
+            unique_targets+=int(mask[1:].sum())
+            first_model=min((x["start"] for x in r.get("calls",())),default=len(d))
+            desc_index=len(descriptions)
+            descriptions.append((h,lo,hi,first_model,r.get("id",h)))
+            source=source_group(kind,r)
+            for n,start in windows(hi-lo):
+                if masks[lo+start+1:lo+start+n+1].any():
+                    groups[source,n].append((desc_index,start))
+    if offset!=len(ids):
+        raise ValueError("source lineage does not cover complete token tape")
+    buckets=[]
+    emitted_targets=0
+    for (source,n),group in sorted(groups.items()):
+        # The frozen ABI bounds text sidecars as well as numeric arrays.
+        chunk=min(CAP//n, ((8<<20)-1)//(12*n+600))
+        for off in range(0,len(group),chunk):
+            rows=group[off:off+chunk]
+            name=f"{kind}_{source}_N{n:03d}_{off//chunk:03d}"
+            bucket=out/name
+            bucket.mkdir()
+            x=np.empty((len(rows),n),np.int64)
+            y=np.full((len(rows),1,n),-1,np.int64)
+            with (bucket/"sft_metadata.jsonl").open("w") as f:
+                for j,(i,start) in enumerate(rows):
+                    h,lo,hi,first_model,doc_id=descriptions[i]
+                    k=lo+start
+                    x[j]=ids[k:k+n]
+                    targets=ids[k+1:k+n+1]
+                    mask=masks[k+1:k+n+1]
+                    y[j,0]=np.where(mask,targets,-1)
+                    emitted_targets+=int(mask.sum())
+                    role=["policy" if m else "runtime" if kind=="actor" else "tool" if start+t+1>=first_model else "prompt"
+                          for t,m in enumerate(mask)]
+                    rec=dict(index=j,document_id=doc_id,document_sha256=h,span=[start,start+n+1],
+                             origin=role,mask=mask.tolist(),successful_latent_steps=0,initial_state="zero")
+                    f.write(json.dumps(rec,separators=(",",":"))+"\n")
+            np.save(bucket/"tokens.npy",x)
+            np.save(bucket/"targets.npy",y)
+            cls="skill_sft" if tool_source else "language_sft"
+            dump(bucket/"sft_manifest.json",{**reference,"class":cls,"N":n,"S":len(rows),"source_sha256":pin})
+            bucket_pin=content_pin(bucket,cls)
+            (bucket/"bucket.pin").write_text(bucket_pin+"\n")
+            buckets.append(dict(id=name,path=name,N=n,K=0,S=len(rows),state_encoding="implicit_zero",
+                                pin=bucket_pin,source=source,**{"class":cls}))
+    result=dict(version=1,kind="sealed-source-k0-windows",source_sha256=pin,source=str(root.resolve()),
+                source_documents=len(seen),unique_supervised_targets=unique_targets,
+                first_unpredictable_source_targets=first_target_dropped,emitted_target_visits=emitted_targets,
+                buckets=buckets,source_framing=framing,zero_history=True,producer_scope="offline reference source projection")
+    seal=dump(out/"manifest.json",result)
+    (out/"SEALED.sha256").write_text(seal+"\n")
+    print(json.dumps(dict(seal=seal,source_documents=len(seen),buckets=len(buckets),
+                          unique_supervised_targets=unique_targets,emitted_target_visits=emitted_targets)),flush=True)
+
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("source",type=Path)
+    p.add_argument("kind",choices=["skill","actor","browser","chat","general"])
+    p.add_argument("template",type=Path)
+    p.add_argument("output",type=Path)
+    p.add_argument("--source-pin")
+    a=p.parse_args()
+    prepare(a.source,a.kind,a.template,a.output,a.source_pin)
