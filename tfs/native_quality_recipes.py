@@ -13,7 +13,7 @@ DAGS={"calc.add->echo":"train","calc.add->calc.add":"train",
       "calc.mul->echo":"train","calc.mul->calc.mul":"train"}
 VM_VARIANTS=("square","min","max","mod","product","countdown","fibonacci")
 NATIVE_COMPOSITIONS=("add_echo","mul_echo","add_add","mul_mul")
-VM_FIB_TRAIN=(*range(1,14),*range(20,31))
+VM_FIB_TRAIN=(*range(1,14),*range(20,30))
 VM_SUM_TRAIN=(*range(1,14),*range(20,33))
 WORDS=("amber","apple","atlas","bamboo","banana","basket","bridge","bubble","cactus","camera",
        "candle","circle","cloud","cocoa","coffee","daisy","delta","dinner","dove","eagle",

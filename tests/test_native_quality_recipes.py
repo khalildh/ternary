@@ -28,4 +28,4 @@ def test_quality_vm_bounds_and_independent_reference_result():
                 assert actual==value and len(trace)<=900
                 counts.update(o for o,_,_ in prog)
     assert counts["jlt"] and counts["jgt"] and counts["mul"]
-    assert max(VM_FIB_TRAIN)==30 and not set(range(14,20))&set(VM_FIB_TRAIN)
+    assert max(VM_FIB_TRAIN)==29 and not set(range(14,20))&set(VM_FIB_TRAIN)
