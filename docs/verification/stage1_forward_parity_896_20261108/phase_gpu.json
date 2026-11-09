@@ -1,0 +1,275 @@
+{
+  "code": 0,
+  "stop": null,
+  "error": null,
+  "seconds": 5.422933291993104,
+  "sample_count": 40,
+  "samples": [
+    [
+      0.02828641695668921,
+      48,
+      4352
+    ],
+    [
+      0.15903912496287376,
+      48,
+      23344
+    ],
+    [
+      0.2897064169519581,
+      48,
+      23344
+    ],
+    [
+      0.4213122499641031,
+      48,
+      25440
+    ],
+    [
+      0.5512547079706565,
+      48,
+      25440
+    ],
+    [
+      0.6850843749707565,
+      48,
+      25440
+    ],
+    [
+      0.814876957971137,
+      48,
+      32
+    ],
+    [
+      0.9417189999949187,
+      48,
+      32
+    ],
+    [
+      1.0816847919486463,
+      48,
+      32
+    ],
+    [
+      1.2107938749832101,
+      47,
+      32
+    ],
+    [
+      1.4511143749696203,
+      43,
+      21040
+    ],
+    [
+      1.580682749976404,
+      43,
+      305904
+    ],
+    [
+      1.7088291249820031,
+      43,
+      305904
+    ],
+    [
+      1.8369640419841744,
+      43,
+      305904
+    ],
+    [
+      1.9666387919569388,
+      43,
+      305904
+    ],
+    [
+      2.095512832980603,
+      43,
+      305904
+    ],
+    [
+      2.225313249975443,
+      43,
+      305904
+    ],
+    [
+      2.351224416983314,
+      41,
+      306384
+    ],
+    [
+      2.4858241249457933,
+      41,
+      348320
+    ],
+    [
+      2.622013624990359,
+      41,
+      377504
+    ],
+    [
+      2.753097666951362,
+      41,
+      377504
+    ],
+    [
+      2.8796198329655454,
+      41,
+      377552
+    ],
+    [
+      3.0278936669928953,
+      38,
+      379872
+    ],
+    [
+      3.1588127079885453,
+      38,
+      396272
+    ],
+    [
+      3.2906733749550767,
+      38,
+      394864
+    ],
+    [
+      3.421422999992501,
+      38,
+      394864
+    ],
+    [
+      3.551965874969028,
+      37,
+      394864
+    ],
+    [
+      3.6813896249514073,
+      37,
+      394864
+    ],
+    [
+      3.8100221669883467,
+      38,
+      394864
+    ],
+    [
+      3.9402282079681754,
+      38,
+      394864
+    ],
+    [
+      4.0673700829502195,
+      38,
+      394864
+    ],
+    [
+      4.1927855419926345,
+      38,
+      394864
+    ],
+    [
+      4.322638207988348,
+      43,
+      394864
+    ],
+    [
+      4.452677416964434,
+      37,
+      401472
+    ],
+    [
+      4.591547291958705,
+      36,
+      422688
+    ],
+    [
+      4.7196416249498725,
+      35,
+      419952
+    ],
+    [
+      4.8504286669776775,
+      34,
+      421312
+    ],
+    [
+      4.976637457963079,
+      34,
+      424544
+    ],
+    [
+      5.107836749986745,
+      35,
+      452304
+    ],
+    [
+      5.23924437497044,
+      35,
+      452336
+    ]
+  ],
+  "min_free_percent": 34,
+  "peak_group_rss_kib": 452336,
+  "owned_processes": {
+    "96418": {
+      "rss_kib": 479424,
+      "identity": "Sun Nov 8 20:08:39 2026"
+    }
+  },
+  "leftover_owned_pids": [],
+  "leftover_group_pids": [],
+  "cleanup_errors": [],
+  "metal": {
+    "readiness": [
+      "tern: metal ready on Apple M4 Pro in 24.9 ms"
+    ],
+    "kernel_dispatch_lines": 27114,
+    "cpu_fallback_seen": false,
+    "confirmed": true
+  },
+  "python_executable": "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+  "version": 1,
+  "stage": "gpu",
+  "command": [
+    "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/scripts/run_stage1_forward_parity_guard.py",
+    "_authenticate_exec",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/build/forward_parity_896_v5",
+    "e72bf40e13f8e9f6f110a432a0a4b0a031ae23f91de843662b29dfe325b308d7",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/build/forward_parity_896_v5/input_auth.json",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/build/full_forward_parity_probe_v5",
+    "forward-parity",
+    "/Volumes/PRO-G40/Code/ternary/runs/stage1-local-native-20261108-v3/step_00896",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/build/forward_parity_896_v5"
+  ],
+  "effective_environment": {
+    "TERN_DEVICE": "gpu",
+    "TERN_NO_GPU": "0",
+    "TERN_GPU_LOG": "1",
+    "TERN_METAL_LOG": "1",
+    "TERN_PATH": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/examples",
+    "TERN_GC_MAX_MB": "512",
+    "TERN_THREADS": "4",
+    "OMP_NUM_THREADS": "4",
+    "OPENBLAS_NUM_THREADS": "4",
+    "VECLIB_MAXIMUM_THREADS": "4"
+  },
+  "inherited_gpu_controls": {
+    "TERN_NO_GPU": null,
+    "TERN_DEVICE": null,
+    "TERN_GPU_LOG": null,
+    "TERN_METAL_LOG": null
+  },
+  "source_stats_unchanged": true,
+  "scope": "frozen same-P full12layer and complete grouped head equality; no optimizer/Q/training/quality promotion",
+  "pins": {
+    "plan": "e72bf40e13f8e9f6f110a432a0a4b0a031ae23f91de843662b29dfe325b308d7",
+    "probe": "8a47ddd778d0c939117a56b1508348aa74ab0db392d9204f29131aab0afa3896",
+    "guard": "81e04ea06e09fe9a5874c38e663cfb41b51f0d5ee85d59834e686cb43013764d",
+    "stager": "eba5e20408ab36aef71760df3097305101c706ef21e4125348f17432d5149977",
+    "shared_guard": "08d9ecde6415cf53929bdea7923a5d65a945a9f91a763338dde4a4c9d2541c37",
+    "model": "bbeb16ce879ab2c7a191c9af2e11e05581ce2448ed918ed0d2f61a54902128c2",
+    "decoder": "01fa24fcae51e2218381de042fd88db3454e7cdd392a89a3861cbec1fe1d8873",
+    "runtime_mapping": "54081c81806063da44ded678444183f3530e54c40673355a08beef1aa6fefa76",
+    "runtime_binding": "86b03a0e6ecbc8c959c75dd27ff9fda14b8ea60bf11956bdc603043bae541de8",
+    "binary": "69a1e62000591c164e1a8a6e55dd93b7842981933c5e531902f498b06264dc60"
+  }
+}

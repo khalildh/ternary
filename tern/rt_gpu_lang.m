@@ -236,6 +236,8 @@ id<MTLComputeCommandEncoder> rt_batch_encoder(void);
 void rt_batch_keep(const void *p);
 void rt_batch_out_n(const void *p, int bits, int64_t bytes);
 id<MTLBuffer> rt_metal_view(const void *p, size_t n, NSUInteger *off);  // tern/rt_metal.m
+id<MTLBuffer> rt_metal_view_named(const void *p, size_t n, NSUInteger *off, const char *kernel,
+                                const char *argument, int argument_length, int rank, const int64_t *shape);
 
 void rt_gpu_par_for(const char *desc, int64_t *ctx, par_body fn, int64_t lo, int64_t hi, const char *msl) {
     rt_batch_sync();
@@ -467,7 +469,8 @@ static void gk_launch_batched(const char *msl, const char *mname, const char *na
                 const gk_tensor_t *t = (const gk_tensor_t *)argv[k];
                 size_t bytes = (size_t)t->size * gk_esize(t->dtype);
                 NSUInteger off = 0;
-                id<MTLBuffer> b = rt_metal_view(t->data, bytes ? bytes : 1, &off);
+                id<MTLBuffer> b = rt_metal_view_named(t->data, bytes ? bytes : 1, &off, name,
+                                                    ps[k].name, ps[k].nlen, (int)t->rank, t->shape);
                 [enc setBuffer:b offset:off atIndex:index++];
                 rt_batch_keep(t);
                 rt_batch_out_once(t->data, (int64_t)bytes);

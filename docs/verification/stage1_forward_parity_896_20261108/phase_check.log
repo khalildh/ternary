@@ -1,0 +1,7 @@
+Traceback (most recent call last):
+  File "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/scripts/stage1_forward_parity.py", line 110, in <module>
+    a=p.parse_args();stage(a.repo.resolve(),a.directory.resolve()) if a.mode=='stage' else check(a.directory.resolve())
+                                                                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/scripts/stage1_forward_parity.py", line 76, in check
+    from tern import intref_head2 as H2
+ModuleNotFoundError: No module named 'tern'

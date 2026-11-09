@@ -35,8 +35,8 @@ class PreboundSignedStream:
 
     The resource owner supplies an exclusive stream and approved immutable
     profile/key/descriptor/clock bindings. Nothing here authenticates that
-    bootstrap or grants a capability. There is intentionally no Result24 adapter:
-    uncertain byte accounting and taint need the handle owner's versioned mapping.
+    bootstrap or grants a capability. This class does not map Result24 itself:
+    the explicit fixture adapter verifies the handle owner's versioned mapping.
     A tainted stream remains unusable until explicit close(), with no recovery.
     """
     def __init__(self, stream, *, profile, local_private_key, peer_public_key,
@@ -68,6 +68,17 @@ class PreboundSignedStream:
     def _result(self, status, progress=None, *, payload=b"", exact=True, taint=False):
         self.tainted |= taint
         return Transfer(status, payload, progress.count if progress else 0, exact, self.tainted)
+
+    @property
+    def binding(self):
+        """Detached static pins for an explicit owner-bound provider adapter."""
+        return dict(target_descriptor=self._target, peer_descriptor=self._peer,
+                    send_service_id=self._services['send'], recv_service_id=self._services['recv'],
+                    wire_protocol_id=self._profile.protocol_id, wire_protocol_version=self._profile.protocol_version,
+                    payload_codec_id=self._profile.payload_codec_id, body_schema_sha256=self._profile.body_schema_sha256,
+                    local_key_sha256=F.key_fingerprint(self._key.public_key()).hex(),
+                    peer_key_sha256=F.key_fingerprint(self._peer_key).hex(),
+                    max_body_bytes=self._max_body,tick_nanoseconds=self._tick_ns)
 
     def _preflight(self, call, mode):
         if not isinstance(call, MechanicalRequest):
