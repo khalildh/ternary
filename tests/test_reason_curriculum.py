@@ -96,9 +96,13 @@ def test_streaming_file_sha_matches_standard_padding_boundaries(tmp_path):
         path.write_bytes(data)
         inputs.append(str(path))
         expected.append(hashlib.sha256(data).hexdigest())
-    result = subprocess.run([
-        sys.executable, "-m", "tern", str(ROOT / "tests/sha_file_probe.tern"), *inputs,
-    ], cwd=ROOT, env={**os.environ, "TERN_NO_GPU": "1"}, capture_output=True, text=True, timeout=45)
+    env = {**os.environ, "TERN_NO_GPU": "1", "TERN_DEVICE": "cpu"}
+    binary = tmp_path / "sha_file"
+    compiled = subprocess.run([
+        sys.executable, "-m", "tern.compiler", str(ROOT / "tests/sha_file_probe.tern"), "-o", str(binary),
+    ], cwd=ROOT, env=env, capture_output=True, text=True, timeout=45)
+    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+    result = subprocess.run([str(binary), *inputs], cwd=ROOT, env=env, capture_output=True, text=True, timeout=5)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.splitlines() == expected
 
