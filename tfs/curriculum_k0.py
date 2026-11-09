@@ -42,17 +42,19 @@ def read_source(root, kind, source_pin):
     if expected!=pin:
         raise ValueError("source corpus seal differs")
     data=json.loads(manifest.read_bytes())
-    if kind in ("skill","actor","browser"):
+    if kind in ("reason","browser"):
+        p=root
+        records=p/"train.jsonl"
+        inventory={name:data["files"][name] for name in ("train.bin","train.mask.bin","train.jsonl")}
+    elif kind in ("skill","actor"):
         p=root
         records=p/("contexts.jsonl" if kind=="actor" else "train.jsonl")
         inventory={"train.bin":data["splits"]["train"]["tokens_sha256"],
                    "train.mask.bin":data["splits"]["train"]["mask_sha256"]}
         if kind=="skill":
             inventory[records.name]=data["provenance"]["train_jsonl_sha256"]
-        elif kind=="actor":
-            inventory[records.name]=data["contexts_sha256"]
         else:
-            inventory[records.name]=data["train_jsonl_sha256"]
+            inventory[records.name]=data["contexts_sha256"]
     else:
         p=root/"corpus"
         records=p/"documents.jsonl"
@@ -92,9 +94,9 @@ def prepare(root,kind,template,out,source_pin=None):
     out.mkdir(parents=True,exist_ok=False)
     groups=defaultdict(list)
     descriptions=[]
-    seen=set(); offset=0
-    unique_targets=0; first_target_dropped=0
-    tool_source=kind in ("skill","actor","browser")
+    seen=set(); record_ids=set(); offset=0
+    unique_targets=0; first_target_dropped=0; phase_owned=0
+    tool_source=kind in ("skill","actor","browser","reason")
     framing="chat-v1-bos" if tool_source else "uint32-le-eot0-v1"
     with records.open() as f:
         for line in f:
@@ -103,25 +105,48 @@ def prepare(root,kind,template,out,source_pin=None):
                 continue
             if r.get("split","train")!="train":
                 raise ValueError("K0 stage received a nontrain record")
-            lo,hi=r["span" if tool_source else "output_span"]
+            lo,hi=r["token_span" if kind=="reason" else "span" if tool_source else "output_span"]
             if not 0<=lo==offset<hi<=len(ids):
                 raise ValueError("source document spans are not a complete partition")
             offset=hi
             d=ids[lo:hi]; mask=masks[lo:hi]
             h=document_sha256(d,framing)
-            if h!=r["document_sha256"] or h in seen or d.max()>=v or (d==think).any() or (mask>1).any():
+            if kind=="actor":
+                source_hash=hashlib.sha256(d.astype("<i8").tobytes()).hexdigest()
+            else:
+                source_hash=h
+            # Browser v1 authenticates the complete tape and descriptor stream
+            # together; its descriptor has an episode ID instead of a doc hash.
+            expected=h if kind=="browser" else r["document_id" if kind=="reason" else "document_sha256"]
+            if source_hash!=expected or h in seen or d.max()>=v or (d==think).any() or (mask>1).any():
                 raise ValueError("source identity, duplicated document, vocabulary or mask")
+            record_id=r.get("id",h)
+            if record_id in record_ids:
+                raise ValueError("duplicate source record identity")
+            record_ids.add(record_id)
             seen.add(h)
             # Origin is derived from source framing and verified mask. A
             # zero-loss interval after a call is tool output, never policy.
             first_target_dropped+=int(mask[0])
-            unique_targets+=int(mask[1:].sum())
-            first_model=min((x["start"] for x in r.get("calls",())),default=len(d))
+            skip=-1
+            if kind=="reason":
+                first=r["teacher_schedule"][0]
+                if first["prescribed_k"]>0:
+                    skip=first["prefix_length"]
+                    if not 0<skip<len(d) or not mask[skip] or int(d[skip])!=first["final_token_id"]:
+                        raise ValueError("positive teacher opener does not match its ordinary tape")
+                    phase_owned+=1
+                first_model=min((x["span"][0] for x in r.get("calls",())),default=len(d))
+            else:
+                first_model=min((x.get("start",len(d)) for x in r.get("calls",())),default=len(d))
+            unique_targets+=int(mask[1:].sum())-int(skip>=0)
             desc_index=len(descriptions)
-            descriptions.append((h,lo,hi,first_model,r.get("id",h)))
+            descriptions.append((h,lo,hi,first_model,r.get("id",h),skip))
             source=source_group(kind,r)
             for n,start in windows(hi-lo):
-                if masks[lo+start+1:lo+start+n+1].any():
+                window_mask=mask[start+1:start+n+1]
+                phase_in_window=start<skip<=start+n
+                if int(window_mask.sum())>int(phase_in_window):
                     groups[source,n].append((desc_index,start))
     if offset!=len(ids):
         raise ValueError("source lineage does not cover complete token tape")
@@ -139,14 +164,17 @@ def prepare(root,kind,template,out,source_pin=None):
             y=np.full((len(rows),1,n),-1,np.int64)
             with (bucket/"sft_metadata.jsonl").open("w") as f:
                 for j,(i,start) in enumerate(rows):
-                    h,lo,hi,first_model,doc_id=descriptions[i]
+                    h,lo,hi,first_model,doc_id,skip=descriptions[i]
                     k=lo+start
                     x[j]=ids[k:k+n]
                     targets=ids[k+1:k+n+1]
                     mask=masks[k+1:k+n+1]
+                    if start<skip<=start+n:
+                        mask=mask.copy()
+                        mask[skip-start-1]=0
                     y[j,0]=np.where(mask,targets,-1)
                     emitted_targets+=int(mask.sum())
-                    role=["policy" if m else "runtime" if kind=="actor" else "tool" if start+t+1>=first_model else "prompt"
+                    role=["policy" if m else "runtime" if kind=="actor" or start+t+1==skip else "tool" if start+t+1>=first_model else "prompt"
                           for t,m in enumerate(mask)]
                     rec=dict(index=j,document_id=doc_id,document_sha256=h,span=[start,start+n+1],
                              origin=role,mask=mask.tolist(),successful_latent_steps=0,initial_state="zero")
@@ -161,7 +189,7 @@ def prepare(root,kind,template,out,source_pin=None):
                                 pin=bucket_pin,source=source,**{"class":cls}))
     result=dict(version=1,kind="sealed-source-k0-windows",source_sha256=pin,source=str(root.resolve()),
                 source_documents=len(seen),unique_supervised_targets=unique_targets,
-                first_unpredictable_source_targets=first_target_dropped,emitted_target_visits=emitted_targets,
+                first_unpredictable_source_targets=first_target_dropped,positive_phase_owned_openers=phase_owned,emitted_target_visits=emitted_targets,
                 buckets=buckets,source_framing=framing,zero_history=True,producer_scope="offline reference source projection")
     seal=dump(out/"manifest.json",result)
     (out/"SEALED.sha256").write_text(seal+"\n")
@@ -172,7 +200,7 @@ def prepare(root,kind,template,out,source_pin=None):
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("source",type=Path)
-    p.add_argument("kind",choices=["skill","actor","browser","chat","general"])
+    p.add_argument("kind",choices=["skill","actor","browser","chat","general","reason"])
     p.add_argument("template",type=Path)
     p.add_argument("output",type=Path)
     p.add_argument("--source-pin")
