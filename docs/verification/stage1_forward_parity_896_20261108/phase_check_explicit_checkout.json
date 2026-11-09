@@ -1,0 +1,63 @@
+{
+  "code": 0,
+  "stop": null,
+  "error": null,
+  "seconds": 0.3369386250269599,
+  "sample_count": 2,
+  "samples": [
+    [
+      0.029416250006761402,
+      47,
+      4304
+    ],
+    [
+      0.1689729579957202,
+      47,
+      56272
+    ]
+  ],
+  "min_free_percent": 47,
+  "peak_group_rss_kib": 56272,
+  "owned_processes": {
+    "96697": {
+      "rss_kib": 0,
+      "identity": "Sun Nov 8 20:09:38 2026"
+    }
+  },
+  "leftover_owned_pids": [],
+  "leftover_group_pids": [],
+  "cleanup_errors": [],
+  "metal": {
+    "readiness": [],
+    "kernel_dispatch_lines": 0,
+    "cpu_fallback_seen": false,
+    "confirmed": false
+  },
+  "python_executable": "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+  "version": 1,
+  "stage": "check_explicit_checkout",
+  "command": [
+    "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+    "scripts/stage1_forward_parity.py",
+    "check",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/build/forward_parity_896_v5"
+  ],
+  "effective_environment": {
+    "TERN_DEVICE": "cpu",
+    "TERN_NO_GPU": "1",
+    "TERN_GPU_LOG": "0",
+    "TERN_METAL_LOG": "0",
+    "TERN_PATH": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/examples",
+    "TERN_GC_MAX_MB": "512",
+    "TERN_THREADS": "4",
+    "OMP_NUM_THREADS": "4",
+    "OPENBLAS_NUM_THREADS": "4",
+    "VECLIB_MAXIMUM_THREADS": "4",
+    "PYTHONPATH": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity"
+  },
+  "pins": {
+    "plan": "e72bf40e13f8e9f6f110a432a0a4b0a031ae23f91de843662b29dfe325b308d7",
+    "stager": "eba5e20408ab36aef71760df3097305101c706ef21e4125348f17432d5149977",
+    "gpu_receipt": "68af5254092f3c4da665ad38a0c075943fc71f0073fc55e8ed7a6b55d48312f6"
+  }
+}
