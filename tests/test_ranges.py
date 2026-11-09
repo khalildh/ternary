@@ -201,6 +201,26 @@ EDGES = [
         print(j + 9, j + 20)
     }
     """,
+    # a running average: x's bound grows, is widened to the end of the range, then shrinks back by half each
+    # round; the fixpoint has to be found on the widened state, or the analysis never converges
+    """
+    fn avg_walk(n) {
+        let x = 0
+        for i in 0..n { x = (x + 1000) / 2 }
+        return x
+    }
+    print(avg_walk(0), avg_walk(1), avg_walk(5), avg_walk(100))
+    fn two(n) {
+        let a = 0
+        let b = INT_MAX
+        for i in 0..n {
+            a = (a + 3) / 2
+            b = b / 3 + 1
+        }
+        return a + b
+    }
+    print(two(0), two(1), two(4), two(60))
+    """,
 ]
 
 
