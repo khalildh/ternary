@@ -1,0 +1,80 @@
+# Lanes (compiled first-order superposition) against a plain compiled loop over every candidate, and against the
+# Interaction Calculus net (docs/ic.md "Lanes"):
+#
+#   uv run python -m tern.compiler examples/sup_lanes_bench.tern --run
+#
+# Three searches over programs that combine eight steps, each step one of several ops; `sup find` returns the
+# candidates that hit the target. Lanes share every prefix (step i is computed once per distinct choice of steps
+# 1..i) at the speed of one C loop per lane op; the plain loop evaluates each candidate from scratch.
+sup fn op3(c, x, k) {
+    if c == 0 { return x + k }
+    if c == 1 { return x - k }
+    return x * k
+}
+sup fn p3(a, b, c, d, e, f, g, h) { return op3(h, op3(g, op3(f, op3(e, op3(d, op3(c, op3(b, op3(a, 2, 3), 5), 2), 4), 7), 3), 6), 5) }
+sup fn hit3(a, b, c, d, e, f, g, h) { return p3(a, b, c, d, e, f, g, h) == 43 }
+# heavier steps: each op does about 10 operations
+sup fn op(c, x, k) {
+    let y = x * x % 1009
+    let z = (y * k + x * 3 - k) % 997
+    if c == 0 { return (z + y * 7 + k) % 1013 }
+    if c == 1 { return (z * 5 - y + 2 * k) % 1019 }
+    return (z * z + y + k * k) % 1021
+}
+sup fn p8(a, b, c, d, e, f, g, h) { return op(h, op(g, op(f, op(e, op(d, op(c, op(b, op(a, 2, 3), 5), 2), 4), 7), 3), 6), 5) }
+sup fn hit8(a, b, c, d, e, f, g, h) { return p8(a, b, c, d, e, f, g, h) == 500 }
+# a wider space: 4 choices per step, 4^8 = 65536 programs
+sup fn op4(c, x, k) {
+    if c == 0 { return x + k }
+    if c == 1 { return x - k }
+    if c == 2 { return x * k }
+    return x * x - k
+}
+sup fn q8(a, b, c, d, e, f, g, h) { return op4(h, op4(g, op4(f, op4(e, op4(d, op4(c, op4(b, op4(a, 2, 3), 5), 2), 4), 7), 3), 6), 5) }
+sup fn hitq(a, b, c, d, e, f, g, h) { return q8(a, b, c, d, e, f, g, h) == 64 }
+# which: 0 the three-op search (3^8), 1 heavy steps (3^8), 2 four choices per step (4^8); net: the net too
+fn bench3(which: int) {
+    let heavy = which == 1
+    let reps = 10
+    let tl = 0
+    let tb = 0
+    let hl = 0
+    let hb = 0
+    let m = 3
+    if which == 2 { m = 4 }
+    let tn = 0
+    for r in 0..reps {
+        let t0 = clock_ns()
+        let a: list[list[int]] = []
+        if which == 0 { a = sup find hit3(&{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3}) }
+        if which == 1 { a = sup find hit8(&{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3}) }
+        if which == 2 { a = sup find hitq(&{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4}) }
+        let t1 = clock_ns()
+        if which == 0 && r == 0 {
+            let tn0 = clock_ns()
+            let an = sup net find hit3(&{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3})
+            tn = clock_ns() - tn0
+            if len(an) != len(a) { print("MISMATCH net") }
+        }
+        let n = 0
+        for a1 in 0..m { for b1 in 0..m { for c1 in 0..m { for d1 in 0..m { for e1 in 0..m { for f1 in 0..m { for g1 in 0..m { for h1 in 0..m {
+            if which == 0 { if hit3(a1, b1, c1, d1, e1, f1, g1, h1) { n = n + 1 } }
+            if which == 1 { if hit8(a1, b1, c1, d1, e1, f1, g1, h1) { n = n + 1 } }
+            if which == 2 { if hitq(a1, b1, c1, d1, e1, f1, g1, h1) { n = n + 1 } }
+        } } } } } } } }
+        let t2 = clock_ns()
+        tl = tl + t1 - t0
+        tb = tb + t2 - t1
+        hl = len(a)
+        hb = n
+    }
+    let what = ["+ - * steps, 3^8 = 6561 programs", "heavy steps, 3^8 = 6561 programs", "4 choices per step, 4^8 = 65536 programs"]
+    if hl != hb { print("MISMATCH") }
+    let line = format("{}: {} hits; lanes {} us, plain loop {} us: {}x", what[which], hl, tl / reps / 1000, tb / reps / 1000,
+        round(float(10 * tb) / float(tl)) / 10.0)
+    if which == 0 { line = line + format("; the net {} us", tn / 1000) }
+    print(line)
+}
+bench3(0)
+bench3(1)
+bench3(2)

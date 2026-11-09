@@ -373,3 +373,104 @@ fn unwrap_or_panic(r: Result[Net, str], name: str) -> Net {
         Err(e) => { return panic(format("sup {}: {}", name, e)) }
     }
 }
+
+# ---------------------------------------------------------------- lanes (first-order sup fns, compiled)
+#
+# A sup fn that is not recursive, holds no &{...} and divides only by nonzero literals runs as ordinary compiled tern
+# over lane values instead of as a net (tern/sup.py emits its lanes version): a value holds one int per combination of
+# the superposed arguments it depends on (mask: a bit per argument), so work shared by many combinations is done once
+# (op(a, 2, 3) is 3 lanes, not one per combination), and every lane op is one C loop (ic_lane_op). `if` on a value
+# that differs between lanes computes both arms and picks per lane; a uniform condition computes one arm.
+
+type Lv = { mask: int, data: tensor[int64, 1] }
+
+let _sizes: list[int] = []   # the current call's argument sizes (the axes)
+let _m: list[tensor[int64, 1]] = [zeros("int64", [67])]   # ic_lane_op's metadata, reused: [op, masks, naxes, sizes]
+
+fn _lanes(mask: int) -> int {
+    let n = 1
+    for k in 0..len(_sizes) { if bit_and(bit_shr(mask, k), 1) == 1 { n = n * _sizes[k] } }
+    return n
+}
+
+fn _meta(op: int, ma: int, mb: int, mc: int) -> tensor[int64, 1] {
+    let m = _m[0]
+    m[0] = op
+    m[1] = ma
+    m[2] = mb
+    m[3] = mc
+    return m
+}
+
+fn lv_const(n: int) -> Lv { return Lv { mask: 0, data: tensor([n], "int64") } }
+
+fn lv_op(op: int, a: Lv, b: Lv) -> Lv {
+    let mask = bit_or(a.mask, b.mask)
+    let out = zeros("int64", [_lanes(mask)])
+    ic_lane_op(_meta(op, a.mask, b.mask, 0), a.data, b.data, a.data, out)
+    return Lv { mask: mask, data: out }
+}
+
+fn lv_select(c: Lv, a: Lv, b: Lv) -> Lv {
+    let mask = bit_or(bit_or(a.mask, b.mask), c.mask)
+    let out = zeros("int64", [_lanes(mask)])
+    ic_lane_op(_meta(14, a.mask, b.mask, c.mask), a.data, b.data, c.data, out)
+    return Lv { mask: mask, data: out }
+}
+
+# if c (per lane) then f_then(vs) else f_else(vs): one arm when c is the same in every lane
+fn lv_switch(c: Lv, f_then: fn(list[Lv]) -> Lv, f_else: fn(list[Lv]) -> Lv, vs: list[Lv]) -> Lv {
+    let n = shape(c.data)[0]
+    let nz = ic_lane_op(_meta(15, n, 0, 0), c.data, c.data, c.data, c.data)
+    if nz == n { return f_then(vs) }
+    if nz == 0 { return f_else(vs) }
+    return lv_select(c, f_then(vs), f_else(vs))
+}
+
+# a lanes function applied to the arguments' values: per combination (row-major, the last argument fastest)
+fn _lanes_run(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> tensor[int64, 1] {
+    while len(_sizes) > 0 { let d = pop(_sizes) }
+    if len(args) > 62 { return panic("sup: more than 62 superposed arguments") }
+    let vs: list[Lv] = []
+    let m = _m[0]
+    m[4] = len(args)
+    for k in 0..len(args) {
+        if len(args[k]) == 0 { return panic(format("sup: argument {} has no values", k + 1)) }
+        push(_sizes, len(args[k]))
+        m[5 + k] = len(args[k])
+        push(vs, Lv { mask: bit_shl(1, k), data: tensor(args[k], "int64") })
+    }
+    let r = f(vs)
+    let full = bit_shl(1, len(args)) - 1
+    if r.mask == full { return r.data }
+    let all = Lv { mask: full, data: zeros("int64", [_lanes(full)]) }
+    return lv_op(13, r, all).data
+}
+
+fn lanes_call(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> list[int] {
+    let out: list[int] = []
+    for x in to_ints(_lanes_run(f, args)) { push(out, x) }
+    return out
+}
+
+fn lanes_find(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> list[list[int]] {
+    let r = to_ints(_lanes_run(f, args))
+    let out: list[list[int]] = []
+    for c in 0..len(r) {
+        if r[c] != 0 {
+            let vals: list[int] = []
+            for k in 0..len(args) { push(vals, 0) }
+            let x = c
+            let k = len(args) - 1
+            while k >= 0 {
+                let n = len(args[k])
+                let q = _floor_div(x, n)
+                vals[k] = args[k][x - q * n]
+                x = q
+                k = k - 1
+            }
+            push(out, vals)
+        }
+    }
+    return out
+}

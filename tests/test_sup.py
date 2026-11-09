@@ -70,7 +70,8 @@ def _body(rng, vs, d, ind):
 
 def random_program(seed: int, n: int) -> str:
     """n random sup fns f<i>(a, b) (each may call the earlier ones), and a check per function: the superposed call
-    against the ordinary one on every pair of a in A, b in B."""
+    (lanes: the functions are first-order) and `sup net` (the Interaction Calculus net) against the ordinary one on
+    every pair of a in A, b in B."""
     rng = random.Random(seed)
     src = []
     checks = []
@@ -85,7 +86,8 @@ def random_program(seed: int, n: int) -> str:
         src.append(f"""let s{i} = sup f{i}(&{{-3, 0, 1, 2, 7}}, &{{-1, 0, 4}})
 let e{i}: list[int] = []
 for a in A {{ for b in B {{ push(e{i}, f{i}(a, b)) }} }}
-print(list_eq(s{i}, e{i}), len(s{i}))
+let n{i} = sup net f{i}(&{{-3, 0, 1, 2, 7}}, &{{-1, 0, 4}})
+print(list_eq(s{i}, e{i}) && list_eq(n{i}, e{i}), len(s{i}))
 """)
     return "".join(src)
 
@@ -338,3 +340,51 @@ def test_sup_vs_brute_example(tmp_path):
     rows = r.stdout.splitlines()[2:]
     assert len(rows) == 3 and "MISMATCH" not in r.stdout
     assert [row.split()[0] for row in rows] == ["4", "8", "16"]
+
+
+def test_lanes_eligibility():
+    """First-order sup fns get a lanes version (compiled tern over lane values); recursive ones, ones holding &{...}
+    and ones dividing by a variable run as nets; the results are the ordinary function's either way."""
+    from tern import parser as P
+
+    src = """
+sup fn op(c, x, k) {
+    if c == 0 { return x + k }
+    return x * k
+}
+sup fn uses(a, b) { return op(a, b, 3) / 2 }
+sup fn rec(n) {
+    if n <= 0 { return 0 }
+    return n + rec(n - 1)
+}
+sup fn calls_rec(n) { return rec(n) + 1 }
+sup fn body_sup(x) { return &{x, x + 1} }
+sup fn guarded(n) {
+    if n != 0 && 10 / n > 1 { return 1 }
+    return 0
+}
+print(sup uses(&{0, 1}, &{4, 5}), sup rec(&{0..5}), sup calls_rec(&{2, 3}), sup body_sup(&{1, 10}), sup guarded(&{0..6}))
+print(sup net uses(&{0, 1}, &{4, 5}))
+"""
+    names = {s.name for s in P.parse(src).stmts if isinstance(s, P.Func)}
+    assert {"_lanes_op", "_lanes_uses"} <= names
+    assert not names & {"_lanes_rec", "_lanes_calls_rec", "_lanes_body_sup", "_lanes_guarded"}
+    assert interp(src) == ["[3, 4, 6, 7] [0, 1, 3, 6, 10] [4, 7] [1, 2, 10, 11] [0, 1, 1, 1, 1, 1]", "[3, 4, 6, 7]"]  # (15 / 2 == 7)
+
+
+def test_lanes_order_and_masks():
+    """Arguments a result doesn't depend on, constants, and a uniform condition (one arm only): row-major as the net."""
+    src = """
+sup fn f(a, b, c) {
+    let k = 7
+    if k > 3 { return a * 10 + c }
+    return b
+}
+sup fn g(a, b) { return 5 }
+print(sup f(&{1, 2}, &{0..3}, &{4, 5}))
+print(sup net f(&{1, 2}, &{0..3}, &{4, 5}))
+print(sup g(&{1, 2}, &{3, 4, 5}), sup net g(&{1, 2}, &{3, 4, 5}))
+"""
+    out = interp(src)
+    assert out[0] == out[1] == "[14, 15, 14, 15, 14, 15, 24, 25, 24, 25, 24, 25]"
+    assert out[2] == "[5, 5, 5, 5, 5, 5] [5, 5, 5, 5, 5, 5]"

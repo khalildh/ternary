@@ -343,3 +343,130 @@ int64_t rt_ic_collapse_native(tensor_t *N, tensor_t *P, tensor_t *OUT, tensor_t 
     }
     return c.len;
 }
+
+// ---- lanes: superposed first-order values as flat arrays over the superposed arguments' axes (tern/std/sup.tern)
+//
+// M = [op, mask_a, mask_b, mask_c, naxes, size_0 .. size_{naxes-1}]: a value with mask m holds one int per
+// combination of the axes in m, row-major (the lowest axis slowest). OUT (the union of the masks, the caller sizes
+// it) gets op applied lane by lane, the operands broadcast along the axes they don't have: op 0..10 as apply_op
+// (a op b), 11 a && b, 12 a || b (as 1 / 0), 13 a (a copied out to the union), 14 c ? a : b (c != 0). A division by
+// zero is an error. Returns the number of lanes written; op 15 instead counts the nonzero ones of A's first M[1].
+// + - * with tern's 40-trit wrap: int64 arithmetic when it can't leave the range, else the exact path
+#define H40 6078832729528464400LL
+static inline int64_t lane_add(int64_t x, int64_t y) {
+    int64_t r;
+    if (!__builtin_add_overflow(x, y, &r) && r <= H40 && r >= -H40) return r;
+    return wrap40((__int128)x + y);
+}
+static inline int64_t lane_sub(int64_t x, int64_t y) {
+    int64_t r;
+    if (!__builtin_sub_overflow(x, y, &r) && r <= H40 && r >= -H40) return r;
+    return wrap40((__int128)x - y);
+}
+static inline int64_t lane_mul(int64_t x, int64_t y) {
+    int64_t r;
+    if (!__builtin_mul_overflow(x, y, &r) && r <= H40 && r >= -H40) return r;
+    return wrap40((__int128)x * y);
+}
+
+int64_t rt_ic_lane_op(tensor_t *M, tensor_t *A, tensor_t *B, tensor_t *C, tensor_t *OUT) {
+    tensor_t *all[5] = {M, A, B, C, OUT};
+    for (int i = 0; i < 5; i++) {
+        if (all[i]->dtype != 4 || all[i]->rank != 1) rt_error("ic_lane_op: every argument is a tensor[int64, 1]");
+        rt_t_ready(all[i]);
+    }
+    const int64_t *m = (const int64_t *)M->data;
+    int64_t op = m[0], ma = m[1], mb = m[2], mc = m[3], naxes = m[4];
+    if (op == 15) {  // count the nonzero lanes of A (its first M[1] lanes): nothing written
+        const int64_t *x = (const int64_t *)A->data;
+        int64_t cnt = 0, n = ma;
+        if (n > A->shape[0]) rt_error("ic_lane_op: an operand is too short for its mask");
+        for (int64_t i = 0; i < n; i++) cnt += x[i] != 0;
+        return cnt;
+    }
+    if (naxes < 0 || naxes > 62 || M->shape[0] < 5 + naxes) rt_error("ic_lane_op: bad axes");
+    int64_t mu = ma | mb | (op == 14 ? mc : 0);
+    // the union's axes, their sizes, and each operand's stride along them (0: broadcast)
+    int64_t ax[62], sz[62], sa[62], sb[62], sc[62];
+    int64_t nu = 0;
+    for (int64_t k = 0; k < naxes; k++)
+        if (mu >> k & 1) ax[nu++] = k;
+    int64_t total = 1;
+    for (int64_t i = nu - 1; i >= 0; i--) sz[i] = m[5 + ax[i]];
+    int64_t ra = 1, rb = 1, rc = 1;
+    for (int64_t i = nu - 1; i >= 0; i--) {
+        int64_t k = ax[i];
+        sa[i] = (ma >> k & 1) ? ra : 0;
+        sb[i] = (mb >> k & 1) ? rb : 0;
+        sc[i] = (mc >> k & 1) ? rc : 0;
+        if (ma >> k & 1) ra *= sz[i];
+        if (mb >> k & 1) rb *= sz[i];
+        if (mc >> k & 1) rc *= sz[i];
+        total *= sz[i];
+    }
+    if (OUT->shape[0] < total || A->shape[0] < ra || B->shape[0] < rb || (op == 14 && C->shape[0] < rc))
+        rt_error("ic_lane_op: an operand is too short for its mask");
+    const int64_t *a = (const int64_t *)A->data, *b = (const int64_t *)B->data, *c = (const int64_t *)C->data;
+    int64_t *o = (int64_t *)OUT->data;
+    if (nu == 0) {  // one lane
+        sz[0] = 1;
+        sa[0] = sb[0] = sc[0] = 0;
+        nu = 1;
+    }
+    // rows along the last axis (constant strides), the outer axes by a mixed-radix counter
+    int64_t L = sz[nu - 1], la = sa[nu - 1], lb = sb[nu - 1], lc = sc[nu - 1];
+    int64_t idx[62] = {0};
+    int64_t ia = 0, ib = 0, ic = 0;
+    for (int64_t n = 0; n < total; n += L) {
+        const int64_t *x = a + ia, *y = b + ib;
+        int64_t *w = o + n;
+        switch (op) {
+        case 0:
+            for (int64_t j = 0; j < L; j++) w[j] = lane_add(x[j * la], y[j * lb]);
+            break;
+        case 1:
+            for (int64_t j = 0; j < L; j++) w[j] = lane_sub(x[j * la], y[j * lb]);
+            break;
+        case 2:
+            for (int64_t j = 0; j < L; j++) w[j] = lane_mul(x[j * la], y[j * lb]);
+            break;
+        case 3: for (int64_t j = 0; j < L; j++) w[j] = x[j * la] == y[j * lb]; break;
+        case 4: for (int64_t j = 0; j < L; j++) w[j] = x[j * la] < y[j * lb]; break;
+        case 5: for (int64_t j = 0; j < L; j++) w[j] = x[j * la] > y[j * lb]; break;
+        case 6: for (int64_t j = 0; j < L; j++) w[j] = x[j * la] != y[j * lb]; break;
+        case 7: for (int64_t j = 0; j < L; j++) w[j] = x[j * la] <= y[j * lb]; break;
+        case 8: for (int64_t j = 0; j < L; j++) w[j] = x[j * la] >= y[j * lb]; break;
+        case 9:
+        case 10:  // tern's / (nearest, ties toward zero) and its balanced %: no wrap needed (|q| <= |x|, |r| <= |d| / 2)
+            for (int64_t j = 0; j < L; j++) {
+                int64_t d = y[j * lb], v = x[j * la];
+                if (d == 0) rt_error("division by zero");
+                int64_t q = v / d, r = v - q * d;
+                uint64_t ar = r < 0 ? -(uint64_t)r : (uint64_t)r, ad = d < 0 ? -(uint64_t)d : (uint64_t)d;
+                if (ar > ad - ar) q += ((v >= 0) == (d > 0)) ? 1 : -1;  // 2|r| > |d|, without overflow
+                w[j] = op == 9 ? q : v - d * q;
+            }
+            break;
+        case 11: for (int64_t j = 0; j < L; j++) w[j] = x[j * la] != 0 && y[j * lb] != 0; break;
+        case 12: for (int64_t j = 0; j < L; j++) w[j] = x[j * la] != 0 || y[j * lb] != 0; break;
+        case 13: for (int64_t j = 0; j < L; j++) w[j] = x[j * la]; break;
+        default: {
+            const int64_t *z = c + ic;
+            for (int64_t j = 0; j < L; j++) w[j] = z[j * lc] != 0 ? x[j * la] : y[j * lb];
+        }
+        }
+        // the next row
+        for (int64_t i = nu - 2; i >= 0; i--) {
+            idx[i]++;
+            ia += sa[i];
+            ib += sb[i];
+            ic += sc[i];
+            if (idx[i] < sz[i]) break;
+            ia -= sa[i] * sz[i];
+            ib -= sb[i] * sz[i];
+            ic -= sc[i] * sz[i];
+            idx[i] = 0;
+        }
+    }
+    return total;
+}

@@ -3989,8 +3989,15 @@ print(sup find makes64(&{0..3}, &{0..3}, &{0..3}, &{0..3}))   # expect: [[2, 2, 
 ```
 
 `sup gpu f(...)` (and `sup gpu find`) reduces on the GPU (`tern/std/ic_gpu.tern`; the interpreter simulates its
-kernels); the results are the same. On the CPU a call reduces in C (`tern/rt_ic.c`, the builtin `ic_reduce_native`;
-the interpreter runs the same algorithm in Python). A sup fn is also an ordinary function, called as usual, unless it (or a sup fn it calls) holds a
+kernels); the results are the same. On the CPU there are two ways a call runs, with the same results:
+- **Lanes,** for a sup fn that is not recursive, holds no `&{...}` and divides only by nonzero literals (the same holds
+  for every sup fn it calls). Its lanes version, generated at parse time, is ordinary compiled tern over lane values:
+  one int per combination of the superposed arguments the value depends on. Work shared by many combinations is done
+  once, and every operation is one C loop (`ic_lane_op`). An `if` whose condition differs between lanes computes both
+  arms and picks per lane.
+- **The net,** for everything else: the Interaction Calculus reducer in C (`ic_reduce_native`).
+
+`sup net f(...)` forces the net. A sup fn is also an ordinary function, called as usual, unless it (or a sup fn it calls) holds a
 `&{...}`: that has no single value, and calling it without `sup` is an error that says so:
 
 ```tern error

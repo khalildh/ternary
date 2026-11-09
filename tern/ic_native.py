@@ -258,3 +258,50 @@ def ic_collapse_native(N, P, OUT, ST):
 
 
 BUILTINS["ic_collapse_native"] = ic_collapse_native
+
+
+def ic_lane_op(M, A, B, C, OUT):
+    """rt_ic.c's rt_ic_lane_op with numpy broadcasting (the same lanes, the same order)."""
+    import numpy as np
+
+    for t in (M, A, B, C, OUT):
+        if not (isinstance(t, Tensor) and t.dtype == "int64" and t.rank == 1):
+            raise TernError("ic_lane_op: every argument is a tensor[int64, 1]")
+    m = [int(x) for x in M.a]
+    op, ma, mb, mc, naxes = m[:5]
+    if op == 15:
+        if ma > len(A.a):
+            raise TernError("ic_lane_op: an operand is too short for its mask")
+        return int((A.a[:ma] != 0).sum())
+    sizes = m[5:5 + naxes]
+    mu = ma | mb | (mc if op == 14 else 0)
+    axes = [k for k in range(naxes) if mu >> k & 1]
+
+    def full(t, mask):
+        shape = [sizes[k] if mask >> k & 1 else 1 for k in axes]
+        n = 1
+        for s in shape:
+            n *= s
+        return np.asarray(t.a[:n], dtype=object).reshape(shape) if axes else np.asarray(t.a[:1], dtype=object)
+
+    x, y = full(A, ma), full(B, mb)
+    if op <= 10:
+        if op in (9, 10) and np.any(np.broadcast_to(y, np.broadcast_shapes(x.shape, y.shape)) == 0):
+            raise TernError("division by zero")
+        r = np.frompyfunc(lambda u, v: _apply(op, int(u), int(v)), 2, 1)(x, y)
+    elif op == 11:
+        r = np.frompyfunc(lambda u, v: int(u != 0 and v != 0), 2, 1)(x, y)
+    elif op == 12:
+        r = np.frompyfunc(lambda u, v: int(u != 0 or v != 0), 2, 1)(x, y)
+    elif op == 13:
+        r = x + 0 * y
+    else:
+        cc = full(C, mc)
+        r = np.where(np.asarray(cc != 0), x, y)
+    shape = [sizes[k] for k in axes]
+    r = np.broadcast_to(np.asarray(r, dtype=object), shape if axes else np.asarray(r).shape).reshape(-1)
+    OUT.a[: len(r)] = np.asarray(r, dtype=np.int64)
+    return len(r)
+
+
+BUILTINS["ic_lane_op"] = ic_lane_op

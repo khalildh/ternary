@@ -30,6 +30,8 @@ the reduction runs.
 | `tern/std/sup.tern` | the runtime of `sup f(...)`: arguments as superpositions, one reduction, the results row-major; `sup.stats()` |
 | `examples/sup_demo.tern` | superposed calls and the interactions they save (or cost) |
 | `tern/rt_ic.c` / `tern/ic_native.py` | the CPU reducer in C (the builtins `ic_reduce_native`, `ic_collapse_native`) and the same algorithm in Python for the interpreter |
+| `examples/sup_vs_brute.tern` | an iterated-function search: the net against naive brute force and hand-written squaring |
+| `examples/sup_lanes_bench.tern` | first-order searches: lanes against a plain compiled loop and the net |
 | `examples/ic_speed.tern` | interactions per second of the three CPU reducers, and superposed searches end to end |
 | `tests/test_sup.py` | superposed calls against the ordinary functions (random functions of the subset, recursion), compiled, GPU, errors |
 | `examples/ic_bench.tern` | the benchmarks below (`-- big` for the large sizes, compiled; `gpu`: on the GPU reducer) |
@@ -258,14 +260,37 @@ All three methods agree on every candidate wherever they run.
   sharing turns a naive program into the efficient one automatically, in programs where duplicating functions is
   the cost.
 
-**It loses: first-order prefix sharing.** `sup find` over 3^8 = 6,561 arithmetic programs (+ − * between eight
+**First-order prefix sharing: the net lost, lanes win.** `sup find` over 3^8 = 6,561 arithmetic programs (+ − * between eight
 constants, 25 hits) takes 2.7–3.2 ms. A plain compiled loop calling the ordinary function on every candidate takes
 0.33–0.35 ms, 8–9 times faster. The superposed search does 25 times fewer interactions than one `sup` call per
 candidate, but compiled tern's cost per operation is about 100 times lower than an interaction's. Prefix sharing
 only saves a constant factor, so the cheaper operations win.
 
-**What's still unmeasured:** whether the GPU reducer changes the second verdict, since a search's wide rounds are
-what a GPU is for. Making that measurement needs a GPU.
+**Lanes.** That first-order case is now compiled instead of reduced. A `sup fn` that is not recursive, holds no
+`&{...}` and divides only by nonzero literals (callees included) gets a generated lanes version:
+- **Values:** ordinary tern over lane values (a mask of the superposed arguments the value depends on, and one int
+  per combination of them), so step i of a search is computed once per distinct choice of steps 1..i.
+- **Operations:** each is one C loop, `ic_lane_op`; its rows run along the last axis with the operator hoisted, and
+  64-bit arithmetic is used wherever tern's 40-trit wrap can't apply.
+- **`if`:** a condition that is the same in every lane computes one arm; a mixed one computes both and selects.
+- **Everything else stays on the net:** recursion (lanes would need different depths), `&{...}` in bodies (their
+  branch sets differ per lane), and a division by a variable (a lane its guard rules out could divide by 0).
+
+`examples/sup_lanes_bench.tern` (compiled, x86-64 container; the means of 10 runs, noisy machine):
+
+| search | hits | lanes | plain compiled loop | | the net |
+|---|---|---|---|---|---|
+| + − * steps, 3^8 = 6,561 programs | 25 | 0.17–0.25 ms | 0.37–0.67 ms | 2.1–2.8× | 2.2–3.1 ms |
+| heavier steps (about 10 ops each), 3^8 | 16 | 0.58–0.75 ms | 1.4–1.6 ms | 1.8–2.6× |  |
+| 4 choices per step, 4^8 = 65,536 programs | 27 | 1.1–1.2 ms | 3.4–4.4 ms | 2.9–4.0× |  |
+
+- **Wider searches gain more,** because more candidates share each prefix.
+- **What limits it is the fixed cost per lane operation** (an output allocation, a record, a few calls), about
+  1–3 µs, times 60–160 operations per search. Fusing an expression's operations into one C call would cut that.
+- **Lanes do not replace the net for the asymptotic wins.** The iterated-permutation search above needs lazy
+  duplication of functions, which lanes don't have.
+
+**Still unmeasured:** the GPU reducer on a real GPU.
 
 ## Plan
 

@@ -420,6 +420,7 @@ class Checker(TTY.TensorChecker):
         "ints_trits": ([INTS, INT], TRITS),
         # the Interaction Calculus reducer (tern/rt_ic.c, tern/ic_native.py): a status code
         "ic_reduce_native": (["tensor[int64, 1]"] * 7, INT), "ic_collapse_native": (["tensor[int64, 1]"] * 4, INT),
+        "ic_lane_op": (["tensor[int64, 1]"] * 5, INT),
         # integer-only forward pass (tern/rt_int.c); each lowers to `bl _rt_<name>`
         "load_imodel": ([STR], "imodel"), "iembed": (["imodel", INT], INTS), "inorm": ([INTS, INTS], "iquant"),
         "irescale": ([INTS, INT, INT, INT], INTS), "irope": ([INTS, INT, INT, INTS], INTS),

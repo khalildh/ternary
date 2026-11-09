@@ -75,6 +75,8 @@ def at_sup_call(p) -> bool:
     k = 1
     if p.at_word("gpu", k):
         k += 1
+    if p.at_word("net", k) and p.toks[min(p.i + k + 1, len(p.toks) - 1)].kind == "name":
+        k += 1
     if p.at_word("find", k) and p.toks[min(p.i + k + 1, len(p.toks) - 1)].kind == "name":
         k += 1
     t = p.toks[min(p.i + k, len(p.toks) - 1)]
@@ -145,10 +147,13 @@ def _scan(node, calls, has_sup):
 def parse_call(p):
     """`sup [gpu] f(args)`: a call of the std sup module, filled in by finish()."""
     pos = p.advance().pos  # sup
-    gpu = find = False
+    gpu = find = net = False
     if p.at_word("gpu", 0):
         p.advance()
         gpu = True
+    if p.at_word("net", 0) and p.toks[p.i + 1].kind == "name":
+        p.advance()
+        net = True
     if p.at_word("find", 0) and p.toks[p.i + 1].kind == "name":
         p.advance()
         find = True
@@ -168,14 +173,16 @@ def parse_call(p):
         if not p.at_op(")"):
             p.expect("op", ",")
     p.advance()
-    p.__dict__.setdefault("sup_calls", []).append((pos, name, len(args)))
     rt = P.Name(pos, "_sup_rt")
-    return P.Call(pos, P.Field(pos, rt, "find" if find else "call"), [
+    node = P.Call(pos, P.Field(pos, rt, "find" if find else "call"), [
         P.Call(pos, P.Name(pos, "_sup_prog"), []),
         P.Literal(pos, name),
         P.ListLit(pos, args),
         P.LogicLit(pos, 1 if gpu else -1),
     ])
+    # (finish() turns it into a lanes call when f qualifies and neither gpu nor net is asked for)
+    p.__dict__.setdefault("sup_calls", []).append((pos, name, len(args), node, gpu or net, find))
+    return node
 
 
 # ------------------------------------------------------------------ the post-pass (Parser.program)
@@ -188,7 +195,7 @@ def finish(p, stmts):
     calls = getattr(p, "sup_calls", [])
     if not fns and not calls:
         return stmts
-    for pos, name, nargs in calls:
+    for pos, name, nargs, _node, _forced, _find in calls:
         if name not in fns:
             raise TernError(f"sup {name}(...): {name} is not a sup fn of this file", pos)
         if nargs != len(fns[name].params):
@@ -214,7 +221,17 @@ def finish(p, stmts):
     text = lower_program(fns)
     prog = P.Func((1, 1), "_sup_prog", [], P.Block((1, 1), [P.Return((1, 1), P.Literal((1, 1), text))]))
     imp = P.Import((1, 1), ["sup"], "_sup_rt", None)
-    return [imp, prog] + stmts
+    # lanes: the first-order functions as compiled tern over lane values
+    lanes = lanes_eligible(fns, sup)
+    lane_fns = []
+    if lanes:
+        src = lanes_source(fns, lanes)
+        lane_fns = P.Parser(src).program().stmts
+        for pos, name, nargs, node, forced, find in calls:
+            if name in lanes and not forced:
+                node.func = P.Field(pos, P.Name(pos, "_sup_rt"), "lanes_find" if find else "lanes_call")
+                node.args = [P.Name(pos, f"_lanes_{name}"), node.args[2]]
+    return [imp, prog] + lane_fns + stmts
 
 
 # ------------------------------------------------------------------ lowering to the Interaction Calculus
@@ -449,3 +466,125 @@ def _show(t):
     if t[0] == "num":
         return str(t[1])
     return ic_ref.show(t)
+
+
+# ------------------------------------------------------------------ lanes: first-order sup fns as compiled tern
+
+
+def _divisions_ok(node) -> bool:
+    """Every / and % divides by a nonzero int literal (lanes compute both arms of an if, so a guarded division by a
+    variable could divide by 0 in a lane the guard rules out)."""
+    if isinstance(node, P.Binary) and node.op in ("/", "%"):
+        r = node.right
+        lit = r.value if isinstance(r, P.Literal) and isinstance(r.value, int) else None
+        if isinstance(r, P.Unary) and r.op == "-" and isinstance(r.operand, P.Literal):
+            lit = r.operand.value
+        if not lit:
+            return False
+    if isinstance(node, list):
+        return all(_divisions_ok(x) for x in node)
+    if isinstance(node, P.Node):
+        return all(_divisions_ok(v) for v in node.__dict__.values() if isinstance(v, (P.Node, list)))
+    return True
+
+
+def lanes_eligible(fns, superposing) -> set:
+    """The sup fns that run as lanes: no &{...} (in them or a callee), no recursion, divisions by literals only."""
+    ok = {}
+
+    def check(n, path):
+        if n in ok:
+            return ok[n]
+        if n in path:  # recursion (direct or mutual)
+            return False
+        f = fns[n]
+        good = n not in superposing and _divisions_ok(f.body)
+        for c in f.calls:
+            good = check(c, path | {n}) and good
+        ok[n] = good
+        return good
+
+    for n in fns:
+        check(n, frozenset())
+    return {n for n, v in ok.items() if v}
+
+
+class _LanesGen:
+    def __init__(self, fns):
+        self.fns = fns
+        self.out: list[str] = []
+        self.k = 0
+
+    def expr(self, f, e) -> str:
+        rt = "_sup_rt"
+        if isinstance(e, P.Literal) and isinstance(e.value, int) and not isinstance(e.value, bool):
+            return f"{rt}.lv_const({e.value})"
+        if isinstance(e, P.LogicLit) and e.value != 0:
+            return f"{rt}.lv_const({1 if e.value > 0 else 0})"
+        if isinstance(e, P.Name):
+            return e.name
+        if isinstance(e, P.Unary) and e.op == "-":
+            return f"{rt}.lv_op(1, {rt}.lv_const(0), {self.expr(f, e.operand)})"
+        if isinstance(e, P.Binary):
+            a, b = self.expr(f, e.left), self.expr(f, e.right)
+            if e.op in ("&&", "&"):
+                return f"{rt}.lv_op(11, {a}, {b})"
+            if e.op in ("||", "|"):
+                return f"{rt}.lv_op(12, {a}, {b})"
+            return f"{rt}.lv_op({ic_ref.OPS.index(e.op)}, {a}, {b})"
+        if isinstance(e, P.Call):
+            args = [self.expr(f, a) for a in e.args] or [f"{rt}.lv_const(0)"]
+            return f"_lanes_{e.func.name}([{', '.join(args)}])"
+        raise TernError(f"sup fn {f.name}: not in the superposable subset", e.pos)
+
+    def stmts(self, f, ss, env, ind) -> list[str]:
+        sp = "    " * ind
+        out = []
+        i = 0
+        while i < len(ss):
+            s = ss[i]
+            if isinstance(s, (P.Let, P.Assign)):
+                out.append(f"{sp}let {s.name} = {self.expr(f, s.value)}")
+                env = env + [s.name] if s.name not in env else env
+            elif isinstance(s, P.Return):
+                out.append(f"{sp}return {self.expr(f, s.value)}")
+                return out
+            elif isinstance(s, P.Block):
+                ss = ss[:i] + s.stmts + ss[i + 1:]
+                continue
+            elif isinstance(s, P.If):
+                then = s.then.stmts + ss[i + 1:]
+                if s.orelse is None:
+                    other = ss[i + 1:]
+                elif isinstance(s.orelse, P.Block):
+                    other = s.orelse.stmts + ss[i + 1:]
+                else:
+                    other = [s.orelse] + ss[i + 1:]
+                names = [self.arm(f, then, env), self.arm(f, other, env)]
+                vs = ", ".join(["_sup_rt.lv_const(0)"] + env)
+                out.append(f"{sp}return _sup_rt.lv_switch({self.expr(f, s.cond)}, {names[0]}, {names[1]}, [{vs}])")
+                return out
+            i += 1
+        raise TernError(f"sup fn {f.name}: every path must end in return", f.pos)
+
+    def arm(self, f, ss, env) -> str:
+        self.k += 1
+        name = f"_lanes_{f.name}__{self.k}"
+        lines = [f"fn {name}(_vs) {{"] + [f"    let {v} = _vs[{i + 1}]" for i, v in enumerate(env)]
+        lines += self.stmts(f, ss, env, 1) + ["}"]
+        self.out.append("\n".join(lines))
+        return name
+
+    def function(self, f):
+        lines = [f"fn _lanes_{f.name}(_vs) {{"] + [f"    let {v} = _vs[{i}]" for i, v in enumerate(f.params)]
+        lines += self.stmts(f, f.body.stmts, list(f.params), 1) + ["}"]
+        self.out.append("\n".join(lines))
+
+
+def lanes_source(fns, lanes) -> str:
+    """tern source of the lanes versions _lanes_<f>(vs: list[Lv]) -> Lv of the functions in lanes."""
+    g = _LanesGen(fns)
+    for n in fns:
+        if n in lanes:
+            g.function(fns[n])
+    return "\n\n".join(g.out) + "\n"
