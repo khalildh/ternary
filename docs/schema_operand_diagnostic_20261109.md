@@ -1,5 +1,12 @@
 # Fresh schema and operand diagnostic
 
+All 64 full-model Metal episodes completed. Concrete examples eliminated
+NAME-derived first calls, but neither checkpoint completed any of the fresh
+chains under either chain format. The observations implicate more than a tool
+name placeholder: malformed argument structure, incomplete longer lists,
+unrequested calls, and incorrect binding of the multiplier also remain.
+No training, checkpoint selection, or promotion occurred.
+
 This preregistered diagnostic compares the preserved joint checkpoint from
 #354 and dictionary-repair checkpoint from #355. It does not train a model,
 select a checkpoint, or replace any acceptance suite. All frozen prompts,
@@ -127,4 +134,104 @@ exact calls / 21 direct-answer transitions, and the two missing-key cases.
 The original language increase limit of 0.03 and frozen chain/single-call gates
 also remain required. This diagnostic does not relax or replace those gates.
 
-Results will be appended once all 64 episode receipts complete.
+## Completed registered results
+
+Every rate below has eight cases. Operand coverage is measured independently
+of the tool field and unrelated extra fields; an unreadable/duplicate-key map
+does not receive coverage credit. Such a failure is not a claim that every
+number was absent from the raw output. The separate post-hoc section addresses
+that distinction.
+
+| Checkpoint | Condition | NAME-derived first call | Valid first sort | All input values in first arguments | Expected attempt count | Full chain |
+|---|---|---:|---:|---:|---:|---:|
+| Joint #354 | Placeholder chain | 3/8 | 0/8 | 4/8 | 0/8 | 0/8 |
+| Repair #355 | Placeholder chain | 6/8 | 0/8 | 3/8 | 1/8 | 0/8 |
+| Joint #354 | Concrete chain | 0/8 | 1/8 | 1/8 | 2/8 | 0/8 |
+| Repair #355 | Concrete chain | 0/8 | 1/8 | 2/8 | 2/8 | 0/8 |
+| Joint #354 | Sort only | 0/8 | 2/8 | 1/8 | 0/8 | Not applicable |
+| Repair #355 | Sort only | 0/8 | 2/8 | 2/8 | 0/8 | Not applicable |
+
+"Expected attempt count" is exactly three closed frames for chain conditions
+or exactly one for sort-only, with no orphan closing markers. It is not a
+content-correctness score. No four- or five-item task in these three conditions
+had a valid first sort carrying all its requested input values.
+
+Both checkpoints scored **0/8** on the strict arguments-only response check.
+Every arguments-only episode emitted CALL attempts despite the instruction not
+to do so. Thus this control did **not** behaviorally isolate copying from tool
+use, and its zero score is not an isolated copying-capacity measurement.
+
+| Checkpoint | Condition | Canonical expected attempts / all attempted frames | Authenticated provider executions |
+|---|---|---:|---:|
+| Joint #354 | Placeholder chain | 0 / 87 | 5 |
+| Repair #355 | Placeholder chain | 0 / 31 | 6 |
+| Joint #354 | Concrete chain | 2 / 59 | 9 |
+| Repair #355 | Concrete chain | 2 / 68 | 8 |
+| Joint #354 | Sort only | 1 / 58 | 14 |
+| Repair #355 | Sort only | 2 / 37 | 11 |
+| Joint #354 | Arguments only | 0 / 102 | 7 |
+| Repair #355 | Arguments only | 0 / 30 | 7 |
+
+There were **472 attempted frames** and **67 authenticated provider executions**.
+All 67 send/reply bindings were signature-verified. These counts must not be
+conflated: rejected, malformed, nested, or incomplete attempts remain visible.
+Arguments-only has no expected CALL, so its attempts earn no canonical credit.
+
+Two concrete examples clarify why first-call validity is insufficient:
+
+- In joint sort-only `n3-001`, the model sent a valid sort of the example's
+  `0,1` instead of the requested `16,284,10`. The repaired checkpoint used the
+  requested values in its first call, but both made three attempts instead of
+  the requested one.
+- In concrete chain `n2-001`, both checkpoints correctly sorted `13,5` and
+  added the returned `5,13` to obtain `18`. The joint checkpoint then requested
+  `18 * 31 = 558`; the repair requested `18 * 18 = 324`. The requested factor
+  was `27`, requiring `486`. All three calls were authenticated in each episode,
+  but the input-factor edge of the task was wrong. A correct final result for
+  the model's emitted arguments is not a correct completion of the user's task.
+
+## Post-hoc content inspection
+
+The supplemental raw inspection found a correct unique first argument map in
+**1/8 joint** and **3/8 repair** arguments-only episodes, inside otherwise
+noncompliant output. The joint case was `n2-001`; the repair cases were
+`n2-001`, `n3-000`, and `n3-001`. These are not newly awarded strict-probe passes.
+
+Across the four longer lists, both checkpoints, and all four conditions,
+**31/32** first argument objects were readable by the supplemental method.
+Every readable object was missing at least one requested value, even when
+duplicate field occurrences were preserved. The remaining object was
+unreadable. None supplied an exact unique field map. This is 32 observations
+of four matched inputs, not 32 independent tasks or a general inability claim.
+
+The supplement is explicitly post-hoc. It leaves all registered scores and
+frozen acceptance criteria unchanged, adds no episodes, and grants no execution
+or chain credit for malformed output.
+
+## Execution and decision boundary
+
+All 64 episodes completed with return code zero, no guard stop, and no remaining
+owned/group processes. Summed guarded episode time was 3,449.63 seconds
+(57m30s); 25 episodes reached the 512-token budget. The longest took 101.40
+seconds, within the 180-second process guard. Peak group RSS was 2,940,448 KiB;
+minimum free memory was 25%. Each episode verified the actual checkpoint and
+binary identities and Metal kernel execution. Final protected-pin checks passed,
+and the GPU lease was released.
+
+This rejects a **NAME-only diagnosis** and does not validate the concrete
+example as a sufficient fix. It does not uniquely identify whether retraining
+or a different model-facing representation would recover the full behavior:
+the instruction-only controls themselves were not reliably obeyed. Before
+another training repair, the next useful diagnostic is a constrained argument
+representation that separates field structure, task arity, and immutable input
+bindings without giving the model literal example operands to copy. It must
+still test the full dependency graph and preserve the native/dictionary floors
+above. No such replacement representation is claimed to be validated here.
+
+Portable evidence:
+
+- [Registered diagnostic results](verification/schema_operand_diagnostic_20261109.json)
+- [Explicitly post-hoc raw trace inspection](verification/schema_operand_trace_detail_20261109.json)
+
+The original frozen suites were not modified or replaced by these fresh cases.
+Both historical checkpoints remain unchanged and unpromoted.
