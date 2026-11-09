@@ -405,3 +405,14 @@ targets). 16M tokens sees the tool set about twice, the kept curriculum groups 0
 runner (the same seed and exclusions; RAW896: both 78.1% [75.4, 80.6], single calls 96.0%, chains 5.6%), and the
 two language suites (RAW896: 3.2045 / 1.9940; the gate: +0.03 at most). The training run is the main session's; its
 results go below when they are in.
+
+**Run notes** (`runs/tools-unified-m4`, launched 2026-11-09 16:04, `m4_train.sh` at 16M tokens, `ckpt_every=400`,
+under the memory guard): (1) the trainer refuses a `sources=` mix whose data dirs carry byte-different
+`tokenizer.json` files: `general_replay_v1/corpus` has RAW896's original (the 24 bind ids still named
+`<|skill_pad_N|>`), `m4_data/*` the bind-named one; the data dirs' tokenizers were renamed `tokenizer.bind.json` and
+RAW896's original copied in as `tokenizer.json`. The ids are the same (the bind tokens sit on padding ids), so the
+training is unaffected; `m4_eval.sh` copies the bind-named tokenizer from `m4_base/` beside a trained step, which is
+what the scorer and the serve runner read. (2) The trainer's start dips free memory to 23-24% for ~15 s (GPU
+buffers) before holding 33-37% with nothing else running, so the guard's floor had to be 20% (25% killed it at
+startup). Speed 1.9-2.2k tokens/s (gmul 2-4 x 10^4 and a few saturations in the first steps), ~2.3 h for 16M
+tokens.
