@@ -2843,6 +2843,8 @@ fn h2_bufs_reusing(c: Cfg, N, gpu: logic, reusable: list[H2Shared]) -> list[H2Bu
     let LP = cdiv(c.D, 128) * 128
     let LT = p64(c.V) + 128
     let NSM = N + 31 * min(c.NG, N) + 32
+    let fhs=zeros("int16",[NSM*p64(c.D)])
+    let qs=zeros("int16",[NSM*LS]); let qs2=zeros("int16",[NSM*LS])
     let work=reusable
     if len(work)==0 {
         work=[H2Shared { EP:zeros("int16",[(c.V+8)*LP]), EPT:zeros("int16",[p64(c.D)*LT]),
@@ -2857,7 +2859,7 @@ fn h2_bufs_reusing(c: Cfg, N, gpu: logic, reusable: list[H2Shared]) -> list[H2Bu
         assign(b.PG,0); assign(b.KMG,0); assign(b.RF,0)
     }
     let b=work[0]
-    return [H2Buf { FHs:zeros("int16",[NSM*p64(c.D)]), QS:zeros("int16",[NSM*LS]), QS2:zeros("int16",[NSM*LS]),
+    return [H2Buf { FHs:fhs, QS:qs, QS2:qs2,
                     EP:b.EP,EPT:b.EPT,eP:b.eP,PG:b.PG,KMG:b.KMG,ld:[LS,LP,LT,NSM],cur:[0],RF:b.RF }]
 }
 

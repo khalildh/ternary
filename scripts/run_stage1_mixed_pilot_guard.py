@@ -161,7 +161,7 @@ def run(a):
     if a.stage in ['init','train']:
         phases[a.stage]=json.loads((job/('init.command.json' if a.stage=='init' else 'train.command.json')).read_text())
     pins=dict(pilot=a.pilot_sha256,materializer=sha(root/'scripts/stage1_mixed_input_view.py'),
-              trainer_source=sha(root/'examples/latent_mixed_train.tern'),metal_runtime=sha(root/'tern/rt_gpu_lang.m'),guard=sha(Path(__file__)))
+              trainer_source=sha(root/'examples/latent_mixed_train.tern'),metal_runtime=sha(root/'tern/rt_gpu_lang.m'),metal_heap=sha(root/'tern/rt_metal.m'),guard=sha(Path(__file__)))
     authenticated=None;combined_pin=None
     if a.stage=='compile':assert not binary.exists(),'preserve existing compiled binary; use fresh --binary-path'
     if a.stage=='train':
@@ -181,6 +181,11 @@ def run(a):
     assert not record.exists() and not log.exists(),'fresh attempt evidence required'
     curriculum=spec.get('kind')=='local-fresh-mixed-curriculum-plan'
     env,controlled=environment(a.stage,root,curriculum=curriculum);command=phases[a.stage]
+    metal_window=getattr(a,'metal_window_mb',None)
+    if metal_window is not None:
+        assert a.stage=='train' and curriculum and metal_window in (16,32,64,128,256)
+        window_env=dict(TERN_METAL_HEAP_WINDOW_MB=str(metal_window),TERN_METAL_HEAP_TRACE='1')
+        env.update(window_env);controlled.update(window_env)
     early_checkpoint=getattr(a,'early_checkpoint',None)
     if early_checkpoint is not None:
         assert a.stage=='train' and curriculum and 1<=early_checkpoint<=spec['steps']
@@ -231,5 +236,5 @@ if __name__=='__main__':
     p.add_argument('--pilot',type=Path,required=True);p.add_argument('--pilot-sha256',required=True)
     p.add_argument('--job',type=Path,required=True);p.add_argument('--repo',type=Path,required=True)
     p.add_argument('--binary-sha256');p.add_argument('--binary-path',type=Path);p.add_argument('--train-output',type=Path)
-    p.add_argument('--train-seconds',type=int);p.add_argument('--early-checkpoint',type=int)
+    p.add_argument('--train-seconds',type=int);p.add_argument('--early-checkpoint',type=int);p.add_argument('--metal-window-mb',type=int)
     p.add_argument('--attempt',default='v2');raise SystemExit(run(p.parse_args()))
