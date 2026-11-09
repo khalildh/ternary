@@ -1,7 +1,6 @@
 # SOURCE PLAN_DIR -- frozen full-model diagnostic, never updates parameters.
 import hybrid_int_model as HM
 import hybrid_int_decode as Dec
-import latent_phase_io as IO
 # Metadata-only assertions. Never map/read the half payloads merely to test
 # lifetime; stop before any kernel can consume a malformed tensor descriptor.
 fn copies_ok(x: HM.Ctx, label: str, position) {
@@ -17,6 +16,43 @@ fn copies_ok(x: HM.Ctx, label: str, position) {
     }
     print(format("copy lifetime OK stage={} pos={} EWH={} EWT={}",label,position,len(x.G.WH[0]),len(x.G.WT[0])))
 }
+fn source_file(source: str, name: str) -> str {
+    let local=source+"/"+name
+    if file_exists(local) { return local }
+    let run=source+"/../"+name
+    if file_exists(run) { return run }
+    return ""
+}
+
+# No trainer/phase-IO import: trainer initialization globally enables a
+# gathered [N,S] output, unsafe for the full-vocabulary incremental head.
+fn configure(source: str, c: HM.Cfg) {
+    Dec.load_window(c,source)
+    let rg=Dec.load_rope_glob(source)
+    HM.set_rope_glob(rg[0],rg[1])
+    let qp=source_file(source,"qlevels.npy")
+    let q=load_tensor(qp,"int64",1)
+    let rip=source_file(source,"ropeint.npy")
+    let ri=1
+    if rip!="" { ri=load_tensor(rip,"int64",1)[0] }
+    let ry=load_tensor(source_file(source,"rope.npy"),"int64",1)
+    assert(len(q)==1 & q[0]==4 & ri==1 & len(ry)==2 & ry[0]==1024 & ry[1]==8192,"actual source q4/ri1/YaRN profile")
+    HM.set_qlevels(q[0]);HM.set_rope_int(ri);HM.set_yarn(ry[0],ry[1])
+    let rp=source_file(source,"rot.npy")
+    if rp!="" {
+        let r=load_tensor(rp,"int64",1)
+        assert(c.FK>0 & len(r)==c.D+c.F,"actual source rotation dimensions")
+        HM.set_rot(contiguous(r[0..c.D]),contiguous(r[c.D..c.D+c.F]))
+    }
+    let gp=source_file(source,"codegate.npy")
+    if gp!="" { HM.set_codegate_rec(load_tensor(gp,"int64",1)) }
+}
+
+fn full_head(x: HM.Ctx, n) {
+    assert(-HM.gathered(x.cfg) & shape(x.LOG)[0]==n & shape(x.LOG)[1]==x.cfg.V & shape(x.GL)[0]==n & shape(x.GL)[1]==x.cfg.NG,
+        "paired diagnostic requires full token and group score buffers")
+}
+
 let a=args()
 assert(len(a)==3 & a[0]=="forward-parity","forward-parity SOURCE PLAN_DIR")
 assert(env("TERN_DEVICE")=="gpu" & env("TERN_NO_GPU")=="0","paired diagnostic needs explicitly traced native Metal")
@@ -25,13 +61,14 @@ assert(original.D==768 & original.NL==12 & original.V==179334 & original.NG==246
 let cases=load_tensor(a[2]+"/cases.npy","int64",2)
 let paths=split(trim(read_file(a[2]+"/case_paths.tsv")),"\n")
 assert(len(paths)==len(cases),"paired case index")
-IO.configure(Dec.with_bt(original,1,1),original,a[1])
+configure(a[1],original)
 assert(HM.qlevels()==4,"paired actual qlevels4")
 let params=Dec.load_params_frozen(original,a[1])
 HM.forward_only()
 let cy=Dec.with_bt(original,1,1024)
 print("copy lifetime checkpoint before Dec.new: no half descriptors exist yet")
 let d=Dec.new_opts(cy,params,1,512,true,[8192,4,0,0,-1,0,1,15])
+full_head(d.X,1)
 copies_ok(d.X,"after_Dec_new",0)
 # Raw STEP padding overrides RUN; retain the actual source hierarchy explicitly.
 if file_exists(a[1]+"/padding.npy") { Dec.load_padding(d,a[1]) } else { Dec.load_padding(d,a[1]+"/..") }
@@ -58,9 +95,9 @@ for record in 0..len(cases) {
     save_tensor(path+"/dec.greedy.npy",d.TOK)
     copies_ok(d.X,"after_sampler_and_capture",n)
     let c=Dec.with_bt(original,1,n)
-    IO.configure(c,original,a[1])
     copies_ok(d.X,"before_infer_ctx",n)
     let x=HM.infer_ctx(d.X,c)
+    full_head(x,n)
     copies_ok(d.X,"after_infer_ctx_parent",n)
     copies_ok(x,"after_infer_ctx_child",n)
     let targets=zeros("int64",[n])-1

@@ -12,8 +12,8 @@ optimizer, latent module, Q circuit, forced policy target or weight update occur
 Source RUN metadata remains B4/T512, qlevels4, integer RoPE1, trained T01024,
 YaRN8192, KVQ4. Decoder probabilities use pbits15 and actual padding. The HM
 context is B1/exact prefix N; context length is not substituted for trained T0.
-Existing metadata/configuration helpers load window/rot/codegate/rope-global
-settings from the actual STEP/RUN hierarchy. Inference contexts share derived
+Direct inference-only metadata configuration loads window/rot/codegate/rope-global
+settings from the actual STEP/RUN hierarchy without importing the trainer. Inference contexts share derived
 weight buffers without modifying the frozen parameters.
 
 Gold prefixes are reconstructed from the original verified VALID records,
@@ -69,3 +69,15 @@ and device limits), plus tensor dimensions before first sync. It changes no
 allocation, kernel, mathematical operation, model setting or execution order.
 The first compiled binary/output remain preserved; v3 has a fresh binary path
 and evidence directory.
+
+The v3 failure-only trace identified an invalid `w2h.WH` tensor descriptor,
+with a corrupted length before mapping. The v4 shape checkpoints proved the
+first mutation occurred during the first incremental feed. Source inspection
+found the harness accidentally imported `latent_phase_io` and thus the trainer,
+whose top-level setup enables the gathered training head. This allocated a
+729-column decoder LOG buffer for a 179334-token write. Those failed attempts
+were invalid diagnostics, not evidence about the trained weights or an
+allocator capacity/GC defect. The corrected probe configures the profile directly,
+asserts complete token/group buffer widths, and retains the descriptor checks.
+Decoder construction also refuses a gathered-head context before allocation;
+ordinary correctly configured inference behavior is unchanged.
