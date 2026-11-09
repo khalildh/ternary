@@ -1,0 +1,196 @@
+{
+  "code": 0,
+  "stop": null,
+  "error": null,
+  "seconds": 3.0532184169860557,
+  "sample_count": 23,
+  "samples": [
+    [
+      0.028634749993216246,
+      47,
+      4992
+    ],
+    [
+      0.1584983339998871,
+      47,
+      36192
+    ],
+    [
+      0.2881096670171246,
+      48,
+      126336
+    ],
+    [
+      0.41831620899029076,
+      48,
+      206352
+    ],
+    [
+      0.5508869590121321,
+      48,
+      271632
+    ],
+    [
+      0.6818612919887528,
+      48,
+      353072
+    ],
+    [
+      0.8122370420023799,
+      48,
+      385824
+    ],
+    [
+      0.9382549590081908,
+      48,
+      386192
+    ],
+    [
+      1.0666193749639206,
+      48,
+      386336
+    ],
+    [
+      1.1988584169885144,
+      48,
+      456208
+    ],
+    [
+      1.327362334006466,
+      48,
+      474640
+    ],
+    [
+      1.456749458971899,
+      47,
+      575584
+    ],
+    [
+      1.5871924589737318,
+      47,
+      609664
+    ],
+    [
+      1.7187742500100285,
+      47,
+      610192
+    ],
+    [
+      1.846851542009972,
+      47,
+      612544
+    ],
+    [
+      1.972377708996646,
+      47,
+      613488
+    ],
+    [
+      2.1018572920002043,
+      47,
+      615664
+    ],
+    [
+      2.238825917011127,
+      47,
+      616528
+    ],
+    [
+      2.367719749978278,
+      47,
+      623680
+    ],
+    [
+      2.49763754196465,
+      48,
+      633872
+    ],
+    [
+      2.627603208995424,
+      48,
+      644672
+    ],
+    [
+      2.755834124982357,
+      48,
+      653168
+    ],
+    [
+      2.885206291975919,
+      48,
+      563968
+    ]
+  ],
+  "min_free_percent": 47,
+  "peak_group_rss_kib": 653168,
+  "owned_processes": {
+    "96344": {
+      "rss_kib": 48048,
+      "identity": "Sun Nov 8 20:08:24 2026"
+    },
+    "96349": {
+      "rss_kib": 527776,
+      "identity": "Sun Nov 8 20:08:25 2026"
+    },
+    "96369": {
+      "rss_kib": 16288,
+      "identity": "Sun Nov 8 20:08:26 2026"
+    },
+    "96370": {
+      "rss_kib": 118496,
+      "identity": "Sun Nov 8 20:08:26 2026"
+    }
+  },
+  "leftover_owned_pids": [],
+  "leftover_group_pids": [],
+  "cleanup_errors": [],
+  "metal": {
+    "readiness": [],
+    "kernel_dispatch_lines": 0,
+    "cpu_fallback_seen": false,
+    "confirmed": false
+  },
+  "python_executable": "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+  "version": 1,
+  "stage": "compile",
+  "command": [
+    "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+    "-m",
+    "tern.compiler",
+    "tests/full_forward_parity_probe.tern",
+    "-o",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/build/full_forward_parity_probe_v5"
+  ],
+  "effective_environment": {
+    "TERN_DEVICE": "cpu",
+    "TERN_NO_GPU": "1",
+    "TERN_GPU_LOG": "0",
+    "TERN_METAL_LOG": "0",
+    "TERN_PATH": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/examples",
+    "TERN_GC_MAX_MB": "512",
+    "TERN_THREADS": "4",
+    "OMP_NUM_THREADS": "4",
+    "OPENBLAS_NUM_THREADS": "4",
+    "VECLIB_MAXIMUM_THREADS": "4"
+  },
+  "inherited_gpu_controls": {
+    "TERN_NO_GPU": null,
+    "TERN_DEVICE": null,
+    "TERN_GPU_LOG": null,
+    "TERN_METAL_LOG": null
+  },
+  "source_stats_unchanged": true,
+  "scope": "frozen same-P full12layer and complete grouped head equality; no optimizer/Q/training/quality promotion",
+  "pins": {
+    "plan": "e72bf40e13f8e9f6f110a432a0a4b0a031ae23f91de843662b29dfe325b308d7",
+    "probe": "8a47ddd778d0c939117a56b1508348aa74ab0db392d9204f29131aab0afa3896",
+    "guard": "81e04ea06e09fe9a5874c38e663cfb41b51f0d5ee85d59834e686cb43013764d",
+    "stager": "eba5e20408ab36aef71760df3097305101c706ef21e4125348f17432d5149977",
+    "shared_guard": "08d9ecde6415cf53929bdea7923a5d65a945a9f91a763338dde4a4c9d2541c37",
+    "model": "bbeb16ce879ab2c7a191c9af2e11e05581ce2448ed918ed0d2f61a54902128c2",
+    "decoder": "01fa24fcae51e2218381de042fd88db3454e7cdd392a89a3861cbec1fe1d8873",
+    "runtime_mapping": "54081c81806063da44ded678444183f3530e54c40673355a08beef1aa6fefa76",
+    "runtime_binding": "86b03a0e6ecbc8c959c75dd27ff9fda14b8ea60bf11956bdc603043bae541de8",
+    "binary": "69a1e62000591c164e1a8a6e55dd93b7842981933c5e531902f498b06264dc60"
+  }
+}

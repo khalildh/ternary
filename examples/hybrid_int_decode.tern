@@ -351,6 +351,10 @@ fn actor_context(c: HM.Cfg, gpu: logic, shared: list[Dec]) -> HM.Ctx {
 # Internal allocation path: immutable packed matrices can be shared by actor
 # descriptors; mutable contexts, positions, sampling state and K/V remain private.
 fn new_opts_shared(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int], shared: list[Dec]) -> Dec {
+    # Trainer imports can enable the gathered (target-group-only) head globally.
+    # Decoder kernels always expect full vocabulary score storage, even when a
+    # caller later enables lazy scoring. Reject before allocation or GPU writes.
+    assert(-HM.gathered(c), "decoder requires full vocabulary logits; gathered training head is enabled")
     let yarn = o[0]
     let ql = o[1]
     let ri = 1

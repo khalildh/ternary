@@ -470,8 +470,20 @@ static id<MTLBuffer> heap_view(const void *p, size_t n, NSUInteger *off) {
     return b;
 }
 
+typedef struct {
+    const char *kernel, *argument;
+    int argument_length, rank;
+    const int64_t *shape;
+} mapping_diagnostic_t;
+static id<MTLBuffer> view_described(const void *p, size_t n, NSUInteger *off, const mapping_diagnostic_t *diagnostic);
 static id<MTLBuffer> view(const void *p, size_t n, NSUInteger *off);
 id<MTLBuffer> rt_metal_view(const void *p, size_t n, NSUInteger *off) { return view(p, n, off); }
+// Only enrich a mapping failure; binding/allocation and successful execution are unchanged.
+id<MTLBuffer> rt_metal_view_named(const void *p, size_t n, NSUInteger *off, const char *kernel,
+                                const char *argument, int argument_length, int rank, const int64_t *shape) {
+    mapping_diagnostic_t diagnostic = {kernel, argument, argument_length, rank, shape};
+    return view_described(p, n, off, &diagnostic);
+}
 
 // for tern/rt_gpu_lang.m (the same system device): a heap window holding [p, p + n), or NULL
 void *rt_metal_heap_view(const void *p, size_t n, size_t *off) {
@@ -496,6 +508,9 @@ void rt_metal_views_reset(void) {
 }
 
 static id<MTLBuffer> view(const void *p, size_t n, NSUInteger *off) {
+    return view_described(p, n, off, NULL);
+}
+static id<MTLBuffer> view_described(const void *p, size_t n, NSUInteger *off, const mapping_diagnostic_t *diagnostic) {
     rt_batch_keep(p);
     id<MTLBuffer> w = heap_view(p, n, off);
     if (w) return w;
@@ -510,7 +525,27 @@ static id<MTLBuffer> view(const void *p, size_t n, NSUInteger *off) {
                                                 length:end - base
                                                options:MTLResourceStorageModeShared
                                            deallocator:nil];
-    if (!b) rt_error("metal: cannot map memory for the GPU");
+    if (!b) {
+        char *heap_base; size_t heap_length;
+        rt_gc_heap(&heap_base, &heap_length);
+        uintptr_t q = (uintptr_t)p, hb = (uintptr_t)heap_base;
+        int resident = heap_base && q >= hb && q - hb <= heap_length && n <= heap_length - (q - hb);
+        int crosses = resident && n && (q - hb) / HEAP_WIN != (q - hb + n - 1) / HEAP_WIN;
+        fprintf(stderr, "metal: mapping failure tensor kernel=%s argument=%.*s shape=[",
+                diagnostic ? diagnostic->kernel : "unknown", diagnostic ? diagnostic->argument_length : 7,
+                diagnostic ? diagnostic->argument : "unknown");
+        if (diagnostic) for (int i = 0; i < diagnostic->rank && i < 6; i++)
+            fprintf(stderr, "%s%lld", i ? "," : "", (long long)diagnostic->shape[i]);
+        fprintf(stderr, "] base=%p end=%p bytes=%zu map_length=%zu offset=%zu heap_resident=%d cross_window=%d heap_window=%zu max_buffer_length=%llu",
+                (void *)base, (void *)end, n, (size_t)(end - base), (size_t)*off, resident, crosses,
+                HEAP_WIN, (unsigned long long)device.maxBufferLength);
+        if ([device respondsToSelector:@selector(currentAllocatedSize)])
+            fprintf(stderr, " current_allocated_size=%llu", (unsigned long long)device.currentAllocatedSize);
+        if ([device respondsToSelector:@selector(recommendedMaxWorkingSetSize)])
+            fprintf(stderr, " recommended_max_working_set_size=%llu", (unsigned long long)device.recommendedMaxWorkingSetSize);
+        fputc('\n', stderr);
+        rt_error("metal: cannot map memory for the GPU");
+    }
     if (cache && vc_n < 256) {
         if (!vc_bufs) vc_bufs = [NSMutableArray new];
         vc_base[vc_n] = base, vc_end[vc_n] = end, vc_n++;
