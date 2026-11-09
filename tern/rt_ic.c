@@ -344,13 +344,6 @@ int64_t rt_ic_collapse_native(tensor_t *N, tensor_t *P, tensor_t *OUT, tensor_t 
     return c.len;
 }
 
-// ---- lanes: superposed first-order values as flat arrays over the superposed arguments' axes (tern/std/sup.tern)
-//
-// M = [op, mask_a, mask_b, mask_c, naxes, size_0 .. size_{naxes-1}]: a value with mask m holds one int per
-// combination of the axes in m, row-major (the lowest axis slowest). OUT (the union of the masks, the caller sizes
-// it) gets op applied lane by lane, the operands broadcast along the axes they don't have: op 0..10 as apply_op
-// (a op b), 11 a && b, 12 a || b (as 1 / 0), 13 a (a copied out to the union), 14 c ? a : b (c != 0). A division by
-// zero is an error. Returns the number of lanes written; op 15 instead counts the nonzero ones of A's first M[1].
 // + - * with tern's 40-trit wrap: int64 arithmetic when it can't leave the range, else the exact path
 #define H40 6078832729528464400LL
 static inline int64_t lane_add(int64_t x, int64_t y) {
@@ -369,67 +362,28 @@ static inline int64_t lane_mul(int64_t x, int64_t y) {
     return wrap40((__int128)x * y);
 }
 
-int64_t rt_ic_lane_op(tensor_t *M, tensor_t *A, tensor_t *B, tensor_t *C, tensor_t *OUT) {
-    tensor_t *all[5] = {M, A, B, C, OUT};
-    for (int i = 0; i < 5; i++) {
-        if (all[i]->dtype != 4 || all[i]->rank != 1) rt_error("ic_lane_op: every argument is a tensor[int64, 1]");
-        rt_t_ready(all[i]);
-    }
-    const int64_t *m = (const int64_t *)M->data;
-    int64_t op = m[0], ma = m[1], mb = m[2], mc = m[3], naxes = m[4];
-    if (op == 15) {  // count the nonzero lanes of A (its first M[1] lanes): nothing written
-        const int64_t *x = (const int64_t *)A->data;
-        int64_t cnt = 0, n = ma;
-        if (n > A->shape[0]) rt_error("ic_lane_op: an operand is too short for its mask");
-        for (int64_t i = 0; i < n; i++) cnt += x[i] != 0;
-        return cnt;
-    }
-    if (naxes < 0 || naxes > 62 || M->shape[0] < 5 + naxes) rt_error("ic_lane_op: bad axes");
-    int64_t mu = ma | mb | (op == 14 ? mc : 0);
-    // the union's axes, their sizes, and each operand's stride along them (0: broadcast)
-    int64_t ax[62], sz[62], sa[62], sb[62], sc[62];
-    int64_t nu = 0;
-    for (int64_t k = 0; k < naxes; k++)
-        if (mu >> k & 1) ax[nu++] = k;
-    int64_t total = 1;
-    for (int64_t i = nu - 1; i >= 0; i--) sz[i] = m[5 + ax[i]];
-    int64_t ra = 1, rb = 1, rc = 1;
-    for (int64_t i = nu - 1; i >= 0; i--) {
-        int64_t k = ax[i];
-        sa[i] = (ma >> k & 1) ? ra : 0;
-        sb[i] = (mb >> k & 1) ? rb : 0;
-        sc[i] = (mc >> k & 1) ? rc : 0;
-        if (ma >> k & 1) ra *= sz[i];
-        if (mb >> k & 1) rb *= sz[i];
-        if (mc >> k & 1) rc *= sz[i];
-        total *= sz[i];
-    }
-    if (OUT->shape[0] < total || A->shape[0] < ra || B->shape[0] < rb || (op == 14 && C->shape[0] < rc))
-        rt_error("ic_lane_op: an operand is too short for its mask");
-    const int64_t *a = (const int64_t *)A->data, *b = (const int64_t *)B->data, *c = (const int64_t *)C->data;
-    int64_t *o = (int64_t *)OUT->data;
-    if (nu == 0) {  // one lane
-        sz[0] = 1;
-        sa[0] = sb[0] = sc[0] = 0;
-        nu = 1;
-    }
-    // rows along the last axis (constant strides), the outer axes by a mixed-radix counter
+// ---- fused lanes: a program of lane nodes evaluated in one call (tern/std/sup.tern)
+//
+// PROG holds 8 words per node: op, a, b, c (node ids), mask, offset (in ARENA), const, 0. op 0..10 as apply_op, 11 a && b, 12 a || b (1 / 0), 13 a copied out to the node's mask, 14 c ? a : b
+// (a, b, c the operands), 16 a constant (const, mask 0), 17 a leaf (already in ARENA), 19 a select fused into the
+// select that consumes it as its else value (not evaluated on its own: an if / else chain becomes one pass, every
+// lane taking the value of its first true condition). HDR = [naxes, size_0 ..
+// size_{naxes-1}, from, to, count]: nodes from..to-1 are evaluated, in order, each into ARENA at its offset (one
+// int per combination of its mask's axes, row-major); returns the number of nonzero lanes of node count (or 0 when
+// count < 0). Adjacent axes that are contiguous in every operand run as one loop.
+
+static void lane_rows(int64_t op, int nu, const int64_t *sz, const int64_t *sa, const int64_t *sb, const int64_t *sc,
+                      const int64_t *a, const int64_t *b, const int64_t *c, int64_t *o, int64_t total) {
     int64_t L = sz[nu - 1], la = sa[nu - 1], lb = sb[nu - 1], lc = sc[nu - 1];
-    int64_t idx[62] = {0};
+    int64_t idx[64] = {0};
     int64_t ia = 0, ib = 0, ic = 0;
     for (int64_t n = 0; n < total; n += L) {
         const int64_t *x = a + ia, *y = b + ib;
         int64_t *w = o + n;
         switch (op) {
-        case 0:
-            for (int64_t j = 0; j < L; j++) w[j] = lane_add(x[j * la], y[j * lb]);
-            break;
-        case 1:
-            for (int64_t j = 0; j < L; j++) w[j] = lane_sub(x[j * la], y[j * lb]);
-            break;
-        case 2:
-            for (int64_t j = 0; j < L; j++) w[j] = lane_mul(x[j * la], y[j * lb]);
-            break;
+        case 0: for (int64_t j = 0; j < L; j++) w[j] = lane_add(x[j * la], y[j * lb]); break;
+        case 1: for (int64_t j = 0; j < L; j++) w[j] = lane_sub(x[j * la], y[j * lb]); break;
+        case 2: for (int64_t j = 0; j < L; j++) w[j] = lane_mul(x[j * la], y[j * lb]); break;
         case 3: for (int64_t j = 0; j < L; j++) w[j] = x[j * la] == y[j * lb]; break;
         case 4: for (int64_t j = 0; j < L; j++) w[j] = x[j * la] < y[j * lb]; break;
         case 5: for (int64_t j = 0; j < L; j++) w[j] = x[j * la] > y[j * lb]; break;
@@ -437,13 +391,13 @@ int64_t rt_ic_lane_op(tensor_t *M, tensor_t *A, tensor_t *B, tensor_t *C, tensor
         case 7: for (int64_t j = 0; j < L; j++) w[j] = x[j * la] <= y[j * lb]; break;
         case 8: for (int64_t j = 0; j < L; j++) w[j] = x[j * la] >= y[j * lb]; break;
         case 9:
-        case 10:  // tern's / (nearest, ties toward zero) and its balanced %: no wrap needed (|q| <= |x|, |r| <= |d| / 2)
+        case 10:
             for (int64_t j = 0; j < L; j++) {
                 int64_t d = y[j * lb], v = x[j * la];
                 if (d == 0) rt_error("division by zero");
                 int64_t q = v / d, r = v - q * d;
                 uint64_t ar = r < 0 ? -(uint64_t)r : (uint64_t)r, ad = d < 0 ? -(uint64_t)d : (uint64_t)d;
-                if (ar > ad - ar) q += ((v >= 0) == (d > 0)) ? 1 : -1;  // 2|r| > |d|, without overflow
+                if (ar > ad - ar) q += ((v >= 0) == (d > 0)) ? 1 : -1;
                 w[j] = op == 9 ? q : v - d * q;
             }
             break;
@@ -455,8 +409,7 @@ int64_t rt_ic_lane_op(tensor_t *M, tensor_t *A, tensor_t *B, tensor_t *C, tensor
             for (int64_t j = 0; j < L; j++) w[j] = z[j * lc] != 0 ? x[j * la] : y[j * lb];
         }
         }
-        // the next row
-        for (int64_t i = nu - 2; i >= 0; i--) {
+        for (int i = nu - 2; i >= 0; i--) {
             idx[i]++;
             ia += sa[i];
             ib += sb[i];
@@ -468,5 +421,180 @@ int64_t rt_ic_lane_op(tensor_t *M, tensor_t *A, tensor_t *B, tensor_t *C, tensor
             idx[i] = 0;
         }
     }
-    return total;
+}
+
+// a chain of selects c0 ? v0 : (c1 ? v1 : ... : def) in one pass: K conditions, K values, the default (2K + 1
+// operands), each with its strides along the node's (merged) axes
+static void lane_chain(int K, int nu, const int64_t *sz, int64_t st[][64], const int64_t **ptr, int64_t *o,
+                       int64_t total) {
+    int nop = 2 * K + 1;
+    int64_t L = sz[nu - 1];
+    int64_t idx[64] = {0};
+    int64_t base[17] = {0};
+    for (int64_t n = 0; n < total; n += L) {
+        int64_t *w = o + n;
+        for (int64_t j = 0; j < L; j++) {
+            int64_t v = ptr[2 * K][base[2 * K] + j * st[2 * K][nu - 1]];
+            for (int t = 0; t < K; t++)
+                if (ptr[t][base[t] + j * st[t][nu - 1]] != 0) {
+                    v = ptr[K + t][base[K + t] + j * st[K + t][nu - 1]];
+                    break;
+                }
+            w[j] = v;
+        }
+        for (int i = nu - 2; i >= 0; i--) {
+            idx[i]++;
+            for (int q = 0; q < nop; q++) base[q] += st[q][i];
+            if (idx[i] < sz[i]) break;
+            for (int q = 0; q < nop; q++) base[q] -= st[q][i] * sz[i];
+            idx[i] = 0;
+        }
+    }
+}
+
+int64_t rt_ic_lane_run(tensor_t *PROG, tensor_t *ARENA, tensor_t *HDR) {
+    tensor_t *all[3] = {PROG, ARENA, HDR};
+    for (int i = 0; i < 3; i++) {
+        if (all[i]->dtype != 4 || all[i]->rank != 1) rt_error("ic_lane_run: every argument is a tensor[int64, 1]");
+        rt_t_ready(all[i]);
+    }
+    const int64_t *p = (const int64_t *)PROG->data, *h = (const int64_t *)HDR->data;
+    int64_t *arena = (int64_t *)ARENA->data, cap = ARENA->shape[0], nprog = PROG->shape[0] / 8;
+    int64_t naxes = h[0];
+    if (naxes < 0 || naxes > 62 || HDR->shape[0] < naxes + 4) rt_error("ic_lane_run: bad header");
+    const int64_t *sizes = h + 1;
+    int64_t from = h[1 + naxes], to = h[2 + naxes], count = h[3 + naxes];
+    if (from < 0 || to > nprog || count >= nprog) rt_error("ic_lane_run: node out of range");
+    for (int64_t n = from; n < to; n++) {
+        const int64_t *q = p + 8 * n;
+        int64_t op = q[0], mo = q[4], off = q[5];
+        if (op == 17 || op == 19) continue;
+        if (op == 16) {
+            if (off >= cap) rt_error("ic_lane_run: the arena is too short");
+            arena[off] = q[6];
+            continue;
+        }
+        if (op == 14 && p[8 * q[2]] == 19) {  // a fused chain of selects
+            int64_t conds[8], vals[8], def = -1;
+            int K = 0;
+            int64_t node = n;
+            while (1) {
+                const int64_t *r = p + 8 * node;
+                if (K >= 8) rt_error("ic_lane_run: a fused select chain longer than 8");  // (sup.tern stops at 8)
+                conds[K] = r[3];
+                vals[K] = r[1];
+                K++;
+                int64_t nx = r[2];
+                if (p[8 * nx] == 19) {
+                    node = nx;
+                } else {
+                    def = nx;
+                    break;
+                }
+            }
+            if (def >= n && def != n) rt_error("ic_lane_run: an operand after its node");
+            int64_t ops[17];
+            for (int t = 0; t < K; t++) {
+                ops[t] = conds[t];
+                ops[K + t] = vals[t];
+            }
+            ops[2 * K] = def;
+            int nop = 2 * K + 1;
+            int64_t sz[64], st[17][64], run[17];
+            int nu = 0;
+            for (int64_t k = 0; k < naxes; k++)
+                if (mo >> k & 1) sz[nu++] = sizes[k];
+            for (int t = 0; t < nop; t++) run[t] = 1;
+            int64_t total = 1;
+            int jj = nu;
+            for (int64_t k = naxes - 1; k >= 0; k--) {
+                if (!(mo >> k & 1)) continue;
+                jj--;
+                for (int t = 0; t < nop; t++) {
+                    int64_t mt = p[8 * ops[t] + 4];
+                    st[t][jj] = (mt >> k & 1) ? run[t] : 0;
+                    if (mt >> k & 1) run[t] *= sz[jj];
+                }
+                total *= sz[jj];
+            }
+            if (off + total > cap) rt_error("ic_lane_run: the arena is too short");
+            for (int t = 0; t < nop; t++)
+                if (p[8 * ops[t] + 5] + run[t] > cap) rt_error("ic_lane_run: the arena is too short");
+            if (nu == 0) {
+                sz[0] = 1;
+                for (int t = 0; t < nop; t++) st[t][0] = 0;
+                nu = 1;
+            }
+            int m = 0;
+            for (int i = 1; i < nu; i++) {
+                int ok = 1;
+                for (int t = 0; t < nop; t++) ok &= st[t][m] == st[t][i] * sz[i];
+                if (ok) {
+                    sz[m] *= sz[i];
+                    for (int t = 0; t < nop; t++) st[t][m] = st[t][i];
+                } else {
+                    m++;
+                    sz[m] = sz[i];
+                    for (int t = 0; t < nop; t++) st[t][m] = st[t][i];
+                }
+            }
+            const int64_t *ptr[17];
+            for (int t = 0; t < nop; t++) ptr[t] = arena + p[8 * ops[t] + 5];
+            lane_chain(K, m + 1, sz, st, ptr, arena + off, total);
+            continue;
+        }
+        int64_t ia = q[1], ib = q[2], icn = op == 14 ? q[3] : q[1];
+        if (ia < 0 || ia >= n || ib < 0 || ib >= n || icn < 0 || icn >= n) rt_error("ic_lane_run: an operand after its node");
+        int64_t ma = p[8 * ia + 4], mb = p[8 * ib + 4], mc = p[8 * icn + 4];
+        // the node's axes, sizes and the operands' strides along them, then contiguous axes merged
+        int64_t sz[64], sa[64], sb[64], sc[64];
+        int nu = 0;
+        for (int64_t k = 0; k < naxes; k++)
+            if (mo >> k & 1) sz[nu++] = sizes[k];
+        int64_t total = 1, ra = 1, rb = 1, rc = 1;
+        int j = nu;
+        for (int64_t k = naxes - 1; k >= 0; k--) {
+            if (!(mo >> k & 1)) continue;
+            j--;
+            sa[j] = (ma >> k & 1) ? ra : 0;
+            sb[j] = (mb >> k & 1) ? rb : 0;
+            sc[j] = (mc >> k & 1) ? rc : 0;
+            if (ma >> k & 1) ra *= sz[j];
+            if (mb >> k & 1) rb *= sz[j];
+            if (mc >> k & 1) rc *= sz[j];
+            total *= sz[j];
+        }
+        if (off + total > cap || p[8 * ia + 5] + ra > cap || p[8 * ib + 5] + rb > cap || p[8 * icn + 5] + rc > cap)
+            rt_error("ic_lane_run: the arena is too short");
+        if (nu == 0) {
+            sz[0] = 1;
+            sa[0] = sb[0] = sc[0] = 0;
+            nu = 1;
+        }
+        int m = 0;  // merge axis i into the run so far when every operand is contiguous across them
+        for (int i = 1; i < nu; i++) {
+            if (sa[m] == sa[i] * sz[i] && sb[m] == sb[i] * sz[i] && sc[m] == sc[i] * sz[i]) {
+                sz[m] *= sz[i];
+                sa[m] = sa[i];
+                sb[m] = sb[i];
+                sc[m] = sc[i];
+            } else {
+                m++;
+                sz[m] = sz[i];
+                sa[m] = sa[i];
+                sb[m] = sb[i];
+                sc[m] = sc[i];
+            }
+        }
+        lane_rows(op, m + 1, sz, sa, sb, sc, arena + p[8 * ia + 5], arena + p[8 * ib + 5], arena + p[8 * icn + 5],
+                  arena + off, total);
+    }
+    if (count < 0) return 0;
+    const int64_t *q = p + 8 * count;
+    int64_t n = 1;
+    for (int64_t k = 0; k < naxes; k++)
+        if (q[4] >> k & 1) n *= sizes[k];
+    int64_t cnt = 0;
+    for (int64_t i = 0; i < n; i++) cnt += arena[q[5] + i] != 0;
+    return cnt;
 }

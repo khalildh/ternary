@@ -3993,7 +3993,8 @@ kernels); the results are the same. On the CPU there are two ways a call runs, w
 - **Lanes,** for a sup fn that is not recursive, holds no `&{...}` and divides only by nonzero literals (the same holds
   for every sup fn it calls). Its lanes version, generated at parse time, is ordinary compiled tern over lane values:
   one int per combination of the superposed arguments the value depends on. Work shared by many combinations is done
-  once, and every operation is one C loop (`ic_lane_op`). An `if` whose condition differs between lanes computes both
+  once, and the operations run fused in C (`ic_lane_run`: a program of lane nodes evaluated when a value is
+  needed, if / else chains in one pass). An `if` whose condition differs between lanes computes both
   arms and picks per lane.
 - **The net,** for everything else: the Interaction Calculus reducer in C (`ic_reduce_native`).
 

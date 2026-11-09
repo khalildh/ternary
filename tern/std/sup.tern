@@ -379,13 +379,23 @@ fn unwrap_or_panic(r: Result[Net, str], name: str) -> Net {
 # A sup fn that is not recursive, holds no &{...} and divides only by nonzero literals runs as ordinary compiled tern
 # over lane values instead of as a net (tern/sup.py emits its lanes version): a value holds one int per combination of
 # the superposed arguments it depends on (mask: a bit per argument), so work shared by many combinations is done once
-# (op(a, 2, 3) is 3 lanes, not one per combination), and every lane op is one C loop (ic_lane_op). `if` on a value
+# (op(a, 2, 3) is 3 lanes, not one per combination), and each lane op is a C loop (ic_lane_run). `if` on a value
 # that differs between lanes computes both arms and picks per lane; a uniform condition computes one arm.
 
-type Lv = { mask: int, data: tensor[int64, 1] }
+# Evaluation is deferred and fused: a lane op appends a node to the call's program (8 words: op, operands, mask, its
+# offset in the arena, a constant), and one C call (ic_lane_run) evaluates every pending node when a value is needed:
+# a switch's condition, or the result. Each node still gets its own lanes (sharing kept); the per-op cost in tern is
+# a few list pushes.
+type Lv = { mask: int, id: int }
 
 let _sizes: list[int] = []   # the current call's argument sizes (the axes)
-let _m: list[tensor[int64, 1]] = [zeros("int64", [67])]   # ic_lane_op's metadata, reused: [op, masks, naxes, sizes]
+let _prog: list[int] = []    # the nodes, 8 words each
+let _top: list[int] = [0]    # arena words given out
+let _done: list[int] = [0]   # nodes evaluated
+let _arena: list[tensor[int64, 1]] = [zeros("int64", [1024])]   # kept across calls: every word is written before it's read
+let _ptensor: list[tensor[int64, 1]] = [zeros("int64", [1024])]  # _prog as a tensor, kept across calls
+let _pconv: list[int] = [0]  # words of _prog already in _ptensor
+let _hdr: list[tensor[int64, 1]] = [zeros("int64", [4])]   # naxes, sizes, from, to, count
 
 fn _lanes(mask: int) -> int {
     let n = 1
@@ -393,35 +403,81 @@ fn _lanes(mask: int) -> int {
     return n
 }
 
-fn _meta(op: int, ma: int, mb: int, mc: int) -> tensor[int64, 1] {
-    let m = _m[0]
-    m[0] = op
-    m[1] = ma
-    m[2] = mb
-    m[3] = mc
-    return m
+fn _node(op: int, a: int, b: int, c: int, mask: int, k: int) -> Lv {
+    let id = bit_shr(len(_prog), 3)
+    let off = _top[0]
+    _top[0] = off + _lanes(mask)
+    push(_prog, op)
+    push(_prog, a)
+    push(_prog, b)
+    push(_prog, c)
+    push(_prog, mask)
+    push(_prog, off)
+    push(_prog, k)
+    push(_prog, 0)
+    return Lv { mask: mask, id: id }
 }
 
-fn lv_const(n: int) -> Lv { return Lv { mask: 0, data: tensor([n], "int64") } }
-
-fn lv_op(op: int, a: Lv, b: Lv) -> Lv {
-    let mask = bit_or(a.mask, b.mask)
-    let out = zeros("int64", [_lanes(mask)])
-    ic_lane_op(_meta(op, a.mask, b.mask, 0), a.data, b.data, a.data, out)
-    return Lv { mask: mask, data: out }
+# room for every node given out so far (the arena only grows during a call)
+fn _room() {
+    let a = _arena[0]
+    let cap = shape(a)[0]
+    if cap < _top[0] {
+        let u = zeros("int64", [max(_top[0], 2 * cap)])
+        assign(u[0..cap], a)
+        _arena[0] = u
+    }
 }
 
+# evaluate the pending nodes; the nonzero lanes of node count (count >= 0)
+fn _force(count: int) -> int {
+    _room()
+    # the words added since the last evaluation, into the program tensor
+    let w = len(_prog)
+    let pt = _ptensor[0]
+    let pc = shape(pt)[0]
+    if pc < w {
+        let u = zeros("int64", [max(w, 2 * pc)])
+        assign(u[0..pc], pt)
+        _ptensor[0] = u
+        pt = u
+    }
+    if w > _pconv[0] { assign(pt[_pconv[0]..w], tensor(_prog[_pconv[0]..w], "int64")) }
+    _pconv[0] = w
+    let n = bit_shr(w, 3)
+    let h = _hdr[0]
+    let k = len(_sizes)
+    h[1 + k] = _done[0]
+    h[2 + k] = n
+    h[3 + k] = count
+    let r = ic_lane_run(pt[0..w], _arena[0], h)
+    _done[0] = n
+    return r
+}
+
+fn lv_const(n: int) -> Lv { return _node(16, 0, 0, 0, 0, n) }
+
+fn lv_op(op: int, a: Lv, b: Lv) -> Lv { return _node(op, a.id, b.id, a.id, bit_or(a.mask, b.mask), 0) }
+
+# (an else value that is a select made just now, not yet evaluated, feeds only this one: an if / else chain; it is
+# fused into this select, op 19, and the chain runs as one pass in C)
+# (word 7 of a select: the length of its chain, at most 8, the C side's limit)
 fn lv_select(c: Lv, a: Lv, b: Lv) -> Lv {
-    let mask = bit_or(bit_or(a.mask, b.mask), c.mask)
-    let out = zeros("int64", [_lanes(mask)])
-    ic_lane_op(_meta(14, a.mask, b.mask, c.mask), a.data, b.data, c.data, out)
-    return Lv { mask: mask, data: out }
+    let last = bit_shr(len(_prog), 3) - 1
+    let chain = 1
+    if b.id == last && b.id >= _done[0] && _prog[8 * b.id] == 14 && _prog[8 * b.id + 7] < 8 {
+        _prog[8 * b.id] = 19
+        chain = _prog[8 * b.id + 7] + 1
+    }
+    let r = _node(14, a.id, b.id, c.id, bit_or(bit_or(a.mask, b.mask), c.mask), 0)
+    _prog[8 * r.id + 7] = chain
+    return r
 }
 
 # if c (per lane) then f_then(vs) else f_else(vs): one arm when c is the same in every lane
 fn lv_switch(c: Lv, f_then: fn(list[Lv]) -> Lv, f_else: fn(list[Lv]) -> Lv, vs: list[Lv]) -> Lv {
-    let n = shape(c.data)[0]
-    let nz = ic_lane_op(_meta(15, n, 0, 0), c.data, c.data, c.data, c.data)
+    let nz = _force(c.id)
+    let n = _lanes(c.mask)
     if nz == n { return f_then(vs) }
     if nz == 0 { return f_else(vs) }
     return lv_select(c, f_then(vs), f_else(vs))
@@ -430,21 +486,40 @@ fn lv_switch(c: Lv, f_then: fn(list[Lv]) -> Lv, f_else: fn(list[Lv]) -> Lv, vs: 
 # a lanes function applied to the arguments' values: per combination (row-major, the last argument fastest)
 fn _lanes_run(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> tensor[int64, 1] {
     while len(_sizes) > 0 { let d = pop(_sizes) }
+    while len(_prog) > 0 { let d = pop(_prog) }
+    _top[0] = 0
+    _done[0] = 0
+    _pconv[0] = 0
     if len(args) > 62 { return panic("sup: more than 62 superposed arguments") }
-    let vs: list[Lv] = []
-    let m = _m[0]
-    m[4] = len(args)
+    let h: list[int] = [len(args)]
+    let total = 0
     for k in 0..len(args) {
         if len(args[k]) == 0 { return panic(format("sup: argument {} has no values", k + 1)) }
         push(_sizes, len(args[k]))
-        m[5 + k] = len(args[k])
-        push(vs, Lv { mask: bit_shl(1, k), data: tensor(args[k], "int64") })
+        push(h, len(args[k]))
+        total = total + len(args[k])
+    }
+    push(h, 0)
+    push(h, 0)
+    push(h, -1)
+    _hdr[0] = tensor(h, "int64")
+    # the arguments: leaves, written into the arena
+    let vs: list[Lv] = []
+    for k in 0..len(args) {
+        let v = _node(17, 0, 0, 0, bit_shl(1, k), 0)
+        _room()
+        let off = _prog[8 * v.id + 5]
+        assign(_arena[0][off..off + len(args[k])], tensor(args[k], "int64"))
+        push(vs, v)
     }
     let r = f(vs)
     let full = bit_shl(1, len(args)) - 1
-    if r.mask == full { return r.data }
-    let all = Lv { mask: full, data: zeros("int64", [_lanes(full)]) }
-    return lv_op(13, r, all).data
+    if r.mask != full {
+        r = lv_op(13, r, _node(17, 0, 0, 0, full, 0))   # copied out over every combination
+    }
+    _force(-1)
+    let off = _prog[8 * r.id + 5]
+    return _arena[0][off..off + _lanes(full)]
 }
 
 fn lanes_call(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> list[int] {

@@ -388,3 +388,39 @@ print(sup g(&{1, 2}, &{3, 4, 5}), sup net g(&{1, 2}, &{3, 4, 5}))
     out = interp(src)
     assert out[0] == out[1] == "[14, 15, 14, 15, 14, 15, 24, 25, 24, 25, 24, 25]"
     assert out[2] == "[5, 5, 5, 5, 5, 5] [5, 5, 5, 5, 5, 5]"
+
+
+CHAINS = """
+sup fn op4(c, x, k) {
+    if c == 0 { return x + k }
+    if c == 1 { return x - k }
+    if c == 2 { return x * k }
+    return x * x - k
+}
+sup fn ten(c, x) {
+    if c == 0 { return x }
+    if c == 1 { return x + 1 }
+    if c == 2 { return x + 2 }
+    if c == 3 { return x + 3 }
+    if c == 4 { return x + 4 }
+    if c == 5 { return x + 5 }
+    if c == 6 { return x + 6 }
+    if c == 7 { return x + 7 }
+    if c == 8 { return x + 8 }
+    return x * 100
+}
+sup fn two(a, b, c) { return op4(a, op4(b, c, 3), 5) + ten(c, a) }
+print(sup two(&{0..4}, &{0..4}, &{-2..3}))
+print(sup net two(&{0..4}, &{0..4}, &{-2..3}))
+print(sup ten(&{0..10}, &{1, 50}))
+print(sup net ten(&{0..10}, &{1, 50}))
+"""
+
+
+def test_select_chains(tmp_path):
+    """if / else chains as fused select chains in C (one pass; longer than 8: cut), materialized in the interpreter:
+    the same values, and the net's."""
+    out = interp(CHAINS)
+    assert out[0] == out[1] and out[2] == out[3]
+    if target.RUNS_COMPILED:
+        assert compiled(CHAINS, tmp_path) == out

@@ -260,48 +260,67 @@ def ic_collapse_native(N, P, OUT, ST):
 BUILTINS["ic_collapse_native"] = ic_collapse_native
 
 
-def ic_lane_op(M, A, B, C, OUT):
-    """rt_ic.c's rt_ic_lane_op with numpy broadcasting (the same lanes, the same order)."""
+
+
+def ic_lane_run(PROG, ARENA, HDR):
+    """rt_ic.c's rt_ic_lane_run: the program's nodes from..to-1 evaluated into ARENA, with numpy broadcasting."""
     import numpy as np
 
-    for t in (M, A, B, C, OUT):
+    for t in (PROG, ARENA, HDR):
         if not (isinstance(t, Tensor) and t.dtype == "int64" and t.rank == 1):
-            raise TernError("ic_lane_op: every argument is a tensor[int64, 1]")
-    m = [int(x) for x in M.a]
-    op, ma, mb, mc, naxes = m[:5]
-    if op == 15:
-        if ma > len(A.a):
-            raise TernError("ic_lane_op: an operand is too short for its mask")
-        return int((A.a[:ma] != 0).sum())
-    sizes = m[5:5 + naxes]
-    mu = ma | mb | (mc if op == 14 else 0)
-    axes = [k for k in range(naxes) if mu >> k & 1]
+            raise TernError("ic_lane_run: every argument is a tensor[int64, 1]")
+    p = [int(x) for x in PROG.a]
+    h = [int(x) for x in HDR.a]
+    naxes = h[0]
+    sizes = h[1:1 + naxes]
+    frm, to, count = h[1 + naxes], h[2 + naxes], h[3 + naxes]
+    arena = ARENA.a
 
-    def full(t, mask):
-        shape = [sizes[k] if mask >> k & 1 else 1 for k in axes]
+    def lanes(mask):
         n = 1
-        for s in shape:
-            n *= s
-        return np.asarray(t.a[:n], dtype=object).reshape(shape) if axes else np.asarray(t.a[:1], dtype=object)
+        for k in range(naxes):
+            if mask >> k & 1:
+                n *= sizes[k]
+        return n
 
-    x, y = full(A, ma), full(B, mb)
-    if op <= 10:
-        if op in (9, 10) and np.any(np.broadcast_to(y, np.broadcast_shapes(x.shape, y.shape)) == 0):
-            raise TernError("division by zero")
-        r = np.frompyfunc(lambda u, v: _apply(op, int(u), int(v)), 2, 1)(x, y)
-    elif op == 11:
-        r = np.frompyfunc(lambda u, v: int(u != 0 and v != 0), 2, 1)(x, y)
-    elif op == 12:
-        r = np.frompyfunc(lambda u, v: int(u != 0 or v != 0), 2, 1)(x, y)
-    elif op == 13:
-        r = x + 0 * y
-    else:
-        cc = full(C, mc)
-        r = np.where(np.asarray(cc != 0), x, y)
-    shape = [sizes[k] for k in axes]
-    r = np.broadcast_to(np.asarray(r, dtype=object), shape if axes else np.asarray(r).shape).reshape(-1)
-    OUT.a[: len(r)] = np.asarray(r, dtype=np.int64)
-    return len(r)
+    def view(node, axes):
+        mask, off = p[8 * node + 4], p[8 * node + 5]
+        n = lanes(mask)
+        shape = [sizes[k] if mask >> k & 1 else 1 for k in axes]
+        return np.asarray(arena[off:off + n], dtype=object).reshape(shape) if axes else np.asarray(arena[off:off + 1], dtype=object)
+
+    for n in range(frm, to):
+        op, a, b, c, mo, off, const = p[8 * n:8 * n + 7]
+        if op == 19:  # a select fused into its consumer in C; materialized here (the same values)
+            op = 14
+        if op == 17:
+            continue
+        if op == 16:
+            arena[off] = const
+            continue
+        axes = [k for k in range(naxes) if mo >> k & 1]
+        x, y = view(a, axes), view(b, axes)
+        if op <= 10:
+            yy = np.broadcast_to(y, np.broadcast_shapes(x.shape, y.shape))
+            if op in (9, 10) and np.any(yy == 0):
+                raise TernError("division by zero")
+            r = np.frompyfunc(lambda u, v: _apply(op, int(u), int(v)), 2, 1)(x, y)
+        elif op == 11:
+            r = np.frompyfunc(lambda u, v: int(u != 0 and v != 0), 2, 1)(x, y)
+        elif op == 12:
+            r = np.frompyfunc(lambda u, v: int(u != 0 or v != 0), 2, 1)(x, y)
+        elif op == 13:
+            r = x + 0 * y
+        else:
+            cc = view(c, axes)
+            r = np.where(np.asarray(cc != 0), x, y)
+        shape = [sizes[k] for k in axes]
+        r = np.broadcast_to(np.asarray(r, dtype=object), shape if axes else np.asarray(r).shape).reshape(-1)
+        arena[off:off + len(r)] = np.asarray(r, dtype=np.int64)
+    if count < 0:
+        return 0
+    mask, off = p[8 * count + 4], p[8 * count + 5]
+    return int((arena[off:off + lanes(mask)] != 0).sum())
 
 
-BUILTINS["ic_lane_op"] = ic_lane_op
+BUILTINS["ic_lane_run"] = ic_lane_run

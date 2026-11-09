@@ -270,23 +270,35 @@ only saves a constant factor, so the cheaper operations win.
 `&{...}` and divides only by nonzero literals (callees included) gets a generated lanes version:
 - **Values:** ordinary tern over lane values (a mask of the superposed arguments the value depends on, and one int
   per combination of them), so step i of a search is computed once per distinct choice of steps 1..i.
-- **Operations:** each is one C loop, `ic_lane_op`; its rows run along the last axis with the operator hoisted, and
-  64-bit arithmetic is used wherever tern's 40-trit wrap can't apply.
+- **Operations:** C loops (`ic_lane_run`, below); rows run along the merged last axis with the operator hoisted,
+  and 64-bit arithmetic is used wherever tern's 40-trit wrap can't apply.
 - **`if`:** a condition that is the same in every lane computes one arm; a mixed one computes both and selects.
 - **Everything else stays on the net:** recursion (lanes would need different depths), `&{...}` in bodies (their
   branch sets differ per lane), and a division by a variable (a lane its guard rules out could divide by 0).
 
-`examples/sup_lanes_bench.tern` (compiled, x86-64 container; the means of 10 runs, noisy machine):
+**Fused evaluation.** A lane operation doesn't compute anything; it appends a node to the call's program. One C call
+(`ic_lane_run`) evaluates every pending node when a value is needed: a switch's condition, or the result. Each node
+still gets its own lanes in an arena kept across calls, so sharing is kept, and the per-operation cost in tern is
+a few list pushes.
+- **Merged axes:** adjacent axes that are contiguous in every operand run as one loop.
+- **Fused select chains:** an if / else chain (`select(c0, A, select(c1, B, C))`, at most 8 links) runs as one pass
+  in which every lane takes its first true condition's value, without materializing the inner selects.
+
+`examples/sup_lanes_bench.tern` (compiled, x86-64 container; the means of 10 runs per row, three runs on a quiet
+machine):
 
 | search | hits | lanes | plain compiled loop | | the net |
 |---|---|---|---|---|---|
-| + − * steps, 3^8 = 6,561 programs | 25 | 0.17–0.25 ms | 0.37–0.67 ms | 2.1–2.8× | 2.2–3.1 ms |
-| heavier steps (about 10 ops each), 3^8 | 16 | 0.58–0.75 ms | 1.4–1.6 ms | 1.8–2.6× |  |
-| 4 choices per step, 4^8 = 65,536 programs | 27 | 1.1–1.2 ms | 3.4–4.4 ms | 2.9–4.0× |  |
+| + − * steps, 3^8 = 6,561 programs | 25 | 0.15–0.20 ms | 0.66–0.72 ms | 3.7–4.5× | 3.1–3.7 ms |
+| heavier steps (about 10 ops each), 3^8 | 16 | 0.50–0.63 ms | 1.4–1.9 ms | 2.8–3.0× |  |
+| 4 choices per step, 4^8 = 65,536 programs | 27 | 0.84–1.2 ms | 3.8–5.0 ms | 4.2–4.5× |  |
+
+Before fusion (one C call per lane op, a fresh output each time) the same rows were 2.1–2.8×, 1.8–2.6× and
+2.9–4.0×.
 
 - **Wider searches gain more,** because more candidates share each prefix.
-- **What limits it is the fixed cost per lane operation** (an output allocation, a record, a few calls), about
-  1–3 µs, times 60–160 operations per search. Fusing an expression's operations into one C call would cut that.
+- **What's left is mostly the elements themselves.** The + − * search touches about 30,000 lanes against about
+  52,000 operations for the plain loop. The rest is the walk over the 6,561 results to collect the hits.
 - **Lanes do not replace the net for the asymptotic wins.** The iterated-permutation search above needs lazy
   duplication of functions, which lanes don't have.
 
