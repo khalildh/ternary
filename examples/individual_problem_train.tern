@@ -10,6 +10,7 @@ import latent_phase_io as IO
 import latent_schedule_portable as P
 import individual_problem_data as Data
 import train_files as Files
+import json as J
 
 type Aggregate = { matrices:list[tensor[int32,2]], gains:list[tensor[int64,2]], rows:tensor[int32,1] }
 type Active = { X:HM.Ctx, Bw:HM.Bwd }
@@ -101,27 +102,45 @@ assert(HT.GPU & HT.ETRIT & -HM.lora_on(),"individual trainer requires full nativ
 let source=a[1]; let root=a[2]; let order_path=a[3]; let out=a[4]
 let pin=HT.opt("manifest_sha256",""); let order_pin=HT.opt("order_sha256","")
 let updates=parse_int(HT.opt("updates","1")); let threshold=parse_int(HT.opt("update_positions","2048"))
+let cadence=parse_int(HT.opt("ckpt_every","8"))
+assert(cadence>0,"individual positive checkpoint cadence")
 let lr=parse_int(HT.opt("lr","67109")); let seed=parse_int(HT.opt("seed","20261108"))
 assert(updates>0 & threshold>0 & threshold<=65536 & lr>0,"individual update schedule bounds")
 let index=Data.load_index(root,pin)
 Data.pinned(order_path,order_pin); IO.check_dtype(order_path,"<i8")
 let order=load_tensor(order_path,"int64",2)
 assert(shape(order)[1]==2 & shape(order)[0]>0,"individual order shape")
-let total=0; let groups=0
+let start_cursor=0; let start_step=0; let previous_counter=-1; let previous_positions=0; let root_step=-1
+if file_exists(source+"/individual.meta.npy") {
+    assert(file_exists(source+"/individual.complete.json"),"individual resume requires completed checkpoint receipt")
+    let done=unwrap(J.read(source+"/individual.complete.json"))
+    assert(IO.data_hash(source+"/individual.meta.npy")==Data.string(done,"meta_sha256") & IO.data_hash(source+"/individual.policy.json")==Data.string(done,"policy_sha256"),"individual completed checkpoint metadata pin")
+    let old=load_tensor(source+"/individual.meta.npy","int64",1)
+    assert(len(old)==9 && old[0]==2,"individual continuation requires version2 cursor state")
+    let policy=unwrap(J.read(source+"/individual.policy.json"))
+    assert(Data.string(policy,"manifest_sha256")==pin & Data.string(policy,"order_sha256")==order_pin,"individual resume data/order changed")
+    assert(old[6]==seed & old[7]==lr & old[8]==threshold,"individual resume optimizer schedule changed")
+    root_step=old[1]; start_step=old[2]; start_cursor=old[3]; previous_counter=old[4]; previous_positions=old[5]
+    assert(start_cursor>0 & start_cursor<shape(order)[0] & start_step>0 & start_step<updates,"individual resume cursor/update bounds")
+    assert(previous_counter==root_step+start_cursor,"individual backward counter must follow exact completed record cursor")
+}
+let total=0; let groups=0; let visited_positions=0
 for i in 0..shape(order)[0] {
     let bucket=order[i][0]; let row=order[i][1]
     assert(bucket>=0 & bucket<len(index.shards),"individual order shard")
     let s=index.shards[bucket]
     assert(row>=0 & row<s.S,"individual order row")
     total=total+s.N
+    visited_positions=visited_positions+s.N
     if total>=threshold { groups=groups+1; total=0 }
+    if i+1==start_cursor { assert(total==0 & groups==start_step & visited_positions==previous_positions,"individual saved cursor is not the declared optimizer boundary") }
 }
 assert(groups>=updates,"individual order lacks complete optimizer groups")
 let original=Dec.load_cfg(source)
 assert(original.D==768 & original.NL==12 & original.V==179334 & original.NE<=1,"individual full model profile")
 P.require_optimizer_inventory(source,original)
 IO.fresh_output_many(out,[source,root,order_path],canonical)
-let c=Dec.with_bt(original,1,index.shards[order[0][0]].N)
+let c=Dec.with_bt(original,1,index.shards[order[start_cursor][0]].N)
 IO.configure(c,original,source)
 HM.use_gathered(); HM.set_freeze(0)
 let base=HT.load_params(c,source,seed,true)
@@ -132,12 +151,14 @@ let active=[attach(c,[])]
 let shared=HM.share_h2(active[0].X)
 let acc=aggregate(base,c)
 let source_step=base.mats[1].st.t
+if root_step>=0 { assert(source_step==root_step+start_step,"individual carried SRM counter differs"); source_step=root_step }
 let counter=source_step
-let step=0; let positions=0; let records=0; let loss=0; let targets=0; let processed=0
+if previous_counter>=0 { counter=previous_counter }
+let step=start_step; let positions=0; let records=0; let loss=0; let targets=0; let processed=previous_positions
 HT.NATIVE_METADATA[0]=source
 write_file(out+"/policy.json","{\"kind\":\"individual_whole_problem_causal\",\"source\":"+HT.json_str(source)+",\"optimizer_restart\":false,\"packing\":false,\"clipping\":false,\"padding\":false,\"update_positions_threshold\":"+str(threshold)+",\"lr_q32\":"+str(lr)+",\"manifest_sha256\":"+HT.json_str(pin)+",\"order_sha256\":"+HT.json_str(order_pin)+",\"latent_history_training\":false,\"benefit\":\"unestablished\"}\n")
 IO.copy_bytes(order_path,out+"/order.npy")
-for cursor in 0..shape(order)[0] {
+for cursor in start_cursor..shape(order)[0] {
     let bucket=order[cursor][0]; let row=order[cursor][1]; let shard=index.shards[bucket]
     if c.T!=shard.N {
         drop(active,base)
@@ -161,15 +182,18 @@ for cursor in 0..shape(order)[0] {
     step=step+1
     append_file(out+"/metrics.jsonl","{\"update\":"+str(step)+",\"records\":"+str(records)+",\"positions\":"+str(positions)+",\"processed_positions\":"+str(processed)+",\"loss_q16\":"+str(loss)+",\"targets\":"+str(targets)+",\"gmul\":"+str(update[0])+",\"clips\":"+str(update[1])+"}\n")
     print(format("individual update{} records{} positions{} targets{} gmul{}",step,records,positions,targets,update[0]))
-    if step==updates {
+    if step==updates | step%cadence==0 {
         let checkpoint=out+"/step_"+str(step)
         HT.save_state(c,active[0].X,base,checkpoint)
         save_tensor(checkpoint+"/cfg.npy",HM.cfg_vec(original))
         IO.copy_model_metadata(source,checkpoint,out)
-        save_tensor(checkpoint+"/individual.meta.npy",tensor([1,source_step,step,cursor+1,counter,processed,seed,lr,threshold],"int64"))
+        save_tensor(checkpoint+"/individual.meta.npy",tensor([2,source_step,step,cursor+1,counter,processed,seed,lr,threshold],"int64"))
         IO.copy_bytes(out+"/policy.json",checkpoint+"/individual.policy.json")
-        break
+        IO.copy_bytes(order_path,checkpoint+"/individual.order.npy")
+        write_file(checkpoint+"/individual.complete.json","{\"version\":2,\"step\":"+str(step)+",\"cursor\":"+str(cursor+1)+",\"backward_counter\":"+str(counter)+",\"positions\":"+str(processed)+",\"meta_sha256\":"+HT.json_str(IO.data_hash(checkpoint+"/individual.meta.npy"))+",\"policy_sha256\":"+HT.json_str(IO.data_hash(checkpoint+"/individual.policy.json"))+"}\n")
+        print(format("individual completed checkpoint{} cursor{} backward_counter{}",step,cursor+1,counter))
     }
+    if step==updates { break }
     reset(acc); positions=0; records=0; loss=0; targets=0
 }
 assert(step==updates,"individual requested optimizer updates incomplete")

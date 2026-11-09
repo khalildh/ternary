@@ -19,12 +19,15 @@ fn load_index(root:str,pin:str)->Index {
     assert(file_size(path)>0 & file_size(path)<=8388608,"individual manifest size")
     assert(Hash.hex_bytes(read_bytes(path))==pin,"individual manifest pin")
     let m=unwrap(J.read(path))
-    assert(string(m,"format")=="tern-stage1-individual-whole-problems-v1" & string(m,"split")=="train","individual format/split")
+    let format=string(m,"format")
+    assert((format=="tern-stage1-individual-whole-problems-v1" | format=="tern-stage1-individual-whole-problems-v2") & string(m,"split")=="train","individual format/split")
     assert(-flag(m,"packing") & -flag(m,"clipping") & -flag(m,"padding") & -flag(m,"repeated_filler"),"individual requires whole independent unpadded problems")
     let shards:list[Shard]=[]
     let rows=0; let targets=0
     let pools=field(m,"pools")
-    for name in ["native","actors","browser","reason_causal"] {
+    let names=["native","actors","browser","reason_causal"]
+    if format=="tern-stage1-individual-whole-problems-v2" { push(names,"assistant"); push(names,"general") }
+    for name in names {
         let pool=field(pools,name)
         let entries=unwrap(J.as_list(field(pool,"shards")))
         let pool_rows=0; let pool_targets=0
