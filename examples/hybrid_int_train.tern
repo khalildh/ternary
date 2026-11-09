@@ -23,6 +23,7 @@ import tokfile
 import hybrid_int_kernels as K
 import ropeint
 import train_files as Files
+import source_routing as Routes
 
 extern {
     fn rename(src: str, dst: str) -> int32
@@ -1784,8 +1785,8 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
 # that first gives sources=; RUN/sources.txt keeps it with the shares (`span A B`, then `DIR SHARE` lines), and a resume
 # reads them back, so a run stopped and resumed draws the same windows. sources= on a resume replaces the kept shares
 # (the span stays); sources_span=A:B sets the span. val_sources=1: at every val, each source's own valid.bin (with its
-# valid.mask.bin) too (`valsrc STEP K LOSS` lines: the forgetting / retention measure). Not with starts=, mixed= or
-# image data. A branch= from a step_NNNNN state replays the parent's data PRNG as a run without sources (one draw per
+# valid.mask.bin) too (`valsrc STEP K LOSS` lines: the forgetting / retention measure). Use source_objectives= to
+# opt in to mixed= routing, and source_starts=1 for per-source certified offsets. No starts= or image data. A branch= from a step_NNNNN state replays the parent's data PRNG as a run without sources (one draw per
 # window); branch from a resume_NNNNN state (its exact PRNG) when the parent had sources.
 type Src = { dirs: list[str], specs: list[str], paths: list[str], masks: list[str], knots: list[list[int]], span: list[int], n: list[int], drawn: list[int] }
 
@@ -1809,7 +1810,7 @@ fn src_item(it: str) -> list[str] {
 }
 
 # the sources of spec ("DIR:SHARE,...") over the span [a, b]
-fn src_new(spec: str, a, b, T) -> Src {
+fn src_new(spec: str, a, b, T, use_pools: logic) -> Src {
     let s = Src { dirs: [], specs: [], paths: [], masks: [], knots: [], span: [a, b], n: [], drawn: [] }
     for it in split(spec, ",") {
         if len(it) == 0 { continue }
@@ -1817,7 +1818,7 @@ fn src_new(spec: str, a, b, T) -> Src {
         let p = ds[0] + "/train.bin"
         if -file_exists(p) { panic(format("sources=: {} has no train.bin", ds[0])) }
         let n = tokfile.count(p) - T - 1
-        if n <= 0 { panic(format("sources=: {}: {} tokens, a window needs {}", p, tokfile.count(p), T + 1)) }
+        if n < 0 | (n == 0 & -use_pools) { panic(format("sources=: {}: {} tokens, a window needs {}", p, tokfile.count(p), T + 1)) }
         if img_of(p) != "" { panic(format("sources=: {} has image rows (not with sources=)", ds[0])) }
         push(s.dirs, ds[0])
         push(s.specs, ds[1])
@@ -1858,6 +1859,21 @@ fn src_pick(s: Src, t, u) -> int {
     return len(s.dirs) - 1
 }
 
+fn data_rng(rng) -> int {
+    let next = 48271 * rng
+    return next - 2147483647 * fdiv(next, 2147483647)
+}
+
+# Both profiles consume two draws per row, even a one-entry certified pool.
+fn src_draw(s: Src, pools: list[Routes.Pool], step, rng) -> (int, int, int) {
+    let source_draw = data_rng(rng)
+    let source = src_pick(s, step, source_draw)
+    let start_draw = data_rng(source_draw)
+    if len(pools) > 0 { return (source, Routes.sample(pools[source], start_draw), start_draw) }
+    let count = s.n[source]
+    return (source, start_draw - count * fdiv(start_draw, count), start_draw)
+}
+
 # the sources' normalized shares at step t (for the log)
 fn src_shares(s: Src, t) -> list[str] {
     let tot = 0
@@ -1869,10 +1885,10 @@ fn src_shares(s: Src, t) -> list[str] {
     return out
 }
 
-fn src_save(s: Src, path) {
+fn src_text(s: Src) -> str {
     let t = format("span {} {}\n", s.span[0], s.span[1])
     for k in 0..len(s.dirs) { t = t + s.dirs[k] + " " + s.specs[k] + "\n" }
-    write_file(path, t)
+    return t
 }
 
 # the kept sources of a run (RUN/sources.txt) as [spec, a, b]; [] without
@@ -1913,6 +1929,14 @@ fn fill_window_rows(paths: list[str], mpaths: list[str], st: list[int], B, T, to
         }
     }
     return n
+}
+
+# Eligibility is indexed by the token itself for diffusion, whereas AR scores
+# the shifted next token. Routed mixed batches have exactly one source row.
+fn src_diff_elig(objectives: list[str], sources: list[int], masks: list[str], starts: list[int], T, el: ints, cadence: logic) -> logic {
+    let diffusion = Routes.permits_diffusion(objectives, sources, cadence)
+    if diffusion { fill_elig(masks[0], "", starts, 1, T, el) }
+    return diffusion
 }
 
 # ---------------------------------------------------------------- training with checkpoints
@@ -2006,6 +2030,21 @@ fn train(run) {
     }
     Files.make_dir(run)
     let have = resume & file_exists(run + "/resume.npy")
+    let routing_path = run + "/source_routing.txt"
+    let saved_routing = ""
+    if file_exists(routing_path) {
+        assert(have, "routed training requires a fresh run or its exact resume state")
+        saved_routing = read_file(routing_path)
+        assert(saved_routing != "", "saved source routing profile is empty")
+    }
+    let kept_routing = Routes.kept_options(saved_routing)
+    let objective_spec = opt("source_objectives", kept_routing[0])
+    let source_starts = opt("source_starts", kept_routing[1])
+    assert(source_starts == "0" | source_starts == "1", "source_starts=0 or 1")
+    let use_pools = source_starts == "1"
+    let routed = objective_spec != "" | use_pools
+    if have { assert(routed == (saved_routing != ""), "routed sources cannot be enabled or disabled on resume") }
+    if routed { assert(branch == "", "routed sources use from= or same-run resume") }
     # sources= (the data sources above): the given ones, else a resumed run's kept ones ("" without)
     let src_k: list[str] = []
     if have { src_k = src_kept(run + "/sources.txt") }
@@ -2013,6 +2052,7 @@ fn train(run) {
     if src_spec == "" & len(src_k) > 0 { src_spec = src_k[0] }
     let data = opt("data", "data")
     if src_spec != "" & opt("data", "") == "" { data = src_item(split(src_spec, ",")[0])[0] }
+    if saved_routing != "" & opt("data", "") == "" { data = kept_routing[2] }
     # the corpus's tokenizer, for the chat harness and the decoders (chat/engine.py run_tokenizer)
     if file_exists(data + "/tokenizer.json") { write_file(run + "/tokenizer.json", read_file(data + "/tokenizer.json")) }
     let c = HM.cfg_of(tensor([8192, 192, 4, 4, 40, 4, 8, 256], "int64"))
@@ -2026,6 +2066,7 @@ fn train(run) {
             cv0[6] = parse_int(opt("batch", str(c.B)))
             cv0[7] = parse_int(opt("seq", str(c.T)))
             if cv0[6] != c.B | cv0[7] != c.T {
+                assert(-routed, "routed resume keeps its original batch and window")
                 print(format("resume: batch {} x seq {} (was {} x {})", cv0[6], cv0[7], c.B, c.T))
                 c = HM.cfg_of(cv0)
                 save_tensor(run + "/cfg.npy", HM.cfg_vec(c))
@@ -2171,10 +2212,7 @@ fn train(run) {
         step0 = path_num(src)                       # a step_NNNNN checkpoint: its data PRNG replayed
         if step0 < 0 { panic("branch=: RUN/step_NNNNN or RUN/resume_NNNNN") }
         tok_done = step0 * N
-        for _ in 0..step0 * c.B {
-            rng = 48271 * rng
-            rng = rng - 2147483647 * fdiv(rng, 2147483647)
-        }
+        for _ in 0..step0 * c.B { rng = data_rng(rng) }
     }
     if len(sc) > 0 {
         # the decay (options replace the kept entries); a branch decays over decay_tokens after its state's step
@@ -2223,9 +2261,8 @@ fn train(run) {
             a = parse_int(ab[0])
             b = parse_int(ab[1])
         }
-        SR = src_new(src_spec, a, b, c.T)
+        SR = src_new(src_spec, a, b, c.T, use_pools)
         if opt("starts", "") != "" { panic("sources=: not with starts=") }
-        if MIXED > 0 { panic("sources=: not with mixed=") }
         for d in SR.dirs {      # one tokenizer (where the dirs have one)
             if file_exists(d + "/tokenizer.json") & file_exists(data + "/tokenizer.json") {
                 if read_file(d + "/tokenizer.json") != read_file(data + "/tokenizer.json") {
@@ -2233,9 +2270,41 @@ fn train(run) {
                 }
             }
         }
-        src_save(SR, run + "/sources.txt")
     }
     let NSRC = len(SR.dirs)
+    let objectives = Routes.objectives(objective_spec, NSRC, c.B, MIXED)
+    if routed { assert(NSRC > 0, "source routing requires sources=") }
+    let pools: list[Routes.Pool] = []
+    let pool_pins: list[str] = []
+    if use_pools {
+        for j in 0..NSRC {
+            let pool = Routes.load_pool(SR.dirs[j] + "/train.starts.npy", SR.n[j] + c.T + 1, c.T)
+            push(pools, pool)
+            push(pool_pins, pool.pin)
+        }
+    }
+    let dk = ""
+    if have { dk = run_file(run, "diffusion.npy") } else if branch != "" { dk = run_file(branch, "diffusion.npy") } else if opt("from", "") != "" {
+        dk = run_file(opt("from", ""), "diffusion.npy")
+    }
+    diffusion_kept(dk)
+    if routed {
+        let route_profile = Routes.profile(objective_spec, source_starts, data,
+            [c.B, c.T, seed, MIXED, DLEN, DBLOCK, DCAP, MASK_ID[0]], src_text(SR), pool_pins)
+        Routes.require_same(saved_routing, route_profile)
+        if saved_routing == "" { write_file(routing_path, route_profile) }
+    }
+    if NSRC > 0 { write_file(run + "/sources.txt", src_text(SR)) }
+    let diffusion_valid = valid_path
+    if len(objectives) > 0 {
+        diffusion_valid = ""
+        for j in 0..NSRC {
+            let path = SR.dirs[j] + "/valid.bin"
+            if objectives[j] == "mixed" & file_exists(path) {
+                if diffusion_valid == "" | SR.dirs[j] == data { diffusion_valid = path }
+            }
+        }
+    }
     let val_sources = opt("val_sources", "0") == "1"
     if val_sources & NSRC == 0 { panic("val_sources=1: give sources=") }
     let train_mask = mask_of(train_path)            # SFT: DIR/train.mask.bin, DIR/valid.mask.bin ("" without)
@@ -2421,13 +2490,9 @@ fn train(run) {
     setup_router(c)
     setup_wcap()
     setup_teacher(c, seed)
-    let dk = ""
-    if have { dk = run_file(run, "diffusion.npy") } else if branch != "" { dk = run_file(branch, "diffusion.npy") } else if opt("from", "") != "" {
-        dk = run_file(opt("from", ""), "diffusion.npy")
-    }
-    diffusion_kept(dk)
     diffusion_save(run)
     mixed_setup(X)
+    if routed { print(format("source routing: objectives {} | starts {}", objective_spec, source_starts)) }
     if MIXED > 0 & (train_mask != "" | train_img != "") {
         print("mixed: diffusion steps mask only the trained targets (loss mask 1), never an image placeholder")
     }
@@ -2475,10 +2540,10 @@ fn train(run) {
     let FST: list[list[int]] = [[], []]             # the training batches' window starts, and the data PRNG before
     let FRNG = [0, 0]                               # them (the crash report's replay data)
     let BE = [zeros("int64", [N]) + 1, zeros("int64", [N]) + 1]
+    let BDIFF = [false, false]
     let n_starts = tokfile.count(train_path) - c.T - 1
     fn next_rng() {
-        rng = 48271 * rng
-        rng = rng - 2147483647 * fdiv(rng, 2147483647)
+        rng = data_rng(rng)
         return rng
     }
     fn next_start() {
@@ -2500,15 +2565,16 @@ fn train(run) {
     # the windows of step s (drawn from the data PRNG without a starts file) into buffer k
     fn fill_train(s, k) {
         FRNG[k] = rng
+        BDIFF[k] = is_diff(s)
         let st = []
         if NSRC > 0 {           # each window: its source, then its start in that source
             let ks = []
             let ps = []
             let ms = []
             for b in 0..c.B {
-                let j = src_pick(SR, s, next_rng())
-                let r = next_rng()
-                push(st, r - SR.n[j] * fdiv(r, SR.n[j]))
+                let (j, start, next) = src_draw(SR, pools, s, rng)
+                rng = next
+                push(st, start)
                 push(ks, j)
                 push(ps, SR.paths[j])
                 push(ms, SR.masks[j])
@@ -2518,6 +2584,8 @@ fn train(run) {
             BN[k] = fill_window_rows(ps, ms, st, c.B, c.T, TI, GI)
             BT[k] = tensor_of(TI)
             BG[k] = tensor_of(GI)
+            BDIFF[k] = src_diff_elig(objectives, ks, ms, st, c.T, EI, BDIFF[k])
+            if BDIFF[k] { BE[k] = tensor_of(EI) }
             return ()
         }
         for b in 0..c.B {
@@ -2525,7 +2593,7 @@ fn train(run) {
         }
         FST[k] = st
         fill(train_path, train_mask, st, k)
-        if is_diff(s) & (train_mask != "" | train_img != "") {
+        if BDIFF[k] & (train_mask != "" | train_img != "") {
             fill_elig(train_mask, train_img, st, c.B, c.T, EI)
             BE[k] = tensor_of(EI)
         }
@@ -2603,7 +2671,7 @@ fn train(run) {
         if last_resume >= 0 { rd = json_str(run + "/resume_" + pad5(last_resume)) } else if src != "" { rd = json_str(src) }
         let js = "{\"error\": " + json_str(msg) + ",\n \"kernel\": " + kernel + ",\n \"code\": " + code +
                  ",\n \"step\": " + str(s) + ",\n \"phase\": " + json_str(phase[0]) +
-                 ",\n \"diffusion_step\": " + if_str(is_diff(s), "true", "false") +
+                 ",\n \"diffusion_step\": " + if_str(BDIFF[cur], "true", "false") +
                  ",\n \"last_checkpoint\": {\"resume_step\": " + str(last_resume) + ", \"dir\": " + rd +
                  ", \"session_start_step\": " + str(step0) + "}" +
                  ",\n \"data\": {\"train\": " + json_str(train_path) + ", \"window_starts\": " + json_ints(FST[cur]) +
@@ -2632,7 +2700,7 @@ fn train(run) {
         let lrs = fdiv(lr * f, 65536)
         let n_cur = BN[cur]
         if c.DI > 0 { HM.set_img(X, BF[cur], BFA[cur]) }
-        let dif = is_diff(s)                        # (mixed=: a block-diffusion step, run after the next batch's read)
+        let dif = BDIFF[cur]                        # objective follows the selected, buffered training window
         if kvdrop > 0 && kv_raw_step(s, seed, kvdrop) { HM.set_kvraw(1) }
         if -dif { step_begin(X, P, Bw, BT[cur], BG[cur], s, seed, lrs) }
         let rs = rng                                # the data PRNG after this step (for its resume state)
@@ -2649,6 +2717,12 @@ fn train(run) {
         }
         HM.set_kvraw(0)
         for j in FSRC[cur] { SR.drawn[j] = SR.drawn[j] + 1 }
+        if routed {
+            let targets = n_cur
+            if dif { targets = r[3] }
+            append_file(run + "/log.txt", format("route {} {} {} {} {}\n", s, json_ints(FSRC[cur]), json_ints(FST[cur]),
+                if_str(dif, "diffusion", "ar"), targets))
+        }
         train_ns = train_ns + clock_ns() - t0
         tok_done = tok_done + N
         if s % 10 == 0 | s == steps {
@@ -2718,8 +2792,8 @@ fn train(run) {
                 print(format("valraw {} | tokens {} | {} (raw K / V)", s, tok_done, vr))
                 append_file(run + "/log.txt", format("valraw {} {} {} {}\n", s, tok_done, vr, secs))
             }
-            if MIXED > 0 {
-                let vd = eval_diff(XDS[0], P, valid_path, eval_tokens, seed)
+            if MIXED > 0 & diffusion_valid != "" {
+                let vd = eval_diff(XDS[0], P, diffusion_valid, eval_tokens, seed)
                 print(format("vald {} | tokens {} | {} (the block-diffusion bound)", s, tok_done, vd))
                 append_file(run + "/log.txt", format("vald {} {} {} {}\n", s, tok_done, vd, secs))
             }
