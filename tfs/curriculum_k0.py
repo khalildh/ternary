@@ -137,6 +137,8 @@ def prepare(root,kind,template,out,source_pin=None):
                         raise ValueError("positive teacher opener does not match its ordinary tape")
                     phase_owned+=1
                 first_model=min((x["span"][0] for x in r.get("calls",())),default=len(d))
+            elif kind=="browser":
+                first_model=next((i for i,bit in enumerate(mask) if bit),len(d))
             else:
                 first_model=min((x.get("start",len(d)) for x in r.get("calls",())),default=len(d))
             unique_targets+=int(mask[1:].sum())-int(skip>=0)

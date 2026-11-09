@@ -41,6 +41,7 @@ def plan(stage,out):
     ordinary=[]
     raw_sources={}
     costs=Counter()
+    path_calls=Counter()
     record_index=out/"train_index.jsonl"
     with record_index.open("w") as index:
         for kind,(source_name,bank_name,records) in BANKS.items():
@@ -77,6 +78,10 @@ def plan(stage,out):
                         task_ids.add(identity)
                         family=row.get("skill",row["family"])
                         group_counts[kind+":"+family]+=1
+                        cost=row.get("optimization",{}).get("cost",{})
+                        if kind=="native" and cost:
+                            path_calls[str(cost["tool_calls"])]+=1
+                            costs["native_invocation_token_decisions"]+=cost["model_tokens"]
                         if row.get("optimization",{}).get("proof_status")=="bounded-enumeration":
                             v=row["optimization"]
                             costs["locally_optimized"]+=1
@@ -95,7 +100,7 @@ def plan(stage,out):
     if not phases or len(ordinary)+len(phases["buckets"])>256:
         raise ValueError("curriculum exceeds one mixed trainer inventory")
     result=dict(version=1,kind="full-skill-curriculum",unique_train_scenarios=len(task_ids),
-                scenario_counts=dict(group_counts),static_cost_summary=dict(costs),source_inventories=raw_sources,
+                scenario_counts=dict(group_counts),static_cost_summary=dict(costs),native_call_count_histogram=dict(path_calls),source_inventories=raw_sources,
                 trainer=dict(ordinary_buckets=ordinary,positive_teacher=phases),
                 train_index_sha256=sha(record_index),heldout_policy="original source validation/test files remain separate",
                 evidence="source reference teacher tapes, exact ordinary masks and explicit offline phase labels")
