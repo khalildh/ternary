@@ -10,6 +10,8 @@ import time
 import os
 import subprocess
 import tempfile
+import contextlib
+import fcntl
 from pathlib import Path
 from . import msg_rt as MR
 from . import native_capability as NC
@@ -21,7 +23,7 @@ class NativeRunner:
     Explicit compiled launch requires Metal regardless of TERN_DEVICE. Creating
     an instance grants no GPU scheduling authorization; operators own that queue.
     """
-    def __init__(self, binary, step, artifacts, descriptor, *, device="gpu", timeout=30):
+    def __init__(self, binary, step, artifacts, descriptor, *, device="gpu", timeout=30, abi2_package=None, gpu_lock=None):
         if device != "gpu":
             raise ValueError("compiled GPU kernels have no CPU backend; use interpreter fixtures")
         if os.environ.get("TERN_NO_GPU") == "1":
@@ -30,8 +32,20 @@ class NativeRunner:
         pinned_binary = descriptor["pins"].get("executable_sha256")
         if device == "gpu" and pinned_binary is None:
             raise ValueError("native GPU runner requires pinned executable")
-        self.descriptor = copy.deepcopy(NC.verify_files(descriptor, step, artifacts,
-                                                       binary=self.binary if pinned_binary else None))
+        self.deployment = None
+        self.gpu_lock = Path(gpu_lock) if gpu_lock is not None else None
+        self.executions = []
+        if descriptor.get("version") == 2:
+            if abi2_package is None or self.gpu_lock is None:
+                raise ValueError("ABI2 requires explicit package and shared GPU lock")
+            from .native_abi2 import Deployment
+            self.deployment = Deployment(descriptor, step, abi2_package, artifacts, self.binary)
+            self.descriptor = copy.deepcopy(descriptor)
+        else:
+            if abi2_package is not None:
+                raise ValueError("ABI2 opt-in requires version 2 descriptor")
+            self.descriptor = copy.deepcopy(NC.verify_files(descriptor, step, artifacts,
+                                                           binary=self.binary if pinned_binary else None))
         self.device, self.timeout = device, float(timeout)
         self.binary_sha256 = NC.file_hash(self.binary)
         self.backend = "native-tern-metal"
@@ -39,12 +53,30 @@ class NativeRunner:
                                     for s in descriptor["skills"]):
             raise ValueError("native GPU service requires protected safe-result projections")
 
-    def run(self, skill, tokens, max_output):
+    @contextlib.contextmanager
+    def _lease(self):
+        if self.gpu_lock is None:
+            yield
+        else:
+            with self.gpu_lock.open("a+b") as lease:
+                fcntl.flock(lease, fcntl.LOCK_EX)
+                try: yield
+                finally: fcntl.flock(lease, fcntl.LOCK_UN)
+
+    def close(self):
+        if self.deployment is not None: self.deployment.close()
+
+    def run(self, skill, tokens, max_output, *, admitted=False):
         import numpy as np
         if skill not in {s["name"] for s in self.descriptor["skills"]}:
             raise ValueError("skill not advertised")
-        NC.verify_files(self.descriptor, self.step, self.artifacts,
-                        binary=self.binary if "executable_sha256" in self.descriptor["pins"] else None)
+        if self.deployment is not None:
+            if admitted is not True:
+                raise ValueError("ABI2 permission requires explicit authenticated admission")
+            self.deployment.check()
+        else:
+            NC.verify_files(self.descriptor, self.step, self.artifacts,
+                            binary=self.binary if "executable_sha256" in self.descriptor["pins"] else None)
         if NC.file_hash(self.binary) != self.binary_sha256:
             raise ValueError("native executable changed")
         _tokens(tokens, self.descriptor["abi"]["vocabulary"], self.descriptor["abi"]["capacity"])
@@ -59,8 +91,18 @@ class NativeRunner:
             argv = [str(self.binary), str(self.artifacts / circuit), str(inp), str(out), str(max_output)]
             if projection:
                 argv.append(str(self.artifacts / projection["file"]))
-            result = subprocess.run(argv, capture_output=True, text=True,
-                                    timeout=self.timeout, env={**os.environ, "TERN_DEVICE": self.device})
+            if self.deployment is not None:
+                argv[0] = str(self.deployment.operand("executable", "native_skill_rpc"))
+                argv[1] = str(self.deployment.operand("package", circuit))
+                argv[5] = str(self.deployment.operand("service", projection["file"]))
+                argv += ["abi2-permission-v1", "1"]
+            with self._lease():
+                started = time.monotonic_ns()
+                result = subprocess.run(argv, capture_output=True, text=True,
+                                        timeout=self.timeout, env={**os.environ, "TERN_DEVICE": self.device})
+                ended = time.monotonic_ns()
+            self.executions.append(dict(skill=skill, start_ns=started, end_ns=ended, pid=os.getpid(),
+                                        returncode=result.returncode, stdout=result.stdout, stderr=result.stderr))
             if result.returncode:
                 raise RuntimeError("native compiled skill process failed")
             values = np.load(out, allow_pickle=False)
@@ -92,6 +134,9 @@ class NativeService:
             raise ValueError("invalid pinned native peer indices")
         self.descriptor = copy.deepcopy(NC.verify_descriptor(descriptor))
         self.runner = runner
+        if descriptor.get("version") == 2 and (not isinstance(runner, NativeRunner) or
+                runner.deployment is None or runner.descriptor != self.descriptor):
+            raise ValueError("ABI2 service runner differs from authenticated capability")
         self.package_id = package_id
         if package_id is not None:
             NC.bind_package(NC.attach_card({}, self.descriptor), package_id)
@@ -262,7 +307,10 @@ class NativeService:
             else:
                 try:
                     if hasattr(self.runner, "run"):
-                        result = self.runner.run(request["skill"], list(request["tokens"]), request["max_output"])
+                        if isinstance(self.runner, NativeRunner) and self.runner.deployment is not None:
+                            result = self.runner.run(request["skill"], list(request["tokens"]), request["max_output"], admitted=True)
+                        else:
+                            result = self.runner.run(request["skill"], list(request["tokens"]), request["max_output"])
                     else:
                         result = self.runner(list(request["tokens"]), request["max_output"])
                         if result.get("backend") != "fixture-cpu":

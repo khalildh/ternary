@@ -82,3 +82,44 @@ TERN_NO_GPU=1 TERN_DEVICE=cpu uv run --no-sync pytest -q -n0 tests/test_actor_pr
 TERN_NO_GPU=1 TERN_DEVICE=cpu uv run --no-sync pytest -q -n0 tests/test_external_io_bridge.py tests/test_signed_stream.py
 uv run --no-sync python -m tern.check examples/actor_provider_fixture_run.tern
 ```
+
+## Resuming a pending actor
+
+Both decoder bindings distinguish `Ready(actor)`, `Pending` and
+`Stopped(status)`. A pending prepare call leaves decoder positions and
+parser clocks untouched. The ABI3 `bind_provider` entry binds the physical
+RunContext and application graphs to the same live core, logical ledger and
+private result bank. Its `poll_prepare` method accepts an owner-supplied
+bounded poll callback. The callback drains an optional one-shot admitted
+intent and returns at most one raw Result24 with quarantined bytes. An empty
+poll can leave the run pending. The owner receives the physical arrival,
+revocation and clock receipts for explicit transport close handling.
+
+The test application uses a separate signed body schema. Each body starts with
+five little-endian uint32 values containing the logical ticket and four run
+nonce limbs. The reply echoes this header and carries a comma-separated list
+of canonical decimal values from 0 through 999. A compiled check rejects
+stale body headers before the physical ledger can accept their bytes. A SEND
+acknowledgment can free its physical slot while the actor and logical ticket
+remain pending. After a correlated RECV, the application graph checks the
+header again, verifies the live ticket and fits ordinary byte token IDs into
+the actor's result bank. The same owner batch closes the ledger record and
+submits the bound controller result. The existing reply graph frames the
+result for opaque replay into the selected actor's decoder. Invalid
+application bodies and transport failures use named provider errors.
+Export the corresponding actor control tables with `provider_capable=True`
+to include these two error names.
+
+The signed same-host control supplies SEND and RECV plans and exercises the
+Tern CPU kernel simulator. The peer uses the exported sort weights to produce
+`2,5,9` from `9,2,5`. After the compiled resume and opaque reply, the scripted
+caller uses the exported calculator weights to obtain `49`. The current
+model runner still uses the unbound entry. Learned policy selection, a
+production request producer, binding the signed numeric TTL protocol, and
+cross-host or Metal execution require separate evidence.
+
+```sh
+TERN_NO_GPU=1 TERN_DEVICE=cpu uv run --no-sync python -m pytest \
+  --noconftest -o addopts= -q tests/test_actor_provider_context.py \
+  -k 'application or signed_sort_to_49'
+```

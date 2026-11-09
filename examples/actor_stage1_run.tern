@@ -7,6 +7,7 @@ import latent_runtime as Lat
 import actor_model as A
 import actor_stage1_core as C
 import actor_stage1_native as R
+import actor_progress as Progress
 
 fn private_snapshot(rt: R.Runtime,actor: int,copy: logic) -> list[tensor[int64,1]] {
     let st = rt.numeric[actor]
@@ -79,8 +80,12 @@ let trace = zeros("int64",[len(tape),16])-1
 let isolation = zeros("int64",[len(tape),4])
 let done = 0
 for tick in 0..len(tape) {
-    assert(R.prepare(rt),"actor stopped before supplied conformance actions completed")
-    let actor = rt.core.control.output[1]
+    let selected=Progress.selected(R.prepare(rt))
+    if selected == None {
+        assert(rt.core.control.output[5] == 0,"actor stopped before supplied conformance actions completed")
+        break
+    }
+    let actor=unwrap(selected)
     assert(actor == tape[tick][0],"supplied actor differs from compiled runnable selection")
     let teacher = tape[tick][1]
     let other = 1-actor
@@ -145,3 +150,5 @@ for actor in 0..rt.actors {
 }
 write_file(a[7]+".progress",str(done))
 print(format("Stage1 experimental actual next6: {} supplied actions,{} model work,{} calls; common/providers unbound",done,rt.core.control.output[2],rt.calls.ledger.output[1]))
+
+print("actor progress:", Progress.read(rt.core.control.output, rt.actors))
