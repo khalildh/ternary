@@ -1374,7 +1374,20 @@ All semantic: compiled output stays identical to the interpreter's (the differen
   `while i < n { ... i = i + 1 }` (any n), `for` counters, `2 * i + 1` of a `for` index, masked
   probe steps `prim.bit_and(s + 1, mask)` lose their checks; a counter compared with `!=`, a
   product of parameters, or an accumulator (`total = total + x`) keep them. Not done:
-  interprocedural ranges (arithmetic on parameters stays checked), list index bounds checks.
+  interprocedural ranges (arithmetic on parameters stays checked).
+- **List index bounds checks** (`tern/ranges.py` `inbounds_indexes`, `tern/tc/ranges.tern`;
+  `tests/test_inbounds.py`): `xs[i]` and `xs[i] = v` on a list or `ints` compile to the load / store
+  alone (no `ldr` of the length, `cmp`, `b.hs` to the error path) inside `for i in lo..len(xs)`
+  when lo is an int literal >= 0, the body never binds or assigns `xs` or `i`, holds only plain
+  statements and expressions (no nested `fn`, `spawn`, `parallel`), and calls only builtins that
+  neither change a list's length nor run program code (`len print str float int abs min max sqrt`):
+  then nothing (not `xs`, an alias, a callee or a closure) can shrink the list, and
+  0 <= lo <= i < len(xs) at loop start holds for every access. Programs that use tasks keep every
+  check (another task could shrink a shared list). Everything else keeps its check: `for x in xs`,
+  an index other than the loop variable (`xs[i - 1]`), a body that pushes / pops anything or calls a
+  function. Not done: other bounds (`lo..n` with a known `n <= len(xs)`, `while` loops), loading the
+  items pointer once per loop instead of per access. Measured with
+  `scripts/research_bounds/bench.py` (collatz, fib(35), list sum vs `clang -O2` / `-O2 -ftrapv`).
 - **GC safepoint polls** (programs that spawn tasks only; `CodeGen.safepoint`): a loop back-edge
   polls `rt_gc_stop` (adrp / ldr / cbnz) except (1) when every iteration allocates a list or
   tuple before any branch (allocation is a safepoint: `rt_alloc` takes the locked slow path while
