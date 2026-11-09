@@ -375,7 +375,7 @@ renders them; the teacher writes the skeletons, the bind net forces the calls, t
 keys.json for the held-out exclusions); the other groups of the 44k curriculum (`build/stage1/full_skill_curriculum_v1`:
 spell, big, vm, fs, json, sha, dictionary, 28,000 documents) copied as they are (`m4_data/skills`), their token tapes
 and masks already verified and free of retyped operands; RAW896's own language replay (`assistant_replay_v1`,
-`general_replay_v1`, 2M tokens each). `sources=` shares 0.25 / 0.15 / 0.30 / 0.30.
+`general_replay_v1`, 2M tokens each). `sources=` shares 0.25 each (the tools set is 1.94M tokens, 374k of them targets; the kept curriculum groups 6.13M tokens, 1.30M targets).
 
 **The base** (`scripts/research_tools/bind_step.py`): RAW896 with the bind block on 24 of its padding ids
 (178609..178632: no vocabulary growth, the two-level head's groups unchanged; `tools.json` gains the bind entry,
@@ -391,15 +391,15 @@ passes here). The run:
 
 ```sh
 hybrid_int_train train RUN from=m4_base/step_00896 from_opt=1 etrit=1 \
-    sources=m4_data/tools:0.25,m4_data/skills:0.15,assistant_replay_v1/corpus:0.3,general_replay_v1/corpus:0.3 \
-    data=m4_data/tools tokens=12000000 sched=wsd warmup_tokens=0 decay=0.5 lr=67109 eval_tokens=65536 batch=4 seq=512
+    sources=m4_data/tools:0.25,m4_data/skills:0.25,assistant_replay_v1/corpus:0.25,general_replay_v1/corpus:0.25 \
+    data=m4_data/tools tokens=16000000 sched=wsd warmup_tokens=0 decay=0.5 lr=67109 eval_tokens=65536 etrit=1 batch=4 seq=512
 ```
 
-(`build/tools_unified/m4_train.sh RUN 12000000`; TERN_DEVICE=gpu.) Batch 4 x 512 as RAW896's run (2,048 tokens per
-step; RAW896's log: ~0.9 s per step on this GPU, ~2.2k tokens/s, so 12M tokens is ~1.5 h, well under the 24 h
+(`build/tools_unified/m4_train.sh RUN 16000000`; TERN_DEVICE=gpu.) Batch 4 x 512 as RAW896's run (2,048 tokens per
+step; RAW896's log: ~0.9 s per step on this GPU, ~2.2k tokens/s, so 16M tokens is ~2 h, well under the 24 h
 limit); the kept egamma 0.000125 / etau 0.05 from `E.tset.txt`, lr 67109 = RAW896's peak, a WSD schedule with the
 second half decaying to 0.1x; checkpoints every 10% of the steps; the masked loss (prompts and forced tokens are not
-targets). 12M tokens sees the tool set about twice, the curriculum groups once and the language replay 1.8 times.
+targets). 16M tokens sees the tool set about twice, the kept curriculum groups 0.65 times and the language replay twice.
 
 **The gates** (`build/tools_unified/m4_eval.sh RUN/step_N OUT`): the 1,000 held-out cases of M3 through the serve
 runner (the same seed and exclusions; RAW896: both 78.1% [75.4, 80.6], single calls 96.0%, chains 5.6%), and the
