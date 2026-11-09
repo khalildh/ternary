@@ -183,21 +183,6 @@ literal arm and a bind arm see the same questions.
 
 ## Results
 
-(M2's toy measurement below when it lands; M3–M4: to be filled.)
-### M3: the base, frozen (language suites)
-
-The two candidates, scored with the provider line's frozen language suites (`build/stage1/retention_v3`: 122
-windows x 512 targets over chat, cosmopedia, europarl, fineweb-edu, gutenberg, math, pile, python, weighted;
-`assistant_validation_v1`: 128 windows, the assistant targets only; the same compiled `evaluate retention-eval`
-binary; RAW896's numbers reproduce the documented ones bit for bit, losses sha256 4b49c78f...):
-
-| checkpoint | retention CE (weighted) | assistant CE |
-|---|---|---|
-| RAW896 `runs/stage1-local-native-20261108-v3/step_00896` | 3.2045 | 1.9940 |
-| next6 final `runs/next6/step_317449` | **3.1547** | **1.9366** |
-
-The native fine-tunes cost 0.050 / 0.057 nats of language against the base they started from (the lineage's own
-gate was a 0.03 increase per step, applied step by step; summed over the lineage it is past the gate).
 ### M2: operand binding on a toy (literal operands vs references)
 
 One toy, two formats. A d128 L4 hybrid (the toy word-level tokenizer of `tooleval tokenizer`: the question words,
@@ -221,3 +206,18 @@ first call of a two-call chain written with `<|calc_add|>` where the question sa
 digit is written by the model. The literal arm at this budget writes well-formed calls (and restates through the echo) with operands that are
 not the question's (`<|calc|> 3 8 4 <|calc_add|> 4 <|calc_eq|>` for 7532 + ...): the copying of digits is what it
 has not learned, and it is exactly the work the bind tool removes.
+
+### M3: the base, frozen (language suites)
+
+The two candidates, scored with the provider line's frozen language suites (`build/stage1/retention_v3`: 122
+windows x 512 targets over chat, cosmopedia, europarl, fineweb-edu, gutenberg, math, pile, python, weighted;
+`assistant_validation_v1`: 128 windows, the assistant targets only; the same compiled `evaluate retention-eval`
+binary; RAW896's numbers reproduce the documented ones bit for bit, losses sha256 4b49c78f...):
+
+| checkpoint | retention CE (weighted) | assistant CE |
+|---|---|---|
+| RAW896 `runs/stage1-local-native-20261108-v3/step_00896` | 3.2045 | 1.9940 |
+| next6 final `runs/next6/step_317449` | **3.1547** | **1.9366** |
+
+The native fine-tunes cost 0.050 / 0.057 nats of language against the base they started from (the lineage's own
+gate was a 0.03 increase per step, applied step by step; summed over the lineage it is past the gate).
