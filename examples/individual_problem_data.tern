@@ -1,0 +1,93 @@
+# Explicit whole-problem data interface. Legacy mixed/phase limits stay strict.
+# This is a causal data reader, not latent-history certification or an optimizer.
+import json as J
+import sha256 as Hash
+import latent_phase_io as IO
+
+fn field(v:J.Json,key:str)->J.Json { return unwrap(J.get(v,key)) }
+fn number(v:J.Json,key:str)->int { return unwrap(J.as_int(field(v,key))) }
+fn string(v:J.Json,key:str)->str { return unwrap(J.as_str(field(v,key))) }
+fn flag(v:J.Json,key:str)->logic { return unwrap(J.as_bool(field(v,key))) }
+
+type Shard = { path:str, pool:str, N:int, S:int, targets:int, token_pin:str, target_pin:str, metadata_pin:str, class_pin:str }
+type Index = { shards:list[Shard], records:int, targets:int, manifest_pin:str }
+type Data = { tokens:tensor[int64,2], targets:tensor[int64,3], classes:tensor[int64,2] }
+type Row = { tokens:tensor[int64,1], targets:tensor[int64,1], classes:tensor[int64,1], N:int }
+
+fn load_index(root:str,pin:str)->Index {
+    let path=root+"/manifest.json"
+    assert(file_size(path)>0 & file_size(path)<=8388608,"individual manifest size")
+    assert(Hash.hex_bytes(read_bytes(path))==pin,"individual manifest pin")
+    let m=unwrap(J.read(path))
+    assert(string(m,"format")=="tern-stage1-individual-whole-problems-v1" & string(m,"split")=="train","individual format/split")
+    assert(-flag(m,"packing") & -flag(m,"clipping") & -flag(m,"padding") & -flag(m,"repeated_filler"),"individual requires whole independent unpadded problems")
+    let shards:list[Shard]=[]
+    let rows=0; let targets=0
+    let pools=field(m,"pools")
+    for name in ["native","actors","browser","reason_causal"] {
+        let pool=field(pools,name)
+        let entries=unwrap(J.as_list(field(pool,"shards")))
+        let pool_rows=0; let pool_targets=0
+        for e in entries {
+            let relative=string(e,"path")
+            assert(starts_with(relative,name+"/") & -contains(relative,".."),"individual relative shard path")
+            let n=number(e,"N"); let s=number(e,"S")
+            assert(n>0 & n<=8191 & s>0 & s<=128 & number(e,"K")==0,"individual exact shape bounds")
+            let kept=number(e,"supervised_targets")
+            assert(kept>=s & kept<=s*n,"individual target count bounds")
+            let files=field(e,"files")
+            let cp=""
+            if name=="actors" { cp=string(files,"target_classes.npy") }
+            push(shards,Shard {path:root+"/"+relative,pool:name,N:n,S:s,targets:kept,
+                token_pin:string(files,"tokens.npy"),target_pin:string(files,"targets.npy"),metadata_pin:string(files,"records.jsonl"),class_pin:cp})
+            pool_rows=pool_rows+s; pool_targets=pool_targets+kept
+            assert(len(shards)<=4096,"individual shard inventory bound")
+        }
+        assert(pool_rows==number(pool,"source_records") & pool_targets==number(pool,"supervised_targets"),"individual pool coverage")
+        rows=rows+pool_rows; targets=targets+pool_targets
+    }
+    assert(len(shards)>0 & rows==number(m,"records") & targets==number(m,"supervised_targets"),"individual complete coverage")
+    return Index {shards:shards,records:rows,targets:targets,manifest_pin:pin}
+}
+
+fn pinned(path:str,pin:str) {
+    assert(file_size(path)>0 & file_size(path)<=8388608,"individual shard file size")
+    assert(Hash.hex_bytes(read_bytes(path))==pin,"individual shard file pin")
+}
+
+fn read_shard(s:Shard)->Data {
+    pinned(s.path+"/tokens.npy",s.token_pin)
+    pinned(s.path+"/targets.npy",s.target_pin)
+    pinned(s.path+"/records.jsonl",s.metadata_pin)
+    IO.check_dtype(s.path+"/tokens.npy","<i8")
+    IO.check_dtype(s.path+"/targets.npy","<i8")
+    let tokens=load_tensor(s.path+"/tokens.npy","int64",2)
+    let targets=load_tensor(s.path+"/targets.npy","int64",3)
+    let classes=zeros("int64",[0,0])
+    if s.class_pin!="" {
+        pinned(s.path+"/target_classes.npy",s.class_pin)
+        IO.check_dtype(s.path+"/target_classes.npy","|u1")
+        classes=load_tensor(s.path+"/target_classes.npy","int64",2)
+        assert(shape(classes)[0]==s.S & shape(classes)[1]==s.N,"individual actor target classes shape")
+    } else { assert(-file_exists(s.path+"/target_classes.npy"),"unexpected individual target classes") }
+    assert(shape(tokens)[0]==s.S & shape(tokens)[1]==s.N,"individual token shape")
+    assert(shape(targets)[0]==s.S & shape(targets)[1]==1 & shape(targets)[2]==s.N,"individual target shape")
+    assert(tmin(tmin(tokens))>=0 & tmax(tmax(tokens))<179334,"individual token vocabulary")
+    assert(tmin(tmin(tmin(targets)))>=-1 & tmax(tmax(tmax(targets)))<179334,"individual target vocabulary")
+    assert(tsum(tsum(tsum(cast(ge(targets,0),"int64"))))==s.targets,"individual supervised target count")
+    for i in 0..s.S { assert(tokens[i][0]==0,"individual row must retain its own BOS") }
+    return Data {tokens:tokens,targets:targets,classes:classes}
+}
+
+# One row per model context. Caller must clear/recreate KV and latent state on
+# each row; sharing an immutable model or scratch buffers does not share history.
+fn row(s:Shard,d:Data,i:int)->Row {
+    assert(i>=0 & i<s.S,"individual row index")
+    let tokens=contiguous(d.tokens[i]); let targets=contiguous(d.targets[i][0])
+    let classes=zeros("int64",[0])
+    if s.class_pin!="" { classes=contiguous(d.classes[i]) }
+    assert(len(tokens)==s.N & len(targets)==s.N,"individual row exact length")
+    for p in 0..s.N-1 { assert(targets[p]<0 | targets[p]==tokens[p+1],"individual next-token alignment") }
+    assert(tsum(cast(ge(targets,0),"int64"))>0,"individual all-masked row")
+    return Row {tokens:tokens,targets:targets,classes:classes,N:s.N}
+}
