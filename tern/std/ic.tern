@@ -1,0 +1,761 @@
+# The Interaction Calculus with labeled superpositions, in tern (docs/ic.md): parse a program, compile it to an
+# interaction net, reduce the net round by round, read the normal form back, collapse its superpositions.
+# The spec is tern/ic_ref.py: the same syntax, net, schedule and readback, so the normal forms print the same and
+# the interaction counts match (tests/test_ic.py). The net's flat int layout (kinds, values, ports) is the one the
+# GPU reducer will use.
+#
+#   import ic
+#   let r = ic.run("(&0{λx (+ x 1) λx (* x 10)} 7)", 1000000)    # Ok(Done { text: "&0{8 70}", ... })
+#   let p = unwrap(ic.parse(src)); let net = unwrap(ic.compile(p)); unwrap(ic.reduce(net, limit))
+#   let t = unwrap(ic.readback(net)); print(ic.show(t), ic.show_stats(net)); ic.collapse(t)
+#
+# Syntax: λx body (or \x body), (f a b), &L{a b} / &L{a b c} (superposition, label L >= 0), !&L{x y} = v; body
+# (duplication, also 3 names), &{..} / !{..} = v; (a fresh label per occurrence of each inlined copy), * (erasure),
+# numbers and (+ a b) (- a b) (* a b) (== a b) (< a b) (> a b), @name = term (definitions, inlined; @main or a last
+# term is the program), # comments. Variables are affine: used at most once (duplicate with !&L{..}).
+
+# ---------------------------------------------------------------- terms
+
+# A Sup / Dup label of -1 is unlabeled (a fresh label when compiled).
+type Term = Var(str) | Lam(str, Term) | App(Term, Term) | Sup(int, list[Term]) | Dup(int, list[str], Term, Term) | Era | Num(int) | Op(int, Term, Term) | Ref(str)
+type Prog = { names: list[str], defs: list[Term], main: Term }
+
+let OPS = ["+", "-", "*", "==", "<", ">"]
+let AUTO = 1000000
+
+# node kinds
+let FREE = 0
+let ROOT = 1
+let ERA = 2
+let NUM = 3
+let CON = 4
+let DUP2 = 5
+let DUP3 = 6
+let OP2 = 7
+let OP1 = 8
+
+fn arity(k: int) -> int {
+    if k == CON || k == DUP2 || k == OP2 { return 2 }
+    if k == DUP3 { return 3 }
+    if k == ROOT || k == OP1 { return 1 }
+    return 0
+}
+
+fn apply_op(op: int, a: int, b: int) -> int {
+    if op == 0 { return a + b }
+    if op == 1 { return a - b }
+    if op == 2 { return a * b }
+    if op == 3 { if a == b { return 1 }; return 0 }
+    if op == 4 { if a < b { return 1 }; return 0 }
+    if a > b { return 1 }
+    return 0
+}
+
+# ---------------------------------------------------------------- lexer
+
+# token kinds: 0 end, 1 lambda, 2 symbol, 3 int, 4 name
+type Tok = { kind: int, text: str, pos: int }
+
+fn _is_digit(c: int) -> logic { return c >= 48 && c <= 57 }
+fn _is_alpha(c: int) -> logic { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 }
+fn _is_sym(c: int) -> logic {
+    return c == 40 || c == 41 || c == 123 || c == 125 || c == 38 || c == 33 || c == 61 || c == 59 || c == 64 ||
+        c == 42 || c == 43 || c == 60 || c == 62
+}
+
+fn lex(src: str) -> Result[list[Tok], str] {
+    let toks: list[Tok] = []
+    let n = len(src)
+    let i = 0
+    while i < n {
+        let c = src[i]
+        if c == 32 || c == 9 || c == 13 || c == 10 {
+            i = i + 1
+        } else if c == 35 {
+            while i < n && src[i] != 10 { i = i + 1 }
+        } else if c == 92 {
+            push(toks, Tok { kind: 1, text: "\\", pos: i })
+            i = i + 1
+        } else if c == 206 && i + 1 < n && src[i + 1] == 187 {
+            push(toks, Tok { kind: 1, text: "λ", pos: i })
+            i = i + 2
+        } else if c == 61 && i + 1 < n && src[i + 1] == 61 {
+            push(toks, Tok { kind: 2, text: "==", pos: i })
+            i = i + 2
+        } else if _is_sym(c) || (c == 45 && (i + 1 >= n || _is_digit(src[i + 1]) == false)) {
+            push(toks, Tok { kind: 2, text: substr(src, i, i + 1), pos: i })
+            i = i + 1
+        } else if _is_digit(c) || c == 45 {
+            let j = i + 1
+            while j < n && _is_digit(src[j]) { j = j + 1 }
+            push(toks, Tok { kind: 3, text: substr(src, i, j), pos: i })
+            i = j
+        } else if _is_alpha(c) {
+            let j = i + 1
+            while j < n && (_is_alpha(src[j]) || _is_digit(src[j])) { j = j + 1 }
+            push(toks, Tok { kind: 4, text: substr(src, i, j), pos: i })
+            i = j
+        } else {
+            return Err(format("unexpected character {} at {}", c, i))
+        }
+    }
+    push(toks, Tok { kind: 0, text: "", pos: n })
+    return Ok(toks)
+}
+
+# ---------------------------------------------------------------- parser
+
+type Ps = { toks: list[Tok], at: list[int] }
+
+fn _peek(p: Ps, k: int) -> Tok {
+    let j = p.at[0] + k
+    if j >= len(p.toks) { return p.toks[len(p.toks) - 1] }
+    return p.toks[j]
+}
+fn _take(p: Ps) -> Tok {
+    let t = p.toks[p.at[0]]
+    p.at[0] = p.at[0] + 1
+    return t
+}
+fn _is(t: Tok, s: str) -> logic { return t.kind == 2 && t.text == s }
+fn _got(t: Tok) -> str {
+    if t.kind == 0 { return "end of input" }
+    return t.text
+}
+fn _expect_sym(p: Ps, s: str) -> Result[Tok, str] {
+    let t = _take(p)
+    if _is(t, s) == false { return Err(format("expected '{}' at {}, got '{}'", s, t.pos, _got(t))) }
+    return Ok(t)
+}
+fn _expect_name(p: Ps) -> Result[str, str] {
+    let t = _take(p)
+    if t.kind != 4 { return Err(format("expected 'name' at {}, got '{}'", t.pos, _got(t))) }
+    return Ok(t.text)
+}
+fn _label(p: Ps) -> Result[int, str] {
+    if _is(_peek(p, 0), "{") { return Ok(-1) }
+    let t = _take(p)
+    if t.kind != 3 { return Err(format("expected 'int' at {}, got '{}'", t.pos, _got(t))) }
+    let v = parse_int(t.text)
+    if v < 0 { return Err(format("a label is a non-negative int, at {}", t.pos)) }
+    return Ok(v)
+}
+fn _op_index(s: str) -> int {
+    for i in 0..len(OPS) { if OPS[i] == s { return i } }
+    return -1
+}
+
+fn _term(p: Ps) -> Result[Term, str] {
+    let t = _take(p)
+    if t.kind == 1 {
+        let name = _expect_name(p)?
+        return Ok(Lam(name, _term(p)?))
+    }
+    if t.kind == 3 { return Ok(Num(parse_int(t.text))) }
+    if t.kind == 4 { return Ok(Var(t.text)) }
+    if t.kind == 2 {
+        if t.text == "*" { return Ok(Era) }
+        if t.text == "@" { return Ok(Ref(_expect_name(p)?)) }
+        if t.text == "(" {
+            let h = _peek(p, 0)
+            if h.kind == 2 && _op_index(h.text) >= 0 {
+                _take(p)
+                let a = _term(p)?
+                let b = _term(p)?
+                _expect_sym(p, ")")?
+                return Ok(Op(_op_index(h.text), a, b))
+            }
+            let f = _term(p)?
+            let nargs = 0
+            while _is(_peek(p, 0), ")") == false {
+                if _peek(p, 0).kind == 0 { return Err(format("unclosed '(' at {}", t.pos)) }
+                f = App(f, _term(p)?)
+                nargs = nargs + 1
+            }
+            _take(p)
+            if nargs == 0 { return Err(format("an application needs an argument, at {}", t.pos)) }
+            return Ok(f)
+        }
+        if t.text == "&" {
+            let lab = _label(p)?
+            _expect_sym(p, "{")?
+            let br: list[Term] = []
+            while _is(_peek(p, 0), "}") == false {
+                if _peek(p, 0).kind == 0 { return Err(format("unclosed '{{' at {}", t.pos)) }
+                push(br, _term(p)?)
+            }
+            _take(p)
+            if len(br) != 2 && len(br) != 3 { return Err(format("a superposition has 2 or 3 branches, at {}", t.pos)) }
+            return Ok(Sup(lab, br))
+        }
+        if t.text == "!" {
+            if _is(_peek(p, 0), "{") == false { _expect_sym(p, "&")? }
+            let lab = _label(p)?
+            _expect_sym(p, "{")?
+            let names: list[str] = []
+            while _peek(p, 0).kind == 4 { push(names, _take(p).text) }
+            _expect_sym(p, "}")?
+            if len(names) != 2 && len(names) != 3 { return Err(format("a duplication binds 2 or 3 names, at {}", t.pos)) }
+            _expect_sym(p, "=")?
+            let v = _term(p)?
+            _expect_sym(p, ";")?
+            return Ok(Dup(lab, names, v, _term(p)?))
+        }
+    }
+    return Err(format("unexpected '{}' at {}", _got(t), t.pos))
+}
+
+fn parse(src: str) -> Result[Prog, str] {
+    let p = Ps { toks: lex(src)?, at: [0] }
+    let names: list[str] = []
+    let defs: list[Term] = []
+    let mains: list[Term] = []
+    while _peek(p, 0).kind != 0 {
+        if _is(_peek(p, 0), "@") && _is(_peek(p, 2), "=") {
+            _take(p)
+            let name = _expect_name(p)?
+            _take(p)
+            if has(names, name) { return Err(format("@{} is defined twice", name)) }
+            push(names, name)
+            push(defs, _term(p)?)
+        } else {
+            if len(mains) > 0 { return Err(format("unexpected term at {}: one main term", _peek(p, 0).pos)) }
+            push(mains, _term(p)?)
+        }
+    }
+    if len(mains) == 0 {
+        if has(names, "main") == false { return Err("no main term: write @main = ... or a term after the definitions") }
+        return Ok(Prog { names: names, defs: defs, main: Ref("main") })
+    }
+    return Ok(Prog { names: names, defs: defs, main: mains[0] })
+}
+
+# ---------------------------------------------------------------- the net
+
+# Node n: kind k[n], value v[n] (label / op / number), w[n] (an OP1's first operand), ports p[4n + s] (s = 0 the
+# principal, 1..3 the auxiliaries; p[x] is the port x is wired to). next: the active pairs (a, b) found for the
+# coming round, flattened. st: interactions, anni, comm, eras, oper, rounds, live, peak, made (this round).
+type Net = { k: list[int], v: list[int], w: list[int], p: list[int], free: list[int], dead: list[int], next: list[int], st: list[int] }
+
+fn _new_net() -> Net {
+    let st: list[int] = [0, 0, 0, 0, 0, 0, 1, 1, 0]
+    let e: list[int] = []
+    return Net { k: [ROOT], v: [0], w: [0], p: [0, 0, 0, 0], free: e, dead: [], next: [], st: st }
+}
+
+fn _alloc(net: Net, kind: int, v: int, w: int) -> int {
+    let n = 0
+    if len(net.free) > 0 {
+        n = pop(net.free)
+        net.k[n] = kind
+        net.v[n] = v
+        net.w[n] = w
+    } else {
+        n = len(net.k)
+        push(net.k, kind)
+        push(net.v, v)
+        push(net.w, w)
+        for s in 0..4 { push(net.p, 0) }
+    }
+    net.st[6] = net.st[6] + 1
+    net.st[8] = net.st[8] + 1
+    return n
+}
+
+fn _kill(net: Net, n: int) {
+    net.k[n] = FREE
+    push(net.dead, n)
+    net.st[6] = net.st[6] - 1
+}
+
+fn _link(net: Net, x: int, y: int) {
+    net.p[x] = y
+    net.p[y] = x
+    if bit_and(x, 3) == 0 && bit_and(y, 3) == 0 && x != y {
+        let a = bit_shr(x, 2)
+        let b = bit_shr(y, 2)
+        if net.k[a] > ROOT && net.k[b] > ROOT {
+            push(net.next, min(a, b))
+            push(net.next, max(a, b))
+        }
+    }
+}
+
+# ---------------------------------------------------------------- compiling a term
+
+# scope: parallel stacks of names, binder ports and used flags; labels: label -> arity; auto: the next fresh label;
+# stack: the definitions being inlined (no recursion).
+type Cx = { net: Net, prog: Prog, names: list[str], ports: list[int], used: list[int], labels: map[int, int], auto: list[int], stack: list[str] }
+
+fn _unbind(cx: Cx, k: int) {
+    for i in 0..k {
+        pop(cx.names)
+        let port = pop(cx.ports)
+        let used = pop(cx.used)
+        if used == 0 {
+            let e = _alloc(cx.net, ERA, 0, 0)
+            _link(cx.net, port, 4 * e)
+        }
+    }
+}
+
+fn _label_of(cx: Cx, lab: int, k: int, what: str) -> Result[int, str] {
+    let l = lab
+    if l < 0 {
+        l = cx.auto[0]
+        cx.auto[0] = l + 1
+    }
+    match map_get(cx.labels, l) {
+        Some(a) => {
+            if a != k { return Err(format("label {} is used with {} and {} branches ({})", l, a, k, what)) }
+        }
+        None => map_set(cx.labels, l, k)
+    }
+    return Ok(l)
+}
+
+fn _go(cx: Cx, t: Term, dest: int) -> Result[int, str] {
+    let net = cx.net
+    match t {
+        Var(x) => {
+            let i = len(cx.names) - 1
+            while i >= 0 {
+                if cx.names[i] == x {
+                    if cx.used[i] != 0 {
+                        return Err(format("variable {} is used twice: duplicate it with !&L{{a b}} = {};", x, x))
+                    }
+                    cx.used[i] = 1
+                    _link(net, cx.ports[i], dest)
+                    return Ok(0)
+                }
+                i = i - 1
+            }
+            return Err(format("unbound variable {}", x))
+        }
+        Lam(x, body) => {
+            let n = _alloc(net, CON, 0, 0)
+            _link(net, 4 * n, dest)
+            push(cx.names, x)
+            push(cx.ports, 4 * n + 1)
+            push(cx.used, 0)
+            _go(cx, body, 4 * n + 2)?
+            _unbind(cx, 1)
+        }
+        App(f, a) => {
+            let n = _alloc(net, CON, 0, 0)
+            _go(cx, f, 4 * n)?
+            _go(cx, a, 4 * n + 1)?
+            _link(net, 4 * n + 2, dest)
+        }
+        Sup(lab, br) => {
+            let k = len(br)
+            let l = _label_of(cx, lab, k, "a superposition")?
+            let kind = DUP2
+            if k == 3 { kind = DUP3 }
+            let n = _alloc(net, kind, l, 0)
+            _link(net, 4 * n, dest)
+            for i in 0..k { _go(cx, br[i], 4 * n + 1 + i)? }
+        }
+        Dup(lab, xs, v, body) => {
+            let k = len(xs)
+            let l = _label_of(cx, lab, k, "a duplication")?
+            let kind = DUP2
+            if k == 3 { kind = DUP3 }
+            let n = _alloc(net, kind, l, 0)
+            _go(cx, v, 4 * n)?
+            for i in 0..k {
+                push(cx.names, xs[i])
+                push(cx.ports, 4 * n + 1 + i)
+                push(cx.used, 0)
+            }
+            _go(cx, body, dest)?
+            _unbind(cx, k)
+        }
+        Era => {
+            let n = _alloc(net, ERA, 0, 0)
+            _link(net, 4 * n, dest)
+        }
+        Num(x) => {
+            let n = _alloc(net, NUM, x, 0)
+            _link(net, 4 * n, dest)
+        }
+        Op(op, a, b) => {
+            let n = _alloc(net, OP2, op, 0)
+            _go(cx, a, 4 * n)?
+            _go(cx, b, 4 * n + 1)?
+            _link(net, 4 * n + 2, dest)
+        }
+        Ref(name) => {
+            let d = -1
+            for i in 0..len(cx.prog.names) { if cx.prog.names[i] == name { d = i } }
+            if d < 0 { return Err(format("undefined @{}", name)) }
+            if has(cx.stack, name) { return Err(format("@{} refers to itself (definitions are inlined: no recursion)", name)) }
+            push(cx.stack, name)
+            # a definition sees none of the enclosing variables: hide them behind an empty name
+            let base = len(cx.names)
+            let sn: list[str] = []
+            for i in 0..base {
+                push(sn, cx.names[i])
+                cx.names[i] = ""
+            }
+            _go(cx, cx.prog.defs[d], dest)?
+            for i in 0..base { cx.names[i] = sn[i] }
+            let done = pop(cx.stack)
+        }
+    }
+    return Ok(0)
+}
+
+fn compile(prog: Prog) -> Result[Net, str] {
+    let net = _new_net()
+    let e: list[str] = []
+    let cx = Cx { net: net, prog: prog, names: e, ports: [], used: [], labels: map_new(), auto: [AUTO], stack: [] }
+    _go(cx, prog.main, 0)?
+    net.st[7] = net.st[6]
+    # the active pairs of the compiled net, in node order, for round 1
+    while len(net.next) > 0 { pop(net.next) }
+    for a in 1..len(net.k) {
+        let q = net.p[4 * a]
+        let b = bit_shr(q, 2)
+        if bit_and(q, 3) == 0 && a < b && net.k[b] > ROOT {
+            push(net.next, a)
+            push(net.next, b)
+        }
+    }
+    return Ok(net)
+}
+
+# ---------------------------------------------------------------- reduction
+
+# Each old aux port keys[i] hands its wire to vals[i]; a wire between two old ports joins their two replacements
+# (made once, from the lower port). keys are in increasing order.
+fn _rewire(net: Net, keys: list[int], vals: list[int]) {
+    for i in 0..len(keys) {
+        let d = keys[i]
+        let t = net.p[d]
+        let j = -1
+        for m in 0..len(keys) { if keys[m] == t { j = m } }
+        if j >= 0 {
+            if d < t { _link(net, vals[i], vals[j]) }
+        } else {
+            _link(net, vals[i], t)
+        }
+    }
+}
+
+fn _interact(net: Net, a0: int, b0: int) {
+    let a = a0
+    let b = b0
+    let ka = net.k[a]
+    let kb = net.k[b]
+    net.st[0] = net.st[0] + 1
+    if ka == kb && (ka == CON || ka == DUP2 || ka == DUP3) && net.v[a] == net.v[b] {
+        net.st[1] = net.st[1] + 1
+        _kill(net, a)
+        _kill(net, b)
+        for i in 1..arity(ka) + 1 { _link(net, net.p[4 * a + i], net.p[4 * b + i]) }
+        return
+    }
+    if (ka == NUM && (kb == OP2 || kb == OP1)) || (kb == NUM && (ka == OP2 || ka == OP1)) {
+        if ka == NUM {
+            a = b0
+            b = a0
+            ka = net.k[a]
+        }
+        net.st[4] = net.st[4] + 1
+        if ka == OP2 {
+            let n = _alloc(net, OP1, net.v[a], net.v[b])
+            _rewire(net, [4 * a + 1, 4 * a + 2], [4 * n, 4 * n + 1])
+        } else {
+            let n = _alloc(net, NUM, apply_op(net.v[a], net.w[a], net.v[b]), 0)
+            _rewire(net, [4 * a + 1], [4 * n])
+        }
+        _kill(net, a)
+        _kill(net, b)
+        return
+    }
+    # commutation: arity(a) copies of b go to a's aux ports, arity(b) copies of a to b's
+    let m = arity(ka)
+    let k = arity(kb)
+    if m == 0 || k == 0 {
+        net.st[3] = net.st[3] + 1
+    } else {
+        net.st[2] = net.st[2] + 1
+    }
+    let ca: list[int] = []
+    for j in 0..k { push(ca, _alloc(net, ka, net.v[a], net.w[a])) }
+    let cb: list[int] = []
+    for i in 0..m { push(cb, _alloc(net, kb, net.v[b], net.w[b])) }
+    for j in 0..k {
+        for i in 0..m { _link(net, 4 * ca[j] + 1 + i, 4 * cb[i] + 1 + j) }
+    }
+    # the replaced ports in increasing order: a's and b's aux ports, the lower node first
+    let keys: list[int] = []
+    let vals: list[int] = []
+    let lo = min(a, b)
+    let hi = max(a, b)
+    for node in [lo, hi] {
+        if node == a {
+            for i in 0..m {
+                push(keys, 4 * a + 1 + i)
+                push(vals, 4 * cb[i])
+            }
+        } else {
+            for j in 0..k {
+                push(keys, 4 * b + 1 + j)
+                push(vals, 4 * ca[j])
+            }
+        }
+    }
+    _rewire(net, keys, vals)
+    _kill(net, a)
+    _kill(net, b)
+}
+
+# Reduce to normal form, round by round (every pair active at a round's start, in the order found); Err when more
+# than `limit` interactions would be needed.
+fn reduce(net: Net, limit: int) -> Result[int, str] {
+    while len(net.next) > 0 {
+        let pairs = net.next[0..len(net.next)]
+        while len(net.next) > 0 { pop(net.next) }
+        net.st[5] = net.st[5] + 1
+        let start = net.st[6]
+        net.st[8] = 0
+        let i = 0
+        while i < len(pairs) {
+            let a = pairs[i]
+            let b = pairs[i + 1]
+            if net.k[a] > ROOT && net.k[b] > ROOT && net.p[4 * a] == 4 * b {
+                _interact(net, a, b)
+                if net.st[0] > limit { return Err(format("no normal form within {} interactions", limit)) }
+            }
+            i = i + 2
+        }
+        net.st[7] = max(net.st[7], start + net.st[8])
+        sort(net.dead)
+        while len(net.dead) > 0 { push(net.free, pop(net.dead)) }
+    }
+    return Ok(net.st[0])
+}
+
+fn show_stats(net: Net) -> str {
+    let s = net.st
+    return format("interactions={} anni={} comm={} eras={} oper={} rounds={} peak={}", s[0], s[1], s[2], s[3], s[4], s[5], s[7])
+}
+
+# ---------------------------------------------------------------- readback
+
+type Rb = { net: Net, lams: map[int, str], dups: map[int, int], order: list[int], budget: list[int] }
+
+fn _lam_name(r: Rb, n: int) -> str {
+    match map_get(r.lams, n) {
+        Some(x) => { return x }
+        None => {
+            let x = format("x{}", len(r.lams))
+            map_set(r.lams, n, x)
+            return x
+        }
+    }
+}
+
+fn _dup_var(r: Rb, n: int, i: int) -> str {
+    let idx = 0
+    match map_get(r.dups, n) {
+        Some(d) => { idx = d }
+        None => {
+            idx = len(r.dups)
+            map_set(r.dups, n, idx)
+            push(r.order, n)
+        }
+    }
+    return format("d{}{}", idx, substr("abc", i - 1, i))
+}
+
+fn _read(r: Rb, q: int) -> Result[Term, str] {
+    r.budget[0] = r.budget[0] - 1
+    if r.budget[0] < 0 { return Err("readback: the term is too large (or the net has a cycle)") }
+    let net = r.net
+    let n = bit_shr(q, 2)
+    let s = bit_and(q, 3)
+    let k = net.k[n]
+    if s == 0 {
+        if k == CON {
+            let x = _lam_name(r, n)
+            return Ok(Lam(x, _read(r, net.p[4 * n + 2])?))
+        }
+        if k == DUP2 || k == DUP3 {
+            let br: list[Term] = []
+            for i in 1..arity(k) + 1 { push(br, _read(r, net.p[4 * n + i])?) }
+            return Ok(Sup(net.v[n], br))
+        }
+        if k == NUM { return Ok(Num(net.v[n])) }
+        if k == ERA { return Ok(Era) }
+        return Err(format("readback: a principal port of kind {}", k))
+    }
+    if k == CON {
+        if s == 1 { return Ok(Var(_lam_name(r, n))) }
+        let f = _read(r, net.p[4 * n])?
+        return Ok(App(f, _read(r, net.p[4 * n + 1])?))
+    }
+    if k == DUP2 || k == DUP3 { return Ok(Var(_dup_var(r, n, s))) }
+    if k == OP2 && s == 2 {
+        let a = _read(r, net.p[4 * n])?
+        return Ok(Op(net.v[n], a, _read(r, net.p[4 * n + 1])?))
+    }
+    if k == OP1 && s == 1 { return Ok(Op(net.v[n], Num(net.w[n]), _read(r, net.p[4 * n])?)) }
+    return Err(format("readback: port {} of kind {}", s, k))
+}
+
+# The normal form as a term: the root's value, wrapped in the definitions of the dups it reaches.
+fn readback(net: Net) -> Result[Term, str] {
+    let r = Rb { net: net, lams: map_new(), dups: map_new(), order: [], budget: [1000000] }
+    let body = _read(r, net.p[0])?
+    let labs: list[int] = []
+    let nms: list[list[str]] = []
+    let vals: list[Term] = []
+    let i = 0
+    while i < len(r.order) {
+        let n = r.order[i]
+        let k = arity(net.k[n])
+        let names: list[str] = []
+        for j in 0..k { push(names, format("d{}{}", i, substr("abc", j, j + 1))) }
+        push(labs, net.v[n])
+        push(nms, names)
+        push(vals, _read(r, net.p[4 * n])?)
+        i = i + 1
+    }
+    let j = len(labs) - 1
+    while j >= 0 {
+        body = Dup(labs[j], nms[j], vals[j], body)
+        j = j - 1
+    }
+    return Ok(body)
+}
+
+fn show(t: Term) -> str {
+    return match t {
+        Var(x) => x
+        Lam(x, b) => format("λ{} {}", x, show(b))
+        App(f, a) => _show_app(t)
+        Sup(l, br) => {
+            let parts: list[str] = []
+            for b in br { push(parts, show(b)) }
+            format("&{}{{{}}}", l, join(parts, " "))
+        }
+        Dup(l, xs, v, b) => format("!&{}{{{}}} = {}; {}", l, join(xs, " "), show(v), show(b))
+        Era => "*"
+        Num(x) => str(x)
+        Op(op, a, b) => format("({} {} {})", OPS[op], show(a), show(b))
+        Ref(name) => "@" + name
+    }
+}
+
+fn _show_app(t: Term) -> str {
+    let args: list[str] = []
+    let h = t
+    let going = true
+    while going {
+        match h {
+            App(f, a) => {
+                push(args, show(a))
+                h = f
+            }
+            _ => { going = false }
+        }
+    }
+    let parts: list[str] = [show(h)]
+    let i = len(args) - 1
+    while i >= 0 {
+        push(parts, args[i])
+        i = i - 1
+    }
+    return "(" + join(parts, " ") + ")"
+}
+
+# ---------------------------------------------------------------- collapse
+
+# env: flattened (label, branch) pairs
+fn _env_get(env: list[int], l: int) -> int {
+    let i = 0
+    while i < len(env) {
+        if env[i] == l { return env[i + 1] }
+        i = i + 2
+    }
+    return -1
+}
+
+# The first superposition (in reading order) whose label env doesn't fix: Some((label, branches)).
+fn _first_open(t: Term, env: list[int]) -> Option[(int, int)] {
+    match t {
+        Sup(l, br) => {
+            let c = _env_get(env, l)
+            if c < 0 { return Some((l, len(br))) }
+            return _first_open(br[c], env)
+        }
+        Lam(x, b) => { return _first_open(b, env) }
+        App(f, a) => {
+            let o = _first_open(f, env)
+            if is_some(o) { return o }
+            return _first_open(a, env)
+        }
+        Op(op, a, b) => {
+            let o = _first_open(a, env)
+            if is_some(o) { return o }
+            return _first_open(b, env)
+        }
+        Dup(l, xs, v, b) => {
+            let o = _first_open(v, env)
+            if is_some(o) { return o }
+            return _first_open(b, env)
+        }
+        _ => { return None }
+    }
+}
+
+fn _resolve(t: Term, env: list[int]) -> Term {
+    return match t {
+        Sup(l, br) => _resolve(br[_env_get(env, l)], env)
+        Lam(x, b) => Lam(x, _resolve(b, env))
+        App(f, a) => App(_resolve(f, env), _resolve(a, env))
+        Op(op, a, b) => Op(op, _resolve(a, env), _resolve(b, env))
+        Dup(l, xs, v, b) => Dup(l, xs, _resolve(v, env), _resolve(b, env))
+        _ => t
+    }
+}
+
+# The branches of a term's superpositions, left to right: a label chosen once takes the same branch everywhere,
+# and only the labels a branch reaches are enumerated.
+fn collapse(t: Term) -> list[Term] {
+    let out: list[Term] = []
+    let e0: list[int] = []
+    let work: list[list[int]] = [e0]
+    while len(work) > 0 {
+        let env = pop(work)
+        match _first_open(t, env) {
+            None => push(out, _resolve(t, env))
+            Some(o) => {
+                let i = o.1 - 1
+                while i >= 0 {
+                    let e = env[0..len(env)]
+                    push(e, o.0)
+                    push(e, i)
+                    push(work, e)
+                    i = i - 1
+                }
+            }
+        }
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- all at once
+
+type Done = { text: str, stats: str, term: Term }
+
+fn run(src: str, limit: int) -> Result[Done, str] {
+    let prog = parse(src)?
+    let net = compile(prog)?
+    reduce(net, limit)?
+    let t = readback(net)?
+    return Ok(Done { text: show(t), stats: show_stats(net), term: t })
+}

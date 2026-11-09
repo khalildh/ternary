@@ -114,6 +114,9 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   Energy-based models: `tern/std/energy.tern` (`import energy`: spin-1 units, exact integer energies; Hopfield
   memories, layered chains trained by equilibrium propagation / CHL / CD with the trit update), `ebm/` (numpy
   reference `ebm/ref.py`, RBM anomaly driver), `examples/energy_{hopfield,ep,rbm,digits}.tern`; `docs/energy.md`.
+  The Interaction Calculus (superposition by optimal sharing: `&L{a b}`, dups, round-by-round net reduction with exact
+  interaction counts): `tern/std/ic.tern` (`import ic`), spec `tern/ic_ref.py`, CLI `examples/ic_run.tern`, programs
+  `examples/ic/`, benchmarks `examples/ic_bench.tern` (`docs/ic.md`; the GPU reducer is planned).
   `sam/` — the Self-Assembling Motif (Liao et al. 2026: learning with no weight transport, four plastic pathways
   under one local rule) in tern, `examples/sam.tern`, numpy reference `sam/ref.py`; integer-only `examples/sam_int.tern` (spec `sam/intref.py`);
   HTM detectors `htm/sam_ae.py`; triadic memory `triadic/sam_mqar.py` (`docs/sam.md`, `docs/htm.md`).
