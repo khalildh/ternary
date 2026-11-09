@@ -328,22 +328,27 @@ fn loop(entry, cnd, for_node, body, var, rv) {
         for c in ctx.continues { push(all, c) }
         let back = join_states(all)
         let nw = restrict(back, entry)
+        if round >= 2 {
+            # Widen: from here a bound only grows. One still moving outwards goes to the end of the range; one
+            # moving inwards keeps the head's value. The fixpoint test is on the widened state (below): the raw
+            # state of x = (x + c) / 2 keeps halving its distance to the head and never equals it.
+            for kk in 1..len(nw) {
+                if nw[kk] != ABSENT & kk < len(head) {
+                    let h = head[kk]
+                    if h != ABSENT {
+                        let lo = h.0
+                        let hi = h.1
+                        if nw[kk].0 < h.0 { lo = -INT_MAX }
+                        if nw[kk].1 > h.1 { hi = INT_MAX }
+                        nw[kk] = (lo, hi)
+                    }
+                }
+            }
+        }
         if same_state(nw, head) {
             let exits = [out]
             for b in ctx.breaks { push(exits, b) }
             return join_states(exits)
-        }
-        if round >= 2 {
-            for kk in 1..len(nw) {
-                if nw[kk] != ABSENT {
-                    let h = get(head, kk)
-                    let lo = nw[kk].0
-                    let hi = nw[kk].1
-                    if lo < h.0 { lo = -INT_MAX }
-                    if hi > h.1 { hi = INT_MAX }
-                    nw[kk] = (lo, hi)
-                }
-            }
         }
         head = nw
     }
