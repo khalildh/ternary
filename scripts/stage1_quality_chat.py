@@ -45,7 +45,7 @@ def source_metadata(data):
     main=data/"next-pile2c"
     metadata={}
     rows={}
-    for pile in {p for _,p in CHAT}:
+    for pile in ("next-pile2b","next-pile2c"):
         directory=data/pile
         meta=load(directory/"meta.json")
         if digest(directory/"tokenizer.json")!=BASE or meta["vocab_size"]!=177147 or meta["dtype"]!="uint32":
