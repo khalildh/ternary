@@ -432,3 +432,26 @@ the eval (it also fixes the run dir); and `Toolset` now refuses a padding list t
 loaded. The M2 toy never hit this (no `padding.npy`). The native Session2 package has the same mask as
 `blocked_ranges.npy`; a bind-trained checkpoint through that runtime needs a package rebuilt with the bind net and
 without those ids, which is why its evaluation here goes through the serve runner.
+
+**Interim results** (the run stopped by the main session at step 2590 / 5.3M tokens; checkpoints 400..2400 kept in
+`runs/tools-unified-m4`; gates by `m4_eval.sh` with the padding fix):
+
+| checkpoint | tokens | held-out tools (both right, 1,000) | chains (198) | retention CE | assistant CE |
+|---|---|---|---|---|---|
+| RAW896 (the base) | 0 | 78.1% [75.4, 80.6] | 5.6% [3.1, 9.7] | 3.2045 | 1.9940 |
+| step_00400 | 0.8M | 98.9% | | 3.2233 (+0.019) | 2.0168 (+0.023) |
+| **step_00800** | 1.6M | **100.0%** [99.6, 100.0] (1000 / 1000) | **100%** (66 / 66 in each of the three) | 3.2294 (+0.025) | 2.0224 (+0.028) |
+| step_01600 | 3.3M | (saturated) | | 3.2514 (+0.047, over the gate) | |
+| step_02400 | 4.9M | (saturated) | | 3.2559 (+0.051, over the gate) | |
+
+The tool evaluation saturates from step 400 (the same question templates as the training data, so this is the
+in-template result: the model has learned to point, and the net binds), and the language CE drifts up monotonically
+with steps: step_00800 is the last checkpoint inside both +0.03 gates. The main session is measuring the kept
+curriculum groups' (spell / big / vm / fs / json / sha / dictionary) val loss per checkpoint and deciding on a short
+second run (a lower lr with a decay); final numbers follow. Because the in-template set saturates, the held-out
+evaluation gained an **out-of-template probe set** (`tooleval ... --probe`, `heldout(probe=True)`): paraphrased
+question templates per family that no training record used (word problems, other operand orders, with the factor or
+the count's argument first), the list written in four formats, longer operands and lists, and two **no-tool
+families** (`notool.repeat`, `notool.first`: a question with numbers that needs no call; a call there is
+over-calling and fails `call_exact`). The scorer is unchanged; the probe numbers of the checkpoints go here when
+they are run.

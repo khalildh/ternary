@@ -243,3 +243,67 @@ def test_write_data(tmp_path):
     bl = tsb.get("bind").lay
     assert bl.BIND in set(ids.tolist()) and bl.GO in set(ids.tolist())
     assert all(mask[i] == 0 for i, t in enumerate(ids.tolist()) if t == bl.GO)      # forced tokens are not targets
+
+
+# ---- the out-of-template probes ----------------------------------------------------------------------------------------
+
+def test_probe_templates_are_held_out():
+    """Every family has probe templates; none is the training template; the probe set covers the no-tool families
+    and varies the list format."""
+    for fam, ts_ in TE.TEMPLATES.items():
+        assert len(ts_) >= 3, fam
+        assert len(set(ts_)) == len(ts_), fam
+    rng = np.random.default_rng(0)
+    for fam in TE.TEMPLATES:
+        for _ in range(10):
+            assert TE.template(rng, fam, True) != TE.TEMPLATES[fam][0]
+            assert TE.template(rng, fam, False) == TE.TEMPLATES[fam][0]
+    ts = TL.Toolset.plan(V0, ["calc", "sort", "echo"])
+    cases = TE.heldout(ts, 34, 9, probe=True)
+    assert {c.family for c in cases} == set(TE.PROBE_FAMILIES)
+    assert len({c.fmt for c in cases if isinstance(c.nums.get("xs"), list)}) >= 3
+    train = {t[0] for t in TE.TEMPLATES.values()}
+    assert all(c.template not in train for c in cases)
+    nt = next(c for c in cases if c.family == "notool.repeat")
+    assert nt.calls == [] and nt.answer == nt.nums["a"]
+    plain = TE.heldout(ts, 30, 9)
+    assert all(c.template in train for c in plain) and all(c.fmt == "brackets" for c in plain)
+
+
+def test_probe_teacher_with_references(tsb):
+    """On the probe set the teacher's skeletons follow each template's operand order (the factor first, the count's
+    argument last, a reversed subtraction): with references the teacher scores 100% on every probe family; the
+    no-tool families are answered literally, with no call."""
+    cases = TE.heldout(tsb, 68, 21, probe=True)
+    bl = tsb.get("bind").lay
+
+    class ProbeTeacher(Teacher):
+        def __call__(self, prompt_ids, max_new):
+            c = self.cases[tuple(prompt_ids)]
+            reply, mask = TE.teacher_reply(c, self.ts, prompt_ids, enc, TM, bind=bool(c.calls), num=num_of(self.ts))
+            return reply, [bool(m) for m in mask], dict(forced=sum(1 for m in mask if not m),
+                                                        forced_ok=sum(1 for m in mask if not m))
+    res = TE.score(cases, ProbeTeacher(tsb, cases), tsb, TM, enc, num_of(tsb))
+    bad = {f: r["counts"] for f, r in res["families"].items() if r["counts"]["both"] < r["n"]}
+    assert res["summary"]["counts"]["both"] == len(cases), bad
+    first = [c for c in cases if c.family == "chain.sort_add_mul" and c.template.index("{f}") < c.template.index("{xs}")]
+    assert first and all(c.skeletons[0][2] == bl.TAIL and c.skeletons[2][4] == bl.U[0] for c in first)
+    rev = [c for c in cases if c.family == "calc.sub" and c.template.index("{b}") < c.template.index("{a}")]
+    assert all(c.skeletons[0][2] == bl.U[1] and c.skeletons[0][4] == bl.U[0] for c in rev)
+    nt = next(r for r in res["rows"] if r["family"] == "notool.repeat")
+    assert bl.BIND not in nt["reply"] and tsb.get("echo").lay.RES not in nt["reply"] and nt["call_exact"]
+
+
+def test_over_calling_fails_call_exact(tsb):
+    """A model that calls the calculator on a no-tool question fails call_exact even when the answer comes out right."""
+    cases = [c for c in TE.heldout(tsb, 34, 22, probe=True) if c.family == "notool.repeat"]
+    ca = tsb.get("calc").lay
+
+    class OverCaller(Teacher):
+        def __call__(self, prompt_ids, max_new):
+            c = self.cases[tuple(prompt_ids)]
+            call = ca.call(c.nums["a"], "add", 0)
+            reply, mask = TE.teacher_reply(c, self.ts, prompt_ids, enc, TM, calls=[("calc", call)], num=num_of(self.ts))
+            return reply, [bool(m) for m in mask], dict(forced=sum(1 for m in mask if not m), forced_ok=0)
+    res = TE.score(cases, OverCaller(tsb, cases), tsb, TM, enc, num_of(tsb))
+    assert res["summary"]["counts"]["call_exact"] == 0 and res["summary"]["counts"]["answer_ok"] == len(cases)
