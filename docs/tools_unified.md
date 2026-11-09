@@ -112,6 +112,45 @@ reference decoder with the nets (toy checkpoints); the full model's runner is th
 `tests/test_tfs_tooleval.py` checks that the teacher's reply scores 100% on every family, and that the #356 failure
 (the right sort and add, then `× 31` instead of the factor) scores `call_exact` false and `tool_input`.
 
+## The general call interfaces, and the call protocol going forward
+
+Two *general* call interfaces exist beside the per-tool token forms, and neither has ever been trained into a
+checkpoint:
+
+- **v1, the host JSON protocol** (#285: `tfs/act.py`, `tfs/act_rt.py`, [tfs_act.md](tfs_act.md)): one block of 16
+  `<|act_*|>` tokens; the model writes `<|act_call|> {"tool": NAME, "arguments": {...}} <|act_end|>`, tools are
+  described by name and JSON schema, discovered from their descriptions (`<|act_tools|>`), and run **on the host**
+  (numpy adapters, the compiled nets behind a call interface, a browser); actors spawn / receive / wait. SFT
+  documents and held-out-family tool-description episodes exist; no checkpoint was trained on them.
+- **native actor v2** ([actor_control.md](actor_control.md), [actors_common_runtime.md](actors_common_runtime.md)):
+  the actor control and the JSON CALL parsing compiled into trit weights, run end to end on Metal with the full
+  next6-l8 checkpoint, actions supplied by a teacher tape; the provider line's `{"tool":"calc","arguments":...}`
+  calls are this interface's. Learned coordination was never trained or evaluated (the lineage above trained the
+  CALL *format* for two tools and failed its gates).
+
+**The call protocol going forward is the per-tool token form**: `<|calc|> .. <|calc_eq|>`, `<|sort|> .. <|sort_go|>`,
+the filesystem's, the speller's, and so on, with `<|bind|>` for operands and `<|result|>` for results. Why: (1) it
+is the form the model already knows (RAW896: 96% of held-out single calls), and the form every curriculum record is
+written in; (2) it is exact end to end in the weights, with no parser between the model and the tool: a schema-described
+JSON call needs a grammar mask (the JSON tool) plus a parser and adapter whose failure modes (duplicate keys,
+copied placeholders, malformed objects) were the provider lineage's main failure class; (3) bind and echo attach to
+it directly. Against a schema-described call, **bind is the argument binding and echo the return value**: a
+schema's named parameters correspond to the operand slots of a call, and `<|arg_k|>` / `<|arg_rk|>` fill them by
+reference; the tool's forced response is the typed return, and `<|result|>` quotes it. What a schema gives and the
+token form does not, discovery of tools from descriptions, stays an open question for tools that are not compiled
+(the host registry of v1 is the place for them: a host tool reachable through one `<|act_call|>` form).
+
+**Retired as the model's call grammar**: the JSON CALL of actor v2 and the provider line (its transport is kept,
+`tfs/remote.py`; its actor control stays as runtime machinery for actors, not as what the model writes for a tool).
+**Kept but untrained**: v1's host registry and action protocol for host-side tools and delegation (`act_rt`): its
+spawn / recv / wait / answer actions have no per-tool equivalent and are the agent layer above tool calls; they are
+not part of M4.
+
+**M4 trains the per-tool token forms only**, with references (bind) and the echo: the calculator, list-tool and chain
+records regenerated in that form, the other groups of the 44k curriculum as they are (already in the token forms).
+No general call form (`<|act_call|>` JSON) is in M4's data: training it would be a third format for the same tools
+before the first one works on chains.
+
 ## Migration
 
 1. (this PR) `tfs/tooleval.py`, `tfs/remote.py`, this page. Nothing in `tfs/` is rewritten; the provider and actor
