@@ -1,5 +1,10 @@
 # Matched call-count and operand curriculum
 
+The completed candidate improves fresh matched task success from 0/24 to 22/24
+and obeys the requested call count and explicit stopping in all 24 cases. It
+remains **unpromoted**: native answers/both regress from #355, two fresh tasks
+fail, and the original frozen chain/single-call gates do not all pass.
+
 This is one separately preregistered Stage 1 run after #356. It targets complete
 operand binding, requested call counts, and stopping after the final answer.
 It is an additive supervised intervention, not a claim that these are the only
@@ -83,3 +88,126 @@ all prior replay examples plus the new contrast; its full context range remains
 The [portable registration and capture audit](verification/call_count_registration_20261109.json)
 records the selected groups, policies, signed reply bindings and acceptance
 thresholds before candidate evaluation.
+
+## Completed training
+
+All 272 updates and 2,563 visits completed in 1,232.38 seconds (20m32s), averaging
+513.15 input positions/s and 251.97 supervised targets/s. The native reader
+verified all 1,443 whole examples. All 75 SRM counters and the Etrit counter
+advanced by exactly 272. The guard recorded Apple M4 Pro Metal execution,
+5,704,595 kernel-dispatch log entries, no CPU fallback and no leftover children.
+Peak process-group RSS was 5,001,968 KiB; minimum free memory was 28%.
+
+The first/eighth presentation losses for the new TRAIN examples were:
+
+| Requested calls | First | Eighth |
+|---|---:|---:|
+| Zero, original-order copy | 0.97222 | 0.01169 |
+| One, sort | 0.86415 | 0.01100 |
+| Three, sort/add/multiply | 0.68468 | 0.00336 |
+
+These are teacher-conditioned training losses, not autonomous success rates.
+The evaluation uses no supplied calls or answers. The candidate ABI, tokenizer,
+and all non-checkpoint descriptor pins match #355.
+
+The trainer implements integer/fixed-point reference semantics with a ternary
+embedding/head. Other projection matrices have int16 masters and int8 compute
+copies; this is a hybrid model, not a claim that every parameter is a trit.
+Metal kernels use floating-point matrix units for bounded integer calculations
+and corrected floating-point estimates in selected integer helpers. See
+`examples/hybrid_int_kernels.tern` and `docs/integer_hybrid.md`; saying that no
+floating-point GPU instructions execute would be inaccurate.
+
+## Completed autonomous evaluation
+
+All 176 task episodes and both language suites completed on the full Metal
+model. This comprises 100 native episodes, 12 signed single-call episodes,
+16 original frozen/development chains, and 48 fresh matched episodes (24 each
+for #355 and the new candidate). The new candidate received no supplied calls
+or answers. Frozen prompts, cases, budgets, scorers and compiled ABI are intact.
+
+| Fresh matched task | #355 | New candidate |
+|---|---:|---:|
+| Zero calls: copy input order | 0/8 | 8/8 |
+| One call: sort | 0/8 | 7/8 |
+| Three calls: sort/add/multiply | 0/8 | 7/8 |
+| Total full success | 0/24 | 22/24 |
+| Exact requested count, valid call schemas | 2/24 | 24/24 |
+| Explicit chat-end | 17/24 | 24/24 |
+
+The new candidate makes exactly 32 authenticated tool calls across these tasks
+(8 one-call cases plus 8 three-call cases). Its first sort includes all original
+operands and matches the signed request/reply in 15/16 call-bearing cases, versus
+6/16 for #355. All eight three-call cases construct the correct initial sort,
+including both four-value and both five-value lists. Success across all three
+requested counts by list length is 6/6 for length two, 5/6 for length three,
+6/6 for length four and 5/6 for length five.
+
+The two failures remain substantive:
+
+- For `[22,1,23]` with multiplier 30, the model correctly sorts to `1,22,23`,
+  then adds 1 and 23 instead of 1 and 22. It correctly follows its erroneous
+  sum with `24 * 30`, returning 720 instead of 690. Count control is correct;
+  selecting the required operands from the returned result is not.
+- A five-value standalone sort omits the value 2. It makes one valid signed
+  request and returns `9,9,27,96` instead of `2,9,9,27,96`.
+
+These are eight matched value groups, with three related tasks per group, and
+share the TRAIN prompt template. They do not establish broad instruction or
+workflow generalization. The additive run also changes total training positions
+and optimizer grouping; the contrast does not isolate one causal mechanism.
+
+| Original evaluation | #355 | New candidate |
+|---|---:|---:|
+| Frozen three-call chains | 0/8 | 2/8 |
+| Development three-call chains | 1/8 | 4/8 |
+| Development single calculator calls | 8/8 | 8/8 |
+| Frozen single-call first-turn audit | 4/4 | 4/4 |
+| Frozen single-call archived scorer | 0/4 | 0/4 |
+
+The archived single-call decoder/scorer continues after chat-end. Both its
+unchanged score and the separate first-turn audit remain in the receipt;
+first-turn successes do not silently replace the original gate.
+
+## Retention and promotion decision
+
+| Native VALID100 metric | RAW896 | #355 | New candidate |
+|---|---:|---:|---:|
+| Exact final answers | 58 | 65 | 62 |
+| Exact call sequences | 67 | 67 | 68 |
+| Both | 49 | 59 | 56 |
+| Stopped | 90 | 98 | 99 |
+
+The improved case is `sort.uniq`. Four previously correct answers regress despite
+correct call sequences: a reversed list duplicates an element, maximum returns
+two copies of 800 instead of one, big-integer addition drops a digit, and a
+comparison reports `gt` instead of `lt`. The lower answer score is not solely
+punctuation or equivalent-answer formatting.
+
+Dictionary gains are preserved: 14/21 exact successful-lookup answers, 21/21 exact
+calls, 21/21 direct answer transitions after the forced reply, and both missing-
+key cases unchanged. The user-requested in-model filesystem subscore is unchanged:
+4/8 exact answers and 2/8 exact call sequences/both. All 16 issued filesystem
+operations succeed; incomplete write payloads and extra model-generated calls
+remain. These are session filesystem operations, not physical disk access.
+
+| Language suite | New CE | Increase from RAW | Limit |
+|---|---:|---:|---:|
+| Retention | 3.220557 | 0.016043 | 0.03 |
+| Assistant | 2.003325 | 0.009316 | 0.03 |
+
+Both language gates pass. The older RAW-relative native gates pass, but the
+preregistered #355 preservation floors (65 answers and 59 both) fail. Fresh full
+success is 22/24 rather than the required 24/24; frozen chains remain below 8/8.
+The combined acceptance result is false. The candidate is preserved for study,
+with no promotion, replacement of an earlier checkpoint, or second training run.
+
+Checkpoint SHA-256:
+`c830652494ed957d395d0eaa9e0c6b8b29fa43b9de32104acaff4649b1eaddb4`.
+Descriptor ID:
+`cdcd34fbf5b863e0d106dbea9e059ac4756a02f1cf8688f8bf2fdb0c65503f65`.
+
+Portable evidence:
+
+- [Full training and autonomous evaluation receipt](verification/call_count_curriculum_20261109.json)
+- [In-model filesystem subscore and traces](verification/call_count_filesystem_20261109.json)
