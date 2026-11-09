@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 from scripts import model_call_count_data_v1 as D
 from scripts import model_call_schema_metrics_v1 as S
 
@@ -22,6 +23,7 @@ def test_zero_call_mask_and_complete_copy():
     assert S.valid_schema({k:D.expected(row)[0][k] for k in ('tool','arguments')})
 
 
+@pytest.mark.skipif(not (D.DIAGNOSTIC/'plan.json').exists(), reason='local sealed Stage 1 artifacts required')
 def test_actual_exclusions_and_repeated_values():
     excluded,lists=D.Q.exclusions(lambda p:None)
     for row in D.D.read(D.DIAGNOSTIC/'plan.json')['cases']:
