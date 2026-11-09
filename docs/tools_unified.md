@@ -392,7 +392,7 @@ passes here). The run:
 ```sh
 hybrid_int_train train RUN from=m4_base/step_00896 from_opt=1 etrit=1 \
     sources=m4_data/tools:0.25,m4_data/skills:0.25,assistant_replay_v1/corpus:0.25,general_replay_v1/corpus:0.25 \
-    data=m4_data/tools tokens=16000000 sched=wsd warmup_tokens=0 decay=0.5 lr=67109 eval_tokens=65536 etrit=1 batch=4 seq=512
+    data=m4_data/tools tokens=16000000 sched=wsd warmup_tokens=0 decay=0.5 lr=67109 eval_tokens=32768 etrit=1 batch=4 seq=512
 ```
 
 (`build/tools_unified/m4_train.sh RUN 16000000`; TERN_DEVICE=gpu.) Batch 4 x 512 as RAW896's run (2,048 tokens per
@@ -414,5 +414,9 @@ RAW896's original copied in as `tokenizer.json`. The ids are the same (the bind 
 training is unaffected; `m4_eval.sh` copies the bind-named tokenizer from `m4_base/` beside a trained step, which is
 what the scorer and the serve runner read. (2) The trainer's start dips free memory to 23-24% for ~15 s (GPU
 buffers) before holding 33-37% with nothing else running, so the guard's floor had to be 20% (25% killed it at
-startup). Speed 1.9-2.2k tokens/s (gmul 2-4 x 10^4 and a few saturations in the first steps), ~2.3 h for 16M
-tokens.
+startup). (3) The first launch died at step 400's val: `eval_tokens=65536` reads past `m4_data/tools/valid.bin`
+(48,845 tokens; `tokfile load_u16: elements 97280..98306 outside the file`, the indices doubled because the reader
+takes a uint32 file as u16 pairs) before any checkpoint was written; relaunched 16:10 with `eval_tokens=32768`
+(the command above and `m4_train.sh` say so now; the first attempt's log is `runs/tools-unified-m4-attempt1.log`,
+whose step-40 train loss 2.1728 is identical: the data path is deterministic). Speed 2.7-2.9k tokens/s (gmul 2-4 x
+10^4 and a few saturations in the first steps), ~1.7 h for 16M tokens.
