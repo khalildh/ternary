@@ -102,6 +102,18 @@ and duplicate operand multiplicity have explicit regression tests.
 
 ## Interpretation and future gates
 
+An explicitly **post-hoc** read-only supplement was added after early episodes
+showed a correct leading map inside incorrect surrounding text, and duplicate
+keys that made the registered strict map unreadable. It examines only the first
+object/attempt, preserves duplicate key occurrences, and separately reports raw
+integer-value presence and a unique exact field map. It does not search later
+corrections, change any registered score, grant execution credit, run another
+episode, or affect acceptance. Three supplemental regression tests passed.
+In particular, strict argument-only output failure must not be equated with
+inability to reproduce any input values. That condition requests no calls, but
+the model may violate the instruction; such episodes cannot establish an
+isolated copying-capacity failure.
+
 This is a descriptive paired study with two cases per length. The concrete
 example changes NAME, ARGS, JSON validity, and example length together; a
 contrast does not isolate NAME alone. Sort-only and argument-only also change
