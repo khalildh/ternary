@@ -10,9 +10,9 @@ from . import vm
 RECIPE="stage1-native-quality-extension-v1"
 TARGETS={"spell":400,"vm":320,"sha":128,"composition":240}
 DAGS={"calc.add->echo":"train","calc.add->calc.add":"train",
-      "calc.mul->echo":"train","calc.add->calc.mul":"train"}
+      "calc.mul->echo":"train","calc.mul->calc.mul":"train"}
 VM_VARIANTS=("square","min","max","mod","product","countdown","fibonacci")
-NATIVE_COMPOSITIONS=("add_echo","mul_echo","add_add","add_mul")
+NATIVE_COMPOSITIONS=("add_echo","mul_echo","add_add","mul_mul")
 WORDS=("amber","apple","atlas","bamboo","banana","basket","bridge","bubble","cactus","camera",
        "candle","circle","cloud","cocoa","coffee","daisy","delta","dinner","dove","eagle",
        "ember","forest","garden","ginger","grape","harbor","honey","jacket","jungle","kitten",
