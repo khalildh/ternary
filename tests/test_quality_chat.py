@@ -61,3 +61,23 @@ def test_reference_validation_keeps_long_complete_document_across_chunk_boundary
     assert list(document_hashes(source))==[
         hashlib.sha256(doc.tobytes()).hexdigest(),
         hashlib.sha256(np.array([22,0],dtype="<u4").tobytes()).hexdigest()]
+
+
+def test_labeled_general_uses_docsrc_ordinals_and_all_target_mask(tmp_path):
+    docs=[[30,31,0],[2,35,4,3,36,4,0],[40,41,0],[50,51,0],[30,31,0]]
+    source=tmp_path/"train.bin"
+    source.write_bytes(np.array(sum(docs,[]),dtype="<u4").tobytes())
+    labels=tmp_path/"labels.txt";labels.write_text("wiki\nchat\ncode\n")
+    ids=tmp_path/"docsrc.bin";ids.write_bytes(np.array([0,1,2,2,0],dtype="<u4").tobytes())
+    quotas=tmp_path/"quotas.tsv";quotas.write_text("wiki\t3\t2\t8\ncode\t3\t2\t8\n")
+    excluded=tmp_path/"exclude.txt"
+    excluded.write_text(hashlib.sha256(np.array(docs[2],dtype="<u4").tobytes()).hexdigest()+"\n")
+    pp=tmp_path/"p.npy"; ll=tmp_path/"l.npy"
+    np.save(pp,np.array([[99]],np.int64));np.save(ll,np.array([1],np.int64))
+    out=tmp_path/"out"
+    result=run("build_quality_general.tern",source,ids,labels,quotas,excluded,pp,ll,out,sum(map(len,docs)))
+    assert result.returncode==0,result.stderr
+    assert np.fromfile(out/"train.bin",dtype="<u4").tolist()==docs[0]+docs[3]
+    assert (out/"train.mask.bin").read_bytes()==bytes([1]*6)
+    lineage=[json.loads(row) for row in (out/"documents.jsonl").read_text().splitlines()]
+    assert [(r["source"],r["source_document"]) for r in lineage]==[("wiki",0),("code",3)]
