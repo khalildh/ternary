@@ -49,3 +49,32 @@ instead (`CodeGen.checked` in `tern/compiler.py`, `checked` in `tern/tc/gen.tern
 On x86 this measured collatz -3% (512 -> 494 ms), fib and the list sum unchanged: there the loops' variables
 x24-x27 live in memory (`tern/x86.py`, "Registers"), which swamps the checks. The ARM64 effect is to be measured on
 the Mac with `run.sh`.
+
+## Does it pay off on real programs? (2026-11-09, x86 container, idle)
+
+Three real workloads, each built by compiler.py from `main`, from this change, and from this change plus a hack
+that loads MAX into x28 once in `main` instead of in every function's prologue (correct only for
+single-threaded programs; for measuring the idea before building it). Median of 7 alternating runs; outputs
+equal across builds (ternc's own: equal between the two builds from this branch, whose ternc source changed):
+
+| workload | main | range check | + MAX once |
+|---|---:|---:|---:|
+| ternc compiling tern/tc (bootstrap stage 1, 28k lines) | 3626 ms | 3749 | 3599 |
+| `examples/tparse_dump.tern` on six tern/tc files | 168 | 169 | 166 |
+| `examples/energy_hopfield.tern 160 3` | 807 | 781 | 781 |
+
+All within noise (run-to-run spread about ±5%). The profiles (perf) say why: the compiled tern code is a small
+share of the time.
+
+| workload | generated code | tern runtime (C) | libc | kernel |
+|---|---:|---:|---:|---:|
+| ternc | 26% | 43% | 20% | 10% |
+| tparse | 15% | 37% | 17% | 31% |
+| hopfield | 0.4% | (tensor kernels, ~99% in C) | | |
+
+The top entries are the collector (`collect_from` 17-18%), allocation (`rt_alloc`, `rt_alloc_atomic` 10-16%),
+page faults (10% in ternc's kernel share, more in tparse's), and string lengths (`strlen` + `rt_gc_strlen`
+about 12% of ternc: strings are NUL-terminated, so a length is a scan unless remembered), then `strcmp`. So
+better instruction selection in the compilers can't move ordinary programs by more than a few percent; the
+collector, the allocator and the string representation can. That is where the next speed work belongs
+(profile on the Mac first: macOS's allocator and page-fault costs differ from Linux's).
