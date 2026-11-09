@@ -53,6 +53,7 @@ class Case:
     answer: object                 # the expected final value: int, list[int], or None (a tool error)
     keys: tuple = ()               # exclusion keys: ("pair", (lo, hi)), ("list", sorted tuple)
     steps: list = field(default_factory=list)      # per call: the value it computes (for the drivers)
+    skeletons: list = field(default_factory=list)  # the calls with references (tfs/bind.py), when the toolset binds
 
     def text(self):
         return self.template.format(**{k: _fmt(v) for k, v in self.nums.items()})
@@ -82,6 +83,15 @@ def _calc_value(op, a, b):
     return C.OPS[op](a, b)
 
 
+def _bl(ts):
+    b = ts.get("bind")
+    return b.lay if b is not None else None
+
+
+def _opt(lay, op):
+    return {v: k for k, v in lay.ops.items()}[op]
+
+
 def gen_calc(ts, rng, op, nd=4):
     lay = ts.get("calc").lay
     a, b = C.operand(rng, int(rng.integers(1, nd + 1))), C.operand(rng, int(rng.integers(1, nd + 1)))
@@ -90,8 +100,10 @@ def gen_calc(ts, rng, op, nd=4):
         if rng.random() < 0.8:
             a = b * int(rng.integers(0, 10 ** int(rng.integers(1, 4))))
     v = _calc_value(op, a, b)
+    bl = _bl(ts)
+    sk = [[bl.BIND, lay.CALC, bl.U[0], _opt(lay, op), bl.U[1], lay.EQ]] if bl else []
     return Case("", "calc." + op, "What is {a} " + SYMBOL[op] + " {b} as an exact integer result?", dict(a=a, b=b),
-                [("calc", lay.call(a, op, b))], v, (pair(a, b),), [v])
+                [("calc", lay.call(a, op, b))], v, (pair(a, b),), [v], sk)
 
 
 def gen_sort(ts, rng, op, nmax=5, vmax=999):
@@ -110,7 +122,10 @@ def gen_sort(ts, rng, op, nmax=5, vmax=999):
         q = INTENT[op] + " {xs}."
     v = SO.result(op, xs, arg)
     nums = dict(xs=xs) if arg is None else dict(xs=xs, k=arg)
-    return Case("", "sort." + op, q, nums, [("sort", lay.call(op, xs, arg))], v, (lst(xs),), [v])
+    bl = _bl(ts)
+    sk = [] if not bl else [[bl.BIND, lay.opid[op], bl.ALL, lay.GO]] if arg is None else \
+        [[bl.BIND, lay.opid[op], bl.TAIL, lay.ARG, bl.U[0], lay.GO]]
+    return Case("", "sort." + op, q, nums, [("sort", lay.call(op, xs, arg))], v, (lst(xs),), [v], sk)
 
 
 def gen_chain_calc_calc(ts, rng, nd=3):
@@ -123,8 +138,11 @@ def gen_chain_calc_calc(ts, rng, nd=3):
             break
     v = _calc_value(op2, r, c)
     q = "First calculate {a} " + SYMBOL[op1] + " {b}; then calculate that result " + SYMBOL[op2] + " {c}."
+    bl = _bl(ts)
+    sk = [[bl.BIND, lay.CALC, bl.U[0], _opt(lay, op1), bl.U[1], lay.EQ],
+          [bl.BIND, lay.CALC, bl.R[0], _opt(lay, op2), bl.U[2], lay.EQ]] if bl else []
     return Case("", "chain.calc_calc", q, dict(a=a, b=b, c=c),
-                [("calc", lay.call(a, op1, b)), ("calc", lay.call(r, op2, c))], v, (pair(a, b), pair(r, c)), [r, v])
+                [("calc", lay.call(a, op1, b)), ("calc", lay.call(r, op2, c))], v, (pair(a, b), pair(r, c)), [r, v], sk)
 
 
 def gen_chain_sort_add_mul(ts, rng, nmax=5, vmax=999):
@@ -138,9 +156,12 @@ def gen_chain_sort_add_mul(ts, rng, nmax=5, vmax=999):
     total = s[0] + s[1]
     v = total * f
     q = "Sort the list {xs}, add the two smallest values, then multiply that sum by {f}."
+    bl = _bl(ts)
+    sk = [[bl.BIND, so.opid["sort"], bl.INIT, so.GO], [bl.BIND, ca.CALC, bl.R[0], ca.ADD, bl.R[1], ca.EQ],
+          [bl.BIND, ca.CALC, bl.R[0], ca.MUL, bl.LAST, ca.EQ]] if bl else []
     return Case("", "chain.sort_add_mul", q, dict(xs=xs, f=f),
                 [("sort", so.call("sort", xs)), ("calc", ca.call(s[0], "add", s[1])), ("calc", ca.call(total, "mul", f))],
-                v, (lst(xs), pair(s[0], s[1]), pair(total, f)), [s, total, v])
+                v, (lst(xs), pair(s[0], s[1]), pair(total, f)), [s, total, v], sk)
 
 
 def gen_chain_sort_min_calc(ts, rng, nmax=5, vmax=999):
@@ -152,8 +173,10 @@ def gen_chain_sort_min_calc(ts, rng, nmax=5, vmax=999):
     r = SO.result(op, xs, None)[0]
     v = _calc_value(op2, r, c)
     q = ("Find the minimum of" if op == "min" else "Find the maximum of") + " {xs}, then calculate it " + SYMBOL[op2] + " {c}."
+    bl = _bl(ts)
+    sk = [[bl.BIND, so.opid[op], bl.INIT, so.GO], [bl.BIND, ca.CALC, bl.R[0], _opt(ca, op2), bl.LAST, ca.EQ]] if bl else []
     return Case("", "chain.sort_min_calc", q, dict(xs=xs, c=c),
-                [("sort", so.call(op, xs)), ("calc", ca.call(r, op2, c))], v, (lst(xs), pair(r, c)), [[r], v])
+                [("sort", so.call(op, xs)), ("calc", ca.call(r, op2, c))], v, (lst(xs), pair(r, c)), [[r], v], sk)
 
 
 def generate(ts, rng, family, **kw):
@@ -247,16 +270,20 @@ def drain(specs, toks, x, out):
         nxt = next((g for g in (s.feed(nxt) for s in specs) if g is not None), None)
 
 
-def teacher_reply(case, ts, prompt_ids, enc, tm, text=" The result is", calls=None):
+def teacher_reply(case, ts, prompt_ids, enc, tm, text=" The result is", calls=None, bind=False):
     """The ideal reply in the unified format: the calls (written) with their forced responses, then the restatement
     through the echo (`text` <|result|> [span <|result_end|>] .) when the toolset has it, else the literal value;
-    returns (reply ids, mask: 1 on the written tokens). calls: the call token lists to write (default: the case's)."""
+    returns (reply ids, mask: 1 on the written tokens). calls: the call token lists to write (default: the case's);
+    bind: write the case's skeletons (references, tfs/bind.py) instead, the net forces the calls."""
     specs = [t.spec() for t in ts.tools]
     toks = []
     out = []
     for x in prompt_ids:
         drain(specs, toks, x, out)
     reply = []
+    if bind:
+        assert case.skeletons, "bind: the toolset has no bind tool, or the family has no skeletons"
+        calls = [("bind", sk) for sk in case.skeletons]
     for kind, call in (calls if calls is not None else case.calls):
         for x in call:
             drain(specs, toks, x, reply)
@@ -288,22 +315,43 @@ def blocks_of(ts):
     return out
 
 
+def syntax(ts):
+    """kind -> (openers, closers) of the tools with a call syntax (tfs/bind.py's destinations)."""
+    from . import bind as BD
+    return {d["kind"]: (set(d["openers"]), set(d["closers"])) for d in BD.destinations(ts)}
+
+
 def calls_of(ts, reply, written):
-    """The model's calls in a reply: each maximal run of written tokens that starts with a tool token (not the echo's)
-    and ends before a forced token (a tool answered it), as (kind, tokens). A run of tool tokens nothing answered
-    (a retyped number in the toy's digit tokens, an abandoned call) is not a call."""
+    """The calls a reply made, as (kind, tokens), in order. For a tool with a call syntax (calc, sort, ...): every
+    closer a forced token follows (the tool answered), back to the tool's latest opener; a bound call counts as what
+    the net forced (its skeleton, whose closer the bind tool answers, does not). For the other tools: each maximal
+    run of written tokens starting with a tool token and ending before a forced token."""
     blk = blocks_of(ts)
-    out, cur = [], None
-    for t, w in zip(reply, written):
+    syn = syntax(ts)
+    bind = ts.get("bind")
+    bl = set(range(bind.lo, bind.lo + bind.S)) if bind is not None else set()
+    out = []
+    n = len(reply)
+    for p, t in enumerate(reply):
+        kind = blk.get(t)
+        if kind is None or kind not in syn:
+            continue
+        openers, closers = syn[kind]
+        if t in closers and p + 1 < n and not written[p + 1] and reply[p + 1] not in bl:
+            o = next((j for j in range(p, -1, -1) if reply[j] in openers), None)
+            if o is not None:
+                out.append((p, kind, list(reply[o:p + 1])))
+    cur = None
+    for p, (t, w) in enumerate(zip(reply, written)):
         if cur is not None:
             if w:
-                cur[1].append(t)
+                cur[2].append(t)
                 continue
-            out.append((cur[0], cur[1]))
+            out.append(tuple(cur))
             cur = None
-        if w and t in blk and blk[t] != "echo":
-            cur = (blk[t], [t])
-    return out
+        if w and t in blk and blk[t] not in syn and blk[t] not in ("echo", "bind"):
+            cur = [p, blk[t], [t]]
+    return [(k, c) for _, k, c in sorted(out, key=lambda x: x[0])]
 
 
 def chars_of(ts, tok=None):
