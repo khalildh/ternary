@@ -15,6 +15,8 @@
 // division by zero. On 1 and 2 nothing of the pending interaction has happened: grow and call again.
 
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
 #define TMAX 6
 typedef struct {  // must match rt_tensor.c
@@ -597,4 +599,480 @@ int64_t rt_ic_lane_run(tensor_t *PROG, tensor_t *ARENA, tensor_t *HDR) {
     int64_t cnt = 0;
     for (int64_t i = 0; i < n; i++) cnt += arena[q[5] + i] != 0;
     return cnt;
+}
+
+// ---- lanes as decision diagrams: sharing by value (tern/std/sup.tern, docs/ic.md "Sharing by value")
+//
+// The same lane programs as ic_lane_run, each value factored as a key and a table: the key is a multi-valued
+// decision diagram over the superposed arguments (level k = argument k, its sizes[k] values as the children) whose
+// terminals are ids 0..m-1, and the table holds the value of each id. Equal sub-diagrams are one node, so a chain of
+// steps keeps one node per distinct intermediate state. An operation on values with the same key (everything derived
+// from the same state), or with a constant, works on the tables alone; values with different keys are joined (one
+// walk over the reachable pairs of ids); before a join, equal values are merged (their ids collapse: the dynamic
+// programming). A select whose condition has one value takes that operand.
+//
+// HDR = [naxes, size_0 .. size_{naxes-1}, from, to, query, qnode, qoff, handle, 0]. handle 0: a new state, its
+// handle written back. Nodes from..to-1 of PROG (ic_lane_run's layout; a leaf's values are in ARENA at its offset) are
+// evaluated, then the query on node qnode: 0 none; 1 its uniformity (returns 1 every combination nonzero, 0 every
+// one zero, 2 mixed); 2 its value for every combination, row-major, written into ARENA at qoff; 3 the number of
+// nonzero combinations; 4 their row-major indices, ascending, written into ARENA at qoff; 9 free the state.
+
+typedef struct { int64_t key, toff, m, merged; } mval_t;
+
+typedef struct {
+    int64_t naxes, sizes[62];
+    int64_t *lvl, *data, nn, cap;  // nodes: level (naxes: a terminal, its id in data), children's start in pool
+    int64_t *pool, np, pcap;
+    int64_t *uniq, ucap;
+    int64_t *tpool, tn, tcap;      // the tables
+    mval_t *res;                   // the program's nodes
+    int64_t rcap;
+} mdd_t;
+
+static uint64_t mix(uint64_t h, uint64_t x) {
+    h ^= x + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    return h * 0xff51afd7ed558ccdULL;
+}
+
+static void *xrealloc(void *p, size_t n) {
+    void *q = realloc(p, n ? n : 1);
+    if (!q) rt_error("ic_mdd_run: out of memory");
+    return q;
+}
+
+static uint64_t node_hash(mdd_t *d, int64_t l, const int64_t *ch, int64_t v) {
+    uint64_t h = mix(0x1234567ULL, (uint64_t)l);
+    if (l == d->naxes) return mix(h, (uint64_t)v);
+    for (int64_t i = 0; i < d->sizes[l]; i++) h = mix(h, (uint64_t)ch[i]);
+    return h;
+}
+
+static int node_eq(mdd_t *d, int64_t n, int64_t l, const int64_t *ch, int64_t v) {
+    if (d->lvl[n] != l) return 0;
+    if (l == d->naxes) return d->data[n] == v;
+    return memcmp(d->pool + d->data[n], ch, (size_t)d->sizes[l] * sizeof(int64_t)) == 0;
+}
+
+static void uniq_grow(mdd_t *d) {
+    int64_t nc = d->ucap ? 2 * d->ucap : 1024;
+    int64_t *t = malloc((size_t)nc * sizeof(int64_t));
+    if (!t) rt_error("ic_mdd_run: out of memory");
+    for (int64_t i = 0; i < nc; i++) t[i] = -1;
+    for (int64_t n = 0; n < d->nn; n++) {
+        int64_t l = d->lvl[n];
+        uint64_t h = node_hash(d, l, l == d->naxes ? 0 : d->pool + d->data[n], d->data[n]);
+        int64_t i = (int64_t)(h & (uint64_t)(nc - 1));
+        while (t[i] >= 0) i = (i + 1) & (nc - 1);
+        t[i] = n;
+    }
+    free(d->uniq);
+    d->uniq = t;
+    d->ucap = nc;
+}
+
+// the node (l, children) or the terminal v, made once; a node whose children are all equal is that child
+static int64_t mk(mdd_t *d, int64_t l, const int64_t *ch, int64_t v) {
+    if (l < d->naxes) {
+        int same = 1;
+        for (int64_t i = 1; i < d->sizes[l]; i++) same &= ch[i] == ch[0];
+        if (same) return ch[0];
+    }
+    if (2 * (d->nn + 1) > d->ucap) uniq_grow(d);
+    uint64_t h = node_hash(d, l, ch, v);
+    int64_t i = (int64_t)(h & (uint64_t)(d->ucap - 1));
+    while (d->uniq[i] >= 0) {
+        if (node_eq(d, d->uniq[i], l, ch, v)) return d->uniq[i];
+        i = (i + 1) & (d->ucap - 1);
+    }
+    if (d->nn == d->cap) {
+        d->cap = d->cap ? 2 * d->cap : 1024;
+        d->lvl = xrealloc(d->lvl, (size_t)d->cap * sizeof(int64_t));
+        d->data = xrealloc(d->data, (size_t)d->cap * sizeof(int64_t));
+    }
+    int64_t n = d->nn++;
+    d->lvl[n] = l;
+    if (l == d->naxes) {
+        d->data[n] = v;
+    } else {
+        int64_t s = d->sizes[l];
+        if (d->np + s > d->pcap) {
+            while (d->np + s > d->pcap) d->pcap = d->pcap ? 2 * d->pcap : 4096;
+            d->pool = xrealloc(d->pool, (size_t)d->pcap * sizeof(int64_t));
+        }
+        memcpy(d->pool + d->np, ch, (size_t)s * sizeof(int64_t));
+        d->data[n] = d->np;
+        d->np += s;
+    }
+    d->uniq[i] = n;
+    return n;
+}
+
+static int64_t term(mdd_t *d, int64_t id) { return mk(d, d->naxes, 0, id); }
+
+static int64_t child_at(mdd_t *d, int64_t n, int64_t level, int64_t i) {
+    return d->lvl[n] == level ? d->pool[d->data[n] + i] : n;
+}
+
+// a table of m words (its offset in tpool)
+static int64_t talloc(mdd_t *d, int64_t m) {
+    if (d->tn + m > d->tcap) {
+        while (d->tn + m > d->tcap) d->tcap = d->tcap ? 2 * d->tcap : 4096;
+        d->tpool = xrealloc(d->tpool, (size_t)d->tcap * sizeof(int64_t));
+    }
+    int64_t off = d->tn;
+    d->tn += m;
+    return off;
+}
+
+// a small hash map from up to 3 int64 keys to an int64, for one join or relabel
+typedef struct { int64_t *e, cap, used; } hmap_t;
+
+static int64_t *hm_slot(hmap_t *m, int64_t a, int64_t b, int64_t c, int *found) {
+    if (2 * (m->used + 1) > m->cap) {
+        int64_t oc = m->cap, *old = m->e;
+        m->cap = oc ? 2 * oc : 1024;
+        m->e = malloc((size_t)m->cap * 4 * sizeof(int64_t));
+        if (!m->e) rt_error("ic_mdd_run: out of memory");
+        for (int64_t i = 0; i < m->cap; i++) m->e[4 * i] = INT64_MIN;
+        m->used = 0;
+        for (int64_t j = 0; j < oc; j++) {
+            int64_t *x = old + 4 * j;
+            if (x[0] == INT64_MIN) continue;
+            int f;
+            int64_t *y = hm_slot(m, x[0], x[1], x[2], &f);
+            memcpy(y, x, 4 * sizeof(int64_t));
+            m->used++;
+        }
+        free(old);
+    }
+    uint64_t h = mix(mix(mix(7, (uint64_t)a), (uint64_t)b), (uint64_t)c);
+    int64_t i = (int64_t)(h & (uint64_t)(m->cap - 1));
+    while (m->e[4 * i] != INT64_MIN) {
+        int64_t *x = m->e + 4 * i;
+        if (x[0] == a && x[1] == b && x[2] == c) {
+            *found = 1;
+            return x;
+        }
+        i = (i + 1) & (m->cap - 1);
+    }
+    *found = 0;
+    return m->e + 4 * i;
+}
+
+static int64_t hm_get(hmap_t *m, int64_t a, int64_t b, int64_t c, int64_t dflt) {
+    int f;
+    int64_t *x = hm_slot(m, a, b, c, &f);
+    return f ? x[3] : dflt;
+}
+
+static void hm_put(hmap_t *m, int64_t a, int64_t b, int64_t c, int64_t v) {
+    int f;
+    int64_t *x = hm_slot(m, a, b, c, &f);
+    if (!f) {
+        x[0] = a;
+        x[1] = b;
+        x[2] = c;
+        m->used++;
+    }
+    x[3] = v;
+}
+
+// ---- relabel: the key with its ids mapped (memo: node -> node)
+static int64_t relabel(mdd_t *d, int64_t n, const int64_t *map, hmap_t *memo) {
+    if (d->lvl[n] == d->naxes) return term(d, map[d->data[n]]);
+    int64_t r = hm_get(memo, n, 0, 0, -1);
+    if (r >= 0) return r;
+    int64_t l = d->lvl[n], s = d->sizes[l];
+    int64_t ch[64], *chp = s <= 64 ? ch : malloc((size_t)s * sizeof(int64_t));
+    if (!chp) rt_error("ic_mdd_run: out of memory");
+    for (int64_t i = 0; i < s; i++) chp[i] = relabel(d, d->pool[d->data[n] + i], map, memo);
+    r = mk(d, l, chp, 0);
+    if (chp != ch) free(chp);
+    hm_put(memo, n, 0, 0, r);
+    return r;
+}
+
+// merge equal values: the table without duplicates, the key relabeled
+static void merge(mdd_t *d, mval_t *v) {
+    if (v->merged) return;
+    v->merged = 1;
+    if (v->m <= 1) return;
+    hmap_t seen = {0};
+    int64_t *map = malloc((size_t)v->m * sizeof(int64_t));
+    int64_t *nt = malloc((size_t)v->m * sizeof(int64_t));
+    if (!map || !nt) rt_error("ic_mdd_run: out of memory");
+    int64_t m2 = 0;
+    for (int64_t i = 0; i < v->m; i++) {
+        int64_t x = d->tpool[v->toff + i];
+        int64_t id = hm_get(&seen, x, 0, 0, -1);
+        if (id < 0) {
+            id = m2++;
+            hm_put(&seen, x, 0, 0, id);
+            nt[id] = x;
+        }
+        map[i] = id;
+    }
+    free(seen.e);
+    if (m2 < v->m) {
+        hmap_t memo = {0};
+        v->key = relabel(d, v->key, map, &memo);
+        free(memo.e);
+        int64_t off = talloc(d, m2);
+        memcpy(d->tpool + off, nt, (size_t)m2 * sizeof(int64_t));
+        v->toff = off;
+        v->m = m2;
+    }
+    free(map);
+    free(nt);
+}
+
+// ---- join: the key of the tuples of ids of up to 3 keys (its new ids in order of discovery), and the tuples
+typedef struct { hmap_t memo, ids; int64_t *tup, nt, tcap; int k; } join_t;
+
+static int64_t join_rec(mdd_t *d, join_t *j, const int64_t *n) {
+    int64_t T = d->naxes;
+    int all_term = 1;
+    for (int q = 0; q < j->k; q++) all_term &= d->lvl[n[q]] == T;
+    if (all_term) {
+        int64_t a = d->data[n[0]], b = j->k > 1 ? d->data[n[1]] : 0, c = j->k > 2 ? d->data[n[2]] : 0;
+        int64_t id = hm_get(&j->ids, a, b, c, -1);
+        if (id < 0) {
+            id = j->nt++;
+            hm_put(&j->ids, a, b, c, id);
+            if (j->nt * 3 > j->tcap) {
+                j->tcap = j->tcap ? 2 * j->tcap : 3 * 1024;
+                j->tup = xrealloc(j->tup, (size_t)j->tcap * sizeof(int64_t));
+            }
+            j->tup[3 * id] = a;
+            j->tup[3 * id + 1] = b;
+            j->tup[3 * id + 2] = c;
+        }
+        return term(d, id);
+    }
+    int64_t r = hm_get(&j->memo, n[0], j->k > 1 ? n[1] : 0, j->k > 2 ? n[2] : 0, -1);
+    if (r >= 0) return r;
+    int64_t l = T;
+    for (int q = 0; q < j->k; q++)
+        if (d->lvl[n[q]] < l) l = d->lvl[n[q]];
+    int64_t s = d->sizes[l];
+    int64_t ch[64], *chp = s <= 64 ? ch : malloc((size_t)s * sizeof(int64_t));
+    if (!chp) rt_error("ic_mdd_run: out of memory");
+    for (int64_t i = 0; i < s; i++) {
+        int64_t m[3];
+        for (int q = 0; q < j->k; q++) m[q] = child_at(d, n[q], l, i);
+        chp[i] = join_rec(d, j, m);
+    }
+    r = mk(d, l, chp, 0);
+    if (chp != ch) free(chp);
+    hm_put(&j->memo, n[0], j->k > 1 ? n[1] : 0, j->k > 2 ? n[2] : 0, r);
+    return r;
+}
+
+static int64_t lane_value(int64_t op, int64_t x, int64_t y, int64_t z) {
+    switch (op) {
+    case 0: return lane_add(x, y);
+    case 1: return lane_sub(x, y);
+    case 2: return lane_mul(x, y);
+    case 11: return x != 0 && y != 0;
+    case 12: return x != 0 || y != 0;
+    case 13: return x;
+    case 14: return z != 0 ? x : y;
+    default:
+        if ((op == 9 || op == 10) && y == 0) rt_error("division by zero");
+        return apply_op(op, x, y);
+    }
+}
+
+static int64_t T_(mdd_t *d, const mval_t *v, int64_t i) { return d->tpool[v->toff + (v->m == 1 ? 0 : i)]; }
+
+// op on values a, b (and the condition c for a select): op 14 is c ? a : b
+static mval_t op_mval(mdd_t *d, int64_t op, mval_t a, mval_t b, mval_t c) {
+    mval_t r = {0, 0, 0, 0};
+    if (op == 13) return a;
+    if (op == 14 && c.m == 1) return d->tpool[c.toff] != 0 ? a : b;  // the condition has one value
+    mval_t ops[3] = {a, b, c};
+    int k = op == 14 ? 3 : 2;
+    // the keys that aren't constants: one distinct key works on the tables, more are joined
+    int64_t key = -1;
+    int same = 1;
+    for (int q = 0; q < k; q++) {
+        if (ops[q].m == 1) continue;
+        if (key < 0) key = ops[q].key;
+        else if (ops[q].key != key) same = 0;
+    }
+    if (key < 0) {  // all constants
+        r.key = term(d, 0);
+        r.m = 1;
+        r.toff = talloc(d, 1);
+        d->tpool[r.toff] = lane_value(op, d->tpool[a.toff], d->tpool[b.toff], op == 14 ? d->tpool[c.toff] : 0);
+        r.merged = 1;
+        return r;
+    }
+    if (same) {
+        int64_t m = 0;
+        for (int q = 0; q < k; q++)
+            if (ops[q].m > 1) m = ops[q].m;
+        r.key = key;
+        r.m = m;
+        r.toff = talloc(d, m);
+        mval_t *A = &ops[0], *B = &ops[1], *C = &ops[2];
+        for (int64_t i = 0; i < m; i++)
+            d->tpool[r.toff + i] = lane_value(op, T_(d, A, i), T_(d, B, i), op == 14 ? T_(d, C, i) : 0);
+        return r;
+    }
+    // different keys: merge equal values first (the dynamic programming), then one walk over the reachable tuples
+    for (int q = 0; q < k; q++) merge(d, &ops[q]);
+    join_t j = {{0}, {0}, 0, 0, 0, k};
+    int64_t n[3];
+    for (int q = 0; q < k; q++) n[q] = ops[q].m == 1 ? term(d, 0) : ops[q].key;
+    r.key = join_rec(d, &j, n);
+    r.m = j.nt;
+    r.toff = talloc(d, j.nt);
+    for (int64_t t = 0; t < j.nt; t++) {
+        int64_t x = T_(d, &ops[0], j.tup[3 * t]), y = T_(d, &ops[1], j.tup[3 * t + 1]);
+        int64_t z = op == 14 ? T_(d, &ops[2], j.tup[3 * t + 2]) : 0;
+        d->tpool[r.toff + t] = lane_value(op, x, y, z);
+    }
+    free(j.memo.e);
+    free(j.ids.e);
+    free(j.tup);
+    return r;
+}
+
+// every combination's value, row-major (level k = argument k)
+static void expand(mdd_t *d, int64_t n, int64_t level, const mval_t *v, int64_t *out, int64_t *pos) {
+    if (level == d->naxes) {
+        out[(*pos)++] = T_(d, v, d->data[n]);
+        return;
+    }
+    for (int64_t i = 0; i < d->sizes[level]; i++) expand(d, child_at(d, n, level, i), level + 1, v, out, pos);
+}
+
+// the number of nonzero combinations under n from level on (memoized per node at its own level)
+static int64_t count_nz(mdd_t *d, int64_t n, int64_t level, const mval_t *v, int64_t *cnt) {
+    if (level == d->naxes) return T_(d, v, d->data[n]) != 0;
+    if (d->lvl[n] > level) return d->sizes[level] * count_nz(d, n, level + 1, v, cnt);
+    if (cnt[n] >= 0) return cnt[n];
+    int64_t t = 0;
+    for (int64_t i = 0; i < d->sizes[level]; i++) t += count_nz(d, d->pool[d->data[n] + i], level + 1, v, cnt);
+    cnt[n] = t;
+    return t;
+}
+
+static void list_nz(mdd_t *d, int64_t n, int64_t level, int64_t prefix, const mval_t *v, int64_t *cnt, int64_t *out,
+                    int64_t *pos) {
+    if (level == d->naxes) {
+        if (T_(d, v, d->data[n]) != 0) out[(*pos)++] = prefix;
+        return;
+    }
+    if (count_nz(d, n, level, v, cnt) == 0) return;
+    int64_t s = d->sizes[level];
+    for (int64_t i = 0; i < s; i++) list_nz(d, child_at(d, n, level, i), level + 1, prefix * s + i, v, cnt, out, pos);
+}
+
+int64_t rt_ic_mdd_run(tensor_t *PROG, tensor_t *ARENA, tensor_t *HDR) {
+    tensor_t *all[3] = {PROG, ARENA, HDR};
+    for (int i = 0; i < 3; i++) {
+        if (all[i]->dtype != 4 || all[i]->rank != 1) rt_error("ic_mdd_run: every argument is a tensor[int64, 1]");
+        rt_t_ready(all[i]);
+    }
+    const int64_t *p = (const int64_t *)PROG->data;
+    int64_t *h = (int64_t *)HDR->data, *arena = (int64_t *)ARENA->data, cap = ARENA->shape[0];
+    int64_t naxes = h[0];
+    if (naxes < 0 || naxes > 62 || HDR->shape[0] < naxes + 8) rt_error("ic_mdd_run: bad header");
+    int64_t *tail = h + 1 + naxes;
+    int64_t from = tail[0], to = tail[1], query = tail[2], qnode = tail[3], qoff = tail[4];
+    mdd_t *d = (mdd_t *)(intptr_t)tail[5];
+    if (query == 9) {
+        if (d) {
+            free(d->lvl), free(d->data), free(d->pool), free(d->uniq), free(d->tpool), free(d->res);
+            free(d);
+        }
+        tail[5] = 0;
+        return 0;
+    }
+    if (!d) {
+        d = calloc(1, sizeof(mdd_t));
+        if (!d) rt_error("ic_mdd_run: out of memory");
+        d->naxes = naxes;
+        for (int64_t k = 0; k < naxes; k++) d->sizes[k] = h[1 + k];
+        tail[5] = (int64_t)(intptr_t)d;
+    }
+    int64_t nprog = PROG->shape[0] / 8;
+    if (from < 0 || to > nprog || (query && (qnode < 0 || qnode >= to))) rt_error("ic_mdd_run: node out of range");
+    if (to > d->rcap) {
+        d->rcap = to > 2 * d->rcap ? to : 2 * d->rcap;
+        d->res = xrealloc(d->res, (size_t)d->rcap * sizeof(mval_t));
+    }
+    for (int64_t n = from; n < to; n++) {
+        const int64_t *q = p + 8 * n;
+        int64_t op = q[0];
+        mval_t v = {0, 0, 0, 0};
+        if (op == 16) {
+            v.key = term(d, 0);
+            v.m = 1;
+            v.toff = talloc(d, 1);
+            d->tpool[v.toff] = q[6];
+            v.merged = 1;
+        } else if (op == 17) {  // argument k: ids 0..size-1 at level k, its values as the table
+            int64_t k = -1;
+            for (int64_t j = 0; j < naxes; j++)
+                if (q[4] == ((int64_t)1 << j)) k = j;
+            if (k < 0 || q[5] + d->sizes[k] > cap) rt_error("ic_mdd_run: a bad leaf");
+            int64_t s = d->sizes[k];
+            int64_t ch[64], *chp = s <= 64 ? ch : malloc((size_t)s * sizeof(int64_t));
+            if (!chp) rt_error("ic_mdd_run: out of memory");
+            for (int64_t i = 0; i < s; i++) chp[i] = term(d, i);
+            v.key = mk(d, k, chp, 0);
+            if (chp != ch) free(chp);
+            v.m = s;
+            v.toff = talloc(d, s);
+            memcpy(d->tpool + v.toff, arena + q[5], (size_t)s * sizeof(int64_t));
+            if (s == 1) v.key = term(d, 0);
+        } else {
+            int64_t a = q[1], b = q[2], c = q[3];
+            if (a < 0 || a >= n || b < 0 || b >= n || ((op == 14 || op == 19) && (c < 0 || c >= n)))
+                rt_error("ic_mdd_run: an operand after its node");
+            int64_t o = op == 19 ? 14 : op;
+            mval_t z = {0, 0, 0, 0};
+            v = op_mval(d, o, d->res[a], d->res[b], o == 14 ? d->res[c] : z);
+        }
+        d->res[n] = v;
+    }
+    if (query == 0) return 0;
+    mval_t *v = &d->res[qnode];
+    if (query == 1) {
+        int nz = 0, z = 0;
+        for (int64_t i = 0; i < v->m; i++) {
+            if (d->tpool[v->toff + i] != 0) nz = 1;
+            else z = 1;
+        }
+        return nz && z ? 2 : nz;
+    }
+    int64_t total = 1;
+    for (int64_t k = 0; k < naxes; k++) total *= d->sizes[k];
+    int64_t key = v->m == 1 ? term(d, 0) : v->key;
+    int64_t pos = 0, ret = 0;
+    int64_t *cnt = 0;
+    if (query == 3 || query == 4) {
+        cnt = malloc((size_t)(d->nn ? d->nn : 1) * sizeof(int64_t));
+        if (!cnt) rt_error("ic_mdd_run: out of memory");
+        for (int64_t i = 0; i < d->nn; i++) cnt[i] = -1;
+    }
+    if (query == 2) {
+        if (qoff < 0 || qoff + total > cap) rt_error("ic_mdd_run: the arena is too short");
+        expand(d, key, 0, v, arena + qoff, &pos);
+        ret = total;
+    } else if (query == 3) {
+        ret = count_nz(d, key, 0, v, cnt);
+    } else if (query == 4) {
+        int64_t m = count_nz(d, key, 0, v, cnt);
+        if (qoff < 0 || qoff + m > cap) rt_error("ic_mdd_run: the arena is too short");
+        list_nz(d, key, 0, 0, v, cnt, arena + qoff, &pos);
+        ret = m;
+    } else {
+        rt_error("ic_mdd_run: unknown query");
+    }
+    free(cnt);
+    return ret;
 }

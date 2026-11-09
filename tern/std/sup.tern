@@ -403,10 +403,22 @@ fn _lanes(mask: int) -> int {
     return n
 }
 
+# Sharing by value: above DENSE_MAX combinations (where dense lanes no longer fit), or when asked (force_mode(1),
+# TERN_SUP_MDD=1; 0 forces dense), the same program runs on decision diagrams (ic_mdd_run: one node per distinct
+# sub-function, so a chain of steps keeps one node per distinct intermediate value); a node then takes no arena space
+# (only the arguments' values and the results do). They pay when values repeat (bounded states: then the work grows
+# with depth instead of with the number of combinations); when values rarely repeat dense lanes are faster.
+let DENSE_MAX = 4000000
+let _mdd: list[logic] = [false]
+let _force_mode: list[int] = [-1]
+
+# -1 choose by size (and TERN_SUP_MDD), 0 dense lanes, 1 decision diagrams: for the lanes calls that follow
+fn force_mode(m: int) { _force_mode[0] = m }
+
 fn _node(op: int, a: int, b: int, c: int, mask: int, k: int) -> Lv {
     let id = bit_shr(len(_prog), 3)
     let off = _top[0]
-    _top[0] = off + _lanes(mask)
+    if _mdd[0] == false || op == 17 { _top[0] = off + _lanes(mask) }
     push(_prog, op)
     push(_prog, a)
     push(_prog, b)
@@ -430,9 +442,8 @@ fn _room() {
 }
 
 # evaluate the pending nodes; the nonzero lanes of node count (count >= 0)
-fn _force(count: int) -> int {
-    _room()
-    # the words added since the last evaluation, into the program tensor
+# the program's words added since the last evaluation, into the program tensor; the tensor
+fn _sync() -> tensor[int64, 1] {
     let w = len(_prog)
     let pt = _ptensor[0]
     let pc = shape(pt)[0]
@@ -444,6 +455,14 @@ fn _force(count: int) -> int {
     }
     if w > _pconv[0] { assign(pt[_pconv[0]..w], tensor(_prog[_pconv[0]..w], "int64")) }
     _pconv[0] = w
+    return pt
+}
+
+# dense: evaluate the pending nodes; the nonzero lanes of node count (count >= 0)
+fn _force(count: int) -> int {
+    _room()
+    let pt = _sync()
+    let w = len(_prog)
     let n = bit_shr(w, 3)
     let h = _hdr[0]
     let k = len(_sizes)
@@ -453,6 +472,34 @@ fn _force(count: int) -> int {
     let r = ic_lane_run(pt[0..w], _arena[0], h)
     _done[0] = n
     return r
+}
+
+# decision diagrams: evaluate the pending nodes, then query node qnode (ic_mdd_run's queries)
+fn _mq(query: int, qnode: int, qoff: int) -> int {
+    _room()
+    let pt = _sync()
+    let w = len(_prog)
+    let n = bit_shr(w, 3)
+    let h = _hdr[0]
+    let k = len(_sizes)
+    h[1 + k] = _done[0]
+    h[2 + k] = n
+    h[3 + k] = query
+    h[4 + k] = qnode
+    h[5 + k] = qoff
+    let r = ic_mdd_run(pt[0..max(w, 8)], _arena[0], h)
+    _done[0] = n
+    return r
+}
+
+# 1 every lane of c nonzero, 0 every lane zero, 2 mixed
+fn _uniform(c: Lv) -> int {
+    if _mdd[0] { return _mq(1, c.id, 0) }
+    let nz = _force(c.id)
+    let n = _lanes(c.mask)
+    if nz == n { return 1 }
+    if nz == 0 { return 0 }
+    return 2
 }
 
 fn lv_const(n: int) -> Lv { return _node(16, 0, 0, 0, 0, n) }
@@ -476,15 +523,15 @@ fn lv_select(c: Lv, a: Lv, b: Lv) -> Lv {
 
 # if c (per lane) then f_then(vs) else f_else(vs): one arm when c is the same in every lane
 fn lv_switch(c: Lv, f_then: fn(list[Lv]) -> Lv, f_else: fn(list[Lv]) -> Lv, vs: list[Lv]) -> Lv {
-    let nz = _force(c.id)
-    let n = _lanes(c.mask)
-    if nz == n { return f_then(vs) }
-    if nz == 0 { return f_else(vs) }
+    let u = _uniform(c)
+    if u == 1 { return f_then(vs) }
+    if u == 0 { return f_else(vs) }
     return lv_select(c, f_then(vs), f_else(vs))
 }
 
 # a lanes function applied to the arguments' values: per combination (row-major, the last argument fastest)
-fn _lanes_run(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> tensor[int64, 1] {
+# a fresh call: the axes, the header, the mode, the arguments as leaves
+fn _setup(args: list[list[int]]) -> list[Lv] {
     while len(_sizes) > 0 { let d = pop(_sizes) }
     while len(_prog) > 0 { let d = pop(_prog) }
     _top[0] = 0
@@ -492,18 +539,25 @@ fn _lanes_run(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> tensor[int64, 1] 
     _pconv[0] = 0
     if len(args) > 62 { return panic("sup: more than 62 superposed arguments") }
     let h: list[int] = [len(args)]
-    let total = 0
+    let combos = 1
     for k in 0..len(args) {
         if len(args[k]) == 0 { return panic(format("sup: argument {} has no values", k + 1)) }
         push(_sizes, len(args[k]))
         push(h, len(args[k]))
-        total = total + len(args[k])
+        combos = combos * len(args[k])
     }
+    for q in 0..6 { push(h, 0) }   # from, to, query / count, qnode, qoff, handle
     push(h, 0)
-    push(h, 0)
-    push(h, -1)
     _hdr[0] = tensor(h, "int64")
-    # the arguments: leaves, written into the arena
+    _mdd[0] = combos > DENSE_MAX
+    match get_env("TERN_SUP_MDD") {
+        Some(v) => {
+            if v == "1" { _mdd[0] = true }
+            if v == "0" { _mdd[0] = false }
+        }
+        None => {}
+    }
+    if _force_mode[0] >= 0 { _mdd[0] = _force_mode[0] == 1 }
     let vs: list[Lv] = []
     for k in 0..len(args) {
         let v = _node(17, 0, 0, 0, bit_shl(1, k), 0)
@@ -512,14 +566,41 @@ fn _lanes_run(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> tensor[int64, 1] 
         assign(_arena[0][off..off + len(args[k])], tensor(args[k], "int64"))
         push(vs, v)
     }
+    return vs
+}
+
+fn _combos() -> int {
+    let n = 1
+    for s in _sizes { n = n * s }
+    return n
+}
+
+# room in the arena for n more words: their offset
+fn _take(n: int) -> int {
+    let off = _top[0]
+    _top[0] = off + n
+    _room()
+    return off
+}
+
+# a lanes function applied to the arguments' values: per combination (row-major, the last argument fastest)
+fn _lanes_run(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> tensor[int64, 1] {
+    let vs = _setup(args)
     let r = f(vs)
+    let total = _combos()
+    if _mdd[0] {
+        let off = _take(total)
+        _mq(2, r.id, off)
+        _mq(9, 0, 0)
+        return _arena[0][off..off + total]
+    }
     let full = bit_shl(1, len(args)) - 1
     if r.mask != full {
         r = lv_op(13, r, _node(17, 0, 0, 0, full, 0))   # copied out over every combination
     }
     _force(-1)
     let off = _prog[8 * r.id + 5]
-    return _arena[0][off..off + _lanes(full)]
+    return _arena[0][off..off + total]
 }
 
 fn lanes_call(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> list[int] {
@@ -528,24 +609,41 @@ fn lanes_call(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> list[int] {
     return out
 }
 
-fn lanes_find(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> list[list[int]] {
-    let r = to_ints(_lanes_run(f, args))
-    let out: list[list[int]] = []
-    for c in 0..len(r) {
-        if r[c] != 0 {
-            let vals: list[int] = []
-            for k in 0..len(args) { push(vals, 0) }
-            let x = c
-            let k = len(args) - 1
-            while k >= 0 {
-                let n = len(args[k])
-                let q = _floor_div(x, n)
-                vals[k] = args[k][x - q * n]
-                x = q
-                k = k - 1
-            }
-            push(out, vals)
-        }
+# combination c's argument values (c in mixed radix, the last argument fastest)
+fn _values(c: int, args: list[list[int]]) -> list[int] {
+    let vals: list[int] = []
+    for k in 0..len(args) { push(vals, 0) }
+    let x = c
+    let k = len(args) - 1
+    while k >= 0 {
+        let n = len(args[k])
+        let q = _floor_div(x, n)
+        vals[k] = args[k][x - q * n]
+        x = q
+        k = k - 1
     }
+    return vals
+}
+
+fn lanes_find(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> list[list[int]] {
+    let out: list[list[int]] = []
+    let vs = _setup(args)
+    let r = f(vs)
+    if _mdd[0] {
+        # only the hits: the diagram's paths to nonzero values, never the whole space
+        let m = _mq(3, r.id, 0)
+        let off = _take(max(m, 1))
+        _mq(4, r.id, off)
+        _mq(9, 0, 0)
+        if m > 0 { for c in to_ints(_arena[0][off..off + m]) { push(out, _values(c, args)) } }
+        return out
+    }
+    let full = bit_shl(1, len(args)) - 1
+    if r.mask != full { r = lv_op(13, r, _node(17, 0, 0, 0, full, 0)) }
+    _force(-1)
+    let off = _prog[8 * r.id + 5]
+    let total = _combos()
+    let d = to_ints(_arena[0][off..off + total])
+    for c in 0..total { if d[c] != 0 { push(out, _values(c, args)) } }
     return out
 }

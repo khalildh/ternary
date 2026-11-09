@@ -32,6 +32,7 @@ the reduction runs.
 | `tern/rt_ic.c` / `tern/ic_native.py` | the CPU reducer in C (the builtins `ic_reduce_native`, `ic_collapse_native`) and the same algorithm in Python for the interpreter |
 | `examples/sup_vs_brute.tern` | an iterated-function search: the net against naive brute force and hand-written squaring |
 | `examples/sup_lanes_bench.tern` | first-order searches: lanes against a plain compiled loop and the net |
+| `examples/sup_dedup_bench.tern` | deep searches (8, 12, 16 steps): decision diagrams against dense lanes and a plain compiled loop |
 | `examples/ic_speed.tern` | interactions per second of the three CPU reducers, and superposed searches end to end |
 | `tests/test_sup.py` | superposed calls against the ordinary functions (random functions of the subset, recursion), compiled, GPU, errors |
 | `examples/ic_bench.tern` | the benchmarks below (`-- big` for the large sizes, compiled; `gpu`: on the GPU reducer) |
@@ -301,6 +302,50 @@ Before fusion (one C call per lane op, a fresh output each time) the same rows w
   52,000 operations for the plain loop. The rest is the walk over the 6,561 results to collect the hits.
 - **Lanes do not replace the net for the asymptotic wins.** The iterated-permutation search above needs lazy
   duplication of functions, which lanes don't have.
+
+## Sharing by value (decision diagrams)
+
+Dense lanes compute each step once per distinct *prefix* of choices. Different prefixes often reach the same
+intermediate *value*, though, and a pure step given the same value does the same work. In the benchmark searches,
+depth 8 has 1,614 distinct values for 6,561 prefixes (+ − *), and 914 (mod steps).
+
+So lanes can also run on decision diagrams (`ic_mdd_run`). Each value is factored into a key and a table:
+- **The key** is a multi-valued decision diagram over the superposed arguments (one level per argument), with
+  hash-consed nodes, whose terminals are small ids.
+- **The table** holds each id's value.
+
+How the operations run:
+- **Same key, or a constant operand:** the operation touches only the tables. That is every step derived from the
+  same state.
+- **Different keys** (the state meets a new argument's choice): the keys are joined by one walk over the reachable
+  pairs of ids. Before a join, equal values are merged, so their ids collapse: that is the dynamic-programming step.
+- **A select whose condition has a single value** takes that operand without looking at the other.
+- **`sup find`** walks the diagram's paths to nonzero values, so its cost depends on the hits, not on the size of
+  the space.
+
+`examples/sup_dedup_bench.tern` (compiled, x86-64 container). Each argument picks two steps (9 values, 3 × 3 ops),
+so 8 arguments make a 16-step search; diagrams are forced in the "diagrams" column:
+
+| depth (steps) | programs | search | hits | diagrams | dense lanes | plain compiled loop |
+|---|---|---|---|---|---|---|
+| 8 | 6,561 | + − * | 10 | 5 ms | 1 ms | 0.5 ms |
+| 8 | 6,561 | mod steps | 16 | 7 ms | 3 ms | 2 ms |
+| 12 | 531,441 | + − * | 212 | 130 ms | 34 ms | 52 ms |
+| 12 | 531,441 | mod steps | 299 | 55 ms | 164 ms | 192 ms |
+| 16 | 43,046,721 | mod steps | 50,170 | **148 ms** | can't run (gigabytes) | 20.7 s |
+
+All methods find the same hits.
+- **Bounded states.** When the states are bounded (each mod step keeps values below about 1,000), the work grows
+  with depth instead of with the number of programs: 7, 55 and 148 ms at depths 8, 12 and 16, while brute force
+  grows by 81 times every four steps. At depth 16 that is 140 times faster than the plain loop, with no dense
+  alternative at all.
+- **Values that rarely repeat.** When values rarely repeat (+ − * over growing numbers), diagrams pay for hashing
+  without saving work, and dense lanes win.
+
+**The automatic choice:** dense lanes up to 4 million combinations, where they fit, and diagrams above.
+`sup.force_mode(1)` or `TERN_SUP_MDD=1` forces diagrams for a smaller search known to have bounded states (`0`
+forces dense lanes). I tried an automatic fallback (abandon a diagram that grows too large and rerun dense): it
+noticed too late to help, so it was removed.
 
 **Still unmeasured:** the GPU reducer on a real GPU.
 

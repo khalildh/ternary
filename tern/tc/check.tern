@@ -131,6 +131,7 @@ let BUILTIN_SIGS = [
     "ic_reduce_native|tensor[int64, 1];tensor[int64, 1];tensor[int64, 1];tensor[int64, 1];tensor[int64, 1];tensor[int64, 1];tensor[int64, 1]|int",
     "ic_collapse_native|tensor[int64, 1];tensor[int64, 1];tensor[int64, 1];tensor[int64, 1]|int",
     "ic_lane_run|tensor[int64, 1];tensor[int64, 1];tensor[int64, 1]|int",
+    "ic_mdd_run|tensor[int64, 1];tensor[int64, 1];tensor[int64, 1]|int",
     "load_imodel|str|imodel",
     "iembed|imodel;int|ints",
     "inorm|ints;ints|iquant",

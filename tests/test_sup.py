@@ -70,10 +70,10 @@ def _body(rng, vs, d, ind):
 
 def random_program(seed: int, n: int) -> str:
     """n random sup fns f<i>(a, b) (each may call the earlier ones), and a check per function: the superposed call
-    (lanes: the functions are first-order) and `sup net` (the Interaction Calculus net) against the ordinary one on
-    every pair of a in A, b in B."""
+    (dense lanes: the functions are first-order), on decision diagrams (sup.force_mode(1)) and `sup net` (the
+    Interaction Calculus net) against the ordinary one on every pair of a in A, b in B."""
     rng = random.Random(seed)
-    src = []
+    src = ["import sup\n"]
     checks = []
     for i in range(n):
         body = _body(rng, ["a", "b"], 3, 1)
@@ -87,7 +87,10 @@ def random_program(seed: int, n: int) -> str:
 let e{i}: list[int] = []
 for a in A {{ for b in B {{ push(e{i}, f{i}(a, b)) }} }}
 let n{i} = sup net f{i}(&{{-3, 0, 1, 2, 7}}, &{{-1, 0, 4}})
-print(list_eq(s{i}, e{i}) && list_eq(n{i}, e{i}), len(s{i}))
+sup.force_mode(1)
+let d{i} = sup f{i}(&{{-3, 0, 1, 2, 7}}, &{{-1, 0, 4}})
+sup.force_mode(-1)
+print(list_eq(s{i}, e{i}) && list_eq(n{i}, e{i}) && list_eq(d{i}, e{i}), len(s{i}))
 """)
     return "".join(src)
 
@@ -424,3 +427,27 @@ def test_select_chains(tmp_path):
     assert out[0] == out[1] and out[2] == out[3]
     if target.RUNS_COMPILED:
         assert compiled(CHAINS, tmp_path) == out
+
+
+def test_find_on_decision_diagrams(tmp_path):
+    """sup find on decision diagrams (forced) against dense lanes and brute force, interpreted and compiled."""
+    src = "import sup\n" + FIND.replace('print(sup find hit(&{0, 2}, 2, &{0..3}, 0, &{16, 64}))\n', "").replace(
+        'print(sup gpu find hit(&{0, 2}, 2, 2, 0, 64))\n', "").replace(
+        "let found = sup find hit(", "sup.force_mode(1)\n    let found = sup find hit(").replace(
+        "    let want: list[list[int]] = []", "    sup.force_mode(-1)\n    let want: list[list[int]] = []")
+    out = interp(src)
+    assert out == ["16 2 true", "-12 2 true", "240 1 true", "64 1 true", "-999 0 true"]
+    if target.RUNS_COMPILED:
+        assert compiled(src, tmp_path) == out
+
+
+@native
+def test_dedup_bench_quick(tmp_path):
+    """examples/sup_dedup_bench.tern quick: decision diagrams, dense lanes and a plain loop find the same hits."""
+    from ternary.paths import ROOT
+
+    exe = str(tmp_path / "sdb")
+    build((ROOT / "examples" / "sup_dedup_bench.tern").read_text(), exe, str(ROOT / "examples" / "sup_dedup_bench.tern"))
+    r = subprocess.run([exe, "quick"], capture_output=True, text=True, timeout=600 * target.TIME_SCALE)
+    assert r.returncode == 0, r.stderr
+    assert "MISMATCH" not in r.stdout and r.stdout.count("hits") == 4

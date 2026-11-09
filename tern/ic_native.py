@@ -324,3 +324,124 @@ def ic_lane_run(PROG, ARENA, HDR):
 
 
 BUILTINS["ic_lane_run"] = ic_lane_run
+
+
+_MDD: dict[int, dict] = {}  # ic_mdd_run's states by handle
+
+
+def _lane_value(op, x, y, z):
+    if op <= 10:
+        if op in (9, 10) and y == 0:
+            raise TernError("division by zero")
+        return _apply(op, x, y)
+    if op == 11:
+        return int(x != 0 and y != 0)
+    if op == 12:
+        return int(x != 0 or y != 0)
+    if op == 13:
+        return x
+    return x if z != 0 else y
+
+
+def ic_mdd_run(PROG, ARENA, HDR):
+    """rt_ic.c's rt_ic_mdd_run: lane programs on decision diagrams (the same answers; the node numbering differs)."""
+    import sys
+
+    for t in (PROG, ARENA, HDR):
+        if not (isinstance(t, Tensor) and t.dtype == "int64" and t.rank == 1):
+            raise TernError("ic_mdd_run: every argument is a tensor[int64, 1]")
+    p = [int(x) for x in PROG.a]
+    h = HDR.a
+    naxes = int(h[0])
+    sizes = [int(x) for x in h[1:1 + naxes]]
+    frm, to, query, qnode, qoff, handle = (int(x) for x in h[1 + naxes:7 + naxes])
+    if query == 9:
+        _MDD.pop(handle, None)
+        h[6 + naxes] = 0
+        return 0
+    if handle == 0:
+        handle = max(_MDD, default=0) + 1
+        _MDD[handle] = {"nodes": [], "uniq": {}, "memo": {}, "res": {}}
+        h[6 + naxes] = handle
+    st = _MDD[handle]
+    nodes, uniq, memo, res = st["nodes"], st["uniq"], st["memo"], st["res"]
+    T = naxes
+
+    def mk(level, key):
+        if level < T and all(c == key[0] for c in key):
+            return key[0]
+        k = (level, key)
+        if k not in uniq:
+            uniq[k] = len(nodes)
+            nodes.append(k)
+        return uniq[k]
+
+    def term(v):
+        return mk(T, v)
+
+    def lvl(n):
+        return nodes[n][0]
+
+    def child(n, i, level):
+        return nodes[n][1][i] if lvl(n) == level else n
+
+    def apply(op, a, b, c):
+        if op == 13:
+            return a
+        if op == 14 and lvl(c) == T:
+            return a if nodes[c][1] != 0 else b
+        if lvl(a) == T and lvl(b) == T and (op != 14 or lvl(c) == T):
+            return term(_lane_value(op, nodes[a][1], nodes[b][1], nodes[c][1] if op == 14 else 0))
+        key = (op, a, b, c if op == 14 else -1)
+        if key in memo:
+            return memo[key]
+        level = min(lvl(a), lvl(b), lvl(c) if op == 14 else T)
+        ch = tuple(apply(op, child(a, i, level), child(b, i, level), child(c, i, level) if op == 14 else -1)
+                   for i in range(sizes[level]))
+        r = mk(level, ch)
+        memo[key] = r
+        return r
+
+    old = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(old, 10_000))
+    try:
+        for n in range(frm, to):
+            op = p[8 * n]
+            if op == 16:
+                res[n] = term(p[8 * n + 6])
+            elif op == 17:
+                k = p[8 * n + 4].bit_length() - 1
+                off = p[8 * n + 5]
+                res[n] = mk(k, tuple(term(int(ARENA.a[off + i])) for i in range(sizes[k])))
+            else:
+                o = 14 if op == 19 else op
+                res[n] = apply(o, res[p[8 * n + 1]], res[p[8 * n + 2]], res[p[8 * n + 3]] if o == 14 else -1)
+        if query == 0:
+            return 0
+        r = res[qnode]
+        if query == 1:
+            return (1 if nodes[r][1] != 0 else 0) if lvl(r) == T else 2
+
+        def walk(n, level, prefix, out, values):
+            if level == T:
+                if values:
+                    out.append(nodes[n][1])
+                elif nodes[n][1] != 0:
+                    out.append(prefix)
+                return
+            for i in range(sizes[level]):
+                walk(child(n, i, level), level + 1, prefix * sizes[level] + i, out, values)
+
+        out: list[int] = []
+        walk(r, 0, 0, out, query == 2)
+        if query == 3:
+            return len(out)
+        if qoff < 0 or qoff + len(out) > len(ARENA.a):
+            raise TernError("ic_mdd_run: the arena is too short")
+        ARENA.a[qoff:qoff + len(out)] = out
+        return len(out)
+    finally:
+        sys.setrecursionlimit(old)
+
+
+BUILTINS["ic_mdd_run"] = ic_mdd_run

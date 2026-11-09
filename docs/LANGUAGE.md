@@ -3996,6 +3996,10 @@ kernels); the results are the same. On the CPU there are two ways a call runs, w
   once, and the operations run fused in C (`ic_lane_run`: a program of lane nodes evaluated when a value is
   needed, if / else chains in one pass). An `if` whose condition differs between lanes computes both
   arms and picks per lane.
+  Above 4 million combinations (or with `sup.force_mode(1)` after `import sup`, or `TERN_SUP_MDD=1`) the lanes run
+  on decision diagrams instead (`ic_mdd_run`): equal intermediate values share one node, so a search whose states are
+  bounded costs about its depth times its distinct states, not its number of combinations. `sup find` then visits
+  only the paths to hits (docs/ic.md "Sharing by value").
 - **The net,** for everything else: the Interaction Calculus reducer in C (`ic_reduce_native`).
 
 `sup net f(...)` forces the net. A sup fn is also an ordinary function, called as usual, unless it (or a sup fn it calls) holds a
