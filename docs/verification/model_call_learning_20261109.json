@@ -1,0 +1,530 @@
+{
+  "artifact_directory": "/Volumes/PRO-G40/Code/ternary/build/stage1/model_call_learning_v1",
+  "frozen_workload_plan_id": "6a051b54493702ed959bc51dd44a664426c6a31e5e56881e430d73f4f5112148",
+  "plan_sha256": "f3c6869fbde36d81ddb4001dd9c51008fbb56c591765243b69ea63c526080cf8",
+  "excluded_commutative_pairs": [
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      2
+    ],
+    [
+      0,
+      4
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      1,
+      2
+    ],
+    [
+      1,
+      3
+    ],
+    [
+      1,
+      9
+    ],
+    [
+      2,
+      5
+    ],
+    [
+      2,
+      6
+    ],
+    [
+      2,
+      7
+    ],
+    [
+      3,
+      6
+    ],
+    [
+      3,
+      9
+    ],
+    [
+      4,
+      4
+    ],
+    [
+      4,
+      8
+    ],
+    [
+      5,
+      9
+    ],
+    [
+      7,
+      7
+    ],
+    [
+      12,
+      31
+    ],
+    [
+      14,
+      27
+    ],
+    [
+      17,
+      23
+    ],
+    [
+      19,
+      29
+    ],
+    [
+      22,
+      30
+    ]
+  ],
+  "excludes_pairs_across_operations": true,
+  "baseline": {
+    "cases": 4,
+    "provider_calls": 0,
+    "task_passes": 0,
+    "answers_exact": 0,
+    "report_sha256": "f4ca4415a663a19db761c68bb25f29c14e51f7b8efbf0967150b6660c35eb61e",
+    "rows": [
+      {
+        "id": "heldout-000",
+        "expected": "391",
+        "final_ordinary_answer": "The result is 17.",
+        "logical_calls": 1,
+        "provider_calls": 0,
+        "task_pass": false
+      },
+      {
+        "id": "heldout-001",
+        "expected": "41",
+        "final_ordinary_answer": "The result is 68.",
+        "logical_calls": 2,
+        "provider_calls": 0,
+        "task_pass": false
+      },
+      {
+        "id": "heldout-002",
+        "expected": "551",
+        "final_ordinary_answer": "The result is {\"result\":19}.The result is {\"result\":19}.",
+        "logical_calls": 2,
+        "provider_calls": 0,
+        "task_pass": false
+      },
+      {
+        "id": "heldout-003",
+        "expected": "52",
+        "final_ordinary_answer": "To add 22 and 30, we need to add 22 and 30. We can do this by using the remote calc tool, which is available in the command module. \n\nThe remote calc tool is available in the command module, which is available in the command module.",
+        "logical_calls": 0,
+        "provider_calls": 0,
+        "task_pass": false
+      }
+    ]
+  },
+  "dataset": {
+    "records": 32,
+    "add": 16,
+    "mul": 16,
+    "policy_call_targets": 748,
+    "policy_answer_targets": 74,
+    "supervised_targets": 822,
+    "input_lengths": [
+      124,
+      126,
+      128,
+      130,
+      132
+    ],
+    "manifest_sha256": "9f2d2d9c49e23829b8c2e5d216f711abf6c3fe4c58ed9a08411d48cd7c64e92a",
+    "native_reader_receipt_sha256": "84b235c7ee2ee5018ac4022bc2882f87fbb2dc2a8637cb1047758710da3e1187",
+    "packing": false,
+    "padding": false,
+    "training_started": false,
+    "scope": "verified seed set, not complete 4k-per-skill curriculum"
+  },
+  "validation": {
+    "episodes": 36,
+    "all_metal": true,
+    "all_guards_passed": true,
+    "max_group_rss_kib": 2876672,
+    "minimum_free_percent": 39,
+    "seconds": 524.5925667509437,
+    "owned_processes_left": 0,
+    "regression_tests": 8
+  },
+  "raw896_unchanged": true,
+  "training_started": false,
+  "combined_mtls_tested": false,
+  "simultaneous_multi_actor_model_execution_tested": false,
+  "evidence": [
+    {
+      "id": "heldout-000",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.7 ms"
+      ],
+      "kernels": 190037,
+      "guard_sha256": "593441041f5932912181b7fb2be0ca9aba40af950c138905568dfa030ddcad83",
+      "execution_sha256": "7aa4878d5587d170c596a29540a6d55413447ab579d53c51a0169840c0ebc020",
+      "signed_frames_sha256": "73db7204afcf800c628ac189bef6dc7c51718b5646bace4c48d4c6f45c12be9f"
+    },
+    {
+      "id": "heldout-001",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.5 ms"
+      ],
+      "kernels": 303761,
+      "guard_sha256": "1d5fffc244f27f754ab8b898aeede45bd3d575fd49481173dbf12440bdf2c7c9",
+      "execution_sha256": "e60565be43b1a5d6aa5f64cf4122a2de37e3cf9802e939aa051096a092d4e675",
+      "signed_frames_sha256": "82e1b025a30aa6c5aae9dc8925f7ca695e3c74f1a2b6a0d566188e895aef9c67"
+    },
+    {
+      "id": "heldout-002",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.6 ms"
+      ],
+      "kernels": 389054,
+      "guard_sha256": "613e43afbca7341ab6cec6bc8f2af4ad14d10a02299bc3bd749bea151fb323b7",
+      "execution_sha256": "bf0ecbeb4501a76dcec764a02df840becbdf0d524a3c132c2f4a72c38cc2d976",
+      "signed_frames_sha256": "e72474e8d5a1e920950dd9ffee3e08493faa73d39f4e6d7996f1409d0854ea14"
+    },
+    {
+      "id": "heldout-003",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.5 ms"
+      ],
+      "kernels": 625979,
+      "guard_sha256": "2396a552604829e036ff880d25702f493068c3824cb07721fb0e81dffab279b8",
+      "execution_sha256": "18366945e50cc557ec79efc6df2c6e03664e2c4fe5301bca0d0cc7a38e57a674",
+      "signed_frames_sha256": "2eabc3f5903513765d1cff26797f82f47deb3bd7a4ed11ef160691e171343e37"
+    },
+    {
+      "id": "train-000",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.6 ms"
+      ],
+      "kernels": 273878,
+      "guard_sha256": "80243d234437e047edb478acb544e3572c5f4ca16b16e850c60c3809d1bc30ce",
+      "execution_sha256": "367688ef0e6a5d6769f6dfb1bea73765b5eadf6ef0b36fc3235be220d0c9b4fe",
+      "signed_frames_sha256": "f70b6d5332de5fd27fec6ac36376932f5858d8e917c2918dfecb2ebd4f9beea5"
+    },
+    {
+      "id": "train-001",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.7 ms"
+      ],
+      "kernels": 283345,
+      "guard_sha256": "418b878aad390a5d4e9ec2933cf9d8d8278c9efc0508e0871f84e8b3f2b73004",
+      "execution_sha256": "d96b0012c4d129437227b00aadfdcb9ef3ce02130afa54e43a60d1f47085220a",
+      "signed_frames_sha256": "3b52a45adc74f38f59434eff84d687bf53f360b88643854addd3cb669389ac7e"
+    },
+    {
+      "id": "train-002",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.7 ms"
+      ],
+      "kernels": 283345,
+      "guard_sha256": "ff39faf76563d2288b15458f1c9098004393d6aa7872932f0f85abb0dc7a702c",
+      "execution_sha256": "55d8048df65e9e3e05518535fbc4db04fb2bfb6ec9a312ef41a6b54337c24348",
+      "signed_frames_sha256": "8ca72f7295e7d37098e19b5eb932803383327553d4d6a8dbc4bb8b8c472e74f5"
+    },
+    {
+      "id": "train-003",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.6 ms"
+      ],
+      "kernels": 301698,
+      "guard_sha256": "847a7effc138e6c058e9ef5b6197027ab0d8c4aae180f8064495ab5191076aca",
+      "execution_sha256": "d12aa089aa3bc65d4b31d66c3e6a11e97c0c5462fb9f6843e041573056483445",
+      "signed_frames_sha256": "faf8b8234816a540470a290b9dd4276067e3af36359b263739adbd67ad07bb88"
+    },
+    {
+      "id": "train-004",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.6 ms"
+      ],
+      "kernels": 292812,
+      "guard_sha256": "5e7ca4e6e4d1102fecee912740a8479f74f5fba2b38a3bf8b5dd616a663f8f6b",
+      "execution_sha256": "7ca785d9b7764fa7b8cac063339f3b9bd6e8d2e6db160edbddba15115b8d814f",
+      "signed_frames_sha256": "e7811a4c2f4c0b0f0588757f34e7bed54be9911c95374b98638e6f89974a8b5e"
+    },
+    {
+      "id": "train-005",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.5 ms"
+      ],
+      "kernels": 283345,
+      "guard_sha256": "3500b019123c0c08a123d7ebb3617868b6c67d01dc374a2d40d6e56e659abf78",
+      "execution_sha256": "0b136dca9f8b917fd84f6f365df44288bd42b546b40872e009ee236d5c5600eb",
+      "signed_frames_sha256": "f8b87e3cb6674caed2850267c874cc52130ca88974a217c1839c811195a06b72"
+    },
+    {
+      "id": "train-006",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.5 ms"
+      ],
+      "kernels": 283345,
+      "guard_sha256": "f9ea4bf9e3cfce8b1b451e158f2e4c9982ad28c381f4d408552f64cdffdb0bc4",
+      "execution_sha256": "1b7fecf378fe1292eb190f228a906b164645aa560f94b33e6c09f8498654c01b",
+      "signed_frames_sha256": "2165fcbf42f8416744a7297fa5a67b8982f7818914600d69fe2db59769d256d5"
+    },
+    {
+      "id": "train-007",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.4 ms"
+      ],
+      "kernels": 292231,
+      "guard_sha256": "f4fbbe3ca4f38c85bdb7810763d742e94bde1bdad8ee974604de6b968dbbb716",
+      "execution_sha256": "28b0f13b9d8e7ef0da26ac768dc265bd6254b356ce5b1486442abf5d0adb0fac",
+      "signed_frames_sha256": "b314725c404853f61e5cbeee43786e527c749f5258fda1cd688f07d0684b44a8"
+    },
+    {
+      "id": "train-008",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.5 ms"
+      ],
+      "kernels": 283345,
+      "guard_sha256": "5ba7856223ce3197e8140d1b39416c215f06b02af37fa703bb406341e7f336fe",
+      "execution_sha256": "37791736ddb98b417972f824bbd2108212bc4d60a84e04195aa6f43be9e62324",
+      "signed_frames_sha256": "c768fedb8607fbd8101c87b81f20bf27800ee38f3517f8224a031554db773696"
+    },
+    {
+      "id": "train-009",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.5 ms"
+      ],
+      "kernels": 301698,
+      "guard_sha256": "1c7a89401596f0c54e2bcba359a64fa6d241b1cb63dd249e833b2aa4a0933702",
+      "execution_sha256": "da8f9ac13fc5820ba067db0197fccb11d24e00f1c0c483f4b9a7b231cc476f9a",
+      "signed_frames_sha256": "68a0bc0659246df65f3566f84e1841d5d0ff80b752948be5a3e3a843a9548138"
+    },
+    {
+      "id": "train-010",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.6 ms"
+      ],
+      "kernels": 264992,
+      "guard_sha256": "912be612360df10465996daba0896b5b7dd57e99f8bc2e146a1f5f823a9c6a7d",
+      "execution_sha256": "c3cc86cf0b3456d727ed2780b3e9cf5b07d6eb60232dd2ac76472f8a5fa5d972",
+      "signed_frames_sha256": "eca0f05b12ad836960c1a37b7c19a7f726a5d59d5ec540f3a6dea58379ad28a8"
+    },
+    {
+      "id": "train-011",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.6 ms"
+      ],
+      "kernels": 301698,
+      "guard_sha256": "9ea88404f275773849c6039c159a87ca1cf1510e77786956198c3627d3e6d23b",
+      "execution_sha256": "e11559a1d8fb918b033e621af6ffbfffe343ee28dcda63a4d851ca2c8e70ccd2",
+      "signed_frames_sha256": "9d4a65c2379a7a31e2f4c1183b35d4d5bbba94ca3cd4b2e1ad7a835f83ae76d3"
+    },
+    {
+      "id": "train-012",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.5 ms"
+      ],
+      "kernels": 292812,
+      "guard_sha256": "28e549faedee7c4be170f776b40eeedb30b476c95b464ad1230b7d1787d48359",
+      "execution_sha256": "ef731c55f8cd51eaa20ef63a5de724a3030f352aa62a1e89c892126a174bca11",
+      "signed_frames_sha256": "d106cf9ba1e7e22e5cb9a2e5fada6a4405f03087ddd3e78cdd37f79c44dabf2b"
+    },
+    {
+      "id": "train-013",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.5 ms"
+      ],
+      "kernels": 301698,
+      "guard_sha256": "dd52c96fd37f571727e19649a4d8389ade65a2f039b922b0d10869ec0add19ba",
+      "execution_sha256": "9e18a4d6329f50d5777ffd163c2da17e17bda4e9f07b02e032375ecbcb2879c5",
+      "signed_frames_sha256": "738e231ca5affb70b2f26375a6904fd8f8371a35d3b77be4ad3726b02cb67e44"
+    },
+    {
+      "id": "train-014",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.6 ms"
+      ],
+      "kernels": 283345,
+      "guard_sha256": "65e682514ebb70299d277af544708ff7f44e6e3869c9b7152de8643f218bfd5a",
+      "execution_sha256": "7a96984f576efe0df0ffc3248113e1445f3fb32c74086e9f096fb50fd83347e3",
+      "signed_frames_sha256": "15429cc9a5ee7b8cf1f63459b5fa247de00a90e5d627198e24818e52d436b650"
+    },
+    {
+      "id": "train-015",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.5 ms"
+      ],
+      "kernels": 301698,
+      "guard_sha256": "3e3ed748e39efd9259f31cb7fb83a0467e13e5e451ae3d647c5ef810758d0129",
+      "execution_sha256": "8ddecf01a5115ded7d4f197f6ea534e2bd900d6b1159298f5ab0a247f1299b38",
+      "signed_frames_sha256": "aa79bbf2104e0de0624e8f7cdacadbc9675770e56cb026e7a9f7f2bf4dc16793"
+    },
+    {
+      "id": "train-016",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.5 ms"
+      ],
+      "kernels": 292812,
+      "guard_sha256": "1ee8889fea79709fac34438396051fd118635f1dbeee04a371afab6feeffc499",
+      "execution_sha256": "9622b3c6a9b0b88c2e03433b70e702e46d24fe12d3937486ee00f7f3fc0dd650",
+      "signed_frames_sha256": "38b9e019cd4434dbe712faceb73df66aef7f2b31cc9e62cdf213ba83145a3c14"
+    },
+    {
+      "id": "train-017",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.4 ms"
+      ],
+      "kernels": 301698,
+      "guard_sha256": "1418e153bbfe5dede3d5bacec6cb5b2c958f882a9e7a157f2483f4ebb21a7283",
+      "execution_sha256": "fa8bbdfb1daa39540c74dde7243ca05b3480f8ef95c8816b5dae8404b34881ac",
+      "signed_frames_sha256": "eef65ad9f67772d039e59eef0da9549ef05a8c931ed6ea851b05244493bbd21b"
+    },
+    {
+      "id": "train-018",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.5 ms"
+      ],
+      "kernels": 283345,
+      "guard_sha256": "632d7611bc11411ad603ece6557fcd416c7caaab2012b2535bc37ecdcca56df3",
+      "execution_sha256": "43d57bc0156b937f0eab5c4727f0c3731fc48632895f080db20be7efc71e6b1a",
+      "signed_frames_sha256": "95e1c4e1c6b059f24ef8bbe102c0f627ffd8f84209506972056af188d21bffb5"
+    },
+    {
+      "id": "train-019",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.6 ms"
+      ],
+      "kernels": 301698,
+      "guard_sha256": "7bd65021f53952dc0999608a556aa868a3e75aee757613fc07c2cd654da283a5",
+      "execution_sha256": "c82595ab5486c4ab4206caffc4d48ee7b2ebcbc6a56bf54810c8baa5de6e8c1b",
+      "signed_frames_sha256": "efc7fe6bca0d9d8af53ca72e787713586ad2714f3aeef4940dab3cd2fbd1e096"
+    },
+    {
+      "id": "train-020",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.5 ms"
+      ],
+      "kernels": 283345,
+      "guard_sha256": "c2d669f101b2380c1a2501f76adc6f9cfb7c59a79d7b733bae84ee19cd337653",
+      "execution_sha256": "15542caaca45799a6da12b4fa9e0b894db340223ff1e6c78735dc45fa655222f",
+      "signed_frames_sha256": "f72ed89b23966a52b3dcc7c4b0fccc6b5f1c2a96ef08b86d5d66d0f4f7ec78dc"
+    },
+    {
+      "id": "train-021",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.5 ms"
+      ],
+      "kernels": 273878,
+      "guard_sha256": "c61a2a1d65decf8f8bd1198a102231686b689e9f7f1cc8adbd2083f70dd839d7",
+      "execution_sha256": "060863d046509c093a0b364be8d6ecc15ad90dd1dd6d4024f0db1a909efa4ae5",
+      "signed_frames_sha256": "e57052b16a30d5ae9ac840be320c163eb59ea3d889d67bedb2b960ced28fdd2a"
+    },
+    {
+      "id": "train-022",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.5 ms"
+      ],
+      "kernels": 283345,
+      "guard_sha256": "a425b0f560272bbd6999b00c6deb4816e00267071cf71c5e2802a4f888d2eb9f",
+      "execution_sha256": "475719f55dbd685e78557df0e4be542c143d5eeafdd3d524afe0a0529f72d486",
+      "signed_frames_sha256": "7d42e916c25d0434af0f762d3bd29c5c3518c555bc03eed8a9cb380dd93d529e"
+    },
+    {
+      "id": "train-023",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.4 ms"
+      ],
+      "kernels": 274459,
+      "guard_sha256": "cbfdb7dd091a26281fe6fd70cf335331c13f2e362705ce5fac43e53801c78a24",
+      "execution_sha256": "738cea4071901d7ded57335318cc4dbba8401c7efea451256bd488b20fb41de0",
+      "signed_frames_sha256": "28a7dc719e3d779f7fc52e2c3bb99b0229f632182aae1e1aa6b76a21c02bb28e"
+    },
+    {
+      "id": "train-024",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.5 ms"
+      ],
+      "kernels": 292812,
+      "guard_sha256": "23ee2c1d8ddc09eaa3698f47ef2ffbcb7cfba256d5f0172c227e0fea0d7aa3c1",
+      "execution_sha256": "ec7c7be2ae22a1663a721ca33b4b72f065a9e498e14ef11dfce8c929938b4a3d",
+      "signed_frames_sha256": "44cfcf5da8e1f78896a3bf6a47c4a9876a676ec8536d29564e8193db66b26d25"
+    },
+    {
+      "id": "train-025",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.4 ms"
+      ],
+      "kernels": 292231,
+      "guard_sha256": "0d2d5621ed25bf50f3e3d405837292f7f8715492555d80ceaa840a53e8e93771",
+      "execution_sha256": "5d9c9a484fea25f6ad79c78fba510193d663f73ff5f1a0f998dfdd5d6e736a00",
+      "signed_frames_sha256": "1e27bd81cc6c703291367a8436b59b1484b89ad0a7c98f417ded61e095e03e3a"
+    },
+    {
+      "id": "train-026",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.6 ms"
+      ],
+      "kernels": 292812,
+      "guard_sha256": "80421a6eb55504d0c374e9b9d70e10b4db4b97e15c6018d36a33bbebb5c3d452",
+      "execution_sha256": "b59d36f8fff84c7c0b7ace42f659ceef2721a1597c65629281a7b5b5533d0716",
+      "signed_frames_sha256": "e470624cc8967dd069829afc7a5a941e2f763bbcb52fb727c9b8057af0021aec"
+    },
+    {
+      "id": "train-027",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.5 ms"
+      ],
+      "kernels": 301698,
+      "guard_sha256": "86c0fed06ad59f48728cb16637e62f9149be246dc232a570f6831c56e6d6ea17",
+      "execution_sha256": "b953348b522190d48ec2b9f2cbfaf59cdd48f6fce7af484d5d623a4c4fd931bd",
+      "signed_frames_sha256": "17f8545d9877a7069a7997f7147b2d2bd4b23d4f4716afa5f42c4d66053ed44d"
+    },
+    {
+      "id": "train-028",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.4 ms"
+      ],
+      "kernels": 283345,
+      "guard_sha256": "3ca43ae396017360026328e0c86cb791a57d5ac8bef35c8d56a692d8acabfa7b",
+      "execution_sha256": "14c7d8f877ce731470f3f13970bade09546f8ae203584c951efd45664eefedd0",
+      "signed_frames_sha256": "0c91345d939bbe428358748c9811d976b4dfc2a856d3beca3b6d1a0df1682468"
+    },
+    {
+      "id": "train-029",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.4 ms"
+      ],
+      "kernels": 301698,
+      "guard_sha256": "2ec39a189348784af4ffca294caf14bf52f6a781265ad4ef036ba45fc5744805",
+      "execution_sha256": "342620c89b46e64b89e329d75c8850d08336fe1f3bfe1b4298ccd98e7356f95b",
+      "signed_frames_sha256": "222c69eccd923142a2311fc94e61b72c49036fe8e210002abd2208f5de4c9d93"
+    },
+    {
+      "id": "train-030",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.5 ms"
+      ],
+      "kernels": 283345,
+      "guard_sha256": "7adc2fbd4bd53b35832767ab9ddcbb8e0212b479650bb74d79c79a52cc112529",
+      "execution_sha256": "2ec8911b88337560dc28e06d8149a44da509a8f46c0ad24b4fc74938cc5011f1",
+      "signed_frames_sha256": "48dd821df002985a43e1152532366c4800b1b98853e355a301b924094f05f482"
+    },
+    {
+      "id": "train-031",
+      "metal_readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.7 ms"
+      ],
+      "kernels": 301698,
+      "guard_sha256": "2c29995d59a659bb789ca68d82b6833054e9e7be3a441bbbe8c3fc93425faefd",
+      "execution_sha256": "639028454c457df40fa5d270e32cc403aebeaa98b32cf7abc1f9fb718e691b50",
+      "signed_frames_sha256": "1e7200931cf25438624a2f80be76f48447160bd475dba4638b598bfaf091472b"
+    }
+  ]
+}
