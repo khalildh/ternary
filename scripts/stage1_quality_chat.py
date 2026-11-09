@@ -91,7 +91,7 @@ def document_hashes(path):
                 pending=b""
                 lo=hi
             pending+=raw[lo:]
-            if len(pending)>1<<20:
+            if len(pending)>4*4194304:
                 raise ValueError("validation document bound")
     if pending:
         raise ValueError("unterminated validation document")

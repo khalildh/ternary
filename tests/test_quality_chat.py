@@ -50,3 +50,14 @@ def test_chat_preserves_roles_and_complete_source_spans(tmp_path):
     assert summary["supervised_tokens"]==6
     assert [r["excluded_or_duplicate"] for r in summary["sources"]]==[1,1]
     assert summary["sources"][0]["heldout_phrase"]==summary["sources"][0]["invalid"]==1
+
+
+def test_reference_validation_keeps_long_complete_document_across_chunk_boundary(tmp_path):
+    from scripts.stage1_quality_chat import document_hashes
+    doc=np.full(262145,17,dtype="<u4")
+    doc[-1]=0
+    source=tmp_path/"long.bin"
+    source.write_bytes(doc.tobytes()+np.array([22,0],dtype="<u4").tobytes())
+    assert list(document_hashes(source))==[
+        hashlib.sha256(doc.tobytes()).hexdigest(),
+        hashlib.sha256(np.array([22,0],dtype="<u4").tobytes()).hexdigest()]

@@ -14,7 +14,7 @@ while at<size {
         assert(ids[i]>=0 & ids[i]<177147,"quality validation vocabulary")
         if ids[i]!=0 { continue }
         let end=at+i+1
-        assert(end-lo<=262144,"quality validation document bound")
+        assert(end-lo<=size,"quality validation document bound")
         if end-lo>1 { push(hashes,H.hex_bytes(read_bytes_at(a[0],4*lo,4*(end-lo)))) }
         lo=end
     }
