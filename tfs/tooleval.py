@@ -460,7 +460,7 @@ def score(cases, run, ts, tm, enc, num=None, max_new=256, tok=None, prompt_fn=No
         call_exact = calls == [(k, list(t)) for k, t in c.calls]
         want_list = isinstance(c.answer, list)
         got = answer_of(ts, reply, written, want_list, tok)
-        answer_ok = c.answer is not None and got == c.answer
+        answer_ok = got == c.answer                    # (a tool error: the reply claims no value)
         why = None if answer_ok else why_wrong(ts, reply, call_exact)
         rows.append(dict(id=c.id, family=c.family, call_exact=call_exact, answer_ok=answer_ok, got=got,
                          want=c.answer, why=why, forced=st.get("forced", 0), forced_ok=st.get("forced_ok", 0),
@@ -627,7 +627,7 @@ def is_toy(tok):
     return tok.token_to_id("0") is None and tok.token_to_id("1") is None
 
 
-def session(ts, rng, tm, enc, num, families, bind, echo_text=" The result is", chat=0.15, **kw):
+def session(ts, rng, tm, enc, num, families, bind, echo_text=" The result is", chat=0.15, prompt_fn=None, **kw):
     """One SFT session: 1..3 turns, each a tool question (the teacher's reply: calls or skeletons, forced
     responses, the restatement) or small talk; returns (ids, mask, cases)."""
     from . import sft
@@ -642,7 +642,7 @@ def session(ts, rng, tm, enc, num, families, bind, echo_text=" The result is", c
             continue
         fam = families[int(rng.integers(len(families)))]
         c = generate(ts, rng, fam, **kw)
-        p = prompt(c, tm, enc, num)
+        p = prompt_fn(c)[1:] if prompt_fn is not None else prompt(c, tm, enc, num)[1:]     # (one BOS per session)
         r, m = teacher_reply(c, ts, [*ids, *p], enc, tm, echo_text, bind=bind)
         ids += p + r
         mask += [0] * len(p) + m
@@ -650,7 +650,7 @@ def session(ts, rng, tm, enc, num, families, bind, echo_text=" The result is", c
     return ids, mask, cases
 
 
-def write_data(ts, tokenizer_path, out, sessions, valid, seed=0, bind=False, families=None, **kw):
+def write_data(ts, tokenizer_path, out, sessions, valid, seed=0, bind=False, families=None, prompt_fn=None, **kw):
     """SFT data for a toolset: train / valid token files with loss masks (1 on the written tokens), the tokenizer,
     meta.json, and keys.json (every case's operand keys: the exclusions for a held-out evaluation)."""
     from tokenizers import Tokenizer
@@ -669,7 +669,7 @@ def write_data(ts, tokenizer_path, out, sessions, valid, seed=0, bind=False, fam
     for split, n in (("train", sessions), ("valid", valid)):
         ids, mask = [], []
         for _ in range(n):
-            a, m, cases = session(ts, rng, tm, enc, num, families, bind, **kw)
+            a, m, cases = session(ts, rng, tm, enc, num, families, bind, prompt_fn=prompt_fn, **kw)
             ids += a
             mask += m
             keys |= keys_of(cases)

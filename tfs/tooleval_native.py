@@ -185,6 +185,91 @@ def evaluate(step, out, n=1000, seed=11, exclude=frozenset(), families=None, bud
 
 
 
+
+# ---- the serve runner: the compiled decoder, the tools as Python specs on the host -----------------------------------
+
+class ServeRunner:
+    """Greedy decoding through `examples/hybrid_int_gen.tern serve=1` (one process, the GPU or the CPU by
+    TERN_DEVICE), the tools run as their Python specs on the host: at every position the spec's forced token is
+    taken when a tool answers, else the model's greedy token. For a checkpoint whose toolset the native Session2
+    runtime does not know yet (a bind block in the padding ids). What it does not emulate: the readout's mask of the
+    reserved tokens where no tool fires (serve has no per-step ban): a reserved token the model picks is kept and
+    counted (`reserved_picks` in the stats); the tools' nets are not run (their specs are, which the tests hold
+    equal to the nets). A run of forced tokens is fed to the model in one request."""
+
+    def __init__(self, step, binary=None, env=None, timeout=300.0):
+        from .act_rt import ServePolicy
+        self.ts = layouts(step)
+        self.reserved = set(int(x) for x in np.nonzero(self.ts.M == -1)[0])
+        binary = binary or str(MAIN / "build" / "hybrid_int_gen")
+        self.policy = ServePolicy([binary, str(step)], env=env, timeout=timeout)
+
+    def close(self):
+        self.policy.close()
+
+    def __call__(self, prompt_ids, max_new):
+        specs = TE.specs_of(self.ts)
+        st = self.policy.new()
+        nxt = None
+        for x in prompt_ids:
+            nxt = next((g for g in [s.feed(int(x)) for s in specs] if g is not None), None)
+        reply, written = [], []
+        stats = dict(forced=0, forced_ok=0, silent=0, silent_exact=0, reserved_picks=0)
+        feed = list(prompt_ids)                      # the tokens the model has not consumed yet
+        end = prompt_ids[-2]
+        while len(reply) < max_new:
+            if nxt is not None:
+                t = int(nxt)
+                stats["forced"] += 1
+                stats["forced_ok"] += 1
+                written.append(False)
+                feed.append(t)
+            else:
+                t = int(self.policy.choose(st, feed, None))
+                feed = [t]
+                written.append(True)
+                if t in self.reserved:
+                    stats["reserved_picks"] += 1
+            reply.append(t)
+            nxt = next((g for g in [s.feed(t) for s in specs] if g is not None), None)
+            if t == end and nxt is None and written[-1]:
+                break
+        self.policy.release(st)
+        return reply, written, stats
+
+
+def evaluate_serve(step, out, n=1000, seed=11, exclude=frozenset(), families=None, budget=256, binary=None,
+                   log=print):
+    """The held-out evaluation through the serve runner (see ServeRunner): score.json and table.md in out."""
+    step, out = Path(step), Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    tok_path = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
+    from tokenizers import Tokenizer
+    tok = Tokenizer.from_file(str(tok_path))
+    run = ServeRunner(step, binary=binary)
+    try:
+        cases = TE.heldout(run.ts, n, seed, exclude, families)
+        render = chat_prompt(tok_path)
+        enc = lambda s: tok.encode(s, add_special_tokens=False).ids  # noqa: E731
+        t0 = time.monotonic()
+        done = [0]
+
+        def timed(prompt_ids, max_new):
+            r = run(prompt_ids, max_new)
+            done[0] += 1
+            if done[0] % 20 == 0:
+                log(f"{done[0]} / {len(cases)} cases, {time.monotonic() - t0:.0f} s")
+            return r
+        res = TE.score(cases, timed, run.ts, {"user": 2, "assistant": 3, "end": 4}, enc, max_new=budget, tok=tok,
+                       prompt_fn=render)
+    finally:
+        run.close()
+    res["reserved_picks"] = sum(r.get("reserved_picks", 0) for r in res["rows"]) if res["rows"] and \
+        "reserved_picks" in res["rows"][0] else None
+    (out / "score.json").write_text(json.dumps(res, indent=1, default=str))
+    (out / "table.md").write_text(TE.table(res, step.name) + "\n")
+    return res
+
 # ---- the training sets' operands: the held-out exclusions --------------------------------------------------------
 
 def _task_keys(task):
@@ -281,10 +366,16 @@ def main():
     ap.add_argument("--families")
     ap.add_argument("--budget", type=int, default=256)
     ap.add_argument("--score-only", action="store_true")
+    ap.add_argument("--serve", action="store_true", help="the serve runner (hybrid_int_gen serve=1, specs on the host)")
+    ap.add_argument("--binary", help="the compiled hybrid_int_gen for --serve")
     a = ap.parse_args()
     exclude = TE.keys_json(a.exclude) if a.exclude else frozenset()
-    res = evaluate(a.step, a.out, a.n, a.seed, exclude, a.families.split(",") if a.families else None, a.budget,
-                   a.score_only)
+    fams = a.families.split(",") if a.families else None
+    if a.serve:
+        res = evaluate_serve(a.step, a.out, a.n, a.seed, exclude, fams, a.budget, a.binary)
+        res.setdefault("failed", 0)
+    else:
+        res = evaluate(a.step, a.out, a.n, a.seed, exclude, fams, a.budget, a.score_only)
     print(TE.table(res, Path(a.step).name), f"\nfailed cases: {res['failed']}")
 
 
