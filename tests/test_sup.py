@@ -272,3 +272,69 @@ def test_find():
 def test_find_compiled(tmp_path):
     src = FIND.replace('print(sup gpu find hit(&{0, 2}, 2, 2, 0, 64))\n', "")
     assert compiled(src, tmp_path) == interp(src)
+
+
+# ---------------------------------------------------------------- where superposition beats brute force
+
+
+def test_permutation_search_matches_brute_force():
+    """examples/sup_vs_brute.tern's search (compositions of permutations of {0, 1, 2}, iterated 2^N times) in the
+    reference reducer: every candidate's result equals brute force, and the interactions grow linearly in N."""
+    import itertools
+
+    from tern import ic_ref
+
+    perms = list(itertools.permutations(range(3)))
+    names = "abc"
+
+    def church(n):
+        s, cur, ns = "λf ", "f", []
+        for i in range(n - 1):
+            s += f"!{{f{i} r{i}}} = {cur}; "
+            ns.append(f"f{i}")
+            cur = f"r{i}"
+        ns.append(cur)
+        body = "x"
+        for nm in reversed(ns):
+            body = f"({nm} {body})"
+        return s + "λx " + body
+
+    def six(lab):
+        terms = [f"λt λa λb λc (t {names[p[0]]} {names[p[1]]} {names[p[2]]})" for p in perms]
+        return f"&{lab}{{&{lab + 1}{{{' '.join(terms[:3])}}} &{lab + 1}{{{' '.join(terms[3:])}}}}}"
+
+    def program(n, k):
+        body = "t"
+        for i in range(k):
+            body = f"({six(10 * i + 10)} {body})"
+        return f"@c2 = λf !{{a b}} = f; λx (a (b x))\n@main = (({church(n)} @c2 λt {body} λa λb λc a) 0 1 2)\n"
+
+    counts = {}
+    for n, k in [(2, 1), (3, 2), (5, 1), (4, 2), (8, 1), (16, 1)]:
+        defs, main = ic_ref.parse(program(n, k))
+        net = ic_ref.compile_term(defs, main)
+        st = ic_ref.reduce(net)
+        got = [int(ic_ref.show(b)) for b in ic_ref.collapse(ic_ref.readback(net))]
+        want = []
+        for combo in itertools.product(range(6), repeat=k):
+            v = 0
+            for _ in range(2 ** n):
+                for i in reversed(range(k)):
+                    v = perms[combo[i]][v]
+            want.append(v)
+        assert got == want, (n, k)
+        counts[(n, k)] = st["interactions"]
+    assert counts[(16, 1)] < 2 * counts[(8, 1)]  # linear in n (2^n iterations): doubling n less than doubles it
+
+
+@native
+def test_sup_vs_brute_example(tmp_path):
+    from ternary.paths import ROOT
+
+    exe = str(tmp_path / "svb")
+    build((ROOT / "examples" / "sup_vs_brute.tern").read_text(), exe, str(ROOT / "examples" / "sup_vs_brute.tern"))
+    r = subprocess.run([exe, "quick"], capture_output=True, text=True, timeout=600 * target.TIME_SCALE)
+    assert r.returncode == 0, r.stderr
+    rows = r.stdout.splitlines()[2:]
+    assert len(rows) == 3 and "MISMATCH" not in r.stdout
+    assert [row.split()[0] for row in rows] == ["4", "8", "16"]

@@ -229,6 +229,44 @@ there. The definitions are parsed once per file.
   second per core, and its GPU runtime at billions. The native reducer is in that CPU range on reduction-heavy work.
   The GPU reducer here hasn't run on a GPU yet.
 
+## Where superposition wins, and where it doesn't (2026-11-09, compiled, x86-64 container)
+
+The fair baseline is ordinary compiled tern, not one `sup` call per candidate. Compiled tern does an addition in
+about a nanosecond, and the net needs several interactions of 25–40 ns for one. So superposition beats brute force
+only where sharing saves asymptotically, not by a constant factor.
+
+**It wins: iterating a function** (`examples/sup_vs_brute.tern`). The question is which compositions
+f = p1 ∘ p2 ∘ p3 of permutations of {0, 1, 2} (216 candidates) send 0 to 2 when applied 2^N times.
+- **The net:** every candidate is one superposed term, f is iterated by a Church numeral, and the permutations are
+  Church-encoded trits. Duplicating f then shares f ∘ f symbolically, so the interactions grow linearly in N
+  (about 3,900 per doubling of the iterations).
+- **Naive brute force** (the same program written plainly in tern, compiled) costs 216 · 3 · 2^N steps.
+
+| N (iterations 2^N) | hits | superposed: interactions | superposed | naive brute force | squaring by hand |
+|---|---|---|---|---|---|
+| 8 | 36 | 32,980 | 2.5 ms | 0.43 ms | 0.18 ms |
+| 16 | 36 | 64,012 | 4.9 ms | 114 ms | 0.21 ms |
+| 24 | 36 | 95,044 | 8.3 ms | 30.2 s | 0.29 ms |
+| 64 | 36 | 250,204 | 19 ms | 2^73 steps: not run | 0.69 ms |
+| 128 | 36 | 498,460 | 31 ms | 2^137 steps: not run | 1.2 ms |
+
+All three methods agree on every candidate wherever they run.
+- **The crossover is between N = 8 and N = 16.** At N = 24 the net is about 3,600 times faster than the naive loop,
+  and from N = 32 on the naive loop can't finish at all.
+- **Hand-written repeated squaring is 15–25 times faster still.** The net found the squaring by itself from the
+  naive program; a programmer who sees it can write it directly. That is the honest scope of the win: optimal
+  sharing turns a naive program into the efficient one automatically, in programs where duplicating functions is
+  the cost.
+
+**It loses: first-order prefix sharing.** `sup find` over 3^8 = 6,561 arithmetic programs (+ − * between eight
+constants, 25 hits) takes 2.7–3.2 ms. A plain compiled loop calling the ordinary function on every candidate takes
+0.33–0.35 ms, 8–9 times faster. The superposed search does 25 times fewer interactions than one `sup` call per
+candidate, but compiled tern's cost per operation is about 100 times lower than an interaction's. Prefix sharing
+only saves a constant factor, so the cheaper operations win.
+
+**What's still unmeasured:** whether the GPU reducer changes the second verdict, since a search's wide rounds are
+what a GPU is for. Making that measurement needs a GPU.
+
 ## Plan
 
 1. ~~A reference reducer in Python, with exact interaction counts.~~
