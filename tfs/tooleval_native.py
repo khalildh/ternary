@@ -183,7 +183,95 @@ def evaluate(step, out, n=1000, seed=11, exclude=frozenset(), families=None, bud
     return res
 
 
+
+
+# ---- the training sets' operands: the held-out exclusions --------------------------------------------------------
+
+def _task_keys(task):
+    """Pairs and lists of a verified task graph (tfs/task_fuzz.py: nodes with literal / {"ref"} args)."""
+    from . import task_fuzz as F
+    out = set()
+    try:
+        vals = F.evaluate(task)
+    except (ValueError, TypeError, KeyError):
+        vals = {}
+    for node in task.get("nodes", ()):
+        try:
+            args = F.resolve(node["args"], vals)
+        except (ValueError, TypeError, KeyError):
+            args = [a for a in node["args"] if not isinstance(a, dict)]
+        if node["skill"] == "calc" and len(args) == 2 and all(isinstance(a, int) for a in args):
+            out.add(TE.pair(*args))
+        if node["skill"] == "sort" and args and isinstance(args[0], list):
+            out.add(TE.lst(args[0]))
+    return out
+
+
+def record_keys(family, args):
+    """The operand keys of one training record (a native corpus / curriculum row's family and arguments)."""
+    out = set()
+    if "task" in args:
+        return _task_keys(args["task"])
+    kind = family.split(".")[0]
+    if kind == "calc":
+        if "a" in args and "b" in args:
+            out.add(TE.pair(args["a"], args["b"]))
+        if "c" in args and "op1" in args:                         # a chained calculator: the second pair too
+            from . import calc as C
+            r = C.OPS[args["op1"]](args["a"], args["b"])
+            if r is not None:
+                out.add(TE.pair(r, args["c"]))
+    elif kind == "sort" and "items" in args:
+        out.add(TE.lst(args["items"]))
+    return out
+
+
+def training_keys(docs=(), plans=(), manifests=()):
+    """Every operand pair and list in: native corpus / curriculum rows (documents.jsonl or train.jsonl with
+    "family" and "arguments" / "task"), the provider line's plans (rows with a, b or values + factor; frozen
+    workload cases) and dataset manifests (reserved_calc_pairs / reserved_sort_lists)."""
+    keys = set()
+    for p in docs:
+        with Path(p).open() as f:
+            for line in f:
+                r = json.loads(line)
+                keys |= record_keys(r.get("family", ""), r.get("arguments", r.get("task", {})))
+    for p in plans:
+        d = json.loads(Path(p).read_text())
+        rows = list(d.get("rows", ())) + list(d.get("frozen_workload", {}).get("cases", ()))
+        for r in rows:
+            if "a" in r and "b" in r:
+                keys.add(TE.pair(r["a"], r["b"]))
+            if "values" in r:
+                vs = sorted(int(x) for x in r["values"])
+                keys.add(TE.lst(vs))
+                if len(vs) >= 2:
+                    keys.add(TE.pair(vs[0], vs[1]))
+                    if "factor" in r:
+                        keys.add(TE.pair(vs[0] + vs[1], r["factor"]))
+    for p in manifests:
+        m = json.loads(Path(p).read_text())
+        keys |= {TE.pair(*x) for x in m.get("reserved_calc_pairs", ())}
+        keys |= {TE.lst(x) for x in m.get("reserved_sort_lists", ())}
+    return keys
+
+
+def write_keys(keys, out):
+    Path(out).write_text(json.dumps({"pairs": sorted(list(k) for t, k in keys if t == "pair"),
+                                     "lists": sorted(list(k) for t, k in keys if t == "list")}))
+    return dict(pairs=sum(t == "pair" for t, _ in keys), lists=sum(t == "list" for t, _ in keys))
+
+
 def main():
+    if len(os.sys.argv) > 1 and os.sys.argv[1] == "keys":
+        kp = argparse.ArgumentParser(description="the training sets' operand keys -> JSON (tooleval --exclude)")
+        kp.add_argument("out")
+        kp.add_argument("--docs", nargs="*", default=())
+        kp.add_argument("--plans", nargs="*", default=())
+        kp.add_argument("--manifests", nargs="*", default=())
+        k = kp.parse_args(os.sys.argv[2:])
+        print(json.dumps(write_keys(training_keys(k.docs, k.plans, k.manifests), k.out)))
+        return
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("step")
     ap.add_argument("--out", required=True)
