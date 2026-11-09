@@ -1,0 +1,26 @@
+# Explicit opt-in wrapper. Default R.make/advance remains provider-unbound.
+import actor_stage1_native as R
+import actor_call_provider_v3 as P
+import actor_provider_application_run as App
+import actor_progress as Progress
+import hybrid_int_decode as D
+
+type Runtime = { base:R.Resumable,producer:P.Producer }
+fn bind(rt:R.Runtime,path:str,codec:str,nonce:tensor[int64,1],tick:tensor[int64,1]) -> Runtime {
+    let base=R.bind_provider(rt,path,nonce,tick)
+    return Runtime {base:base,producer:P.load(path+"/producer",codec,base.ports,nonce)}
+}
+fn consume(rt:Runtime,token:tensor[int64,1],tick:tensor[int64,1]) -> tensor[int64,1] {
+    let trace=R.consume(rt.base.runtime,token)
+    P.ingress(rt.producer,rt.base.runtime.common_descriptor,token,tick)
+    return trace
+}
+fn advance(rt:Runtime,tick:tensor[int64,1]) -> tensor[int64,1] {
+    let base=rt.base.runtime;let actor=base.core.control.output[1]
+    let token=D.skill_sample(base.bank.decoders[actor],R.constraints(base,actor))
+    return consume(rt,token,tick)
+}
+fn poll_prepare(rt:Runtime,tick:tensor[int64,1],exchange) -> (Progress.Outcome,App.Poll) {
+    P.issue_ready(rt.producer,tick)
+    return R.poll_prepare(rt.base,tick,exchange)
+}
