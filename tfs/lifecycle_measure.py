@@ -36,6 +36,14 @@ class RunAuthentication:
     ttl_envelope_ids: tuple[str, ...] = ()
 
 
+def _valid_actor_correlation(nonce,tickets,requests,envelopes,answered):
+    def u32s(values):
+        return isinstance(values,(list,tuple)) and all(type(v) is int and 0<=v<2**32 for v in values)
+    return (u32s(nonce) and len(nonce)==4 and u32s(tickets) and u32s(requests) and
+            isinstance(envelopes,(list,tuple)) and all(isinstance(v,str) and len(v)==32 for v in envelopes) and
+            (not answered or bool(tickets and requests and envelopes)))
+
+
 class TrialRecorder:
     def __init__(self, plan, arm, *, expected_plan_id, verifier, expected_verifier_sha256,
                  actor_abi_sha256=None, actor_abi_file_sha256=None):
@@ -63,15 +71,16 @@ class TrialRecorder:
         case = next((c for c in self.plan["cases"] if c["case_id"] == case_id), None)
         if case is None or case_id in self.rows:
             raise ValueError("unknown or duplicate workload case")
-        if type(answer) is not int or set(measurements) != set(FIELDS):
-            raise ValueError("integer answer and complete measurements required (null for unmeasured)")
+        if (answer is not None and type(answer) is not int) or set(measurements) != set(FIELDS):
+            raise ValueError("integer or absent answer and complete measurements required (null for unmeasured)")
         if any(v is not None and (type(v) is not int or v < 0) for v in measurements.values()):
             raise ValueError("measurement units are nonnegative integers; timing is microseconds")
         for name, cap in (("calls", "calls"), ("model_tokens", "tokens")):
             if measurements[name] is not None and measurements[name] > self.plan["budget"][cap]:
                 raise ValueError("matched task budget exceeded")
         row = {"case_id": case_id, "case_sha256": L.digest(case), "plan_id": self.plan["plan_id"],
-               "answer": answer, "exact_success": answer == case["answer"], "measurements": deepcopy(measurements)}
+               "answer": answer, "exact_success": answer is not None and answer == case["answer"],
+               "measurements": deepcopy(measurements)}
         row_sha256 = L.digest(row)
         auth = self.verifier(deepcopy(case), deepcopy(row), witness)
         if (not isinstance(auth, RunAuthentication) or auth.row_sha256 != row_sha256 or
@@ -82,12 +91,8 @@ class TrialRecorder:
                 auth.origin != "native-model-actor" or auth.actor_abi_sha256 != self.actor_pin or
                 auth.actor_abi_file_sha256 != self.actor_file_pin):
             raise ValueError("fixture or typed RPC origin cannot establish learned routing")
-        if self.arm == "learned-specialist-delegation" and (
-                auth.run_nonce is None or len(auth.run_nonce) != 4 or
-                any(type(v) is not int or not 0 <= v < 2 ** 32 for v in auth.run_nonce) or
-                not auth.actor_ticket_ids or not auth.actor_request_ids or not auth.ttl_envelope_ids or
-                any(type(v) is not int or not 0 <= v < 2 ** 32 for v in auth.actor_ticket_ids + auth.actor_request_ids) or
-                any(not isinstance(v, str) or len(v) != 32 for v in auth.ttl_envelope_ids)):
+        if self.arm == "learned-specialist-delegation" and not _valid_actor_correlation(
+                auth.run_nonce,auth.actor_ticket_ids,auth.actor_request_ids,auth.ttl_envelope_ids,answer is not None):
             raise ValueError("run nonce, actor logical/physical IDs and TTL envelope IDs must remain distinct")
         self.rows[case_id], self.authentication[case_id] = row, asdict(auth)
 
