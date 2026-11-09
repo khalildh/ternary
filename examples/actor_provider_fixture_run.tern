@@ -1,0 +1,128 @@
+# Supplied-phase, same-host component fixture. It waits mid-execution for one
+# raw Result24 + quarantined byte span, while keeping its live RunContext. The
+# stdin port cannot issue requests, select actors/peers or submit ACK commands.
+import actor_stage1_core as C
+import skill_calls as Calls
+import actor_provider_run as Run
+import actor_provider_application_run as App
+from actor_provider_application_run import Raw
+import actor_progress as Progress
+import actor_stage1_memory as M
+import skill_runtime as S
+
+fn count(calls:Calls.Calls) -> tensor[int64,1] { return contiguous(calls.ledger.output[1..2]) }
+fn fixture_call(c: C.Core,calls:Calls.Calls,actor:int) {
+    # This fixture supplies the action and schema witness. Compiled actors and
+    # the exact logical ledger still decide suspension, charge and ticket.
+    let l=calls.state_size
+    gpu_batch_begin()
+    C.queue_event(c,tensor([7,actor,0,0,0],"int64"),count(calls))
+    launch(C.prefix,(l+32)/64,calls.ledger.output,calls.ledger_input,l)
+    launch(C.prefix,1,tensor([2,actor,1,8,0,0,1,1,-1,0],"int64"),calls.ledger_input[l..l+10],10)
+    C.queue_graph(calls.ledger,calls.ledger_input)
+    gpu_batch_end()
+    assert(c.control.output[c.ns] == 0 & calls.ledger.output[l] == 1,"supplied fixture call not admitted")
+}
+fn application(root:str,files:str,c:C.Core,calls:Calls.Calls,nonce:tensor[int64,1]) {
+    let results=zeros("int64",[c.config[1]*c.config[6]])
+    let p=App.load(root,c,calls,results,nonce,tensor([1],"int64"))
+    let plan=load_tensor(files+"/plans.npy","int64",2)
+    assert(len(plan) == 2,"supplied fixture SEND then RECV")
+    for phase in 0..len(plan) {
+        let pre=files+"/"+str(phase)
+        let tick=tensor([2+3*phase],"int64")
+        let send=load_tensor(pre+".tx.npy","int8",1)
+        assert(Progress.selected(Progress.read(c.control.output,p.physical.actors)) == None &
+            c.control.output[5] == 0,"expected resumable pending")
+        assert(Run.issue(p.physical,contiguous(plan[phase]),send,tick),"compiled fixture issue refused")
+        fn dispatch(outbound:Option[Run.Admitted]) -> Option[App.Raw] {
+            let admitted=unwrap(outbound)
+            save_tensor(pre+".admitted.npy",admitted.intent)
+            save_tensor(pre+".exported.npy",admitted.payload)
+            print("ADMITTED "+str(phase))
+            return None
+        }
+        let empty=App.pump(p,tick,dispatch)
+        assert(-empty.consumed & -empty.woke & c.control.output[1] == -1 & c.control.output[5] == 0,
+            "empty poll must keep decoder pending")
+        fn exchange(outbound:Option[Run.Admitted]) -> Option[App.Raw] {
+            assert(outbound == None,"repeated physical export")
+            assert(unwrap(read_line()) == "result "+str(phase),"only current fixture response can enter")
+            let raw=load_tensor(pre+".result.npy","int64",1)
+            let bytes=load_tensor(pre+".quarantine.npy","int8",1)
+            return Some(Raw { result:raw,bytes:bytes })
+        }
+        let arrival=tensor([tick[0]+1],"int64")
+        let polled=App.pump(p,arrival,exchange)
+        assert(unwrap(polled.ingress).accepted[0] == 1 & polled.consumed,"protected fixture response not accepted")
+        assert(polled.woke == (phase == 1),"SEND ACK must remain pending")
+        assert(c.control.output[8] == 6 & calls.ledger.output[1] == 2,"physical phase changed other actor or call count")
+        let terminal=calls.ledger.output[14]
+        assert(terminal == phase+1,"wrong ticket terminal after application projection")
+        assert(App.settle(p,arrival) == (false,false),"duplicate ACK delivered an application result")
+        let repeated=Run.submit_result(p.physical,load_tensor(pre+".result.npy","int64",1),
+            load_tensor(pre+".quarantine.npy","int8",1),arrival)
+        assert(repeated.accepted[0] == 0,"stale Result24 replay accepted")
+        save_tensor(pre+".state.npy",c.control.output)
+        save_tensor(pre+".ledger.npy",calls.ledger.output)
+        print("COMPLETION "+str(phase))
+    }
+    let resumed=Progress.selected(Progress.read(c.control.output,p.physical.actors))
+    assert(resumed == Some(1),"only the original TOOLWAIT actor should resume")
+    let reply=S.step(c.reply,0,0,contiguous(c.control.output[0..c.ns]))
+    assert(reply[c.ns] == 1 & reply[c.ns+1] == 1,"compiled opaque result frame failed")
+    let arena=zeros("int64",[c.config[1]*c.config[3]])
+    let table=load_tensor(root+"/actors/table.npy","int64",1)
+    let prompt=tensor([42],"int64")
+    let dimensions=tensor([len(arena),len(table),len(prompt),len(results)],"int64")
+    launch(M.copy_segments,(10*c.config[5]+32)/64,reply,arena,table,prompt,results,c.ns+5,10,c.config[5],dimensions)
+    save_tensor(files+"/framed.npy",contiguous(arena[reply[c.ns+4]..reply[c.ns+4]+reply[c.ns+2]]))
+    save_tensor(files+"/projected.npy",results)
+}
+let a=args()
+assert(len(a) == 2 | len(a) == 3,"actor_provider_fixture_run ARTIFACTS PRIVATE_CASE_DIRECTORY [application]")
+let root=a[0];let files=a[1]
+let c=C.load(root+"/actors");let calls=Calls.load(root+"/calls")
+gpu_batch_begin()
+Calls.queue_initialize(calls,tensor([0],"int64"),tensor([1],"int64"))
+C.queue_initialize(c,1,count(calls))
+C.queue_event(c,tensor([2,0,0,1,0],"int64"),count(calls))
+gpu_batch_end()
+fixture_call(c,calls,0);fixture_call(c,calls,1)
+let nonce=load_tensor(files+"/nonce.npy","int64",1)
+if len(a) == 3 && a[2] == "application" {
+    application(root,files,c,calls,nonce)
+    exit(0)
+}
+let r=Run.load(root,c,calls,nonce,tensor([1],"int64"))
+let plan=load_tensor(files+"/plans.npy","int64",2)
+assert(len(plan) > 0 & len(plan) <= 4,"supplied physical phase limit")
+for phase in 0..len(plan) {
+    let pre=files+"/"+str(phase)
+    let send=load_tensor(pre+".tx.npy","int8",1)
+    let tick=tensor([2+3*phase],"int64")
+    assert(Run.issue(r,contiguous(plan[phase]),send,tick),"compiled physical issue refused fixture plan")
+    let admitted=unwrap(Run.take_admitted(r,tick))
+    match Run.take_admitted(r,tick) { None=>(),Some(_)=>panic("one-shot admitted export was repeated") }
+    save_tensor(pre+".admitted.npy",admitted.intent);save_tensor(pre+".exported.npy",admitted.payload)
+    print("ADMITTED "+str(phase))
+    let message=unwrap(read_line())
+    assert(message == "result "+str(phase),"only the current physical completion may be submitted")
+    let raw=load_tensor(pre+".result.npy","int64",1)
+    let bytes=load_tensor(pre+".quarantine.npy","int8",1)
+    let out=Run.submit_result(r,raw,bytes,tick)
+    let witness=tensor([admitted.intent[3],admitted.intent[4],admitted.intent[7],admitted.intent[5],admitted.intent[6],admitted.intent[2]],"int64")
+    save_tensor(pre+".accepted.npy",out.accepted);save_tensor(pre+".notify.npy",out.notify);save_tensor(pre+".close.npy",out.close)
+    match Run.take_result(r,witness,tick) {
+        Some(delivery)=>{
+            save_tensor(pre+".delivery.npy",delivery.result)
+            save_tensor(pre+".protected.npy",delivery.payload)
+            save_tensor(pre+".witness.npy",delivery.witness)
+        },None=>()
+    }
+    match Run.take_result(r,witness,tick) { None=>(),Some(_)=>panic("protected delivery repeated after ACK") }
+    assert(c.control.output[8] == 6 & c.control.output[29] == 6 & calls.ledger.output[1] == 2,
+        "physical transport must not wake actors or charge logical calls")
+    save_tensor(pre+".pending.npy",r.state);save_tensor(pre+".rx.npy",r.rx)
+    print("COMPLETION "+str(phase))
+}

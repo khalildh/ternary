@@ -3,6 +3,7 @@
 # Actor parsing, scheduling, mailbox state, reply framing and token roles are
 # outputs of the compiled circuits. JSON registry semantics are not implemented.
 import actor_model as A
+import actor_progress as Progress
 import actor_memory as M
 import hybrid_int_decode as D
 import skill_runtime as S
@@ -88,9 +89,11 @@ fn clock_skills(rt: Runtime, actor: int, token: tensor[int64, 1], enabled: tenso
     launch(retain_enabled, (len(output) + 32) / 64, output, rt.constraints[actor], enabled, len(output))
 }
 
-# Returns false after the compiled controller terminates. The descriptor/cache
-# indices read here transport completed state; they do not choose runnable work.
-fn prepare(rt: Runtime) -> logic {
+# Pending and stopped calls leave all decoder positions unchanged.
+fn prepare(rt: Runtime) -> Progress.Outcome {
+    let progress=Progress.read(rt.control.output,rt.actors)
+    let ready=Progress.selected(progress)
+    if ready == None { return progress }
     let initial = S.step(rt.bootstrap, 0, 0, contiguous(rt.control.output[0..rt.ns]))
     launch(M.copy_segments, (2 * rt.actors * rt.context + 32) / 64, initial, rt.arena, rt.table, rt.prompt,
         0, 2 * rt.actors, rt.context, len(rt.arena), len(rt.table), len(rt.prompt))
@@ -98,9 +101,11 @@ fn prepare(rt: Runtime) -> logic {
     launch(M.copy_segments, (10 * rt.width + 32) / 64, reply, rt.arena, rt.table, rt.prompt,
         rt.ns + 5, 10, rt.width, len(rt.arena), len(rt.table), len(rt.prompt))
     launch(copy_prefix, (rt.ns + 32) / 64, reply, rt.control.output, rt.ns)
-    if rt.control.output[5] != 0 { return false }
-    let actor = rt.control.output[1]
-    assert(actor >= 0 & actor < rt.actors, "native actor idle needs an external capability completion")
+    let next=Progress.read(rt.control.output,rt.actors)
+    let selected=Progress.selected(next)
+    if selected == None { return next }
+    let actor=unwrap(selected)
+
     let base = 8 + actor * (15 + 3 * rt.inbox)
     let pos = rt.control.output[base + 9]
     let end = rt.control.output[base + 3]
@@ -113,7 +118,7 @@ fn prepare(rt: Runtime) -> logic {
         if p == 0 { clock_skills(rt, actor, token, tensor([1], "int64")) }
     }
     if end > pos { event(rt, 12, actor, 0, end - pos) }
-    return true
+    return next
 }
 
 fn consume(rt: Runtime, token: tensor[int64, 1]) -> tensor[int64, 1] {

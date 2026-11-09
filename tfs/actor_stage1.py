@@ -17,10 +17,11 @@ ERROR_NAMES={-1:'error',1:'actor_binding',2:'actor_limit',3:'call_budget',4:'not
              113:'actor_binding',114:'work_budget',120:'unknown_tool',121:'arguments',122:'disabled_capability',
              123:'not_exact',124:'operand_range',125:'native_protocol',126:'result_budget',127:'filesystem_error',
              128:'not_found',129:'call_binding',130:'tool_history_budget',131:'tool_step_budget',132:'unsupported_framing'}
+PROVIDER_ERRORS={133:'provider_transport',134:'provider_payload'}
 
 def export_control(directory,cfg,actor_lo,byte_ids,descriptor_tokens=(),descriptor_pages=((0,0),),*,
                    max_field=64,max_reply=128,result_capacity=64,latent_capable=False,kmax=0,actor_latent_limit=0,run_latent_limit=0,
-                   namespace_actors=None,namespace_counts=None):
+                   namespace_actors=None,namespace_counts=None,provider_capable=False):
     """Compile versioned control plus immutable discovery/error token tables.
 
     Advertising/serving is explicitly disabled until the caller binds and proves
@@ -38,7 +39,8 @@ def export_control(directory,cfg,actor_lo,byte_ids,descriptor_tokens=(),descript
     if not pages or any(s<0 or n<0 or s+n>len(tokens) or n+3>max_reply for s,n in pages):raise ValueError('descriptor page bound differs')
     if not 1<=max_field<=cfg.context or result_capacity<17:raise ValueError('actor field/result bounds differ')
     errors=[]
-    for code,name in ERROR_NAMES.items():
+    names=ERROR_NAMES | (PROVIDER_ERRORS if provider_capable else {})
+    for code,name in names.items():
         body=[int(byte_ids[b]) for b in name.encode('ascii')]
         if len(body)+2>max_reply:raise ValueError('named error exceeds reply capacity')
         errors.append((code,len(tokens),len(body)));tokens.extend(body)
@@ -75,7 +77,7 @@ def export_control(directory,cfg,actor_lo,byte_ids,descriptor_tokens=(),descript
         result_owner='source pointer must remain inside selected actor result bank; append/context bound precedes copy',
         latent=dict(capable=bool(latent_capable),kmax=kmax,actor_limit=actor_latent_limit,run_limit=run_latent_limit,
                     numeric_binding='actual Lat.State valid/committed_position GPU witnesses; no readiness fabrication'),
-        errors={str(code):name for code,name in ERROR_NAMES.items()},error_codec='named ordinary-byte tokens from immutable table; legacy v2 count-bits unchanged',
+        errors={str(code):name for code,name in names.items()},error_codec='named ordinary-byte tokens from immutable table; legacy v2 count-bits unchanged',
         refusal='only refused idle THINK may commit raw THINK plus opaque error, spending work/context; successful THINK is intercepted before this token graph',
         common='full JSON frontend/adapters/result/provider binding is separate; NAME/ARGS spans are retained but adapter pending',
         accounting='exact logical ledger owns count; controller count is bounded mirror; common suspension mirrors one attempt',
