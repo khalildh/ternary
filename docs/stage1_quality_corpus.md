@@ -120,3 +120,48 @@ teacher forcing should stay autoregressive. Diffusion honors the existing
 target mask, but its clean context can expose later tool output to a
 masked invocation. Preserving language diffusion alongside AR skill
 training requires an explicit source/objective rule.
+
+The broad tranche has sealed as `quality_general_v1` (seal
+`db396c7d27f15f02230c8f2a02d004016b7af6192d7e563728c59a1d9331e453`):
+4,051,250 raw and supervised tokens across 4,277 complete documents,
+including 951,406 tokens in 40 long Gutenberg and arXiv documents.
+The native and independent audit took 6.82 seconds / 110.1 MiB peak.
+
+The continuation producer packages chat, short broad text and each
+native source into exact 8,193-token windows, using only complete
+original documents. It may repeat a source document to fill an exact
+gap; these fillers have explicit lineage and are counted. Each
+original document is retained. The long broad source is accessed by
+exact within-document starts, including a distinct end-aligned window
+when needed. All sources expose native int64 `train.starts.npy`.
+No previous model's data RNG is inherited.
+
+After the skill tranche seals, build the start pools and prepare the
+immutable continuation plan using the routed trainer binary. These
+commands assemble data and replay the proposed draws; they do not
+execute the training command in the resulting manifest.
+
+```sh
+fresh_pin=$(cat "$stage/quality_skills_v2/SEALED.sha256")
+"$python_bin" scripts/stage1_data_guard.py --seconds 120 --mib 400 \
+  --report "$stage/quality_windows_v1.guard.json" -- /bin/sh scripts/run_stage1_quality_windows.sh \
+  "$python_bin" "$stage" "$stage/quality_skills_v2" "$fresh_pin" "$stage/quality_windows_v1"
+windows_pin=$(cat "$stage/quality_windows_v1/SEALED.sha256")
+"$python_bin" scripts/stage1_quality_continuation.py "$stage/quality_windows_v1" \
+  "$repo/runs/stage1-local-native-20261108-v3/step_00896" \
+  docs/verification/stage1_forward_parity_896_20261108/input_auth.json \
+  "$repo/data/next-pile2c/valid.bin" "$routed_trainer_binary" \
+  "$repo/runs/stage1-quality-raw896-v1" "$stage/quality_continuation_v1" "$windows_pin"
+```
+
+The proposed 65/10/15/5/5 shares are chat, broad short, broad long,
+old native and fresh native. The first three can run the inherited
+language diffusion objective on the global fourth-step cadence;
+both native sources are always AR. A new Park–Miller seed of 20261109
+produces 1,024 routed steps at 8M and 2,048 cumulative at 16M.
+The preparation receipt computes the exact per-source AR scored
+targets and diffusion eligible/scored targets and the native
+per-family invocation/answer/forced totals for both gates. It pins
+the executable and emits separate initial and same-job resume
+commands. Before either command runs, the trainer route proof
+and the frozen baseline/promotion gates remain necessary.
