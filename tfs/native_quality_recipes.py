@@ -13,6 +13,8 @@ DAGS={"calc.add->echo":"train","calc.add->calc.add":"train",
       "calc.mul->echo":"train","calc.mul->calc.mul":"train"}
 VM_VARIANTS=("square","min","max","mod","product","countdown","fibonacci")
 NATIVE_COMPOSITIONS=("add_echo","mul_echo","add_add","mul_mul")
+VM_FIB_TRAIN=(*range(1,14),*range(20,31))
+VM_SUM_TRAIN=(*range(1,14),*range(20,33))
 WORDS=("amber","apple","atlas","bamboo","banana","basket","bridge","bubble","cactus","camera",
        "candle","circle","cloud","cocoa","coffee","daisy","delta","dinner","dove","eagle",
        "ember","forest","garden","ginger","grape","harbor","honey","jacket","jungle","kitten",
@@ -130,7 +132,7 @@ def stream(f,family,seed):
             elif variant in ("countdown","fibonacci"):
                 # Same mathematical task as the frozen SUM; do not train its
                 # held-out arguments 14..19 under a different machine template.
-                args=(int(rng.choice([*range(1,14),*range(20,33)])),)
+                args=(int(rng.choice(VM_FIB_TRAIN if variant=="fibonacci" else VM_SUM_TRAIN)),)
             else:
                 args=tuple(map(int,rng.integers(1,100,2)))
             yield vm_case(f,variant,args)

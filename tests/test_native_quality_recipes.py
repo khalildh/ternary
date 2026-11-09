@@ -3,7 +3,7 @@ from collections import Counter
 from itertools import islice
 
 from tfs import vm
-from tfs.native_quality_recipes import sha_payloads, vm_program, VM_VARIANTS
+from tfs.native_quality_recipes import sha_payloads, vm_program, VM_VARIANTS, VM_FIB_TRAIN, VM_SUM_TRAIN
 
 
 def test_sha_seed_covers_all_positive_byte_values():
@@ -18,12 +18,14 @@ def test_quality_vm_bounds_and_independent_reference_result():
     lay=vm.Layout(177436)
     counts=Counter()
     for variant in (*VM_VARIANTS,"factorial"):
-        values=range(1,7) if variant=="factorial" else [1,3,9,12,20,32] if variant=="countdown" else [1,3,9,12,20,29] if variant=="fibonacci" else [1,10,42,99]
+        values=(range(1,7) if variant=="factorial" else VM_SUM_TRAIN if variant=="countdown"
+                else VM_FIB_TRAIN if variant=="fibonacci" else range(1,100))
         for a in values:
-            for b in (1,10,55,99):
+            for b in (range(1,100) if variant in ("min","max","mod","product") else (1,)):
                 prog,value=vm_program(variant,(a,b))
                 assert len(prog)<=vm.NI
                 actual,trace=vm.run(lay,prog,max_steps=200)
                 assert actual==value and len(trace)<=900
                 counts.update(o for o,_,_ in prog)
     assert counts["jlt"] and counts["jgt"] and counts["mul"]
+    assert max(VM_FIB_TRAIN)==30 and not set(range(14,20))&set(VM_FIB_TRAIN)
