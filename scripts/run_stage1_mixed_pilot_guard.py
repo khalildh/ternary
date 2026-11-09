@@ -181,6 +181,11 @@ def run(a):
     assert not record.exists() and not log.exists(),'fresh attempt evidence required'
     curriculum=spec.get('kind')=='local-fresh-mixed-curriculum-plan'
     env,controlled=environment(a.stage,root,curriculum=curriculum);command=phases[a.stage]
+    early_checkpoint=getattr(a,'early_checkpoint',None)
+    if early_checkpoint is not None:
+        assert a.stage=='train' and curriculum and 1<=early_checkpoint<=spec['steps']
+        assert not any(value.startswith('ckpt_early=') for value in command)
+        command.append('ckpt_early='+str(early_checkpoint))
     native_command=None;auth_receipt=Path(str(prefix)+'.input_auth.json')
     if a.stage=='train':
         assert not auth_receipt.exists(),'fresh input authentication receipt required'
@@ -226,5 +231,5 @@ if __name__=='__main__':
     p.add_argument('--pilot',type=Path,required=True);p.add_argument('--pilot-sha256',required=True)
     p.add_argument('--job',type=Path,required=True);p.add_argument('--repo',type=Path,required=True)
     p.add_argument('--binary-sha256');p.add_argument('--binary-path',type=Path);p.add_argument('--train-output',type=Path)
-    p.add_argument('--train-seconds',type=int)
+    p.add_argument('--train-seconds',type=int);p.add_argument('--early-checkpoint',type=int)
     p.add_argument('--attempt',default='v2');raise SystemExit(run(p.parse_args()))

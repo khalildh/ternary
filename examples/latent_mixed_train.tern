@@ -127,6 +127,8 @@ let lr_peak=lr
 if schedule.version==4 { lr_peak=meta[11] }
 assert(parse_int(HT.opt("lr_peak",str(lr_peak)))==lr_peak,"mixed resume LR peak changed")
 let token_cadence=parse_int(HT.opt("ckpt_tokens","0"))
+let early_checkpoint=parse_int(HT.opt("ckpt_early","0"))
+assert(early_checkpoint>=0,"mixed early checkpoint step")
 assert(token_cadence>=0 & (schedule.version==4 | token_cadence==0),"mixed token checkpoint cadence")
 let seeds=load_tensor(source+"/policy.seeds.npy","int64",1)
 assert(len(seeds)==2 && seeds[0]==base_seed & seeds[1]==seed,"mixed source seed vector")
@@ -171,12 +173,13 @@ for iteration in 0..iterations {
     let bucket=schedule.order[meta[2]]
     let n=schedule.profiles[bucket][0]; let k=schedule.profiles[bucket][1]; let class=schedule.classes[bucket]
     let rebuilt=0
-    if n!=active_n | k!=active_k {
+    if n!=active_n | (schedule.version==3 & k!=active_k) {
         State.drop(active)
         c=Dec.with_bt(original,1,n); IO.configure(c,original,source)
         push(active,State.attach(shared,c,HT.GPU,k))
-        active_n=n; active_k=k; rebuilt=1
+        active_n=n; rebuilt=1
     }
+    active_k=k; shared.counters[1]=k
     if resident_bucket!=bucket {
         if len(resident)>0 { let old_data=pop(resident) }
         push(resident,D.read_data(schedule.paths[bucket],class)); resident_bucket=bucket
@@ -198,7 +201,7 @@ for iteration in 0..iterations {
     if schedule.version==4 { token_fields=",\"processed_tokens\":"+str(processed+n) }
     append_file(output+"/metrics.jsonl","{\"step\":"+str(meta[1])+token_fields+",\"bucket\":"+str(bucket)+",\"class\":"+HT.json_str(D.class_name(class))+",\"record\":"+str(row)+",\"N\":"+str(n)+",\"K\":"+str(k)+",\"context_rebuilt\":"+str(rebuilt)+",\"phase_loss_q16\":"+HT.json_ints(result.losses)+",\"phase_tokens\":"+HT.json_ints(result.counts)+",\"latent_before\":"+str(result.before)+",\"latent_after\":"+str(result.after)+",\"latent_flips\":"+str(result.update[2])+"}\n")
     print(format("mixed step{} class{} N{} K{} latent{}",meta[1],class,n,k,shared.counters[0]))
-    let checkpoint=iteration==iterations-1
+    let checkpoint=iteration==iterations-1 | meta[1]==early_checkpoint
     if cadence>0 { if meta[1]%cadence==0 { checkpoint=true } }
     if token_cadence>0 {
         if HM.fdiv(processed+n,token_cadence)>HM.fdiv(processed,token_cadence) { checkpoint=true }

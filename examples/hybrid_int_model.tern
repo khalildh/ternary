@@ -1416,6 +1416,17 @@ type H2Buf = { FHs: tensor[int16, 1], QS: tensor[int16, 1], QS2: tensor[int16, 1
                EPT: tensor[int16, 1], eP: tensor[int64, 1], PG: tensor[int32, 1], KMG: tensor[int64, 1], ld: list[int],
                cur: list[int], RF: tensor[int32, 1] }
 
+# Exact-N contexts can reuse the gathered head's vocabulary-sized scratch.
+# The head's per-row tensors and freshness flag belong to the current context.
+type H2Shared = { EP:tensor[int16,1], EPT:tensor[int16,1], eP:tensor[int64,1],
+                  PG:tensor[int32,1], KMG:tensor[int64,1], RF:tensor[int32,1] }
+
+fn share_h2(X:Ctx) -> list[H2Shared] {
+    if len(X.H2B)==0 { return [] }
+    let b=X.H2B[0]
+    return [H2Shared { EP:b.EP,EPT:b.EPT,eP:b.eP,PG:b.PG,KMG:b.KMG,RF:b.RF }]
+}
+
 # the GPU rule's buffers (rule_bufs)
 type RuleBufs = { SQ: tensor[int64, 1], R2: tensor[int64, 1], KS: tensor[int64, 1], RI: tensor[int32, 1],
                   TB: tensor[int64, 1], GM: tensor[int64, 1], RO: list[int], R: int }
@@ -1640,7 +1651,9 @@ fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm, TW) -> GBufs {
                    RB: rule_bufs(c, true), IH: zeros("int16", [NP * p64(c.DI)]) }
 }
 
-fn ctx(c: Cfg, gpu: logic) -> Ctx {
+fn ctx(c: Cfg, gpu: logic) -> Ctx { return ctx_with_h2(c,gpu,[]) }
+
+fn ctx_with_h2(c: Cfg, gpu: logic, reusable: list[H2Shared]) -> Ctx {
     let N = c.B * c.T
     let D = c.D
     let F = c.F
@@ -1784,7 +1797,7 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         GL: zeros("int32", [N * min(c.NG, 1), c.NG]),
         RAW: zeros("int32", [N, 3 * D]), RAWG: zeros("int32", [N * llama_n(c), wq(c)]),
         G: gbufs(c, N, KP, gpu, TC, rc, TW),
-        IMG8: [zeros("int8", [N, c.DI])], IMGA: [zeros("int64", [N])], H2S: [], H2B: h2_bufs(c, N, gpu),
+        IMG8: [zeros("int8", [N, c.DI])], IMGA: [zeros("int64", [N])], H2S: [], H2B: h2_bufs_reusing(c,N,gpu,reusable),
         GZ: GZ, GM: GM, OG: OG,
         latent: LatentHook { layer: [-1], shift: [], mask: [], grad: [] }
     }
@@ -2821,17 +2834,31 @@ fn head_dw(X: Ctx, E: Mat, st: H2Step, seed, ctr) {
 }
 
 # the gathered head's GPU buffers (H2Buf; a gathered GPU context)
-fn h2_bufs(c: Cfg, N, gpu: logic) -> list[H2Buf] {
+fn h2_bufs(c: Cfg, N, gpu: logic) -> list[H2Buf] { return h2_bufs_reusing(c,N,gpu,[]) }
+
+fn h2_bufs_reusing(c: Cfg, N, gpu: logic, reusable: list[H2Shared]) -> list[H2Buf] {
     if -gathered(c) | -gpu { return [] }
     let S = fdiv(c.V, c.NG)
     let LS = cdiv(S, 128) * 128
     let LP = cdiv(c.D, 128) * 128
     let LT = p64(c.V) + 128
     let NSM = N + 31 * min(c.NG, N) + 32
-    return [H2Buf { FHs: zeros("int16", [NSM * p64(c.D)]), QS: zeros("int16", [NSM * LS]), QS2: zeros("int16", [NSM * LS]),
-                    EP: zeros("int16", [(c.V + 8) * LP]), EPT: zeros("int16", [p64(c.D) * LT]),
-                    eP: zeros("int64", [c.V + 128]), PG: zeros("int32", [c.V * c.D]), KMG: zeros("int64", [3 * c.V]),
-                    ld: [LS, LP, LT, NSM], cur: [0], RF: zeros("int32", [c.V]) }]
+    let work=reusable
+    if len(work)==0 {
+        work=[H2Shared { EP:zeros("int16",[(c.V+8)*LP]), EPT:zeros("int16",[p64(c.D)*LT]),
+                         eP:zeros("int64",[c.V+128]), PG:zeros("int32",[c.V*c.D]),
+                         KMG:zeros("int64",[3*c.V]), RF:zeros("int32",[c.V]) }]
+    } else {
+        assert(len(work)==1,"gathered head scratch inventory")
+        let b=work[0]
+        assert(len(b.EP)==(c.V+8)*LP & len(b.EPT)==p64(c.D)*LT & len(b.eP)==c.V+128 &
+            len(b.PG)==c.V*c.D & len(b.KMG)==3*c.V & len(b.RF)==c.V,"gathered head scratch profile")
+        assign(b.EP,0); assign(b.EPT,0); assign(b.eP,0)
+        assign(b.PG,0); assign(b.KMG,0); assign(b.RF,0)
+    }
+    let b=work[0]
+    return [H2Buf { FHs:zeros("int16",[NSM*p64(c.D)]), QS:zeros("int16",[NSM*LS]), QS2:zeros("int16",[NSM*LS]),
+                    EP:b.EP,EPT:b.EPT,eP:b.eP,PG:b.PG,KMG:b.KMG,ld:[LS,LP,LT,NSM],cur:[0],RF:b.RF }]
 }
 
 # the gathered head on the GPU (examples/hybrid_int_kernels.tern "the gathered two-level head"): the final norm, the
