@@ -229,10 +229,14 @@ class CompiledVerifier:
                     circuit_sha256=fingerprint(self.identity), token_sha256=fingerprint(writer.ids))
 
 
-def execute(case, ts, encode, verifier, chat=None):
+def execute(case, ts, encode, verifier, chat=None, *, prefix=None):
     expected = evaluate(case["task"])
     writer = WitnessWriter(ts)
-    if chat:
+    if prefix is not None:
+        if not chat or not prefix or prefix[0] != 0:
+            raise ValueError("explicit fuzzer prefix requires BOS chat framing")
+        writer.put(prefix)
+    elif chat:
         writer.put([0, chat["user"], *encode(" " + case["question"]), chat["end"], chat["assistant"]])
     else:
         writer.put([0, *encode(case["question"] + "\n")])

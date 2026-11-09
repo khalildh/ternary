@@ -1,0 +1,16 @@
+import json as J
+import hybrid_int_model as HM
+import latent_mixed_data as D
+import latent_mixed_counts as C
+
+let a=args()
+let cfg=HM.cfg_of(tensor([80,32,8,4,8,4,1,6],"int64"))
+let profile=unwrap(J.parse(a[1]))
+let entry=unwrap(J.parse(a[2]))
+print(trim(D.verify(a[0],entry,cfg,profile,parse_int(a[3]))))
+let m=tensor([5,0,0,0,100,0,20261108,0,0,0,0,200],"int64")
+let teacher=C.after_visit(m,3,1,0,1)
+let k0=C.after_visit(teacher,1,2,1,1)
+let actor=C.after_visit(k0,2,0,1,2)
+assert(actor==tensor([5,3,0,0,100,0,20261108,0,1,1,1,200],"int64"),"mixed class counters")
+assert(C.latent_steps(actor)==2,"independent actor and offline teacher phases update latent")

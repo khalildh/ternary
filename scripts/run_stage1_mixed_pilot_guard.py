@@ -38,11 +38,15 @@ def authenticate_input(view,table_path,pin):
     return dict(inventory_sha256=pin,regular_files=len(actual),all_member_bytes_authenticated=True)
 
 
-def environment(stage,root):
+def environment(stage,root,*,curriculum=False):
     train=stage=='train'
     controlled=dict(TERN_DEVICE='gpu' if train else 'cpu',TERN_NO_GPU='0' if train else '1',
         TERN_GPU_LOG='1' if train else '0',TERN_METAL_LOG='1' if train else '0',TERN_PATH=str(root/'examples'),
         TERN_GC_MAX_MB='512',TERN_THREADS='4',OMP_NUM_THREADS='4',OPENBLAS_NUM_THREADS='4',VECLIB_MAXIMUM_THREADS='4')
+    if train and curriculum:
+        controlled.update(TERN_GPU_LOG_LIMIT='256',TERN_METAL_LOG='0',TERN_LINE_BUFFERED='1')
+    else:
+        controlled['TERN_GPU_LOG_LIMIT']=''
     return {**os.environ,**controlled},controlled
 
 
@@ -58,7 +62,8 @@ def metal_evidence(path):
     ready=[];kernels=0;fallback=False
     with path.open(errors='replace') as stream:
         for line in stream:
-            if line.startswith('tern: metal ready on '):ready.append(line.strip())
+            if line.startswith('tern: metal ready on ') or re.fullmatch(r'gpu: Apple [^\n]+\n?',line):
+                ready.append(line.strip())
             if re.match(r'^gpu: kernel [^,]+, .*(?:queued|GPU [0-9.]+ us)',line):kernels+=1
             if 'gpu: no Metal device' in line:fallback=True
     return dict(readiness=ready,kernel_dispatch_lines=kernels,cpu_fallback_seen=fallback,
@@ -156,7 +161,7 @@ def run(a):
     if a.stage in ['init','train']:
         phases[a.stage]=json.loads((job/('init.command.json' if a.stage=='init' else 'train.command.json')).read_text())
     pins=dict(pilot=a.pilot_sha256,materializer=sha(root/'scripts/stage1_mixed_input_view.py'),
-              trainer_source=sha(root/'examples/latent_mixed_train.tern'),guard=sha(Path(__file__)))
+              trainer_source=sha(root/'examples/latent_mixed_train.tern'),metal_runtime=sha(root/'tern/rt_gpu_lang.m'),guard=sha(Path(__file__)))
     authenticated=None;combined_pin=None
     if a.stage=='compile':assert not binary.exists(),'preserve existing compiled binary; use fresh --binary-path'
     if a.stage=='train':
@@ -174,7 +179,8 @@ def run(a):
     prefix=job.parent/(job.name+'.'+a.attempt+'.'+a.stage)
     log=Path(str(prefix)+'.log');record=Path(str(prefix)+'.telemetry.json')
     assert not record.exists() and not log.exists(),'fresh attempt evidence required'
-    env,controlled=environment(a.stage,root);command=phases[a.stage]
+    curriculum=spec.get('kind')=='local-fresh-mixed-curriculum-plan'
+    env,controlled=environment(a.stage,root,curriculum=curriculum);command=phases[a.stage]
     native_command=None;auth_receipt=Path(str(prefix)+'.input_auth.json')
     if a.stage=='train':
         assert not auth_receipt.exists(),'fresh input authentication receipt required'
@@ -183,7 +189,9 @@ def run(a):
         # owned PID/group. No unbounded model hash runs in the guard process.
         command=[sys.executable,str(Path(__file__).resolve()),'_authenticate_exec',str(job/'input'),
             str(job/'mixed_input_inventory.json'),combined_pin,str(auth_receipt),*native_command]
-    evidence=run_child(command,cwd=root,env=env,log=log,seconds=120 if a.stage=='train' else 60,
+    train_seconds=getattr(a,'train_seconds',None)
+    assert not train_seconds or (a.stage=='train' and curriculum and 1<=train_seconds<=172800)
+    evidence=run_child(command,cwd=root,env=env,log=log,seconds=(train_seconds or 120) if a.stage=='train' else 60,
         cap_kib=(8 if a.stage=='train' else 1)*1024*1024,require_metal=a.stage=='train')
     unchanged=False
     try:
@@ -200,7 +208,8 @@ def run(a):
         raw_STEP_RUN_sizes_mtime_inode_unchanged=unchanged,RUN_stat_member_names=[name for name in FIXED if (run_source/name).exists()],
         authenticated_training_input=authenticated,
         native_command=native_command,
-        serving_authority=False,scope='provisional local fresh ordinary-K0 research pilot; no actor/donor/quality promotion')
+        serving_authority=False,scope='local K0 plus offline latent teacher curriculum; no serving promotion' if curriculum
+        else 'provisional local fresh ordinary-K0 research pilot; no actor/donor/quality promotion')
     record.write_text(json.dumps(evidence,indent=2)+'\n');print(json.dumps(evidence))
     with log.open('rb') as f:f.seek(max(0,log.stat().st_size-5000));print(f.read().decode(errors='replace'))
     return evidence['code'] if evidence['code'] else int(evidence['stop'] is not None or not unchanged)
@@ -217,4 +226,5 @@ if __name__=='__main__':
     p.add_argument('--pilot',type=Path,required=True);p.add_argument('--pilot-sha256',required=True)
     p.add_argument('--job',type=Path,required=True);p.add_argument('--repo',type=Path,required=True)
     p.add_argument('--binary-sha256');p.add_argument('--binary-path',type=Path);p.add_argument('--train-output',type=Path)
+    p.add_argument('--train-seconds',type=int)
     p.add_argument('--attempt',default='v2');raise SystemExit(run(p.parse_args()))
