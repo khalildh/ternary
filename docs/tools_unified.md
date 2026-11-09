@@ -112,14 +112,105 @@ reference decoder with the nets (toy checkpoints); the full model's runner is th
 `tests/test_tfs_tooleval.py` checks that the teacher's reply scores 100% on every family, and that the #356 failure
 (the right sort and add, then `× 31` instead of the factor) scores `call_exact` false and `tool_input`.
 
+## The general call interfaces, and the call protocol going forward
+
+Two *general* call interfaces exist beside the per-tool token forms, and neither has ever been trained into a
+checkpoint:
+
+- **v1, the host JSON protocol** (#285: `tfs/act.py`, `tfs/act_rt.py`, [tfs_act.md](tfs_act.md)): one block of 16
+  `<|act_*|>` tokens; the model writes `<|act_call|> {"tool": NAME, "arguments": {...}} <|act_end|>`, tools are
+  described by name and JSON schema, discovered from their descriptions (`<|act_tools|>`), and run **on the host**
+  (numpy adapters, the compiled nets behind a call interface, a browser); actors spawn / receive / wait. SFT
+  documents and held-out-family tool-description episodes exist; no checkpoint was trained on them.
+- **native actor v2** ([actor_control.md](actor_control.md), [actors_common_runtime.md](actors_common_runtime.md)):
+  the actor control and the JSON CALL parsing compiled into trit weights, run end to end on Metal with the full
+  next6-l8 checkpoint, actions supplied by a teacher tape; the provider line's `{"tool":"calc","arguments":...}`
+  calls are this interface's. Learned coordination was never trained or evaluated (the lineage above trained the
+  CALL *format* for two tools and failed its gates).
+
+**The call protocol going forward is the per-tool token form**: `<|calc|> .. <|calc_eq|>`, `<|sort|> .. <|sort_go|>`,
+the filesystem's, the speller's, and so on, with `<|bind|>` for operands and `<|result|>` for results. Why: (1) it
+is the form the model already knows (RAW896: 96% of held-out single calls), and the form every curriculum record is
+written in; (2) it is exact end to end in the weights, with no parser between the model and the tool: a schema-described
+JSON call needs a grammar mask (the JSON tool) plus a parser and adapter whose failure modes (duplicate keys,
+copied placeholders, malformed objects) were the provider lineage's main failure class; (3) bind and echo attach to
+it directly. Against a schema-described call, **bind is the argument binding and echo the return value**: a
+schema's named parameters correspond to the operand slots of a call, and `<|arg_k|>` / `<|arg_rk|>` fill them by
+reference; the tool's forced response is the typed return, and `<|result|>` quotes it. What a schema gives and the
+token form does not, discovery of tools from descriptions, stays an open question for tools that are not compiled
+(the host registry of v1 is the place for them: a host tool reachable through one `<|act_call|>` form).
+
+**Retired as the model's call grammar**: the JSON CALL of actor v2 and the provider line (its transport is kept,
+`tfs/remote.py`; its actor control stays as runtime machinery for actors, not as what the model writes for a tool).
+**Kept but untrained**: v1's host registry and action protocol for host-side tools and delegation (`act_rt`): its
+spawn / recv / wait / answer actions have no per-tool equivalent and are the agent layer above tool calls; they are
+not part of M4.
+
+**M4 trains the per-tool token forms only**, with references (bind) and the echo: the calculator, list-tool and chain
+records regenerated in that form, the other groups of the 44k curriculum as they are (already in the token forms).
+No general call form (`<|act_call|>` JSON) is in M4's data: training it would be a third format for the same tools
+before the first one works on chains.
+
+### A bound JSON call: evaluated, not built here
+
+The schema-described call could itself be made exact: the JSON mask forces the structure, and the values are bind
+references that the bind net expands:
+
+```text
+<|act_call|> {"tool": "calc", "arguments": {"a": <|arg_r1|>, "b": <|arg_last|>, "op": "mul"}} <|act_end|>
+```
+
+What it takes, part by part:
+
+- **The structure.** The JSON tool (`tfs/jsonmask.py`) is a grammar mask: it knows braces, quotes, commas and
+  depth, not keys. For a schema it must also know, per tool, the key names as token sequences (BPE: `"arguments"` is
+  several tokens), their order and their types. Two ways: a *mask* that allows only the next token of the pending
+  key (the model still writes ~30 structural tokens per call, each a chance to go wrong that the mask has to catch),
+  or a *template* that **forces** the structure and leaves the model only the holes (the tool name, the values). The
+  template is the right one: it is exactly the bind skeleton with a JSON surface (bind already copies the skeleton's
+  literal tokens and expands its references; a template is a skeleton the net knows by the tool's name). Per
+  registered tool it is one compiled template of ~20-40 tokens; the net carries N of them (a registry of 20 tools:
+  ~600 literal tokens, a lookup by the tool name's code, one more abs-head copy like bind's), rebuilt at the merge
+  whenever the registry changes, as the echo and bind nets are.
+- **Values.** Integers and integer lists are bind's references as they are, with one generalization: the separator
+  of a destination becomes a token *sequence* (JSON's `, ` is two base tokens; a list is `[` .. `]`). Strings need
+  **span references**: `<|arg_qk|>` = the k-th quoted string of the user turn (the tokens between the k-th pair of
+  quote tokens), copied verbatim; the bind net's run machinery (runs, the index chain, the latest-k lookup) applies
+  with quote tokens as the run delimiters instead of non-digits: about ten more heads, one more reference kind. A
+  "word" reference (the k-th whitespace-delimited word) is the same machinery with `Ġ`-tokens as delimiters. Enum
+  values (`"op": "mul"`) stay the model's: a word from the schema's enum, a mask over its members (the JSON mask's
+  class mechanism) if wanted.
+- **Nested arrays and objects.** Flat argument maps with scalar and list values cover every tool in the registry
+  (`act_rt.ToolSpec`: name -> int | str | enum, lists for sort). Nested objects are not needed; a nested array would
+  need a second separator level and is out of scope.
+- **What stays literal.** The tool choice, enum values, constants the question did not state (the "1" of "add 1"),
+  and the free text around the call. Exactly what stays literal in the per-tool form today.
+
+Exactness: with every value a reference or a literal the model wrote, the forced JSON is exact by construction
+and the host parser (`act_rt.Registry.call_json`) reads it; the *execution* is on the host (that is the point: a
+tool without a compiled net), so the per-tool nets' "no code outside the weights" is given up for those tools only.
+
+**Should it be the unified call form? No, not now.** It is a rendering of the per-tool form: the information the
+model must produce is the same (the tool, the operator, the references), the surface costs 5-10x the tokens per
+call (keys, quotes, braces in BPE), and it needs a template net per schema beside the tool's own net; the exactness
+it buys is what bind and echo already give the token forms. RAW896 writes the token forms at 96% on held-out single
+calls and the JSON form at 0% (never trained), and M4 is the first run with bind: adding a third surface before the
+first one holds on chains would split the data again. **Where it pays**: host-side tools that have no compiled net
+(a browser API, a database, a code runner): for them the bound JSON call through the JSON mask plus a template net
+is the way to an exact call, and the v1 registry is where they live. **Cost**: the template net (bind's literal-copy
+part with a name lookup, ~40 heads, spec + net + silence theorems + tests), span and word references in the bind
+net (~10 heads, spec, tests), the separator-sequence generalization, the SFT driver for the general form, and data
+for the template per registered tool: about the size of this milestone's bind work (two to three agent-days), plus
+a training run. Scheduled after M4, for host tools, if M4's per-tool results hold.
+
 ## Migration
 
 1. (this PR) `tfs/tooleval.py`, `tfs/remote.py`, this page. Nothing in `tfs/` is rewritten; the provider and actor
    files stay for their receipts and tests.
-2. **M2, operand binding**: a compiled argument-reference mechanism beside the echo (the model points at the k-th
-   number of the question or at a prior result; a net forces the exact bytes into the call), its spec, net, silence
-   theorems, tests; the SFT drivers and `teacher_reply` write references instead of retyped literals; measured with
-   `tooleval` on a toy (before / after, the chain class).
+2. **M2, operand binding** (done: "Operand binding", below): the bind tool beside the echo (the model points at
+   the k-th number of the question or at a prior result; the net forces the exact digits into the call), its spec,
+   net, silence theorems, tests; `teacher_reply(bind=True)` and `tooleval data --bind` write references instead of
+   retyped literals; measured with `tooleval` on a toy (literal vs references, the chain class).
 3. **M3, the base**: freeze the lineage; score RAW896 and next6's final checkpoint on ≥ 1,000 held-out cases with the
    training sets' operands excluded, plus the language retention and assistant CE suites; pick the base by intervals.
 4. **M4, one SFT run**: the 44k curriculum regenerated in the unified format (references + echo), trained once from
@@ -128,6 +219,111 @@ reference decoder with the nets (toy checkpoints); the full model's runner is th
 
 The results of each step are written below as they land.
 
+## Operand binding: the bind tool (M2)
+
+The echo made results a copy by construction; the bind tool does the same for arguments. The model writes a tool
+call as it always did, prefixed by `<|bind|>`, with **reference tokens** in the operand slots, and a compiled net
+(`examples/wire/bind_net.tern`, spec `tfs/bind.py`) forces the call with the exact digits:
+
+```text
+<|user|> Sort the list [8, 1, 3], add the two smallest values, then multiply that sum by 4. <|end|>
+<|assistant|> <|bind|> <|sort|> <|arg_init|> <|sort_go|> [<|bind_go|> <|sort|> 8 , 1 , 3 <|sort_go|>] [1 , 3 , 8 <|sort_done|>]
+              <|bind|> <|calc|> <|arg_r1|> <|calc_add|> <|arg_r2|> <|calc_eq|> [<|bind_go|> <|calc|> 1 <|calc_add|> 3 <|calc_eq|>] [4 <|calc_done|>]
+              <|bind|> <|calc|> <|arg_r1|> <|calc_mul|> <|arg_last|> <|calc_eq|> [<|bind_go|> <|calc|> 4 <|calc_mul|> 4 <|calc_eq|>] [1 6 <|calc_done|>]
+              The result is <|result|> [1 6 <|result_end|>] . <|end|>                                 [..]: forced
+```
+
+| token | meaning |
+|---|---|
+| `<\|arg_k\|>` (k = 1..8) | the k-th number of the latest user turn (a number: a maximal run of digit tokens) |
+| `<\|arg_last\|>` | its last number |
+| `<\|arg_all\|>`, `<\|arg_init\|>`, `<\|arg_tail\|>` | every number / all but the last / all but the first, joined by the destination's separator |
+| `<\|arg_rk\|>` (k = 1..8), `<\|arg_rall\|>` | the k-th number / every number of the latest closed result span (a tool's answer, an echo) |
+| `<\|bind_go\|>`, `<\|bind_err\|>` | reserved: forced at the skeleton's closer (valid / a reference to a number that is not there, an all-form into a tool without a separator, more than 8 slots, an opener that is not a destination's) |
+
+References are resolved **as of the `<|bind|>`** (the latest user turn and the latest closed result before it), so
+the model never retypes a number: it points at the question's k-th number or the previous tool's answer, and in a
+chain the factor is `<|arg_last|>` whatever the list's length (the #356 class: 18 × 31 for 18 × 27 cannot happen,
+there is no 31 to retype). Every digit in the forced call, literal or expanded, is written in the destination tool's
+own alphabet (a literal in another tool's digits, or the base tokenizer's, is translated), so a skeleton is valid for
+any destination with a call syntax (`bind.CLOSERS` / `OPENERS`: calc, sort, big, spell, vm).
+
+**The net** (`toolnet.tern`; 47 + 3G heads, 88 levels at K = M = 8): the latest `<|user|>` / `<|end|>` and the result
+groups' opens / closes / breaks (the echo's declarations: in a span, inside a quoting span, the anchor); digit runs
+by hard attention (the offset in a run from the latest non-digit; a run's index along a bounded chain of abs heads,
+the k-th run after the anchor being the successor of the (k−1)-th, as `find_net.tern` counts hits); per k the latest
+digit of run k in a user turn / in a result span (its start and length), the counts; one abs head at the `<|bind|>`
+reads all of it there; the skeleton's slots through M abs heads (code bits, reference flags, digit value, destination
+flags), their lengths and prefix sums; at a live closer of an open skeleton `<|bind_go|>` or `<|bind_err|>`; expanding,
+the slot at offset i and the digit at `start + d` through one abs head, written as `own[value]`. A skeleton dies at a
+token that is not a skeleton token (a word): nothing is forced and the call runs as written; a `<|bind|>` or closer
+inside a quoting span (a file read back, an echo, a page) is quoted and the net is silent. **Silence** is proved when
+the file loads (`and_off`, `gated`, `not_fired`, `past_end`, `one_case`: every case bit is an AND with a phase bit,
+at most one case fires, past the expansion every copy case is 0). Priority 0.7: after the copying tools and the
+filesystem, before every destination (its `<|bind_go|>` wins over the destination's error at the skeleton's closer).
+
+**Checked** (`tests/test_tfs_bind.py`): the examples above, errors, a dead skeleton, quoted skeletons (a stored text
+holding one, read back and echoed), 8 random sessions over the filesystem, the calculator, the list tool, the echo
+and bind (user turns with numbers in either tool's digits, skeletons with every reference kind, literal calls, files
+holding skeletons): **every position the composite spec's token or exactly silent**, every head the output reads
+exact where it fires, the incremental decoder equal to the teacher-forced forward.
+
+**The data.** `tfs/tooleval.py` generates every case with its skeletons (`Case.skeletons`), `teacher_reply(bind=True)`
+writes them (the net forces the calls), and `write_data` makes SFT sets in either format from the same seed, so a
+literal arm and a bind arm see the same questions.
+
 ## Results
 
-(M2–M4: to be filled.)
+### M2: operand binding on a toy (literal operands vs references)
+
+One toy, two formats. A d128 L4 hybrid (the toy word-level tokenizer of `tooleval tokenizer`: the question words,
+numbers in the tools' own digit tokens), a 200k-token tool-free base, merged with calc, sort, echo and bind (V 325:
+256 + 19 + 23 + 3 + 24), then fine-tuned **from the same merged step, on the same 12,000 sessions (seed 0: the same
+questions), with the same budget**, in two formats written by `tooleval data`: *literal* (the teacher writes every
+operand's digits into the call, then `The result is <|result|> ..`) and *references* (`--bind`: the teacher writes
+the skeletons, the net forces the call). Scored by `tooleval score` on 300 held-out cases (seed 7; every operand
+pair / list of the training set excluded; 20 per family; the reference decoder with the nets; CPU, 2 threads).
+
+| arm | tokens | masked val loss | call exact | answer right | both | forced = spec |
+|---|---|---|---|---|---|---|
+| literal operands | 600k | 1.218 | **0.0%** [0.0, 1.3] | 0.0% [0.0, 1.3] | 0.0% | 100% (4,117) |
+| references (bind) | 600k | 0.153 | **97.3%** [94.8, 98.6] | 97.3% [94.8, 98.6] | 97.3% | 100% (9,584) |
+
+Per family with references: the calculator 80 / 80, the list tool 159 / 160, **`chain.sort_add_mul` (the #356
+class: sort the list, add the two smallest, multiply the sum by the question's last number) 20 / 20**,
+`chain.sort_min_calc` 18 / 20, `chain.calc_calc` 15 / 20. All 8 misses are `tool_input`: a wrong *operator* (the
+first call of a two-call chain written with `<|calc_add|>` where the question said −), or a wrong *reference*
+(`<|arg_init|>` where `<|arg_all|>` was meant, a two-number list losing its last number); never a wrong digit: no
+digit is written by the model. The literal arm at this budget writes well-formed calls (and restates through the echo) with operands that are
+not the question's (`<|calc|> 3 8 4 <|calc_add|> 4 <|calc_eq|>` for 7532 + ...): the copying of digits is what it
+has not learned, and it is exactly the work the bind tool removes.
+
+A second round with five times the budget (3M tokens per arm, 549 s / 749 s on 2 CPU threads; the same data,
+the same held-out cases) tells whether the literal arm catches up:
+
+| arm | tokens | call exact | answer right | both | chains (60 cases) | errors |
+|---|---|---|---|---|---|---|
+| literal operands | 3M | 34.0% [28.9, 39.5] | 42.0% [36.6, 47.7] | 34.0% [28.9, 39.5] | **0 / 60** | 174 `tool_input` |
+| references (bind) | 3M | **100.0%** [98.7, 100.0] | 100.0% [98.7, 100.0] | 100.0% [98.7, 100.0] | **60 / 60** | none |
+
+At 3M tokens the literal arm copies single operands a third of the time and no chain at all (0 / 60: the second
+call's operand is the first call's result, which it must retype from the context, and the factor is the question's
+last number); the reference arm is perfect on the same 300 cases, chains included. The toy is small (d128 L4, a
+200k-token base) and the task is the toy's, but the comparison is controlled (same step, data, budget, cases), and
+the gap is the operand copying itself. Every forced token in every run was the spec's (4,117 / 9,584 / 4,587 / 9,589
+checked).
+
+### M3: the base, frozen (language suites)
+
+The two candidates, scored with the provider line's frozen language suites (`build/stage1/retention_v3`: 122
+windows x 512 targets over chat, cosmopedia, europarl, fineweb-edu, gutenberg, math, pile, python, weighted;
+`assistant_validation_v1`: 128 windows, the assistant targets only; the same compiled `evaluate retention-eval`
+binary; RAW896's numbers reproduce the documented ones bit for bit, losses sha256 4b49c78f...):
+
+| checkpoint | retention CE (weighted) | assistant CE |
+|---|---|---|
+| RAW896 `runs/stage1-local-native-20261108-v3/step_00896` | 3.2045 | 1.9940 |
+| next6 final `runs/next6/step_317449` | **3.1547** | **1.9366** |
+
+The native fine-tunes cost 0.050 / 0.057 nats of language against the base they started from (the lineage's own
+gate was a 0.03 increase per step, applied step by step; summed over the lineage it is past the gate).

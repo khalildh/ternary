@@ -155,6 +155,17 @@ def merge(src, out, seed=0, force=False, log=print, tools=("fs",), configs=None)
         configs["json"] = {**configs.get("json", {}), "specials": base_specials(src, v0)}
     if "msg" in tools and "specials" not in configs.get("msg", {}):   # quoted in a page (docs/tfs_msg.md)
         configs["msg"] = {**configs.get("msg", {}), "specials": base_specials(src, v0)}
+    if "bind" in tools and G.run_file(src, "tokenizer.json") is not None:     # operand binding (tfs/bind.py): the
+        from tokenizers import Tokenizer                                     # question's digit alphabet, the turn markers
+        tk = Tokenizer.from_file(str(G.run_file(src, "tokenizer.json")))
+        digs = [tk.token_to_id(str(v)) for v in range(10)]
+        bc = dict(configs.get("bind", {}))
+        if all(x is not None for x in digs) and "digits" not in bc:
+            bc["digits"] = [digs]
+        for k, name in (("user", "<|user|>"), ("end", "<|end|>")):
+            if k not in bc and tk.token_to_id(name) is not None:
+                bc[k] = tk.token_to_id(name)
+        configs["bind"] = bc
     if "spell" in tools and G.run_file(src, "tokenizer.json") is not None:    # the speller's letter table
         from . import spell as SP
         configs["spell"] = {"texts": SP.token_texts(G.run_file(src, "tokenizer.json"))[:v0], **configs.get("spell", {})}
