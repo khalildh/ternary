@@ -48,7 +48,12 @@ def respond(ts, kind, tokens):
     owner = ts.get(kind)
     if owner is None or not all(owner.lo <= x < owner.lo + owner.S for x in tokens):
         raise ValueError("remote: a call must be the named tool's tokens")
-    specs = [t.spec() for t in ts.tools]
+    specs = []
+    for t in ts.tools:
+        try:
+            specs.append(t.spec())
+        except ValueError:               # a tool without a Python spec (a native package's canonical filesystem)
+            continue
     out = []
     nxt = None
     for x in (0, *tokens):

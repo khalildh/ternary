@@ -261,6 +261,18 @@ def prompt(case, tm, enc, num=None):
     return [0, tm["user"], *q, tm["end"], tm["assistant"]]
 
 
+def specs_of(ts):
+    """The toolset's specs, in priority order, for the tools that have a Python spec (the canonical filesystem of a
+    native package has none: its bytes are replayed by the ABI2 session, not by tfs/ref.py)."""
+    out = []
+    for t in ts.tools:
+        try:
+            out.append(t.spec())
+        except ValueError:
+            continue
+    return out
+
+
 def drain(specs, toks, x, out):
     """Feed x then every forced token into the specs; append them to out (x written, the rest forced)."""
     out.append((x, True))
@@ -277,7 +289,7 @@ def teacher_reply(case, ts, prompt_ids, enc, tm, text=" The result is", calls=No
     through the echo (`text` <|result|> [span <|result_end|>] .) when the toolset has it, else the literal value;
     returns (reply ids, mask: 1 on the written tokens). calls: the call token lists to write (default: the case's);
     bind: write the case's skeletons (references, tfs/bind.py) instead, the net forces the calls."""
-    specs = [t.spec() for t in ts.tools]
+    specs = specs_of(ts)
     toks = []
     out = []
     for x in prompt_ids:
@@ -436,12 +448,13 @@ def wilson(k, n, z=1.96):
     return (p, max(0.0, m - h), min(1.0, m + h))
 
 
-def score(cases, run, ts, tm, enc, num=None, max_new=256, tok=None):
+def score(cases, run, ts, tm, enc, num=None, max_new=256, tok=None, prompt_fn=None):
     """run(prompt_ids, max_new) -> (reply ids, written flags, stats) with stats {"forced", "forced_ok", "silent",
-    "silent_exact"} (0 where the runner cannot measure them). Returns {"summary", "families", "rows"}."""
+    "silent_exact"} (0 where the runner cannot measure them). prompt_fn(case) -> ids replaces `prompt` (the real
+    tokenizer's chat renderer). Returns {"summary", "families", "rows"}."""
     rows = []
     for c in cases:
-        p = prompt(c, tm, enc, num)
+        p = prompt_fn(c) if prompt_fn is not None else prompt(c, tm, enc, num)
         reply, written, st = run(p, max_new)
         calls = calls_of(ts, reply, written)
         call_exact = calls == [(k, list(t)) for k, t in c.calls]
