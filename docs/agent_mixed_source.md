@@ -48,6 +48,17 @@ explicit byte budgets; the default 64 MiB bounds suit fixtures. Importing these
 modules never grants a GPU lease or starts a process. The tests use tiny synthetic
 arrays and fixed-asset fixtures. They do not run a model, compiler or browser.
 
-A mixed browser job/executor, actual WebGPU update, independently verified
-native replay, merge semantics, held-out quality promotion and serving remain
-separate required work. This source snapshot enables none of those operations.
+`crowd.agent_mixed_jobs` can bind this snapshot to a bounded native mechanics
+job. Inputs contain the exact logical schedule and data profile, plus a new
+relative physical mapping. The job preserves the saved optimizer and schedule
+cursors, and pins the executable, source bytes and producer receipt. The data
+inspector checks class-specific arrays, ordinary loss masks, vocabulary and
+decoder compatibility, and the eight-slot bucket hashes. The independent
+producer verifier must still prove origin and split provenance. The job never
+infers that from flags in a dataset. Native execution remains explicitly opted
+in and guarded by the operator's process and resource lease.
+
+The JavaScript argument serializer agrees with the fixed native invocation;
+it does not admit a job for browser execution. A mixed browser executor, actual
+WebGPU update, independently verified native replay, merge semantics, held-out
+quality promotion and serving remain separate required work.
