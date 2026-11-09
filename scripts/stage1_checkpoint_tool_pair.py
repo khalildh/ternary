@@ -174,9 +174,14 @@ def run_case(plan, out, name, row, floor):
     receipt = folder / "execution.json"
     if receipt.exists() and read(receipt)["returncode"] == 0 and read(receipt)["stop_reason"] is None:
         return
+    headroom = max(40, floor + 1)
+    recovery = time.monotonic() + 10
     available = free_percent()
-    if available <= floor:
-        raise RuntimeError(f"GPU launch refused at {available}% free memory (floor {floor}%)")
+    while available < headroom and time.monotonic() < recovery:
+        time.sleep(0.25)
+        available = free_percent()
+    if available < headroom:
+        raise RuntimeError(f"GPU launch refused at {available}% free memory (required {headroom}%)")
     if folder.exists():
         # Preserve the attempted trace and logs when resuming a stopped comparison.
         archive = 1
@@ -232,6 +237,7 @@ def run_case(plan, out, name, row, floor):
     if env["TERN_GPU_LOG"] == "1":
         device_log = (folder / "stderr.log").read_text()
         assert "gpu: Apple" in device_log and "gpu: kernel " in device_log, "Named Metal evidence missing"
+    time.sleep(1)
 
 
 def score_trace(folder, index, count, item, tokenizer, operator):
