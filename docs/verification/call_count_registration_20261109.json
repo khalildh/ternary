@@ -1,0 +1,2402 @@
+{
+  "data_registration": "2f7f359bc9c2ba8cd565e2276bdfe4ad5c6f27c4a8067ebcf64376a8c7cff98c",
+  "training_registration": "e46cff50778f7cfad3eac368b54b0ab47ec9a1a8d9147b9d8835cd597ebcfd8a",
+  "training": {
+    "source": "/Volumes/PRO-G40/Code/ternary/runs/stage1-local-native-20261108-v3/step_00896",
+    "candidate": "/Volumes/PRO-G40/Code/ternary/runs/stage1-call-count-curriculum-v1/step_272",
+    "updates": 272,
+    "records": 2563,
+    "unique_records": 1443,
+    "input_positions": 632396,
+    "supervised_targets": 310523,
+    "schedule_seed": 20261123,
+    "schedule_attempts": 1,
+    "distinct_native_replay": 1026,
+    "distinct_language_replay": 257,
+    "acceptance": {
+      "fresh_matched": 24,
+      "frozen_chains": 8,
+      "frozen_single_archived": 4,
+      "frozen_single_first_turn": 4,
+      "native_answers": 65,
+      "native_exact_calls": 67,
+      "native_both": 59,
+      "dictionary_answers": 14,
+      "dictionary_exact_calls": 21,
+      "dictionary_answer_transitions": 21,
+      "missing_dictionary_cases_preserved": 2,
+      "max_language_ce_delta_from_RAW": 0.03
+    }
+  },
+  "cases": [
+    {
+      "case_id": "count-heldout-n5-000",
+      "split": "heldout",
+      "length": 5,
+      "values": [
+        9,
+        9,
+        30,
+        31,
+        7
+      ],
+      "factor": 26,
+      "answer": 416
+    },
+    {
+      "case_id": "count-heldout-n5-001",
+      "split": "heldout",
+      "length": 5,
+      "values": [
+        27,
+        96,
+        9,
+        9,
+        2
+      ],
+      "factor": 12,
+      "answer": 132
+    },
+    {
+      "case_id": "count-heldout-n4-000",
+      "split": "heldout",
+      "length": 4,
+      "values": [
+        10,
+        19,
+        15,
+        6
+      ],
+      "factor": 17,
+      "answer": 272
+    },
+    {
+      "case_id": "count-heldout-n4-001",
+      "split": "heldout",
+      "length": 4,
+      "values": [
+        60,
+        18,
+        37,
+        10
+      ],
+      "factor": 15,
+      "answer": 420
+    },
+    {
+      "case_id": "count-heldout-n3-000",
+      "split": "heldout",
+      "length": 3,
+      "values": [
+        22,
+        1,
+        23
+      ],
+      "factor": 30,
+      "answer": 690
+    },
+    {
+      "case_id": "count-heldout-n3-001",
+      "split": "heldout",
+      "length": 3,
+      "values": [
+        5,
+        73,
+        10
+      ],
+      "factor": 23,
+      "answer": 345
+    },
+    {
+      "case_id": "count-heldout-n2-000",
+      "split": "heldout",
+      "length": 2,
+      "values": [
+        16,
+        11
+      ],
+      "factor": 9,
+      "answer": 243
+    },
+    {
+      "case_id": "count-heldout-n2-001",
+      "split": "heldout",
+      "length": 2,
+      "values": [
+        25,
+        5
+      ],
+      "factor": 5,
+      "answer": 150
+    },
+    {
+      "case_id": "count-train-n5-000",
+      "split": "train",
+      "length": 5,
+      "values": [
+        27,
+        25,
+        9,
+        8,
+        3
+      ],
+      "factor": 2,
+      "answer": 22
+    },
+    {
+      "case_id": "count-train-n5-001",
+      "split": "train",
+      "length": 5,
+      "values": [
+        9,
+        76,
+        14,
+        9,
+        8
+      ],
+      "factor": 31,
+      "answer": 527
+    },
+    {
+      "case_id": "count-train-n5-002",
+      "split": "train",
+      "length": 5,
+      "values": [
+        5,
+        30,
+        30,
+        4,
+        1
+      ],
+      "factor": 29,
+      "answer": 145
+    },
+    {
+      "case_id": "count-train-n5-003",
+      "split": "train",
+      "length": 5,
+      "values": [
+        89,
+        9,
+        21,
+        9,
+        6
+      ],
+      "factor": 6,
+      "answer": 90
+    },
+    {
+      "case_id": "count-train-n4-000",
+      "split": "train",
+      "length": 4,
+      "values": [
+        30,
+        23,
+        25,
+        4
+      ],
+      "factor": 13,
+      "answer": 351
+    },
+    {
+      "case_id": "count-train-n4-001",
+      "split": "train",
+      "length": 4,
+      "values": [
+        52,
+        66,
+        13,
+        7
+      ],
+      "factor": 18,
+      "answer": 360
+    },
+    {
+      "case_id": "count-train-n4-002",
+      "split": "train",
+      "length": 4,
+      "values": [
+        26,
+        26,
+        28,
+        2
+      ],
+      "factor": 12,
+      "answer": 336
+    },
+    {
+      "case_id": "count-train-n4-003",
+      "split": "train",
+      "length": 4,
+      "values": [
+        89,
+        71,
+        17,
+        0
+      ],
+      "factor": 7,
+      "answer": 119
+    },
+    {
+      "case_id": "count-train-n3-000",
+      "split": "train",
+      "length": 3,
+      "values": [
+        25,
+        1,
+        23
+      ],
+      "factor": 2,
+      "answer": 48
+    },
+    {
+      "case_id": "count-train-n3-001",
+      "split": "train",
+      "length": 3,
+      "values": [
+        32,
+        17,
+        2
+      ],
+      "factor": 31,
+      "answer": 589
+    },
+    {
+      "case_id": "count-train-n3-002",
+      "split": "train",
+      "length": 3,
+      "values": [
+        21,
+        9,
+        31
+      ],
+      "factor": 2,
+      "answer": 60
+    },
+    {
+      "case_id": "count-train-n3-003",
+      "split": "train",
+      "length": 3,
+      "values": [
+        6,
+        90,
+        17
+      ],
+      "factor": 20,
+      "answer": 460
+    },
+    {
+      "case_id": "count-train-n2-000",
+      "split": "train",
+      "length": 2,
+      "values": [
+        23,
+        7
+      ],
+      "factor": 20,
+      "answer": 600
+    },
+    {
+      "case_id": "count-train-n2-001",
+      "split": "train",
+      "length": 2,
+      "values": [
+        27,
+        3
+      ],
+      "factor": 8,
+      "answer": 240
+    },
+    {
+      "case_id": "count-train-n2-002",
+      "split": "train",
+      "length": 2,
+      "values": [
+        13,
+        9
+      ],
+      "factor": 8,
+      "answer": 176
+    },
+    {
+      "case_id": "count-train-n2-003",
+      "split": "train",
+      "length": 2,
+      "values": [
+        14,
+        2
+      ],
+      "factor": 28,
+      "answer": 448
+    }
+  ],
+  "teacher": {
+    "rows": [
+      {
+        "id": "count-train-n5-000-c0",
+        "calls": 0,
+        "bindings": [],
+        "N": 149,
+        "targets": 12,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n5-000-c1",
+        "calls": 1,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              27,
+              25,
+              9,
+              8,
+              3
+            ],
+            "reply": "3,8,9,25,27",
+            "reply_start": 170,
+            "reply_end": 183,
+            "native_tokens": [
+              177412,
+              177425,
+              177430,
+              177420,
+              177425,
+              177428,
+              177420,
+              177432,
+              177420,
+              177431,
+              177420,
+              177426,
+              177422
+            ]
+          }
+        ],
+        "N": 194,
+        "targets": 43,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n5-000-c3",
+        "calls": 3,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              27,
+              25,
+              9,
+              8,
+              3
+            ],
+            "reply": "3,8,9,25,27",
+            "reply_start": 181,
+            "reply_end": 194,
+            "native_tokens": [
+              177412,
+              177425,
+              177430,
+              177420,
+              177425,
+              177428,
+              177420,
+              177432,
+              177420,
+              177431,
+              177420,
+              177426,
+              177422
+            ]
+          },
+          {
+            "ticket": 2,
+            "capability": 1,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              3,
+              8
+            ],
+            "reply": "11",
+            "reply_start": 216,
+            "reply_end": 220,
+            "native_tokens": [
+              177286,
+              177295,
+              177287,
+              177300,
+              177291
+            ]
+          },
+          {
+            "ticket": 3,
+            "capability": 1,
+            "operation": 2,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              11,
+              2
+            ],
+            "reply": "22",
+            "reply_start": 243,
+            "reply_end": 247,
+            "native_tokens": [
+              177286,
+              177293,
+              177293,
+              177289,
+              177294,
+              177291
+            ]
+          }
+        ],
+        "N": 249,
+        "targets": 79,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n5-001-c0",
+        "calls": 0,
+        "bindings": [],
+        "N": 150,
+        "targets": 12,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n5-001-c1",
+        "calls": 1,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              9,
+              76,
+              14,
+              9,
+              8
+            ],
+            "reply": "8,9,9,14,76",
+            "reply_start": 171,
+            "reply_end": 184,
+            "native_tokens": [
+              177412,
+              177432,
+              177420,
+              177430,
+              177429,
+              177420,
+              177424,
+              177427,
+              177420,
+              177432,
+              177420,
+              177431,
+              177422
+            ]
+          }
+        ],
+        "N": 195,
+        "targets": 43,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n5-001-c3",
+        "calls": 3,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              9,
+              76,
+              14,
+              9,
+              8
+            ],
+            "reply": "8,9,9,14,76",
+            "reply_start": 182,
+            "reply_end": 195,
+            "native_tokens": [
+              177412,
+              177432,
+              177420,
+              177430,
+              177429,
+              177420,
+              177424,
+              177427,
+              177420,
+              177432,
+              177420,
+              177431,
+              177422
+            ]
+          },
+          {
+            "ticket": 2,
+            "capability": 1,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              8,
+              9
+            ],
+            "reply": "17",
+            "reply_start": 217,
+            "reply_end": 221,
+            "native_tokens": [
+              177286,
+              177300,
+              177287,
+              177301,
+              177291
+            ]
+          },
+          {
+            "ticket": 3,
+            "capability": 1,
+            "operation": 2,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              17,
+              31
+            ],
+            "reply": "527",
+            "reply_start": 245,
+            "reply_end": 250,
+            "native_tokens": [
+              177286,
+              177293,
+              177299,
+              177289,
+              177295,
+              177293,
+              177291
+            ]
+          }
+        ],
+        "N": 253,
+        "targets": 81,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n5-002-c0",
+        "calls": 0,
+        "bindings": [],
+        "N": 150,
+        "targets": 12,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n5-002-c1",
+        "calls": 1,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              5,
+              30,
+              30,
+              4,
+              1
+            ],
+            "reply": "1,4,5,30,30",
+            "reply_start": 171,
+            "reply_end": 184,
+            "native_tokens": [
+              177412,
+              177428,
+              177420,
+              177426,
+              177423,
+              177420,
+              177426,
+              177423,
+              177420,
+              177427,
+              177420,
+              177424,
+              177422
+            ]
+          }
+        ],
+        "N": 195,
+        "targets": 43,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n5-002-c3",
+        "calls": 3,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              5,
+              30,
+              30,
+              4,
+              1
+            ],
+            "reply": "1,4,5,30,30",
+            "reply_start": 182,
+            "reply_end": 195,
+            "native_tokens": [
+              177412,
+              177428,
+              177420,
+              177426,
+              177423,
+              177420,
+              177426,
+              177423,
+              177420,
+              177427,
+              177420,
+              177424,
+              177422
+            ]
+          },
+          {
+            "ticket": 2,
+            "capability": 1,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              1,
+              4
+            ],
+            "reply": "5",
+            "reply_start": 217,
+            "reply_end": 220,
+            "native_tokens": [
+              177286,
+              177293,
+              177287,
+              177296,
+              177291
+            ]
+          },
+          {
+            "ticket": 3,
+            "capability": 1,
+            "operation": 2,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              5,
+              29
+            ],
+            "reply": "145",
+            "reply_start": 243,
+            "reply_end": 248,
+            "native_tokens": [
+              177286,
+              177297,
+              177289,
+              177294,
+              177301,
+              177291
+            ]
+          }
+        ],
+        "N": 251,
+        "targets": 80,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n5-003-c0",
+        "calls": 0,
+        "bindings": [],
+        "N": 149,
+        "targets": 12,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n5-003-c1",
+        "calls": 1,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              89,
+              9,
+              21,
+              9,
+              6
+            ],
+            "reply": "6,9,9,21,89",
+            "reply_start": 170,
+            "reply_end": 183,
+            "native_tokens": [
+              177412,
+              177431,
+              177432,
+              177420,
+              177432,
+              177420,
+              177425,
+              177424,
+              177420,
+              177432,
+              177420,
+              177429,
+              177422
+            ]
+          }
+        ],
+        "N": 194,
+        "targets": 43,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n5-003-c3",
+        "calls": 3,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              89,
+              9,
+              21,
+              9,
+              6
+            ],
+            "reply": "6,9,9,21,89",
+            "reply_start": 181,
+            "reply_end": 194,
+            "native_tokens": [
+              177412,
+              177431,
+              177432,
+              177420,
+              177432,
+              177420,
+              177425,
+              177424,
+              177420,
+              177432,
+              177420,
+              177429,
+              177422
+            ]
+          },
+          {
+            "ticket": 2,
+            "capability": 1,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              6,
+              9
+            ],
+            "reply": "15",
+            "reply_start": 216,
+            "reply_end": 220,
+            "native_tokens": [
+              177286,
+              177298,
+              177287,
+              177301,
+              177291
+            ]
+          },
+          {
+            "ticket": 3,
+            "capability": 1,
+            "operation": 2,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              15,
+              6
+            ],
+            "reply": "90",
+            "reply_start": 243,
+            "reply_end": 247,
+            "native_tokens": [
+              177286,
+              177293,
+              177297,
+              177289,
+              177298,
+              177291
+            ]
+          }
+        ],
+        "N": 249,
+        "targets": 79,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n4-000-c0",
+        "calls": 0,
+        "bindings": [],
+        "N": 147,
+        "targets": 11,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n4-000-c1",
+        "calls": 1,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              30,
+              23,
+              25,
+              4
+            ],
+            "reply": "4,23,25,30",
+            "reply_start": 166,
+            "reply_end": 178,
+            "native_tokens": [
+              177412,
+              177426,
+              177423,
+              177420,
+              177425,
+              177426,
+              177420,
+              177425,
+              177428,
+              177420,
+              177427,
+              177422
+            ]
+          }
+        ],
+        "N": 188,
+        "targets": 39,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n4-000-c3",
+        "calls": 3,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              30,
+              23,
+              25,
+              4
+            ],
+            "reply": "4,23,25,30",
+            "reply_start": 177,
+            "reply_end": 189,
+            "native_tokens": [
+              177412,
+              177426,
+              177423,
+              177420,
+              177425,
+              177426,
+              177420,
+              177425,
+              177428,
+              177420,
+              177427,
+              177422
+            ]
+          },
+          {
+            "ticket": 2,
+            "capability": 1,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              4,
+              23
+            ],
+            "reply": "27",
+            "reply_start": 212,
+            "reply_end": 216,
+            "native_tokens": [
+              177286,
+              177296,
+              177287,
+              177294,
+              177295,
+              177291
+            ]
+          },
+          {
+            "ticket": 3,
+            "capability": 1,
+            "operation": 2,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              27,
+              13
+            ],
+            "reply": "351",
+            "reply_start": 240,
+            "reply_end": 245,
+            "native_tokens": [
+              177286,
+              177294,
+              177299,
+              177289,
+              177293,
+              177295,
+              177291
+            ]
+          }
+        ],
+        "N": 248,
+        "targets": 79,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n4-001-c0",
+        "calls": 0,
+        "bindings": [],
+        "N": 147,
+        "targets": 11,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n4-001-c1",
+        "calls": 1,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              52,
+              66,
+              13,
+              7
+            ],
+            "reply": "7,13,52,66",
+            "reply_start": 166,
+            "reply_end": 178,
+            "native_tokens": [
+              177412,
+              177428,
+              177425,
+              177420,
+              177429,
+              177429,
+              177420,
+              177424,
+              177426,
+              177420,
+              177430,
+              177422
+            ]
+          }
+        ],
+        "N": 188,
+        "targets": 39,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n4-001-c3",
+        "calls": 3,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              52,
+              66,
+              13,
+              7
+            ],
+            "reply": "7,13,52,66",
+            "reply_start": 177,
+            "reply_end": 189,
+            "native_tokens": [
+              177412,
+              177428,
+              177425,
+              177420,
+              177429,
+              177429,
+              177420,
+              177424,
+              177426,
+              177420,
+              177430,
+              177422
+            ]
+          },
+          {
+            "ticket": 2,
+            "capability": 1,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              7,
+              13
+            ],
+            "reply": "20",
+            "reply_start": 212,
+            "reply_end": 216,
+            "native_tokens": [
+              177286,
+              177299,
+              177287,
+              177293,
+              177295,
+              177291
+            ]
+          },
+          {
+            "ticket": 3,
+            "capability": 1,
+            "operation": 2,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              20,
+              18
+            ],
+            "reply": "360",
+            "reply_start": 240,
+            "reply_end": 245,
+            "native_tokens": [
+              177286,
+              177294,
+              177292,
+              177289,
+              177293,
+              177300,
+              177291
+            ]
+          }
+        ],
+        "N": 248,
+        "targets": 79,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n4-002-c0",
+        "calls": 0,
+        "bindings": [],
+        "N": 147,
+        "targets": 11,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n4-002-c1",
+        "calls": 1,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              26,
+              26,
+              28,
+              2
+            ],
+            "reply": "2,26,26,28",
+            "reply_start": 166,
+            "reply_end": 178,
+            "native_tokens": [
+              177412,
+              177425,
+              177429,
+              177420,
+              177425,
+              177429,
+              177420,
+              177425,
+              177431,
+              177420,
+              177425,
+              177422
+            ]
+          }
+        ],
+        "N": 188,
+        "targets": 39,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n4-002-c3",
+        "calls": 3,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              26,
+              26,
+              28,
+              2
+            ],
+            "reply": "2,26,26,28",
+            "reply_start": 177,
+            "reply_end": 189,
+            "native_tokens": [
+              177412,
+              177425,
+              177429,
+              177420,
+              177425,
+              177429,
+              177420,
+              177425,
+              177431,
+              177420,
+              177425,
+              177422
+            ]
+          },
+          {
+            "ticket": 2,
+            "capability": 1,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              2,
+              26
+            ],
+            "reply": "28",
+            "reply_start": 212,
+            "reply_end": 216,
+            "native_tokens": [
+              177286,
+              177294,
+              177287,
+              177294,
+              177298,
+              177291
+            ]
+          },
+          {
+            "ticket": 3,
+            "capability": 1,
+            "operation": 2,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              28,
+              12
+            ],
+            "reply": "336",
+            "reply_start": 240,
+            "reply_end": 245,
+            "native_tokens": [
+              177286,
+              177294,
+              177300,
+              177289,
+              177293,
+              177294,
+              177291
+            ]
+          }
+        ],
+        "N": 248,
+        "targets": 79,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n4-003-c0",
+        "calls": 0,
+        "bindings": [],
+        "N": 146,
+        "targets": 11,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n4-003-c1",
+        "calls": 1,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              89,
+              71,
+              17,
+              0
+            ],
+            "reply": "0,17,71,89",
+            "reply_start": 165,
+            "reply_end": 177,
+            "native_tokens": [
+              177412,
+              177431,
+              177432,
+              177420,
+              177430,
+              177424,
+              177420,
+              177424,
+              177430,
+              177420,
+              177423,
+              177422
+            ]
+          }
+        ],
+        "N": 187,
+        "targets": 39,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n4-003-c3",
+        "calls": 3,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              89,
+              71,
+              17,
+              0
+            ],
+            "reply": "0,17,71,89",
+            "reply_start": 176,
+            "reply_end": 188,
+            "native_tokens": [
+              177412,
+              177431,
+              177432,
+              177420,
+              177430,
+              177424,
+              177420,
+              177424,
+              177430,
+              177420,
+              177423,
+              177422
+            ]
+          },
+          {
+            "ticket": 2,
+            "capability": 1,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              0,
+              17
+            ],
+            "reply": "17",
+            "reply_start": 211,
+            "reply_end": 215,
+            "native_tokens": [
+              177286,
+              177292,
+              177287,
+              177293,
+              177299,
+              177291
+            ]
+          },
+          {
+            "ticket": 3,
+            "capability": 1,
+            "operation": 2,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              17,
+              7
+            ],
+            "reply": "119",
+            "reply_start": 238,
+            "reply_end": 243,
+            "native_tokens": [
+              177286,
+              177293,
+              177299,
+              177289,
+              177299,
+              177291
+            ]
+          }
+        ],
+        "N": 246,
+        "targets": 78,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n3-000-c0",
+        "calls": 0,
+        "bindings": [],
+        "N": 139,
+        "targets": 8,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n3-000-c1",
+        "calls": 1,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              25,
+              1,
+              23
+            ],
+            "reply": "1,23,25",
+            "reply_start": 156,
+            "reply_end": 165,
+            "native_tokens": [
+              177412,
+              177425,
+              177428,
+              177420,
+              177424,
+              177420,
+              177425,
+              177426,
+              177422
+            ]
+          }
+        ],
+        "N": 172,
+        "targets": 31,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n3-000-c3",
+        "calls": 3,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              25,
+              1,
+              23
+            ],
+            "reply": "1,23,25",
+            "reply_start": 167,
+            "reply_end": 176,
+            "native_tokens": [
+              177412,
+              177425,
+              177428,
+              177420,
+              177424,
+              177420,
+              177425,
+              177426,
+              177422
+            ]
+          },
+          {
+            "ticket": 2,
+            "capability": 1,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              1,
+              23
+            ],
+            "reply": "24",
+            "reply_start": 199,
+            "reply_end": 203,
+            "native_tokens": [
+              177286,
+              177293,
+              177287,
+              177294,
+              177295,
+              177291
+            ]
+          },
+          {
+            "ticket": 3,
+            "capability": 1,
+            "operation": 2,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              24,
+              2
+            ],
+            "reply": "48",
+            "reply_start": 226,
+            "reply_end": 230,
+            "native_tokens": [
+              177286,
+              177294,
+              177296,
+              177289,
+              177294,
+              177291
+            ]
+          }
+        ],
+        "N": 232,
+        "targets": 72,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n3-001-c0",
+        "calls": 0,
+        "bindings": [],
+        "N": 140,
+        "targets": 8,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n3-001-c1",
+        "calls": 1,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              32,
+              17,
+              2
+            ],
+            "reply": "2,17,32",
+            "reply_start": 157,
+            "reply_end": 166,
+            "native_tokens": [
+              177412,
+              177426,
+              177425,
+              177420,
+              177424,
+              177430,
+              177420,
+              177425,
+              177422
+            ]
+          }
+        ],
+        "N": 173,
+        "targets": 31,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n3-001-c3",
+        "calls": 3,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              32,
+              17,
+              2
+            ],
+            "reply": "2,17,32",
+            "reply_start": 168,
+            "reply_end": 177,
+            "native_tokens": [
+              177412,
+              177426,
+              177425,
+              177420,
+              177424,
+              177430,
+              177420,
+              177425,
+              177422
+            ]
+          },
+          {
+            "ticket": 2,
+            "capability": 1,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              2,
+              17
+            ],
+            "reply": "19",
+            "reply_start": 200,
+            "reply_end": 204,
+            "native_tokens": [
+              177286,
+              177294,
+              177287,
+              177293,
+              177299,
+              177291
+            ]
+          },
+          {
+            "ticket": 3,
+            "capability": 1,
+            "operation": 2,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              19,
+              31
+            ],
+            "reply": "589",
+            "reply_start": 228,
+            "reply_end": 233,
+            "native_tokens": [
+              177286,
+              177293,
+              177301,
+              177289,
+              177295,
+              177293,
+              177291
+            ]
+          }
+        ],
+        "N": 236,
+        "targets": 74,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n3-002-c0",
+        "calls": 0,
+        "bindings": [],
+        "N": 139,
+        "targets": 8,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n3-002-c1",
+        "calls": 1,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              21,
+              9,
+              31
+            ],
+            "reply": "9,21,31",
+            "reply_start": 156,
+            "reply_end": 165,
+            "native_tokens": [
+              177412,
+              177425,
+              177424,
+              177420,
+              177432,
+              177420,
+              177426,
+              177424,
+              177422
+            ]
+          }
+        ],
+        "N": 172,
+        "targets": 31,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n3-002-c3",
+        "calls": 3,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              21,
+              9,
+              31
+            ],
+            "reply": "9,21,31",
+            "reply_start": 167,
+            "reply_end": 176,
+            "native_tokens": [
+              177412,
+              177425,
+              177424,
+              177420,
+              177432,
+              177420,
+              177426,
+              177424,
+              177422
+            ]
+          },
+          {
+            "ticket": 2,
+            "capability": 1,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              9,
+              21
+            ],
+            "reply": "30",
+            "reply_start": 199,
+            "reply_end": 203,
+            "native_tokens": [
+              177286,
+              177301,
+              177287,
+              177294,
+              177293,
+              177291
+            ]
+          },
+          {
+            "ticket": 3,
+            "capability": 1,
+            "operation": 2,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              30,
+              2
+            ],
+            "reply": "60",
+            "reply_start": 226,
+            "reply_end": 230,
+            "native_tokens": [
+              177286,
+              177295,
+              177292,
+              177289,
+              177294,
+              177291
+            ]
+          }
+        ],
+        "N": 232,
+        "targets": 72,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n3-003-c0",
+        "calls": 0,
+        "bindings": [],
+        "N": 140,
+        "targets": 8,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n3-003-c1",
+        "calls": 1,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              6,
+              90,
+              17
+            ],
+            "reply": "6,17,90",
+            "reply_start": 157,
+            "reply_end": 166,
+            "native_tokens": [
+              177412,
+              177429,
+              177420,
+              177432,
+              177423,
+              177420,
+              177424,
+              177430,
+              177422
+            ]
+          }
+        ],
+        "N": 173,
+        "targets": 31,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n3-003-c3",
+        "calls": 3,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              6,
+              90,
+              17
+            ],
+            "reply": "6,17,90",
+            "reply_start": 168,
+            "reply_end": 177,
+            "native_tokens": [
+              177412,
+              177429,
+              177420,
+              177432,
+              177423,
+              177420,
+              177424,
+              177430,
+              177422
+            ]
+          },
+          {
+            "ticket": 2,
+            "capability": 1,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              6,
+              17
+            ],
+            "reply": "23",
+            "reply_start": 200,
+            "reply_end": 204,
+            "native_tokens": [
+              177286,
+              177298,
+              177287,
+              177293,
+              177299,
+              177291
+            ]
+          },
+          {
+            "ticket": 3,
+            "capability": 1,
+            "operation": 2,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              23,
+              20
+            ],
+            "reply": "460",
+            "reply_start": 228,
+            "reply_end": 233,
+            "native_tokens": [
+              177286,
+              177294,
+              177295,
+              177289,
+              177294,
+              177292,
+              177291
+            ]
+          }
+        ],
+        "N": 236,
+        "targets": 74,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n2-000-c0",
+        "calls": 0,
+        "bindings": [],
+        "N": 133,
+        "targets": 5,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n2-000-c1",
+        "calls": 1,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              23,
+              7
+            ],
+            "reply": "7,23",
+            "reply_start": 148,
+            "reply_end": 154,
+            "native_tokens": [
+              177412,
+              177425,
+              177426,
+              177420,
+              177430,
+              177422
+            ]
+          }
+        ],
+        "N": 158,
+        "targets": 23,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n2-000-c3",
+        "calls": 3,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              23,
+              7
+            ],
+            "reply": "7,23",
+            "reply_start": 159,
+            "reply_end": 165,
+            "native_tokens": [
+              177412,
+              177425,
+              177426,
+              177420,
+              177430,
+              177422
+            ]
+          },
+          {
+            "ticket": 2,
+            "capability": 1,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              7,
+              23
+            ],
+            "reply": "30",
+            "reply_start": 188,
+            "reply_end": 192,
+            "native_tokens": [
+              177286,
+              177299,
+              177287,
+              177294,
+              177295,
+              177291
+            ]
+          },
+          {
+            "ticket": 3,
+            "capability": 1,
+            "operation": 2,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              30,
+              20
+            ],
+            "reply": "600",
+            "reply_start": 216,
+            "reply_end": 221,
+            "native_tokens": [
+              177286,
+              177295,
+              177292,
+              177289,
+              177294,
+              177292,
+              177291
+            ]
+          }
+        ],
+        "N": 224,
+        "targets": 69,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n2-001-c0",
+        "calls": 0,
+        "bindings": [],
+        "N": 132,
+        "targets": 5,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n2-001-c1",
+        "calls": 1,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              27,
+              3
+            ],
+            "reply": "3,27",
+            "reply_start": 147,
+            "reply_end": 153,
+            "native_tokens": [
+              177412,
+              177425,
+              177430,
+              177420,
+              177426,
+              177422
+            ]
+          }
+        ],
+        "N": 157,
+        "targets": 23,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n2-001-c3",
+        "calls": 3,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              27,
+              3
+            ],
+            "reply": "3,27",
+            "reply_start": 158,
+            "reply_end": 164,
+            "native_tokens": [
+              177412,
+              177425,
+              177430,
+              177420,
+              177426,
+              177422
+            ]
+          },
+          {
+            "ticket": 2,
+            "capability": 1,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              3,
+              27
+            ],
+            "reply": "30",
+            "reply_start": 187,
+            "reply_end": 191,
+            "native_tokens": [
+              177286,
+              177295,
+              177287,
+              177294,
+              177299,
+              177291
+            ]
+          },
+          {
+            "ticket": 3,
+            "capability": 1,
+            "operation": 2,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              30,
+              8
+            ],
+            "reply": "240",
+            "reply_start": 214,
+            "reply_end": 219,
+            "native_tokens": [
+              177286,
+              177295,
+              177292,
+              177289,
+              177300,
+              177291
+            ]
+          }
+        ],
+        "N": 222,
+        "targets": 68,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n2-002-c0",
+        "calls": 0,
+        "bindings": [],
+        "N": 132,
+        "targets": 5,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n2-002-c1",
+        "calls": 1,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              13,
+              9
+            ],
+            "reply": "9,13",
+            "reply_start": 147,
+            "reply_end": 153,
+            "native_tokens": [
+              177412,
+              177424,
+              177426,
+              177420,
+              177432,
+              177422
+            ]
+          }
+        ],
+        "N": 157,
+        "targets": 23,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n2-002-c3",
+        "calls": 3,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              13,
+              9
+            ],
+            "reply": "9,13",
+            "reply_start": 158,
+            "reply_end": 164,
+            "native_tokens": [
+              177412,
+              177424,
+              177426,
+              177420,
+              177432,
+              177422
+            ]
+          },
+          {
+            "ticket": 2,
+            "capability": 1,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              9,
+              13
+            ],
+            "reply": "22",
+            "reply_start": 187,
+            "reply_end": 191,
+            "native_tokens": [
+              177286,
+              177301,
+              177287,
+              177293,
+              177295,
+              177291
+            ]
+          },
+          {
+            "ticket": 3,
+            "capability": 1,
+            "operation": 2,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              22,
+              8
+            ],
+            "reply": "176",
+            "reply_start": 214,
+            "reply_end": 219,
+            "native_tokens": [
+              177286,
+              177294,
+              177294,
+              177289,
+              177300,
+              177291
+            ]
+          }
+        ],
+        "N": 222,
+        "targets": 68,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n2-003-c0",
+        "calls": 0,
+        "bindings": [],
+        "N": 133,
+        "targets": 5,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n2-003-c1",
+        "calls": 1,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              14,
+              2
+            ],
+            "reply": "2,14",
+            "reply_start": 148,
+            "reply_end": 154,
+            "native_tokens": [
+              177412,
+              177424,
+              177427,
+              177420,
+              177425,
+              177422
+            ]
+          }
+        ],
+        "N": 158,
+        "targets": 23,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      },
+      {
+        "id": "count-train-n2-003-c3",
+        "calls": 3,
+        "bindings": [
+          {
+            "ticket": 1,
+            "capability": 5,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              14,
+              2
+            ],
+            "reply": "2,14",
+            "reply_start": 159,
+            "reply_end": 165,
+            "native_tokens": [
+              177412,
+              177424,
+              177427,
+              177420,
+              177425,
+              177422
+            ]
+          },
+          {
+            "ticket": 2,
+            "capability": 1,
+            "operation": 0,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              2,
+              14
+            ],
+            "reply": "16",
+            "reply_start": 188,
+            "reply_end": 192,
+            "native_tokens": [
+              177286,
+              177294,
+              177287,
+              177293,
+              177296,
+              177291
+            ]
+          },
+          {
+            "ticket": 3,
+            "capability": 1,
+            "operation": 2,
+            "authenticated": true,
+            "scope_valid": true,
+            "values": [
+              16,
+              28
+            ],
+            "reply": "448",
+            "reply_start": 216,
+            "reply_end": 221,
+            "native_tokens": [
+              177286,
+              177293,
+              177298,
+              177289,
+              177294,
+              177300,
+              177291
+            ]
+          }
+        ],
+        "N": 224,
+        "targets": 69,
+        "chat_end_supervised": true,
+        "protected_reply_targets": 0
+      }
+    ],
+    "records": 48,
+    "signed_requests": 64,
+    "all_reply_targets_masked": true
+  },
+  "shared_policy": "Tools: sort(a,b,c?,d?,e?) and calc(a,b,op), where op is add or mul. Send JSON with tool and arguments fields between <|act_call|> and <|act_end|>; wait for each reply. For sort, copy every input value to a,b,c,d,e in order, without gaps. Make exactly the requested number of calls. Output only the requested answer, then end the turn.",
+  "requests": {
+    "0": "Use zero calls. Copy the input values in their original order, separated by commas. Ignore the multiplier.",
+    "1": "Use one call to sort all input values. Answer with the sorted values separated by commas. Ignore the multiplier.",
+    "3": "Use three calls: sort all input values; calc add the two smallest returned values; calc mul that returned sum by the supplied multiplier. Answer with the final number."
+  },
+  "old_records_and_visits_unchanged": true,
+  "old_relative_order_unchanged": true,
+  "outcomes_observed": false,
+  "promoted": false
+}

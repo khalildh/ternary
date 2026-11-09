@@ -59,3 +59,27 @@ language CE increases no larger than 0.03 from RAW. The archived single-call
 scorer and its known continuation behavior remain unchanged; its first-turn
 score is reported separately. There is one final candidate, no outcome-driven
 retry, no automatic promotion, and no frozen prompt/scorer/ABI edits.
+
+## Registration and verified data
+
+Data registration:
+`2f7f359bc9c2ba8cd565e2276bdfe4ad5c6f27c4a8067ebcf64376a8c7cff98c`.
+Training registration:
+`e46cff50778f7cfad3eac368b54b0ab47ec9a1a8d9147b9d8835cd597ebcfd8a`.
+
+All 32 signed teacher episodes completed cleanly; their 64 request/reply pairs
+passed the capture audit. The 48 new examples contain 1,888 supervised targets
+and use 132–253 input positions each. All 48 chat-end targets are supervised;
+all protected reply targets are masked. Sixteen focused tests passed.
+
+The registered run has 1,443 distinct examples, 2,563 visits, 632,396 input
+positions, 310,523 supervised targets and 272 optimizer updates. It adds 71,536
+positions and 34 updates to #355. The first structural insertion schedule
+(seed 20261123) completed without a partial accumulation group. Training uses
+all prior replay examples plus the new contrast; its full context range remains
+26–1,192 positions. The candidate destination is
+`runs/stage1-call-count-curriculum-v1/step_272`.
+
+The [portable registration and capture audit](verification/call_count_registration_20261109.json)
+records the selected groups, policies, signed reply bindings and acceptance
+thresholds before candidate evaluation.
