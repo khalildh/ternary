@@ -3,6 +3,7 @@ import os
 import copy
 import hashlib
 import socket
+import struct
 import subprocess
 import sys
 
@@ -17,9 +18,9 @@ from tfs.actor_external import INTENT as I, RESULT as R, manifest
 @pytest.fixture(scope='module')
 def graphs(tmp_path_factory):
     directory=tmp_path_factory.mktemp('provider_context')
-    names=('context','validator','system','ledger','binding','grant')
+    names=('context','validator','system','ledger','binding','grant','application_select','application_project','application_correlate')
     for name in names:(directory/name).mkdir()
-    result=subprocess.run([sys.executable,'-m','tern',str(ROOT/'examples/wire/actor_provider_fixture_export.tern'),str(directory)],
+    result=subprocess.run([sys.executable,'-m','tern',str(ROOT/'examples/wire/actor_provider_fixture_export.tern'),str(directory),'application'],
         cwd=ROOT,env={**os.environ,'TERN_NO_GPU':'1','TERN_DEVICE':'cpu'},capture_output=True,text=True,timeout=20)
     assert result.returncode==0,result.stdout+result.stderr
     return {name:WireGraph(directory/name) for name in names},np.load(directory/'config.npy'),directory
@@ -214,7 +215,7 @@ class FixtureEndpoint:
     This evaluates exported trit operands on CPU, uses the old fixture-only
     named-copy bridge source, and follows a supplied physical phase tape.
     """
-    def __init__(self,graphs,actor,stream,key,peer_key,*,normalized=None):
+    def __init__(self,graphs,actor,stream,key,peer_key,*,normalized=None,body_schema=b'stage2 opaque raw fixture bytes v1'):
         from tfs import native_capability as NC, signed_bytes as F
         from tfs.actor_external import signed_result_profile
         from tfs.actor_signed_provider import SignedProviderBoundary
@@ -224,7 +225,7 @@ class FixtureEndpoint:
         self.graph=Replay(graphs,nonce=[31+actor,42,53,64]);self.actor=actor;self.tick=2
         self.rx=bytearray(128);self.raw=None;self.payload=b'';self.quarantine=b'';self.export=None;self.delivery=None
         self.events=[]
-        self.frame_profile=F.Profile(0,1,0,hashlib.sha256(b'stage2 opaque raw fixture bytes v1').hexdigest())
+        self.frame_profile=F.Profile(0,1,0,hashlib.sha256(body_schema).hexdigest())
         self.driver=PreboundSignedStream(stream,profile=self.frame_profile,local_private_key=key,peer_public_key=peer_key,
             target_descriptor=11*(actor+1),peer_descriptor=actor+1,send_service_id=0,recv_service_id=1,
             max_body_bytes=32,tick_nanoseconds=100000000,relative_tick=self.relative_tick)
@@ -416,3 +417,193 @@ def test_tern_cpu_device_port_waits_for_signed_result_before_protected_copy(grap
         left.close();right.close()
         if process.poll() is None:
             os.killpg(process.pid,signal.SIGKILL);process.communicate(timeout=3)
+
+
+def test_application_projection_requires_original_live_scope_and_valid_body(graphs):
+    replay = Replay(graphs)
+    chosen = replay.step(1, intent=replay.intent(1))['intent']
+    scope = replay.scope(chosen)
+    replay.step(7, scope=scope)
+    result = replay.result(chosen, length=25)
+    assert replay.step(2, result=result, tick=3)['accepted']
+    select = lambda: replay.graphs['application_select'].step(
+        np.r_[replay.state[:replay.pn], replay.core, replay.logical])
+    selected = select()
+    assert selected[:8].tolist() == [1, *scope, 1]
+    assert selected[8] == 0
+
+    body_header = struct.pack('<5I', int(scope[2]), *replay.nonce)
+    def project(body, witness=scope, metadata=result, header=body_header):
+        encoded = header + body
+        raw = np.zeros(64, np.int64)
+        raw[:len(encoded)] = np.frombuffer(encoded, np.uint8)
+        return replay.graphs['application_project'].step(
+            np.r_[selected[:8], witness, metadata, len(encoded), raw, replay.core, replay.logical])
+
+    correlate = replay.graphs['application_correlate']
+    def ingress(header):
+        return correlate.step(np.r_[1, scope[2], replay.nonce, 25, np.frombuffer(header, np.uint8)])[0]
+    assert ingress(body_header) == 1
+    stale_ticket = struct.pack('<5I', 1, *replay.nonce)
+    stale_run = struct.pack('<5I', int(scope[2]), 99, *replay.nonce[1:])
+    for stale in (stale_ticket, stale_run):
+        assert ingress(stale) == 0
+        assert project(b'2,5,9', header=stale)[0] == 0
+
+    for field in range(6):
+        wrong = scope.copy()
+        wrong[field] += 1
+        assert project(b'2,5,9', witness=wrong)[0] == 0
+    for field in (2, 3, 4, 5, 8, 9, 10, 11, 20, 21, 22):
+        wrong = result.copy()
+        wrong[field] += 1
+        assert project(b'2,5,9', metadata=wrong)[0] == 0
+    for body in (b'2,,99', b'02,59', b'1,29,', b'2,5\x00x'):
+        malformed = project(body)
+        assert malformed[0:3].tolist() == [1, 0, 64]
+        assert malformed[3:8].tolist() == [8, 1, 0, 0, 134]
+        assert malformed[17] == 2 and not malformed[18:].any()
+    for code in (2, 3):
+        failed = result.copy()
+        failed[6] = code
+        failed[11] = 0
+        transport = project(b'', metadata=failed, header=b'')
+        assert transport[3:8].tolist() == [8, 1, 0, 0, 133] and transport[17] == 2
+    good = project(b'2,5,9')
+    assert good[:8].tolist() == [1, 5, 64, 8, 1, 320, 5, 0]
+    assert good[8:18].tolist() == [3, 1, 1, 8, 0, 5, 1, 0, 2, 1]
+    assert good[18:23].tolist() == list(b'2,5,9')
+    before = replay.core.copy()
+    replay.step(5, scope=scope, tick=3)
+    np.testing.assert_array_equal(replay.core, before)
+    assert select()[0] == 0
+    replay.call(good[8:18])
+    replay.core_event(good[3:8])
+    assert replay.core[8] == 6 and replay.core[29] == 1 and replay.logical[14] == 2
+    assert project(b'2,5,9')[0] == 0
+
+
+def test_application_selector_revokes_closed_pending_request(graphs):
+    replay = Replay(graphs)
+    chosen = replay.step(1, intent=replay.intent(1))['intent']
+    scope = replay.scope(chosen)
+    replay.step(7, scope=scope)
+    replay.call([4, 1, 1, 0, 0, 4, 1, 0, -1, 0])
+    row = replay.graphs['application_select'].step(
+        np.r_[replay.state[:replay.pn], replay.core, replay.logical])
+    assert row[0] == 0 and row[8:].tolist() == [1, *scope]
+    cancelled = replay.step(4, scope=row[9:15], tick=3)
+    assert cancelled['cancel'].tolist() == [1, 0] and cancelled['close'].tolist() == [22, -1]
+    replay.step(5, scope=scope, tick=3)
+    assert not replay.step(2, result=replay.result(chosen), tick=3)['accepted']
+    assert replay.core[29] == 6
+
+
+def test_signed_sort_to_49_resumes_original_actor_on_cpu(graphs, tmp_path):
+    """Scripted same-host control with signed I/O, compiled resume, and compiled tool weights."""
+    import json
+    import select
+    import signal
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from tfs import act_rt, signed_bytes as F
+    from tfs.actor_artifact import normalize
+    from tfs.actor_ref import Config
+    from tfs.actor_signed_provider import verify_receipt
+    from tfs.actor_stage1 import export_control
+
+    _, cfg, wire = graphs
+    artifacts = tmp_path / 'artifacts'
+    artifacts.mkdir()
+    (artifacts / 'calls').mkdir()
+    for name in ('context', 'validator', 'application_select', 'application_project', 'application_correlate'):
+        normalize(wire / name, artifacts / f'{name}.npy')
+    for name in ('ledger', 'binding', 'grant'):
+        normalize(wire / name, artifacts / 'calls' / f'{name}.npy')
+    np.save(artifacts / 'config.npy', cfg)
+    np.save(artifacts / 'application_config.npy', np.load(wire / 'application_config.npy'))
+    np.save(artifacts / 'calls/config.npy', np.array([1, 18, 4, 2, 27], np.int64))
+    export_control(artifacts / 'actors',
+                   Config(actors=2, inbox=2, context=128, work=256, calls=4, quantum=8, turns=128),
+                   1000, np.arange(256, dtype=np.int64), provider_capable=True)
+    sort = act_rt.Registry([act_rt.sort_net_tool(tmp_path / 'sort')])
+    calc = act_rt.Registry([act_rt.calc_net_tool(tmp_path / 'calc')])
+
+    case = tmp_path / 'private'
+    case.mkdir()
+    proposer = Replay(graphs, nonce=[32, 42, 53, 64])
+    np.save(case / 'nonce.npy', np.array(proposer.nonce, np.int64))
+    header = struct.pack('<5I', 2, *proposer.nonce)
+    request = header + b'9,2,5'
+    send = proposer.intent(1, service=0)
+    send[I['payload_byte_length']] = len(request)
+    np.save(case / 'plans.npy', np.stack([send, proposer.intent(1)]))
+    np.save(case / '0.tx.npy', np.frombuffer(request, np.int8))
+    np.save(case / '1.tx.npy', np.empty(0, np.int8))
+    environment = {**os.environ, 'TERN_NO_GPU': '1', 'TERN_DEVICE': 'cpu',
+                   'TERN_PATH': str(ROOT / 'examples'), 'TERN_THREADS': '2'}
+    command = [sys.executable, '-m', 'tern', str(ROOT / 'examples/actor_provider_fixture_run.tern'),
+               str(artifacts), str(case), 'application']
+    process = subprocess.Popen(command, cwd=ROOT, env=environment, bufsize=0,
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               start_new_session=True)
+    left, right = socket.socketpair()
+    left.settimeout(4)
+    try:
+        local, remote = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+
+        class Port(FixtureEndpoint):
+            def submit_result(self, result, receipt):
+                np.save(case / f'{phase}.result.npy', np.array([result[key] for key in R], np.int64))
+                np.save(case / f'{phase}.quarantine.npy', np.frombuffer(self.quarantine, np.int8))
+
+        port = Port(graphs, 1, right, local, remote.public_key(), normalized=artifacts,
+                    body_schema=b'actor provider decimal list reply v1')
+        reply = None
+        for phase in range(2):
+            assert select.select([process.stdout], [], [], 15)[0], 'pending native fixture stopped responding'
+            line = process.stdout.readline().decode().strip()
+            assert line == f'ADMITTED {phase}', (line, process.stderr.read().decode() if process.poll() is not None else '')
+            port.raw = np.load(case / f'{phase}.admitted.npy')
+            assert port.raw[[2, 3, 4, 7, 8]].tolist() == [phase + 1, 1, 1, 2, phase]
+            port.export = {key: int(port.raw[at]) for key, at in I.items()}
+            port.payload = np.load(case / f'{phase}.exported.npy').tobytes()
+            port.tick = 3 + 3 * phase
+            if phase == 1:
+                assert reply is not None
+                left.sendall(F.encode(reply, profile=port.frame_profile, sender_private_key=remote,
+                                      recipient_public_key=local.public_key()))
+            receipt = port.bridge.step()
+            signed = port.provider.sign_receipt(receipt)
+            verify_receipt(signed, receipt, trusted_key=local.public_key(),
+                           expected_binding_sha256=port.provider.binding_sha256)
+            if phase == 0:
+                frame = left.makefile('rb').read(F.OVERHEAD + len(port.payload))
+                body = F.decode(frame, profile=port.frame_profile, sender_public_key=local.public_key(),
+                                recipient_public_key=remote.public_key())
+                ok, value, _ = sort.call('sort', json.dumps({'op': 'sort', 'items': body[20:].decode('ascii')}))
+                assert ok and body[:20] == header
+                reply = body[:20] + value.encode('ascii')
+            process.stdin.write(f'result {phase}\n'.encode())
+            process.stdin.flush()
+            if phase == 0:
+                assert select.select([process.stdout], [], [], 15)[0]
+                assert process.stdout.readline().strip() == b'COMPLETION 0'
+        stdout, stderr = process.communicate(timeout=15)
+        assert process.returncode == 0 and b'COMPLETION 1' in stdout, stdout + stderr
+        assert np.load(case / '0.state.npy')[[1, 5, 8, 29]].tolist() == [-1, 0, 6, 6]
+        assert np.load(case / '1.state.npy')[[1, 5, 8, 29]].tolist() == [1, 0, 6, 1]
+        projected = np.load(case / 'projected.npy')
+        assert not projected[:64].any() and projected[64:69].tolist() == list(b'2,5,9')
+        framed = np.load(case / 'framed.npy').tolist()
+        assert framed[0] == 1010 and framed[-1] == 1009
+        first, second, _ = map(int, bytes(framed[1:-1]).split(b','))
+        ok, subtotal, _ = calc.call('calc', json.dumps({'a': first, 'op': 'add', 'b': second}))
+        assert ok
+        ok, answer, _ = calc.call('calc', json.dumps({'a': int(subtotal), 'op': 'mul', 'b': 7}))
+        assert ok and answer == '49'
+    finally:
+        left.close()
+        right.close()
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate(timeout=3)

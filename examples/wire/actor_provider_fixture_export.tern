@@ -1,6 +1,8 @@
 # Development-only two-actor/two-handle fixture. Nothing here registers msg,
 # assigns a live peer or enables an actor package capability.
 import actor_provider_context as P
+import actor_provider_application as App
+from actor_provider_application import ProjectionProfile
 import actor_external_validate as V
 import actor_system as A
 import actor_calls as L
@@ -31,3 +33,14 @@ L.export(L.build_checked(2,18,4,flags),root+"/ledger")
 B.export(B.build(18,4),root+"/binding")
 G.export(G.build(18),root+"/grant")
 save_ints(root+"/config.npy",[1,p.actors,p.inbox,p.calls,p.slots,p.tx,p.rx,n.state,n.physical,n.core,n.logical])
+
+if len(a) == 2 && a[1] == "application" {
+    let bytes:list[int]=[]
+    for i in 0..256 { push(bytes,i) }
+    let app=ProjectionProfile { physical:p,context:cfg.context,result_capacity:64,max_reply:128,
+        capability:8,operation:0,vocabulary:1000,byte_ids:bytes }
+    App.export(App.select(app),root+"/application_select")
+    App.export(App.project(app),root+"/application_project")
+    App.export(App.correlate(),root+"/application_correlate")
+    save_ints(root+"/application_config.npy",[1,cfg.context,64,128])
+}

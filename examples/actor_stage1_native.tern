@@ -3,6 +3,8 @@
 # TFS, actor framing and latent decisions are compiled; host work binds completed
 # descriptor indices and submits their private decoder/state buffers.
 import actor_model as A
+import actor_progress as Progress
+import actor_provider_application_run as Provider
 import actor_stage1_core as C
 import actor_stage1_memory as M
 import hybrid_int_decode as D
@@ -199,7 +201,13 @@ fn clock_bos(rt: Runtime,actor: int) {
 
 # Materialize pending actor frames/task spans, then feed them only to the LM and
 # numeric commit capture. Skill/actor parsers are not clocked by opaque replay.
-fn prepare(rt: Runtime) -> logic {
+fn prepare(rt: Runtime) -> Progress.Outcome {
+    let progress=Progress.read(rt.core.control.output,rt.actors)
+    let ready=Progress.selected(progress)
+    if ready == None {
+        if rt.core.control.output[5] != 0 { retire(rt) }
+        return progress
+    }
     let c = rt.core
     let initial = S.step(c.bootstrap,0,0,contiguous(c.control.output[0..c.ns]))
     launch(M.copy_segments,(2*rt.actors*rt.context+32)/64,initial,rt.arena,rt.table,rt.prompt,rt.results,
@@ -208,9 +216,14 @@ fn prepare(rt: Runtime) -> logic {
     launch(M.copy_segments,(10*c.config[5]+32)/64,reply,rt.arena,rt.table,rt.prompt,rt.results,
         c.ns+5,10,c.config[5],rt.dimensions)
     launch(C.prefix,(c.ns+32)/64,reply,c.control.output,c.ns)
-    if c.control.output[5] != 0 { retire(rt); return false }
-    let actor = c.control.output[1]
-    assert(actor >= 0 & actor < rt.actors,"Stage1 idle requires a compiled pending-provider completion")
+    let next=Progress.read(rt.core.control.output,rt.actors)
+    let selected=Progress.selected(next)
+    if selected == None {
+        if c.control.output[5] != 0 { retire(rt) }
+        return next
+    }
+    let actor=unwrap(selected)
+
     let decoder = rt.bank.decoders[actor]
     let st = rt.numeric[actor]
     let base = 8+actor*(15+3*c.config[2])
@@ -238,7 +251,7 @@ fn prepare(rt: Runtime) -> logic {
         event(rt,12,actor,0,end-position)
         gpu_batch_end()
     }
-    return true
+    return next
 }
 
 fn consume(rt: Runtime,token: tensor[int64,1]) -> tensor[int64,1] {
@@ -305,4 +318,15 @@ fn advance(rt: Runtime) -> tensor[int64,1] {
     let actor = rt.core.control.output[1]
     let token = D.skill_sample(rt.bank.decoders[actor],constraints(rt,actor))
     return consume(rt,token)
+}
+
+# Opt-in in-memory continuation. Construct both ports from this executor's
+# live core, ledger and private result bank. The unbound entry uses prepare.
+type Resumable = { runtime:Runtime,ports:Provider.Ports }
+fn bind_provider(rt:Runtime,path:str,nonce:tensor[int64,1],tick:tensor[int64,1]) -> Resumable {
+    return Resumable { runtime:rt,ports:Provider.load(path,rt.core,rt.calls,rt.results,nonce,tick) }
+}
+fn poll_prepare(rt:Resumable,tick:tensor[int64,1],exchange) -> (Progress.Outcome,Provider.Poll) {
+    let polled=Provider.pump(rt.ports,tick,exchange)
+    return (prepare(rt.runtime),polled)
 }
