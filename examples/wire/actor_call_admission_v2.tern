@@ -1,0 +1,38 @@
+# Version 2 calc/sort admission/scope; legacy common profile remains unchanged.
+import wire as W
+import actor_control as C
+import actor_system as System
+import actor_common_admit_numeric_v2 as Admission
+type Graph = { c:W.Circuit,inputs:list[int],outputs:list[int] }
+fn admission(caps: int) -> Graph {
+    let c=W.w_new();let x=Admission.inputs(c,68+caps)
+    let argv=[x[0],x[1],x[62],x[56],x[66],x[53],x[54],x[3]]
+    for cap in 0..caps { push(argv,C.eqk(c,x[68+cap],0)) }
+    let a=Admission.attempt_checked(caps)
+    let out=System.mapped(System.inline_graph(c,a.c,argv),a.outputs)
+    # The strict parser deliberately hides cap/op on ANY invalid call. Error6
+    # means unknown tool; schema/syntax failures must not become unknown_tool
+    # merely because their protected capability cell is-1.
+    let invalid=C.band(c,C.inv(c,C.eqk(c,x[0],1)),C.inv(c,C.eqk(c,x[3],6)))
+    out[10]=C.choose(c,invalid,C.kon(c,121),out[10])
+    let bad=C.inv(c,C.eqk(c,x[55],1))
+    out[7]=C.band(c,out[7],C.inv(c,bad))
+    out[10]=C.choose(c,bad,C.kon(c,132),out[10])
+    out[11]=C.band(c,out[11],C.inv(c,bad))
+    return Graph { c:c,inputs:x,outputs:out }
+}
+# Admission12,actual_ledger_flags4,framing_fields -> scope/permission/error12.
+fn scope() -> Graph {
+    let c=W.w_new();let x=Admission.inputs(c,17)
+    let args: list[int]=[]
+    for i in 0..16 { push(args,x[i]) }
+    let a=Admission.scope()
+    let out=System.mapped(System.inline_graph(c,a.c,args),a.outputs)
+    let candidate=C.band(c,W.w_ge(c,x[10],C.kon(c,1)),W.w_le(c,x[10],C.kon(c,255)))
+    let denied=C.band(c,candidate,C.band(c,C.eqk(c,x[14],1),C.band(c,W.w_ge(c,x[13],C.kon(c,1)),
+        C.bor(c,C.eqk(c,x[15],3),C.eqk(c,x[15],4)))))
+    out[11]=C.choose(c,denied,x[10],out[11])
+    return Graph { c:c,inputs:x,outputs:out }
+}
+
+fn export(g:Graph,path:str) { C.export_graph(g.c,g.inputs,g.outputs,[],path) }
