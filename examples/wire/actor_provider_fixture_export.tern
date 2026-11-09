@@ -1,0 +1,33 @@
+# Development-only two-actor/two-handle fixture. Nothing here registers msg,
+# assigns a live peer or enables an actor package capability.
+import actor_provider_context as P
+import actor_external_validate as V
+import actor_system as A
+import actor_calls as L
+import skill_call_binding as B
+import skill_call_grant as G
+from actor_provider_context import Profile, Binding
+from actor_control import Config
+let a=args()
+let root=a[0]
+let rows:list[Binding]=[]
+for peer in 1..3 {
+    for service in 0..2 {
+        push(rows,Binding { actor:peer-1,capability:8,operation:0,service:service,peer:peer,target:11*peer,
+            protocol:0,version:1,codec:0,max_bytes:320,max_reply:64 })
+    }
+}
+let p=Profile { actors:2,inbox:2,calls:4,slots:2,tx:64,rx:64,max_requests:32,ticket_bytes:600,run_bytes:1000,bindings:rows }
+let n=P.build(p)
+P.export(n,root+"/context")
+V.export(V.build(2,18,2,14,8,2147483647),root+"/validator")
+let cfg=Config { actors:2,inbox:2,depth:2,context:128,work:256,calls:4,quantum:8,turns:128 }
+A.export(A.build_stage1(cfg,1000,64,1),root+"/system")
+let enabled=ints_zeros(18)
+enabled[8]=1
+let flags:list[int]=[]
+for bit in enabled { push(flags,bit) }
+L.export(L.build_checked(2,18,4,flags),root+"/ledger")
+B.export(B.build(18,4),root+"/binding")
+G.export(G.build(18),root+"/grant")
+save_ints(root+"/config.npy",[1,p.actors,p.inbox,p.calls,p.slots,p.tx,p.rx,n.state,n.physical,n.core,n.logical])
