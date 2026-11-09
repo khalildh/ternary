@@ -129,12 +129,21 @@ def stage(args):
         raise ValueError("invalid replay or checkpoint token share")
     entries, locations, sources, groups, seals = [], [], {}, {}, {}
     profile = None
+    step = args.step.resolve()
+    run = step.parent
+    vocab = int(np.load(run / "cfg.npy")[0])
 
     def include(group, w, entry, path):
         if w <= 0 or (group in groups and groups[group][0] != w):
             raise ValueError("group weight must be positive and consistent")
         if not path.is_dir() or path.is_symlink():
             raise ValueError(f"missing regular bucket {path}")
+        n, k, rows = (entry[key] for key in ("N", "K", "S"))
+        for file, shape, minimum in (("tokens.npy", (rows, n), 0), ("targets.npy", (rows, k + 1, n), -1)):
+            array = np.load(path / file, mmap_mode="r", allow_pickle=False)
+            if (array.shape != shape or array.dtype.str != "<i8"
+                    or int(array.min()) < minimum or int(array.max()) >= vocab):
+                raise ValueError(f"source bucket array shape, dtype or vocabulary differs at {path / file}")
         group_entries = groups.setdefault(group, (w, []))[1]
         group_entries.append(len(entries))
         id = group + "_" + entry["id"]
@@ -189,15 +198,13 @@ def stage(args):
         version=1, kind="exact-phase-physical-mapping", logical_schedule_sha256=logical_pin, buckets=locations,
     ))
     profile_pin = canonical(args.out / "profile.json", dict(version=1, kind="exact-phase-mixed-data-profile", **profile))
-    step = args.step.resolve()
-    run = step.parent
     init = args.init_binary.resolve()
     headers = {}
     for path in [run / "cfg.npy", run / "rope.npy", run / "qlevels.npy",
                  step / "E.ct.npy", step / "E.tst.npy", step / "grp.ct.npy", step / "E.tset.txt"]:
         headers[str(path.relative_to(run))] = dict(sha256=sha(path), size=path.stat().st_size)
     base_clock = int(np.load(step / "grp.ct.npy")[1])
-    if int(np.load(run / "cfg.npy")[0]) != reason["vocabulary"] or sha(run / "tokenizer.json") != profile["tokenizer_sha256"]:
+    if vocab != reason["vocabulary"] or sha(run / "tokenizer.json") != profile["tokenizer_sha256"]:
         raise ValueError("selected learner vocabulary/tokenizer differs")
     source = dict(step=str(step), run=str(run), provisional_research_source=True, promoted=False,
                   base_clock=base_clock, E_U_clock=int(np.load(step / "E.tst.npy")[0]),
