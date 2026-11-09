@@ -1,0 +1,73 @@
+# Variable-length numeric profile. State25: active,phase,cursor,op,ticket,
+# actor,epoch,cap,a,b,c,d,e,count,reserved11. Exact reply token bound is eleven.
+import wire as W
+import actor_control as C
+import actor_common_admit as G
+import actor_provider_context as P
+import actor_call_provider as Bytes
+import actor_calc_adapter as Digits
+type Graph = { c:W.Circuit,inputs:list[int],outputs:list[int] }
+fn export(g:Graph,path:str) { C.export_graph(g.c,g.inputs,g.outputs,[],path) }
+fn profile() -> Graph {
+    let c=W.w_new();let x=G.inputs(c,68)
+    return Graph {c:c,inputs:x,outputs:x[56..68]}
+}
+fn append(c:W.Circuit,tokens:list[int],cursor:int,enabled:int,token:int) -> int {
+    for i in 0..len(tokens) {
+        tokens[i]=C.choose(c,C.band(c,enabled,C.eqk(c,cursor,i)),token,tokens[i])
+    }
+    return W.w_add(c,cursor,enabled)
+}
+fn packet(p:P.Profile,calc_lo:int,sort_lo:int) -> Graph {
+    let c=W.w_new();let ns=8+p.actors*(22+3*p.inbox);let ls=3+6*p.calls
+    let x=G.inputs(c,42+ns+ls);let z=C.kon(c,0);let one=C.kon(c,1)
+    let scope=x[25..30];let core=x[42..42+ns];let ledger=x[42+ns..len(x)]
+    let live=P.live_call(c,p,core,ledger,[scope[0],scope[1],scope[4],scope[2],scope[3],one]).0
+    let calc=C.eqk(c,scope[2],1);let sort=C.eqk(c,scope[2],5)
+    let route_ok=C.bor(c,C.band(c,calc,C.bor(c,C.eqk(c,scope[3],0),C.eqk(c,scope[3],2))),C.band(c,sort,C.eqk(c,scope[3],0)))
+    let exact=P.all(c,[live,route_ok,C.eqk(c,x[0],1),C.eqk(c,x[1],0),C.eqk(c,x[2],0),C.eqk(c,x[30],1),C.eqk(c,x[36],0),
+        W.w_eq(c,x[3],scope[3]),W.w_eq(c,x[4],scope[4]),W.w_eq(c,x[5],scope[0]),W.w_eq(c,x[6],scope[1]),W.w_eq(c,x[7],scope[2])])
+    for pair in [(31,29),(32,27),(33,28),(34,25),(35,26)] { exact=C.band(c,exact,W.w_eq(c,x[pair.0],x[pair.1])) }
+    for i in 37..41 { exact=C.band(c,exact,C.band(c,W.w_ge(c,x[i],z),W.w_le(c,x[i],C.kon(c,4294967295)))) }
+    exact=C.band(c,exact,C.band(c,W.w_ge(c,x[41],z),W.w_le(c,x[41],C.kon(c,2147483391))))
+    let count=x[13]
+    exact=C.band(c,exact,C.bor(c,C.band(c,calc,C.eqk(c,count,2)),P.all(c,[sort,W.w_ge(c,count,C.kon(c,2)),W.w_le(c,count,C.kon(c,5))])))
+    let decimal:list[list[int]]=[];let reply_size=W.w_addk(c,count,-1)
+    for i in 0..5 {
+        let present=W.w_gt(c,count,C.kon(c,i));let value=x[8+i]
+        let valid=C.band(c,W.w_ge(c,value,z),W.w_le(c,value,C.choose(c,sort,C.kon(c,999),C.kon(c,31))))
+        exact=C.band(c,exact,C.choose(c,present,valid,C.eqk(c,value,0)))
+        let ds=Digits.decimal(c,value);push(decimal,ds)
+        reply_size=W.w_add(c,reply_size,C.band(c,present,W.w_sub(c,C.kon(c,8),ds[8])))
+    }
+    exact=C.band(c,exact,C.bor(c,calc,W.w_le(c,reply_size,C.kon(c,11))))
+    for i in 14..25 { exact=C.band(c,exact,C.eqk(c,x[i],0)) }
+    let tokens:list[int]=[]
+    for i in 0..13 { push(tokens,z) }
+    let cursor=append(c,tokens,z,one,C.choose(c,calc,C.kon(c,calc_lo),C.kon(c,sort_lo)))
+    for i in 0..5 {
+        let present=W.w_gt(c,count,C.kon(c,i))
+        if i>0 { cursor=append(c,tokens,cursor,present,C.choose(c,calc,W.w_addk(c,scope[3],calc_lo+1),C.kon(c,sort_lo+8))) }
+        for j in 5..8 {
+            let active=C.band(c,present,W.w_le(c,decimal[i][8],C.kon(c,j)))
+            let token=W.w_add(c,decimal[i][j],C.choose(c,calc,C.kon(c,calc_lo+6),C.kon(c,sort_lo+11)))
+            cursor=append(c,tokens,cursor,active,token)
+        }
+    }
+    cursor=append(c,tokens,cursor,one,C.choose(c,calc,C.kon(c,calc_lo+5),C.kon(c,sort_lo+10)))
+    let shape=C.band(c,exact,W.w_le(c,cursor,C.kon(c,13)))
+    let words=[scope[4],x[37],x[38],x[39],x[40],scope[2],cursor]
+    for token in tokens { push(words,token) }
+    let body:list[int]=[]
+    for word in words { for byte in Bytes.bytes(c,C.band(c,shape,word)) { push(body,byte) } }
+    for i in 80..256 { push(body,z) }
+    let owner=P.all(c,[P.actor_status(c,p,core,scope[0],6),C.eqk(c,scope[1],1),C.eqk(c,core[5],0)])
+    let error=C.band(c,owner,C.choose(c,shape,z,C.choose(c,W.w_gt(c,x[36],z),x[36],C.kon(c,129))))
+    let out=[shape,error,C.kon(c,8),scope[0],z,z,error]
+    let route=W.w_add(c,W.w_scale(c,scope[2],16),scope[3])
+    for v in [one,scope[1],scope[4],route,W.w_addk(c,x[41],256),W.w_scale(c,W.w_addk(c,cursor,7),4)] { push(out,C.band(c,shape,v)) }
+    for byte in body { push(out,byte) }
+    let close=C.band(c,live,W.w_gt(c,error,z))
+    for v in [C.choose(c,close,C.kon(c,3),C.kon(c,7)),scope[0],scope[1],scope[2],scope[3],C.kon(c,5),one,z,scope[4],C.kon(c,2)] { push(out,v) }
+    return Graph {c:c,inputs:x,outputs:out}
+}

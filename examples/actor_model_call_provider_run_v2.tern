@@ -1,0 +1,106 @@
+# Full RAW896 supplied-token common CALL conformance; no learned routing claim.
+import hybrid_int_model as H
+import hybrid_int_decode as D
+import latent_runtime as Lat
+import actor_model as A
+import actor_stage1_core as C
+import actor_stage1_native as R
+import actor_model_provider_v2 as Remote
+import actor_call_provider_v2 as Producer
+import actor_provider_run as Run
+import actor_provider_application_run as App
+from actor_provider_application_run import Raw
+import actor_progress as Progress
+let a=args()
+assert(len(a)==8 & env("TERN_DEVICE")=="gpu","STEP LATENT PROVIDER SESSION2 UNUSED PROMPT CASE OUT")
+let cfg = D.load_cfg(a[0])
+assert(cfg.D == 768 & cfg.NL == 12 & cfg.NG > 0,"actual full next6 required")
+D.load_window(cfg,a[0])
+let rg = D.load_rope_glob(a[0]);H.set_rope_glob(rg[0],rg[1])
+let ri = 1
+let ql = 0
+let ry = tensor([0,0],"int64")
+for dir in [a[0]+"/..",a[0]] {
+    if file_exists(dir+"/ropeint.npy") { ri=load_tensor(dir+"/ropeint.npy","int64",1)[0] }
+    if file_exists(dir+"/qlevels.npy") { ql=load_tensor(dir+"/qlevels.npy","int64",1)[0] }
+    if file_exists(dir+"/rope.npy") { ry=load_tensor(dir+"/rope.npy","int64",1) }
+    if file_exists(dir+"/codegate.npy") { H.set_codegate_rec(load_tensor(dir+"/codegate.npy","int64",1)) }
+}
+H.set_rope_int(ri)
+let P = D.load_params_frozen(cfg,a[0]);H.forward_only()
+let cy = cfg
+if ry[0] > 0 { cy=D.with_bt(cfg,cfg.B,ry[0]) }
+let metadata = load_tensor(a[2]+"/actors/config.npy","int64",1)
+let d = D.new_opts(cy,P,1,metadata[3],true,[ry[1],ql,0,0,-1,0,ri,15])
+D.load_padding(d,a[0]);D.set_lazy(d,false)
+assert(d.mv & d.gpu,"Stage1 fullmodel proof requires native Metal matrix-vector decoder")
+let bank = A.bank(d,metadata[1])
+let lp = Lat.load(a[1],cfg)
+let rt = R.make(bank,a[2]+"/actors",a[3],a[2]+"/calls",lp,load_tensor(a[5],"int64",1))
+let c=rt.core
+let nonce=load_tensor(a[6]+"/nonce.npy","int64",1)
+let remote=Remote.bind(rt,a[2],a[3]+"/canonical_fs/codec",nonce,tensor([1],"int64"))
+Producer.with_audit(remote.producer,128)
+let first=R.prepare(rt)
+assert(Progress.selected(first)==Some(0),"initial root actor")
+let dot=load_tensor(a[6]+"/continue.npy","int64",1)
+let call_count=load_tensor(a[6]+"/calls.npy","int64",1)[0]
+assert(call_count>0 & call_count<=4,"bounded supplied v2 calls")
+for call in 0..call_count {
+    let tokens=load_tensor(a[6]+"/call"+str(call)+".npy","int64",1)
+    for j in 0..len(tokens) {
+        let trace=Remote.consume(remote,contiguous(tokens[j..j+1]),tensor([2+6*call],"int64"))
+        save_tensor(a[6]+"/call"+str(call)+".token"+str(j)+".trace.npy",trace)
+        save_tensor(a[6]+"/call"+str(call)+".token"+str(j)+".event.npy",R.session(rt,0).event)
+    }
+    save_tensor(a[6]+"/call"+str(call)+".packet_input.npy",remote.producer.slots[0].inputs[6])
+    save_tensor(a[6]+"/call"+str(call)+".packet.npy",remote.producer.slots[0].graphs[6].output)
+    save_tensor(a[6]+"/call"+str(call)+".admission.npy",rt.calls.ledger.output)
+    assert(c.control.output[8]==6,"CALL did not suspend original actor")
+    assert(remote.producer.slots[0].phase[0]==1,"compiled CALL packet refused")
+    for part in 0..2 {
+        let phase=2*call+part
+        let pre=a[6]+"/"+str(phase)
+        let tick=tensor([2+3*phase],"int64")
+        fn dispatch(outbound:Option[Run.Admitted]) -> Option[App.Raw] {
+            let admitted=unwrap(outbound)
+            save_tensor(pre+".admitted.npy",admitted.intent)
+            save_tensor(pre+".exported.npy",admitted.payload)
+            return None
+        }
+        let pending=Remote.poll_prepare(remote,tick,dispatch)
+        save_tensor(pre+".issue_input.npy",remote.base.ports.physical.input)
+        save_tensor(pre+".issue_output.npy",remote.base.ports.physical.gate.output)
+        assert(Progress.selected(pending.0)==None & -pending.1.woke,"export must remain pending")
+        print("ADMITTED "+str(phase))
+        assert(unwrap(read_line())=="result "+str(phase),"unexpected completion command")
+        fn exchange(outbound:Option[Run.Admitted]) -> Option[App.Raw] {
+            assert(outbound==None,"duplicate physical export")
+            return Some(Raw {result:load_tensor(pre+".result.npy","int64",1),bytes:load_tensor(pre+".quarantine.npy","int8",1)})
+        }
+        let resumed=Remote.poll_prepare(remote,tensor([tick[0]+1],"int64"),exchange)
+        assert(unwrap(resumed.1.ingress).accepted[0]==1 & resumed.1.consumed,"provider completion not accepted")
+        assert(resumed.1.woke==(part==1),"incorrect provider wake")
+        if part==1 { assert(Progress.selected(resumed.0)==Some(0),"original actor did not resume") }
+        save_tensor(pre+".projection_input.npy",remote.base.ports.input)
+        save_tensor(pre+".state.npy",c.control.output)
+        save_tensor(pre+".ledger.npy",rt.calls.ledger.output)
+        save_tensor(pre+".projected.npy",rt.results)
+        save_tensor(pre+".position.npy",tensor([D.position(bank.decoders[0]),D.position(bank.decoders[1])],"int64"))
+        print("COMPLETION "+str(phase))
+    }
+    let before=D.position(bank.decoders[0])
+    let continued=Remote.consume(remote,dot,tensor([8+6*call],"int64"))
+    assert(D.position(bank.decoders[0])==before+1,"actor did not continue after protected result")
+    save_tensor(a[6]+"/call"+str(call)+".continued.npy",continued)
+}
+for j in 0..len(remote.producer.captured) { save_tensor(a[6]+"/capture"+str(j)+".npy",remote.producer.captured[j]) }
+for j in 0..len(remote.producer.phase_inputs) {
+    save_tensor(a[6]+"/phase_input"+str(j)+".npy",remote.producer.phase_inputs[j])
+    save_tensor(a[6]+"/phase_output"+str(j)+".npy",remote.producer.phase_outputs[j])
+}
+save_tensor(a[7]+".arena.npy",rt.arena)
+save_tensor(a[7]+".calls.npy",rt.calls.ledger.output)
+save_tensor(a[7]+".state.npy",c.control.output)
+save_tensor(a[7]+".positions.npy",tensor([D.position(bank.decoders[0]),D.position(bank.decoders[1])],"int64"))
+print("MODEL_RUN_COMPLETE")

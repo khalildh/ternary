@@ -1,0 +1,68 @@
+# Opt-in numeric profile and compiled model-origin CALL producer exports.
+# The runtime must pin the exported files and prebound peer handles.
+import actor_provider_context as P
+import actor_provider_application as App
+from actor_provider_application import ProjectionProfile
+import actor_external_validate as V
+import actor_system as A
+import actor_calls as L
+import skill_call_binding as B
+import skill_call_grant as G
+from actor_provider_context import Profile, Binding
+from actor_control import Config
+let a=args()
+let root=a[0]
+let rows:list[Binding]=[]
+for peer in 1..3 {
+    for pair in [(1,0),(1,2),(5,0)] {
+    for service in 0..2 {
+        push(rows,Binding { actor:peer-1,capability:pair.0,operation:pair.1,service:service,peer:peer,target:11*peer,
+            protocol:1,version:1,codec:1,max_bytes:512,max_reply:64 })
+    }
+    }
+}
+let p=Profile { actors:2,inbox:2,calls:4,slots:2,tx:256,rx:64,max_requests:32,ticket_bytes:1024,run_bytes:4096,bindings:rows }
+let n=P.build_numeric(p)
+P.export(n,root+"/context")
+V.export(V.build(2,18,2,14,8,2147483647),root+"/validator")
+let cfg=Config { actors:2,inbox:2,depth:2,context:512,work:2048,calls:4,quantum:128,turns:512 }
+A.export(A.build_stage1(cfg,1000,64,1),root+"/system")
+let enabled=ints_zeros(18)
+enabled[1]=1;enabled[5]=1
+let flags:list[int]=[]
+for bit in enabled { push(flags,bit) }
+L.export(L.build_checked(2,18,4,flags),root+"/ledger")
+B.export(B.build(18,4),root+"/binding")
+G.export(G.build(18),root+"/grant")
+save_ints(root+"/config.npy",[1,p.actors,p.inbox,p.calls,p.slots,p.tx,p.rx,n.state,n.physical,n.core,n.logical])
+
+if len(a) >= 2 {
+    let bytes:list[int]=[]
+    let ids=load_tensor(a[1],"int64",1)
+    for i in 0..256 { push(bytes,ids[i]) }
+    let app=ProjectionProfile { physical:p,context:cfg.context,result_capacity:64,max_reply:128,
+        capability:-1,operation:0,vocabulary:179334,byte_ids:bytes }
+    App.export(App.select_numeric(app),root+"/application_select")
+    App.export(App.project_numeric(app),root+"/application_project")
+    App.export(App.correlate(),root+"/application_correlate")
+    save_ints(root+"/application_config.npy",[1,cfg.context,64,128])
+}
+
+import actor_call_provider_v2 as Producer
+import actor_common_bind as Bind
+import actor_call_admission_v2 as NumericAdmission
+import actor_call_adapter_v2 as Calc
+import actor_common_piece as Piece
+let params=load_tensor(a[2],"int64",1)
+let keys=[params[0],params[1],params[2],params[3]]
+let ops=[params[4],params[5],params[6],params[7]]
+Calc.export(Calc.build(keys,ops),root+"/adapter")
+Piece.export(Piece.build(179334,params[10],params[11],512),root+"/piece")
+Bind.export(Bind.ingress(2),root+"/ingress")
+Bind.export(Bind.preview(),root+"/preview")
+NumericAdmission.export(NumericAdmission.admission(18),root+"/admission")
+NumericAdmission.export(NumericAdmission.scope(),root+"/scope")
+Bind.export(Bind.adapter(),root+"/adapter_input")
+Producer.export(Producer.profile(),root+"/profile")
+Producer.export(Producer.packet(p,params[8],params[9]),root+"/packet")
+Producer.export(Producer.phase(p,n.state),root+"/phase")
