@@ -77,6 +77,11 @@ def source_group(kind, row):
     return kind
 
 
+def masked_targets(tokens, mask):
+    """Encode an unsigned token tape in the signed K0 target ABI."""
+    return np.where(mask, np.asarray(tokens, dtype=np.int64), -1)
+
+
 def prepare(root,kind,template,out,source_pin=None):
     """Emit exact mixed-v4 ordinary arrays and role metadata.
 
@@ -174,7 +179,7 @@ def prepare(root,kind,template,out,source_pin=None):
                     if start<skip<=start+n:
                         mask=mask.copy()
                         mask[skip-start-1]=0
-                    y[j,0]=np.where(mask,targets,-1)
+                    y[j,0]=masked_targets(targets,mask)
                     emitted_targets+=int(mask.sum())
                     role=["policy" if m else "runtime" if kind=="actor" or start+t+1==skip else "tool" if start+t+1>=first_model else "prompt"
                           for t,m in enumerate(mask)]
