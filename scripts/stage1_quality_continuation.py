@@ -71,6 +71,7 @@ def exposure(windows,seed=W.SEED):
                     raise ValueError("native scheduled full trajectory mask differs")
                 t.update(native_invocation=native_invocation,native_answer=native_answer,native_forced=native_forced)
         for doc in r["documents"]:
+            t["filler_document_visits"]+=int(doc.get("filler_repeat",False))
             unique[name].add(doc["document_sha256"])
             if name.startswith("native_"):
                 families[name+":"+doc["family"]].update(invocation=doc["invocation"],answer=doc["answer"],

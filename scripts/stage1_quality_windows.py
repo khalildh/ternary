@@ -103,7 +103,7 @@ def copy_verified_windows(source,docs,plan,out,pack_bin,framing):
     starts=np.load(out/"train.starts.npy",allow_pickle=False)
     if starts.dtype.str!="<i8" or starts.tolist()!=list(range(0,len(windows)*(W.N+1),W.N+1)):
         raise ValueError("native packed starts differ")
-    count=0; visits=0
+    count=0; visits=0; repeated_tokens=0; seen=set()
     a=np.memmap(source/"train.bin",mode="r",dtype="<u4")
     b=np.memmap(source/"train.mask.bin",mode="r",dtype="u1")
     x=np.memmap(out/"train.bin",mode="r",dtype="<u4")
@@ -116,18 +116,21 @@ def copy_verified_windows(source,docs,plan,out,pack_bin,framing):
                 end=d.offset+d.n
                 np.testing.assert_array_equal(x[count:count+d.n],a[d.offset:end])
                 np.testing.assert_array_equal(y[count:count+d.n],b[d.offset:end])
+                repeat=d.digest in seen
+                seen.add(d.digest)
+                repeated_tokens+=d.n*repeat
                 s=dict(document_sha256=d.digest,source_span=[d.offset,end],emitted_span=[count,count+d.n],
-                       source=docs[j].get("source"),family=docs[j].get("family"),**stats(docs[j]))
+                       source=docs[j].get("source"),family=docs[j].get("family"),filler_repeat=repeat,**stats(docs[j]))
                 metadata.append(s)
                 count+=d.n
                 visits+=1
             if count-start!=W.N+1 or (framing=="chat-v1-bos" and y[start]!=0):
                 raise ValueError("native packed window truncated an original document")
             f.write(json.dumps(dict(window=i,start=start,stop=count,documents=metadata))+"\n")
-    if count!=len(x) or len(x)!=len(y):
+    if count!=len(x) or len(x)!=len(y) or len(seen)!=len(records):
         raise ValueError("native packed source lengths differ")
     return dict(unique_source_docs=len(records),windows=len(windows),doc_visits=visits,
-                repeated_filler_docs=sum(W.repeated_docs(windows).values()),plan_sha256=digest(plan),
+                repeated_filler_docs=sum(W.repeated_docs(windows).values()),repeated_filler_tokens=repeated_tokens,plan_sha256=digest(plan),
                 source_frame=framing,scored_AR_targets=int(load(out/"meta.json")["scored_targets"]))
 
 

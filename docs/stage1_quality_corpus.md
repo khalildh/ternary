@@ -165,3 +165,18 @@ per-family invocation/answer/forced totals for both gates. It pins
 the executable and emits separate initial and same-job resume
 commands. Before either command runs, the trainer route proof
 and the frozen baseline/promotion gates remain necessary.
+
+The fresh native tranche sealed as `quality_skills_v2`, SHA-256
+`38c6a25c0ea432115a013fd178c70bd66de124101fec35e7fac38757784d24f0`.
+It contains 1,088 distinct TRAIN records / 190,170 raw tokens:
+16,083 invocation targets, 16,599 answer targets, and 129,554
+forced tokens masked from loss. The spelling tranche covers 325
+distinct words and all first letters in each operation; suffix
+coverage is 25–26 letters per operation. SHA exercised all 256
+positive byte labels in accepted messages of lengths 1–55.
+The 320 VM cases include eight bounded templates, and the 240
+compositions use four TRAIN-only graphs. Native output bytes and
+masks matched the independent reference. Verification took 385.88
+seconds, peak 581.2 MiB, minimum 39% system free memory.
+The failed v1 Fibonacci bounds attempt remains separate and was
+never used for training.
