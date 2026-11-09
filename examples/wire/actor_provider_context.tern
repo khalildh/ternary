@@ -82,10 +82,11 @@ fn result_matches(c:W.Circuit,intent:list[int],result:list[int]) -> int {
 #        scope6(actor,epoch,ticket,cap,op,request), quarantine byte length,
 #        authoritative ABI3 actor state, authoritative logical ledger].
 # Events INIT0/ISSUE1/RESULT2/TICK3/CANCEL_ACTOR4/ACK5/VIEW6/EXPORT7.
-# VIEW and EXPORT are readonly;
+# VIEW is readonly; EXPORT consumes one compiled per-slot handoff witness.
 # cancel/ack are gated here before the old physical ledger sees an event.
 # State [physical ledger, run byte reservation, logical slot reservations,
-#        monotonic handle quarantine bits]. Output preserves the old physical
+#        monotonic handle quarantine bits, handoff ticks plus one]. Zero means
+# no export. Output preserves the old physical
 # ledger tail, then protected copy3, ready view31, required_close[slots].
 fn build(p:Profile) -> Context {
     assert(p.actors > 0 & p.actors <= 8 & p.inbox > 0 & p.inbox <= 8 & p.calls > 0 & p.calls <= 32,
@@ -106,7 +107,8 @@ fn build(p:Profile) -> Context {
     }
     let physical=L.build(p.slots,p.actors,p.max_requests)
     let pn=physical.size
-    let n=pn+1+p.calls+len(p.bindings)
+    let export_offset=pn+1+p.calls+len(p.bindings)
+    let n=export_offset+p.slots
     let ns=8+p.actors*(15+3*p.inbox)+7*p.actors
     let ls=3+6*p.calls
     let c=W.w_new()
@@ -146,13 +148,14 @@ fn build(p:Profile) -> Context {
         let saved_live=live_call(c,p,core,logical,ss).0
         push(slot_live,saved_live)
         let pending=C.eqk(c,x[base],1);let ready=C.eqk(c,x[base],2)
+        let stamp=x[export_offset+j]
         busy=C.bor(c,busy,all(c,[C.bor(c,pending,ready),
             C.bor(c,W.w_eq(c,saved[3],intent[3]),W.w_eq(c,saved[10],intent[10]))]))
         let time_ok=all(c,[W.w_ge(c,result[12],x[base+1]),W.w_le(c,result[12],saved[19]),
-            W.w_ge(c,tick,x[6]),W.w_le(c,tick,saved[19])])
+            W.w_ge(c,result[12],W.w_addk(c,stamp,-1)),W.w_ge(c,tick,x[6]),W.w_le(c,tick,saved[19])])
         let signed_budget=C.choose(c,C.eqk(c,saved[8],0),C.eqk(c,result[11],0),
             W.w_le(c,W.w_addk(c,result[11],188),saved[20]))
-        let exact=all(c,[C.eqk(c,event,2),C.eqk(c,x[n+66],1),pending,saved_live,result_matches(c,saved,result),time_ok,
+        let exact=all(c,[C.eqk(c,event,2),C.eqk(c,x[n+66],1),pending,W.w_gt(c,stamp,zero),saved_live,result_matches(c,saved,result),time_ok,
             enabled_binding(c,p,saved,x,taint_offset),signed_budget,
             W.w_eq(c,result[10],W.w_scale(c,saved[3],p.rx)),W.w_eq(c,result[11],quarantine_count),
             W.w_le(c,result[11],saved[17]),W.w_le(c,W.w_add(c,saved[13],result[11]),saved[20])])
@@ -160,7 +163,7 @@ fn build(p:Profile) -> Context {
         target=C.choose(c,exact,saved[10],target)
         let exact_scope=scope_eq(c,scope,ss)
         push(views,all(c,[C.eqk(c,event,6),clock_ok,ready,saved_live,exact_scope]))
-        push(exports,all(c,[C.eqk(c,event,7),clock_ok,pending,saved_live,exact_scope,
+        push(exports,all(c,[C.eqk(c,event,7),clock_ok,pending,C.eqk(c,x[export_offset+j],0),saved_live,exact_scope,
             W.w_le(c,tick,saved[19]),enabled_binding(c,p,saved,x,taint_offset)]))
         push(cancellations,all(c,[exact_scope,closed,C.bor(c,pending,ready)]))
         push(acks,all(c,[exact_scope,C.bor(c,C.band(c,ready,saved_live),
@@ -200,12 +203,13 @@ fn build(p:Profile) -> Context {
         let expired=all(c,[C.eqk(c,event,3),C.eqk(c,x[base],1),C.eqk(c,old[base],2)])
         let cancelled=all(c,[C.eqk(c,event,4),C.eqk(c,x[base],1),C.eqk(c,old[base],3)])
         let signed_close=all(c,[matched,matches[j],W.w_ge(c,signed_out[3],zero)])
-        push(close_flags,C.band(c,C.bor(c,signed_close,C.bor(c,expired,cancelled)),
+        let handed_off=W.w_gt(c,x[export_offset+j],zero)
+        push(close_flags,C.band(c,C.bor(c,signed_close,C.band(c,handed_off,C.bor(c,expired,cancelled))),
             enabled_binding(c,p,slot_intents[j],x,taint_offset)))
         # This timeout is generated in the controller, not received from the
         # host. Its zero-length span still names the correct protected slice.
         C.set_if(c,out,base+44,expired,W.w_scale(c,slot_intents[j][3],p.rx))
-        C.set_if(c,out,base+50,expired,C.kon(c,3))
+        C.set_if(c,out,base+50,expired,C.choose(c,handed_off,C.kon(c,3),zero))
         C.set_if(c,out,base+53,expired,slot_intents[j][10])
     }
     for j in 0..len(p.bindings) {
@@ -218,6 +222,11 @@ fn build(p:Profile) -> Context {
         push(out,tainted)
     }
     let exported=C.eqk(c,W.w_sum(c,exports),1)
+    for j in 0..p.slots {
+        let free=C.eqk(c,old[7+58*j],0)
+        let stamp=C.choose(c,C.band(c,exported,exports[j]),W.w_addk(c,tick,1),x[export_offset+j])
+        push(out,C.choose(c,free,zero,stamp))
+    }
     for j in pn..len(old) {
         let value=old[j]
         if j < pn+32 {
@@ -232,6 +241,9 @@ fn build(p:Profile) -> Context {
                     C.eqk(c,slot_intents[slot][3],j-pn-33)]))
             }
             value=C.band(c,value,live_ready)
+        }
+        if j >= pn+33+p.actors & j < pn+33+p.actors+p.slots {
+            value=C.band(c,value,W.w_gt(c,x[export_offset+j-pn-33-p.actors],zero))
         }
         push(out,value)
     }

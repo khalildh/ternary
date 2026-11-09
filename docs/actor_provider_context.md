@@ -18,7 +18,9 @@ pending ledger and signed result circuit with four additional checks:
   a full declared transport-byte reservation are assigned once. Reservations
   stay charged at both ticket and run level, including failed or inexact I/O.
   EXPORT rechecks live authority, deadline and quarantine immediately before
-  copying a one-shot admitted frame to the transport.
+  copying a one-shot admitted frame to the transport. A compiled per-slot
+  handoff witness rejects repeat exports and completions before export, and
+  bounds the completion tick below by the actual export tick.
 - RESULT first passes physical int64 ingress validation. Cap/op are recovered
   from the stored Intent32, never inferred from transport bytes or added to
   Result24. Correlation also checks request, actor, epoch, ticket, peer, owner,
@@ -26,8 +28,8 @@ pending ledger and signed result circuit with four additional checks:
   staged byte length. An invalid result cannot copy quarantined bytes or notify
   another actor.
 - Lifecycle cancellation and physical ACK require the original scope. Timeout
-  is inclusive at its deadline; expiry, pending cancellation and invalid or
-  tainted signed completions can emit a compiled close descriptor. Quarantine
+  is inclusive at its deadline. Expiry or pending cancellation after handoff,
+  and invalid or tainted signed completions, can emit a compiled close descriptor. Quarantine
   prevents any further use of that handle in the run. The transport shim never
   reconnects, retries, closes automatically, chooses another handle or wakes an
   actor.

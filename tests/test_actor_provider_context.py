@@ -91,9 +91,13 @@ def test_bound_two_subjects_export_and_consume_separate_protected_spans(graphs):
     r=Replay(graphs)
     first=r.step(1,intent=r.intent(0))['intent'];second=r.step(1,intent=r.intent(1))['intent']
     assert first[2]==1 and second[2]==2 and r.state[r.pn:r.pn+3].tolist()==[440,220,220]
+    before=r.state.copy()
+    assert not r.step(2,result=r.result(first),tick=3)['accepted']
+    np.testing.assert_array_equal(r.state,before)
     for actual in (first,second):
         exported=r.step(7,scope=r.scope(actual))['intent']
         np.testing.assert_array_equal(exported,actual)
+        assert r.step(7,scope=r.scope(actual))['intent'][1]==0
     assert r.state[r.pn:r.pn+3].tolist()==[440,220,220], 'export charged a second physical reservation'
     wrong=r.result(first);wrong[R['payload_byte_offset']]=64
     assert r.step(2,result=wrong,tick=3)['copy'].tolist()==[0,0,0]
@@ -136,15 +140,41 @@ def test_ledger_closure_revokes_export_and_result_then_cancels_once(graphs):
     assert r.step(7,scope=scope)['intent'][1]==0
     assert r.step(2,result=r.result(admitted),tick=3)['accepted']==0
     out=r.step(4,scope=scope,tick=3)
-    assert out['cancel'].tolist()==[1,0] and out['close'].tolist()==[11,-1] and not out['notify'].any()
+    assert out['cancel'].tolist()==[0,0] and out['close'].tolist()==[-1,-1] and not out['notify'].any()
+    assert r.state[7]==3, 'unexported request cancelled without a physical close'
     assert not r.step(4,scope=scope,tick=3)['cancel'].any()
     assert r.step(6,scope=scope,tick=3)['view'][0]==0
     r.step(5,scope=scope,tick=3)
     assert not r.state[7:65].any() and r.state[r.pn]==220
 
 
+def test_cancel_after_export_emits_exact_one_shot_physical_close(graphs):
+    r=Replay(graphs);admitted=r.step(1,intent=r.intent())['intent'];scope=r.scope(admitted)
+    assert r.step(7,scope=scope)['intent'][1]==1
+    r.call([4,0,1,0,0,4,1,0,-1,0])
+    out=r.step(4,scope=scope,tick=3)
+    assert out['cancel'].tolist()==[1,0] and out['close'].tolist()==[11,-1] and not out['notify'].any()
+    out=r.step(4,scope=scope,tick=3)
+    assert not out['cancel'].any() and out['close'].tolist()==[-1,-1]
+    assert r.step(2,result=r.result(admitted),tick=3)['accepted']==0
+
+
+def test_handoff_tick_is_a_lower_bound_and_unexported_expiry_does_not_taint(graphs):
+    r=Replay(graphs);one=r.step(1,intent=r.intent(0))['intent'];two=r.step(1,intent=r.intent(1))['intent']
+    assert r.step(7,scope=r.scope(one),tick=5)['intent'][1]==1
+    assert r.step(2,result=r.result(one,tick=4),tick=5)['accepted']==0
+    assert r.step(2,result=r.result(one,tick=5),tick=5)['accepted']==1
+    expired=r.step(3,tick=11)
+    assert expired['notify'].tolist()==[0,1] and expired['close'].tolist()==[-1,-1]
+    view=r.step(6,scope=r.scope(two),tick=11)['view'][7:]
+    assert view[[R[k] for k in ('transport_status','payload_byte_offset','flags','io_descriptor')]].tolist()==[3,64,0,22]
+    r.step(5,scope=r.scope(two),tick=11)
+    assert r.step(1,intent=r.intent(1,deadline=20),tick=11)['intent'][1]==1
+
+
 def test_taint_and_inclusive_timeout_never_reuse_the_handle_or_another_slice(graphs):
     r=Replay(graphs);one=r.step(1,intent=r.intent(0))['intent'];two=r.step(1,intent=r.intent(1))['intent']
+    for admitted in (one,two):assert r.step(7,scope=r.scope(admitted))['intent'][1]==1
     bad=r.result(one,length=0,status=2,flags=2)
     rejected=r.step(2,result=bad,tick=3)
     assert rejected['accepted']==0 and rejected['close'].tolist()==[11,-1] and not rejected['notify'].any()
@@ -164,12 +194,14 @@ def test_full_reservation_is_never_refunded_at_ticket_or_run_scope(graphs):
     for request in (1,2):
         i=r.step(1,intent=r.intent(0,budget=280),tick=request+1)['intent']
         assert i[2]==request
+        assert r.step(7,scope=r.scope(i),tick=request+1)['intent'][1]==1
         assert r.step(2,result=r.result(i,length=0,tick=request+1,status=2),tick=request+1)['accepted']==1
         r.step(5,scope=r.scope(i),tick=request+1)
     assert r.state[r.pn:r.pn+3].tolist()==[560,560,0]
     assert r.step(1,intent=r.intent(0,budget=188),tick=3)['intent'][1]==0
     other=r.step(1,intent=r.intent(1,budget=280),tick=3)['intent']
     assert other[2]==3
+    assert r.step(7,scope=r.scope(other),tick=3)['intent'][1]==1
     assert r.step(2,result=r.result(other,length=0,tick=3,status=2),tick=3)['accepted']==1
     r.step(5,scope=r.scope(other),tick=3)
     assert r.step(1,intent=r.intent(1,budget=188),tick=3)['intent'][1]==0
