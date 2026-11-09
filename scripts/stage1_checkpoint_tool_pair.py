@@ -188,7 +188,9 @@ def run_case(plan, out, name, row, floor):
                             assets["runtime"].parent, assets["calls"].parent,
                             assets["prefixes"], assets["lengths"], index,
                             folder / "actual.npy", row["budget"])))
-    env = {**os.environ, "TERN_DEVICE": "gpu", "TERN_GC_MAX_MB": "256",
+    env = {**os.environ, "TERN_DEVICE": "gpu", "TERN_NO_GPU": "0",
+           "TERN_GPU_LOG": "1" if name == "step_5936" and index == 0 else "0",
+           "TERN_GC_MAX_MB": "256",
            "TERN_GC_GROWTH": "2", "TERN_THREADS": "4"}
     started = time.monotonic()
     minimum = available
@@ -221,7 +223,8 @@ def run_case(plan, out, name, row, floor):
         code = process.wait()
     execution = dict(command=command, returncode=code, stop_reason=reason,
                      seconds=time.monotonic() - started, min_free_percent=minimum,
-                     peak_group_rss_bytes=peak)
+                     peak_group_rss_bytes=peak,
+                     device_env={key: env[key] for key in ("TERN_DEVICE", "TERN_NO_GPU", "TERN_GPU_LOG")})
     write(receipt, execution)
     print(name, index, row["family"], code, reason, round(execution["seconds"], 2), flush=True)
     if code or reason:
