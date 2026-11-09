@@ -13,9 +13,45 @@ def test_component_guard_rejects_changed_staging_before_any_launch(tmp_path,monk
     from scripts.research_actors import run_common_program_guard as guard
 
     (tmp_path/'staging.json').write_text('{}\n')
-    monkeypatch.setattr(guard,'free_memory',lambda:pytest.fail('must reject before resource probe or child launch'))
+    monkeypatch.setattr(guard.supervisor,'run_child',lambda *a,**k:pytest.fail('must reject before resource probe or child launch'))
     with pytest.raises(ValueError,match='approved staging pin changed'):
         guard.run('gpu',tmp_path,'unused','unused','0'*64,['fs'])
+
+
+def test_component_gpu_environment_explicitly_overrides_inherited_disable(monkeypatch):
+    from scripts.research_actors import run_common_program_guard as guard
+
+    monkeypatch.setenv('TERN_NO_GPU','1');monkeypatch.setenv('TERN_DEVICE','cpu')
+    env,controlled=guard.environment('gpu')
+    assert env['TERN_NO_GPU']=='0' and env['TERN_DEVICE']=='gpu'
+    assert controlled['TERN_GPU_LOG']==controlled['TERN_METAL_LOG']=='1'
+    assert controlled['TERN_THREADS']=='4' and controlled['TERN_GC_MAX_MB']=='256'
+    env,_=guard.environment('stage')
+    assert env['TERN_NO_GPU']=='1' and env['TERN_DEVICE']=='cpu'
+
+
+def test_component_guard_preserves_strict_floor_failure_receipt(tmp_path,monkeypatch):
+    import json
+    from scripts.research_actors import run_common_program_guard as guard
+
+    target=tmp_path/'fresh_stage'
+    source=ROOT/'scripts/research_actors/stage_common_program.py'
+    probe=ROOT/'examples/actor_common_program_probe.tern'
+    monkeypatch.setattr(guard.supervisor,'free_percent',lambda:25)
+    def child(*args,**kwargs):
+        assert kwargs['seconds']==90 and kwargs['cap_kib']==3*1024**2
+        assert not kwargs['require_metal']
+        with pytest.raises(MemoryError,match='strict25%'):
+            guard.supervisor.free_percent()
+        return dict(code=None,stop='guard_observation_or_execution_error',seconds=.1,
+                    min_free_percent=None,peak_group_rss_kib=0,leftover_group_pids=[],
+                    error=dict(type='MemoryError'),metal=dict(confirmed=False))
+    monkeypatch.setattr(guard.supervisor,'run_child',child)
+    with pytest.raises(RuntimeError):
+        guard.run('stage',target,guard.file_sha256(source),guard.file_sha256(probe),'-',[])
+    receipt=json.loads((tmp_path/'fresh_stage.stage-guard.json').read_text())
+    assert receipt['status']=='stopped' and receipt['min_free_percent']==25
+    assert receipt['supervisor']['error']['type']=='MemoryError' and not receipt['leftovers_after_cleanup']
 
 
 def test_preparer_rejects_a_stale_wire_map_before_packaging(tmp_path):

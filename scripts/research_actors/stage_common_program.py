@@ -98,6 +98,9 @@ def stage(out):
     build(source.read_text(),out/'actor_common_program_probe',source)
     linker=Linker();linker.link(parse(source.read_text(),str(source)),source)
     sources=set(linker.modules)
+    sources.update(ROOT/name for name in ('scripts/run_stage1_mixed_pilot_guard.py','scripts/local_native_archive_guard.py',
+        'scripts/research_actors/run_common_program_guard.py','scripts/research_actors/execute_common_program.py',
+        'scripts/research_actors/verify_common_program.py','scripts/research_actors/verify_common_retirement.py'))
     for folder in ('tern','tc'):
         sources.update(p for p in (ROOT/folder).rglob('*') if p.is_file() and p.suffix in ('.py','.c','.m','.h','.tern','.metal'))
     sources.update(Path(module.__file__).resolve() for module in list(sys.modules.values())

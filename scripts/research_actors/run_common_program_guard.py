@@ -1,26 +1,22 @@
-"""Lease-only whole-process-tree supervisor; no phase launches without CLI pins."""
+"""Lease-only pinned common proof phases using the tested shared supervisor."""
 import json
 import os
 from pathlib import Path
-import re
 import signal
-import subprocess
 import sys
-import time
 
 from ternary.paths import ROOT
 from tfs.native import file_sha256
 
-
-def free_memory():
-    value=subprocess.check_output(['memory_pressure','-Q'],text=True,timeout=5)
-    return int(re.search(r'free percentage:\s*(\d+)%',value)[1])
+sys.path.insert(0,str(ROOT/'scripts'))
+import run_stage1_mixed_pilot_guard as supervisor
 
 
-def members(group):
-    value=subprocess.check_output(['ps','-axo','pid=,pgid=,rss=,comm='],text=True,timeout=5)
-    rows=[line.split(None,3) for line in value.splitlines()]
-    return [dict(pid=int(r[0]),rss_bytes=int(r[2])*1024,command=r[3]) for r in rows if len(r)==4 and int(r[1])==group]
+def environment(phase):
+    env,controlled=supervisor.environment('train' if phase=='gpu' else 'compile',ROOT)
+    controlled.update(TERN_GC_MAX_MB='256',TERN_GC_GROWTH='2')
+    env.update(controlled)
+    return env,controlled
 
 
 def run(phase,directory,source_sha,probe_sha,staging_sha,cases):
@@ -40,54 +36,34 @@ def run(phase,directory,source_sha,probe_sha,staging_sha,cases):
     if file_sha256(source)!=source_sha or file_sha256(probe)!=probe_sha:raise ValueError('approved source pins changed')
     limit=3*1024**3 if phase=='stage' else 6*1024**3
     command=[sys.executable,str(source),str(out),*cases]
-    env={**os.environ,'TERN_DEVICE':'cpu' if phase=='stage' else 'gpu','TERN_GPU_LOG':'1',
-         'TERN_GC_MAX_MB':'256','TERN_GC_GROWTH':'2','TERN_CPU_THREADS':'4'}
-    if phase=='stage':env['TERN_NO_GPU']='1'
-    else:env.pop('TERN_NO_GPU',None)
-    start=time.monotonic();minimum=free_memory();peak=0;child=None;code=None;reason=None;left=[]
+    env,controlled=environment(phase)
+    # The shared supervisor stops below25%; this profile additionally refuses
+    # equality. Preserve the actual reading in the receipt rather than remapping
+    #25 to another measurement. Observer failure remains bounded and fail closed.
+    original=supervisor.free_percent
+    observed=[]
+    def strict_free():
+        value=original();observed.append(value)
+        if value<=25:raise MemoryError('strict25% free-memory floor: '+str(value))
+        return value
     def interrupted(number,frame):raise InterruptedError('supervisor signal '+str(number))
     previous={number:signal.signal(number,interrupted) for number in (signal.SIGINT,signal.SIGTERM)}
+    supervisor.free_percent=strict_free
     try:
-        if minimum<=25:reason='25% free-memory floor before launch'
-        else:
-            with log.open('w') as stream:
-                child=subprocess.Popen(command,cwd=ROOT,env=env,stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
-                while child.poll() is None:
-                    minimum=min(minimum,free_memory())
-                    rss=sum(p['rss_bytes'] for p in members(child.pid));peak=max(peak,rss)
-                    if minimum<=25:reason='25% free-memory floor'
-                    if rss>limit:reason='process-tree RSS ceiling'
-                    if time.monotonic()-start>90:reason='90s aggregate process-tree deadline'
-                    if reason:os.killpg(child.pid,signal.SIGKILL);break
-                    time.sleep(.2)
-                code=child.wait()
-                left=members(child.pid)
-                if left:
-                    reason=reason or 'leftover descendants'
-                    os.killpg(child.pid,signal.SIGKILL)
-    except Exception as exc:
-        reason=reason or type(exc).__name__+': '+str(exc)
+        evidence=supervisor.run_child(command,cwd=ROOT,env=env,log=log,seconds=90,cap_kib=limit//1024,require_metal=phase=='gpu')
     finally:
-        if child is not None:
-            if child.poll() is None:
-                try:os.killpg(child.pid,signal.SIGKILL)
-                except ProcessLookupError:pass
-                code=child.wait()
-            remaining=members(child.pid)
-            if remaining:
-                try:os.killpg(child.pid,signal.SIGKILL)
-                except ProcessLookupError:pass
-                time.sleep(.1)
-            remaining=members(child.pid)
-        else:remaining=[]
-        result=dict(status='exited' if code==0 and reason is None and not remaining else 'stopped',phase=phase,
-                    command=command,returncode=code,stop_reason=reason,seconds=time.monotonic()-start,
-                    min_free_percent=minimum,peak_group_rss_bytes=peak,limits=dict(seconds=90,group_rss_bytes=limit,free_percent_strictly_above=25),
-                    leftovers_before_cleanup=left,leftovers_after_cleanup=remaining,
-                    source_sha256=source_sha,probe_sha256=probe_sha,approved_staging_sha256=staging_sha)
-        if (out/'staging.json').exists():result['staging_sha256']=file_sha256(out/'staging.json')
-        receipt.write_text(json.dumps(result,indent=2)+'\n')
+        supervisor.free_percent=original
         for number,handler in previous.items():signal.signal(number,handler)
+    result=dict(status='exited' if evidence['code']==0 and evidence['stop'] is None and not evidence['leftover_group_pids'] else 'stopped',
+        phase=phase,command=command,returncode=evidence['code'],stop_reason=evidence['stop'],seconds=evidence['seconds'],
+        min_free_percent=min(observed) if observed else evidence['min_free_percent'],peak_group_rss_bytes=evidence['peak_group_rss_kib']*1024,
+        limits=dict(seconds=90,group_rss_bytes=limit,free_percent_strictly_above=25),
+        leftovers_after_cleanup=evidence['leftover_group_pids'],source_sha256=source_sha,probe_sha256=probe_sha,
+        approved_staging_sha256=staging_sha,effective_environment=controlled,supervisor=evidence,
+        supervisor_sha256=file_sha256(Path(supervisor.__file__)),
+        inherited_gpu_controls={key:os.environ.get(key) for key in ('TERN_DEVICE','TERN_NO_GPU','TERN_GPU_LOG','TERN_METAL_LOG')})
+    if (out/'staging.json').exists():result['staging_sha256']=file_sha256(out/'staging.json')
+    receipt.write_text(json.dumps(result,indent=2)+'\n')
     if result['status']!='exited':raise RuntimeError(result)
     return result
 

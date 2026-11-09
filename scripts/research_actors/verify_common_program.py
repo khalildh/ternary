@@ -30,6 +30,7 @@ def verify(directory,cases):
     guard=json.loads(Path(str(p)+'.gpu-'+tag+'-guard.json').read_text())
     assert run['status']=='runtime-passed-awaiting-independent-certification' and guard['status']=='exited'
     assert guard['returncode']==0 and guard['stop_reason'] is None and not guard['leftovers_after_cleanup']
+    assert guard['supervisor']['metal']['confirmed'] and all(row['metal']['confirmed'] for row in run['runs'])
     assert guard['min_free_percent']>25 and run['staging_sha256']==guard['staging_sha256']==file_sha256(p/'staging.json')
     for name,digest in meta['files'].items():assert file_sha256(p/name)==digest,name
     for name,digest in json.loads((p/'source_receipt.json').read_text()).items():

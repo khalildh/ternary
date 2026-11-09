@@ -11,6 +11,9 @@ from tfs.native import file_sha256
 from tfs.session2 import verify_bundle
 from tfs.skill_retirement import verify_calls,verify_extension
 
+sys.path.insert(0,str(ROOT/'scripts'))
+from run_stage1_mixed_pilot_guard import metal_evidence
+
 
 def execute(directory, cases):
     p=Path(directory)
@@ -36,12 +39,22 @@ def execute(directory, cases):
         started=time.monotonic()
         with log.open('w') as output:
             proc=subprocess.run(command,stdout=output,stderr=subprocess.STDOUT,env=os.environ)
-        rows.append(dict(case=name,command=command,returncode=proc.returncode,seconds=time.monotonic()-started))
-        report=dict(status='runtime-passed-awaiting-independent-certification' if proc.returncode==0 and len(rows)==len(cases) else 'incomplete',
+        metal=metal_evidence(log)
+        # Preserve the complete raw native log. Echo its actual readiness/first
+        # kernel/fallback lines so the OUTER tested supervisor can independently
+        # require Metal evidence without duplicating the full dispatch log.
+        kernel=False
+        with log.open(errors='replace') as stream:
+            for line in stream:
+                if line.startswith('tern: metal ready on ') or 'gpu: no Metal device' in line or (line.startswith('gpu: kernel ') and not kernel):
+                    print(line,end='',flush=True)
+                    if line.startswith('gpu: kernel '):kernel=True
+        rows.append(dict(case=name,command=command,returncode=proc.returncode,seconds=time.monotonic()-started,metal=metal))
+        report=dict(status='runtime-passed-awaiting-independent-certification' if proc.returncode==0 and metal['confirmed'] and len(rows)==len(cases) else 'incomplete',
                     staging_sha256=file_sha256(p/'staging.json'),cases=cases,runs=rows)
         receipt.write_text(json.dumps(report,indent=2)+'\n')
         if proc.returncode:raise RuntimeError('native component stopped: '+name)
-        if 'gpu: kernel' not in log.read_text():raise RuntimeError('native Metal launch evidence missing')
+        if not metal['confirmed']:raise RuntimeError('native Metal readiness/kernel/no-fallback evidence missing')
     return report
 
 
