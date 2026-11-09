@@ -151,6 +151,58 @@ records regenerated in that form, the other groups of the 44k curriculum as they
 No general call form (`<|act_call|>` JSON) is in M4's data: training it would be a third format for the same tools
 before the first one works on chains.
 
+### A bound JSON call: evaluated, not built here
+
+The schema-described call could itself be made exact: the JSON mask forces the structure, and the values are bind
+references that the bind net expands:
+
+```text
+<|act_call|> {"tool": "calc", "arguments": {"a": <|arg_r1|>, "b": <|arg_last|>, "op": "mul"}} <|act_end|>
+```
+
+What it takes, part by part:
+
+- **The structure.** The JSON tool (`tfs/jsonmask.py`) is a grammar mask: it knows braces, quotes, commas and
+  depth, not keys. For a schema it must also know, per tool, the key names as token sequences (BPE: `"arguments"` is
+  several tokens), their order and their types. Two ways: a *mask* that allows only the next token of the pending
+  key (the model still writes ~30 structural tokens per call, each a chance to go wrong that the mask has to catch),
+  or a *template* that **forces** the structure and leaves the model only the holes (the tool name, the values). The
+  template is the right one: it is exactly the bind skeleton with a JSON surface (bind already copies the skeleton's
+  literal tokens and expands its references; a template is a skeleton the net knows by the tool's name). Per
+  registered tool it is one compiled template of ~20-40 tokens; the net carries N of them (a registry of 20 tools:
+  ~600 literal tokens, a lookup by the tool name's code, one more abs-head copy like bind's), rebuilt at the merge
+  whenever the registry changes, as the echo and bind nets are.
+- **Values.** Integers and integer lists are bind's references as they are, with one generalization: the separator
+  of a destination becomes a token *sequence* (JSON's `, ` is two base tokens; a list is `[` .. `]`). Strings need
+  **span references**: `<|arg_qk|>` = the k-th quoted string of the user turn (the tokens between the k-th pair of
+  quote tokens), copied verbatim; the bind net's run machinery (runs, the index chain, the latest-k lookup) applies
+  with quote tokens as the run delimiters instead of non-digits: about ten more heads, one more reference kind. A
+  "word" reference (the k-th whitespace-delimited word) is the same machinery with `Ġ`-tokens as delimiters. Enum
+  values (`"op": "mul"`) stay the model's: a word from the schema's enum, a mask over its members (the JSON mask's
+  class mechanism) if wanted.
+- **Nested arrays and objects.** Flat argument maps with scalar and list values cover every tool in the registry
+  (`act_rt.ToolSpec`: name -> int | str | enum, lists for sort). Nested objects are not needed; a nested array would
+  need a second separator level and is out of scope.
+- **What stays literal.** The tool choice, enum values, constants the question did not state (the "1" of "add 1"),
+  and the free text around the call. Exactly what stays literal in the per-tool form today.
+
+Exactness: with every value a reference or a literal the model wrote, the forced JSON is exact by construction
+and the host parser (`act_rt.Registry.call_json`) reads it; the *execution* is on the host (that is the point: a
+tool without a compiled net), so the per-tool nets' "no code outside the weights" is given up for those tools only.
+
+**Should it be the unified call form? No, not now.** It is a rendering of the per-tool form: the information the
+model must produce is the same (the tool, the operator, the references), the surface costs 5-10x the tokens per
+call (keys, quotes, braces in BPE), and it needs a template net per schema beside the tool's own net; the exactness
+it buys is what bind and echo already give the token forms. RAW896 writes the token forms at 96% on held-out single
+calls and the JSON form at 0% (never trained), and M4 is the first run with bind: adding a third surface before the
+first one holds on chains would split the data again. **Where it pays**: host-side tools that have no compiled net
+(a browser API, a database, a code runner): for them the bound JSON call through the JSON mask plus a template net
+is the way to an exact call, and the v1 registry is where they live. **Cost**: the template net (bind's literal-copy
+part with a name lookup, ~40 heads, spec + net + silence theorems + tests), span and word references in the bind
+net (~10 heads, spec, tests), the separator-sequence generalization, the SFT driver for the general form, and data
+for the template per registered tool: about the size of this milestone's bind work (two to three agent-days), plus
+a training run. Scheduled after M4, for host tools, if M4's per-tool results hold.
+
 ## Migration
 
 1. (this PR) `tfs/tooleval.py`, `tfs/remote.py`, this page. Nothing in `tfs/` is rewritten; the provider and actor
@@ -245,6 +297,21 @@ first call of a two-call chain written with `<|calc_add|>` where the question sa
 digit is written by the model. The literal arm at this budget writes well-formed calls (and restates through the echo) with operands that are
 not the question's (`<|calc|> 3 8 4 <|calc_add|> 4 <|calc_eq|>` for 7532 + ...): the copying of digits is what it
 has not learned, and it is exactly the work the bind tool removes.
+
+A second round with five times the budget (3M tokens per arm, 549 s / 749 s on 2 CPU threads; the same data,
+the same held-out cases) tells whether the literal arm catches up:
+
+| arm | tokens | call exact | answer right | both | chains (60 cases) | errors |
+|---|---|---|---|---|---|---|
+| literal operands | 3M | 34.0% [28.9, 39.5] | 42.0% [36.6, 47.7] | 34.0% [28.9, 39.5] | **0 / 60** | 174 `tool_input` |
+| references (bind) | 3M | **100.0%** [98.7, 100.0] | 100.0% [98.7, 100.0] | 100.0% [98.7, 100.0] | **60 / 60** | none |
+
+At 3M tokens the literal arm copies single operands a third of the time and no chain at all (0 / 60: the second
+call's operand is the first call's result, which it must retype from the context, and the factor is the question's
+last number); the reference arm is perfect on the same 300 cases, chains included. The toy is small (d128 L4, a
+200k-token base) and the task is the toy's, but the comparison is controlled (same step, data, budget, cases), and
+the gap is the operand copying itself. Every forced token in every run was the spec's (4,117 / 9,584 / 4,587 / 9,589
+checked).
 
 ### M3: the base, frozen (language suites)
 
