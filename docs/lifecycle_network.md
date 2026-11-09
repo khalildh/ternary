@@ -86,6 +86,21 @@ inputs are detached as well, so later caller or callback mutations cannot change
 previously authenticated costs. This preserves receipt integrity; the independent
 verifier must still establish the actual measurements and action origins.
 
+`tfs.lifecycle_runner` dispatches the frozen workload through caller-supplied
+execution adapters. Each arm pins the package and descriptor IDs, verifier,
+deployment, and, for the learned arm, both actor ABI hashes. The adapter gets
+the natural question, fixed seed and budgets; the expected answer is kept with
+the independent judge. A witnessed no-answer case is recorded as a failure
+with `answer: null`, distinct from the integer zero. An answered learned case
+still requires correlated actor ticket, request and TTL envelope IDs, and each
+learned case requires its own RunContext nonce.
+
+The comparison authenticates complete reports, checks their rows and totals,
+and reports paired gains/losses and cost differences under the same declared
+deployment. Missing measurements stay `null`. Fixture results cannot enter
+the learned arm. Real observed reports require the native adapters and an
+independent verifier; this module supplies neither model execution nor a lease.
+
 Per-peer and operator high-water RSS are reported separately. The sum of peer
 RSS peaks is neither a concurrent aggregate host peak nor a GPU allocation
 measurement; shared pages may overlap and maxima may occur at different times.
