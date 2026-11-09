@@ -61,3 +61,15 @@ def test_long_grid_never_crosses_a_document_and_routed_rng(tmp_path):
     assert exact_diffusion_targets(np.zeros(4096,np.uint8),7,2)==0
     m=np.zeros(4096,np.uint8);m[::16]=1
     assert exact_diffusion_targets(m,7,2)==256
+
+
+def test_native_route_receipt_checks_source_start_mode_and_scored_count(tmp_path):
+    import pytest
+    from scripts.stage1_quality_route_audit import compare
+    p=tmp_path/"log"
+    p.write_text("step 1 something\nroute 1 [0] [0] ar 8\nroute 2 [1] [8193] diffusion 6\n")
+    tape=[[1,0,0,0,0,8],[2,1,1,8193,1,6]]
+    assert compare(p,tape,2)==2
+    p.write_text(p.read_text().replace("diffusion 6","diffusion 7"))
+    with pytest.raises(ValueError,match="disagrees"):
+        compare(p,tape,2)
