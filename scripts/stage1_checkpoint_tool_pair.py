@@ -197,6 +197,7 @@ def run_case(plan, out, name, row, floor):
            "TERN_GPU_LOG": "1" if name == "step_5936" and index == 0 else "0",
            "TERN_GC_MAX_MB": "256",
            "TERN_GC_GROWTH": "2", "TERN_THREADS": "4"}
+    deadline = 180 if row["budget"] >= 512 else 90
     started = time.monotonic()
     minimum = available
     peak = 0
@@ -216,7 +217,7 @@ def run_case(plan, out, name, row, floor):
                     reason = "memory floor"
                 elif rss > 6 * 1024**3:
                     reason = "group RSS ceiling"
-                elif time.monotonic() - started > 60:
+                elif time.monotonic() - started > deadline:
                     reason = "case deadline"
                 if reason:
                     stop_group(process)
@@ -226,7 +227,7 @@ def run_case(plan, out, name, row, floor):
             stop_group(process)
             raise
         code = process.wait()
-    execution = dict(command=command, returncode=code, stop_reason=reason,
+    execution = dict(command=command, returncode=code, stop_reason=reason, deadline_seconds=deadline,
                      seconds=time.monotonic() - started, min_free_percent=minimum,
                      peak_group_rss_bytes=peak,
                      device_env={key: env[key] for key in ("TERN_DEVICE", "TERN_NO_GPU", "TERN_GPU_LOG")})
