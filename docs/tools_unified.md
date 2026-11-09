@@ -184,3 +184,40 @@ literal arm and a bind arm see the same questions.
 ## Results
 
 (M2's toy measurement below when it lands; M3–M4: to be filled.)
+### M3: the base, frozen (language suites)
+
+The two candidates, scored with the provider line's frozen language suites (`build/stage1/retention_v3`: 122
+windows x 512 targets over chat, cosmopedia, europarl, fineweb-edu, gutenberg, math, pile, python, weighted;
+`assistant_validation_v1`: 128 windows, the assistant targets only; the same compiled `evaluate retention-eval`
+binary; RAW896's numbers reproduce the documented ones bit for bit, losses sha256 4b49c78f...):
+
+| checkpoint | retention CE (weighted) | assistant CE |
+|---|---|---|
+| RAW896 `runs/stage1-local-native-20261108-v3/step_00896` | 3.2045 | 1.9940 |
+| next6 final `runs/next6/step_317449` | **3.1547** | **1.9366** |
+
+The native fine-tunes cost 0.050 / 0.057 nats of language against the base they started from (the lineage's own
+gate was a 0.03 increase per step, applied step by step; summed over the lineage it is past the gate).
+### M2: operand binding on a toy (literal operands vs references)
+
+One toy, two formats. A d128 L4 hybrid (the toy word-level tokenizer of `tooleval tokenizer`: the question words,
+numbers in the tools' own digit tokens), a 200k-token tool-free base, merged with calc, sort, echo and bind (V 325:
+256 + 19 + 23 + 3 + 24), then fine-tuned **from the same merged step, on the same 12,000 sessions (seed 0: the same
+questions), with the same budget**, in two formats written by `tooleval data`: *literal* (the teacher writes every
+operand's digits into the call, then `The result is <|result|> ..`) and *references* (`--bind`: the teacher writes
+the skeletons, the net forces the call). Scored by `tooleval score` on 300 held-out cases (seed 7; every operand
+pair / list of the training set excluded; 20 per family; the reference decoder with the nets; CPU, 2 threads).
+
+| arm | tokens | masked val loss | call exact | answer right | both | forced = spec |
+|---|---|---|---|---|---|---|
+| literal operands | 600k | 1.218 | **0.0%** [0.0, 1.3] | 0.0% [0.0, 1.3] | 0.0% | 100% (4,117) |
+| references (bind) | 600k | 0.153 | **97.3%** [94.8, 98.6] | 97.3% [94.8, 98.6] | 97.3% | 100% (9,584) |
+
+Per family with references: the calculator 80 / 80, the list tool 159 / 160, **`chain.sort_add_mul` (the #356
+class: sort the list, add the two smallest, multiply the sum by the question's last number) 20 / 20**,
+`chain.sort_min_calc` 18 / 20, `chain.calc_calc` 15 / 20. All 8 misses are `tool_input`: a wrong *operator* (the
+first call of a two-call chain written with `<|calc_add|>` where the question said −), or a wrong *reference*
+(`<|arg_init|>` where `<|arg_all|>` was meant, a two-number list losing its last number); never a wrong digit: no
+digit is written by the model. The literal arm at this budget writes well-formed calls (and restates through the echo) with operands that are
+not the question's (`<|calc|> 3 8 4 <|calc_add|> 4 <|calc_eq|>` for 7532 + ...): the copying of digits is what it
+has not learned, and it is exactly the work the bind tool removes.
