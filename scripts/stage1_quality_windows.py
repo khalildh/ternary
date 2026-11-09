@@ -1,5 +1,6 @@
 """Assemble exact 8K training windows from already sealed Stage1 corpora."""
 import argparse
+import hashlib
 from collections import Counter
 import json
 import os
@@ -16,6 +17,13 @@ CHAT="0b97f6ccfc774e2c3370e7dc95b78dc19f6d7861217d1819ed235063348cab17"
 GENERAL="db396c7d27f15f02230c8f2a02d004016b7af6192d7e563728c59a1d9331e453"
 OLD_NATIVE="50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff"
 TOKENIZER="010108602544f60adcd8ae2fad24fa3a62d4770ca588f54b5acb3f6c50527077"
+NATIVE_PROFILE=dict(
+    package_binding_sha256="4e70361267162dc6ef0759f7df054c3e1d9c9488705d2d900da592a57e06e3d6",
+    runtime_manifest_sha256="7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+    call_manifest_sha256="400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+    profile_sha256="4ba50f2c770026d762997af8a71bfff759af77f8a3871f2b60e54467117be25f",
+    tokenizer_sha256=TOKENIZER,
+)
 
 
 def rows(path):
@@ -39,6 +47,11 @@ def require_parent(root,name,pin):
         return d,m,inventory,docs
     if name=="native_fresh" and m["provenance"]["splits"]["extension_coverage"]["sha_positive_bytes"]!=256:
         raise ValueError("native extension is missing byte coverage")
+    plan=load(root/"plan.json")
+    semantic=hashlib.sha256(json.dumps(plan,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    if (semantic!=m["provenance"]["plan_sha256"] or
+            any(plan[k]!=v for k,v in NATIVE_PROFILE.items())):
+        raise ValueError("native source learned-capture/runtime/operator profile differs")
     n=m["splits"]["train"]["unique_documents"]
     inventory={"train.bin":m["splits"]["train"]["tokens_sha256"],
                "train.mask.bin":m["splits"]["train"]["mask_sha256"],
@@ -176,7 +189,8 @@ def materialize(a):
     for source,inventory in inputs:
         verify_bytes(source,inventory)
     report=dict(version=1,kind="stage1-quality-8192-start-pools",sequence=W.N,pack_seed=W.SEED,
-                tokenizer_sha256=TOKENIZER,pools=labels,diagnostic_validation_tokens_sha256=original_valid_pin,
+                tokenizer_sha256=TOKENIZER,pools=labels,native_profile=NATIVE_PROFILE,
+                diagnostic_validation_tokens_sha256=original_valid_pin,
                 provenance="N+1 exact original rows or same-source within-document long grid; no padding or new labels",
                 executables={"pack":digest(a.pack_bin),"long":digest(a.long_bin)})
     seal=dump(out/"manifest.json",report)

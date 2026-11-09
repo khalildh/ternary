@@ -9,7 +9,7 @@ import sys
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from scripts.stage1_quality_chat import digest,dump,load
-from scripts.stage1_quality_windows import TOKENIZER
+from scripts.stage1_quality_windows import TOKENIZER,NATIVE_PROFILE
 from tfs import quality_windows as W
 
 SOURCES={"chat":(65,"mixed"),"general_short":(10,"mixed"),"general_long":(15,"mixed"),
@@ -91,7 +91,8 @@ def prepare(a):
     if (inputs/"SEALED.sha256").read_text().strip()!=a.windows_pin or digest(inputs/"manifest.json")!=a.windows_pin:
         raise ValueError("prepared starts inventory changed")
     data=load(inputs/"manifest.json")
-    if data["sequence"]!=W.N or set(data["pools"])!=set(SOURCES) or data["tokenizer_sha256"]!=TOKENIZER:
+    if (data["sequence"]!=W.N or set(data["pools"])!=set(SOURCES) or
+        data["tokenizer_sha256"]!=TOKENIZER or data["native_profile"]!=NATIVE_PROFILE):
         raise ValueError("continuation exact source profile differs")
     for k,v in data["pools"].items():
         if any(digest(inputs/k/p)!=h for p,h in v["files"].items()):
@@ -147,6 +148,7 @@ def prepare(a):
         reference_inventory_receipt_sha256=digest(a.raw896_receipt),launch_environment={"TERN_DEVICE":"gpu"},
         parent_inventory_requirement="reverify all RAW896 members immediately before actual training; prepared plan is not an authentication or authorization",
         inherited_optimizer=current_opt,window_pools_sha256=a.windows_pin,tokenizer_sha256=TOKENIZER,
+        native_runtime_profile=NATIVE_PROFILE,
         source_order=list(SOURCES),source_weights={k:v[0] for k,v in SOURCES.items()},
         objective_route={k:v[1] for k,v in SOURCES.items()},initial_data_rng=W.SEED+1,
         score_accounting=data_mass,route_reference_sha256=tape_pin,
