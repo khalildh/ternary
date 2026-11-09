@@ -83,6 +83,18 @@ def coverage_order(groups, entries, replay_names, replay_share, block, seed):
     total = sum(masses.values())
     served = Counter()
     order = []
+    if "teacher" in queues:
+        early = []
+        for k in (1, 2):
+            match = next((pair for pair in queues["teacher"] if entries[pair[0]].get("K") == k), None)
+            if match is not None:
+                queues["teacher"].remove(match)
+                early.append(match)
+        for i, n in early:
+            order.extend([i] * n)
+            served["teacher"] += n * entries[i]["N"]
+        if not queues["teacher"]:
+            del queues["teacher"]
     while queues:
         # Weighted by processed IDs, not by visits to short prompts.
         name = min(queues, key=lambda group: served[group] * total / masses[group])
@@ -111,7 +123,7 @@ def stop_at_tokens(order, entries, budget):
 
 
 def stage(args):
-    if not 1 <= args.block <= 128 or args.tokens <= 0 or not 0 <= args.lr <= args.lr_peak or args.lr_peak <= 0:
+    if not 1 <= args.block <= 128 or (args.tokens is not None and args.tokens <= 0) or not 0 <= args.lr <= args.lr_peak or args.lr_peak <= 0:
         raise ValueError("invalid block, token budget or LR")
     if not 0 <= args.replay_share < 100 or args.checkpoint_tokens <= 0:
         raise ValueError("invalid replay or checkpoint token share")
@@ -162,7 +174,8 @@ def stage(args):
     if not 1 <= len(entries) <= 256:
         raise ValueError(f"mixed runner requires at most 256 exact buckets, got {len(entries)}")
     order, cycle_masses = coverage_order(groups, entries, set(args.replay_group), args.replay_share, args.block, args.seed)
-    steps, processed = stop_at_tokens(order, entries, args.tokens)
+    budget = args.tokens if args.tokens is not None else sum(cycle_masses.values())
+    steps, processed = stop_at_tokens(order, entries, budget)
     dataset_pin = hashlib.sha256(json.dumps(seals, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     args.out.mkdir(parents=True)
     logical_pin = canonical(args.out / "logical.json", dict(
@@ -202,7 +215,7 @@ def stage(args):
         version=2, kind="local-fresh-mixed-curriculum-plan", selected_source=source,
         dataset_content_sha256=dataset_pin, source_seals=seals, data_sources=sources,
         logical_sha256=logical_pin, mapping_sha256=mapping_pin, profile_sha256=profile_pin,
-        init_binary=dict(path=str(init), sha256=sha(init)), steps=steps, requested_processed_tokens=args.tokens, planned_processed_tokens=processed,
+        init_binary=dict(path=str(init), sha256=sha(init)), steps=steps, requested_processed_tokens=budget, planned_processed_tokens=processed,
         checkpoint_every=0, checkpoint_tokens=args.checkpoint_tokens,
         numeric=dict(lr_proposal=args.lr, lr_peak=args.lr_peak),
         full_cycle=dict(visits=len(order), processed_tokens=sum(cycle_masses.values()),
@@ -225,7 +238,9 @@ def main():
     p.add_argument("--k0", action="append", nargs=3, metavar=("NAME", "WEIGHT", "DIRECTORY"), required=True)
     p.add_argument("--teacher-weight", type=int, default=10)
     p.add_argument("--init-binary", type=Path, required=True)
-    p.add_argument("--tokens", type=int, required=True)
+    target = p.add_mutually_exclusive_group(required=True)
+    target.add_argument("--tokens", type=int)
+    target.add_argument("--full-cycle", action="store_true")
     p.add_argument("--lr", type=int, required=True)
     p.add_argument("--lr-peak", type=int, default=268435)
     p.add_argument("--checkpoint-tokens", type=int, default=1_000_000)

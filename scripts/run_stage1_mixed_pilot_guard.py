@@ -190,7 +190,7 @@ def run(a):
         command=[sys.executable,str(Path(__file__).resolve()),'_authenticate_exec',str(job/'input'),
             str(job/'mixed_input_inventory.json'),combined_pin,str(auth_receipt),*native_command]
     train_seconds=getattr(a,'train_seconds',None)
-    assert not train_seconds or (a.stage=='train' and curriculum and 1<=train_seconds<=172800)
+    assert not train_seconds or (a.stage=='train' and curriculum and 1<=train_seconds<=86400)
     evidence=run_child(command,cwd=root,env=env,log=log,seconds=(train_seconds or 120) if a.stage=='train' else 60,
         cap_kib=(8 if a.stage=='train' else 1)*1024*1024,require_metal=a.stage=='train')
     unchanged=False
