@@ -48,18 +48,23 @@ def respond(ts, kind, tokens):
     owner = ts.get(kind)
     if owner is None or not all(owner.lo <= x < owner.lo + owner.S for x in tokens):
         raise ValueError("remote: a call must be the named tool's tokens")
-    specs = [t.spec() for t in ts.tools]
+    specs = []
+    for t in ts.tools:
+        try:
+            specs.append(t.spec())
+        except ValueError:               # a tool without a Python spec (a native package's canonical filesystem)
+            continue
     out = []
     nxt = None
     for x in (0, *tokens):
         if nxt is not None:
             raise ValueError("remote: a call must not hold a forced position")
-        nxt = next((g for g in (s.feed(int(x)) for s in specs) if g is not None), None)
+        nxt = next((g for g in [s.feed(int(x)) for s in specs] if g is not None), None)
     while nxt is not None:
         out.append(int(nxt))
         if len(out) > MAX_TOKENS:
             raise ValueError("remote: the response does not end")
-        nxt = next((g for g in (s.feed(nxt) for s in specs) if g is not None), None)
+        nxt = next((g for g in [s.feed(nxt) for s in specs] if g is not None), None)
     return out
 
 

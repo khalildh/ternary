@@ -18,7 +18,9 @@ expected final value and the exclusion keys of its operands. `teacher_reply` wri
 format (the calls, the forced responses, the restatement through the echo): the SFT drivers' target and the scorer's
 reference are the same function.
 
-    uv run python -m tfs.tooleval STEP --n 300 --seed 7 [--exclude keys.json] [--json out.json]
+    uv run python -m tfs.tooleval score STEP --n 300 --seed 7 [--exclude keys.json] [--json out.json]
+    uv run python -m tfs.tooleval data --step MERGED --tokenizer T --out DIR [--bind]     # SFT data (the teacher)
+    uv run python -m tfs.tooleval tokenizer OUT.json                                      # the toy tokenizer
 """
 
 import argparse
@@ -53,6 +55,7 @@ class Case:
     answer: object                 # the expected final value: int, list[int], or None (a tool error)
     keys: tuple = ()               # exclusion keys: ("pair", (lo, hi)), ("list", sorted tuple)
     steps: list = field(default_factory=list)      # per call: the value it computes (for the drivers)
+    skeletons: list = field(default_factory=list)  # the calls with references (tfs/bind.py), when the toolset binds
 
     def text(self):
         return self.template.format(**{k: _fmt(v) for k, v in self.nums.items()})
@@ -82,6 +85,15 @@ def _calc_value(op, a, b):
     return C.OPS[op](a, b)
 
 
+def _bl(ts):
+    b = ts.get("bind")
+    return b.lay if b is not None else None
+
+
+def _opt(lay, op):
+    return {v: k for k, v in lay.ops.items()}[op]
+
+
 def gen_calc(ts, rng, op, nd=4):
     lay = ts.get("calc").lay
     a, b = C.operand(rng, int(rng.integers(1, nd + 1))), C.operand(rng, int(rng.integers(1, nd + 1)))
@@ -90,8 +102,10 @@ def gen_calc(ts, rng, op, nd=4):
         if rng.random() < 0.8:
             a = b * int(rng.integers(0, 10 ** int(rng.integers(1, 4))))
     v = _calc_value(op, a, b)
+    bl = _bl(ts)
+    sk = [[bl.BIND, lay.CALC, bl.U[0], _opt(lay, op), bl.U[1], lay.EQ]] if bl else []
     return Case("", "calc." + op, "What is {a} " + SYMBOL[op] + " {b} as an exact integer result?", dict(a=a, b=b),
-                [("calc", lay.call(a, op, b))], v, (pair(a, b),), [v])
+                [("calc", lay.call(a, op, b))], v, (pair(a, b),), [v], sk)
 
 
 def gen_sort(ts, rng, op, nmax=5, vmax=999):
@@ -110,7 +124,10 @@ def gen_sort(ts, rng, op, nmax=5, vmax=999):
         q = INTENT[op] + " {xs}."
     v = SO.result(op, xs, arg)
     nums = dict(xs=xs) if arg is None else dict(xs=xs, k=arg)
-    return Case("", "sort." + op, q, nums, [("sort", lay.call(op, xs, arg))], v, (lst(xs),), [v])
+    bl = _bl(ts)
+    sk = [] if not bl else [[bl.BIND, lay.opid[op], bl.ALL, lay.GO]] if arg is None else \
+        [[bl.BIND, lay.opid[op], bl.TAIL, lay.ARG, bl.U[0], lay.GO]]
+    return Case("", "sort." + op, q, nums, [("sort", lay.call(op, xs, arg))], v, (lst(xs),), [v], sk)
 
 
 def gen_chain_calc_calc(ts, rng, nd=3):
@@ -123,8 +140,11 @@ def gen_chain_calc_calc(ts, rng, nd=3):
             break
     v = _calc_value(op2, r, c)
     q = "First calculate {a} " + SYMBOL[op1] + " {b}; then calculate that result " + SYMBOL[op2] + " {c}."
+    bl = _bl(ts)
+    sk = [[bl.BIND, lay.CALC, bl.U[0], _opt(lay, op1), bl.U[1], lay.EQ],
+          [bl.BIND, lay.CALC, bl.R[0], _opt(lay, op2), bl.U[2], lay.EQ]] if bl else []
     return Case("", "chain.calc_calc", q, dict(a=a, b=b, c=c),
-                [("calc", lay.call(a, op1, b)), ("calc", lay.call(r, op2, c))], v, (pair(a, b), pair(r, c)), [r, v])
+                [("calc", lay.call(a, op1, b)), ("calc", lay.call(r, op2, c))], v, (pair(a, b), pair(r, c)), [r, v], sk)
 
 
 def gen_chain_sort_add_mul(ts, rng, nmax=5, vmax=999):
@@ -138,9 +158,12 @@ def gen_chain_sort_add_mul(ts, rng, nmax=5, vmax=999):
     total = s[0] + s[1]
     v = total * f
     q = "Sort the list {xs}, add the two smallest values, then multiply that sum by {f}."
+    bl = _bl(ts)
+    sk = [[bl.BIND, so.opid["sort"], bl.INIT, so.GO], [bl.BIND, ca.CALC, bl.R[0], ca.ADD, bl.R[1], ca.EQ],
+          [bl.BIND, ca.CALC, bl.R[0], ca.MUL, bl.LAST, ca.EQ]] if bl else []
     return Case("", "chain.sort_add_mul", q, dict(xs=xs, f=f),
                 [("sort", so.call("sort", xs)), ("calc", ca.call(s[0], "add", s[1])), ("calc", ca.call(total, "mul", f))],
-                v, (lst(xs), pair(s[0], s[1]), pair(total, f)), [s, total, v])
+                v, (lst(xs), pair(s[0], s[1]), pair(total, f)), [s, total, v], sk)
 
 
 def gen_chain_sort_min_calc(ts, rng, nmax=5, vmax=999):
@@ -152,8 +175,10 @@ def gen_chain_sort_min_calc(ts, rng, nmax=5, vmax=999):
     r = SO.result(op, xs, None)[0]
     v = _calc_value(op2, r, c)
     q = ("Find the minimum of" if op == "min" else "Find the maximum of") + " {xs}, then calculate it " + SYMBOL[op2] + " {c}."
+    bl = _bl(ts)
+    sk = [[bl.BIND, so.opid[op], bl.INIT, so.GO], [bl.BIND, ca.CALC, bl.R[0], _opt(ca, op2), bl.LAST, ca.EQ]] if bl else []
     return Case("", "chain.sort_min_calc", q, dict(xs=xs, c=c),
-                [("sort", so.call(op, xs)), ("calc", ca.call(r, op2, c))], v, (lst(xs), pair(r, c)), [[r], v])
+                [("sort", so.call(op, xs)), ("calc", ca.call(r, op2, c))], v, (lst(xs), pair(r, c)), [[r], v], sk)
 
 
 def generate(ts, rng, family, **kw):
@@ -236,27 +261,43 @@ def prompt(case, tm, enc, num=None):
     return [0, tm["user"], *q, tm["end"], tm["assistant"]]
 
 
+def specs_of(ts):
+    """The toolset's specs, in priority order, for the tools that have a Python spec (the canonical filesystem of a
+    native package has none: its bytes are replayed by the ABI2 session, not by tfs/ref.py)."""
+    out = []
+    for t in ts.tools:
+        try:
+            out.append(t.spec())
+        except ValueError:
+            continue
+    return out
+
+
 def drain(specs, toks, x, out):
     """Feed x then every forced token into the specs; append them to out (x written, the rest forced)."""
     out.append((x, True))
     toks.append(x)
-    nxt = next((g for g in (s.feed(x) for s in specs) if g is not None), None)
+    nxt = next((g for g in [s.feed(x) for s in specs] if g is not None), None)
     while nxt is not None:
         out.append((nxt, False))
         toks.append(nxt)
-        nxt = next((g for g in (s.feed(nxt) for s in specs) if g is not None), None)
+        nxt = next((g for g in [s.feed(nxt) for s in specs] if g is not None), None)
 
 
-def teacher_reply(case, ts, prompt_ids, enc, tm, text=" The result is", calls=None):
+def teacher_reply(case, ts, prompt_ids, enc, tm, text=" The result is", calls=None, bind=False):
     """The ideal reply in the unified format: the calls (written) with their forced responses, then the restatement
     through the echo (`text` <|result|> [span <|result_end|>] .) when the toolset has it, else the literal value;
-    returns (reply ids, mask: 1 on the written tokens). calls: the call token lists to write (default: the case's)."""
-    specs = [t.spec() for t in ts.tools]
+    returns (reply ids, mask: 1 on the written tokens). calls: the call token lists to write (default: the case's);
+    bind: write the case's skeletons (references, tfs/bind.py) instead, the net forces the calls."""
+    specs = specs_of(ts)
     toks = []
     out = []
     for x in prompt_ids:
         drain(specs, toks, x, out)
     reply = []
+    if bind:
+        assert case.skeletons, "bind: the toolset has no bind tool, or the family has no skeletons"
+        calls = [("bind", sk) for sk in case.skeletons]
     for kind, call in (calls if calls is not None else case.calls):
         for x in call:
             drain(specs, toks, x, reply)
@@ -288,22 +329,43 @@ def blocks_of(ts):
     return out
 
 
+def syntax(ts):
+    """kind -> (openers, closers) of the tools with a call syntax (tfs/bind.py's destinations)."""
+    from . import bind as BD
+    return {d["kind"]: (set(d["openers"]), set(d["closers"])) for d in BD.destinations(ts)}
+
+
 def calls_of(ts, reply, written):
-    """The model's calls in a reply: each maximal run of written tokens that starts with a tool token (not the echo's)
-    and ends before a forced token (a tool answered it), as (kind, tokens). A run of tool tokens nothing answered
-    (a retyped number in the toy's digit tokens, an abandoned call) is not a call."""
+    """The calls a reply made, as (kind, tokens), in order. For a tool with a call syntax (calc, sort, ...): every
+    closer a forced token follows (the tool answered), back to the tool's latest opener; a bound call counts as what
+    the net forced (its skeleton, whose closer the bind tool answers, does not). For the other tools: each maximal
+    run of written tokens starting with a tool token and ending before a forced token."""
     blk = blocks_of(ts)
-    out, cur = [], None
-    for t, w in zip(reply, written):
+    syn = syntax(ts)
+    bind = ts.get("bind")
+    bl = set(range(bind.lo, bind.lo + bind.S)) if bind is not None else set()
+    out = []
+    n = len(reply)
+    for p, t in enumerate(reply):
+        kind = blk.get(t)
+        if kind is None or kind not in syn:
+            continue
+        openers, closers = syn[kind]
+        if t in closers and p + 1 < n and not written[p + 1] and reply[p + 1] not in bl:
+            o = next((j for j in range(p, -1, -1) if reply[j] in openers), None)
+            if o is not None:
+                out.append((p, kind, list(reply[o:p + 1])))
+    cur = None
+    for p, (t, w) in enumerate(zip(reply, written)):
         if cur is not None:
             if w:
-                cur[1].append(t)
+                cur[2].append(t)
                 continue
-            out.append((cur[0], cur[1]))
+            out.append(tuple(cur))
             cur = None
-        if w and t in blk and blk[t] != "echo":
-            cur = (blk[t], [t])
-    return out
+        if w and t in blk and blk[t] not in syn and blk[t] not in ("echo", "bind"):
+            cur = [p, blk[t], [t]]
+    return [(k, c) for _, k, c in sorted(out, key=lambda x: x[0])]
 
 
 def chars_of(ts, tok=None):
@@ -386,18 +448,19 @@ def wilson(k, n, z=1.96):
     return (p, max(0.0, m - h), min(1.0, m + h))
 
 
-def score(cases, run, ts, tm, enc, num=None, max_new=256, tok=None):
+def score(cases, run, ts, tm, enc, num=None, max_new=256, tok=None, prompt_fn=None):
     """run(prompt_ids, max_new) -> (reply ids, written flags, stats) with stats {"forced", "forced_ok", "silent",
-    "silent_exact"} (0 where the runner cannot measure them). Returns {"summary", "families", "rows"}."""
+    "silent_exact"} (0 where the runner cannot measure them). prompt_fn(case) -> ids replaces `prompt` (the real
+    tokenizer's chat renderer). Returns {"summary", "families", "rows"}."""
     rows = []
     for c in cases:
-        p = prompt(c, tm, enc, num)
+        p = prompt_fn(c) if prompt_fn is not None else prompt(c, tm, enc, num)
         reply, written, st = run(p, max_new)
         calls = calls_of(ts, reply, written)
         call_exact = calls == [(k, list(t)) for k, t in c.calls]
         want_list = isinstance(c.answer, list)
         got = answer_of(ts, reply, written, want_list, tok)
-        answer_ok = c.answer is not None and got == c.answer
+        answer_ok = got == c.answer                    # (a tool error: the reply claims no value)
         why = None if answer_ok else why_wrong(ts, reply, call_exact)
         rows.append(dict(id=c.id, family=c.family, call_exact=call_exact, answer_ok=answer_ok, got=got,
                          want=c.answer, why=why, forced=st.get("forced", 0), forced_ok=st.get("forced_ok", 0),
@@ -493,18 +556,168 @@ class RefRunner:
         return reply, written, st
 
 
+# ---- the toy: a tokenizer over the question words, SFT data ----------------------------------------------------------
+
+def normalize(s):
+    """The toy's text: lower case, punctuation as separate words."""
+    return " ".join(re.sub(r"([^\w\s])", r" \1 ", s.lower()).split())
+
+
+def question_words():
+    """Every word of every family's questions (normalized), the teacher's restatement and the toy chat."""
+    from . import sft
+    out = set()
+    for f in FAMILIES:
+        kind, _, op = f.partition(".")
+        texts = []
+        if kind == "calc":
+            texts.append("What is {a} " + SYMBOL[op] + " {b} as an exact integer result?")
+        elif kind == "sort":
+            texts += ["Find the {k}-th largest value, counting repeats, in {xs}.", "Count occurrences of {k} in {xs}."]
+            texts += [v + " {xs}." for v in INTENT.values()]
+        else:
+            texts += ["First calculate {a} + {b}; then calculate that result * {c}.",
+                      "Sort the list {xs}, add the two smallest values, then multiply that sum by {f}.",
+                      "Find the minimum of {xs}, then calculate it + {c}.", "Find the maximum of {xs}, then calculate it - {c}."]
+        for t in texts:
+            for part in re.split(r"\{[a-z]+\}", t):
+                out.update(normalize(part).split())
+    out.update(SYMBOL.values())
+    out.update(normalize("The result is . The tool reports an error .").split())
+    for a, b in sft.CHAT:
+        out.update(a.split() + b.split())
+    return sorted(out)
+
+
+def toy_tokenizer(path, pad_to=256):
+    """A word-level tokenizer.json for the toy: the chat markers (ids 0..4, tfs/toy.py's), the question words,
+    [UNK], padded to pad_to ids; numbers are written in the tools' digit tokens (`toy_num`)."""
+    from tokenizers import AddedToken, Tokenizer, decoders, models, pre_tokenizers
+    from .toy import SPECIAL
+    vocab = {t: i for i, t in enumerate(SPECIAL)}
+    for w in question_words() + ["[UNK]"]:
+        vocab.setdefault(w, len(vocab))
+    while len(vocab) < pad_to:
+        vocab[f"[unused{len(vocab)}]"] = len(vocab)
+    tk = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
+    tk.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    tk.decoder = decoders.WordPiece(prefix="##", cleanup=False)
+    tk.add_special_tokens([AddedToken(t, special=True) for t in SPECIAL])
+    tk.save(str(path))
+    return len(vocab)
+
+
+def toy_num(ts):
+    """The toy's number encoder: an int in the calculator's digits, a list in the list tool's (with its separator)."""
+    ca = ts.get("calc").lay if ts.get("calc") else None
+    so = ts.get("sort").lay if ts.get("sort") else None
+
+    def num(v):
+        if isinstance(v, list):
+            return so.call("sort", v)[1:-1] if so else [x for n in v for x in ca.number(n)]
+        return (ca or so).number(v)
+    return num
+
+
+def toy_enc(tok):
+    return lambda s: tok.encode(normalize(s), add_special_tokens=False).ids
+
+
+def is_toy(tok):
+    return tok.token_to_id("0") is None and tok.token_to_id("1") is None
+
+
+def session(ts, rng, tm, enc, num, families, bind, echo_text=" The result is", chat=0.15, prompt_fn=None, **kw):
+    """One SFT session: 1..3 turns, each a tool question (the teacher's reply: calls or skeletons, forced
+    responses, the restatement) or small talk; returns (ids, mask, cases)."""
+    from . import sft
+    ids, mask, cases = [0], [0], []
+    for _ in range(int(rng.integers(1, 4))):
+        if rng.random() < chat:
+            q, a = sft.CHAT[int(rng.integers(len(sft.CHAT)))]
+            u = [tm["user"], *enc(" " + q), tm["end"], tm["assistant"]]
+            r = enc(" " + a) + [tm["end"]]
+            ids += u + r
+            mask += [0] * len(u) + [1] * len(r)
+            continue
+        fam = families[int(rng.integers(len(families)))]
+        c = generate(ts, rng, fam, **kw)
+        p = prompt_fn(c)[1:] if prompt_fn is not None else prompt(c, tm, enc, num)[1:]     # (one BOS per session)
+        r, m = teacher_reply(c, ts, [*ids, *p], enc, tm, echo_text, bind=bind)
+        ids += p + r
+        mask += [0] * len(p) + m
+        cases.append(c)
+    return ids, mask, cases
+
+
+def write_data(ts, tokenizer_path, out, sessions, valid, seed=0, bind=False, families=None, prompt_fn=None, **kw):
+    """SFT data for a toolset: train / valid token files with loss masks (1 on the written tokens), the tokenizer,
+    meta.json, and keys.json (every case's operand keys: the exclusions for a held-out evaluation)."""
+    from tokenizers import Tokenizer
+    from . import data as DATA
+    from . import sft
+    tok = Tokenizer.from_file(str(tokenizer_path))
+    tm = sft.template(tok)
+    toy = is_toy(tok)
+    enc = toy_enc(tok) if toy else (lambda s: tok.encode(s, add_special_tokens=False).ids)
+    num = toy_num(ts) if toy else None
+    families = list(families or available(ts))
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(seed)
+    keys, stats = set(), {}
+    for split, n in (("train", sessions), ("valid", valid)):
+        ids, mask = [], []
+        for _ in range(n):
+            a, m, cases = session(ts, rng, tm, enc, num, families, bind, prompt_fn=prompt_fn, **kw)
+            ids += a
+            mask += m
+            keys |= keys_of(cases)
+        DATA.write_tokens(out / f"{split}.bin", ids)
+        np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
+        stats[split] = {"sessions": n, "tokens": len(ids), "trained": int(np.sum(mask))}
+    import shutil
+    shutil.copyfile(tokenizer_path, out / "tokenizer.json")
+    (out / "keys.json").write_text(json.dumps({"pairs": sorted(k for t, k in keys if t == "pair"),
+                                                "lists": sorted(k for t, k in keys if t == "list")}))
+    DATA.write_meta(out, {"kind": "tooleval-sft", "bind": bind, "families": families, **stats})
+    return stats
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step")
-    ap.add_argument("--n", type=int, default=300)
-    ap.add_argument("--seed", type=int, default=7)
-    ap.add_argument("--exclude", help="JSON with the training sets' operand pairs and lists")
-    ap.add_argument("--families", help="comma-separated subset of " + ",".join(FAMILIES))
-    ap.add_argument("--no-tools", action="store_true")
-    ap.add_argument("--json")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sc = sub.add_parser("score", help="score a toy checkpoint on held-out cases (the reference decoder)")
+    sc.add_argument("step")
+    sc.add_argument("--n", type=int, default=300)
+    sc.add_argument("--seed", type=int, default=7)
+    sc.add_argument("--exclude", help="keys.json of the training sets (operand pairs and lists)")
+    sc.add_argument("--families", help="comma-separated subset of " + ",".join(FAMILIES))
+    sc.add_argument("--no-tools", action="store_true")
+    sc.add_argument("--max-new", type=int, default=256)
+    sc.add_argument("--json")
+    dt = sub.add_parser("data", help="SFT data from the generators (the teacher's replies)")
+    dt.add_argument("--step", required=True, help="a merged step (its toolset)")
+    dt.add_argument("--tokenizer", required=True)
+    dt.add_argument("--out", required=True)
+    dt.add_argument("--sessions", type=int, default=12000)
+    dt.add_argument("--valid", type=int, default=300)
+    dt.add_argument("--seed", type=int, default=0)
+    dt.add_argument("--bind", action="store_true", help="skeletons with references instead of literal operands")
+    dt.add_argument("--families")
+    tk = sub.add_parser("tokenizer", help="the toy's word-level tokenizer")
+    tk.add_argument("out")
     a = ap.parse_args()
+    if a.cmd == "tokenizer":
+        print(toy_tokenizer(a.out), "tokens")
+        return
     from tokenizers import Tokenizer
     from . import sft
+    fams = a.families.split(",") if a.families else None
+    if a.cmd == "data":
+        ts = TL.Toolset.load(a.step)
+        print(json.dumps(write_data(ts, a.tokenizer, a.out, a.sessions, a.valid, a.seed, a.bind, fams)))
+        return
     step = Path(a.step)
     tj = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
     tok = Tokenizer.from_file(str(tj))
@@ -512,19 +725,10 @@ def main():
     ts = run.ts
     tm = sft.template(tok)
     exclude = keys_json(a.exclude) if a.exclude else frozenset()
-    fams = a.families.split(",") if a.families else None
     cases = heldout(ts, a.n, a.seed, exclude, fams)
-    enc = lambda s: tok.encode(s, add_special_tokens=False).ids
-    num = None
-    if tok.token_to_id("0") is None and tok.token_to_id("1") is None:      # the toy: numbers in the tools' digits
-        ca = ts.get("calc").lay if ts.get("calc") else None
-        so = ts.get("sort").lay if ts.get("sort") else None
-
-        def num(v):
-            if isinstance(v, list):
-                return so.call("sort", v)[1:-1] if so else [x for n in v for x in ca.number(n)]
-            return (ca or so).number(v)
-    res = score(cases, run, ts, tm, enc, num, tok=tok)
+    toy = is_toy(tok)
+    enc = toy_enc(tok) if toy else (lambda s: tok.encode(s, add_special_tokens=False).ids)
+    res = score(cases, run, ts, tm, enc, toy_num(ts) if toy else None, max_new=a.max_new, tok=tok)
     print(table(res, step.name))
     if a.json:
         Path(a.json).write_text(json.dumps(res, indent=1, default=str))

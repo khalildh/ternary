@@ -43,6 +43,7 @@ from tern import intref as R
 
 from . import ask as AK
 from . import bignum as BG
+from . import bind as BD
 from . import calc as C
 from . import circuit as CI
 from . import echo as EC
@@ -344,6 +345,10 @@ KINDS["sha"] = SH.ShaTool
 # passages); its mask part narrows a follow after a find to the found links (fetch v3's guarantee unchanged)
 KINDS["find"] = FD.FindTool
 KINDS["find_mask"] = FD.FindMaskTool
+# operand binding (docs/tools_unified.md): the model writes a call with reference tokens (<|arg_k|>: the k-th number
+# of the question, <|arg_rk|>: of the latest result) and the net forces the call with the exact digits; after the
+# copying tools in priority, before the destination tools; its net is built from the toolset (alphabets, spans)
+KINDS["bind"] = BD.BindTool
 
 
 class Span:

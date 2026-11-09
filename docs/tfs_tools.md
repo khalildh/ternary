@@ -239,6 +239,11 @@ filesystem's 6M). Alone, the same model makes the same calls but has to guess th
   net forces an exact copy of the latest tool result's answer span (declared per tool in `tfs/tools.py`, `Span`), then
   `<|result_end|>`; first in priority, silent on a quoted `<|result|>`. The calculator's restatement errors above (and
   the speller's, the list tool's, the interpreter's) are the retyping it replaces.
+- [tools_unified.md](tools_unified.md) "Operand binding": **bind**, so the model never retypes an argument: it
+  writes the call with reference tokens (`<|arg_k|>` the k-th number of the question, `<|arg_last|>`, `<|arg_init|>`,
+  `<|arg_rk|>` the k-th number of the latest result) after `<|bind|>`, and the net forces `<|bind_go|>` and the call
+  with the exact digits in the destination tool's alphabet; silent on quoted skeletons, before every destination in
+  priority (`tfs/bind.py`, `examples/wire/bind_net.tern`).
 - [tfs_msg.md](tfs_msg.md): **msg**, agent messaging. Merged models (agents, each with its own files and runtime)
   message each other in a token-native wire format, `<|msg|> TO KIND BODY <|msg_end|>`; the peer allowlist and the
   depth limit are compiled into the net, the reply is copied fully quoted (no tool runs and nothing is written in the
