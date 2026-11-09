@@ -1,4 +1,4 @@
-"""Whole-byte mixed-v4 source snapshots; no job, browser or serving admission.
+"""Whole-byte mixed-v4 and teacher-v5 source snapshots; no job, browser or serving admission.
 
 Large-source hash/copy work requires an external resource-owner lease. Existing
 full-v1 and positive-only joint package formats keep their original semantics.
@@ -14,15 +14,28 @@ from crowd import agent_mixed_contract as M
 
 FORMAT = "tern-agent-mixed-source-package-v1"
 KIND = "unqualified-mixed-v4-source"
+TEACHER_FORMAT = "tern-agent-mixed-source-package-v2"
+TEACHER_KIND = "unqualified-mixed-teacher-v5-source"
 FIELDS = J.FIELDS | {"gradient_counter_profile"}
+
+
+def _container(abi):
+    if abi==M.ABI:
+        return FORMAT,KIND
+    P._require(abi==M.TEACHER_ABI,"unsupported mixed source snapshot ABI")
+    return TEACHER_FORMAT,TEACHER_KIND
 
 
 def _profile(directory, description):
     meta = C._small(directory/"latent/meta.npy","int64",(10,)).tolist()
     train = C._small(directory/"latent/train.meta.npy","int64",(8,)).tolist()
     rule = C._small(directory/"latent/trit.meta.npy","int64",(10,)).tolist()
-    return dict(version=1,native_source_profile=description["native_continuation_profile"],
-        training_profile=M.ABI,gradient_counter_profile=M.GRADIENT,D=description["D"],V=description["V"],
+    abi = description["proposed_training_state_abi"]
+    teacher = abi==M.TEACHER_ABI
+    lr_details = (dict(learning_rate_peak_i64_decimal=description["learning_rate_peak_i64_decimal"])
+                  if teacher else {})
+    return dict(version=2 if teacher else 1,native_source_profile=description["native_continuation_profile"],
+        training_profile=abi,gradient_counter_profile=M.GRADIENT,D=description["D"],V=description["V"],
         layers=description["layers"],schedule_sha256=description["schedule_sha256"],
         data_profile_sha256=description["data_profile_sha256"],
         fixed_capture_profile=description["fixed_capture_profile"],
@@ -30,7 +43,7 @@ def _profile(directory, description):
         learning_rate_i64_decimal=description["learning_rate_i64_decimal"],
         latent_meta_fixed=[meta[i] for i in (0,1,2,4,5,8,9)],
         latent_train_fixed_i64_decimal=[str(train[i]) for i in (0,2,5,6,7)],
-        latent_rule_fixed_i64_decimal=[str(rule[i]) for i in (6,7)],embedding_fraction_bits=5)
+        latent_rule_fixed_i64_decimal=[str(rule[i]) for i in (6,7)],embedding_fraction_bits=5, **lr_details)
 
 
 def _continuation(directory, description):
@@ -44,7 +57,8 @@ def _continuation(directory, description):
 
 def create_source_package(checkpoint, out, *, expected_source_inventory_sha256,
                           protected_source_files, capabilities, replay_pins, evaluation_pins,
-                          protected_assets=None, max_source_bytes=64<<20, max_package_bytes=64<<20):
+                          protected_assets=None, max_source_bytes=64<<20, max_package_bytes=64<<20,
+                          training_state_abi=M.ABI):
     """Copy exact raw mixed state and separately pinned fixed runtime assets.
 
     This preserves the existing source objective, not an RNG restart or a claim
@@ -61,6 +75,9 @@ def create_source_package(checkpoint, out, *, expected_source_inventory_sha256,
     J._size_bound([checkpoint],max_source_bytes)
     J._size_bound(J._materialization_roots(checkpoint,assets),max_package_bytes)
     description = M.describe_checkpoint(checkpoint)
+    fmt, kind = _container(training_state_abi)
+    P._require(description["proposed_training_state_abi"]==training_state_abi,
+               "mixed checkpoint differs from explicitly requested source ABI")
     protected_source_files = set(protected_source_files)
     for name in protected_source_files:P._relative(name)
     P._require(protected_source_files==set(description["unclassified_source_files"]),
@@ -78,7 +95,8 @@ def create_source_package(checkpoint, out, *, expected_source_inventory_sha256,
             protected_assets=assets)
         owned = True
         for name, entry in manifest["files"].items():entry["role"] = roles.get(name,"protected")
-        manifest.update(format=FORMAT,kind=KIND,training_state_abi=M.ABI,proposed_training_state_abi=M.ABI,
+        manifest.update(format=fmt,kind=kind,training_state_abi=training_state_abi,
+            proposed_training_state_abi=training_state_abi,
             gradient_counter_profile=M.GRADIENT,source_files=source_files,
             source_inventory_sha256=expected_source_inventory_sha256,
             explicitly_protected_source_files=sorted(protected_source_files),explicit_asset_paths=sorted(assets),
@@ -86,7 +104,8 @@ def create_source_package(checkpoint, out, *, expected_source_inventory_sha256,
             qualification="unqualified-source-snapshot")
         J._require_static_pins(out,manifest,assets)
         manifest = P._write_manifest(out,manifest)
-        check_source_package(out,manifest["package_id"],max_package_bytes=max_package_bytes)
+        check_source_package(out,manifest["package_id"],max_package_bytes=max_package_bytes,
+                             expected_training_state_abi=training_state_abi)
         P._require(P._files(checkpoint)==source_files,"mixed source changed during packaging")
         return manifest
     except Exception:
@@ -94,7 +113,8 @@ def create_source_package(checkpoint, out, *, expected_source_inventory_sha256,
         raise
 
 
-def check_source_package(directory, expected_id, *, max_package_bytes=64<<20):
+def check_source_package(directory, expected_id, *, max_package_bytes=64<<20,
+                         expected_training_state_abi=M.ABI):
     """Verify current snapshot bytes/roles, without enabling a training executor."""
     directory = Path(directory)
     J._flat_source_layout(directory)
@@ -102,8 +122,9 @@ def check_source_package(directory, expected_id, *, max_package_bytes=64<<20):
     path = directory/P.MANIFEST
     P._require(path.stat().st_size<=1<<20,"mixed manifest exceeds metadata budget")
     manifest = json.loads(path.read_text(),object_pairs_hook=J._unique_object)
-    P._require(set(manifest)==FIELDS and manifest.get("format")==FORMAT and manifest.get("kind")==KIND and
-        manifest.get("training_state_abi")==manifest.get("proposed_training_state_abi")==M.ABI and
+    fmt,kind = _container(expected_training_state_abi)
+    P._require(set(manifest)==FIELDS and manifest.get("format")==fmt and manifest.get("kind")==kind and
+        manifest.get("training_state_abi")==manifest.get("proposed_training_state_abi")==expected_training_state_abi and
         manifest.get("gradient_counter_profile")==M.GRADIENT and
         manifest.get("qualification")=="unqualified-source-snapshot","unsupported mixed container profile")
     P._require(manifest.get("package_id")==expected_id==P.digest({k:v for k,v in manifest.items() if k!="package_id"}),
@@ -122,6 +143,8 @@ def check_source_package(directory, expected_id, *, max_package_bytes=64<<20):
     actual = P._files(directory,package=True)
     P._require(actual.keys()==manifest["files"].keys(),"mixed package inventory differs")
     description = M.describe_checkpoint(directory)
+    P._require(description["proposed_training_state_abi"]==expected_training_state_abi,
+               "mixed snapshot profile disagrees with checkpoint ABI")
     roles = J._roles(description)
     known = set(description["headers"]) | {"latent/"+n for n in J.LATENT_ROLES} | M.STATIC_FILES
     P._require(set(manifest["explicitly_protected_source_files"])==set(manifest["source_files"])-known,

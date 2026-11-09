@@ -62,3 +62,48 @@ The JavaScript argument serializer agrees with the fixed native invocation;
 it does not admit a job for browser execution. A mixed browser executor, actual
 WebGPU update, independently verified native replay, merge semantics, held-out
 quality promotion and serving remain separate required work.
+
+## Teacher mixed-v5 sources
+
+The full curriculum trainer saves a separate
+`integer-hybrid-joint-mixed-teacher-buckets-v1` ABI. Its logical schedule is
+version 4 and the persisted bucket metadata is version 5, an `int64[12]`
+vector. The four class counters are ordered `language_sft`, `skill_sft`,
+`actor_phase`, `teacher_phase`. A teacher bucket uses implicit zero history at
+the first prompt decision, with K1 or K2 and exact N from 5 through 64.
+Captured actor buckets still require dense committed state in their own class.
+
+The inspector checks the raw logical byte pin and matches the order array to
+that schedule. It checks the bounded long order, the exact modulo position and
+per-bucket cursor, and replays the class visit counts from the schedule prefix.
+Latent U equals the carried offset plus captured actor visits plus teacher
+visits. The step learning rate and peak learning rate are separate fields; the
+peak scales the embedding trit rule and is carried in the snapshot profile.
+Base SRM and embedding U remain independent clocks. Saved provenance paths are
+opaque metadata and are never used to find training inputs.
+
+For an unqualified snapshot, pass
+`training_state_abi=agent_mixed_contract.TEACHER_ABI` to
+`create_source_package` and
+`expected_training_state_abi=agent_mixed_contract.TEACHER_ABI` to
+`check_source_package`. This produces
+`tern-agent-mixed-source-package-v2` with kind
+`unqualified-mixed-teacher-v5-source`. The source inventory, explicit
+classification of `policy.json` and other unclassified metadata, and
+independently pinned runtime assets are still required. This adapter does not
+materialize a live checkpoint on import.
+
+The v4 native job, browser intake and release, and matched growth pipeline
+still require the original v4 source ABI. Supporting teacher-v5 execution in
+those lanes requires a versioned teacher-data verifier and job format, a
+four-class replay and transition validator, and corresponding browser
+execution/update evidence where applicable. A source snapshot confers no
+execution, donor, release, or serving authority.
+
+Read-only inspection of the actual full-model step 5,936 matched the
+200,350-entry order and schedule SHA-256
+`7e88bc839d9a130696d7271a18f963d6f857cb9030d1d925dacbc8035c31d3e8`.
+It found 880 language, 4,960 skill, zero captured actor, and 96 teacher visits,
+with latent U at 96 and learning rate/peak at 34,635/268,435. These counters
+show supervised teacher updates. A learned actor or reasoning-benefit claim
+still needs free-running held-out evaluation.
