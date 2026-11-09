@@ -116,7 +116,8 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   reference `ebm/ref.py`, RBM anomaly driver), `examples/energy_{hopfield,ep,rbm,digits}.tern`; `docs/energy.md`.
   The Interaction Calculus (superposition by optimal sharing: `&L{a b}`, dups, round-by-round net reduction with exact
   interaction counts): `tern/std/ic.tern` (`import ic`), spec `tern/ic_ref.py`, CLI `examples/ic_run.tern`, programs
-  `examples/ic/`, benchmarks `examples/ic_bench.tern` (`docs/ic.md`; the GPU reducer is planned).
+  `examples/ic/`, benchmarks `examples/ic_bench.tern`; the deterministic GPU reducer (gpu kernels, race-free rounds,
+  the same heap on every device) `tern/std/ic_gpu.tern` + `ic_kernels.tern` (`docs/ic.md`).
   `sam/` — the Self-Assembling Motif (Liao et al. 2026: learning with no weight transport, four plastic pathways
   under one local rule) in tern, `examples/sam.tern`, numpy reference `sam/ref.py`; integer-only `examples/sam_int.tern` (spec `sam/intref.py`);
   HTM detectors `htm/sam_ae.py`; triadic memory `triadic/sam_mqar.py` (`docs/sam.md`, `docs/htm.md`).

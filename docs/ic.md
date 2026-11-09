@@ -1,8 +1,13 @@
 # The Interaction Calculus in tern: superposition by optimal sharing
 
-**Status: steps 1–2 of 4.** A reference reducer (`tern/ic_ref.py`) and the same reducer in tern
-(`tern/std/ic.tern`, `import ic`), CPU only. The GPU reducer (step 3) and the language integration (step 4) are the
-plan below, not built.
+**Status: steps 1–3 of 4.**
+- A reference reducer, `tern/ic_ref.py`.
+- The same reducer in tern, `tern/std/ic.tern` (`import ic`).
+- A deterministic GPU reducer written as tern `gpu kernel`s, `tern/std/ic_gpu.tern` (`import ic_gpu`). It has been
+  verified in the kernels' simulation, in the PTX simulator, and compiled through the fake CUDA driver. It has **not
+  yet run or been timed on a real GPU.**
+
+The language integration (step 4) is still a plan.
 
 Superposition in the sense of the Interaction Calculus (IC; Lamping's optimal reduction with labeled duplicators,
 as in HVM): `&L{a b}` is a value that is `a` and `b` at once. Applying a function to it, or applying it to an
@@ -17,10 +22,13 @@ the reduction runs.
 |---|---|
 | `tern/ic_ref.py` | the spec: parser, compiler to a net, round-by-round reducer, readback, collapse; `python -m tern.ic_ref FILE [--stats] [--collapse]` |
 | `tern/std/ic.tern` | the same in tern: `ic.parse`, `ic.compile`, `ic.reduce`, `ic.readback`, `ic.show`, `ic.collapse`, `ic.run` |
+| `tern/std/ic_gpu.tern` | the GPU reducer's host side: `ic_gpu.reduce(net, limit)` (a compiled `ic.Net` in, the reduced one out), `ic_gpu.run` |
+| `tern/std/ic_kernels.tern` | its gpu kernels and gpu fns (only those, so `python -m tern.gpuk_msl` / the WGSL and PTX emitters take the file as it is) |
 | `examples/ic_run.tern` | the CLI: `uv run python -m tern examples/ic_run.tern FILE [--stats] [--collapse] [--limit N]` (prints what `ic_ref` prints) |
 | `examples/ic/*.ic` | example programs: `basics`, `three_way`, `church_pow`, `not_tower` |
-| `examples/ic_bench.tern` | the benchmarks below (`-- big` for the large sizes, compiled) |
+| `examples/ic_bench.tern` | the benchmarks below (`-- big` for the large sizes, compiled; `gpu`: on the GPU reducer) |
 | `tests/test_ic.py` | the reference against known results and a direct evaluator; tern (interpreted and compiled) against the reference |
+| `tests/test_ic_gpu.py` | the GPU reducer: the simulation against the reference, the PTX simulator's heap against the simulation's, compiled through the fake CUDA driver, the three emitters |
 
 ## The language
 
@@ -110,22 +118,62 @@ search speedup.
 and readback, measured on the tower. That's a list-based CPU implementation that hasn't been optimized. The point of
 this step is the exact spec; speed is step 3's job.
 
+## The GPU reducer (step 3)
+
+**The constraint.** tern's GPU model has no atomic exchange and treats any race as an error (LANGUAGE.md §32). The
+interpreter's simulation stops on one, and the GPU itself would silently go wrong. So HVM2's way of linking wires by
+atomic exchange is ruled out: which thread wins depends on the schedule, and the heap layout differs on every run.
+
+**The design.** The reducer is bulk-synchronous. A round is a fixed sequence of launches, and every thread writes
+only locations it owns:
+
+| launch | threads | what it does |
+|---|---|---|
+| `ic_mark` | one per node | Marks the owner of each active pair (its lower node; the pairs are disjoint, because each node has one principal port), how many nodes its rule makes, and which slots are free. Counts the pairs with an order-free atomic add. |
+| `ic_scan_block` / `ic_scan_add` | 256 per group | Exclusive prefix sums, recursive over groups: each pair's first new node, and each free slot's rank. |
+| `ic_slots` | one per node | Lists the free slots in order. The j-th node made in a round is the j-th free slot, then fresh nodes at the top. |
+| `ic_rewrite` | one per pair | Kills its two nodes and writes its new ones. For each dead auxiliary port d it leaves a forward entry F[d]: the port that takes d's place, or for an annihilation the port the partner's matching port was wired to. A new principal port copies the old wire, which may still point at a dead port. |
+| `ic_resolve` | one per port | Follows F through dead ports to a live one, and rewrites only its own port. |
+
+The host reads the round's pair count and the scan totals, and grows the device arrays when the fresh nodes would
+pass the capacity. Nodes freed in a round are reused from the next round on, as in the CPU reducers. So the rounds,
+all seven counts and `peak` equal the CPU reducers', and the whole heap (every kind, value and port) is a function of
+the net alone.
+
+**Numbers.** The device holds int64 values. A + - or * result outside tern's 40-trit range, where the CPU reducers
+would wrap, stops the launch instead: `gpu_fail(1)` for + and -, `gpu_fail(2)` for *. This follows the repo's rule
+of no silent divergence in exact arithmetic.
+
+**Verified** (`tests/test_ic_gpu.py`, on 28 programs: the examples, Church numerals, a superposed search with 81
+branches that crosses 256 nodes and grows the arrays, and 20 random superposed programs):
+- the kernels' simulation, which also checks races, barriers and indices, gives the reference's normal forms,
+  collapse and counts;
+- the NVIDIA backend's PTX in the PTX simulator (`TERN_GPUK_BACKEND=ptx`) gives the same final heap, word for word;
+- a compiled program through `tern/rt_cuda.c` and the fake driver (`tests/fake_cuda`, which runs the PTX in the
+  simulator) prints the same, also under `TERN_GC_STRESS=1`;
+- the kernels emit as Metal (`gpuk_msl`), WGSL (`gpuk_wgsl`) and PTX.
+
+Its first bug was caught by the counts: growing the arrays mid-round dropped that round's marks, so the round
+repeated. The normal form was still right.
+
+**Not measured yet.**
+- **No GPU run.** This container has no GPU, and no Emscripten for the WebGPU path.
+- **Expect launch overhead to dominate on narrow nets.** A round is about 8 launches, and the host reads back between
+  them. On Metal a launch costs about 0.2–0.4 ms (LANGUAGE.md §32), so the not tower's 132 rounds would take tens of
+  milliseconds, against 1.3 ms for the compiled CPU reducer. The GPU pays off only when a round holds many pairs:
+  wide superpositions and large nets.
+- **Next steps:**
+  - batch a round's launches (one GPU batch, §19) and run several rounds per wait, with the pair count checked on
+    the device;
+  - follow forward chains by pointer jumping instead of one walk per port;
+  - measure interactions per second against round width on Metal and on the NVIDIA box.
+
 ## Plan
 
 1. ~~A reference reducer in Python, with exact interaction counts.~~
 2. ~~The reducer in tern (`tern/std/ic.tern`), matching the reference.~~
-3. **The GPU reducer, as `gpu kernel`s.** tern's GPU model has no atomic exchange and treats any race as an error
-   (LANGUAGE.md §32), so HVM's linking by atomic exchange is out. The reducer will be bulk-synchronous and
-   deterministic. Each round has four phases:
-   - find the active pairs, which are disjoint because each node has one principal port;
-   - allocate each pair its new nodes by a prefix sum over the rule sizes;
-   - rewrite, where each pair writes only the slots it owns and leaves a forward entry for every dead port a
-     neighbour points at;
-   - resolve forward chains by pointer jumping.
-
-   The interpreter's race checker verifies the design, and the same kernels compile to Metal, PTX and WGSL. The
-   result would be the same bits everywhere, including the heap layout. The round schedule here is the one the
-   kernels will run, so `rounds` already predicts their number of launches.
+3. ~~The GPU reducer, as `gpu kernel`s.~~ See "The GPU reducer" below. Next: run and time it on Metal and on an
+   NVIDIA GPU, run it on WebGPU through wasm, and batch the launches (below).
 4. **In the language.** A `Sup[T]` type. First-order code over it would be lowered to lanes (SIMD / parallel loops,
    shared work hoisted). Higher-order code would be lowered to the net, with tern functions as native call nodes,
    `collapse` back to lists, a purity check for code the net calls, and `auto` choosing between the two by

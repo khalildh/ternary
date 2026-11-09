@@ -3,6 +3,8 @@
 #
 #   uv run python -m tern examples/ic_bench.tern              # interpreted (small sizes)
 #   uv run python -m tern.compiler examples/ic_bench.tern --run -- big
+#   ... --run -- big gpu                                     # the GPU reducer (tern/std/ic_gpu.tern): a Metal /
+#                                                            # CUDA device; interpreted, the kernels' simulation
 #
 # 1. not tower: `not` applied 2^N times to true, (Church N · Church 2) not true. Optimal sharing composes the nots
 #    symbolically: the interactions grow linearly in N, eager evaluation needs 2^N applications.
@@ -10,8 +12,10 @@
 #    superposition per level, 3^d candidates), compared with running each candidate on its own. The superposed run
 #    shares every prefix: it pays per distinct partial result, not per candidate.
 import ic
+import ic_gpu
 
-let big = len(args()) > 0 && args()[0] == "big"
+let big = has(args(), "big")
+let use_gpu = has(args(), "gpu")
 
 fn church(n: int) -> str {
     if n == 0 { return "λf λx x" }
@@ -34,7 +38,9 @@ fn church(n: int) -> str {
 }
 
 fn must(src: str) -> ic.Done {
-    match ic.run(src, 100000000) {
+    let r = ic.run(src, 100000000)
+    if use_gpu { r = ic_gpu.run(src, 100000000) }
+    match r {
         Ok(d) => { return d }
         Err(e) => { return panic("ic: " + e) }
     }
