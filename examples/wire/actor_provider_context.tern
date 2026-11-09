@@ -1,0 +1,252 @@
+# Versioned RunContext for the prebound signed opaque stream fixture. Reuses
+# the physical ledger and signed Result24 flag profile. Authority comes from
+# the actual ABI3 actor state and SAME exact logical ledger, never a bridge bit.
+import wire as W
+import actor_control as C
+import actor_system as A
+import actor_external_ledger as L
+import actor_signed_result as Signed
+
+type Binding = { actor:int,capability:int,operation:int,service:int,peer:int,target:int,
+    protocol:int,version:int,codec:int,max_bytes:int,max_reply:int }
+type Profile = { actors:int,inbox:int,calls:int,slots:int,tx:int,rx:int,
+    max_requests:int,ticket_bytes:int,run_bytes:int,bindings:list[Binding] }
+type Context = { c:W.Circuit,inputs:list[int],outputs:list[int],state:int,physical:int,core:int,logical:int }
+
+fn all(c:W.Circuit,bits:list[int]) -> int {
+    let yes=C.kon(c,1)
+    for bit in bits { yes=C.band(c,yes,bit) }
+    return yes
+}
+fn actor_status(c:W.Circuit,p:Profile,core:list[int],actor:int,status:int) -> int {
+    let found=C.kon(c,0)
+    for j in 0..p.actors {
+        let base=8+j*(15+3*p.inbox)
+        let mine=all(c,[C.eqk(c,actor,j),W.w_gt(c,core[0],C.kon(c,j)),C.eqk(c,core[base],status)])
+        found=C.bor(c,found,mine)
+    }
+    return found
+}
+fn scope_of(intent:list[int]) -> list[int] {
+    return [intent[3],intent[4],intent[7],intent[5],intent[6],intent[2]]
+}
+fn scope_eq(c:W.Circuit,a:list[int],b:list[int]) -> int {
+    let same=C.kon(c,1)
+    for j in 0..6 { same=C.band(c,same,W.w_eq(c,a[j],b[j])) }
+    return same
+}
+fn live_call(c:W.Circuit,p:Profile,core:list[int],logical:list[int],scope:list[int]) -> (int,list[int]) {
+    let matches:list[int]=[]
+    for j in 0..p.calls {
+        let base=3+6*j
+        push(matches,all(c,[W.w_eq(c,logical[base],scope[2]),W.w_eq(c,logical[base+1],scope[0]),
+            W.w_eq(c,logical[base+2],scope[1]),W.w_eq(c,logical[base+3],scope[3]),
+            W.w_eq(c,logical[base+4],scope[4]),C.eqk(c,logical[base+5],1)]))
+    }
+    let live=all(c,[C.eqk(c,logical[0],1),C.eqk(c,W.w_sum(c,matches),1),C.eqk(c,scope[1],1),
+        C.eqk(c,core[5],0),actor_status(c,p,core,scope[0],6)])
+    return (live,matches)
+}
+fn closed_call(c:W.Circuit,p:Profile,logical:list[int],scope:list[int]) -> int {
+    let matches:list[int]=[]
+    for j in 0..p.calls {
+        let base=3+6*j
+        push(matches,all(c,[W.w_eq(c,logical[base],scope[2]),W.w_eq(c,logical[base+1],scope[0]),
+            W.w_eq(c,logical[base+2],scope[1]),W.w_eq(c,logical[base+3],scope[3]),W.w_eq(c,logical[base+4],scope[4]),
+            W.w_ge(c,logical[base+5],C.kon(c,2)),W.w_le(c,logical[base+5],C.kon(c,4))]))
+    }
+    return all(c,[C.eqk(c,logical[0],1),C.eqk(c,scope[1],1),C.eqk(c,W.w_sum(c,matches),1)])
+}
+fn binding(c:W.Circuit,row:Binding,intent:list[int]) -> int {
+    return all(c,[C.eqk(c,intent[3],row.actor),C.eqk(c,intent[5],row.capability),C.eqk(c,intent[6],row.operation),C.eqk(c,intent[8],row.service),
+        C.eqk(c,intent[9],row.peer),C.eqk(c,intent[10],row.target),C.eqk(c,intent[28],row.protocol),
+        C.eqk(c,intent[29],row.version),C.eqk(c,intent[30],row.codec),
+        W.w_le(c,intent[20],C.kon(c,row.max_bytes)),W.w_le(c,intent[17],C.kon(c,row.max_reply))])
+}
+fn enabled_binding(c:W.Circuit,p:Profile,intent:list[int],state:list[int],at:int) -> int {
+    let found=C.kon(c,0)
+    for j in 0..len(p.bindings) {
+        found=C.bor(c,found,C.band(c,binding(c,p.bindings[j],intent),C.eqk(c,state[at+j],0)))
+    }
+    return found
+}
+fn result_matches(c:W.Circuit,intent:list[int],result:list[int]) -> int {
+    let same=C.kon(c,1)
+    for pair in [(2,2),(3,3),(4,4),(7,5),(9,7),(15,8),(24,14),(25,15),(26,17),(27,18),(28,20),(29,21),(30,22),(16,9)] {
+        same=C.band(c,same,W.w_eq(c,intent[pair.0],result[pair.1]))
+    }
+    return same
+}
+
+# Input [context state, validated fields65, structural verdict2, event,
+#        scope6(actor,epoch,ticket,cap,op,request), quarantine byte length,
+#        authoritative ABI3 actor state, authoritative logical ledger].
+# Events INIT0/ISSUE1/RESULT2/TICK3/CANCEL_ACTOR4/ACK5/VIEW6/EXPORT7.
+# VIEW and EXPORT are readonly;
+# cancel/ack are gated here before the old physical ledger sees an event.
+# State [physical ledger, run byte reservation, logical slot reservations,
+#        monotonic handle quarantine bits]. Output preserves the old physical
+# ledger tail, then protected copy3, ready view31, required_close[slots].
+fn build(p:Profile) -> Context {
+    assert(p.actors > 0 & p.actors <= 8 & p.inbox > 0 & p.inbox <= 8 & p.calls > 0 & p.calls <= 32,
+        "provider actor/ledger bounds")
+    assert(p.tx > 0 & p.tx <= 65536 & p.rx > 0 & p.rx <= 65536 & p.ticket_bytes >= 188 &
+        p.run_bytes >= p.ticket_bytes & p.run_bytes <= 16777216 & len(p.bindings) > 0 & len(p.bindings) <= 16,"provider arena/budget bounds")
+    for i in 0..len(p.bindings) {
+        let row=p.bindings[i]
+        assert(row.actor >= 0 & row.actor < p.actors & row.capability >= 0 & row.capability <= 255 & row.operation >= 0 & row.operation <= 255 &
+            row.service >= 0 & row.service <= 1 & row.peer >= 0 & row.target >= 0 & row.peer <= 4294967295 & row.target <= 4294967295 &
+            row.protocol == 0 & row.version == 1 & row.codec == 0 & row.max_bytes >= 188 & row.max_bytes <= p.ticket_bytes &
+            row.max_reply >= 0 & row.max_reply <= p.rx,"prebound signed raw fixture profile")
+        for j in 0..i {
+            let prior=p.bindings[j]
+            assert(row.target != prior.target | (row.peer == prior.peer & row.actor == prior.actor),
+                "prebound handle cannot name multiple actors or peers")
+        }
+    }
+    let physical=L.build(p.slots,p.actors,p.max_requests)
+    let pn=physical.size
+    let n=pn+1+p.calls+len(p.bindings)
+    let ns=8+p.actors*(15+3*p.inbox)+7*p.actors
+    let ls=3+6*p.calls
+    let c=W.w_new()
+    let x:list[int]=[]
+    for j in 0..n+75+ns+ls { push(x,W.w_input(c)) }
+    let fields=x[n..n+65]
+    let intent=fields[0..32];let result=fields[32..56];let tick=fields[56]
+    let event=x[n+67];let scope=x[n+68..n+74];let quarantine_count=x[n+74]
+    let core=x[n+75..n+75+ns];let logical=x[n+75+ns..n+75+ns+ls]
+    let zero=C.kon(c,0);let one=C.kon(c,1);let missing=C.kon(c,-1)
+    let isscope=scope_of(intent)
+    let live=live_call(c,p,core,logical,isscope)
+    let reservation=zero
+    for j in 0..p.calls { reservation=W.w_add(c,reservation,C.band(c,live.1[j],x[pn+1+j])) }
+    let budget=all(c,[W.w_le(c,W.w_add(c,x[pn],intent[20]),C.kon(c,p.run_bytes)),
+        W.w_le(c,W.w_add(c,reservation,intent[20]),C.kon(c,p.ticket_bytes))])
+    let taint_offset=pn+1+p.calls
+    let match_binding=enabled_binding(c,p,intent,x,taint_offset)
+    let busy=zero
+    let matches:list[int]=[]
+    let views:list[int]=[]
+    let acks:list[int]=[]
+    let exports:list[int]=[]
+    let cancellations:list[int]=[]
+    let closed=closed_call(c,p,logical,scope)
+    let clock_ok=all(c,[W.w_ge(c,tick,x[6]),W.w_le(c,tick,C.kon(c,2147483647))])
+    let retired=all(c,[C.eqk(c,scope[1],1),C.bor(c,actor_status(c,p,core,scope[0],3),
+        C.bor(c,actor_status(c,p,core,scope[0],4),actor_status(c,p,core,scope[0],5)))])
+    let target=missing
+    let slot_intents:list[list[int]]=[]
+    let slot_live:list[int]=[]
+    for j in 0..p.slots {
+        let base=7+58*j
+        let saved=x[base+2..base+34]
+        push(slot_intents,saved)
+        let ss=scope_of(saved)
+        let saved_live=live_call(c,p,core,logical,ss).0
+        push(slot_live,saved_live)
+        let pending=C.eqk(c,x[base],1);let ready=C.eqk(c,x[base],2)
+        busy=C.bor(c,busy,all(c,[C.bor(c,pending,ready),
+            C.bor(c,W.w_eq(c,saved[3],intent[3]),W.w_eq(c,saved[10],intent[10]))]))
+        let time_ok=all(c,[W.w_ge(c,result[12],x[base+1]),W.w_le(c,result[12],saved[19]),
+            W.w_ge(c,tick,x[6]),W.w_le(c,tick,saved[19])])
+        let signed_budget=C.choose(c,C.eqk(c,saved[8],0),C.eqk(c,result[11],0),
+            W.w_le(c,W.w_addk(c,result[11],188),saved[20]))
+        let exact=all(c,[C.eqk(c,event,2),C.eqk(c,x[n+66],1),pending,saved_live,result_matches(c,saved,result),time_ok,
+            enabled_binding(c,p,saved,x,taint_offset),signed_budget,
+            W.w_eq(c,result[10],W.w_scale(c,saved[3],p.rx)),W.w_eq(c,result[11],quarantine_count),
+            W.w_le(c,result[11],saved[17]),W.w_le(c,W.w_add(c,saved[13],result[11]),saved[20])])
+        push(matches,exact)
+        target=C.choose(c,exact,saved[10],target)
+        let exact_scope=scope_eq(c,scope,ss)
+        push(views,all(c,[C.eqk(c,event,6),clock_ok,ready,saved_live,exact_scope]))
+        push(exports,all(c,[C.eqk(c,event,7),clock_ok,pending,saved_live,exact_scope,
+            W.w_le(c,tick,saved[19]),enabled_binding(c,p,saved,x,taint_offset)]))
+        push(cancellations,all(c,[exact_scope,closed,C.bor(c,pending,ready)]))
+        push(acks,all(c,[exact_scope,C.bor(c,C.band(c,ready,saved_live),
+            C.band(c,C.eqk(c,x[base],3),C.bor(c,retired,closed)))]))
+    }
+    let signed=Signed.build()
+    let signed_out=A.mapped(A.inline_graph(c,signed.c,concat(result,[target])),signed.outputs)
+    let matched=C.eqk(c,W.w_sum(c,matches),1)
+    let receive=all(c,[matched,C.eqk(c,signed_out[0],1)])
+    let ack=C.eqk(c,W.w_sum(c,acks),1)
+    let allow_issue=all(c,[C.eqk(c,x[n+65],1),live.0,match_binding,C.inv(c,busy),budget,
+        C.eqk(c,intent[2],1),C.eqk(c,intent[11],0),W.w_eq(c,intent[12],W.w_scale(c,intent[3],p.tx)),
+        W.w_le(c,intent[13],C.kon(c,p.tx)),W.w_eq(c,intent[13],quarantine_count),
+        C.eqk(c,intent[14],5),W.w_eq(c,intent[15],intent[3]),
+        C.eqk(c,intent[16],1),C.eqk(c,intent[18],1),W.w_gt(c,intent[19],tick),
+        C.eqk(c,intent[21],0),C.eqk(c,intent[22],0),C.eqk(c,intent[23],0),
+        W.w_le(c,W.w_addk(c,intent[13],188),intent[20]),
+        C.bor(c,C.eqk(c,intent[8],0),C.eqk(c,intent[13],0))])
+    let ev=event
+    ev=C.choose(c,C.eqk(c,event,1),C.choose(c,allow_issue,event,missing),ev)
+    ev=C.choose(c,C.eqk(c,event,2),C.choose(c,receive,event,missing),ev)
+    let cancel_ok=C.bor(c,retired,C.eqk(c,W.w_sum(c,cancellations),1))
+    ev=C.choose(c,C.eqk(c,event,4),C.choose(c,cancel_ok,event,missing),ev)
+    ev=C.choose(c,C.eqk(c,event,5),C.choose(c,ack,event,missing),ev)
+    ev=C.choose(c,C.eqk(c,event,6),missing,ev)
+    ev=C.choose(c,C.eqk(c,event,7),missing,ev)
+    let old_in=concat(concat(x[0..pn],[ev]),concat(fields[0..57],[allow_issue,x[n+65],receive,scope[0],scope[1],scope[5]]))
+    let old=A.mapped(A.inline_graph(c,physical.c,old_in),physical.outputs)
+    let born=old[pn+1]
+    let accepted=old[pn+32]
+    let out=old[0..pn]
+    push(out,W.w_add(c,x[pn],C.band(c,born,intent[20])))
+    for j in 0..p.calls { push(out,W.w_add(c,x[pn+1+j],C.band(c,all(c,[born,live.1[j]]),intent[20]))) }
+    let close_flags:list[int]=[]
+    for j in 0..p.slots {
+        let base=7+58*j
+        let expired=all(c,[C.eqk(c,event,3),C.eqk(c,x[base],1),C.eqk(c,old[base],2)])
+        let cancelled=all(c,[C.eqk(c,event,4),C.eqk(c,x[base],1),C.eqk(c,old[base],3)])
+        let signed_close=all(c,[matched,matches[j],W.w_ge(c,signed_out[3],zero)])
+        push(close_flags,C.band(c,C.bor(c,signed_close,C.bor(c,expired,cancelled)),
+            enabled_binding(c,p,slot_intents[j],x,taint_offset)))
+        # This timeout is generated in the controller, not received from the
+        # host. Its zero-length span still names the correct protected slice.
+        C.set_if(c,out,base+44,expired,W.w_scale(c,slot_intents[j][3],p.rx))
+        C.set_if(c,out,base+50,expired,C.kon(c,3))
+        C.set_if(c,out,base+53,expired,slot_intents[j][10])
+    }
+    for j in 0..len(p.bindings) {
+        let tainted=x[pn+1+p.calls+j]
+        let row=p.bindings[j]
+        for slot in 0..p.slots {
+            let saved=slot_intents[slot]
+            tainted=C.bor(c,tainted,all(c,[close_flags[slot],C.eqk(c,saved[9],row.peer),C.eqk(c,saved[10],row.target)]))
+        }
+        push(out,tainted)
+    }
+    let exported=C.eqk(c,W.w_sum(c,exports),1)
+    for j in pn..len(old) {
+        let value=old[j]
+        if j < pn+32 {
+            let cell=zero
+            for slot in 0..p.slots { cell=W.w_add(c,cell,C.band(c,exports[slot],slot_intents[slot][j-pn])) }
+            value=C.choose(c,exported,cell,value)
+        }
+        if j >= pn+33 & j < pn+33+p.actors {
+            let live_ready=zero
+            for slot in 0..p.slots {
+                live_ready=C.bor(c,live_ready,all(c,[slot_live[slot],C.eqk(c,old[7+58*slot],2),
+                    C.eqk(c,slot_intents[slot][3],j-pn-33)]))
+            }
+            value=C.band(c,value,live_ready)
+        }
+        push(out,value)
+    }
+    for value in [accepted,C.choose(c,accepted,result[10],zero),C.choose(c,accepted,result[11],zero)] { push(out,value) }
+    let view=C.eqk(c,W.w_sum(c,views),1)
+    push(out,view)
+    for j in 0..6 { push(out,C.choose(c,view,scope[j],zero)) }
+    for k in 0..24 {
+        let cell=zero
+        for j in 0..p.slots { cell=W.w_add(c,cell,C.band(c,views[j],x[7+58*j+34+k])) }
+        push(out,C.choose(c,view,cell,zero))
+    }
+    for j in 0..p.slots { push(out,C.choose(c,close_flags[j],slot_intents[j][10],missing)) }
+    return Context { c:c,inputs:x,outputs:out,state:n,physical:pn,core:ns,logical:ls }
+}
+fn export(net:Context,directory:str) {
+    C.export_graph(net.c,net.inputs,net.outputs,[1,net.state,net.physical,net.core,net.logical],directory)
+}

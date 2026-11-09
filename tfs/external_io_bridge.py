@@ -12,6 +12,9 @@ from types import MappingProxyType
 from . import native_capability as NC
 
 _SEAL = object()
+# Opaque receipt metadata only. A physical callback still dispatches solely by
+# the prebound service/handle; no key here grants or selects a logical call.
+PHYSICAL_RECEIPT_FIELDS=("request_id","ticket","capability","operation","run_nonce0","run_nonce1","run_nonce2","run_nonce3")
 
 
 def _u32(value, *, minus_one=False):
@@ -76,6 +79,7 @@ class MechanicalRequest:
     wire_protocol_id: int
     wire_protocol_version: int
     payload_codec_id: int
+    receipt_identity: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -174,6 +178,7 @@ class ExternalIOBridge:
                                  "actor_id", "actor_epoch")), payload,
                                  intent["reply_byte_limit"], intent["transport_byte_budget"],
                                  self._bounded_tick(intent["deadline_tick"]), dispatch_tick,
+                                 receipt_identity=tuple(intent[name] for name in PHYSICAL_RECEIPT_FIELDS),
                                  **{k: intent[k] for k in ("service_id", "wire_protocol_id",
                                                           "wire_protocol_version", "payload_codec_id")})
         completion = self.callbacks[intent["service_id"]](call)
