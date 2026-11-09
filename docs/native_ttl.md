@@ -100,3 +100,7 @@ must not read or narrow unchecked int64 cells. Relative run ticks, source
 role/owner, actor epoch, peer/handle and protocol/codec correlation stay owned by
 the compiled controller. Bootstrap numeric protocol/codec mappings and compiled
 ledger/suspend/wake/projector bindings are separate required integration work.
+
+## Guarded Session2 opt-in
+
+The version 2 descriptor, authenticated permission input, and full-model provider replay are described in [native_abi2_provider.md](native_abi2_provider.md). Existing version 1 defaults remain unchanged.

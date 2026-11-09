@@ -1,0 +1,156 @@
+# Model-origin common descriptors -> compiled, scoped remote calculator calls.
+# No JSON parsing, decimal conversion, operator selection or ticket decisions
+# occur in this binding. Local Session2 dispatch is never invoked here.
+import actor_stage1_core as Core
+import actor_common as Json
+import actor_common_tokens as Pieces
+import actor_common_fs as Recur
+import actor_common_program as Common
+import actor_provider_application_run as App
+import actor_provider_run as Run
+import skill_runtime as S
+import skill_calls as Calls
+
+type Slot = { pieces:Pieces.Tokens,adapter:Recur.State,graphs:list[S.Engine],inputs:list[tensor[int64,1]],
+    owner:tensor[int64,1],seen:tensor[int64,1],metadata:tensor[int64,1],scope:tensor[int64,1],permission:tensor[int64,1],
+    phase:tensor[int64,1],payload:tensor[int8,1] }
+type Producer = { slots:list[Slot],ports:App.Ports,nonce:tensor[int64,1],config:tensor[int64,1],
+    audit_limit:list[int],captured:list[tensor[int64,1]],packets:list[tensor[int64,1]],phase_inputs:list[tensor[int64,1]],phase_outputs:list[tensor[int64,1]] }
+fn copy(src:tensor[int64,1],dst:tensor[int64,1],at:int) {
+    launch(Core.prefix,(len(src)+63)/64,src,dst[at..at+len(src)],len(src))
+}
+fn graph(s:Slot,id:int) { Core.queue_graph(s.graphs[id],s.inputs[id]) }
+fn load(path:str,codec:str,ports:App.Ports,nonce:tensor[int64,1]) -> Producer {
+    let cfg=load_tensor(path+"/config.npy","int64",1)
+    assert(len(cfg)==5 & cfg[0]==1 & cfg[1]==ports.core.config[1] & cfg[2]==ports.calls.caps & cfg[3]==ports.calls.state_size & cfg[4]==ports.core.ns,
+        "model-call producer profile binding")
+    assert(len(nonce)==4 & ports.physical.config[5]==256 & ports.rx==64,"numeric provider arena binding")
+    let slots:list[Slot]=[]
+    let names=["ingress","preview","profile","admission","scope","adapter_input","packet","phase"]
+    let expected_in=[23,56,68,68+cfg[2],17,69,42+cfg[4]+cfg[3],6+cfg[4]+cfg[3]+ports.physical.ns+7]
+    let expected_out=[6,58,12,12,12,58,279,55]
+    for actor in 0..cfg[1] {
+        let parser=Json.load(path+"/parser.npy",512)
+        let graphs:list[S.Engine]=[];let inputs:list[tensor[int64,1]]=[]
+        for name in names {
+            let g=S.load(path+"/"+name+".npy")
+            let id=len(graphs)
+            assert(g.inputs==expected_in[id] & len(g.output)==expected_out[id],"producer graph ABI")
+            push(graphs,g);push(inputs,zeros("int64",[g.inputs]))
+        }
+        push(slots,Slot {pieces:Pieces.load(parser,codec,path+"/piece.npy"),adapter:Recur.load_state(path+"/adapter.npy",58,12),
+            graphs:graphs,inputs:inputs,owner:tensor([actor,1],"int64"),seen:tensor([-1],"int64"),metadata:zeros("int64",[56]),
+            scope:zeros("int64",[5]),permission:zeros("int64",[6]),phase:zeros("int64",[6]),payload:zeros("int8",[256])})
+    }
+    # Enabling CALL is explicit and only follows the profile/port binding above.
+    assign(ports.core.common_bound,tensor([1],"int64"))
+    return Producer {slots:slots,ports:ports,nonce:nonce,config:cfg,audit_limit:[0],captured:[],packets:[],phase_inputs:[],phase_outputs:[]}
+}
+fn with_audit(p:Producer,limit:int) {
+    assert(limit>=0 & limit<=4096,"bounded producer audit limit")
+    p.audit_limit[0]=limit
+}
+fn ledger(p:Producer,command:tensor[int64,1]) {
+    let c=p.ports.calls
+    copy(c.ledger.output[0..c.state_size],c.ledger_input,0)
+    copy(command,c.ledger_input,c.state_size)
+    Core.queue_graph(c.ledger,c.ledger_input)
+    copy(c.ledger.output[0..c.state_size],c.input,0)
+}
+gpu kernel store_packet(out:buf[int64],payload:buf[int8]) group 64 {
+    let i=int64(global_id())
+    if i<256 {
+        let byte=out[13+i]
+        if byte<0 | byte>255 { gpu_fail(76);return }
+        if byte>=128 { byte=byte-256 }
+        payload[i]=int8(byte)
+    }
+}
+fn accept(p:Producer,s:Slot,descriptor:tensor[int64,1],tick:tensor[int64,1]) {
+    let parsed=Pieces.finish(s.pieces);let c=p.ports.calls
+    gpu_batch_begin()
+    launch(Common.metadata,1,parsed,descriptor,s.metadata,s.pieces.parser.size)
+    copy(s.metadata,s.inputs[1],0);graph(s,1)
+    copy(s.graphs[1].output,s.adapter.input,25);Recur.queue(s.adapter)
+    copy(s.metadata,s.inputs[2],0);copy(s.adapter.graph.output[25..37],s.inputs[2],56);graph(s,2)
+    copy(s.metadata,s.inputs[3],0);copy(s.graphs[2].output,s.inputs[3],56)
+    # This profile has no local common backend to retire. The exact logical
+    # ledger remains the authority for enabled capabilities and call budgets.
+    assign(s.inputs[3][68..68+c.caps],zeros("int64",[c.caps]));graph(s,3)
+    ledger(p,s.graphs[3].output[0..10])
+    copy(s.graphs[3].output,s.inputs[4],0);copy(c.ledger.output[c.state_size..c.state_size+4],s.inputs[4],12)
+    copy(s.metadata[55..56],s.inputs[4],16);graph(s,4)
+    copy(s.graphs[4].output[0..5],s.scope,0);copy(s.graphs[4].output[5..11],s.permission,0)
+    copy(s.metadata,s.inputs[5],0);copy(s.scope,s.inputs[5],56);copy(s.permission,s.inputs[5],61)
+    copy(tensor([0,0],"int64"),s.inputs[5],67);graph(s,5)
+    copy(s.graphs[5].output,s.adapter.input,25);Recur.queue(s.adapter)
+    copy(s.adapter.graph.output[0..25],s.inputs[6],0);copy(s.scope,s.inputs[6],25);copy(s.permission,s.inputs[6],30)
+    copy(s.graphs[4].output[11..12],s.inputs[6],36);copy(p.nonce,s.inputs[6],37);copy(tick,s.inputs[6],41)
+    copy(p.ports.core.control.output[0..p.config[4]],s.inputs[6],42)
+    copy(c.ledger.output[0..c.state_size],s.inputs[6],42+p.config[4]);graph(s,6)
+    copy(s.graphs[6].output[7..13],s.phase,0);launch(store_packet,4,s.graphs[6].output,s.payload)
+    if len(p.packets)<p.audit_limit[0] { push(p.packets,Core.snapshot(s.graphs[6].output)) }
+    gpu_batch_end()
+    if s.graphs[6].output[1]>0 {
+        gpu_batch_begin()
+        ledger(p,s.graphs[6].output[269..279])
+        Core.queue_event(p.ports.core,s.graphs[6].output[2..7],contiguous(c.ledger.output[1..2]))
+        gpu_batch_end()
+    }
+}
+fn ingress(p:Producer,descriptor:tensor[int64,1],token:tensor[int64,1],tick:tensor[int64,1]) {
+    assert(len(descriptor)==19 & len(token)==1,"immediate common descriptor/token pairing")
+    let actor=descriptor[0]
+    if actor<0 | actor>=len(p.slots) { return }
+    let s=p.slots[actor]
+    gpu_batch_begin()
+    copy(descriptor,s.inputs[0],0);copy(token,s.inputs[0],19);copy(s.owner,s.inputs[0],20);copy(s.seen,s.inputs[0],22)
+    graph(s,0);copy(s.graphs[0].output[5..6],s.seen,0)
+    gpu_batch_end()
+    let kind=s.graphs[0].output[0]
+    if kind>0 & len(p.captured)<p.audit_limit[0] { push(p.captured,Core.snapshot(s.inputs[0])) }
+    if kind==1 {
+        Pieces.reset(s.pieces)
+        # Fresh compiled CALL opener requires READY, so a prior remote operation
+        # has already completed/failed/cancelled. Reset adapter, not its ledger.
+        assign(s.adapter.state,zeros("int64",[25]))
+    }
+    if kind==2 { Pieces.feed(s.pieces,token,tensor([1],"int64")) }
+    if kind==3 { accept(p,s,descriptor,tick) }
+}
+# Poll all private slots mechanically. Each graph must authorize its own live
+# ticket and one-shot physical phase before the shared RunContext can issue.
+fn issue_ready(p:Producer,tick:tensor[int64,1]) {
+    let n=p.config[4];let l=p.config[3];let pn=p.ports.physical.ns
+    for actor in 0..len(p.slots) {
+        let s=p.slots[actor];let input=s.inputs[7]
+        gpu_batch_begin()
+        copy(s.phase,input,0);copy(p.ports.core.control.output[0..n],input,6)
+        copy(p.ports.calls.ledger.output[0..l],input,6+n);copy(p.ports.physical.state,input,6+n+l)
+        copy(p.nonce,input,6+n+l+pn);copy(tick,input,10+n+l+pn)
+        copy(tensor([-1,actor],"int64"),input,11+n+l+pn);graph(s,7)
+        if len(p.phase_inputs)<p.audit_limit[0] {
+            push(p.phase_inputs,Core.snapshot(input));push(p.phase_outputs,Core.snapshot(s.graphs[7].output))
+        }
+        copy(s.graphs[7].output[0..6],s.phase,0)
+        gpu_batch_end()
+        if s.graphs[7].output[6]==1 {
+            let intent=Core.snapshot(s.graphs[7].output[7..39])
+            let bytes=contiguous(s.payload[0..intent[13]])
+            let accepted=Run.issue(p.ports.physical,intent,bytes,tick)
+            gpu_batch_begin()
+            # ACK is the real admitted outbox bit. Reuse the pre-issue input:
+            # successful ISSUE has already made the physical slot busy.
+            copy(p.ports.physical.outbox[1..2],input,11+n+l+pn);graph(s,7)
+            copy(s.graphs[7].output[0..6],s.phase,0)
+            gpu_batch_end()
+        }
+        if s.graphs[7].output[39]>0 {
+            gpu_batch_begin()
+            ledger(p,s.graphs[7].output[45..55])
+            Core.queue_event(p.ports.core,s.graphs[7].output[40..45],contiguous(p.ports.calls.ledger.output[1..2]))
+            gpu_batch_end()
+        }
+        if p.ports.physical.outbox[1]==1 { break }
+    }
+}

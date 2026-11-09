@@ -1,0 +1,73 @@
+# Supplied three-stage workflow. Dependencies are compiled: later operands read
+# the prior protected result bank. This is not a model-selected program.
+import wire as W
+import actor_control as C
+let a=args()
+let bytes=load_tensor(a[1],"int64",1)
+let c=W.w_new()
+let stage=W.w_input(c)
+let previous:list[int]=[]
+for i in 0..5 { push(previous,W.w_input(c)) }
+let previous_length=W.w_input(c)
+let nonce=load_tensor(a[2],"int64",1)
+let zero=C.kon(c,0)
+let first=zero;let second=zero;let first_ok=zero;let second_ok=zero;let third_ok=zero
+for digit in 0..10 {
+    let f=C.eqk(c,previous[0],bytes[48+digit])
+    let s=C.eqk(c,previous[2],bytes[48+digit])
+    first=C.choose(c,f,C.kon(c,digit),first)
+    second=C.choose(c,s,C.kon(c,digit),second)
+    first_ok=C.bor(c,first_ok,f);second_ok=C.bor(c,second_ok,s)
+    third_ok=C.bor(c,third_ok,C.eqk(c,previous[4],bytes[48+digit]))
+}
+let rows:list[list[int]]=[]
+let valid:list[int]=[]
+# Exact tokens are supplied schema data; only previous numeric values vary.
+let table=load_tensor(a[3],"int64",2)
+for j in 0..3 {
+    let n=table[j][0]
+    let row:list[int]=[]
+    for value in [j+2,nonce[0],nonce[1],nonce[2],nonce[3],table[j][1],n] {
+        let v=value
+        for k in 0..4 {
+            let byte=v%256
+            if byte<0 { byte=byte+256 }
+            push(row,C.kon(c,byte));v=(v-byte)/256
+        }
+    }
+    for i in 0..n {
+        let value=table[j][i+2]
+        let v=value
+        for k in 0..4 {
+            let byte=v%256
+            if byte<0 { byte=byte+256 }
+            let cell=C.kon(c,byte)
+            if j>0 & k==0 & (i==1 | i==3) {
+                assert(byte+9<256,"digit substitution must not carry")
+                let d=first
+                if j==1 & i==3 { d=second }
+                cell=W.w_add(c,cell,d)
+            }
+            push(row,cell);v=(v-byte)/256
+        }
+    }
+    while len(row)<256 { push(row,zero) }
+    push(rows,row)
+    let ok=C.kon(c,1)
+    if j>0 { ok=C.band(c,first_ok,C.eqk(c,previous_length,1)) }
+    if j==1 { ok=C.band(c,C.eqk(c,previous_length,5),C.band(c,first_ok,C.band(c,second_ok,C.eqk(c,previous[1],bytes[44])))) }
+    if j==1 { ok=C.band(c,ok,C.band(c,C.eqk(c,previous[3],bytes[44]),third_ok)) }
+    push(valid,ok)
+}
+let out:list[int]=[zero,zero]
+for k in 0..256 { push(out,zero) }
+for j in 0..3 {
+    let selected=C.band(c,C.eqk(c,stage,j),valid[j])
+    C.set_if(c,out,0,selected,C.kon(c,1))
+    C.set_if(c,out,1,selected,C.kon(c,28+4*table[j][0]))
+    for k in 0..256 { C.set_if(c,out,k+2,selected,rows[j][k]) }
+}
+let input=[stage]
+for w in previous { push(input,w) }
+push(input,previous_length)
+C.export_graph(c,input,out,[],a[0])

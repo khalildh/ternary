@@ -11,7 +11,7 @@ from . import calc, sort
 from .native import write_artifact
 
 
-def export(step, artifacts, *, skills=("calc", "sort")):
+def export(step, artifacts, *, skills=("calc", "sort"), standalone=False):
     step, artifacts = Path(step), Path(artifacts)
     schema = json.loads((step / "tools.json").read_text())
     tokenizer_file = next((p / "tokenizer.json" for p in (step, step.parent)
@@ -21,7 +21,7 @@ def export(step, artifacts, *, skills=("calc", "sort")):
     tokenizer = Tokenizer.from_file(str(tokenizer_file))
     specials = {a["id"] for a in json.loads(tokenizer_file.read_text()).get("added_tokens", []) if a.get("special")}
     manifest_path = artifacts / "manifest.json"
-    manifest = json.loads(manifest_path.read_text())
+    manifest = {} if standalone else json.loads(manifest_path.read_text())
     projections = dict(manifest.get("result_projections", {}))
     for name in skills:
         config = next((t for t in schema["tools"] if t["kind"] == name), None)
@@ -53,5 +53,6 @@ def export(step, artifacts, *, skills=("calc", "sort")):
         projections[name] = {"file": filename, "sha256": meta["sha256"], "width": width,
                              "format": "safe-base-result-v1", "specials": sorted(specials)}
     manifest["result_projections"] = projections
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    if not standalone:
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     return projections

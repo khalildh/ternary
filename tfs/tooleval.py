@@ -1,0 +1,534 @@
+"""One evaluation set and one scorer for tool use (docs/tools_unified.md).
+
+Both tool lines (the compiled tools of tfs/tools.py with the echo, and the CALL / signed-provider line) are measured
+by this module: held-out cases drawn by family from the same generators with a seed, every operand excluded from the
+training sets (`exclude`: the operand pairs and lists of every SFT set), chains included (the #356 class: sort the
+list, add the two smallest, multiply by the factor), and one scorer that classifies every reply the same way:
+
+    call_exact   the model's calls (kind and tokens, in order) are the case's
+    answer_ok    the reply's final value (the echoed span, else the last number / list in the text) is the case's
+    forced_ok    every forced position was the composite spec's token (the tools are never wrong; checked anyway)
+    echo_class   for a wrong answer: tfs/echo.py `classify` (no_result, none, wrong_span, tool_input)
+
+Rates come with Wilson 95% intervals (`wilson`), so two checkpoints are compared by intervals, not by a point.
+
+A case is the question as a template over its numbers (rendered as text for a tokenizer with digits, or through a
+number encoder for the toy's word-level tokenizer), the expected calls in the toolset's own token layouts, the
+expected final value and the exclusion keys of its operands. `teacher_reply` writes the ideal reply in the unified
+format (the calls, the forced responses, the restatement through the echo): the SFT drivers' target and the scorer's
+reference are the same function.
+
+    uv run python -m tfs.tooleval STEP --n 300 --seed 7 [--exclude keys.json] [--json out.json]
+"""
+
+import argparse
+import json
+import math
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from . import calc as C
+from . import sort as SO
+from . import tools as TL
+
+I64 = np.int64
+FAMILIES = ("calc.add", "calc.sub", "calc.mul", "calc.div",
+            "sort.sort", "sort.desc", "sort.min", "sort.max", "sort.rev", "sort.uniq", "sort.kth", "sort.count",
+            "chain.calc_calc", "chain.sort_add_mul", "chain.sort_min_calc")
+SYMBOL = {"add": "+", "sub": "-", "mul": "*", "div": "/"}
+INTENT = {"sort": "Sort ascending", "desc": "Sort descending", "uniq": "List distinct values in ascending order from",
+          "rev": "Reverse", "min": "Find the minimum of", "max": "Find the maximum of"}
+
+
+@dataclass
+class Case:
+    id: str
+    family: str
+    template: str                  # the question; {name} placeholders for the numbers
+    nums: dict                     # name -> int | list[int]
+    calls: list                    # [(kind, call tokens)]: the expected calls in the toolset's layouts, in order
+    answer: object                 # the expected final value: int, list[int], or None (a tool error)
+    keys: tuple = ()               # exclusion keys: ("pair", (lo, hi)), ("list", sorted tuple)
+    steps: list = field(default_factory=list)      # per call: the value it computes (for the drivers)
+
+    def text(self):
+        return self.template.format(**{k: _fmt(v) for k, v in self.nums.items()})
+
+
+def _fmt(v):
+    return "[" + ", ".join(str(x) for x in v) + "]" if isinstance(v, list) else str(v)
+
+
+def pair(a, b):
+    return ("pair", tuple(sorted((int(a), int(b)))))
+
+
+def lst(xs):
+    return ("list", tuple(sorted(int(x) for x in xs)))
+
+
+def keys_json(path):
+    """Exclusion keys from a JSON file: {"pairs": [[a, b], ...], "lists": [[...], ...]}."""
+    d = json.loads(Path(path).read_text())
+    return {pair(*p) for p in d.get("pairs", ())} | {lst(x) for x in d.get("lists", ())}
+
+
+# ---- the generators ------------------------------------------------------------------------------------------------
+
+def _calc_value(op, a, b):
+    return C.OPS[op](a, b)
+
+
+def gen_calc(ts, rng, op, nd=4):
+    lay = ts.get("calc").lay
+    a, b = C.operand(rng, int(rng.integers(1, nd + 1))), C.operand(rng, int(rng.integers(1, nd + 1)))
+    if op == "div":
+        b = max(b % 1000, 1)
+        if rng.random() < 0.8:
+            a = b * int(rng.integers(0, 10 ** int(rng.integers(1, 4))))
+    v = _calc_value(op, a, b)
+    return Case("", "calc." + op, "What is {a} " + SYMBOL[op] + " {b} as an exact integer result?", dict(a=a, b=b),
+                [("calc", lay.call(a, op, b))], v, (pair(a, b),), [v])
+
+
+def gen_sort(ts, rng, op, nmax=5, vmax=999):
+    lay = ts.get("sort").lay
+    xs = [int(x) for x in rng.integers(0, vmax + 1, int(rng.integers(2, nmax + 1)))]
+    if rng.random() < 0.3:
+        xs[-1] = xs[0]
+    arg = None
+    if op == "kth":
+        arg = int(rng.integers(1, len(xs) + 1))
+        q = "Find the {k}-th largest value, counting repeats, in {xs}."
+    elif op == "count":
+        arg = xs[int(rng.integers(len(xs)))] if rng.random() < 0.7 else int(rng.integers(0, vmax + 1))
+        q = "Count occurrences of {k} in {xs}."
+    else:
+        q = INTENT[op] + " {xs}."
+    v = SO.result(op, xs, arg)
+    nums = dict(xs=xs) if arg is None else dict(xs=xs, k=arg)
+    return Case("", "sort." + op, q, nums, [("sort", lay.call(op, xs, arg))], v, (lst(xs),), [v])
+
+
+def gen_chain_calc_calc(ts, rng, nd=3):
+    lay = ts.get("calc").lay
+    while True:
+        op1, op2 = (("add", "sub", "mul")[int(rng.integers(3))] for _ in range(2))
+        a, b, c = (C.operand(rng, int(rng.integers(1, nd + 1))) for _ in range(3))
+        r = _calc_value(op1, a, b)
+        if r is not None and 0 <= r < 10 ** C.ND:
+            break
+    v = _calc_value(op2, r, c)
+    q = "First calculate {a} " + SYMBOL[op1] + " {b}; then calculate that result " + SYMBOL[op2] + " {c}."
+    return Case("", "chain.calc_calc", q, dict(a=a, b=b, c=c),
+                [("calc", lay.call(a, op1, b)), ("calc", lay.call(r, op2, c))], v, (pair(a, b), pair(r, c)), [r, v])
+
+
+def gen_chain_sort_add_mul(ts, rng, nmax=5, vmax=999):
+    """The #356 class: sort the list, add the two smallest, multiply the sum by the factor (the factor is the last
+    number of the question, so its index varies with the list's length)."""
+    so, ca = ts.get("sort").lay, ts.get("calc").lay
+    n = int(rng.integers(2, nmax + 1))
+    xs = [int(x) for x in rng.integers(0, vmax + 1, n)]
+    f = int(rng.integers(2, 32))
+    s = sorted(xs)
+    total = s[0] + s[1]
+    v = total * f
+    q = "Sort the list {xs}, add the two smallest values, then multiply that sum by {f}."
+    return Case("", "chain.sort_add_mul", q, dict(xs=xs, f=f),
+                [("sort", so.call("sort", xs)), ("calc", ca.call(s[0], "add", s[1])), ("calc", ca.call(total, "mul", f))],
+                v, (lst(xs), pair(s[0], s[1]), pair(total, f)), [s, total, v])
+
+
+def gen_chain_sort_min_calc(ts, rng, nmax=5, vmax=999):
+    so, ca = ts.get("sort").lay, ts.get("calc").lay
+    op = ("min", "max")[int(rng.integers(2))]
+    op2 = ("add", "mul", "sub")[int(rng.integers(3))]
+    xs = [int(x) for x in rng.integers(0, vmax + 1, int(rng.integers(2, nmax + 1)))]
+    c = int(rng.integers(1, 100))
+    r = SO.result(op, xs, None)[0]
+    v = _calc_value(op2, r, c)
+    q = ("Find the minimum of" if op == "min" else "Find the maximum of") + " {xs}, then calculate it " + SYMBOL[op2] + " {c}."
+    return Case("", "chain.sort_min_calc", q, dict(xs=xs, c=c),
+                [("sort", so.call(op, xs)), ("calc", ca.call(r, op2, c))], v, (lst(xs), pair(r, c)), [[r], v])
+
+
+def generate(ts, rng, family, **kw):
+    kind, _, op = family.partition(".")
+    if kind == "calc":
+        return gen_calc(ts, rng, op, kw.get("nd", 4))
+    if kind == "sort":
+        return gen_sort(ts, rng, op, kw.get("nmax", 5), kw.get("vmax", 999))
+    if family == "chain.calc_calc":
+        return gen_chain_calc_calc(ts, rng, kw.get("nd", 3))
+    if family == "chain.sort_add_mul":
+        return gen_chain_sort_add_mul(ts, rng, kw.get("nmax", 5), kw.get("vmax", 999))
+    if family == "chain.sort_min_calc":
+        return gen_chain_sort_min_calc(ts, rng, kw.get("nmax", 5), kw.get("vmax", 999))
+    raise ValueError(f"unknown family {family}")
+
+
+def available(ts, families=FAMILIES):
+    """The families the toolset supports (calc for calc.* and the chains, sort for sort.* and the sort chains)."""
+    have = {t.kind for t in ts.tools}
+    out = []
+    for f in families:
+        need = {"calc"} if f.startswith("calc.") else {"sort"} if f.startswith("sort.") else \
+            {"calc"} if f == "chain.calc_calc" else {"calc", "sort"}
+        if need <= have:
+            out.append(f)
+    return out
+
+
+def heldout(ts, n, seed, exclude=frozenset(), families=None, **kw):
+    """n cases, round-robin over the families, with a seed; no case uses an operand pair or list in `exclude` (the
+    training sets' keys) or in an earlier case of this set (every case's operands are fresh)."""
+    families = list(families or available(ts))
+    rng = np.random.default_rng(seed)
+    used = set(exclude)
+    out = []
+    tries = 0
+    while len(out) < n:
+        fam = families[len(out) % len(families)]
+        c = generate(ts, rng, fam, **kw)
+        tries += 1
+        if tries > 1000 * n:
+            raise ValueError("the exclusions leave too few fresh operands")
+        if any(k in used for k in c.keys):
+            continue
+        used |= set(c.keys)
+        c.id = f"{fam}-{len(out):04d}"
+        out.append(c)
+    return out
+
+
+def keys_of(cases):
+    return {k for c in cases for k in c.keys}
+
+
+# ---- rendering, the teacher's reply --------------------------------------------------------------------------------
+
+def segments(template, nums):
+    """[("text", s) | ("num", int) | ("list", [ints])] of a template, for a tokenizer without digits (the toy)."""
+    out = []
+    for i, part in enumerate(re.split(r"(\{[a-z]+\})", template)):
+        if i % 2 == 0:
+            if part:
+                out.append(("text", part))
+        else:
+            v = nums[part[1:-1]]
+            out.append(("list", v) if isinstance(v, list) else ("num", v))
+    return out
+
+
+def prompt(case, tm, enc, num=None):
+    """The chat prompt: [BOS, <|user|>, the question, <|end|>, <|assistant|>]. num: a function of an int or a list
+    returning ids (the toy: the tools' own digit tokens); None: the question is one text (a tokenizer with digits)."""
+    if num is None:
+        q = enc(" " + case.text())
+    else:
+        q = []
+        for kind, v in segments(case.template, case.nums):
+            q += enc(" " + v.strip()) if kind == "text" else num(v)
+    return [0, tm["user"], *q, tm["end"], tm["assistant"]]
+
+
+def drain(specs, toks, x, out):
+    """Feed x then every forced token into the specs; append them to out (x written, the rest forced)."""
+    out.append((x, True))
+    toks.append(x)
+    nxt = next((g for g in (s.feed(x) for s in specs) if g is not None), None)
+    while nxt is not None:
+        out.append((nxt, False))
+        toks.append(nxt)
+        nxt = next((g for g in (s.feed(nxt) for s in specs) if g is not None), None)
+
+
+def teacher_reply(case, ts, prompt_ids, enc, tm, text=" The result is", calls=None):
+    """The ideal reply in the unified format: the calls (written) with their forced responses, then the restatement
+    through the echo (`text` <|result|> [span <|result_end|>] .) when the toolset has it, else the literal value;
+    returns (reply ids, mask: 1 on the written tokens). calls: the call token lists to write (default: the case's)."""
+    specs = [t.spec() for t in ts.tools]
+    toks = []
+    out = []
+    for x in prompt_ids:
+        drain(specs, toks, x, out)
+    reply = []
+    for kind, call in (calls if calls is not None else case.calls):
+        for x in call:
+            drain(specs, toks, x, reply)
+    el = ts.get("echo")
+    if case.answer is None:
+        for x in enc(" The tool reports an error."):
+            drain(specs, toks, x, reply)
+    elif el is not None:
+        for x in enc(text) + [el.lay.RES]:
+            drain(specs, toks, x, reply)
+        for x in enc(" ."):
+            drain(specs, toks, x, reply)
+    else:
+        for x in enc(text + " " + _fmt(case.answer) + " ."):
+            drain(specs, toks, x, reply)
+    drain(specs, toks, tm["end"], reply)
+    return [t for t, _ in reply], [int(w) for _, w in reply]
+
+
+# ---- reading a reply -----------------------------------------------------------------------------------------------
+
+def blocks_of(ts):
+    """token id -> kind for every tool token (forcing tools with tokens)."""
+    out = {}
+    for t in ts.tools:
+        if TL.mode(t) == "force" and t.S:
+            for x in range(t.lo, t.lo + t.S):
+                out[x] = t.kind
+    return out
+
+
+def calls_of(ts, reply, written):
+    """The model's calls in a reply: each maximal run of written tokens that starts with a tool token (not the echo's)
+    and ends before a forced token (a tool answered it), as (kind, tokens). A run of tool tokens nothing answered
+    (a retyped number in the toy's digit tokens, an abandoned call) is not a call."""
+    blk = blocks_of(ts)
+    out, cur = [], None
+    for t, w in zip(reply, written):
+        if cur is not None:
+            if w:
+                cur[1].append(t)
+                continue
+            out.append((cur[0], cur[1]))
+            cur = None
+        if w and t in blk and blk[t] != "echo":
+            cur = (blk[t], [t])
+    return out
+
+
+def chars_of(ts, tok=None):
+    """token id -> the character it stands for in a number: a digit, '-' or ','; base tokens through the tokenizer."""
+    ch = {}
+    for t in ts.tools:
+        lay = t.lay
+        for ds in (getattr(lay, "own", None), getattr(lay, "digits", None)):
+            if ds:
+                for v, x in enumerate(ds):
+                    ch[int(x)] = str(v)
+        if hasattr(lay, "MINUS"):
+            ch[int(lay.MINUS)] = "-"
+        if getattr(lay, "minus", None) is not None:
+            ch[int(lay.minus)] = "-"
+        if hasattr(lay, "SEP"):
+            ch[int(lay.SEP)] = ","
+
+    def f(x):
+        if x in ch:
+            return ch[x]
+        if x < ts.v0 and tok is not None:
+            return tok.decode([int(x)])
+        return " "
+    return f
+
+
+def parse_value(text, want_list):
+    nums = [int(m) for m in re.findall(r"-?\d+", text)]
+    if not nums:
+        return None
+    if want_list:
+        m = re.search(r"(-?\d+(?:\s*,\s*-?\d+)*)\s*\]?\s*\.?\s*$", text)
+        return [int(x) for x in re.findall(r"-?\d+", m.group(1))] if m else nums
+    return nums[-1]
+
+
+def answer_of(ts, reply, written, want_list=False, tok=None):
+    """The reply's final value: the last echoed span (<|result|> .. <|result_end|>) when the toolset has the echo and
+    one is complete, else the number / list read from the reply's text after the last tool response."""
+    ch = chars_of(ts, tok)
+    el = ts.get("echo")
+    if el is not None and el.lay.RES in reply:
+        r = len(reply) - 1 - reply[::-1].index(el.lay.RES)
+        if r + 1 < len(reply) and reply[r + 1] != el.lay.NONE and el.lay.END in reply[r:]:
+            span = reply[r + 1:reply.index(el.lay.END, r)]
+            return parse_value("".join(ch(x) for x in span), want_list)
+    last = max((i for i, w in enumerate(written) if not w), default=-1)      # after the last forced token
+    return parse_value("".join(ch(x) for x in reply[last + 1:]), want_list)
+
+
+def why_wrong(ts, reply, call_exact):
+    """Why a wrong answer is wrong, in tfs/echo.py `classify`'s terms: tool_input (the calls were not the case's, so
+    the tools answered another question), no_result (no <|result|>: the model retyped or said something else), none
+    (<|result|> where no span was), wrong_span (an echo of another span, or an unreadable restatement); retyped for a
+    toolset without the echo."""
+    if not call_exact:
+        return "tool_input"
+    el = ts.get("echo")
+    if el is None:
+        return "retyped"
+    if el.lay.RES not in reply:
+        return "no_result"
+    r = len(reply) - 1 - reply[::-1].index(el.lay.RES)
+    if r + 1 < len(reply) and reply[r + 1] == el.lay.NONE:
+        return "none"
+    return "wrong_span"
+
+
+# ---- the scorer ----------------------------------------------------------------------------------------------------
+
+def wilson(k, n, z=1.96):
+    """(rate, lo, hi): the Wilson 95% interval of k successes in n."""
+    if n == 0:
+        return (float("nan"), float("nan"), float("nan"))
+    p = k / n
+    d = 1 + z * z / n
+    m = (p + z * z / (2 * n)) / d
+    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return (p, max(0.0, m - h), min(1.0, m + h))
+
+
+def score(cases, run, ts, tm, enc, num=None, max_new=256, tok=None):
+    """run(prompt_ids, max_new) -> (reply ids, written flags, stats) with stats {"forced", "forced_ok", "silent",
+    "silent_exact"} (0 where the runner cannot measure them). Returns {"summary", "families", "rows"}."""
+    rows = []
+    for c in cases:
+        p = prompt(c, tm, enc, num)
+        reply, written, st = run(p, max_new)
+        calls = calls_of(ts, reply, written)
+        call_exact = calls == [(k, list(t)) for k, t in c.calls]
+        want_list = isinstance(c.answer, list)
+        got = answer_of(ts, reply, written, want_list, tok)
+        answer_ok = c.answer is not None and got == c.answer
+        why = None if answer_ok else why_wrong(ts, reply, call_exact)
+        rows.append(dict(id=c.id, family=c.family, call_exact=call_exact, answer_ok=answer_ok, got=got,
+                         want=c.answer, why=why, forced=st.get("forced", 0), forced_ok=st.get("forced_ok", 0),
+                         silent=st.get("silent", 0), silent_exact=st.get("silent_exact", 0), reply=list(reply)))
+    return dict(summary=summarize(rows), families=by_family(rows), rows=rows)
+
+
+def summarize(rows):
+    n = len(rows)
+    ce, ao = sum(r["call_exact"] for r in rows), sum(r["answer_ok"] for r in rows)
+    both = sum(r["call_exact"] and r["answer_ok"] for r in rows)
+    forced, fok = sum(r["forced"] for r in rows), sum(r["forced_ok"] for r in rows)
+    sil, sok = sum(r["silent"] for r in rows), sum(r["silent_exact"] for r in rows)
+    why = {}
+    for r in rows:
+        if r["why"] is not None:
+            why[r["why"]] = why.get(r["why"], 0) + 1
+    return dict(n=n, call_exact=wilson(ce, n), answer_ok=wilson(ao, n), both=wilson(both, n),
+                counts=dict(call_exact=ce, answer_ok=ao, both=both),
+                forced_exact=(fok / forced if forced else None), forced=forced,
+                silent_exact=(sok / sil if sil else None), errors=why)
+
+
+def by_family(rows):
+    fams = {}
+    for r in rows:
+        fams.setdefault(r["family"], []).append(r)
+    return {f: summarize(rs) for f, rs in sorted(fams.items())}
+
+
+def table(result, title=""):
+    """A markdown table of the summary and the per-family rates with their intervals."""
+    def pct(w):
+        p, lo, hi = w
+        return f"{100 * p:.1f}% [{100 * lo:.1f}, {100 * hi:.1f}]"
+    s = result["summary"]
+    lines = [f"| {title or 'set'} | n | call exact | answer right | both |", "|---|---|---|---|---|",
+             f"| all | {s['n']} | {pct(s['call_exact'])} | {pct(s['answer_ok'])} | {pct(s['both'])} |"]
+    for f, r in result["families"].items():
+        lines.append(f"| {f} | {r['n']} | {pct(r['call_exact'])} | {pct(r['answer_ok'])} | {pct(r['both'])} |")
+    fe = s["forced_exact"]
+    lines.append(f"\nforced tokens = spec: {fe if fe is None else f'{100 * fe:.1f}%'} ({s['forced']}); "
+                 f"errors: {s['errors']}")
+    return "\n".join(lines)
+
+
+# ---- runners -------------------------------------------------------------------------------------------------------
+
+class RefRunner:
+    """Greedy decoding with the tool nets through tfs/model.py's reference decoder (toy checkpoints)."""
+
+    def __init__(self, step, tmax=2048, use_tools=True):
+        from tern import intref as R
+        from .model import ToolModel
+        self.R = R
+        self.m = ToolModel(step)
+        self.ts = self.m.tools
+        self.tmax, self.use_tools = tmax, use_tools
+
+    def __call__(self, prompt_ids, max_new):
+        d = self.m.decoder(tmax=self.tmax)
+        specs = [t.spec() for t in self.ts.tools]
+        res = self.ts.M == -1
+        st = dict(forced=0, forced_ok=0, silent=0, silent_exact=0)
+        lg = None
+
+        def feed(x):
+            nonlocal lg
+            got = [s.feed(x) for s in specs]
+            lg = d.step(x)
+            if self.use_tools and not any(f for _, f in d.outs.values()):
+                base = d.last[0]
+                st["silent"] += 1
+                st["silent_exact"] += int(np.array_equal(lg[~res], base[~res]) and
+                                          np.array_equal(lg[res], self.R.sat(base[res] - TL.B * self.ts.nb, 32)))
+            return next((g for g in got if g is not None), None)
+
+        nxt = None
+        for x in prompt_ids:
+            nxt = feed(x)
+        reply, written = [], []
+        end = prompt_ids[-2]                       # <|end|> (the prompt ends <|end|> <|assistant|>)
+        while len(reply) < max_new:
+            t = int(np.argmax(lg if self.use_tools else d.last[0]))
+            if nxt is not None and self.use_tools:
+                st["forced"] += 1
+                st["forced_ok"] += int(t == nxt)
+            reply.append(t)
+            written.append(nxt is None or not self.use_tools)
+            nxt = feed(t)
+            if t == end:
+                break
+        return reply, written, st
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("step")
+    ap.add_argument("--n", type=int, default=300)
+    ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--exclude", help="JSON with the training sets' operand pairs and lists")
+    ap.add_argument("--families", help="comma-separated subset of " + ",".join(FAMILIES))
+    ap.add_argument("--no-tools", action="store_true")
+    ap.add_argument("--json")
+    a = ap.parse_args()
+    from tokenizers import Tokenizer
+    from . import sft
+    step = Path(a.step)
+    tj = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
+    tok = Tokenizer.from_file(str(tj))
+    run = RefRunner(step, use_tools=not a.no_tools)
+    ts = run.ts
+    tm = sft.template(tok)
+    exclude = keys_json(a.exclude) if a.exclude else frozenset()
+    fams = a.families.split(",") if a.families else None
+    cases = heldout(ts, a.n, a.seed, exclude, fams)
+    enc = lambda s: tok.encode(s, add_special_tokens=False).ids
+    num = None
+    if tok.token_to_id("0") is None and tok.token_to_id("1") is None:      # the toy: numbers in the tools' digits
+        ca = ts.get("calc").lay if ts.get("calc") else None
+        so = ts.get("sort").lay if ts.get("sort") else None
+
+        def num(v):
+            if isinstance(v, list):
+                return so.call("sort", v)[1:-1] if so else [x for n in v for x in ca.number(n)]
+            return (ca or so).number(v)
+    res = score(cases, run, ts, tm, enc, num, tok=tok)
+    print(table(res, step.name))
+    if a.json:
+        Path(a.json).write_text(json.dumps(res, indent=1, default=str))
+
+
+if __name__ == "__main__":
+    main()

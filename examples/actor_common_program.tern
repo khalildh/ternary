@@ -1,0 +1,317 @@
+# Explicit common-program runtime, not a model/actor scheduler. Parser, typed
+# admission, replay, projection, close and publication authority are weights.
+# The host binds only bounded compiled ingress/micro-op/publication descriptors.
+import actor_common as Json
+import actor_common_tokens as Pieces
+import actor_common_fs as Recur
+from actor_common_fs import State
+import actor_common_session as Dispatch
+import actor_common_results as Results
+import skill_calls as Calls
+import skill_runtime as S
+import skill_session_v2 as Q
+import skill_fs_bytes as B
+import skill_retirement_runtime as Ret
+
+let INGRESS=0
+let PREVIEW=1
+let ADMISSION=2
+let SCOPE=3
+let ADAPTER=4
+let ACCEPTED=5
+let RESULT_OPEN=6
+let AFTER=7
+let FINISH=8
+let RETIRE=9
+let ACK=10
+let PUBLISH=11
+type Program = { parser: Json.Common,pieces: Pieces.Tokens,adapter: State,ticket: State,
+    dispatch: Dispatch.Binding,results: Results.Results,helpers: list[S.Engine],inputs: list[tensor[int64,1]],
+    owner: tensor[int64,1],seen_position: tensor[int64,1],metadata: tensor[int64,1],scope: tensor[int64,1],permission: tensor[int64,1],
+    application_error: tensor[int64,1],adapter_command: tensor[int64,1],ticket_command: tensor[int64,1],pending: tensor[int64,1],
+    config: tensor[int64,1],ledger_size: int,core_size: int,
+    audit: logic,audit_ids: list[int],audit_inputs: list[tensor[int64,1]],audit_outputs: list[tensor[int64,1]] }
+
+fn _copy(src: tensor[int64,1],dst: tensor[int64,1],offset: int) {
+    assert(offset >= 0 & offset+len(src) <= len(dst),"common program copy map")
+    if len(src) > 0 { launch(Ret.copy_to,(len(src)+32)/64,src,dst,len(src),offset) }
+}
+fn _snapshot(x: tensor[int64,1]) -> tensor[int64,1] {
+    let out=zeros("int64",[len(x)])
+    _copy(x,out,0)
+    return out
+}
+# Optional evidence copies before later feedback/commands overwrite the inputs.
+# This flag never selects an actor, action or grant.
+fn _record(p: Program,id: int,e: S.Engine,input: tensor[int64,1]) {
+    if p.audit {
+        push(p.audit_ids,id);push(p.audit_inputs,_snapshot(input));push(p.audit_outputs,_snapshot(e.output))
+    }
+}
+fn _helper(p: Program,id: int) {
+    B.queue_graph(p.helpers[id],p.inputs[id])
+    _record(p,id,p.helpers[id],p.inputs[id])
+}
+fn _owner(identity: tensor[int64,1]) -> tensor[int64,1] {
+    assert(len(identity) == 2,"compiled common context actor/epoch")
+    let out=zeros("int64",[2])
+    launch(Calls.copy_prefix,1,identity,out,2)
+    return out
+}
+fn _state(parent: State) -> State {
+    return State { graph:S.new_context(parent.graph),input:zeros("int64",[len(parent.input)]),
+        state:zeros("int64",[parent.size]),size:parent.size }
+}
+fn load(path: str,codec: str,identity: tensor[int64,1]) -> Program {
+    # version,actors,inbox,caps,calls,context,result_capacity,arena,microsteps,V,
+    # actor_lo,max_raw_bytes. Profile preparation and pins are a separate step.
+    let cfg=load_tensor(path+"/config.npy","int64",1)
+    assert(len(cfg) == 12 & cfg[0] == 1 & cfg[1] > 0 & cfg[3] >= 2 & cfg[3] <= 64 & cfg[4] > 0,
+        "common program profile")
+    let l=3+6*cfg[4]
+    let ns=8+cfg[1]*(15+3*cfg[2])+7*cfg[1]
+    let parser=Json.load(path+"/parser.npy",cfg[7])
+    let pieces=Pieces.load(parser,codec,path+"/piece.npy")
+    let adapter=Recur.load_state(path+"/adapter.npy",58,12)
+    let ticket=Recur.load_state(path+"/ticket.npy",l+15,24)
+    assert(adapter.size == 35 & ticket.size == 9,"common recurrent state ABI")
+    let helpers: list[S.Engine]=[]
+    let inputs: list[tensor[int64,1]]=[]
+    let ni=[23,56,68+cfg[3],17,69,20,11,50,82,14,5+cfg[3],ns+25+l]
+    let no=[6,58,12,12,58,6,13,15,9,cfg[3],1,6]
+    let names=["ingress","preview","admission","scope","adapter_input","accepted","result_open","after","finish","retirement","ack","publication"]
+    for i in 0..len(names) {
+        let e=S.load(path+"/"+names[i]+".npy")
+        assert(e.inputs == ni[i] & len(e.output) == no[i],"common helper ABI "+names[i])
+        push(helpers,e);push(inputs,zeros("int64",[e.inputs]))
+    }
+    return Program { parser:parser,pieces:pieces,adapter:adapter,ticket:ticket,
+        dispatch:Dispatch.load(path+"/dispatch.npy",cfg[3]),results:Results.load(path+"/results.npy"),
+        helpers:helpers,inputs:inputs,owner:_owner(identity),seen_position:tensor([-1],"int64"),metadata:zeros("int64",[56]),scope:zeros("int64",[5]),
+        permission:zeros("int64",[6]),application_error:zeros("int64",[1]),adapter_command:zeros("int64",[2]),
+        ticket_command:zeros("int64",[9]),pending:zeros("int64",[11]),config:cfg,ledger_size:l,core_size:ns,
+        audit:false,audit_ids:[],audit_inputs:[],audit_outputs:[] }
+}
+fn new_context(parent: Program,identity: tensor[int64,1]) -> Program {
+    let parser=Json.new_context(parent.parser)
+    let helpers: list[S.Engine]=[]
+    let inputs: list[tensor[int64,1]]=[]
+    for e in parent.helpers { push(helpers,S.new_context(e));push(inputs,zeros("int64",[e.inputs])) }
+    return Program { parser:parser,pieces:Pieces.new_context(parent.pieces,parser),adapter:_state(parent.adapter),ticket:_state(parent.ticket),
+        dispatch:Dispatch.new_context(parent.dispatch),results:Results.new_context(parent.results),helpers:helpers,inputs:inputs,
+        owner:_owner(identity),seen_position:tensor([-1],"int64"),metadata:zeros("int64",[56]),scope:zeros("int64",[5]),permission:zeros("int64",[6]),
+        application_error:zeros("int64",[1]),adapter_command:zeros("int64",[2]),ticket_command:zeros("int64",[9]),pending:zeros("int64",[11]),
+        config:parent.config,ledger_size:parent.ledger_size,core_size:parent.core_size,
+        audit:parent.audit,audit_ids:[],audit_inputs:[],audit_outputs:[] }
+}
+fn with_audit(p: Program) -> Program {
+    assert(len(p.audit_ids) == 0,"enable common audit before execution")
+    return Program { audit:true,..p }
+}
+fn save_audit(p: Program,path: str) {
+    assert(len(p.audit_ids) == len(p.audit_inputs) & len(p.audit_ids) == len(p.audit_outputs),"common audit alignment")
+    let order=zeros("int64",[len(p.audit_ids),2])
+    for id in 0..19 {
+        let count=0
+        let ni=0
+        let no=0
+        for row in 0..len(p.audit_ids) {
+            if p.audit_ids[row] == id { count=count+1;ni=len(p.audit_inputs[row]);no=len(p.audit_outputs[row]) }
+        }
+        if count > 0 {
+            let inputs=zeros("int64",[count,ni]);let outputs=zeros("int64",[count,no]);let cursor=0
+            for row in 0..len(p.audit_ids) {
+                if p.audit_ids[row] == id {
+                    assign(inputs[cursor],p.audit_inputs[row]);assign(outputs[cursor],p.audit_outputs[row])
+                    order[row][0]=id;order[row][1]=cursor;cursor=cursor+1
+                }
+            }
+            save_tensor(path+".audit"+str(id)+".inputs.npy",inputs)
+            save_tensor(path+".audit"+str(id)+".outputs.npy",outputs)
+        }
+    }
+    save_tensor(path+".audit_order.npy",order)
+}
+fn _profile(p: Program,s: Q.Session,c: Calls.Calls,bank: tensor[int64,1]) -> Ret.Context {
+    let r=match s.retirement { Some(r)=>r,None=>panic("common program needs explicit retirement profile") }
+    assert(s.caps == p.config[3] & s.vocabulary == p.config[9] & c.caps == s.caps &
+        c.state_size == p.ledger_size & c.eligibility_offset >= 0 & r.config[10] == p.config[4] &
+        len(bank) == p.config[1]*p.config[6],"common Session2/ledger/result profile differs")
+    return r
+}
+gpu kernel metadata(parsed: buf[int64],descriptor: buf[int64],out: buf[int64],n: uint32) group 64 {
+    let i=global_id()
+    if i == 0 {
+        out[0]=parsed[n+7];out[1]=parsed[n+8];out[2]=parsed[n+9];out[3]=parsed[n+11];out[4]=parsed[20]
+        out[53]=descriptor[0];out[54]=descriptor[1];out[55]=descriptor[18]
+    }
+    if i < 48 { out[5+i]=parsed[23+i] }
+}
+gpu kernel mode(command: buf[int64],event: int64,error: buf[int64]) group 16 {
+    let i=global_id()
+    if i < 9 { command[i]=0 }
+    if i == 0 { command[0]=event }
+    if i == 1 { command[1]=error[0] }
+}
+gpu kernel latch(ticket: buf[int64],scope: buf[int64],pending: buf[int64]) group 1 {
+    if ticket[25] == 1 {
+        pending[0]=1
+        for i in uint32(0)..5 { pending[1+i]=ticket[26+i];pending[6+i]=scope[i] }
+    }
+}
+gpu kernel grant_input(scope: buf[int64],ledger: buf[int64],input: buf[int64],n: uint32) group 1 {
+    input[0]=scope[2];input[1]=ledger[n];input[2]=ledger[n+1]
+}
+gpu kernel clear_pending(descriptor: buf[int64],pending: buf[int64]) group 1 {
+    if descriptor[0] == 1 | descriptor[0] == 2 { pending[0]=0 }
+}
+fn _ledger(p: Program,c: Calls.Calls,command: tensor[int64,1]) {
+    assert(len(command) == 10,"common logical ledger command")
+    _copy(c.ledger.output[0..p.ledger_size],c.ledger_input,0)
+    _copy(command,c.ledger_input,p.ledger_size)
+    B.queue_graph(c.ledger,c.ledger_input)
+    _record(p,17,c.ledger,c.ledger_input)
+    _copy(c.ledger.output[0..p.ledger_size],c.input,0)
+}
+fn _ticket(p: Program,c: Calls.Calls,applied: tensor[int64,1]) {
+    assert(len(applied) == 1,"actual safe-retirement witness shape")
+    _copy(c.ledger.output[0..p.ledger_size],p.ticket.input,9)
+    _copy(p.scope,p.ticket.input,9+p.ledger_size)
+    _copy(p.ticket_command,p.ticket.input,14+p.ledger_size)
+    _copy(applied,p.ticket.input,23+p.ledger_size)
+    Recur.queue(p.ticket)
+    _record(p,15,p.ticket.graph,p.ticket.input)
+    _ledger(p,c,p.ticket.graph.output[9..19])
+    launch(latch,1,p.ticket.graph.output,p.scope,p.pending)
+}
+fn _adapter(p: Program) {
+    _copy(p.metadata,p.inputs[ADAPTER],0)
+    _copy(p.scope,p.inputs[ADAPTER],56)
+    _copy(p.permission,p.inputs[ADAPTER],61)
+    _copy(p.adapter_command,p.inputs[ADAPTER],67)
+    _helper(p,ADAPTER)
+    _copy(p.helpers[ADAPTER].output,p.adapter.input,35)
+    Recur.queue(p.adapter)
+    _record(p,14,p.adapter.graph,p.adapter.input)
+}
+fn _results(p: Program,command: tensor[int64,1],bank: tensor[int64,1]) {
+    Results.queue(p.results,command,bank)
+    _record(p,16,p.results.graph,p.results.input)
+}
+# Bounded ByteLevel transport; only a compiled replay length crosses to the
+# host. Every actual selector/parser transition can be independently replayed.
+fn _piece(p: Program,token: tensor[int64,1]) {
+    let s=p.pieces
+    gpu_batch_begin()
+    launch(Pieces.lookup,1,s.input,s.spans,s.dimensions,s.raw_count,token,tensor([1],"int64"))
+    B.queue_graph(s.graph,s.input)
+    _record(p,13,s.graph,s.input)
+    launch(Pieces.copy_count,1,s.graph.output,s.raw_count)
+    gpu_batch_end()
+    let count=s.graph.output[1]
+    assert(count >= 0 & count <= s.max_piece,"common token replay count")
+    for cursor in 0..count {
+        gpu_batch_begin()
+        launch(Pieces.piece_byte,1,s.graph.output,s.bytes,s.byte,cursor,len(s.bytes))
+        gpu_batch_end()
+        let parsed=Json.step(p.parser,s.byte,tensor([0],"int64"))
+        gpu_batch_begin()
+        _record(p,12,p.parser.engine,p.parser.input)
+        gpu_batch_end()
+    }
+}
+fn _accept(p: Program,s: Q.Session,c: Calls.Calls,bank: tensor[int64,1],descriptor: tensor[int64,1]) {
+    let r=_profile(p,s,c,bank)
+    let final=Pieces.finish(p.pieces)
+    gpu_batch_begin()
+    _record(p,12,p.parser.engine,p.parser.input)
+    launch(metadata,1,final,descriptor,p.metadata,p.parser.size)
+    _copy(p.metadata,p.inputs[PREVIEW],0);_helper(p,PREVIEW)
+    _copy(p.helpers[PREVIEW].output,p.adapter.input,35);Recur.queue(p.adapter)
+    _record(p,14,p.adapter.graph,p.adapter.input)
+    _copy(p.metadata,p.inputs[ADMISSION],0)
+    _copy(p.adapter.graph.output[35..47],p.inputs[ADMISSION],56)
+    _copy(r.caps,p.inputs[ADMISSION],68);_helper(p,ADMISSION)
+    _ledger(p,c,p.helpers[ADMISSION].output[0..10])
+    _copy(p.helpers[ADMISSION].output,p.inputs[SCOPE],0)
+    _copy(c.ledger.output[p.ledger_size..p.ledger_size+4],p.inputs[SCOPE],12)
+    _copy(p.metadata[55..56],p.inputs[SCOPE],16);_helper(p,SCOPE)
+    _copy(p.helpers[SCOPE].output[0..5],p.scope,0)
+    _copy(p.helpers[SCOPE].output[5..11],p.permission,0)
+    _copy(p.helpers[SCOPE].output[11..12],p.application_error,0)
+    launch(mode,1,p.ticket_command,0,p.application_error)
+    _ticket(p,c,tensor([0],"int64"))
+    _copy(p.scope,p.inputs[ACCEPTED],0);_copy(p.permission,p.inputs[ACCEPTED],5)
+    _copy(p.ticket.state,p.inputs[ACCEPTED],11);_helper(p,ACCEPTED)
+    _copy(p.helpers[ACCEPTED].output,p.permission,0)
+    _copy(tensor([0,0],"int64"),p.adapter_command,0);_adapter(p)
+    _copy(p.scope,p.inputs[RESULT_OPEN],0);_copy(p.permission,p.inputs[RESULT_OPEN],5);_helper(p,RESULT_OPEN)
+    _results(p,p.helpers[RESULT_OPEN].output,bank)
+    _copy(tensor([-1,-1,-1,-1,0,0,-1,0,-1,-1,-1,1,-1],"int64"),p.dispatch.terminal,0)
+    gpu_batch_end()
+}
+# Completed actor/token graph descriptor controls reset/piece/finish; raw task,
+# mail, native fields and forced skill returns have no common ingress opcode.
+fn ingress(p: Program,s: Q.Session,c: Calls.Calls,bank: tensor[int64,1],token: tensor[int64,1],descriptor: tensor[int64,1]) -> tensor[int64,1] {
+    assert(len(token) == 1 & len(descriptor) == 19,"captured common actor descriptor")
+    gpu_batch_begin()
+    _copy(descriptor,p.inputs[INGRESS],0);_copy(token,p.inputs[INGRESS],19);_copy(p.owner,p.inputs[INGRESS],20)
+    _copy(p.seen_position,p.inputs[INGRESS],22)
+    _helper(p,INGRESS)
+    _copy(p.helpers[INGRESS].output[5..6],p.seen_position,0)
+    gpu_batch_end()
+    let kind=p.helpers[INGRESS].output[0]
+    assert(kind >= 0 & kind <= 3,"compiled common ingress opcode")
+    if kind == 1 { Pieces.reset(p.pieces) }
+    if kind == 2 { _piece(p,token) }
+    if kind == 3 { _accept(p,s,c,bank,descriptor) }
+    return p.helpers[INGRESS].output
+}
+# One bounded backend microstep. No LM token, model KV or actor action parser is
+# advanced here. Native completion never calls Calls.queue_complete: the common
+# ticket alone closes the existing logical attempt after protected projection.
+fn step(p: Program,s: Q.Session,c: Calls.Calls,bank: tensor[int64,1]) {
+    let r=_profile(p,s,c,bank)
+    gpu_batch_begin()
+    launch(mode,1,p.ticket_command,1,p.application_error)
+    _ticket(p,c,tensor([0],"int64"))
+    _copy(p.ticket.graph.output[19..25],p.permission,0)
+    launch(grant_input,1,p.scope,c.ledger.output,c.grant_input,p.ledger_size)
+    B.queue_graph(c.grant_graph,c.grant_input)
+    _record(p,18,c.grant_graph,c.grant_input)
+    launch(Calls.grants_output,(c.caps+32)/64,c.grant_graph.output,c.grants,c.tickets,c.caps)
+    Dispatch.queue(p.dispatch,s,p.adapter.graph.output[35..47],p.permission,tensor([1],"int64"),c.grants,c.tickets)
+    gpu_batch_end()
+    let operation=Dispatch.execute(p.dispatch,s,p.parser.byte_values)
+    gpu_batch_begin()
+    _copy(p.scope,p.inputs[AFTER],0);_copy(operation[0..12],p.inputs[AFTER],5)
+    _copy(p.permission,p.inputs[AFTER],17);_copy(p.dispatch.terminal,p.inputs[AFTER],23)
+    _copy(s.event,p.inputs[AFTER],36);_copy(s.control[0..2],p.inputs[AFTER],48);_helper(p,AFTER)
+    _copy(p.helpers[AFTER].output[0..2],p.adapter_command,0);_adapter(p)
+    _results(p,p.helpers[AFTER].output[2..15],bank)
+    _copy(operation[0..12],p.inputs[FINISH],0);_copy(p.results.graph.output,p.inputs[FINISH],12);_helper(p,FINISH)
+    _copy(p.helpers[FINISH].output,p.ticket_command,0);_ticket(p,c,tensor([0],"int64"))
+    # Close/cancel above precedes Q event/owner clearing; terminal data is latched.
+    _copy(p.ticket.state,p.inputs[RETIRE],0);_copy(p.scope,p.inputs[RETIRE],9);_helper(p,RETIRE)
+    Q.queue_retire(s,p.helpers[RETIRE].output)
+    _copy(p.scope,p.inputs[ACK],0);_copy(r.safe_caps,p.inputs[ACK],5);_helper(p,ACK)
+    launch(mode,1,p.ticket_command,5,tensor([0],"int64"))
+    _ticket(p,c,p.helpers[ACK].output)
+    gpu_batch_end()
+}
+# Caller binds the current authoritative ABI3 state, then executes only the
+# returned bounded descriptor:1 submits RESULT command5,2 discards stale work,
+#0 does nothing. Afterwards acknowledge_publication clears that pending item.
+fn publication(p: Program,actor_state: tensor[int64,1],c: Calls.Calls) -> tensor[int64,1] {
+    assert(len(actor_state) >= p.core_size,"common publication actor profile")
+    gpu_batch_begin()
+    _copy(actor_state[0..p.core_size],p.inputs[PUBLISH],0)
+    _copy(p.ticket.state,p.inputs[PUBLISH],p.core_size)
+    _copy(p.scope,p.inputs[PUBLISH],p.core_size+9)
+    _copy(p.pending,p.inputs[PUBLISH],p.core_size+14)
+    _copy(c.ledger.output[0..p.ledger_size],p.inputs[PUBLISH],p.core_size+25)
+    _helper(p,PUBLISH)
+    gpu_batch_end()
+    return p.helpers[PUBLISH].output
+}
+fn acknowledge_publication(p: Program) { launch(clear_pending,1,p.helpers[PUBLISH].output,p.pending) }

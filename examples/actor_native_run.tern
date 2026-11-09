@@ -5,6 +5,7 @@ import hybrid_int_model as H
 import hybrid_int_decode as D
 import actor_model as A
 import actor_execute as R
+import actor_progress as Progress
 
 extern { fn setenv(name: str, value: str, overwrite: int32) -> int32 }
 if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "gpu", 0) }
@@ -44,7 +45,7 @@ if len(a) == 7 { tape = load_tensor(a[6], "int64", 2) }
 let trace = zeros("int64", [steps, 7]) - 1
 let done = 0
 for tick in 0..steps {
-    if -R.prepare(rt) { break }
+    if Progress.selected(R.prepare(rt)) == None { break }
     let row = zeros("int64", [7])
     if tick < shape(tape)[0] {
         assert(rt.control.output[1] == tape[tick][0], "teacher tape actor differs from circuit selection")
@@ -56,6 +57,7 @@ for tick in 0..steps {
 }
 save_tensor(a[4] + "_trace.npy", trace)
 save_tensor(a[4] + "_state.npy", rt.control.output)
+print("actor progress:", Progress.read(rt.control.output, rt.actors))
 save_tensor(a[4] + "_arena.npy", rt.arena)
 let positions: list[int] = []
 for d in bank.decoders { push(positions, D.position(d)) }

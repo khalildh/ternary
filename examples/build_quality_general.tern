@@ -1,0 +1,111 @@
+# TRAIN_U32 DOCSRC_U32 LABELS.txt QUOTAS.tsv EXCLUSIONS PHRASES LENGTHS OUT SCAN
+# Original mixed TRAIN stream, no inferred labels. One docsrc cell per terminal EOT0.
+import ordinary_k0_format as F
+import tokfile
+import sha256 as H
+import train_files as Files
+import json as J
+from json import JArr, JInt, JObj, JStr
+
+fn eligible(doc: ints, phrases: tensor[int64,2], lengths: ints) -> logic {
+    for i in 0..len(doc)-1 { if doc[i]<17 { return false } }
+    for p in 0..len(lengths) {
+        let n=lengths[p]
+        for i in 0..max(0,len(doc)-n+1) {
+            if doc[i]!=phrases[p][0] { continue }
+            let same=true
+            for j in 1..n { if doc[i+j]!=phrases[p][j] { same=false; break } }
+            if same { return false }
+        }
+    }
+    return true
+}
+let a=args()
+assert(len(a)==9,"TRAIN_U32 DOCSRC_U32 LABELS.txt QUOTAS.tsv EXCLUSIONS PHRASES LENGTHS OUT SCAN")
+let scan=parse_int(a[8]); let out=a[7]
+assert(scan>0 & scan<=64000000 & -file_exists(out),"quality replay bounded fresh output")
+assert(file_size(a[0])%4==0 & file_size(a[1])%4==0 & scan<=tokfile.count_with(a[0],4),"quality replay source alignment")
+let source_count=tokfile.count_with(a[1],4)
+let labels: list[str]=[]
+for name in split(read_file(a[2]),"\n") {
+    if name!="" {
+        assert(-has(labels,name),"quality replay duplicate label")
+        push(labels,name)
+    }
+}
+assert(len(labels)>0 & len(labels)<=128,"quality replay source label bound")
+let budgets=ints_zeros(len(labels)); let minima=ints_zeros(len(labels)); let maxima=ints_zeros(len(labels)); let quota=0
+for line in split(read_file(a[3]),"\n") {
+    if line=="" { continue }
+    let f=split(line,"\t"); assert(len(f)==4,"quality replay quota row")
+    let found=-1
+    for j in 0..len(labels) { if labels[j]==f[0] { found=j } }
+    assert(found>=0,"quality replay unknown source")
+    let budget=parse_int(f[1])
+    assert(budgets[found]==0 & budget>0 & budget<=1000000,"quality replay quota")
+    let low=parse_int(f[2]); let high=parse_int(f[3])
+    assert(low>=2 & low<=high & high<=65536,"quality replay document length profile")
+    budgets[found]=budget; minima[found]=low; maxima[found]=high; quota=quota+budget
+}
+assert(quota>0 & quota<=8000000,"quality replay total quota")
+let excluded=map_new()
+for hash in split(read_file(a[4]),"\n") {
+    if hash!="" { F.digest(hash); map_set(excluded,hash,true) }
+}
+let phrases=load_tensor(a[5],"int64",2); let lengths=to_ints(load_tensor(a[6],"int64",1))
+assert(len(lengths)==shape(phrases)[0] & len(lengths)<=256,"quality replay phrase count")
+for n in lengths { assert(n>0 & n<=shape(phrases)[1],"quality replay phrase size") }
+Files.make_dir(out)
+write_bytes(out+"/train.bin",ints_zeros(0)); write_bytes(out+"/train.mask.bin",ints_zeros(0))
+write_file(out+"/documents.jsonl","")
+let ones=ints_zeros(65536)
+for i in 0..len(ones) { ones[i]=1 }
+let tokens=ints_zeros(len(labels)); let docs=ints_zeros(len(labels)); let long=ints_zeros(len(labels))
+let label_values=ints_zeros(0); let label_start=0
+let at=0; let lo=0; let ordinal=0; let total=0; let accepted=0; let rejected=0
+while at<scan {
+    let n=min(262144,scan-at); let chunk=tokfile.load_with(a[0],at,n,4)
+    for i in 0..n {
+        assert(chunk[i]>=0 & chunk[i]<177147,"quality replay base vocabulary")
+        if chunk[i]!=0 { continue }
+        if ordinal>=label_start+len(label_values) {
+            assert(ordinal<source_count,"quality replay missing source label")
+            label_start=ordinal
+            label_values=tokfile.load_with(a[1],ordinal,min(8192,source_count-ordinal),4)
+        }
+        let label=label_values[ordinal-label_start]
+        assert(label>=0 & label<len(labels),"quality replay invalid source label")
+        let end=at+i+1; let begin=lo; let count=end-lo; let record=ordinal
+        lo=end; ordinal=ordinal+1
+        if budgets[label]==0 | count<minima[label] | count>maxima[label] | tokens[label]+count>budgets[label] { continue }
+        let doc=tokfile.load_with(a[0],begin,count,4)
+        if -eligible(doc,phrases,lengths) { rejected=rejected+1; continue }
+        let raw=read_bytes_at(a[0],4*begin,4*count); let hash=H.hex_bytes(raw)
+        if map_get_or(excluded,hash,false) { rejected=rejected+1; continue }
+        map_set(excluded,hash,true)
+        append_bytes(out+"/train.bin",raw); append_bytes(out+"/train.mask.bin",ones[0..count])
+        append_file(out+"/documents.jsonl",J.dump(JObj([
+            ("source",JStr(labels[label])),("source_document",JInt(record)),
+            ("source_span",JArr([JInt(begin),JInt(end)])),("output_span",JArr([JInt(total),JInt(total+count)])),
+            ("document_sha256",JStr(hash))]))+"\n")
+        tokens[label]=tokens[label]+count; docs[label]=docs[label]+1; accepted=accepted+1; total=total+count
+        if count>8192 { long[label]=long[label]+count }
+    }
+    at=at+n
+    let enough=true
+    for j in 0..len(labels) { if budgets[j]-tokens[j]>1024 { enough=false } }
+    if enough { break }
+}
+assert(accepted>0,"quality replay no acceptable documents")
+let counts: list[J.Json]=[]
+for j in 0..len(labels) {
+    if budgets[j]>0 {
+        assert(tokens[j]*10>=9*budgets[j],"quality replay named source quota shortfall")
+        push(counts,JObj([("source",JStr(labels[j])),("tokens",JInt(tokens[j])),("documents",JInt(docs[j])),("long_tokens",JInt(long[j]))]))
+    }
+}
+write_file(out+"/meta.json",J.dump(JObj([("version",JInt(1)),("dtype",JStr("uint32")),
+    ("vocab_size",JInt(179334)),("source_base_vocabulary",JInt(177147)),("train_tokens",JInt(total)),
+    ("supervised_tokens",JInt(total)),("documents",JInt(accepted)),("sources",JArr(counts)),
+    ("scanned_tokens",JInt(at)),("scanned_documents",JInt(ordinal)),("filtered_documents",JInt(rejected))]))+"\n")
+print(format("quality general {} documents {} raw and supervised tokens",accepted,total))

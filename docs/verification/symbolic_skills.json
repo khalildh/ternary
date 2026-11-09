@@ -1,0 +1,38 @@
+{
+  "scope": "CPU native Tern symbolic optimizer + existing Python skill reference semantics; no model training or GPU run",
+  "targeted_tests": "16 passed in 1.54s; tests/test_symbolic_skills.py",
+  "demo": {
+    "original_calls": 6,
+    "optimized_calls": 3,
+    "answer": 52
+  },
+  "effect_demo": {
+    "original_calls": 8,
+    "optimized_calls": 5,
+    "event_payloads": [
+      52,
+      52
+    ]
+  },
+  "benchmark": {
+    "cases": 9,
+    "rounds": 5,
+    "repeats_per_round": 100,
+    "warmup": 10,
+    "redundant_demo_original_ns": 8670.0,
+    "redundant_demo_optimized_ns": 5073.75,
+    "already_minimal_cases": 8,
+    "other_cases_speedup": "not observed",
+    "planning_ms_range": [
+      7.376167,
+      17.1865
+    ]
+  },
+  "limitations": [
+    "Concrete closed-graph equivalence, not arbitrary-program formal proof",
+    "Local ordered event sink, not real actor delivery",
+    "Byte-codec native fixtures, not full-model training data",
+    "Compiled-weight and whole-model speedups unmeasured",
+    "Concurrent training may affect CPU timings"
+  ]
+}

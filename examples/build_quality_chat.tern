@@ -1,0 +1,100 @@
+# PLAN.tsv EXCLUSIONS.txt PHRASES.npy LENGTHS.npy OUT
+# One original TRAIN cache per plan row: label, path, scan tokens, output budget.
+# Files are read in bounded chunks. Every emitted row is a complete source doc.
+import assistant_replay_mask as Mask
+import ordinary_k0_format as F
+import tokfile
+import sha256 as H
+import train_files as Files
+import json as J
+from json import JArr, JInt, JObj, JStr
+
+fn contains_phrase(doc: ints, phrases: tensor[int64,2], lengths: ints) -> logic {
+    for p in 0..len(lengths) {
+        let n=lengths[p]
+        for i in 0..max(0,len(doc)-n+1) {
+            if doc[i]!=phrases[p][0] { continue }
+            let same=true
+            for j in 1..n {
+                if doc[i+j]!=phrases[p][j] { same=false; break }
+            }
+            if same { return true }
+        }
+    }
+    return false
+}
+fn has_reserved(doc: ints) -> logic {
+    for t in doc { if t>=5 & t<=16 { return true } }
+    return false
+}
+let a=args()
+assert(len(a)==5,"PLAN.tsv EXCLUSIONS.txt PHRASES.npy LENGTHS.npy OUT")
+assert(-file_exists(a[4]),"quality chat requires a fresh output")
+let plans=split(read_file(a[0]),"\n")
+assert(len(plans)>1 & len(plans)<=17,"quality chat source count")
+let excluded=map_new(); let labels=map_new()
+for d in split(read_file(a[1]),"\n") {
+    if d!="" { F.digest(d); map_set(excluded,d,true) }
+}
+let phrases=load_tensor(a[2],"int64",2)
+let lengths=to_ints(load_tensor(a[3],"int64",1))
+assert(len(lengths)==shape(phrases)[0] & len(lengths)<=256,"quality chat phrase count")
+for n in lengths { assert(n>0 & n<=shape(phrases)[1],"quality chat phrase length") }
+
+let out=a[4]; Files.make_dir(out)
+write_bytes(out+"/train.bin",ints_zeros(0))
+write_bytes(out+"/train.mask.bin",ints_zeros(0))
+write_file(out+"/documents.jsonl","")
+let stats: list[J.Json]=[]
+let total=0; let supervised=0; let accepted=0
+for plan in plans {
+    if plan=="" { continue }
+    let p=split(plan,"\t")
+    assert(len(p)==4 & p[0]!="" & -map_get_or(labels,p[0],false),"quality chat source plan row")
+    map_set(labels,p[0],true)
+    let name=p[0]; let source=p[1]; let scan=parse_int(p[2]); let budget=parse_int(p[3])
+    assert(scan>0 & scan<=8388608 & budget>0 & budget<=scan & file_size(source)%4==0 &
+           scan<=tokfile.count_with(source,4),"quality chat scan bounds")
+    let start=0; let at=0; let emitted=0; let kept=0; let sup=0
+    let skipped=0; let invalid=0; let blocked=0; let over=0
+    while at<scan & emitted<budget {
+        let k=min(131072,scan-at)
+        let chunk=tokfile.load_with(source,at,k,4)
+        for i in 0..k {
+            assert(chunk[i]>=0 & chunk[i]<177147,"quality chat source outside base vocabulary")
+            if chunk[i]!=0 { continue }
+            let end=at+i+1; let n=end-start; let lo=start
+            start=end
+            if n<2 | n>8192 { invalid=invalid+1; continue }
+            if emitted+n>budget { over=over+1; continue }
+            let raw=read_bytes_at(source,4*lo,4*n)
+            let digest=H.hex_bytes(raw)
+            if map_get_or(excluded,digest,false) { skipped=skipped+1; continue }
+            let doc=tokfile.load_with(source,lo,n,4)
+            let mask=Mask.mask_document(doc)
+            if -mask.valid | has_reserved(doc) { invalid=invalid+1; continue }
+            if contains_phrase(doc,phrases,lengths) { blocked=blocked+1; continue }
+            # Accepted TRAIN hashes also exclude duplicates across source labels.
+            map_set(excluded,digest,true)
+            append_bytes(out+"/train.bin",raw); append_bytes(out+"/train.mask.bin",mask.mask)
+            append_file(out+"/documents.jsonl",J.dump(JObj([
+                ("source",JStr(name)),("source_span",JArr([JInt(lo),JInt(end)])),
+                ("output_span",JArr([JInt(total),JInt(total+n)])),("document_sha256",JStr(digest)),
+                ("supervised_tokens",JInt(mask.supervised)),("user_turns",JInt(mask.users)),
+                ("assistant_turns",JInt(mask.assistants))]))+"\n")
+            emitted=emitted+n; total=total+n; kept=kept+1; accepted=accepted+1
+            sup=sup+mask.supervised; supervised=supervised+mask.supervised
+        }
+        at=at+k
+    }
+    assert(kept>0,"quality chat source had no eligible documents")
+    push(stats,JObj([("source",JStr(name)),("tokens",JInt(emitted)),("documents",JInt(kept)),
+        ("supervised",JInt(sup)),("examined_tokens",JInt(at)),("end_of_last_examined_document",JInt(start)),
+        ("excluded_or_duplicate",JInt(skipped)),("invalid",JInt(invalid)),
+        ("heldout_phrase",JInt(blocked)),("over_budget",JInt(over))]))
+}
+assert(accepted>0,"quality chat no accepted TRAIN data")
+write_file(out+"/meta.json",J.dump(JObj([("version",JInt(1)),("dtype",JStr("uint32")),
+    ("vocab_size",JInt(179334)),("source_base_vocabulary",JInt(177147)),("train_tokens",JInt(total)),
+    ("supervised_tokens",JInt(supervised)),("documents",JInt(accepted)),("sources",JArr(stats))]))+"\n")
+print(format("quality chat {} documents {} raw tokens {} supervised",accepted,total,supervised))

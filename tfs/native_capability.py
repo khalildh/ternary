@@ -149,8 +149,11 @@ def validate_evidence(receipt, identity):
 def verify_descriptor(descriptor):
     if not isinstance(descriptor, dict):
         raise ValueError("native capability must be an object")
-    if descriptor.get("protocol") != "native-skill" or descriptor.get("version") != 1:
+    if descriptor.get("protocol") != "native-skill" or type(descriptor.get("version")) is not int or descriptor.get("version") not in (1, 2):
         raise ValueError("unsupported native capability version")
+    if descriptor.get("version") == 2 and (not isinstance(descriptor.get("abi"), dict) or
+            descriptor["abi"].get("composition_semantics") != "guarded-session2-rpc-v1" or descriptor["abi"].get("fixture_only")):
+        raise ValueError("unsupported version 2 native ABI")
     if digest({k: v for k, v in descriptor.items() if k != "descriptor_id"}) != descriptor.get("descriptor_id"):
         raise ValueError("native descriptor hash differs")
     if descriptor.get("engine") != "compiled-skill-rpc" or descriptor.get("learned_delegation") is not False:
@@ -161,8 +164,13 @@ def verify_descriptor(descriptor):
     if digest(descriptor["abi"]) != descriptor.get("abi_sha256"):
         raise ValueError("native ABI hash differs")
     abi = descriptor["abi"]
+    if descriptor["version"] == 1 and abi.get("composition_semantics") == "guarded-session2-rpc-v1":
+        raise ValueError("guarded service requires descriptor version 2")
     if abi.get("fixture_only") is not True:
-        if abi.get("artifact_version") != 2 or abi.get("composition_semantics") != "source-isolated-v1" or \
+        if descriptor["version"] == 2:
+            from .native_abi2 import validate_abi
+            validate_abi(descriptor)
+        if abi.get("artifact_version") != 2 or abi.get("composition_semantics") not in ("source-isolated-v1", "guarded-session2-rpc-v1") or \
                 abi.get("service_kind") != "explicit-single-circuit" or \
                 abi.get("ticket_layer") != "typed-rpc-host-transport" or \
                 abi.get("wire_protocol") != "ttl/0.1" or abi.get("payload_codec") != "native-token-ids/v1":
