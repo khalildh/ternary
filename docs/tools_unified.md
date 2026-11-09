@@ -327,3 +327,41 @@ binary; RAW896's numbers reproduce the documented ones bit for bit, losses sha25
 
 The native fine-tunes cost 0.050 / 0.057 nats of language against the base they started from (the lineage's own
 gate was a 0.03 increase per step, applied step by step; summed over the lineage it is past the gate).
+
+**The held-out tool evaluation** (`tfs/tooleval_native.py`): 1,000 cases (`heldout(ts, 1000, seed=11)`: 66-67 per
+family, 15 families, the three chain families included), **every operand pair and list of every training set
+excluded** (`tooleval_native keys`: 13,515 pairs and 7,295 lists from RAW896's native corpus, the 44k curriculum, the
+provider line's plans and its reserved sets, a superset of the diagnostic's 508 pairs and 223 lists), prompts
+rendered as the native corpus renders them (`ternary.tokens.build_prompt`), greedy decoding, budget 256. Two runners
+on the same cases: the **native Session2 runtime** (the compiled tool nets on Metal, 5-7 s per case) on the first 200,
+and the **serve runner** (`hybrid_int_gen serve=1` with the tool specs on the host, 0.1 s per case) on all 1,000;
+on the 200 cases both ran they agree on every case (`call_exact` 200 / 200, `answer_ok` 200 / 200; 199 / 200
+replies token-identical, the one difference after a `<|big|>` call whose response the serve runner's Python spec
+and the native runtime render differently, scored wrong by both), so the serve runner's 1,000-case numbers stand
+for the native runtime's (80.0% [73.9, 85.0] on the 200 through the native runtime, 78.1% on the 1,000).
+
+| RAW896, 1,000 held-out cases | n | call exact | answer right | both |
+|---|---|---|---|---|
+| all | 1000 | 78.4% [75.7, 80.8] | 78.6% [76.0, 81.0] | **78.1% [75.4, 80.6]** |
+| single calls (calc.*, sort.*) | 802 | | | **96.0% [94.4, 97.2]** |
+| chains (calc→calc, sort→add→mul, min/max→calc) | 198 | | | **5.6% [3.1, 9.7]** |
+| calc.add / sub / mul / div | 67 each | 98.5 / 100 / 100 / 100% | | |
+| sort.sort / desc / min / max / rev / uniq / kth / count | 66-67 each | 100 / 74.6 / 100 / 97.0 / 100 / 100 / 98.5 / 87.9% | | |
+| chain.calc_calc | 66 | 16.7% [9.6, 27.4] | 19.7% | 16.7% |
+| chain.sort_add_mul (the #356 class) | 66 | **0.0% [0.0, 5.5]** | 0.0% | 0.0% |
+| chain.sort_min_calc | 66 | **0.0% [0.0, 5.5]** | 0.0% | 0.0% |
+
+Every forced token was the spec's (6,772); 211 of the 219 misses are `tool_input` (the model called the wrong tool or
+operation, or with the wrong operands: `<|sort_kth|>` for "sort the list, add the two smallest ...", `<|big_cmp|>` for
+a two-step calculation, `<|sort|>` ascending for "sort descending"), 3 `no_result`. The single-call families are
+what RAW896 was trained on (97%); the chains, phrased as a user would phrase them, are not solved (5.6%): with n = 66
+per chain family the interval excludes anything above 5.5%, where the lineage's 8 frozen chains could not
+distinguish 0 / 8 from 2 / 8.
+
+**next6 final** has no tool tokens in its vocabulary (V = 177,147: the toolset's blocks begin at 177,147), so its
+tool score is 0 by construction, and it needs the merge before any tool fine-tune. **The choice**: next6's final
+checkpoint is better on both language suites by 0.05 nats, RAW896 carries 97% of the single-call behaviour and the
+curriculum's token layouts. The tool gain of RAW896 is far outside noise (96.0% vs 0% on single calls), so by the
+rule "default to next6's final if RAW896's tool gain is within noise" **the base is RAW896**: the M4 run starts from
+`runs/stage1-local-native-20261108-v3/step_00896`, with its language cost (0.05 nats) as the thing to watch and the
+next6 numbers above as the reference the gates compare against.
