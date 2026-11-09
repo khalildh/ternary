@@ -61,7 +61,8 @@ kind, literal calls, files holding calls and skeletons read back, echoes): 6 ses
 runs, 45 registry entries, every wire equal. The echo on the front net equals the echo's own net bit for bit (fire,
 code and every internal wire) on 6 more sessions, and meets the composite spec in its own toolset; the incremental
 decoders equal the forwards with the front decoder owned or shared; a tiny merged hybrid with `front,echo_front`
-keeps the base logits bit for bit where nothing fires and the forced token the argmax by more than B.
+keeps the base logits bit for bit where nothing fires and the forced token the argmax by more than B. The compiled
+program (ternc, ARM64) exports files byte-identical to the interpreter's.
 
 ## What a consumer looks like: the echo
 
