@@ -1,0 +1,24 @@
+import hybrid_int_model as HM
+import latent_kernels as K
+
+let c=HM.cfg_of(tensor([80,32,8,4,8,4,1,6,127,0,32,4],"int64"))
+HM.use_gathered()
+let first=HM.ctx(c,true)
+let head=HM.share_h2(first)
+assert(len(head)==1,"expected gathered buffers")
+assign(head[0].EP,12); assign(head[0].EPT,13); assign(head[0].eP,14)
+assign(head[0].PG,15); assign(head[0].KMG,16); assign(head[0].RF,17)
+first.H2B[0].cur[0]=1
+let c2=HM.cfg_of(tensor([80,32,8,4,8,4,1,9,127,0,32,4],"int64"))
+let second=HM.ctx_with_h2(c2,true,head)
+let b=second.H2B[0]
+let fresh=HM.h2_bufs(c2,9,true)[0]
+assert(b.EP==fresh.EP & b.EPT==fresh.EPT & b.eP==fresh.eP &
+    b.PG==fresh.PG & b.KMG==fresh.KMG & b.RF==fresh.RF,"shared scratch equals a fresh context")
+assert(b.cur[0]==0 & b.ld[3]==fresh.ld[3] & b.ld[3]!=first.H2B[0].ld[3],"fresh head context state")
+b.PG[0]=71
+assert(head[0].PG[0]==71,"scratch must reuse the underlying allocation")
+let w=tensor([-1,0,1,-128,127],"int8")
+let p=zeros("int16",[5])
+launch(K.sync_trit_master,1,w,p,5)
+assert(p==tensor([-256,0,256,-32768,32512],"int16"),"exact trit master")

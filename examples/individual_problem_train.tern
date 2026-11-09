@@ -1,0 +1,175 @@
+# Whole-record causal continuation. Each forward/backward has B=1 and T=row.N.
+# A pinned order lists (shard,row), not concatenated token windows. Updates may
+# accumulate complete records; no attention state crosses a record boundary.
+import hybrid_int_train as HT
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import hybrid_int_kernels as K
+import latent_kernels as L
+import latent_phase_io as IO
+import latent_schedule_portable as P
+import individual_problem_data as Data
+import train_files as Files
+
+type Aggregate = { matrices:list[tensor[int32,2]], gains:list[tensor[int64,2]], rows:tensor[int32,1] }
+type Active = { X:HM.Ctx, Bw:HM.Bwd }
+
+fn aggregate(base:HM.Params,c:HM.Cfg)->Aggregate {
+    let matrices:list[tensor[int32,2]]=[]; let gains:list[tensor[int64,2]]=[]
+    for m in base.mats { push(matrices,zeros("int32",[shape(m.G)[0],shape(m.G)[1]])) }
+    for g in base.gains { push(gains,zeros("int64",[shape(g.G)[0],shape(g.G)[1]])) }
+    return Aggregate {matrices:matrices,gains:gains,rows:zeros("int32",[c.V])}
+}
+fn reset(a:Aggregate) {
+    for m in a.matrices { assign(m,0) }
+    for g in a.gains { assign(g,0) }
+    assign(a.rows,0)
+}
+fn collect(a:Aggregate,X:HM.Ctx,base:HM.Params) {
+    gpu_batch_begin()
+    for i in 0..len(a.matrices) {
+        let n=shape(a.matrices[i])[0]*shape(a.matrices[i])[1]
+        if i==0 & HM.efast(X) {
+            launch(L.accumulate_head,HM.cdiv(n,256),a.matrices[i],base.mats[i].G,X.H2B[0].RF,a.rows,X.cfg.D,n)
+        } else {
+            launch(L.add_gradient,HM.cdiv(n,256),a.matrices[i],base.mats[i].G,n)
+            if i==0 { assign(a.rows,1) }
+        }
+    }
+    for i in 0..len(a.gains) {
+        launch(L.add_gain_gradient,HM.cdiv(shape(a.gains[i])[1],256),a.gains[i],base.gains[i].G,shape(a.gains[i])[1])
+    }
+    gpu_batch_end()
+}
+fn apply(a:Aggregate,X:HM.Ctx,base:HM.Params,lr:int,positions:int)->list[int] {
+    for i in 0..len(a.matrices) { assign(base.mats[i].G,a.matrices[i]) }
+    for i in 0..len(a.gains) { assign(base.gains[i].G,a.gains[i]) }
+    gpu_batch_begin()
+    HM.gsq(X,base,65536)
+    if HM.efast(X) {
+        launch(K.pf_copy,HM.cdiv(X.cfg.V,256),a.rows,X.H2B[0].RF,0,X.cfg.V)
+        launch(K.rowsq,HM.cdiv(X.cfg.V*32,256),HM.flat32(base.mats[0].G),X.G.RB.SQ,X.cfg.D,65536,X.cfg.V,X.G.RB.RO[0])
+    }
+    gpu_batch_end()
+    return HM.update_accumulated(X,base,lr,1,positions)
+}
+fn attach(c:HM.Cfg,shared:list[HM.H2Shared])->Active {
+    let X=HM.ctx_with_h2(c,true,shared)
+    return Active {X:X,Bw:HM.bwd_bufs(X)}
+}
+fn drop(active:list[Active],base:HM.Params) {
+    let a=pop(active)
+    HM.rule_pull(a.X,base)
+    if HM.etrit() {
+        let e=base.mats[0]
+        launch(L.sync_trit_master,HM.cdiv(a.X.cfg.V*a.X.cfg.D,256),HM.flat8(e.W),reshape(e.P,[-1]),a.X.cfg.V*a.X.cfg.D)
+    }
+}
+fn visit(active:list[Active],base:HM.Params,acc:Aggregate,r:Data.Row,counter:int,seed:int)->list[int] {
+    let a=active[0]; let X=a.X
+    assert(X.N==r.N & X.cfg.B==1 & X.cfg.T==r.N,"individual exact context")
+    # Full-sequence causal training recomputes every key/value from this row.
+    # There is no decoder KV cache. Reset latent hooks even for equal lengths.
+    HM.clear_latent(X)
+    HM.set_dxin(false,zeros("int32",[0,0]))
+    gpu_batch_begin()
+    HM.forward(X,base,r.tokens,r.targets)
+    HM.backward(X,base,a.Bw,r.tokens,counter,seed)
+    gpu_batch_end()
+    collect(acc,X,base)
+    return [HT.loss_sum(X),tsum(cast(ge(r.targets,0),"int64"))]
+}
+fn canonical(path:str)->str {
+    let p=realpath(path,ptr_null()); assert(-ptr_is_null(p),"individual path cannot resolve")
+    let result=ptr_str(p); free(p); return result
+}
+fn verify_isolation(active:list[Active],base:HM.Params,first:Data.Row,other:Data.Row) {
+    let X=active[0].X
+    assert(first.N==other.N & -(first.tokens==other.tokens),"isolation check requires distinct equal-length records")
+    let expected=X.LOSS+0
+    HM.clear_latent(X)
+    gpu_batch_begin(); HM.forward(X,base,other.tokens,other.targets); gpu_batch_end()
+    HM.clear_latent(X)
+    gpu_batch_begin(); HM.forward(X,base,first.tokens,first.targets); gpu_batch_end()
+    assert(X.LOSS==expected,"individual context leaked another record's activations")
+    print(format("individual isolation verified A-B-A loss-vector parity N{}",first.N))
+}
+
+let a=args()
+assert(len(a)>=5 & a[0]=="individual-train","individual-train SOURCE DATA ORDER.npy OUT manifest_sha256=... order_sha256=... updates=N")
+assert(HT.GPU & HT.ETRIT & -HM.lora_on(),"individual trainer requires full native GPU and carried etrit")
+let source=a[1]; let root=a[2]; let order_path=a[3]; let out=a[4]
+let pin=HT.opt("manifest_sha256",""); let order_pin=HT.opt("order_sha256","")
+let updates=parse_int(HT.opt("updates","1")); let threshold=parse_int(HT.opt("update_positions","2048"))
+let lr=parse_int(HT.opt("lr","67109")); let seed=parse_int(HT.opt("seed","20261108"))
+assert(updates>0 & threshold>0 & threshold<=65536 & lr>0,"individual update schedule bounds")
+let index=Data.load_index(root,pin)
+Data.pinned(order_path,order_pin); IO.check_dtype(order_path,"<i8")
+let order=load_tensor(order_path,"int64",2)
+assert(shape(order)[1]==2 & shape(order)[0]>0,"individual order shape")
+let total=0; let groups=0
+for i in 0..shape(order)[0] {
+    let bucket=order[i][0]; let row=order[i][1]
+    assert(bucket>=0 & bucket<len(index.shards),"individual order shard")
+    let s=index.shards[bucket]
+    assert(row>=0 & row<s.S,"individual order row")
+    total=total+s.N
+    if total>=threshold { groups=groups+1; total=0 }
+}
+assert(groups>=updates,"individual order lacks complete optimizer groups")
+let original=Dec.load_cfg(source)
+assert(original.D==768 & original.NL==12 & original.V==179334 & original.NE<=1,"individual full model profile")
+P.require_optimizer_inventory(source,original)
+IO.fresh_output_many(out,[source,root,order_path],canonical)
+let c=Dec.with_bt(original,1,index.shards[order[0][0]].N)
+IO.configure(c,original,source)
+HM.use_gathered(); HM.set_freeze(0)
+let base=HT.load_params(c,source,seed,true)
+HT.setup_etrit(c,base,seed,lr,source)
+HT.setup_ttrit(c,base,seed,lr,source,out)
+let multipliers=HT.setup_lr_mults(c,HT.lr_kept(source))
+let active=[attach(c,[])]
+let shared=HM.share_h2(active[0].X)
+let acc=aggregate(base,c)
+let source_step=base.mats[1].st.t
+let counter=source_step
+let step=0; let positions=0; let records=0; let loss=0; let targets=0; let processed=0
+HT.NATIVE_METADATA[0]=source
+write_file(out+"/policy.json","{\"kind\":\"individual_whole_problem_causal\",\"source\":"+HT.json_str(source)+",\"optimizer_restart\":false,\"packing\":false,\"clipping\":false,\"padding\":false,\"update_positions_threshold\":"+str(threshold)+",\"lr_q32\":"+str(lr)+",\"manifest_sha256\":"+HT.json_str(pin)+",\"order_sha256\":"+HT.json_str(order_pin)+",\"latent_history_training\":false,\"benefit\":\"unestablished\"}\n")
+IO.copy_bytes(order_path,out+"/order.npy")
+for cursor in 0..shape(order)[0] {
+    let bucket=order[cursor][0]; let row=order[cursor][1]; let shard=index.shards[bucket]
+    if c.T!=shard.N {
+        drop(active,base)
+        c=Dec.with_bt(original,1,shard.N); IO.configure(c,original,source)
+        push(active,attach(c,shared))
+    }
+    let data=Data.read_shard(shard)
+    let r=Data.row(shard,data,row)
+    counter=counter+1
+    let result=visit(active,base,acc,r,counter,seed)
+    if cursor==0 & HT.opt("verify_isolation","0")=="1" {
+        assert(shard.S>1,"isolation probe needs a second record")
+        verify_isolation(active,base,r,Data.row(shard,data,(row+1)%shard.S))
+    }
+    positions=positions+r.N; records=records+1; processed=processed+r.N
+    loss=loss+result[0]; targets=targets+result[1]
+    append_file(out+"/records.jsonl","{\"cursor\":"+str(cursor)+",\"shard\":"+str(bucket)+",\"row\":"+str(row)+",\"pool\":"+HT.json_str(shard.pool)+",\"N\":"+str(r.N)+",\"loss_q16\":"+str(result[0])+",\"targets\":"+str(result[1])+",\"backward_counter\":"+str(counter)+"}\n")
+    print(format("individual record{} pool{} N{} targets{} pending_positions{}",cursor,shard.pool,r.N,result[1],positions))
+    if positions<threshold { continue }
+    let update=apply(acc,active[0].X,base,lr,positions)
+    step=step+1
+    append_file(out+"/metrics.jsonl","{\"update\":"+str(step)+",\"records\":"+str(records)+",\"positions\":"+str(positions)+",\"processed_positions\":"+str(processed)+",\"loss_q16\":"+str(loss)+",\"targets\":"+str(targets)+",\"gmul\":"+str(update[0])+",\"clips\":"+str(update[1])+"}\n")
+    print(format("individual update{} records{} positions{} targets{} gmul{}",step,records,positions,targets,update[0]))
+    if step==updates {
+        let checkpoint=out+"/step_"+str(step)
+        HT.save_state(c,active[0].X,base,checkpoint)
+        save_tensor(checkpoint+"/cfg.npy",HM.cfg_vec(original))
+        IO.copy_model_metadata(source,checkpoint,out)
+        save_tensor(checkpoint+"/individual.meta.npy",tensor([1,source_step,step,cursor+1,counter,processed,seed,lr,threshold],"int64"))
+        IO.copy_bytes(out+"/policy.json",checkpoint+"/individual.policy.json")
+        break
+    }
+    reset(acc); positions=0; records=0; loss=0; targets=0
+}
+assert(step==updates,"individual requested optimizer updates incomplete")
