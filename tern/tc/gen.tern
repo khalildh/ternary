@@ -2102,13 +2102,14 @@ fn int_binary(op, t, a, b, rc, is_safe) {
             if r < 0 { ins = "sub" }
             checked([format("{} x2, {}, #{}", ins, a, abs(r))], "", "_rt_add", a, b, r, r > 0, r < 0)
         } else {
-            let ins = "adds"
+            # (no 64-bit overflow check: the operands are in range, see checked)
+            let ins = "add"
             let slow = "_rt_add"
             if o == "-" {
-                ins = "subs"
+                ins = "sub"
                 slow = "_rt_sub"
             }
-            checked([format("{} x2, {}, {}", ins, a, rhs(b, r, "x1"))], "b.vs", slow, a, b, r, true, true)
+            checked([format("{} x2, {}, {}", ins, a, rhs(b, r, "x1"))], "", slow, a, b, r, true, true)
         }
     } else if op == "*" {
         if b == "" & (rc == 0 | rc == 1 | rc == -1) {
@@ -2153,13 +2154,15 @@ fn int_binary(op, t, a, b, rc, is_safe) {
 }
 
 fn checked(compute, overflow_branch, slow, a, b, rc, upper, lower) {
+    # The two-sided check (compiler.py's checked): x2 + MAX as an unsigned number is at most 2 MAX exactly
+    # when x2 is in range, for any 64-bit x2 and for the unchecked 64-bit sum of two in-range ints.
     let slow_label = new_label("slow")
     let done = new_label("done")
     emits(compute)
     x28_used[0] = true
     if overflow_branch != "" { emit(overflow_branch + " " + slow_label) }
     if upper & lower {
-        emits(["cmp x2, x28", "ccmn x2, x28, #8, le", "b.lt " + slow_label])
+        emits(["add x3, x2, x28", "cmp x3, x28, lsl #1", "b.hi " + slow_label])
     } else if upper {
         emits(["cmp x2, x28", "b.gt " + slow_label])
     } else {
