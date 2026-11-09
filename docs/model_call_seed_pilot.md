@@ -88,4 +88,5 @@ optimizer: eight explicit passes over the 48 signed examples, interleaved with
 contexts. The complete order has 150,071 input positions and 101,838 targets,
 ends on an optimizer boundary, and drops no rows. This follow-up preserves the
 original frozen remote prompts and the language/native gates. Its final results
-will be recorded separately; registration is not evidence of learning.
+are recorded separately in `docs/model_call_diverse_training.md`; registration
+alone is not evidence of learning.
