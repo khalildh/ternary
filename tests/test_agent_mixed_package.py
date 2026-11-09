@@ -123,3 +123,34 @@ def test_all_ordinary_snapshot_keeps_all_latent_payload_bytes_and_zero_U(inputs,
     assert manifest["continuation"]["class_steps"]==dict(language_sft=3,skill_sft=2,actor_phase=0)
     assert manifest["continuation"]["latent_u_steps"]==0
     assert P._files(source/"latent")==P._files(out/"latent")==before
+
+
+def test_teacher_snapshot_requires_explicit_version_and_keeps_job_admission_closed(inputs,tmp_path):
+    from test_agent_mixed_contract import make_teacher_profile
+    from crowd import agent_mixed_jobs as Jobs
+
+    source,options=inputs;make_teacher_profile(source)
+    description=C.describe_checkpoint(source)
+    before=P._files(source)
+    options.update(expected_source_inventory_sha256=P.digest(before),
+                   protected_source_files=description["unclassified_source_files"])
+    out=tmp_path/"teacher-package"
+    with pytest.raises(ValueError,match="explicitly requested source ABI"):
+        M.create_source_package(source,out,**options)
+    assert not out.exists()
+    manifest=M.create_source_package(source,out,training_state_abi=C.TEACHER_ABI,**options)
+    package_id=manifest["package_id"]
+    assert manifest==M.check_source_package(out,package_id,expected_training_state_abi=C.TEACHER_ABI)
+    assert manifest["format"]==M.TEACHER_FORMAT and manifest["kind"]==M.TEACHER_KIND
+    assert manifest["qualification"]=="unqualified-source-snapshot"
+    assert manifest["profile"]["learning_rate_peak_i64_decimal"]=="268435"
+    assert manifest["continuation"]["class_steps"]==dict(language_sft=1,skill_sft=1,actor_phase=0,teacher_phase=2)
+    assert manifest["continuation"]["latent_u_steps"]==2
+    assert P._files(source)==before
+    with pytest.raises(ValueError,match="unsupported mixed container profile"):
+        M.check_source_package(out,package_id)
+    with pytest.raises(ValueError,match="unsupported mixed container profile"):
+        Jobs.make_job(out,tmp_path/"inputs",expected_package_id=package_id,steps=1,trainer=tmp_path/"trainer",
+            receipt={},receipt_verifier=None,expected_receipt_verifier_sha256="a"*64,opted_in=True)
+    with pytest.raises(ValueError):
+        P.check_package(out,package_id)

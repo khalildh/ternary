@@ -162,3 +162,72 @@ def test_base_header_identity_is_separate_from_weight_and_source_identity(mixed)
 def test_positive_only_source_is_not_a_mixed_source(checkpoint):
     with pytest.raises(ValueError):
         M.describe_checkpoint(checkpoint)
+
+
+def make_teacher_profile(source, *, long_order=False):
+    logical = json.loads((source/"schedule.json").read_bytes())
+    logical.update(version=4, training_profile=M.TEACHER_ABI)
+    logical["buckets"].append(dict(id="teacher-first", **{"class":"teacher_phase"},
+        state_encoding="implicit_zero", N=5, K=2, S=3, pin="c"*64))
+    logical["order"] = [3,1,3,0] + ([0,2] * 100173 if long_order else [2])
+    pinned(source/"schedule.json",logical,"schedule.pin")
+    mapping = json.loads((source/"schedule.mapping.json").read_bytes())
+    mapping["logical_schedule_sha256"] = (source/"schedule.pin").read_text().strip()
+    mapping["buckets"].append(dict(id="teacher-first",path="historical-unavailable/teacher"))
+    pinned(source/"schedule.mapping.json",mapping,"schedule.mapping.pin")
+    np.save(source/"bucket.profiles.npy",np.array([[e[k] for k in ("N","K","S")] for e in logical["buckets"]],np.int64))
+    np.save(source/"bucket.order.npy",np.array(logical["order"],np.int64))
+    np.save(source/"bucket.classes.npy",np.array([0,1,2,3],np.int64))
+    np.save(source/"bucket.meta.npy",np.array([5,4,4,0,34635,0,7,1,1,0,2,268435],np.int64))
+    np.save(source/"bucket.cursors.npy",np.array([1,0,0,2],np.int64))
+    (source/"policy.json").write_text(json.dumps(dict(version=5,kind="experimental_mixed_policy",
+        training_profile=M.TEACHER_ABI,optimizer_restart=False,source="/unavailable/learner",
+        source_inventory_sha256="d"*64,benefit="unestablished")))
+
+
+def test_teacher_representation_exact_long_order_and_independent_clocks(mixed):
+    make_teacher_profile(mixed,long_order=True)
+    raw = (mixed/"schedule.json").read_bytes()
+    pin = hashlib.sha256(raw).hexdigest()
+    with pytest.raises(ValueError,match="unsupported mixed logical profile"):
+        M.validate_logical(raw,expected_sha256=pin)
+    assert len(M.validate_logical(raw,expected_sha256=pin,
+        expected_training_state_abi=M.TEACHER_ABI)["order"])==200350
+    before = P._files(mixed)
+    result = M.describe_checkpoint(mixed)
+    assert result["schedule_sha256"]==pin
+    assert result["schedule_version"]==4 and result["bucket_metadata_version"]==5
+    assert result["proposed_training_state_abi"]==M.TEACHER_ABI
+    assert result["learning_rate_i64_decimal"]=="34635" and result["learning_rate_peak_i64_decimal"]=="268435"
+    assert result["class_steps"]==dict(language_sft=1,skill_sft=1,actor_phase=0,teacher_phase=2)
+    assert result["latent"]["optimizer_steps"]==2 and result["embedding_u_steps"]==9
+    assert result["base_rule_domains"]["E"]["steps"]==0
+    assert result["headers"]["bucket.order.npy"]["shape"]==[200350]
+    assert not any(result[k] for k in ("donor_admission","browser_profile_verified","quality_established"))
+    assert P._files(mixed)==before
+
+
+@pytest.mark.parametrize("fault",["wrong-version","v4-width","teacher-class","teacher-cursor","teacher-position",
+                                  "teacher-encoding","teacher-n","teacher-k","lr-peak","policy-abi"])
+def test_teacher_representation_rejects_cross_version_and_inconsistent_carry(mixed,fault):
+    make_teacher_profile(mixed)
+    if fault in ("teacher-encoding","teacher-n","teacher-k"):
+        path=mixed/"schedule.json";logical=json.loads(path.read_bytes())
+        key,value={"teacher-encoding":("state_encoding","dense_committed"),"teacher-n":("N",4),"teacher-k":("K",0)}[fault]
+        logical["buckets"][-1][key]=value
+        pinned(path,logical,"schedule.pin")
+    elif fault=="policy-abi":
+        path=mixed/"policy.json";policy=json.loads(path.read_bytes())
+        policy["training_profile"]=M.ABI;path.write_text(json.dumps(policy))
+    elif fault=="teacher-cursor":
+        np.save(mixed/"bucket.cursors.npy",np.array([1,0,0,1],np.int64))
+    else:
+        path=mixed/"bucket.meta.npy";meta=np.load(path)
+        if fault=="wrong-version":meta[0]=4
+        if fault=="v4-width":meta=meta[:10]
+        if fault=="teacher-class":meta[9],meta[10]=1,1  # preserves both global and total U
+        if fault=="teacher-position":meta[2]=3
+        if fault=="lr-peak":meta[11]=34634
+        np.save(path,meta)
+    with pytest.raises(ValueError):
+        M.describe_checkpoint(mixed)
