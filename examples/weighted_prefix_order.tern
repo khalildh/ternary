@@ -1,0 +1,65 @@
+# Explicit new-job ordering. No model weights, admission, or resumed cursors.
+fn placement(original: int, prefix: int) -> ints {
+    assert(original>0 & prefix>=0,"weighted prefix pool bounds")
+    let total=original+prefix; let credit=0
+    if prefix>0 { credit=original }
+    let out=ints_zeros(total); let o=0; let p=0
+    for i in 0..total {
+        credit=credit+prefix
+        if credit>=total { credit=credit-total; out[i]=-1-p; p=p+1 } else { out[i]=o; o=o+1 }
+    }
+    assert(o==original & p==prefix,"weighted prefix interleave count")
+    return out
+}
+type Bucket = { n: int, skill: int, count: int, start: int }
+type Cost = { policy: int, prefix: int }
+type Budget = { steps: int, raw: int, policy: int, native: int, divisor: int }
+fn replay(buckets: list[Bucket], costs: list[Cost], cap: Budget) -> list[(int,int)] {
+    assert(len(buckets)>0 & len(buckets)<=256 & cap.steps>0 & cap.steps<=4096 &
+           cap.raw>0 & cap.raw<=2097152 & cap.policy>0 & cap.policy<=cap.raw &
+           cap.native>0 & cap.native<=cap.policy & cap.divisor>=2 & cap.divisor<=100,"weighted visit limits")
+    let end=0
+    for b in buckets {
+        assert(b.n>0 & b.n<=512 & (b.skill==0 | b.skill==1) &
+               b.count>0 & b.count*b.n<=131072 & b.start==end,"weighted bucket bounds")
+        end=end+b.count
+        assert(end<=len(costs),"weighted missing row costs")
+        for j in b.start..end {
+            let c=costs[j]
+            assert(c.policy>0 & c.policy<=b.n & (c.prefix==0 | c.prefix==b.skill),"weighted row cost")
+        }
+    }
+    assert(end==len(costs),"weighted excess row costs")
+    let visits=ints_zeros(len(buckets)); let cursors=ints_zeros(len(buckets))
+    let result: list[(int,int)]=[]
+    let raw=0; let policy=0; let native=0
+    for step in 0..cap.steps {
+        let best=[-1,-1]
+        for i in 0..len(buckets) {
+            let b=buckets[i]; let c=costs[b.start+cursors[i]]
+            if raw+b.n>cap.raw | policy+c.policy>cap.policy { continue }
+            if b.skill==1 & (native+c.policy>cap.native | (native+c.policy)*cap.divisor>policy+c.policy) { continue }
+            let j=best[b.skill]
+            if j>=0 {
+                let other=buckets[j]; let next=costs[other.start+cursors[j]]
+                let priority=visits[i]*other.count-visits[j]*b.count
+                if priority>0 { continue }
+                if priority==0 {
+                    if c.prefix<next.prefix { continue }
+                    if c.prefix==next.prefix & b.count<=other.count { continue }
+                }
+            }
+            best[b.skill]=i
+        }
+        let selected=best[1]
+        if selected<0 { selected=best[0] }
+        if selected<0 { break }
+        let b=buckets[selected]; let j=cursors[selected]; let c=costs[b.start+j]
+        push(result,(selected,j))
+        visits[selected]=visits[selected]+1
+        cursors[selected]=j+1
+        if cursors[selected]==b.count { cursors[selected]=0 }
+        raw=raw+b.n; policy=policy+c.policy; native=native+b.skill*c.policy
+    }
+    return result
+}
