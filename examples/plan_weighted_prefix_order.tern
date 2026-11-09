@@ -1,0 +1,30 @@
+import ordinary_k0_format as F
+import weighted_prefix_order as W
+from weighted_prefix_order import Bucket, Cost, Budget
+import json as J
+from json import JArr, JInt
+
+let a=args()
+assert(len(a)==8,"COSTS COSTS_SHA OUT VISITS RAW POLICY NATIVE DIVISOR")
+assert(-file_exists(a[2]) & F.bounded_hash(a[0])==a[1],"weighted order fresh output and cost pin")
+let buckets: list[Bucket]=[]; let costs: list[Cost]=[]
+let at=0; let n=0; let skill=0; let count=0
+for line in split(read_file(a[0]),"\n") {
+    if line=="" { continue }
+    let fields=split(line,"\t")
+    assert(len(fields)==5,"weighted cost row width")
+    if at==0 {
+        n=parse_int(fields[0]); skill=parse_int(fields[1]); count=parse_int(fields[2])
+        assert(count>0 & len(buckets)<256,"weighted cost group bounds")
+        push(buckets,Bucket{n:n,skill:skill,count:count,start:len(costs)})
+        at=count
+    }
+    assert(parse_int(fields[0])==n & parse_int(fields[1])==skill & parse_int(fields[2])==count,"weighted cost group schema")
+    push(costs,Cost{policy:parse_int(fields[3]),prefix:parse_int(fields[4])})
+    at=at-1
+}
+assert(at==0,"weighted cost group truncated")
+let cap=Budget{steps:parse_int(a[3]),raw:parse_int(a[4]),policy:parse_int(a[5]),native:parse_int(a[6]),divisor:parse_int(a[7])}
+let rows: list[J.Json]=[]
+for (i,j) in W.replay(buckets,costs,cap) { push(rows,JArr([JInt(i),JInt(j)])) }
+write_file(a[2],J.dump(JArr(rows))+"\n")

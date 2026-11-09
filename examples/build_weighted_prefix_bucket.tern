@@ -1,0 +1,132 @@
+# Same-N derived native K0 bucket. All slices come from independently certified
+# original TRAIN rows. No token, target, origin, decoder, or renderer conversion.
+import json as J
+from json import JObj, JArr, JInt
+import ordinary_k0_format as F
+import train_files as Files
+import weighted_prefix_order as W
+
+type Parent = {
+    id: str, n: int, s: int, manifest: J.Json, metadata: list[str],
+    tokens: tensor[int64,2], targets: tensor[int64,3]
+}
+fn open_parent(root: str, entry: J.Json) -> Parent {
+    F.object(entry,["id","class","state_encoding","N","K","S","path","pin"])
+    let id=F.string(entry,"id"); let path=F.string(entry,"path")
+    assert(starts_with(id,"skill_N") & -contains(id,"/") & path=="buckets/"+id,"weighted native parent path")
+    let n=F.number(entry,"N"); let s=F.number(entry,"S")
+    assert(n>0 & n<=512 & s>0 & s*n<=131072 & F.number(entry,"K")==0 &
+           F.string(entry,"class")=="skill_sft" & F.string(entry,"state_encoding")=="implicit_zero","weighted parent bounds/profile")
+    let p=root+"/"+path; let pin=F.string(entry,"pin")
+    F.digest(pin)
+    assert(F.content_pin(p,"skill_sft","implicit_zero")==pin,"weighted parent bucket pin")
+    for name in ["ledger.npy","initial_z.npy","phase_metadata.jsonl","phase_manifest.json"] {
+        assert(-file_exists(p+"/"+name),"weighted parent has phase state")
+    }
+    let manifest=unwrap(J.read(p+"/sft_manifest.json"))
+    F.object(manifest,["version","kind","split","class","N","K","S","D","V","state_encoding",
+        "renderer_sha256","tokenizer_sha256","package_sha256","runtime_sha256","operator_sha256",
+        "source_sha256","certified_zero_history","successful_latent_steps","latent_think_id","decoder_profile"])
+    assert(F.number(manifest,"version")==1 & F.string(manifest,"kind")=="ordinary-zero-state-sft-bucket" &
+           F.string(manifest,"split")=="train" & F.string(manifest,"class")=="skill_sft" &
+           F.number(manifest,"N")==n & F.number(manifest,"K")==0 & F.number(manifest,"S")==s &
+           F.number(manifest,"successful_latent_steps")==0 & J.dump(F.field(manifest,"certified_zero_history"))=="true" &
+           F.string(manifest,"state_encoding")=="implicit_zero","weighted parent manifest")
+    let tokens=load_tensor(p+"/tokens.npy","int64",2); let targets=load_tensor(p+"/targets.npy","int64",3)
+    assert(list_eq(shape(tokens),[s,n]) & list_eq(shape(targets),[s,1,n]),"weighted parent tensor shape")
+    let lines=split(read_file(p+"/sft_metadata.jsonl"),"\n")
+    assert(len(lines)==s+1 & lines[s]=="","weighted parent row count")
+    return Parent{id:id,n:n,s:s,manifest:manifest,metadata:lines,tokens:tokens,targets:targets}
+}
+fn compatible(a: J.Json, b: J.Json) {
+    match a {
+        JObj(fields) => {
+            for (key,val) in fields {
+                if key=="S" | key=="N" { continue }
+                assert(J.dump(val)==J.dump(F.field(b,key)),"weighted parent provenance/profile differs")
+            }
+        }
+        _ => { panic("weighted manifest object") }
+    }
+}
+fn manifest(a: J.Json, size: int) -> J.Json {
+    let fields: list[(str,J.Json)]=[]
+    match a {
+        JObj(pairs) => {
+            for (key,val) in pairs {
+                if key=="S" { push(fields,(key,JInt(size))) } else { push(fields,(key,val)) }
+            }
+        }
+        _ => { panic("weighted manifest object") }
+    }
+    return JObj(fields)
+}
+type Ref = { p: int, row: int, call: int, close_token: int, close: int, repeat: int }
+let a=args()
+assert(len(a)==4,"PARENT PLAN PLAN_SHA OUT")
+assert(-file_exists(a[3]) & F.bounded_hash(a[1])==a[2],"weighted prefix fresh output and plan pin")
+let plan=unwrap(J.read(a[1]))
+F.object(plan,["version","recipe","dest","sources","prefix"])
+assert(F.number(plan,"version")==1 & F.string(plan,"recipe")=="native-close-ceiling-N-v1","weighted prefix recipe")
+let dest=open_parent(a[0],F.field(plan,"dest")); let n=dest.n
+let sources: list[Parent]=[]
+for s in unwrap(J.as_list(F.field(plan,"sources"))) {
+    let p=open_parent(a[0],s)
+    compatible(dest.manifest,p.manifest)
+    assert(p.n>=n,"weighted source cannot provide complete prefix")
+    push(sources,p)
+}
+let refs: list[Ref]=[]; let repeats=map_new()
+for obj in unwrap(J.as_list(F.field(plan,"prefix"))) {
+    let v=unwrap(J.as_list(obj))
+    assert(len(v)==6,"weighted prefix reference fields")
+    let p=unwrap(J.as_int(v[0])); let row=unwrap(J.as_int(v[1])); let call=unwrap(J.as_int(v[2]))
+    let close_token=unwrap(J.as_int(v[3])); let close=unwrap(J.as_int(v[4])); let repeat=unwrap(J.as_int(v[5]))
+    assert(p>=0 & p<len(sources),"weighted prefix source parent")
+    let s=sources[p]
+    assert(row>=0 & row<s.s & call>=0 & call<32 & close>0 & close<=n & n-close<=8 & close_token>=0 &
+           s.targets[row][0][close-1]==close_token,"weighted prefix source close")
+    let key=format("{}:{}:{}",p,row,call)
+    assert(repeat==map_get_or(repeats,key,0) & repeat<16,"weighted prefix repeat ordinal")
+    map_set(repeats,key,repeat+1)
+    push(refs,Ref{p:p,row:row,call:call,close_token:close_token,close:close,repeat:repeat})
+}
+let size=dest.s+len(refs)
+assert(len(refs)>0 & size*n<=131072,"weighted derived cell bound")
+let v=F.number(dest.manifest,"V"); let think=F.number(dest.manifest,"latent_think_id")
+let out=a[3]; Files.make_dir(out)
+let t=zeros("int64",[size,n]); let y=zeros("int64",[size,1,n])
+write_file(out+"/sft_metadata.jsonl",""); write_file(out+"/row_lineage.tsv","")
+let order=W.placement(dest.s,len(refs))
+for i in 0..size {
+    let pick=order[i]; let p=dest; let j=pick; let call=-1; let close=-1; let repeat=-1
+    if pick<0 { let r=refs[-1-pick]; p=sources[r.p]; j=r.row; call=r.call; close=r.close; repeat=r.repeat }
+    let m=unwrap(J.parse(p.metadata[j]))
+    F.object(m,["index","document_id","document_sha256","span","origin","mask","successful_latent_steps","initial_state"])
+    assert(F.number(m,"index")==j & F.number(m,"successful_latent_steps")==0 & F.string(m,"initial_state")=="zero","weighted row state")
+    let span=unwrap(J.as_list(F.field(m,"span"))); assert(len(span)==2,"weighted row span")
+    let start=unwrap(J.as_int(span[0]))
+    assert(start>=0 & unwrap(J.as_int(span[1]))==start+p.n+1 & (pick>=0 | start==0),"weighted row prefix frame")
+    if pick<0 { assert(p.tokens[j][0]==0,"weighted prefix BOS") }
+    let origins=unwrap(J.as_list(F.field(m,"origin"))); let masks=unwrap(J.as_list(F.field(m,"mask")))
+    assert(len(origins)==p.n & len(masks)==p.n,"weighted parent source origins")
+    let o: list[J.Json]=[]; let bits: list[J.Json]=[]; let supervised=0
+    for k in 0..n {
+        let x=p.tokens[j][k]; let target=p.targets[j][0][k]
+        let role=unwrap(J.as_str(origins[k])); let bit=unwrap(J.as_int(masks[k]))
+        assert(x>=0 & x<v & x!=think,"weighted input vocabulary/THINK")
+        assert((bit==0 & target==-1 & has(["prompt","tool","runtime"],role)) |
+               (bit==1 & target>=0 & target<v & target!=think & role=="policy"),"weighted row mask/origin")
+        if bit==1 & k+1<p.n { assert(target==p.tokens[j][k+1],"weighted next source target") }
+        t[i][k]=x; y[i][0][k]=target; push(o,origins[k]); push(bits,masks[k]); supervised=supervised+bit
+    }
+    assert(supervised>0,"weighted row no policy targets")
+    let row=JObj([("index",JInt(i)),("document_id",F.field(m,"document_id")),("document_sha256",F.field(m,"document_sha256")),
+        ("span",JArr([JInt(start),JInt(start+n+1)])),("origin",JArr(o)),("mask",JArr(bits)),
+        ("successful_latent_steps",JInt(0)),("initial_state",F.field(m,"initial_state"))])
+    append_file(out+"/sft_metadata.jsonl",J.dump(row)+"\n")
+    append_file(out+"/row_lineage.tsv",format("{}\t{}\t{}\t{}\t{}\t{}\n",i,p.id,j,call,close,repeat))
+}
+save_tensor(out+"/tokens.npy",t); save_tensor(out+"/targets.npy",y)
+write_file(out+"/sft_manifest.json",J.dump(manifest(dest.manifest,size))+"\n")
+write_file(out+"/bucket.pin",F.content_pin(out,"skill_sft","implicit_zero")+"\n")
