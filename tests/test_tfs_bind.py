@@ -125,7 +125,7 @@ def test_examples(ts):
     assert s.after([bl.BIND, ca.CALC, bl.U[1], ca.ADD, bl.U[0], ca.EQ])[-1] == bl.ERR
     assert s.after([bl.BIND, ca.CALC, bl.ALL, ca.ADD, bl.U[0], ca.EQ])[-1] == bl.ERR
     assert s.after([bl.BIND, ca.CALC, bl.U[0], ca.ADD, bl.U[0], ca.ADD, bl.U[0], ca.ADD, bl.U[0], ca.ADD,
-                    bl.U[0], ca.EQ])[-1] == bl.ERR
+                    bl.U[0], ca.ADD, bl.U[0], ca.EQ])[-1] == bl.ERR                  # 13 slots > M = 12
     # a dead skeleton (a word inside): nothing forced, the call runs as written
     assert s.after([bl.BIND, 18, *ca.call(1, "add", 2)]) == [bl.BIND, 18, *ca.call(1, "add", 2), *ca.number(3), ca.DONE]
     # an opener that is not a destination's: error

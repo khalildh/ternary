@@ -408,7 +408,9 @@ fn build(lo: int, V: int, dims: list[int], quotes: str, dst: list[list[int]]) ->
     let i = sub(c, pos, g)
     let sel: list[int] = []
     for j in 0..M {
-        push(sel, andb(c, [expanding, exists[j], geb(c, sub(c, i, P[j]), 0), leb(c, sub(c, i, P[j + 1]), -1)], []))
+        # (not badbit: a <|bind_go|> copied by a quoting tool after an unrelated <|bind|> has no expansion, the
+        # spec's empty one; the invalid skeleton's slots would otherwise be copied while i < P[M])
+        push(sel, andb(c, [expanding, exists[j], geb(c, sub(c, i, P[j]), 0), leb(c, sub(c, i, P[j + 1]), -1)], [badbit]))
     }
     let sel_any = orb(c, sel)
     let offs: list[int] = []

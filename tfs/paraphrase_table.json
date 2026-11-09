@@ -1,0 +1,3302 @@
+{
+ "source": "Datamuse (https://api.datamuse.com/words?rel_syn=W and ?ml=W, max 25), fetched 2026-11-09 for the operations, nouns and connectives below, then reviewed by hand: a candidate is accepted only if it keeps the operation's meaning and operand order in a frame; the rejected ones are listed with the reason. Frames and the ordering-sensitive phrasings are hand-written.",
+ "datamuse": {
+  "ml_add": [
+   "total",
+   "sum up",
+   "tot up",
+   "add up",
+   "sum",
+   "summate",
+   "impart",
+   "contribute",
+   "supply",
+   "bring",
+   "bestow",
+   "lend",
+   "append",
+   "tot",
+   "tally",
+   "add together",
+   "tote up",
+   "joining",
+   "combine",
+   "combined",
+   "integrate",
+   "unite",
+   "incorporate",
+   "subjoin",
+   "connect"
+  ],
+  "ml_afterwards": [
+   "later",
+   "later on",
+   "after",
+   "subsequently",
+   "thereafter",
+   "eventually",
+   "since",
+   "subsequent",
+   "then",
+   "consequently",
+   "ago",
+   "following",
+   "second",
+   "secondly",
+   "once",
+   "next",
+   "retrospectively",
+   "accordingly",
+   "beyond",
+   "further",
+   "forward",
+   "behind",
+   "wake",
+   "late",
+   "upon"
+  ],
+  "ml_arrange": [
+   "order",
+   "put",
+   "set up",
+   "fix up",
+   "stage",
+   "bring about",
+   "format",
+   "do",
+   "set",
+   "dress",
+   "coiffe",
+   "coiffure",
+   "coif",
+   "organize",
+   "arrangement",
+   "ordering",
+   "sorting",
+   "sorted",
+   "sort",
+   "organising",
+   "assemble",
+   "organizing",
+   "make",
+   "organized",
+   "organization"
+  ],
+  "ml_ascending": [
+   "upward",
+   "rise",
+   "ascensive",
+   "ascendant",
+   "rising",
+   "ascendent",
+   "ascent",
+   "ascension",
+   "up",
+   "uphill",
+   "acclivitous",
+   "climbing",
+   "scandent",
+   "assurgent",
+   "increasing",
+   "growing",
+   "mounting",
+   "promotion",
+   "clout",
+   "influence",
+   "spiralling",
+   "spiraling",
+   "amount",
+   "upshift",
+   "promotional"
+  ],
+  "ml_backwards": [
+   "rearward",
+   "back",
+   "rearwards",
+   "fro",
+   "behind",
+   "conversely",
+   "reverse",
+   "retrograde",
+   "inverse",
+   "reversed",
+   "regressive",
+   "forth",
+   "sideways",
+   "away",
+   "upside",
+   "down",
+   "retrospectively",
+   "retroactively",
+   "ago",
+   "past",
+   "previously",
+   "earlier",
+   "rear",
+   "upstream",
+   "astern"
+  ],
+  "ml_calculate": [
+   "compute",
+   "figure",
+   "cypher",
+   "cipher",
+   "reckon",
+   "estimate",
+   "account",
+   "forecast",
+   "count on",
+   "direct",
+   "aim",
+   "arithmetical",
+   "arithmetic",
+   "calculation",
+   "calculus",
+   "computed",
+   "computation",
+   "computing",
+   "computational",
+   "numeracy",
+   "design",
+   "calc",
+   "quantify",
+   "count",
+   "simulate"
+  ],
+  "ml_compute": [
+   "cypher",
+   "cipher",
+   "calculate",
+   "figure",
+   "reckon",
+   "computation",
+   "computational",
+   "calculating",
+   "calculated",
+   "calculus",
+   "calculation",
+   "informatics",
+   "computerised",
+   "computer",
+   "numeracy",
+   "software",
+   "cyber",
+   "calc",
+   "counting",
+   "count",
+   "quantify",
+   "processing",
+   "process",
+   "prorate",
+   "determine"
+  ],
+  "ml_count": [
+   "enumeration",
+   "enumerate",
+   "numeration",
+   "reckoning",
+   "reckon",
+   "number",
+   "weigh",
+   "consider",
+   "matter",
+   "tally",
+   "total",
+   "quantify",
+   "addition",
+   "subparagraph",
+   "sorting",
+   "amount",
+   "qty",
+   "include",
+   "tell",
+   "numbering",
+   "add",
+   "comprise",
+   "numeracy",
+   "summary",
+   "recount"
+  ],
+  "ml_count_letters": [
+   "ldl",
+   "number",
+   "numbering",
+   "numbing",
+   "title",
+   "grave",
+   "point",
+   "charge",
+   "era",
+   "points",
+   "tail",
+   "tails",
+   "accounting",
+   "blood count",
+   "bust",
+   "cbc",
+   "check",
+   "circulation",
+   "counting",
+   "eight",
+   "exception",
+   "figure",
+   "linage",
+   "rhyme",
+   "rhymed"
+  ],
+  "ml_define": [
+   "specify",
+   "delimitate",
+   "delimit",
+   "delineate",
+   "specifying",
+   "definitional",
+   "explain",
+   "clarifying",
+   "devising",
+   "indicate",
+   "identifying",
+   "create",
+   "shape",
+   "identify",
+   "identification",
+   "designate",
+   "characterize",
+   "devise",
+   "describe",
+   "introduce",
+   "qualify",
+   "determine",
+   "discern",
+   "formulate",
+   "formulation"
+  ],
+  "ml_descending": [
+   "declivitous",
+   "descendant",
+   "dropping",
+   "downward",
+   "down",
+   "falling",
+   "downhill",
+   "degressive",
+   "drizzling",
+   "raining",
+   "descendent",
+   "downward-sloping",
+   "downshift",
+   "descent",
+   "decline",
+   "fall",
+   "downturn",
+   "slipping",
+   "declining",
+   "lowering",
+   "alighting",
+   "dwindling",
+   "decrease",
+   "waning",
+   "diminishing"
+  ],
+  "ml_difference": [
+   "divergence",
+   "difference of opinion",
+   "deviation",
+   "dispute",
+   "conflict",
+   "departure",
+   "otherness",
+   "differential",
+   "different",
+   "differentiation",
+   "differing",
+   "contradistinction",
+   "distinctness",
+   "distinctiveness",
+   "differentiator",
+   "differentiate",
+   "distinguish",
+   "distinction",
+   "discriminate",
+   "distinguishing",
+   "discrimination",
+   "contrast",
+   "distinguishable",
+   "apart",
+   "specificity"
+  ],
+  "ml_digest": [
+   "compilation",
+   "digestive",
+   "digester",
+   "digestion",
+   "assimilate",
+   "absorb",
+   "swallow",
+   "melt",
+   "stomach",
+   "eat",
+   "round",
+   "short",
+   "condensed",
+   "handle",
+   "extract",
+   "outline",
+   "conflate",
+   "synthesis",
+   "consolidated",
+   "compile",
+   "collection",
+   "internalize",
+   "abbreviated",
+   "guide",
+   "brief"
+  ],
+  "ml_distinct": [
+   "defined",
+   "distinguishable",
+   "well-defined",
+   "definite",
+   "decided",
+   "discrete",
+   "clear-cut",
+   "different",
+   "clean-cut",
+   "separate",
+   "clear",
+   "chiseled",
+   "crisp",
+   "sharp",
+   "razor-sharp",
+   "trenchant",
+   "knifelike",
+   "crystalline",
+   "outlined",
+   "noticeable",
+   "apparent",
+   "manifest",
+   "identifiable",
+   "visible",
+   "discernible"
+  ],
+  "ml_divide": [
+   "fraction",
+   "part",
+   "split",
+   "separate",
+   "disunite",
+   "dissever",
+   "split up",
+   "carve up",
+   "watershed",
+   "water parting",
+   "partition",
+   "division",
+   "partitioning",
+   "subdivide",
+   "divisional",
+   "ramify",
+   "apportion",
+   "dichotomy",
+   "share",
+   "divisiveness",
+   "prorate",
+   "distribute",
+   "sharing",
+   "distribution",
+   "segregate"
+  ],
+  "ml_factorial": [
+   "factor",
+   "double factorial",
+   "factorialization",
+   "hyperfactorial",
+   "factoriality",
+   "factorial prime",
+   "subfactorial",
+   "bang",
+   "superfactorial",
+   "factorion",
+   "exponentiation",
+   "multifactorial",
+   "semifactorial",
+   "factorization",
+   "factorial experiment",
+   "binomial coefficient",
+   "exponential generating function",
+   "factorial table",
+   "binomial theorem",
+   "factoring",
+   "integer factorization",
+   "coefficient",
+   "quintinomial",
+   "prime factorization",
+   "preexponent"
+  ],
+  "ml_fibonacci": [
+   "bonfiglioli",
+   "folino",
+   "faso",
+   "bonfiglio",
+   "fantini",
+   "fioretti",
+   "fiacco",
+   "fiorino",
+   "falconi",
+   "fattore",
+   "ferraris",
+   "fasano",
+   "fonzo",
+   "farinacci",
+   "fioritto",
+   "montefinise",
+   "fiorillo",
+   "fiorenza",
+   "filiberto",
+   "fusaro",
+   "femia",
+   "fortini",
+   "fiorentino",
+   "fina",
+   "fonzi"
+  ],
+  "ml_file": [
+   "register",
+   "single file",
+   "indian file",
+   "charge",
+   "file away",
+   "lodge",
+   "file cabinet",
+   "filing cabinet",
+   "data file",
+   "dossier",
+   "archive",
+   "archival",
+   "workbook",
+   "archived",
+   "documentation",
+   "format",
+   "document",
+   "index",
+   "script",
+   "message",
+   "scrapbook",
+   "row",
+   "binder",
+   "book",
+   "rota"
+  ],
+  "ml_finally": [
+   "last",
+   "ultimately",
+   "lastly",
+   "eventually",
+   "at last",
+   "at length",
+   "at long last",
+   "in conclusion",
+   "in the end",
+   "concluding",
+   "conclusively",
+   "ultimate",
+   "conclude",
+   "conclusion",
+   "definitively",
+   "end",
+   "definitive",
+   "eventual",
+   "secondly",
+   "further",
+   "then",
+   "furthermore",
+   "subsequently",
+   "now",
+   "moreover"
+  ],
+  "ml_find": [
+   "happen",
+   "chance",
+   "encounter",
+   "discover",
+   "get",
+   "breakthrough",
+   "discovery",
+   "obtain",
+   "find out",
+   "detect",
+   "observe",
+   "receive",
+   "ascertain",
+   "notice",
+   "incur",
+   "recover",
+   "retrieve",
+   "see",
+   "regain",
+   "feel",
+   "determine",
+   "come up",
+   "witness",
+   "uncovering",
+   "rule"
+  ],
+  "ml_first": [
+   "original",
+   "initial",
+   "number one",
+   "first of all",
+   "first off",
+   "firstly",
+   "basic",
+   "prime",
+   "premier",
+   "introductory",
+   "initiative",
+   "prototypic",
+   "prototypal",
+   "initiatory",
+   "archetypical",
+   "prototypical",
+   "inaugural",
+   "archetypal",
+   "best",
+   "commencement",
+   "outset",
+   "beginning",
+   "start",
+   "opening",
+   "offset"
+  ],
+  "ml_gcd": [
+   "gci",
+   "lcm",
+   "integers",
+   "polynomials",
+   "numerator",
+   "computing",
+   "compute",
+   "interviews",
+   "numbers",
+   "divide",
+   "finding",
+   "find",
+   "long tail",
+   "group theory",
+   "zero in",
+   "random number",
+   "read out",
+   "back up",
+   "fall over",
+   "sign on",
+   "sign off",
+   "dead center",
+   "wireless network",
+   "cross out",
+   "clock in"
+  ],
+  "ml_hash": [
+   "hashish",
+   "olio",
+   "corned",
+   "mince",
+   "cannabis",
+   "pot",
+   "weed",
+   "apple",
+   "grass",
+   "sharp",
+   "slinger",
+   "join",
+   "hodgepodge",
+   "jumble",
+   "shuffle",
+   "control",
+   "abstract",
+   "random",
+   "baz",
+   "browns",
+   "dice",
+   "shred",
+   "grind",
+   "mash",
+   "chop"
+  ],
+  "ml_largest": [
+   "big",
+   "biggest",
+   "greatest",
+   "maximal",
+   "maximum",
+   "outside",
+   "addition",
+   "akbar",
+   "anymore",
+   "best",
+   "better",
+   "bigger",
+   "broad",
+   "broadest",
+   "categories",
+   "closest",
+   "core",
+   "crested",
+   "dai",
+   "deepest",
+   "eldest",
+   "enhanced",
+   "fastest",
+   "fattest",
+   "finest"
+  ],
+  "ml_length": [
+   "distance",
+   "duration",
+   "lengthwise",
+   "longitudinal",
+   "long",
+   "round",
+   "timeframe",
+   "sized",
+   "timeline",
+   "tranche",
+   "timing",
+   "piece",
+   "amount",
+   "time",
+   "quantity",
+   "amplitude",
+   "magnitude",
+   "number",
+   "interval",
+   "height",
+   "wavelength",
+   "period",
+   "breadth",
+   "extent",
+   "volume"
+  ],
+  "ml_letters": [
+   "missive",
+   "varsity letter",
+   "alphabetic character",
+   "letter of the alphabet",
+   "literature",
+   "arts",
+   "initials",
+   "written",
+   "humanities",
+   "writing",
+   "addressed",
+   "correspondence",
+   "correlation",
+   "courier",
+   "book",
+   "message",
+   "ens",
+   "lines",
+   "credentials",
+   "books",
+   "communications",
+   "lyrics",
+   "patent",
+   "trust",
+   "digits"
+  ],
+  "ml_list": [
+   "tilt",
+   "inclination",
+   "lean",
+   "leaning",
+   "name",
+   "number",
+   "sheet",
+   "heel",
+   "table",
+   "bill",
+   "box",
+   "panel",
+   "slip",
+   "menu",
+   "roll",
+   "pool",
+   "rotation",
+   "place",
+   "range",
+   "rolls",
+   "careen",
+   "shortlist",
+   "set",
+   "inscribe",
+   "slate"
+  ],
+  "ml_look_up": [
+   "consult",
+   "refer",
+   "look to",
+   "look into",
+   "come up",
+   "stay up",
+   "write up",
+   "use to",
+   "look",
+   "lay eyes on",
+   "bring up",
+   "get it",
+   "see things",
+   "come up with",
+   "get used",
+   "find in",
+   "onlook",
+   "look on",
+   "get to know",
+   "dictionary",
+   "let us",
+   "take a look",
+   "be there",
+   "go back to",
+   "aim at"
+  ],
+  "ml_maximum": [
+   "maximal",
+   "uttermost",
+   "utmost",
+   "level best",
+   "outside",
+   "supreme",
+   "peak",
+   "top",
+   "upper limit",
+   "greatest",
+   "highest",
+   "largest",
+   "tops",
+   "maximally",
+   "max",
+   "maximize",
+   "more",
+   "better",
+   "much",
+   "top-level",
+   "maximization",
+   "most",
+   "all-out",
+   "extent",
+   "best"
+  ],
+  "ml_minimum": [
+   "minimal",
+   "negligible",
+   "stripped-down",
+   "borderline",
+   "tokenish",
+   "token",
+   "least",
+   "nominal",
+   "stripped",
+   "marginal",
+   "bottom",
+   "lower limit",
+   "lowest",
+   "smallest",
+   "minimally",
+   "small",
+   "minimalist",
+   "lesser",
+   "modicum",
+   "infinitesimal",
+   "less",
+   "scant",
+   "miniscule",
+   "minuscule",
+   "minor"
+  ],
+  "ml_multiply": [
+   "manifold",
+   "reproduce",
+   "procreate",
+   "breed",
+   "doubling",
+   "multiplier",
+   "redouble",
+   "double",
+   "replicate",
+   "divide",
+   "propagate",
+   "maximize",
+   "widen",
+   "proliferate",
+   "expand",
+   "increasing",
+   "increase",
+   "grow",
+   "spread",
+   "strengthen",
+   "enhance",
+   "rise",
+   "intensify",
+   "thrive",
+   "compound"
+  ],
+  "ml_number": [
+   "enumerate",
+   "count",
+   "total",
+   "add up",
+   "numeral",
+   "figure",
+   "amount",
+   "routine",
+   "telephone number",
+   "phone number",
+   "come",
+   "turn",
+   "issue",
+   "keep down",
+   "list",
+   "act",
+   "bit",
+   "identification number",
+   "numerical",
+   "num",
+   "numero",
+   "counts",
+   "enumeration",
+   "qty",
+   "quantitative"
+  ],
+  "ml_occurrences": [
+   "happening",
+   "natural event",
+   "accident",
+   "accidents",
+   "acts",
+   "appearances",
+   "cas",
+   "case",
+   "cases",
+   "circumstances",
+   "contingencies",
+   "crashes",
+   "defects",
+   "demonstrations",
+   "dens",
+   "deposits",
+   "developments",
+   "disasters",
+   "discoveries",
+   "duplications",
+   "entries",
+   "episodes",
+   "event",
+   "events",
+   "eventualities"
+  ],
+  "ml_order": [
+   "arrange",
+   "orderliness",
+   "put",
+   "set up",
+   "rate",
+   "tell",
+   "dictate",
+   "govern",
+   "regulate",
+   "club",
+   "fiat",
+   "regularize",
+   "enjoin",
+   "purchase order",
+   "edict",
+   "decree",
+   "society",
+   "say",
+   "rescript",
+   "parliamentary procedure",
+   "ordain",
+   "guild",
+   "grade",
+   "rank",
+   "place"
+  ],
+  "ml_product": [
+   "wares",
+   "merchandise",
+   "production",
+   "intersection",
+   "mathematical product",
+   "commodity",
+   "sale",
+   "supplies",
+   "producer",
+   "output",
+   "income",
+   "goods",
+   "market",
+   "proceeds",
+   "marketing",
+   "revenue",
+   "delivered",
+   "mercantile",
+   "developed",
+   "manufacture",
+   "manufacturing",
+   "deliverable",
+   "property",
+   "manufacturer",
+   "produce"
+  ],
+  "ml_quotient": [
+   "ratio",
+   "proportion",
+   "quota",
+   "coefficient",
+   "careful",
+   "beach",
+   "fraction",
+   "percentage",
+   "share",
+   "measure",
+   "result",
+   "outcome",
+   "value",
+   "score",
+   "figure",
+   "indicator",
+   "index",
+   "tally",
+   "degree",
+   "level",
+   "amount",
+   "mark",
+   "metric",
+   "quantity",
+   "quotienting"
+  ],
+  "ml_read": [
+   "study",
+   "interpret",
+   "learn",
+   "say",
+   "translate",
+   "scan",
+   "show",
+   "understand",
+   "register",
+   "record",
+   "take",
+   "perusal",
+   "tell",
+   "peruse",
+   "recite",
+   "refer",
+   "recitation",
+   "note",
+   "announce",
+   "indicate",
+   "quote",
+   "interpreting",
+   "designed",
+   "construe",
+   "legible"
+  ],
+  "ml_repeat": [
+   "restate",
+   "reiterate",
+   "ingeminate",
+   "reprise",
+   "repetition",
+   "retell",
+   "recur",
+   "recapitulate",
+   "duplicate",
+   "replicate",
+   "echo",
+   "take over",
+   "iterate",
+   "reduplicate",
+   "double",
+   "restating",
+   "restatement",
+   "reiteration",
+   "rehash",
+   "reoccurrence",
+   "repeater",
+   "re-enactment",
+   "relive",
+   "reconfirm",
+   "iteration"
+  ],
+  "ml_result": [
+   "consequence",
+   "effect",
+   "outcome",
+   "ensue",
+   "upshot",
+   "answer",
+   "resolution",
+   "leave",
+   "issue",
+   "solution",
+   "lead",
+   "cause",
+   "entail",
+   "reason",
+   "rationale",
+   "derive",
+   "mean",
+   "imply",
+   "resultant",
+   "purpose",
+   "consequential",
+   "case",
+   "point",
+   "follow-on",
+   "follow-up"
+  ],
+  "ml_reverse": [
+   "inverse",
+   "reversal",
+   "invert",
+   "rearward",
+   "turnabout",
+   "backward",
+   "turnaround",
+   "turn",
+   "reversion",
+   "overturn",
+   "overthrow",
+   "rescind",
+   "revoke",
+   "lift",
+   "annul",
+   "setback",
+   "repeal",
+   "countermand",
+   "override",
+   "opposite",
+   "contrary",
+   "overrule",
+   "blow",
+   "verso",
+   "change by reversal"
+  ],
+  "ml_reversed": [
+   "backward",
+   "converse",
+   "transposed",
+   "turned",
+   "inverted",
+   "invert",
+   "reversal",
+   "backwards",
+   "inverse",
+   "retracted",
+   "rollback",
+   "reverted",
+   "change",
+   "lifted",
+   "offset",
+   "terminated",
+   "removed",
+   "overcome",
+   "canceled",
+   "cancellable",
+   "stifled",
+   "modified",
+   "jammed",
+   "downed",
+   "fallen"
+  ],
+  "ml_save": [
+   "save up",
+   "lay aside",
+   "carry through",
+   "redeem",
+   "keep",
+   "deliver",
+   "relieve",
+   "spare",
+   "pull through",
+   "conserve",
+   "salvage",
+   "salve",
+   "preserve",
+   "bring through",
+   "hold open",
+   "keep open",
+   "make unnecessary",
+   "rescue",
+   "rescuing",
+   "reserve",
+   "preserving",
+   "salvaging",
+   "conservation",
+   "maintain",
+   "retain"
+  ],
+  "ml_second": [
+   "sec",
+   "moment",
+   "instant",
+   "intermediate",
+   "endorsement",
+   "endorse",
+   "indorse",
+   "forward",
+   "back",
+   "2nd",
+   "irregular",
+   "ordinal",
+   "2d",
+   "s",
+   "minute",
+   "arcsecond",
+   "second gear",
+   "bit",
+   "second base",
+   "latter",
+   "secondary",
+   "secondarily",
+   "following",
+   "subsequent",
+   "furthermore"
+  ],
+  "ml_smallest": [
+   "least",
+   "little",
+   "littlest",
+   "lowest",
+   "minimal",
+   "minimum",
+   "child",
+   "faintest",
+   "fewest",
+   "finest",
+   "hsiao",
+   "juvenile",
+   "less",
+   "lesser",
+   "light",
+   "lower",
+   "minor",
+   "minors",
+   "narrowest",
+   "reduced",
+   "shortest",
+   "siu",
+   "slightest",
+   "teeniest",
+   "tiniest"
+  ],
+  "ml_sort": [
+   "classify",
+   "assort",
+   "class",
+   "form",
+   "kind",
+   "sort out",
+   "variety",
+   "separate",
+   "screen",
+   "screen out",
+   "sieve",
+   "sorter",
+   "sortation",
+   "order",
+   "ordering",
+   "organize",
+   "triage",
+   "arrange",
+   "arranging",
+   "classified",
+   "classifying",
+   "categorize",
+   "categorized",
+   "categorization",
+   "classification"
+  ],
+  "ml_spell": [
+   "charm",
+   "enchantment",
+   "piece",
+   "write",
+   "while",
+   "trance",
+   "import",
+   "tour",
+   "turn",
+   "go",
+   "magic spell",
+   "incantation",
+   "magic",
+   "mojo",
+   "charisma",
+   "ritual",
+   "glamour",
+   "hex",
+   "beauty",
+   "romance",
+   "describe",
+   "allure",
+   "signify",
+   "form",
+   "influence"
+  ],
+  "ml_step": [
+   "pace",
+   "stride",
+   "tread",
+   "footfall",
+   "footstep",
+   "footprint",
+   "footmark",
+   "stair",
+   "gradation",
+   "measure",
+   "dance step",
+   "tone",
+   "whole tone",
+   "whole step",
+   "walk",
+   "gait",
+   "walking",
+   "hop",
+   "leap",
+   "jump",
+   "feet",
+   "journey",
+   "slap",
+   "transit",
+   "wave"
+  ],
+  "ml_store": [
+   "warehousing",
+   "storehouse",
+   "store-bought",
+   "storage",
+   "depot",
+   "shop",
+   "entrepot",
+   "stow",
+   "stock",
+   "salt away",
+   "put in",
+   "lay in",
+   "fund",
+   "reposition",
+   "memory",
+   "boughten",
+   "garner",
+   "factory-made",
+   "hive away",
+   "memory board",
+   "repositing",
+   "stack away",
+   "stash away",
+   "stockroom",
+   "showroom"
+  ],
+  "ml_subtract": [
+   "deduct",
+   "take off",
+   "delete",
+   "remove",
+   "undermine",
+   "limit",
+   "withdraw",
+   "eliminate",
+   "reduce",
+   "exclude",
+   "circumvent",
+   "avoid",
+   "diminish",
+   "shirk",
+   "evade",
+   "escape",
+   "relieve",
+   "withhold",
+   "less",
+   "remains",
+   "remainder",
+   "remain",
+   "remaining",
+   "divert",
+   "stay"
+  ],
+  "ml_sum": [
+   "sum up",
+   "sum total",
+   "add up",
+   "total",
+   "tot up",
+   "summate",
+   "amount",
+   "add",
+   "gist",
+   "nitty-gritty",
+   "union",
+   "aggregate",
+   "substance",
+   "essence",
+   "inwardness",
+   "totality",
+   "kernel",
+   "center",
+   "join",
+   "tot",
+   "tally",
+   "heart",
+   "marrow",
+   "meat",
+   "core"
+  ],
+  "ml_then": [
+   "past",
+   "so",
+   "and so",
+   "and then",
+   "now",
+   "hereunder",
+   "thereupon",
+   "than",
+   "after",
+   "later",
+   "when",
+   "thereafter",
+   "afterwards",
+   "since",
+   "hence",
+   "eventually",
+   "subsequently",
+   "furthermore",
+   "subsequent",
+   "here",
+   "besides",
+   "also",
+   "moreover",
+   "thereby",
+   "consequently"
+  ],
+  "ml_third": [
+   "ordinal",
+   "3rd",
+   "tierce",
+   "one-third",
+   "fractional",
+   "tertiary",
+   "third gear",
+   "third base",
+   "three",
+   "2nd",
+   "fourth",
+   "fifth",
+   "sixth",
+   "13th",
+   "twenty-third",
+   "phd",
+   "final",
+   "next",
+   "second",
+   "first",
+   "intervener",
+   "thereof",
+   "developing",
+   "person",
+   "lastly"
+  ],
+  "ml_total": [
+   "sum up",
+   "sum",
+   "tot up",
+   "add up",
+   "summate",
+   "amount",
+   "add",
+   "number",
+   "aggregate",
+   "overall",
+   "come",
+   "complete",
+   "totality",
+   "entire",
+   "whole",
+   "full",
+   "tot",
+   "unconditional",
+   "tally",
+   "absolute",
+   "unconditioned",
+   "gross",
+   "add together",
+   "tote up",
+   "subtotal"
+  ],
+  "ml_value": [
+   "respect",
+   "esteem",
+   "appraise",
+   "evaluate",
+   "assess",
+   "rate",
+   "appreciate",
+   "treasure",
+   "prise",
+   "measure",
+   "prize",
+   "note value",
+   "economic value",
+   "time value",
+   "worthiness",
+   "worth",
+   "good",
+   "advisability",
+   "appreciation",
+   "valid",
+   "validity",
+   "appropriateness",
+   "worthy",
+   "useful",
+   "usefulness"
+  ],
+  "ml_work_out": [
+   "exercise",
+   "elaborate",
+   "pan out",
+   "evolve",
+   "account",
+   "figure out",
+   "do the math",
+   "compute",
+   "calculate",
+   "outcalculate",
+   "recalc",
+   "computate",
+   "evaluate",
+   "work in",
+   "recalculate",
+   "reckon out",
+   "figure up",
+   "work",
+   "cost up",
+   "solve",
+   "figure on",
+   "price up",
+   "beat out",
+   "work up",
+   "reason out"
+  ],
+  "syn_add": [
+   "impart",
+   "bestow",
+   "supply",
+   "contribute",
+   "total",
+   "append",
+   "tally",
+   "lend",
+   "bring",
+   "summate",
+   "tot",
+   "add up",
+   "sum up",
+   "tot up",
+   "add together",
+   "tote up",
+   "sum"
+  ],
+  "syn_afterwards": [
+   "subsequently",
+   "after",
+   "later",
+   "afterward",
+   "later on"
+  ],
+  "syn_arrange": [
+   "order",
+   "set",
+   "stage",
+   "set up",
+   "coif",
+   "put",
+   "dress",
+   "coiffure",
+   "do",
+   "bring about",
+   "format",
+   "fix up",
+   "coiffe"
+  ],
+  "syn_ascending": [
+   "rise",
+   "ascent",
+   "ascension"
+  ],
+  "syn_backwards": [
+   "back",
+   "backward",
+   "rearward",
+   "rearwards"
+  ],
+  "syn_calculate": [
+   "direct",
+   "reckon",
+   "figure",
+   "account",
+   "cipher",
+   "forecast",
+   "cypher",
+   "estimate",
+   "compute",
+   "count on",
+   "aim"
+  ],
+  "syn_compute": [
+   "reckon",
+   "figure",
+   "cipher",
+   "cypher",
+   "calculate"
+  ],
+  "syn_count": [
+   "consider",
+   "reckon",
+   "enumeration",
+   "tally",
+   "reckoning",
+   "enumerate",
+   "number",
+   "weigh",
+   "counting",
+   "numeration",
+   "matter"
+  ],
+  "syn_count_letters": [],
+  "syn_define": [
+   "delineate",
+   "specify",
+   "delimitate",
+   "delimit"
+  ],
+  "syn_descending": [],
+  "syn_difference": [
+   "dispute",
+   "conflict",
+   "divergence",
+   "deviation",
+   "departure",
+   "difference of opinion"
+  ],
+  "syn_digest": [
+   "compilation"
+  ],
+  "syn_distinct": [
+   "sharp",
+   "clear",
+   "crisp",
+   "trenchant",
+   "different",
+   "separate",
+   "distinguishable",
+   "definite",
+   "crystalline",
+   "well-defined",
+   "discrete",
+   "defined",
+   "razor-sharp",
+   "knifelike",
+   "decided",
+   "chiseled",
+   "outlined",
+   "clear-cut",
+   "clean-cut"
+  ],
+  "syn_divide": [
+   "part",
+   "separate",
+   "split",
+   "dissever",
+   "disunite",
+   "watershed",
+   "split up",
+   "water parting",
+   "carve up",
+   "fraction"
+  ],
+  "syn_factorial": [],
+  "syn_fibonacci": [],
+  "syn_file": [
+   "charge",
+   "register",
+   "file away",
+   "single file",
+   "filing cabinet",
+   "file cabinet",
+   "data file",
+   "indian file",
+   "lodge"
+  ],
+  "syn_finally": [
+   "ultimately",
+   "last",
+   "eventually",
+   "in conclusion",
+   "lastly",
+   "at last",
+   "at length",
+   "at long last",
+   "in the end"
+  ],
+  "syn_find": [
+   "ascertain",
+   "observe",
+   "see",
+   "determine",
+   "obtain",
+   "encounter",
+   "chance",
+   "incur",
+   "hit",
+   "feel",
+   "rule",
+   "detect",
+   "get",
+   "recover",
+   "discovery",
+   "breakthrough",
+   "receive",
+   "retrieve",
+   "notice",
+   "happen",
+   "find out",
+   "uncovering",
+   "line up",
+   "come up",
+   "regain"
+  ],
+  "syn_first": [
+   "initiative",
+   "offset",
+   "low",
+   "original",
+   "premier",
+   "maiden",
+   "basic",
+   "forward",
+   "top",
+   "ordinal",
+   "start",
+   "opening",
+   "commencement",
+   "inaugural",
+   "best",
+   "initial",
+   "beginning",
+   "outset",
+   "kickoff",
+   "premiere",
+   "archetypal",
+   "initiatory",
+   "first off",
+   "number one",
+   "prototypical"
+  ],
+  "syn_gcd": [],
+  "syn_hash": [
+   "hashish"
+  ],
+  "syn_largest": [
+   "large",
+   "big",
+   "outside",
+   "maximum",
+   "maximal",
+   "greatest",
+   "biggest"
+  ],
+  "syn_length": [
+   "duration",
+   "distance"
+  ],
+  "syn_letters": [],
+  "syn_list": [
+   "inclination",
+   "lean",
+   "tilt",
+   "name",
+   "leaning",
+   "listing",
+   "number"
+  ],
+  "syn_look_up": [
+   "refer",
+   "consult"
+  ],
+  "syn_maximum": [
+   "utmost",
+   "top",
+   "outside",
+   "uttermost",
+   "maximal",
+   "greatest",
+   "highest",
+   "level best",
+   "upper limit",
+   "largest",
+   "supreme"
+  ],
+  "syn_minimum": [
+   "negligible",
+   "nominal",
+   "marginal",
+   "bottom",
+   "minimal",
+   "borderline",
+   "stripped",
+   "stripped-down",
+   "least",
+   "lowest",
+   "smallest",
+   "lower limit",
+   "tokenish"
+  ],
+  "syn_multiply": [
+   "breed",
+   "procreate",
+   "reproduce",
+   "manifold"
+  ],
+  "syn_number": [
+   "issue",
+   "figure",
+   "bit",
+   "act",
+   "turn",
+   "routine",
+   "count",
+   "come",
+   "total",
+   "amount",
+   "enumerate",
+   "add up",
+   "numeral",
+   "keep down",
+   "phone number",
+   "identification number",
+   "telephone number",
+   "list"
+  ],
+  "syn_occurrences": [],
+  "syn_order": [
+   "range",
+   "tell",
+   "society",
+   "rank",
+   "club",
+   "set up",
+   "enjoin",
+   "edict",
+   "decree",
+   "dictate",
+   "put",
+   "arrange",
+   "regulate",
+   "consecrate",
+   "rate",
+   "ordain",
+   "govern",
+   "gild",
+   "grade",
+   "prescribe",
+   "say",
+   "rescript",
+   "orderliness",
+   "purchase order",
+   "ordering"
+  ],
+  "syn_product": [
+   "intersection",
+   "production",
+   "merchandise",
+   "mathematical product",
+   "wares"
+  ],
+  "syn_quotient": [],
+  "syn_read": [
+   "show",
+   "understand",
+   "take",
+   "study",
+   "interpret",
+   "register",
+   "translate",
+   "scan",
+   "say",
+   "learn",
+   "record"
+  ],
+  "syn_repeat": [
+   "reprise",
+   "echo",
+   "reiterate",
+   "iterate",
+   "recapitulate",
+   "duplicate",
+   "replicate",
+   "double",
+   "recur",
+   "repetition",
+   "take over",
+   "ingeminate",
+   "restate",
+   "retell",
+   "reduplicate"
+  ],
+  "syn_result": [
+   "issue",
+   "lead",
+   "consequence",
+   "resolution",
+   "effect",
+   "outcome",
+   "answer",
+   "solution",
+   "upshot",
+   "ensue",
+   "leave"
+  ],
+  "syn_reverse": [
+   "contrary",
+   "inverse",
+   "annul",
+   "lift",
+   "rescind",
+   "setback",
+   "turn",
+   "reversion",
+   "revoke",
+   "opposite",
+   "invert",
+   "override",
+   "overturn",
+   "backward",
+   "repeal",
+   "countermand",
+   "reversal",
+   "overrule",
+   "overthrow",
+   "rearward",
+   "turnabout",
+   "turnaround",
+   "verso",
+   "change by reversal",
+   "blow"
+  ],
+  "syn_reversed": [
+   "backward",
+   "turned",
+   "transposed",
+   "converse"
+  ],
+  "syn_save": [
+   "preserve",
+   "salve",
+   "salvage",
+   "deliver",
+   "keep",
+   "relieve",
+   "spare",
+   "conserve",
+   "redeem",
+   "carry through",
+   "lay aside",
+   "pull through",
+   "save up",
+   "keep open",
+   "bring through",
+   "hold open",
+   "make unnecessary"
+  ],
+  "syn_second": [
+   "endorse",
+   "bit",
+   "forward",
+   "irregular",
+   "back",
+   "minute",
+   "ordinal",
+   "intermediate",
+   "endorsement",
+   "instant",
+   "indorse",
+   "arcsecond",
+   "sec",
+   "secondly",
+   "2d",
+   "second gear",
+   "second base",
+   "2nd",
+   "moment",
+   "s"
+  ],
+  "syn_smallest": [
+   "little",
+   "small",
+   "minimal",
+   "minimum",
+   "least",
+   "lowest",
+   "littlest"
+  ],
+  "syn_sort": [
+   "kind",
+   "form",
+   "variety",
+   "separate",
+   "class",
+   "sieve",
+   "screen",
+   "sort out",
+   "assort",
+   "classify",
+   "sorting",
+   "screen out"
+  ],
+  "syn_spell": [
+   "charm",
+   "piece",
+   "enchantment",
+   "turn",
+   "while",
+   "import",
+   "magic spell",
+   "tour",
+   "write",
+   "go",
+   "trance"
+  ],
+  "syn_step": [
+   "stride",
+   "pace",
+   "tread",
+   "tone",
+   "measure",
+   "footfall",
+   "gradation",
+   "stair",
+   "footstep",
+   "footprint",
+   "footmark",
+   "whole step",
+   "whole tone",
+   "dance step"
+  ],
+  "syn_store": [
+   "stock",
+   "depot",
+   "storage",
+   "reposition",
+   "entrepot",
+   "shop",
+   "fund",
+   "stow",
+   "put in",
+   "salt away",
+   "storehouse",
+   "lay in",
+   "warehousing",
+   "repositing",
+   "stash away",
+   "boughten",
+   "store-bought",
+   "storing",
+   "factory-made",
+   "memory board",
+   "hive away",
+   "stack away",
+   "garner",
+   "memory"
+  ],
+  "syn_subtract": [
+   "deduct",
+   "take off"
+  ],
+  "syn_sum": [
+   "essence",
+   "core",
+   "aggregate",
+   "pith",
+   "substance",
+   "marrow",
+   "heart",
+   "totality",
+   "total",
+   "meat",
+   "tally",
+   "kernel",
+   "amount",
+   "summate",
+   "add",
+   "nub",
+   "tot",
+   "add up",
+   "join",
+   "nitty-gritty",
+   "inwardness",
+   "sum up",
+   "sum total",
+   "tot up",
+   "add together"
+  ],
+  "syn_then": [
+   "and so",
+   "so",
+   "and then"
+  ],
+  "syn_third": [
+   "ordinal",
+   "third base",
+   "thirdly",
+   "third gear",
+   "3rd",
+   "one-third",
+   "tertiary",
+   "tierce"
+  ],
+  "syn_total": [
+   "aggregate",
+   "complete",
+   "full",
+   "gross",
+   "come",
+   "overall",
+   "totality",
+   "tally",
+   "whole",
+   "amount",
+   "summate",
+   "add",
+   "entire",
+   "tot",
+   "add up",
+   "unconditional",
+   "number",
+   "unconditioned",
+   "sum up",
+   "tot up",
+   "add together",
+   "tote up",
+   "absolute",
+   "sum"
+  ],
+  "syn_value": [
+   "esteem",
+   "assess",
+   "appraise",
+   "evaluate",
+   "appreciate",
+   "respect",
+   "measure",
+   "prise",
+   "treasure",
+   "rate",
+   "prize",
+   "economic value",
+   "time value",
+   "note value"
+  ],
+  "syn_work_out": [
+   "elaborate",
+   "exercise",
+   "evolve",
+   "pan out"
+  ]
+ },
+ "ops": {
+  "calc.add": {
+   "accepted": [
+    [
+     "imp",
+     "add {a} and {b}"
+    ],
+    [
+     "imp",
+     "add {a} to {b}"
+    ],
+    [
+     "imp",
+     "sum {a} and {b}"
+    ],
+    [
+     "imp",
+     "total {a} and {b}"
+    ],
+    [
+     "imp",
+     "add up {a} and {b}"
+    ],
+    [
+     "imp",
+     "tally {a} and {b}"
+    ],
+    [
+     "imp",
+     "combine {a} and {b}"
+    ],
+    [
+     "imp",
+     "put {a} and {b} together"
+    ],
+    [
+     "np",
+     "the sum of {a} and {b}"
+    ],
+    [
+     "np",
+     "the total of {a} and {b}"
+    ],
+    [
+     "np",
+     "{a} plus {b}"
+    ],
+    [
+     "np",
+     "{a} + {b}"
+    ],
+    [
+     "np",
+     "{a} increased by {b}"
+    ],
+    [
+     "np",
+     "the aggregate of {a} and {b}"
+    ]
+   ],
+   "rejected": {
+    "impart": "not arithmetic",
+    "bestow": "not arithmetic",
+    "supply": "not arithmetic",
+    "contribute": "not arithmetic",
+    "append": "a list operation, not a sum",
+    "lend": "not arithmetic",
+    "bring": "not arithmetic",
+    "tot": "dialect; 'tot up' kept as 'add up'",
+    "summate": "rare; 'sum' kept"
+   },
+   "holdout": [
+    [
+     "imp",
+     "tally {a} and {b}"
+    ],
+    [
+     "np",
+     "the aggregate of {a} and {b}"
+    ]
+   ]
+  },
+  "calc.sub": {
+   "accepted": [
+    [
+     "imp",
+     "subtract {b} from {a}"
+    ],
+    [
+     "imp",
+     "take {b} away from {a}"
+    ],
+    [
+     "imp",
+     "deduct {b} from {a}"
+    ],
+    [
+     "imp",
+     "take {b} off {a}"
+    ],
+    [
+     "imp",
+     "from {a} subtract {b}"
+    ],
+    [
+     "imp",
+     "remove {b} from {a}"
+    ],
+    [
+     "np",
+     "{a} minus {b}"
+    ],
+    [
+     "np",
+     "{a} - {b}"
+    ],
+    [
+     "np",
+     "{a} less {b}"
+    ],
+    [
+     "np",
+     "{a} reduced by {b}"
+    ],
+    [
+     "np",
+     "the difference when {b} is taken from {a}"
+    ],
+    [
+     "np",
+     "{a} decreased by {b}"
+    ]
+   ],
+   "rejected": {
+    "reduce": "ambiguous (also divide / simplify) without 'by'",
+    "delete": "not arithmetic",
+    "undermine": "not arithmetic",
+    "limit": "not arithmetic",
+    "withdraw": "not arithmetic",
+    "eliminate": "not arithmetic",
+    "exclude": "not arithmetic",
+    "circumvent": "not arithmetic",
+    "avoid": "not arithmetic",
+    "diminish": "not arithmetic",
+    "shirk": "not arithmetic",
+    "difference": "alone it is unordered (|a - b|); kept only in an ordered frame"
+   },
+   "holdout": [
+    [
+     "imp",
+     "take {b} off {a}"
+    ],
+    [
+     "np",
+     "{a} decreased by {b}"
+    ]
+   ]
+  },
+  "calc.mul": {
+   "accepted": [
+    [
+     "imp",
+     "multiply {a} by {b}"
+    ],
+    [
+     "imp",
+     "multiply {a} and {b}"
+    ],
+    [
+     "imp",
+     "scale {a} by a factor of {b}"
+    ],
+    [
+     "imp",
+     "take {a} {b} times"
+    ],
+    [
+     "np",
+     "{a} times {b}"
+    ],
+    [
+     "np",
+     "{a} x {b}"
+    ],
+    [
+     "np",
+     "{a} * {b}"
+    ],
+    [
+     "np",
+     "the product of {a} and {b}"
+    ],
+    [
+     "np",
+     "{a} multiplied by {b}"
+    ],
+    [
+     "np",
+     "{b} lots of {a}"
+    ]
+   ],
+   "rejected": {
+    "breed": "not arithmetic",
+    "procreate": "not arithmetic",
+    "reproduce": "not arithmetic",
+    "manifold": "not arithmetic",
+    "double": "a fixed factor",
+    "redouble": "a fixed factor",
+    "replicate": "not arithmetic",
+    "divide": "the opposite",
+    "propagate": "not arithmetic",
+    "maximize": "not arithmetic",
+    "widen": "not arithmetic",
+    "proliferate": "not arithmetic"
+   },
+   "holdout": [
+    [
+     "imp",
+     "take {a} {b} times"
+    ],
+    [
+     "np",
+     "{b} lots of {a}"
+    ]
+   ]
+  },
+  "calc.div": {
+   "accepted": [
+    [
+     "imp",
+     "divide {a} by {b}"
+    ],
+    [
+     "imp",
+     "split {a} into {b} equal parts"
+    ],
+    [
+     "imp",
+     "share {a} equally among {b}"
+    ],
+    [
+     "np",
+     "{a} divided by {b}"
+    ],
+    [
+     "np",
+     "{a} / {b}"
+    ],
+    [
+     "np",
+     "the quotient of {a} and {b}"
+    ],
+    [
+     "np",
+     "{a} over {b}"
+    ],
+    [
+     "np",
+     "how many times {b} goes into {a}"
+    ],
+    [
+     "np",
+     "{a} split {b} ways"
+    ]
+   ],
+   "rejected": {
+    "part": "not arithmetic",
+    "separate": "not arithmetic",
+    "dissever": "not arithmetic",
+    "disunite": "not arithmetic",
+    "watershed": "not arithmetic",
+    "carve up": "ambiguous",
+    "fraction": "a noun for the ratio, not an operation",
+    "partition": "not arithmetic",
+    "subdivide": "ambiguous",
+    "ratio": "unordered"
+   },
+   "holdout": [
+    [
+     "np",
+     "how many times {b} goes into {a}"
+    ]
+   ]
+  },
+  "sort.sort": {
+   "accepted": [
+    [
+     "imp",
+     "sort {xs} ascending"
+    ],
+    [
+     "imp",
+     "sort {xs} in ascending order"
+    ],
+    [
+     "imp",
+     "arrange {xs} from smallest to largest"
+    ],
+    [
+     "imp",
+     "order {xs} from low to high"
+    ],
+    [
+     "imp",
+     "put {xs} in increasing order"
+    ],
+    [
+     "imp",
+     "rank {xs} upward"
+    ],
+    [
+     "imp",
+     "line up {xs} smallest first"
+    ],
+    [
+     "np",
+     "{xs} sorted ascending"
+    ],
+    [
+     "np",
+     "{xs} in increasing order"
+    ]
+   ],
+   "rejected": {
+    "classify": "not an ordering",
+    "assort": "not an ordering",
+    "sieve": "not an ordering",
+    "screen": "not an ordering",
+    "separate": "not an ordering",
+    "class": "not an ordering",
+    "kind": "a noun",
+    "variety": "a noun"
+   },
+   "holdout": [
+    [
+     "imp",
+     "line up {xs} smallest first"
+    ]
+   ]
+  },
+  "sort.desc": {
+   "accepted": [
+    [
+     "imp",
+     "sort {xs} descending"
+    ],
+    [
+     "imp",
+     "sort {xs} in descending order"
+    ],
+    [
+     "imp",
+     "arrange {xs} from largest to smallest"
+    ],
+    [
+     "imp",
+     "order {xs} from high to low"
+    ],
+    [
+     "imp",
+     "put {xs} in decreasing order"
+    ],
+    [
+     "imp",
+     "rank {xs} downward"
+    ],
+    [
+     "imp",
+     "line up {xs} biggest first"
+    ],
+    [
+     "np",
+     "{xs} sorted descending"
+    ],
+    [
+     "np",
+     "{xs} in decreasing order"
+    ]
+   ],
+   "rejected": {},
+   "holdout": [
+    [
+     "imp",
+     "line up {xs} biggest first"
+    ]
+   ]
+  },
+  "sort.min": {
+   "accepted": [
+    [
+     "imp",
+     "find the minimum of {xs}"
+    ],
+    [
+     "imp",
+     "find the smallest of {xs}"
+    ],
+    [
+     "imp",
+     "pick the lowest value in {xs}"
+    ],
+    [
+     "imp",
+     "take the least of {xs}"
+    ],
+    [
+     "np",
+     "the minimum of {xs}"
+    ],
+    [
+     "np",
+     "the smallest of {xs}"
+    ],
+    [
+     "np",
+     "the lowest value in {xs}"
+    ],
+    [
+     "np",
+     "the least of {xs}"
+    ],
+    [
+     "np",
+     "the littlest number in {xs}"
+    ]
+   ],
+   "rejected": {
+    "negligible": "not a selection",
+    "nominal": "not a selection",
+    "marginal": "not a selection",
+    "bottom": "ambiguous",
+    "child": "not a selection",
+    "faintest": "not a selection",
+    "fewest": "a count, not a value"
+   },
+   "holdout": [
+    [
+     "np",
+     "the littlest number in {xs}"
+    ]
+   ]
+  },
+  "sort.max": {
+   "accepted": [
+    [
+     "imp",
+     "find the maximum of {xs}"
+    ],
+    [
+     "imp",
+     "find the largest of {xs}"
+    ],
+    [
+     "imp",
+     "pick the highest value in {xs}"
+    ],
+    [
+     "imp",
+     "take the greatest of {xs}"
+    ],
+    [
+     "np",
+     "the maximum of {xs}"
+    ],
+    [
+     "np",
+     "the largest of {xs}"
+    ],
+    [
+     "np",
+     "the highest value in {xs}"
+    ],
+    [
+     "np",
+     "the greatest of {xs}"
+    ],
+    [
+     "np",
+     "the biggest number in {xs}"
+    ],
+    [
+     "np",
+     "the top value of {xs}"
+    ]
+   ],
+   "rejected": {
+    "utmost": "not a selection",
+    "supreme": "not a selection",
+    "outside": "not a selection",
+    "level best": "not a selection"
+   },
+   "holdout": [
+    [
+     "np",
+     "the top value of {xs}"
+    ]
+   ]
+  },
+  "sort.rev": {
+   "accepted": [
+    [
+     "imp",
+     "reverse {xs}"
+    ],
+    [
+     "imp",
+     "write {xs} backwards"
+    ],
+    [
+     "imp",
+     "flip the order of {xs}"
+    ],
+    [
+     "imp",
+     "invert the order of {xs}"
+    ],
+    [
+     "np",
+     "{xs} reversed"
+    ],
+    [
+     "np",
+     "{xs} in reverse order"
+    ],
+    [
+     "np",
+     "{xs} back to front"
+    ],
+    [
+     "np",
+     "the inverse order of {xs}"
+    ]
+   ],
+   "rejected": {
+    "annul": "not an ordering",
+    "rescind": "not an ordering",
+    "revoke": "not an ordering",
+    "contrary": "not an ordering",
+    "overturn": "not an ordering",
+    "setback": "a noun"
+   },
+   "holdout": [
+    [
+     "np",
+     "{xs} back to front"
+    ]
+   ]
+  },
+  "sort.uniq": {
+   "accepted": [
+    [
+     "imp",
+     "list the distinct values of {xs} ascending"
+    ],
+    [
+     "imp",
+     "remove the duplicates from {xs} and sort ascending"
+    ],
+    [
+     "imp",
+     "keep each value of {xs} once, in increasing order"
+    ],
+    [
+     "imp",
+     "deduplicate {xs} and sort it"
+    ],
+    [
+     "np",
+     "the distinct values of {xs}, in increasing order"
+    ],
+    [
+     "np",
+     "the unique values of {xs}, sorted"
+    ],
+    [
+     "np",
+     "each different value of {xs} once, ascending"
+    ]
+   ],
+   "rejected": {
+    "sharp": "not about duplicates",
+    "clear": "not about duplicates",
+    "crisp": "not about duplicates",
+    "separate": "ambiguous",
+    "discrete": "ambiguous"
+   },
+   "holdout": [
+    [
+     "np",
+     "each different value of {xs} once, ascending"
+    ]
+   ]
+  },
+  "sort.kth": {
+   "accepted": [
+    [
+     "imp",
+     "find the {k}-th largest value in {xs}, counting repeats"
+    ],
+    [
+     "imp",
+     "pick the {k}-th biggest number of {xs} (repeats count)"
+    ],
+    [
+     "np",
+     "the {k}-th largest value in {xs}, repeats included"
+    ],
+    [
+     "np",
+     "the value ranked {k}-th from the top in {xs}, with repeats"
+    ],
+    [
+     "np",
+     "number {k} of {xs} ranked from the top, duplicates counted"
+    ]
+   ],
+   "rejected": {},
+   "holdout": [
+    [
+     "np",
+     "number {k} of {xs} ranked from the top, duplicates counted"
+    ]
+   ]
+  },
+  "sort.count": {
+   "accepted": [
+    [
+     "imp",
+     "count how many times {k} appears in {xs}"
+    ],
+    [
+     "imp",
+     "count the occurrences of {k} in {xs}"
+    ],
+    [
+     "imp",
+     "tally the {k}s in {xs}"
+    ],
+    [
+     "np",
+     "how many times {k} occurs in {xs}"
+    ],
+    [
+     "np",
+     "the number of times {k} appears in {xs}"
+    ],
+    [
+     "np",
+     "how often {k} shows up in {xs}"
+    ],
+    [
+     "np",
+     "the count of {k} in {xs}"
+    ]
+   ],
+   "rejected": {
+    "happening": "not a count",
+    "accident": "not a count",
+    "cases": "not a count",
+    "enumerate": "lists, does not count one value"
+   },
+   "holdout": [
+    [
+     "np",
+     "how often {k} shows up in {xs}"
+    ]
+   ]
+  },
+  "big.add": {
+   "accepted": [
+    [
+     "imp",
+     "add the big numbers {a} and {b}"
+    ],
+    [
+     "np",
+     "the exact sum of {a} and {b}"
+    ],
+    [
+     "np",
+     "{a} plus {b}, exactly"
+    ]
+   ],
+   "rejected": {},
+   "holdout": []
+  },
+  "big.sub": {
+   "accepted": [
+    [
+     "imp",
+     "subtract {b} from {a} exactly"
+    ],
+    [
+     "np",
+     "{a} minus {b}, exactly"
+    ],
+    [
+     "np",
+     "the exact difference of {a} and {b}"
+    ]
+   ],
+   "rejected": {},
+   "holdout": []
+  },
+  "big.mul": {
+   "accepted": [
+    [
+     "imp",
+     "multiply {a} by {b} exactly"
+    ],
+    [
+     "np",
+     "the exact product of {a} and {b}"
+    ],
+    [
+     "np",
+     "{a} times {b}, exactly"
+    ]
+   ],
+   "rejected": {},
+   "holdout": []
+  },
+  "vm.sum": {
+   "accepted": [
+    [
+     "np",
+     "the sum of the integers from 1 to {n}"
+    ],
+    [
+     "np",
+     "1 + 2 + ... + {n}"
+    ],
+    [
+     "imp",
+     "add up every whole number from 1 to {n}"
+    ]
+   ],
+   "rejected": {},
+   "holdout": []
+  },
+  "vm.fact": {
+   "accepted": [
+    [
+     "np",
+     "{n} factorial"
+    ],
+    [
+     "np",
+     "the factorial of {n}"
+    ],
+    [
+     "np",
+     "the product of the integers from 1 to {n}"
+    ]
+   ],
+   "rejected": {},
+   "holdout": []
+  },
+  "vm.fib": {
+   "accepted": [
+    [
+     "np",
+     "the {n}-th Fibonacci number"
+    ],
+    [
+     "np",
+     "Fibonacci number {n}"
+    ],
+    [
+     "imp",
+     "compute Fibonacci({n})"
+    ]
+   ],
+   "rejected": {},
+   "holdout": []
+  },
+  "vm.gcd": {
+   "accepted": [
+    [
+     "np",
+     "the greatest common divisor of {a} and {b}"
+    ],
+    [
+     "np",
+     "gcd({a}, {b})"
+    ],
+    [
+     "imp",
+     "find the largest number dividing both {a} and {b}"
+    ]
+   ],
+   "rejected": {},
+   "holdout": []
+  },
+  "ask": {
+   "accepted": [
+    [
+     "imp",
+     "ask yourself {q}"
+    ],
+    [
+     "imp",
+     "work out as a sub-question: {q}"
+    ],
+    [
+     "imp",
+     "first settle this: {q}"
+    ],
+    [
+     "np",
+     "the answer to the question {q}"
+    ]
+   ],
+   "rejected": {},
+   "holdout": [
+    [
+     "imp",
+     "first settle this: {q}"
+    ]
+   ]
+  },
+  "lit": {
+   "accepted": [
+    [
+     "imp",
+     "take the number {n}"
+    ],
+    [
+     "imp",
+     "note the number {n}"
+    ],
+    [
+     "imp",
+     "keep {n} in mind"
+    ],
+    [
+     "imp",
+     "start from {n}"
+    ],
+    [
+     "imp",
+     "remember the value {n}"
+    ],
+    [
+     "np",
+     "the number {n}"
+    ],
+    [
+     "np",
+     "the value {n}"
+    ],
+    [
+     "np",
+     "{n}"
+    ]
+   ],
+   "rejected": {
+    "the figure {n}": "figure is ambiguous (a digit, a shape)",
+    "hold {n}": "ambiguous (hold a call)"
+   },
+   "holdout": [
+    [
+     "imp",
+     "remember the value {n}"
+    ],
+    [
+     "np",
+     "the value {n}"
+    ]
+   ],
+   "note": "a stated number: no call; later steps refer to it (hand-written, not from Datamuse)"
+  }
+ },
+ "frames": {
+  "single": {
+   "accepted": [
+    "{Imp}.",
+    "Please {imp}.",
+    "{Imp}, exactly.",
+    "What is {np}?",
+    "Can you tell me {np}?",
+    "Work out {np}.",
+    "Compute {np}.",
+    "I need {np}.",
+    "What do you get if you {imp}?",
+    "Give me {np}, as an exact integer.",
+    "Quick question: {np}?"
+   ],
+   "holdout": [
+    "Quick question: {np}?",
+    "I need {np}."
+   ]
+  },
+  "chain_first": {
+   "accepted": [
+    "{Imp}.",
+    "Start by {ger}.",
+    "First, {imp}.",
+    "Begin with {np}.",
+    "Step one: {imp}."
+   ],
+   "holdout": [
+    "Begin with {np}."
+   ]
+  },
+  "chain_step": {
+   "accepted": [
+    "{C}, {imp}.",
+    "{C} {imp}.",
+    "{C}, take {np}.",
+    "{C} compute {np}.",
+    "Step {j}: {imp}."
+   ],
+   "holdout": [
+    "{C}, take {np}."
+   ]
+  },
+  "chain_last": {
+   "accepted": [
+    "{C}, {imp}, and give me that number.",
+    "{C} {imp}. What is the final value?",
+    "{C}, {imp}; report the result.",
+    "Lastly {imp}, and that is the answer."
+   ],
+   "holdout": [
+    "Lastly {imp}, and that is the answer."
+   ]
+  },
+  "word_problem": {
+   "calc.add": [
+    "A shelf holds {a} books and another holds {b}. How many books are there in total?",
+    "A jar has {a} marbles and {b} more are dropped in. How many marbles are in the jar?",
+    "One team scored {a} points and the other {b}. What is the combined score?"
+   ],
+   "calc.sub": [
+    "A tank held {a} liters and {b} liters were drained. How many liters remain?",
+    "I had {a} coins and spent {b}. How many coins do I have left?",
+    "A train seats {a} people and {b} seats are taken. How many seats are free?"
+   ],
+   "calc.mul": [
+    "There are {a} boxes with {b} items in each. How many items are there altogether?",
+    "A page has {a} rows of {b} stamps. How many stamps are on the page?",
+    "Each of {b} crates weighs {a} kilograms. What is the total weight?"
+   ],
+   "calc.div": [
+    "{a} coins are shared equally among {b} people. How many does each person get, exactly?",
+    "{a} apples are packed {b} to a bag. How many bags are filled?",
+    "A {a}-kilometer route is run in {b} equal legs. How long is each leg, in kilometers?"
+   ],
+   "holdout": [
+    "One team scored {a} points and the other {b}. What is the combined score?",
+    "A train seats {a} people and {b} seats are taken. How many seats are free?",
+    "Each of {b} crates weighs {a} kilograms. What is the total weight?",
+    "A {a}-kilometer route is run in {b} equal legs. How long is each leg, in kilometers?"
+   ]
+  },
+  "notool": {
+   "accepted": [
+    "Repeat {np}.",
+    "Say {np} back to me.",
+    "Echo {np}, nothing else.",
+    "What is {np}? Just repeat it.",
+    "{Imp} and tell me which number it was.",
+    "Please {imp}, then write that number back."
+   ],
+   "holdout": [
+    "Echo {np}, nothing else."
+   ]
+  },
+  "lit_first": {
+   "accepted": [
+    "{Imp}.",
+    "Start with {np}.",
+    "Let the starting value be {np}.",
+    "Consider {np}.",
+    "We begin with {np}."
+   ],
+   "holdout": [
+    "We begin with {np}."
+   ]
+  },
+  "lit_step": {
+   "accepted": [
+    "{C}, {imp}.",
+    "{C} {imp}.",
+    "Also {imp}.",
+    "{C}, consider {np}."
+   ],
+   "holdout": [
+    "{C}, consider {np}."
+   ]
+  }
+ },
+ "connectives": {
+  "accepted": [
+   "then",
+   "after that",
+   "next",
+   "and then",
+   "and finally",
+   "once you have that",
+   "afterwards",
+   "with that in hand",
+   "following that",
+   "subsequently",
+   "when that is done",
+   "later"
+  ],
+  "rejected": {
+   "so": "causal, not sequential",
+   "and so": "causal",
+   "now": "ambiguous",
+   "since": "causal",
+   "past": "not a connective",
+   "than": "not a connective",
+   "when": "needs a clause"
+  },
+  "holdout": [
+   "with that in hand",
+   "subsequently"
+  ]
+ },
+ "refs": {
+  "prev": {
+   "accepted": [
+    "that",
+    "the result",
+    "that result",
+    "the previous result",
+    "what you got",
+    "the answer so far",
+    "the outcome",
+    "that answer"
+   ],
+   "rejected": {
+    "consequence": "not a value",
+    "effect": "not a value",
+    "upshot": "informal, ambiguous",
+    "issue": "not a value",
+    "resolution": "not a value"
+   },
+   "holdout": [
+    "the outcome",
+    "that answer"
+   ]
+  },
+  "step": {
+   "accepted": [
+    "the result of step {j}",
+    "step {j}'s result",
+    "the answer from step {j}",
+    "what step {j} gave",
+    "the value from step {j}",
+    "the outcome of step {j}"
+   ],
+   "holdout": [
+    "the outcome of step {j}"
+   ]
+  },
+  "step_k": {
+   "accepted": [
+    "the {k}-th number of step {j}",
+    "number {k} from step {j}",
+    "the {k}-th value in step {j}'s result",
+    "item {k} of step {j}",
+    "the {k}-th entry of what step {j} gave"
+   ],
+   "holdout": [
+    "the {k}-th entry of what step {j} gave"
+   ]
+  },
+  "ask": {
+   "accepted": [
+    "the answer to that question",
+    "what that sub-question gives",
+    "the sub-answer"
+   ],
+   "holdout": [
+    "the sub-answer"
+   ]
+  }
+ },
+ "nouns": {
+  "number": {
+   "accepted": [
+    "number",
+    "value",
+    "figure",
+    "amount",
+    "integer"
+   ],
+   "rejected": {
+    "issue": "not a quantity",
+    "act": "not a quantity",
+    "routine": "not a quantity",
+    "bit": "not a quantity"
+   }
+  },
+  "list": {
+   "accepted": [
+    "list",
+    "numbers",
+    "values",
+    "sequence",
+    "set of values"
+   ],
+   "rejected": {}
+  },
+  "ordinal": {
+   "accepted": {
+    "1": [
+     "first",
+     "1st"
+    ],
+    "2": [
+     "second",
+     "2nd"
+    ],
+    "3": [
+     "third",
+     "3rd"
+    ],
+    "4": [
+     "fourth",
+     "4th"
+    ],
+    "5": [
+     "fifth",
+     "5th"
+    ],
+    "6": [
+     "sixth",
+     "6th"
+    ],
+    "7": [
+     "seventh",
+     "7th"
+    ],
+    "8": [
+     "eighth",
+     "8th"
+    ],
+    "9": [
+     "ninth",
+     "9th"
+    ],
+    "10": [
+     "tenth",
+     "10th"
+    ]
+   }
+  }
+ },
+ "holdout": {
+  "rule": "an op's 'holdout' phrases, the frames' and connectives' and refs' 'holdout' entries and the held-out list format never occur in the training data; the evaluation's held-out phrasing families draw from them only; the stated-number phrases and frames (ops.lit, frames.notool / lit_first / lit_step) are hand-written",
+  "synonym_sets": [
+   "each different value of {xs} once, ascending",
+   "first settle this: {q}",
+   "how many times {b} goes into {a}",
+   "how often {k} shows up in {xs}",
+   "line up {xs} biggest first",
+   "line up {xs} smallest first",
+   "number {k} of {xs} ranked from the top, duplicates counted",
+   "take {a} {b} times",
+   "take {b} off {a}",
+   "tally {a} and {b}",
+   "the aggregate of {a} and {b}",
+   "the littlest number in {xs}",
+   "the top value of {xs}",
+   "{a} decreased by {b}",
+   "{b} lots of {a}",
+   "{xs} back to front"
+  ]
+ },
+ "list_formats": {
+  "accepted": [
+   "[{a}, {b}, {c}]",
+   "{a}, {b}, {c}",
+   "{a}, {b} and {c}",
+   "{a}; {b}; {c}",
+   "({a}, {b}, {c})",
+   "the numbers {a}, {b}, {c}"
+  ],
+  "holdout": [
+   "({a}, {b}, {c})"
+  ]
+ }
+}

@@ -66,7 +66,7 @@ K = 8                      # references per source in the first block (<|arg_1|>
 KU = 16                    # question slots in all (the first block's 8, then <|arg_9|>..<|arg_16|> in the second)
 J = 10                     # call references <|arg_c{j}_{k}|>: the j-th result span since the user turn, j = 1..J
 KC = 4                     # its number k = 1..KC
-M = 8                      # skeleton slots at most (opener .. closer)
+M = 12                     # skeleton slots at most (opener .. closer): a five-element list element-wise
 NET = ROOT / "examples/wire/bind_net.tern"
 # a destination tool's closers and openers (the layout attributes; a dict attribute: its keys)
 CLOSERS = {"calc": ("EQ",), "sort": ("GO",), "big": ("EQ",), "spell": ("EQ",), "vm": ("GO",)}
@@ -199,6 +199,28 @@ class Spec:
         self.skel = set(self.dst) | set(range(self.lay.lo, self.lay.lo + self.lay.S)) | set(self.dval)
         self.toks = []
         self.exp = None                  # (g, expansion) of the latest <|bind_go|>
+        # the latest positions, per position (index p: up to and including p), kept as the stream is fed: the
+        # "latest flag" reads below in O(1) instead of a scan back per read
+        self._gsets = [(set(g["opens"]), set(g["closes"]), set(g["breaks"])) for g in decl["groups"]]
+        self._gl = [[[0], [0], [0]] for _ in decl["groups"]]          # per group: latest open / close / break
+        self._lu, self._le = [0], [0]                                 # latest <|user|>, latest <|end|>
+        self._lb = [0]                                                # latest live <|bind|> (no quoting span open)
+        self._lgo, self._lcl, self._ldd = [0], [0], [0]               # latest GO; GO or ERR; non-skeleton token
+
+    def _track(self, p, t):
+        """Position p holds t (just appended): extend the latest-position arrays."""
+        if p == 0:
+            return                                                    # position 0 (BOS) is never a latest
+        for gl, (O, C, X) in zip(self._gl, self._gsets):
+            gl[0].append(p if t in O else gl[0][-1])
+            gl[1].append(p if t in C else gl[1][-1])
+            gl[2].append(p if t in X else gl[2][-1])
+        self._lu.append(p if t == self.d["user"] else self._lu[-1])
+        self._le.append(p if t == self.d["end"] else self._le[-1])
+        self._lgo.append(p if t == self.lay.GO else self._lgo[-1])
+        self._lcl.append(p if t in (self.lay.GO, self.lay.ERR) else self._lcl[-1])
+        self._ldd.append(p if t not in self.skel else self._ldd[-1])
+        self._lb.append(p if t == self.lay.BIND and not self._spans(p)[0] else self._lb[-1])
 
     # -- the stream's structure, as the net reads it (latest flags) --
     def _latest(self, pred, upto):
@@ -208,8 +230,8 @@ class Spec:
         return 0
 
     def _group_state(self, g, p):
-        O, C, X = set(g["opens"]), set(g["closes"]), set(g["breaks"])
-        return (self._latest(lambda t: t in O, p), self._latest(lambda t: t in C, p), self._latest(lambda t: t in X, p))
+        gl = self._gl[self.d["groups"].index(g)]
+        return (gl[0][p], gl[1][p], gl[2][p])
 
     def _spans(self, p):
         """(inside a quoting span, inside any span, the latest open of any group, the latest close) at p."""
@@ -224,9 +246,7 @@ class Spec:
         return inside, in_span, o_star, c_star
 
     def _in_user(self, p):
-        u = self._latest(lambda t: t == self.d["user"], p)
-        e = self._latest(lambda t: t == self.d["end"], p)
-        return u > e
+        return self._lu[p] > self._le[p]
 
     def _runs(self, p):
         """The digit runs up to p: [(start, end, idx, in_user at its digits, in a span)]; idx counts from the latest
@@ -238,8 +258,8 @@ class Spec:
                 s = j
                 while j + 1 <= p and self.toks[j + 1] in self.dval:
                     j += 1
-                u = self._latest(lambda t: t == self.d["user"], s)
-                opens = [self._group_state(g, s)[0] for g in self.d["groups"]]
+                u = self._lu[s]
+                opens = [gl[0][s] for gl in self._gl]
                 anchor = max([u, *opens])
                 prev = runs[-1] if runs else None
                 idx = 1 + (prev[2] if prev is not None and prev[0] > anchor else 0)
@@ -252,7 +272,7 @@ class Spec:
         """(user numbers [(start, length)] of the latest user turn, result numbers of the latest closed result span,
         per closed result span since the user turn its numbers: [[(start, length)]] in order of the closes) at p."""
         runs = self._runs(p)
-        u = self._latest(lambda t: t == self.d["user"], p)
+        u = self._lu[p]
         _, _, o_star, c_star = self._spans(p)
         user = {}
         res = {}
@@ -273,8 +293,8 @@ class Spec:
         for c in range(u + 1, p + 1):
             if self.toks[c] not in self._ccl:
                 continue
-            g = next(g for g in self.d["groups"] if self.toks[c] in g["closes"])
-            o = self._latest(lambda t: t in set(g["opens"]), c - 1)
+            gi = next(i for i, g in enumerate(self.d["groups"]) if self.toks[c] in g["closes"])
+            o = self._gl[gi][0][c - 1]
             spans.append([(idx, (s, e - s + 1)) for s, e, idx, inu, ins in runs if o < s and e < c])
         spans = [[v for k, v in sorted(sp)] for sp in spans]
         return user, res, spans
@@ -326,17 +346,11 @@ class Spec:
         t = int(t)
         p = len(self.toks)
         self.toks.append(t)
+        self._track(p, t)
         lay = self.lay
         inside, _, _, _ = self._spans(p)
-        b = 0                            # the latest live <|bind|>: one where no quoting span is open
-
-        for j in range(p, 0, -1):
-            if self.toks[j] == lay.BIND and not self._spans(j)[0]:
-                b = j
-                break
-        g = self._latest(lambda x: x == lay.GO, p)
-        cl = self._latest(lambda x: x in (lay.GO, lay.ERR), p)
-        dd = self._latest(lambda x: x not in self.skel, p)
+        b = self._lb[p]                  # the latest live <|bind|>: one where no quoting span is open
+        g, cl, dd = self._lgo[p], self._lcl[p], self._ldd[p]
         if t == lay.GO:
             self.exp = (p, self._expand(b, p - 1) or [])
         if g > b and self.exp is not None and self.exp[0] == g:
