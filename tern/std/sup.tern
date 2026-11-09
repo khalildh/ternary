@@ -7,7 +7,7 @@
 
 import ic
 import ic_gpu
-from ic import Term, Num, Sup, Lam, App, Op, Dup, Swi, LRef, Prog, Net
+from ic import Term, Num, Sup, Lam, App, Op, Dup, Swi, LRef, Prog, Net, Var
 
 let ARG_LABEL = 5000000   # argument k's labels: ARG_LABEL + 1024 k + 2 level (+ 1: 3-way)
 let LIMIT = 100000000     # interactions before a call gives up (no normal form)
@@ -275,6 +275,78 @@ fn _buckets(prog: str, name: str, args: list[list[int]], gpu: logic, nonzero: lo
         main = App(main, _arg_term(args[k], 0, len(args[k]), ARG_LABEL + 1024 * k, 0))
     }
     if len(args) == 0 { main = App(main, Num(0)) }
+    return _buckets_main(prog, name, main, args, gpu, nonzero)
+}
+
+# ---- enums and functions as arguments (sup.py _boundary): kinds per argument: 0 an int, -1 a sup fn (the value its
+# index in refs), n > 0 an enum of n constructors (the value its constructor's index, as a Scott term); ret > 0: the
+# result is an enum of ret constructors (applied to 0 .. ret - 1 it is its constructor's index)
+
+fn _leaf(kind: int, v: int, refs: list[str]) -> Term {
+    if kind == 0 { return Num(v) }
+    if kind < 0 { return LRef(refs[v]) }
+    let t: Term = Var(format("c{}", v))
+    let j = kind - 1
+    while j >= 0 {
+        t = Lam(format("c{}", j), t)
+        j = j - 1
+    }
+    return t
+}
+
+# the superposition of leaves[lo..hi) (the same tree as _arg_term)
+fn _leaf_tree(leaves: list[Term], lo: int, hi: int, base: int, level: int) -> Term {
+    let n = hi - lo
+    if n == 1 { return leaves[lo] }
+    if n == 2 { return Sup(base + 2 * level, [leaves[lo], leaves[lo + 1]]) }
+    let s1 = _ceil(n, 3)
+    let s2 = _ceil(n - s1, 2)
+    return Sup(base + 2 * level + 1, [_leaf_tree(leaves, lo, lo + s1, base, level + 1),
+        _leaf_tree(leaves, lo + s1, lo + s1 + s2, base, level + 1), _leaf_tree(leaves, lo + s1 + s2, hi, base, level + 1)])
+}
+
+fn _hmain(name: str, args: list[list[int]], kinds: list[int], refs: list[str], ret: int) -> Term {
+    let main: Term = LRef(name)
+    for k in 0..len(args) {
+        if len(args[k]) == 0 { return panic(format("sup {}: argument {} has no values", name, k + 1)) }
+        let leaves: list[Term] = []
+        for v in args[k] { push(leaves, _leaf(kinds[k], v, refs)) }
+        main = App(main, _leaf_tree(leaves, 0, len(leaves), ARG_LABEL + 1024 * k, 0))
+    }
+    if len(args) == 0 { main = App(main, Num(0)) }
+    for i in 0..ret { main = App(main, Num(i)) }
+    return main
+}
+
+fn hcall(prog: str, name: str, args: list[list[int]], gpu: logic, kinds: list[int], refs: list[str], ret: int) -> list[int] {
+    let out: list[int] = []
+    for b in _buckets_main(prog, name, _hmain(name, args, kinds, refs, ret), args, gpu, false) { for v in b { push(out, v) } }
+    return out
+}
+
+# sup find with enums / functions: an int argument's value, an enum's or a function's position in its &{...}
+fn hfind(prog: str, name: str, args: list[list[int]], gpu: logic, kinds: list[int], refs: list[str], ret: int) -> list[list[int]] {
+    let bs = _buckets_main(prog, name, _hmain(name, args, kinds, refs, ret), args, gpu, true)
+    let out: list[list[int]] = []
+    for c in 0..len(bs) {
+        if len(bs[c]) > 0 {
+            let vals = _values(c, args)
+            let x = c
+            let k = len(args) - 1
+            while k >= 0 {   # (positions for the enum and function arguments)
+                let n = len(args[k])
+                let q = _floor_div(x, n)
+                if kinds[k] != 0 { vals[k] = x - q * n }
+                x = q
+                k = k - 1
+            }
+            push(out, vals)
+        }
+    }
+    return out
+}
+
+fn _buckets_main(prog: str, name: str, main: Term, args: list[list[int]], gpu: logic, nonzero: logic) -> list[list[int]] {
     let p = _parsed(prog)
     let total = 1
     for a in args { total = total * len(a) }

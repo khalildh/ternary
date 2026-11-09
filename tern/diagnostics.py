@@ -213,7 +213,13 @@ HINTS = [
     (r"a sup fn calls only sup fns", "a sup fn is translated into an interaction net: it can call only other sup fns "
                                      "of the same file (builtins and ordinary functions have no net); write the helper "
                                      "as a sup fn too."),
-    (r"sup fn .*: only let, assignment, if / else and return", "write the loop as recursion: sup fn f(i, acc) { if i "
+    (r"sup find .*: find keeps the results that aren't 0", "sup find keeps the combinations where the result isn't 0: "
+                                                         "for an enum result, return an int test (1 / 0) instead."),
+    (r"is not a constructor of an enum", "a sup fn matches enums: a type whose constructors have no fields (type T = A "
+                                          "| B | C); LANGUAGE.md §35 \"Enums and functions\"."),
+    (r"is a function: a sup fn's name", "pass a sup fn by name (or &{f, g} of them): ordinary functions have no "
+                                        "Interaction Calculus definition."),
+    (r"sup fn .*: only let, assignment, if / else, nested fn and return", "write the loop as recursion: sup fn f(i, acc) { if i "
                                                                "== 0 { return acc }; return f(i - 1, acc + i) }."),
     (r"a superposition &\{\.\.\.\} is only allowed", "superpose a sup fn's argument instead: sup f(&{1, 2, 3}), or "
                                                      "&{...} inside a sup fn's body."),

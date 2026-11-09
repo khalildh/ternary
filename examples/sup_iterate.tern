@@ -1,0 +1,62 @@
+# Higher-order superposition in plain tern (LANGUAGE.md §35 "Enums and functions", docs/ic.md): which of three
+# permutations of a three-valued type, applied 2^n times to each input, gives what? Written the naive way (double a
+# function n times with a closure), the ordinary call costs 2^n applications; the superposed call reduces to normal
+# form by optimal sharing (duplicating a function shares its composition, and a composition of permutations reduces
+# to one permutation), so its interactions grow linearly in n.
+#
+# The condition is fusibility: a map that isn't a permutation (sink below sends B and C to C) needs a duplicated
+# continuation, its compositions don't shrink, and the cost is exponential again (the last rows).
+#
+#   uv run python -m tern.compiler examples/sup_iterate.tern --run
+import sup
+
+type T3 = A | B | C
+
+sup fn turn(t: T3) -> T3 { return match t { A => B, B => C, C => A } }
+sup fn swap(t: T3) -> T3 { return match t { A => B, B => A, C => C } }
+sup fn flip(t: T3) -> T3 { return match t { A => C, B => B, C => A } }
+sup fn sink(t: T3) -> T3 { return match t { A => B, B => C, C => C } }
+
+sup fn double(f: fn(T3) -> T3) -> fn(T3) -> T3 {
+    fn g(x: T3) -> T3 { return f(f(x)) }
+    return g
+}
+sup fn pow2(f: fn(T3) -> T3, n) -> fn(T3) -> T3 {
+    if n == 0 { return f }
+    return pow2(double(f), n - 1)
+}
+# f applied 2^n times to x
+sup fn iterate(f: fn(T3) -> T3, n, x: T3) -> T3 {
+    let h = pow2(f, n)
+    return h(x)
+}
+
+fn if_bad(same: logic) -> str {
+    if same { return "" }
+    return "  MISMATCH"
+}
+
+print("  n  results (turn, swap, flip) x (A, B, C)       interactions  superposed      ordinary calls")
+for n in [4, 8, 16, 20, 24, 64, 256] {
+    let t0 = clock_ns()
+    let r = sup iterate(&{turn, swap, flip}, n, &{A, B, C})
+    let t1 = clock_ns()
+    let line = format("{}  {}  {}  {} us", n, r, sup.stat("interactions"), (t1 - t0) / 1000)
+    if n <= 20 {
+        let t2 = clock_ns()
+        let e: list[T3] = []
+        for f in [turn, swap, flip] { for x in [A, B, C] { push(e, iterate(f, n, x)) } }
+        let same = len(e) == len(r)
+        for i in 0..len(e) { if e[i] != r[i] { same = false } }
+        line = line + format("  {} us{}", (clock_ns() - t2) / 1000, if_bad(same))
+    } else {
+        line = line + "  (2^n applications: not run)"
+    }
+    print(line)
+}
+
+print("not a permutation (sink): the interactions grow exponentially")
+for n in [4, 8, 12] {
+    let r = sup iterate(sink, n, A)
+    print(format("  {}  {}  {} interactions", n, r, sup.stat("interactions")))
+}

@@ -4011,11 +4011,41 @@ print(coin())
 # error: coin() superposes (&{...} in its body or a callee's): call it as sup coin(...)
 ```
 
-**The superposable subset.** A sup fn takes ints and returns an int. Its body may use `let`, assignment, `if` /
+**Enums and functions.** A sup fn may also take and return enums (a `type` whose constructors have no fields) and
+functions, with `match` on enums, nested `fn`s (closures) and calls of function values. Annotate the parameters and
+the result that aren't ints. A superposed argument can then be a set of constructors or of sup fns; a superposed
+call's result is a list of enum values; `sup find` returns, for an enum or function argument, its position in its
+`&{...}`. These calls run as Interaction Calculus nets, where duplicating a function shares its work: iterating a
+permutation 2^n times costs interactions linear in n (docs/ic.md "Enums and functions"):
+
+```tern
+type T3 = A | B | C
+sup fn turn(t: T3) -> T3 { return match t { A => B, B => C, C => A } }
+sup fn swap(t: T3) -> T3 { return match t { A => B, B => A, C => C } }
+sup fn double(f: fn(T3) -> T3) -> fn(T3) -> T3 {
+    fn g(x: T3) -> T3 { return f(f(x)) }
+    return g
+}
+sup fn pow2(f: fn(T3) -> T3, n) -> fn(T3) -> T3 {
+    if n == 0 { return f }
+    return pow2(double(f), n - 1)
+}
+sup fn iterate(f: fn(T3) -> T3, n, x: T3) -> T3 {   # f applied 2^n times to x
+    let h = pow2(f, n)
+    return h(x)
+}
+print(sup turn(&{A, B, C}))                       # expect: [B, C, A]
+print(sup iterate(&{turn, swap}, 64, &{A, C}))    # expect: [B, A, A, C]
+```
+
+`sup find` needs an int result: for an enum, write the test as a predicate.
+
+**The superposable subset.** A sup fn takes ints and returns an int (or enums and functions, above). Its body may use `let`, assignment, `if` /
 `else` (any nesting, every path ending in `return`), int literals, `true` / `false` (1 / 0), `+ - * / %`
 (tern's rounding), comparisons (1 / 0), `&& || & |` (lazily: `n != 0 && 10 / n > 1` never divides by 0), unary
-`-`, calls of the same file's sup fns (recursion included) and `&{...}`. No loops (write recursion), lists,
-strings or other calls:
+`-`, calls of the same file's sup fns (recursion included) and `&{...}`; with enums and functions also `match` (by
+constructors and `_`, one expression per arm), constructors, nested `fn`s and calls of function values. No loops
+(write recursion), lists, strings or other calls:
 
 ```tern error
 sup fn total(n) {
@@ -4023,7 +4053,7 @@ sup fn total(n) {
     while n > 0 { s = s + n; n = n - 1 }
     return s
 }
-# error: sup fn total: only let, assignment, if / else and return are allowed here (loops: write recursion)
+# error: sup fn total: only let, assignment, if / else, nested fn and return are allowed here (loops: write recursion)
 ```
 
 ```tern error

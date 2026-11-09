@@ -33,6 +33,8 @@ the reduction runs.
 | `examples/sup_vs_brute.tern` | an iterated-function search: the net against naive brute force and hand-written squaring |
 | `examples/sup_lanes_bench.tern` | first-order searches: lanes against a plain compiled loop and the net |
 | `examples/sup_dedup_bench.tern` | deep searches (8, 12, 16 steps): decision diagrams against dense lanes and a plain compiled loop |
+| `examples/sup_iterate.tern` | higher-order superposition: a permutation iterated 2^n times in interactions linear in n |
+| `tests/test_sup_ho.py`, `tests/sup_ho_gen.py` | enums, functions and closures in sup fns; random higher-order programs against the ordinary functions |
 | `examples/ic_speed.tern` | interactions per second of the three CPU reducers, and superposed searches end to end |
 | `tests/test_sup.py` | superposed calls against the ordinary functions (random functions of the subset, recursion), compiled, GPU, errors |
 | `examples/ic_bench.tern` | the benchmarks below (`-- big` for the large sizes, compiled; `gpu`: on the GPU reducer) |
@@ -346,6 +348,53 @@ All methods find the same hits.
 `sup.force_mode(1)` or `TERN_SUP_MDD=1` forces diagrams for a smaller search known to have bounded states (`0`
 forces dense lanes). I tried an automatic fallback (abandon a diagram that grows too large and rerun dense): it
 noticed too late to help, so it was removed.
+
+## Enums and functions (higher-order superposition)
+
+`sup fn` also covers enums (a `type` whose constructors have no fields) and functions. Supported: `match` by
+constructors and `_`, constructors as values, nested `fn`s (closures), calls of function values, and parameters and
+results annotated as enums or functions (LANGUAGE.md §35 "Enums and functions"). The lowering (`tern/sup.py`):
+- **Enums:** an enum value is Scott-encoded: constructor k of n is `λc0 … λc(n-1) ck`.
+- **Constructor matches:** a match whose arms are all constructors rearranges the continuations,
+  `λd0 λd1 λd2 (s d_img0 d_img1 d_img2)`, so a composition of such functions reduces to one function of the same
+  shape.
+- **Other matches** apply the value to lazily referenced arms, as `if` does.
+- **Closures and function values:** a nested `fn` is a lambda over the variables before it, and a sup fn used as a
+  value is a lazy reference.
+- **The call boundary** tags enum arguments (their constructor's index) and function arguments (the sup fn), and
+  untags an enum result. It applies the result to 0 .. n-1, which reads off its constructor.
+
+These calls run on the net, which is where duplicating a function shares its work. Lanes and diagrams stay
+first-order.
+
+**The win: naive iteration of a permutation** (`examples/sup_iterate.tern`, compiled). Three permutations of `T3`,
+each applied 2^n times to each of A, B and C. The program doubles a function n times with a closure, and the
+ordinary call does 2^n applications:
+
+| n | interactions | superposed | ordinary calls |
+|---|---|---|---|
+| 16 | 1,108 | 0.11 ms | 3.7 ms |
+| 20 | 1,360 | 0.16 ms | 70 ms |
+| 64 | 4,132 | 0.22 ms | 2^64 applications |
+| 256 | 16,228 | 0.56 ms | 2^256 applications |
+
+That is 63 interactions per step of n, exactly linear; the test checks it.
+
+**The condition: fusibility.** A map that isn't a permutation (sink: A → B, B → C, C → C) needs a duplicated
+continuation, and its compositions don't shrink. The interactions then grow exponentially again: 216, 1,312 and
+16,808 at n = 4, 8, 12. The results are still right; only the sharing is lost. This is the same condition HVM's
+fusion has: the asymptotic win needs functions whose compositions normalize to a constant size. Making non-injective
+maps fusible (an encoding whose duplications annihilate under composition) is open work.
+
+**The label limit, tested.** Higher-order code duplicates functions that hold duplications, which is the case where
+label-based IC can give wrong answers. 300 random programs were each checked against their ordinary functions:
+- maps on `T3`, permutations or not;
+- `compose`, `double` and `pow2` by recursion, closures over closures;
+- functions superposed in arguments and inside bodies.
+
+None disagreed (`tests/sup_ho_gen.py`; `tests/test_sup_ho.py` runs 13 of them, one compiled). That is evidence, not
+a proof: the label limit is real in the calculus, and a program that hits it would give a wrong result rather than
+an error.
 
 **Still unmeasured:** the GPU reducer on a real GPU.
 

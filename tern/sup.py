@@ -119,8 +119,8 @@ def parse_fn(p):
         func = p.func()
     finally:
         p.in_sup = old
-    if func.tparams or func.anns or func.ret_ann:
-        raise TernError(f"sup fn {func.name}: no type annotations (the parameters and the result are ints)", pos)
+    if func.tparams:
+        raise TernError(f"sup fn {func.name}: no type parameters", pos)
     fns = p.__dict__.setdefault("sup_fns", {})
     if func.name in fns:
         raise TernError(f"sup fn {func.name} is defined twice", pos)
@@ -201,10 +201,13 @@ def finish(p, stmts):
         if nargs != len(fns[name].params):
             k = len(fns[name].params)
             raise TernError(f"sup {name}: {k} argument{'' if k == 1 else 's'} expected, got {nargs}", pos)
+    enums = _enums(stmts)
     for f in fns.values():
+        bound = _bound_names(f.func)
         for c, cpos in f.calls.items():
-            if c not in fns:
-                raise TernError(f"sup fn {f.name}: {c}(...) is not a sup fn (a sup fn calls only sup fns)", cpos)
+            if c not in fns and c not in bound:
+                raise TernError(f"sup fn {f.name}: {c}(...) is not a sup fn (a sup fn calls only sup fns and the "
+                                f"functions it holds)", cpos)
     # a function superposes if its body has &{...} or it calls one that does: it has no ordinary twin
     sup = {n for n, f in fns.items() if f.has_sup}
     changed = True
@@ -214,15 +217,18 @@ def finish(p, stmts):
             if n not in sup and set(f.calls) & sup:
                 sup.add(n)
                 changed = True
+    for f in fns.values():  # functions known to the boundary: what each parameter and the result are
+        f.kinds = [_kind(a, enums) for a in (f.func.anns or [None] * len(f.params))]
+        f.ret = _kind(f.func.ret_ann, enums)
     for n in sup:  # an ordinary call of a superposing function is an error that says so
         f = fns[n].func
         msg = f"{n}() superposes (&{{...}} in its body or a callee's): call it as sup {n}(...)"
         f.body = P.Block(f.pos, [P.Return(f.pos, P.Call(f.pos, P.Name(f.pos, "panic"), [P.Literal(f.pos, msg)]))])
-    text = lower_program(fns)
+    text = lower_program(fns, enums)
     prog = P.Func((1, 1), "_sup_prog", [], P.Block((1, 1), [P.Return((1, 1), P.Literal((1, 1), text))]))
     imp = P.Import((1, 1), ["sup"], "_sup_rt", None)
     # lanes: the first-order functions as compiled tern over lane values
-    lanes = lanes_eligible(fns, sup)
+    lanes = lanes_eligible(fns, sup, enums)
     lane_fns = []
     if lanes:
         src = lanes_source(fns, lanes)
@@ -231,15 +237,18 @@ def finish(p, stmts):
             if name in lanes and not forced:
                 node.func = P.Field(pos, P.Name(pos, "_sup_rt"), "lanes_find" if find else "lanes_call")
                 node.args = [P.Name(pos, f"_lanes_{name}"), node.args[2]]
-    return [imp, prog] + lane_fns + stmts
+    # calls with enum or function arguments, or an enum result: the arguments tagged, the result untagged
+    conv = _boundary(fns, calls, enums)
+    return [imp, prog] + conv + lane_fns + stmts
 
 
 # ------------------------------------------------------------------ lowering to the Interaction Calculus
 
 
 class _Lower:
-    def __init__(self, fns):
+    def __init__(self, fns, enums=None):
         self.fns = fns
+        self.enums = enums or {}  # constructor -> (type, index, count)
         self.defs: list[tuple[str, tuple]] = []
         self.k = 0
         self.lit = 0
@@ -291,8 +300,20 @@ class _Lower:
             return self.switch(f, c, self.stmts(f, then, 0, env), self.stmts(f, other, 0, env))
         if isinstance(s, P.Block):
             return self.stmts(f, s.stmts + ss[i + 1:], 0, env)
-        raise TernError(f"sup fn {f.name}: only let, assignment, if / else and return are allowed here (loops: write "
-                        f"recursion)", s.pos)
+        if isinstance(s, P.Func):  # a nested fn: a closure over the variables so far (it can't call itself)
+            if s.tparams:
+                raise TernError(f"sup fn {f.name}: no type parameters on {s.name}", s.pos)
+            ps = [self.fresh(x) for x in s.params] or [self.fresh("u")]
+            inner = {**env, **dict(zip(s.params, ps))}
+            inner.pop(s.name, None)
+            lam = self.stmts(f, s.body.stmts, 0, inner)
+            for v in reversed(ps):
+                lam = ("lam", v, lam)
+            v = self.fresh(s.name)
+            rest = self.stmts(f, ss, i + 1, {**env, s.name: v})
+            return ("app", ("lam", v, rest), lam)
+        raise TernError(f"sup fn {f.name}: only let, assignment, if / else, nested fn and return are allowed here "
+                        f"(loops: write recursion)", s.pos)
 
     def switch(self, f, c, a, b):
         """(? c a b) with the branches lifted into lazily referenced definitions of their free variables."""
@@ -320,9 +341,19 @@ class _Lower:
         if isinstance(e, P.LogicLit) and e.value != 0:
             return ("num", 1 if e.value > 0 else 0)
         if isinstance(e, P.Name):
-            if e.name not in env:
-                raise TernError(f"sup fn {f.name}: unknown name {e.name} (only parameters and lets)", e.pos)
-            return ("var", env[e.name])
+            if e.name in env:
+                return ("var", env[e.name])
+            if e.name in self.fns:  # a sup fn as a value
+                return ("lref", e.name)
+            if e.name in self.enums:  # a constructor: λc0 .. λc(n-1) c_k
+                _, k, n = self.enums[e.name]
+                vs = [self.fresh(f"c{j}") for j in range(n)]
+                t = ("var", vs[k])
+                for v in reversed(vs):
+                    t = ("lam", v, t)
+                return t
+            raise TernError(f"sup fn {f.name}: unknown name {e.name} (only parameters, lets, nested fns, sup fns and "
+                            f"the constructors of enums)", e.pos)
         if isinstance(e, P.Unary) and e.op == "-":
             return ("op", 1, ("num", 0), self.expr(f, e.operand, env))
         if isinstance(e, P.Binary):
@@ -334,6 +365,15 @@ class _Lower:
                 return self.switch(f, a, ("num", 1), b)
             if e.op in ic_ref.OPS:
                 return ("op", ic_ref.OPS.index(e.op), a, b)
+        if isinstance(e, P.Call) and not (isinstance(e.func, P.Name) and e.func.name in self.fns and
+                                          e.func.name not in env):
+            # a call of a function value (a parameter, a nested fn, a call's result): an application
+            r = self.expr(f, e.func, env)
+            for a in e.args or [P.Literal(e.pos, 0)]:
+                r = ("app", r, self.expr(f, a, env))
+            return r
+        if isinstance(e, P.Match):
+            return self.match(f, e, env)
         if isinstance(e, P.Call) and isinstance(e.func, P.Name) and e.func.name in self.fns:
             g = self.fns[e.func.name]
             if len(e.args) != len(g.params):
@@ -349,6 +389,79 @@ class _Lower:
             return _tree([self.expr(f, x, env) for x in e.items], BODY_LABEL + 100 * self.lit, 0)
         raise TernError(f"sup fn {f.name}: not in the superposable subset (ints, + - * / %, comparisons, && ||, "
                         f"calls of sup fns, &{{...}})", e.pos)
+
+
+    def match(self, f, e, env):
+        """match on an enum: the Scott value applied to its arms (each lifted and referenced lazily); when every arm is a
+        constructor, a rearrangement of the continuations instead (λd.. (s d_img0 d_img1 ..): functions on enums then
+        compose symbolically)."""
+        ctors = [a.pattern.name for a in e.arms if isinstance(a.pattern, P.PCtor)]
+        for a in e.arms:
+            if a.guard is not None:
+                raise TernError(f"sup fn {f.name}: no guards in a match", a.body.pos)
+            if isinstance(a.pattern, P.PCtor) and a.pattern.args:
+                raise TernError(f"sup fn {f.name}: only constructors without fields (enums) in a match", a.body.pos)
+            if not (isinstance(a.pattern, P.PCtor) or a.pattern == ("wild",)):
+                raise TernError(f"sup fn {f.name}: match an enum by its constructors (and _)", a.body.pos)
+        if not ctors:
+            raise TernError(f"sup fn {f.name}: a match needs a constructor pattern", e.pos)
+        for c in ctors:
+            if c not in self.enums:
+                raise TernError(f"sup fn {f.name}: {c} is not a constructor of an enum (a type of constructors "
+                                f"without fields)", e.pos)
+        tname = self.enums[ctors[0]][0]
+        order = sorted(((k, c) for c, (t, k, n) in self.enums.items() if t == tname))
+        body = {}
+        wild = None
+        for a in e.arms:
+            if a.pattern == ("wild",):
+                wild = a.body if wild is None else wild
+            elif self.enums[a.pattern.name][0] != tname:
+                raise TernError(f"sup fn {f.name}: {a.pattern.name} is not a constructor of {tname}", a.body.pos)
+            else:
+                body.setdefault(a.pattern.name, a.body)
+        arms = []
+        for _, c in order:
+            b = body.get(c, wild)
+            if b is None:
+                raise TernError(f"sup fn {f.name}: non-exhaustive match: missing {c}", e.pos)
+            if isinstance(b, P.Block):
+                if len(b.stmts) != 1 or isinstance(b.stmts[0], (P.Let, P.Return, P.If, P.Func)):
+                    raise TernError(f"sup fn {f.name}: a match arm is one expression", b.pos)
+                b = b.stmts[0]
+            arms.append(b)
+        subj = self.expr(f, e.subject, env)
+        # every arm a constructor of one enum: rearrange the continuations
+        if all(isinstance(b, P.Name) and b.name in self.enums and b.name not in env for b in arms):
+            rt = {self.enums[b.name][0] for b in arms}
+            if len(rt) == 1:
+                rtype = rt.pop()
+                m = self.enums[arms[0].name][2]
+                ds = [self.fresh(f"d{j}") for j in range(m)]
+                t = subj
+                for b in arms:
+                    t = ("app", t, ("var", ds[self.enums[b.name][1]]))
+                for v in reversed(ds):
+                    t = ("lam", v, t)
+                return t
+        # else: lazily referenced arms of their free variables, as a switch's
+        terms = [self.expr(f, b, env) for b in arms]
+        fv = []
+        for t in terms:
+            for v in _free(t):
+                if v not in fv:
+                    fv.append(v)
+        r = subj
+        for t in terms:
+            n = f"{f.name}__{len(self.defs) + 1}"
+            body_t = t
+            for v in reversed(fv + [self.fresh("u")]):
+                body_t = ("lam", v, body_t)
+            self.defs.append((n, body_t))
+            r = ("app", r, ("lref", n))
+        for v in fv:
+            r = ("app", r, ("var", v))
+        return ("app", r, ("num", 0))
 
 
 def _tree(xs, base, level):
@@ -439,9 +552,9 @@ def _dups(x, body):
     return body
 
 
-def lower_program(fns) -> str:
+def lower_program(fns, enums=None) -> str:
     """The Interaction Calculus definitions of the file's sup fns (tern/ic_ref.py syntax)."""
-    low = _Lower(fns)
+    low = _Lower(fns, enums)
     for f in fns.values():
         low.function(f)
     out = []
@@ -488,8 +601,33 @@ def _divisions_ok(node) -> bool:
     return True
 
 
-def lanes_eligible(fns, superposing) -> set:
-    """The sup fns that run as lanes: no &{...} (in them or a callee), no recursion, divisions by literals only."""
+def _first_order(f, fns, enums) -> bool:
+    """No nested fns, matches, function values, constructors or non-int parameters: what lanes can run."""
+    if any(k != 0 for k in getattr(f, "kinds", [])) or getattr(f, "ret", 0) != 0:
+        return False
+
+    def ok(node):
+        if isinstance(node, (P.Func, P.Match)):
+            return False
+        if isinstance(node, P.Call):
+            if not (isinstance(node.func, P.Name) and node.func.name in fns):
+                return False
+            return all(ok(a) for a in node.args)
+        if isinstance(node, P.Name) and (node.name in fns or node.name in enums):
+            return False
+        if isinstance(node, list):
+            return all(ok(x) for x in node)
+        if isinstance(node, P.Node):
+            return all(ok(v) for v in node.__dict__.values() if isinstance(v, (P.Node, list)))
+        return True
+
+    return ok(f.body.stmts)
+
+
+def lanes_eligible(fns, superposing, enums=None) -> set:
+    """The sup fns that run as lanes: first-order, no &{...} (in them or a callee), no recursion, divisions by
+    literals only."""
+    enums = enums or {}
     ok = {}
 
     def check(n, path):
@@ -498,9 +636,10 @@ def lanes_eligible(fns, superposing) -> set:
         if n in path:  # recursion (direct or mutual)
             return False
         f = fns[n]
-        good = n not in superposing and _divisions_ok(f.body)
+        good = n not in superposing and _divisions_ok(f.body) and _first_order(f, fns, enums)
         for c in f.calls:
-            good = check(c, path | {n}) and good
+            if c in fns:
+                good = check(c, path | {n}) and good
         ok[n] = good
         return good
 
@@ -588,3 +727,113 @@ def lanes_source(fns, lanes) -> str:
         if n in lanes:
             g.function(fns[n])
     return "\n\n".join(g.out) + "\n"
+
+
+# ------------------------------------------------------------------ enums, functions and the call boundary
+
+
+def _enums(stmts) -> dict:
+    """The file's enums (sum types whose constructors have no fields): constructor -> (type, index, count)."""
+    out = {}
+    for st in stmts:
+        if isinstance(st, P.TypeDecl) and st.variants and not st.params and all(not ts for _, ts in st.variants):
+            for k, (c, _) in enumerate(st.variants):
+                out[c] = (st.name, k, len(st.variants))
+    return out
+
+
+def _bound_names(func) -> set:
+    """Every name a sup fn binds: its parameters, lets and assignments, nested fns and their parameters."""
+    out = set(func.params)
+
+    def walk(node):
+        if isinstance(node, (P.Let, P.Assign)):
+            out.add(node.name)
+        if isinstance(node, P.Func):
+            out.add(node.name)
+            out.update(node.params)
+        if isinstance(node, list):
+            for x in node:
+                walk(x)
+        elif isinstance(node, P.Node):
+            for v in node.__dict__.values():
+                if isinstance(v, (P.Node, list)):
+                    walk(v)
+
+    walk(func.body)
+    return out
+
+
+def _kind(ann, enums):
+    """A parameter's or result's kind at a sup call: 0 an int, -1 a function, ("enum", type) an enum."""
+    if ann is None:
+        return 0
+    if isinstance(ann, P.TyFn):
+        return -1
+    if isinstance(ann, P.TyName):
+        if ann.name == "int":
+            return 0
+        names = {t for t, _, _ in enums.values()}
+        if ann.name in names:
+            return ("enum", ann.name)
+    raise TernError("a sup fn's parameters and result are ints, enums (types of constructors without fields) or "
+                    "functions", getattr(ann, "pos", (1, 1)))
+
+
+def _boundary(fns, calls, enums) -> list:
+    """Calls whose function takes enums or functions, or returns an enum: each enum argument tagged (its constructor's
+    index), each function argument a sup fn's index in the file's list, the call made with sup.hcall / hfind and their
+    kinds; an enum result untagged. Returns the generated tag / untag functions."""
+    refs = list(fns)
+    used = set()
+    for pos, name, nargs, node, forced, find in calls:
+        f = fns[name]
+        if all(k == 0 for k in f.kinds) and f.ret == 0:
+            continue
+        if f.ret == -1:
+            raise TernError(f"sup {name}: a superposed call returns ints or an enum, not functions", pos)
+        if find and f.ret != 0:
+            raise TernError(f"sup find {name}: find keeps the results that aren't 0, so it needs an int result: write a "
+                            f"predicate (sup fn hit(..) {{ return {name}(..) == C }})", pos)
+        args = node.args[2].items
+        kinds = []
+        for k, (a, kind) in enumerate(zip(args, f.kinds)):
+            if kind == 0:
+                kinds.append(P.Literal(pos, 0))
+                continue
+            if not isinstance(a, P.ListLit):
+                raise TernError(f"sup {name}: argument {k + 1} takes values, not a range", pos)
+            items = []
+            for e in a.items:
+                if kind == -1:
+                    if not (isinstance(e, P.Name) and e.name in fns):
+                        raise TernError(f"sup {name}: argument {k + 1} is a function: a sup fn's name (or &{{...}} of "
+                                        f"them)", e.pos)
+                    items.append(P.Literal(e.pos, refs.index(e.name)))
+                else:
+                    used.add(kind[1])
+                    items.append(P.Call(e.pos, P.Name(e.pos, f"_sup_tag_{kind[1]}"), [e]))
+            a.items = items
+            kinds.append(P.Literal(pos, -1 if kind == -1 else _enum_count(enums, kind[1])))
+        ret = 0 if f.ret == 0 else _enum_count(enums, f.ret[1])
+        call = P.Call(pos, P.Field(pos, P.Name(pos, "_sup_rt"), "hfind" if find else "hcall"), [
+            node.args[0], node.args[1], node.args[2], node.args[3], P.ListLit(pos, kinds),
+            P.ListLit(pos, [P.Literal(pos, r) for r in refs]), P.Literal(pos, ret)])
+        if ret and not find:
+            used.add(f.ret[1])
+            node.func = P.Name(pos, f"_sup_untag_{f.ret[1]}")
+            node.args = [call]
+        else:
+            node.func, node.args = call.func, call.args
+    src = []
+    for t in sorted(used):
+        cs = sorted(((k, c) for c, (tt, k, _) in enums.items() if tt == t))
+        arms = ", ".join(f"{c} => {k}" for k, c in cs)
+        src.append(f"fn _sup_tag_{t}(v) {{ return match v {{ {arms} }} }}")
+        src.append(f"fn _sup_untag_{t}(xs) {{\n    let cs = [{', '.join(c for _, c in cs)}]\n    let out = []\n"
+                   f"    for x in xs {{ push(out, cs[x]) }}\n    return out\n}}")
+    return P.Parser("\n".join(src) + "\n").program().stmts if src else []
+
+
+def _enum_count(enums, t) -> int:
+    return sum(1 for tt, _, _ in enums.values() if tt == t)

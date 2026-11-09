@@ -121,7 +121,8 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   `sup [gpu] f(&{1, 2}, &{0..9})` (LANGUAGE.md §35; lowered at parse time by `tern/sup.py`, runtime `tern/std/sup.tern`; `sup find` for search); the CPU
   reducer in C `tern/rt_ic.c` (builtins `ic_reduce_native` / `ic_collapse_native`, interpreter twin `tern/ic_native.py`);
   first-order sup fns run as lanes (generated compiled tern over lane values, evaluated fused by `ic_lane_run`, or on
-  decision diagrams that share equal values, `ic_mdd_run`: deep searches with bounded states), the rest as nets (`sup net` forces it).
+  decision diagrams that share equal values, `ic_mdd_run`: deep searches with bounded states); enums, `match`, closures and
+  function values in sup fns run as nets (higher-order: `examples/sup_iterate.tern`, `tests/test_sup_ho.py`), the rest as nets (`sup net` forces it).
   `sam/` — the Self-Assembling Motif (Liao et al. 2026: learning with no weight transport, four plastic pathways
   under one local rule) in tern, `examples/sam.tern`, numpy reference `sam/ref.py`; integer-only `examples/sam_int.tern` (spec `sam/intref.py`);
   HTM detectors `htm/sam_ae.py`; triadic memory `triadic/sam_mqar.py` (`docs/sam.md`, `docs/htm.md`).
