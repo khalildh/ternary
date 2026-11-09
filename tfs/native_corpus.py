@@ -168,7 +168,8 @@ def legacy_family(case):
     return family(dict(nodes=nodes))
 
 
-def build(package,seal,catalog,evaluations,replay,out,*,legacy,counts=(500,100,100),seed=108):
+def build(package,seal,catalog,evaluations,replay,out,*,legacy,counts=(500,100,100),seed=108,
+          extension_parent=None):
     package,out,replay=map(Path,(package,out,replay))
     if out.exists():raise FileExistsError(out)
     if (package/'BOUND.sha256').read_text().strip()!=seal:raise ValueError('requested canonical package seal differs')
@@ -192,11 +193,28 @@ def build(package,seal,catalog,evaluations,replay,out,*,legacy,counts=(500,100,1
     f=Factory(d,Tokenizer(package/'tokenizer.json'))
     think=f.tokenizer.tok.token_to_id('<|act_think|>')
     if think!=178363:raise ValueError('frozen added THINK token identity differs')
+    extension = None
+    active_splits=SPLITS
+    active_dags=DAGS
+    parent_questions=[]
+    previous_args=set()
+    if extension_parent is not None:
+        from . import native_quality_recipes as quality
+        extension=quality.parent_exclusions(extension_parent)
+        counts=(sum(quality.TARGETS.values()),)
+        active_splits=("train",)
+        active_dags={**DAGS,**quality.DAGS}
+        forbidden=forbidden|frozenset(extension["documents"])
+        parent_questions=extension["heldout_question_tokens"]
+        previous_args=set(extension["arguments"])
     old=legacy_exclusions(legacy,f)
+    if extension is not None:
+        old["leaves"]=sorted(set(old["leaves"])|set(extension["leaves"]))
     forbidden_questions=set(old['questions']);forbidden_families=set(old['families']);forbidden_leaves=set(old['leaves'])
     # All exact old questions are an additional native phrase-exclusion stream.
     phrase_rows=[list(p[:int(n)]) for p,n in zip(phrases,lengths)]
     phrase_rows.extend(f.tokenizer.encode(q) for q in old['questions'])
+    phrase_rows.extend(parent_questions)
     lengths=np.array([len(p) for p in phrase_rows],np.int64)
     phrases=np.zeros((len(lengths),int(lengths.max())),np.int64)
     for i,p in enumerate(phrase_rows):phrases[i,:len(p)]=p
@@ -207,20 +225,20 @@ def build(package,seal,catalog,evaluations,replay,out,*,legacy,counts=(500,100,1
     entity_splits={body:'train' if i<70 else 'valid' if i<85 else 'test' for i,body in enumerate(bodies)}
     f.body_splits=entity_splits
     if len(bodies)!=100:raise ValueError('frozen dictionary body population differs')
-    plan=dict(version=1,kind='verified-local-native-opcode-data',seed=seed,requested_documents=dict(zip(SPLITS,counts)),
+    plan=dict(version=1,kind='verified-local-native-opcode-data',seed=seed,requested_documents=dict(zip(active_splits,counts)),
               package_binding_sha256=seal,profile_sha256=operator['profile_sha256'],tokenizer_sha256=operator['tokenizer_sha256'],
               runtime_manifest_sha256=binding['bundle_manifest_sha256'],call_manifest_sha256=binding['call_manifest_sha256'],
               evaluation_manifests=pins,assistant_replay_manifest_sha256=ASSISTANT_REPLAY,
               original_validation_exclusions_sha256=replaymeta['excluded_hashes_sha256'],
               phrase_tables={'phrases.npy':file_sha256(replay/'phrases.npy'),'lengths.npy':file_sha256(replay/'lengths.npy')},
-              dag_split=DAGS,canonical_body_splits=entity_splits,leaf_tuple_codec='native-input-v1/fs-byte-history-v2/echo-prior-results-v1',
+              dag_split=active_dags,canonical_body_splits=entity_splits,leaf_tuple_codec='native-input-v1/fs-byte-history-v2/echo-prior-results-v1',
               legacy_regression_exclusions=old,
               latent_think_id=think,added_think_permitted=False,model_or_latent_state_produced=False,
               origin_layout='verified_records/index.npy raw-document spans; question opaque/prompt, body columns token/source_role/outer/actual_admissible',
               producer_sources={name:file_sha256(ROOT/name) for name in ('examples/build_native_task_corpus.tern',
                   'tfs/native_corpus.py','tfs/native_cases.py','tfs/native_trace.py','tfs/native_trace_verify.py','tfs/native_verify.py',
                   'tfs/skill_data_contract.py','ternary/tokens.py')},
-              source_order=list(SPLITS),source='offline protocol definitions + serialized int64 graph verification',
+              source_order=list(active_splits),source='offline protocol definitions + serialized int64 graph verification',
               sha_document_fraction_cap=.02,
               finite_argument_splits=FINITE,json_array_partitions={'train':JSON_ARRAYS[:18],'valid':JSON_ARRAYS[18:23],'test':JSON_ARRAYS[23:]},
               finite_holdout_limits={'json.boolean':'two possible values, both train-only controls; no independent primitive heldout claim',
@@ -228,21 +246,33 @@ def build(package,seal,catalog,evaluations,replay,out,*,legacy,counts=(500,100,1
               dictionary_coverage='enumerate every alias once under70/15/15 canonical-body ownership before weighted recipes',
               entity_holdout_scope='generated native tasks only; separately pinned natural chat replay is not certified unseen factual knowledge',
               production='integer Tern/Metal; no Python production backend',model_policy_certified=False)
+    if extension is not None:
+        plan.update(extension_recipe=quality.RECIPE,extension_parent=extension["pins"],requested_family_documents=quality.TARGETS,
+                    sha_document_fraction_cap=None,finite_argument_splits={"preserved_parent":FINITE},
+                    extension_vm_policy="alternate factorial templates n1..6; SUM/FIB aliases exclude old heldout14..19; new bounded numeric tasks",
+                    extension_limits="TRAIN only; source/circuit verification, not general VM source or model-chosen skill execution")
+        plan["producer_sources"]["tfs/native_quality_recipes.py"]=file_sha256(ROOT/"tfs/native_quality_recipes.py")
     planpin=digest(plan)
-    ledger=Ledger(plan['profile_sha256'],plan['tokenizer_sha256'],heldout_families={digest(k):v for k,v in DAGS.items()},
+    ledger=Ledger(plan['profile_sha256'],plan['tokenizer_sha256'],heldout_families={digest(k):v for k,v in active_dags.items()},
                   entity_splits=entity_splits,evaluation_manifests=pins,evaluation_document_hashes=forbidden)
     verifier=Verifier(bundle,plan['runtime_manifest_sha256'],calls=calls,calls_identity=plan['call_manifest_sha256'])
     out.mkdir(parents=True);reference=out/'reference';reference.mkdir();stage=out/'verified_records';stage.mkdir()
     (out/'plan.json').write_text(json.dumps(plan,indent=2)+'\n')
     shutil.copyfile(out/'plan.json',stage/'plan.json')
     shutil.copyfile(package/'tokenizer.json',out/'tokenizer.json')
-    stats={};tasks=set();questions=[];body_rows=[];indices=[];lineage=[]
+    stats={};tasks=set(previous_args);questions=[];body_rows=[];indices=[];lineage=[]
+    extension_records=[]
+    group_accepted=Counter()
     with (out/'documents.jsonl').open('w') as documents:
-        for split,goal in zip(SPLITS,counts):
+        for split,goal in zip(active_splits,counts,strict=True):
             total=Counter();families=Counter();capstats={};accepted=0
             with (reference/(split+'.bin')).open('wb') as tokens,(reference/(split+'.mask.bin')).open('wb') as masks:
-                for case in candidates(f,split,seed):
-                    if case.family=='sha.sha256' and families[case.family]>=max(1,goal//50):continue
+                if extension is None:
+                    source_cases=(("",case) for case in candidates(f,split,seed))
+                else:
+                    source_cases=quality.interleaved(f,seed,group_accepted)
+                for group,case in source_cases:
+                    if extension is None and case.family=='sha.sha256' and families[case.family]>=max(1,goal//50):continue
                     arguments=digest(dict(family=case.family,arguments=case.arguments))
                     if arguments in tasks:continue
                     if any(entity_splits[body]!=split for body in case.entity_ids):continue
@@ -260,7 +290,7 @@ def build(package,seal,catalog,evaluations,replay,out,*,legacy,counts=(500,100,1
                     document=document_sha256(trace.ids,'chat-v1-bos')
                     if document in forbidden or document in ledger.documents:continue
                     verified=verifier.verify(trace)
-                    axis='entity' if case.entity_ids else 'dag' if case.family in DAGS else 'argument'
+                    axis='entity' if case.entity_ids else 'dag' if case.family in active_dags else 'argument'
                     provenance=dict(profile_sha256=plan['profile_sha256'],tokenizer_sha256=plan['tokenizer_sha256'],
                                     source_manifest_sha256=planpin,kind='skill',family_sha256=digest(case.family),
                                     split_axis=axis,argument_sha256=arguments,entity_ids=list(case.entity_ids),
@@ -270,6 +300,10 @@ def build(package,seal,catalog,evaluations,replay,out,*,legacy,counts=(500,100,1
                     documents.write(json.dumps(dict(document_sha256=document,split=split,family=case.family,
                         arguments=case.arguments,provenance=provenance,verification=verified))+'\n');documents.flush()
                     tasks.add(arguments);accepted+=1;families[case.family]+=1
+                    if extension is not None:
+                        group_accepted[group]+=1
+                        extension_records.append(dict(family=case.family,arguments=case.arguments))
+                        stats["extension_group_documents"]=dict(group_accepted)
                     q=f.tokenizer.encode(case.question.strip())
                     prefix=[0,2,*q,4,3]
                     if trace.ids[:len(prefix)]!=prefix:raise ValueError('native/shared-renderer reference framing differs')
@@ -292,13 +326,18 @@ def build(package,seal,catalog,evaluations,replay,out,*,legacy,counts=(500,100,1
                     (out/'progress.json').write_text(json.dumps(dict(status='partial',splits=stats),indent=2)+'\n')
                     if accepted==goal:break
                 if accepted!=goal:raise ValueError('bounded unique task search exhausted before requested corpus count')
+    if extension is not None:
+        stats["extension_coverage"]=quality.coverage(extension_records)
+        quality.verify_coverage(stats["extension_coverage"],group_accepted)
+        if quality.parent_exclusions(extension_parent)["pins"]!=extension["pins"]:
+            raise ValueError("frozen parent changed during quality extension")
     arrays={'config':np.array([1,d.V,2,3,4,think],np.int64),'index':np.array(indices,np.int64),
             'questions':np.array(questions,np.int64),'body':np.array(body_rows,np.int64),
             'phrases':phrases,'lengths':lengths}
     for name,array in arrays.items():np.save(stage/(name+'.npy'),array)
     (stage/'lineage.tsv').write_text('\n'.join(lineage)+'\n')
     (stage/'excluded.txt').write_text('\n'.join(sorted(forbidden))+'\n')
-    (stage/'dags.tsv').write_text(''.join(digest(k)+'\t'+str(SPLITS.index(v))+'\n' for k,v in DAGS.items()))
+    (stage/'dags.tsv').write_text(''.join(digest(k)+'\t'+str(SPLITS.index(v))+'\n' for k,v in active_dags.items()))
     (stage/'bodies.tsv').write_text(''.join(k+'\t'+str(SPLITS.index(v))+'\n' for k,v in entity_splits.items()))
     for name in ('families','leaves'):(stage/('legacy_'+name+'.txt')).write_text('\n'.join(old[name])+'\n')
     (stage/'inventory.tsv').write_text(''.join(p.name+'\t'+file_sha256(p)+'\n' for p in sorted(stage.iterdir())))
@@ -308,13 +347,13 @@ def build(package,seal,catalog,evaluations,replay,out,*,legacy,counts=(500,100,1
                            capture_output=True,text=True,timeout=30,env={**os.environ,'TERN_NO_GPU':'1','TERN_DEVICE':'cpu'})
     (out/'native_writer.log').write_text(process.stdout+process.stderr)
     if process.returncode:raise RuntimeError(process.stdout+process.stderr)
-    for split in SPLITS:
+    for split in active_splits:
         for suffix in ('.bin','.mask.bin'):
             if file_sha256(out/(split+suffix))!=file_sha256(reference/(split+suffix)):
                 raise ValueError('native document/mask output differs from independent reference')
-    data.write_meta(out,dict(dtype='uint32',token_files=[s+'.bin' for s in SPLITS],V=d.V,
+    data.write_meta(out,dict(dtype='uint32',token_files=[s+'.bin' for s in active_splits],V=d.V,
                             builder='native-corpus-v1',plan_sha256=planpin,framing='chat-v1-bos',counts=stats))
-    manifest=data.validate_dataset(out,d.V,padding=np.load(package/'padding.npy'),splits=SPLITS,
+    manifest=data.validate_dataset(out,d.V,padding=np.load(package/'padding.npy'),splits=active_splits,
                                    provenance=dict(plan_sha256=planpin,package_binding_sha256=seal,ledger=ledger.summary(),
                                                    documents_sha256=file_sha256(out/'documents.jsonl'),splits=stats,
                                                    native_writer_sha256=file_sha256(writer),native_source_sha256=file_sha256(source),
