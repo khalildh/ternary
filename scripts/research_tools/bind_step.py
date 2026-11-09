@@ -25,11 +25,11 @@ def main(src, out_run):
     step.mkdir(parents=True, exist_ok=True)
     # the run-level files the trainer reads from the step's parent (cfg, sched, groups, qlevels, rope, window, ...)
     for f in SRC_RUN.iterdir():
-        if f.is_file() and f.name not in ("tokenizer.json", "tools.json", "log.txt", "sources.txt"):
+        if f.is_file() and f.name not in ("tokenizer.json", "tools.json", "log.txt", "sources.txt", "padding.npy"):
             if not (out_run / f.name).exists():
                 os.symlink(f, out_run / f.name)
     for f in SRC.iterdir():
-        if f.name in ("tools.json", "native_bundle.json", "native_preparation.json"):
+        if f.name in ("tools.json", "native_bundle.json", "native_preparation.json", "padding.npy"):
             continue
         if not (step / f.name).exists():
             os.symlink(f, step / f.name)
@@ -59,6 +59,16 @@ def main(src, out_run):
     meta["padding"] = padding
     meta["tools"] = ents + [{"kind": "bind", "lo": lo, "S": BD.S, "dir": "bind", **bt.config()}]
     (step / "tools.json").write_text(json.dumps(meta, indent=1) + "\n")
+    # padding.npy without the bind ids, in the step and the run dir: the decoder (hybrid_int_decode load_padding)
+    # masks every id of padding.npy at the readout, and the trainer copies the file into every step it writes; a
+    # bind block left in it is unwritable by the model (seen once: argmax <|bind|> fell to the neighbouring id)
+    import numpy as np
+    old = np.load(SRC / "padding.npy") if (SRC / "padding.npy").exists() else np.load(SRC_RUN / "padding.npy")
+    trimmed = np.array(sorted(padding), dtype=old.dtype)
+    assert set(trimmed.tolist()) == set(old.tolist()) - set(range(lo, lo + BD.S))
+    for d in (step, out_run):
+        np.save(d / "padding.npy", trimmed)
+    print("padding", len(old), "->", len(trimmed), "ids (the bind block removed)", flush=True)
     # the native bundle: the other tools' nets live in the source bundle; the bind net is here. Toolset.load follows
     # native_bundle.json for every tool, so the step keeps a tools.json that names the bundle for them and a local
     # bind/ (the loader reads weights/<dir>: link the bundle's dirs here)

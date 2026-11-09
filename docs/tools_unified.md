@@ -419,4 +419,16 @@ startup). (3) The first launch died at step 400's val: `eval_tokens=65536` reads
 takes a uint32 file as u16 pairs) before any checkpoint was written; relaunched 16:10 with `eval_tokens=32768`
 (the command above and `m4_train.sh` say so now; the first attempt's log is `runs/tools-unified-m4-attempt1.log`,
 whose step-40 train loss 2.1728 is identical: the data path is deterministic). Speed 2.7-2.9k tokens/s (gmul 2-4 x
-10^4 and a few saturations in the first steps), ~1.7 h for 16M tokens.
+10^4 and a few saturations in the first steps), ~1.7 h for 16M tokens. (4) **A harness bug, found on step_00800**:
+the bind block sits on former padding ids, and `padding.npy` (copied forward by the trainer into the run dir and
+every step) still listed 178609..178632; the decoder (`hybrid_int_decode` `load_padding`) masks every id of that
+file at the readout, so the model's argmax `<|bind|>` was masked and fell to the neighbouring unmasked id
+(`<|define|>`, 178605): a 100-case serve eval scored 0 / 100 (every error `tool_input`) while the tools val loss was
+0.021. With the 24 ids removed from `padding.npy` (the original kept as `padding.orig.npy`) the same 100 cases scored
+100 / 100, chains 18 / 18. Fixed in three places: `scripts/research_tools/bind_step.py` writes the trimmed
+`padding.npy` into the step and the run dir; `m4_eval.sh` runs `scripts/research_tools/trim_padding.py STEP` before
+the eval (it also fixes the run dir); and `Toolset` now refuses a padding list that overlaps a tool block
+(`tests/test_tfs_bind.py::test_padding_must_not_hold_a_tool_block`), so a `tools.json` with the overlap cannot be
+loaded. The M2 toy never hit this (no `padding.npy`). The native Session2 package has the same mask as
+`blocked_ranges.npy`; a bind-trained checkpoint through that runtime needs a package rebuilt with the bind net and
+without those ids, which is why its evaluation here goes through the serve runner.

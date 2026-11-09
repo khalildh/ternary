@@ -251,3 +251,19 @@ def test_skeleton_helper():
     assert lay.tokens()[0] == "<|bind|>" and lay.tokens()[-2:] == ["<|bind_go|>", "<|bind_err|>"]
     assert lay.tokens()[lay.INIT - 500] == "<|arg_init|>" and lay.tokens()[lay.R[2] - 500] == "<|arg_r3|>"
     assert len(lay.tokens()) == BD.S == lay.S
+
+
+def test_padding_must_not_hold_a_tool_block():
+    """A tool placed on former padding ids (scripts/research_tools/bind_step.py: the bind block on a native package's
+    padding) must be removed from the padding: the decoder masks every padding id at the readout, so a block left in
+    the padding list is unwritable by the model. Toolset refuses the overlap; the trimmed padding is accepted."""
+    from tfs import calc as C
+    v0, V = 70, 140
+    calc = TL.KINDS["calc"](v0, V, v0=v0)
+    pad = list(range(v0 + C.S, V))                                       # the ids after the calculator: padding
+    lo = v0 + C.S                                                        # the bind block on the first padding ids
+    bl = TL.KINDS["bind"](lo, V, v0=v0)
+    with pytest.raises(ValueError, match="overlaps a tool block"):
+        TL.Toolset(v0, [calc, bl], V=V, padding=pad)
+    ts = TL.Toolset(v0, [calc, bl], V=V, padding=[p for p in pad if not lo <= p < lo + BD.S])
+    assert ts.get("bind").lo == lo and ts.M[lo] == 0 and ts.M[lo + BD.S] == -1     # <|bind|> writable, padding masked
