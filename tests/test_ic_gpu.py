@@ -166,3 +166,30 @@ def test_compiled_through_fake_driver(fake_cuda, tmp_path):
                        env=env, timeout=t + 60)
     assert r.returncode == 0, r.stderr[-3000:]
     assert r.stdout.splitlines() == run_interp(src)
+
+
+def test_rounds_are_batched():
+    """The host waits once per GPU batch, not once per round: R rounds per batch, R doubling from 4 to 256; rounds
+    after the net is done do nothing, and a round that would pass the capacity halts its batch to be redone after
+    the arrays grow, with the same counts."""
+    progs = [(ROOT / "examples" / "ic" / "not_tower.ic").read_text(), search(4)]
+    src = """
+import ic
+import ic_gpu
+let progs = [PROGS]
+for src in progs {
+    let net = unwrap(ic.compile(unwrap(ic.parse(src))))
+    let b: list[int] = []
+    let out = unwrap(ic_gpu.reduce_logged(net, 1000000, b))
+    print(ic.show_stats(out) + " ; " + join(map(b, str), ","))
+}
+""".replace("PROGS", ", ".join(_tern_str(p) for p in progs))
+    out = run_interp(src)
+    for line, p in zip(out, progs):
+        stats, batches = line.split(" ; ")
+        assert stats == ic_ref.show_stats(ic_ref.run(p)[1])
+        rounds = int(stats.split("rounds=")[1].split()[0])
+        b = [int(x) for x in batches.split(",")]
+        assert b[:3] == [4, 8, 16] and sum(b) >= rounds
+        assert len(b) <= 8  # waits: 132 rounds in 6 batches for the tower, against 132 waits unbatched
+    assert out[0].endswith("; 4,8,16,32,64,128")

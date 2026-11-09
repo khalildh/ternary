@@ -2,6 +2,12 @@
 # emitters take the file as it is (python -m tern.gpuk_msl / tern.gpuk_wgsl). The host side, the round's launches
 # and the reason for each phase, is tern/std/ic_gpu.tern.
 #
+# The round's control lives on the device, so a GPU batch can hold many rounds with no host read between them:
+#   ctl (int64): 0 top, 1 the round's old top, 2 free slots, 3 nodes made, 4 ok (this round rewrites), 5 halt
+#     (0 running, 1 done, 2 capacity, 3 limit), 6 the capacity needed, 7 interactions, 8 anni, 9 comm, 10 eras,
+#     11 oper, 12 rounds, 13 live, 14 peak, 15 the interaction limit
+#   cnt (atomic int32): 0 the round's pairs, 1 anni, 2 comm, 3 eras, 4 oper (zeroed by ic_finish)
+#
 # kinds: 0 FREE, 1 ROOT, 2 ERA, 3 NUM, 4 CON, 5 DUP2, 6 DUP3, 7 OP2, 8 OP1 (tern/std/ic.tern)
 
 gpu fn ic_arity(k: int64) -> int64 {
@@ -47,14 +53,17 @@ gpu fn ic_node(j: int64, slots: buf[int64], nfree: int64, top: int64) -> int64 {
 }
 
 # 1. own[n]: 1 if n is the lower node of an active pair; req[n]: the nodes its rule makes; freef[n]: n is a free slot.
-# st[0] counts the pairs.
+# cnt[0] counts the pairs. Threads cover the capacity: nodes at or above top get zeros, so the scans run over it.
 gpu kernel ic_mark(K: buf[int64], V: buf[int64], P: buf[int64], own: buf[int64], req: buf[int64], freef: buf[int64],
-        st: buf[atomic_int32], top: int64) group 64 {
+        cnt: buf[atomic_int32], ctl: buf[int64], cap: int64) group 64 {
     let a = int64(global_id())
-    if a < top {
+    if a >= cap { return }
+    if ctl[5] != 0 { return }
+    let o: int64 = 0
+    let r: int64 = 0
+    let f: int64 = 0
+    if a < ctl[0] {
         let ka = K[a]
-        let o: int64 = 0
-        let r: int64 = 0
         if ka > 1 {
             let q = P[4 * a]
             let b = bit_shr(q, 2)
@@ -69,14 +78,15 @@ gpu kernel ic_mark(K: buf[int64], V: buf[int64], P: buf[int64], own: buf[int64],
                     } else {
                         r = ic_arity(ka) + ic_arity(kb)
                     }
-                    atomic_add(st, 0, 1)
+                    atomic_add(cnt, 0, 1)
                 }
             }
         }
-        own[a] = o
-        req[a] = r
-        freef[a] = select(ka == 0 & a > 0, 1, 0)
+        f = select(ka == 0 & a > 0, 1, 0)
     }
+    own[a] = o
+    req[a] = r
+    freef[a] = f
 }
 
 # 2. exclusive scan of x[0..n) into y, 256 per group; sums[g] is group g's total
@@ -106,10 +116,56 @@ gpu kernel ic_scan_add(y: buf[int64], offs: buf[int64], n: int64) group 256 {
     if i < n { y[i] = y[i] + offs[group_id()] }
 }
 
+# ctl[slot] = the total of an exclusive scan of x[0..n) into y
+gpu kernel ic_total(x: buf[int64], y: buf[int64], ctl: buf[int64], slot: int64, n: int64) group 32 {
+    if global_id() == 0 { ctl[slot] = y[n - 1] + x[n - 1] }
+}
+
+# One thread decides the round: done when no pair is active; halt before the limit or when the new nodes would pass
+# the capacity (the host grows the arrays and the round is redone); else allocate and count.
+gpu kernel ic_plan(cnt: buf[atomic_int32], ctl: buf[int64], cap: int64) group 32 {
+    if global_id() != 0 { return }
+    ctl[4] = 0
+    if ctl[5] != 0 { return }
+    let pairs = int64(atomic_load(cnt, 0))
+    if pairs == 0 {
+        ctl[5] = 1
+        return
+    }
+    let made = ctl[3]
+    let fresh = max(made - ctl[2], 0)
+    let top = ctl[0]
+    if ctl[7] + pairs > ctl[15] {
+        ctl[5] = 3
+        return
+    }
+    if top + fresh > cap {
+        ctl[5] = 2
+        ctl[6] = top + fresh
+        return
+    }
+    ctl[4] = 1
+    ctl[1] = top
+    ctl[0] = top + fresh
+    ctl[7] = ctl[7] + pairs
+    ctl[12] = ctl[12] + 1
+    ctl[14] = max(ctl[14], ctl[13] + made)
+    ctl[13] = ctl[13] + made - 2 * pairs
+}
+
+# the rule counts into ctl, and the counters zeroed for the next round
+gpu kernel ic_finish(cnt: buf[atomic_int32], ctl: buf[int64]) group 32 {
+    if global_id() != 0 { return }
+    if ctl[4] == 1 {
+        for i in 1..5 { ctl[7 + i] = ctl[7 + i] + int64(atomic_load(cnt, i)) }
+    }
+    for i in 0..8 { atomic_store(cnt, i, 0) }
+}
+
 # 3. slots[rank] = n for every free slot n
-gpu kernel ic_slots(freef: buf[int64], frank: buf[int64], slots: buf[int64], top: int64) group 64 {
+gpu kernel ic_slots(freef: buf[int64], frank: buf[int64], slots: buf[int64], cap: int64) group 64 {
     let n = int64(global_id())
-    if n < top {
+    if n < cap {
         if freef[n] == 1 { slots[frank[n]] = n }
     }
 }
@@ -123,8 +179,11 @@ gpu fn ic_put(K: buf[int64], V: buf[int64], W: buf[int64], P: buf[int64], n: int
 
 # 4. one thread per active pair (own[a] = 1, partner b). st: 1 anni, 2 comm, 3 eras, 4 oper.
 gpu kernel ic_rewrite(K: buf[int64], V: buf[int64], W: buf[int64], P: buf[int64], F: buf[int64], own: buf[int64],
-        off: buf[int64], slots: buf[int64], st: buf[atomic_int32], nfree: int64, top: int64) group 64 {
+        off: buf[int64], slots: buf[int64], st: buf[atomic_int32], ctl: buf[int64]) group 64 {
     let a = int64(global_id())
+    if ctl[4] == 0 { return }
+    let top = ctl[1]
+    let nfree = ctl[2]
     if a >= top { return }
     if own[a] == 0 { return }
     let b = bit_shr(P[4 * a], 2)
@@ -195,8 +254,10 @@ gpu kernel ic_rewrite(K: buf[int64], V: buf[int64], W: buf[int64], P: buf[int64]
 }
 
 # 5. every port of a live node that points at a dead port follows the forward entries to a live one
-gpu kernel ic_resolve(K: buf[int64], P: buf[int64], F: buf[int64], nports: int64) group 64 {
+gpu kernel ic_resolve(K: buf[int64], P: buf[int64], F: buf[int64], ctl: buf[int64]) group 64 {
     let p = int64(global_id())
+    if ctl[4] == 0 { return }
+    let nports = 4 * ctl[0]
     if p >= nports { return }
     let n = bit_shr(p, 2)
     let s = bit_and(p, 3)

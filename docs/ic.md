@@ -130,13 +130,24 @@ only locations it owns:
 | launch | threads | what it does |
 |---|---|---|
 | `ic_mark` | one per node | Marks the owner of each active pair (its lower node; the pairs are disjoint, because each node has one principal port), how many nodes its rule makes, and which slots are free. Counts the pairs with an order-free atomic add. |
-| `ic_scan_block` / `ic_scan_add` | 256 per group | Exclusive prefix sums, recursive over groups: each pair's first new node, and each free slot's rank. |
+| `ic_scan_block` / `ic_scan_add`, `ic_total` | 256 per group | Exclusive prefix sums over the capacity, recursive over groups: each pair's first new node, and each free slot's rank. Their totals go into the control words. |
+| `ic_plan` | one | Decides the round from the control words: done if no pair is active, halt at the limit or when the new nodes would exceed the capacity, else move the top and count. |
 | `ic_slots` | one per node | Lists the free slots in order. The j-th node made in a round is the j-th free slot, then fresh nodes at the top. |
 | `ic_rewrite` | one per pair | Kills its two nodes and writes its new ones. For each dead auxiliary port d it leaves a forward entry F[d]: the port that takes d's place, or for an annihilation the port the partner's matching port was wired to. A new principal port copies the old wire, which may still point at a dead port. |
 | `ic_resolve` | one per port | Follows F through dead ports to a live one, and rewrites only its own port. |
+| `ic_finish` | one | Adds the round's rule counts to the control words and zeroes the counters. |
 
-The host reads the round's pair count and the scan totals, and grows the device arrays when the fresh nodes would
-pass the capacity. Nodes freed in a round are reused from the next round on, as in the CPU reducers. So the rounds,
+**Several rounds per wait.** The round's control lives on the device: top, free slots, nodes made, done / halt, and
+the counts. So the host never reads in the middle of a round. It queues R rounds in one GPU batch
+(`gpu_batch_begin` / `gpu_batch_end`, LANGUAGE.md §19) and reads the control words once per batch, with R doubling
+from 4 to 256.
+- **Once the net is done,** the rest of the batch's rounds do nothing.
+- **A round that would exceed the capacity** halts the batch without rewriting. The host grows the arrays and
+  continues, and the round is redone from its mark.
+
+The not tower's 132 rounds take 6 waits (batches of 4, 8, … 128) instead of 132, at the price of 120 rounds of
+no-op launches. The kernels' grids cover the capacity, not the top, because the top is now only known on the
+device. A round is 10 launches plus the scans' extra levels above 256 nodes. Nodes freed in a round are reused from the next round on, as in the CPU reducers. So the rounds,
 all seven counts and `peak` equal the CPU reducers', and the whole heap (every kind, value and port) is a function of
 the net alone.
 
@@ -144,7 +155,8 @@ the net alone.
 would wrap, stops the launch instead: `gpu_fail(1)` for + and -, `gpu_fail(2)` for *. This follows the repo's rule
 of no silent divergence in exact arithmetic.
 
-**Verified** (`tests/test_ic_gpu.py`, on 28 programs: the examples, Church numerals, a superposed search with 81
+**Verified** (`tests/test_ic_gpu.py`; the batching test checks the waits and the growth path, which is
+`search(4)`: room for 68 nodes, peak 383; on 28 programs: the examples, Church numerals, a superposed search with 81
 branches that crosses 256 nodes and grows the arrays, and 20 random superposed programs):
 - the kernels' simulation, which also checks races, barriers and indices, gives the reference's normal forms,
   collapse and counts;
@@ -158,13 +170,11 @@ repeated. The normal form was still right.
 
 **Not measured yet.**
 - **No GPU run.** This container has no GPU, and no Emscripten for the WebGPU path.
-- **Expect launch overhead to dominate on narrow nets.** A round is about 8 launches, and the host reads back between
-  them. On Metal a launch costs about 0.2–0.4 ms (LANGUAGE.md §32), so the not tower's 132 rounds would take tens of
-  milliseconds, against 1.3 ms for the compiled CPU reducer. The GPU pays off only when a round holds many pairs:
-  wide superpositions and large nets.
+- **Launch overhead on narrow nets.** Unbatched, a Metal launch costs about 0.2–0.4 ms (LANGUAGE.md §32), mostly the
+  wait. Batched launches are only encoded, and there is one wait per batch. What a queued launch costs, and so
+  whether the not tower beats the CPU reducer's 1.3 ms, needs a Metal run. The GPU should pay off when a round holds
+  many pairs: wide superpositions and large nets.
 - **Next steps:**
-  - batch a round's launches (one GPU batch, §19) and run several rounds per wait, with the pair count checked on
-    the device;
   - follow forward chains by pointer jumping instead of one walk per port;
   - measure interactions per second against round width on Metal and on the NVIDIA box.
 
