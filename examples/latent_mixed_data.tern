@@ -26,7 +26,7 @@ fn read_data(path: str, id) -> Data {
     if id==2 { ledger=load_tensor(path+"/ledger.npy","int32",3); z=load_tensor(path+"/initial_z.npy","int32",2) }
     return Data { tokens: load_tensor(path+"/tokens.npy","int64",2), targets: load_tensor(path+"/targets.npy","int64",3),ledger:ledger,initial_z:z }
 }
-fn content_pin(path: str, name: str, state: str) -> str {
+fn pin_with_shapes(path: str, name: str, state: str, dimensions: list[str]) -> str {
     let inventory="phase-mixed-bucket-v1\nclass:"+name+"\nstate_encoding:"+state+"\n"
     let names=["tokens.npy","targets.npy","ledger.npy","initial_z.npy","sft_metadata.jsonl","sft_manifest.json","phase_metadata.jsonl","phase_manifest.json"]
     if name=="teacher_phase" { push(names,"teacher_metadata.jsonl"); push(names,"teacher_manifest.json") }
@@ -35,17 +35,22 @@ fn content_pin(path: str, name: str, state: str) -> str {
         let p=path+"/"+names[i]
         if -file_exists(p) { inventory=inventory+names[i]+":absent\n"; continue }
         assert(file_size(p)<=8388608,"mixed bucket file exceeds bounded pin limit")
-        let dtype="utf8"; let dimensions="-"
+        let dtype="utf8"; let dims="-"
         if i<4 {
             dtype=dtypes[i]; IO.check_dtype(p,dtype)
-            if i==0 { dimensions=HT.json_ints(shape(load_tensor(p,"int64",2))) }
-            if i==1 { dimensions=HT.json_ints(shape(load_tensor(p,"int64",3))) }
-            if i==2 { dimensions=HT.json_ints(shape(load_tensor(p,"int32",3))) }
-            if i==3 { dimensions=HT.json_ints(shape(load_tensor(p,"int32",2))) }
+            if len(dimensions)==4 { dims=dimensions[i] } else {
+                if i==0 { dims=HT.json_ints(shape(load_tensor(p,"int64",2))) }
+                if i==1 { dims=HT.json_ints(shape(load_tensor(p,"int64",3))) }
+                if i==2 { dims=HT.json_ints(shape(load_tensor(p,"int32",3))) }
+                if i==3 { dims=HT.json_ints(shape(load_tensor(p,"int32",2))) }
+            }
         }
-        inventory=inventory+names[i]+":"+dtype+":"+dimensions+":"+str(file_size(p))+":"+IO.data_hash(p)+"\n"
+        inventory=inventory+names[i]+":"+dtype+":"+dims+":"+str(file_size(p))+":"+Hash.hex_file(p)+"\n"
     }
     return Hash.hex(inventory)+"\n"
+}
+fn content_pin(path: str, name: str, state: str) -> str {
+    return pin_with_shapes(path,name,state,[])
 }
 fn decoder_profile(m: J.Json, cfg: HM.Cfg) {
     P.object(m,["query_levels","rope_int","trained_T0","yarn_length","probability_bits","KVQ"])
@@ -69,11 +74,11 @@ fn ordinary(path: str, d: Data, e: J.Json, cfg: HM.Cfg, profile: J.Json) {
     assert(B.number(m,"latent_think_id")==think & think>=0 & think<cfg.V,"mixed ordinary THINK binding")
     assert(tsum(tsum(cast(eq(d.tokens,think),"int64")))==0 & tsum(tsum(tsum(cast(eq(d.targets,think),"int64"))))==0,"mixed ordinary forbids latent THINK tokens")
     decoder_profile(B.field(m,"decoder_profile"),cfg)
-    let records: list[J.Json]=[]
-    for line in split(read_file(path+"/sft_metadata.jsonl"),"\n") { if trim(line)!="" { push(records,unwrap(J.parse(line))) } }
-    assert(len(records)==s,"mixed ordinary metadata record count")
-    for row in 0..s {
-        let r=records[row]
+    let row=0
+    for line in read_lines(path+"/sft_metadata.jsonl") {
+        if trim(line)=="" { continue }
+        assert(row<s,"mixed ordinary metadata record count")
+        let r=unwrap(J.parse(line))
         P.object(r,["index","document_id","document_sha256","span","origin","mask","successful_latent_steps","initial_state"])
         assert(B.number(r,"index")==row & B.string(r,"document_id")!="" & B.number(r,"successful_latent_steps")==0 & B.string(r,"initial_state")=="zero","mixed ordinary record state/origin")
         P.digest(B.string(r,"document_sha256"))
@@ -92,7 +97,9 @@ fn ordinary(path: str, d: Data, e: J.Json, cfg: HM.Cfg, profile: J.Json) {
             }
         }
         assert(kept>0,"mixed ordinary all-masked example")
+        row=row+1
     }
+    assert(row==s,"mixed ordinary metadata record count")
 }
 fn teacher(path:str, d:Data, e:J.Json, cfg:HM.Cfg, profile:J.Json) {
     for name in ["ledger.npy","initial_z.npy","sft_metadata.jsonl","sft_manifest.json","phase_metadata.jsonl","phase_manifest.json"] {
@@ -150,7 +157,9 @@ fn verify(path: str, e: J.Json, cfg: HM.Cfg, profile: J.Json, version) -> str {
         let certificate=B.verify_bucket(path,n,k,s,cfg,true)
         assert(tsum(tsum(tsum(cast(ge(d.targets,0),"int64"))))>0,"mixed actor all-masked bucket")
     } else if id==3 { teacher(path,d,e,cfg,profile) } else { ordinary(path,d,e,cfg,profile) }
-    return content_pin(path,class_name(id),encoding(id))
+    let dimensions=[HT.json_ints(shape(d.tokens)),HT.json_ints(shape(d.targets)),
+                    HT.json_ints(shape(d.ledger)),HT.json_ints(shape(d.initial_z))]
+    return pin_with_shapes(path,class_name(id),encoding(id),dimensions)
 }
 fn load(path: str, mapping: str, profile_path: str, cfg: HM.Cfg, canonical, no_symlink) -> Schedule {
     P.regular(path,canonical,no_symlink); P.regular(mapping,canonical,no_symlink); P.regular(profile_path,canonical,no_symlink)
