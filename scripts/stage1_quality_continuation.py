@@ -125,6 +125,9 @@ def prepare(a):
     (td/"meta.json").write_text('{"dtype":"uint32","V":179334}\n')
     data_mass,tape=exposure(inputs,seed=W.SEED)
     tape_pin=dump(a.output/"route_reference.json",tape)
+    if not a.trainer.is_file():
+        raise ValueError("exact routed trainer binary is required before sealing continuation")
+    trainer_pin=digest(a.trainer)
     train_options=[
         "from="+str(a.checkpoint),"from_opt=1","head=two","qlevels=4","batch=1","seq=8192",
         "rope=yarn","yarn=8192","yarn_base=1024","attn=recompute","layer_recompute=1","attn_chunk=128",
@@ -135,6 +138,8 @@ def prepare(a):
         "data="+str(td),"sources="+",".join(f"{inputs/name}:{share}" for name,(share,_) in SOURCES.items()),
         "source_objectives="+",".join(obj for _,obj in SOURCES.values()),"source_starts=1",
     ]
+    resume_options=[("stop="+str(TOTAL//W.N) if v.startswith("stop=") else v)
+                    for v in train_options if not v.startswith(("from=","from_opt="))]
     manifest=dict(version=1,kind="stage1-quality-raw896-continuation",training_started=False,
         checkpoint=str(a.checkpoint),previous_source_inventory_sha256=RAW896,
         parent_inventory_requirement="reverify all RAW896 members immediately before actual training; prepared plan is not an authentication or authorization",
@@ -142,9 +147,13 @@ def prepare(a):
         source_order=list(SOURCES),source_weights={k:v[0] for k,v in SOURCES.items()},
         objective_route={k:v[1] for k,v in SOURCES.items()},initial_data_rng=W.SEED+1,
         score_accounting=data_mass,route_reference_sha256=tape_pin,
+        trainer_binary_sha256=trainer_pin,
         command=[str(a.trainer),"train",str(a.run),*train_options],
+        resume_command=[str(a.trainer),"train",str(a.run),*resume_options],
         initial_processed_tokens=FIRST,total_schedule_processed_tokens=TOTAL,
         continuation="resume same job/state/route identity after frozen 8M gate; no source RNG reset",
+        lr_checkpoints=dict(first=34635,step_1024=30744,step_2048=26845,lr_min_q16=6554,
+                            embedding_eta_gamma_q16=[[169,4],[150,3],[131,3]]),
         promotion_gates=dict(retention_v3=RETENTION,assistant_validation_v1=ASSISTANT_VALIDATION,
             fixed_full_valid_native="existing 100 cases; exact free-generation answers and complete workflows; no TEST selection",
             long_context="pinned original 8K mix/books likelihood and passkey/MQAR recall, with original mask and same decoder framing"),
