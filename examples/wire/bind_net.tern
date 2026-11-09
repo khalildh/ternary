@@ -35,20 +35,24 @@
 #      start + d through one abs head, written as own[DVAL]; an all-form: the m-th number's digit at d - Q_m, or the
 #      separator at d - Q_m == L_m. Past the expansion (i >= total) every case is 0.
 #
-#     uv run python -m tern examples/wire/bind_net.tern LO V K M G QUOTES DST [OUT_DIR]
+#     uv run python -m tern examples/wire/bind_net.tern LO V KU KR J KC M G QUOTES DST [OUT_DIR]
 #
-# LO: the block's first id, V: the merged vocabulary, K: references per source, M: slots at most, G: result groups,
+# LO: the block's first id, V: the merged vocabulary, KU: question slots (<|arg_1|> .. ; the first 8 in the first
+# block, the rest after it), KR: the latest result's slots, J x KC: the call references <|arg_c{j}_{k}|> (number k of
+# the j-th result span since the user turn), M: slots at most, G: result groups,
 # QUOTES: G characters 0 / 1 ("-" for none), DST: per destination tool "d0,..,d9,sep" (sep -1: none), ";"-separated.
 import wire
 import toolnet
 from wire import w_lin, w_reglu
 from toolnet import tok_feat, pos_feat, latest, abs_head, kr, eqb, geb, leb, andb, gate_by
 
-fn flags(K: int, G: int, T: int) -> list[str] {
-    let out = ["BIND", "GO", "ERR", "LAST", "ALL", "INIT", "TAIL", "RALL", "REF", "USER", "END", "DIG", "DVAL", "SKEL",
-        "CLOSER"]
-    for k in 0..K { push(out, format("RU{}", k)) }
-    for k in 0..K { push(out, format("RR{}", k)) }
+fn flags(KU: int, KR: int, J: int, KC: int, G: int, T: int) -> list[str] {
+    let out = ["BIND", "GO", "ERR", "LAST", "ALL", "INIT", "TAIL", "RALL", "REF", "CREF", "USER", "END", "DIG", "DVAL",
+        "SKEL", "CLOSER", "CCL"]
+    for k in 0..KU { push(out, format("RU{}", k)) }
+    for k in 0..KR { push(out, format("RR{}", k)) }
+    for j in 0..J { push(out, format("CJ{}", j)) }
+    for k in 0..KC { push(out, format("CK{}", k)) }
     for t in 0..T { push(out, format("DST{}", t)) }
     for k in 0..G {
         for f in ["O", "C", "X"] { push(out, format("{}{}", f, k)) }
@@ -133,14 +137,28 @@ fn parse_dst(s: str) -> list[list[int]] {
     return out
 }
 
-fn build(lo: int, V: int, K: int, M: int, G: int, quotes: str, dst: list[list[int]]) -> toolnet.Built {
-    assert(1 <= K & K <= 16, "bind_net: K is 1..16")
+let MFLAG = 137438953472          # 2^37 (toolnet's head constants: a flag match, the BOS key, the recency)
+let MBOS = 68719476736
+let RG = 2097152
+
+# dims: [KU, KR, J, KC, M, G] (one list: compiled calls pass at most 8 arguments)
+fn build(lo: int, V: int, dims: list[int], quotes: str, dst: list[list[int]]) -> toolnet.Built {
+    assert(len(dims) == 6, "bind_net: dims = [KU, KR, J, KC, M, G]")
+    let KU = dims[0]
+    let KR = dims[1]
+    let J = dims[2]
+    let KC = dims[3]
+    let M = dims[4]
+    let G = dims[5]
+    assert(1 <= KU & KU <= 16 & 1 <= KR & KR <= 16 & 1 <= KC & KC <= 16, "bind_net: KU, KR, KC are 1..16")
+    assert(1 <= J & J <= 16, "bind_net: J is 1..16")
+    let KX = max(KU, max(KR, KC))                                             # the run index chain's length
     assert(2 <= M & M <= 16, "bind_net: M is 2..16")
     let T = len(dst)
     assert(T >= 1, "bind_net: at least one destination tool")
     assert(len(quotes) == G, "bind_net: QUOTES has one character per group")
     let nb = toolnet.bitlen_of(V - 1)
-    let gr = toolnet.new_graph(nb, flags(K, G, T), [-1])
+    let gr = toolnet.new_graph(nb, flags(KU, KR, J, KC, G, T), [-1])
     let c = gr.c
     let pos = pos_feat(gr, "pos")
     let one = toolnet.one()
@@ -185,14 +203,14 @@ fn build(lo: int, V: int, K: int, M: int, G: int, quotes: str, dst: list[list[in
     let after = gt(c, prev, anchor)                                               # the previous run counts
     let idx: list[int] = [andb(c, [start], [after])]
     let (qa, qb, qc, qsq) = digits(c, relu_w(c, prev))
-    for k in 1..K {
+    for k in 1..KX {
         let r = abs_head(gr, format("idx_prev{}", k), qa, qb, qc, qsq, [idx[k - 1]])[0]
         push(idx, andb(c, [start, r, after], []))
     }
     let (sa, sb, sc, ssq) = digits(c, relu_w(c, sub(c, pos, o)))
     let ro = abs_head(gr, "run_idx", sa, sb, sc, ssq, idx)
     let roh: list[int] = []
-    for k in 0..K { push(roh, andb(c, [dig, ro[k]], [])) }
+    for k in 0..KX { push(roh, andb(c, [dig, ro[k]], [])) }
     # the numbers: per k the latest digit of run k in a user turn / in a span: (e, o)
     let us: list[int] = []
     let uL: list[int] = []
@@ -200,11 +218,13 @@ fn build(lo: int, V: int, K: int, M: int, G: int, quotes: str, dst: list[list[in
     let rs: list[int] = []
     let rL: list[int] = []
     let rv: list[int] = []
-    for k in 0..K {
+    for k in 0..KU {
         let a = latest(gr, format("user_num{}", k), andb(c, [roh[k], in_user], []), [pos, o])
         push(us, sub(c, a[0], a[1]))
         push(uL, w_lin(c, [(a[1], 1)], 1))
         push(uv, gt(c, a[0], u))
+    }
+    for k in 0..KR {
         let b = latest(gr, format("res_num{}", k), andb(c, [roh[k], in_span], []), [pos, o])
         push(rs, sub(c, b[0], b[1]))
         push(rL, w_lin(c, [(b[1], 1)], 1))
@@ -216,10 +236,8 @@ fn build(lo: int, V: int, K: int, M: int, G: int, quotes: str, dst: list[list[in
     let nr_ok = andb(c, [gt(c, nr_h[0], o_star), closed], [])
     let nuoh: list[int] = []                                                      # one-hot of n_user (0: none)
     let nroh: list[int] = []
-    for k in 0..K {
-        push(nuoh, andb(c, [nu_h[1 + k], nu_ok], []))
-        push(nroh, andb(c, [nr_h[1 + k], nr_ok], []))
-    }
+    for k in 0..KU { push(nuoh, andb(c, [nu_h[1 + k], nu_ok], [])) }
+    for k in 0..KR { push(nroh, andb(c, [nr_h[1 + k], nr_ok], [])) }
     # 3a. the skeleton's start: references are resolved as of the <|bind|> (the question's numbers and the latest
     # result before it; the skeleton's own closer opens a span, and the expansion's digits must not be counted): one
     # abs head at b reads every lookup there
@@ -231,40 +249,55 @@ fn build(lo: int, V: int, K: int, M: int, G: int, quotes: str, dst: list[list[in
         for x in xs { push(look, x) }
     }
     let lk = abs_head(gr, "at_bind", ba, bb, bc, bsq, look)
-    us = lk[0..K]
-    uL = lk[K..2 * K]
-    uv = lk[2 * K..3 * K]
-    rs = lk[3 * K..4 * K]
-    rL = lk[4 * K..5 * K]
-    rv = lk[5 * K..6 * K]
-    nuoh = lk[6 * K..7 * K]
-    nroh = lk[7 * K..8 * K]
+    us = lk[0..KU]
+    uL = lk[KU..2 * KU]
+    uv = lk[2 * KU..3 * KU]
+    rs = lk[3 * KU..3 * KU + KR]
+    rL = lk[3 * KU + KR..3 * KU + 2 * KR]
+    rv = lk[3 * KU + 2 * KR..3 * KU + 3 * KR]
+    nuoh = lk[3 * KU + 3 * KR..4 * KU + 3 * KR]
+    nroh = lk[4 * KU + 3 * KR..4 * KU + 4 * KR]
     let nu_any = orb(c, nuoh)
     let nr_any = orb(c, nroh)
     # the all-forms: which numbers each includes ([k < n] from the one-hot's suffix sums; init: [k < n - 1]; tail:
     # [1 <= k < n]), the offset Q_k of number k in the form, the form's length (sum (L_k + 1) - 1)
     let ucum: list[int] = []
     let rcum: list[int] = []
-    for k in 0..K {
-        push(ucum, orb(c, nuoh[k..K]))
-        push(rcum, orb(c, nroh[k..K]))
-    }
+    for k in 0..KU { push(ucum, orb(c, nuoh[k..KU])) }
+    for k in 0..KR { push(rcum, orb(c, nroh[k..KR])) }
     let zero = w_lin(c, [], 0)
     let uinit: list[int] = []
     let utail: list[int] = []
-    for k in 0..K {
-        if k + 1 < K { push(uinit, ucum[k + 1]) } else { push(uinit, zero) }
+    for k in 0..KU {
+        if k + 1 < KU { push(uinit, ucum[k + 1]) } else { push(uinit, zero) }
         if k >= 1 { push(utail, ucum[k]) } else { push(utail, zero) }
     }
-    let nu2 = orb(c, nuoh[1..K])                                                  # n_user >= 2
-    let uQ = prefix(c, ucum, uL, K)
-    let iQ = prefix(c, uinit, uL, K)
-    let tQ = prefix(c, utail, uL, K)
-    let rQ = prefix(c, rcum, rL, K)
-    let uall_len = w_lin(c, [(uQ[K], 1)], -1)
-    let uinit_len = w_lin(c, [(iQ[K], 1)], -1)
-    let utail_len = w_lin(c, [(tQ[K], 1)], -1)
-    let rall_len = w_lin(c, [(rQ[K], 1)], -1)
+    let nu2 = orb(c, nuoh[1..KU])                                                 # n_user >= 2
+    let uQ = prefix(c, ucum, uL, KU)
+    let iQ = prefix(c, uinit, uL, KU)
+    let tQ = prefix(c, utail, uL, KU)
+    let rQ = prefix(c, rcum, rL, KR)
+    let uall_len = w_lin(c, [(uQ[KU], 1)], -1)
+    let uinit_len = w_lin(c, [(iQ[KU], 1)], -1)
+    let utail_len = w_lin(c, [(tQ[KU], 1)], -1)
+    let rall_len = w_lin(c, [(rQ[KR], 1)], -1)
+
+    # 3b. the calls' results: the j-th closed result span since the latest user turn (the closes of the tools' groups,
+    # not the echo's: CCL), counted along a chain as the runs are; every digit in a span carries its span's one-hot
+    # (the latest close before it has index j - 1) and its run's one-hot: the keys of the per-slot lookups below
+    let ccl = tok_feat(gr, "CCL")
+    let shc = abs_head(gr, "close_m1", pa, pb, pc, [(pss, 1)], [ccl])[0]
+    let pcl = w_lin(c, [(latest(gr, "prev_close", shc, [pos])[0], 1)], -1)       # the latest close strictly before
+    let after_c = gt(c, pcl, u)
+    let sidx: list[int] = [andb(c, [ccl], [after_c])]
+    let (ca2, cb2, cc2, csq2) = digits(c, relu_w(c, pcl))
+    for j in 1..J {
+        let r = abs_head(gr, format("sidx_prev{}", j), ca2, cb2, cc2, csq2, [sidx[j - 1]])[0]
+        push(sidx, andb(c, [ccl, r, after_c], []))
+    }
+    let csp = abs_head(gr, "span_idx", ca2, cb2, cc2, csq2, sidx)               # the previous close's index one-hot
+    let sp: list[int] = [andb(c, [in_span], [after_c])]                           # in span 1: no close since the turn
+    for j in 1..J { push(sp, andb(c, [in_span, after_c, csp[j - 1]], [])) }
 
     # 3. the skeleton
     let gh = latest(gr, "go", tok_feat(gr, "GO"), [pos, tok_feat(gr, "GO")])
@@ -274,10 +307,15 @@ fn build(lo: int, V: int, K: int, M: int, G: int, quotes: str, dst: list[list[in
     let dd = latest(gr, "dead", w_lin(c, [(tok_feat(gr, "SKEL"), -1), (bos, -1)], 1), [pos])[0]
     let open = andb(c, [gt(c, b, cl), gt(c, b, dd), geb(c, b, 1)], [])
     let expanding = andb(c, [gflag, gt(c, g, b)], [])
+    # the span keys of the call references: a digit in span j whose span's open is the forced closer, not the
+    # skeleton's (an open token too, at g - 1): the latest open of any group is after the latest <|bind_go|>
+    let real_span = gt(c, o_star, g)
+    let spk: list[int] = []
+    for jj in 0..J { push(spk, andb(c, [sp[jj], real_span], [])) }
     let ek = w_lin(c, [(pos, 1), (gate_by(c, w_lin(c, [(g, 1), (pos, -1)], -1), expanding), 1)], 0)
     let m = sub(c, ek, b)
-    # a slot's values: code bits, RU_k, RR_k, LAST, ALL, INIT, TAIL, RALL, REF, DIG, DVAL, DST_t
-    let iLAST = nb + 2 * K
+    # a slot's values: code bits, RU_k, RR_k, LAST, ALL, INIT, TAIL, RALL, REF, DIG, DVAL, CREF, DST_t, CJ_j, CK_k
+    let iLAST = nb + KU + KR
     let iALL = iLAST + 1
     let iINIT = iLAST + 2
     let iTAIL = iLAST + 3
@@ -285,14 +323,20 @@ fn build(lo: int, V: int, K: int, M: int, G: int, quotes: str, dst: list[list[in
     let iREF = iLAST + 5
     let iDIG = iLAST + 6
     let iDVAL = iLAST + 7
-    let iDST = iLAST + 8
-    let nvals = iDST + T
+    let iCREF = iLAST + 8
+    let iDST = iLAST + 9
+    let iCJ = iDST + T
+    let iCK = iCJ + J
+    let nvals = iCK + KC
     let sv: list[int] = []
     for bb in 0..nb { push(sv, tok_feat(gr, format("code{}", bb))) }
-    for k in 0..K { push(sv, tok_feat(gr, format("RU{}", k))) }
-    for k in 0..K { push(sv, tok_feat(gr, format("RR{}", k))) }
-    for f in ["LAST", "ALL", "INIT", "TAIL", "RALL", "REF", "DIG", "DVAL"] { push(sv, tok_feat(gr, f)) }
+    for k in 0..KU { push(sv, tok_feat(gr, format("RU{}", k))) }
+    for k in 0..KR { push(sv, tok_feat(gr, format("RR{}", k))) }
+    for f in ["LAST", "ALL", "INIT", "TAIL", "RALL", "REF", "DIG", "DVAL", "CREF"] { push(sv, tok_feat(gr, f)) }
     for t in 0..T { push(sv, tok_feat(gr, format("DST{}", t))) }
+    for j in 0..J { push(sv, tok_feat(gr, format("CJ{}", j))) }
+    for k in 0..KC { push(sv, tok_feat(gr, format("CK{}", k))) }
+    let css: list[int] = []                                                        # per slot: a call reference's start
     let slot: list[list[int]] = []
     let exists: list[int] = []
     let lens: list[int] = []
@@ -312,19 +356,41 @@ fn build(lo: int, V: int, K: int, M: int, G: int, quotes: str, dst: list[list[in
             }
             if len(hs) > 0 { hassep = orb(c, hs) }
         }
+        # a call reference (<|arg_c{j}_{k}|>): number k of the j-th result span, one lookup per slot: the query is
+        # the slot token's (j, k) one-hots, the keys every span digit's (span, run) one-hots; a full match scores
+        # 2 MFLAG, a partial one MFLAG, the BOS key MFLAG + MBOS, so without the number the read is BOS (e = 0)
+        let qf: list[list[(int, int)]] = []
+        let kf: list[list[(int, int)]] = []
+        for jj in 0..J {
+            push(qf, [(r[iCJ + jj], MFLAG)])
+            push(kf, [(spk[jj], 1)])
+        }
+        for kk in 0..KC {
+            push(qf, [(r[iCK + kk], MFLAG)])
+            push(kf, [(roh[kk], 1)])
+        }
+        push(qf, [(one, RG)])
+        push(kf, [(pos, 1)])
+        push(qf, [(one, MFLAG + MBOS)])
+        push(kf, [(bos, 1)])
+        let ch = toolnet.head(gr, format("cref{}", j), qf, kf, [pos, o], [])
+        let cs_j = sub(c, ch[0], ch[1])
+        let cL_j = w_lin(c, [(ch[1], 1)], 1)
+        let cv_j = gt(c, ch[0], u)                                                # found, and in this turn
+        push(css, cs_j)
         # the slot's length and validity
-        let ru = r[nb..nb + K]
-        let rr = r[nb + K..nb + 2 * K]
+        let ru = r[nb..nb + KU]
+        let rr = r[nb + KU..nb + KU + KR]
         let lit = w_lin(c, [(r[iREF], -1)], 1)
         let ln = w_lin(c, [(lit, 1), (select(c, uL, ru), 1), (select(c, rL, rr), 1),
             (gate_by(c, select(c, uL, nuoh), r[iLAST]), 1), (gate_by(c, uall_len, r[iALL]), 1),
             (gate_by(c, uinit_len, r[iINIT]), 1), (gate_by(c, utail_len, r[iTAIL]), 1),
-            (gate_by(c, rall_len, r[iRALL]), 1)], 0)
+            (gate_by(c, rall_len, r[iRALL]), 1), (gate_by(c, cL_j, r[iCREF]), 1)], 0)
         push(lens, gate_by(c, ln, exists[j]))
         let okref = w_lin(c, [(lit, 1), (select(c, uv, ru), 1), (select(c, rv, rr), 1),
             (andb(c, [r[iLAST], nu_any], []), 1), (andb(c, [r[iALL], nu_any, hassep], []), 1),
             (andb(c, [r[iINIT], nu2, hassep], []), 1), (andb(c, [r[iTAIL], nu2, hassep], []), 1),
-            (andb(c, [r[iRALL], nr_any, hassep], []), 1)], 0)
+            (andb(c, [r[iRALL], nr_any, hassep], []), 1), (andb(c, [r[iCREF], cv_j], []), 1)], 0)
         push(bad, andb(c, [exists[j]], [okref]))
     }
     let P: list[int] = [w_lin(c, [], 0)]
@@ -354,9 +420,10 @@ fn build(lo: int, V: int, K: int, M: int, G: int, quotes: str, dst: list[list[in
         for j in 0..M { push(col, slot[j][v]) }
         push(sx, select(c, col, sel))
     }
-    let x_ru = sx[nb..nb + K]
-    let x_rr = sx[nb + K..nb + 2 * K]
+    let x_ru = sx[nb..nb + KU]
+    let x_rr = sx[nb + KU..nb + KU + KR]
     let x_last = sx[iLAST]
+    let x_cref = sx[iCREF]
     let x_ref = sx[iREF]
     let x_dig = sx[iDIG]
     let x_dval = sx[iDVAL]
@@ -364,11 +431,11 @@ fn build(lo: int, V: int, K: int, M: int, G: int, quotes: str, dst: list[list[in
     let c_litdig = andb(c, [sel_any, x_dig], [x_ref])                            # a digit literal: own[DVAL]
     # a number reference: start + d
     let s_num = w_lin(c, [(select(c, us, x_ru), 1), (select(c, rs, x_rr), 1),
-        (gate_by(c, select(c, us, nuoh), x_last), 1)], 0)
-    let is_num = orb(c, concat(concat(x_ru, x_rr), [x_last]))
+        (gate_by(c, select(c, us, nuoh), x_last), 1), (gate_by(c, select(c, css, sel), x_cref), 1)], 0)
+    let is_num = orb(c, concat(concat(x_ru, x_rr), [x_last, x_cref]))
     # the all-forms: the m-th number of the form at d - Q_m, the separator at d - Q_m == L_m
-    let ms: list[list[int]] = [pick_m(c, sx[iALL], ucum, uQ, d, K), pick_m(c, sx[iINIT], uinit, iQ, d, K),
-        pick_m(c, sx[iTAIL], utail, tQ, d, K), pick_m(c, sx[iRALL], rcum, rQ, d, K)]
+    let ms: list[list[int]] = [pick_m(c, sx[iALL], ucum, uQ, d, KU), pick_m(c, sx[iINIT], uinit, iQ, d, KU),
+        pick_m(c, sx[iTAIL], utail, tQ, d, KU), pick_m(c, sx[iRALL], rcum, rQ, d, KR)]
     let Qs = [uQ, iQ, tQ, rQ]
     let dd_t: list[(int, int)] = []
     let L_t: list[(int, int)] = []
@@ -376,7 +443,7 @@ fn build(lo: int, V: int, K: int, M: int, G: int, quotes: str, dst: list[list[in
     let any_t: list[int] = []
     for f in 0..4 {
         let offs_f: list[int] = []
-        for k in 0..K { push(offs_f, sub(c, d, Qs[f][k])) }
+        for k in 0..len(Qs[f]) - 1 { push(offs_f, sub(c, d, Qs[f][k])) }
         push(dd_t, (select(c, offs_f, ms[f]), 1))
         if f < 3 {
             push(L_t, (select(c, uL, ms[f]), 1))
@@ -405,8 +472,8 @@ fn build(lo: int, V: int, K: int, M: int, G: int, quotes: str, dst: list[list[in
     # the output code
     let ot: list[list[(int, int)]] = []
     for bb in 0..nb { push(ot, [(gate_by(c, sx[bb], c_lit), 1)]) }
-    toolnet.emit(ot, c_go, lo + 2 * K + 6)
-    toolnet.emit(ot, c_err, lo + 2 * K + 7)
+    toolnet.emit(ot, c_go, lo + 2 * 8 + 6)                                        # the fixed ids of the first block
+    toolnet.emit(ot, c_err, lo + 2 * 8 + 7)
     for t in 0..T {
         for v in 0..10 {
             let bit = andb(c, [c_anydig, dstb[t], eqb(c, vwr, v)], [])
@@ -423,8 +490,10 @@ fn build(lo: int, V: int, K: int, M: int, G: int, quotes: str, dst: list[list[in
         ("open", open), ("expanding", expanding), ("m", m), ("total", total), ("badbit", badbit), ("i", i),
         ("d", d), ("src", src), ("c_go", c_go), ("c_err", c_err), ("c_lit", c_lit), ("c_litdig", c_litdig),
         ("c_dig", c_dig), ("c_sep", c_sep), ("fire", fire), ("n_user_any", nu_any)] { toolnet.name(gr, x.0, x.1) }
-    for k in 0..K { toolnet.name(gr, format("idx{}", k), idx[k]) }
-    return toolnet.built(gr, "bind", nb, lo, 2 * K + 8, out, fire, notfire)
+    for k in 0..KX { toolnet.name(gr, format("idx{}", k), idx[k]) }
+    for j in 0..J { toolnet.name(gr, format("sidx{}", j), sidx[j]) }
+    let S = 2 * 8 + 8 + (KU - 8) + J * KC                                          # tfs/bind.py n_tokens
+    return toolnet.built(gr, "bind", nb, lo, S, out, fire, notfire)
 }
 
 # ---- why the net is silent outside a skeleton's closer and its expansion (proved when this file loads) -------------
@@ -493,24 +562,30 @@ theorem one_case(at, bad, sel, ref, dg, num, sep) {
 let argv = args()
 let lo0 = 512
 let vv = 600
-let kk = 8
+let a_ku = 16
+let a_kr = 8
+let a_j = 10
+let a_kc = 4
 let mm = 8
 let gg = 1
 let qq = "0"
 let ds: list[list[int]] = [[520, 521, 522, 523, 524, 525, 526, 527, 528, 529, -1]]
-if len(argv) >= 7 {
+if len(argv) >= 10 {
     lo0 = unwrap(try_parse_int(argv[0]))
     vv = unwrap(try_parse_int(argv[1]))
-    kk = unwrap(try_parse_int(argv[2]))
-    mm = unwrap(try_parse_int(argv[3]))
-    gg = unwrap(try_parse_int(argv[4]))
-    qq = argv[5]
+    a_ku = unwrap(try_parse_int(argv[2]))
+    a_kr = unwrap(try_parse_int(argv[3]))
+    a_j = unwrap(try_parse_int(argv[4]))
+    a_kc = unwrap(try_parse_int(argv[5]))
+    mm = unwrap(try_parse_int(argv[6]))
+    gg = unwrap(try_parse_int(argv[7]))
+    qq = argv[8]
     if qq == "-" { qq = "" }
-    ds = parse_dst(argv[6])
+    ds = parse_dst(argv[9])
 }
-let bt = build(lo0, vv, kk, mm, gg, qq, ds)
+let bt = build(lo0, vv, [a_ku, a_kr, a_j, a_kc, mm, gg], qq, ds)
 print(toolnet.summary(bt), format("({} destinations, {} groups)", len(ds), gg))
-if len(argv) >= 8 {
-    toolnet.export(bt, argv[7])
-    print("exported to", argv[7])
+if len(argv) >= 11 {
+    toolnet.export(bt, argv[10])
+    print("exported to", argv[10])
 }

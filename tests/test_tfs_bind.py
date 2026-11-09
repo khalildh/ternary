@@ -248,7 +248,7 @@ def test_skeleton_helper():
     call = ca.call(27, "add", 13)
     sk = BD.skeleton(lay, call, {(1, 3): lay.U[0], (4, 6): lay.U[1]})
     assert sk == [lay.BIND, ca.CALC, lay.U[0], ca.ADD, lay.U[1], ca.EQ]
-    assert lay.tokens()[0] == "<|bind|>" and lay.tokens()[-2:] == ["<|bind_go|>", "<|bind_err|>"]
+    assert lay.tokens()[0] == "<|bind|>" and lay.tokens()[22:24] == ["<|bind_go|>", "<|bind_err|>"]
     assert lay.tokens()[lay.INIT - 500] == "<|arg_init|>" and lay.tokens()[lay.R[2] - 500] == "<|arg_r3|>"
     assert len(lay.tokens()) == BD.S == lay.S
 
@@ -258,7 +258,7 @@ def test_padding_must_not_hold_a_tool_block():
     padding) must be removed from the padding: the decoder masks every padding id at the readout, so a block left in
     the padding list is unwritable by the model. Toolset refuses the overlap; the trimmed padding is accepted."""
     from tfs import calc as C
-    v0, V = 70, 140
+    v0, V = 70, 200
     calc = TL.KINDS["calc"](v0, V, v0=v0)
     pad = list(range(v0 + C.S, V))                                       # the ids after the calculator: padding
     lo = v0 + C.S                                                        # the bind block on the first padding ids
@@ -267,3 +267,40 @@ def test_padding_must_not_hold_a_tool_block():
         TL.Toolset(v0, [calc, bl], V=V, padding=pad)
     ts = TL.Toolset(v0, [calc, bl], V=V, padding=[p for p in pad if not lo <= p < lo + BD.S])
     assert ts.get("bind").lo == lo and ts.M[lo] == 0 and ts.M[lo + BD.S] == -1     # <|bind|> writable, padding masked
+
+
+def test_second_block_slots_and_call_references(ts):
+    """The widened layout: question slots 9..16 and <|arg_c{j}_{k}|> (number k of the j-th result span since the
+    user turn), on the net and the spec; the first block's ids and meanings unchanged."""
+    ca, so, el, bl = (ts.get(k).lay for k in ("calc", "sort", "echo", "bind"))
+    assert bl.GO == bl.lo + 22 and bl.ERR == bl.lo + 23 and bl.U[8] == bl.lo + 24 and bl.C[0][0] == bl.lo + 32
+    s = Session(ts)
+    nums = [11, 22, 33, 44, 55, 66, 77, 88, 99, 123, 7]
+    parts = [10]
+    for n in nums:
+        parts += [ca.number(n), 11]
+    s.user(*parts)                                                      # eleven numbers in the question
+    got = s.after([bl.BIND, ca.CALC, bl.U[8], ca.ADD, bl.U[10], ca.EQ])     # the 9th + the 11th
+    assert got[-4:] == [*ca.number(106), ca.DONE]
+    got = s.after([bl.BIND, so.opid["sort"], bl.INIT, so.GO])          # all but the last: ten numbers
+    assert got[-len(so.answer(sorted(nums[:-1]))):] == so.answer(sorted(nums[:-1]))
+    # call references: call 1 = the calc (106), call 2 = the sort (11, 22, ..); call 3 reads call 2's 2nd x call 1's 1st
+    got = s.after([bl.BIND, ca.CALC, bl.C[1][1], ca.MUL, bl.C[0][0], ca.EQ])
+    assert got[-len(ca.number(22 * 106)) - 1:] == [*ca.number(22 * 106), ca.DONE]
+    assert s.after([bl.BIND, ca.CALC, bl.C[3][0], ca.ADD, bl.U[0], ca.EQ])[-1] == bl.ERR    # no call 4 yet
+    assert s.after([bl.BIND, ca.CALC, bl.C[0][1], ca.ADD, bl.C[1][1], ca.EQ])[-1] == bl.ERR  # call 1 has one number
+    # an echo is not a call: after it call 3 is still the multiplication
+    s.put([el.RES])
+    got = s.after([bl.BIND, ca.CALC, bl.C[2][0], ca.SUB, bl.U[1], ca.EQ])
+    assert got[-len(ca.number(22 * 106 - 22)) - 1:] == [*ca.number(22 * 106 - 22), ca.DONE]
+    # a new user turn restarts the count
+    s.user(12, ca.number(5), 13, ca.number(6))
+    assert s.after([bl.BIND, ca.CALC, bl.C[0][0], ca.ADD, bl.U[0], ca.EQ])[-1] == bl.ERR
+    s.put(ca.call(5, "add", 6))
+    assert s.after([bl.BIND, ca.CALC, bl.C[0][0], ca.MUL, bl.U[1], ca.EQ])[-3:] == [*ca.number(66), ca.DONE]
+    want, got, b = run(ts, s.toks)
+    assert want == got
+    names = ts.get("bind").net.names
+    for p, t in enumerate(s.toks):
+        if b["fire"][p] and b["vals"][names["c_dig"], p]:
+            assert b["exact"]["src"][p], p
