@@ -1,0 +1,237 @@
+"""Superposition in tern (`sup fn`, `sup f(...)`, LANGUAGE.md §35; tern/sup.py, tern/std/sup.tern): a superposed call
+gives what the ordinary function gives on every combination of the arguments, on random functions of the subset and
+on recursive ones; interpreted and compiled; on the GPU reducer's simulation; the lowering's errors."""
+
+import random
+import subprocess
+
+import pytest
+
+from tern import target
+from tern.compiler import build
+from tern.interp import Interpreter
+from tern.runtime import TernError
+
+native = pytest.mark.skipif(not target.RUNS_COMPILED, reason="needs a target that runs compiled programs")
+
+
+def interp(src):
+    out = []
+    Interpreter(out=out.append).run(src)
+    return out
+
+
+def compiled(src, tmp_path):
+    exe = str(tmp_path / "sup_prog")
+    build(src, exe)
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=600 * target.TIME_SCALE)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.splitlines()
+
+
+# ---------------------------------------------------------------- random functions of the subset
+
+
+def _int(rng, vs, d):
+    r = rng.random()
+    if d == 0 or r < 0.3:
+        return rng.choice(vs) if vs and rng.random() < 0.7 else str(rng.randint(-4, 9))
+    if r < 0.75:
+        op = rng.choice(["+", "-", "*", "+", "-"])
+        return f"({_int(rng, vs, d - 1)} {op} {_int(rng, vs, d - 1)})"
+    if r < 0.85:
+        return f"({_int(rng, vs, d - 1)} {rng.choice(['/', '%'])} {rng.choice([2, 3, -3, 5])})"
+    return f"-{_int(rng, vs, d - 1)}"
+
+
+def _cond(rng, vs, d):
+    c = f"{_int(rng, vs, d)} {rng.choice(['==', '!=', '<', '<=', '>', '>='])} {_int(rng, vs, d)}"
+    r = rng.random()
+    if r < 0.15:
+        return f"{c} && {_int(rng, vs, d)} != 0"
+    if r < 0.3:
+        return f"{c} || {_int(rng, vs, d)} > 2"
+    return c
+
+
+def _body(rng, vs, d, ind):
+    sp = "    " * ind
+    r = rng.random()
+    if d == 0 or r < 0.25:
+        return f"{sp}return {_int(rng, vs, 2)}\n"
+    if r < 0.5:
+        v = f"t{rng.randrange(1000)}"
+        return f"{sp}let {v} = {_int(rng, vs, 2)}\n" + _body(rng, vs + [v], d - 1, ind)
+    if r < 0.75:
+        return (f"{sp}if {_cond(rng, vs, 1)} {{\n" + _body(rng, vs, d - 1, ind + 1) + f"{sp}}} else {{\n"
+                + _body(rng, vs, d - 1, ind + 1) + f"{sp}}}\n")
+    return f"{sp}if {_cond(rng, vs, 1)} {{\n" + _body(rng, vs, d - 1, ind + 1) + f"{sp}}}\n" + _body(rng, vs, d - 1, ind)
+
+
+def random_program(seed: int, n: int) -> str:
+    """n random sup fns f<i>(a, b) (each may call the earlier ones), and a check per function: the superposed call
+    against the ordinary one on every pair of a in A, b in B."""
+    rng = random.Random(seed)
+    src = []
+    checks = []
+    for i in range(n):
+        body = _body(rng, ["a", "b"], 3, 1)
+        if i > 0 and rng.random() < 0.5:  # call an earlier function
+            body = f"    let c = f{rng.randrange(i)}(a + 1, b)\n" + body.replace("return ", "return c + ", 1)
+        src.append(f"sup fn f{i}(a, b) {{\n{body}}}\n")
+        checks.append(i)
+    src.append("let A = [-3, 0, 1, 2, 7]\nlet B = [-1, 0, 4]\n")
+    for i in checks:
+        src.append(f"""let s{i} = sup f{i}(&{{-3, 0, 1, 2, 7}}, &{{-1, 0, 4}})
+let e{i}: list[int] = []
+for a in A {{ for b in B {{ push(e{i}, f{i}(a, b)) }} }}
+print(list_eq(s{i}, e{i}), len(s{i}))
+""")
+    return "".join(src)
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_random_functions_superposed_equal_ordinary(seed):
+    out = interp(random_program(seed, 4))
+    assert out == ["true 15"] * 4
+
+
+@native
+def test_random_functions_compiled(tmp_path):
+    src = random_program(100, 6)
+    assert compiled(src, tmp_path) == interp(src) == ["true 15"] * 6
+
+
+# ---------------------------------------------------------------- recursion and superpositions in bodies
+
+RECURSIVE = """
+sup fn gcd(a, b) {
+    if b == 0 { return a }
+    return gcd(b, a % b)
+}
+sup fn fib(n) {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+sup fn ack(m, n) {
+    if m == 0 { return n + 1 }
+    if n == 0 { return ack(m - 1, 1) }
+    return ack(m - 1, ack(m, n - 1))
+}
+sup fn even(n) {
+    if n == 0 { return true }
+    return odd(n - 1)
+}
+sup fn odd(n) {
+    if n == 0 { return false }
+    return even(n - 1)
+}
+sup fn guarded(n) {
+    if n != 0 && 12 / n > 2 { return 1 }
+    if n == 0 || 12 % n == 0 { return 2 }
+    return 3
+}
+let xs = [0, 1, 2, 5, 9, 12]
+let ys = [1, 3, 4, 8]
+let g: list[int] = []
+for x in xs { for y in ys { push(g, gcd(x, y)) } }
+print(list_eq(sup gcd(&{0, 1, 2, 5, 9, 12}, &{1, 3, 4, 8}), g))
+print(sup fib(&{0..15}))
+print(sup ack(&{0..3}, &{0..3}))
+print(sup even(&{0..7}), sup odd(7))
+print(sup guarded(&{-7..8}))
+"""
+
+
+def test_recursive():
+    out = interp(RECURSIVE)
+    fib = [0, 1]
+    while len(fib) < 15:
+        fib.append(fib[-1] + fib[-2])
+
+    def ack(m, n):
+        return n + 1 if m == 0 else ack(m - 1, 1) if n == 0 else ack(m - 1, ack(m, n - 1))
+
+    assert out[0] == "true"
+    assert out[1] == str(fib)
+    assert out[2] == str([ack(m, n) for m in range(3) for n in range(3)])
+    assert out[3] == "[1, 0, 1, 0, 1, 0, 1] [1]"
+    assert out[4] == str(interp_ordinary_guarded())
+
+
+def interp_ordinary_guarded():
+    """guarded() called the ordinary way on -7..7 (its && keeps 12 / 0 from running)."""
+    src = RECURSIVE.split("let xs")[0] + "let r: list[int] = []\nfor n in -7..8 { push(r, guarded(n)) }\nprint(r)\n"
+    return eval(interp(src)[0])
+
+
+@native
+def test_recursive_compiled(tmp_path):
+    assert compiled(RECURSIVE, tmp_path) == interp(RECURSIVE)
+
+
+def test_superpositions_in_bodies():
+    src = """
+sup fn pick(a, b) { return &{a + b, a - b, a * b} }
+sup fn two(x) { return &{1, 2} * 10 + &{1, 2} + x }
+sup fn step(x, k) { return &{x + k, x - k, x * k} }
+sup fn same(x) { return step(step(x, 3), 5) }
+sup fn many(x) { return &{1, 2, 3, 4, 5, 6, 7} + x }
+sup fn twice_pick(a) { return pick(a, 1) + pick(a, 100) }
+print(sup pick(&{1, 2}, 10))
+print(sup two(100))
+print(sup same(2))
+print(sup many(&{0, 10}))
+print(sup twice_pick(5))
+"""
+    assert interp(src) == [
+        "[11, -9, 10, 12, -8, 20]",
+        "[111, 112, 121, 122]",  # two &{...}: independent choices
+        "[10, -6, 30]",  # one &{...}, two calls: the same branch (+ +, - -, * *)
+        "[1, 2, 3, 4, 5, 6, 7, 11, 12, 13, 14, 15, 16, 17]",  # 7 branches: a tree of 2- and 3-way nodes
+        "[111, -91, 505]",  # pick chooses once for both calls: 6 + 105, 4 + -95, 5 + 500
+    ]
+
+
+def test_gpu_equals_cpu():
+    src = """
+sup fn tri(n) {
+    if n <= 0 { return 0 }
+    return n + tri(n - 1)
+}
+sup fn pick(a, b) { return &{a + b, a - b, a * b} }
+print(sup tri(&{0, 3, 5}), sup gpu tri(&{0, 3, 5}))
+print(sup pick(&{1, 2}, 10), sup gpu pick(&{1, 2}, 10))
+"""
+    out = interp(src)
+    assert out == ["[0, 6, 15] [0, 6, 15]", "[11, -9, 10, 12, -8, 20] [11, -9, 10, 12, -8, 20]"]
+
+
+@pytest.mark.parametrize("src,msg", [
+    ("sup fn p(a) { return &{a, 2} }\nprint(p(1))", "p() superposes"),
+    ("fn g(x) { return x }\nprint(sup g(1))", "g is not a sup fn of this file"),
+    ("sup fn h(x) { return x }\nprint(sup h(1, 2))", "sup h: 1 argument expected, got 2"),
+    ("sup fn h(x) { while x > 0 { x = x - 1 }; return x }", "loops: write recursion"),
+    ("sup fn h(x) { return len([x]) }", "len(...) is not a sup fn"),
+    ("print(&{1, 2})", "only allowed in a sup fn's body"),
+    ("sup fn h(x) { return &{x} }", "needs two or more values"),
+    ("sup fn h(x) { if x > 0 { return 1 } }\nprint(sup h(1))", "every path must end in return"),
+    ("sup fn h(x) { return y }", "unknown name y"),
+    ("fn k() { sup fn h(x) { return x } }", "only allowed at the top level"),
+    ("sup fn d(x) { return 10 / x }\nprint(sup d(&{0, 1}))", "sup d: division by zero"),
+    ("sup fn h(x) { return x }\nsup fn h(y) { return y }", "defined twice"),
+])
+def test_errors(src, msg):
+    with pytest.raises(TernError, match=msg.replace("(", r"\(").replace(")", r"\)").replace("[", r"\[")):
+        interp(src)
+
+
+def test_ordinary_code_is_unchanged():
+    """`sup` stays an ordinary name elsewhere, and records still parse."""
+    src = """
+let sup = 3
+fn f(x) { return x + sup }
+type P = { x: int }
+print(f(1), sup + 1, P { x: sup })
+"""
+    assert interp(src) == ["4 4 P { x: 3 }"]

@@ -12,9 +12,15 @@ Terms (HVM-style syntax):
     !&L{x y} = v; body          duplication (also three names)
     &{a b}    !{x y} = v; b     unlabeled: a fresh label (AUTO + a counter) at each occurrence of each inlined copy
     *                           erasure
-    12  -3                      numbers;  (+ a b) (- a b) (* a b) (== a b) (< a b) (> a b)
-    @name = term                a definition (inlined at each use, a fresh copy; no recursion); the program's value
+    12  -3                      numbers;  (+ a b) (- a b) (* a b) (/ a b) (% a b) (== a b) (!= a b) (< a b) (<= a b)
+                                (> a b) (>= a b): tern's ints (40 trits, wrapping; / rounds to nearest, % is balanced)
+    (? c a b)                   a switch: a if the number c is not 0, else b (the other branch is erased)
+    @name = term                a definition, inlined at each @name (a fresh copy; no recursion); the program's value
                                 is @main, or a last term after the definitions.   # comments
+    $name                       a lazy reference to a definition: expanded (a fresh copy of the definition's net) only
+                                when it meets an application, an operator or a switch; copied by dups and dropped by
+                                erasure unexpanded. Recursion works when the recursive calls sit in switch branches
+                                that are references (the branch not taken is erased before it expands).
 
 The net: node n has a kind K[n], a value V[n] (label / op / number), W[n] (an OP1's first operand) and ports
 P[4n + s], s = 0 the principal, 1..3 the auxiliaries; P[p] is the port p is wired to. Rules: annihilation (λ meets
@@ -29,9 +35,9 @@ from __future__ import annotations
 
 import sys
 
-FREE, ROOT, ERA, NUM, CON, DUP2, DUP3, OP2, OP1 = range(9)
-ARITY = {ROOT: 1, ERA: 0, NUM: 0, CON: 2, DUP2: 2, DUP3: 3, OP2: 2, OP1: 1}
-OPS = ["+", "-", "*", "==", "<", ">"]
+FREE, ROOT, ERA, NUM, CON, DUP2, DUP3, OP2, OP1, REF, SWI = range(11)
+ARITY = {ROOT: 1, ERA: 0, NUM: 0, CON: 2, DUP2: 2, DUP3: 3, OP2: 2, OP1: 1, REF: 0, SWI: 3}
+OPS = ["+", "-", "*", "==", "<", ">", "!=", "<=", ">=", "/", "%"]
 M40 = 3**40
 H40 = (M40 - 1) // 2
 AUTO = 1_000_000  # the first label given to unlabeled sups / dups
@@ -40,6 +46,17 @@ AUTO = 1_000_000  # the first label given to unlabeled sups / dups
 def wrap(x: int) -> int:
     """tern's 40-trit int wrap."""
     return (x + H40) % M40 - H40
+
+
+def tern_div(a: int, b: int) -> int:
+    """tern's int /: the nearest integer, ties toward zero (7 / 2 == 3, 8 / 3 == 3)."""
+    if b == 0:
+        raise ICError("division by zero")
+    q = abs(a) // abs(b)
+    r = abs(a) - q * abs(b)
+    if 2 * r > abs(b):
+        q += 1
+    return q if (a >= 0) == (b > 0) else -q
 
 
 def apply_op(op: int, a: int, b: int) -> int:
@@ -53,7 +70,16 @@ def apply_op(op: int, a: int, b: int) -> int:
         return int(a == b)
     if op == 4:
         return int(a < b)
-    return int(a > b)
+    if op == 5:
+        return int(a > b)
+    if op == 6:
+        return int(a != b)
+    if op == 7:
+        return int(a <= b)
+    if op == 8:
+        return int(a >= b)
+    q = tern_div(a, b)
+    return wrap(q) if op == 9 else wrap(a - b * q)
 
 
 class ICError(Exception):
@@ -62,7 +88,7 @@ class ICError(Exception):
 
 # ---------------------------------------------------------------- terms
 # ('var', name) ('lam', name, body) ('app', f, a) ('sup', L, [t..]) ('dup', L, [names], val, body) ('era',)
-# ('num', n) ('op', op, a, b) ('ref', name)
+# ('num', n) ('op', op, a, b) ('ref', name) ('swi', c, a, b) ('lref', name)
 
 
 def _lex(src: str) -> list[tuple[str, str, int]]:
@@ -78,9 +104,9 @@ def _lex(src: str) -> list[tuple[str, str, int]]:
         elif c in "λ\\":
             toks.append(("lam", c, i))
             i += 1
-        elif c in "(){}&!=;@*+<>" or (c == "-" and not (i + 1 < n and src[i + 1].isdigit())):
-            if c == "=" and i + 1 < n and src[i + 1] == "=":
-                toks.append(("sym", "==", i))
+        elif c in "(){}&!=;@*+<>?$/%" or (c == "-" and not (i + 1 < n and src[i + 1].isdigit())):
+            if c in "=!<>" and i + 1 < n and src[i + 1] == "=":
+                toks.append(("sym", c + "=", i))
                 i += 2
             else:
                 toks.append(("sym", c, i))
@@ -148,8 +174,17 @@ class _Parser:
                 return ("era",)
             if text == "@":
                 return ("ref", self.expect("name")[1])
+            if text == "$":
+                return ("lref", self.expect("name")[1])
             if text == "(":
                 h = self.peek()
+                if h[0] == "sym" and h[1] == "?":
+                    self.take()
+                    c = self.term()
+                    a = self.term()
+                    b = self.term()
+                    self.expect("sym", ")")
+                    return ("swi", c, a, b)
                 if h[0] == "sym" and h[1] in OPS:
                     self.take()
                     a = self.term()
@@ -238,7 +273,11 @@ class Net:
         self.peak = 1
         self.made = 0  # nodes allocated this round
         self.next: list[tuple[int, int]] = []
-        self.stats = {"interactions": 0, "anni": 0, "comm": 0, "eras": 0, "oper": 0, "rounds": 0}
+        self.stats = {"interactions": 0, "anni": 0, "comm": 0, "eras": 0, "oper": 0, "refs": 0, "rounds": 0}
+        # the lazily referenced definitions ($name): names, and each one's net as a template: kinds, values, w,
+        # ports (template-local: 4 * node + slot; -1 the definition's value) and the port that is the value
+        self.tnames: list[str] = []
+        self.tmpl: list[tuple[list, list, list, list, int]] = []
 
     def alloc(self, kind: int, v: int = 0, w: int = 0) -> int:
         if self.free:
@@ -269,7 +308,8 @@ class Net:
 
 
 def compile_term(defs: dict, main) -> Net:
-    net = Net()
+    top = Net()
+    cur = [top]  # the net being built: the program's, or a template's
     scope: list[list] = []  # [name, binder port, used]
     stack: list[str] = []
 
@@ -281,8 +321,8 @@ def compile_term(defs: dict, main) -> Net:
         for _ in range(k):
             name, port, used = scope.pop()
             if not used:
-                e = net.alloc(ERA)
-                net.link(port, 4 * e)
+                e = cur[0].alloc(ERA)
+                cur[0].link(port, 4 * e)
 
     labels: dict[int, int] = {}
     auto = [AUTO]
@@ -296,6 +336,7 @@ def compile_term(defs: dict, main) -> Net:
         return lab
 
     def go(t, dest: int):
+        net = cur[0]
         tag = t[0]
         if tag == "var":
             for ent in reversed(scope):
@@ -343,6 +384,15 @@ def compile_term(defs: dict, main) -> Net:
             go(t[2], 4 * n)
             go(t[3], 4 * n + 1)
             net.link(4 * n + 2, dest)
+        elif tag == "swi":
+            n = net.alloc(SWI)
+            go(t[1], 4 * n)
+            go(t[2], 4 * n + 1)
+            go(t[3], 4 * n + 2)
+            net.link(4 * n + 3, dest)
+        elif tag == "lref":
+            n = net.alloc(REF, template(t[1]))
+            net.link(4 * n, dest)
         elif tag == "ref":
             name = t[1]
             if name not in defs:
@@ -358,6 +408,32 @@ def compile_term(defs: dict, main) -> Net:
         else:
             raise ICError(f"bad term {t!r}")
 
+    def template(name):
+        """The template index of $name, compiled on first use (depth first, so auto labels are deterministic)."""
+        if name in top.tnames:
+            return top.tnames.index(name)
+        if name not in defs:
+            raise ICError(f"undefined ${name}")
+        idx = len(top.tnames)
+        top.tnames.append(name)
+        top.tmpl.append(None)
+        mini = Net()
+        saved_scope, saved_stack = scope[:], stack[:]
+        scope.clear()
+        stack.clear()
+        outer = cur[0]
+        cur[0] = mini
+        go(defs[name], 0)
+        cur[0] = outer
+        scope.extend(saved_scope)
+        stack.extend(saved_stack)
+        n = len(mini.K) - 1
+        loc = [(-1 if q == 0 else q - 4) for q in mini.P[4:]]
+        top.tmpl[idx] = (mini.K[1:], mini.V[1:], mini.W[1:], loc, mini.P[0] - 4)
+        assert n >= 1 and mini.P[0] >= 4
+        return idx
+
+    net = top
     go(main, 0)
     net.peak = net.live
     # the active pairs of the compiled net, in node order, for round 1
@@ -380,6 +456,34 @@ def _interact(net: Net, a: int, b: int):
         net.kill(b)
         for i in range(1, ARITY[ka] + 1):
             net.link(P[4 * a + i], P[4 * b + i])
+        return
+    if (ka == NUM and kb == SWI) or (kb == NUM and ka == SWI):
+        if ka == NUM:
+            a, b = b, a
+        st["oper"] += 1
+        # a: the switch, b: the number; the chosen branch takes the result's place, the other is erased
+        chosen, other = (4 * a + 1, 4 * a + 2) if V[b] != 0 else (4 * a + 2, 4 * a + 1)
+        e = net.alloc(ERA)
+        _rewire(net, {other: 4 * e})
+        net.kill(a)
+        net.kill(b)
+        net.link(P[chosen], P[4 * a + 3])
+        return
+    if (ka == REF and kb not in (ERA, NUM, REF, DUP2, DUP3)) or (kb == REF and ka not in (ERA, NUM, REF, DUP2, DUP3)):
+        if kb == REF:
+            a, b = b, a
+        st["refs"] += 1
+        # a: the reference, b: what it meets (kept): a fresh copy of the definition's net takes a's place
+        tk, tv, tw, tp, root = net.tmpl[V[a]]
+        base = [net.alloc(tk[i], tv[i], tw[i]) for i in range(len(tk))]
+        port = lambda q: 4 * base[q // 4] + q % 4
+        for i in range(len(tk)):
+            for sl in range(4):
+                q = tp[4 * i + sl]
+                if q >= 0 and 4 * i + sl < q:
+                    net.link(4 * base[i] + sl, port(q))
+        net.kill(a)
+        net.link(port(root), 4 * b)
         return
     if (ka == NUM and kb in (OP2, OP1)) or (kb == NUM and ka in (OP2, OP1)):
         if ka == NUM:
@@ -487,6 +591,8 @@ def readback(net: Net, limit: int = 1_000_000):
                 return ("num", V[n])
             if k == ERA:
                 return ("era",)
+            if k == REF:
+                return ("lref", net.tnames[V[n]])
             raise ICError(f"readback: a principal port of kind {k}")
         if k == CON:
             if s == 1:
@@ -498,6 +604,8 @@ def readback(net: Net, limit: int = 1_000_000):
             return ("op", V[n], read(P[4 * n]), read(P[4 * n + 1]))
         if k == OP1 and s == 1:
             return ("op", V[n], ("num", W[n]), read(P[4 * n]))
+        if k == SWI and s == 3:
+            return ("swi", read(P[4 * n]), read(P[4 * n + 1]), read(P[4 * n + 2]))
         raise ICError(f"readback: port {s} of kind {k}")
 
     old = sys.getrecursionlimit()
@@ -543,6 +651,10 @@ def show(t) -> str:
         return f"({OPS[t[1]]} {show(t[2])} {show(t[3])})"
     if tag == "ref":
         return "@" + t[1]
+    if tag == "lref":
+        return "$" + t[1]
+    if tag == "swi":
+        return f"(? {show(t[1])} {show(t[2])} {show(t[3])})"
     raise ICError(f"bad term {t!r}")
 
 
@@ -564,6 +676,11 @@ def collapse(t) -> list:
         if tag == "dup":
             x = first_open(t[3], env)
             return x if x else first_open(t[4], env)
+        if tag == "swi":
+            for c in t[1:]:
+                x = first_open(c, env)
+                if x:
+                    return x
         return None
 
     def resolve(t, env):
@@ -578,6 +695,8 @@ def collapse(t) -> list:
             return ("op", t[1], resolve(t[2], env), resolve(t[3], env))
         if tag == "dup":
             return ("dup", t[1], t[2], resolve(t[3], env), resolve(t[4], env))
+        if tag == "swi":
+            return ("swi", resolve(t[1], env), resolve(t[2], env), resolve(t[3], env))
         return t
 
     out = []
@@ -595,7 +714,7 @@ def collapse(t) -> list:
 
 
 def show_stats(stats: dict) -> str:
-    keys = ["interactions", "anni", "comm", "eras", "oper", "rounds", "peak"]
+    keys = ["interactions", "anni", "comm", "eras", "oper", "refs", "rounds", "peak"]
     return " ".join(f"{k}={stats[k]}" for k in keys)
 
 

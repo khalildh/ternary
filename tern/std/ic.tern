@@ -11,16 +11,18 @@
 #
 # Syntax: λx body (or \x body), (f a b), &L{a b} / &L{a b c} (superposition, label L >= 0), !&L{x y} = v; body
 # (duplication, also 3 names), &{..} / !{..} = v; (a fresh label per occurrence of each inlined copy), * (erasure),
-# numbers and (+ a b) (- a b) (* a b) (== a b) (< a b) (> a b), @name = term (definitions, inlined; @main or a last
-# term is the program), # comments. Variables are affine: used at most once (duplicate with !&L{..}).
+# numbers and (+ a b) (- a b) (* a b) (/ a b) (% a b) (== a b) (!= a b) (< a b) (<= a b) (> a b) (>= a b) (tern's
+# ints), (? c a b) (a switch: a if c != 0, else b), @name = term (definitions, inlined; @main or a last term is the
+# program), $name (a lazy reference: expanded when it meets an application, an operator or a switch, so recursion
+# works through switch branches), # comments. Variables are affine: used at most once (duplicate with !&L{..}).
 
 # ---------------------------------------------------------------- terms
 
 # A Sup / Dup label of -1 is unlabeled (a fresh label when compiled).
-type Term = Var(str) | Lam(str, Term) | App(Term, Term) | Sup(int, list[Term]) | Dup(int, list[str], Term, Term) | Era | Num(int) | Op(int, Term, Term) | Ref(str)
+type Term = Var(str) | Lam(str, Term) | App(Term, Term) | Sup(int, list[Term]) | Dup(int, list[str], Term, Term) | Era | Num(int) | Op(int, Term, Term) | Ref(str) | Swi(Term, Term, Term) | LRef(str)
 type Prog = { names: list[str], defs: list[Term], main: Term }
 
-let OPS = ["+", "-", "*", "==", "<", ">"]
+let OPS = ["+", "-", "*", "==", "<", ">", "!=", "<=", ">=", "/", "%"]
 let AUTO = 1000000
 
 # node kinds
@@ -33,10 +35,12 @@ let DUP2 = 5
 let DUP3 = 6
 let OP2 = 7
 let OP1 = 8
+let REF = 9
+let SWI = 10
 
 fn arity(k: int) -> int {
     if k == CON || k == DUP2 || k == OP2 { return 2 }
-    if k == DUP3 { return 3 }
+    if k == DUP3 || k == SWI { return 3 }
     if k == ROOT || k == OP1 { return 1 }
     return 0
 }
@@ -47,8 +51,12 @@ fn apply_op(op: int, a: int, b: int) -> int {
     if op == 2 { return a * b }
     if op == 3 { if a == b { return 1 }; return 0 }
     if op == 4 { if a < b { return 1 }; return 0 }
-    if a > b { return 1 }
-    return 0
+    if op == 5 { if a > b { return 1 }; return 0 }
+    if op == 6 { if a != b { return 1 }; return 0 }
+    if op == 7 { if a <= b { return 1 }; return 0 }
+    if op == 8 { if a >= b { return 1 }; return 0 }
+    if op == 9 { return a / b }
+    return a % b
 }
 
 # ---------------------------------------------------------------- lexer
@@ -60,7 +68,7 @@ fn _is_digit(c: int) -> logic { return c >= 48 && c <= 57 }
 fn _is_alpha(c: int) -> logic { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 }
 fn _is_sym(c: int) -> logic {
     return c == 40 || c == 41 || c == 123 || c == 125 || c == 38 || c == 33 || c == 61 || c == 59 || c == 64 ||
-        c == 42 || c == 43 || c == 60 || c == 62
+        c == 42 || c == 43 || c == 60 || c == 62 || c == 63 || c == 36 || c == 47 || c == 37
 }
 
 fn lex(src: str) -> Result[list[Tok], str] {
@@ -79,8 +87,8 @@ fn lex(src: str) -> Result[list[Tok], str] {
         } else if c == 206 && i + 1 < n && src[i + 1] == 187 {
             push(toks, Tok { kind: 1, text: "λ", pos: i })
             i = i + 2
-        } else if c == 61 && i + 1 < n && src[i + 1] == 61 {
-            push(toks, Tok { kind: 2, text: "==", pos: i })
+        } else if (c == 61 || c == 33 || c == 60 || c == 62) && i + 1 < n && src[i + 1] == 61 {
+            push(toks, Tok { kind: 2, text: substr(src, i, i + 2), pos: i })
             i = i + 2
         } else if _is_sym(c) || (c == 45 && (i + 1 >= n || _is_digit(src[i + 1]) == false)) {
             push(toks, Tok { kind: 2, text: substr(src, i, i + 1), pos: i })
@@ -156,8 +164,17 @@ fn _term(p: Ps) -> Result[Term, str] {
     if t.kind == 2 {
         if t.text == "*" { return Ok(Era) }
         if t.text == "@" { return Ok(Ref(_expect_name(p)?)) }
+        if t.text == "$" { return Ok(LRef(_expect_name(p)?)) }
         if t.text == "(" {
             let h = _peek(p, 0)
+            if _is(h, "?") {
+                _take(p)
+                let c = _term(p)?
+                let a = _term(p)?
+                let b = _term(p)?
+                _expect_sym(p, ")")?
+                return Ok(Swi(c, a, b))
+            }
             if h.kind == 2 && _op_index(h.text) >= 0 {
                 _take(p)
                 let a = _term(p)?
@@ -234,13 +251,18 @@ fn parse(src: str) -> Result[Prog, str] {
 
 # Node n: kind k[n], value v[n] (label / op / number), w[n] (an OP1's first operand), ports p[4n + s] (s = 0 the
 # principal, 1..3 the auxiliaries; p[x] is the port x is wired to). next: the active pairs (a, b) found for the
-# coming round, flattened. st: interactions, anni, comm, eras, oper, rounds, live, peak, made (this round).
-type Net = { k: list[int], v: list[int], w: list[int], p: list[int], free: list[int], dead: list[int], next: list[int], st: list[int] }
+# coming round, flattened. st: interactions, anni, comm, eras, oper, rounds, live, peak, made (this round), refs.
+# The lazily referenced definitions ($name) as templates: tnames; per template its first node in tk / tv / tw (and
+# its ports in tp, template-local: 4 * node + slot, -1 none), its node count and the port that is its value.
+# err: a reduction error (division by zero).
+type Net = { k: list[int], v: list[int], w: list[int], p: list[int], free: list[int], dead: list[int], next: list[int], st: list[int], tnames: list[str], tk: list[int], tv: list[int], tw: list[int], tp: list[int], toff: list[int], tlen: list[int], troot: list[int], err: list[str] }
 
 fn _new_net() -> Net {
-    let st: list[int] = [0, 0, 0, 0, 0, 0, 1, 1, 0]
+    let st: list[int] = [0, 0, 0, 0, 0, 0, 1, 1, 0, 0]
     let e: list[int] = []
-    return Net { k: [ROOT], v: [0], w: [0], p: [0, 0, 0, 0], free: e, dead: [], next: [], st: st }
+    let es: list[str] = []
+    return Net { k: [ROOT], v: [0], w: [0], p: [0, 0, 0, 0], free: e, dead: [], next: [], st: st, tnames: es,
+        tk: [], tv: [], tw: [], tp: [], toff: [], tlen: [], troot: [], err: [] }
 }
 
 fn _alloc(net: Net, kind: int, v: int, w: int) -> int {
@@ -285,7 +307,8 @@ fn _link(net: Net, x: int, y: int) {
 
 # scope: parallel stacks of names, binder ports and used flags; labels: label -> arity; auto: the next fresh label;
 # stack: the definitions being inlined (no recursion).
-type Cx = { net: Net, prog: Prog, names: list[str], ports: list[int], used: list[int], labels: map[int, int], auto: list[int], stack: list[str] }
+# cur[0]: the net being built (the program's, top, or a template's)
+type Cx = { cur: list[Net], top: Net, prog: Prog, names: list[str], ports: list[int], used: list[int], labels: map[int, int], auto: list[int], stack: list[str] }
 
 fn _unbind(cx: Cx, k: int) {
     for i in 0..k {
@@ -293,8 +316,8 @@ fn _unbind(cx: Cx, k: int) {
         let port = pop(cx.ports)
         let used = pop(cx.used)
         if used == 0 {
-            let e = _alloc(cx.net, ERA, 0, 0)
-            _link(cx.net, port, 4 * e)
+            let e = _alloc(cx.cur[0], ERA, 0, 0)
+            _link(cx.cur[0], port, 4 * e)
         }
     }
 }
@@ -315,7 +338,7 @@ fn _label_of(cx: Cx, lab: int, k: int, what: str) -> Result[int, str] {
 }
 
 fn _go(cx: Cx, t: Term, dest: int) -> Result[int, str] {
-    let net = cx.net
+    let net = cx.cur[0]
     match t {
         Var(x) => {
             let i = len(cx.names) - 1
@@ -402,14 +425,79 @@ fn _go(cx: Cx, t: Term, dest: int) -> Result[int, str] {
             for i in 0..base { cx.names[i] = sn[i] }
             let done = pop(cx.stack)
         }
+        Swi(c, a, b) => {
+            let n = _alloc(net, SWI, 0, 0)
+            _go(cx, c, 4 * n)?
+            _go(cx, a, 4 * n + 1)?
+            _go(cx, b, 4 * n + 2)?
+            _link(net, 4 * n + 3, dest)
+        }
+        LRef(name) => {
+            let idx = _template(cx, name)?
+            let n = _alloc(net, REF, idx, 0)
+            _link(net, 4 * n, dest)
+        }
     }
     return Ok(0)
+}
+
+fn _take_all(xs: list[str]) -> list[str] {
+    let out: list[str] = []
+    for x in xs { push(out, x) }
+    while len(xs) > 0 { let d = pop(xs) }
+    return out
+}
+fn _take_all_ints(xs: list[int]) -> list[int] {
+    let out: list[int] = []
+    for x in xs { push(out, x) }
+    while len(xs) > 0 { let d = pop(xs) }
+    return out
+}
+
+# The template index of $name, compiled on first use (depth first, so the auto labels match the reference's).
+fn _template(cx: Cx, name: str) -> Result[int, str] {
+    let top = cx.top
+    for i in 0..len(top.tnames) { if top.tnames[i] == name { return Ok(i) } }
+    let d = -1
+    for i in 0..len(cx.prog.names) { if cx.prog.names[i] == name { d = i } }
+    if d < 0 { return Err(format("undefined ${}", name)) }
+    let idx = len(top.tnames)
+    push(top.tnames, name)
+    push(top.toff, 0)
+    push(top.tlen, 0)
+    push(top.troot, 0)
+    let mini = _new_net()
+    let sn = _take_all(cx.names)
+    let sp = _take_all_ints(cx.ports)
+    let su = _take_all_ints(cx.used)
+    let ss = _take_all(cx.stack)
+    let outer = cx.cur[0]
+    cx.cur[0] = mini
+    _go(cx, cx.prog.defs[d], 0)?
+    cx.cur[0] = outer
+    for x in sn { push(cx.names, x) }
+    for x in sp { push(cx.ports, x) }
+    for x in su { push(cx.used, x) }
+    for x in ss { push(cx.stack, x) }
+    top.toff[idx] = len(top.tk)
+    top.tlen[idx] = len(mini.k) - 1
+    top.troot[idx] = mini.p[0] - 4
+    for i in 1..len(mini.k) {
+        push(top.tk, mini.k[i])
+        push(top.tv, mini.v[i])
+        push(top.tw, mini.w[i])
+    }
+    for i in 4..len(mini.p) {
+        let q = mini.p[i]
+        if q == 0 { push(top.tp, -1) } else { push(top.tp, q - 4) }
+    }
+    return Ok(idx)
 }
 
 fn compile(prog: Prog) -> Result[Net, str] {
     let net = _new_net()
     let e: list[str] = []
-    let cx = Cx { net: net, prog: prog, names: e, ports: [], used: [], labels: map_new(), auto: [AUTO], stack: [] }
+    let cx = Cx { cur: [net], top: net, prog: prog, names: e, ports: [], used: [], labels: map_new(), auto: [AUTO], stack: [] }
     _go(cx, prog.main, 0)?
     net.st[7] = net.st[6]
     # the active pairs of the compiled net, in node order, for round 1
@@ -443,6 +531,9 @@ fn _rewire(net: Net, keys: list[int], vals: list[int]) {
     }
 }
 
+# a reference meeting these is copied (dups) or dropped (erasure, numbers, references) without expanding
+fn _keeps_ref(k: int) -> logic { return k == ERA || k == NUM || k == REF || k == DUP2 || k == DUP3 }
+
 fn _interact(net: Net, a0: int, b0: int) {
     let a = a0
     let b = b0
@@ -456,6 +547,49 @@ fn _interact(net: Net, a0: int, b0: int) {
         for i in 1..arity(ka) + 1 { _link(net, net.p[4 * a + i], net.p[4 * b + i]) }
         return
     }
+    if (ka == NUM && kb == SWI) || (kb == NUM && ka == SWI) {
+        if ka == NUM {
+            a = b0
+            b = a0
+        }
+        net.st[4] = net.st[4] + 1
+        # a: the switch, b: the number; the chosen branch takes the result's place, the other is erased
+        let chosen = 4 * a + 1
+        let other = 4 * a + 2
+        if net.v[b] == 0 {
+            chosen = 4 * a + 2
+            other = 4 * a + 1
+        }
+        let e = _alloc(net, ERA, 0, 0)
+        _rewire(net, [other], [4 * e])
+        _kill(net, a)
+        _kill(net, b)
+        _link(net, net.p[chosen], net.p[4 * a + 3])
+        return
+    }
+    if (ka == REF && _keeps_ref(kb) == false) || (kb == REF && _keeps_ref(ka) == false) {
+        if kb == REF {
+            a = b0
+            b = a0
+        }
+        net.st[9] = net.st[9] + 1
+        # a: the reference, b: what it meets (kept): a fresh copy of the definition's net takes a's place
+        let t = net.v[a]
+        let off = net.toff[t]
+        let ln = net.tlen[t]
+        let base: list[int] = []
+        for i in 0..ln { push(base, _alloc(net, net.tk[off + i], net.tv[off + i], net.tw[off + i])) }
+        for i in 0..ln {
+            for sl in 0..4 {
+                let q = net.tp[4 * (off + i) + sl]
+                if q >= 0 && 4 * i + sl < q { _link(net, 4 * base[i] + sl, 4 * base[bit_shr(q, 2)] + bit_and(q, 3)) }
+            }
+        }
+        _kill(net, a)
+        let r = net.troot[t]
+        _link(net, 4 * base[bit_shr(r, 2)] + bit_and(r, 3), 4 * b)
+        return
+    }
     if (ka == NUM && (kb == OP2 || kb == OP1)) || (kb == NUM && (ka == OP2 || ka == OP1)) {
         if ka == NUM {
             a = b0
@@ -467,7 +601,14 @@ fn _interact(net: Net, a0: int, b0: int) {
             let n = _alloc(net, OP1, net.v[a], net.v[b])
             _rewire(net, [4 * a + 1, 4 * a + 2], [4 * n, 4 * n + 1])
         } else {
-            let n = _alloc(net, NUM, apply_op(net.v[a], net.w[a], net.v[b]), 0)
+            let op = net.v[a]
+            let x = 0
+            if (op == 9 || op == 10) && net.v[b] == 0 {
+                push(net.err, "division by zero")
+            } else {
+                x = apply_op(op, net.w[a], net.v[b])
+            }
+            let n = _alloc(net, NUM, x, 0)
             _rewire(net, [4 * a + 1], [4 * n])
         }
         _kill(net, a)
@@ -527,6 +668,7 @@ fn reduce(net: Net, limit: int) -> Result[int, str] {
             let b = pairs[i + 1]
             if net.k[a] > ROOT && net.k[b] > ROOT && net.p[4 * a] == 4 * b {
                 _interact(net, a, b)
+                if len(net.err) > 0 { return Err(net.err[0]) }
                 if net.st[0] > limit { return Err(format("no normal form within {} interactions", limit)) }
             }
             i = i + 2
@@ -540,7 +682,8 @@ fn reduce(net: Net, limit: int) -> Result[int, str] {
 
 fn show_stats(net: Net) -> str {
     let s = net.st
-    return format("interactions={} anni={} comm={} eras={} oper={} rounds={} peak={}", s[0], s[1], s[2], s[3], s[4], s[5], s[7])
+    return format("interactions={} anni={} comm={} eras={} oper={} refs={} rounds={} peak={}", s[0], s[1], s[2], s[3], s[4], s[9],
+        s[5], s[7])
 }
 
 # ---------------------------------------------------------------- readback
@@ -590,6 +733,7 @@ fn _read(r: Rb, q: int) -> Result[Term, str] {
         }
         if k == NUM { return Ok(Num(net.v[n])) }
         if k == ERA { return Ok(Era) }
+        if k == REF { return Ok(LRef(net.tnames[net.v[n]])) }
         return Err(format("readback: a principal port of kind {}", k))
     }
     if k == CON {
@@ -603,6 +747,11 @@ fn _read(r: Rb, q: int) -> Result[Term, str] {
         return Ok(Op(net.v[n], a, _read(r, net.p[4 * n + 1])?))
     }
     if k == OP1 && s == 1 { return Ok(Op(net.v[n], Num(net.w[n]), _read(r, net.p[4 * n])?)) }
+    if k == SWI && s == 3 {
+        let c = _read(r, net.p[4 * n])?
+        let a = _read(r, net.p[4 * n + 1])?
+        return Ok(Swi(c, a, _read(r, net.p[4 * n + 2])?))
+    }
     return Err(format("readback: port {} of kind {}", s, k))
 }
 
@@ -647,6 +796,8 @@ fn show(t: Term) -> str {
         Num(x) => str(x)
         Op(op, a, b) => format("({} {} {})", OPS[op], show(a), show(b))
         Ref(name) => "@" + name
+        LRef(name) => "$" + name
+        Swi(c, a, b) => format("(? {} {} {})", show(c), show(a), show(b))
     }
 }
 
@@ -708,6 +859,13 @@ fn _first_open(t: Term, env: list[int]) -> Option[(int, int)] {
             if is_some(o) { return o }
             return _first_open(b, env)
         }
+        Swi(c, a, b) => {
+            let o = _first_open(c, env)
+            if is_some(o) { return o }
+            let o2 = _first_open(a, env)
+            if is_some(o2) { return o2 }
+            return _first_open(b, env)
+        }
         _ => { return None }
     }
 }
@@ -719,6 +877,7 @@ fn _resolve(t: Term, env: list[int]) -> Term {
         App(f, a) => App(_resolve(f, env), _resolve(a, env))
         Op(op, a, b) => Op(op, _resolve(a, env), _resolve(b, env))
         Dup(l, xs, v, b) => Dup(l, xs, _resolve(v, env), _resolve(b, env))
+        Swi(c, a, b) => Swi(_resolve(c, env), _resolve(a, env), _resolve(b, env))
         _ => t
     }
 }

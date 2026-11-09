@@ -426,6 +426,8 @@ class Parser:
             stmts[:0] = [Import((1, 1), ["adapt"], "_lrn_adapt", None), Import((1, 1), ["sym"], "_lrn_sym", None)]
         if getattr(self, "uses_auto", False):  # auto parallel loops: std backend
             stmts[:0] = [Import((1, 1), ["backend"], "_lrn_backend", None)]
+        from . import sup as _sup
+        stmts = _sup.finish(self, stmts)  # sup fns and calls: the definitions as _sup_prog(), import sup
         return Block((1, 1), stmts)
 
     # -- user-defined types
@@ -619,6 +621,9 @@ class Parser:
             return Let(t.pos, name, self.expression(), ann)
         if self.at("keyword", "fn"):
             return self.func()
+        from . import sup as _sup
+        if _sup.at_sup_fn(self):
+            return _sup.parse_fn(self)  # sup fn: an ordinary function, also lowered to the Interaction Calculus
         if self.at_word("gpu", 0) and (self.at_word("kernel", 1) or (self.toks[self.i + 1].kind == "keyword"
                                                                      and self.toks[self.i + 1].value == "fn")):
             return self.gpu_func()
@@ -939,6 +944,9 @@ class Parser:
             if not isinstance(call, Call):
                 raise TernError("spawn needs a call: spawn f(args)", t.pos)
             return Spawn(t.pos, call)
+        from . import sup as _sup
+        if _sup.at_sup_call(self):
+            return _sup.parse_call(self)  # sup [gpu] f(args): a call of the std module sup
         return self.postfix()
 
     def postfix(self):
@@ -983,6 +991,12 @@ class Parser:
     def primary(self):
         t = self.tok
         self.no_index_name()
+        if t.kind == "op" and t.value == "&" and self.peek_op(1, "{"):
+            from . import sup as _sup
+            if not getattr(self, "in_sup", False):
+                raise TernError("a superposition &{...} is only allowed in a sup fn's body or a sup call's arguments "
+                                "(sup f(&{1, 2}))", t.pos)
+            return _sup.parse_sup_lit(self)
         if t.kind in ("int", "float", "str"):
             self.advance()
             return Literal(t.pos, t.value)

@@ -142,9 +142,14 @@ def _gen(rng, depth, free):
             used += u
         return f"&{lab}{{{' '.join(parts)}}}", used
     if r < 0.75:
-        op = rng.choice(["+", "-", "*"])
+        op = rng.choice(["+", "-", "*", "+", "-", "*", "==", "!=", "<", "<=", ">", ">=", "/", "%", "?"])
         a, ua = _gen(rng, depth - 1, free)
+        if op in ("/", "%"):  # a nonzero divisor: the branch a switch erases may already be computed
+            return f"({op} {a} {rng.choice([-3, -2, 2, 3, 5])})", ua
         b, ub = _gen(rng, depth - 1, free)
+        if op == "?":
+            c, uc = _gen(rng, depth - 1, free)
+            return f"(? {c} {a} {b})", uc + ua + ub
         return f"({op} {a} {b})", ua + ub
     if r < 0.9:
         # a let through a lambda: (λx body arg)
@@ -178,6 +183,8 @@ def _direct(t, env, venv):
         return _direct(t[2][env[t[1]]], env, venv)
     if tag == "op":
         return ic_ref.apply_op(t[1], _direct(t[2], env, venv), _direct(t[3], env, venv))
+    if tag == "swi":
+        return _direct(t[2] if _direct(t[1], env, venv) != 0 else t[3], env, venv)
     if tag == "app":
         lam = t[1]
         assert lam[0] == "lam"
@@ -269,6 +276,8 @@ def _corpus():
         "λx λy (x &3{y 1 2})",
         "!&0{a b} = λx x; (a b)",
         "\\x (x \\y y)",
+        "(/ 1 0)",
+        "(+ (/ -7 2) (? &0{0 5} (% 8 3) (/ 9 2)))",
         "# comment\n(λx * 3)",
         # errors
         "λx (x x)",

@@ -101,18 +101,34 @@ fn _grow(d: Dev, need: int) -> Dev {
     return _new_dev(_grown(d.K, cap), _grown(d.V, cap), _grown(d.W, cap), _grown(d.P, 4 * cap), cap)
 }
 
+# The lazy references' templates on the device (read only).
+type Tm = { K: tensor[int64, 1], V: tensor[int64, 1], W: tensor[int64, 1], P: tensor[int64, 1], off: tensor[int64, 1], len: tensor[int64, 1], root: tensor[int64, 1] }
+
+# (a list as an int64 tensor; an empty one as [0]: buffers are never empty)
+fn _tensor(xs: list[int]) -> tensor[int64, 1] {
+    let t = zeros("int64", [max(1, len(xs))])
+    for i in 0..len(xs) { t[i] = xs[i] }
+    return t
+}
+
+fn _templates(net: Net) -> Tm {
+    return Tm { K: _tensor(net.tk), V: _tensor(net.tv), W: _tensor(net.tw), P: _tensor(net.tp), off: _tensor(net.toff),
+        len: _tensor(net.tlen), root: _tensor(net.troot) }
+}
+
 # One round, queued: no host reads.
-fn _round(d: Dev, cnt: tensor[int32, 1], ctl: tensor[int64, 1]) {
+fn _round(d: Dev, tm: Tm, cnt: tensor[int32, 1], ctl: tensor[int64, 1]) {
     let cap = d.cap
     let g = max(1, _ceil(cap, 64))
-    launch(ic_mark, g, d.K, d.V, d.P, d.own, d.req, d.freef, cnt, ctl, cap)
+    launch(ic_mark, g, d.K, d.V, d.P, d.own, d.req, d.freef, cnt, ctl, tm.len, cap)
     _scan(d, d.req, d.off, cap, 0)
     launch(ic_total, 1, d.req, d.off, ctl, 3, cap)
     _scan(d, d.freef, d.frank, cap, 0)
     launch(ic_total, 1, d.freef, d.frank, ctl, 2, cap)
     launch(ic_plan, 1, cnt, ctl, cap)
     launch(ic_slots, g, d.freef, d.frank, d.slots, cap)
-    launch(ic_rewrite, g, d.K, d.V, d.W, d.P, d.F, d.own, d.off, d.slots, cnt, ctl)
+    launch(ic_rewrite, g, d.K, d.V, d.W, d.P, d.F, d.own, d.off, d.slots, cnt, ctl, tm.K, tm.V, tm.W, tm.P, tm.off,
+        tm.len, tm.root)
     launch(ic_resolve, max(1, _ceil(4 * cap, 64)), d.K, d.P, d.F, ctl)
     launch(ic_finish, 1, cnt, ctl)
 }
@@ -124,7 +140,8 @@ fn reduce_logged(net: Net, limit: int, batches: list[int]) -> Result[Net, str] {
     let top = len(net.k)
     let d = _upload(net, max(64, 2 * top))
     let cnt = zeros("int32", [8])
-    let ctl = zeros("int64", [16])
+    let ctl = zeros("int64", [24])
+    let tm = _templates(net)
     let live = top - len(net.free)
     ctl[0] = top
     ctl[13] = live
@@ -133,7 +150,7 @@ fn reduce_logged(net: Net, limit: int, batches: list[int]) -> Result[Net, str] {
     let r = 4
     while true {
         gpu_batch_begin()
-        for i in 0..r { _round(d, cnt, ctl) }
+        for i in 0..r { _round(d, tm, cnt, ctl) }
         gpu_batch_end()
         push(batches, r)
         let halt = ctl[5]
@@ -160,9 +177,10 @@ fn reduce_logged(net: Net, limit: int, batches: list[int]) -> Result[Net, str] {
         if ki == 0 && i > 0 { push(free, i) }
     }
     for i in 0..4 * top { push(p, d.P[i]) }
-    let stl = [ctl[7], ctl[8], ctl[9], ctl[10], ctl[11], ctl[12], ctl[13], ctl[14], 0]
+    let stl = [ctl[7], ctl[8], ctl[9], ctl[10], ctl[11], ctl[12], ctl[13], ctl[14], 0, ctl[16]]
     let e: list[int] = []
-    return Ok(Net { k: k, v: v, w: w, p: p, free: free, dead: e, next: [], st: stl })
+    return Ok(Net { k: k, v: v, w: w, p: p, free: free, dead: e, next: [], st: stl, tnames: net.tnames, tk: net.tk,
+        tv: net.tv, tw: net.tw, tp: net.tp, toff: net.toff, tlen: net.tlen, troot: net.troot, err: [] })
 }
 
 fn reduce(net: Net, limit: int) -> Result[Net, str] {

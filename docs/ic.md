@@ -1,13 +1,13 @@
 # The Interaction Calculus in tern: superposition by optimal sharing
 
-**Status: steps 1–3 of 4.**
+**Status: steps 1–4 built.**
+- **In the language (step 4):** `sup fn` and `sup [gpu] f(&{...})`, lowered at parse time (LANGUAGE.md §35,
+  `tern/sup.py`, `tern/std/sup.tern`). See "Superposition in tern" below.
 - A reference reducer, `tern/ic_ref.py`.
 - The same reducer in tern, `tern/std/ic.tern` (`import ic`).
 - A deterministic GPU reducer written as tern `gpu kernel`s, `tern/std/ic_gpu.tern` (`import ic_gpu`). It has been
   verified in the kernels' simulation, in the PTX simulator, and compiled through the fake CUDA driver. It has **not
   yet run or been timed on a real GPU.**
-
-The language integration (step 4) is still a plan.
 
 Superposition in the sense of the Interaction Calculus (IC; Lamping's optimal reduction with labeled duplicators,
 as in HVM): `&L{a b}` is a value that is `a` and `b` at once. Applying a function to it, or applying it to an
@@ -25,7 +25,11 @@ the reduction runs.
 | `tern/std/ic_gpu.tern` | the GPU reducer's host side: `ic_gpu.reduce(net, limit)` (a compiled `ic.Net` in, the reduced one out), `ic_gpu.run` |
 | `tern/std/ic_kernels.tern` | its gpu kernels and gpu fns (only those, so `python -m tern.gpuk_msl` / the WGSL and PTX emitters take the file as it is) |
 | `examples/ic_run.tern` | the CLI: `uv run python -m tern examples/ic_run.tern FILE [--stats] [--collapse] [--limit N]` (prints what `ic_ref` prints) |
-| `examples/ic/*.ic` | example programs: `basics`, `three_way`, `church_pow`, `not_tower` |
+| `examples/ic/*.ic` | example programs: `basics`, `three_way`, `church_pow`, `not_tower`, `fib` (recursion by lazy references) |
+| `tern/sup.py` | the parse-time lowering of `sup fn` / `sup f(...)` to IC definitions (LANGUAGE.md §35) |
+| `tern/std/sup.tern` | the runtime of `sup f(...)`: arguments as superpositions, one reduction, the results row-major; `sup.stats()` |
+| `examples/sup_demo.tern` | superposed calls and the interactions they save (or cost) |
+| `tests/test_sup.py` | superposed calls against the ordinary functions (random functions of the subset, recursion), compiled, GPU, errors |
 | `examples/ic_bench.tern` | the benchmarks below (`-- big` for the large sizes, compiled; `gpu`: on the GPU reducer) |
 | `tests/test_ic.py` | the reference against known results and a direct evaluator; tern (interpreted and compiled) against the reference |
 | `tests/test_ic_gpu.py` | the GPU reducer: the simulation against the reference, the PTX simulator's heap against the simulation's, compiled through the fake CUDA driver, the three emitters |
@@ -39,8 +43,14 @@ the reduction runs.
 !&L{x y} = v; body         duplication (also three names)
 &{a b}    !{x y} = v; b    unlabeled: a fresh label (1000000 + a counter) at each occurrence of each inlined copy
 *                          erasure
-12  -3  (+ a b) (- a b) (* a b) (== a b) (< a b) (> a b)       numbers (40-trit ints, wrapping as tern's do)
+12  -3  (+ a b) (- a b) (* a b) (/ a b) (% a b)              numbers (40-trit ints, wrapping as tern's do; / rounds
+        (== a b) (!= a b) (< a b) (<= a b) (> a b) (>= a b)   to nearest, % is balanced); comparisons give 1 / 0
+(? c a b)                  a switch: a if the number c is not 0, else b; the other branch is erased
 @name = term               a definition, inlined at each use (a fresh copy; no recursion)
+$name                      a lazy reference to a definition: a node that expands into a fresh copy of the
+                           definition's net only when it meets an application, an operator or a switch; dups copy
+                           it and erasure drops it unexpanded. A switch whose branches are references applied to
+                           the arguments, ((? c $then $else) x), expands only the branch taken: recursion
 #                          comment to the end of the line
 ```
 
@@ -184,7 +194,67 @@ repeated. The normal form was still right.
 2. ~~The reducer in tern (`tern/std/ic.tern`), matching the reference.~~
 3. ~~The GPU reducer, as `gpu kernel`s.~~ See "The GPU reducer" below. Next: run and time it on Metal and on an
    NVIDIA GPU, run it on WebGPU through wasm, and batch the launches (below).
-4. **In the language.** A `Sup[T]` type. First-order code over it would be lowered to lanes (SIMD / parallel loops,
-   shared work hoisted). Higher-order code would be lowered to the net, with tern functions as native call nodes,
-   `collapse` back to lists, a purity check for code the net calls, and `auto` choosing between the two by
-   measurement.
+4. ~~In the language.~~ Built as a parse-time lowering instead of a `Sup[T]` type (below). Not yet:
+   - `sup` in `tern/std/tparse.tern`, the parser written in tern: a file with `sup fn` is a difference in
+     `scripts/tparse_corpus.py` until tparse lowers it too;
+   - lanes for first-order code, so that independent branches are not paid for in commutations (the collatz row
+     below);
+   - non-int values (lists, records) in sup fns.
+
+## Superposition in tern (step 4)
+
+```tern
+sup fn op(c, x, k) {
+    if c == 0 { return x + k }
+    if c == 1 { return x - k }
+    return x * k
+}
+sup fn prog(a, b, c, d) { return op(d, op(c, op(b, op(a, 2, 3), 5), 2), 4) }
+let r = sup prog(&{0..3}, &{0..3}, &{0..3}, &{0..3})     # 81 programs, one reduction; r[78] == 64 (* * * +)
+```
+
+**Choices.** Superposing a `sup fn`'s arguments was chosen over a `Sup[T]` type:
+- it needs no change to the type checker or the code generators, because the lowering is ordinary tern (the
+  pattern of `learn` and `equations`);
+- the same function stays callable the ordinary way, which gives a built-in differential test;
+- `sup f(...)` is a `list[int]` in a defined order (row-major over the arguments, then each body choice).
+
+**The lowering** (`tern/sup.py`):
+- **Bindings:** parameters and lets become lambdas, and every variable used more than once is duplicated by a
+  chain of unlabeled dups.
+- **Branches:** `if` / `else`, `&&` and `||` become switches. Their branches are lifted into definitions of their
+  free variables, referenced lazily, so the branch not taken is erased before it expands. That is what makes
+  recursion terminate, and it keeps `n != 0 && 10 / n > 1` from dividing by zero.
+- **Calls** of sup fns become lazy references.
+- **Superpositions:** `&{...}` in a body has one label per occurrence. Every call takes the same branch: one choice,
+  many uses (label-correlated, as in HVM). For independent choices, superpose arguments.
+
+**Runtime** (`tern/std/sup.tern`):
+- each argument becomes a tree of 2- and 3-way superpositions with labels of its own;
+- the call is one reduction, on `ic.reduce` or, with `sup gpu`, `ic_gpu.reduce`;
+- each combination of argument values is resolved from the normal form, and the remaining body choices are
+  collapsed.
+
+**What it saves** (`examples/sup_demo.tern`; interactions, exact):
+
+| call | superposed | one call per value | ratio |
+|---|---|---|---|
+| a search over 81 programs, `sup prog(&{0..3} ×4)` | 687 | 7,965 | 11.6× fewer |
+| collatz steps of 1..12, `sup collatz(&{1..13})` | 2,578 | 2,530 | 1.02× more |
+
+The search shares every prefix of the expression tree. Collatz trajectories share nothing in this encoding, so
+superposing them costs the commutations, about 2% more. Superposition pays where the branches share work, and that
+is the program's structure, not something the reducer can add. These are one program each, so they illustrate the
+mechanism rather than being a measured speedup. The wall-clock time on a GPU is still unmeasured.
+
+**Verified** (`tests/test_sup.py`, interpreted; compiled with compiler.py on Linux):
+- 38 random functions of the subset (32 interpreted, 6 compiled), superposed on 5 × 3 argument values, equal the
+  ordinary function on every pair;
+- recursion: gcd, fib, Ackermann, mutual recursion, a guarded division;
+- superpositions in bodies: correlated and independent choices, and 7 branches in one `&{...}`;
+- `sup gpu` equals the CPU reducer, in the kernels' simulation;
+- the lowering's 12 errors;
+- the LANGUAGE.md §35 examples, interpreted and compiled.
+
+**Not run here:** ternc, the compiler written in tern and the default on macOS. It compiles the lowered AST like
+any other program, so it should work, but it wasn't run here (Linux).
