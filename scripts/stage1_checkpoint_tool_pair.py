@@ -229,6 +229,9 @@ def run_case(plan, out, name, row, floor):
     print(name, index, row["family"], code, reason, round(execution["seconds"], 2), flush=True)
     if code or reason:
         raise RuntimeError(f"{name} case {index} failed. See {receipt}.")
+    if env["TERN_GPU_LOG"] == "1":
+        device_log = (folder / "stderr.log").read_text()
+        assert "gpu: Apple" in device_log and "gpu: kernel " in device_log, "Named Metal evidence missing"
 
 
 def score_trace(folder, index, count, item, tokenizer, operator):
