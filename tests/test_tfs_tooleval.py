@@ -1,0 +1,190 @@
+"""The unified tool evaluation (tfs/tooleval.py) and the signed provider transport behind the toolset
+(tfs/remote.py), docs/tools_unified.md: held-out cases with fresh operands, the teacher's reply scores 100%, a reply
+with a retyped operand is a wrong call (tool_input), the transport round trip equals the local spec and refuses
+replays, tampering and foreign replies."""
+
+import numpy as np
+import pytest
+
+from tfs import remote as RM
+from tfs import tooleval as TE
+from tfs import tools as TL
+
+V0 = 70
+TM = {"user": 1, "assistant": 2, "end": 3}
+
+
+def enc(s):
+    return [10 + (sum(map(ord, w)) % 50) for w in s.strip().split(" ") if w]      # a word-level stand-in, no digits
+
+
+@pytest.fixture(scope="module")
+def ts():
+    return TL.Toolset.plan(V0, ["calc", "sort", "echo"])
+
+
+def num_of(ts):
+    ca, so = ts.get("calc").lay, ts.get("sort").lay
+
+    def num(v):
+        return so.call("sort", v)[1:-1] if isinstance(v, list) else ca.number(v)
+    return num
+
+
+def test_heldout_fresh_and_excluded(ts):
+    a = TE.heldout(ts, 30, 1)
+    b = TE.heldout(ts, 30, 1)
+    assert [c.id for c in a] == [c.id for c in b] and [c.nums for c in a] == [c.nums for c in b]   # deterministic
+    fams = {c.family for c in a}
+    assert fams == set(TE.FAMILIES)                                      # every family (30 cases, 15 families)
+    keys = [k for c in a for k in c.keys]
+    assert len(keys) == len(set(keys))                                   # every operand pair / list fresh
+    c = TE.heldout(ts, 30, 2, exclude=TE.keys_of(a))
+    assert not (TE.keys_of(c) & TE.keys_of(a))                          # the exclusions hold
+    chain = next(x for x in a if x.family == "chain.sort_add_mul")
+    s = sorted(chain.nums["xs"])
+    assert chain.answer == (s[0] + s[1]) * chain.nums["f"] and len(chain.calls) == 3
+    assert [k for k, _ in chain.calls] == ["sort", "calc", "calc"]
+
+
+def test_prompt_and_text(ts):
+    c = TE.gen_chain_sort_add_mul(ts, np.random.default_rng(0))
+    t = c.text()
+    assert t.startswith("Sort the list [") and str(c.nums["f"]) in t
+    p = TE.prompt(c, TM, enc, num_of(ts))
+    so, ca = ts.get("sort").lay, ts.get("calc").lay
+    assert p[:2] == [0, 1] and p[-2:] == [3, 2]
+    assert so.SEP in p and all(x in p for x in ca.number(c.nums["f"]))   # the list in sort digits, the factor in calc's
+    q = TE.prompt(c, TM, lambda s: [99] * len(s.split()))
+    assert q[:2] == [0, 1] and q[-2:] == [3, 2] and 99 in q
+
+
+class Teacher:
+    """A runner that answers with the teacher's reply (optionally with a wrong operand in a call)."""
+
+    def __init__(self, ts, cases, wrong=None):
+        self.ts, self.cases, self.wrong = ts, {tuple(TE.prompt(c, TM, enc, num_of(ts))): c for c in cases}, wrong
+
+    def __call__(self, prompt_ids, max_new):
+        c = self.cases[tuple(prompt_ids)]
+        calls = None
+        if self.wrong is not None and c.family == self.wrong:
+            ca = self.ts.get("calc").lay
+            kind, call = c.calls[-1]
+            calls = [*c.calls[:-1], (kind, [call[0], *ca.number(31), *call[1 + len(call[1:call.index(next(
+                t for t in call if t in ca.ops))]):]])]
+        reply, mask = TE.teacher_reply(c, self.ts, prompt_ids, enc, TM, calls=calls)
+        return reply, [bool(m) for m in mask], dict(forced=sum(1 for m in mask if not m),
+                                                    forced_ok=sum(1 for m in mask if not m))
+
+
+def test_teacher_scores_perfectly(ts):
+    cases = TE.heldout(ts, 30, 3)
+    res = TE.score(cases, Teacher(ts, cases), ts, TM, enc, num_of(ts))
+    s = res["summary"]
+    assert s["counts"] == dict(call_exact=30, answer_ok=30, both=30) and s["forced_exact"] == 1.0
+    assert s["both"][0] == 1.0 and s["both"][1] > 0.88
+    el = ts.get("echo").lay
+    row = next(r for r in res["rows"] if r["family"] == "chain.sort_add_mul")
+    assert el.RES in row["reply"] and el.END in row["reply"] and row["got"] == row["want"]
+    lst = next(r for r in res["rows"] if r["family"] == "sort.sort")
+    assert isinstance(lst["got"], list) and lst["got"] == lst["want"]
+    assert "chain.sort_add_mul" in TE.table(res)
+
+
+def test_retyped_operand_is_tool_input(ts):
+    """The #356 class: the model sorts and adds right, then multiplies by 31 instead of the factor: the call is not
+    the case's, the echoed answer is the tool's (wrong) one, classified tool_input."""
+    cases = [c for c in TE.heldout(ts, 60, 4) if c.family in ("chain.sort_add_mul", "calc.add")]
+    res = TE.score(cases, Teacher(ts, cases, wrong="chain.sort_add_mul"), ts, TM, enc, num_of(ts))
+    for r in res["rows"]:
+        if r["family"] == "chain.sort_add_mul":
+            assert not r["call_exact"] and r["why"] == "tool_input" and not r["answer_ok"]
+        else:
+            assert r["call_exact"] and r["answer_ok"]
+    f = res["families"]
+    assert f["chain.sort_add_mul"]["counts"]["both"] == 0 and f["calc.add"]["both"][0] == 1.0
+    assert res["summary"]["errors"] == {"tool_input": f["chain.sort_add_mul"]["n"]}
+
+
+def test_answer_of_literal_and_none(ts):
+    ca, el = ts.get("calc").lay, ts.get("echo").lay
+    reply = [*ca.call(5, "add", 6), *ca.number(11), ca.DONE, 20, *ca.number(11), 3]
+    written = [True] * 5 + [False, False, False] + [True] * 4
+    assert TE.answer_of(ts, reply, written) == 11                        # retyped: read from the text
+    assert TE.calls_of(ts, reply, written) == [("calc", ca.call(5, "add", 6))]     # the retyped digits: no call
+    reply2 = [*reply[:8], el.RES, el.NONE, 3]
+    assert TE.answer_of(ts, reply2, [True] * 5 + [False] * 3 + [True, False, True]) is None
+    assert TE.why_wrong(ts, reply2, True) == "none" and TE.why_wrong(ts, reply, True) == "no_result"
+    assert TE.why_wrong(ts, reply, False) == "tool_input"
+    p, lo, hi = TE.wilson(65, 100)
+    assert abs(p - 0.65) < 1e-9 and 0.55 < lo < 0.56 and 0.73 < hi < 0.74
+
+
+# ---- the transport -------------------------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def link(ts):
+    sk_p, pk_p = RM.keypair()
+    sk_c, pk_c = RM.keypair()
+    nonce = (7, 8, 9, 10)
+    provider = RM.Provider(ts, local_key=sk_p, peer_key=pk_c, run_nonce=nonce, max_requests=16)
+    remote = RM.Remote(ts, local_key=sk_c, peer_key=pk_p, run_nonce=nonce, send=provider.handle)
+    return provider, remote, (sk_c, pk_p, nonce)
+
+
+def test_round_trip(ts, link):
+    provider, remote, _ = link
+    ca, so = ts.get("calc").lay, ts.get("sort").lay
+    assert remote.call("calc", ca.call(27, "add", 13)) == [*ca.number(40), ca.DONE]
+    assert remote.call("calc", ca.call(5, "sub", 17)) == [ca.MINUS, *ca.number(12), ca.DONE]
+    assert remote.call("calc", ca.call(1, "div", 0)) == [ca.ERR]
+    assert remote.call("sort", so.call("sort", [9, 2, 5])) == so.answer([2, 5, 9])
+    assert [e["kind"] for e in provider.log] == ["calc", "calc", "calc", "sort"]
+    assert provider.log[-1]["result"] == remote.log[-1]["result"]
+
+
+def test_refusals(ts, link):
+    provider, remote, (sk_c, pk_p, nonce) = link
+    ca = ts.get("calc").lay
+    from tfs import signed_bytes as F
+    body = RM.pack(100, nonce, RM.SKILLS["calc"], ca.call(1, "add", 2))
+    frame = F.encode(body, profile=RM.PROFILE, sender_private_key=sk_c, recipient_public_key=pk_p)
+    provider.handle(frame)
+    with pytest.raises(ValueError, match="replay"):
+        provider.handle(frame)                                           # the same ticket and nonce again
+    bad = bytearray(frame)
+    bad[F.HEADER.size + 4 * 7] ^= 1                                      # a flipped bit in the call
+    with pytest.raises(ValueError, match="signature"):
+        provider.handle(bytes(bad))
+    with pytest.raises(ValueError, match="nonce"):
+        provider.handle(F.encode(RM.pack(101, (0, 0, 0, 0), 1, ca.call(1, "add", 2)), profile=RM.PROFILE,
+                                 sender_private_key=sk_c, recipient_public_key=pk_p))
+    with pytest.raises(ValueError, match="skill"):
+        provider.handle(F.encode(RM.pack(102, nonce, 77, ca.call(1, "add", 2)), profile=RM.PROFILE,
+                                 sender_private_key=sk_c, recipient_public_key=pk_p))
+    with pytest.raises(ValueError, match="tool's tokens"):
+        provider.handle(F.encode(RM.pack(103, nonce, RM.SKILLS["sort"], ca.call(1, "add", 2)), profile=RM.PROFILE,
+                                 sender_private_key=sk_c, recipient_public_key=pk_p))
+    # a provider whose runner disagrees with the spec is refused; a client checks a wrong reply
+    sk_p2, pk_p2 = RM.keypair()
+    sk_c2, pk_c2 = RM.keypair()
+    liar = RM.Provider(ts, local_key=sk_p2, peer_key=pk_c2, run_nonce=nonce,
+                       serve=lambda kind, toks: [*ca.number(41), ca.DONE])
+    r2 = RM.Remote(ts, local_key=sk_c2, peer_key=pk_p2, run_nonce=nonce, send=liar.handle)
+    with pytest.raises(ValueError, match="runner's result"):
+        r2.call("calc", ca.call(27, "add", 13))
+    unchecked = RM.Provider(ts, local_key=sk_p2, peer_key=pk_c2, run_nonce=nonce)
+    unchecked.handle = lambda frame, h=unchecked.handle: _swap(h(frame), sk_p2, pk_c2, ca)
+    r3 = RM.Remote(ts, local_key=sk_c2, peer_key=pk_p2, run_nonce=nonce, send=unchecked.handle)
+    with pytest.raises(ValueError, match="not the spec"):
+        r3.call("calc", ca.call(27, "add", 13))
+
+
+def _swap(frame, sk, pk, ca):
+    """Re-sign a reply with another result (a provider that lies about the spec)."""
+    from tfs import signed_bytes as F
+    body = F.decode(frame, profile=RM.PROFILE, sender_public_key=sk.public_key(), recipient_public_key=pk)
+    ticket, nonce, skill, _ = RM.unpack(body)
+    return F.encode(RM.pack(ticket, nonce, skill, [*ca.number(41), ca.DONE]), profile=RM.PROFILE,
+                    sender_private_key=sk, recipient_public_key=pk)
