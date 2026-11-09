@@ -34,7 +34,19 @@ fn correlate() -> Graph {
     let exact=C.band(c,W.w_ge(c,x[6],C.kon(c,HEADER)),header(c,x[7..27],x[1..6]))
     return Graph { c:c,inputs:x,outputs:[C.bor(c,C.inv(c,carries_body),exact)] }
 }
-fn select(p:ProjectionProfile) -> Graph {
+fn capability_ok(c:W.Circuit,value:int,p:ProjectionProfile,protocol:int) -> int {
+    if protocol==1 { return C.bor(c,C.eqk(c,value,1),C.eqk(c,value,5)) }
+    return C.eqk(c,value,p.capability)
+}
+fn operation_ok(c:W.Circuit,capability:int,value:int,p:ProjectionProfile,protocol:int) -> int {
+    if protocol==1 {
+        return C.bor(c,C.eqk(c,value,0),C.band(c,C.eqk(c,capability,1),C.eqk(c,value,2)))
+    }
+    return C.eqk(c,value,p.operation)
+}
+fn select(p:ProjectionProfile) -> Graph { return select_bound(p,0,0) }
+fn select_numeric(p:ProjectionProfile) -> Graph { return select_bound(p,1,1) }
+fn select_bound(p:ProjectionProfile,protocol:int,codec:int) -> Graph {
     let f=p.physical
     let ns=8+f.actors*(22+3*f.inbox)
     let ls=3+6*f.calls
@@ -52,9 +64,9 @@ fn select(p:ProjectionProfile) -> Graph {
         let base=L.GLOBAL+L.STRIDE*j
         let intent=x[base+2..base+34]
         let scope=P.scope_of(intent)
-        let bound=P.all(c,[C.eqk(c,intent[5],p.capability),C.eqk(c,intent[6],p.operation),
+        let bound=P.all(c,[capability_ok(c,intent[5],p,protocol),operation_ok(c,intent[5],intent[6],p,protocol),
             C.eqk(c,intent[14],5),W.w_eq(c,intent[15],scope[0]),C.eqk(c,intent[18],1),
-            C.eqk(c,intent[28],0),C.eqk(c,intent[29],1),C.eqk(c,intent[30],0)])
+            C.eqk(c,intent[28],protocol),C.eqk(c,intent[29],1),C.eqk(c,intent[30],codec)])
         let eligible=P.all(c,[C.eqk(c,x[base],2),bound,P.live_call(c,f,core,ledger,scope).0])
         let first=C.band(c,eligible,C.inv(c,selected))
         C.set_if(c,out,0,first,C.kon(c,1))
@@ -74,7 +86,9 @@ fn select(p:ProjectionProfile) -> Graph {
 
 # Output [wake,copy_length,copy_offset,controller_command5,ledger_command10,
 #         payload_token_ids[rx]]. Only a live scoped application can wake.
-fn project(p:ProjectionProfile) -> Graph {
+fn project(p:ProjectionProfile) -> Graph { return project_bound(p,0,0,false) }
+fn project_numeric(p:ProjectionProfile) -> Graph { return project_bound(p,1,1,true) }
+fn project_bound(p:ProjectionProfile,protocol:int,codec:int,numeric:logic) -> Graph {
     let f=p.physical
     assert(f.rx > HEADER & f.rx <= 64 & p.result_capacity > 0 & p.context > 0 & p.max_reply >= 10,"provider projection bounds")
     assert(len(p.byte_ids) == 256 & p.vocabulary > 0,"provider byte alphabet")
@@ -90,6 +104,18 @@ fn project(p:ProjectionProfile) -> Graph {
     let result=x[14..38]
     let length=x[38]
     let body=W.w_addk(c,length,-HEADER)
+    let aligned=C.kon(c,1)
+    let count=f.rx-HEADER
+    if numeric {
+        count=(f.rx-HEADER)/4
+        body=C.kon(c,0)
+        aligned=C.kon(c,0)
+        for n in 1..count+1 {
+            let exact=C.eqk(c,length,HEADER+4*n)
+            body=W.w_add(c,body,W.w_scale(c,exact,n))
+            aligned=C.bor(c,aligned,exact)
+        }
+    }
     let core=x[39+f.rx..39+f.rx+ns]
     let ledger=x[39+f.rx+ns..len(x)]
     let zero=C.kon(c,0)
@@ -102,11 +128,11 @@ fn project(p:ProjectionProfile) -> Graph {
         reply_budget=W.w_add(c,reply_budget,C.band(c,C.eqk(c,actor,j),available))
     }
     let bound=P.all(c,[C.eqk(c,selected[0],1),P.scope_eq(c,selected[1..7],witness),
-        P.live_call(c,f,core,ledger,witness).0,C.eqk(c,witness[3],p.capability),C.eqk(c,witness[4],p.operation),
+        P.live_call(c,f,core,ledger,witness).0,capability_ok(c,witness[3],p,protocol),operation_ok(c,witness[3],witness[4],p,protocol),
         C.eqk(c,result[0],1),C.eqk(c,result[1],1),W.w_eq(c,result[2],witness[5]),
         W.w_eq(c,result[3],actor),W.w_eq(c,result[4],witness[1]),W.w_eq(c,result[5],witness[2]),
         W.w_eq(c,result[8],actor),C.eqk(c,result[9],1),W.w_eq(c,result[10],W.w_scale(c,actor,f.rx)),
-        W.w_eq(c,result[11],length),C.eqk(c,result[20],0),C.eqk(c,result[21],1),C.eqk(c,result[22],0),
+        W.w_eq(c,result[11],length),C.eqk(c,result[20],protocol),C.eqk(c,result[21],1),C.eqk(c,result[22],codec),
         W.w_ge(c,length,zero),W.w_le(c,length,C.kon(c,f.rx))])
     let transport_ok=C.eqk(c,result[6],1)
     let send=C.eqk(c,selected[7],0)
@@ -116,13 +142,21 @@ fn project(p:ProjectionProfile) -> Graph {
     let carries_body=C.band(c,transport_ok,W.w_gt(c,length,zero))
     let verified=C.bor(c,C.inv(c,carries_body),C.band(c,W.w_ge(c,length,C.kon(c,HEADER)),correlation))
     let wake=P.all(c,[bound,verified,C.bor(c,send,recv),C.inv(c,continuation)])
-    let ok=C.band(c,recv,C.band(c,transport_ok,W.w_gt(c,body,zero)))
+    let ok=P.all(c,[recv,transport_ok,W.w_gt(c,body,zero),aligned])
     let digits=zero
     let leading_zero=zero
     let values:list[int]=[]
-    for i in 0..f.rx-HEADER {
+    for i in 0..count {
         let used=W.w_gt(c,body,C.kon(c,i))
         let byte=x[39+HEADER+i]
+        if numeric {
+            let at=39+HEADER+4*i
+            let token=W.w_sum(c,[x[at],W.w_scale(c,x[at+1],256),W.w_scale(c,x[at+2],65536),W.w_scale(c,x[at+3],16777216)])
+            byte=C.kon(c,0)
+            for b in [44,48,49,50,51,52,53,54,55,56,57] {
+                byte=C.choose(c,C.eqk(c,token,p.byte_ids[b]),C.kon(c,b),byte)
+            }
+        }
         let digit=C.band(c,W.w_ge(c,byte,C.kon(c,48)),W.w_le(c,byte,C.kon(c,57)))
         let comma=C.eqk(c,byte,44)
         let digit_ok=P.all(c,[digit,W.w_lt(c,digits,C.kon(c,3)),C.inv(c,leading_zero)])
@@ -152,7 +186,7 @@ fn project(p:ProjectionProfile) -> Graph {
     for field in [C.kon(c,3),actor,witness[1],witness[3],witness[4],C.kon(c,5),one,zero,
         witness[2],C.choose(c,success,one,C.kon(c,2))] { push(out,field) }
     for i in 0..len(values) { push(out,C.band(c,W.w_gt(c,amount,C.kon(c,i)),values[i])) }
-    for i in 0..HEADER { push(out,zero) }
+    for i in 0..f.rx-count { push(out,zero) }
     return Graph { c:c,inputs:x,outputs:out }
 }
 fn export(net:Graph,directory:str) { C.export_graph(net.c,net.inputs,net.outputs,[],directory) }

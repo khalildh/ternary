@@ -1,0 +1,872 @@
+{
+  "date": "2026-11-09",
+  "evidence_class": "same-host authenticated supplied-action native Metal replay",
+  "summary": {
+    "passed": true,
+    "model_checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/stage1-local-native-20261108-v3/step_00896",
+    "descriptor_id": "fe3d995a009f7b63390c08f100735dd3fa19255c10bbc373b465a1251d789006",
+    "checkpoint_sha256": "4117719a63a6cec100e2967ec46f7aafc99f7bca5c39dfe8df6488225eb46bc0",
+    "fullmodel_native_execution": true,
+    "actor_entry": "R.bind_provider + R.poll_prepare",
+    "outputs": [
+      "2,5,9",
+      "7",
+      "49"
+    ],
+    "decoder_positions": [
+      [
+        3,
+        2
+      ],
+      [
+        3,
+        9
+      ],
+      [
+        3,
+        9
+      ],
+      [
+        3,
+        12
+      ],
+      [
+        3,
+        12
+      ],
+      [
+        3,
+        16
+      ]
+    ],
+    "authenticated_peer_process": 17008,
+    "boundary_binding": {
+      "target_descriptor": 22,
+      "peer_descriptor": 2,
+      "send_service_id": 0,
+      "recv_service_id": 1,
+      "wire_protocol_id": 1,
+      "wire_protocol_version": 1,
+      "payload_codec_id": 1,
+      "body_schema_sha256": "4a9fb635e6f1ea10f6d5fd485a09ca26864057171f18074e2bf5c488ffe4612b",
+      "local_key_sha256": "dd09dae125f1fe9adf17b70b665d13a40daa2fe1e69c8dbd9dea1dae36a9de1d",
+      "peer_key_sha256": "e999d4b445c05f04e04b0f74a656413e719238fb65b3e280e9019f166e72b886",
+      "max_body_bytes": 64,
+      "tick_nanoseconds": 1000000000
+    },
+    "authenticated_frames_sha256": "eda93aeb6e23c86e7a11c38f81f635966b500fcf167514ab02f5bcf84de2d761",
+    "same_host": true,
+    "cross_host_tested": false,
+    "supplied_action_graph": true,
+    "model_selected_routing": false,
+    "host_result_to_request_conversion": false,
+    "gpu_leases": [
+      {
+        "owner": "fullmodel",
+        "start_ns": 419340264382333,
+        "end_ns": 419344204215083
+      },
+      {
+        "owner": "fullmodel",
+        "start_ns": 419344206836250,
+        "end_ns": 419344276002291
+      },
+      {
+        "owner": "fullmodel",
+        "start_ns": 419344918344833,
+        "end_ns": 419345013384791
+      },
+      {
+        "owner": "fullmodel",
+        "start_ns": 419345014200833,
+        "end_ns": 419345076898041
+      },
+      {
+        "owner": "fullmodel",
+        "start_ns": 419345287269458,
+        "end_ns": 419345377051291
+      },
+      {
+        "owner": "fullmodel",
+        "start_ns": 419345377835500,
+        "end_ns": 419345445790208
+      },
+      {
+        "owner": "fullmodel",
+        "start_ns": 419345642201208,
+        "end_ns": 419345728555041
+      }
+    ],
+    "service_calls": 3,
+    "serialized": true,
+    "trace": [
+      {
+        "phase": 0,
+        "intent": {
+          "version": 1,
+          "valid": 1,
+          "request_id": 1,
+          "actor_id": 1,
+          "actor_epoch": 1,
+          "capability": 5,
+          "operation": 0,
+          "ticket": 2,
+          "service_id": 0,
+          "peer_descriptor": 2,
+          "target_descriptor": 22,
+          "payload_space": 0,
+          "payload_byte_offset": 256,
+          "payload_byte_length": 56,
+          "source_role": 5,
+          "source_owner": 1,
+          "reply_space": 1,
+          "reply_byte_limit": 64,
+          "wait_mode": 1,
+          "deadline_tick": 1000,
+          "transport_byte_budget": 512,
+          "retry_limit": 0,
+          "attempt": 0,
+          "flags": 0,
+          "run_nonce0": 32,
+          "run_nonce1": 42,
+          "run_nonce2": 53,
+          "run_nonce3": 64,
+          "wire_protocol_id": 1,
+          "wire_protocol_version": 1,
+          "payload_codec_id": 1,
+          "reserved": 0
+        },
+        "export_sha256": "2ec9fa942bf37eb120867a53c3e966573fdc67659c662bdac0e4230a92012f7b",
+        "result": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          2,
+          1,
+          2,
+          1,
+          1,
+          64,
+          0,
+          3,
+          1,
+          32,
+          42,
+          0,
+          53,
+          64,
+          22,
+          1,
+          1,
+          1,
+          0
+        ],
+        "payload_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "phase": 1,
+        "intent": {
+          "version": 1,
+          "valid": 1,
+          "request_id": 2,
+          "actor_id": 1,
+          "actor_epoch": 1,
+          "capability": 5,
+          "operation": 0,
+          "ticket": 2,
+          "service_id": 1,
+          "peer_descriptor": 2,
+          "target_descriptor": 22,
+          "payload_space": 0,
+          "payload_byte_offset": 256,
+          "payload_byte_length": 0,
+          "source_role": 5,
+          "source_owner": 1,
+          "reply_space": 1,
+          "reply_byte_limit": 64,
+          "wait_mode": 1,
+          "deadline_tick": 1000,
+          "transport_byte_budget": 512,
+          "retry_limit": 0,
+          "attempt": 0,
+          "flags": 0,
+          "run_nonce0": 32,
+          "run_nonce1": 42,
+          "run_nonce2": 53,
+          "run_nonce3": 64,
+          "wire_protocol_id": 1,
+          "wire_protocol_version": 1,
+          "payload_codec_id": 1,
+          "reserved": 0
+        },
+        "export_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "result": [
+          1,
+          1,
+          2,
+          1,
+          1,
+          2,
+          1,
+          2,
+          1,
+          1,
+          64,
+          40,
+          6,
+          2,
+          32,
+          42,
+          0,
+          53,
+          64,
+          22,
+          1,
+          1,
+          1,
+          0
+        ],
+        "payload_sha256": "a3ee3be24d834206eb903adc6f56a07728ddc01ff4f1d1b29d64bef3cd1764a8"
+      },
+      {
+        "phase": 2,
+        "intent": {
+          "version": 1,
+          "valid": 1,
+          "request_id": 3,
+          "actor_id": 1,
+          "actor_epoch": 1,
+          "capability": 1,
+          "operation": 0,
+          "ticket": 3,
+          "service_id": 0,
+          "peer_descriptor": 2,
+          "target_descriptor": 22,
+          "payload_space": 0,
+          "payload_byte_offset": 256,
+          "payload_byte_length": 48,
+          "source_role": 5,
+          "source_owner": 1,
+          "reply_space": 1,
+          "reply_byte_limit": 64,
+          "wait_mode": 1,
+          "deadline_tick": 1000,
+          "transport_byte_budget": 512,
+          "retry_limit": 0,
+          "attempt": 0,
+          "flags": 0,
+          "run_nonce0": 32,
+          "run_nonce1": 42,
+          "run_nonce2": 53,
+          "run_nonce3": 64,
+          "wire_protocol_id": 1,
+          "wire_protocol_version": 1,
+          "payload_codec_id": 1,
+          "reserved": 0
+        },
+        "export_sha256": "1ffefb9342d2fef5e51eb0fc60a7fe59f113037d39c823289235f91e184b267e",
+        "result": [
+          1,
+          1,
+          3,
+          1,
+          1,
+          3,
+          1,
+          2,
+          1,
+          1,
+          64,
+          0,
+          9,
+          3,
+          32,
+          42,
+          0,
+          53,
+          64,
+          22,
+          1,
+          1,
+          1,
+          0
+        ],
+        "payload_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "phase": 3,
+        "intent": {
+          "version": 1,
+          "valid": 1,
+          "request_id": 4,
+          "actor_id": 1,
+          "actor_epoch": 1,
+          "capability": 1,
+          "operation": 0,
+          "ticket": 3,
+          "service_id": 1,
+          "peer_descriptor": 2,
+          "target_descriptor": 22,
+          "payload_space": 0,
+          "payload_byte_offset": 256,
+          "payload_byte_length": 0,
+          "source_role": 5,
+          "source_owner": 1,
+          "reply_space": 1,
+          "reply_byte_limit": 64,
+          "wait_mode": 1,
+          "deadline_tick": 1000,
+          "transport_byte_budget": 512,
+          "retry_limit": 0,
+          "attempt": 0,
+          "flags": 0,
+          "run_nonce0": 32,
+          "run_nonce1": 42,
+          "run_nonce2": 53,
+          "run_nonce3": 64,
+          "wire_protocol_id": 1,
+          "wire_protocol_version": 1,
+          "payload_codec_id": 1,
+          "reserved": 0
+        },
+        "export_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "result": [
+          1,
+          1,
+          4,
+          1,
+          1,
+          3,
+          1,
+          2,
+          1,
+          1,
+          64,
+          24,
+          12,
+          4,
+          32,
+          42,
+          0,
+          53,
+          64,
+          22,
+          1,
+          1,
+          1,
+          0
+        ],
+        "payload_sha256": "98c04002f9b2f2cd41e61b8f7e79dd3683fa08133149193af938b841a8cb4c44"
+      },
+      {
+        "phase": 4,
+        "intent": {
+          "version": 1,
+          "valid": 1,
+          "request_id": 5,
+          "actor_id": 1,
+          "actor_epoch": 1,
+          "capability": 1,
+          "operation": 2,
+          "ticket": 4,
+          "service_id": 0,
+          "peer_descriptor": 2,
+          "target_descriptor": 22,
+          "payload_space": 0,
+          "payload_byte_offset": 256,
+          "payload_byte_length": 48,
+          "source_role": 5,
+          "source_owner": 1,
+          "reply_space": 1,
+          "reply_byte_limit": 64,
+          "wait_mode": 1,
+          "deadline_tick": 1000,
+          "transport_byte_budget": 512,
+          "retry_limit": 0,
+          "attempt": 0,
+          "flags": 0,
+          "run_nonce0": 32,
+          "run_nonce1": 42,
+          "run_nonce2": 53,
+          "run_nonce3": 64,
+          "wire_protocol_id": 1,
+          "wire_protocol_version": 1,
+          "payload_codec_id": 1,
+          "reserved": 0
+        },
+        "export_sha256": "da7b1e2fec71cb990376162a488e16da07026ba97bd73e92a48fe6a6b53642d2",
+        "result": [
+          1,
+          1,
+          5,
+          1,
+          1,
+          4,
+          1,
+          2,
+          1,
+          1,
+          64,
+          0,
+          15,
+          5,
+          32,
+          42,
+          0,
+          53,
+          64,
+          22,
+          1,
+          1,
+          1,
+          0
+        ],
+        "payload_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "phase": 5,
+        "intent": {
+          "version": 1,
+          "valid": 1,
+          "request_id": 6,
+          "actor_id": 1,
+          "actor_epoch": 1,
+          "capability": 1,
+          "operation": 2,
+          "ticket": 4,
+          "service_id": 1,
+          "peer_descriptor": 2,
+          "target_descriptor": 22,
+          "payload_space": 0,
+          "payload_byte_offset": 256,
+          "payload_byte_length": 0,
+          "source_role": 5,
+          "source_owner": 1,
+          "reply_space": 1,
+          "reply_byte_limit": 64,
+          "wait_mode": 1,
+          "deadline_tick": 1000,
+          "transport_byte_budget": 512,
+          "retry_limit": 0,
+          "attempt": 0,
+          "flags": 0,
+          "run_nonce0": 32,
+          "run_nonce1": 42,
+          "run_nonce2": 53,
+          "run_nonce3": 64,
+          "wire_protocol_id": 1,
+          "wire_protocol_version": 1,
+          "payload_codec_id": 1,
+          "reserved": 0
+        },
+        "export_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "result": [
+          1,
+          1,
+          6,
+          1,
+          1,
+          4,
+          1,
+          2,
+          1,
+          1,
+          64,
+          28,
+          18,
+          6,
+          32,
+          42,
+          0,
+          53,
+          64,
+          22,
+          1,
+          1,
+          1,
+          0
+        ],
+        "payload_sha256": "0017bfe1bd858e5a60dffe7ec2befa1db36985cb21b1068b16597463e7c97d32"
+      }
+    ],
+    "provider_pins_sha256": "fb06c3bf0dac272f8ef9c736f59fb82dacb75c909a56e8925245a40e2672c59a",
+    "model_executable_sha256": "a3ab3009775933ab870212e1c5fb6e66cf4907ffb1e79d6cddbbc8361ffe2008"
+  },
+  "resource_guard": {
+    "code": 0,
+    "stop": null,
+    "error": null,
+    "seconds": 9.61568291700678,
+    "sample_count": 70,
+    "min_free_percent": 38,
+    "peak_group_rss_kib": 2358224,
+    "leftover_owned_pids": [],
+    "leftover_group_pids": [],
+    "cleanup_errors": [],
+    "python_executable": "/Volumes/PRO-G40/Code/ternary/.venv/bin/python"
+  },
+  "metal": {
+    "model_readiness": [
+      "tern: metal ready on Apple M4 Pro in 5.5 ms"
+    ],
+    "model_kernel_dispatches": 35866,
+    "service_calls": [
+      {
+        "skill": "sort",
+        "pid": 17008,
+        "start_ns": 419344321950500,
+        "end_ns": 419344916697083,
+        "kernel_dispatches": 15292,
+        "device": [
+          "gpu: Apple M4 Pro"
+        ]
+      },
+      {
+        "skill": "calc",
+        "pid": 17008,
+        "start_ns": 419345127400541,
+        "end_ns": 419345285650500,
+        "kernel_dispatches": 4222,
+        "device": [
+          "gpu: Apple M4 Pro"
+        ]
+      },
+      {
+        "skill": "calc",
+        "pid": 17008,
+        "start_ns": 419345491167708,
+        "end_ns": 419345639040333,
+        "kernel_dispatches": 4752,
+        "device": [
+          "gpu: Apple M4 Pro"
+        ]
+      }
+    ]
+  },
+  "audit": {
+    "passed": true,
+    "projection_cpu_reference": [
+      {
+        "phase": 1,
+        "rejected_token": 0,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 1,
+        "rejected_token": 1,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 1,
+        "rejected_token": 177286,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 1,
+        "rejected_token": 178041,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 1,
+        "rejected_token": 178366,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 1,
+        "rejected_token": 4294967295,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 1,
+        "wrong_nonce_no_wake": true
+      },
+      {
+        "phase": 3,
+        "rejected_token": 0,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 3,
+        "rejected_token": 1,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 3,
+        "rejected_token": 177286,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 3,
+        "rejected_token": 178041,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 3,
+        "rejected_token": 178366,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 3,
+        "rejected_token": 4294967295,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 3,
+        "wrong_nonce_no_wake": true
+      },
+      {
+        "phase": 5,
+        "rejected_token": 0,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 5,
+        "rejected_token": 1,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 5,
+        "rejected_token": 177286,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 5,
+        "rejected_token": 178041,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 5,
+        "rejected_token": 178366,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 5,
+        "rejected_token": 4294967295,
+        "copied": 0,
+        "error": 134
+      },
+      {
+        "phase": 5,
+        "wrong_nonce_no_wake": true
+      }
+    ],
+    "native_denied": [
+      {
+        "skill": "sort",
+        "forced_tokens": 0,
+        "native_gpu_kernel_lines": 8728
+      },
+      {
+        "skill": "calc",
+        "forced_tokens": 0,
+        "native_gpu_kernel_lines": 3162
+      }
+    ],
+    "authenticated_ttl_projected_text": "7",
+    "quoted_page": [
+      178062,
+      39
+    ],
+    "ttl_request_sha256": "dd501693b05f6d73bc7f2cb8984ee4c2a2643eba981c091c53f26575c7404ad0",
+    "ttl_reply_sha256": "a6296c9767f025e4f78dcfa284fea4fe64d97757ab864d096ebfcb7b6d0b531e",
+    "descriptor_id": "fe3d995a009f7b63390c08f100735dd3fa19255c10bbc373b465a1251d789006"
+  },
+  "audit_resource_guard": {
+    "code": 0,
+    "stop": null,
+    "error": null,
+    "seconds": 5.058895083027892,
+    "sample_count": 37,
+    "min_free_percent": 60,
+    "peak_group_rss_kib": 261888,
+    "leftover_owned_pids": [],
+    "leftover_group_pids": [],
+    "cleanup_errors": [],
+    "python_executable": "/Volumes/PRO-G40/Code/ternary/.venv/bin/python"
+  },
+  "exact_request_checks": [
+    {
+      "stage": 0,
+      "prior": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "words": [
+        2,
+        32,
+        42,
+        53,
+        64,
+        5,
+        7,
+        177412,
+        177432,
+        177420,
+        177425,
+        177420,
+        177428,
+        177422
+      ]
+    },
+    {
+      "stage": 1,
+      "prior": [
+        34,
+        28,
+        37,
+        28,
+        41
+      ],
+      "words": [
+        3,
+        32,
+        42,
+        53,
+        64,
+        1,
+        5,
+        177286,
+        177294,
+        177287,
+        177297,
+        177291
+      ]
+    },
+    {
+      "stage": 2,
+      "prior": [
+        39,
+        0,
+        0,
+        0,
+        0
+      ],
+      "words": [
+        4,
+        32,
+        42,
+        53,
+        64,
+        1,
+        5,
+        177286,
+        177299,
+        177289,
+        177299,
+        177291
+      ]
+    },
+    {
+      "stage": 1,
+      "prior": [
+        35,
+        28,
+        38,
+        28,
+        41
+      ],
+      "words": [
+        3,
+        32,
+        42,
+        53,
+        64,
+        1,
+        5,
+        177286,
+        177295,
+        177287,
+        177298,
+        177291
+      ]
+    },
+    {
+      "stage": 2,
+      "prior": [
+        40,
+        0,
+        0,
+        0,
+        0
+      ],
+      "words": [
+        4,
+        32,
+        42,
+        53,
+        64,
+        1,
+        5,
+        177286,
+        177300,
+        177289,
+        177300,
+        177291
+      ]
+    }
+  ],
+  "authenticated_frames": {
+    "profile": {
+      "protocol_id": 1,
+      "protocol_version": 1,
+      "payload_codec_id": 1,
+      "body_schema_sha256": "4a9fb635e6f1ea10f6d5fd485a09ca26864057171f18074e2bf5c488ffe4612b"
+    },
+    "peer_public_key": "8b6b8c0f5cc391018f32f6bac92664e1f58aadf46f6729e29107fee4ca219e34",
+    "service_public_key": "e75b7cefd196d2c6f34130788670b7af2dd577bdc1a1bdcabd9470ad42a807db",
+    "descriptor_id": "fe3d995a009f7b63390c08f100735dd3fa19255c10bbc373b465a1251d789006",
+    "frames": [
+      {
+        "request_hex": "544e5349473030310001007c00000001000000010000000100000038dd09dae125f1fe9adf17b70b665d13a40daa2fe1e69c8dbd9dea1dae36a9de1de999d4b445c05f04e04b0f74a656413e719238fb65b3e280e9019f166e72b8864a9fb635e6f1ea10f6d5fd485a09ca26864057171f18074e2bf5c488ffe4612b02000000200000002a0000003500000040000000050000000700000004b5020018b502000cb5020011b502000cb5020014b502000eb50200bd5bb99b284e297d6cf3d76e01fd953c2311f006135fea26c55f7ea7c66c78b8283a0b51274ab53dd756c26010ed88f316929141a053ce2117245df18febc10a",
+        "reply_hex": "544e5349473030310001007c00000001000000010000000100000028e999d4b445c05f04e04b0f74a656413e719238fb65b3e280e9019f166e72b886dd09dae125f1fe9adf17b70b665d13a40daa2fe1e69c8dbd9dea1dae36a9de1d4a9fb635e6f1ea10f6d5fd485a09ca26864057171f18074e2bf5c488ffe4612b02000000200000002a0000003500000040000000220000001c000000250000001c0000002900000027ca24c9c245d155a0f0c64da2cb57ae0ee102226c196857d7bb75e526ae2dd6aa7417014d0c3f47165784a76a4b272b30693859ec4821a9f5d64ea013a60601"
+      },
+      {
+        "request_hex": "544e5349473030310001007c00000001000000010000000100000030dd09dae125f1fe9adf17b70b665d13a40daa2fe1e69c8dbd9dea1dae36a9de1de999d4b445c05f04e04b0f74a656413e719238fb65b3e280e9019f166e72b8864a9fb635e6f1ea10f6d5fd485a09ca26864057171f18074e2bf5c488ffe4612b03000000200000002a0000003500000040000000010000000500000086b402008eb4020087b4020091b402008bb402007fd78a82c8a317ef0a703089cfde09ddc6e4532131e5d7154163ff3efc47b42ddae31519fc3723a73f1986582d274c3aa289d39284261f0d965d6f65d779ee05",
+        "reply_hex": "544e5349473030310001007c00000001000000010000000100000018e999d4b445c05f04e04b0f74a656413e719238fb65b3e280e9019f166e72b886dd09dae125f1fe9adf17b70b665d13a40daa2fe1e69c8dbd9dea1dae36a9de1d4a9fb635e6f1ea10f6d5fd485a09ca26864057171f18074e2bf5c488ffe4612b03000000200000002a00000035000000400000002700000069dd3d3297490b1639feb164c93d28274640f578b6c9f5ec4b378047031f52ceb48a2c9fe9279a23070f4e92dd1905d29ab9093f4a18554a076f67b2ddbee800"
+      },
+      {
+        "request_hex": "544e5349473030310001007c00000001000000010000000100000030dd09dae125f1fe9adf17b70b665d13a40daa2fe1e69c8dbd9dea1dae36a9de1de999d4b445c05f04e04b0f74a656413e719238fb65b3e280e9019f166e72b8864a9fb635e6f1ea10f6d5fd485a09ca26864057171f18074e2bf5c488ffe4612b04000000200000002a0000003500000040000000010000000500000086b4020093b4020089b4020093b402008bb40200205a0d2d90d2ebde5d9902d5037607122309f607682f898af49b10f56b125fa2c13115cb47f46bf471c2f5f8d52ecf3131abbeddd339d485465ed44cec5c3506",
+        "reply_hex": "544e5349473030310001007c0000000100000001000000010000001ce999d4b445c05f04e04b0f74a656413e719238fb65b3e280e9019f166e72b886dd09dae125f1fe9adf17b70b665d13a40daa2fe1e69c8dbd9dea1dae36a9de1d4a9fb635e6f1ea10f6d5fd485a09ca26864057171f18074e2bf5c488ffe4612b04000000200000002a00000035000000400000002400000029000000c4b39265a640f1e8e82847e3f6d0c23ddc61828c6569a31b99d78062e2a2c59a4a1fdf872ee0504378e250bc29f95e9b4500b5d3dfcd39ec27b4d3e8d761120d"
+      }
+    ]
+  },
+  "signature_recheck": {
+    "verified_frames": 6,
+    "tampered_signatures_rejected": 6,
+    "body_matches_native_export_or_quarantine": true
+  },
+  "focused_tests": {
+    "passed": 65,
+    "skipped": 1,
+    "deselected": 2,
+    "previous_targeted_actor_compatibility_passed": 2
+  },
+  "model_forward_scope": {
+    "checkpoint_profile": "flat RAW896",
+    "latent_present": false,
+    "codegate_present": false
+  },
+  "raw_artifacts": "/Volumes/PRO-G40/Code/ternary/build/stage1/native_abi2_provider_v1/proof_v12"
+}

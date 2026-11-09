@@ -88,7 +88,9 @@ fn result_matches(c:W.Circuit,intent:list[int],result:list[int]) -> int {
 #        monotonic handle quarantine bits, handoff ticks plus one]. Zero means
 # no export. Output preserves the old physical
 # ledger tail, then protected copy3, ready view31, required_close[slots].
-fn build(p:Profile) -> Context {
+fn build(p:Profile) -> Context { return build_bound(p,0,0) }
+fn build_numeric(p:Profile) -> Context { return build_bound(p,1,1) }
+fn build_bound(p:Profile,protocol:int,codec:int) -> Context {
     assert(p.actors > 0 & p.actors <= 8 & p.inbox > 0 & p.inbox <= 8 & p.calls > 0 & p.calls <= 32,
         "provider actor/ledger bounds")
     assert(p.tx > 0 & p.tx <= 65536 & p.rx > 0 & p.rx <= 65536 & p.ticket_bytes >= 188 &
@@ -97,8 +99,8 @@ fn build(p:Profile) -> Context {
         let row=p.bindings[i]
         assert(row.actor >= 0 & row.actor < p.actors & row.capability >= 0 & row.capability <= 255 & row.operation >= 0 & row.operation <= 255 &
             row.service >= 0 & row.service <= 1 & row.peer >= 0 & row.target >= 0 & row.peer <= 4294967295 & row.target <= 4294967295 &
-            row.protocol == 0 & row.version == 1 & row.codec == 0 & row.max_bytes >= 188 & row.max_bytes <= p.ticket_bytes &
-            row.max_reply >= 0 & row.max_reply <= p.rx,"prebound signed raw fixture profile")
+            row.protocol == protocol & row.version == 1 & row.codec == codec & row.max_bytes >= 188 & row.max_bytes <= p.ticket_bytes &
+            row.max_reply >= 0 & row.max_reply <= p.rx,"prebound signed profile tuple")
         for j in 0..i {
             let prior=p.bindings[j]
             assert(row.target != prior.target | (row.peer == prior.peer & row.actor == prior.actor),

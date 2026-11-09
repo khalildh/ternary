@@ -16,19 +16,23 @@ from .signed_bytes import key_fingerprint
 from .signed_stream import PreboundSignedStream
 
 DOMAIN=b'ternary-signed-provider-fixture-v1\0'
+NUMERIC_SCHEMA = NC.digest({'version':1,'header':'ticket+nonce4 uint32 LE','request':'skill_id,count,native_token_ids uint32 LE','reply':'safe decimal-list base token IDs uint32 LE','skills':{'calc':1,'sort':5}})
 STATUS={'OK':'OK','TIMEOUT':'TIMEOUT','DENIED':'DENIED','OVER_LIMIT':'OVER_LIMIT',
         'IO_ERROR':'ERROR','INVALID_FRAME':'ERROR','TAINTED':'ERROR','BUSY':'ERROR','CLOSED':'ERROR'}
 
 
 class SignedProviderBoundary:
-    def __init__(self,driver,*,expected_binding_sha256,result_profile_sha256,receipt_key,record_limit=32):
+    def __init__(self,driver,*,expected_binding_sha256,result_profile_sha256,receipt_key,record_limit=32,numeric_v1=False):
         if not isinstance(driver,PreboundSignedStream) or not isinstance(receipt_key,Ed25519PrivateKey):
             raise TypeError('a prebound stream and explicit receipt signing key are required')
         binding=driver.binding
         if NC.digest(binding)!=expected_binding_sha256 or result_profile_sha256!=signed_result_profile()['sha256']:
             raise ValueError('signed provider bootstrap pin differs')
-        if tuple(binding[k] for k in ('send_service_id','recv_service_id','wire_protocol_id','wire_protocol_version','payload_codec_id'))!=(0,1,0,1,0):
-            raise ValueError('only the explicit SIGNED_SEND/RECV opaque RAW fixture tuple is bound')
+        expected_tuple=(0,1,1,1,1) if numeric_v1 else (0,1,0,1,0)
+        if tuple(binding[k] for k in ('send_service_id','recv_service_id','wire_protocol_id','wire_protocol_version','payload_codec_id'))!=expected_tuple:
+            raise ValueError('explicit signed provider wire tuple differs')
+        if numeric_v1 and binding['body_schema_sha256']!=NUMERIC_SCHEMA:
+            raise ValueError('numeric provider body schema differs')
         if binding['local_key_sha256']!=key_fingerprint(receipt_key.public_key()).hex():
             raise ValueError('receipt identity differs from prebound local peer')
         if type(record_limit) is not int or not 1<=record_limit<=1024:
@@ -54,7 +58,7 @@ class SignedProviderBoundary:
             raise TypeError('named admitted mechanical request required')
         b=self._binding
         if (call.service_id,call.target_descriptor,call.peer_descriptor,call.wire_protocol_id,
-                call.wire_protocol_version,call.payload_codec_id)!=(service,b['target_descriptor'],b['peer_descriptor'],0,1,0):
+                call.wire_protocol_version,call.payload_codec_id)!=(service,b['target_descriptor'],b['peer_descriptor'],b['wire_protocol_id'],b['wire_protocol_version'],b['payload_codec_id']):
             raise ValueError('mechanical request differs from prebound service/handle/tuple')
         if len(self._records)>=self._limit:
             raise ValueError('physical observation bound exhausted before I/O')
