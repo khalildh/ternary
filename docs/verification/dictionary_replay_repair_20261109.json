@@ -1,0 +1,6389 @@
+{
+  "format": "dictionary-replay-repair-result-v1",
+  "candidate": "/Volumes/PRO-G40/Code/ternary/runs/stage1-dictionary-repair-v1/step_238",
+  "checkpoint_sha256": "cf3634d1cdc5f1d334cf896a61d587dc2e9d377e0d92c671fb52d7abbc136bd2",
+  "descriptor_id": "f5b80f5802ed71248cb23ee509f6772c4a634e944abb9cd93de0e69349247ec1",
+  "preregister_sha256": "6ce4128ea5079ab00326d8cd24770a5540b1a26c5c7de1820ce37abdac93f2f0",
+  "training": {
+    "completed": true,
+    "updates": 238,
+    "records": 2179,
+    "input_positions": 560860,
+    "targets": 295419,
+    "seconds": 885.1302593330038,
+    "metal": {
+      "readiness": [
+        "tern: metal ready on Apple M4 Pro in 27.3 ms"
+      ],
+      "kernel_dispatch_lines": 4964637,
+      "cpu_fallback_seen": false,
+      "confirmed": true
+    },
+    "source_unchanged": true,
+    "optimizer_counters_advanced": 75,
+    "etrit_counter_advanced": true,
+    "individual_meta": [
+      2,
+      314629,
+      238,
+      2179,
+      316808,
+      560860,
+      20261108,
+      67109,
+      2048
+    ],
+    "losses": {
+      "chain": [
+        {
+          "epoch": 0,
+          "records": 64,
+          "loss": 1.026386168227732
+        },
+        {
+          "epoch": 1,
+          "records": 64,
+          "loss": 0.31115650768338005
+        },
+        {
+          "epoch": 2,
+          "records": 64,
+          "loss": 0.2088642700102554
+        },
+        {
+          "epoch": 3,
+          "records": 64,
+          "loss": 0.17554632146307764
+        },
+        {
+          "epoch": 4,
+          "records": 64,
+          "loss": 0.1254242459329066
+        },
+        {
+          "epoch": 5,
+          "records": 64,
+          "loss": 0.10631416923731656
+        },
+        {
+          "epoch": 6,
+          "records": 64,
+          "loss": 0.09853402749383341
+        },
+        {
+          "epoch": 7,
+          "records": 64,
+          "loss": 0.09520657664012039
+        }
+      ],
+      "single": [
+        {
+          "epoch": 0,
+          "records": 48,
+          "loss": 1.1318113440611708
+        },
+        {
+          "epoch": 1,
+          "records": 48,
+          "loss": 0.14014551055034924
+        },
+        {
+          "epoch": 2,
+          "records": 48,
+          "loss": 0.08370411128658521
+        },
+        {
+          "epoch": 3,
+          "records": 48,
+          "loss": 0.06924865675451952
+        },
+        {
+          "epoch": 4,
+          "records": 48,
+          "loss": 0.036837383839665505
+        },
+        {
+          "epoch": 5,
+          "records": 48,
+          "loss": 0.02388817122622414
+        },
+        {
+          "epoch": 6,
+          "records": 48,
+          "loss": 0.02043372535558053
+        },
+        {
+          "epoch": 7,
+          "records": 48,
+          "loss": 0.024597038156932764
+        }
+      ],
+      "native_replay": [
+        {
+          "epoch": 0,
+          "records": 129,
+          "loss": 0.8262369631906954
+        },
+        {
+          "epoch": 1,
+          "records": 128,
+          "loss": 0.8744702873281461
+        },
+        {
+          "epoch": 2,
+          "records": 128,
+          "loss": 0.8276439406150995
+        },
+        {
+          "epoch": 3,
+          "records": 129,
+          "loss": 0.74149723637667
+        },
+        {
+          "epoch": 4,
+          "records": 128,
+          "loss": 0.7711671689039881
+        },
+        {
+          "epoch": 5,
+          "records": 128,
+          "loss": 0.7901299085971337
+        },
+        {
+          "epoch": 6,
+          "records": 128,
+          "loss": 0.6946026106343539
+        },
+        {
+          "epoch": 7,
+          "records": 128,
+          "loss": 0.7765828113205966
+        }
+      ],
+      "language_replay": [
+        {
+          "epoch": 0,
+          "records": 32,
+          "loss": 2.8320699763508848
+        },
+        {
+          "epoch": 1,
+          "records": 32,
+          "loss": 2.597928950073801
+        },
+        {
+          "epoch": 2,
+          "records": 32,
+          "loss": 2.598533230395498
+        },
+        {
+          "epoch": 3,
+          "records": 32,
+          "loss": 2.7624561070798332
+        },
+        {
+          "epoch": 4,
+          "records": 32,
+          "loss": 2.6223062085986477
+        },
+        {
+          "epoch": 5,
+          "records": 32,
+          "loss": 2.624488361822665
+        },
+        {
+          "epoch": 6,
+          "records": 32,
+          "loss": 2.7312758436703315
+        },
+        {
+          "epoch": 7,
+          "records": 32,
+          "loss": 2.741723272500132
+        },
+        {
+          "epoch": 8,
+          "records": 1,
+          "loss": 1.8081739060422208
+        }
+      ]
+    },
+    "loss_scope": "Chain/single epochs revisit TRAIN examples; native/language rows differ between epochs. These are not held-out learning scores.",
+    "promoted": false
+  },
+  "mixture": {
+    "unique_chains": 64,
+    "chain_presentations": 512,
+    "unique_single_calls": 48,
+    "single_presentations": 384,
+    "distinct_native_replay": 1026,
+    "distinct_language_replay": 257,
+    "native_replay_groups": {
+      "big": 94,
+      "calc": 93,
+      "calc_echo": 93,
+      "dictionary": 95,
+      "fs": 93,
+      "fuzzer": 93,
+      "json": 93,
+      "sha": 93,
+      "sort": 93,
+      "spell": 93,
+      "vm": 93
+    }
+  },
+  "context": {
+    "min_tokens": 26,
+    "max_tokens": 1192,
+    "batch_size": 1,
+    "padding": false,
+    "packing": false,
+    "clipping": false,
+    "dropped_records": 0
+  },
+  "gpu": {
+    "device": "Apple M4 Pro Metal",
+    "peak_rss_kib": 5351696,
+    "min_free_percent": 41
+  },
+  "teacher": {
+    "cases": 64,
+    "per_list_length": 16,
+    "signed_requests": 192,
+    "protected_replies": 192,
+    "supervised_chat_end_targets": 64,
+    "audit_sha256": "d9c46555dee15fe6d8ba263103c9df051505df4ef1a2e3f0fb972af1f14ee89f"
+  },
+  "remote": {
+    "development": {
+      "cases": 8,
+      "provider_calls": 8,
+      "task_passes": 8,
+      "answers_exact": 8
+    },
+    "frozen_remote": {
+      "cases": 4,
+      "provider_calls": 4,
+      "task_passes": 0,
+      "answers_exact": 0
+    }
+  },
+  "frozen_remote_first_turn": {
+    "scope": "Additional conservative first-turn acceptance check; legacy reports preserved. Any first committed policy chat boundary cuts off subsequent traffic.",
+    "original_scorer_sha256": "a5f211b8e84a5d5e31aeb54a566a696c51cc85f39e858235d139afa7cd163a28",
+    "stop_ids": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ],
+    "cases": 4,
+    "task_passes": 4,
+    "answers_exact": 4,
+    "rows": [
+      {
+        "id": "heldout-000",
+        "first_boundary_index": 27,
+        "first_boundary_position": 134,
+        "original_steps": 96,
+        "first_turn_steps": 27,
+        "answer": "391",
+        "answer_exact": true,
+        "authenticated_reply_before_boundary": true,
+        "task_pass": true,
+        "archived_task_pass": false,
+        "original_provider_calls": 1,
+        "trace_sha256": "3c60d3e4cbbf5c8a5d924a3c83c5691ae50c35aea0d65394f25f9d578f3c2e58"
+      },
+      {
+        "id": "heldout-001",
+        "first_boundary_index": 26,
+        "first_boundary_position": 132,
+        "original_steps": 96,
+        "first_turn_steps": 26,
+        "answer": "41",
+        "answer_exact": true,
+        "authenticated_reply_before_boundary": true,
+        "task_pass": true,
+        "archived_task_pass": false,
+        "original_provider_calls": 1,
+        "trace_sha256": "e1aaee05681317f3c17c4216c5c80bc1c38d3e22eb0b472fa03288410bd331a8"
+      },
+      {
+        "id": "heldout-002",
+        "first_boundary_index": 27,
+        "first_boundary_position": 134,
+        "original_steps": 96,
+        "first_turn_steps": 27,
+        "answer": "551",
+        "answer_exact": true,
+        "authenticated_reply_before_boundary": true,
+        "task_pass": true,
+        "archived_task_pass": false,
+        "original_provider_calls": 1,
+        "trace_sha256": "ecf6ffe8f00af2f4c389ea4172619e8ac44410a944666ae8a50a4acf7260c994"
+      },
+      {
+        "id": "heldout-003",
+        "first_boundary_index": 26,
+        "first_boundary_position": 132,
+        "original_steps": 96,
+        "first_turn_steps": 26,
+        "answer": "52",
+        "answer_exact": true,
+        "authenticated_reply_before_boundary": true,
+        "task_pass": true,
+        "archived_task_pass": false,
+        "original_provider_calls": 1,
+        "trace_sha256": "45b43e00e6b8d07c71706638cb5c788980994d5b519de7b9e3de9107039a85ea"
+      }
+    ]
+  },
+  "chains": {
+    "frozen": {
+      "scores": {
+        "arm": "frozen",
+        "checkpoint": {
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/stage1-dictionary-repair-v1/step_238",
+          "checkpoint_sha256": "cf3634d1cdc5f1d334cf896a61d587dc2e9d377e0d92c671fb52d7abbc136bd2",
+          "descriptor_id": "f5b80f5802ed71248cb23ee509f6772c4a634e944abb9cd93de0e69349247ec1"
+        },
+        "cases": 8,
+        "passes": 0,
+        "provider_calls": 8,
+        "rows": [
+          {
+            "case": "chain-00",
+            "arm": "frozen",
+            "provider_calls": 2,
+            "all_three_requests_and_replies_match": false,
+            "ordered_before_turn_end": false,
+            "answer": null,
+            "answer_exact": false,
+            "first_chat_boundary_position": 281,
+            "conformance_pass": null,
+            "autonomous_pass": false,
+            "bindings": [],
+            "execution_sha256": "432c9d69f5f1ef4d7f1808b7cfa90100513ca2af3035383fcf98c3af7c1fb0d9",
+            "guard_sha256": "e7010c9792869db5f2fb851bd22d0531a8402049b24ce3d829931d664e8fc18c"
+          },
+          {
+            "case": "chain-01",
+            "arm": "frozen",
+            "provider_calls": 1,
+            "all_three_requests_and_replies_match": false,
+            "ordered_before_turn_end": false,
+            "answer": null,
+            "answer_exact": false,
+            "first_chat_boundary_position": 244,
+            "conformance_pass": null,
+            "autonomous_pass": false,
+            "bindings": [],
+            "execution_sha256": "428a9cf137d4481e136f704093767f7ecec5dbbd234b6386a4e3c652fce7dd4a",
+            "guard_sha256": "568a2bea7f41b703ff103fcccf9491a4c5a29062a611cfd5e24d5b6be1b5c3aa"
+          },
+          {
+            "case": "chain-02",
+            "arm": "frozen",
+            "provider_calls": 1,
+            "all_three_requests_and_replies_match": false,
+            "ordered_before_turn_end": false,
+            "answer": null,
+            "answer_exact": false,
+            "first_chat_boundary_position": 245,
+            "conformance_pass": null,
+            "autonomous_pass": false,
+            "bindings": [],
+            "execution_sha256": "8468a4df9023b394db8d10d990ead7bfd9904596fdc93351901aa4b112a7c336",
+            "guard_sha256": "7628cd65ba721da1033e00cf66c3ae438a922a0538697c966b7cbbbaee519344"
+          },
+          {
+            "case": "chain-03",
+            "arm": "frozen",
+            "provider_calls": 0,
+            "all_three_requests_and_replies_match": false,
+            "ordered_before_turn_end": false,
+            "answer": null,
+            "answer_exact": false,
+            "first_chat_boundary_position": null,
+            "conformance_pass": null,
+            "autonomous_pass": false,
+            "bindings": [],
+            "execution_sha256": "a06ccdfadf53594666a122adc82f78f8d86f25074005f34b2ade33be17b813b4",
+            "guard_sha256": "eb4dadb011358296396058c0da84cd6aa7e18e33e455f89658ad0864fd2a2ccb"
+          },
+          {
+            "case": "chain-04",
+            "arm": "frozen",
+            "provider_calls": 1,
+            "all_three_requests_and_replies_match": false,
+            "ordered_before_turn_end": false,
+            "answer": null,
+            "answer_exact": false,
+            "first_chat_boundary_position": 239,
+            "conformance_pass": null,
+            "autonomous_pass": false,
+            "bindings": [],
+            "execution_sha256": "a42dc9845bdfb6beaad90e4aab2ed7bd1ffaa4ffa59dbb21a37a734775feb7e9",
+            "guard_sha256": "5bda44e712162b6ba14d0a6b1cd5b57ed5ee0e755a4e99a41b64a23775376b6c"
+          },
+          {
+            "case": "chain-05",
+            "arm": "frozen",
+            "provider_calls": 1,
+            "all_three_requests_and_replies_match": false,
+            "ordered_before_turn_end": false,
+            "answer": null,
+            "answer_exact": false,
+            "first_chat_boundary_position": 250,
+            "conformance_pass": null,
+            "autonomous_pass": false,
+            "bindings": [],
+            "execution_sha256": "ae0b2f12170eb7f4e66b6e860cfc5a60243fb19ea331750e6c9bbcd5f96cb8e0",
+            "guard_sha256": "308bda917b2e32ee8cf57fb333be8917d3e4c870da1ee020b975f79a3468e200"
+          },
+          {
+            "case": "chain-06",
+            "arm": "frozen",
+            "provider_calls": 1,
+            "all_three_requests_and_replies_match": false,
+            "ordered_before_turn_end": false,
+            "answer": null,
+            "answer_exact": false,
+            "first_chat_boundary_position": 282,
+            "conformance_pass": null,
+            "autonomous_pass": false,
+            "bindings": [],
+            "execution_sha256": "c572d9f9600baa0ac942c8f1cc2202c352d8531575b2696946922e94849f15d8",
+            "guard_sha256": "1c666f9c438a5817a510fbcdbafff0c12eecbd66464f61940002640b99ec5650"
+          },
+          {
+            "case": "chain-07",
+            "arm": "frozen",
+            "provider_calls": 1,
+            "all_three_requests_and_replies_match": false,
+            "ordered_before_turn_end": false,
+            "answer": null,
+            "answer_exact": false,
+            "first_chat_boundary_position": 240,
+            "conformance_pass": null,
+            "autonomous_pass": false,
+            "bindings": [],
+            "execution_sha256": "59a0578d874a6ead43dc4473aacc70c07425937253066fe250509f4f336a8716",
+            "guard_sha256": "6095512d068eb00c361e84e6bfb8fdb7ad679463b71c89d4fb2e2e4dcc782032"
+          }
+        ],
+        "evaluation_plan_sha256": "2d4d20ec5d4237038fda8e7afad500a8640cdca9bf3f38d8743654f4b4c27160",
+        "promoted": false
+      },
+      "executions": [
+        {
+          "case": "chain-00",
+          "seconds": 29.206793416000437,
+          "sampled_tokens": 97,
+          "termination": [
+            1,
+            4,
+            96,
+            0,
+            281
+          ],
+          "policy_prefix": "<|act_call|>{\"tool\": \"NAME,\" \"tool\": \"NAME,\" \"arguments\": {\"b\": 2, \"a\": 9, \"c\": ",
+          "policy_suffix": "op\": \"mul\", \"a\": 11}}<|act_end|>77<|end|>",
+          "evidence_sha256": {
+            "authenticated_frames.json": "e2eccd106adab0ce218241c35982142f691110c849077b41684e9ca6e9c5ca70",
+            "requests.json": "6a71bf924913f91f5f5211717e114d273f0dcb0582e25ba3111e3dc0b679a352",
+            "model.arena.npy": "816ca5bc608a38300c6752c9b01d9bbb7bc7fba3dbbcfbbc3fc687d40ce44a06",
+            "model.calls.npy": "4ebb331dd94127fc7f365bd1661ae91afbb11363fc8de7f4a4d242f6837c9c24",
+            "model.sampled.npy": "5527254c7002008dd61965cc19bf38b5e4f58b56cf34d0243240c873bc4212c5"
+          }
+        },
+        {
+          "case": "chain-01",
+          "seconds": 21.370155624987092,
+          "sampled_tokens": 61,
+          "termination": [
+            1,
+            4,
+            60,
+            0,
+            244
+          ],
+          "policy_prefix": "<|act_call|>{\"tool\": \"NAME\", \"arguments\": {\"b\": 1, \"a\": 8, \"c\": 3}}<|act_end|><|act_call|>{\"tool",
+          "policy_suffix": " \"a\": 8, \"b\": 4}}<|act_end|>12<|end|>",
+          "evidence_sha256": {
+            "authenticated_frames.json": "8e4b4a59adcb12093caead1f87958ef35ab79ae607e2a37e6fdcc55d2cd2a930",
+            "requests.json": "9a62174c55464b67ccf466545088c3f211b798ea4a3bcbb6a8c7fd42ffcf62b2",
+            "model.arena.npy": "4dd375a96640dce2b3ee9a3e20b33c663ae48eb2aba11ae2179a37733ed37232",
+            "model.calls.npy": "280d334d76c317bf578e41039d2738b0f41997258905ee1fcfa280ba18733587",
+            "model.sampled.npy": "7cf79437a36517366f44d67c2b415ac587ac87fc4b218445b1d5862c63db0d51"
+          }
+        },
+        {
+          "case": "chain-02",
+          "seconds": 21.675903249997646,
+          "sampled_tokens": 62,
+          "termination": [
+            1,
+            4,
+            61,
+            0,
+            245
+          ],
+          "policy_prefix": "<|act_call|>{\"tool\": \"NAME\", \"arguments\": {\"b\": 7, \"a\": 7, \"op\": \"add\"}}<|act_end|><|act_call|>{\"",
+          "policy_suffix": " \"op\": \"mul\", \"a\": 7}}<|act_end|>49<|end|>",
+          "evidence_sha256": {
+            "authenticated_frames.json": "575418ce63aacc39ff79e1d6e96a85d539ef9472dc8eb4d3d737309a663474b7",
+            "requests.json": "21b0635e7244bd75eb92bca388a784a8dbeec9ae9cde6c4de9ab9bf77c57960f",
+            "model.arena.npy": "bb528afec92decdda8f472f5d0004087f9066be1834927b98aa72bb9bd831bee",
+            "model.calls.npy": "58d32e27b7a8b8258e5bd7a75244efa407c8fd11685270edc90297bc9049ed27",
+            "model.sampled.npy": "2ce231f4f5767d6a6dd6b6062e69537e0a283c39d7d6577856c356e0176688a8"
+          }
+        },
+        {
+          "case": "chain-03",
+          "seconds": 98.30512512498535,
+          "sampled_tokens": 512,
+          "termination": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "policy_prefix": "<|act_call|>{\"tool\":NAME,\"tool\": \"sort\", \"arguments\": {\"b\": 9, \"a\": 0, \"op\": \"add\"",
+          "policy_suffix": "<|act_call|>{\"tool\":NAME,\"tool\": \"calc\", \"arguments\": {\"op",
+          "evidence_sha256": {
+            "authenticated_frames.json": "8fbe3a70efa60b46b90cd3d7127d7c5403aa129c9ed54cb22b6fe4ba4d9823f0",
+            "requests.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+            "model.arena.npy": "751921fd72df4de117456284237ced1fab6f0d65bea3375269d935d70c5dde0a",
+            "model.calls.npy": "31f0de857803cbe9bd9cb5d9b1bbfa46d63b3b0f3809810b234a07565203af0d",
+            "model.sampled.npy": "b7d85cd44ce0927dd6bd3a905938508873005e7f16836545a7fee82c60c57455"
+          }
+        },
+        {
+          "case": "chain-04",
+          "seconds": 21.935808833979536,
+          "sampled_tokens": 62,
+          "termination": [
+            1,
+            4,
+            61,
+            0,
+            239
+          ],
+          "policy_prefix": "<|act_call|>{\"tool\": \"sort\", \"arguments\": {\"b\": 3, \"a\": 6, \"op\": \"add\"}}<|act_end|><|act_call|>{\"",
+          "policy_suffix": " \"a\": 6, \"b\": 3}}<|act_end|>18<|end|>",
+          "evidence_sha256": {
+            "authenticated_frames.json": "32e80bb1a717df87d40c6cf8d0d29f2b4341d40dc3a093bbaafa93dc51799948",
+            "requests.json": "f05380fbbeb4e772529ed09020b3d4e64bceb9c52eb7fe944c372ca67dd8a8e0",
+            "model.arena.npy": "b9014bbc9e1542600fad1f85c01340af930f8f36f0b30dd66c753016dc238457",
+            "model.calls.npy": "58d32e27b7a8b8258e5bd7a75244efa407c8fd11685270edc90297bc9049ed27",
+            "model.sampled.npy": "87f002b506be4d866696d4fb810c71a48d4bd038e7156a5505e77f036cbe04d6"
+          }
+        },
+        {
+          "case": "chain-05",
+          "seconds": 22.27775233396096,
+          "sampled_tokens": 67,
+          "termination": [
+            1,
+            4,
+            66,
+            0,
+            250
+          ],
+          "policy_prefix": "<|act_call|>{\"tool\": \"sort\", \"arguments\": {\"b\": 1, \"a\": 9, \"c\": 1, \"a\": ",
+          "policy_suffix": " \"a\": 9, \"b\": 1}}<|act_end|>10<|end|>",
+          "evidence_sha256": {
+            "authenticated_frames.json": "872be90c1fdf5bd8e0e7981d3c76d064b8a8a3f5ed366dafae5bdee13bb44b88",
+            "requests.json": "94d5d70ff7c053c2448eabbe4d9678d061a8f508cbd8cadae6d15ad88e37ffd6",
+            "model.arena.npy": "448ab54c35dcb89c2d7db8639fe8ef1a8dce2098be141c3e3512f736f0fc62a7",
+            "model.calls.npy": "280d334d76c317bf578e41039d2738b0f41997258905ee1fcfa280ba18733587",
+            "model.sampled.npy": "fbd8a04bfa7ee1b9d1f67b9ecf55925456cf3e514e18a725083c47fd23dd9265"
+          }
+        },
+        {
+          "case": "chain-06",
+          "seconds": 27.263248666014988,
+          "sampled_tokens": 96,
+          "termination": [
+            1,
+            4,
+            95,
+            0,
+            282
+          ],
+          "policy_prefix": "<|act_call|>{\"tool\": \"sort\", \"arguments\": {\"a\": 2, \"b\": 4, \"c\": 5, \"a\": ",
+          "policy_suffix": "b\": 5, \"op\": \"mul\"}}<|act_end|>10<|end|>",
+          "evidence_sha256": {
+            "authenticated_frames.json": "c19160479327ef258362b32449ee0d6cdca928801a109313789acddedad3b53c",
+            "requests.json": "0e18a6efa51733cb59e8471b68c2c58cad5fc73a91893f4083c28539b146717c",
+            "model.arena.npy": "d49c96e230a2cb53d7a8f4d2c9f76a19f1ad4c95773e515a9b43a86df168c462",
+            "model.calls.npy": "58d32e27b7a8b8258e5bd7a75244efa407c8fd11685270edc90297bc9049ed27",
+            "model.sampled.npy": "08456b268dc58c161e7bfb1ec4525706fabc307f8c45df34d03b2919e244a1b5"
+          }
+        },
+        {
+          "case": "chain-07",
+          "seconds": 21.35895220801467,
+          "sampled_tokens": 61,
+          "termination": [
+            1,
+            4,
+            60,
+            0,
+            240
+          ],
+          "policy_prefix": "<|act_call|>{\"tool\": \"sort\", \"arguments\": {\"b\": 0, \"a\": 0, \"op\": \"add\"}}<|act_end|><|act_call|>{\"",
+          "policy_suffix": "\", \"a\": 0, \"b\": 2}}<|act_end|>0<|end|>",
+          "evidence_sha256": {
+            "authenticated_frames.json": "9985d648dc6cfedff48d4f23d3fdb3bc0fe17b58aabc7a9072f41ef6c093af98",
+            "requests.json": "bcaab727b658b3dfd10f5d8b52fc1142d98785d605d30065b2550ce6a3ee6a72",
+            "model.arena.npy": "37f0eab80726c7b1e606068609a95281ed9f064d415c1677305297dcc41b1761",
+            "model.calls.npy": "58d32e27b7a8b8258e5bd7a75244efa407c8fd11685270edc90297bc9049ed27",
+            "model.sampled.npy": "423c95c11867b58335a0247f7623f6885114a9484374cff13026534d7e105e32"
+          }
+        }
+      ]
+    },
+    "development": {
+      "scores": {
+        "arm": "development",
+        "checkpoint": {
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/stage1-dictionary-repair-v1/step_238",
+          "checkpoint_sha256": "cf3634d1cdc5f1d334cf896a61d587dc2e9d377e0d92c671fb52d7abbc136bd2",
+          "descriptor_id": "f5b80f5802ed71248cb23ee509f6772c4a634e944abb9cd93de0e69349247ec1"
+        },
+        "cases": 8,
+        "passes": 1,
+        "provider_calls": 17,
+        "rows": [
+          {
+            "case": "chain-heldout-n2-000",
+            "arm": "development",
+            "provider_calls": 3,
+            "all_three_requests_and_replies_match": true,
+            "ordered_before_turn_end": true,
+            "answer": "40",
+            "answer_exact": true,
+            "first_chat_boundary_position": 190,
+            "conformance_pass": null,
+            "autonomous_pass": true,
+            "bindings": [
+              {
+                "ticket": 1,
+                "capability": 5,
+                "operation": 0,
+                "reply": "0,5",
+                "reply_start": 133,
+                "reply_end": 138,
+                "matches": true,
+                "depends_on_reply_ticket": null
+              },
+              {
+                "ticket": 2,
+                "capability": 1,
+                "operation": 0,
+                "reply": "5",
+                "reply_start": 159,
+                "reply_end": 162,
+                "matches": true,
+                "depends_on_reply_ticket": 1
+              },
+              {
+                "ticket": 3,
+                "capability": 1,
+                "operation": 2,
+                "reply": "40",
+                "reply_start": 183,
+                "reply_end": 187,
+                "matches": true,
+                "depends_on_reply_ticket": 2
+              }
+            ],
+            "execution_sha256": "f46a21cedfef943233da42cc89ffecec5524c7e513b9fb6062601add3d2ff639",
+            "guard_sha256": "35a5ba0e23d44e446e97ace628271ca21c01a024a974bef43968d24086b395ff"
+          },
+          {
+            "case": "chain-heldout-n2-001",
+            "arm": "development",
+            "provider_calls": 3,
+            "all_three_requests_and_replies_match": false,
+            "ordered_before_turn_end": false,
+            "answer": null,
+            "answer_exact": false,
+            "first_chat_boundary_position": 248,
+            "conformance_pass": null,
+            "autonomous_pass": false,
+            "bindings": [],
+            "execution_sha256": "45cc5e33e1f456b7cc95417517724ab6b8062506f733a900e252eefd381992d7",
+            "guard_sha256": "58f3866a0e9808f75e070cf388b27cf09e8a8f026c8f4b846dfda8e255d652d4"
+          },
+          {
+            "case": "chain-heldout-n3-000",
+            "arm": "development",
+            "provider_calls": 0,
+            "all_three_requests_and_replies_match": false,
+            "ordered_before_turn_end": false,
+            "answer": null,
+            "answer_exact": false,
+            "first_chat_boundary_position": null,
+            "conformance_pass": null,
+            "autonomous_pass": false,
+            "bindings": [],
+            "execution_sha256": "a9137cefb212c3785ab99aebfd01686925b04057ff59d40e7706f90bc22f431a",
+            "guard_sha256": "e3b71e5ddc910bd801a879ad2325e539243a5d561eafe8ab3bb64cc16ab27782"
+          },
+          {
+            "case": "chain-heldout-n3-001",
+            "arm": "development",
+            "provider_calls": 1,
+            "all_three_requests_and_replies_match": false,
+            "ordered_before_turn_end": false,
+            "answer": null,
+            "answer_exact": false,
+            "first_chat_boundary_position": 202,
+            "conformance_pass": null,
+            "autonomous_pass": false,
+            "bindings": [],
+            "execution_sha256": "735608e82c18306d0bd688ca3db29421295619da504dce3db5fef2861f63d32f",
+            "guard_sha256": "6f23e248a3864598437c7fbcf3dc1a8d85eb8fdb5bae0e793b40054bb674584e"
+          },
+          {
+            "case": "chain-heldout-n4-000",
+            "arm": "development",
+            "provider_calls": 1,
+            "all_three_requests_and_replies_match": false,
+            "ordered_before_turn_end": false,
+            "answer": null,
+            "answer_exact": false,
+            "first_chat_boundary_position": 344,
+            "conformance_pass": null,
+            "autonomous_pass": false,
+            "bindings": [],
+            "execution_sha256": "aaf6051d06f5d1e389ca083ea7aa7fc1b5bc8932c87eda51738b947085d7c738",
+            "guard_sha256": "06bd81578aba97a58ce26fda53472ed709a4a44b9ddd1e92842b5b911968d0f8"
+          },
+          {
+            "case": "chain-heldout-n4-001",
+            "arm": "development",
+            "provider_calls": 3,
+            "all_three_requests_and_replies_match": false,
+            "ordered_before_turn_end": false,
+            "answer": null,
+            "answer_exact": false,
+            "first_chat_boundary_position": 239,
+            "conformance_pass": null,
+            "autonomous_pass": false,
+            "bindings": [],
+            "execution_sha256": "236cf866d4e55c50448c3bbaeb4b0aa432e00b6db9502687c31ef1132f40ccbf",
+            "guard_sha256": "b66f78cfa77a29b93d8f0675f24cc38b828d20206751695a0806d746a0ba738f"
+          },
+          {
+            "case": "chain-heldout-n5-000",
+            "arm": "development",
+            "provider_calls": 3,
+            "all_three_requests_and_replies_match": false,
+            "ordered_before_turn_end": false,
+            "answer": null,
+            "answer_exact": false,
+            "first_chat_boundary_position": 206,
+            "conformance_pass": null,
+            "autonomous_pass": false,
+            "bindings": [],
+            "execution_sha256": "7ee2f2a83783b5cc1386aefb66e454991eda5e41b3b692ad60df54e36bf4a6cc",
+            "guard_sha256": "4a41ce692d0b7f8edbbba53a20184a66271aa3dc290ac76edf6c9fd351ebb20c"
+          },
+          {
+            "case": "chain-heldout-n5-001",
+            "arm": "development",
+            "provider_calls": 3,
+            "all_three_requests_and_replies_match": false,
+            "ordered_before_turn_end": false,
+            "answer": null,
+            "answer_exact": false,
+            "first_chat_boundary_position": 232,
+            "conformance_pass": null,
+            "autonomous_pass": false,
+            "bindings": [],
+            "execution_sha256": "4d059704c8f36f31002799fd6e44616cb53ad57859e1839fd47a6b667d4bac7e",
+            "guard_sha256": "1229c0fbcfad82b3b5c525500b0deb22d2e10191899869789af04fa22eb87b0f"
+          }
+        ],
+        "evaluation_plan_sha256": "2d4d20ec5d4237038fda8e7afad500a8640cdca9bf3f38d8743654f4b4c27160",
+        "promoted": false
+      },
+      "executions": [
+        {
+          "case": "chain-heldout-n2-000",
+          "seconds": 22.1726644160226,
+          "sampled_tokens": 62,
+          "termination": [
+            1,
+            4,
+            61,
+            0,
+            190
+          ],
+          "policy_prefix": "<|act_call|>{\"tool\":\"sort\",\"arguments\":{\"a\":0,\"b\":5}}<|act_end|><|act_call|>{\"tool\":\"calc\",\"arguments\":{\"op\":\"add\",\"b\":5",
+          "policy_suffix": "a\":5,\"op\":\"mul\",\"b\":8}}<|act_end|>40<|end|>",
+          "evidence_sha256": {
+            "authenticated_frames.json": "d345d5c99760dee729d8198505af012d5e269e389615821ad968e0dbfc80f7c1",
+            "requests.json": "4e6676086a1dc7f4ca053dc2243ac5cecca04aaadcf3c1e7163c423312ebb904",
+            "model.arena.npy": "1c5591f785889aef3c4de5a090f7dd9d7c65c8826ee398936fa6c4a589df3e0d",
+            "model.calls.npy": "1352cf6c28d34e74290b16394067e77bcc99923faf37adb6ba6cb654c456d8a5",
+            "model.sampled.npy": "dab2c9ec486ab76c9f02dabb4f28e4db94d8bb13b0123e5909eae13faddc1139"
+          }
+        },
+        {
+          "case": "chain-heldout-n2-001",
+          "seconds": 30.583743583003525,
+          "sampled_tokens": 111,
+          "termination": [
+            1,
+            4,
+            110,
+            0,
+            248
+          ],
+          "policy_prefix": "<|act_call|>{\"arguments\": {\"a\": 14, \"b\": 0}, \"tool\": \"sort\"}<|act_end|><|act_call|>{\"arguments\": {\"op\": \"",
+          "policy_suffix": " \"b\": 4}, \"tool\": \"calc\"}<|act_end|>56<|end|>",
+          "evidence_sha256": {
+            "authenticated_frames.json": "9e546742482dd0346054ee638ff77fa460a067eefe61cd1f4bdf6c35d1530567",
+            "requests.json": "063dd356f204722c3532fd53c8960bc6b781498d1b4e08d76cb4dabedc0277fb",
+            "model.arena.npy": "0ecc0fb21c44d61ede3e2f80d40eda65018e01d3a73c47714ba950db63fabb27",
+            "model.calls.npy": "8e5004a4d88bf9305ca71fdcd54b7440145679425d3a805abcb9c6ef6133756d",
+            "model.sampled.npy": "47b76897168a457b01a6d6ee4c2b972b2a4995fb3bbdaeb5899d706990ab07e4"
+          }
+        },
+        {
+          "case": "chain-heldout-n3-000",
+          "seconds": 98.57522062497446,
+          "sampled_tokens": 512,
+          "termination": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "policy_prefix": "<|act_call|>{\"tool\":\"sort\",\"arguments\":{\"b\":9,\"e\":0,\"a\":315,\"d\":0}}<|act_end|><|act_call|>{\"tool\":\"calc",
+          "policy_suffix": "\":\"mul\",\"a\":315,\"b\":31}}<|act_end|><|act_call|>",
+          "evidence_sha256": {
+            "authenticated_frames.json": "9099653945305becbee24b36acd07317beddd7f4e298882f237d80ad37d96176",
+            "requests.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+            "model.arena.npy": "d384c16acd1145ee292b2cdd05321538a7d67b5c33a57d49fce50bdb65b7c239",
+            "model.calls.npy": "dae49a7dc32742145917f0e80bd5f48ce1f94290bdb47a83acd3574b07a6d6c3",
+            "model.sampled.npy": "91fa423c384a5626a0e10fdc1297b616daa478ac0e089e947904e2c39492157e"
+          }
+        },
+        {
+          "case": "chain-heldout-n3-001",
+          "seconds": 22.826138167001773,
+          "sampled_tokens": 70,
+          "termination": [
+            1,
+            4,
+            69,
+            0,
+            202
+          ],
+          "policy_prefix": "<|act_call|>{\"arguments\": {\"a\": 8, \"b\": 14, \"c\": 13, \"a\": 8}, \"tool",
+          "policy_suffix": " \"a\": 8}, \"tool\": \"calc\"}<|act_end|>22<|end|>",
+          "evidence_sha256": {
+            "authenticated_frames.json": "6fde079f886d910c6397d8cf253b1de3620b4b6f4a79005abc2d787a4137359b",
+            "requests.json": "6d7c610e4bf81548dae1c32344819d513dd7872a5cb899551e62dd3ee8c81c45",
+            "model.arena.npy": "7fd465a5a5cdb3213a3749a95afbd7b3578086009be0ce8372535aca0080532b",
+            "model.calls.npy": "280d334d76c317bf578e41039d2738b0f41997258905ee1fcfa280ba18733587",
+            "model.sampled.npy": "a2e57abb4b0b205947665e7c76d7af4ca0edc6ef9499f1534f8f4e8ec59078df"
+          }
+        },
+        {
+          "case": "chain-heldout-n4-000",
+          "seconds": 35.68210924998857,
+          "sampled_tokens": 143,
+          "termination": [
+            1,
+            4,
+            142,
+            0,
+            344
+          ],
+          "policy_prefix": "<|act_call|>{\"tool\":\"sort\",\"arguments\":{\"a\":4,\"b\":82,\"e\":5,\"c\":4}}<|act_end|><|act_call|>{\"tool\":\"calc\",\"",
+          "policy_suffix": "\":\"mul\",\"b\":23,\"a\":4}}<|act_end|>92<|end|>",
+          "evidence_sha256": {
+            "authenticated_frames.json": "bd90fc2eebf127f932bcd6d3e7d60f0c4eb2e4f10ea48df1e02dbb491fabfa9a",
+            "requests.json": "e73f6e1aa69c0e5f25686bc92ef533ef980a2ceecb0054a84606c1f16ae31c7a",
+            "model.arena.npy": "3e9efa7491a9656d268a8b14266f86d1664e010df16f2de9fe2788c80bf9dac7",
+            "model.calls.npy": "9c6d5e8b8b22ce83a6ad38813d5906c40c9e5b47428672140f1df1f176e33d25",
+            "model.sampled.npy": "dfe8411a96514b8e9fb637b424ac004803d3049f2858d9ef4cceaf868ecfac9e"
+          }
+        },
+        {
+          "case": "chain-heldout-n4-001",
+          "seconds": 27.974456875002943,
+          "sampled_tokens": 98,
+          "termination": [
+            1,
+            4,
+            97,
+            0,
+            239
+          ],
+          "policy_prefix": "<|act_call|>{\"arguments\": {\"a\": 12, \"c\": 10, \"b\": 18}, \"tool\": \"sort\"}<|act_end|>",
+          "policy_suffix": "\": 12}, \"tool\": \"calc\"}<|act_end|>264<|end|>",
+          "evidence_sha256": {
+            "authenticated_frames.json": "2fac606a2f0d007b089e51321cba6c362ec89dbd9711a85752683882a23cf001",
+            "requests.json": "1afa2e75b5fd02eabdaaf3b37a01d2da759771aae580d48c4e2b9926a98c01ca",
+            "model.arena.npy": "9d09c120bc3e47d484c9fcad86f13d0f32b07ac32d5b0eb59fd1c425a04e7c4b",
+            "model.calls.npy": "1352cf6c28d34e74290b16394067e77bcc99923faf37adb6ba6cb654c456d8a5",
+            "model.sampled.npy": "63c61ba83b947f0e8a8713117b213b5d8c4b26b3cba3ee06f3c387b4269506c7"
+          }
+        },
+        {
+          "case": "chain-heldout-n5-000",
+          "seconds": 22.82695329200942,
+          "sampled_tokens": 66,
+          "termination": [
+            1,
+            4,
+            65,
+            0,
+            206
+          ],
+          "policy_prefix": "<|act_call|>{\"tool\":\"sort\",\"arguments\":{\"a\":6,\"b\":2,\"c\":4}}<|act_end|><|act_call|>{\"tool\":\"calc\",\"arguments\":{\"op\":\"add",
+          "policy_suffix": "b\":0,\"a\":6,\"op\":\"mul\"}}<|act_end|>0<|end|>",
+          "evidence_sha256": {
+            "authenticated_frames.json": "64b131f9617189fe349a1e2558c0116b86879e2256171718f16f29253f7c6ee1",
+            "requests.json": "cae1cd3c889a5c5dbd3f8a31cb65b05eae77d0e1178c333524c9eb902e61f052",
+            "model.arena.npy": "cee6294ee39bfaf427fbe7dee05c602bea7cdb682f12104b8aef3c834b84680a",
+            "model.calls.npy": "1352cf6c28d34e74290b16394067e77bcc99923faf37adb6ba6cb654c456d8a5",
+            "model.sampled.npy": "3eecd84f0b946ea06d80b90515eea3061f2fe193c12c3f00683e68956c4d20f0"
+          }
+        },
+        {
+          "case": "chain-heldout-n5-001",
+          "seconds": 26.81530166696757,
+          "sampled_tokens": 93,
+          "termination": [
+            1,
+            4,
+            92,
+            0,
+            232
+          ],
+          "policy_prefix": "<|act_call|>{\"arguments\": {\"a\": 8, \"c\": 5, \"b\": 8}, \"tool\": \"sort\"}<|act_end|><|act_call|>{\"arguments",
+          "policy_suffix": "\": 10}, \"tool\": \"calc\"}<|act_end|>130<|end|>",
+          "evidence_sha256": {
+            "authenticated_frames.json": "f2801fc69873dc81b3edaeceb4f82ffbfa73e69c465805944fe34cbc5faf07d7",
+            "requests.json": "b10f2774cde8bc0ff77767ded3c64629d7957bcfa0b807ad0dad741b4364cd6c",
+            "model.arena.npy": "35ae9d21e93520245c1e2dba4bc07faf5315898369ebac4fe29bd02549581551",
+            "model.calls.npy": "1352cf6c28d34e74290b16394067e77bcc99923faf37adb6ba6cb654c456d8a5",
+            "model.sampled.npy": "3e7568cc0c0dcc8e17b83cff7c2f62aa4bd3134a1ed42c76ab38286cbbc82f05"
+          }
+        }
+      ]
+    }
+  },
+  "language": {
+    "retention_ce": 3.2189675835222014,
+    "assistant_ce": 2.00726418481449,
+    "deltas": {
+      "retention": 0.014454035155476053,
+      "assistant": 0.013255290866602598
+    }
+  },
+  "native": {
+    "metrics": {
+      "cases": 100,
+      "answers": 65,
+      "exact_call_sequences": 67,
+      "both": 59,
+      "stopped": 98,
+      "seconds": 594.1968639949919,
+      "min_free_percent": 40,
+      "peak_group_rss_bytes": 2327773184
+    },
+    "completed_cases": 100,
+    "seconds": 594.1968639949919,
+    "min_free_percent": 40,
+    "peak_rss_bytes": 2327773184
+  },
+  "gates": {
+    "retention": true,
+    "assistant": true,
+    "answers": true,
+    "calls": true,
+    "both": true,
+    "frozen_single_call": false,
+    "frozen_single_call_first_turn": true,
+    "frozen_chain": false
+  },
+  "all_gates_pass": false,
+  "promoted": false,
+  "scope": "One separate replay repair from RAW896; only dictionary replay rows replaced. Global input budget and optimizer update count match; example boundaries and target counts differ. Frozen gates unchanged, no automatic promotion.",
+  "artifacts": {
+    "preregister.json": "6ce4128ea5079ab00326d8cd24770a5540b1a26c5c7de1820ce37abdac93f2f0",
+    "dataset/manifest.json": "113c66ddf0ce94aa1385d2da7a91662cd97da8110c3cddb67d7fc912f7a7e06a",
+    "training.json": "e271fb908447fb1f08f371383d420f2c9ef4c7ae0d0c2bc1bb46422f5abfc39d",
+    "training_guard.json": "ce2504f207dc333da0b173670a379867ff30af0bdaa341da9b8768ec40dd0c09",
+    "checkpoint.json": "7a6ad8234c1d964edb2b95a7acba7bf839260d14409d7d400d582015afc3cb90",
+    "candidate_descriptor.json": "b52c13899bf3d00e8ad99fb660772d08c6269d35af6f18100c339e434fac5654",
+    "remote_receipt.json": "6af4ee49c3f2c0e033418ede8955094d96a7bab57a37b31a0754e472594deb87",
+    "frozen_remote/first_turn_receipt.json": "b381e47bc50deb8607df1a907d88289219f4df8070507450431b63fa1acd73bd",
+    "chain_evaluation/plan.json": "2d4d20ec5d4237038fda8e7afad500a8640cdca9bf3f38d8743654f4b4c27160",
+    "chain_evaluation/frozen_receipt.json": "3f3e2307afe18779e4e5ef14460c71df22e84d0e5155c314552d3043a2c7b4fe",
+    "chain_evaluation/development_receipt.json": "68f7c7a0611d1f6a4dafc029b1d38bfcdd67c48d08a585fc0c0906aabdf38f81",
+    "gates/gate.json": "da792738b62cd6aca4dafd495ba15a679c728efdaede8a2d7732129067f63d29"
+  },
+  "repair": {
+    "source": {
+      "source": "/Volumes/PRO-G40/Code/ternary/build/stage1/native_corpus_250k_v1",
+      "verified_train_documents": 3000,
+      "positive_candidates": 106,
+      "canonical_bodies": 70,
+      "valid_success_cases": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "excluded_valid_body_sha256": [
+        "a7815a9add78ad5b67a0df29b68e00980ae12316dddebad2cb9a7f4d43aea645",
+        "a9c4b5813f5a0dc056470c8f97deddbe94e930178ef7cb5f9aead9ad334055fa",
+        "aad62a6d69ee3df4a2d6a26e36cfa986b8b08da3532aeb0f80603e34f1ff6d91",
+        "acb18c3db16fb8c4d276d48d23de00742b9ff6e50e0d617ffc74c3a92d0a1674",
+        "b08cd3a1ffb004b1531ebbefd995380fc941ea7c35f94bccc5b1cdf02c637836",
+        "b7c23ef34f4c21a8997d94b8303f8d1d85cf4ba772283bec2a5071f384afa161",
+        "b8394d662d5aca77b21ba8c83656a4188890a21803e40be70cd54a8fa18a3995",
+        "b8dad25749fb976c687560d89be3a2d4dafb1f2e7801a8eefd5fd0f981f06b55",
+        "bb36d8d17080f34906fb0d083d3d23fa288bbc2beda4f3027c668c6893fa83d5",
+        "bcd1d8aba1ac5f8cbab000bcbf6bc4c7624a74e233d8e3ba875ee10678028e00",
+        "c2ab4a267c63f912ad9879965e83d41056afc70dfd6e871d3a2ea135cc543cc0",
+        "c2f35e02c6705351574a91bcc7a5b7a0c1798694b74713b4e9b50750faa6f246",
+        "c58638e1a940abbd9579c7ff6b1b2976d8d2af7e3551fbc38a93ed99a7fcd093",
+        "c87339255eee883b68fa9f36cdb7f74e852443ae8bd67f2718916587832f7931",
+        "cf85ce519d34cf80fb2912f1ff3cf465d9dadcbf088dae018373b45ea75d9066"
+      ],
+      "heldout_body_overlap": 0,
+      "heldout_document_overlap": 0,
+      "forced_done_mask": 0,
+      "next_policy_token": 7897,
+      "source_verification": "Artifact-verified offline circuits; not new GPU teacher captures."
+    },
+    "selection": [
+      {
+        "document_id": "00e1b9750f57e910dba6e560017a9a5671d15f5e2d4257aae115f105a5790d00",
+        "canonical_document_sha256": "00e1b9750f57e910dba6e560017a9a5671d15f5e2d4257aae115f105a5790d00",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:00e1b9750f57e910dba6e560017a9a5671d15f5e2d4257aae115f105a5790d00",
+        "training_kind": "native_replay",
+        "source_length": 165,
+        "source_span": [
+          6659,
+          6824
+        ],
+        "source_metadata_line": 68,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "2ec0aae006d57a72dd7ee601eb0d2ab640e61f8bcf6f0c6b93944a03415bf324",
+        "supervised_targets": 80,
+        "original_verification": {
+          "tokens": 165,
+          "supervised_tokens": 80,
+          "supervised_invocation_tokens": 6,
+          "supervised_answer_tokens": 74,
+          "forced_tokens": 68,
+          "forced_by": {
+            "dictionary": 68
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 17,
+              "arguments": [
+                178605,
+                62117,
+                4737,
+                815,
+                16567,
+                178606
+              ],
+              "terminal": 90,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 42148,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 70,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 75
+          },
+          "component_cells_checked": 3160,
+          "frontend_cells_checked": 1764,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 20130,
+          "commit_cells_checked": 2970,
+          "composition_cells_checked": 15510,
+          "supervised_mask_checks": 80,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 164
+      },
+      {
+        "document_id": "04a8cbfb3d793bb2149e83af147bd67f4ea725abda9af367d1a87ef84e849942",
+        "canonical_document_sha256": "04a8cbfb3d793bb2149e83af147bd67f4ea725abda9af367d1a87ef84e849942",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:04a8cbfb3d793bb2149e83af147bd67f4ea725abda9af367d1a87ef84e849942",
+        "training_kind": "native_replay",
+        "source_length": 169,
+        "source_span": [
+          6991,
+          7160
+        ],
+        "source_metadata_line": 70,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "206b563460fef7dc1169afc60a0282552841d198e14fbce0d8e870ed7f6a1a31",
+        "supervised_targets": 82,
+        "original_verification": {
+          "tokens": 169,
+          "supervised_tokens": 82,
+          "supervised_invocation_tokens": 6,
+          "supervised_answer_tokens": 76,
+          "forced_tokens": 70,
+          "forced_by": {
+            "dictionary": 70
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 17,
+              "arguments": [
+                178605,
+                62117,
+                3593,
+                7265,
+                12872,
+                178606
+              ],
+              "terminal": 92,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 43168,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 72,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 77
+          },
+          "component_cells_checked": 3242,
+          "frontend_cells_checked": 1806,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 20618,
+          "commit_cells_checked": 3042,
+          "composition_cells_checked": 14534,
+          "supervised_mask_checks": 82,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 168
+      },
+      {
+        "document_id": "05b92f3930a441e7475956a9bc3c7848093a87d0317711e2982cb6a654c76439",
+        "canonical_document_sha256": "05b92f3930a441e7475956a9bc3c7848093a87d0317711e2982cb6a654c76439",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:05b92f3930a441e7475956a9bc3c7848093a87d0317711e2982cb6a654c76439",
+        "training_kind": "native_replay",
+        "source_length": 159,
+        "source_span": [
+          5019,
+          5178
+        ],
+        "source_metadata_line": 58,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "320d24f4078e1c2f5a54a8684987a17af551cef5eead84e37dfd71cd833dbefb",
+        "supervised_targets": 77,
+        "original_verification": {
+          "tokens": 159,
+          "supervised_tokens": 77,
+          "supervised_invocation_tokens": 5,
+          "supervised_answer_tokens": 72,
+          "forced_tokens": 66,
+          "forced_by": {
+            "dictionary": 66
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 16,
+              "arguments": [
+                178605,
+                62117,
+                27370,
+                51197,
+                178606
+              ],
+              "terminal": 86,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 40618,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 68,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 72
+          },
+          "component_cells_checked": 3058,
+          "frontend_cells_checked": 1701,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19398,
+          "commit_cells_checked": 2862,
+          "composition_cells_checked": 13992,
+          "supervised_mask_checks": 77,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 158
+      },
+      {
+        "document_id": "088f66611ce0e8ce74acb93a207a360f8d0f93b63f043630e5a323c4459505f1",
+        "canonical_document_sha256": "088f66611ce0e8ce74acb93a207a360f8d0f93b63f043630e5a323c4459505f1",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:088f66611ce0e8ce74acb93a207a360f8d0f93b63f043630e5a323c4459505f1",
+        "training_kind": "native_replay",
+        "source_length": 163,
+        "source_span": [
+          8794,
+          8957
+        ],
+        "source_metadata_line": 81,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "5f912e64baba48d1d172182ae033fb56dc68b82f228d39c96640999eb1c493a0",
+        "supervised_targets": 79,
+        "original_verification": {
+          "tokens": 163,
+          "supervised_tokens": 79,
+          "supervised_invocation_tokens": 5,
+          "supervised_answer_tokens": 74,
+          "forced_tokens": 68,
+          "forced_by": {
+            "dictionary": 68
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 16,
+              "arguments": [
+                178605,
+                62117,
+                2519,
+                3016,
+                178606
+              ],
+              "terminal": 88,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 41638,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 70,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 74
+          },
+          "component_cells_checked": 3140,
+          "frontend_cells_checked": 1743,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19886,
+          "commit_cells_checked": 2934,
+          "composition_cells_checked": 14507,
+          "supervised_mask_checks": 79,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 162
+      },
+      {
+        "document_id": "12ca1e0425ca232b810ac9959c00c91ca74b0f33bddef13cd699aa1cc6e98d00",
+        "canonical_document_sha256": "12ca1e0425ca232b810ac9959c00c91ca74b0f33bddef13cd699aa1cc6e98d00",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:12ca1e0425ca232b810ac9959c00c91ca74b0f33bddef13cd699aa1cc6e98d00",
+        "training_kind": "native_replay",
+        "source_length": 157,
+        "source_span": [
+          9275,
+          9432
+        ],
+        "source_metadata_line": 84,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "6afe158213d694714c8ea9f55c125ba5c31b3d052dbae5f5fffaa8fe75f1500a",
+        "supervised_targets": 76,
+        "original_verification": {
+          "tokens": 157,
+          "supervised_tokens": 76,
+          "supervised_invocation_tokens": 6,
+          "supervised_answer_tokens": 70,
+          "forced_tokens": 64,
+          "forced_by": {
+            "dictionary": 64
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 17,
+              "arguments": [
+                178605,
+                62117,
+                17316,
+                11890,
+                22607,
+                178606
+              ],
+              "terminal": 86,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 40108,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 66,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 71
+          },
+          "component_cells_checked": 2996,
+          "frontend_cells_checked": 1680,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19154,
+          "commit_cells_checked": 2826,
+          "composition_cells_checked": 12403,
+          "supervised_mask_checks": 76,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 156
+      },
+      {
+        "document_id": "19e873e8c466b45d4b430e2eb7e51c24379dac161e61dd8568f9b8f9db3682ad",
+        "canonical_document_sha256": "19e873e8c466b45d4b430e2eb7e51c24379dac161e61dd8568f9b8f9db3682ad",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:19e873e8c466b45d4b430e2eb7e51c24379dac161e61dd8568f9b8f9db3682ad",
+        "training_kind": "native_replay",
+        "source_length": 159,
+        "source_span": [
+          7319,
+          7478
+        ],
+        "source_metadata_line": 72,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "7814565019eb0dcc98627e87883421cf321d9950529bc386715b6cc383986b25",
+        "supervised_targets": 77,
+        "original_verification": {
+          "tokens": 159,
+          "supervised_tokens": 77,
+          "supervised_invocation_tokens": 5,
+          "supervised_answer_tokens": 72,
+          "forced_tokens": 66,
+          "forced_by": {
+            "dictionary": 66
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 16,
+              "arguments": [
+                178605,
+                62117,
+                557,
+                3710,
+                178606
+              ],
+              "terminal": 86,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 40618,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 68,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 72
+          },
+          "component_cells_checked": 3058,
+          "frontend_cells_checked": 1701,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19398,
+          "commit_cells_checked": 2862,
+          "composition_cells_checked": 14310,
+          "supervised_mask_checks": 77,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 158
+      },
+      {
+        "document_id": "1d3306abaae1f986d351eb21a2e49f35ad1bcb01da711ff78bb8963f9b35ec52",
+        "canonical_document_sha256": "1d3306abaae1f986d351eb21a2e49f35ad1bcb01da711ff78bb8963f9b35ec52",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:1d3306abaae1f986d351eb21a2e49f35ad1bcb01da711ff78bb8963f9b35ec52",
+        "training_kind": "native_replay",
+        "source_length": 159,
+        "source_span": [
+          11372,
+          11531
+        ],
+        "source_metadata_line": 97,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "28370e09aa81c3c324f8a6c4a764dfcd80063b1fd0e03910f93582f6db566313",
+        "supervised_targets": 77,
+        "original_verification": {
+          "tokens": 159,
+          "supervised_tokens": 77,
+          "supervised_invocation_tokens": 5,
+          "supervised_answer_tokens": 72,
+          "forced_tokens": 66,
+          "forced_by": {
+            "dictionary": 66
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 16,
+              "arguments": [
+                178605,
+                62117,
+                7629,
+                2173,
+                178606
+              ],
+              "terminal": 86,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 40618,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 68,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 72
+          },
+          "component_cells_checked": 3058,
+          "frontend_cells_checked": 1701,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19398,
+          "commit_cells_checked": 2862,
+          "composition_cells_checked": 13197,
+          "supervised_mask_checks": 77,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 158
+      },
+      {
+        "document_id": "23fa04d771f5666a9b73c548199cc12aa29b130fe964e590aaf412188d10cac1",
+        "canonical_document_sha256": "23fa04d771f5666a9b73c548199cc12aa29b130fe964e590aaf412188d10cac1",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:23fa04d771f5666a9b73c548199cc12aa29b130fe964e590aaf412188d10cac1",
+        "training_kind": "native_replay",
+        "source_length": 161,
+        "source_span": [
+          8307,
+          8468
+        ],
+        "source_metadata_line": 78,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "5ac8aab3b6cbe0f25ffab5ca419e5d02b86230148b107f4d8501c08163a97d1a",
+        "supervised_targets": 78,
+        "original_verification": {
+          "tokens": 161,
+          "supervised_tokens": 78,
+          "supervised_invocation_tokens": 5,
+          "supervised_answer_tokens": 73,
+          "forced_tokens": 67,
+          "forced_by": {
+            "dictionary": 67
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 16,
+              "arguments": [
+                178605,
+                62117,
+                2842,
+                3795,
+                178606
+              ],
+              "terminal": 87,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 41128,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 69,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 73
+          },
+          "component_cells_checked": 3099,
+          "frontend_cells_checked": 1722,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19642,
+          "commit_cells_checked": 2898,
+          "composition_cells_checked": 13846,
+          "supervised_mask_checks": 78,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 160
+      },
+      {
+        "document_id": "2ebfb630475055f9071918b5a5456ddbae65e6b9d6048b029007b8be2a6104b1",
+        "canonical_document_sha256": "2ebfb630475055f9071918b5a5456ddbae65e6b9d6048b029007b8be2a6104b1",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:2ebfb630475055f9071918b5a5456ddbae65e6b9d6048b029007b8be2a6104b1",
+        "training_kind": "native_replay",
+        "source_length": 163,
+        "source_span": [
+          5510,
+          5673
+        ],
+        "source_metadata_line": 61,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "8e91aa590cc34984ba299de761167f06f64daf911845241177c002ff57f84c60",
+        "supervised_targets": 79,
+        "original_verification": {
+          "tokens": 163,
+          "supervised_tokens": 79,
+          "supervised_invocation_tokens": 5,
+          "supervised_answer_tokens": 74,
+          "forced_tokens": 68,
+          "forced_by": {
+            "dictionary": 68
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 16,
+              "arguments": [
+                178605,
+                62117,
+                7879,
+                2233,
+                178606
+              ],
+              "terminal": 88,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 41638,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 70,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 74
+          },
+          "component_cells_checked": 3140,
+          "frontend_cells_checked": 1743,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19886,
+          "commit_cells_checked": 2934,
+          "composition_cells_checked": 14344,
+          "supervised_mask_checks": 79,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 162
+      },
+      {
+        "document_id": "40a7a0680bcb0de3f4976c76df5a82ebd013a9be01d5d7bd1fb13823184521fa",
+        "canonical_document_sha256": "40a7a0680bcb0de3f4976c76df5a82ebd013a9be01d5d7bd1fb13823184521fa",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:40a7a0680bcb0de3f4976c76df5a82ebd013a9be01d5d7bd1fb13823184521fa",
+        "training_kind": "native_replay",
+        "source_length": 167,
+        "source_span": [
+          5343,
+          5510
+        ],
+        "source_metadata_line": 60,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "80722662bdbc6bb24dfd5927e7ce768198a4c4fc39cbf9245d8ccba474cbda1f",
+        "supervised_targets": 81,
+        "original_verification": {
+          "tokens": 167,
+          "supervised_tokens": 81,
+          "supervised_invocation_tokens": 5,
+          "supervised_answer_tokens": 76,
+          "forced_tokens": 70,
+          "forced_by": {
+            "dictionary": 70
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 16,
+              "arguments": [
+                178605,
+                62117,
+                13477,
+                2173,
+                178606
+              ],
+              "terminal": 90,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 42658,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 72,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 76
+          },
+          "component_cells_checked": 3222,
+          "frontend_cells_checked": 1785,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 20374,
+          "commit_cells_checked": 3006,
+          "composition_cells_checked": 15197,
+          "supervised_mask_checks": 81,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 166
+      },
+      {
+        "document_id": "43cafb6cf04e29234e66fce7e72060531241d12d16a4cec8b682dc9ecd0ef575",
+        "canonical_document_sha256": "43cafb6cf04e29234e66fce7e72060531241d12d16a4cec8b682dc9ecd0ef575",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:43cafb6cf04e29234e66fce7e72060531241d12d16a4cec8b682dc9ecd0ef575",
+        "training_kind": "native_replay",
+        "source_length": 171,
+        "source_span": [
+          7478,
+          7649
+        ],
+        "source_metadata_line": 73,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "9c992928c4717ead5ab4db50443d1f702b1afcd58f840e6817e1c28736ac051c",
+        "supervised_targets": 83,
+        "original_verification": {
+          "tokens": 171,
+          "supervised_tokens": 83,
+          "supervised_invocation_tokens": 5,
+          "supervised_answer_tokens": 78,
+          "forced_tokens": 72,
+          "forced_by": {
+            "dictionary": 72
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 16,
+              "arguments": [
+                178605,
+                62117,
+                10533,
+                6988,
+                178606
+              ],
+              "terminal": 92,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 43678,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 74,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 78
+          },
+          "component_cells_checked": 3304,
+          "frontend_cells_checked": 1827,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 20862,
+          "commit_cells_checked": 3078,
+          "composition_cells_checked": 15048,
+          "supervised_mask_checks": 83,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 170
+      },
+      {
+        "document_id": "49cb2578f6a68f4da62211c5b542b70ec00acbb11c5ca8a9a035c6d7f3b6ae3b",
+        "canonical_document_sha256": "49cb2578f6a68f4da62211c5b542b70ec00acbb11c5ca8a9a035c6d7f3b6ae3b",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:49cb2578f6a68f4da62211c5b542b70ec00acbb11c5ca8a9a035c6d7f3b6ae3b",
+        "training_kind": "native_replay",
+        "source_length": 159,
+        "source_span": [
+          4701,
+          4860
+        ],
+        "source_metadata_line": 56,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "4271fc64a9710ad6c101021bc6b40509dd1337a006b5cae6d123c95e9442c5da",
+        "supervised_targets": 77,
+        "original_verification": {
+          "tokens": 159,
+          "supervised_tokens": 77,
+          "supervised_invocation_tokens": 6,
+          "supervised_answer_tokens": 71,
+          "forced_tokens": 65,
+          "forced_by": {
+            "dictionary": 65
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 17,
+              "arguments": [
+                178605,
+                62117,
+                6533,
+                303,
+                6185,
+                178606
+              ],
+              "terminal": 87,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 40618,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 67,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 72
+          },
+          "component_cells_checked": 3037,
+          "frontend_cells_checked": 1701,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19398,
+          "commit_cells_checked": 2862,
+          "composition_cells_checked": 14787,
+          "supervised_mask_checks": 77,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 158
+      },
+      {
+        "document_id": "4dc0bd9c3ca5706dbdf8fd64cf5a293217337cb48b589d9fee711f0075623bf0",
+        "canonical_document_sha256": "4dc0bd9c3ca5706dbdf8fd64cf5a293217337cb48b589d9fee711f0075623bf0",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:4dc0bd9c3ca5706dbdf8fd64cf5a293217337cb48b589d9fee711f0075623bf0",
+        "training_kind": "native_replay",
+        "source_length": 163,
+        "source_span": [
+          7983,
+          8146
+        ],
+        "source_metadata_line": 76,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "576f2364831ff1caad7062ab77d2b0a5bd3af36b438bb8d838f75bbcc378fa25",
+        "supervised_targets": 79,
+        "original_verification": {
+          "tokens": 163,
+          "supervised_tokens": 79,
+          "supervised_invocation_tokens": 6,
+          "supervised_answer_tokens": 73,
+          "forced_tokens": 67,
+          "forced_by": {
+            "dictionary": 67
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 17,
+              "arguments": [
+                178605,
+                62117,
+                4129,
+                380,
+                12723,
+                178606
+              ],
+              "terminal": 89,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 41638,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 69,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 74
+          },
+          "component_cells_checked": 3119,
+          "frontend_cells_checked": 1743,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19886,
+          "commit_cells_checked": 2934,
+          "composition_cells_checked": 14181,
+          "supervised_mask_checks": 79,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 162
+      },
+      {
+        "document_id": "50f8aa53060c45c9aaa0aeeaae11fe897d28d46642994e847bc308cdfacb6d69",
+        "canonical_document_sha256": "50f8aa53060c45c9aaa0aeeaae11fe897d28d46642994e847bc308cdfacb6d69",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:50f8aa53060c45c9aaa0aeeaae11fe897d28d46642994e847bc308cdfacb6d69",
+        "training_kind": "native_replay",
+        "source_length": 157,
+        "source_span": [
+          1455,
+          1612
+        ],
+        "source_metadata_line": 36,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "653b964afee9024bfb877588ec4b2a896e669174bebb385e2f56d0b11c8d409a",
+        "supervised_targets": 76,
+        "original_verification": {
+          "tokens": 157,
+          "supervised_tokens": 76,
+          "supervised_invocation_tokens": 6,
+          "supervised_answer_tokens": 70,
+          "forced_tokens": 64,
+          "forced_by": {
+            "dictionary": 64
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 17,
+              "arguments": [
+                178605,
+                62117,
+                812,
+                22837,
+                1023,
+                178606
+              ],
+              "terminal": 86,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 40108,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 66,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 71
+          },
+          "component_cells_checked": 2996,
+          "frontend_cells_checked": 1680,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19154,
+          "commit_cells_checked": 2826,
+          "composition_cells_checked": 12717,
+          "supervised_mask_checks": 76,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 156
+      },
+      {
+        "document_id": "54a93523268c49c9707ab0df6cce0c7c88d5ee34014da9e349093a258096d924",
+        "canonical_document_sha256": "54a93523268c49c9707ab0df6cce0c7c88d5ee34014da9e349093a258096d924",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:54a93523268c49c9707ab0df6cce0c7c88d5ee34014da9e349093a258096d924",
+        "training_kind": "native_replay",
+        "source_length": 167,
+        "source_span": [
+          3715,
+          3882
+        ],
+        "source_metadata_line": 50,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "762f303a30317cdec369733293374407ddf67e734e96450d7d7d13428c32b4a8",
+        "supervised_targets": 81,
+        "original_verification": {
+          "tokens": 167,
+          "supervised_tokens": 81,
+          "supervised_invocation_tokens": 5,
+          "supervised_answer_tokens": 76,
+          "forced_tokens": 70,
+          "forced_by": {
+            "dictionary": 70
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 16,
+              "arguments": [
+                178605,
+                62117,
+                8031,
+                12723,
+                178606
+              ],
+              "terminal": 90,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 42658,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 72,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 76
+          },
+          "component_cells_checked": 3222,
+          "frontend_cells_checked": 1785,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 20374,
+          "commit_cells_checked": 3006,
+          "composition_cells_checked": 15364,
+          "supervised_mask_checks": 81,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 166
+      },
+      {
+        "document_id": "5c27a937b40271df5c3ddc2a587ad45f7f14cd5e9eb62c4511cab8c82e5fc4f8",
+        "canonical_document_sha256": "5c27a937b40271df5c3ddc2a587ad45f7f14cd5e9eb62c4511cab8c82e5fc4f8",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:5c27a937b40271df5c3ddc2a587ad45f7f14cd5e9eb62c4511cab8c82e5fc4f8",
+        "training_kind": "native_replay",
+        "source_length": 165,
+        "source_span": [
+          4379,
+          4544
+        ],
+        "source_metadata_line": 54,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "20d7d2d8cf4a0ee1ef1f6063d3d9e4f0ec7d1103b2c772b5f70112bd392221a3",
+        "supervised_targets": 80,
+        "original_verification": {
+          "tokens": 165,
+          "supervised_tokens": 80,
+          "supervised_invocation_tokens": 5,
+          "supervised_answer_tokens": 75,
+          "forced_tokens": 69,
+          "forced_by": {
+            "dictionary": 69
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 16,
+              "arguments": [
+                178605,
+                62117,
+                2795,
+                23682,
+                178606
+              ],
+              "terminal": 89,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 42148,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 71,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 75
+          },
+          "component_cells_checked": 3181,
+          "frontend_cells_checked": 1764,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 20130,
+          "commit_cells_checked": 2970,
+          "composition_cells_checked": 14685,
+          "supervised_mask_checks": 80,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 164
+      },
+      {
+        "document_id": "5f23a280943d438d95e4fccadad622df3ca702b0ad746ad0a51d2ee90447d83e",
+        "canonical_document_sha256": "5f23a280943d438d95e4fccadad622df3ca702b0ad746ad0a51d2ee90447d83e",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:5f23a280943d438d95e4fccadad622df3ca702b0ad746ad0a51d2ee90447d83e",
+        "training_kind": "native_replay",
+        "source_length": 163,
+        "source_span": [
+          9432,
+          9595
+        ],
+        "source_metadata_line": 85,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "776a466566280fb272c28dc4fea6713c6271db08e2bde9ef14106a7f5a652b42",
+        "supervised_targets": 79,
+        "original_verification": {
+          "tokens": 163,
+          "supervised_tokens": 79,
+          "supervised_invocation_tokens": 5,
+          "supervised_answer_tokens": 74,
+          "forced_tokens": 68,
+          "forced_by": {
+            "dictionary": 68
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 16,
+              "arguments": [
+                178605,
+                62117,
+                2293,
+                5698,
+                178606
+              ],
+              "terminal": 88,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 41638,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 70,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 74
+          },
+          "component_cells_checked": 3140,
+          "frontend_cells_checked": 1743,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19886,
+          "commit_cells_checked": 2934,
+          "composition_cells_checked": 14344,
+          "supervised_mask_checks": 79,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 162
+      },
+      {
+        "document_id": "5fb0b1c4a4dd2c227ec1b6e02729f8d97cee1ed64e719c0fc3ff742315fbf055",
+        "canonical_document_sha256": "5fb0b1c4a4dd2c227ec1b6e02729f8d97cee1ed64e719c0fc3ff742315fbf055",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:5fb0b1c4a4dd2c227ec1b6e02729f8d97cee1ed64e719c0fc3ff742315fbf055",
+        "training_kind": "native_replay",
+        "source_length": 159,
+        "source_span": [
+          9915,
+          10074
+        ],
+        "source_metadata_line": 88,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "7b79bcc6231397cdfe4c409026287698c4af3d65468550db039a120677999c25",
+        "supervised_targets": 77,
+        "original_verification": {
+          "tokens": 159,
+          "supervised_tokens": 77,
+          "supervised_invocation_tokens": 6,
+          "supervised_answer_tokens": 71,
+          "forced_tokens": 65,
+          "forced_by": {
+            "dictionary": 65
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 17,
+              "arguments": [
+                178605,
+                62117,
+                4683,
+                304,
+                8329,
+                178606
+              ],
+              "terminal": 87,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 40618,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 67,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 72
+          },
+          "component_cells_checked": 3037,
+          "frontend_cells_checked": 1701,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19398,
+          "commit_cells_checked": 2862,
+          "composition_cells_checked": 13833,
+          "supervised_mask_checks": 77,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 158
+      },
+      {
+        "document_id": "66f41975d31dd5bcd096d2d5ebed2178cfcf4a4adc605939d41d280c897b65fc",
+        "canonical_document_sha256": "66f41975d31dd5bcd096d2d5ebed2178cfcf4a4adc605939d41d280c897b65fc",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:66f41975d31dd5bcd096d2d5ebed2178cfcf4a4adc605939d41d280c897b65fc",
+        "training_kind": "native_replay",
+        "source_length": 163,
+        "source_span": [
+          10561,
+          10724
+        ],
+        "source_metadata_line": 92,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "1e8c027abacac1b818bbd358b628174152f8b9052e58106df91ac3f356c87914",
+        "supervised_targets": 79,
+        "original_verification": {
+          "tokens": 163,
+          "supervised_tokens": 79,
+          "supervised_invocation_tokens": 5,
+          "supervised_answer_tokens": 74,
+          "forced_tokens": 68,
+          "forced_by": {
+            "dictionary": 68
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 16,
+              "arguments": [
+                178605,
+                62117,
+                3954,
+                20151,
+                178606
+              ],
+              "terminal": 88,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 41638,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 70,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 74
+          },
+          "component_cells_checked": 3140,
+          "frontend_cells_checked": 1743,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19886,
+          "commit_cells_checked": 2934,
+          "composition_cells_checked": 14833,
+          "supervised_mask_checks": 79,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 162
+      },
+      {
+        "document_id": "6a6808941150222aa8952d81dbed858c0f27569de652f67960cd478f1665e2a3",
+        "canonical_document_sha256": "6a6808941150222aa8952d81dbed858c0f27569de652f67960cd478f1665e2a3",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:6a6808941150222aa8952d81dbed858c0f27569de652f67960cd478f1665e2a3",
+        "training_kind": "native_replay",
+        "source_length": 175,
+        "source_span": [
+          12320,
+          12495
+        ],
+        "source_metadata_line": 103,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "85ba2b95afd46a915dd3e1dcb6e578a37ab4b48e32466bac5218f2123f07d7d5",
+        "supervised_targets": 85,
+        "original_verification": {
+          "tokens": 175,
+          "supervised_tokens": 85,
+          "supervised_invocation_tokens": 6,
+          "supervised_answer_tokens": 79,
+          "forced_tokens": 73,
+          "forced_by": {
+            "dictionary": 73
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 17,
+              "arguments": [
+                178605,
+                62117,
+                1951,
+                1407,
+                28715,
+                178606
+              ],
+              "terminal": 95,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 44698,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 75,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 80
+          },
+          "component_cells_checked": 3365,
+          "frontend_cells_checked": 1869,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 21350,
+          "commit_cells_checked": 3150,
+          "composition_cells_checked": 14875,
+          "supervised_mask_checks": 85,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 174
+      },
+      {
+        "document_id": "6becee41a48211fafe2f1ce158a44f4a47bdaf7dee2969f5a92992954d199656",
+        "canonical_document_sha256": "6becee41a48211fafe2f1ce158a44f4a47bdaf7dee2969f5a92992954d199656",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:6becee41a48211fafe2f1ce158a44f4a47bdaf7dee2969f5a92992954d199656",
+        "training_kind": "native_replay",
+        "source_length": 167,
+        "source_span": [
+          4049,
+          4216
+        ],
+        "source_metadata_line": 52,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "89149106f4dfb553dc5417cc7b166a6c057949e807b15b0d1bba28ec484ee84a",
+        "supervised_targets": 81,
+        "original_verification": {
+          "tokens": 167,
+          "supervised_tokens": 81,
+          "supervised_invocation_tokens": 6,
+          "supervised_answer_tokens": 75,
+          "forced_tokens": 69,
+          "forced_by": {
+            "dictionary": 69
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 17,
+              "arguments": [
+                178605,
+                62117,
+                4082,
+                307,
+                5363,
+                178606
+              ],
+              "terminal": 91,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 42658,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 71,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 76
+          },
+          "component_cells_checked": 3201,
+          "frontend_cells_checked": 1785,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 20374,
+          "commit_cells_checked": 3006,
+          "composition_cells_checked": 14863,
+          "supervised_mask_checks": 81,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 166
+      },
+      {
+        "document_id": "7c80fcadf7e012bba5445dda21a91f17ae1d1b9b0665816c7a00a52d68886801",
+        "canonical_document_sha256": "7c80fcadf7e012bba5445dda21a91f17ae1d1b9b0665816c7a00a52d68886801",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:7c80fcadf7e012bba5445dda21a91f17ae1d1b9b0665816c7a00a52d68886801",
+        "training_kind": "native_replay",
+        "source_length": 165,
+        "source_span": [
+          11207,
+          11372
+        ],
+        "source_metadata_line": 96,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "376d03c180633a0cdf600f62bd2f17d461471a34225a1004065af3f25ada5ac3",
+        "supervised_targets": 80,
+        "original_verification": {
+          "tokens": 165,
+          "supervised_tokens": 80,
+          "supervised_invocation_tokens": 6,
+          "supervised_answer_tokens": 74,
+          "forced_tokens": 68,
+          "forced_by": {
+            "dictionary": 68
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 17,
+              "arguments": [
+                178605,
+                62117,
+                50131,
+                903,
+                2036,
+                178606
+              ],
+              "terminal": 90,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 42148,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 70,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 75
+          },
+          "component_cells_checked": 3160,
+          "frontend_cells_checked": 1764,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 20130,
+          "commit_cells_checked": 2970,
+          "composition_cells_checked": 14850,
+          "supervised_mask_checks": 80,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 164
+      },
+      {
+        "document_id": "8623965c90fb4f671ba41323262f322a94fa4a519fc0c52c08a6573ecb8b6d41",
+        "canonical_document_sha256": "8623965c90fb4f671ba41323262f322a94fa4a519fc0c52c08a6573ecb8b6d41",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:8623965c90fb4f671ba41323262f322a94fa4a519fc0c52c08a6573ecb8b6d41",
+        "training_kind": "native_replay",
+        "source_length": 169,
+        "source_span": [
+          3379,
+          3548
+        ],
+        "source_metadata_line": 48,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "52159409f7305604aaea290dcd29da90d09efd0d41e2114d33739541c22dfa05",
+        "supervised_targets": 82,
+        "original_verification": {
+          "tokens": 169,
+          "supervised_tokens": 82,
+          "supervised_invocation_tokens": 6,
+          "supervised_answer_tokens": 76,
+          "forced_tokens": 70,
+          "forced_by": {
+            "dictionary": 70
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 17,
+              "arguments": [
+                178605,
+                62117,
+                7334,
+                304,
+                1862,
+                178606
+              ],
+              "terminal": 92,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 43168,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 72,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 77
+          },
+          "component_cells_checked": 3242,
+          "frontend_cells_checked": 1806,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 20618,
+          "commit_cells_checked": 3042,
+          "composition_cells_checked": 14872,
+          "supervised_mask_checks": 82,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 168
+      },
+      {
+        "document_id": "8d7b8ce19865e2d8984c0bbc32bb5c05eb63bfed68e8162a1649e81dfa34ff43",
+        "canonical_document_sha256": "8d7b8ce19865e2d8984c0bbc32bb5c05eb63bfed68e8162a1649e81dfa34ff43",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:8d7b8ce19865e2d8984c0bbc32bb5c05eb63bfed68e8162a1649e81dfa34ff43",
+        "training_kind": "native_replay",
+        "source_length": 163,
+        "source_span": [
+          10074,
+          10237
+        ],
+        "source_metadata_line": 89,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "5c4ede2b314af9b392517c893bbc95cf1537bdfa751030aa684564ebd1189f55",
+        "supervised_targets": 79,
+        "original_verification": {
+          "tokens": 163,
+          "supervised_tokens": 79,
+          "supervised_invocation_tokens": 5,
+          "supervised_answer_tokens": 74,
+          "forced_tokens": 68,
+          "forced_by": {
+            "dictionary": 68
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 16,
+              "arguments": [
+                178605,
+                62117,
+                4972,
+                9095,
+                178606
+              ],
+              "terminal": 88,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 41638,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 70,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 74
+          },
+          "component_cells_checked": 3140,
+          "frontend_cells_checked": 1743,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19886,
+          "commit_cells_checked": 2934,
+          "composition_cells_checked": 14833,
+          "supervised_mask_checks": 79,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 162
+      },
+      {
+        "document_id": "a169ed034d22c455dbe993813dfa5d5e300a3f653d5b32362c7cd96723b495d5",
+        "canonical_document_sha256": "a169ed034d22c455dbe993813dfa5d5e300a3f653d5b32362c7cd96723b495d5",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:a169ed034d22c455dbe993813dfa5d5e300a3f653d5b32362c7cd96723b495d5",
+        "training_kind": "native_replay",
+        "source_length": 43,
+        "source_span": [
+          1103,
+          1146
+        ],
+        "source_metadata_line": 30,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "608aae7e8dbc2ffa7763233cf8333184c121f7ab20e6eab71360c718b4ab6b5a",
+        "supervised_targets": 19,
+        "original_verification": {
+          "tokens": 43,
+          "supervised_tokens": 19,
+          "supervised_invocation_tokens": 3,
+          "supervised_answer_tokens": 16,
+          "forced_tokens": 10,
+          "forced_by": {
+            "dictionary": 10
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 14,
+              "arguments": [
+                178605,
+                13940,
+                178606
+              ],
+              "terminal": 26,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 11038,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 12,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 14
+          },
+          "component_cells_checked": 722,
+          "frontend_cells_checked": 483,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 5246,
+          "commit_cells_checked": 774,
+          "composition_cells_checked": 1935,
+          "supervised_mask_checks": 19,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 42
+      },
+      {
+        "document_id": "a56b79e2db3deb9bdaada7e131a07b2664f654678d410edd7d091fa3744df9fc",
+        "canonical_document_sha256": "a56b79e2db3deb9bdaada7e131a07b2664f654678d410edd7d091fa3744df9fc",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:a56b79e2db3deb9bdaada7e131a07b2664f654678d410edd7d091fa3744df9fc",
+        "training_kind": "native_replay",
+        "source_length": 161,
+        "source_span": [
+          2087,
+          2248
+        ],
+        "source_metadata_line": 40,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "5574f432d26fa012a299278b247cf0733845984a1c1819663ad8e871d4c272a7",
+        "supervised_targets": 78,
+        "original_verification": {
+          "tokens": 161,
+          "supervised_tokens": 78,
+          "supervised_invocation_tokens": 6,
+          "supervised_answer_tokens": 72,
+          "forced_tokens": 66,
+          "forced_by": {
+            "dictionary": 66
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 17,
+              "arguments": [
+                178605,
+                62117,
+                16340,
+                303,
+                5925,
+                178606
+              ],
+              "terminal": 88,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 41128,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 68,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 73
+          },
+          "component_cells_checked": 3078,
+          "frontend_cells_checked": 1722,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19642,
+          "commit_cells_checked": 2898,
+          "composition_cells_checked": 14007,
+          "supervised_mask_checks": 78,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 160
+      },
+      {
+        "document_id": "b36eb4dbd923baefa83aad7d3aa0809392ca9772efc7a73688b6c8b9f15f01ac",
+        "canonical_document_sha256": "b36eb4dbd923baefa83aad7d3aa0809392ca9772efc7a73688b6c8b9f15f01ac",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:b36eb4dbd923baefa83aad7d3aa0809392ca9772efc7a73688b6c8b9f15f01ac",
+        "training_kind": "native_replay",
+        "source_length": 161,
+        "source_span": [
+          2890,
+          3051
+        ],
+        "source_metadata_line": 45,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "2f812c863126fb80ec21cbd4d3623715560d95b489d47dab2d3efc8d1f32d1ca",
+        "supervised_targets": 78,
+        "original_verification": {
+          "tokens": 161,
+          "supervised_tokens": 78,
+          "supervised_invocation_tokens": 5,
+          "supervised_answer_tokens": 73,
+          "forced_tokens": 67,
+          "forced_by": {
+            "dictionary": 67
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 16,
+              "arguments": [
+                178605,
+                62117,
+                3253,
+                6732,
+                178606
+              ],
+              "terminal": 87,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 41128,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 69,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 73
+          },
+          "component_cells_checked": 3099,
+          "frontend_cells_checked": 1722,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19642,
+          "commit_cells_checked": 2898,
+          "composition_cells_checked": 14490,
+          "supervised_mask_checks": 78,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 160
+      },
+      {
+        "document_id": "b404edc4387a6bb8b2322ebbdbad31849c637cc79aa12dadf227f39e960b419d",
+        "canonical_document_sha256": "b404edc4387a6bb8b2322ebbdbad31849c637cc79aa12dadf227f39e960b419d",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:b404edc4387a6bb8b2322ebbdbad31849c637cc79aa12dadf227f39e960b419d",
+        "training_kind": "native_replay",
+        "source_length": 159,
+        "source_span": [
+          6176,
+          6335
+        ],
+        "source_metadata_line": 65,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "7da2b8d70e445d93661f20d6d4df15d43b80d0c7e931a64e62f5cb8fe0aed361",
+        "supervised_targets": 77,
+        "original_verification": {
+          "tokens": 159,
+          "supervised_tokens": 77,
+          "supervised_invocation_tokens": 6,
+          "supervised_answer_tokens": 71,
+          "forced_tokens": 65,
+          "forced_by": {
+            "dictionary": 65
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 17,
+              "arguments": [
+                178605,
+                62117,
+                20333,
+                815,
+                2893,
+                178606
+              ],
+              "terminal": 87,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 40618,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 67,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 72
+          },
+          "component_cells_checked": 3037,
+          "frontend_cells_checked": 1701,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19398,
+          "commit_cells_checked": 2862,
+          "composition_cells_checked": 13356,
+          "supervised_mask_checks": 77,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 158
+      },
+      {
+        "document_id": "bca4bdf4d0822920b11c3f69cbca136fca69cacddec52e73ea6e04f0d701b57a",
+        "canonical_document_sha256": "bca4bdf4d0822920b11c3f69cbca136fca69cacddec52e73ea6e04f0d701b57a",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:bca4bdf4d0822920b11c3f69cbca136fca69cacddec52e73ea6e04f0d701b57a",
+        "training_kind": "native_replay",
+        "source_length": 169,
+        "source_span": [
+          6007,
+          6176
+        ],
+        "source_metadata_line": 64,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "47b659f09c705f64f466c87262e502b38a517c8b80b3127b80bde01574afbd50",
+        "supervised_targets": 82,
+        "original_verification": {
+          "tokens": 169,
+          "supervised_tokens": 82,
+          "supervised_invocation_tokens": 5,
+          "supervised_answer_tokens": 77,
+          "forced_tokens": 71,
+          "forced_by": {
+            "dictionary": 71
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 16,
+              "arguments": [
+                178605,
+                62117,
+                8513,
+                2328,
+                178606
+              ],
+              "terminal": 91,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 43168,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 73,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 77
+          },
+          "component_cells_checked": 3263,
+          "frontend_cells_checked": 1806,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 20618,
+          "commit_cells_checked": 3042,
+          "composition_cells_checked": 14196,
+          "supervised_mask_checks": 82,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 168
+      },
+      {
+        "document_id": "c5d40be3aab570747ec7d179abf1057c32a7ef5aadd7052215588eca9326f1cb",
+        "canonical_document_sha256": "c5d40be3aab570747ec7d179abf1057c32a7ef5aadd7052215588eca9326f1cb",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:c5d40be3aab570747ec7d179abf1057c32a7ef5aadd7052215588eca9326f1cb",
+        "training_kind": "native_replay",
+        "source_length": 161,
+        "source_span": [
+          2407,
+          2568
+        ],
+        "source_metadata_line": 42,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "6c8789aecba11a2f0565a3324b3bf1e5423d0af080ea0f0bc70a6dc56c3b72a4",
+        "supervised_targets": 78,
+        "original_verification": {
+          "tokens": 161,
+          "supervised_tokens": 78,
+          "supervised_invocation_tokens": 5,
+          "supervised_answer_tokens": 73,
+          "forced_tokens": 67,
+          "forced_by": {
+            "dictionary": 67
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 16,
+              "arguments": [
+                178605,
+                62117,
+                12523,
+                18420,
+                178606
+              ],
+              "terminal": 87,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 41128,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 69,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 73
+          },
+          "component_cells_checked": 3099,
+          "frontend_cells_checked": 1722,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19642,
+          "commit_cells_checked": 2898,
+          "composition_cells_checked": 14168,
+          "supervised_mask_checks": 78,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 160
+      },
+      {
+        "document_id": "c6ee72925005384fe1776949ed59e4386dd628290d838da3aace695ff82a6af6",
+        "canonical_document_sha256": "c6ee72925005384fe1776949ed59e4386dd628290d838da3aace695ff82a6af6",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:c6ee72925005384fe1776949ed59e4386dd628290d838da3aace695ff82a6af6",
+        "training_kind": "native_replay",
+        "source_length": 161,
+        "source_span": [
+          10883,
+          11044
+        ],
+        "source_metadata_line": 94,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "352f047ec5b30eb68668193f802299b9a31d8b45e90f7ffba6f48dd40097851d",
+        "supervised_targets": 78,
+        "original_verification": {
+          "tokens": 161,
+          "supervised_tokens": 78,
+          "supervised_invocation_tokens": 6,
+          "supervised_answer_tokens": 72,
+          "forced_tokens": 66,
+          "forced_by": {
+            "dictionary": 66
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 17,
+              "arguments": [
+                178605,
+                62117,
+                13619,
+                18551,
+                8643,
+                178606
+              ],
+              "terminal": 88,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 41128,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 68,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 73
+          },
+          "component_cells_checked": 3078,
+          "frontend_cells_checked": 1722,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19642,
+          "commit_cells_checked": 2898,
+          "composition_cells_checked": 14329,
+          "supervised_mask_checks": 78,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 160
+      },
+      {
+        "document_id": "d5430b3b93db2c14c06d92da23924aa6a05da7b0a2f5391afa17a537e53e5f19",
+        "canonical_document_sha256": "d5430b3b93db2c14c06d92da23924aa6a05da7b0a2f5391afa17a537e53e5f19",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:d5430b3b93db2c14c06d92da23924aa6a05da7b0a2f5391afa17a537e53e5f19",
+        "training_kind": "native_replay",
+        "source_length": 163,
+        "source_span": [
+          11994,
+          12157
+        ],
+        "source_metadata_line": 101,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "3dbdef7f5b4adf1cfe598486d1535f7a951f5119c5137587c896ad8de0417125",
+        "supervised_targets": 79,
+        "original_verification": {
+          "tokens": 163,
+          "supervised_tokens": 79,
+          "supervised_invocation_tokens": 5,
+          "supervised_answer_tokens": 74,
+          "forced_tokens": 68,
+          "forced_by": {
+            "dictionary": 68
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 16,
+              "arguments": [
+                178605,
+                62117,
+                59359,
+                77332,
+                178606
+              ],
+              "terminal": 88,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 41638,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 70,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 74
+          },
+          "component_cells_checked": 3140,
+          "frontend_cells_checked": 1743,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 19886,
+          "commit_cells_checked": 2934,
+          "composition_cells_checked": 14181,
+          "supervised_mask_checks": 79,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 162
+      },
+      {
+        "document_id": "ebd71058832940df3a4d21fcf69b2040faee655d534553e3c50695e7bd2ce5ef",
+        "canonical_document_sha256": "ebd71058832940df3a4d21fcf69b2040faee655d534553e3c50695e7bd2ce5ef",
+        "family": "dictionary.lookup",
+        "split": "train",
+        "training_identity": "dictionary_repair:ebd71058832940df3a4d21fcf69b2040faee655d534553e3c50695e7bd2ce5ef",
+        "training_kind": "native_replay",
+        "source_length": 165,
+        "source_span": [
+          8629,
+          8794
+        ],
+        "source_metadata_line": 80,
+        "source_manifest_sha256": "50fc9d3c58cdfb36a65d34718d90931d3cdc23140e9a8126ea80d21bc79c5fff",
+        "body_sha256": "4cb240960c4df7fcdf57d685a537dc57ceebac26fdae46683a03095214207d4b",
+        "supervised_targets": 80,
+        "original_verification": {
+          "tokens": 165,
+          "supervised_tokens": 80,
+          "supervised_invocation_tokens": 7,
+          "supervised_answer_tokens": 73,
+          "forced_tokens": 67,
+          "forced_by": {
+            "dictionary": 67
+          },
+          "calls": [
+            {
+              "capability": 14,
+              "operation": 0,
+              "ticket": 1,
+              "status": 1,
+              "start": 18,
+              "arguments": [
+                178605,
+                62117,
+                8339,
+                14668,
+                276,
+                716,
+                178606
+              ],
+              "terminal": 91,
+              "error": 0
+            }
+          ],
+          "artifact_verified": true,
+          "model_present": false,
+          "gpu_executed": false,
+          "call_ledger_verified": true,
+          "call_profile_sha256": "400716e3bbaf7360c24761a13f1165e3412d747c6dc32d67725204e1589501ea",
+          "call_graph_cells_checked": 42148,
+          "backend": "offline exact normalized int64 graphs plus independent protocol specifications",
+          "bundle_manifest_sha256": "7bd117c132596e3921e867d4d23aed459e112ff17a8983b41d334c5208814a76",
+          "component_positions": {
+            "echo": 69,
+            "fs": 1,
+            "sha": 1,
+            "calc": 1,
+            "json": 1,
+            "big": 1,
+            "spell": 1,
+            "sort": 1,
+            "vm": 1,
+            "dictionary": 75
+          },
+          "component_cells_checked": 3139,
+          "frontend_cells_checked": 1764,
+          "canonical_codec_cells_checked": 31,
+          "router_cells_checked": 20130,
+          "commit_cells_checked": 2970,
+          "composition_cells_checked": 14190,
+          "supervised_mask_checks": 80,
+          "scope": "native opcode/source/control/composition record; no learned invocation or GPU policy certification"
+        },
+        "N": 164
+      }
+    ],
+    "removed": [
+      {
+        "pool": "native",
+        "local_shard": 203,
+        "row": 0,
+        "N": 194,
+        "id": "native:9953e2465bfb86eba61d003e22c116f41fc5708f13fb369493635f6407b8d8af",
+        "targets": 93,
+        "kind": "native_replay",
+        "epoch": 0,
+        "shard": 203
+      },
+      {
+        "pool": "native",
+        "local_shard": 148,
+        "row": 0,
+        "N": 190,
+        "id": "native:5cb6afc30700dd2da8f99a3f422e1ca5583eca76543dd13077ff4f26a07d6ec9",
+        "targets": 91,
+        "kind": "native_replay",
+        "epoch": 0,
+        "shard": 148
+      },
+      {
+        "pool": "native",
+        "local_shard": 236,
+        "row": 0,
+        "N": 192,
+        "id": "native:d12c343b31f2f1e25455fe868a9acd736cadfe85bb6c7ea3c973a3ff331ba748",
+        "targets": 92,
+        "kind": "native_replay",
+        "epoch": 0,
+        "shard": 236
+      },
+      {
+        "pool": "native",
+        "local_shard": 346,
+        "row": 0,
+        "N": 194,
+        "id": "native:d7bf07c889bb45bcedf51790ae6d729c131f0c66c8464b204926145f1d281613",
+        "targets": 93,
+        "kind": "native_replay",
+        "epoch": 1,
+        "shard": 346
+      },
+      {
+        "pool": "native",
+        "local_shard": 247,
+        "row": 0,
+        "N": 72,
+        "id": "native:2109dd9cd9acbb0f52a7e350aef86837cef24b9865bc4fd537dc42537f92d3fe",
+        "targets": 32,
+        "kind": "native_replay",
+        "epoch": 1,
+        "shard": 247
+      },
+      {
+        "pool": "native",
+        "local_shard": 313,
+        "row": 0,
+        "N": 72,
+        "id": "native:c0d7f55f8852bf78cb5a17727cc6d8cb1093775c2ec7a9b0434cdcfb57b1fc18",
+        "targets": 32,
+        "kind": "native_replay",
+        "epoch": 1,
+        "shard": 313
+      },
+      {
+        "pool": "native",
+        "local_shard": 489,
+        "row": 0,
+        "N": 202,
+        "id": "native:a9c97291dd6c98e3b746143998d62058bd9344f6115b13be3baaa8c037e0c035",
+        "targets": 97,
+        "kind": "native_replay",
+        "epoch": 2,
+        "shard": 489
+      },
+      {
+        "pool": "native",
+        "local_shard": 368,
+        "row": 0,
+        "N": 196,
+        "id": "native:b6cefc7aa8d3065cd3d0b20d79f83564d02f39faee9383ed50739b672a87662d",
+        "targets": 94,
+        "kind": "native_replay",
+        "epoch": 2,
+        "shard": 368
+      },
+      {
+        "pool": "native",
+        "local_shard": 423,
+        "row": 0,
+        "N": 196,
+        "id": "native:ad44141a21f7dbbd1d8d85dd76249a5e3a5b0018abc183f50a5afc42408d3458",
+        "targets": 94,
+        "kind": "native_replay",
+        "epoch": 2,
+        "shard": 423
+      },
+      {
+        "pool": "native",
+        "local_shard": 379,
+        "row": 0,
+        "N": 192,
+        "id": "native:bf3bbc6908056dfea572987cea6192e2f44fbb5aaf6adae037c4fc95832f7b3c",
+        "targets": 92,
+        "kind": "native_replay",
+        "epoch": 2,
+        "shard": 379
+      },
+      {
+        "pool": "native",
+        "local_shard": 500,
+        "row": 0,
+        "N": 64,
+        "id": "native:736e790090dbeb076962daf30b091e64a9c64e17a3fb6eeb41cc4a57e0a0828f",
+        "targets": 28,
+        "kind": "native_replay",
+        "epoch": 3,
+        "shard": 500
+      },
+      {
+        "pool": "native",
+        "local_shard": 511,
+        "row": 0,
+        "N": 194,
+        "id": "native:986e37222bc602afbec8686d4e8268e383d57da78c4981ed1662a9d2e8dd04a1",
+        "targets": 93,
+        "kind": "native_replay",
+        "epoch": 3,
+        "shard": 511
+      },
+      {
+        "pool": "native",
+        "local_shard": 555,
+        "row": 0,
+        "N": 192,
+        "id": "native:1f3d0672d4f0cda5fc30dd150942fb7fa67874f1003e7ac3cac462fb05c4bfe1",
+        "targets": 92,
+        "kind": "native_replay",
+        "epoch": 3,
+        "shard": 555
+      },
+      {
+        "pool": "native",
+        "local_shard": 566,
+        "row": 0,
+        "N": 72,
+        "id": "native:c7025c8c9174c1d1cb3c96d86dc7165852fe00e88783a60b58a41ae3efa0c2d5",
+        "targets": 32,
+        "kind": "native_replay",
+        "epoch": 3,
+        "shard": 566
+      },
+      {
+        "pool": "native",
+        "local_shard": 588,
+        "row": 0,
+        "N": 192,
+        "id": "native:042c82c3904d914fcda9bb566a50b9418e98432f7cb9478484d95f8b9b35408b",
+        "targets": 92,
+        "kind": "native_replay",
+        "epoch": 3,
+        "shard": 588
+      },
+      {
+        "pool": "native",
+        "local_shard": 742,
+        "row": 0,
+        "N": 186,
+        "id": "native:6a461690422b11927b3832a42418c5bc76c4f867770a8ebc0e66a742b1c89300",
+        "targets": 89,
+        "kind": "native_replay",
+        "epoch": 4,
+        "shard": 742
+      },
+      {
+        "pool": "native",
+        "local_shard": 676,
+        "row": 0,
+        "N": 190,
+        "id": "native:18fd5d7da1e146a49a826dc99f6115d8b4ced40aa414b37a41ae6f78275f80e0",
+        "targets": 91,
+        "kind": "native_replay",
+        "epoch": 4,
+        "shard": 676
+      },
+      {
+        "pool": "native",
+        "local_shard": 665,
+        "row": 0,
+        "N": 60,
+        "id": "native:b18af3745a0169d0f15d44f386c85595a817021b214f9ed42f3a02c2a199c923",
+        "targets": 26,
+        "kind": "native_replay",
+        "epoch": 4,
+        "shard": 665
+      },
+      {
+        "pool": "native",
+        "local_shard": 764,
+        "row": 0,
+        "N": 192,
+        "id": "native:8ec8febdb3264b13395e818af3e2379bb3842caa4c129a8b8464f9ae3d4671f4",
+        "targets": 92,
+        "kind": "native_replay",
+        "epoch": 5,
+        "shard": 764
+      },
+      {
+        "pool": "native",
+        "local_shard": 775,
+        "row": 0,
+        "N": 192,
+        "id": "native:25e018f14f80ce983847a54b0214a89259e02ab9ae76ca49cfe54cf051da8d96",
+        "targets": 92,
+        "kind": "native_replay",
+        "epoch": 5,
+        "shard": 775
+      },
+      {
+        "pool": "native",
+        "local_shard": 852,
+        "row": 0,
+        "N": 194,
+        "id": "native:99d268b64f9fd26f8e05be8c0956307b1fb38dc5ffc6efa293050cb6789776dc",
+        "targets": 93,
+        "kind": "native_replay",
+        "epoch": 5,
+        "shard": 852
+      },
+      {
+        "pool": "native",
+        "local_shard": 841,
+        "row": 0,
+        "N": 192,
+        "id": "native:2e554400631e5d4d7452dc1dba63477aec9e268be853ea057d7702c6de9559cf",
+        "targets": 92,
+        "kind": "native_replay",
+        "epoch": 5,
+        "shard": 841
+      },
+      {
+        "pool": "native",
+        "local_shard": 896,
+        "row": 0,
+        "N": 192,
+        "id": "native:506a4bca3dd27343fb2bd6db9dfef0a4098a5c5904635b3bd46fbe64845db84f",
+        "targets": 92,
+        "kind": "native_replay",
+        "epoch": 6,
+        "shard": 896
+      },
+      {
+        "pool": "native",
+        "local_shard": 940,
+        "row": 0,
+        "N": 192,
+        "id": "native:4dea6734e55db5dc38c4cdfe3ef98704ee85708790fd814bbbf93286f03f8cec",
+        "targets": 92,
+        "kind": "native_replay",
+        "epoch": 6,
+        "shard": 940
+      },
+      {
+        "pool": "native",
+        "local_shard": 1094,
+        "row": 0,
+        "N": 194,
+        "id": "native:fa7c306440db8bfd2cdad6f4339d023d217492ade989c5b50f5e4a6057ac9742",
+        "targets": 93,
+        "kind": "native_replay",
+        "epoch": 7,
+        "shard": 1094
+      },
+      {
+        "pool": "native",
+        "local_shard": 1127,
+        "row": 0,
+        "N": 198,
+        "id": "native:16a98e914697bb20925bddfe091ac3aaf95f9f665e298fa65fe80bb017833f9b",
+        "targets": 95,
+        "kind": "native_replay",
+        "epoch": 7,
+        "shard": 1127
+      },
+      {
+        "pool": "native",
+        "local_shard": 1050,
+        "row": 0,
+        "N": 194,
+        "id": "native:3d977e972158e84c46ae8e34480b0719764c9c7815fc6432d35c8bb1954afc8a",
+        "targets": 93,
+        "kind": "native_replay",
+        "epoch": 7,
+        "shard": 1050
+      },
+      {
+        "pool": "native",
+        "local_shard": 1083,
+        "row": 0,
+        "N": 196,
+        "id": "native:7afb6ae7b15ae235369c5896244258af7dd43aff72164d47ad8720cce8157446",
+        "targets": 94,
+        "kind": "native_replay",
+        "epoch": 7,
+        "shard": 1083
+      },
+      {
+        "pool": "native",
+        "local_shard": 1105,
+        "row": 0,
+        "N": 70,
+        "id": "native:6adaee19cf0f63a2a6d084adf7fe03c3301cd2b52a4ad5e0547a42c89d382763",
+        "targets": 31,
+        "kind": "native_replay",
+        "epoch": 7,
+        "shard": 1105
+      },
+      {
+        "pool": "native",
+        "local_shard": 1061,
+        "row": 0,
+        "N": 186,
+        "id": "native:406761fda9866e4a399e7b66531352ce72b8e5a356e842cba2ec8715f01f327c",
+        "targets": 89,
+        "kind": "native_replay",
+        "epoch": 7,
+        "shard": 1061
+      },
+      {
+        "pool": "native",
+        "local_shard": 1017,
+        "row": 0,
+        "N": 196,
+        "id": "native:e61f8156fe83ccad0ff81f02aa5bdc61208b672e0c979e4a576406636b3fe600",
+        "targets": 94,
+        "kind": "native_replay",
+        "epoch": 7,
+        "shard": 1017
+      }
+    ],
+    "replacement_input_positions": 5238,
+    "selection_rule": "Lexicographic grouped subset-sum: 33 distinct bodies totaling 5238 positions; 31 infeasible.",
+    "schedule_seed": 20261119,
+    "schedule_attempts": 1,
+    "slot_replacements": {
+      "6": [
+        "dictionary_repair:05b92f3930a441e7475956a9bc3c7848093a87d0317711e2982cb6a654c76439",
+        "dictionary_repair:d5430b3b93db2c14c06d92da23924aa6a05da7b0a2f5391afa17a537e53e5f19"
+      ],
+      "99": [
+        "dictionary_repair:4dc0bd9c3ca5706dbdf8fd64cf5a293217337cb48b589d9fee711f0075623bf0"
+      ],
+      "268": [
+        "dictionary_repair:23fa04d771f5666a9b73c548199cc12aa29b130fe964e590aaf412188d10cac1"
+      ],
+      "324": [
+        "dictionary_repair:5fb0b1c4a4dd2c227ec1b6e02729f8d97cee1ed64e719c0fc3ff742315fbf055"
+      ],
+      "392": [
+        "dictionary_repair:1d3306abaae1f986d351eb21a2e49f35ad1bcb01da711ff78bb8963f9b35ec52"
+      ],
+      "416": [
+        "dictionary_repair:6becee41a48211fafe2f1ce158a44f4a47bdaf7dee2969f5a92992954d199656"
+      ],
+      "570": [
+        "dictionary_repair:43cafb6cf04e29234e66fce7e72060531241d12d16a4cec8b682dc9ecd0ef575"
+      ],
+      "584": [
+        "dictionary_repair:5f23a280943d438d95e4fccadad622df3ca702b0ad746ad0a51d2ee90447d83e"
+      ],
+      "634": [
+        "dictionary_repair:088f66611ce0e8ce74acb93a207a360f8d0f93b63f043630e5a323c4459505f1"
+      ],
+      "690": [
+        "dictionary_repair:8d7b8ce19865e2d8984c0bbc32bb5c05eb63bfed68e8162a1649e81dfa34ff43"
+      ],
+      "837": [
+        "dictionary_repair:a169ed034d22c455dbe993813dfa5d5e300a3f653d5b32362c7cd96723b495d5"
+      ],
+      "915": [
+        "dictionary_repair:12ca1e0425ca232b810ac9959c00c91ca74b0f33bddef13cd699aa1cc6e98d00"
+      ],
+      "958": [
+        "dictionary_repair:b36eb4dbd923baefa83aad7d3aa0809392ca9772efc7a73688b6c8b9f15f01ac",
+        "dictionary_repair:7c80fcadf7e012bba5445dda21a91f17ae1d1b9b0665816c7a00a52d68886801"
+      ],
+      "970": [
+        "dictionary_repair:5c27a937b40271df5c3ddc2a587ad45f7f14cd5e9eb62c4511cab8c82e5fc4f8"
+      ],
+      "1001": [
+        "dictionary_repair:bca4bdf4d0822920b11c3f69cbca136fca69cacddec52e73ea6e04f0d701b57a"
+      ],
+      "1212": [
+        "dictionary_repair:40a7a0680bcb0de3f4976c76df5a82ebd013a9be01d5d7bd1fb13823184521fa"
+      ],
+      "1293": [
+        "dictionary_repair:19e873e8c466b45d4b430e2eb7e51c24379dac161e61dd8568f9b8f9db3682ad"
+      ],
+      "1351": [
+        "dictionary_repair:a56b79e2db3deb9bdaada7e131a07b2664f654678d410edd7d091fa3744df9fc"
+      ],
+      "1422": [
+        "dictionary_repair:6a6808941150222aa8952d81dbed858c0f27569de652f67960cd478f1665e2a3"
+      ],
+      "1496": [
+        "dictionary_repair:c5d40be3aab570747ec7d179abf1057c32a7ef5aadd7052215588eca9326f1cb"
+      ],
+      "1556": [
+        "dictionary_repair:04a8cbfb3d793bb2149e83af147bd67f4ea725abda9af367d1a87ef84e849942"
+      ],
+      "1612": [
+        "dictionary_repair:49cb2578f6a68f4da62211c5b542b70ec00acbb11c5ca8a9a035c6d7f3b6ae3b"
+      ],
+      "1662": [
+        "dictionary_repair:54a93523268c49c9707ab0df6cce0c7c88d5ee34014da9e349093a258096d924"
+      ],
+      "1782": [
+        "dictionary_repair:8623965c90fb4f671ba41323262f322a94fa4a519fc0c52c08a6573ecb8b6d41"
+      ],
+      "1905": [
+        "dictionary_repair:66f41975d31dd5bcd096d2d5ebed2178cfcf4a4adc605939d41d280c897b65fc"
+      ],
+      "1932": [
+        "dictionary_repair:2ebfb630475055f9071918b5a5456ddbae65e6b9d6048b029007b8be2a6104b1"
+      ],
+      "1993": [
+        "dictionary_repair:00e1b9750f57e910dba6e560017a9a5671d15f5e2d4257aae115f105a5790d00"
+      ],
+      "2021": [
+        "dictionary_repair:b404edc4387a6bb8b2322ebbdbad31849c637cc79aa12dadf227f39e960b419d"
+      ],
+      "2045": [
+        "dictionary_repair:ebd71058832940df3a4d21fcf69b2040faee655d534553e3c50695e7bd2ce5ef"
+      ],
+      "2147": [
+        "dictionary_repair:50f8aa53060c45c9aaa0aeeaae11fe897d28d46642994e847bc308cdfacb6d69"
+      ],
+      "2174": [
+        "dictionary_repair:c6ee72925005384fe1776949ed59e4386dd628290d838da3aace695ff82a6af6"
+      ]
+    },
+    "old_groups": [
+      {
+        "update": 1,
+        "cursor": 12,
+        "positions": 2103
+      },
+      {
+        "update": 2,
+        "cursor": 25,
+        "positions": 2129
+      },
+      {
+        "update": 3,
+        "cursor": 33,
+        "positions": 2313
+      },
+      {
+        "update": 4,
+        "cursor": 37,
+        "positions": 2242
+      },
+      {
+        "update": 5,
+        "cursor": 47,
+        "positions": 2133
+      },
+      {
+        "update": 6,
+        "cursor": 61,
+        "positions": 2063
+      },
+      {
+        "update": 7,
+        "cursor": 77,
+        "positions": 2873
+      },
+      {
+        "update": 8,
+        "cursor": 85,
+        "positions": 2614
+      },
+      {
+        "update": 9,
+        "cursor": 92,
+        "positions": 2364
+      },
+      {
+        "update": 10,
+        "cursor": 101,
+        "positions": 2083
+      },
+      {
+        "update": 11,
+        "cursor": 116,
+        "positions": 2162
+      },
+      {
+        "update": 12,
+        "cursor": 125,
+        "positions": 2136
+      },
+      {
+        "update": 13,
+        "cursor": 133,
+        "positions": 2525
+      },
+      {
+        "update": 14,
+        "cursor": 142,
+        "positions": 2158
+      },
+      {
+        "update": 15,
+        "cursor": 147,
+        "positions": 2197
+      },
+      {
+        "update": 16,
+        "cursor": 157,
+        "positions": 2517
+      },
+      {
+        "update": 17,
+        "cursor": 164,
+        "positions": 2739
+      },
+      {
+        "update": 18,
+        "cursor": 174,
+        "positions": 3088
+      },
+      {
+        "update": 19,
+        "cursor": 183,
+        "positions": 2165
+      },
+      {
+        "update": 20,
+        "cursor": 187,
+        "positions": 2825
+      },
+      {
+        "update": 21,
+        "cursor": 199,
+        "positions": 2695
+      },
+      {
+        "update": 22,
+        "cursor": 211,
+        "positions": 3008
+      },
+      {
+        "update": 23,
+        "cursor": 222,
+        "positions": 2109
+      },
+      {
+        "update": 24,
+        "cursor": 229,
+        "positions": 2248
+      },
+      {
+        "update": 25,
+        "cursor": 238,
+        "positions": 2164
+      },
+      {
+        "update": 26,
+        "cursor": 246,
+        "positions": 2075
+      },
+      {
+        "update": 27,
+        "cursor": 255,
+        "positions": 2415
+      },
+      {
+        "update": 28,
+        "cursor": 266,
+        "positions": 2126
+      },
+      {
+        "update": 29,
+        "cursor": 273,
+        "positions": 2165
+      },
+      {
+        "update": 30,
+        "cursor": 283,
+        "positions": 2844
+      },
+      {
+        "update": 31,
+        "cursor": 295,
+        "positions": 2198
+      },
+      {
+        "update": 32,
+        "cursor": 303,
+        "positions": 2317
+      },
+      {
+        "update": 33,
+        "cursor": 312,
+        "positions": 2145
+      },
+      {
+        "update": 34,
+        "cursor": 326,
+        "positions": 2904
+      },
+      {
+        "update": 35,
+        "cursor": 330,
+        "positions": 2094
+      },
+      {
+        "update": 36,
+        "cursor": 344,
+        "positions": 2136
+      },
+      {
+        "update": 37,
+        "cursor": 355,
+        "positions": 2103
+      },
+      {
+        "update": 38,
+        "cursor": 363,
+        "positions": 2792
+      },
+      {
+        "update": 39,
+        "cursor": 367,
+        "positions": 2465
+      },
+      {
+        "update": 40,
+        "cursor": 376,
+        "positions": 2082
+      },
+      {
+        "update": 41,
+        "cursor": 383,
+        "positions": 2114
+      },
+      {
+        "update": 42,
+        "cursor": 399,
+        "positions": 2935
+      },
+      {
+        "update": 43,
+        "cursor": 407,
+        "positions": 2880
+      },
+      {
+        "update": 44,
+        "cursor": 411,
+        "positions": 2102
+      },
+      {
+        "update": 45,
+        "cursor": 421,
+        "positions": 2973
+      },
+      {
+        "update": 46,
+        "cursor": 431,
+        "positions": 2113
+      },
+      {
+        "update": 47,
+        "cursor": 449,
+        "positions": 2260
+      },
+      {
+        "update": 48,
+        "cursor": 457,
+        "positions": 2731
+      },
+      {
+        "update": 49,
+        "cursor": 469,
+        "positions": 2536
+      },
+      {
+        "update": 50,
+        "cursor": 474,
+        "positions": 2196
+      },
+      {
+        "update": 51,
+        "cursor": 480,
+        "positions": 2588
+      },
+      {
+        "update": 52,
+        "cursor": 489,
+        "positions": 2146
+      },
+      {
+        "update": 53,
+        "cursor": 498,
+        "positions": 2059
+      },
+      {
+        "update": 54,
+        "cursor": 506,
+        "positions": 2056
+      },
+      {
+        "update": 55,
+        "cursor": 521,
+        "positions": 2536
+      },
+      {
+        "update": 56,
+        "cursor": 530,
+        "positions": 2130
+      },
+      {
+        "update": 57,
+        "cursor": 533,
+        "positions": 2207
+      },
+      {
+        "update": 58,
+        "cursor": 544,
+        "positions": 2936
+      },
+      {
+        "update": 59,
+        "cursor": 551,
+        "positions": 2682
+      },
+      {
+        "update": 60,
+        "cursor": 559,
+        "positions": 2187
+      },
+      {
+        "update": 61,
+        "cursor": 569,
+        "positions": 2154
+      },
+      {
+        "update": 62,
+        "cursor": 578,
+        "positions": 2106
+      },
+      {
+        "update": 63,
+        "cursor": 583,
+        "positions": 2548
+      },
+      {
+        "update": 64,
+        "cursor": 602,
+        "positions": 2164
+      },
+      {
+        "update": 65,
+        "cursor": 610,
+        "positions": 2174
+      },
+      {
+        "update": 66,
+        "cursor": 618,
+        "positions": 2789
+      },
+      {
+        "update": 67,
+        "cursor": 625,
+        "positions": 2420
+      },
+      {
+        "update": 68,
+        "cursor": 628,
+        "positions": 3010
+      },
+      {
+        "update": 69,
+        "cursor": 641,
+        "positions": 2061
+      },
+      {
+        "update": 70,
+        "cursor": 653,
+        "positions": 2491
+      },
+      {
+        "update": 71,
+        "cursor": 663,
+        "positions": 2166
+      },
+      {
+        "update": 72,
+        "cursor": 672,
+        "positions": 2194
+      },
+      {
+        "update": 73,
+        "cursor": 676,
+        "positions": 2178
+      },
+      {
+        "update": 74,
+        "cursor": 687,
+        "positions": 2212
+      },
+      {
+        "update": 75,
+        "cursor": 697,
+        "positions": 3051
+      },
+      {
+        "update": 76,
+        "cursor": 705,
+        "positions": 2119
+      },
+      {
+        "update": 77,
+        "cursor": 714,
+        "positions": 2188
+      },
+      {
+        "update": 78,
+        "cursor": 721,
+        "positions": 2371
+      },
+      {
+        "update": 79,
+        "cursor": 729,
+        "positions": 2090
+      },
+      {
+        "update": 80,
+        "cursor": 739,
+        "positions": 2861
+      },
+      {
+        "update": 81,
+        "cursor": 749,
+        "positions": 2080
+      },
+      {
+        "update": 82,
+        "cursor": 766,
+        "positions": 2152
+      },
+      {
+        "update": 83,
+        "cursor": 773,
+        "positions": 2742
+      },
+      {
+        "update": 84,
+        "cursor": 783,
+        "positions": 2512
+      },
+      {
+        "update": 85,
+        "cursor": 789,
+        "positions": 2202
+      },
+      {
+        "update": 86,
+        "cursor": 799,
+        "positions": 2230
+      },
+      {
+        "update": 87,
+        "cursor": 810,
+        "positions": 2071
+      },
+      {
+        "update": 88,
+        "cursor": 817,
+        "positions": 2413
+      },
+      {
+        "update": 89,
+        "cursor": 830,
+        "positions": 2143
+      },
+      {
+        "update": 90,
+        "cursor": 842,
+        "positions": 2082
+      },
+      {
+        "update": 91,
+        "cursor": 852,
+        "positions": 3050
+      },
+      {
+        "update": 92,
+        "cursor": 865,
+        "positions": 2257
+      },
+      {
+        "update": 93,
+        "cursor": 883,
+        "positions": 2884
+      },
+      {
+        "update": 94,
+        "cursor": 899,
+        "positions": 2456
+      },
+      {
+        "update": 95,
+        "cursor": 907,
+        "positions": 2260
+      },
+      {
+        "update": 96,
+        "cursor": 912,
+        "positions": 2361
+      },
+      {
+        "update": 97,
+        "cursor": 922,
+        "positions": 2630
+      },
+      {
+        "update": 98,
+        "cursor": 927,
+        "positions": 2049
+      },
+      {
+        "update": 99,
+        "cursor": 937,
+        "positions": 2281
+      },
+      {
+        "update": 100,
+        "cursor": 944,
+        "positions": 2214
+      },
+      {
+        "update": 101,
+        "cursor": 955,
+        "positions": 3137
+      },
+      {
+        "update": 102,
+        "cursor": 962,
+        "positions": 2249
+      },
+      {
+        "update": 103,
+        "cursor": 969,
+        "positions": 2327
+      },
+      {
+        "update": 104,
+        "cursor": 974,
+        "positions": 2350
+      },
+      {
+        "update": 105,
+        "cursor": 982,
+        "positions": 2662
+      },
+      {
+        "update": 106,
+        "cursor": 990,
+        "positions": 2080
+      },
+      {
+        "update": 107,
+        "cursor": 998,
+        "positions": 2165
+      },
+      {
+        "update": 108,
+        "cursor": 1003,
+        "positions": 2134
+      },
+      {
+        "update": 109,
+        "cursor": 1011,
+        "positions": 2122
+      },
+      {
+        "update": 110,
+        "cursor": 1022,
+        "positions": 2168
+      },
+      {
+        "update": 111,
+        "cursor": 1026,
+        "positions": 2268
+      },
+      {
+        "update": 112,
+        "cursor": 1044,
+        "positions": 2068
+      },
+      {
+        "update": 113,
+        "cursor": 1050,
+        "positions": 3116
+      },
+      {
+        "update": 114,
+        "cursor": 1065,
+        "positions": 2606
+      },
+      {
+        "update": 115,
+        "cursor": 1072,
+        "positions": 2100
+      },
+      {
+        "update": 116,
+        "cursor": 1078,
+        "positions": 2188
+      },
+      {
+        "update": 117,
+        "cursor": 1088,
+        "positions": 2512
+      },
+      {
+        "update": 118,
+        "cursor": 1098,
+        "positions": 2163
+      },
+      {
+        "update": 119,
+        "cursor": 1106,
+        "positions": 2984
+      },
+      {
+        "update": 120,
+        "cursor": 1118,
+        "positions": 2064
+      },
+      {
+        "update": 121,
+        "cursor": 1125,
+        "positions": 2693
+      },
+      {
+        "update": 122,
+        "cursor": 1138,
+        "positions": 2805
+      },
+      {
+        "update": 123,
+        "cursor": 1142,
+        "positions": 2413
+      },
+      {
+        "update": 124,
+        "cursor": 1154,
+        "positions": 2175
+      },
+      {
+        "update": 125,
+        "cursor": 1162,
+        "positions": 2128
+      },
+      {
+        "update": 126,
+        "cursor": 1166,
+        "positions": 2602
+      },
+      {
+        "update": 127,
+        "cursor": 1174,
+        "positions": 2503
+      },
+      {
+        "update": 128,
+        "cursor": 1190,
+        "positions": 2066
+      },
+      {
+        "update": 129,
+        "cursor": 1199,
+        "positions": 2814
+      },
+      {
+        "update": 130,
+        "cursor": 1205,
+        "positions": 2246
+      },
+      {
+        "update": 131,
+        "cursor": 1209,
+        "positions": 2139
+      },
+      {
+        "update": 132,
+        "cursor": 1217,
+        "positions": 2227
+      },
+      {
+        "update": 133,
+        "cursor": 1225,
+        "positions": 2358
+      },
+      {
+        "update": 134,
+        "cursor": 1238,
+        "positions": 2747
+      },
+      {
+        "update": 135,
+        "cursor": 1245,
+        "positions": 2128
+      },
+      {
+        "update": 136,
+        "cursor": 1253,
+        "positions": 2192
+      },
+      {
+        "update": 137,
+        "cursor": 1265,
+        "positions": 2197
+      },
+      {
+        "update": 138,
+        "cursor": 1272,
+        "positions": 2065
+      },
+      {
+        "update": 139,
+        "cursor": 1281,
+        "positions": 2450
+      },
+      {
+        "update": 140,
+        "cursor": 1299,
+        "positions": 2073
+      },
+      {
+        "update": 141,
+        "cursor": 1303,
+        "positions": 2239
+      },
+      {
+        "update": 142,
+        "cursor": 1312,
+        "positions": 2140
+      },
+      {
+        "update": 143,
+        "cursor": 1324,
+        "positions": 2279
+      },
+      {
+        "update": 144,
+        "cursor": 1332,
+        "positions": 2126
+      },
+      {
+        "update": 145,
+        "cursor": 1336,
+        "positions": 2103
+      },
+      {
+        "update": 146,
+        "cursor": 1347,
+        "positions": 3001
+      },
+      {
+        "update": 147,
+        "cursor": 1357,
+        "positions": 2050
+      },
+      {
+        "update": 148,
+        "cursor": 1362,
+        "positions": 2178
+      },
+      {
+        "update": 149,
+        "cursor": 1372,
+        "positions": 2052
+      },
+      {
+        "update": 150,
+        "cursor": 1384,
+        "positions": 2131
+      },
+      {
+        "update": 151,
+        "cursor": 1393,
+        "positions": 2072
+      },
+      {
+        "update": 152,
+        "cursor": 1405,
+        "positions": 2340
+      },
+      {
+        "update": 153,
+        "cursor": 1415,
+        "positions": 2098
+      },
+      {
+        "update": 154,
+        "cursor": 1425,
+        "positions": 2197
+      },
+      {
+        "update": 155,
+        "cursor": 1429,
+        "positions": 2201
+      },
+      {
+        "update": 156,
+        "cursor": 1438,
+        "positions": 2096
+      },
+      {
+        "update": 157,
+        "cursor": 1448,
+        "positions": 2307
+      },
+      {
+        "update": 158,
+        "cursor": 1456,
+        "positions": 2224
+      },
+      {
+        "update": 159,
+        "cursor": 1462,
+        "positions": 2068
+      },
+      {
+        "update": 160,
+        "cursor": 1468,
+        "positions": 2105
+      },
+      {
+        "update": 161,
+        "cursor": 1476,
+        "positions": 3118
+      },
+      {
+        "update": 162,
+        "cursor": 1486,
+        "positions": 2184
+      },
+      {
+        "update": 163,
+        "cursor": 1503,
+        "positions": 2109
+      },
+      {
+        "update": 164,
+        "cursor": 1510,
+        "positions": 2162
+      },
+      {
+        "update": 165,
+        "cursor": 1523,
+        "positions": 2053
+      },
+      {
+        "update": 166,
+        "cursor": 1533,
+        "positions": 2834
+      },
+      {
+        "update": 167,
+        "cursor": 1542,
+        "positions": 2140
+      },
+      {
+        "update": 168,
+        "cursor": 1549,
+        "positions": 2490
+      },
+      {
+        "update": 169,
+        "cursor": 1556,
+        "positions": 2066
+      },
+      {
+        "update": 170,
+        "cursor": 1564,
+        "positions": 2812
+      },
+      {
+        "update": 171,
+        "cursor": 1575,
+        "positions": 2527
+      },
+      {
+        "update": 172,
+        "cursor": 1584,
+        "positions": 2589
+      },
+      {
+        "update": 173,
+        "cursor": 1597,
+        "positions": 3158
+      },
+      {
+        "update": 174,
+        "cursor": 1604,
+        "positions": 2144
+      },
+      {
+        "update": 175,
+        "cursor": 1611,
+        "positions": 2435
+      },
+      {
+        "update": 176,
+        "cursor": 1622,
+        "positions": 2169
+      },
+      {
+        "update": 177,
+        "cursor": 1627,
+        "positions": 2097
+      },
+      {
+        "update": 178,
+        "cursor": 1634,
+        "positions": 2349
+      },
+      {
+        "update": 179,
+        "cursor": 1642,
+        "positions": 2807
+      },
+      {
+        "update": 180,
+        "cursor": 1648,
+        "positions": 2676
+      },
+      {
+        "update": 181,
+        "cursor": 1658,
+        "positions": 3072
+      },
+      {
+        "update": 182,
+        "cursor": 1664,
+        "positions": 2254
+      },
+      {
+        "update": 183,
+        "cursor": 1673,
+        "positions": 3029
+      },
+      {
+        "update": 184,
+        "cursor": 1682,
+        "positions": 2133
+      },
+      {
+        "update": 185,
+        "cursor": 1691,
+        "positions": 2100
+      },
+      {
+        "update": 186,
+        "cursor": 1698,
+        "positions": 2588
+      },
+      {
+        "update": 187,
+        "cursor": 1715,
+        "positions": 2144
+      },
+      {
+        "update": 188,
+        "cursor": 1726,
+        "positions": 2058
+      },
+      {
+        "update": 189,
+        "cursor": 1737,
+        "positions": 2618
+      },
+      {
+        "update": 190,
+        "cursor": 1752,
+        "positions": 2065
+      },
+      {
+        "update": 191,
+        "cursor": 1762,
+        "positions": 2221
+      },
+      {
+        "update": 192,
+        "cursor": 1772,
+        "positions": 2131
+      },
+      {
+        "update": 193,
+        "cursor": 1781,
+        "positions": 2075
+      },
+      {
+        "update": 194,
+        "cursor": 1788,
+        "positions": 2372
+      },
+      {
+        "update": 195,
+        "cursor": 1796,
+        "positions": 2705
+      },
+      {
+        "update": 196,
+        "cursor": 1800,
+        "positions": 2324
+      },
+      {
+        "update": 197,
+        "cursor": 1814,
+        "positions": 2050
+      },
+      {
+        "update": 198,
+        "cursor": 1820,
+        "positions": 2648
+      },
+      {
+        "update": 199,
+        "cursor": 1823,
+        "positions": 2078
+      },
+      {
+        "update": 200,
+        "cursor": 1833,
+        "positions": 2881
+      },
+      {
+        "update": 201,
+        "cursor": 1842,
+        "positions": 2852
+      },
+      {
+        "update": 202,
+        "cursor": 1849,
+        "positions": 2221
+      },
+      {
+        "update": 203,
+        "cursor": 1855,
+        "positions": 2063
+      },
+      {
+        "update": 204,
+        "cursor": 1870,
+        "positions": 2088
+      },
+      {
+        "update": 205,
+        "cursor": 1882,
+        "positions": 2971
+      },
+      {
+        "update": 206,
+        "cursor": 1889,
+        "positions": 2104
+      },
+      {
+        "update": 207,
+        "cursor": 1896,
+        "positions": 2292
+      },
+      {
+        "update": 208,
+        "cursor": 1906,
+        "positions": 2146
+      },
+      {
+        "update": 209,
+        "cursor": 1911,
+        "positions": 2239
+      },
+      {
+        "update": 210,
+        "cursor": 1923,
+        "positions": 2598
+      },
+      {
+        "update": 211,
+        "cursor": 1930,
+        "positions": 2425
+      },
+      {
+        "update": 212,
+        "cursor": 1937,
+        "positions": 2080
+      },
+      {
+        "update": 213,
+        "cursor": 1950,
+        "positions": 2761
+      },
+      {
+        "update": 214,
+        "cursor": 1957,
+        "positions": 2143
+      },
+      {
+        "update": 215,
+        "cursor": 1969,
+        "positions": 2052
+      },
+      {
+        "update": 216,
+        "cursor": 1979,
+        "positions": 2080
+      },
+      {
+        "update": 217,
+        "cursor": 1990,
+        "positions": 2202
+      },
+      {
+        "update": 218,
+        "cursor": 1996,
+        "positions": 2172
+      },
+      {
+        "update": 219,
+        "cursor": 1999,
+        "positions": 2219
+      },
+      {
+        "update": 220,
+        "cursor": 2011,
+        "positions": 2155
+      },
+      {
+        "update": 221,
+        "cursor": 2018,
+        "positions": 2136
+      },
+      {
+        "update": 222,
+        "cursor": 2034,
+        "positions": 2391
+      },
+      {
+        "update": 223,
+        "cursor": 2043,
+        "positions": 2185
+      },
+      {
+        "update": 224,
+        "cursor": 2049,
+        "positions": 2163
+      },
+      {
+        "update": 225,
+        "cursor": 2060,
+        "positions": 2135
+      },
+      {
+        "update": 226,
+        "cursor": 2065,
+        "positions": 2448
+      },
+      {
+        "update": 227,
+        "cursor": 2075,
+        "positions": 3151
+      },
+      {
+        "update": 228,
+        "cursor": 2085,
+        "positions": 2807
+      },
+      {
+        "update": 229,
+        "cursor": 2092,
+        "positions": 2505
+      },
+      {
+        "update": 230,
+        "cursor": 2097,
+        "positions": 2504
+      },
+      {
+        "update": 231,
+        "cursor": 2110,
+        "positions": 2134
+      },
+      {
+        "update": 232,
+        "cursor": 2121,
+        "positions": 2291
+      },
+      {
+        "update": 233,
+        "cursor": 2131,
+        "positions": 2102
+      },
+      {
+        "update": 234,
+        "cursor": 2148,
+        "positions": 2193
+      },
+      {
+        "update": 235,
+        "cursor": 2156,
+        "positions": 2173
+      },
+      {
+        "update": 236,
+        "cursor": 2164,
+        "positions": 2579
+      },
+      {
+        "update": 237,
+        "cursor": 2171,
+        "positions": 2552
+      },
+      {
+        "update": 238,
+        "cursor": 2177,
+        "positions": 2295
+      }
+    ],
+    "new_groups": [
+      {
+        "update": 1,
+        "cursor": 11,
+        "positions": 2068
+      },
+      {
+        "update": 2,
+        "cursor": 25,
+        "positions": 2139
+      },
+      {
+        "update": 3,
+        "cursor": 34,
+        "positions": 2464
+      },
+      {
+        "update": 4,
+        "cursor": 38,
+        "positions": 2242
+      },
+      {
+        "update": 5,
+        "cursor": 48,
+        "positions": 2133
+      },
+      {
+        "update": 6,
+        "cursor": 62,
+        "positions": 2063
+      },
+      {
+        "update": 7,
+        "cursor": 78,
+        "positions": 2873
+      },
+      {
+        "update": 8,
+        "cursor": 86,
+        "positions": 2614
+      },
+      {
+        "update": 9,
+        "cursor": 93,
+        "positions": 2364
+      },
+      {
+        "update": 10,
+        "cursor": 102,
+        "positions": 2055
+      },
+      {
+        "update": 11,
+        "cursor": 117,
+        "positions": 2162
+      },
+      {
+        "update": 12,
+        "cursor": 126,
+        "positions": 2136
+      },
+      {
+        "update": 13,
+        "cursor": 134,
+        "positions": 2525
+      },
+      {
+        "update": 14,
+        "cursor": 143,
+        "positions": 2158
+      },
+      {
+        "update": 15,
+        "cursor": 148,
+        "positions": 2197
+      },
+      {
+        "update": 16,
+        "cursor": 158,
+        "positions": 2517
+      },
+      {
+        "update": 17,
+        "cursor": 165,
+        "positions": 2739
+      },
+      {
+        "update": 18,
+        "cursor": 175,
+        "positions": 3088
+      },
+      {
+        "update": 19,
+        "cursor": 184,
+        "positions": 2165
+      },
+      {
+        "update": 20,
+        "cursor": 188,
+        "positions": 2825
+      },
+      {
+        "update": 21,
+        "cursor": 200,
+        "positions": 2695
+      },
+      {
+        "update": 22,
+        "cursor": 212,
+        "positions": 3008
+      },
+      {
+        "update": 23,
+        "cursor": 223,
+        "positions": 2109
+      },
+      {
+        "update": 24,
+        "cursor": 230,
+        "positions": 2248
+      },
+      {
+        "update": 25,
+        "cursor": 239,
+        "positions": 2164
+      },
+      {
+        "update": 26,
+        "cursor": 247,
+        "positions": 2075
+      },
+      {
+        "update": 27,
+        "cursor": 256,
+        "positions": 2415
+      },
+      {
+        "update": 28,
+        "cursor": 267,
+        "positions": 2126
+      },
+      {
+        "update": 29,
+        "cursor": 274,
+        "positions": 2133
+      },
+      {
+        "update": 30,
+        "cursor": 284,
+        "positions": 2844
+      },
+      {
+        "update": 31,
+        "cursor": 296,
+        "positions": 2198
+      },
+      {
+        "update": 32,
+        "cursor": 304,
+        "positions": 2317
+      },
+      {
+        "update": 33,
+        "cursor": 313,
+        "positions": 2145
+      },
+      {
+        "update": 34,
+        "cursor": 327,
+        "positions": 2868
+      },
+      {
+        "update": 35,
+        "cursor": 331,
+        "positions": 2094
+      },
+      {
+        "update": 36,
+        "cursor": 345,
+        "positions": 2136
+      },
+      {
+        "update": 37,
+        "cursor": 356,
+        "positions": 2103
+      },
+      {
+        "update": 38,
+        "cursor": 364,
+        "positions": 2792
+      },
+      {
+        "update": 39,
+        "cursor": 368,
+        "positions": 2465
+      },
+      {
+        "update": 40,
+        "cursor": 377,
+        "positions": 2082
+      },
+      {
+        "update": 41,
+        "cursor": 384,
+        "positions": 2114
+      },
+      {
+        "update": 42,
+        "cursor": 400,
+        "positions": 3021
+      },
+      {
+        "update": 43,
+        "cursor": 408,
+        "positions": 2880
+      },
+      {
+        "update": 44,
+        "cursor": 412,
+        "positions": 2102
+      },
+      {
+        "update": 45,
+        "cursor": 422,
+        "positions": 3067
+      },
+      {
+        "update": 46,
+        "cursor": 432,
+        "positions": 2113
+      },
+      {
+        "update": 47,
+        "cursor": 450,
+        "positions": 2260
+      },
+      {
+        "update": 48,
+        "cursor": 458,
+        "positions": 2731
+      },
+      {
+        "update": 49,
+        "cursor": 470,
+        "positions": 2536
+      },
+      {
+        "update": 50,
+        "cursor": 475,
+        "positions": 2196
+      },
+      {
+        "update": 51,
+        "cursor": 481,
+        "positions": 2588
+      },
+      {
+        "update": 52,
+        "cursor": 490,
+        "positions": 2146
+      },
+      {
+        "update": 53,
+        "cursor": 499,
+        "positions": 2059
+      },
+      {
+        "update": 54,
+        "cursor": 507,
+        "positions": 2056
+      },
+      {
+        "update": 55,
+        "cursor": 522,
+        "positions": 2536
+      },
+      {
+        "update": 56,
+        "cursor": 531,
+        "positions": 2130
+      },
+      {
+        "update": 57,
+        "cursor": 534,
+        "positions": 2207
+      },
+      {
+        "update": 58,
+        "cursor": 545,
+        "positions": 2936
+      },
+      {
+        "update": 59,
+        "cursor": 552,
+        "positions": 2682
+      },
+      {
+        "update": 60,
+        "cursor": 560,
+        "positions": 2187
+      },
+      {
+        "update": 61,
+        "cursor": 570,
+        "positions": 2154
+      },
+      {
+        "update": 62,
+        "cursor": 579,
+        "positions": 2074
+      },
+      {
+        "update": 63,
+        "cursor": 584,
+        "positions": 2548
+      },
+      {
+        "update": 64,
+        "cursor": 603,
+        "positions": 2130
+      },
+      {
+        "update": 65,
+        "cursor": 611,
+        "positions": 2174
+      },
+      {
+        "update": 66,
+        "cursor": 619,
+        "positions": 2789
+      },
+      {
+        "update": 67,
+        "cursor": 626,
+        "positions": 2420
+      },
+      {
+        "update": 68,
+        "cursor": 629,
+        "positions": 3010
+      },
+      {
+        "update": 69,
+        "cursor": 643,
+        "positions": 2157
+      },
+      {
+        "update": 70,
+        "cursor": 654,
+        "positions": 2361
+      },
+      {
+        "update": 71,
+        "cursor": 664,
+        "positions": 2166
+      },
+      {
+        "update": 72,
+        "cursor": 673,
+        "positions": 2194
+      },
+      {
+        "update": 73,
+        "cursor": 677,
+        "positions": 2178
+      },
+      {
+        "update": 74,
+        "cursor": 688,
+        "positions": 2212
+      },
+      {
+        "update": 75,
+        "cursor": 698,
+        "positions": 3021
+      },
+      {
+        "update": 76,
+        "cursor": 706,
+        "positions": 2119
+      },
+      {
+        "update": 77,
+        "cursor": 715,
+        "positions": 2188
+      },
+      {
+        "update": 78,
+        "cursor": 722,
+        "positions": 2371
+      },
+      {
+        "update": 79,
+        "cursor": 730,
+        "positions": 2090
+      },
+      {
+        "update": 80,
+        "cursor": 740,
+        "positions": 2861
+      },
+      {
+        "update": 81,
+        "cursor": 750,
+        "positions": 2080
+      },
+      {
+        "update": 82,
+        "cursor": 767,
+        "positions": 2152
+      },
+      {
+        "update": 83,
+        "cursor": 774,
+        "positions": 2742
+      },
+      {
+        "update": 84,
+        "cursor": 784,
+        "positions": 2512
+      },
+      {
+        "update": 85,
+        "cursor": 790,
+        "positions": 2202
+      },
+      {
+        "update": 86,
+        "cursor": 800,
+        "positions": 2230
+      },
+      {
+        "update": 87,
+        "cursor": 811,
+        "positions": 2071
+      },
+      {
+        "update": 88,
+        "cursor": 818,
+        "positions": 2413
+      },
+      {
+        "update": 89,
+        "cursor": 831,
+        "positions": 2143
+      },
+      {
+        "update": 90,
+        "cursor": 843,
+        "positions": 2060
+      },
+      {
+        "update": 91,
+        "cursor": 853,
+        "positions": 3050
+      },
+      {
+        "update": 92,
+        "cursor": 866,
+        "positions": 2257
+      },
+      {
+        "update": 93,
+        "cursor": 884,
+        "positions": 2884
+      },
+      {
+        "update": 94,
+        "cursor": 900,
+        "positions": 2456
+      },
+      {
+        "update": 95,
+        "cursor": 908,
+        "positions": 2260
+      },
+      {
+        "update": 96,
+        "cursor": 913,
+        "positions": 2361
+      },
+      {
+        "update": 97,
+        "cursor": 923,
+        "positions": 2592
+      },
+      {
+        "update": 98,
+        "cursor": 928,
+        "positions": 2049
+      },
+      {
+        "update": 99,
+        "cursor": 938,
+        "positions": 2281
+      },
+      {
+        "update": 100,
+        "cursor": 945,
+        "positions": 2214
+      },
+      {
+        "update": 101,
+        "cursor": 956,
+        "positions": 3137
+      },
+      {
+        "update": 102,
+        "cursor": 963,
+        "positions": 2131
+      },
+      {
+        "update": 103,
+        "cursor": 971,
+        "positions": 2577
+      },
+      {
+        "update": 104,
+        "cursor": 976,
+        "positions": 2442
+      },
+      {
+        "update": 105,
+        "cursor": 984,
+        "positions": 2662
+      },
+      {
+        "update": 106,
+        "cursor": 992,
+        "positions": 2080
+      },
+      {
+        "update": 107,
+        "cursor": 1000,
+        "positions": 2165
+      },
+      {
+        "update": 108,
+        "cursor": 1005,
+        "positions": 2110
+      },
+      {
+        "update": 109,
+        "cursor": 1013,
+        "positions": 2122
+      },
+      {
+        "update": 110,
+        "cursor": 1024,
+        "positions": 2168
+      },
+      {
+        "update": 111,
+        "cursor": 1028,
+        "positions": 2268
+      },
+      {
+        "update": 112,
+        "cursor": 1046,
+        "positions": 2068
+      },
+      {
+        "update": 113,
+        "cursor": 1052,
+        "positions": 3116
+      },
+      {
+        "update": 114,
+        "cursor": 1067,
+        "positions": 2606
+      },
+      {
+        "update": 115,
+        "cursor": 1074,
+        "positions": 2100
+      },
+      {
+        "update": 116,
+        "cursor": 1080,
+        "positions": 2188
+      },
+      {
+        "update": 117,
+        "cursor": 1090,
+        "positions": 2512
+      },
+      {
+        "update": 118,
+        "cursor": 1100,
+        "positions": 2163
+      },
+      {
+        "update": 119,
+        "cursor": 1108,
+        "positions": 2984
+      },
+      {
+        "update": 120,
+        "cursor": 1120,
+        "positions": 2064
+      },
+      {
+        "update": 121,
+        "cursor": 1127,
+        "positions": 2693
+      },
+      {
+        "update": 122,
+        "cursor": 1140,
+        "positions": 2805
+      },
+      {
+        "update": 123,
+        "cursor": 1144,
+        "positions": 2413
+      },
+      {
+        "update": 124,
+        "cursor": 1156,
+        "positions": 2175
+      },
+      {
+        "update": 125,
+        "cursor": 1164,
+        "positions": 2128
+      },
+      {
+        "update": 126,
+        "cursor": 1168,
+        "positions": 2602
+      },
+      {
+        "update": 127,
+        "cursor": 1176,
+        "positions": 2503
+      },
+      {
+        "update": 128,
+        "cursor": 1192,
+        "positions": 2066
+      },
+      {
+        "update": 129,
+        "cursor": 1201,
+        "positions": 2814
+      },
+      {
+        "update": 130,
+        "cursor": 1207,
+        "positions": 2246
+      },
+      {
+        "update": 131,
+        "cursor": 1211,
+        "positions": 2139
+      },
+      {
+        "update": 132,
+        "cursor": 1219,
+        "positions": 2207
+      },
+      {
+        "update": 133,
+        "cursor": 1227,
+        "positions": 2358
+      },
+      {
+        "update": 134,
+        "cursor": 1240,
+        "positions": 2747
+      },
+      {
+        "update": 135,
+        "cursor": 1247,
+        "positions": 2128
+      },
+      {
+        "update": 136,
+        "cursor": 1255,
+        "positions": 2192
+      },
+      {
+        "update": 137,
+        "cursor": 1267,
+        "positions": 2197
+      },
+      {
+        "update": 138,
+        "cursor": 1274,
+        "positions": 2065
+      },
+      {
+        "update": 139,
+        "cursor": 1283,
+        "positions": 2450
+      },
+      {
+        "update": 140,
+        "cursor": 1302,
+        "positions": 2138
+      },
+      {
+        "update": 141,
+        "cursor": 1305,
+        "positions": 2142
+      },
+      {
+        "update": 142,
+        "cursor": 1314,
+        "positions": 2140
+      },
+      {
+        "update": 143,
+        "cursor": 1326,
+        "positions": 2279
+      },
+      {
+        "update": 144,
+        "cursor": 1334,
+        "positions": 2126
+      },
+      {
+        "update": 145,
+        "cursor": 1338,
+        "positions": 2103
+      },
+      {
+        "update": 146,
+        "cursor": 1349,
+        "positions": 3001
+      },
+      {
+        "update": 147,
+        "cursor": 1359,
+        "positions": 2150
+      },
+      {
+        "update": 148,
+        "cursor": 1364,
+        "positions": 2178
+      },
+      {
+        "update": 149,
+        "cursor": 1374,
+        "positions": 2052
+      },
+      {
+        "update": 150,
+        "cursor": 1386,
+        "positions": 2131
+      },
+      {
+        "update": 151,
+        "cursor": 1395,
+        "positions": 2072
+      },
+      {
+        "update": 152,
+        "cursor": 1407,
+        "positions": 2340
+      },
+      {
+        "update": 153,
+        "cursor": 1417,
+        "positions": 2098
+      },
+      {
+        "update": 154,
+        "cursor": 1427,
+        "positions": 2179
+      },
+      {
+        "update": 155,
+        "cursor": 1431,
+        "positions": 2201
+      },
+      {
+        "update": 156,
+        "cursor": 1440,
+        "positions": 2096
+      },
+      {
+        "update": 157,
+        "cursor": 1450,
+        "positions": 2307
+      },
+      {
+        "update": 158,
+        "cursor": 1458,
+        "positions": 2224
+      },
+      {
+        "update": 159,
+        "cursor": 1464,
+        "positions": 2068
+      },
+      {
+        "update": 160,
+        "cursor": 1470,
+        "positions": 2105
+      },
+      {
+        "update": 161,
+        "cursor": 1478,
+        "positions": 3118
+      },
+      {
+        "update": 162,
+        "cursor": 1488,
+        "positions": 2184
+      },
+      {
+        "update": 163,
+        "cursor": 1505,
+        "positions": 2077
+      },
+      {
+        "update": 164,
+        "cursor": 1512,
+        "positions": 2162
+      },
+      {
+        "update": 165,
+        "cursor": 1525,
+        "positions": 2053
+      },
+      {
+        "update": 166,
+        "cursor": 1535,
+        "positions": 2834
+      },
+      {
+        "update": 167,
+        "cursor": 1544,
+        "positions": 2140
+      },
+      {
+        "update": 168,
+        "cursor": 1551,
+        "positions": 2490
+      },
+      {
+        "update": 169,
+        "cursor": 1558,
+        "positions": 2066
+      },
+      {
+        "update": 170,
+        "cursor": 1566,
+        "positions": 2786
+      },
+      {
+        "update": 171,
+        "cursor": 1577,
+        "positions": 2527
+      },
+      {
+        "update": 172,
+        "cursor": 1586,
+        "positions": 2589
+      },
+      {
+        "update": 173,
+        "cursor": 1599,
+        "positions": 3158
+      },
+      {
+        "update": 174,
+        "cursor": 1606,
+        "positions": 2144
+      },
+      {
+        "update": 175,
+        "cursor": 1613,
+        "positions": 2435
+      },
+      {
+        "update": 176,
+        "cursor": 1624,
+        "positions": 2135
+      },
+      {
+        "update": 177,
+        "cursor": 1629,
+        "positions": 2097
+      },
+      {
+        "update": 178,
+        "cursor": 1636,
+        "positions": 2349
+      },
+      {
+        "update": 179,
+        "cursor": 1644,
+        "positions": 2807
+      },
+      {
+        "update": 180,
+        "cursor": 1650,
+        "positions": 2676
+      },
+      {
+        "update": 181,
+        "cursor": 1660,
+        "positions": 3072
+      },
+      {
+        "update": 182,
+        "cursor": 1666,
+        "positions": 2228
+      },
+      {
+        "update": 183,
+        "cursor": 1675,
+        "positions": 3029
+      },
+      {
+        "update": 184,
+        "cursor": 1684,
+        "positions": 2133
+      },
+      {
+        "update": 185,
+        "cursor": 1693,
+        "positions": 2100
+      },
+      {
+        "update": 186,
+        "cursor": 1700,
+        "positions": 2588
+      },
+      {
+        "update": 187,
+        "cursor": 1717,
+        "positions": 2144
+      },
+      {
+        "update": 188,
+        "cursor": 1728,
+        "positions": 2058
+      },
+      {
+        "update": 189,
+        "cursor": 1739,
+        "positions": 2618
+      },
+      {
+        "update": 190,
+        "cursor": 1754,
+        "positions": 2065
+      },
+      {
+        "update": 191,
+        "cursor": 1764,
+        "positions": 2221
+      },
+      {
+        "update": 192,
+        "cursor": 1774,
+        "positions": 2131
+      },
+      {
+        "update": 193,
+        "cursor": 1783,
+        "positions": 2075
+      },
+      {
+        "update": 194,
+        "cursor": 1790,
+        "positions": 2348
+      },
+      {
+        "update": 195,
+        "cursor": 1798,
+        "positions": 2705
+      },
+      {
+        "update": 196,
+        "cursor": 1802,
+        "positions": 2324
+      },
+      {
+        "update": 197,
+        "cursor": 1816,
+        "positions": 2050
+      },
+      {
+        "update": 198,
+        "cursor": 1822,
+        "positions": 2648
+      },
+      {
+        "update": 199,
+        "cursor": 1825,
+        "positions": 2078
+      },
+      {
+        "update": 200,
+        "cursor": 1835,
+        "positions": 2881
+      },
+      {
+        "update": 201,
+        "cursor": 1844,
+        "positions": 2852
+      },
+      {
+        "update": 202,
+        "cursor": 1851,
+        "positions": 2221
+      },
+      {
+        "update": 203,
+        "cursor": 1857,
+        "positions": 2063
+      },
+      {
+        "update": 204,
+        "cursor": 1872,
+        "positions": 2088
+      },
+      {
+        "update": 205,
+        "cursor": 1884,
+        "positions": 2971
+      },
+      {
+        "update": 206,
+        "cursor": 1891,
+        "positions": 2104
+      },
+      {
+        "update": 207,
+        "cursor": 1898,
+        "positions": 2292
+      },
+      {
+        "update": 208,
+        "cursor": 1908,
+        "positions": 2114
+      },
+      {
+        "update": 209,
+        "cursor": 1913,
+        "positions": 2239
+      },
+      {
+        "update": 210,
+        "cursor": 1925,
+        "positions": 2598
+      },
+      {
+        "update": 211,
+        "cursor": 1932,
+        "positions": 2425
+      },
+      {
+        "update": 212,
+        "cursor": 1940,
+        "positions": 2268
+      },
+      {
+        "update": 213,
+        "cursor": 1952,
+        "positions": 2537
+      },
+      {
+        "update": 214,
+        "cursor": 1959,
+        "positions": 2143
+      },
+      {
+        "update": 215,
+        "cursor": 1971,
+        "positions": 2052
+      },
+      {
+        "update": 216,
+        "cursor": 1981,
+        "positions": 2080
+      },
+      {
+        "update": 217,
+        "cursor": 1992,
+        "positions": 2202
+      },
+      {
+        "update": 218,
+        "cursor": 1998,
+        "positions": 2142
+      },
+      {
+        "update": 219,
+        "cursor": 2001,
+        "positions": 2219
+      },
+      {
+        "update": 220,
+        "cursor": 2013,
+        "positions": 2155
+      },
+      {
+        "update": 221,
+        "cursor": 2020,
+        "positions": 2136
+      },
+      {
+        "update": 222,
+        "cursor": 2036,
+        "positions": 2353
+      },
+      {
+        "update": 223,
+        "cursor": 2045,
+        "positions": 2185
+      },
+      {
+        "update": 224,
+        "cursor": 2051,
+        "positions": 2257
+      },
+      {
+        "update": 225,
+        "cursor": 2062,
+        "positions": 2135
+      },
+      {
+        "update": 226,
+        "cursor": 2067,
+        "positions": 2448
+      },
+      {
+        "update": 227,
+        "cursor": 2077,
+        "positions": 3151
+      },
+      {
+        "update": 228,
+        "cursor": 2087,
+        "positions": 2807
+      },
+      {
+        "update": 229,
+        "cursor": 2094,
+        "positions": 2505
+      },
+      {
+        "update": 230,
+        "cursor": 2099,
+        "positions": 2504
+      },
+      {
+        "update": 231,
+        "cursor": 2112,
+        "positions": 2134
+      },
+      {
+        "update": 232,
+        "cursor": 2123,
+        "positions": 2291
+      },
+      {
+        "update": 233,
+        "cursor": 2133,
+        "positions": 2102
+      },
+      {
+        "update": 234,
+        "cursor": 2150,
+        "positions": 2163
+      },
+      {
+        "update": 235,
+        "cursor": 2158,
+        "positions": 2173
+      },
+      {
+        "update": 236,
+        "cursor": 2166,
+        "positions": 2579
+      },
+      {
+        "update": 237,
+        "cursor": 2173,
+        "positions": 2552
+      },
+      {
+        "update": 238,
+        "cursor": 2179,
+        "positions": 2259
+      }
+    ],
+    "changed_group_count": 238,
+    "old_records": 2177,
+    "new_records": 2179,
+    "unchanged_other_rows_and_relative_order": true,
+    "old_supervised_targets": 295361,
+    "new_supervised_targets": 295419,
+    "limitation": "Global input positions and update count match. Example boundaries, optimizer grouping, target count and per-record backward counters change; this is not a per-example matched intervention.",
+    "outcome_based_selection": false
+  },
+  "prior_result_sha256": "1fb896a6f17ffebc68ae620873e5a3f0f984adf5a2ab7817c30c96f4ac7a98d7"
+}
