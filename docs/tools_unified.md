@@ -365,3 +365,43 @@ curriculum's token layouts. The tool gain of RAW896 is far outside noise (96.0% 
 rule "default to next6's final if RAW896's tool gain is within noise" **the base is RAW896**: the M4 run starts from
 `runs/stage1-local-native-20261108-v3/step_00896`, with its language cost (0.05 nats) as the thing to watch and the
 next6 numbers above as the reference the gates compare against.
+
+### M4: one SFT run from RAW896 with references and the echo
+
+**The data** (`scripts/research_tools/unified_data.py`): the calculator, list-tool and chain families regenerated in
+the unified format on RAW896's tokenizer (prompts rendered by `ternary.tokens.build_prompt` as the native corpus
+renders them; the teacher writes the skeletons, the bind net forces the calls, the echo restates), 16,000 sessions of
+1-3 turns with 15% small talk (`m4_data/tools`: train.bin + train.mask.bin, the mask 1 on the written tokens only,
+keys.json for the held-out exclusions); the other groups of the 44k curriculum (`build/stage1/full_skill_curriculum_v1`:
+spell, big, vm, fs, json, sha, dictionary, 28,000 documents) copied as they are (`m4_data/skills`), their token tapes
+and masks already verified and free of retyped operands; RAW896's own language replay (`assistant_replay_v1`,
+`general_replay_v1`, 2M tokens each). `sources=` shares 0.25 / 0.15 / 0.30 / 0.30.
+
+**The base** (`scripts/research_tools/bind_step.py`): RAW896 with the bind block on 24 of its padding ids
+(178609..178632: no vocabulary growth, the two-level head's groups unchanged; `tools.json` gains the bind entry,
+`bind/` its net for V = 179,334 with the five destinations and 13 result groups, 84 heads, 120 levels; the tokenizer
+names the 24 tokens). Staged with the data, the binaries and the gate scripts in `build/tools_unified/`
+(`m4_base/step_00896`, `m4_data/`, `hybrid_int_train`, `hybrid_int_gen`, `heldout_exclusions.json`, `m4_train.sh`,
+`m4_eval.sh`, `lang_ce.sh`).
+
+**The trainer**: `examples/hybrid_int_train` built from this branch (main + commit 99bae31 of `kd-next6`: a `from=
+.. from_opt=1` continuation keeps the trit update's peak lr from the source run's `sched.npy`, so E's update runs at
+the strength RAW896's run ended with, not 10x it; `tests/test_hybrid_trit_e.py::test_from_continues_trit_peak`
+passes here). The run:
+
+```sh
+hybrid_int_train train RUN from=m4_base/step_00896 from_opt=1 etrit=1 \
+    sources=m4_data/tools:0.25,m4_data/skills:0.15,assistant_replay_v1/corpus:0.3,general_replay_v1/corpus:0.3 \
+    data=m4_data/tools tokens=12000000 sched=wsd warmup_tokens=0 decay=0.5 lr=67109 eval_tokens=65536 batch=4 seq=512
+```
+
+(`build/tools_unified/m4_train.sh RUN 12000000`; TERN_DEVICE=gpu.) Batch 4 x 512 as RAW896's run (2,048 tokens per
+step; RAW896's log: ~0.9 s per step on this GPU, ~2.2k tokens/s, so 12M tokens is ~1.5 h, well under the 24 h
+limit); the kept egamma 0.000125 / etau 0.05 from `E.tset.txt`, lr 67109 = RAW896's peak, a WSD schedule with the
+second half decaying to 0.1x; checkpoints every 10% of the steps; the masked loss (prompts and forced tokens are not
+targets). 12M tokens sees the tool set about twice, the curriculum groups once and the language replay 1.8 times.
+
+**The gates** (`build/tools_unified/m4_eval.sh RUN/step_N OUT`): the 1,000 held-out cases of M3 through the serve
+runner (the same seed and exclusions; RAW896: both 78.1% [75.4, 80.6], single calls 96.0%, chains 5.6%), and the
+two language suites (RAW896: 3.2045 / 1.9940; the gate: +0.03 at most). The training run is the main session's; its
+results go below when they are in.
