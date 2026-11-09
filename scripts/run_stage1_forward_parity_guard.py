@@ -53,6 +53,9 @@ def run(a):
         paths=list(source.iterdir())+[source.parent/name for name in FIXED if (source.parent/name).is_file()]
         return {str(x):(x.stat().st_size,x.stat().st_mtime_ns,x.stat().st_ino) for x in paths if x.is_file()}
     before=snapshot();env,controls=environment('train' if a.stage=='gpu' else a.stage,root)
+    if a.stage == 'check':
+        env['PYTHONPATH'] = str(root)
+        controls['PYTHONPATH'] = str(root)
     evidence=run_child(commands[a.stage],cwd=root,env=env,log=log,seconds=60 if a.stage!='check' else 30,
         cap_kib=(4 if a.stage=='gpu' else 1)*1024*1024,require_metal=a.stage=='gpu')
     evidence.update(version=1,stage=a.stage,command=commands[a.stage],effective_environment=controls,

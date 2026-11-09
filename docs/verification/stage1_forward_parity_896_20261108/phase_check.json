@@ -1,0 +1,71 @@
+{
+  "code": 1,
+  "stop": null,
+  "error": null,
+  "seconds": 0.19670520798536018,
+  "sample_count": 1,
+  "samples": [
+    [
+      0.028181250032503158,
+      44,
+      4832
+    ]
+  ],
+  "min_free_percent": 44,
+  "peak_group_rss_kib": 4832,
+  "owned_processes": {
+    "96519": {
+      "rss_kib": 0,
+      "identity": "Sun Nov 8 20:08:51 2026"
+    }
+  },
+  "leftover_owned_pids": [],
+  "leftover_group_pids": [],
+  "cleanup_errors": [],
+  "metal": {
+    "readiness": [],
+    "kernel_dispatch_lines": 0,
+    "cpu_fallback_seen": false,
+    "confirmed": false
+  },
+  "python_executable": "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+  "version": 1,
+  "stage": "check",
+  "command": [
+    "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+    "scripts/stage1_forward_parity.py",
+    "check",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/build/forward_parity_896_v5"
+  ],
+  "effective_environment": {
+    "TERN_DEVICE": "cpu",
+    "TERN_NO_GPU": "1",
+    "TERN_GPU_LOG": "0",
+    "TERN_METAL_LOG": "0",
+    "TERN_PATH": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/examples",
+    "TERN_GC_MAX_MB": "512",
+    "TERN_THREADS": "4",
+    "OMP_NUM_THREADS": "4",
+    "OPENBLAS_NUM_THREADS": "4",
+    "VECLIB_MAXIMUM_THREADS": "4"
+  },
+  "inherited_gpu_controls": {
+    "TERN_NO_GPU": null,
+    "TERN_DEVICE": null,
+    "TERN_GPU_LOG": null,
+    "TERN_METAL_LOG": null
+  },
+  "source_stats_unchanged": true,
+  "scope": "frozen same-P full12layer and complete grouped head equality; no optimizer/Q/training/quality promotion",
+  "pins": {
+    "plan": "e72bf40e13f8e9f6f110a432a0a4b0a031ae23f91de843662b29dfe325b308d7",
+    "probe": "8a47ddd778d0c939117a56b1508348aa74ab0db392d9204f29131aab0afa3896",
+    "guard": "81e04ea06e09fe9a5874c38e663cfb41b51f0d5ee85d59834e686cb43013764d",
+    "stager": "eba5e20408ab36aef71760df3097305101c706ef21e4125348f17432d5149977",
+    "shared_guard": "08d9ecde6415cf53929bdea7923a5d65a945a9f91a763338dde4a4c9d2541c37",
+    "model": "bbeb16ce879ab2c7a191c9af2e11e05581ce2448ed918ed0d2f61a54902128c2",
+    "decoder": "01fa24fcae51e2218381de042fd88db3454e7cdd392a89a3861cbec1fe1d8873",
+    "runtime_mapping": "54081c81806063da44ded678444183f3530e54c40673355a08beef1aa6fefa76",
+    "runtime_binding": "86b03a0e6ecbc8c959c75dd27ff9fda14b8ea60bf11956bdc603043bae541de8"
+  }
+}

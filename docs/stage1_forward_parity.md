@@ -52,11 +52,9 @@ kernel-dispatch records. Compile is separately capped60s/1GiB, native run
 Every attempt requires fresh log/evidence/output names and never retries itself.
 
 Source is provisional raw896; no source selection, quality promotion or serving
-binding is changed. At source-staging time the program has not been compiled or
-executed. The four prefixes total178 tokens, with largest full-context row
-count121. Estimated shared frozen/packed model+derived weights1–2GiB;4GiB is a
-hard measured process-group bound, not an asserted result. Actual Metal/logit
-parity and resource results await an explicit lease.
+binding is changed. The four prefixes total 178 tokens, with largest full-context row count 121.
+The 4 GiB bound applies to sampled process-group RSS. Metal shares memory with
+the host, so system-wide free memory is recorded separately.
 
 
 The first v2 native attempt stopped after the spell decoder capture, before any
@@ -81,3 +79,39 @@ allocator capacity/GC defect. The corrected probe configures the profile directl
 asserts complete token/group buffer widths, and retains the descriptor checks.
 Decoder construction also refuses a gathered-head context before allocation;
 ordinary correctly configured inference behavior is unchanged.
+
+
+## Raw896 result on Metal
+
+The corrected v5 probe ran on Apple M4 Pro with `TERN_NO_GPU=0`. Native execution
+completed in 5.423 seconds with 27,114 named kernel dispatches, sampled peak
+process-group RSS of 452,336 KiB, and minimum system-wide free memory of 34%.
+The run authenticated all 443 checkpoint members and verified source file stats
+before and after. All 51 pairs of derived half-weight descriptors remained valid
+across the four probes. No checkpoint was written.
+
+For all four prefixes, the independent reference confirmed bit-exact agreement
+of the embedding and all 12 final-position layer residuals, all 179,334 token
+logits, all 246 group scores, and the complete padding-adjusted Q30 joint
+readout. Native greedy matched the reference. Gold and observed tokens in each
+row belong to the same group.
+
+| Frozen VALID position | Gold token | Native greedy | Gold joint Q30 | Greedy joint Q30 | Greedy minus gold token score, Q16 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Spell `dz`, after opener | 177341 `d` | 177342 `e` | 32,912,348 | 245,106,559 | 131,595 |
+| VM factorial, after opener | 177437 | 177437 | 1,058,074,174 | 1,058,074,174 | 0 |
+| VM factorial, first divergence | 177460 | 177452 | 16,150,489 | 585,875,840 | 235,357 |
+| SHA `dc…`, after opener | 178302 `dc` | 178338 opener | 1,837,587 | 94,241,861 | 258,045 |
+
+At the SHA position the earlier GO comparator 178339 has joint Q30 probability
+56,934,747 and token score 267,562. For spelling, VM divergence and SHA, the
+wrong next-token ranking is already present in the training forward on the
+same prefix. The measurements localize those decisions to model scoring and
+leave later generation steps and other contexts outside the comparison.
+
+The first independent checker invocation failed to import the checkout's
+`tern` package. The corrected invocation supplied the checkout on `PYTHONPATH`,
+reused the saved arrays, and passed in 0.337 seconds. The guard now records that
+path for the check stage. The [evidence manifest](verification/stage1_forward_parity_896_20261108/manifest.json)
+pins the saved arrays, compressed Metal log, source authentication, plan, and
+both checker receipts. It also records all three earlier failed harness runs.

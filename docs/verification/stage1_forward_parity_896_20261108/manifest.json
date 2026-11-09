@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "tested_commit": "554f1c774fe652018aff7adb71b0d4e7d8891f62",
+  "evidence": {
+    "input_auth.json": "92a92b0378d521901fbb501d8ee8ce0ee04bde17a7fe05daa0e9d9ba4742f50f",
+    "phase_check.json": "4a426a69d60eea5f0a5db7a4e91298eb7b87009974d8d6d7266f84083e93aed4",
+    "phase_check.log": "0ea12ac9f8c2cff1e0b9dcf26d5db0379688e60e7a0f82ca07f278c7471020e4",
+    "phase_check_explicit_checkout.json": "01fce1ee13ab76d6f69694288f1cf5dc703401436c89092807c456439110ea8a",
+    "phase_check_explicit_checkout.log": "0d7dbf913740bb84334cedb5701575f8f6e3a5c38afe93e7352e3e493f09e75f",
+    "phase_compile.json": "38cf3e808cfc609ebc409c973b9632b738966123f1c4d1c1a70dbd4581405b47",
+    "phase_gpu.json": "68af5254092f3c4da665ad38a0c075943fc71f0073fc55e8ed7a6b55d48312f6",
+    "phase_gpu.log.gz": "b021b3a3f2345cffca692603845297da374ff50258c24cf29b35493edb50d9dd",
+    "plan.json": "e72bf40e13f8e9f6f110a432a0a4b0a031ae23f91de843662b29dfe325b308d7",
+    "result.json": "cdb2a38295029ccc0c397b90710d2ed0b67b7ba78857689924fe30091610c2b8"
+  },
+  "gpu_log_raw_sha256": "c4344e670fd6001a113ac08e46d2a5d3f1d263c7179197b4bdc7d93ec1f82232",
+  "saved_arrays": {
+    "case31_opener/dec.greedy.npy": "60b29ff850ebaf563540a08402759aa78f949c5e4a87ebfffb7dc5a4a0252522",
+    "case31_opener/dec.groups.npy": "e489ec5c247c7d9aa4a17f42f4d587801d678d236dfa21b8c2489ac5580f50a4",
+    "case31_opener/dec.layers.npy": "927103e45d23672ae43ea563eadb8744fa5e7bb6167f6bd290600282574dd746",
+    "case31_opener/dec.logits.npy": "61c4733bc27208d2fe766d477f5186f7a051f87b53c20aa560622bb772dbe5d8",
+    "case31_opener/hm.groups.npy": "e489ec5c247c7d9aa4a17f42f4d587801d678d236dfa21b8c2489ac5580f50a4",
+    "case31_opener/hm.layers.npy": "927103e45d23672ae43ea563eadb8744fa5e7bb6167f6bd290600282574dd746",
+    "case31_opener/hm.logits.npy": "61c4733bc27208d2fe766d477f5186f7a051f87b53c20aa560622bb772dbe5d8",
+    "case31_opener/hm.loss.npy": "6a8a55be29f88fbd7e8361292681ae532a7224b140e2000c642460fd744b1b10",
+    "case31_opener/native.exact.npy": "207093cd9c6ee4c515954e44fa5a5fa8d735398e974af77229add141502e7555",
+    "case31_opener/tokens.npy": "7ee7fd9444a04e3621128f7e75cb9826244d822d8fa5a9ed01aece5b9339e60d",
+    "case42_first_wrong_instruction/dec.greedy.npy": "608044ed529110c80f69cecd2fdbffd649d0f3c5e1c714101ebab541ab64682f",
+    "case42_first_wrong_instruction/dec.groups.npy": "1e17dd502dfdc160d91bdab00448fd4b40f012e85d1b1904a11f65ebdb2edb1b",
+    "case42_first_wrong_instruction/dec.layers.npy": "b288f6ddde7dab0e709770d43a4d1c5dcb26d2373df3604ca08cc37a20de1e7c",
+    "case42_first_wrong_instruction/dec.logits.npy": "e7f3f2c98eab0cf78e2585572ef99930f9c2e996c05088227237614309a018ac",
+    "case42_first_wrong_instruction/hm.groups.npy": "1e17dd502dfdc160d91bdab00448fd4b40f012e85d1b1904a11f65ebdb2edb1b",
+    "case42_first_wrong_instruction/hm.layers.npy": "b288f6ddde7dab0e709770d43a4d1c5dcb26d2373df3604ca08cc37a20de1e7c",
+    "case42_first_wrong_instruction/hm.logits.npy": "e7f3f2c98eab0cf78e2585572ef99930f9c2e996c05088227237614309a018ac",
+    "case42_first_wrong_instruction/hm.loss.npy": "77eb002381cd9b0d4fa45517fb7ea273bd0161ff4a60f2926982e3570730a1de",
+    "case42_first_wrong_instruction/native.exact.npy": "207093cd9c6ee4c515954e44fa5a5fa8d735398e974af77229add141502e7555",
+    "case42_first_wrong_instruction/tokens.npy": "b3f6315ce7fdd781eb67ddcd778dbe3e0c5bcfa8661b5d32e2f47ac0c046ca37",
+    "case42_opener/dec.greedy.npy": "5b989b477347d9e6a3e6e48069b304e0b275b21a0a83047400bed3714d38817c",
+    "case42_opener/dec.groups.npy": "ad5ec0ed80a196c81300e3e9af369a2756d3cf1488276b265819c19e70ebf51d",
+    "case42_opener/dec.layers.npy": "6d4b1b31b205acf278262f40309d714a98a1ce307b2d6421c739fc28469a41a2",
+    "case42_opener/dec.logits.npy": "497d89e477cb59ecb2c05b927e14aa38e75440ee40e615ca4863736f0fee0805",
+    "case42_opener/hm.groups.npy": "ad5ec0ed80a196c81300e3e9af369a2756d3cf1488276b265819c19e70ebf51d",
+    "case42_opener/hm.layers.npy": "6d4b1b31b205acf278262f40309d714a98a1ce307b2d6421c739fc28469a41a2",
+    "case42_opener/hm.logits.npy": "497d89e477cb59ecb2c05b927e14aa38e75440ee40e615ca4863736f0fee0805",
+    "case42_opener/hm.loss.npy": "ab57fe814bea9692657abf203c4a5b1b86987c97e06a8d81eb97a50910a6cb45",
+    "case42_opener/native.exact.npy": "207093cd9c6ee4c515954e44fa5a5fa8d735398e974af77229add141502e7555",
+    "case42_opener/tokens.npy": "073c034d1639dddf36b1222ff88fffc39b7c24fd1f046389404ace56cfc2486a",
+    "case55_opener/dec.greedy.npy": "a3497a9a8dc654f632eaee1dffc7fdc667efa824b946af82a29b2021c1400b67",
+    "case55_opener/dec.groups.npy": "31acd865915aa93c997b6203ba38d04a8ec910e2895d4f8141a4653d06dc04dc",
+    "case55_opener/dec.layers.npy": "6238c354e36d1a385cb91ab37d86277581d6f736396e424baf92731918d3a896",
+    "case55_opener/dec.logits.npy": "be83d6d41d19c1a8efa4b54b76487f82894d1844cf14f33b1761d55e89c34f45",
+    "case55_opener/hm.groups.npy": "31acd865915aa93c997b6203ba38d04a8ec910e2895d4f8141a4653d06dc04dc",
+    "case55_opener/hm.layers.npy": "6238c354e36d1a385cb91ab37d86277581d6f736396e424baf92731918d3a896",
+    "case55_opener/hm.logits.npy": "be83d6d41d19c1a8efa4b54b76487f82894d1844cf14f33b1761d55e89c34f45",
+    "case55_opener/hm.loss.npy": "ec4f1b9ed50031fff0234397b9df837ca1572905671081345dd0290105797182",
+    "case55_opener/native.exact.npy": "207093cd9c6ee4c515954e44fa5a5fa8d735398e974af77229add141502e7555",
+    "case55_opener/tokens.npy": "bfa64b5237759e8a0816f6443c7419a52e5df4e870c4e43bc1b8856790e8f447",
+    "groups.npy": "be754c95c70c12ebfdccbe4f615100b2f7d2b5be37c2f65618838ddeb68529db",
+    "padding.npy": "ba4195209ca861842c042315fddc097e5053657407dd2f7dace37835b3c967be"
+  },
+  "preserved_local_outputs": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/build/forward_parity_896_v5",
+  "failed_harness_attempts": {
+    "v2": {
+      "preserved_local_path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/build/forward_parity_896_v2",
+      "telemetry_sha256": "bb290f413ce22d8064e5ee62b807bcf54fa0ab0903e51ac216aba0e52a47692d",
+      "log_sha256": "0068af7d3510fab13915478399461280fe18baf1f27c2dc6f4b6d67a3fbd5bbb",
+      "code": 1,
+      "seconds": 4.699029458046425,
+      "min_free_percent": 38,
+      "trace": {
+        "readiness": [
+          "tern: metal ready on Apple M4 Pro in 19.5 ms"
+        ],
+        "kernel_dispatch_lines": 2420,
+        "cpu_fallback_seen": false,
+        "confirmed": true
+      },
+      "observed_lines": [
+        "error: /Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/examples/hybrid_int_model.tern:4071:15: metal: cannot map memory for the GPU"
+      ]
+    },
+    "v3": {
+      "preserved_local_path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/build/forward_parity_896_v3",
+      "telemetry_sha256": "7343349dd722e077863ef9cf2512cf132d797cc5fc3c7675b338e68a7ef03144",
+      "log_sha256": "cf040aa138c228c7037a24d18d89ff8be1ad1ebe417f578b69e5625c42a8a11b",
+      "code": 1,
+      "seconds": 3.2014552080072463,
+      "min_free_percent": 38,
+      "trace": {
+        "readiness": [
+          "tern: metal ready on Apple M4 Pro in 15.9 ms"
+        ],
+        "kernel_dispatch_lines": 2420,
+        "cpu_fallback_seen": false,
+        "confirmed": true
+      },
+      "observed_lines": [
+        "first HM sync: E.W179334x768 WH-1107517447130721 WT137773056 sync0 sharedWH-1107517447130721 sharedWT137773056",
+        "metal: mapping failure tensor kernel=hybrid_int_kernels.w2h argument=WH shape=[-1107517447130721,-98457830309194,-890716087652059,-130665790083216,-1206640997152441,-641169897969337] base=0xffff7cd2fffdc000 end=0xfffa4836fffa8000 bytes=18445278854206238584 map_length=18445278854206242816 offset=3191 heap_resident=0 cross_window=0 heap_window=268435456 max_buffer_length=14302248960 current_allocated_size=2686271488 recommended_max_working_set_size=19069665280",
+        "error: /Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/examples/hybrid_int_model.tern:4071:15: metal: cannot map memory for the GPU"
+      ]
+    },
+    "v4": {
+      "preserved_local_path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-forward-parity/build/forward_parity_896_v4",
+      "telemetry_sha256": "ee6cf79702744ad7ecfd7ca94db18a98f07e90c661cfc4405bcd56bbe49f6394",
+      "log_sha256": "56844b515b2ad3d087acda34b7cd1c53cf747a77aa9dfa709c58fabe3f78dd1c",
+      "code": 1,
+      "seconds": 3.2681781660066918,
+      "min_free_percent": 45,
+      "trace": {
+        "readiness": [
+          "tern: metal ready on Apple M4 Pro in 25.9 ms"
+        ],
+        "kernel_dispatch_lines": 199,
+        "cpu_fallback_seen": false,
+        "confirmed": true
+      },
+      "observed_lines": [
+        "copy lifetime BAD stage=after_feed pos=1 matrix=0 WH=-728821590473139 expected=137773056 WT=137773056 expected=137773056",
+        "error: 15:19: assertion failed: derived weight descriptor corrupted before sync"
+      ]
+    }
+  },
+  "independently_checked": true,
+  "source_checkpoint_updates": 0
+}
