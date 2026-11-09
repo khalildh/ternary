@@ -75,6 +75,7 @@ let helper_queue: list[(str, Ty)] = []
 let ctor_fns = map_new()  # symbol -> (tag, field count)
 let unit_ctors = map_new()  # label -> tag
 let safe = set_new()  # int + - * nodes proven not to wrap
+let inbounds = set_new()  # list / ints `xs[i]` (and `xs[i] = v`) nodes proven in range: no bounds check
 let pos = [-1]  # the node whose position is current (-1: none)
 let pos_sites: list[(str, int)] = []
 let files = map_new()  # file index -> number
@@ -1002,6 +1003,9 @@ fn function(symbol, params, stmts, epi, node, closure, par_free) {
     let env = Env { is_int: is_int_node, is_str: is_str_node, builtin: builtin_name, is_expr: is_expr }
     safe = ranges.analyze(env, names, stmts, untracked)
     trips = ranges.trips
+    let saved_inbounds = inbounds
+    inbounds = set_new()
+    if -check.uses_tasks[0] { inbounds = ranges.inbounds_indexes(stmts, builtin_name) }
     predeclare(stmts)
     for s in stmts { stmt(s) }
     if node >= 0 {
@@ -1048,6 +1052,7 @@ fn function(symbol, params, stmts, epi, node, closure, par_free) {
     cold = saved_cold
     loops = saved_loops
     safe = saved_safe
+    inbounds = saved_inbounds
     push(lines, "Lend" + symbol + ":")
     push(func_ranges, symbol)
     pos[0] = outer_pos
@@ -1360,7 +1365,7 @@ fn stmt_(s) {
     } else if k == K_CONTINUE {
         emit("b " + loops[len(loops) - 1].0)
     } else if k == K_SETINDEX {
-        set_index(ks[0], ks[1], ks[2])
+        set_index(ks[0], ks[1], ks[2], -set_has(inbounds, s))
     } else if k == ast.K_PARFOR {
         if strs[s][0] == "gpu" {
             par_launch(s, "_rt_gpu_par_for", "")
@@ -1791,8 +1796,9 @@ fn expr_(node) {
         normalize(a, b, rc)
         let t = type_(ks[0])
         let kd = types.kind(t)
+        let checked = -set_has(inbounds, node)
         if kd == "ints" {
-            list_access_at(["ldr x0, [x9, x1, lsl #3]"], "_rt_ints_get", 8)
+            list_access_checked(["ldr x0, [x9, x1, lsl #3]"], "_rt_ints_get", 8, checked)
         } else if kd == "tvec" {
             emit("bl _rt_tvec_get")
         } else if kd == "floats" {
@@ -1800,7 +1806,7 @@ fn expr_(node) {
         } else if kd == "str" {
             emit("bl _rt_str_get")
         } else {
-            list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_list_get")
+            list_access_checked(["ldr x0, [x9, x1, lsl #3]"], "_rt_list_get", 16, checked)
         }
     } else if k == K_SLICE {
         expr(ks[0])
@@ -2740,7 +2746,7 @@ fn arm_body(body) {
     }
 }
 
-fn set_index(obj, index, value) {
+fn set_index(obj, index, value, checked) {
     if is_tensor_t(type_(obj)) {
         tensor_set(obj, index, value)
         return ()
@@ -2770,9 +2776,9 @@ fn set_index(obj, index, value) {
         emits(["mov x2, x0", "ldr x1, [sp], #16", "ldr x0, [sp], #16"])
     }
     if f == "_rt_list_set" {
-        list_access(["str x2, [x9, x1, lsl #3]"], f)
+        list_access_checked(["str x2, [x9, x1, lsl #3]"], f, 16, checked)
     } else if f == "_rt_ints_set" {
-        list_access_at(["str x2, [x9, x1, lsl #3]"], f, 8)
+        list_access_checked(["str x2, [x9, x1, lsl #3]"], f, 8, checked)
     } else {
         emit("bl " + f)
     }
@@ -2780,6 +2786,16 @@ fn set_index(obj, index, value) {
 }
 
 fn list_access(fast, slow) { list_access_at(fast, slow, 16) }
+
+# (CodeGen.list_access's checked=False: the index is proven in range, ranges.inbounds_indexes)
+fn list_access_checked(fast, slow, items, checked) {
+    if checked {
+        list_access_at(fast, slow, items)
+    } else {
+        emit("ldr x9, [x0, #" + str(items) + "]")
+        emits(fast)
+    }
+}
 
 # l[i] with l in x0, i in x1 (a value in x2): the bounds check and fast path inline, the data pointer at `items`
 # (list_t {len, cap, items}: 16; ints_t {len, v}: 8); out of range, slow (which reports the error) out of line
