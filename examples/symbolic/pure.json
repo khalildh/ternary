@@ -1,0 +1,75 @@
+{
+  "nodes": [
+    {
+      "id": "a",
+      "skill": "calc",
+      "op": "add",
+      "args": [
+        6,
+        7
+      ],
+      "after": []
+    },
+    {
+      "id": "duplicate",
+      "skill": "calc",
+      "op": "add",
+      "args": [
+        6,
+        7
+      ],
+      "after": []
+    },
+    {
+      "id": "dead",
+      "skill": "calc",
+      "op": "mul",
+      "args": [
+        4,
+        9
+      ],
+      "after": []
+    },
+    {
+      "id": "double",
+      "skill": "calc",
+      "op": "mul",
+      "args": [
+        {
+          "ref": "duplicate"
+        },
+        2
+      ],
+      "after": []
+    },
+    {
+      "id": "same_double",
+      "skill": "calc",
+      "op": "mul",
+      "args": [
+        {
+          "ref": "a"
+        },
+        2
+      ],
+      "after": []
+    },
+    {
+      "id": "answer",
+      "skill": "calc",
+      "op": "add",
+      "args": [
+        {
+          "ref": "double"
+        },
+        {
+          "ref": "same_double"
+        }
+      ],
+      "after": []
+    }
+  ],
+  "outputs": [
+    "answer"
+  ]
+}

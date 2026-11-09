@@ -1,5 +1,8 @@
 # A fuzzer that generates verified tasks and policy data
 
+For an executable symbolic checker/optimizer over the same calc/sort graph
+semantics, see [Symbolic skill graphs](symbolic_skills.md).
+
 `python -m tfs.task_fuzz OUT` constructs bounded dependency graphs, generates
 expert skill calls, and checks every next-token output against the actual compiled
 calculator/sort circuits. It also produces delegated actor event tapes whose
