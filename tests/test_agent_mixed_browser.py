@@ -223,4 +223,3 @@ def test_bad_submission_never_starts_native_replay(job_case, tmp_path, monkeypat
     with pytest.raises(ValueError, match='submission identity or inventory'):
         Browser.verify_with_native(job, source, data, artifacts, donor, tmp_path/'unused',
                                    submission={'native_job_sha256': '0'*64}, trainer=trainer, **trusted)
-
