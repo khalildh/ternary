@@ -1,0 +1,122 @@
+# Stage1 quality corpus
+
+The quality corpus separates three training sources: assistant responses
+in natural chat, broad pretraining text, and verified native skill calls
+with grounded final answers. It does not change the tokenizer, the model
+architecture, the prior frozen corpora, or any heldout suite.
+
+The published starting checkpoint is `next6-l8/step_03973` (October 27),
+not the earlier chat-v3 recipe described at the model repository root.
+L8 continued a mixed autoregressive and block diffusion objective at
+8,192 positions with a 55% long, 10% recall, 35% mixed data sampler.
+A skills and assistant continuation is a new adaptation. It should preserve
+the inherited context configuration and measure long-context retention.
+
+## Assistant targets
+
+The four sources are original tokenized TRAIN caches, some of whose
+eligible documents were not picked by the original mixed-corpus sampler.
+The tokenizer's base file is byte-identical to the original next-small
+base; the sealed append-only model retains every base ID. The role IDs are
+0 EOT, 1 system, 2 user, 3 assistant, and 4 END. The native builder copies
+whole original documents and scores assistant content and assistant END
+only. It rejects unsupported base control IDs in content. The independent
+reference compares every mask and stored source span. No retokenization or
+test examples are used.
+
+The first successful sealed tranche, `quality_chat_v2`:
+
+| Source | Documents | Raw tokens | Assistant targets |
+| --- | ---: | ---: | ---: |
+| SmolTalk2 IF | 2,583 | 2,999,992 | 2,750,782 |
+| UltraChat | 2,629 | 2,999,992 | 2,347,471 |
+| OASST2 | 6,785 | 2,999,972 | 2,538,574 |
+| CodeFeedback | 2,253 | 2,999,901 | 2,479,570 |
+| Total | 14,250 | 11,999,857 | 10,116,397 |
+
+Seal: `0b97f6ccfc774e2c3370e7dc95b78dc19f6d7861217d1819ed235063348cab17`.
+It excludes the complete original validation inventory across all 37
+next-pile2c files, both frozen language suites and the pinned generation
+phrases. The deduplicated exclusion set is 35,118 whole documents.
+Whole-document hashes and exact token-phrase matching do not establish
+semantic deduplication or the factual correctness of chat answers.
+
+The successful native and independent verification took 28.86 seconds
+with a process-group peak of 167.7 MiB and a minimum 56% free memory.
+The first attempt is retained separately; it stopped on an overly
+small validation book length cap and never sealed.
+
+## Broad replay and native calls
+
+The broad builder reads at most 48M tokens of the original mixed TRAIN
+stream and verifies each selected EOT-delimited document against its
+aligned original `train.docsrc.bin` cell. It uses named source quotas
+across web, code, math, and multilingual text, with separate complete
+8,193–65,536-token Gutenberg and arXiv quotas. The role/THINK/rollback
+controls are ineligible. The native mask is all targets, including EOT,
+and there is no chat role reinterpretation. It excludes the sealed
+chat tranche and all of that tranche's holdouts. Independent verification
+checks the real source label, span, bytes, masks, and global/per-source
+counts before sealing.
+
+The native extension uses the existing compiler-backed verifier and Tern
+producer. The planned source is 1,088 new TRAIN records: 400 spelling,
+320 bounded VM, 128 SHA and 240 compositions. It excludes prior document,
+argument, and canonical leaf IDs, 200 exact frozen native holdout prompts,
+and legacy family/tuple exclusions. The SHA recipe places all 256 byte
+values in real positive messages before continuing with bounded varied
+lengths. Sealing requires those values in accepted records; rejected
+candidates do not count. VM uses new register/branch templates and
+additional bounded tasks; its factorial traces use the same six underlying
+TRAIN values with a different program. It excludes prior heldout numeric
+values even in the alternate factorial, sum, and Fibonacci encodings.
+It does not train a general source parser or enable unsupported tools.
+
+Guarded commands, from the isolated worktree, with a separate resource
+lease for each command and fresh output/guard paths:
+
+```sh
+repo=/Volumes/PRO-G40/Code/ternary
+python_bin=$repo/.venv/bin/python
+stage=$repo/build/stage1
+export PYTHONPATH="$PWD"
+"$python_bin" scripts/stage1_data_guard.py --seconds 180 --mib 400 \
+  --report "$stage/quality_chat_v2.guard.json" -- /bin/sh scripts/run_stage1_quality_chat.sh \
+  "$python_bin" "$repo/data" "$stage" "$stage/quality_chat_v2"
+"$python_bin" scripts/stage1_data_guard.py --seconds 90 --mib 400 \
+  --report "$stage/quality_general_v1.guard.json" -- /bin/sh scripts/run_stage1_quality_general.sh \
+  "$python_bin" "$repo/data/next-pile2c" "$stage" "$stage/quality_general_v1"
+"$python_bin" scripts/stage1_data_guard.py --seconds 900 --mib 800 \
+  --report "$stage/quality_skills_v1.guard.json" -- /bin/sh scripts/run_stage1_quality_skills.sh \
+  "$python_bin" "$repo" "$stage" "$stage/quality_skills_v1"
+```
+
+## Continuation and evaluation
+
+Use the actual optimizer and embedding trit states. The inherited
+embedding step scales its quantized eta and gamma by the ratio of the
+effective LR to the configured peak. L8's original settings
+(`lr=268435 egamma=0.0005 etau=0.05 efrac=5 elr=0`) quantize to Q16
+(1311, 33), then give (131, 3) at terminal step LR 26845.
+The earlier local retune (`lr=67109 egamma=0.000125 etau=0.05`) gives
+(328, 8) when run at its stable peak. Lowering the nominal gamma did
+not match the terminal L8 embedding update.
+
+An 8M then 16M cumulative-token continuation is a proposed budget, not a
+mix or run commitment. For example, keeping the original peak and
+`warmup_tokens=0 decay_tokens=520110080` with the original default Q16
+floor, a fixed 16,777,216-token WSD schedule at B1/N8192 gives effective
+step LRs 34635, 30744 at the halfway gate, and 26845 at the end. Keep
+the configured peak and shape the effective schedule; setting the peak
+to the desired starting step rate changes the embedding normalization.
+Do not explicitly set `lr_min=0.1` for this reproduction: that spelling
+truncates the Q16 floor to 6553 rather than the inherited 6554.
+
+Before promotion, measure the same native free-generation and complete
+workflow checks over the frozen local VALID set, both language likelihood
+suites and fixed generations, and inherited 8K mix/books and recall
+retention at the real context length. No TEST selection. Tool-call
+teacher forcing should stay autoregressive. Diffusion honors the existing
+target mask, but its clean context can expose later tool output to a
+masked invocation. Preserving language diffusion alongside AR skill
+training requires an explicit source/objective rule.
