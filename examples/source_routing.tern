@@ -1,0 +1,68 @@
+# Optional source routing for the existing mixed objective and window sampler.
+import sha256 as Hash
+
+type Pool = { offsets: tensor[int64, 1], pin: str }
+
+fn load_pool(path: str, token_count, window) -> Pool {
+    assert(file_exists(path), "source_starts=1 requires train.starts.npy in every source")
+    let size = file_size(path)
+    assert(size >= 12 & size <= 8388608, "source starts file exceeds the bounded NPY inventory")
+    let prefix = read_bytes_at(path, 0, 12)
+    assert(prefix[0] == 147 & bytes_str(prefix[1..6]) == "NUMPY", "source starts must be an NPY array")
+    let version = prefix[6]
+    assert(version >= 1 & version <= 3, "unsupported source starts NPY version")
+    let offset = 10
+    let count = prefix[8] + 256 * prefix[9]
+    if version > 1 { offset = 12; count = count + 65536 * prefix[10] + 16777216 * prefix[11] }
+    assert(count > 0 & count <= 2048 & offset + count <= size, "invalid source starts NPY header")
+    let header = bytes_str(read_bytes_at(path, offset, count))
+    assert(contains(header, "'descr': '<i8'"), "source starts must use little-endian int64")
+    let offsets = load_tensor(path, "int64", 1)
+    assert(len(offsets) > 0 & offset + count + 8 * len(offsets) == size, "source starts require exact nonempty int64[W] bytes")
+    assert(tmin(offsets) >= 0 & tmax(offsets) < token_count - window, "source starts need complete T+1 token windows")
+    return Pool { offsets: offsets, pin: Hash.hex_bytes(read_bytes(path)) }
+}
+
+fn sample(pool: Pool, draw) -> int {
+    let count = len(pool.offsets)
+    let index = draw % count
+    if index < 0 { index = index + count }
+    return pool.offsets[index]
+}
+
+fn objectives(spec: str, source_count, batch, mixed) -> list[str] {
+    if spec == "" {
+        assert(mixed <= 0 | source_count == 0, "sources= with mixed= requires explicit source_objectives=")
+        return []
+    }
+    let options = split(spec, ",")
+    assert(source_count > 0 & len(options) == source_count, "source_objectives= needs one ar or mixed entry per source")
+    for option in options { assert(option == "ar" | option == "mixed", "source objective must be ar or mixed") }
+    let has_mixed = has(options, "mixed")
+    assert((mixed > 0) == has_mixed, "source_objectives= mixed requires mixed= and an eligible source")
+    assert(-has_mixed | batch == 1, "mixed source routing requires batch=1")
+    return options
+}
+
+fn permits_diffusion(options: list[str], sources: list[int], cadence: logic) -> logic {
+    if -cadence { return false }
+    if len(options) == 0 { return true }
+    assert(len(sources) == 1, "mixed routing requires one selected source")
+    return options[sources[0]] == "mixed"
+}
+
+fn kept_options(raw: str) -> list[str] {
+    if raw == "" { return ["", "0", ""] }
+    let lines = split(raw, "\n")
+    assert(len(lines) >= 6 & lines[0] == "source-objectives-v1", "invalid saved source routing profile")
+    return [lines[1], lines[2], lines[3]]
+}
+
+fn profile(objective_spec: str, starts: str, data: str, settings: list[int], source_text: str, pool_pins: list[str]) -> str {
+    return "source-objectives-v1\n" + objective_spec + "\n" + starts + "\n" + data + "\n" +
+        str(settings) + "\n" + source_text + join(pool_pins, "\n") + "\n"
+}
+
+fn require_same(kept: str, current: str) {
+    assert(kept == "" | kept == current, "routed resume changed source order, objective, shape, seed, diffusion profile or starts bytes")
+}
