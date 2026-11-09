@@ -116,10 +116,10 @@ reference decoder with the nets (toy checkpoints); the full model's runner is th
 
 1. (this PR) `tfs/tooleval.py`, `tfs/remote.py`, this page. Nothing in `tfs/` is rewritten; the provider and actor
    files stay for their receipts and tests.
-2. **M2, operand binding**: a compiled argument-reference mechanism beside the echo (the model points at the k-th
-   number of the question or at a prior result; a net forces the exact bytes into the call), its spec, net, silence
-   theorems, tests; the SFT drivers and `teacher_reply` write references instead of retyped literals; measured with
-   `tooleval` on a toy (before / after, the chain class).
+2. **M2, operand binding** (done: "Operand binding", below): the bind tool beside the echo (the model points at
+   the k-th number of the question or at a prior result; the net forces the exact digits into the call), its spec,
+   net, silence theorems, tests; `teacher_reply(bind=True)` and `tooleval data --bind` write references instead of
+   retyped literals; measured with `tooleval` on a toy (literal vs references, the chain class).
 3. **M3, the base**: freeze the lineage; score RAW896 and next6's final checkpoint on ≥ 1,000 held-out cases with the
    training sets' operands excluded, plus the language retention and assistant CE suites; pick the base by intervals.
 4. **M4, one SFT run**: the 44k curriculum regenerated in the unified format (references + echo), trained once from
@@ -128,6 +128,59 @@ reference decoder with the nets (toy checkpoints); the full model's runner is th
 
 The results of each step are written below as they land.
 
+## Operand binding: the bind tool (M2)
+
+The echo made results a copy by construction; the bind tool does the same for arguments. The model writes a tool
+call as it always did, prefixed by `<|bind|>`, with **reference tokens** in the operand slots, and a compiled net
+(`examples/wire/bind_net.tern`, spec `tfs/bind.py`) forces the call with the exact digits:
+
+```text
+<|user|> Sort the list [8, 1, 3], add the two smallest values, then multiply that sum by 4. <|end|>
+<|assistant|> <|bind|> <|sort|> <|arg_init|> <|sort_go|> [<|bind_go|> <|sort|> 8 , 1 , 3 <|sort_go|>] [1 , 3 , 8 <|sort_done|>]
+              <|bind|> <|calc|> <|arg_r1|> <|calc_add|> <|arg_r2|> <|calc_eq|> [<|bind_go|> <|calc|> 1 <|calc_add|> 3 <|calc_eq|>] [4 <|calc_done|>]
+              <|bind|> <|calc|> <|arg_r1|> <|calc_mul|> <|arg_last|> <|calc_eq|> [<|bind_go|> <|calc|> 4 <|calc_mul|> 4 <|calc_eq|>] [1 6 <|calc_done|>]
+              The result is <|result|> [1 6 <|result_end|>] . <|end|>                                 [..]: forced
+```
+
+| token | meaning |
+|---|---|
+| `<\|arg_k\|>` (k = 1..8) | the k-th number of the latest user turn (a number: a maximal run of digit tokens) |
+| `<\|arg_last\|>` | its last number |
+| `<\|arg_all\|>`, `<\|arg_init\|>`, `<\|arg_tail\|>` | every number / all but the last / all but the first, joined by the destination's separator |
+| `<\|arg_rk\|>` (k = 1..8), `<\|arg_rall\|>` | the k-th number / every number of the latest closed result span (a tool's answer, an echo) |
+| `<\|bind_go\|>`, `<\|bind_err\|>` | reserved: forced at the skeleton's closer (valid / a reference to a number that is not there, an all-form into a tool without a separator, more than 8 slots, an opener that is not a destination's) |
+
+References are resolved **as of the `<|bind|>`** (the latest user turn and the latest closed result before it), so
+the model never retypes a number: it points at the question's k-th number or the previous tool's answer, and in a
+chain the factor is `<|arg_last|>` whatever the list's length (the #356 class: 18 × 31 for 18 × 27 cannot happen,
+there is no 31 to retype). Every digit in the forced call, literal or expanded, is written in the destination tool's
+own alphabet (a literal in another tool's digits, or the base tokenizer's, is translated), so a skeleton is valid for
+any destination with a call syntax (`bind.CLOSERS` / `OPENERS`: calc, sort, big, spell, vm).
+
+**The net** (`toolnet.tern`; 47 + 3G heads, 88 levels at K = M = 8): the latest `<|user|>` / `<|end|>` and the result
+groups' opens / closes / breaks (the echo's declarations: in a span, inside a quoting span, the anchor); digit runs
+by hard attention (the offset in a run from the latest non-digit; a run's index along a bounded chain of abs heads,
+the k-th run after the anchor being the successor of the (k−1)-th, as `find_net.tern` counts hits); per k the latest
+digit of run k in a user turn / in a result span (its start and length), the counts; one abs head at the `<|bind|>`
+reads all of it there; the skeleton's slots through M abs heads (code bits, reference flags, digit value, destination
+flags), their lengths and prefix sums; at a live closer of an open skeleton `<|bind_go|>` or `<|bind_err|>`; expanding,
+the slot at offset i and the digit at `start + d` through one abs head, written as `own[value]`. A skeleton dies at a
+token that is not a skeleton token (a word): nothing is forced and the call runs as written; a `<|bind|>` or closer
+inside a quoting span (a file read back, an echo, a page) is quoted and the net is silent. **Silence** is proved when
+the file loads (`and_off`, `gated`, `not_fired`, `past_end`, `one_case`: every case bit is an AND with a phase bit,
+at most one case fires, past the expansion every copy case is 0). Priority 0.7: after the copying tools and the
+filesystem, before every destination (its `<|bind_go|>` wins over the destination's error at the skeleton's closer).
+
+**Checked** (`tests/test_tfs_bind.py`): the examples above, errors, a dead skeleton, quoted skeletons (a stored text
+holding one, read back and echoed), 8 random sessions over the filesystem, the calculator, the list tool, the echo
+and bind (user turns with numbers in either tool's digits, skeletons with every reference kind, literal calls, files
+holding skeletons): **every position the composite spec's token or exactly silent**, every head the output reads
+exact where it fires, the incremental decoder equal to the teacher-forced forward.
+
+**The data.** `tfs/tooleval.py` generates every case with its skeletons (`Case.skeletons`), `teacher_reply(bind=True)`
+writes them (the net forces the calls), and `write_data` makes SFT sets in either format from the same seed, so a
+literal arm and a bind arm see the same questions.
+
 ## Results
 
-(M2–M4: to be filled.)
+(M2's toy measurement below when it lands; M3–M4: to be filled.)

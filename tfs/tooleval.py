@@ -18,7 +18,9 @@ expected final value and the exclusion keys of its operands. `teacher_reply` wri
 format (the calls, the forced responses, the restatement through the echo): the SFT drivers' target and the scorer's
 reference are the same function.
 
-    uv run python -m tfs.tooleval STEP --n 300 --seed 7 [--exclude keys.json] [--json out.json]
+    uv run python -m tfs.tooleval score STEP --n 300 --seed 7 [--exclude keys.json] [--json out.json]
+    uv run python -m tfs.tooleval data --step MERGED --tokenizer T --out DIR [--bind]     # SFT data (the teacher)
+    uv run python -m tfs.tooleval tokenizer OUT.json                                      # the toy tokenizer
 """
 
 import argparse
@@ -263,11 +265,11 @@ def drain(specs, toks, x, out):
     """Feed x then every forced token into the specs; append them to out (x written, the rest forced)."""
     out.append((x, True))
     toks.append(x)
-    nxt = next((g for g in (s.feed(x) for s in specs) if g is not None), None)
+    nxt = next((g for g in [s.feed(x) for s in specs] if g is not None), None)
     while nxt is not None:
         out.append((nxt, False))
         toks.append(nxt)
-        nxt = next((g for g in (s.feed(nxt) for s in specs) if g is not None), None)
+        nxt = next((g for g in [s.feed(nxt) for s in specs] if g is not None), None)
 
 
 def teacher_reply(case, ts, prompt_ids, enc, tm, text=" The result is", calls=None, bind=False):
@@ -541,18 +543,168 @@ class RefRunner:
         return reply, written, st
 
 
+# ---- the toy: a tokenizer over the question words, SFT data ----------------------------------------------------------
+
+def normalize(s):
+    """The toy's text: lower case, punctuation as separate words."""
+    return " ".join(re.sub(r"([^\w\s])", r" \1 ", s.lower()).split())
+
+
+def question_words():
+    """Every word of every family's questions (normalized), the teacher's restatement and the toy chat."""
+    from . import sft
+    out = set()
+    for f in FAMILIES:
+        kind, _, op = f.partition(".")
+        texts = []
+        if kind == "calc":
+            texts.append("What is {a} " + SYMBOL[op] + " {b} as an exact integer result?")
+        elif kind == "sort":
+            texts += ["Find the {k}-th largest value, counting repeats, in {xs}.", "Count occurrences of {k} in {xs}."]
+            texts += [v + " {xs}." for v in INTENT.values()]
+        else:
+            texts += ["First calculate {a} + {b}; then calculate that result * {c}.",
+                      "Sort the list {xs}, add the two smallest values, then multiply that sum by {f}.",
+                      "Find the minimum of {xs}, then calculate it + {c}.", "Find the maximum of {xs}, then calculate it - {c}."]
+        for t in texts:
+            for part in re.split(r"\{[a-z]+\}", t):
+                out.update(normalize(part).split())
+    out.update(SYMBOL.values())
+    out.update(normalize("The result is . The tool reports an error .").split())
+    for a, b in sft.CHAT:
+        out.update(a.split() + b.split())
+    return sorted(out)
+
+
+def toy_tokenizer(path, pad_to=256):
+    """A word-level tokenizer.json for the toy: the chat markers (ids 0..4, tfs/toy.py's), the question words,
+    [UNK], padded to pad_to ids; numbers are written in the tools' digit tokens (`toy_num`)."""
+    from tokenizers import AddedToken, Tokenizer, decoders, models, pre_tokenizers
+    from .toy import SPECIAL
+    vocab = {t: i for i, t in enumerate(SPECIAL)}
+    for w in question_words() + ["[UNK]"]:
+        vocab.setdefault(w, len(vocab))
+    while len(vocab) < pad_to:
+        vocab[f"[unused{len(vocab)}]"] = len(vocab)
+    tk = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
+    tk.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    tk.decoder = decoders.WordPiece(prefix="##", cleanup=False)
+    tk.add_special_tokens([AddedToken(t, special=True) for t in SPECIAL])
+    tk.save(str(path))
+    return len(vocab)
+
+
+def toy_num(ts):
+    """The toy's number encoder: an int in the calculator's digits, a list in the list tool's (with its separator)."""
+    ca = ts.get("calc").lay if ts.get("calc") else None
+    so = ts.get("sort").lay if ts.get("sort") else None
+
+    def num(v):
+        if isinstance(v, list):
+            return so.call("sort", v)[1:-1] if so else [x for n in v for x in ca.number(n)]
+        return (ca or so).number(v)
+    return num
+
+
+def toy_enc(tok):
+    return lambda s: tok.encode(normalize(s), add_special_tokens=False).ids
+
+
+def is_toy(tok):
+    return tok.token_to_id("0") is None and tok.token_to_id("1") is None
+
+
+def session(ts, rng, tm, enc, num, families, bind, echo_text=" The result is", chat=0.15, **kw):
+    """One SFT session: 1..3 turns, each a tool question (the teacher's reply: calls or skeletons, forced
+    responses, the restatement) or small talk; returns (ids, mask, cases)."""
+    from . import sft
+    ids, mask, cases = [0], [0], []
+    for _ in range(int(rng.integers(1, 4))):
+        if rng.random() < chat:
+            q, a = sft.CHAT[int(rng.integers(len(sft.CHAT)))]
+            u = [tm["user"], *enc(" " + q), tm["end"], tm["assistant"]]
+            r = enc(" " + a) + [tm["end"]]
+            ids += u + r
+            mask += [0] * len(u) + [1] * len(r)
+            continue
+        fam = families[int(rng.integers(len(families)))]
+        c = generate(ts, rng, fam, **kw)
+        p = prompt(c, tm, enc, num)
+        r, m = teacher_reply(c, ts, [*ids, *p], enc, tm, echo_text, bind=bind)
+        ids += p + r
+        mask += [0] * len(p) + m
+        cases.append(c)
+    return ids, mask, cases
+
+
+def write_data(ts, tokenizer_path, out, sessions, valid, seed=0, bind=False, families=None, **kw):
+    """SFT data for a toolset: train / valid token files with loss masks (1 on the written tokens), the tokenizer,
+    meta.json, and keys.json (every case's operand keys: the exclusions for a held-out evaluation)."""
+    from tokenizers import Tokenizer
+    from . import data as DATA
+    from . import sft
+    tok = Tokenizer.from_file(str(tokenizer_path))
+    tm = sft.template(tok)
+    toy = is_toy(tok)
+    enc = toy_enc(tok) if toy else (lambda s: tok.encode(s, add_special_tokens=False).ids)
+    num = toy_num(ts) if toy else None
+    families = list(families or available(ts))
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(seed)
+    keys, stats = set(), {}
+    for split, n in (("train", sessions), ("valid", valid)):
+        ids, mask = [], []
+        for _ in range(n):
+            a, m, cases = session(ts, rng, tm, enc, num, families, bind, **kw)
+            ids += a
+            mask += m
+            keys |= keys_of(cases)
+        DATA.write_tokens(out / f"{split}.bin", ids)
+        np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
+        stats[split] = {"sessions": n, "tokens": len(ids), "trained": int(np.sum(mask))}
+    import shutil
+    shutil.copyfile(tokenizer_path, out / "tokenizer.json")
+    (out / "keys.json").write_text(json.dumps({"pairs": sorted(k for t, k in keys if t == "pair"),
+                                                "lists": sorted(k for t, k in keys if t == "list")}))
+    DATA.write_meta(out, {"kind": "tooleval-sft", "bind": bind, "families": families, **stats})
+    return stats
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step")
-    ap.add_argument("--n", type=int, default=300)
-    ap.add_argument("--seed", type=int, default=7)
-    ap.add_argument("--exclude", help="JSON with the training sets' operand pairs and lists")
-    ap.add_argument("--families", help="comma-separated subset of " + ",".join(FAMILIES))
-    ap.add_argument("--no-tools", action="store_true")
-    ap.add_argument("--json")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sc = sub.add_parser("score", help="score a toy checkpoint on held-out cases (the reference decoder)")
+    sc.add_argument("step")
+    sc.add_argument("--n", type=int, default=300)
+    sc.add_argument("--seed", type=int, default=7)
+    sc.add_argument("--exclude", help="keys.json of the training sets (operand pairs and lists)")
+    sc.add_argument("--families", help="comma-separated subset of " + ",".join(FAMILIES))
+    sc.add_argument("--no-tools", action="store_true")
+    sc.add_argument("--max-new", type=int, default=256)
+    sc.add_argument("--json")
+    dt = sub.add_parser("data", help="SFT data from the generators (the teacher's replies)")
+    dt.add_argument("--step", required=True, help="a merged step (its toolset)")
+    dt.add_argument("--tokenizer", required=True)
+    dt.add_argument("--out", required=True)
+    dt.add_argument("--sessions", type=int, default=12000)
+    dt.add_argument("--valid", type=int, default=300)
+    dt.add_argument("--seed", type=int, default=0)
+    dt.add_argument("--bind", action="store_true", help="skeletons with references instead of literal operands")
+    dt.add_argument("--families")
+    tk = sub.add_parser("tokenizer", help="the toy's word-level tokenizer")
+    tk.add_argument("out")
     a = ap.parse_args()
+    if a.cmd == "tokenizer":
+        print(toy_tokenizer(a.out), "tokens")
+        return
     from tokenizers import Tokenizer
     from . import sft
+    fams = a.families.split(",") if a.families else None
+    if a.cmd == "data":
+        ts = TL.Toolset.load(a.step)
+        print(json.dumps(write_data(ts, a.tokenizer, a.out, a.sessions, a.valid, a.seed, a.bind, fams)))
+        return
     step = Path(a.step)
     tj = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
     tok = Tokenizer.from_file(str(tj))
@@ -560,19 +712,10 @@ def main():
     ts = run.ts
     tm = sft.template(tok)
     exclude = keys_json(a.exclude) if a.exclude else frozenset()
-    fams = a.families.split(",") if a.families else None
     cases = heldout(ts, a.n, a.seed, exclude, fams)
-    enc = lambda s: tok.encode(s, add_special_tokens=False).ids
-    num = None
-    if tok.token_to_id("0") is None and tok.token_to_id("1") is None:      # the toy: numbers in the tools' digits
-        ca = ts.get("calc").lay if ts.get("calc") else None
-        so = ts.get("sort").lay if ts.get("sort") else None
-
-        def num(v):
-            if isinstance(v, list):
-                return so.call("sort", v)[1:-1] if so else [x for n in v for x in ca.number(n)]
-            return (ca or so).number(v)
-    res = score(cases, run, ts, tm, enc, num, tok=tok)
+    toy = is_toy(tok)
+    enc = toy_enc(tok) if toy else (lambda s: tok.encode(s, add_special_tokens=False).ids)
+    res = score(cases, run, ts, tm, enc, toy_num(ts) if toy else None, max_new=a.max_new, tok=tok)
     print(table(res, step.name))
     if a.json:
         Path(a.json).write_text(json.dumps(res, indent=1, default=str))

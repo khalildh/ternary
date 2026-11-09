@@ -188,3 +188,58 @@ def _swap(frame, sk, pk, ca):
     ticket, nonce, skill, _ = RM.unpack(body)
     return F.encode(RM.pack(ticket, nonce, skill, [*ca.number(41), ca.DONE]), profile=RM.PROFILE,
                     sender_private_key=sk, recipient_public_key=pk)
+
+
+# ---- with the bind tool (operand references, tfs/bind.py) ------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def tsb():
+    return TL.Toolset.plan(V0, ["calc", "sort", "echo", "bind"], configs={"bind": {"user": TM["user"], "end": TM["end"]}})
+
+
+def test_bind_teacher_scores_perfectly(tsb):
+    """Every family has skeletons; the teacher writing references (the net forcing the calls) scores 100%, and the
+    calls the scorer reads back are the expanded calls, not the skeletons."""
+    cases = TE.heldout(tsb, 30, 5)
+    assert all(c.skeletons for c in cases) and all(len(c.skeletons) == len(c.calls) for c in cases)
+    bl = tsb.get("bind").lay
+    chain = next(c for c in cases if c.family == "chain.sort_add_mul")
+    assert chain.skeletons[0][2] == bl.INIT and chain.skeletons[2][4] == bl.LAST and chain.skeletons[1][2] == bl.R[0]
+
+    class BindTeacher(Teacher):
+        def __call__(self, prompt_ids, max_new):
+            c = self.cases[tuple(prompt_ids)]
+            reply, mask = TE.teacher_reply(c, self.ts, prompt_ids, enc, TM, bind=True)
+            return reply, [bool(m) for m in mask], dict(forced=sum(1 for m in mask if not m),
+                                                        forced_ok=sum(1 for m in mask if not m))
+    res = TE.score(cases, BindTeacher(tsb, cases), tsb, TM, enc, num_of(tsb))
+    s = res["summary"]
+    assert s["counts"] == dict(call_exact=30, answer_ok=30, both=30), s
+    row = next(r for r in res["rows"] if r["family"] == "chain.sort_add_mul")
+    assert bl.BIND in row["reply"] and bl.GO in row["reply"] and bl.ERR not in row["reply"]
+    # the written tokens are the skeletons and the restatement only: no digit is written by the model
+    ca, so = tsb.get("calc").lay, tsb.get("sort").lay
+    digits = set(ca.own) | set(so.own)
+    p = TE.prompt(chain, TM, enc, num_of(tsb))
+    reply, mask = TE.teacher_reply(chain, tsb, p, enc, TM, bind=True)
+    assert not any(m and t in digits for t, m in zip(reply, mask))
+
+
+def test_write_data(tmp_path):
+    """The toy's tokenizer and SFT data: the bind tool's turn markers are the tokenizer's (ids 2 and 4)."""
+    from tfs import tooleval as T
+    tsb = TL.Toolset.plan(V0, ["calc", "sort", "echo", "bind"])
+    tj = tmp_path / "tok.json"
+    T.toy_tokenizer(tj)
+    st = T.write_data(tsb, tj, tmp_path / "d", 6, 2, seed=1, bind=True)
+    assert st["train"]["sessions"] == 6 and st["train"]["trained"] > 0
+    keys = T.keys_json(tmp_path / "d" / "keys.json")
+    assert keys and all(k[0] in ("pair", "list") for k in keys)
+    import numpy as np
+    from tfs import data as D
+    ids = D.read_tokens(tmp_path / "d" / "train.bin")
+    mask = np.fromfile(tmp_path / "d" / "train.mask.bin", np.uint8)
+    assert len(ids) == len(mask) == st["train"]["tokens"]
+    bl = tsb.get("bind").lay
+    assert bl.BIND in set(ids.tolist()) and bl.GO in set(ids.tolist())
+    assert all(mask[i] == 0 for i, t in enumerate(ids.tolist()) if t == bl.GO)      # forced tokens are not targets

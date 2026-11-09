@@ -54,12 +54,12 @@ def respond(ts, kind, tokens):
     for x in (0, *tokens):
         if nxt is not None:
             raise ValueError("remote: a call must not hold a forced position")
-        nxt = next((g for g in (s.feed(int(x)) for s in specs) if g is not None), None)
+        nxt = next((g for g in [s.feed(int(x)) for s in specs] if g is not None), None)
     while nxt is not None:
         out.append(int(nxt))
         if len(out) > MAX_TOKENS:
             raise ValueError("remote: the response does not end")
-        nxt = next((g for g in (s.feed(nxt) for s in specs) if g is not None), None)
+        nxt = next((g for g in [s.feed(nxt) for s in specs] if g is not None), None)
     return out
 
 
