@@ -255,14 +255,14 @@ fn parse(src: str) -> Result[Prog, str] {
 # The lazily referenced definitions ($name) as templates: tnames; per template its first node in tk / tv / tw (and
 # its ports in tp, template-local: 4 * node + slot, -1 none), its node count and the port that is its value.
 # err: a reduction error (division by zero).
-type Net = { k: list[int], v: list[int], w: list[int], p: list[int], free: list[int], dead: list[int], next: list[int], st: list[int], tnames: list[str], tk: list[int], tv: list[int], tw: list[int], tp: list[int], toff: list[int], tlen: list[int], troot: list[int], err: list[str] }
+type Net = { k: list[int], v: list[int], w: list[int], p: list[int], free: list[int], dead: list[int], next: list[int], st: list[int], tnames: list[str], tk: list[int], tv: list[int], tw: list[int], tp: list[int], toff: list[int], tlen: list[int], troot: list[int], err: list[str], sc: list[int] }
 
 fn _new_net() -> Net {
     let st: list[int] = [0, 0, 0, 0, 0, 0, 1, 1, 0, 0]
     let e: list[int] = []
     let es: list[str] = []
     return Net { k: [ROOT], v: [0], w: [0], p: [0, 0, 0, 0], free: e, dead: [], next: [], st: st, tnames: es,
-        tk: [], tv: [], tw: [], tp: [], toff: [], tlen: [], troot: [], err: [] }
+        tk: [], tv: [], tw: [], tp: [], toff: [], tlen: [], troot: [], err: [], sc: [] }
 }
 
 fn _alloc(net: Net, kind: int, v: int, w: int) -> int {
@@ -515,20 +515,30 @@ fn compile(prog: Prog) -> Result[Net, str] {
 
 # ---------------------------------------------------------------- reduction
 
-# Each old aux port keys[i] hands its wire to vals[i]; a wire between two old ports joins their two replacements
-# (made once, from the lower port). keys are in increasing order.
-fn _rewire(net: Net, keys: list[int], vals: list[int]) {
-    for i in 0..len(keys) {
-        let d = keys[i]
+# The rules allocate nothing but nodes: their scratch is net.sc (0..8 the replaced ports, 8..16 their
+# replacements, 16..20 and 20..24 a commutation's copies, 32.. a template's nodes; _scratch sizes it).
+#
+# Each old aux port sc[i] (i < n) hands its wire to sc[8 + i]; a wire between two old ports joins their two
+# replacements (made once, from the lower port).
+fn _rewire(net: Net, n: int) {
+    let sc = net.sc
+    for i in 0..n {
+        let d = sc[i]
         let t = net.p[d]
         let j = -1
-        for m in 0..len(keys) { if keys[m] == t { j = m } }
+        for m in 0..n { if sc[m] == t { j = m } }
         if j >= 0 {
-            if d < t { _link(net, vals[i], vals[j]) }
+            if d < t { _link(net, sc[8 + i], sc[8 + j]) }
         } else {
-            _link(net, vals[i], t)
+            _link(net, sc[8 + i], t)
         }
     }
+}
+
+fn _scratch(net: Net) {
+    let need = 32
+    for n in net.tlen { need = max(need, 32 + n) }
+    while len(net.sc) < need { push(net.sc, 0) }
 }
 
 # a reference meeting these is copied (dups) or dropped (erasure, numbers, references) without expanding
@@ -539,12 +549,15 @@ fn _interact(net: Net, a0: int, b0: int) {
     let b = b0
     let ka = net.k[a]
     let kb = net.k[b]
+    let sc = net.sc
     net.st[0] = net.st[0] + 1
     if ka == kb && (ka == CON || ka == DUP2 || ka == DUP3) && net.v[a] == net.v[b] {
         net.st[1] = net.st[1] + 1
         _kill(net, a)
         _kill(net, b)
-        for i in 1..arity(ka) + 1 { _link(net, net.p[4 * a + i], net.p[4 * b + i]) }
+        _link(net, net.p[4 * a + 1], net.p[4 * b + 1])
+        _link(net, net.p[4 * a + 2], net.p[4 * b + 2])
+        if ka == DUP3 { _link(net, net.p[4 * a + 3], net.p[4 * b + 3]) }
         return
     }
     if (ka == NUM && kb == SWI) || (kb == NUM && ka == SWI) {
@@ -561,7 +574,9 @@ fn _interact(net: Net, a0: int, b0: int) {
             other = 4 * a + 1
         }
         let e = _alloc(net, ERA, 0, 0)
-        _rewire(net, [other], [4 * e])
+        sc[0] = other
+        sc[8] = 4 * e
+        _rewire(net, 1)
         _kill(net, a)
         _kill(net, b)
         _link(net, net.p[chosen], net.p[4 * a + 3])
@@ -577,17 +592,16 @@ fn _interact(net: Net, a0: int, b0: int) {
         let t = net.v[a]
         let off = net.toff[t]
         let ln = net.tlen[t]
-        let base: list[int] = []
-        for i in 0..ln { push(base, _alloc(net, net.tk[off + i], net.tv[off + i], net.tw[off + i])) }
+        for i in 0..ln { sc[32 + i] = _alloc(net, net.tk[off + i], net.tv[off + i], net.tw[off + i]) }
         for i in 0..ln {
             for sl in 0..4 {
                 let q = net.tp[4 * (off + i) + sl]
-                if q >= 0 && 4 * i + sl < q { _link(net, 4 * base[i] + sl, 4 * base[bit_shr(q, 2)] + bit_and(q, 3)) }
+                if q >= 0 && 4 * i + sl < q { _link(net, 4 * sc[32 + i] + sl, 4 * sc[32 + bit_shr(q, 2)] + bit_and(q, 3)) }
             }
         }
         _kill(net, a)
         let r = net.troot[t]
-        _link(net, 4 * base[bit_shr(r, 2)] + bit_and(r, 3), 4 * b)
+        _link(net, 4 * sc[32 + bit_shr(r, 2)] + bit_and(r, 3), 4 * b)
         return
     }
     if (ka == NUM && (kb == OP2 || kb == OP1)) || (kb == NUM && (ka == OP2 || ka == OP1)) {
@@ -599,7 +613,11 @@ fn _interact(net: Net, a0: int, b0: int) {
         net.st[4] = net.st[4] + 1
         if ka == OP2 {
             let n = _alloc(net, OP1, net.v[a], net.v[b])
-            _rewire(net, [4 * a + 1, 4 * a + 2], [4 * n, 4 * n + 1])
+            sc[0] = 4 * a + 1
+            sc[1] = 4 * a + 2
+            sc[8] = 4 * n
+            sc[9] = 4 * n + 1
+            _rewire(net, 2)
         } else {
             let op = net.v[a]
             let x = 0
@@ -609,7 +627,9 @@ fn _interact(net: Net, a0: int, b0: int) {
                 x = apply_op(op, net.w[a], net.v[b])
             }
             let n = _alloc(net, NUM, x, 0)
-            _rewire(net, [4 * a + 1], [4 * n])
+            sc[0] = 4 * a + 1
+            sc[8] = 4 * n
+            _rewire(net, 1)
         }
         _kill(net, a)
         _kill(net, b)
@@ -623,32 +643,20 @@ fn _interact(net: Net, a0: int, b0: int) {
     } else {
         net.st[2] = net.st[2] + 1
     }
-    let ca: list[int] = []
-    for j in 0..k { push(ca, _alloc(net, ka, net.v[a], net.w[a])) }
-    let cb: list[int] = []
-    for i in 0..m { push(cb, _alloc(net, kb, net.v[b], net.w[b])) }
+    for j in 0..k { sc[16 + j] = _alloc(net, ka, net.v[a], net.w[a]) }
+    for i in 0..m { sc[20 + i] = _alloc(net, kb, net.v[b], net.w[b]) }
     for j in 0..k {
-        for i in 0..m { _link(net, 4 * ca[j] + 1 + i, 4 * cb[i] + 1 + j) }
+        for i in 0..m { _link(net, 4 * sc[16 + j] + 1 + i, 4 * sc[20 + i] + 1 + j) }
     }
-    # the replaced ports in increasing order: a's and b's aux ports, the lower node first
-    let keys: list[int] = []
-    let vals: list[int] = []
-    let lo = min(a, b)
-    let hi = max(a, b)
-    for node in [lo, hi] {
-        if node == a {
-            for i in 0..m {
-                push(keys, 4 * a + 1 + i)
-                push(vals, 4 * cb[i])
-            }
-        } else {
-            for j in 0..k {
-                push(keys, 4 * b + 1 + j)
-                push(vals, 4 * ca[j])
-            }
-        }
+    for i in 0..m {
+        sc[i] = 4 * a + 1 + i
+        sc[8 + i] = 4 * sc[20 + i]
     }
-    _rewire(net, keys, vals)
+    for j in 0..k {
+        sc[m + j] = 4 * b + 1 + j
+        sc[8 + m + j] = 4 * sc[16 + j]
+    }
+    _rewire(net, m + k)
     _kill(net, a)
     _kill(net, b)
 }
@@ -656,6 +664,7 @@ fn _interact(net: Net, a0: int, b0: int) {
 # Reduce to normal form, round by round (every pair active at a round's start, in the order found); Err when more
 # than `limit` interactions would be needed.
 fn reduce(net: Net, limit: int) -> Result[int, str] {
+    _scratch(net)
     while len(net.next) > 0 {
         let pairs = net.next[0..len(net.next)]
         while len(net.next) > 0 { pop(net.next) }
@@ -674,10 +683,209 @@ fn reduce(net: Net, limit: int) -> Result[int, str] {
             i = i + 2
         }
         net.st[7] = max(net.st[7], start + net.st[8])
-        sort(net.dead)
+        # (in any order: node numbers show in no result, count or readback name)
         while len(net.dead) > 0 { push(net.free, pop(net.dead)) }
     }
     return Ok(net.st[0])
+}
+
+# Reduce to normal form fast: a stack of active pairs (the last made first, so the work stays local), nodes freed
+# at once. The normal form and the interaction counts (interactions, anni, comm, eras, oper, refs) are reduce's:
+# interaction nets are strongly confluent, so no order changes them. rounds (0) and peak (the most nodes live at
+# once, in this order) describe this schedule, not reduce's rounds.
+fn reduce_fast(net: Net, limit: int) -> Result[int, str] {
+    _scratch(net)
+    let next = net.next
+    let k = net.k
+    let p = net.p
+    let st = net.st
+    let dead = net.dead
+    let free = net.free
+    # the pairs of the compiled net, in reverse so the first is reduced first
+    let init: list[int] = []
+    while len(next) > 0 { push(init, pop(next)) }
+    while len(init) > 0 {
+        let a = pop(init)
+        push(next, pop(init))
+        push(next, a)
+    }
+    let peak = st[6]
+    while len(next) > 0 {
+        let b = pop(next)
+        let a = pop(next)
+        if k[a] > ROOT && k[b] > ROOT && p[4 * a] == 4 * b {
+            _interact(net, a, b)
+            if st[6] > peak { peak = st[6] }
+            while len(dead) > 0 { push(free, pop(dead)) }
+            if st[0] > limit {
+                st[7] = peak
+                return Err(format("no normal form within {} interactions", limit))
+            }
+        }
+    }
+    if len(net.err) > 0 { return Err(net.err[0]) }
+    st[7] = max(st[7], peak)
+    return Ok(st[0])
+}
+
+# Reduce to normal form in C (tern/rt_ic.c; interpreted: tern/ic_native.py, the same algorithm): reduce_fast's
+# schedule (a stack of active pairs, nodes reused at once) on flat int64 tensors. The normal form and the interaction
+# counts are reduce's; rounds is 0 and peak is this schedule's. net is updated in place (its nodes renumbered).
+# The net as rt_ic.c's tensors: N, P, S, TN, TP, TI, ST (a list, so growing can replace them).
+fn _pack(net: Net, limit: int) -> list[tensor[int64, 1]] {
+    let n = len(net.k)
+    let cap = max(64, 2 * n)
+    # the free nodes, as a list through their value fields
+    let vals: list[int] = []
+    for x in net.v { push(vals, x) }
+    let head = -1
+    for f in net.free {
+        vals[f] = head
+        head = f
+    }
+    let nl: list[int] = []
+    for q in 0..cap {
+        if q < n {
+            push(nl, net.k[q])
+            push(nl, vals[q])
+            push(nl, net.w[q])
+        } else {
+            push(nl, 0)
+            push(nl, 0)
+            push(nl, 0)
+        }
+    }
+    let pl: list[int] = []
+    for x in net.p { push(pl, x) }
+    while len(pl) < 4 * cap { push(pl, 0) }
+    let npairs = len(net.next)
+    let sl: list[int] = []
+    let i = npairs - 2
+    while i >= 0 {   # the first pair on top
+        push(sl, net.next[i])
+        push(sl, net.next[i + 1])
+        i = i - 2
+    }
+    let j = len(sl)
+    while len(sl) < max(256, 2 * npairs + 64) { push(sl, 0) }
+    let maxneed = 6
+    for t in net.tlen { maxneed = max(maxneed, t) }
+    let tnl: list[int] = [0, 0, 0]
+    for q in 0..len(net.tk) {
+        push(tnl, net.tk[q])
+        push(tnl, net.tv[q])
+        push(tnl, net.tw[q])
+    }
+    let tpl: list[int] = [-1, -1, -1, -1]
+    for x in net.tp { push(tpl, x) }
+    let til: list[int] = []
+    for q in 0..len(net.tlen) {
+        push(til, net.toff[q] + 1)  # (+ 1: the dummy node in front of tn / tp)
+        push(til, net.tlen[q])
+        push(til, net.troot[q])
+    }
+    if len(til) == 0 { til = [0, 0, 0] }   # (a tensor is never empty)
+    let stl: list[int] = [net.st[0], net.st[1], net.st[2], net.st[3], net.st[4], net.st[9], net.st[6], net.st[7], n, head,
+        j, limit, 0, 0, maxneed, 0]
+    return [tensor(nl, "int64"), tensor(pl, "int64"), tensor(sl, "int64"), tensor(tnl, "int64"), tensor(tpl, "int64"),
+        tensor(til, "int64"), tensor(stl, "int64")]
+}
+
+# Reduce the packed net, growing its arrays as the C side asks: the status (0 done, 3 the limit, 4 division by 0).
+fn _run(t: list[tensor[int64, 1]]) -> int {
+    let status = 1
+    while status == 1 || status == 2 {
+        status = ic_reduce_native(t[0], t[1], t[2], t[3], t[4], t[5], t[6])
+        if status == 1 {
+            let c = max(t[6][13], 2 * shape(t[0])[0] / 3)
+            t[0] = _grown(t[0], 3 * c)
+            t[1] = _grown(t[1], 4 * c)
+        } else if status == 2 {
+            t[2] = _grown(t[2], 2 * shape(t[2])[0])
+        }
+    }
+    return status
+}
+
+fn _status(status: int, limit: int) -> Result[int, str] {
+    if status == 3 { return Err(format("no normal form within {} interactions", limit)) }
+    if status == 4 { return Err("division by zero") }
+    return Ok(0)
+}
+
+# The packed net back into net (its nodes renumbered) and its counts.
+fn _unpack(t: list[tensor[int64, 1]], net: Net) {
+    let st = to_ints(t[6])
+    let top = st[8]
+    let nv = to_ints(t[0])
+    let pv = to_ints(t[1])
+    while len(net.k) > 0 {
+        let d1 = pop(net.k)
+        let d2 = pop(net.v)
+        let d3 = pop(net.w)
+    }
+    while len(net.p) > 0 { let d = pop(net.p) }
+    while len(net.free) > 0 { let d = pop(net.free) }
+    while len(net.next) > 0 { let d = pop(net.next) }
+    for q in 0..top {
+        let kq = nv[3 * q]
+        push(net.k, kq)
+        push(net.v, nv[3 * q + 1])
+        push(net.w, nv[3 * q + 2])
+        if kq == FREE && q > 0 { push(net.free, q) }
+    }
+    for q in 0..4 * top { push(net.p, pv[q]) }
+    for q in 0..5 { net.st[q] = st[q] }
+    net.st[9] = st[5]
+    net.st[5] = 0
+    net.st[6] = st[6]
+    net.st[7] = st[7]
+}
+
+# Reduce to normal form in C (tern/rt_ic.c; interpreted: tern/ic_native.py, the same algorithm): reduce_fast's
+# schedule (a stack of active pairs, nodes reused at once) on flat int64 tensors. The normal form and the interaction
+# counts are reduce's; rounds is 0 and peak is this schedule's. net is updated in place (its nodes renumbered).
+fn reduce_native(net: Net, limit: int) -> Result[int, str] {
+    let t = _pack(net, limit)
+    let status = _run(t)
+    _unpack(t, net)
+    _status(status, limit)?
+    return Ok(net.st[0])
+}
+
+# Reduce in C and, when the normal form is a tree of superpositions over numbers, collapse it in C too: Ok((true,
+# words, n)) with n words of rt_ic.c's leaf format (per leaf: the number, the count m of its choices, m (label,
+# branch) pairs) and net's counts updated (its nodes not: they stay on the C side); nonzero: only the leaves whose
+# number is not 0. Otherwise Ok((false, _, 0)) with net unpacked, for readback.
+fn reduce_leaves(net: Net, limit: int, nonzero: logic) -> Result[(logic, ints, int), str] {
+    let t = _pack(net, limit)
+    let status = _run(t)
+    _status(status, limit)?
+    if nonzero { t[6][12] = 1 }
+    let out = zeros("int64", [1024])
+    let n = ic_collapse_native(t[0], t[1], out, t[6])
+    while n == -2 {
+        out = zeros("int64", [2 * t[6][13]])
+        n = ic_collapse_native(t[0], t[1], out, t[6])
+    }
+    if n < 0 {
+        _unpack(t, net)
+        return Ok((false, ints_zeros(0), 0))
+    }
+    let st = to_ints(t[6])
+    for q in 0..5 { net.st[q] = st[q] }
+    net.st[9] = st[5]
+    net.st[5] = 0
+    net.st[6] = st[6]
+    net.st[7] = st[7]
+    return Ok((true, to_ints(out), n))
+}
+
+fn _grown(t: tensor[int64, 1], n: int) -> tensor[int64, 1] {
+    let u = zeros("int64", [n])
+    let m = shape(t)[0]
+    if m > 0 { assign(u[0..m], t) }
+    return u
 }
 
 fn show_stats(net: Net) -> str {

@@ -29,6 +29,8 @@ the reduction runs.
 | `tern/sup.py` | the parse-time lowering of `sup fn` / `sup f(...)` to IC definitions (LANGUAGE.md §35) |
 | `tern/std/sup.tern` | the runtime of `sup f(...)`: arguments as superpositions, one reduction, the results row-major; `sup.stats()` |
 | `examples/sup_demo.tern` | superposed calls and the interactions they save (or cost) |
+| `tern/rt_ic.c` / `tern/ic_native.py` | the CPU reducer in C (the builtins `ic_reduce_native`, `ic_collapse_native`) and the same algorithm in Python for the interpreter |
+| `examples/ic_speed.tern` | interactions per second of the three CPU reducers, and superposed searches end to end |
 | `tests/test_sup.py` | superposed calls against the ordinary functions (random functions of the subset, recursion), compiled, GPU, errors |
 | `examples/ic_bench.tern` | the benchmarks below (`-- big` for the large sizes, compiled; `gpu`: on the GPU reducer) |
 | `tests/test_ic.py` | the reference against known results and a direct evaluator; tern (interpreted and compiled) against the reference |
@@ -187,6 +189,45 @@ repeated. The normal form was still right.
 - **Next steps:**
   - follow forward chains by pointer jumping instead of one walk per port;
   - measure interactions per second against round width on Metal and on the NVIDIA box.
+
+## Speed (CPU)
+
+Three CPU reducers, one normal form and one set of order-free counts (interactions and the six rule counts; the
+tests check all three against the reference):
+- **`ic.reduce`:** rounds, tern. The spec's schedule; `rounds` and `peak` match the GPU's.
+- **`ic.reduce_fast`:** a stack of redexes, tern.
+- **`ic.reduce_native`:** the same stack schedule in C (`tern/rt_ic.c`), on flat int64 tensors, with an intrusive
+  free list and tern's 40-trit arithmetic. The interpreter runs `tern/ic_native.py`, the same algorithm, so `peak`
+  agrees between interpreted and compiled runs too.
+
+`sup f(...)` and `sup find f(...)` reduce with the native reducer. When the normal form is a tree of superpositions
+over numbers, as a search's is, they also collapse it in C (`ic_collapse_native`), and `find` drops the 0 leaves
+there. The definitions are parsed once per file.
+
+`examples/ic_speed.tern`, compiled, x86-64 Linux container (2026-11-09; times are noisy, counts exact):
+
+| | interactions | rounds (tern) | fast (tern) | native (C) |
+|---|---|---|---|---|
+| fib 22 by lazy references | 716,409 | 3 M/s | 5 M/s | 36–39 M/s |
+| not tower, N = 3000 | 62,997 | 4–5 M/s | 6 M/s | 10 M/s |
+| a 3^9 superposed search | 103,299 | 4 M/s | 6 M/s | 8–9 M/s |
+
+| search | interactions | time |
+|---|---|---|
+| `sup find` over 3^8 = 6,561 programs (25 hits) | 54,664 | 2.2–3.0 ms |
+| the same, one program per `sup` call | 1,355,940 | 306–366 ms |
+
+**What the numbers say:**
+- **The reducers.** The native reducer reduces at 36–39 million interactions per second when the reduction
+  dominates (fib). On the tower and the search, copying the net into and out of the C side still costs as much as
+  reducing it, because their nets are large and their reductions short.
+- **Compiled tern** runs about 5 ns per elementary step (a list access, a call), so a commutation costs about 170 ns
+  in tern; that is why the inner loop is in C.
+- **Search.** The superposed search beats one call per program by over 100 times: 25 times fewer interactions,
+  because the candidates share prefixes, and no per-call setup.
+- **Against HVM** (from memory, approximate): HVM2's C runtime is reported at tens of millions of interactions per
+  second per core, and its GPU runtime at billions. The native reducer is in that CPU range on reduction-heavy work.
+  The GPU reducer here hasn't run on a GPU yet.
 
 ## Plan
 

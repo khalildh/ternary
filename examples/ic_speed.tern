@@ -1,0 +1,86 @@
+# The Interaction Calculus reducers' speed (docs/ic.md "Speed"): interactions per second of ic.reduce (rounds, tern),
+# ic.reduce_fast (a redex stack, tern) and ic.reduce_native (tern/rt_ic.c), and superposed searches end to end.
+# Counts are exact and the same on every machine; times are this machine's.
+#
+#   uv run python -m tern.compiler examples/ic_speed.tern --run
+import ic
+import sup
+
+fn church(n: int) -> str {
+    let s = "λf "
+    let cur = "f"
+    let names: list[str] = []
+    for i in 0..n - 1 {
+        s = s + format("!{{f{} r{}}} = {}; ", i, i, cur)
+        push(names, format("f{}", i))
+        cur = format("r{}", i)
+    }
+    push(names, cur)
+    let body = "x"
+    let i = len(names) - 1
+    while i >= 0 {
+        body = format("({} {})", names[i], body)
+        i = i - 1
+    }
+    return s + "λx " + body
+}
+
+fn search(d: int) -> str {
+    let e = "2"
+    for i in 1..d + 1 {
+        e = format("!&{}{{a{} b{} c{}}} = {}; &{}{{(+ a{} 3) (- b{} 5) (* c{} 2)}}", 100 + i, i, i, i, e, i, i, i, i)
+    }
+    return e
+}
+
+fn bench(name: str, src: str) {
+    let line = name
+    for how in 0..3 {
+        let net = unwrap(ic.compile(unwrap(ic.parse(src))))
+        let t0 = clock_ns()
+        let n = 0
+        if how == 0 { n = unwrap(ic.reduce(net, 1000000000)) }
+        if how == 1 { n = unwrap(ic.reduce_fast(net, 1000000000)) }
+        if how == 2 { n = unwrap(ic.reduce_native(net, 1000000000)) }
+        let dt = max(1, clock_ns() - t0)
+        if how == 0 { line = line + format("  {} interactions:", n) }
+        line = line + format("  {} M/s", 1000 * n / dt)
+    }
+    print(line + "   (rounds, fast, native)")
+}
+
+let fib = "@fib = λn !{a b} = n; ((? (< a 2) $fs $fb) b)\n@fs = λn n\n@fb = λn !{a b} = n; (+ ($fib (- a 1)) ($fib (- b 2)))\n@main = ($fib 22)\n"
+bench("fib 22         ", fib)
+bench("not tower 3000 ", "@c2 = λf !{a b} = f; λx (a (b x))\n@not = λb λt λf (b f t)\n@main = (" + church(3000) + " @c2 @not λt λf t)")
+bench("search 3^9     ", search(9))
+
+sup fn op(c, x, k) {
+    if c == 0 { return x + k }
+    if c == 1 { return x - k }
+    return x * k
+}
+sup fn p8(a, b, c, d, e, f, g, h) { return op(h, op(g, op(f, op(e, op(d, op(c, op(b, op(a, 2, 3), 5), 2), 4), 7), 3), 6), 5) }
+sup fn hit8(a, b, c, d, e, f, g, h) { return p8(a, b, c, d, e, f, g, h) == 43 }
+# (at most 8 parameters: a sup fn is also an ordinary function, and compiled functions take at most 8)
+sup fn hit10(a, b, c, d, e, f, g, h) { return op(a, op(b, p8(c, d, e, f, g, h, 0, 1), 9), 2) == -94 }
+
+let t0 = clock_ns()
+let found = sup find hit8(&{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3})
+let dt = clock_ns() - t0
+print(format("sup find over 3^8 = 6561 programs: {} hits, {} interactions, {} us ({} programs/ms)", len(found),
+    sup.stat("interactions"), dt / 1000, 6561 * 1000000 / dt))
+let t1 = clock_ns()
+let found10 = sup find hit10(&{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3}, &{0..3})
+let dt10 = clock_ns() - t1
+print(format("sup find over 3^8 programs (deeper, the outer ops superposed): {} hits, {} interactions, {} us", len(found10),
+    sup.stat("interactions"), dt10 / 1000))
+# the same search one program at a time, for the 3^8 space
+let t2 = clock_ns()
+let apart = 0
+let hits = 0
+for a in 0..3 { for b in 0..3 { for c in 0..3 { for d in 0..3 { for e in 0..3 { for f in 0..3 { for g in 0..3 { for h in 0..3 {
+    let r = sup hit8(a, b, c, d, e, f, g, h)
+    apart = apart + sup.stat("interactions")
+    if r[0] != 0 { hits = hits + 1 }
+} } } } } } } }
+print(format("the 3^8 search one program per call: {} hits, {} interactions, {} us", hits, apart, (clock_ns() - t2) / 1000))

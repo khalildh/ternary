@@ -328,3 +328,86 @@ def test_cli_matches_reference():
             )
             assert ref.returncode == 0 and tern.returncode == 0, (ref.stderr, tern.stderr)
             assert tern.stdout == ref.stdout, p.name
+
+
+# ---------------------------------------------------------------- the fast reducers: same normal form and counts
+
+FAST_DRIVER = """
+import ic
+fn counts(net: ic.Net) -> str {
+    let s = net.st
+    return format("interactions={} anni={} comm={} eras={} oper={} refs={}", s[0], s[1], s[2], s[3], s[4], s[9])
+}
+fn one(src: str, how: int) -> str {
+    match ic.parse(src) {
+        Err(e) => { return "error: " + e }
+        Ok(p) => {
+            match ic.compile(p) {
+                Err(e) => { return "error: " + e }
+                Ok(net) => {
+                    let r = ic.reduce(net, 1000000)
+                    if how == 1 { r = ic.reduce_fast(net, 1000000) }
+                    if how == 2 { r = ic.reduce_native(net, 1000000) }
+                    match r {
+                        Err(e) => { return "error: " + e }
+                        Ok(n) => {
+                            match ic.readback(net) {
+                                Err(e) => { return "error: " + e }
+                                Ok(t) => {
+                                    let extra = ""
+                                    if how == 2 { extra = " ; " + ic.show_stats(net) }
+                                    return ic.show(t) + " ; " + counts(net) + extra
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+let progs = [PROGS]
+for src in progs { print(one(src, 1)); print(one(src, 2)) }
+"""
+
+
+def _fast_expected(src: str) -> str:
+    try:
+        defs, main = ic_ref.parse(src)
+        net = ic_ref.compile_term(defs, main)
+        st = ic_ref.reduce(net, 1000000)
+        t = ic_ref.readback(net)
+    except ic_ref.ICError as e:
+        return f"error: {e}"
+    keys = ["interactions", "anni", "comm", "eras", "oper", "refs"]
+    return f"{ic_ref.show(t)} ; " + " ".join(f"{k}={st[k]}" for k in keys)
+
+
+def _fast_driver(progs):
+    return FAST_DRIVER.replace("PROGS", ", ".join(_tern_str(p) for p in progs))
+
+
+def test_fast_and_native_reducers_match_reference():
+    """reduce_fast (a stack, tern) and reduce_native (rt_ic.c / ic_native.py): the reference's normal form and every
+    order-free count (rounds and peak belong to the schedule)."""
+    progs = [p for p in _corpus() if "(/ 1 0)" not in p]
+    out = []
+    Interpreter(out=out.append).run(_fast_driver(progs))
+    fast, native = out[0::2], out[1::2]
+    want = [_fast_expected(p) for p in progs]
+    assert fast == want
+    assert [n if n.startswith("error") else n.rsplit(" ; ", 1)[0] for n in native] == want  # (less its show_stats)
+
+
+@native
+def test_native_reducer_compiled_equals_interpreted(tmp_path):
+    """rt_ic.c and its Python twin: the same normal forms and counts, peak included."""
+    progs = [p for p in _corpus() if "(/ 1 0)" not in p]
+    src = _fast_driver(progs)
+    out = []
+    Interpreter(out=out.append).run(src)
+    exe = str(tmp_path / "ic_fast")
+    build(src, exe)
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=600 * target.TIME_SCALE)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == out

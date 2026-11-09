@@ -180,7 +180,7 @@ fn reduce_logged(net: Net, limit: int, batches: list[int]) -> Result[Net, str] {
     let stl = [ctl[7], ctl[8], ctl[9], ctl[10], ctl[11], ctl[12], ctl[13], ctl[14], 0, ctl[16]]
     let e: list[int] = []
     return Ok(Net { k: k, v: v, w: w, p: p, free: free, dead: e, next: [], st: stl, tnames: net.tnames, tk: net.tk,
-        tv: net.tv, tw: net.tw, tp: net.tp, toff: net.toff, tlen: net.tlen, troot: net.troot, err: [] })
+        tv: net.tv, tw: net.tw, tp: net.tp, toff: net.toff, tlen: net.tlen, troot: net.troot, err: [], sc: [] })
 }
 
 fn reduce(net: Net, limit: int) -> Result[Net, str] {

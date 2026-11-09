@@ -1,0 +1,260 @@
+"""ic_reduce_native for the interpreter: the algorithm of tern/rt_ic.c in Python, so interpreted and compiled runs of
+tern/std/ic.tern reduce_native agree on every count and on peak (docs/ic.md, "Speed"). The arguments and the control
+words are those of rt_ic.c; the tensors are written in place."""
+
+from __future__ import annotations
+
+from .ic_ref import tern_div, wrap
+from .runtime import TernError
+from .tensor import Tensor
+
+FREE, ROOT, ERA, NUM, CON, DUP2, DUP3, OP2, OP1, REF, SWI = range(11)
+ARITY = [0, 1, 0, 0, 2, 2, 3, 2, 1, 0, 3]
+
+
+def _apply(op, a, b):
+    if op == 0:
+        return wrap(a + b)
+    if op == 1:
+        return wrap(a - b)
+    if op == 2:
+        return wrap(a * b)
+    if op in (3, 4, 5, 6, 7, 8):
+        return int((a == b, a < b, a > b, a != b, a <= b, a >= b)[op - 3])
+    q = tern_div(a, b)
+    return wrap(q) if op == 9 else wrap(a - b * q)
+
+
+def _keeps_ref(k):
+    return k in (ERA, NUM, REF, DUP2, DUP3)
+
+
+def ic_reduce_native(N, P, S, TN, TP, TI, ST):
+    for t in (N, P, S, TN, TP, TI, ST):
+        if not (isinstance(t, Tensor) and t.dtype == "int64" and t.rank == 1):
+            raise TernError("ic_reduce_native: every argument is a tensor[int64, 1]")
+    k3, p, s, st = N.a.tolist(), P.a.tolist(), S.a.tolist(), ST.a.tolist()
+    tn, tp, ti = TN.a.tolist(), TP.a.tolist(), TI.a.tolist()
+    cap, scap = len(k3) // 3, len(s)
+    if len(st) < 16 or len(p) < 4 * cap:
+        raise TernError("ic_reduce_native: control or ports too short")
+    dead = []
+
+    def alloc(kind, v, w):
+        n = st[9]
+        if n >= 0:
+            st[9] = k3[3 * n + 1]
+        else:
+            n = st[8]
+            st[8] += 1
+        k3[3 * n], k3[3 * n + 1], k3[3 * n + 2] = kind, v, w
+        st[6] += 1
+        return n
+
+    def kill(n):
+        k3[3 * n] = FREE
+        dead.append(n)
+        st[6] -= 1
+
+    def link(x, y):
+        p[x] = y
+        p[y] = x
+        if x & 3 == 0 and y & 3 == 0 and x != y:
+            a, b = x >> 2, y >> 2
+            if k3[3 * a] > ROOT and k3[3 * b] > ROOT:
+                n = st[10]
+                s[n], s[n + 1] = min(a, b), max(a, b)
+                st[10] = n + 2
+
+    def rewire(keys, vals):
+        for i, d in enumerate(keys):
+            t = p[d]
+            j = keys.index(t) if t in keys else -1
+            if j >= 0:
+                if d < t:
+                    link(vals[i], vals[j])
+            else:
+                link(vals[i], t)
+
+    def need_of(a, b):
+        ka, kb = k3[3 * a], k3[3 * b]
+        if ka == kb and ka in (CON, DUP2, DUP3) and k3[3 * a + 1] == k3[3 * b + 1]:
+            return 0
+        if (ka == REF and not _keeps_ref(kb)) or (kb == REF and not _keeps_ref(ka)):
+            return ti[3 * (k3[3 * a + 1] if ka == REF else k3[3 * b + 1]) + 1]
+        if ka == NUM or kb == NUM:
+            if (kb if ka == NUM else ka) in (SWI, OP2, OP1):
+                return 1
+        return ARITY[ka] + ARITY[kb]
+
+    def interact(a, b):
+        ka, kb = k3[3 * a], k3[3 * b]
+        st[0] += 1
+        if ka == kb and ka in (CON, DUP2, DUP3) and k3[3 * a + 1] == k3[3 * b + 1]:
+            st[1] += 1
+            kill(a)
+            kill(b)
+            link(p[4 * a + 1], p[4 * b + 1])
+            link(p[4 * a + 2], p[4 * b + 2])
+            if ka == DUP3:
+                link(p[4 * a + 3], p[4 * b + 3])
+            return 0
+        if (ka == NUM and kb == SWI) or (kb == NUM and ka == SWI):
+            if ka == NUM:
+                a, b = b, a
+            st[4] += 1
+            chosen, other = (4 * a + 1, 4 * a + 2) if k3[3 * b + 1] != 0 else (4 * a + 2, 4 * a + 1)
+            e = alloc(ERA, 0, 0)
+            rewire([other], [4 * e])
+            kill(a)
+            kill(b)
+            link(p[chosen], p[4 * a + 3])
+            return 0
+        if (ka == REF and not _keeps_ref(kb)) or (kb == REF and not _keeps_ref(ka)):
+            if kb == REF:
+                a, b = b, a
+            st[5] += 1
+            t = k3[3 * a + 1]
+            off, ln, root = ti[3 * t], ti[3 * t + 1], ti[3 * t + 2]
+            base = [alloc(tn[3 * (off + i)], tn[3 * (off + i) + 1], tn[3 * (off + i) + 2]) for i in range(ln)]
+            for i in range(ln):
+                for sl in range(4):
+                    q = tp[4 * (off + i) + sl]
+                    if q >= 0 and 4 * i + sl < q:
+                        link(4 * base[i] + sl, 4 * base[q >> 2] + (q & 3))
+            kill(a)
+            link(4 * base[root >> 2] + (root & 3), 4 * b)
+            return 0
+        if (ka == NUM and kb in (OP2, OP1)) or (kb == NUM and ka in (OP2, OP1)):
+            if ka == NUM:
+                a, b = b, a
+                ka = k3[3 * a]
+            st[4] += 1
+            status = 0
+            if ka == OP2:
+                n = alloc(OP1, k3[3 * a + 1], k3[3 * b + 1])
+                rewire([4 * a + 1, 4 * a + 2], [4 * n, 4 * n + 1])
+            else:
+                op, x = k3[3 * a + 1], 0
+                if op in (9, 10) and k3[3 * b + 1] == 0:
+                    status = 4
+                else:
+                    x = _apply(op, k3[3 * a + 2], k3[3 * b + 1])
+                n = alloc(NUM, x, 0)
+                rewire([4 * a + 1], [4 * n])
+            kill(a)
+            kill(b)
+            return status
+        m, k = ARITY[ka], ARITY[kb]
+        st[3 if m == 0 or k == 0 else 2] += 1
+        ca = [alloc(ka, k3[3 * a + 1], k3[3 * a + 2]) for _ in range(k)]
+        cb = [alloc(kb, k3[3 * b + 1], k3[3 * b + 2]) for _ in range(m)]
+        for j in range(k):
+            for i in range(m):
+                link(4 * ca[j] + 1 + i, 4 * cb[i] + 1 + j)
+        keys = [4 * a + 1 + i for i in range(m)] + [4 * b + 1 + j for j in range(k)]
+        vals = [4 * cb[i] for i in range(m)] + [4 * ca[j] for j in range(k)]
+        rewire(keys, vals)
+        kill(a)
+        kill(b)
+        return 0
+
+    def done(code):
+        N.a[:] = k3
+        P.a[:] = p
+        S.a[:] = s
+        ST.a[:] = st
+        return code
+
+    maxneed = st[14]
+    while st[10] > 0:
+        a, b = s[st[10] - 2], s[st[10] - 1]
+        if not (k3[3 * a] > ROOT and k3[3 * b] > ROOT and p[4 * a] == 4 * b):
+            st[10] -= 2
+            continue
+        need = need_of(a, b)
+        if st[8] + need > cap:
+            f, n = 0, st[9]
+            while n >= 0 and f < need:
+                f += 1
+                n = k3[3 * n + 1]
+            if st[8] + need - f > cap:
+                st[13] = st[8] + need
+                return done(1)
+        if st[10] + 2 * (maxneed + 8) > scap:
+            return done(2)
+        st[10] -= 2
+        dead.clear()
+        status = interact(a, b)
+        for n in dead:
+            k3[3 * n + 1] = st[9]
+            st[9] = n
+        st[7] = max(st[7], st[6])
+        if status:
+            return done(status)
+        if st[0] > st[11]:
+            return done(3)
+    return done(0)
+
+
+BUILTINS = {"ic_reduce_native": ic_reduce_native}
+
+
+def ic_collapse_native(N, P, OUT, ST):
+    """rt_ic.c's rt_ic_collapse_native: the leaves of a tree of superpositions over numbers, with their choices."""
+    for t in (N, P, OUT, ST):
+        if not (isinstance(t, Tensor) and t.dtype == "int64" and t.rank == 1):
+            raise TernError("ic_collapse_native: every argument is a tensor[int64, 1]")
+    k3, p = N.a, P.a
+    words: list[int] = []
+    nonzero = int(ST.a[12]) == 1
+    lab: list[int] = []
+    br: list[int] = []
+
+    def at(q):
+        n, s = q >> 2, q & 3
+        k = int(k3[3 * n])
+        if s != 0:
+            return False
+        if k == NUM:
+            if nonzero and int(k3[3 * n + 1]) == 0:
+                return True
+            words.append(int(k3[3 * n + 1]))
+            words.append(len(lab))
+            for l, b in zip(lab, br):
+                words.extend((l, b))
+            return True
+        if k not in (DUP2, DUP3):
+            return False
+        l = int(k3[3 * n + 1])
+        if l in lab:
+            return at(int(p[4 * n + 1 + br[lab.index(l)]]))
+        if len(lab) >= 512:
+            return False
+        for b in range(3 if k == DUP3 else 2):
+            lab.append(l)
+            br.append(b)
+            ok = at(int(p[4 * n + 1 + b]))
+            lab.pop()
+            br.pop()
+            if not ok:
+                return False
+        return True
+
+    import sys
+    old = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(old, 10_000))
+    try:
+        ok = at(int(p[0]))
+    finally:
+        sys.setrecursionlimit(old)
+    if not ok:
+        return -1
+    if len(words) > len(OUT.a):
+        ST.a[13] = len(words)
+        return -2
+    OUT.a[: len(words)] = words
+    return len(words)
+
+
+BUILTINS["ic_collapse_native"] = ic_collapse_native

@@ -8,6 +8,7 @@
     collatz(27)                               # an ordinary call: a sup fn is also an ordinary function
     sup collatz(&{6, 7, 27})                  # [8, 16, 111]: one reduction of the Interaction Calculus net
     sup gpu collatz(&{1..100})                # on the GPU reducer (tern/std/ic_gpu.tern)
+    sup find is_hit(&{0..3}, &{0..3})         # a search: the argument values where the result is not 0
 
     sup fn pick(a, b) { return &{a + b, a - b, a * b} }    # a superposition inside a function
     sup pick(&{1, 2}, 10)                     # [11, -9, 10, 12, -8, 20]
@@ -72,8 +73,10 @@ def at_sup_call(p) -> bool:
     if not p.at_word("sup", 0):
         return False
     k = 1
-    if p.at_word("gpu", 1):
-        k = 2
+    if p.at_word("gpu", k):
+        k += 1
+    if p.at_word("find", k) and p.toks[min(p.i + k + 1, len(p.toks) - 1)].kind == "name":
+        k += 1
     t = p.toks[min(p.i + k, len(p.toks) - 1)]
     return t.kind == "name" and p.peek_op(k + 1, "(")
 
@@ -142,10 +145,13 @@ def _scan(node, calls, has_sup):
 def parse_call(p):
     """`sup [gpu] f(args)`: a call of the std sup module, filled in by finish()."""
     pos = p.advance().pos  # sup
-    gpu = False
+    gpu = find = False
     if p.at_word("gpu", 0):
         p.advance()
         gpu = True
+    if p.at_word("find", 0) and p.toks[p.i + 1].kind == "name":
+        p.advance()
+        find = True
     name = p.expect("name").value
     p.expect("op", "(")
     args = []
@@ -164,7 +170,7 @@ def parse_call(p):
     p.advance()
     p.__dict__.setdefault("sup_calls", []).append((pos, name, len(args)))
     rt = P.Name(pos, "_sup_rt")
-    return P.Call(pos, P.Field(pos, rt, "call"), [
+    return P.Call(pos, P.Field(pos, rt, "find" if find else "call"), [
         P.Call(pos, P.Name(pos, "_sup_prog"), []),
         P.Literal(pos, name),
         P.ListLit(pos, args),

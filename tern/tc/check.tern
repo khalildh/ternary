@@ -128,6 +128,8 @@ let BUILTIN_SIGS = [
     "bitlinear_grad_dp|tensor[ptrit, 2];tensor[trit, 2];tensor[int64, 1];tensor[int8, 2];int|tdpg",
     "bitlinear_grad_dp_gpu|tensor[ptrit, 2];tensor[trit, 2];tensor[int64, 1];tensor[int8, 2];int|tdpg",
     "ints_trits|ints;int|trits",
+    "ic_reduce_native|tensor[int64, 1];tensor[int64, 1];tensor[int64, 1];tensor[int64, 1];tensor[int64, 1];tensor[int64, 1];tensor[int64, 1]|int",
+    "ic_collapse_native|tensor[int64, 1];tensor[int64, 1];tensor[int64, 1];tensor[int64, 1]|int",
     "load_imodel|str|imodel",
     "iembed|imodel;int|ints",
     "inorm|ints;ints|iquant",

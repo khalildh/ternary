@@ -3974,8 +3974,23 @@ let r = sup prog(&{0..3}, &{0..3}, &{0..3})
 print(len(r), r[0], r[26], r[19])         # expect: 27 12 60 9
 ```
 
-`sup gpu f(...)` reduces on the GPU (`tern/std/ic_gpu.tern`; the interpreter simulates its kernels); the results
-are the same. A sup fn is also an ordinary function, called as usual, unless it (or a sup fn it calls) holds a
+`sup find f(args)` is the search form: a `list[list[int]]` of the argument values for which `f` gives something
+other than 0, row-major. The leaves that are 0 are dropped inside the reducer, so a search pays for its misses only
+in interactions:
+
+```tern
+sup fn op(c, x, k) {
+    if c == 0 { return x + k }
+    if c == 1 { return x - k }
+    return x * k
+}
+sup fn makes64(a, b, c, d) { return op(d, op(c, op(b, op(a, 2, 3), 5), 2), 4) == 64 }
+print(sup find makes64(&{0..3}, &{0..3}, &{0..3}, &{0..3}))   # expect: [[2, 2, 2, 0]]
+```
+
+`sup gpu f(...)` (and `sup gpu find`) reduces on the GPU (`tern/std/ic_gpu.tern`; the interpreter simulates its
+kernels); the results are the same. On the CPU a call reduces in C (`tern/rt_ic.c`, the builtin `ic_reduce_native`;
+the interpreter runs the same algorithm in Python). A sup fn is also an ordinary function, called as usual, unless it (or a sup fn it calls) holds a
 `&{...}`: that has no single value, and calling it without `sup` is an error that says so:
 
 ```tern error

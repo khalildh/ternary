@@ -7,9 +7,9 @@
 
 import ic
 import ic_gpu
-from ic import Term, Num, Sup, Lam, App, Op, Dup, Swi
+from ic import Term, Num, Sup, Lam, App, Op, Dup, Swi, LRef, Prog, Net
 
-let ARG_LABEL = 5000000   # argument k's labels: ARG_LABEL + 1000 k + 2 level (+ 1: 3-way)
+let ARG_LABEL = 5000000   # argument k's labels: ARG_LABEL + 1024 k + 2 level (+ 1: 3-way)
 let LIMIT = 100000000     # interactions before a call gives up (no normal form)
 let _last: list[str] = [""]
 
@@ -108,48 +108,268 @@ fn _partial_sup(l: int, br: list[Term], env: list[int]) -> Term {
     return Sup(l, out)
 }
 
-fn call(prog: str, name: str, args: list[list[int]], gpu: logic) -> list[int] {
-    let parts: list[str] = ["$" + name]
-    for k in 0..len(args) {
-        if len(args[k]) == 0 { return panic(format("sup {}: argument {} has no values", name, k + 1)) }
-        push(parts, _tree(args[k], 0, len(args[k]), ARG_LABEL + 1000 * k, 0))
+# the superposition of vals[lo..hi) as a term (the same tree as _tree)
+fn _arg_term(vals: list[int], lo: int, hi: int, base: int, level: int) -> Term {
+    let n = hi - lo
+    if n == 1 { return Num(vals[lo]) }
+    if n == 2 { return Sup(base + 2 * level, [Num(vals[lo]), Num(vals[lo + 1])]) }
+    let s1 = _ceil(n, 3)
+    let s2 = _ceil(n - s1, 2)
+    return Sup(base + 2 * level + 1, [_arg_term(vals, lo, lo + s1, base, level + 1),
+        _arg_term(vals, lo + s1, lo + s1 + s2, base, level + 1), _arg_term(vals, lo + s1 + s2, hi, base, level + 1)])
+}
+
+# The values j0 .. j0 + n of an argument's tree that a branch with choices env stands for: one value, or all of a
+# subtree whose label the branch never chose (the result doesn't depend on it).
+fn _interval(n: int, j0: int, base: int, level: int, env: list[int]) -> (int, int) {
+    if n == 1 { return (j0, j0 + 1) }
+    if n == 2 {
+        let c = _choice(env, base + 2 * level)
+        if c < 0 { return (j0, j0 + 2) }
+        return (j0 + c, j0 + c + 1)
     }
-    if len(args) == 0 { push(parts, "0") }
-    let src = prog + "@main = (" + join(parts, " ") + ")\n"
-    let r = ic.run(src, LIMIT)
-    if gpu { r = ic_gpu.run(src, LIMIT) }
-    let term = Num(0)
-    match r {
-        Ok(d) => {
-            term = d.term
-            _last[0] = d.stats
-        }
-        Err(e) => { return panic(format("sup {}: {}", name, e)) }
-    }
-    let out: list[int] = []
-    let idx: list[int] = []
-    for k in 0..len(args) { push(idx, 0) }
-    let going = true
-    while going {
-        let env: list[int] = []
-        for k in 0..len(args) { _path(len(args[k]), idx[k], ARG_LABEL + 1000 * k, 0, env) }
-        for leaf in ic.collapse(_partial(term, env)) {
-            match leaf {
-                Num(n) => push(out, n)
-                _ => { return panic(format("sup {}: a result is not a number: {}", name, ic.show(leaf))) }
+    let s1 = _ceil(n, 3)
+    let s2 = _ceil(n - s1, 2)
+    let c = _choice(env, base + 2 * level + 1)
+    if c < 0 { return (j0, j0 + n) }
+    if c == 0 { return _interval(s1, j0, base, level + 1, env) }
+    if c == 1 { return _interval(s2, j0 + s1, base, level + 1, env) }
+    return _interval(n - s1 - s2, j0 + s1 + s2, base, level + 1, env)
+}
+
+# Every branch of t, left to right, with the (label, branch) choices that select it, in one pass: a label chosen
+# once takes the same branch everywhere.
+fn _alts(t: Term, env: list[int], out_env: list[list[int]], out_t: list[Term]) {
+    match t {
+        Sup(l, br) => {
+            let c = _choice(env, l)
+            if c >= 0 {
+                _alts(br[c], env, out_env, out_t)
+            } else {
+                for i in 0..len(br) {
+                    let e = env[0..len(env)]
+                    push(e, l)
+                    push(e, i)
+                    _alts(br[i], e, out_env, out_t)
+                }
             }
         }
-        # the next combination, the last argument fastest
+        Lam(x, b) => {
+            let es: list[list[int]] = []
+            let ts: list[Term] = []
+            _alts(b, env, es, ts)
+            for i in 0..len(ts) {
+                push(out_env, es[i])
+                push(out_t, Lam(x, ts[i]))
+            }
+        }
+        App(f, a) => { _alts2(f, a, env, out_env, out_t, 0, 0) }
+        Op(op, a, b) => { _alts2(a, b, env, out_env, out_t, 1, op) }
+        _ => {
+            push(out_env, env)
+            push(out_t, t)
+        }
+    }
+}
+
+# the branches of a two-child node (App: kind 0, Op: kind 1): the second child under each choice of the first
+fn _alts2(a: Term, b: Term, env: list[int], out_env: list[list[int]], out_t: list[Term], kind: int, op: int) {
+    let es: list[list[int]] = []
+    let ts: list[Term] = []
+    _alts(a, env, es, ts)
+    for i in 0..len(ts) {
+        let es2: list[list[int]] = []
+        let ts2: list[Term] = []
+        _alts(b, es[i], es2, ts2)
+        for j in 0..len(ts2) {
+            push(out_env, es2[j])
+            if kind == 0 { push(out_t, App(ts[i], ts2[j])) } else { push(out_t, Op(op, ts[i], ts2[j])) }
+        }
+    }
+}
+
+# the parsed definitions of each file (prog text), parsed once
+let _progs: map[str, Prog] = map_new()
+
+fn _parsed(prog: str) -> Prog {
+    match map_get(_progs, prog) {
+        Some(p) => { return p }
+        None => {
+            match ic.parse(prog + "@main = 0\n") {
+                Ok(p) => {
+                    map_set(_progs, prog, p)
+                    return p
+                }
+                Err(e) => { return panic("sup: " + e) }
+            }
+        }
+    }
+}
+
+# Each argument's choice per level of its tree, decoded from a leaf's (label, branch) pairs: sel[64 k + level],
+# -1 where the leaf never chose (the result doesn't depend on that part of the argument).
+fn _decode(env: list[int], nargs: int, sel: list[int]) {
+    for q in 0..64 * nargs { sel[q] = -1 }
+    let i = 0
+    while i < len(env) {
+        let d = env[i] - ARG_LABEL
+        if d >= 0 {
+            let k = bit_shr(d, 10)
+            if k < nargs { sel[64 * k + bit_shr(bit_and(d, 1023), 1)] = env[i + 1] }
+        }
+        i = i + 2
+    }
+}
+
+# the values j0 .. j0 + n of argument k's tree that the choices sel stand for (as _interval)
+fn _box(n: int, j0: int, level: int, k: int, sel: list[int]) -> (int, int) {
+    if n == 1 { return (j0, j0 + 1) }
+    let c = sel[64 * k + level]
+    if n == 2 {
+        if c < 0 { return (j0, j0 + 2) }
+        return (j0 + c, j0 + c + 1)
+    }
+    if c < 0 { return (j0, j0 + n) }
+    let s1 = _ceil(n, 3)
+    let s2 = _ceil(n - s1, 2)
+    if c == 0 { return _box(s1, j0, level + 1, k, sel) }
+    if c == 1 { return _box(s2, j0 + s1, level + 1, k, sel) }
+    return _box(n - s1 - s2, j0 + s1 + s2, level + 1, k, sel)
+}
+
+# Place one leaf (value v, its choices env) at every argument combination it stands for.
+fn _place(v: int, env: list[int], args: list[list[int]], buckets: list[list[int]], sel: list[int]) {
+    if len(args) == 0 {
+        push(buckets[0], v)
+        return
+    }
+    _decode(env, len(args), sel)
+    let los: list[int] = []
+    let his: list[int] = []
+    for k in 0..len(args) {
+        let iv = _box(len(args[k]), 0, 0, k, sel)
+        push(los, iv.0)
+        push(his, iv.1)
+    }
+    # every combination in the box los..his (row-major, the last argument fastest)
+    let idx = los[0..len(los)]
+    let going = true
+    while going {
+        let c = 0
+        for k in 0..len(args) { c = c * len(args[k]) + idx[k] }
+        push(buckets[c], v)
         let k = len(args) - 1
-        while k >= 0 && idx[k] == len(args[k]) - 1 {
-            idx[k] = 0
+        while k >= 0 && idx[k] == his[k] - 1 {
+            idx[k] = los[k]
             k = k - 1
         }
-        if k < 0 {
-            going = false
-        } else {
-            idx[k] = idx[k] + 1
+        if k < 0 { going = false } else { idx[k] = idx[k] + 1 }
+    }
+}
+
+# One superposed call: per argument combination (row-major), its results; nonzero: only the results that aren't 0.
+fn _buckets(prog: str, name: str, args: list[list[int]], gpu: logic, nonzero: logic) -> list[list[int]] {
+    let main: Term = LRef(name)
+    for k in 0..len(args) {
+        if len(args[k]) == 0 { return panic(format("sup {}: argument {} has no values", name, k + 1)) }
+        main = App(main, _arg_term(args[k], 0, len(args[k]), ARG_LABEL + 1024 * k, 0))
+    }
+    if len(args) == 0 { main = App(main, Num(0)) }
+    let p = _parsed(prog)
+    let total = 1
+    for a in args { total = total * len(a) }
+    let buckets: list[list[int]] = []
+    for c in 0..total {
+        let e: list[int] = []
+        push(buckets, e)
+    }
+    let sel: list[int] = []
+    for q in 0..64 * len(args) { push(sel, -1) }
+    let net = unwrap_or_panic(ic.compile(Prog { names: p.names, defs: p.defs, main: main }), name)
+    let reduced = net
+    let leaves_done = false
+    if gpu {
+        reduced = unwrap_or_panic(ic_gpu.reduce(net, LIMIT), name)
+    } else {
+        # in C: the reduction and, for a tree of numbers, the collapse
+        match ic.reduce_leaves(net, LIMIT, nonzero) {
+            Err(e) => { return panic(format("sup {}: {}", name, e)) }
+            Ok(r) => {
+                if r.0 {
+                    let w = r.1
+                    let i = 0
+                    while i < r.2 {
+                        let m = w[i + 1]
+                        let env: list[int] = []
+                        for q in 0..2 * m { push(env, w[i + 2 + q]) }
+                        _place(w[i], env, args, buckets, sel)
+                        i = i + 2 + 2 * m
+                    }
+                    leaves_done = true
+                }
+            }
+        }
+    }
+    _last[0] = ic.show_stats(reduced)
+    if leaves_done == false {
+        # the general way: read the normal form back, every branch once
+        let term = Num(0)
+        match ic.readback(reduced) {
+            Ok(t) => { term = t }
+            Err(e) => { return panic(format("sup {}: {}", name, e)) }
+        }
+        let es: list[list[int]] = []
+        let ts: list[Term] = []
+        _alts(term, [], es, ts)
+        for i in 0..len(ts) {
+            match ts[i] {
+                Num(x) => { if nonzero == false || x != 0 { _place(x, es[i], args, buckets, sel) } }
+                _ => { return panic(format("sup {}: a result is not a number: {}", name, ic.show(ts[i]))) }
+            }
+        }
+    }
+    return buckets
+}
+
+fn call(prog: str, name: str, args: list[list[int]], gpu: logic) -> list[int] {
+    let out: list[int] = []
+    for b in _buckets(prog, name, args, gpu, false) { for v in b { push(out, v) } }
+    return out
+}
+
+# sup find f(args): the argument values of every combination for which f gives something other than 0 (row-major)
+fn find(prog: str, name: str, args: list[list[int]], gpu: logic) -> list[list[int]] {
+    let bs = _buckets(prog, name, args, gpu, true)
+    let out: list[list[int]] = []
+    for c in 0..len(bs) {
+        if len(bs[c]) > 0 {
+            # the combination's argument values (c in mixed radix, the last argument fastest)
+            let vals: list[int] = []
+            for k in 0..len(args) { push(vals, 0) }
+            let x = c
+            let k = len(args) - 1
+            while k >= 0 {
+                let n = len(args[k])
+                let q = _floor_div(x, n)
+                vals[k] = args[k][x - q * n]
+                x = q
+                k = k - 1
+            }
+            push(out, vals)
         }
     }
     return out
+}
+
+fn _floor_div(a: int, b: int) -> int {
+    let q = a / b
+    if q * b > a { return q - 1 }
+    return q
+}
+
+fn unwrap_or_panic(r: Result[Net, str], name: str) -> Net {
+    match r {
+        Ok(n) => { return n }
+        Err(e) => { return panic(format("sup {}: {}", name, e)) }
+    }
 }

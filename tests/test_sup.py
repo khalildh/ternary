@@ -235,3 +235,40 @@ type P = { x: int }
 print(f(1), sup + 1, P { x: sup })
 """
     assert interp(src) == ["4 4 P { x: 3 }"]
+
+
+FIND = """
+sup fn op(c, x, k) {
+    if c == 0 { return x + k }
+    if c == 1 { return x - k }
+    return x * k
+}
+sup fn p4(a, b, c, d) { return op(d, op(c, op(b, op(a, 2, 3), 5), 2), 4) }
+sup fn hit(a, b, c, d, t) { return p4(a, b, c, d) == t }
+let all = sup p4(&{0..3}, &{0..3}, &{0..3}, &{0..3})
+for t in [all[0], all[40], all[80], 64, -999] {
+    let found = sup find hit(&{0..3}, &{0..3}, &{0..3}, &{0..3}, t)
+    let want: list[list[int]] = []
+    for a in 0..3 { for b in 0..3 { for c in 0..3 { for d in 0..3 {
+        if p4(a, b, c, d) == t { push(want, [a, b, c, d, t]) }
+    } } } }
+    let same = len(found) == len(want)
+    if same { for i in 0..len(want) { if list_eq(found[i], want[i]) == false { same = false } } }
+    print(t, len(found), same)
+}
+print(sup find hit(&{0, 2}, 2, &{0..3}, 0, &{16, 64}))
+print(sup gpu find hit(&{0, 2}, 2, 2, 0, 64))
+"""
+
+
+def test_find():
+    """sup find: the argument values where the result is not 0, row-major, equal to a brute-force search."""
+    out = interp(FIND)
+    assert out[:5] == ["16 2 true", "-12 2 true", "240 1 true", "64 1 true", "-999 0 true"]
+    assert out[5] == "[[2, 2, 2, 0, 64]]" and out[6] == "[[2, 2, 2, 0, 64]]"
+
+
+@native
+def test_find_compiled(tmp_path):
+    src = FIND.replace('print(sup gpu find hit(&{0, 2}, 2, 2, 0, 64))\n', "")
+    assert compiled(src, tmp_path) == interp(src)
