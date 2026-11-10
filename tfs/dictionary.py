@@ -83,7 +83,7 @@ class DictionaryTool:
         source = d/'compiler-input.tsv'
         source.write_text(''.join(','.join(map(str,k))+'\t'+','.join(map(str,v))+'\n' for k,v in self.lay.entries))
         r = subprocess.run([sys.executable,'-m','tern',str(ROOT/'examples/wire/dictionary_tool_net.tern'),
-                            str(self.lo),str(self.V),str(source),str(d)],cwd=ROOT,capture_output=True,text=True,timeout=120)
+                            str(self.lo),str(self.V),str(source),str(d)],cwd=ROOT,capture_output=True,text=True,timeout=1800)   # (163 s at V 179,334 under the interpreter)
         source.unlink()
         if r.returncode: raise RuntimeError(r.stdout+r.stderr)
         return r.stdout

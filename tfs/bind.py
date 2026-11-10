@@ -62,37 +62,56 @@ from ternary.paths import ROOT
 from . import circuit as CI
 
 I64 = np.int64
-K = 8                      # references per source
-M = 8                      # skeleton slots at most (opener .. closer)
+K = 8                      # references per source in the first block (<|arg_1|>..<|arg_8|>, <|arg_r1|>..<|arg_r8|>)
+KU = 16                    # question slots in all (the first block's 8, then <|arg_9|>..<|arg_16|> in the second)
+J = 10                     # call references <|arg_c{j}_{k}|>: the j-th result span since the user turn, j = 1..J
+KC = 4                     # its number k = 1..KC
+M = 12                     # skeleton slots at most (opener .. closer): a five-element list element-wise
 NET = ROOT / "examples/wire/bind_net.tern"
 # a destination tool's closers and openers (the layout attributes; a dict attribute: its keys)
 CLOSERS = {"calc": ("EQ",), "sort": ("GO",), "big": ("EQ",), "spell": ("EQ",), "vm": ("GO",)}
 OPENERS = {"calc": ("CALC",), "sort": ("ops",), "big": ("CALL",), "spell": ("calls",), "vm": ("RUN",)}
 
 
-def n_tokens(k=K):
-    return 2 * k + 8
+def n_tokens(k=K, ku=KU, j=J, kc=KC):
+    """The first block (2k + 8: bind, k question slots, last / all / init / tail, k result slots, rall, go, err), then
+    the second (ku - k more question slots, j x kc call references): the first block's ids and meanings never move."""
+    return 2 * k + 8 + (ku - k) + j * kc
+
+
+def dims_for(S):
+    """The layout dims {"ku", "j", "kc"} of a tools.json bind entry that gives only its size (entries written before
+    the dims were recorded): the first block alone (24 tokens: M4's steps) or the full layout."""
+    for ku, j, kc in ((K, 0, 0), (KU, J, KC)):
+        if n_tokens(K, ku, j, kc) == int(S):
+            return {"ku": ku, "j": j, "kc": kc}
+    raise ValueError(f"no bind layout has {S} tokens")
 
 
 S = n_tokens()
 
 
 class Layout:
-    def __init__(self, lo, k=K):
-        self.lo, self.K = lo, k
+    def __init__(self, lo, k=K, ku=KU, j=J, kc=KC):
+        self.lo, self.K, self.KU, self.J, self.KC = lo, k, ku, j, kc
         self.BIND = lo
-        self.U = [lo + 1 + i for i in range(k)]
         self.LAST, self.ALL, self.INIT, self.TAIL = lo + k + 1, lo + k + 2, lo + k + 3, lo + k + 4
         self.R = [lo + k + 5 + i for i in range(k)]
         self.RALL = lo + 2 * k + 5
         self.GO, self.ERR = lo + 2 * k + 6, lo + 2 * k + 7
-        self.S = n_tokens(k)
-        self.refs = {*self.U, self.LAST, self.ALL, self.INIT, self.TAIL, *self.R, self.RALL}
+        b2 = lo + 2 * k + 8                                 # the second block
+        self.U = [lo + 1 + i for i in range(k)] + [b2 + i for i in range(ku - k)]
+        self.C = [[b2 + (ku - k) + jj * kc + kk for kk in range(kc)] for jj in range(j)]
+        self.S = n_tokens(k, ku, j, kc)
+        self.refs = {*self.U, self.LAST, self.ALL, self.INIT, self.TAIL, *self.R, self.RALL,
+                     *(x for row in self.C for x in row)}
 
     def tokens(self):
         return (["<|bind|>"] + [f"<|arg_{i + 1}|>" for i in range(self.K)] +
                 ["<|arg_last|>", "<|arg_all|>", "<|arg_init|>", "<|arg_tail|>"] +
-                [f"<|arg_r{i + 1}|>" for i in range(self.K)] + ["<|arg_rall|>", "<|bind_go|>", "<|bind_err|>"])
+                [f"<|arg_r{i + 1}|>" for i in range(self.K)] + ["<|arg_rall|>", "<|bind_go|>", "<|bind_err|>"] +
+                [f"<|arg_{i + 1}|>" for i in range(self.K, self.KU)] +
+                [f"<|arg_c{jj + 1}_{kk + 1}|>" for jj in range(self.J) for kk in range(self.KC)])
 
     def reserved(self):
         return [self.GO, self.ERR]
@@ -153,8 +172,12 @@ def declare(ts, lay, digits=None, user=2, end=4):
             d = getattr(getattr(t, "lay", None), a, None)
             if d is not None and len(d) == 10 and list(map(int, d)) not in alph:
                 alph.append(list(map(int, d)))
-    return {"lo": lay.lo, "K": lay.K, "M": M, "dst": dst, "groups": groups, "digits": alph,
-            "user": int(user), "end": int(end)}
+    return {"lo": lay.lo, "K": lay.K, "KU": lay.KU, "J": lay.J, "KC": lay.KC, "M": M, "dst": dst, "groups": groups,
+            "digits": alph, "user": int(user), "end": int(end)}
+
+
+def _layout(decl):
+    return Layout(decl["lo"], decl["K"], decl.get("KU", decl["K"]), decl.get("J", 0), decl.get("KC", 0))
 
 
 def _dval(decl):
@@ -173,16 +196,40 @@ class Spec:
 
     def __init__(self, decl):
         self.d = decl
-        self.lay = Layout(decl["lo"], decl["K"])
+        self.lay = _layout(decl)
         self.dval = _dval(decl)
         self.dst = {}
         for t in decl["dst"]:
             for x in range(t["lo"], t["lo"] + t["S"]):
                 self.dst[x] = t
         self.closers = {c for t in decl["dst"] for c in t["closers"]}
+        self._ccl = {c for g in decl["groups"] if g["tool"] != "echo" for c in g["closes"]}   # the calls' closes
+        self._cref = {x: (jj, kk) for jj, row in enumerate(self.lay.C) for kk, x in enumerate(row)}
         self.skel = set(self.dst) | set(range(self.lay.lo, self.lay.lo + self.lay.S)) | set(self.dval)
         self.toks = []
         self.exp = None                  # (g, expansion) of the latest <|bind_go|>
+        # the latest positions, per position (index p: up to and including p), kept as the stream is fed: the
+        # "latest flag" reads below in O(1) instead of a scan back per read
+        self._gsets = [(set(g["opens"]), set(g["closes"]), set(g["breaks"])) for g in decl["groups"]]
+        self._gl = [[[0], [0], [0]] for _ in decl["groups"]]          # per group: latest open / close / break
+        self._lu, self._le = [0], [0]                                 # latest <|user|>, latest <|end|>
+        self._lb = [0]                                                # latest live <|bind|> (no quoting span open)
+        self._lgo, self._lcl, self._ldd = [0], [0], [0]               # latest GO; GO or ERR; non-skeleton token
+
+    def _track(self, p, t):
+        """Position p holds t (just appended): extend the latest-position arrays."""
+        if p == 0:
+            return                                                    # position 0 (BOS) is never a latest
+        for gl, (O, C, X) in zip(self._gl, self._gsets):
+            gl[0].append(p if t in O else gl[0][-1])
+            gl[1].append(p if t in C else gl[1][-1])
+            gl[2].append(p if t in X else gl[2][-1])
+        self._lu.append(p if t == self.d["user"] else self._lu[-1])
+        self._le.append(p if t == self.d["end"] else self._le[-1])
+        self._lgo.append(p if t == self.lay.GO else self._lgo[-1])
+        self._lcl.append(p if t in (self.lay.GO, self.lay.ERR) else self._lcl[-1])
+        self._ldd.append(p if t not in self.skel else self._ldd[-1])
+        self._lb.append(p if t == self.lay.BIND and not self._spans(p)[0] else self._lb[-1])
 
     # -- the stream's structure, as the net reads it (latest flags) --
     def _latest(self, pred, upto):
@@ -192,8 +239,8 @@ class Spec:
         return 0
 
     def _group_state(self, g, p):
-        O, C, X = set(g["opens"]), set(g["closes"]), set(g["breaks"])
-        return (self._latest(lambda t: t in O, p), self._latest(lambda t: t in C, p), self._latest(lambda t: t in X, p))
+        gl = self._gl[self.d["groups"].index(g)]
+        return (gl[0][p], gl[1][p], gl[2][p])
 
     def _spans(self, p):
         """(inside a quoting span, inside any span, the latest open of any group, the latest close) at p."""
@@ -208,9 +255,7 @@ class Spec:
         return inside, in_span, o_star, c_star
 
     def _in_user(self, p):
-        u = self._latest(lambda t: t == self.d["user"], p)
-        e = self._latest(lambda t: t == self.d["end"], p)
-        return u > e
+        return self._lu[p] > self._le[p]
 
     def _runs(self, p):
         """The digit runs up to p: [(start, end, idx, in_user at its digits, in a span)]; idx counts from the latest
@@ -222,8 +267,8 @@ class Spec:
                 s = j
                 while j + 1 <= p and self.toks[j + 1] in self.dval:
                     j += 1
-                u = self._latest(lambda t: t == self.d["user"], s)
-                opens = [self._group_state(g, s)[0] for g in self.d["groups"]]
+                u = self._lu[s]
+                opens = [gl[0][s] for gl in self._gl]
                 anchor = max([u, *opens])
                 prev = runs[-1] if runs else None
                 idx = 1 + (prev[2] if prev is not None and prev[0] > anchor else 0)
@@ -234,9 +279,9 @@ class Spec:
 
     def _numbers(self, p):
         """(user numbers [(start, length)] of the latest user turn, result numbers of the latest closed result span,
-        the destination-independent view at p)."""
+        per closed result span since the user turn its numbers: [[(start, length)]] in order of the closes) at p."""
         runs = self._runs(p)
-        u = self._latest(lambda t: t == self.d["user"], p)
+        u = self._lu[p]
         _, _, o_star, c_star = self._spans(p)
         user = {}
         res = {}
@@ -249,7 +294,19 @@ class Spec:
         nr = max(res) if res else 0
         user = [user[k] for k in range(1, nu + 1)] if all(k in user for k in range(1, nu + 1)) else []
         res = [res[k] for k in range(1, nr + 1)] if all(k in res for k in range(1, nr + 1)) else []
-        return user, res
+        # the calls' results: every close of a tool's group (not the echo's) after u, in order; its numbers are the
+        # runs between its group's latest open before it (the forced closer of the call: a skeleton's closer is an
+        # open token too, but an earlier one, so a skeleton's literal digits and an expansion's are not in the span)
+        # and the close
+        spans = []
+        for c in range(u + 1, p + 1):
+            if self.toks[c] not in self._ccl:
+                continue
+            gi = next(i for i, g in enumerate(self.d["groups"]) if self.toks[c] in g["closes"])
+            o = self._gl[gi][0][c - 1]
+            spans.append([(idx, (s, e - s + 1)) for s, e, idx, inu, ins in runs if o < s and e < c])
+        spans = [[v for k, v in sorted(sp)] for sp in spans]
+        return user, res, spans
 
     def _value(self, s, L):
         return [self.dval[self.toks[s + i]] for i in range(L)]
@@ -261,11 +318,16 @@ class Spec:
         if not 1 <= len(slots) <= self.d["M"] or slots[0] not in self.dst:
             return None
         t = self.dst[slots[0]]
-        user, res = self._numbers(b)     # resolved as of the <|bind|>: the skeleton's closer opens a span itself
+        user, res, spans = self._numbers(b)   # resolved as of the <|bind|>: the skeleton's closer opens a span itself
         out = []
         for x in slots:
             if x in lay.refs:
-                if x in lay.U or x == lay.LAST:
+                if x in self._cref:
+                    jj, kk = self._cref[x]
+                    if not (jj < len(spans) and kk < len(spans[jj])):
+                        return None
+                    out += [t["own"][v] for v in self._value(*spans[jj][kk])]
+                elif x in lay.U or x == lay.LAST:
                     k = len(user) if x == lay.LAST else lay.U.index(x) + 1
                     if not 1 <= k <= len(user):
                         return None
@@ -293,17 +355,11 @@ class Spec:
         t = int(t)
         p = len(self.toks)
         self.toks.append(t)
+        self._track(p, t)
         lay = self.lay
         inside, _, _, _ = self._spans(p)
-        b = 0                            # the latest live <|bind|>: one where no quoting span is open
-
-        for j in range(p, 0, -1):
-            if self.toks[j] == lay.BIND and not self._spans(j)[0]:
-                b = j
-                break
-        g = self._latest(lambda x: x == lay.GO, p)
-        cl = self._latest(lambda x: x in (lay.GO, lay.ERR), p)
-        dd = self._latest(lambda x: x not in self.skel, p)
+        b = self._lb[p]                  # the latest live <|bind|>: one where no quoting span is open
+        g, cl, dd = self._lgo[p], self._lcl[p], self._ldd[p]
         if t == lay.GO:
             self.exp = (p, self._expand(b, p - 1) or [])
         if g > b and self.exp is not None and self.exp[0] == g:
@@ -324,7 +380,7 @@ def forced(decl, toks):
 
 def features(decl):
     """The net's token embedding (bind_net.tern's feature names)."""
-    lay = Layout(decl["lo"], decl["K"])
+    lay = _layout(decl)
     dval = _dval(decl)
 
     def table(fnames, V):
@@ -335,8 +391,13 @@ def features(decl):
             if n.startswith("code"):
                 F[:, i] = 2 * ((ids >> int(n[4:])) & 1) - 1
         F[lay.BIND, col["BIND"]] = F[lay.GO, col["GO"]] = F[lay.ERR, col["ERR"]] = 1
+        for k in range(lay.KU):
+            F[lay.U[k], col[f"RU{k}"]] = 1
         for k in range(lay.K):
-            F[lay.U[k], col[f"RU{k}"]] = F[lay.R[k], col[f"RR{k}"]] = 1
+            F[lay.R[k], col[f"RR{k}"]] = 1
+        for jj, row in enumerate(lay.C):
+            for kk, x in enumerate(row):
+                F[x, col[f"CJ{jj}"]] = F[x, col[f"CK{kk}"]] = F[x, col["CREF"]] = 1
         F[lay.LAST, col["LAST"]] = F[lay.ALL, col["ALL"]] = F[lay.RALL, col["RALL"]] = 1
         F[lay.INIT, col["INIT"]] = F[lay.TAIL, col["TAIL"]] = 1
         for t in lay.refs:
@@ -354,6 +415,9 @@ def features(decl):
             for name, s in (("O", g["opens"]), ("C", g["closes"]), ("X", g["breaks"])):
                 for t in s:
                     F[t, col[f"{name}{k}"]] = 1
+            if g["tool"] != "echo":
+                for t in g["closes"]:
+                    F[t, col["CCL"]] = 1
         return F
     return table
 
@@ -364,8 +428,9 @@ def export(out_dir, decl, V):
     out_dir.mkdir(parents=True, exist_ok=True)
     q = "".join("1" if g["quotes"] else "0" for g in decl["groups"])
     dst = ";".join(",".join(map(str, [*t["own"], -1 if t["sep"] is None else t["sep"]])) for t in decl["dst"])
-    args = [str(decl["lo"]), str(V), str(decl["K"]), str(decl["M"]), str(len(decl["groups"])), q or "-", dst,
-            str(out_dir)]
+    lay = _layout(decl)
+    args = [str(decl["lo"]), str(V), str(lay.KU), str(lay.K), str(max(lay.J, 1)), str(max(lay.KC, 1)), str(decl["M"]),
+            str(len(decl["groups"])), q or "-", dst, str(out_dir)]
     r = subprocess.run([sys.executable, "-m", "tern", str(NET), *args], capture_output=True, text=True, cwd=ROOT,
                        timeout=1800, check=False)
     if r.returncode != 0:
@@ -379,15 +444,17 @@ class BindTool:
     copier's), before every destination tool (its forced <|bind_go|> wins over the tool's error at the skeleton's
     closer). Its net depends on the other tools (alphabets, spans): the merge exports it with its toolset."""
     kind, priority, dirname = "bind", 0.7, "bind"
-    S = S
 
     @staticmethod
-    def size(**_):
-        return S
+    def size(ku=KU, j=J, kc=KC, **_):
+        return n_tokens(K, ku, j, kc)
 
-    def __init__(self, lo, V, digits=None, user=2, end=4, **_):
+    def __init__(self, lo, V, digits=None, user=2, end=4, ku=KU, j=J, kc=KC, **_):
+        """ku, j, kc: the layout's dims (tools.json records them; an entry without them is sized by `dims_for`:
+        a step merged with the 24-token first block keeps that layout, so its evaluation uses its own references)."""
         self.lo, self.V = lo, V
-        self.lay = Layout(lo)
+        self.lay = Layout(lo, K, ku, j, kc)
+        self.S = self.lay.S
         self.digits = [list(map(int, d)) for d in digits] if digits else None
         self.user, self.end = int(user), int(end)
         self.net = None
@@ -400,7 +467,7 @@ class BindTool:
             self.decl = declare(ts, self.lay, self.digits, self.user, self.end)
 
     def config(self):
-        out = {"user": self.user, "end": self.end}
+        out = {"user": self.user, "end": self.end, "ku": self.lay.KU, "j": self.lay.J, "kc": self.lay.KC}
         if self.digits:
             out["digits"] = self.digits
         return out

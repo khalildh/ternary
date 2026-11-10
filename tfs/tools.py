@@ -421,7 +421,10 @@ def _size(kind, cfg):
 
 
 def _cfg(e):
-    return {k: v for k, v in e.items() if k not in ("kind", "lo", "S", "dir")}
+    cfg = {k: v for k, v in e.items() if k not in ("kind", "lo", "S", "dir")}
+    if e.get("kind") == "bind" and "ku" not in cfg and "S" in e:       # an entry from before the dims were recorded
+        cfg.update(BD.dims_for(e["S"]))
+    return cfg
 
 
 def weight_source(step, metadata=None):
