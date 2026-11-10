@@ -19,6 +19,8 @@ Python, not tern: it calls huggingface_hub.
 """
 
 import argparse
+import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -54,7 +56,7 @@ def assemble(out):
     print(f"{out}: {n} files, {size / 1e6:.1f} MB")
 
 
-def assemble_static(out, ckpt, tmax=2048, nets=(), no_tools=False):
+def assemble_static(out, ckpt, tmax=2048, nets=(), no_tools=False, also=(), label="", about=""):
     import subprocess
     out = Path(out)
     if out.exists():
@@ -67,18 +69,29 @@ def assemble_static(out, ckpt, tmax=2048, nets=(), no_tools=False):
     subprocess.run([sys.executable, str(ROOT / "space" / "web" / "export_web.py"), str(ckpt), str(out / "model"),
                     "--tmax", str(tmax), *(x for d in nets for x in ("--nets", str(d))),
                     *(["--no-tools"] if no_tools else [])], check=True)
+    models = [dict(key="", label=label or Path(ckpt).parent.name + "/" + Path(ckpt).name, about=about)]
+    for spec in also:                       # NAME=CKPT[=LABEL[=ABOUT]]: another model in model_NAME/, picked by ?m=NAME
+        name, rest = spec.split("=", 1)
+        ck, lab, ab = (rest.split("=", 2) + ["", ""])[:3]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", name):
+            sys.exit(f"--also {spec}: NAME must be letters, digits, - or _")
+        subprocess.run([sys.executable, str(ROOT / "space" / "web" / "export_web.py"), ck, str(out / f"model_{name}"),
+                        "--tmax", str(tmax), *(x for d in nets for x in ("--nets", str(d))),
+                        *(["--no-tools"] if no_tools else [])], check=True)
+        models.append(dict(key=name, label=lab or Path(ck).parent.name + "/" + Path(ck).name, about=ab))
+    (out / "models.json").write_text(json.dumps(models, indent=1) + "\n")
     (out / ".gitattributes").write_text("*.gz filter=lfs diff=lfs merge=lfs -text\n*.wasm filter=lfs diff=lfs merge=lfs -text\n")
     size = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     print(f"{out}: {sum(1 for p in out.rglob('*') if p.is_file())} files, {size / 1e6:.1f} MB")
 
 
-def push(out, repo, sdk="docker"):
+def push(out, repo, sdk="docker", public_ok=False):
     from huggingface_hub import HfApi
     api = HfApi()
     if not api.repo_exists(repo, repo_type="space"):
         api.create_repo(repo, repo_type="space", space_sdk=sdk, private=True)
         print(f"created {repo} (private)")
-    if not api.space_info(repo).private:
+    if not api.space_info(repo).private and not public_ok:
         sys.exit(f"{repo} is public: not uploading (docs/hf_space.md: the Space stays private)")
     api.upload_folder(repo_id=repo, repo_type="space", folder_path=str(out), delete_patterns=["*"],
                       commit_message="Update the Space from the ternary repository (space/make_space.py)")
@@ -93,13 +106,19 @@ def main():
     p.add_argument("--tmax", type=int, default=2048, help="--static: the context")
     p.add_argument("--nets", action="append", default=[], help="--static: a directory with tool nets the step lacks")
     p.add_argument("--no-tools", action="store_true", help="--static: no tool nets")
+    p.add_argument("--also", action="append", default=[], metavar="NAME=CKPT[=LABEL[=ABOUT]]",
+                   help="--static: another model in model_NAME/, chosen on the page (?m=NAME)")
+    p.add_argument("--label", default="", help="--static: the default model's name on the page")
+    p.add_argument("--about", default="", help="--static: a one-line description of the default model")
+    p.add_argument("--public-ok", action="store_true",
+                   help="--push: upload to a Space that is public (the owner's decision; its weights become downloadable)")
     a = p.parse_args()
     if a.static:
-        assemble_static(a.out, a.static, a.tmax, a.nets, a.no_tools)
+        assemble_static(a.out, a.static, a.tmax, a.nets, a.no_tools, a.also, a.label, a.about)
     else:
         assemble(a.out)
     if a.push:
-        push(a.out, a.push, "static" if a.static else "docker")
+        push(a.out, a.push, "static" if a.static else "docker", a.public_ok)
 
 
 if __name__ == "__main__":

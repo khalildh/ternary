@@ -91,6 +91,17 @@ group's 729 token rows. The flat 177,147-row head is never computed, as in hybri
 - **ONNX Runtime Web**: its integer ops (MatMulInteger, …) don't cover the rounding shifts, the integer exp or the
   two-level sampler. Making it bit-exact would mean writing those as custom ops anyway.
 
+### Two models on one page (2026-11-10)
+
+`make_space.py --static CKPT --label L --about A --also NAME=CKPT2=LABEL=ABOUT` puts a second model in `model_NAME/`
+beside `model/` and writes `models.json`; the page's **Model** menu lists them and `?m=NAME` selects one (the worker
+reads `model_NAME/`; a visitor downloads only the model they pick, ~95 MB each). Deployed with M5c `step_02000`
+(default: tools, passes the language gate) and M5b `step_11719` (`?m=m5b`: stronger tools, fails the language gate).
+`--push` refuses a public Space unless `--public-ok` (the owner's decision; the weights become downloadable).
+Checked in headless Chrome locally and on the deployed Space: both load their own weights, the default's greedy reply to
+the bench's "What is the capital of France?" is the earlier models' "The capital of France is Paris.", and the tool
+chain question runs with forced tokens on both. M5b answers that plain question with tool calls, the language cost.
+
 ## Tools in the browser
 
 The tool-using model (docs/tools_unified.md: the integer hybrid fine-tuned to call compiled tools, with operand
