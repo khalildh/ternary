@@ -1,0 +1,14 @@
+{
+  "kind": "cpu",
+  "baseline_rss_bytes": 42450944,
+  "loaded_rss_bytes": 205504512,
+  "after_run_rss_bytes": 263782400,
+  "peak_rss_bytes": 263782400,
+  "microticks": 313,
+  "answer": [
+    72
+  ],
+  "packed_array_bytes": 136745556,
+  "metal": null,
+  "method": "Fresh process per backend, same imports, one inline network and two full conversations; ps RSS and getrusage high-water mark."
+}
