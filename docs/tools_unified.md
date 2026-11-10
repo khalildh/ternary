@@ -774,6 +774,19 @@ tokens (19.0%); 48,682 error-recovery examples (0.61 per document, 30% of them w
 49,794, a stated number in 17,608; valid 400 graphs / 797 documents / 200k tokens; RAW896's original tokenizer
 beside the data, the bind-named one as `tokenizer.bind.json`; `m5_train.sh GRAPHS=.../graphs_m5c`.
 
+**The nets in the checkpoint package.** The Space port (docs/hf_space.md: the circuit runner in `decoder.c`,
+bit-equal to tfs/circuit.py on every recorded stream, native == wasm == serve runner on its tool questions) found
+that `m5_base/step_00896` held `bind/` alone: a native run's `native_bundle.json` points at a run directory without
+per-tool net directories (the native Session2 package carries the nets as one tensor), `m5_eval.sh` links only the
+directories that exist, so the gates ran on the Python specs (equal to the nets by the tests: the numbers stand);
+and the echo net of `build/skills_native_next6/all_prepared/step_03973`, which the port borrowed for the other
+tools, was declared without `<|bind_go|>` / `<|bind_err|>` and the dictionary's markers. `bind_step.py` now fills
+the step (`fill_nets`; `--fill STEP NETS_STEP` for an existing one): the other tools' nets linked from a step whose
+`tools.json` entries match (kind, lo, S, config: next6's prepared step for all but the filesystem, whose entry
+differs, and the dictionary, which it lacks), the echo net exported afresh for this toolset's declaration, the
+dictionary net exported, the rest listed; then `Toolset.load` checks every net. Done for `m5_base/step_00896`
+(what `m5_eval.sh` links beside a trained step); the M5c checkpoint gets the same when it lands.
+
 ### M5d (design, not built): references the net counts locally
 
 Two counting errors remain the model's: the question's k-th number (`<|arg_k|>`, the top M5b mode, 223) and a list's
