@@ -167,11 +167,14 @@ reserved tokens the model picked: 0 in all 2,133 recorded replies, so on everyth
   token and every silence, bit for bit; the reference's forced counts equal the runners' `forced` columns. (The
   reference is slow, ~45 s per 1,400-token stream, so `--ref-dir` caches it.) The native build on all of them; the
   wasm build under node on a subset. Int32 caches: |key| ≤ 1,441 and |value| ≤ 2^20 over every stream (`tn_err` 0).
+- **The hybrid alone** (`check_exact.py base`, the nets off): the five cases of [Exactness](#exactness) above on
+  the M5b checkpoint (`build/tools_unified/hybrid_int_gen`, CPU): all 320 tokens equal (the two-level head with 246
+  groups, YaRN tables for tmax 2048).
 - **Tool questions** (`check_exact.py questions`): 12 greedy replies of the Mac (`tfs.tooleval_native.ServeRunner`:
   `build/tools_unified/hybrid_int_gen serve=1`, `TERN_DEVICE=cpu`, the tools as Python specs; eight tooleval
   families incl. two chains, four task-graph chains of 3, 4, 5 and 5 calls; 1,008 tokens, 714 of them forced) equal
   the native build's and the wasm build's token for token, forced where the Mac's were forced.
-- **In Chrome** (`chrome_check.mjs`, headless Chrome 143 via puppeteer-core, `?bench=1` on the local server): the
+- **In Chrome** (`chrome_check.mjs`, headless Chrome 157 via puppeteer-core, `?bench=1` on the local server): the
   page's greedy reply to "Sort the list [8, 1, 3], add the two smallest values, then multiply that sum by 4." with the
   nets on is the Mac's reply (55 tokens, then the `<|end|>` the page stops at; 34 forced: the three bound calls, the
   tool answers, the echo), and the page highlights the forced tokens.
