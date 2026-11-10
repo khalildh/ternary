@@ -1,0 +1,90 @@
+{
+  "corpus": "concept_space_corpus.txt",
+  "seed": 20261109,
+  "span_types": 560,
+  "observed_triples": 21428,
+  "code_width": 128,
+  "active_trits": 5,
+  "same_seeded_queries_for_all_settings": true,
+  "results": [
+    {
+      "repetitions": 5,
+      "attempted_writes": 535700,
+      "occupied_cells": 337099,
+      "counter_payload_bytes": 2359693,
+      "conditions": {
+        "clean": {
+          "queries": 120,
+          "valid_top1": 78,
+          "valid_top5": 105,
+          "true_center_top5": 96,
+          "zero_signal": 0
+        },
+        "one_erasure_each": {
+          "queries": 120,
+          "valid_top1": 74,
+          "valid_top5": 96,
+          "true_center_top5": 87,
+          "zero_signal": 0
+        },
+        "one_sign_flip_each": {
+          "queries": 120,
+          "valid_top1": 35,
+          "valid_top5": 62,
+          "true_center_top5": 56,
+          "zero_signal": 0
+        }
+      },
+      "examples": [
+        {
+          "left": "th",
+          "true_center": "e qui",
+          "right": "ck f",
+          "top_five": [
+            "he c",
+            "e c",
+            "e qui",
+            " g",
+            "the c"
+          ],
+          "valid_centers": [
+            "e qui"
+          ]
+        },
+        {
+          "left": "tant ",
+          "true_center": "st",
+          "right": "a",
+          "top_five": [
+            "st",
+            "all h",
+            "the c",
+            "ck f",
+            "gh"
+          ],
+          "valid_centers": [
+            "st"
+          ]
+        },
+        {
+          "left": "all ",
+          "true_center": "ra",
+          "right": "bbit ",
+          "top_five": [
+            "ra",
+            "a",
+            "he d",
+            "r",
+            "he r"
+          ],
+          "valid_centers": [
+            "ra"
+          ]
+        }
+      ]
+    }
+  ],
+  "memory_file": "all_span_sparse_tensor_width128_memory.npz",
+  "memory_file_bytes": 966557,
+  "limitations": "The tensor is actual sparse signed additive cell storage. Exact triples are used only to score retrieval, not to form tensor answers. Heavy overlap among all spans may overload the chosen width. Payload excludes Python and index overhead."
+}

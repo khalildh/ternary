@@ -1,0 +1,84 @@
+FIVE-WAY SPARSE ASSOCIATIVE MEMORY: FOLLOW-UP EXPERIMENT
+9 November 2026
+
+Question and model
+------------------
+This extends the prior 3-way/4-way experiment to five roles. Each role is an
+independently sampled 64-bit vector with exactly five active bits. One stored
+association is a five-vector tuple. The conceptual memory is the sum of their
+five-way outer products. Given any four cue vectors, the decoder contracts
+the memory over those roles and returns the five highest-scoring bits of the
+missing role. Ties use seeded random priority. The implementation computes
+this contraction exactly from the stored association list rather than
+materializing a dense tensor. A small-case comparison against an explicit
+dense tensor passed for all five retrieval directions.
+
+Design
+------
+Compare 4-way and 5-way memories at loads of 1,600; 6,400; 25,600; 51,200;
+and 76,800 associations. Use five independent seeded repetitions, selecting
+64 stored associations per load and testing every missing role. Repeat with
+zero, one, and two bit swaps in EACH available cue vector. Bit swaps preserve
+cue sparsity. The base seed is 20261109, with seeds offset by role count and
+repetition. The design samples more cue bits for 5-way than 4-way; the
+comparison fixes association count, width, and sparsity, not cue information
+or memory budget.
+
+The controlled-overlap test stores one target association and three
+competitors that point to the same disjoint target. In every cue vector,
+competitors share h of five active bits with the target, h=0,...,4.
+For h=5, one competitor is used to create an exact cue collision. There are
+100 seeded realizations per h and model.
+
+Results: exact recovery of the full five-bit target vector
+----------------------------------------------------------
+                   4-way                  5-way
+Associations   clean   1 swap  2 swaps  clean   1 swap  2 swaps
+       1,600  1.0000   1.0000   0.9977  1.0000   1.0000   1.0000
+       6,400  1.0000   1.0000   0.5141  1.0000   1.0000   1.0000
+      25,600  1.0000   0.8258   0.0086  1.0000   1.0000   1.0000
+      51,200  0.9992   0.2711   0.0008  1.0000   1.0000   0.9856
+      76,800  0.9430   0.0992   0.0000  1.0000   1.0000   0.8663
+
+Each clean 5-way point contains 1,600 tested missing-role queries (five
+repetitions x 64 associations x five missing roles). No clean 5-way failures
+were observed through 76,800 associations. This is an empirical lower bound
+on the tested range, not a proof of perfect recovery or a worst-case capacity
+bound. At 76,800, the two-swap 5-way exact recovery is 86.6% versus 0% for
+4-way. The 5-way bit recall at that point is 97.25% versus 29.5% for 4-way.
+
+In the controlled-overlap test, both models recover the target for h=0 to 3
+and fail at h=4 with three competitors. At h=3, the competing false-score to
+own-signal ratio is 0.389 for 5-way versus 0.648 for 4-way. At h=5, the cue
+is identical for two associations with disjoint targets; single-valued
+top-five retrieval is ambiguous. No exact cue collisions were observed in
+the sampled random-load trials. Partial overlap drives interference before
+exact collisions become common.
+
+What changed from 4-way
+-----------------------
+The 5-way model uses four known cues to recover one missing role, versus three
+known cues for 4-way. Its conceptual state has 64^5 = 1,073,741,824 cells,
+64 times the 4-way state. One association touches 5^5 = 3,125 tensor cells,
+five times the 4-way count. A dense uint32 tensor would require 4 GiB.
+The factorized implementation does not allocate that tensor. These results
+show greater recall reliability at equal association count in this random
+ensemble; they do not establish greater memory or compute efficiency.
+Recovery of two or more missing roles remains untested.
+
+Files and reproduction
+----------------------
+The outputs/five_way directory contains config.json, query-level and
+summary CSVs, a controlled-overlap CSV, and three PNG figures. The summary
+CSV reports mean and standard error across the five repetitions. Plotted
+error bars use 1.96 standard errors as a visual summary, not a formal
+finite-sample guarantee.
+
+With Python 3.11 and uv, from the outputs directory:
+
+    uv venv --python 3.11 .venv
+    uv pip install --python .venv/bin/python -r requirements.txt
+    .venv/bin/python tetradic_experiment.py --output five_way --roles 4 5 --loads 1600 6400 25600 51200 76800 --noise 0 1 2 --reps 5 --queries 64
+
+This overwrites the five_way results with a deterministic rerun using the
+same dependency versions and seed.

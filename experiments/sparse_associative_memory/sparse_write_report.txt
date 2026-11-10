@@ -1,0 +1,121 @@
+SPARSE N-WAY WRITES WITH ERASURE-RESILIENT COVERAGE
+9 November 2026
+
+Idea
+----
+An n-way association of width-64, sparsity-5 vectors normally updates all
+5^n outer-product tensor cells. A much sparser write can choose a perfect
+matching among each role's five active positions: five n-coordinate cells,
+one containing each active coordinate of every role. For sparse ternary
+vectors, write the product of the n coordinate signs to each chosen cell.
+Given any n-1 exact cue vectors, each matching gives one correct signed
+contribution to each of the five active coordinates of the missing role.
+With no other associations or lost cells, one matching is enough.
+
+Five writes is also a lower bound for this one-edge-per-cell scheme: every
+one of the five possible missing-role coordinates must appear in at least
+one written cell, and a cell can cover only one coordinate per role.
+
+For erasure resilience, use r independently permuted matchings, writing
+5r cells per association. This is repetition-style sparse hypergraph coding,
+not a Reed-Solomon or MDS code. It gives multiple routes to each target
+coordinate. The construction was verified against an explicitly assembled
+small tensor: the sparse edge-list contraction produced identical scores
+in all five missing-role directions.
+
+What was erased in the tests
+----------------------------
+The cue-erasure condition removes two of each cue's five active positions,
+leaving three known active positions in every available role. Separately,
+20% of sparse write fragments are dropped independently BEFORE their
+contributions are superposed. Thus "write loss" here means independent
+fragment loss; the test does not model a physical memory cell failing after
+multiple associations have accumulated into that same cell.
+
+Isolated-association bound
+--------------------------
+For a particular target coordinate, one random matching survives all n-1
+cue erasures with probability (3/5)^(n-1). If each write fragment is also
+lost independently with probability e, the survival probability is
+
+  p = (3/5)^(n-1) * (1-e).
+
+With r independent matchings, the probability this coordinate has no
+surviving evidence is (1-p)^r. By a union bound across five target
+coordinates, the probability of incomplete target coverage is at most
+
+  min(1, 5 * (1-p)^r).
+
+This bound concerns one isolated association, random matching choices,
+fixed or random two-position cue erasures independent of those choices,
+and independent fragment losses. It says nothing about false scores from
+other stored associations, sign mistakes from corrupted cues, or
+adversarial erasures selected after the matchings are known.
+For e=0.2, the union bound is below 1% at 57 matchings (285 writes) for
+5-way and 275 matchings (1,375 writes) for 8-way, versus 3,125 and 390,625
+full outer-product writes. Those counts target isolated coverage only.
+
+Isolated Monte Carlo: 5,000 trials per condition
+------------------------------------------------
+Two cue positions erased per role, 20% independent write loss:
+
+  n   matchings   writes/relation   full 5^n writes   exact recovery
+  5      20              100              3,125           0.5370
+  5      50              250              3,125           0.9776
+  5     100              500              3,125           0.9998
+  8     100              500            390,625           0.5748
+  8     200            1,000            390,625           0.9454
+  8     250            1,250            390,625           0.9820
+
+Loaded-memory proof of concept
+------------------------------
+The second program stored 1,600 independently sampled signed associations
+in ONE additive sparse edge list. It used 50 matchings for 5-way and 250
+for 8-way, then dropped 20% of write fragments before querying. It tested
+the last role as missing, with three independent seeds and 64 sampled
+associations per seed (192 queries per condition). Scores are genuine
+contractions of the sparse additive memory; competing associations can
+contribute false scores.
+
+  n   writes/relation   clean exact   two cue erasures exact
+  5          250            1.0000             0.9115
+  8        1,250            1.0000             0.9896
+
+The loaded-memory rates are estimates from 192 queries, not capacity
+thresholds. The 5-way erasure rate is lower than its isolated rate, showing
+interference. More loads, structured data, and all missing-role directions
+would be needed to characterize loaded capacity. A fully dense 8-way write
+would touch 390,625 cells per association; 1,250 is 312.5 times fewer.
+
+Two different coding questions
+------------------------------
+1. Protecting sparse write fragments against storage loss can use an
+   ordinary erasure code or redundant fragments. That protects the stored
+   representation; it does not by itself identify a missing association
+   member from partial cues.
+2. Recovering a missing member from n-1 cues needs an address/decoding
+   rule. The matching construction supplies a probabilistic one for sparse
+   ternary vectors. It is not guaranteed when associations collide or
+   when cues are adversarially erased.
+
+The next stronger design would add algebraic parity across addressable
+fragments and specify how n-1 cues locate enough fragments to decode.
+Its uniqueness, storage overhead, loaded capacity, and error probability
+would need separate proofs. Sparse associative memories resilient to
+erasures are related work, but this matching construction and its finite
+experiment should not be read as an established MDS code.
+
+References (context, not claims of identical construction):
+  Gripon and Berrou, Sparse neural networks with large learning diversity
+  https://arxiv.org/abs/1102.4240
+  Luby, LT Codes
+  https://www.mit.edu/~6.454/www_fall_2003/khisti/luby02lit.pdf
+
+Files and reproduction
+----------------------
+sparse_write_results/: 5,000-trial isolated coverage CSV and plot.
+sparse_write_load_results/: 1,600-association loaded test, raw and summary
+CSVs. From the outputs directory with Python 3.11 and requirements.txt:
+
+  .venv/bin/python sparse_write_coverage.py --output sparse_write_results --trials 5000
+  .venv/bin/python sparse_write_load_probe.py --output sparse_write_load_results --queries 64

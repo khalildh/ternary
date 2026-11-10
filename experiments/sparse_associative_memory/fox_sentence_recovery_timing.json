@@ -1,0 +1,22 @@
+{
+  "seed": 20261109,
+  "hardware": "local machine",
+  "python": "3.11.13",
+  "numpy": "2.4.6",
+  "build_seconds": {
+    "lattice": 0.03197795798769221,
+    "codes": 0.06889404100365937,
+    "tensor": 1.031320833018981,
+    "total": 1.1321928320103325
+  },
+  "decode_seconds_runs": [
+    2.24818662495818,
+    2.2122951250057667,
+    2.0975169169832952,
+    2.090987750038039,
+    2.1062260839971714
+  ],
+  "decode_seconds_median": 2.1062260839971714,
+  "completed_strings": 85,
+  "note": "One fox-cue search produces a ranked list of many complete paths; this is not autoregressive tokens per second."
+}

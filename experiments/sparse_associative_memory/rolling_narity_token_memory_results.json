@@ -1,0 +1,1182 @@
+{
+  "design": "rolling full-history code as role 0; 1..max_local recent token roles; next token as final role in arity-partitioned sparse tensor",
+  "tokenizer": "openai-community/gpt2",
+  "tokenizer_revision": "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+  "width": 64,
+  "active_trits": 5,
+  "max_local": 3,
+  "recent_window": 2,
+  "matchings": 20,
+  "validation": [
+    {
+      "seed": 20261109,
+      "summary": {
+        "1": {
+          "queries": 8,
+          "top_one": 0,
+          "top_three": 8
+        },
+        "2": {
+          "queries": 8,
+          "top_one": 0,
+          "top_three": 8
+        },
+        "3": {
+          "queries": 8,
+          "top_one": 0,
+          "top_three": 0
+        }
+      },
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 2,
+              "top_five": [
+                " jumps",
+                " runs",
+                " hides",
+                " clever",
+                " hops"
+              ],
+              "top_score": 275
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 2,
+              "top_five": [
+                " jumps",
+                " runs",
+                " hides",
+                " clever",
+                " hops"
+              ],
+              "top_score": 207
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 10,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " small",
+                "ows"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 2,
+              "top_five": [
+                " jumps",
+                " runs",
+                " hides",
+                " clever",
+                " hops"
+              ],
+              "top_score": 279
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 2,
+              "top_five": [
+                " jumps",
+                " runs",
+                " hides",
+                " clever",
+                " hops"
+              ],
+              "top_score": 204
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 10,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " small",
+                "ows"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 3,
+              "top_five": [
+                " runs",
+                " hides",
+                " jumps",
+                " hops",
+                " clever"
+              ],
+              "top_score": 278
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 3,
+              "top_five": [
+                " runs",
+                " hides",
+                " jumps",
+                " hops",
+                " clever"
+              ],
+              "top_score": 196
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 18,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 3,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                " hops",
+                " shines"
+              ],
+              "top_score": 221
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 3,
+              "top_five": [
+                " jumps",
+                " runs",
+                " hides",
+                " hops",
+                " gray"
+              ],
+              "top_score": 162
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 21,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " small",
+                "ows"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 2,
+              "top_five": [
+                " jumps",
+                " runs",
+                " hides",
+                " hops",
+                " red"
+              ],
+              "top_score": 217
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 2,
+              "top_five": [
+                " jumps",
+                " runs",
+                " hides",
+                " hops",
+                " red"
+              ],
+              "top_score": 124
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 11,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 2,
+              "top_five": [
+                " jumps",
+                " runs",
+                " hides",
+                " hops",
+                " gray"
+              ],
+              "top_score": 225
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 2,
+              "top_five": [
+                " jumps",
+                " runs",
+                " hides",
+                " hops",
+                " gray"
+              ],
+              "top_score": 124
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 11,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 3,
+              "top_five": [
+                " runs",
+                " hides",
+                " jumps",
+                " hops",
+                " quick"
+              ],
+              "top_score": 243
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 3,
+              "top_five": [
+                " hides",
+                " runs",
+                " jumps",
+                " hops",
+                " quick"
+              ],
+              "top_score": 138
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 15,
+              "top_five": [
+                " ha",
+                "the",
+                " gl",
+                " small",
+                "ows"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 3,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                " hops",
+                " clever"
+              ],
+              "top_score": 261
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 3,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                " hops",
+                " clever"
+              ],
+              "top_score": 156
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 19,
+              "top_five": [
+                " ha",
+                "the",
+                " gl",
+                " small",
+                "ows"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        }
+      ]
+    },
+    {
+      "seed": 20261110,
+      "summary": {
+        "1": {
+          "queries": 8,
+          "top_one": 3,
+          "top_three": 6
+        },
+        "2": {
+          "queries": 8,
+          "top_one": 4,
+          "top_three": 6
+        },
+        "3": {
+          "queries": 8,
+          "top_one": 0,
+          "top_three": 0
+        }
+      },
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 1,
+              "top_five": [
+                " runs",
+                " jumps",
+                "ows",
+                " hides",
+                " shines"
+              ],
+              "top_score": 149
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 1,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                "ows",
+                " shines"
+              ],
+              "top_score": 82
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 11,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 1,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                "ows",
+                " shines"
+              ],
+              "top_score": 115
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 1,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                "ows",
+                " shines"
+              ],
+              "top_score": 72
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 11,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 1,
+              "top_five": [
+                " jumps",
+                " runs",
+                " hides",
+                "ows",
+                " shines"
+              ],
+              "top_score": 70
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 1,
+              "top_five": [
+                " jumps",
+                " runs",
+                "ows",
+                " shines",
+                " hides"
+              ],
+              "top_score": 44
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 18,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 3,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                "ows",
+                " shines"
+              ],
+              "top_score": 185
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 3,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                "ows",
+                " shines"
+              ],
+              "top_score": 78
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 22,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 2,
+              "top_five": [
+                " jumps",
+                " runs",
+                " hides",
+                "ows",
+                " shines"
+              ],
+              "top_score": 172
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 1,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                "ows",
+                " shines"
+              ],
+              "top_score": 92
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 11,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 2,
+              "top_five": [
+                " jumps",
+                " runs",
+                " hides",
+                "ows",
+                " shines"
+              ],
+              "top_score": 156
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 2,
+              "top_five": [
+                " jumps",
+                " runs",
+                " hides",
+                "ows",
+                " shines"
+              ],
+              "top_score": 79
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 11,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 4,
+              "top_five": [
+                " runs",
+                " hides",
+                "ows",
+                " jumps",
+                " hops"
+              ],
+              "top_score": 229
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 4,
+              "top_five": [
+                " runs",
+                " hides",
+                " hops",
+                " jumps",
+                "ows"
+              ],
+              "top_score": 106
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 18,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 5,
+              "top_five": [
+                " runs",
+                " jumps",
+                "ows",
+                " shines",
+                " hides"
+              ],
+              "top_score": 105
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 4,
+              "top_five": [
+                " runs",
+                " jumps",
+                "ows",
+                " hides",
+                " shines"
+              ],
+              "top_score": 61
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 22,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        }
+      ]
+    },
+    {
+      "seed": 20261111,
+      "summary": {
+        "1": {
+          "queries": 8,
+          "top_one": 4,
+          "top_three": 7
+        },
+        "2": {
+          "queries": 8,
+          "top_one": 4,
+          "top_three": 8
+        },
+        "3": {
+          "queries": 8,
+          "top_one": 0,
+          "top_three": 0
+        }
+      },
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 1,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                "ows",
+                " shines"
+              ],
+              "top_score": 342
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 1,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                "ows",
+                " shines"
+              ],
+              "top_score": 184
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 11,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 1,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                "ows",
+                " shines"
+              ],
+              "top_score": 282
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 1,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                "ows",
+                " quick"
+              ],
+              "top_score": 162
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 11,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 2,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                " shines",
+                "ows"
+              ],
+              "top_score": 159
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 2,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                " shines",
+                "ows"
+              ],
+              "top_score": 81
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 18,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 3,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                " shines",
+                " moon"
+              ],
+              "top_score": 458
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 3,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                " shines",
+                " moon"
+              ],
+              "top_score": 248
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 22,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 1,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                "ows",
+                " shines"
+              ],
+              "top_score": 340
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 1,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                "ows",
+                " shines"
+              ],
+              "top_score": 214
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 11,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 1,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                "ows",
+                " shines"
+              ],
+              "top_score": 335
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 1,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                " shines",
+                "ows"
+              ],
+              "top_score": 216
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 11,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 3,
+              "top_five": [
+                " runs",
+                " hides",
+                " jumps",
+                " shines",
+                "ows"
+              ],
+              "top_score": 226
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 3,
+              "top_five": [
+                " runs",
+                " hides",
+                " jumps",
+                "ows",
+                " shines"
+              ],
+              "top_score": 142
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 18,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "by_local_cues": {
+            "1": {
+              "arity": 3,
+              "target_rank": 5,
+              "top_five": [
+                " runs",
+                " jumps",
+                " shines",
+                " moon",
+                " hides"
+              ],
+              "top_score": 452
+            },
+            "2": {
+              "arity": 4,
+              "target_rank": 3,
+              "top_five": [
+                " runs",
+                " jumps",
+                " hides",
+                " shines",
+                " moon"
+              ],
+              "top_score": 273
+            },
+            "3": {
+              "arity": 5,
+              "target_rank": 22,
+              "top_five": [
+                "re",
+                " ha",
+                "the",
+                " gl",
+                " small"
+              ],
+              "top_score": 0
+            }
+          },
+          "excluded_full_sentence_windows": 12
+        }
+      ]
+    }
+  ],
+  "timing": {
+    "seed": 20261109,
+    "benchmarked_local_cues": 2,
+    "steps_per_repetition": 100,
+    "repetitions": 3,
+    "excluded_full_sentence_windows": 13,
+    "by_arity": {
+      "3": {
+        "associations": 59,
+        "occupied_cells": 2155,
+        "packed_tensor_bytes": 15085
+      },
+      "4": {
+        "associations": 41,
+        "occupied_cells": 3321,
+        "packed_tensor_bytes": 26568
+      },
+      "5": {
+        "associations": 10,
+        "occupied_cells": 979,
+        "packed_tensor_bytes": 8811
+      }
+    },
+    "codebook_bytes": 1536,
+    "timing": [
+      {
+        "initial_context_tokens": 16,
+        "median_predict_and_append_ms": 0.15688
+      },
+      {
+        "initial_context_tokens": 64,
+        "median_predict_and_append_ms": 0.14811
+      },
+      {
+        "initial_context_tokens": 256,
+        "median_predict_and_append_ms": 0.14379
+      },
+      {
+        "initial_context_tokens": 1024,
+        "median_predict_and_append_ms": 0.11854
+      },
+      {
+        "initial_context_tokens": 4096,
+        "median_predict_and_append_ms": 0.10523
+      }
+    ]
+  },
+  "limitations": "The rolling code is compressed to five trits before tensor writing and reading. Only local cue counts up to max_local are stored. Full literal sentence windows are excluded, but the rolling state can still encode information from a whole prefix. The 4k timing uses synthetic repeated token IDs; long-context prediction quality was not tested. The output is a next-token ranking, not a calibrated probability or full sentence generator."
+}
