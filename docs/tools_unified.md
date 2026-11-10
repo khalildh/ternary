@@ -766,7 +766,13 @@ precedes the right one (a retry that differs); 2% of the documents refuse three 
 first bind call and reply ` The tool reports an error.` (the loop's exit). The M5b evaluation set stays the
 comparison point: the table change adds accepted (training) wordings and removes one held-out phrase; the 36 M5b
 cases with "tally" stay in the set and are reported as before, so no M5c evaluation set is needed. Data:
-`m5_data/graphs_m5c` (40,000 graphs, seed 20261112, two phrasings; sizes below when generated).
+`m5_data/graphs_m5c` (40,000 graphs, seed 20261112, two phrasings): 79,854 documents, 20.4M tokens, 3.88M target
+tokens (19.0%); 48,682 error-recovery examples (0.61 per document, 30% of them with the second wrong skeleton),
+3,027 give-up documents (three refusals, then the error sentence), 2,900 tool-error questions; document lengths p50
+209, p90 529, p99 705, max 1,061 (one document over 1,024); graphs per length 19,736 / 12,146 / 7,902 / 6,234 /
+6,040 / 5,954 / 5,780 / 5,754 / 5,329 / 4,979 for 1..10; calc in 47,858 documents, sort 44,387, big 43,047, vm
+49,794, a stated number in 17,608; valid 400 graphs / 797 documents / 200k tokens; RAW896's original tokenizer
+beside the data, the bind-named one as `tokenizer.bind.json`; `m5_train.sh GRAPHS=.../graphs_m5c`.
 
 ### M5d (design, not built): references the net counts locally
 
