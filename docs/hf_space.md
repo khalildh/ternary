@@ -328,3 +328,56 @@ Either way it is a release of the model. It needs:
 - For the Docker Space only: **abuse limits** (the queue limit is the only one now: add a rate limit per IP, and
   possibly remove `/v1/chat/completions`), and **the token** (a public Space can't use the owner's login token as its
   secret: use a fine-grained read-only token, or make the weights public and drop the secret).
+
+## The ReGLU toy (a second static Space, `loveofdoing/ternary-reglu`)
+
+This Space runs the packed recurrent ReGLU toy in the visitor's browser
+([docs/tfs_packed_reglu_fast.md](tfs_packed_reglu_fast.md)). The whole model step is one program of 5.9 M scalar ReGLU
+gates with ±1 coefficients: the d128/L4 integer hybrid with an 85-token vocabulary, its compiled actor controller and
+the compiled addition skill. Visitors build a task, or edit the root token stream, and watch the actor trace.
+
+| file | role |
+|---|---|
+| `space/reglu/host.c` | `tfs/packed_reglu_fast.c` (included unchanged) plus the state feedback of the `Run` shell: the first `nf` outputs become the next state, each port narrowed to its dtype as numpy's `astype` does |
+| `space/reglu/build_wasm.sh` | builds `static/reglu_wasm.js` + `.wasm` (12 KB) with emscripten. It sets 320 MB of initial memory and allows growth to 2 GB |
+| `space/reglu/static/toy.js` | reads the `.npz` archives in the browser (ZIP64 + `DecompressionStream`), ports `Run.run` / `Run.tick` / `public_answer`, and ports the task builder (`actor_mid_data.prompt` / `teacher`, `flat_teacher`) |
+| `space/reglu/static/worker.js`, `index.html` | the Web Worker (it checks the archive's SHA-256 against the manifest and yields between tokens so that Stop works) and the page: the task builder, the advanced token-stream panel with the Δ counterfactual, the actor trace and the gate statistics |
+| `space/reglu/check.mjs`, `check_exact.py` | the exactness check (below) |
+| `space/reglu/make_space.py` | assembles the Space: the page, `toy_data.json` (codebooks and train / held-out splits), and `weights/{inline,token}.npz` copied unchanged with the manifest |
+
+```sh
+sh space/reglu/build_wasm.sh                                # only after a host.c / packed_reglu_fast.c change
+uv run python space/reglu/make_space.py build/ternary-reglu-space
+(cd build/ternary-reglu-space && python3 -m http.server 8791)
+uv run python space/reglu/check_exact.py                    # wasm vs the native executors
+uv run python space/reglu/make_space.py build/ternary-reglu-space --push loveofdoing/ternary-reglu --public
+```
+
+**Exactness.** The cases are the evaluator's held-out cases, the last of each of the 7 families, in both delivery
+modes, plus the README's counterfactual (the chain `2 3 0 4` with Δ = 1). Each was run by:
+- `PackedNetwork` (`packed_reglu_cpu.c`);
+- `IncrementalPackedNetwork` (`packed_reglu_fast.c`, native);
+- the wasm executor under node with the page's own JS shell.
+
+All **16 of 16 conversations are equal**, both under `compare_runs` (every record, skill event and counter, and every
+final state tensor with its dtype) and in the per-microtick phase trace. Headless Chrome 
+(puppeteer-core, driving the task builder) gave the same microtick counts and answers on the same 14 cases:
+- 12 of 14 correct;
+- the out-of-range `nested 28 2` is wrong in both modes, as natively.
+
+Two edited streams also ran in Chrome:
+- `BOS CHAIN BOOK_A n2 + n6 THEN n4 QEND` gives `L26` (12 in codebook A);
+- the counterfactual gives `L5` (10), the README's answer token 59.
+`tests/test_reglu_space.py` runs the leaf cases and the task builder's port of the teacher.
+
+**Speed** (M4 Pro, shared machine):
+
+| | node 26 (wasm) | Chrome, page (wasm) | native incremental |
+|---|---:|---:|---:|
+| leaf (55–61 microticks) | 1.2–1.4 s | 1.2–1.3 s | 0.7 s |
+| nested / chain (313–325 microticks) | 6.8–7.4 s | 7.0–7.4 s | 3.9 s |
+| deep (385 microticks) | 8.6 s | 8.6 s | 4.9 s |
+
+That is about 22 ms per microtick in the browser, single-threaded, with 28–30 % of the gates recomputed per microtick.
+The native timings include the Python `Run` shell. Loading takes 0.5 s to decode a 38.7 MB archive into about 273 MB
+of WebAssembly memory, plus the download. The Space is 77.4 MB, almost all of it the two archives.
