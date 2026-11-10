@@ -21,15 +21,20 @@ from tinystories_probe import (REVISION, TOKENIZER, TOKENIZER_REVISION,
                                get_sample)
 
 
-def encode_token_pair(left, right):
-    return np.array([left & 255, left >> 8, right & 255, right >> 8], dtype=np.uint8)
+def encode_recent(tokens):
+    values = np.asarray(tokens, dtype=np.uint16)
+    encoded = np.empty(2 * len(values), dtype=np.uint8)
+    encoded[::2] = values & 255
+    encoded[1::2] = values >> 8
+    return encoded
 
 
 def quantize(vector):
     return (np.sign(vector).astype(np.int8) + 1).astype(np.uint8)
 
 
-def build_cells(examples, codes, width, mask_size, projections, seed):
+def build_cells(examples, codes, width, mask_size, projections, seed,
+                recent_tokens=2):
     if mask_size == 0 or mask_size == width:
         projections = 1
     if projections > 255:
@@ -39,12 +44,12 @@ def build_cells(examples, codes, width, mask_size, projections, seed):
              for _ in range(projections)]
     count = len(examples)
     states = np.stack([quantize(example[2]) for example in examples])
-    pairs = np.stack([encode_token_pair(example[3], example[4])
-                      for example in examples])
+    recent = np.stack([encode_recent(example[6] if len(example) > 6
+                                     else example[3:5]) for example in examples])
     targets = np.stack([np.flatnonzero(codes[example[5]]) for example in examples])
     signs = np.stack([codes[example[5]][targets[row]]
                       for row, example in enumerate(examples)]).astype(np.int8)
-    prefix_width = 1 + mask_size + 4
+    prefix_width = 1 + mask_size + 2 * recent_tokens
     rows = np.empty((count * projections * 5, prefix_width + 1), dtype=np.uint8)
     values = np.empty(len(rows), dtype=np.int8)
     for mask_index, mask in enumerate(masks):
@@ -52,7 +57,7 @@ def build_cells(examples, codes, width, mask_size, projections, seed):
         prefix[:, 0] = mask_index
         if mask_size:
             prefix[:, 1:1 + mask_size] = states[:, mask]
-        prefix[:, 1 + mask_size:] = pairs
+        prefix[:, 1 + mask_size:] = recent
         begin, end = mask_index * count * 5, (mask_index + 1) * count * 5
         rows[begin:end, :-1] = np.repeat(prefix, 5, axis=0)
         rows[begin:end, -1] = targets.reshape(-1)
@@ -65,8 +70,9 @@ def build_cells(examples, codes, width, mask_size, projections, seed):
     lookup = {coordinates[begin, :-1].tobytes(): (int(begin), int(end))
               for begin, end in zip(begins, ends)}
     return masks, coordinates, counters, lookup, {
-        "arity": mask_size + 3,
+        "arity": mask_size + recent_tokens + 1,
         "state_roles_per_cell": mask_size,
+        "recent_token_roles_per_cell": recent_tokens,
         "projections": projections,
         "associations": count,
         "attempted_writes": len(rows),
@@ -78,11 +84,11 @@ def build_cells(examples, codes, width, mask_size, projections, seed):
 
 def read(example, masks, coordinates, counters, lookup, codebook, width):
     state = quantize(example[2])
-    pair = encode_token_pair(example[3], example[4])
+    recent = encode_recent(example[6] if len(example) > 6 else example[3:5])
     signal = np.zeros(width, dtype=np.int64)
     matched = 0
     for mask_index, mask in enumerate(masks):
-        key = bytes([mask_index]) + state[mask].tobytes() + pair.tobytes()
+        key = bytes([mask_index]) + state[mask].tobytes() + recent.tobytes()
         extent = lookup.get(key)
         if extent is None:
             continue
@@ -100,7 +106,7 @@ def evaluate(examples, selected, memory, vocabulary, codebook, width):
     reciprocal = 0.0
     ranks = []
     for example in examples:
-        story, position, _state, _left, _right, target = example
+        story, position, _state, _left, _right, target = example[:6]
         if (story, position) not in selected:
             continue
         scores, matched = read(example, masks, coordinates, counters, lookup,
@@ -143,11 +149,17 @@ def main():
     parser.add_argument("--projections", type=int, default=16)
     parser.add_argument("--seed", type=int, default=20261109)
     parser.add_argument("--query-seed", type=int, default=20261109)
+    parser.add_argument("--recent-tokens", type=int, default=2)
+    parser.add_argument("--minimum-query-position", type=int, default=4)
+    parser.add_argument("--minimum-training-position", type=int, default=2)
     parser.add_argument("--revision", default=REVISION)
     args = parser.parse_args()
     if (args.validation_offset not in (0, 12) or
             args.validation_stories < args.validation_offset + 12 or
             args.projections < 1 or args.projections > 255 or
+            args.recent_tokens < 2 or args.recent_tokens > 32 or
+            args.minimum_query_position < args.recent_tokens or
+            args.minimum_training_position < 2 or
             any(size < 0 or size > args.width for size in args.mask_sizes)):
         parser.error("Invalid validation offset, mask size, or projection count")
     sample, digest = get_sample(args.sample_cache, args.train_stories,
@@ -169,20 +181,28 @@ def main():
     codebook = np.stack([codes[token] for token in vocabulary])
     train_examples, _ = make_examples(train, codes, args.width)
     validation_examples, _ = make_examples(validation, codes, args.width)
+    minimum_training = max(args.minimum_training_position, args.recent_tokens)
+    train_examples = [example + (tuple(train[example[0]][
+                      example[1] - args.recent_tokens:example[1]]),)
+                      for example in train_examples if example[1] >= minimum_training]
+    validation_examples = [example + (tuple(validation[example[0]][
+                           example[1] - args.recent_tokens:example[1]]),)
+                           for example in validation_examples
+                           if example[1] >= args.minimum_query_position]
     positions = [(story, position) for story in range(12)
-                 for position in range(4, 64)]
+                 for position in range(args.minimum_query_position, 64)]
     rng = np.random.default_rng(args.query_seed)
     choice = rng.choice(len(positions), size=120, replace=False)
     selected_validation = {positions[int(i)] for i in choice}
     train_positions = [(story, position) for story in range(48)
-                       for position in range(4, 64)]
+                       for position in range(max(4, minimum_training), 64)]
     rng = np.random.default_rng(args.query_seed)
     choice = rng.choice(len(train_positions), size=120, replace=False)
     selected_train = {train_positions[int(i)] for i in choice}
     results = []
     for size in args.mask_sizes:
         memory = build_cells(train_examples, codes, args.width, size,
-                             args.projections, args.seed)
+                             args.projections, args.seed, args.recent_tokens)
         stored = evaluate(train_examples, selected_train, memory, vocabulary,
                           codebook, args.width)
         heldout = evaluate(validation_examples, selected_validation, memory,
@@ -194,8 +214,8 @@ def main():
                           "heldout_top1": heldout["top1"],
                           "heldout_matched": heldout["queries_with_matched_cell"]}),
               flush=True)
-    output = {"method": "Sparse materialized coordinate cells for 256 ternary "
-                        "rolling roles, two exact recent-token roles, and one "
+    output = {"method": "Sparse materialized coordinate cells for ternary "
+                        "rolling roles, exact recent-token roles, and one "
                         "sparse target-code coordinate",
               "dataset": "roneneldan/TinyStories",
               "dataset_revision_requested": args.revision,
@@ -204,6 +224,9 @@ def main():
               "train_stories": args.train_stories,
               "validation_story_rows": [row["row_idx"] for row in validation_rows],
               "max_tokens_per_story": 64,
+              "recent_tokens": args.recent_tokens,
+              "minimum_query_position": args.minimum_query_position,
+              "minimum_training_position": minimum_training,
               "width": args.width, "seed": args.seed,
               "query_seed": args.query_seed,
               "projections": args.projections,

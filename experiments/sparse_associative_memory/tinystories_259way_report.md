@@ -42,6 +42,24 @@ At 192 training stories on the **second validation group**, zero, two, four, eig
 
 All 14 or 17 full-role held-out matches in the 48-story validation groups occurred at token positions **4–13**. The 192-story run matched the same 17 positions on the second group. Later prompts had no full-key match. Thus the full 259-way memory is behaving like a sparse index of exact quantized states, with a few shared openings, rather than recombining broadly across new histories.
 
+## Longer explicit token cues
+
+The original two-token choice was a design choice, not an arity limit. To test longer explicit context, the probe also stores the last **2, 4, or 8 exact tokenizer IDs** before each target. All three runs use the same 48 training stories, seed `20261109`, the next 12 validation stories, and the same 120 query positions sampled from indices 8–63. Training positions start at index 8 in every run, so association count and evaluated positions match. The rolling state still includes the whole prefix in each case.
+
+| Recent exact tokens | State roles per cell | Stored top 1 / 120 | Held-out top 1 / 120 | Held-out cell matches / 120 | Packed cells |
+|---:|---:|---:|---:|---:|---:|
+| 2 | 0 | 82 | 34 | 72 | 0.09 MiB |
+| 4 | 0 | 111 | 11 | 26 | 0.16 MiB |
+| 8 | 0 | 117 | 5 | 10 | 0.27 MiB |
+| 2 | 4 | 115 | 27 | 64 | 2.64 MiB |
+| 4 | 4 | 117 | 8 | 20 | 3.54 MiB |
+| 8 | 4 | 119 | 4 | 7 | 5.18 MiB |
+| 2 | 256 | 119 | 3 | 6 | 3.32 MiB |
+| 4 | 256 | 119 | 3 | 6 | 3.36 MiB |
+| 8 | 256 | 119 | 3 | 6 | 3.46 MiB |
+
+A simple **longest-match backoff**—use the eight-token result when a cell exists, otherwise four tokens, otherwise two—got 33/120 correct for zero state roles, compared with 34/120 for the two-token cue alone. It reached the same 72 queries because longer exact matches are subsets of shorter ones. This pilot supports storing more than two recent tokens only if retrieval can use partial or approximate matches, rather than requiring the entire longer string to repeat. It does not show that extra context is useless: the rolling state already carries all earlier tokens, and an adaptive contextual representation might use the explicit window differently.
+
 ## Interpretation and limits
 
 Separate roles are useful when the question is exact recall of a known joint state: the full-role key retrieved 119–120 of 120 sampled stored prompts. For new contexts, requiring every trit to agree is too strict. Subset keys admit partial matches, but the tested fixed subsets spend more memory and their held-out top-one counts still fall as more state roles are required. More projections or better learned subsets could change the tradeoff; these results do not rule that out.
@@ -67,6 +85,11 @@ python tinystories_259way_probe.py --sample-cache work/tinystories_sample_192_va
   --mask-sizes 0 2 4 8 256
 python plot_tinystories_259way.py --first work/259way_first.json \
   --fresh work/259way_fresh.json --output work/259way_graph.png
+python tinystories_259way_probe.py --sample-cache work/tinystories_sample_48_val24.json \
+  --tokenizer-cache work/hf_cache --output work/recent8.json \
+  --train-stories 48 --validation-stories 24 --validation-offset 12 \
+  --minimum-query-position 8 --minimum-training-position 8 \
+  --recent-tokens 8 --mask-sizes 0 4 256
 ```
 
 The downloaded text and tokenizer are cached under ignored `work/`; committed JSON snapshots contain sample hashes, settings, per-position ranks, coverage, and storage counts.
