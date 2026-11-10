@@ -1,0 +1,29 @@
+{
+  "mode": "token",
+  "kind": "reference",
+  "pid": 22816,
+  "baseline_rss_bytes": 41680896,
+  "baseline_peak_bytes": 41680896,
+  "loaded_rss_bytes": 561905664,
+  "load_peak_rss_bytes": 561905664,
+  "after_run_rss_bytes": 627113984,
+  "peak_rss_bytes": 627113984,
+  "program_array_bytes": 442583616,
+  "case": [
+    "chain",
+    2,
+    3,
+    0,
+    4
+  ],
+  "answer": [
+    72
+  ],
+  "tokens": 54,
+  "microticks": 325,
+  "diagnostic_seconds": [
+    11.129571333003696,
+    11.076216500019655
+  ],
+  "method": "Fresh process per format/mode; same imports and two complete conversations; RSS via ps, high-water mark via getrusage. Times are not the paired benchmark."
+}
