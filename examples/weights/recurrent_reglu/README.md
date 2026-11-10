@@ -1,0 +1,59 @@
+# Packed recurrent ReGLU weights
+
+These are actual runnable weight archives, not download pointers. They contain
+the unchanged bounded actor/transformer toy from
+[PR #382](https://github.com/khalildh/ternary/pull/382), encoded losslessly for
+`tfs.packed_reglu.PackedNetwork`:
+
+| File | Purpose | Bytes on disk |
+| --- | --- | ---: |
+| `inline.npz` | Addition skill between transformer layers | 38,679,082 |
+| `token.npz` | Token-boundary skill baseline | 38,669,950 |
+| `zero.npz` | Disabled-skill control | 38,672,060 |
+
+The toy has four width-128 blocks, bounded actors, a 160-token cache and one
+addition skill. These files are not the full production language model or its
+complete skill collection. There is no new training or checkpoint change.
+`manifest.json` pins archive, original artifact and decoded program hashes,
+source commit, checkpoint, storage counts, and successful lossless round trips.
+
+## Run from a checkout
+
+Use Python 3.11+, NumPy and clang. The executor builds its small generic C kernel
+on first use. Run these commands from the repository root:
+
+```sh
+export TERN_DEVICE=cpu TERN_NO_GPU=1 TERN_THREADS=2
+export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 VECLIB_MAXIMUM_THREADS=2
+python -m tfs.packed_reglu run examples/weights/recurrent_reglu/inline.npz
+python -m tfs.packed_reglu run examples/weights/recurrent_reglu/inline.npz --delta 1
+```
+
+The default dependent chain returns answer token ID 72 (encoded result 9).
+Changing the targeted actor's skill result by one changes the final answer to token ID 59
+(encoded result 10). The command reports the entire generated token stream,
+microtick count, and halted state.
+
+Each ZIP archive expands once into about **137 MB of packed arrays**. Execution
+reads uint32 connections and one-bit signs directly. It does not rebuild the
+443 MB int64 program. Integer constants remain int64, and the activation
+workspace remains about 49 MB. A 38.7 MB file therefore does not mean a 38.7 MB
+running process.
+
+## Reproduce the comparison
+
+The explicit `unpack` command reconstructs the old program for reference testing;
+packed inference never calls it. The committed weights suffice to reconstruct
+the comparison without another checkpoint or dataset download:
+
+```sh
+python -m tfs.packed_reglu unpack examples/weights/recurrent_reglu/inline.npz build/packed_reference/inline
+python -m tfs.packed_reglu unpack examples/weights/recurrent_reglu/token.npz build/packed_reference/token
+python -m tfs.packed_reglu unpack examples/weights/recurrent_reglu/zero.npz build/packed_reference/zero
+python -m tfs.packed_reglu_eval --reference build/packed_reference --out build/packed_comparison
+python -m pytest -n0 -q -rs tests/test_packed_reglu.py
+```
+
+Tests also accept `TERN_PACKED_REFERENCE` pointing to the original PR #382 export
+directory. That independent original-artifact path was used for the recorded
+comparison. See [format, measurements and limitations](../../../docs/tfs_packed_reglu_toy.md).
