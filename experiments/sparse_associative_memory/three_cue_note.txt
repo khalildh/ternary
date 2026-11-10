@@ -1,0 +1,35 @@
+THREE CUES TO RECOVER ROLE FIVE IN A FIVE-WAY MEMORY
+9 November 2026
+
+Yes, with an important limitation. Supply roles 1, 2, and 3. Leave role 4
+unknown and retrieve role 5 by summing over all 64 possible role-4 bits.
+Since every stored role-4 vector has exactly k=5 active bits, each stored
+association contributes a factor of five. Thus the resulting role-5 scores
+are precisely five times the scores of a 4-way memory formed by projecting
+each stored association onto roles 1, 2, 3, and 5. Multiplying all scores by
+five does not change the top-five answer.
+
+A small explicit dense 5-way tensor check confirmed this identity. The
+supplied three_cue_probe.py evaluates it on the same random association
+ensemble used in the earlier experiments. It uses five seeded repetitions,
+64 queried associations per repetition and load, and one missing role:
+
+Associations     clean     1 swap/cue    2 swaps/cue
+       1,600    1.0000        1.0000         0.9969
+      25,600    1.0000        0.8375         0.0000
+      76,800    0.9750        0.1000         0.0000
+
+These are empirical rates over 320 queries per condition. The 97.5% clean
+rate at 76,800 does not establish a universal capacity bound. If multiple
+stored associations have the same first three cue vectors but different
+fifth vectors, unique recovery is impossible from those three cues alone.
+Joint decoding of both missing roles might exploit information that this
+simple marginal decoder discards; this probe does not test that strategy.
+
+Run with Python 3.11, NumPy and Matplotlib from the outputs directory:
+
+    uv venv --python 3.11 .venv
+    uv pip install --python .venv/bin/python -r requirements.txt
+    .venv/bin/python three_cue_probe.py --output three_cue_results
+
+The raw and summary CSVs are in three_cue_results/.

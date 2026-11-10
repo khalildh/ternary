@@ -1,0 +1,4 @@
+rep,roles,associations,matchings,attempted_writes,occupied_cells,counter_payload_bytes,clipped_payload_bytes,coordinate_bytes_per_cell
+0,12,1600,1,8000,8000,128000,104000,12
+1,12,1600,1,8000,8000,128000,104000,12
+2,12,1600,1,8000,8000,128000,104000,12

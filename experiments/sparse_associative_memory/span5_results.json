@@ -1,0 +1,975 @@
+{
+  "corpus": "concept_space_corpus.txt",
+  "seed": 20261109,
+  "maximum_span": 5,
+  "tokenization": "all contiguous character spans, including spaces; no word splitting",
+  "sentences": 18,
+  "character_occurrences": 358,
+  "distinct_spans": 560,
+  "span_occurrences": 1610,
+  "by_length": {
+    "1": {
+      "associations": 358,
+      "occupied_cells": 13537,
+      "counter_payload_bytes": 94759
+    },
+    "2": {
+      "associations": 340,
+      "occupied_cells": 68740,
+      "counter_payload_bytes": 549920
+    },
+    "3": {
+      "associations": 322,
+      "occupied_cells": 130482,
+      "counter_payload_bytes": 1174338
+    },
+    "4": {
+      "associations": 304,
+      "occupied_cells": 147151,
+      "counter_payload_bytes": 1471510
+    },
+    "5": {
+      "associations": 286,
+      "occupied_cells": 142120,
+      "counter_payload_bytes": 1563320
+    }
+  },
+  "total_counter_payload_bytes": 4853847,
+  "watched_spans": {
+    "fox": {
+      "span": "fox",
+      "length": 3,
+      "occurrences": 4,
+      "distinct_sentences": 4,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    "fo": {
+      "span": "fo",
+      "length": 2,
+      "occurrences": 4,
+      "distinct_sentences": 4,
+      "boundary_fraction": 0.0,
+      "distinct_neighbor_pairs": 1
+    },
+    "ox": {
+      "span": "ox",
+      "length": 2,
+      "occurrences": 4,
+      "distinct_sentences": 4,
+      "boundary_fraction": 0.0,
+      "distinct_neighbor_pairs": 1
+    },
+    "wolf": {
+      "span": "wolf",
+      "length": 4,
+      "occurrences": 4,
+      "distinct_sentences": 4,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    "quick": {
+      "span": "quick",
+      "length": 5,
+      "occurrences": 2,
+      "distinct_sentences": 2,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    "the": {
+      "span": "the",
+      "length": 3,
+      "occurrences": 18,
+      "distinct_sentences": 18,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    "hare": {
+      "span": "hare",
+      "length": 4,
+      "occurrences": 3,
+      "distinct_sentences": 3,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    }
+  },
+  "top_recurrent_boundary_supported_spans": [
+    {
+      "span": "the",
+      "length": 3,
+      "occurrences": 18,
+      "distinct_sentences": 18,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    {
+      "span": "hides",
+      "length": 5,
+      "occurrences": 4,
+      "distinct_sentences": 4,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    {
+      "span": "hops",
+      "length": 4,
+      "occurrences": 4,
+      "distinct_sentences": 4,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    {
+      "span": "runs",
+      "length": 4,
+      "occurrences": 4,
+      "distinct_sentences": 4,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    {
+      "span": "wolf",
+      "length": 4,
+      "occurrences": 4,
+      "distinct_sentences": 4,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    {
+      "span": "fox",
+      "length": 3,
+      "occurrences": 4,
+      "distinct_sentences": 4,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    {
+      "span": "hare",
+      "length": 4,
+      "occurrences": 3,
+      "distinct_sentences": 3,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    {
+      "span": "glows",
+      "length": 5,
+      "occurrences": 2,
+      "distinct_sentences": 2,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    {
+      "span": "jumps",
+      "length": 5,
+      "occurrences": 2,
+      "distinct_sentences": 2,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    {
+      "span": "quick",
+      "length": 5,
+      "occurrences": 2,
+      "distinct_sentences": 2,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    {
+      "span": "small",
+      "length": 5,
+      "occurrences": 2,
+      "distinct_sentences": 2,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    {
+      "span": "timid",
+      "length": 5,
+      "occurrences": 2,
+      "distinct_sentences": 2,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    {
+      "span": "white",
+      "length": 5,
+      "occurrences": 2,
+      "distinct_sentences": 2,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    {
+      "span": "gray",
+      "length": 4,
+      "occurrences": 2,
+      "distinct_sentences": 2,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    {
+      "span": "moon",
+      "length": 4,
+      "occurrences": 2,
+      "distinct_sentences": 2,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    {
+      "span": "star",
+      "length": 4,
+      "occurrences": 2,
+      "distinct_sentences": 2,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    {
+      "span": "red",
+      "length": 3,
+      "occurrences": 2,
+      "distinct_sentences": 2,
+      "boundary_fraction": 1.0,
+      "distinct_neighbor_pairs": 1
+    },
+    {
+      "span": "e ",
+      "length": 2,
+      "occurrences": 23,
+      "distinct_sentences": 18,
+      "boundary_fraction": 0.0,
+      "distinct_neighbor_pairs": 12
+    },
+    {
+      "span": "the ",
+      "length": 4,
+      "occurrences": 18,
+      "distinct_sentences": 18,
+      "boundary_fraction": 0.0,
+      "distinct_neighbor_pairs": 9
+    },
+    {
+      "span": "he ",
+      "length": 3,
+      "occurrences": 18,
+      "distinct_sentences": 18,
+      "boundary_fraction": 0.0,
+      "distinct_neighbor_pairs": 9
+    }
+  ],
+  "gap_queries": [
+    {
+      "pattern": "he quick f_x runs",
+      "all_letter_votes": {
+        "o": 31
+      },
+      "exact_supported_evidence": 14,
+      "top_span_evidence": [
+        {
+          "letter": "o",
+          "span": "fox",
+          "start": 9,
+          "length": 3,
+          "support_count": 4,
+          "boundary_fraction": 1.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "fox r",
+          "start": 9,
+          "length": 5,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "ox ru",
+          "start": 10,
+          "length": 5,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "ck fo",
+          "start": 6,
+          "length": 5,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "k fox",
+          "start": 7,
+          "length": 5,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "fox ",
+          "start": 9,
+          "length": 4,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "ox r",
+          "start": 10,
+          "length": 4,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": " fox",
+          "start": 8,
+          "length": 4,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "k fo",
+          "start": 7,
+          "length": 4,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "ox ",
+          "start": 10,
+          "length": 3,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        }
+      ],
+      "candidate_letters": [
+        "o"
+      ]
+    },
+    {
+      "pattern": "the quick f_x runs",
+      "all_letter_votes": {
+        "o": 31
+      },
+      "exact_supported_evidence": 14,
+      "top_span_evidence": [
+        {
+          "letter": "o",
+          "span": "fox",
+          "start": 10,
+          "length": 3,
+          "support_count": 4,
+          "boundary_fraction": 1.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "fox r",
+          "start": 10,
+          "length": 5,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "ox ru",
+          "start": 11,
+          "length": 5,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "ck fo",
+          "start": 7,
+          "length": 5,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "k fox",
+          "start": 8,
+          "length": 5,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "fox ",
+          "start": 10,
+          "length": 4,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "ox r",
+          "start": 11,
+          "length": 4,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": " fox",
+          "start": 9,
+          "length": 4,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "k fo",
+          "start": 8,
+          "length": 4,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "ox ",
+          "start": 11,
+          "length": 3,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        }
+      ],
+      "candidate_letters": [
+        "o"
+      ]
+    },
+    {
+      "pattern": "the red f_x runs",
+      "all_letter_votes": {
+        "o": 32
+      },
+      "exact_supported_evidence": 15,
+      "top_span_evidence": [
+        {
+          "letter": "o",
+          "span": "fox",
+          "start": 8,
+          "length": 3,
+          "support_count": 4,
+          "boundary_fraction": 1.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "fox r",
+          "start": 8,
+          "length": 5,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "ox ru",
+          "start": 9,
+          "length": 5,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": " fox ",
+          "start": 7,
+          "length": 5,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "d fox",
+          "start": 6,
+          "length": 5,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "ed fo",
+          "start": 5,
+          "length": 5,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "fox ",
+          "start": 8,
+          "length": 4,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "ox r",
+          "start": 9,
+          "length": 4,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": " fox",
+          "start": 7,
+          "length": 4,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "d fo",
+          "start": 6,
+          "length": 4,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        }
+      ],
+      "candidate_letters": [
+        "o"
+      ]
+    },
+    {
+      "pattern": "the red w_lf runs",
+      "all_letter_votes": {
+        "o": 36
+      },
+      "exact_supported_evidence": 15,
+      "top_span_evidence": [
+        {
+          "letter": "o",
+          "span": "wolf",
+          "start": 8,
+          "length": 4,
+          "support_count": 4,
+          "boundary_fraction": 1.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "olf r",
+          "start": 9,
+          "length": 5,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "wolf ",
+          "start": 8,
+          "length": 5,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": " wolf",
+          "start": 7,
+          "length": 5,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "d wol",
+          "start": 6,
+          "length": 5,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "ed wo",
+          "start": 5,
+          "length": 5,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "olf ",
+          "start": 9,
+          "length": 4,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": " wol",
+          "start": 7,
+          "length": 4,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "d wo",
+          "start": 6,
+          "length": 4,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        },
+        {
+          "letter": "o",
+          "span": "olf",
+          "start": 9,
+          "length": 3,
+          "support_count": 4,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "o"
+        }
+      ],
+      "candidate_letters": [
+        "o"
+      ]
+    },
+    {
+      "pattern": "the white ra_bit hops",
+      "all_letter_votes": {
+        "b": 39
+      },
+      "exact_supported_evidence": 15,
+      "top_span_evidence": [
+        {
+          "letter": "b",
+          "span": "abbit",
+          "start": 11,
+          "length": 5,
+          "support_count": 3,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "b"
+        },
+        {
+          "letter": "b",
+          "span": "bbit ",
+          "start": 12,
+          "length": 5,
+          "support_count": 3,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "b"
+        },
+        {
+          "letter": "b",
+          "span": "rabbi",
+          "start": 10,
+          "length": 5,
+          "support_count": 3,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "b"
+        },
+        {
+          "letter": "b",
+          "span": " rabb",
+          "start": 9,
+          "length": 5,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "b"
+        },
+        {
+          "letter": "b",
+          "span": "e rab",
+          "start": 8,
+          "length": 5,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "b"
+        },
+        {
+          "letter": "b",
+          "span": "abbi",
+          "start": 11,
+          "length": 4,
+          "support_count": 3,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "b"
+        },
+        {
+          "letter": "b",
+          "span": "bbit",
+          "start": 12,
+          "length": 4,
+          "support_count": 3,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "b"
+        },
+        {
+          "letter": "b",
+          "span": "rabb",
+          "start": 10,
+          "length": 4,
+          "support_count": 3,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "b"
+        },
+        {
+          "letter": "b",
+          "span": " rab",
+          "start": 9,
+          "length": 4,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "b"
+        },
+        {
+          "letter": "b",
+          "span": "abb",
+          "start": 11,
+          "length": 3,
+          "support_count": 3,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "b"
+        }
+      ],
+      "candidate_letters": [
+        "b"
+      ]
+    },
+    {
+      "pattern": "the bright st_r shines",
+      "all_letter_votes": {
+        "a": 29
+      },
+      "exact_supported_evidence": 15,
+      "top_span_evidence": [
+        {
+          "letter": "a",
+          "span": "star",
+          "start": 11,
+          "length": 4,
+          "support_count": 2,
+          "boundary_fraction": 1.0,
+          "tensor_letter": "a"
+        },
+        {
+          "letter": "a",
+          "span": " star",
+          "start": 10,
+          "length": 5,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "a"
+        },
+        {
+          "letter": "a",
+          "span": "ar sh",
+          "start": 13,
+          "length": 5,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "a"
+        },
+        {
+          "letter": "a",
+          "span": "star ",
+          "start": 11,
+          "length": 5,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "a"
+        },
+        {
+          "letter": "a",
+          "span": "tar s",
+          "start": 12,
+          "length": 5,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "a"
+        },
+        {
+          "letter": "a",
+          "span": "t sta",
+          "start": 9,
+          "length": 5,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "a"
+        },
+        {
+          "letter": "a",
+          "span": " sta",
+          "start": 10,
+          "length": 4,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "a"
+        },
+        {
+          "letter": "a",
+          "span": "ar s",
+          "start": 13,
+          "length": 4,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "a"
+        },
+        {
+          "letter": "a",
+          "span": "tar ",
+          "start": 12,
+          "length": 4,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "a"
+        },
+        {
+          "letter": "a",
+          "span": "ar ",
+          "start": 13,
+          "length": 3,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "a"
+        }
+      ],
+      "candidate_letters": [
+        "a"
+      ]
+    },
+    {
+      "pattern": "the qu_ck fox jumps",
+      "all_letter_votes": {
+        "i": 27
+      },
+      "exact_supported_evidence": 15,
+      "top_span_evidence": [
+        {
+          "letter": "i",
+          "span": "quick",
+          "start": 4,
+          "length": 5,
+          "support_count": 2,
+          "boundary_fraction": 1.0,
+          "tensor_letter": "i"
+        },
+        {
+          "letter": "i",
+          "span": " quic",
+          "start": 3,
+          "length": 5,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "i"
+        },
+        {
+          "letter": "i",
+          "span": "e qui",
+          "start": 2,
+          "length": 5,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "i"
+        },
+        {
+          "letter": "i",
+          "span": "ick f",
+          "start": 6,
+          "length": 5,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "i"
+        },
+        {
+          "letter": "i",
+          "span": "uick ",
+          "start": 5,
+          "length": 5,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "i"
+        },
+        {
+          "letter": "i",
+          "span": " qui",
+          "start": 3,
+          "length": 4,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "i"
+        },
+        {
+          "letter": "i",
+          "span": "quic",
+          "start": 4,
+          "length": 4,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "i"
+        },
+        {
+          "letter": "i",
+          "span": "uick",
+          "start": 5,
+          "length": 4,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "i"
+        },
+        {
+          "letter": "i",
+          "span": "ick ",
+          "start": 6,
+          "length": 4,
+          "support_count": 1,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "i"
+        },
+        {
+          "letter": "i",
+          "span": "ick",
+          "start": 6,
+          "length": 3,
+          "support_count": 2,
+          "boundary_fraction": 0.0,
+          "tensor_letter": "i"
+        }
+      ],
+      "candidate_letters": [
+        "i"
+      ]
+    }
+  ],
+  "limitations": "Spaces are ordinary characters in span enumeration but are used as boundary evidence in the displayed ranking. Exact query answers come from the occurrence index. Overlapping span votes are correlated; they are not calibrated probabilities."
+}

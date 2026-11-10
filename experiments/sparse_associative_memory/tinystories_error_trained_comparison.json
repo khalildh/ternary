@@ -1,0 +1,335 @@
+{
+  "method": "Paired story bootstrap, keeping all 20 positions within each of 80 stories together",
+  "seed": 20261109,
+  "resamples": 10000,
+  "results": {
+    "48_near": {
+      "queries": 1600,
+      "late_queries": 905,
+      "selected_code_feature": "code_state_and_token",
+      "selected_exact_feature": "exact_state_and_token",
+      "correct": {
+        "trigram": 449,
+        "correlation_code": 374,
+        "ridge_code": 375,
+        "correlation_exact": 382,
+        "ridge_exact": 385
+      },
+      "late_correct": {
+        "trigram": 198,
+        "ridge_code": 152,
+        "ridge_exact": 164
+      },
+      "comparisons": {
+        "ridge_code_minus_correlation_code": {
+          "percentage_points": 0.06,
+          "story_bootstrap_95_percent": [
+            -0.94,
+            1.06
+          ]
+        },
+        "ridge_exact_minus_correlation_exact": {
+          "percentage_points": 0.19,
+          "story_bootstrap_95_percent": [
+            -1.06,
+            1.44
+          ]
+        },
+        "trigram_minus_ridge_exact": {
+          "percentage_points": 4.0,
+          "story_bootstrap_95_percent": [
+            2.56,
+            5.44
+          ]
+        }
+      }
+    },
+    "48_distant": {
+      "queries": 1600,
+      "late_queries": 907,
+      "selected_code_feature": "code_state_and_token",
+      "selected_exact_feature": "exact_state_and_token",
+      "correct": {
+        "trigram": 404,
+        "correlation_code": 318,
+        "ridge_code": 320,
+        "correlation_exact": 328,
+        "ridge_exact": 334
+      },
+      "late_correct": {
+        "trigram": 201,
+        "ridge_code": 146,
+        "ridge_exact": 158
+      },
+      "comparisons": {
+        "ridge_code_minus_correlation_code": {
+          "percentage_points": 0.12,
+          "story_bootstrap_95_percent": [
+            -1.12,
+            1.38
+          ]
+        },
+        "ridge_exact_minus_correlation_exact": {
+          "percentage_points": 0.38,
+          "story_bootstrap_95_percent": [
+            -0.81,
+            1.56
+          ]
+        },
+        "trigram_minus_ridge_exact": {
+          "percentage_points": 4.38,
+          "story_bootstrap_95_percent": [
+            2.94,
+            5.88
+          ]
+        }
+      }
+    },
+    "192_near": {
+      "queries": 1600,
+      "late_queries": 905,
+      "selected_code_feature": "code_state_and_token",
+      "selected_exact_feature": "exact_state_token_binding",
+      "correct": {
+        "trigram": 521,
+        "correlation_code": 367,
+        "ridge_code": 429,
+        "correlation_exact": 360,
+        "ridge_exact": 456
+      },
+      "late_correct": {
+        "trigram": 253,
+        "ridge_code": 201,
+        "ridge_exact": 214
+      },
+      "comparisons": {
+        "ridge_code_minus_correlation_code": {
+          "percentage_points": 3.88,
+          "story_bootstrap_95_percent": [
+            2.75,
+            5.0
+          ]
+        },
+        "ridge_exact_minus_correlation_exact": {
+          "percentage_points": 6.0,
+          "story_bootstrap_95_percent": [
+            4.44,
+            7.56
+          ]
+        },
+        "trigram_minus_ridge_exact": {
+          "percentage_points": 4.06,
+          "story_bootstrap_95_percent": [
+            2.38,
+            5.81
+          ]
+        }
+      }
+    },
+    "192_distant": {
+      "queries": 1600,
+      "late_queries": 907,
+      "selected_code_feature": "code_state_and_token",
+      "selected_exact_feature": "exact_state_token_binding",
+      "correct": {
+        "trigram": 458,
+        "correlation_code": 364,
+        "ridge_code": 401,
+        "correlation_exact": 341,
+        "ridge_exact": 411
+      },
+      "late_correct": {
+        "trigram": 241,
+        "ridge_code": 193,
+        "ridge_exact": 206
+      },
+      "comparisons": {
+        "ridge_code_minus_correlation_code": {
+          "percentage_points": 2.31,
+          "story_bootstrap_95_percent": [
+            0.62,
+            3.94
+          ]
+        },
+        "ridge_exact_minus_correlation_exact": {
+          "percentage_points": 4.38,
+          "story_bootstrap_95_percent": [
+            2.88,
+            5.88
+          ]
+        },
+        "trigram_minus_ridge_exact": {
+          "percentage_points": 2.94,
+          "story_bootstrap_95_percent": [
+            1.25,
+            4.62
+          ]
+        }
+      }
+    },
+    "768_near": {
+      "queries": 1600,
+      "late_queries": 905,
+      "selected_code_feature": "code_state_and_token",
+      "selected_exact_feature": "exact_state_and_token",
+      "correct": {
+        "trigram": 590,
+        "correlation_code": 369,
+        "ridge_code": 458,
+        "correlation_exact": 381,
+        "ridge_exact": 506
+      },
+      "late_correct": {
+        "trigram": 289,
+        "ridge_code": 231,
+        "ridge_exact": 249
+      },
+      "comparisons": {
+        "ridge_code_minus_correlation_code": {
+          "percentage_points": 5.56,
+          "story_bootstrap_95_percent": [
+            3.94,
+            7.19
+          ]
+        },
+        "ridge_exact_minus_correlation_exact": {
+          "percentage_points": 7.81,
+          "story_bootstrap_95_percent": [
+            6.31,
+            9.44
+          ]
+        },
+        "trigram_minus_ridge_exact": {
+          "percentage_points": 5.25,
+          "story_bootstrap_95_percent": [
+            3.56,
+            6.94
+          ]
+        }
+      }
+    },
+    "768_distant": {
+      "queries": 1600,
+      "late_queries": 907,
+      "selected_code_feature": "code_state_and_token",
+      "selected_exact_feature": "exact_state_and_token",
+      "correct": {
+        "trigram": 529,
+        "correlation_code": 353,
+        "ridge_code": 391,
+        "correlation_exact": 366,
+        "ridge_exact": 442
+      },
+      "late_correct": {
+        "trigram": 269,
+        "ridge_code": 186,
+        "ridge_exact": 209
+      },
+      "comparisons": {
+        "ridge_code_minus_correlation_code": {
+          "percentage_points": 2.38,
+          "story_bootstrap_95_percent": [
+            1.06,
+            3.69
+          ]
+        },
+        "ridge_exact_minus_correlation_exact": {
+          "percentage_points": 4.75,
+          "story_bootstrap_95_percent": [
+            3.19,
+            6.31
+          ]
+        },
+        "trigram_minus_ridge_exact": {
+          "percentage_points": 5.44,
+          "story_bootstrap_95_percent": [
+            3.81,
+            7.06
+          ]
+        }
+      }
+    },
+    "3072_near": {
+      "queries": 1600,
+      "late_queries": 905,
+      "selected_code_feature": "code_state_token_binding",
+      "selected_exact_feature": "exact_state_token_binding",
+      "correct": {
+        "trigram": 667,
+        "correlation_code": 422,
+        "ridge_code": 501,
+        "correlation_exact": 454,
+        "ridge_exact": 558
+      },
+      "late_correct": {
+        "trigram": 324,
+        "ridge_code": 233,
+        "ridge_exact": 258
+      },
+      "comparisons": {
+        "ridge_code_minus_correlation_code": {
+          "percentage_points": 4.94,
+          "story_bootstrap_95_percent": [
+            3.56,
+            6.38
+          ]
+        },
+        "ridge_exact_minus_correlation_exact": {
+          "percentage_points": 6.5,
+          "story_bootstrap_95_percent": [
+            5.12,
+            7.94
+          ]
+        },
+        "trigram_minus_ridge_exact": {
+          "percentage_points": 6.81,
+          "story_bootstrap_95_percent": [
+            5.06,
+            8.69
+          ]
+        }
+      }
+    },
+    "3072_distant": {
+      "queries": 1600,
+      "late_queries": 907,
+      "selected_code_feature": "code_state_token_binding",
+      "selected_exact_feature": "exact_state_token_binding",
+      "correct": {
+        "trigram": 618,
+        "correlation_code": 362,
+        "ridge_code": 434,
+        "correlation_exact": 402,
+        "ridge_exact": 477
+      },
+      "late_correct": {
+        "trigram": 319,
+        "ridge_code": 210,
+        "ridge_exact": 227
+      },
+      "comparisons": {
+        "ridge_code_minus_correlation_code": {
+          "percentage_points": 4.5,
+          "story_bootstrap_95_percent": [
+            3.25,
+            5.81
+          ]
+        },
+        "ridge_exact_minus_correlation_exact": {
+          "percentage_points": 4.69,
+          "story_bootstrap_95_percent": [
+            3.31,
+            6.06
+          ]
+        },
+        "trigram_minus_ridge_exact": {
+          "percentage_points": 8.81,
+          "story_bootstrap_95_percent": [
+            7.0,
+            10.56
+          ]
+        }
+      }
+    }
+  }
+}

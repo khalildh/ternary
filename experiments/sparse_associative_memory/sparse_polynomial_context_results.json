@@ -1,0 +1,2945 @@
+{
+  "tokenizer": "openai-community/gpt2",
+  "tokenizer_revision": "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+  "corpus_sentences": 18,
+  "heldout_folds": 8,
+  "width": 256,
+  "active_trits": 5,
+  "formula": "s_i=(q dot k_i)/5. Sparse cubic: a_i=s_i^3/sqrt(N). Integer softmax: a_i=sqrt(N)*isoftmax(Q16(s_i))/32768. Signed baseline: a_i=(1+clip(2*dot_i^3,-4,4))/sqrt(N) for earlier tokens, a_last=1/sqrt(N). h=sum_i a_i roll(code(token_i),17*distance_from_end); s_y=code(y) dot W^T h; W receives signed Hebbian updates",
+  "modes": {
+    "integer_softmax": "repository isoftmax on raw sparse Q/K dot scores",
+    "signed_baseline_cubic": "nonzero uniform path plus signed cubic residual",
+    "sparse_cubic": "q=code(last), k_i=code(token_i)",
+    "separate_sparse_qk": "q=roll(code(last),11), k_i=roll(code(token_i),29)",
+    "uniform": "all a_i=1/sqrt(N), no q/k dot product"
+  },
+  "evaluation": "Leave one of eight fox/wolf sentences out; train codes and memory on the other 17; predict its verb from first three tokens. The tokenizer alone was pretrained externally.",
+  "results": [
+    {
+      "seed": 20261109,
+      "mode": "integer_softmax",
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " hides",
+            " runs",
+            " jumps",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1058,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " hides",
+            " jumps",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1051,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " hides",
+            " jumps",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1082,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1074,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " hides",
+            " runs",
+            " jumps",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1057,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " hides",
+            " jumps",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1050,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 4,
+          "top_five": [
+            " runs",
+            " hides",
+            " hops",
+            " jumps",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1097,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1096,
+          "training_updates": 56
+        }
+      ],
+      "heldout_verb_top_one": 2,
+      "heldout_verb_top_three": 7,
+      "earlier_nonzero_fraction": 1.0,
+      "negative_weight_count": 0,
+      "median_memory_cells": 1066
+    },
+    {
+      "seed": 20261109,
+      "mode": "signed_baseline_cubic",
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " hides",
+            " runs",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1054,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " hides",
+            " runs",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1047,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " hides",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1078,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1070,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " hides",
+            " runs",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1053,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " hides",
+            " runs",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1046,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 4,
+          "top_five": [
+            " hides",
+            " runs",
+            " hops",
+            " jumps",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1093,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1092,
+          "training_updates": 56
+        }
+      ],
+      "heldout_verb_top_one": 0,
+      "heldout_verb_top_three": 7,
+      "earlier_nonzero_fraction": 1.0,
+      "negative_weight_count": 0,
+      "median_memory_cells": 1062
+    },
+    {
+      "seed": 20261109,
+      "mode": "sparse_cubic",
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " hides",
+            " runs",
+            " jumps",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 550,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 543,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " hides",
+            " jumps",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 565,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 556,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " hides",
+            " runs",
+            " jumps",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 550,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 543,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 4,
+          "top_five": [
+            " runs",
+            " hides",
+            " hops",
+            " jumps",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 570,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 563,
+          "training_updates": 56
+        }
+      ],
+      "heldout_verb_top_one": 2,
+      "heldout_verb_top_three": 7,
+      "earlier_nonzero_fraction": 0.0,
+      "negative_weight_count": 0,
+      "median_memory_cells": 553
+    },
+    {
+      "seed": 20261109,
+      "mode": "separate_sparse_qk",
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 11,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 85,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 11,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 60,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 18,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 85,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 22,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 85,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 11,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 85,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 11,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 60,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 18,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 85,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 22,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 90,
+          "training_updates": 56
+        }
+      ],
+      "heldout_verb_top_one": 0,
+      "heldout_verb_top_three": 0,
+      "earlier_nonzero_fraction": 0.0,
+      "negative_weight_count": 0,
+      "median_memory_cells": 85
+    },
+    {
+      "seed": 20261109,
+      "mode": "uniform",
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " hides",
+            " runs",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1054,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " hides",
+            " runs",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1047,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " hides",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1078,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1070,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " hides",
+            " runs",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1053,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " hides",
+            " runs",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1046,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 4,
+          "top_five": [
+            " runs",
+            " hides",
+            " hops",
+            " jumps",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1093,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1092,
+          "training_updates": 56
+        }
+      ],
+      "heldout_verb_top_one": 0,
+      "heldout_verb_top_three": 7,
+      "earlier_nonzero_fraction": 1.0,
+      "negative_weight_count": 0,
+      "median_memory_cells": 1062
+    },
+    {
+      "seed": 20261110,
+      "mode": "integer_softmax",
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1028,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1007,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 6,
+          "top_five": [
+            " runs",
+            " hides",
+            " hops",
+            "ows",
+            " shines"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1054,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 4,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hops",
+            " hides",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1008,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 975,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 954,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " hides",
+            " jumps",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 973,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 963,
+          "training_updates": 56
+        }
+      ],
+      "heldout_verb_top_one": 4,
+      "heldout_verb_top_three": 6,
+      "earlier_nonzero_fraction": 1.0,
+      "negative_weight_count": 0,
+      "median_memory_cells": 991
+    },
+    {
+      "seed": 20261110,
+      "mode": "signed_baseline_cubic",
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " hides",
+            " hops",
+            " jumps",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1024,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " hides",
+            " hops",
+            " jumps",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1003,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 7,
+          "top_five": [
+            " hides",
+            " hops",
+            " runs",
+            "ows",
+            " shines"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1047,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 4,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hops",
+            " hides",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1004,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 971,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 950,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 4,
+          "top_five": [
+            " runs",
+            " hides",
+            " hops",
+            " jumps",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 969,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 4,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hops",
+            " hides",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 959,
+          "training_updates": 56
+        }
+      ],
+      "heldout_verb_top_one": 4,
+      "heldout_verb_top_three": 4,
+      "earlier_nonzero_fraction": 1.0,
+      "negative_weight_count": 0,
+      "median_memory_cells": 987
+    },
+    {
+      "seed": 20261110,
+      "mode": "sparse_cubic",
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 604,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 588,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 6,
+          "top_five": [
+            " runs",
+            " hides",
+            " hops",
+            "ows",
+            " shines"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 617,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 4,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hops",
+            " hides",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 596,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 573,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 557,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 2,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 571,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 566,
+          "training_updates": 56
+        }
+      ],
+      "heldout_verb_top_one": 4,
+      "heldout_verb_top_three": 6,
+      "earlier_nonzero_fraction": 0.0,
+      "negative_weight_count": 0,
+      "median_memory_cells": 580
+    },
+    {
+      "seed": 20261110,
+      "mode": "separate_sparse_qk",
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 11,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 0,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 11,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 0,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 18,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 0,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 22,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 0,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 11,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 0,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 11,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 0,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 18,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 0,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 22,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 0,
+          "training_updates": 56
+        }
+      ],
+      "heldout_verb_top_one": 0,
+      "heldout_verb_top_three": 0,
+      "earlier_nonzero_fraction": 0.0,
+      "negative_weight_count": 0,
+      "median_memory_cells": 0
+    },
+    {
+      "seed": 20261110,
+      "mode": "uniform",
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " hides",
+            " hops",
+            " jumps",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1020,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " hides",
+            " hops",
+            " jumps",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 999,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 7,
+          "top_five": [
+            " hides",
+            " hops",
+            " runs",
+            "ows",
+            " shines"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1043,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 4,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hops",
+            " hides",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1000,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 967,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 946,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 4,
+          "top_five": [
+            " runs",
+            " hides",
+            " hops",
+            " jumps",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 965,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 4,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hops",
+            " hides",
+            "ows"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 955,
+          "training_updates": 56
+        }
+      ],
+      "heldout_verb_top_one": 4,
+      "heldout_verb_top_three": 4,
+      "earlier_nonzero_fraction": 1.0,
+      "negative_weight_count": 0,
+      "median_memory_cells": 983
+    },
+    {
+      "seed": 20261111,
+      "mode": "integer_softmax",
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 3,
+          "top_five": [
+            " jumps",
+            " hides",
+            " runs",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1156,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " jumps",
+            " runs",
+            " hides",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1151,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " hides",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1111,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1076,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 3,
+          "top_five": [
+            " jumps",
+            " hides",
+            " runs",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1178,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " jumps",
+            " runs",
+            " hides",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1173,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " hides",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1137,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.997853,
+            0.367099,
+            0.367099
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1070,
+          "training_updates": 56
+        }
+      ],
+      "heldout_verb_top_one": 0,
+      "heldout_verb_top_three": 8,
+      "earlier_nonzero_fraction": 1.0,
+      "negative_weight_count": 0,
+      "median_memory_cells": 1144
+    },
+    {
+      "seed": 20261111,
+      "mode": "signed_baseline_cubic",
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " hides",
+            " runs",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1150,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " hides",
+            " runs",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1145,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " hides",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1102,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1070,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 3,
+          "top_five": [
+            " jumps",
+            " hides",
+            " runs",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1172,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 3,
+          "top_five": [
+            " jumps",
+            " hides",
+            " runs",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1167,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 4,
+          "top_five": [
+            " runs",
+            " hides",
+            " hops",
+            " jumps",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1127,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1065,
+          "training_updates": 56
+        }
+      ],
+      "heldout_verb_top_one": 0,
+      "heldout_verb_top_three": 7,
+      "earlier_nonzero_fraction": 1.0,
+      "negative_weight_count": 0,
+      "median_memory_cells": 1136
+    },
+    {
+      "seed": 20261111,
+      "mode": "sparse_cubic",
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 3,
+          "top_five": [
+            " jumps",
+            " hides",
+            " runs",
+            " hops",
+            " star"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 610,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 3,
+          "top_five": [
+            " jumps",
+            " hides",
+            " runs",
+            " hops",
+            " star"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 610,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " hides",
+            " jumps",
+            " hops",
+            " moon"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 579,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            " star"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 558,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 3,
+          "top_five": [
+            " jumps",
+            " hides",
+            " runs",
+            " hops",
+            " star"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 620,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 3,
+          "top_five": [
+            " jumps",
+            " hides",
+            " runs",
+            " hops",
+            " star"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 620,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " hides",
+            " jumps",
+            " hops",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 594,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            " star"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 562,
+          "training_updates": 56
+        }
+      ],
+      "heldout_verb_top_one": 0,
+      "heldout_verb_top_three": 8,
+      "earlier_nonzero_fraction": 0.0,
+      "negative_weight_count": 0,
+      "median_memory_cells": 602
+    },
+    {
+      "seed": 20261111,
+      "mode": "separate_sparse_qk",
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 11,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 71,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 11,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 71,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 18,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 71,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 22,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 71,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 11,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 71,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 11,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 71,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 18,
+          "top_five": [
+            "re",
+            " ha",
+            "the",
+            " gl",
+            " small"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 0,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 71,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 24,
+          "top_five": [
+            " moon",
+            "re",
+            " ha",
+            "the",
+            " gl"
+          ],
+          "attention_weights_newest_first": [
+            0.0,
+            -0.004619,
+            0.0
+          ],
+          "earlier_tokens_with_nonzero_weight": 1,
+          "earlier_tokens": 2,
+          "negative_weights": 1,
+          "nonzero_memory_cells": 63,
+          "training_updates": 56
+        }
+      ],
+      "heldout_verb_top_one": 0,
+      "heldout_verb_top_three": 0,
+      "earlier_nonzero_fraction": 0.0625,
+      "negative_weight_count": 1,
+      "median_memory_cells": 71
+    },
+    {
+      "seed": 20261111,
+      "mode": "uniform",
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " hides",
+            " runs",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1154,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 2,
+          "top_five": [
+            " hides",
+            " runs",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1149,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " hides",
+            " jumps",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1106,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1074,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 3,
+          "top_five": [
+            " jumps",
+            " hides",
+            " runs",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1176,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 3,
+          "top_five": [
+            " jumps",
+            " hides",
+            " runs",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1171,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 4,
+          "top_five": [
+            " runs",
+            " hides",
+            " hops",
+            " jumps",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1131,
+          "training_updates": 56
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            "re"
+          ],
+          "attention_weights_newest_first": [
+            0.57735,
+            0.57735,
+            0.57735
+          ],
+          "earlier_tokens_with_nonzero_weight": 2,
+          "earlier_tokens": 2,
+          "negative_weights": 0,
+          "nonzero_memory_cells": 1069,
+          "training_updates": 56
+        }
+      ],
+      "heldout_verb_top_one": 0,
+      "heldout_verb_top_three": 7,
+      "earlier_nonzero_fraction": 1.0,
+      "negative_weight_count": 0,
+      "median_memory_cells": 1140
+    }
+  ],
+  "limitations": "Tiny patterned corpus; raw and permuted sparse Q/K are fixed, not learned as in polynomial attention. Sparse signed Hebbian memory has no prediction-error correction or calibrated probabilities. The unweighted context sum is a control, not a transformer."
+}

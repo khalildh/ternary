@@ -1,0 +1,64 @@
+ACTUAL 12-WAY SPARSE TENSOR: ELEVEN CUES TO RECOVER ONE ROLE
+9 November 2026
+
+Result
+------
+Yes. The mathematical n-way rule extends to twelve roles. The earlier
+materialized tensor program encoded coordinates in uint64, which holds at
+most ten width-64 roles (six bits per role). This program stores each
+12-role coordinate as twelve uint8 bytes, so the 72-bit coordinate fits.
+The implementation accepts 2 through 32 roles; only 12 was benchmarked
+here. A small one-association check recovered every missing role from its
+other eleven vectors and matched the unaggregated edge-list scores.
+
+Each sparse ternary vector has width 64 and five nonzero values, each +1
+or -1. One matching writes five 12-coordinate tensor cells. One hundred
+independent matchings write 500 cells per association. For comparison, a
+full outer-product write would touch 5^12 = 244,140,625 cells PER
+association. The dense 12-way int32 tensor has 64^12 cells and would
+require 16 ZiB. No dense tensor was allocated.
+
+Measured storage and recall: 1,600 associations, three seeds
+-----------------------------------------------------------
+For each seed, 64 stored associations were queried with roles 1-11 to
+recover role 12: 192 queries per condition. "One erasure" removes one
+of five active positions from EACH of the eleven cue vectors. Cell loss
+randomly deletes 20% of occupied tensor coordinates AFTER aggregating all
+writes, so repeated writes to the same coordinate are lost together.
+
+  matchings  cell loss  occupied cells  counter payload  clipped payload  clean exact  one erasure exact
+      1        0%           8,000          128 KB           104 KB        1.0000         0.0000
+    100       20%         799,998        12.80 MB         10.40 MB        1.0000         0.9948
+
+Payloads are measured BEFORE deleting 20% of cells. The counter stores
+each occupied cell as a 12-byte coordinate plus int32 value (16 bytes).
+The clipped trit cell stores the same coordinate plus a uint8 flag byte
+(13 bytes), with separate positive and negative flags; a conflict reads
+as zero. Counter and clipped recovery rates were identical in this run.
+The actual 100-matching run peaked at 163 MB of process resident memory,
+including Python, association arrays, sorting, aggregation temporaries,
+and query work. A sorted-coordinate scan was used for queries; a faster
+search index would add memory.
+
+The 100-matching memory uses 500/244,140,625 of the full write count,
+about 488,281 times fewer writes per association. It achieves robustness
+to ONE erased active position per cue plus 20% cell loss in this sampled
+1,600-association setting. It was not tested at 76,800 associations or
+with two erased positions per cue. An isolated-record union bound from the
+matching construction suggests about 2,139 matchings (10,695 writes) to
+get below 1% failure with two cue erasures and 20% cell loss; loaded
+interference could require more. No arbitrary-erasure guarantee follows.
+
+The example_query.json file records one real eleven-cue query and its
+correctly retrieved signed five-trit twelfth vector. The code uses a
+materialized coordinate-sparse tensor, not merely an association-list
+contraction. Exact duplicate or conflicting eleven-cue associations
+would remain ambiguous for a single-valued decoder.
+
+Reproduce from outputs/ with Python 3.11 and requirements.txt installed:
+
+  .venv/bin/python n12_sparse_tensor.py --output n12_sparse_tensor_results
+  .venv/bin/python n12_sparse_tensor.py --output n12_minimal_results --matchings 1 --cell-loss 0 --queries 64
+
+Each result directory contains config.json, memory.csv, raw.csv,
+summary.csv, and example_query.json.

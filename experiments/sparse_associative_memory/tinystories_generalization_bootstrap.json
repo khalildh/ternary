@@ -1,0 +1,263 @@
+{
+  "method": "Paired percentile bootstrap resampling 80 stories; all sampled token positions in each story move together",
+  "seed": 20261109,
+  "resamples": 10000,
+  "results": {
+    "48_near": {
+      "queries": 1600,
+      "stories": 80,
+      "exact_full_key_matches": 117,
+      "latest_full_key_match_position": 14,
+      "full_key_matches_at_or_after_16": 0,
+      "late_positions_33_to_63": {
+        "queries": 905,
+        "full_key_matches": 0,
+        "correct": {
+          "trigram_backoff": 198,
+          "combined": 167,
+          "exact_combined": 184
+        }
+      },
+      "comparisons": {
+        "trigram_backoff_minus_combined": {
+          "percentage_points": 4.69,
+          "story_bootstrap_95_percent": [
+            3.06,
+            6.31
+          ]
+        },
+        "trigram_backoff_minus_exact_combined": {
+          "percentage_points": 4.19,
+          "story_bootstrap_95_percent": [
+            2.75,
+            5.56
+          ]
+        }
+      }
+    },
+    "48_distant": {
+      "queries": 1600,
+      "stories": 80,
+      "exact_full_key_matches": 46,
+      "latest_full_key_match_position": 14,
+      "full_key_matches_at_or_after_16": 0,
+      "late_positions_33_to_63": {
+        "queries": 907,
+        "full_key_matches": 0,
+        "correct": {
+          "trigram_backoff": 201,
+          "combined": 153,
+          "exact_combined": 166
+        }
+      },
+      "comparisons": {
+        "trigram_backoff_minus_combined": {
+          "percentage_points": 5.38,
+          "story_bootstrap_95_percent": [
+            3.88,
+            6.88
+          ]
+        },
+        "trigram_backoff_minus_exact_combined": {
+          "percentage_points": 4.75,
+          "story_bootstrap_95_percent": [
+            3.31,
+            6.12
+          ]
+        }
+      }
+    },
+    "192_near": {
+      "queries": 1600,
+      "stories": 80,
+      "exact_full_key_matches": 117,
+      "latest_full_key_match_position": 14,
+      "full_key_matches_at_or_after_16": 0,
+      "late_positions_33_to_63": {
+        "queries": 905,
+        "full_key_matches": 0,
+        "correct": {
+          "trigram_backoff": 253,
+          "combined": 178,
+          "exact_combined": 193
+        }
+      },
+      "comparisons": {
+        "trigram_backoff_minus_combined": {
+          "percentage_points": 9.62,
+          "story_bootstrap_95_percent": [
+            8.0,
+            11.25
+          ]
+        },
+        "trigram_backoff_minus_exact_combined": {
+          "percentage_points": 10.06,
+          "story_bootstrap_95_percent": [
+            8.38,
+            11.75
+          ]
+        }
+      }
+    },
+    "192_distant": {
+      "queries": 1600,
+      "stories": 80,
+      "exact_full_key_matches": 48,
+      "latest_full_key_match_position": 14,
+      "full_key_matches_at_or_after_16": 0,
+      "late_positions_33_to_63": {
+        "queries": 907,
+        "full_key_matches": 0,
+        "correct": {
+          "trigram_backoff": 241,
+          "combined": 182,
+          "exact_combined": 183
+        }
+      },
+      "comparisons": {
+        "trigram_backoff_minus_combined": {
+          "percentage_points": 5.88,
+          "story_bootstrap_95_percent": [
+            3.62,
+            8.12
+          ]
+        },
+        "trigram_backoff_minus_exact_combined": {
+          "percentage_points": 7.31,
+          "story_bootstrap_95_percent": [
+            5.56,
+            9.0
+          ]
+        }
+      }
+    },
+    "768_near": {
+      "queries": 1600,
+      "stories": 80,
+      "exact_full_key_matches": 178,
+      "latest_full_key_match_position": 20,
+      "full_key_matches_at_or_after_16": 38,
+      "late_positions_33_to_63": {
+        "queries": 905,
+        "full_key_matches": 0,
+        "correct": {
+          "trigram_backoff": 289,
+          "combined": 183,
+          "exact_combined": 199
+        }
+      },
+      "comparisons": {
+        "trigram_backoff_minus_combined": {
+          "percentage_points": 13.81,
+          "story_bootstrap_95_percent": [
+            11.56,
+            16.12
+          ]
+        },
+        "trigram_backoff_minus_exact_combined": {
+          "percentage_points": 13.06,
+          "story_bootstrap_95_percent": [
+            10.94,
+            15.25
+          ]
+        }
+      }
+    },
+    "768_distant": {
+      "queries": 1600,
+      "stories": 80,
+      "exact_full_key_matches": 111,
+      "latest_full_key_match_position": 21,
+      "full_key_matches_at_or_after_16": 21,
+      "late_positions_33_to_63": {
+        "queries": 907,
+        "full_key_matches": 0,
+        "correct": {
+          "trigram_backoff": 269,
+          "combined": 176,
+          "exact_combined": 192
+        }
+      },
+      "comparisons": {
+        "trigram_backoff_minus_combined": {
+          "percentage_points": 11.0,
+          "story_bootstrap_95_percent": [
+            9.0,
+            13.0
+          ]
+        },
+        "trigram_backoff_minus_exact_combined": {
+          "percentage_points": 10.19,
+          "story_bootstrap_95_percent": [
+            8.12,
+            12.31
+          ]
+        }
+      }
+    },
+    "3072_near": {
+      "queries": 1600,
+      "stories": 80,
+      "exact_full_key_matches": 248,
+      "latest_full_key_match_position": 32,
+      "full_key_matches_at_or_after_16": 97,
+      "late_positions_33_to_63": {
+        "queries": 905,
+        "full_key_matches": 0,
+        "correct": {
+          "trigram_backoff": 324,
+          "combined": 214,
+          "exact_combined": 220
+        }
+      },
+      "comparisons": {
+        "trigram_backoff_minus_combined": {
+          "percentage_points": 15.31,
+          "story_bootstrap_95_percent": [
+            13.12,
+            17.56
+          ]
+        },
+        "trigram_backoff_minus_exact_combined": {
+          "percentage_points": 13.31,
+          "story_bootstrap_95_percent": [
+            11.19,
+            15.5
+          ]
+        }
+      }
+    },
+    "3072_distant": {
+      "queries": 1600,
+      "stories": 80,
+      "exact_full_key_matches": 141,
+      "latest_full_key_match_position": 26,
+      "full_key_matches_at_or_after_16": 38,
+      "late_positions_33_to_63": {
+        "queries": 907,
+        "full_key_matches": 0,
+        "correct": {
+          "trigram_backoff": 319,
+          "combined": 185,
+          "exact_combined": 196
+        }
+      },
+      "comparisons": {
+        "trigram_backoff_minus_combined": {
+          "percentage_points": 16.0,
+          "story_bootstrap_95_percent": [
+            13.81,
+            18.25
+          ]
+        },
+        "trigram_backoff_minus_exact_combined": {
+          "percentage_points": 13.5,
+          "story_bootstrap_95_percent": [
+            11.25,
+            15.62
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "output": "high_load",
+  "seed": 20261109,
+  "width": 64,
+  "k": 5,
+  "reps": 5,
+  "stress_reps": 100,
+  "queries": 64,
+  "loads": [
+    25600,
+    51200,
+    76800
+  ],
+  "noise": [
+    0
+  ]
+}

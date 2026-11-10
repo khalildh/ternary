@@ -1,0 +1,147 @@
+TETRADIC SPARSE ASSOCIATIVE MEMORY: REPRODUCIBLE EXPERIMENT
+9 November 2026
+
+Question
+--------
+How does an additive 4-way sparse associative memory behave at width 64 and
+sparsity 5, compared with the same construction using 3 roles? This experiment
+tests recovery of ONE missing role from all remaining roles. It does not test
+recovery of two or more missing roles, nor establish an erasure-code guarantee.
+
+Model
+-----
+Each role is an independent uniformly sampled 64-bit vector with exactly five
+ones. For R=3 or 4, the conceptual memory tensor is
+
+    M = sum_p x[p,0] outer x[p,1] outer ... outer x[p,R-1].
+
+For missing role t and supplied cues q[r], the score of candidate bit j is
+
+    score[j] = sum_p x[p,t,j] * product_(r != t) <q[r], x[p,r]>.
+
+The five highest-scoring bits are returned. Equal scores are ordered with a
+seeded random priority. The code evaluates the contraction exactly from the
+stored associations, without allocating the dense tensor. A separate small
+case check matched its scores to explicit dense tensor contraction for every
+missing role in both models.
+
+Design
+------
+Main sweep: 5 independent seeded repetitions; nested association prefixes at
+25, 100, 400, 1,600, 6,400, 12,800, and 25,600 stored associations. At each
+load and repetition, select up to 64 stored associations without replacement.
+Test every missing role. In noisy trials, swap exactly one or two active cue
+bits for inactive bits in EACH supplied cue, keeping sparsity five. Noise is
+applied to the cue; the stored association is unchanged. Repetitions use
+seed + 100000*roles + repetition, with base seed 20261109.
+
+High-load clean-cue extension: 25,600, 51,200, and 76,800 associations, with
+the same five-repetition and 64-query design. Because this is a separate run,
+query samples at the shared load can differ. It is in outputs/high_load/.
+
+Controlled overlap: one target association and three competing associations
+whose cue vectors share h of the five target-cue bits, h=0,...,4. All three
+competitors point to the same five-bit vector, disjoint from the target.
+At h=5, one competitor is used, because more would duplicate the relation.
+There are 100 seeded realizations per h and model. This is an engineered
+interference test, separate from the random-load sweep.
+
+Metrics
+-------
+* Exact vector recovery: all five returned bits equal the missing vector.
+* Bit recall: fraction of its five bits returned.
+* Max false score / own signal: maximum non-target-bit crosstalk divided by
+  the target association's own contribution, (5-swaps)^(R-1).
+  This can exceed one while recovery remains correct because true bits also
+  receive crosstalk; the full score margin determines exact top-five recall.
+* Score margin: weakest true-bit score minus strongest false-bit score.
+  Positive margin implies exact recovery, barring a coding error.
+* Exact cue collision: another stored association has identical vectors in
+  every supplied role. Partial cue overlap can cause interference even when
+  this metric is zero.
+
+The summary CSV averages query-level metrics within each repetition, then
+reports the mean and standard error across five repetitions. Plot bands and
+error bars use 1.96 standard errors as a visual summary. Small-seed normal
+approximations should not be treated as formal confidence guarantees.
+
+Selected results
+----------------
+Clean-cue exact vector recovery, main sweep:
+
+  associations       3-way        4-way
+           400       1.0000       1.0000
+         1,600       0.8677       1.0000
+         6,400       0.0542       1.0000
+        12,800       0.0042       1.0000
+        25,600       0.0000       1.0000
+
+High-load clean-cue extension:
+
+  associations       3-way        4-way
+        25,600       0.0000       1.0000
+        51,200       0.0010       0.9953
+        76,800       0.0000       0.9305
+
+Thus the tested 4-way configuration remains above 99% exact recovery at
+51,200 associations, and falls below 95% by 76,800. These are empirical
+thresholds for the specified random ensemble, cue protocol, and decoder.
+They are not worst-case capacity or error bounds. The 3-way model is below
+90% by 1,600 and below 10% by 6,400.
+
+At 1,600 associations, with one bit swapped in EACH cue, exact recovery is
+0.2042 for 3-way and 1.0000 for 4-way. With two swaps, it is 0.0083 and
+0.9984. At 25,600 associations, 4-way exact recovery is 0.8187 with one
+swap and 0.0102 with two swaps. Noise tolerance therefore depends strongly
+on storage load.
+
+No exact cue collisions occurred in the sampled random-load queries. Yet the
+3-way maximum false-score-to-own-signal ratio rises from 0.480 at 400 to
+1.306 at 1,600, and clean recall deteriorates. Partial overlap and summed
+crosstalk, rather than exact cue duplication, explain that failure mode.
+The corresponding 4-way ratio is 0.059 and 0.140 at those loads.
+
+In the engineered overlap test, three competitors sharing three bits in
+each cue vector cause 0% exact recovery for 3-way but 100% for 4-way. At
+four shared bits, both fail. With an exact cue collision at five shared bits,
+the target and competitor receive equal scores on disjoint target bits, so
+the single-valued top-five answer is inherently ambiguous.
+
+Interpretation and limits
+-------------------------
+The 4-way model has a stronger clean cue because it uses THREE known vectors,
+versus TWO for the 3-way baseline. It also has a much larger conceptual state:
+64^4 = 16,777,216 tensor cells versus 64^3 = 262,144, or 64 times as many.
+Each association touches 5^4 = 625 cells versus 5^3 = 125, or five times as
+many. The comparison fixes vector width, sparsity, and association count,
+not memory budget or cue information. It should not be read as a claim that
+4-way memory is more efficient per stored bit or per unit of compute.
+
+The code stores a factorized list of associations, enabling exact contraction
+without dense tensor allocation. That is computationally convenient for this
+experiment, but runtime and measured RAM usage are not benchmarks of a dense
+or physically distributed tensor implementation. Uniform random associations
+may not represent structured real data. Top-five recall is one decoder;
+alternative thresholds or iterative decoding could behave differently.
+
+Reproduction
+------------
+Use Python 3.11 with the pinned packages in requirements.txt. From the
+outputs directory, if uv is available:
+
+    uv venv --python 3.11 .venv
+    uv pip install --python .venv/bin/python -r requirements.txt
+    .venv/bin/python tetradic_experiment.py --output results
+    .venv/bin/python tetradic_experiment.py --output high_load --loads 25600 51200 76800 --noise 0 --reps 5 --queries 64
+
+Each result directory contains config.json, query-level CSV, summary CSV,
+controlled-overlap CSV, and three PNG figures. The exact commands above
+regenerate the supplied data. Re-running with the same Python and NumPy
+versions and seed should yield identical CSV data.
+
+Related work
+------------
+Higher-order sparse associative memories and their theoretical capacities
+are an active research topic. This experiment is a finite-size empirical
+comparison, not a novelty claim or proof of coding bounds. See:
+https://arxiv.org/abs/2603.26217
