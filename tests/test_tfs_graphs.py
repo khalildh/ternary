@@ -159,10 +159,9 @@ def test_phrasing_holdouts_disjoint():
 
 
 def test_teacher_skeleton_forms(planned):
-    """The compiled skeletons: the whole question into one list -> <|arg_all|>; the list before the argument ->
-    <|arg_init|>; a stated number read later -> its question slot; a result -> <|arg_c{j}_{k}|> (j the result
-    span, a stated number making none); the previous list -> <|arg_rall|>; a constant beyond slot 16 -> no
-    skeleton."""
+    """The compiled skeletons: a list element-wise (one way to write a list; the all-forms are not chosen); a stated
+    number read later -> its question slot; a result -> <|arg_c{j}_{k}|> (j the result span, a stated number making
+    none); the previous list -> <|arg_rall|>; a constant beyond slot 16 -> no skeleton."""
     bl = planned.get("bind").lay
     so, ca = planned.get("sort").lay, planned.get("calc").lay
     rng = np.random.default_rng(5)
@@ -170,16 +169,17 @@ def test_teacher_skeleton_forms(planned):
     assert G.evaluate(g.nodes)
     text, runs = G.render(rng, g)
     sk = G.skeletons(planned, g, runs)
-    assert sk == [("bind", [bl.BIND, so.opid["sort"], bl.ALL, so.GO])]
+    assert sk == [("bind", [bl.BIND, so.opid["sort"], bl.U[0], so.SEP, bl.U[1], so.SEP, bl.U[2], so.GO])]
     g = G.Graph([G.Node("sort", "kth", [[5, 77, 190], 2])])
     assert G.evaluate(g.nodes)
     for _ in range(20):
         text, runs = G.render(rng, g)
         sk = G.skeletons(planned, g, runs)
-        if runs[(1, 1, None)] == 4:                                    # "... in 5, 77, 190" then "2": init
-            assert sk == [("bind", [bl.BIND, so.opid["kth"], bl.INIT, so.ARG, bl.U[3], so.GO])]
-        else:                                                          # the argument first: the list is the tail
-            assert sk == [("bind", [bl.BIND, so.opid["kth"], bl.TAIL, so.ARG, bl.U[0], so.GO])]
+        k = runs[(1, 1, None)] - 1                                     # the argument's slot: first or last in the text
+        els = [runs[(1, 0, e)] - 1 for e in range(3)]
+        assert sk == [("bind", [bl.BIND, so.opid["kth"], bl.U[els[0]], so.SEP, bl.U[els[1]], so.SEP, bl.U[els[2]],
+                                so.ARG, bl.U[k], so.GO])]
+        assert not any(t in (bl.ALL, bl.INIT, bl.TAIL) for t in sk[0][1])
     g = G.Graph([G.Node("lit", "lit", [40]), G.Node("sort", "min", [[3, 9]]), G.Node("sort", "rev", [("refall", 2)]),
                  G.Node("calc", "add", [("ref", 1, 1), ("ref", 2, 1)]), G.Node("calc", "mul", [("ref", 4, 1), ("ref", 3, 1)])])
     assert G.evaluate(g.nodes) and g.value == 129
@@ -200,6 +200,47 @@ def test_teacher_skeleton_forms(planned):
             assert sum(G.nconsts(n) for n in g.nodes) <= bl.KU
 
 
+def test_vm_programs_single_digit(planned):
+    """The single-digit vm programs compute what the oracle says (document() verifies the trace's result), and the
+    only digit the program carries is the operand."""
+    _, tm, enc_, prompt_of = codec_of(planned)
+    vm = planned.get("vm").lay
+    rng = np.random.default_rng(6)
+    for op, args in (("sum", [9]), ("fact", [9]), ("fib", [9]), ("fib", [1]), ("gcd", [8, 6]), ("gcd", [7, 7]), ("sum", [1])):
+        g = G.Graph([G.Node("vm", op, args)])
+        assert G.evaluate(g.nodes)
+        d = G.document(planned, g, prompt_of, enc_, tm, rng)
+        assert d is not None
+        prog = planned.get("vm").lay.program(G.PROGRAMS[op](*args))
+        digits = [vm.dval[t] for t in prog if t in vm.dval]
+        assert set(args) <= set(digits) and len([x for x in digits if x not in (0, 1) or x in args]) >= len(args)
+    assert G.evaluate([G.Node("vm", "fib", [9])])[1] == 34 and G.evaluate([G.Node("vm", "gcd", [8, 6])])[1] == 2
+
+
+def test_error_recovery_and_tool_error(planned):
+    """p_err: a wrong skeleton (a slot past the question's numbers or a result reference to a span not there) is
+    written with mask 0, the net forces <|bind_err|>, the right skeleton follows with mask 1 and the document still
+    verifies; a tool-error graph (an inexact division) ends " The tool reports an error." with no <|result|>."""
+    _, tm, enc_, prompt_of = codec_of(planned)
+    bl, el = planned.get("bind").lay, planned.get("echo").lay
+    rng = np.random.default_rng(7)
+    g = G.Graph([G.Node("calc", "add", [12, 7]), G.Node("calc", "mul", [("ref", 1, 1), 3])])
+    assert G.evaluate(g.nodes)
+    ids, mask, _, info = G.document(planned, g, prompt_of, enc_, tm, rng, p_err=1.0)
+    assert info["errors"] == 2 and ids.count(bl.ERR) == 2 and ids.count(bl.GO) == 2
+    for e in [i for i, t in enumerate(ids) if t == bl.ERR]:
+        b = max(i for i in range(e) if ids[i] == bl.BIND)
+        assert all(m == 0 for m in mask[b:e + 1]) and ids[e + 1] == bl.BIND and mask[e + 1] == 1
+    assert G.results(planned, ids) == [[19], [57]]
+    ids0, mask0, _, info0 = G.document(planned, g, prompt_of, enc_, tm, rng, p_err=0.0)
+    assert info0["errors"] == 0 and bl.ERR not in ids0
+    eg = G.error_graph(rng)
+    assert eg.value is None and eg.nodes[0].op == "div"
+    ids, mask, _, info = G.document(planned, eg, prompt_of, enc_, tm, rng)
+    assert el.RES not in ids and info["value"] is None and G.results(planned, ids) == []
+    assert planned.get("calc").lay.ERR in ids
+
+
 def test_write_and_eval(planned, tmp_path):
     """The data files (tokens, masks, meta, keys) and the evaluation set: families x lengths and the OOD lengths,
     fresh operands against the data's keys; the teacher's reply replayed scores 100% and the report has a row per
@@ -207,7 +248,8 @@ def test_write_and_eval(planned, tmp_path):
     codec = codec_of(planned)
     st = G.write(planned, None, tmp_path / "data", 40, 8, seed=7, codec=codec, log=lambda s: None)
     meta = json.loads((tmp_path / "data" / "meta.json").read_text())
-    assert meta["kind"] == "graphs-sft" and meta["train"]["graphs"] == 40
+    assert meta["kind"] == "graphs-sft" and meta["train"]["graphs"] == 40 and meta["copies"] == 2
+    assert 40 < meta["train"]["documents"] <= 80 and meta["train"]["error_recoveries"] > 0
     ids = np.fromfile(tmp_path / "data" / "train.bin", dtype=meta["dtype"])       # (uint32 at the real V)
     mask = np.fromfile(tmp_path / "data" / "train.mask.bin", dtype="u1")
     assert len(ids) == len(mask) == st["train"]["tokens"] and mask.sum() == st["train"]["trained"]
