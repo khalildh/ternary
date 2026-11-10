@@ -33,6 +33,7 @@ from tfs.packed_reglu_fast import IncrementalPackedNetwork
 from tfs.recurrent_actor import Run
 
 WEIGHTS = ROOT / 'examples/weights/recurrent_reglu'
+from tfs.reglu_weights import ensure as _ensure_weights; _ensure_weights(WEIGHTS)   # fetched from Hugging Face when missing
 STATIC = Path(__file__).resolve().parent / 'static'
 
 

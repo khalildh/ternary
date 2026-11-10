@@ -1,6 +1,12 @@
 # Packed recurrent ReGLU weights
 
-These are actual runnable weight archives, not download pointers. They contain
+**The archives are not in git.** `inline.npz`, `token.npz` and `zero.npz` (38.7 MB each) live in the public Hugging
+Face model repo [loveofdoing/ternary-recurrent-reglu](https://huggingface.co/loveofdoing/ternary-recurrent-reglu).
+`uv run python -m tfs.reglu_weights` fetches them here and checks each against `manifest.json`'s SHA-256; the tests,
+evaluators and `space/reglu` scripts call it themselves, and the tests skip when the archives can't be fetched.
+
+
+The archives (fetched as above) are actual runnable weights. They contain
 the unchanged bounded actor/transformer toy from
 [PR #382](https://github.com/khalildh/ternary/pull/382), encoded losslessly for
 `tfs.packed_reglu.PackedNetwork`:

@@ -14,6 +14,11 @@ from tfs import actor_mid_data as D
 
 pytestmark=pytest.mark.skipif(sys.platform!='darwin',reason='Requires Apple Metal')
 WEIGHTS=ROOT/'examples/weights/recurrent_reglu'
+from tfs.reglu_weights import ensure as _ensure_weights   # the archives live on Hugging Face
+try:
+    _ensure_weights(WEIGHTS)
+except RuntimeError as _e:
+    pytest.skip(f"the ReGLU weights are not available: {_e}", allow_module_level=True)
 
 
 def network(builder,x,y):

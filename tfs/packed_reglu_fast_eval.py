@@ -16,6 +16,7 @@ from .lower_arithmetic import compare_runs
 from . import actor_mid_data as D
 
 WEIGHTS = ROOT / 'examples/weights/recurrent_reglu'
+from tfs.reglu_weights import ensure as _ensure_weights; _ensure_weights(WEIGHTS)   # fetched from Hugging Face when missing
 
 
 def timed(f):

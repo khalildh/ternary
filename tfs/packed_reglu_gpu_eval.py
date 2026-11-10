@@ -20,6 +20,7 @@ from .actor_mid_eval import flat_teacher
 from . import actor_mid_data as D
 
 WEIGHTS=ROOT/'examples/weights/recurrent_reglu'
+from tfs.reglu_weights import ensure as _ensure_weights; _ensure_weights(WEIGHTS)   # fetched from Hugging Face when missing
 
 
 def peak():return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)*(1 if sys.platform=='darwin' else 1024)

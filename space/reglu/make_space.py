@@ -22,6 +22,7 @@ sys.path.insert(0, str(HERE.parents[1]))
 from ternary.paths import ROOT  # noqa: E402
 
 WEIGHTS = ROOT / 'examples/weights/recurrent_reglu'
+from tfs.reglu_weights import ensure as _ensure_weights; _ensure_weights(WEIGHTS)   # fetched from Hugging Face when missing
 MODES = ('inline', 'token')
 
 
