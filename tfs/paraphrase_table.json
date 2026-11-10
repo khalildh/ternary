@@ -2137,10 +2137,6 @@
     ],
     [
      "imp",
-     "tally {a} and {b}"
-    ],
-    [
-     "imp",
      "combine {a} and {b}"
     ],
     [
@@ -2185,13 +2181,10 @@
     "lend": "not arithmetic",
     "bring": "not arithmetic",
     "tot": "dialect; 'tot up' kept as 'add up'",
-    "summate": "rare; 'sum' kept"
+    "summate": "rare; 'sum' kept",
+    "tally {a} and {b}": "M5c: collides with sort.count's 'tally the {k}s in {xs}' (0 / 36 right held out)"
    },
    "holdout": [
-    [
-     "imp",
-     "tally {a} and {b}"
-    ],
     [
      "np",
      "the aggregate of {a} and {b}"
@@ -2675,6 +2668,30 @@
     [
      "np",
      "the inverse order of {xs}"
+    ],
+    [
+     "imp",
+     "reverse the order of {xs}"
+    ],
+    [
+     "imp",
+     "write {xs} in reverse order"
+    ],
+    [
+     "imp",
+     "put {xs} in reverse"
+    ],
+    [
+     "np",
+     "{xs} in the opposite order"
+    ],
+    [
+     "imp",
+     "flip {xs} around"
+    ],
+    [
+     "np",
+     "the reverse of {xs}"
     ]
    ],
    "rejected": {
@@ -2691,7 +2708,7 @@
      "{xs} back to front"
     ]
    ],
-   "note": "M5b: the M4 training template (tfs/tooleval.py TEMPLATES[0]) added as a phrase"
+   "note": "M5c: widened ('{xs} back to front' stays held out: 4 / 99 right in M5b)"
   },
   "sort.uniq": {
    "accepted": [
@@ -3061,7 +3078,15 @@
     "Begin with {np}.",
     "Step one: {imp}.",
     "First calculate {np}.",
-    "Take {np}."
+    "Take {np}.",
+    "To start, {imp}.",
+    "First of all, {imp}.",
+    "Start by taking {np}.",
+    "Let us begin: {imp}.",
+    "First step: {imp}.",
+    "Kick off with {np}.",
+    "The first thing to do is {imp}.",
+    "Open with {np}."
    ],
    "holdout": [
     "Begin with {np}."
@@ -3075,7 +3100,15 @@
     "{C} compute {np}.",
     "Step {j}: {imp}.",
     "{C} calculate {np}.",
-    "{C} apply {np}."
+    "{C} apply {np}.",
+    "{C} work out {np}.",
+    "{C}, {imp}, please.",
+    "{C} find {np}.",
+    "Next step: {imp}.",
+    "{C} get {np}.",
+    "{C}, figure out {np}.",
+    "The step after that: {imp}.",
+    "{C} determine {np}."
    ],
    "holdout": [
     "{C}, take {np}."
@@ -3088,7 +3121,15 @@
     "{C}, {imp}; report the result.",
     "Lastly {imp}, and that is the answer.",
     "{C} calculate {np}. What do you get?",
-    "{C} calculate {np}. Final value?"
+    "{C} calculate {np}. Final value?",
+    "{C}, {imp}; that is the final answer.",
+    "{C} {imp}, and tell me the result.",
+    "Finally, {imp}. What is the answer?",
+    "To finish, {imp} and report it.",
+    "The last step: {imp}; give me that number.",
+    "{C} {imp}. That number is what I want.",
+    "{C}, {imp}, and stop there.",
+    "Last of all, {imp}; what do you get?"
    ],
    "holdout": [
     "Lastly {imp}, and that is the answer."
@@ -3172,7 +3213,25 @@
    "following that",
    "subsequently",
    "when that is done",
-   "later"
+   "later",
+   "after which",
+   "from there",
+   "building on that",
+   "using that",
+   "with that done",
+   "having done that",
+   "once that is known",
+   "on top of that",
+   "thereafter",
+   "in the next step",
+   "moving on",
+   "right after",
+   "as the next step",
+   "that done",
+   "with that result",
+   "carrying on",
+   "from that point",
+   "the step after"
   ],
   "rejected": {
    "so": "causal, not sequential",
@@ -3186,7 +3245,8 @@
   "holdout": [
    "with that in hand",
    "subsequently"
-  ]
+  ],
+  "note": "M5c: widened by hand (the M5b model learned the connective words, not their role: 12 with 2 held out were too few); the hold-outs 'with that in hand' / 'subsequently' unchanged"
  },
  "refs": {
   "prev": {
@@ -3198,7 +3258,19 @@
     "what you got",
     "the answer so far",
     "the outcome",
-    "that answer"
+    "that answer",
+    "the last result",
+    "the number you just got",
+    "that number",
+    "the value you just found",
+    "the latest result",
+    "what you just computed",
+    "the previous answer",
+    "that value",
+    "the figure you just got",
+    "what came out",
+    "the result you have",
+    "the number from the last step"
    ],
    "rejected": {
     "consequence": "not a value",
@@ -3210,7 +3282,8 @@
    "holdout": [
     "the outcome",
     "that answer"
-   ]
+   ],
+   "note": "M5c: widened by hand; the hold-outs unchanged"
   },
   "step": {
    "accepted": [
@@ -3219,24 +3292,43 @@
     "the answer from step {j}",
     "what step {j} gave",
     "the value from step {j}",
-    "the outcome of step {j}"
+    "the outcome of step {j}",
+    "the number from step {j}",
+    "step {j}'s answer",
+    "what you got in step {j}",
+    "the value step {j} produced",
+    "step {j}'s value",
+    "the figure from step {j}",
+    "what came out of step {j}",
+    "the answer step {j} gave",
+    "the result you got in step {j}",
+    "step {j}'s number"
    ],
    "holdout": [
     "the outcome of step {j}"
    ],
-   "note": "{j}: the step as a cardinal word (step one, step two): no digit run"
+   "note": "M5c: widened by hand; the hold-outs unchanged"
   },
   "step_k": {
    "accepted": [
     "the {k} number of step {j}",
     "the {k} value of step {j}'s result",
     "the {k} entry of what step {j} gave",
-    "the {k} item of step {j}"
+    "the {k} item of step {j}",
+    "the {k} number of step {j}'s answer",
+    "the {k} value from step {j}",
+    "the {k} number that step {j} gave",
+    "the {k} element of step {j}'s list",
+    "the {k} item in the result of step {j}",
+    "the {k} value of what step {j} returned",
+    "step {j}'s {k} number",
+    "the {k} figure of step {j}",
+    "the {k} of the numbers step {j} gave"
    ],
    "holdout": [
     "the {k} entry of what step {j} gave"
    ],
-   "note": "{k}: the position as an ordinal word (second), {j}: the step as a cardinal word (one)"
+   "note": "M5c: widened by hand; the hold-outs unchanged"
   },
   "ask": {
    "accepted": [
@@ -3321,7 +3413,7 @@
   }
  },
  "holdout": {
-  "rule": "an op's 'holdout' phrases, the frames' and connectives' and refs' 'holdout' entries and the held-out list format never occur in the training data; the evaluation's held-out phrasing families draw from them only; the stated-number phrases and frames (ops.lit, frames.notool / lit_first / lit_step) are hand-written; the M4 training templates (tfs/tooleval.py TEMPLATES index 0: 'What is {a} + {b} as an exact integer result?', 'Sort ascending {xs}.', ...) are accepted phrases from M5b on, never held out: the templated 1,000-case eval is a regression check",
+  "rule": "an op's 'holdout' phrases, the frames' and connectives' and refs' 'holdout' entries and the held-out list format never occur in the training data; the evaluation's held-out phrasing families draw from them only; the stated-number phrases and frames (ops.lit, frames.notool / lit_first / lit_step) are hand-written; the M4 training templates (tfs/tooleval.py TEMPLATES index 0: 'What is {a} + {b} as an exact integer result?', 'Sort ascending {xs}.', ...) are accepted phrases from M5b on, never held out: the templated 1,000-case eval is a regression check; M5c widened the connectives, reference wordings and chain frames by hand, hold-outs unchanged",
   "synonym_sets": [
    "each different value of {xs} once, ascending",
    "first settle this: {q}",
@@ -3332,7 +3424,6 @@
    "number {k} of {xs} ranked from the top, duplicates counted",
    "take {a} {b} times",
    "take {b} off {a}",
-   "tally {a} and {b}",
    "the Fibonacci number at index {n}",
    "the aggregate of {a} and {b}",
    "the littlest number in {xs}",

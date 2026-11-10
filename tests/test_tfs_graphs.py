@@ -234,6 +234,19 @@ def test_error_recovery_and_tool_error(planned):
     assert G.results(planned, ids) == [[19], [57]]
     ids0, mask0, _, info0 = G.document(planned, g, prompt_of, enc_, tm, rng, p_err=0.0)
     assert info0["errors"] == 0 and bl.ERR not in ids0
+    # M5c: a second, different wrong skeleton before the right one; and the loop's exit: three refusals, then
+    # " The tool reports an error." with no call made and no <|result|>
+    ids2, mask2, _, info2 = G.document(planned, g, prompt_of, enc_, tm, rng, p_err=1.0, p_double=1.0)
+    assert info2["errors"] == 4 and ids2.count(bl.ERR) == 4 and ids2.count(bl.GO) == 2
+    errs = [i for i, t in enumerate(ids2) if t == bl.ERR]
+    first = ids2[max(i for i in range(errs[0]) if ids2[i] == bl.BIND):errs[0]]
+    second = ids2[max(i for i in range(errs[1]) if ids2[i] == bl.BIND):errs[1]]
+    assert first != second and G.results(planned, ids2) == [[19], [57]]
+    ids3, mask3, _, info3 = G.document(planned, g, prompt_of, enc_, tm, rng, p_giveup=1.0)
+    assert info3["gave_up"] and info3["errors"] == 3 and ids3.count(bl.ERR) == 3 and bl.GO not in ids3
+    assert el.RES not in ids3 and G.results(planned, ids3) == []
+    e3 = [i for i, t in enumerate(ids3) if t == bl.ERR][-1]
+    assert all(m == 0 for m in mask3[ids3.index(bl.BIND):e3 + 1]) and mask3[e3 + 1] == 1 and mask3[-1] == 1
     eg = G.error_graph(rng)
     assert eg.value is None and eg.nodes[0].op == "div"
     ids, mask, _, info = G.document(planned, eg, prompt_of, enc_, tm, rng)
@@ -250,6 +263,7 @@ def test_write_and_eval(planned, tmp_path):
     meta = json.loads((tmp_path / "data" / "meta.json").read_text())
     assert meta["kind"] == "graphs-sft" and meta["train"]["graphs"] == 40 and meta["copies"] == 2
     assert 40 < meta["train"]["documents"] <= 80 and meta["train"]["error_recoveries"] > 0
+    assert "gave_up" in meta["train"] and meta["p_double"] == G.P_DOUBLE
     ids = np.fromfile(tmp_path / "data" / "train.bin", dtype=meta["dtype"])       # (uint32 at the real V)
     mask = np.fromfile(tmp_path / "data" / "train.mask.bin", dtype="u1")
     assert len(ids) == len(mask) == st["train"]["tokens"] and mask.sum() == st["train"]["trained"]

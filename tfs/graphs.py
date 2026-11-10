@@ -65,6 +65,8 @@ ALL_SKILLS = SKILLS + ("ask",)                             # with the self-call 
 LENGTH_W = [20, 15, 10, 8, 8, 8, 8, 8, 8, 8]              # chain lengths 1..10 (M5b: the short ones weighted up:
 #                                                            M5's first error was at step 1-2 at every length)
 P_ERR = 0.15                  # M5b: per bind call, a wrong skeleton first (-> <|bind_err|>, mask 0), then the right one
+P_DOUBLE = 0.3                # M5c: of those, a second, different wrong skeleton before the right one (a retry that differs)
+P_GIVEUP = 0.02               # M5c: documents that refuse three skeletons then say " The tool reports an error." (the loop's exit)
 P_TOOL_ERR = 0.03             # M5b: a one-call question the tool refuses (an inexact division): " The tool reports an error."
 MARK, MEND = "\x01", "\x02"  # around a constant's key before its digits while rendering: its run is a slot
 # the tools' traces are the bulk of a document (a vm run emits ~8 tokens per loop iteration, a bignum ~2 rows of its
@@ -644,31 +646,43 @@ def _ask_tools(ts):
     return [t for t in ts.tools if t.kind in ("ask", "ask_copy")]
 
 
-def wrong_skeleton(bl, sk, nruns, spans):
-    """A skeleton the net refuses: one reference replaced by a slot past the question's numbers or by a result
-    reference to a span that does not exist yet (None if the skeleton has no reference to replace)."""
+def wrong_skeletons(bl, sk, nruns, spans):
+    """Skeletons the net refuses, distinct, up to three: one reference replaced by a slot past the question's
+    numbers, by a result reference to a span that does not exist yet, or by the slot after that; [] if the skeleton
+    has no reference to replace."""
     refs = [i for i, t in enumerate(sk) if t in bl.refs]
     if not refs or any(t in (bl.RALL, bl.LAST, bl.ALL, bl.INIT, bl.TAIL, *bl.R) for t in sk):
         # (a refused skeleton's closer opens a result span that never closes, so until the next closed span the
         # latest-span references <|arg_rall|> / <|arg_r{k}|> are dead: no error example on a call that needs them)
-        return None
-    bad = bl.U[nruns] if nruns < bl.KU else (bl.C[spans][0] if spans < bl.J else None)
-    if bad is None:
-        return None
-    out = list(sk)
-    out[refs[len(refs) // 2]] = bad
+        return []
+    bads = ([bl.U[nruns]] if nruns < bl.KU else []) + ([bl.C[spans][0]] if spans < bl.J else []) + \
+        ([bl.U[nruns + 1]] if nruns + 1 < bl.KU else [])
+    out = []
+    for i, bad in enumerate(bads):
+        w = list(sk)
+        w[refs[(len(refs) // 2 + i) % len(refs)]] = bad
+        if w not in out:
+            out.append(w)
     return out
 
 
-def document(ts, graph, prompt_of, enc, tm, rng, hold=False, depth=0, text=None, p_err=0.0):
+def wrong_skeleton(bl, sk, nruns, spans):
+    w = wrong_skeletons(bl, sk, nruns, spans)
+    return w[0] if w else None
+
+
+def document(ts, graph, prompt_of, enc, tm, rng, hold=False, depth=0, text=None, p_err=0.0, p_double=0.0,
+             p_giveup=0.0):
     """(ids, mask, docs, info) of a graph's conversation: the token tape and the mask (1 on the model's tokens), the
     ask nodes' sub-conversations as separate (ids, mask) documents, and the case's info; None if the graph has no
     skeleton (a reference out of the layout). prompt_of(text, depth) -> the conversation's prompt ids; the ask
     call's prompt is the sub-question's user content (what the runtime puts in the sub-conversation). Every call's
     result span is checked against the oracle (`verify`). p_err: per bind call, the probability of an error-recovery
     example: a wrong skeleton first (mask 0: the context shows an error, the supervised continuation is the retry),
-    the net's <|bind_err|>, then the right skeleton. A graph whose value is None (`error_graph`): the tool refuses the
-    call and the reply says so."""
+    the net's <|bind_err|>, then the right skeleton; p_double: of those, a second, different wrong skeleton before the
+    right one; p_giveup: documents whose first bind call is refused three times (three distinct wrong skeletons,
+    mask 0) and whose reply then says " The tool reports an error." (the loop's exit; info["gave_up"]). A graph
+    whose value is None (`error_graph`): the tool refuses the call and the reply says so."""
     if text is None:
         text, runs = render(rng, graph, hold)
     else:
@@ -684,7 +698,7 @@ def document(ts, graph, prompt_of, enc, tm, rng, hold=False, depth=0, text=None,
     reply, docs = [], []
     asks = _ask_tools(ts)
     tool_nodes = graph.calls()
-    errors = 0
+    errors, gave_up, done = 0, False, 0                                 # done: the calls made (a give-up stops early)
     for (kind, sk), n in zip(sks, tool_nodes):
         if kind == "ask":
             if not asks or depth + 1 > asks[0].lay.D:
@@ -702,22 +716,33 @@ def document(ts, graph, prompt_of, enc, tm, rng, hold=False, depth=0, text=None,
                 t.pages = lambda p, d, a=list(page): a
             for x in [lay.OPEN[depth + 1], *content, lay.END]:
                 TE.drain(specs, toks, x, reply)
+            done += 1
             continue
-        if kind == "bind" and p_err > 0 and rng.random() < p_err:
+        if kind == "bind" and (p_err > 0 or p_giveup > 0):
             bl = ts.get("bind").lay
             spans = len(results(ts, prompt + [t for t, _ in reply]))
-            bad = wrong_skeleton(bl, sk, runs["n"], spans)
-            if bad is not None:
+            bads = wrong_skeletons(bl, sk, runs["n"], spans)
+            if errors == 0 and not gave_up and len(bads) >= 3 and rng.random() < p_giveup:
+                take = bads[:3]                                         # the loop's exit: three refusals, then stop
+                gave_up = True
+            elif bads and rng.random() < p_err:
+                take = bads[:2] if len(bads) >= 2 and rng.random() < p_double else bads[:1]
+            else:
+                take = []
+            for bad in take:
                 n0 = len(reply)
                 for x in bad:
                     TE.drain(specs, toks, x, reply)
                 assert reply[-1] == (bl.ERR, False), "the wrong skeleton must be refused"
                 reply[n0:] = [(t, False) for t, _ in reply[n0:]]        # mask 0 on the error
                 errors += 1
+            if gave_up:
+                break
         for x in sk:
             TE.drain(specs, toks, x, reply)
+        done += 1
     el = ts.get("echo")
-    if graph.value is None:                                             # the tool refused the call
+    if graph.value is None or gave_up:                                  # the tool refused the call
         for x in enc(" The tool reports an error."):
             TE.drain(specs, toks, x, reply)
     elif tool_nodes:
@@ -728,16 +753,16 @@ def document(ts, graph, prompt_of, enc, tm, rng, hold=False, depth=0, text=None,
     else:                                                               # a no-tool question: the literal number
         for x in enc(" The result is " + answer_text(graph.value) + " ."):
             TE.drain(specs, toks, x, reply)
-    if depth > 0 and graph.value is not None:                           # the literal answer the caller can read
+    if depth > 0 and graph.value is not None and not gave_up:           # the literal answer the caller can read
         for x in enc(" Answer: " + answer_text(graph.value) + " ."):
             TE.drain(specs, toks, x, reply)
     TE.drain(specs, toks, tm["end"], reply)
     ids = prompt + [t for t, _ in reply]
     mask = [0] * len(prompt) + [int(w) for _, w in reply]
-    verify(ts, ids, graph)
+    verify(ts, ids, graph, upto=done if gave_up else None)
     info = dict(text=text, length=len(graph.nodes), calls=len(tool_nodes), shape=sha(shape(graph.nodes))[:16],
                 value=graph.value, skills=sorted({n.skill for n in graph.nodes}), hold=hold, depth=depth,
-                keys=sorted(keys_of(graph)), prompt=len(prompt), skeletons=sks, errors=errors)
+                keys=sorted(keys_of(graph)), prompt=len(prompt), skeletons=sks, errors=errors, gave_up=gave_up)
     return ids, mask, docs, info
 
 
@@ -751,10 +776,13 @@ def results(ts, ids):
     return [[int("".join(map(str, sp._value(s, L)))) for s, L in span] for span in spans]
 
 
-def verify(ts, ids, graph):
-    """The forced result spans equal the oracle's values, node by node (a negative last value: its digits)."""
+def verify(ts, ids, graph, upto=None):
+    """The forced result spans equal the oracle's values, node by node (a negative last value: its digits); upto:
+    only the first `upto` calls were made (a document that gave up)."""
     got = results(ts, ids)
     want = [[abs(x) for x in value_of(n.value)] for n in graph.calls() if n.value is not None]   # (a refused call: no span)
+    if upto is not None:
+        want = want[:upto]
     assert got == want, f"the tools' results differ from the oracle's: {got} != {want}"
 
 
@@ -796,7 +824,7 @@ def pick_length(rng, lengths=None):
 
 
 def generate(ts, prompt_of, enc, tm, rng, split, skills=SKILLS, hold=False, lengths=None, exclude=frozenset(),
-             ask_depth=1, tries=60, p_err=0.0, p_tool_err=0.0):
+             ask_depth=1, tries=60, p_err=0.0, p_tool_err=0.0, p_double=0.0, p_giveup=0.0):
     """One case of a split ("train": training shapes; "heldout": held-out shapes) and phrasing set (hold: the
     held-out synonym sets, frames, connectives and list format), of a length drawn from `lengths` (default: the
     training weights), with no operand key in `exclude`: (ids, mask, docs, info, graph), or None."""
@@ -810,7 +838,7 @@ def generate(ts, prompt_of, enc, tm, rng, split, skills=SKILLS, hold=False, leng
                 continue
         if exclude and any(k in exclude for k in keys_of(g)):
             continue
-        d = document(ts, g, prompt_of, enc, tm, rng, hold, p_err=p_err)
+        d = document(ts, g, prompt_of, enc, tm, rng, hold, p_err=p_err, p_double=p_double, p_giveup=p_giveup)
         if d is None:
             continue
         return (*d, g)
@@ -842,7 +870,7 @@ def _real(ts, tokenizer_path):
 
 
 def write(ts, tokenizer_path, out, n_train, n_valid, seed=20261110, skills=SKILLS, log=print, codec=None,
-          tokenizer_out=None, copies=2, p_err=P_ERR, p_tool_err=P_TOOL_ERR):
+          tokenizer_out=None, copies=2, p_err=P_ERR, p_tool_err=P_TOOL_ERR, p_double=P_DOUBLE, p_giveup=P_GIVEUP):
     """Training and validation files (uint32 tokens, uint8 masks, meta.json, the tokenizer, keys.json: the operand
     pairs and lists used) from training shapes with training phrasings; a sub-conversation precedes its caller.
     codec: (tok, tm, enc, prompt_of) in place of the tokenizer's (the tests' toy). tokenizer_out: the tokenizer.json
@@ -858,15 +886,16 @@ def write(ts, tokenizer_path, out, n_train, n_valid, seed=20261110, skills=SKILL
     keys, stats = set(), {}
     for split, n in (("train", n_train), ("valid", n_valid)):
         ids, mask = [], []
-        lengths, docs_n, skills_n, with_ask, errors, tool_errors, doc_lens = {}, 0, {}, 0, 0, 0, []
+        lengths, docs_n, skills_n, with_ask, errors, tool_errors, doc_lens, gaveups = {}, 0, {}, 0, 0, 0, [], 0
         for i in range(n):
-            d = generate(ts, prompt_of, enc, tm, rng, "train", skills, p_err=p_err, p_tool_err=p_tool_err)
+            d = generate(ts, prompt_of, enc, tm, rng, "train", skills, p_err=p_err, p_tool_err=p_tool_err,
+                         p_double=p_double, p_giveup=p_giveup)
             if d is None:
                 continue
             a, m, docs, info, g = d
             versions = [(a, m, docs, info)]
             for _ in range(copies - 1):                                 # the same graph in another phrasing
-                d2 = document(ts, g, prompt_of, enc, tm, rng, p_err=p_err)
+                d2 = document(ts, g, prompt_of, enc, tm, rng, p_err=p_err, p_double=p_double, p_giveup=p_giveup)
                 if d2 is not None:
                     versions.append(d2)
             for a, m, docs, info in versions:
@@ -878,6 +907,7 @@ def write(ts, tokenizer_path, out, n_train, n_valid, seed=20261110, skills=SKILL
                 docs_n += 1 + len(docs)
                 doc_lens.append(len(a))
                 errors += info["errors"]
+                gaveups += int(info["gave_up"])
                 tool_errors += int(info["value"] is None)
                 with_ask += int("ask" in info["skills"])
                 lengths[info["length"]] = lengths.get(info["length"], 0) + 1
@@ -890,7 +920,7 @@ def write(ts, tokenizer_path, out, n_train, n_valid, seed=20261110, skills=SKILL
         np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
         dl = np.array(doc_lens)
         stats[split] = dict(graphs=n, documents=docs_n, with_ask=with_ask, tokens=len(ids), trained=int(np.sum(mask)),
-                            error_recoveries=errors, tool_errors=tool_errors,
+                            error_recoveries=errors, tool_errors=tool_errors, gave_up=gaveups,
                             doc_tokens={k: int(np.percentile(dl, q)) for k, q in (("p50", 50), ("p90", 90), ("p99", 99), ("max", 100))},
                             over_512=float(np.mean(dl > 512)), over_1024=float(np.mean(dl > 1024)),
                             lengths={str(k): v for k, v in sorted(lengths.items())}, skills=skills_n)
@@ -904,7 +934,8 @@ def write(ts, tokenizer_path, out, n_train, n_valid, seed=20261110, skills=SKILL
                                                 "lists": sorted(list(k[1]) for k in keys if k[0] == "list")}))
     D.write_meta(out, {"kind": "graphs-sft", "seed": seed, "skills": list(skills), "table": "tfs/paraphrase_table.json",
                        "hold_shapes": HOLD_SHAPES, "holdout": TABLE["holdout"]["rule"], "copies": copies, "p_err": p_err,
-                       "p_tool_err": p_tool_err, "length_weights": LENGTH_W, **stats})
+                       "p_tool_err": p_tool_err, "p_double": p_double, "p_giveup": p_giveup, "length_weights": LENGTH_W,
+                       **stats})
     return stats
 
 
@@ -1009,6 +1040,8 @@ def main():
     d.add_argument("--copies", type=int, default=2, help="documents per graph, each its own phrasing")
     d.add_argument("--p-err", type=float, default=P_ERR)
     d.add_argument("--p-tool-err", type=float, default=P_TOOL_ERR)
+    d.add_argument("--p-double", type=float, default=P_DOUBLE)
+    d.add_argument("--p-giveup", type=float, default=P_GIVEUP)
     e = sub.add_parser("eval")
     e.add_argument("--step", required=True)
     e.add_argument("--out", required=True)
@@ -1028,7 +1061,8 @@ def main():
     tj = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
     if a.cmd == "data":
         print(json.dumps(write(ts, tj, a.out, a.train, a.valid, a.seed, tuple(a.skills.split(",")),
-                               tokenizer_out=a.tokenizer_out, copies=a.copies, p_err=a.p_err, p_tool_err=a.p_tool_err)))
+                               tokenizer_out=a.tokenizer_out, copies=a.copies, p_err=a.p_err, p_tool_err=a.p_tool_err,
+                               p_double=a.p_double, p_giveup=a.p_giveup)))
     elif a.cmd == "eval":
         exclude = set()
         for p in a.exclude:
