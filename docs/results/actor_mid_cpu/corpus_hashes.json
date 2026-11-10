@@ -1,0 +1,20 @@
+{
+  "initial_uniform": {
+    "train.tokens.npy": "2b6f23c92a4920590e86dc3d711c3fddf3d697a2eca6f0900f472a55b5ccc640",
+    "train.targets.npy": "cd57a821065eed6c2b7d0642b7a1692e10ebae3fd409ef7f1f2692be6706b7e3",
+    "train.shifts.npy": "56c01c624724e6dafdaeaecfffbc2f7f65a89f6ba098d20ed5b043c438913104",
+    "projection.npy": "5fe2b76c33f8fb903b1c172ca8f7d0d4febefeb2f3c4d35ce303aaea9585b7ab"
+  },
+  "early_injection_balanced": {
+    "train.tokens.npy": "2b6f23c92a4920590e86dc3d711c3fddf3d697a2eca6f0900f472a55b5ccc640",
+    "train.targets.npy": "cd57a821065eed6c2b7d0642b7a1692e10ebae3fd409ef7f1f2692be6706b7e3",
+    "train.shifts.npy": "56c01c624724e6dafdaeaecfffbc2f7f65a89f6ba098d20ed5b043c438913104",
+    "projection.npy": "5fe2b76c33f8fb903b1c172ca8f7d0d4febefeb2f3c4d35ce303aaea9585b7ab"
+  },
+  "publication_injection": {
+    "train.tokens.npy": "2b6f23c92a4920590e86dc3d711c3fddf3d697a2eca6f0900f472a55b5ccc640",
+    "train.targets.npy": "cd57a821065eed6c2b7d0642b7a1692e10ebae3fd409ef7f1f2692be6706b7e3",
+    "train.shifts.npy": "6eb675e0decc2dd2709096f502e99e0c6f4b73b8cdb45b293bd091faea4185f9",
+    "projection.npy": "5fe2b76c33f8fb903b1c172ca8f7d0d4febefeb2f3c4d35ce303aaea9585b7ab"
+  }
+}

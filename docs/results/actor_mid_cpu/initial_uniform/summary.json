@@ -1,0 +1,75 @@
+{
+  "status": "interrupted after systematic inline-port failure, before causal/timing phases",
+  "training": {
+    "warmup_steps": 0,
+    "balance": 0,
+    "joint_steps": 4000,
+    "positions": 2560000,
+    "supervised": 795542,
+    "seconds": 453.697364,
+    "last_minibatch_loss": 0.02065078071925951
+  },
+  "summary": {
+    "leaf": {
+      "inline": {
+        "total": 72,
+        "correct": 0,
+        "exact_execution": 0
+      },
+      "token": {
+        "total": 72,
+        "correct": 67,
+        "exact_execution": 67
+      }
+    },
+    "delegate": {
+      "inline": {
+        "total": 72,
+        "correct": 0,
+        "exact_execution": 0
+      },
+      "token": {
+        "total": 72,
+        "correct": 67,
+        "exact_execution": 67
+      }
+    },
+    "nested": {
+      "inline": {
+        "total": 72,
+        "correct": 0,
+        "exact_execution": 0
+      },
+      "token": {
+        "total": 72,
+        "correct": 67,
+        "exact_execution": 67
+      }
+    },
+    "deep": {
+      "inline": {
+        "total": 72,
+        "correct": 72,
+        "exact_execution": 72
+      },
+      "token": {
+        "total": 72,
+        "correct": 72,
+        "exact_execution": 72
+      }
+    },
+    "chain": {
+      "inline": {
+        "total": 35,
+        "correct": 8,
+        "exact_execution": 6
+      },
+      "token": {
+        "total": 35,
+        "correct": 35,
+        "exact_execution": 35
+      }
+    }
+  },
+  "checkpoint_sha256": "522f069b2f097dc4cb69051519af940c4eea8095025b36cd13a3e1d5540dd6bb"
+}

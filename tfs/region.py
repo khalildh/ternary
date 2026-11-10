@@ -22,9 +22,9 @@ REGS = ('depth', 'owner', 'serial', 'quote', 'request', 'qstart', 'pub', 'pstart
         'mode', 'cursor', 'limit', 'parent0', 'parent1', 'halt')
 
 
-def export(directory):
+def export(directory, vocabulary=D.V):
     directory = Path(directory)
-    for name, args in [('controller', [str(D.V)]), ('mask', [])]:
+    for name, args in [('controller', [str(vocabulary)]), ('mask', [])]:
         out = directory / name
         out.mkdir(parents=True, exist_ok=True)
         source = 'region_net.tern' if name == 'controller' else 'region_mask.tern'
@@ -36,7 +36,7 @@ def export(directory):
                                       breaks=[D.ERROR], quotes=True)],
                 dst=[dict(kind='region', openers=[D.ASK], closers=[D.GO], lo=D.ASK, S=1)],
                 bind=None, ctx={}, digits=[], user=D.PAD, end=D.PAD)
-    FR.export(directory / 'front', decl, D.V)
+    FR.export(directory / 'front', decl, vocabulary)
     return directory
 
 
@@ -60,13 +60,13 @@ class NumericCircuit:
 
 
 class Nets:
-    def __init__(self, directory):
+    def __init__(self, directory, vocabulary=D.V):
         import json
         directory = Path(directory)
-        self.control = NumericCircuit(directory / 'controller', D.V)
+        self.control = NumericCircuit(directory / 'controller', vocabulary)
         self.permission = NumericCircuit(directory / 'mask', 2)
         decl = json.loads((directory / 'front/front.json').read_text())
-        self.front = CI.Circuit(directory / 'front', FR.features(decl), D.V)
+        self.front = CI.Circuit(directory / 'front', FR.features(decl), vocabulary)
 
     def tick(self, state, token, at):
         return {k: int(v) for k, v in self.control(token=token, at=at, **state).items()}
@@ -116,7 +116,7 @@ class Clock:
         token = int(token)
         if self.state['halt']:
             raise ValueError('clock halted')
-        if not 0 <= token < D.V:
+        if not 0 <= token < self.base.cfg.V:
             raise ValueError('token outside vocabulary')
         forced = self.readout()
         if forced is not None and token != forced:
