@@ -560,9 +560,61 @@ trimmed `padding.npy`, the tokenizer naming the 72 tokens).
 |---|---|---|---|---|---|---|
 | RAW896 (the base) | 2.8% | 0.4% | 10.2% | 78.0% | 3.2045 | 1.9940 |
 | M4 step_00800 (24-token block) | | | | 100.0% | 3.2294 | 2.0224 |
-| M5 checkpoints | | | | | | |
+| M5 step_07813 (final, 16M tokens) | 17.0% [15.0, 19.3] | 7.9% [6.5, 9.7] | 63.0% | | | |
 
-The per-family and per-length tables of each checkpoint's `report.md` go here when the run has produced them.
+M5's final checkpoint by family: train_shape.train_phrasing 20.0% / 11.1%, heldout_shape.train_phrasing 22.7% /
+11.5% (the shape hold-out costs nothing), the two heldout_phrasing families 14.1% / 5.2% and 14.8% / 5.6% (the
+phrasing hold-out costs 6-8 points), ood_length 0 / 0. By chain length (answers): 63% / 36% / 25% / 20% / 15% / 7% /
+6% / 3% / 2% / 2% for lengths 1..10; calls exact 61% / 17% / 4% / 2% / 0. The graph validation loss fell 0.717 ->
+0.395 and was still falling at the end. Intermediate checkpoints and the final M4-set / language numbers follow.
+
+**Failure modes of step_07813** (`scratchpad/failures.py` over `rows.json`: the model's calls as the nets ran them
+against the teacher's, the first differing step; 1,133 cases, 88 right):
+
+| first error | n | what |
+|---|---|---|
+| a valid but wrong call | 938 | the net expanded a well-formed skeleton that was not the teacher's |
+| of which: sort list with the wrong element count | 220 | the model writes **4 elements whatever the list's length** (teacher 5 -> model 4: 54; 3 -> 4: 43; 2 -> 4: 38; 4 -> 5: 24): it does not count the list's numbers |
+| wrong sort op | 113 | (desc for sort, min for max, ...) |
+| wrong tool | 107 | calc for big and the reverse (both "add / multiply ... exactly"), sort for calc |
+| vm operand digits wrong | 91 | the only literal digits in the protocol (the program's `set` / `dig` operands) are retyped wrong |
+| wrong calc / big op | 86 | |
+| wrong question slot (`<|arg_k|>` for another k) | 87 | mostly in long questions (16 numbers) |
+| vm written for a bind call or the reverse | 105 | "add up every whole number from 1 to n" vs "add ..." |
+| wrong vm program | 28 | |
+| a result reference for a slot or the reverse | 60 | |
+| `<|bind_err|>` (the net refused the skeleton) | 38 | and **after every bind_err the model leaves the protocol**: 241 of 241 errs are followed by literal tool tokens (`<|big_eq|>`, `<|sort_arg|> ...`), then text ("The second key is ..."), never by a new `<|bind|>` |
+| spurious extra call after the right calls | 43 | 13 of them at length 1: the prior for "another call" (92.6% of the training documents have more than one) |
+| stopped early / wrong restatement | 2 | |
+
+The first error is at step 1 or 2 at **every** length (median 1-2, mean 1.2-1.9): the long chains fail on the same
+first-step parsing the short ones fail on, not on depth; 302 replies never write `<|result|>` and 258 retype digits
+in prose. "The second key is ..." is the answer frame of the kept curriculum's `dictionary.compare_known_and_missing`
+family (1,330 of the 28,000 skills documents, `tfs/full_skill_curriculum.py`: "... The second key is absent."): the
+graph data has no example of what follows an error, so the model falls back to the nearest frame it has seen after a
+tool's error token.
+
+**M5b recipe** (proposed from the above; the generator changes are small):
+1. **More graphs, shorter**: 40,000 training graphs (12 min to generate) with the length weights turned round: lengths
+   1 / 2 / 3 at 20 / 15 / 10% and 4..10 flat (~8% each). The first error is at step 1-2 whatever the length, so a
+   10-call document carries little more signal per token than a 2-call one, and 1-2 call documents fix the "another
+   call" prior (the spurious extra calls).
+2. **Error recovery** in the teacher: with probability 0.15 per call, write a wrong skeleton first (a wrong slot, a
+   missing element), let the net force `<|bind_err|>`, then the right skeleton; the wrong skeleton's tokens get mask
+   0 (the context shows an error; the supervised continuation is the retry), the retry mask 1. And a tool-error
+   family: a graph whose call the tool refuses (an inexact division) ends ` The tool reports an error.` as the M1
+   teacher does, so an error has a learned continuation instead of the dictionary frame.
+3. **One way to write a list**: element-wise only (drop the all-forms from the teacher; M = 12 holds five
+   elements), and lists of 2..5 drawn so that every length is equally frequent per op; the element-count errors are
+   the single largest mode. Longer term a slice reference (`<|arg_k..m|>`) would remove the counting altogether.
+4. **vm**: single-digit operands only (sum 1..n, Fibonacci(n), n! for n <= 9, gcd of two digits), so the program's
+   operand is one `set` with one digit: the retyped-digit mode (91) goes away and the program stays a template; or
+   drop vm from the chains and keep it in the skills set (its value is the program-writing skill, not the chains).
+5. **Phrasing**: keep the table (the phrasing hold-out costs 6-8 points, the shape hold-out nothing), but render
+   each training graph in two phrasings (same graph, two documents) so an op's paraphrases are seen with the same
+   data flow.
+6. Keep the window at 1024, the shares, lr 33554; 24M tokens (the loss was still falling); the "done" decision is
+   already supervised (the token after the last `<|..._done|>` is the written ` The` of the restatement, mask 1).
 
 **Run notes**: (1) the serve decoder's context is the checkpoint's T = 512 unless `tmax=` says otherwise; the first
 baseline eval failed at once ("the prompt (513 tokens) is longer than the context (512)"), hence `--graphs`'s
