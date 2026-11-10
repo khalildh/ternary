@@ -11,6 +11,8 @@
 //               {type: "error", message}
 // A private Space's files need the page's signed query (?__sign=...): in the hub's iframe the login cookie is a
 // third-party cookie, which the browser may block. Every fetch carries the query; the cache keys don't (it changes).
+// ?m=NAME picks the model directory model_NAME/ (letters, digits, -, _); without it model/
+const DIR = (() => { const m = new URLSearchParams(self.location.search).get("m"); return m && /^[A-Za-z0-9_-]{1,32}$/.test(m) ? `model_${m}/` : "model/"; })();
 const SIGN = self.location.search;
 const signed = (u) => u + SIGN;
 
@@ -59,11 +61,11 @@ async function load() {
   const t0 = performance.now();
   let cache;
   try { cache = await caches.open(CACHE); } catch { cache = { match: async () => undefined, put: async () => {} }; }
-  meta = await (await fetch(signed("model/model.json"), { cache: "no-cache" })).json();
+  meta = await (await fetch(signed(DIR + "model.json"), { cache: "no-cache" })).json();
   const [{ default: createDecoder }, { Tokenizer }] =
     await Promise.all([import(signed("./decoder.js")), import(signed("./tokenizers.js"))]);
   M = await createDecoder({ locateFile: (p) => signed(p) });
-  const tj = await (await fetchCached(cache, "model/tokenizer.json.gz")).body
+  const tj = await (await fetchCached(cache, DIR + "tokenizer.json.gz")).body
     .pipeThrough(new DecompressionStream("gzip"));
   tok = new Tokenizer(await new Response(tj).json(), {});
   for (const s of STOPS) { const id = tok.encode(s, { add_special_tokens: false }).ids; if (id.length === 1) stopIds.add(id[0]); }
@@ -72,13 +74,13 @@ async function load() {
   let off = base, loaded = 0;
   const total = meta.gz_bytes + (meta.tools ? meta.tools.gz_bytes : 0);
   const progress = (n) => { loaded += n; postMessage({ type: "progress", loaded, total, phase: "weights" }); };
-  for (const p of meta.parts) off += await gunzipInto(await fetchCached(cache, "model/" + p, progress), off);
+  for (const p of meta.parts) off += await gunzipInto(await fetchCached(cache, DIR + p, progress), off);
   if (off - base !== meta.bytes) throw new Error(`weights: ${off - base} bytes, want ${meta.bytes}`);
   const rc = M._dec_init(base);
   if (rc !== 0) throw new Error("dec_init: " + rc);
   if (meta.tools) {                       // the tool nets: their blob, then the nets' caches for the context
     const tb = M._dec_alloc(meta.tools.bytes + 16);
-    const n = await gunzipInto(await fetchCached(cache, "model/" + meta.tools.file, progress), tb);
+    const n = await gunzipInto(await fetchCached(cache, DIR + meta.tools.file, progress), tb);
     if (n !== meta.tools.bytes) throw new Error(`tools: ${n} bytes, want ${meta.tools.bytes}`);
     const rt = M._tn_init(tb, M._dec_tmax());
     if (rt !== 0) throw new Error("tn_init: " + rt);

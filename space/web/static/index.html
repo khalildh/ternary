@@ -62,6 +62,7 @@ details textarea { width: 100%; margin-top: 8px; }
   <h1>Ternary Chat</h1>
   <span class="note" id="note">An integer-only ternary hybrid running in your browser. A research demo: often wrong, not for advice.</span>
   <span class="spacer"></span>
+  <label class="toggle" title="Which trained model to run. The first is the default.">Model <select id="model"></select></label>
   <label class="toggle" id="toolsLabel" title="Compiled tool nets beside the model: calculator, list operations, big numbers, the interpreter, operand binding and the echo. The tokens they force are highlighted."><input type="checkbox" id="tools" checked> Tools</label>
   <button class="btn" id="clear" type="button">Clear</button>
 </header>
@@ -226,6 +227,17 @@ async function runBench() {
 }
 
 worker.postMessage({ type: "load" });
+// the models this Space carries (models.json, written by space/make_space.py); ?m= picks one, a change reloads
+(async () => {
+  try {
+    const list = await (await fetch("models.json" + location.search, { cache: "no-cache" })).json();
+    const cur = new URLSearchParams(location.search).get("m") || "";
+    const sel = document.getElementById("model");
+    for (const m of list) { const o = document.createElement("option"); o.value = m.key; o.textContent = m.label; o.title = m.about || ""; if (m.key === cur) o.selected = true; sel.appendChild(o); }
+    sel.onchange = () => { const q = new URLSearchParams(location.search); if (sel.value) q.set("m", sel.value); else q.delete("m"); location.search = q.toString(); };
+  } catch (e) { const l = document.getElementById("model"); if (l) l.parentElement.hidden = true; }
+})();
+
 </script>
 </body>
 </html>
