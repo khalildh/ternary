@@ -1,0 +1,2003 @@
+{
+  "method": "Full-valued rolling state as one sparse tensor role; magnitude-weighted coordinate sampling and dense read",
+  "dataset": "roneneldan/TinyStories",
+  "dataset_revision_requested": "f54c09fd23315a6f9c86f9dc80f725de7d8f9c64",
+  "sample_sha256": "5a0d82d698ad908b60e2368179eb7d02366a9584b57c31fcaccf2d7d2c236a4d",
+  "tokenizer": "openai-community/gpt2",
+  "tokenizer_revision": "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+  "train_stories": 48,
+  "validation_stories": 12,
+  "max_tokens_per_story": 64,
+  "width": 64,
+  "seed": 20261109,
+  "query_seed": 20261109,
+  "matchings": 8,
+  "baseline_sparse_tensor": {
+    "associations": 2976,
+    "occupied_cells": 105862,
+    "packed_bytes": 846896
+  },
+  "full_state_tensor": {
+    "associations": 2976,
+    "attempted_writes": 119040,
+    "occupied_cells": 112432,
+    "packed_bytes": 899456,
+    "mean_distinct_state_coordinates_per_association": 23.77
+  },
+  "codebook_bytes": 33792,
+  "heldout": {
+    "queries": 120,
+    "target_oov": 14,
+    "mean_top5_state_energy_fraction": 0.43904,
+    "metrics": {
+      "top5_trits": {
+        "top1": 26,
+        "top5": 42,
+        "zero_scores": 25,
+        "mrr": 0.27499
+      },
+      "full_read_sparse_write": {
+        "top1": 30,
+        "top5": 45,
+        "zero_scores": 25,
+        "mrr": 0.30332
+      },
+      "all_values": {
+        "top1": 29,
+        "top5": 42,
+        "zero_scores": 25,
+        "mrr": 0.29504
+      }
+    },
+    "query_ranks": [
+      {
+        "story_index": 0,
+        "position": 6,
+        "target_oov": false,
+        "top5_trits_rank": 418,
+        "full_read_sparse_write_rank": 43,
+        "all_values_rank": 92
+      },
+      {
+        "story_index": 0,
+        "position": 8,
+        "target_oov": false,
+        "top5_trits_rank": 482,
+        "full_read_sparse_write_rank": 367,
+        "all_values_rank": 301
+      },
+      {
+        "story_index": 0,
+        "position": 10,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 0,
+        "position": 22,
+        "target_oov": false,
+        "top5_trits_rank": 225,
+        "full_read_sparse_write_rank": 225,
+        "all_values_rank": 225
+      },
+      {
+        "story_index": 0,
+        "position": 32,
+        "target_oov": false,
+        "top5_trits_rank": 50,
+        "full_read_sparse_write_rank": 185,
+        "all_values_rank": 15
+      },
+      {
+        "story_index": 0,
+        "position": 38,
+        "target_oov": false,
+        "top5_trits_rank": 461,
+        "full_read_sparse_write_rank": 493,
+        "all_values_rank": 450
+      },
+      {
+        "story_index": 0,
+        "position": 41,
+        "target_oov": false,
+        "top5_trits_rank": 13,
+        "full_read_sparse_write_rank": 13,
+        "all_values_rank": 13
+      },
+      {
+        "story_index": 0,
+        "position": 42,
+        "target_oov": true,
+        "top5_trits_rank": 0,
+        "full_read_sparse_write_rank": 0,
+        "all_values_rank": 0
+      },
+      {
+        "story_index": 0,
+        "position": 49,
+        "target_oov": false,
+        "top5_trits_rank": 22,
+        "full_read_sparse_write_rank": 22,
+        "all_values_rank": 22
+      },
+      {
+        "story_index": 1,
+        "position": 6,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 1,
+        "position": 15,
+        "target_oov": true,
+        "top5_trits_rank": 0,
+        "full_read_sparse_write_rank": 0,
+        "all_values_rank": 0
+      },
+      {
+        "story_index": 1,
+        "position": 21,
+        "target_oov": true,
+        "top5_trits_rank": 0,
+        "full_read_sparse_write_rank": 0,
+        "all_values_rank": 0
+      },
+      {
+        "story_index": 1,
+        "position": 24,
+        "target_oov": false,
+        "top5_trits_rank": 19,
+        "full_read_sparse_write_rank": 19,
+        "all_values_rank": 19
+      },
+      {
+        "story_index": 1,
+        "position": 25,
+        "target_oov": true,
+        "top5_trits_rank": 0,
+        "full_read_sparse_write_rank": 0,
+        "all_values_rank": 0
+      },
+      {
+        "story_index": 1,
+        "position": 31,
+        "target_oov": true,
+        "top5_trits_rank": 0,
+        "full_read_sparse_write_rank": 0,
+        "all_values_rank": 0
+      },
+      {
+        "story_index": 1,
+        "position": 47,
+        "target_oov": false,
+        "top5_trits_rank": 303,
+        "full_read_sparse_write_rank": 269,
+        "all_values_rank": 406
+      },
+      {
+        "story_index": 1,
+        "position": 56,
+        "target_oov": false,
+        "top5_trits_rank": 2,
+        "full_read_sparse_write_rank": 17,
+        "all_values_rank": 7
+      },
+      {
+        "story_index": 1,
+        "position": 59,
+        "target_oov": false,
+        "top5_trits_rank": 223,
+        "full_read_sparse_write_rank": 107,
+        "all_values_rank": 270
+      },
+      {
+        "story_index": 2,
+        "position": 15,
+        "target_oov": true,
+        "top5_trits_rank": 0,
+        "full_read_sparse_write_rank": 0,
+        "all_values_rank": 0
+      },
+      {
+        "story_index": 2,
+        "position": 20,
+        "target_oov": false,
+        "top5_trits_rank": 73,
+        "full_read_sparse_write_rank": 73,
+        "all_values_rank": 73
+      },
+      {
+        "story_index": 2,
+        "position": 21,
+        "target_oov": false,
+        "top5_trits_rank": 14,
+        "full_read_sparse_write_rank": 14,
+        "all_values_rank": 14
+      },
+      {
+        "story_index": 2,
+        "position": 27,
+        "target_oov": true,
+        "top5_trits_rank": 0,
+        "full_read_sparse_write_rank": 0,
+        "all_values_rank": 0
+      },
+      {
+        "story_index": 2,
+        "position": 41,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 15
+      },
+      {
+        "story_index": 2,
+        "position": 52,
+        "target_oov": false,
+        "top5_trits_rank": 137,
+        "full_read_sparse_write_rank": 292,
+        "all_values_rank": 372
+      },
+      {
+        "story_index": 2,
+        "position": 54,
+        "target_oov": false,
+        "top5_trits_rank": 131,
+        "full_read_sparse_write_rank": 287,
+        "all_values_rank": 75
+      },
+      {
+        "story_index": 2,
+        "position": 59,
+        "target_oov": false,
+        "top5_trits_rank": 140,
+        "full_read_sparse_write_rank": 140,
+        "all_values_rank": 140
+      },
+      {
+        "story_index": 3,
+        "position": 4,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 3,
+        "position": 11,
+        "target_oov": false,
+        "top5_trits_rank": 3,
+        "full_read_sparse_write_rank": 3,
+        "all_values_rank": 5
+      },
+      {
+        "story_index": 3,
+        "position": 18,
+        "target_oov": false,
+        "top5_trits_rank": 40,
+        "full_read_sparse_write_rank": 122,
+        "all_values_rank": 134
+      },
+      {
+        "story_index": 3,
+        "position": 23,
+        "target_oov": false,
+        "top5_trits_rank": 68,
+        "full_read_sparse_write_rank": 12,
+        "all_values_rank": 22
+      },
+      {
+        "story_index": 3,
+        "position": 24,
+        "target_oov": false,
+        "top5_trits_rank": 54,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 3,
+        "position": 40,
+        "target_oov": false,
+        "top5_trits_rank": 339,
+        "full_read_sparse_write_rank": 34,
+        "all_values_rank": 14
+      },
+      {
+        "story_index": 3,
+        "position": 42,
+        "target_oov": false,
+        "top5_trits_rank": 481,
+        "full_read_sparse_write_rank": 124,
+        "all_values_rank": 60
+      },
+      {
+        "story_index": 3,
+        "position": 45,
+        "target_oov": false,
+        "top5_trits_rank": 21,
+        "full_read_sparse_write_rank": 4,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 3,
+        "position": 48,
+        "target_oov": false,
+        "top5_trits_rank": 14,
+        "full_read_sparse_write_rank": 13,
+        "all_values_rank": 12
+      },
+      {
+        "story_index": 3,
+        "position": 51,
+        "target_oov": true,
+        "top5_trits_rank": 0,
+        "full_read_sparse_write_rank": 0,
+        "all_values_rank": 0
+      },
+      {
+        "story_index": 3,
+        "position": 52,
+        "target_oov": false,
+        "top5_trits_rank": 15,
+        "full_read_sparse_write_rank": 15,
+        "all_values_rank": 15
+      },
+      {
+        "story_index": 3,
+        "position": 58,
+        "target_oov": false,
+        "top5_trits_rank": 8,
+        "full_read_sparse_write_rank": 313,
+        "all_values_rank": 510
+      },
+      {
+        "story_index": 3,
+        "position": 59,
+        "target_oov": true,
+        "top5_trits_rank": 0,
+        "full_read_sparse_write_rank": 0,
+        "all_values_rank": 0
+      },
+      {
+        "story_index": 4,
+        "position": 8,
+        "target_oov": false,
+        "top5_trits_rank": 6,
+        "full_read_sparse_write_rank": 6,
+        "all_values_rank": 6
+      },
+      {
+        "story_index": 4,
+        "position": 15,
+        "target_oov": true,
+        "top5_trits_rank": 0,
+        "full_read_sparse_write_rank": 0,
+        "all_values_rank": 0
+      },
+      {
+        "story_index": 4,
+        "position": 19,
+        "target_oov": false,
+        "top5_trits_rank": 41,
+        "full_read_sparse_write_rank": 41,
+        "all_values_rank": 41
+      },
+      {
+        "story_index": 4,
+        "position": 20,
+        "target_oov": false,
+        "top5_trits_rank": 360,
+        "full_read_sparse_write_rank": 360,
+        "all_values_rank": 360
+      },
+      {
+        "story_index": 4,
+        "position": 32,
+        "target_oov": false,
+        "top5_trits_rank": 13,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 4,
+        "position": 52,
+        "target_oov": false,
+        "top5_trits_rank": 114,
+        "full_read_sparse_write_rank": 114,
+        "all_values_rank": 114
+      },
+      {
+        "story_index": 4,
+        "position": 54,
+        "target_oov": true,
+        "top5_trits_rank": 0,
+        "full_read_sparse_write_rank": 0,
+        "all_values_rank": 0
+      },
+      {
+        "story_index": 4,
+        "position": 56,
+        "target_oov": false,
+        "top5_trits_rank": 15,
+        "full_read_sparse_write_rank": 15,
+        "all_values_rank": 15
+      },
+      {
+        "story_index": 5,
+        "position": 5,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 5,
+        "position": 12,
+        "target_oov": false,
+        "top5_trits_rank": 4,
+        "full_read_sparse_write_rank": 4,
+        "all_values_rank": 4
+      },
+      {
+        "story_index": 5,
+        "position": 13,
+        "target_oov": false,
+        "top5_trits_rank": 161,
+        "full_read_sparse_write_rank": 161,
+        "all_values_rank": 161
+      },
+      {
+        "story_index": 5,
+        "position": 24,
+        "target_oov": false,
+        "top5_trits_rank": 4,
+        "full_read_sparse_write_rank": 2,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 5,
+        "position": 27,
+        "target_oov": false,
+        "top5_trits_rank": 311,
+        "full_read_sparse_write_rank": 10,
+        "all_values_rank": 3
+      },
+      {
+        "story_index": 5,
+        "position": 41,
+        "target_oov": false,
+        "top5_trits_rank": 506,
+        "full_read_sparse_write_rank": 7,
+        "all_values_rank": 80
+      },
+      {
+        "story_index": 5,
+        "position": 43,
+        "target_oov": false,
+        "top5_trits_rank": 5,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 5,
+        "position": 48,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 5,
+        "position": 53,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 8,
+        "all_values_rank": 21
+      },
+      {
+        "story_index": 5,
+        "position": 62,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 4,
+        "all_values_rank": 3
+      },
+      {
+        "story_index": 6,
+        "position": 7,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 6,
+        "position": 15,
+        "target_oov": false,
+        "top5_trits_rank": 95,
+        "full_read_sparse_write_rank": 102,
+        "all_values_rank": 258
+      },
+      {
+        "story_index": 6,
+        "position": 16,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 6,
+        "position": 18,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 6,
+        "position": 35,
+        "target_oov": false,
+        "top5_trits_rank": 127,
+        "full_read_sparse_write_rank": 517,
+        "all_values_rank": 75
+      },
+      {
+        "story_index": 6,
+        "position": 43,
+        "target_oov": false,
+        "top5_trits_rank": 8,
+        "full_read_sparse_write_rank": 10,
+        "all_values_rank": 25
+      },
+      {
+        "story_index": 6,
+        "position": 57,
+        "target_oov": false,
+        "top5_trits_rank": 477,
+        "full_read_sparse_write_rank": 388,
+        "all_values_rank": 468
+      },
+      {
+        "story_index": 7,
+        "position": 5,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 7,
+        "position": 9,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 7,
+        "position": 10,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 7,
+        "position": 15,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 7,
+        "position": 16,
+        "target_oov": false,
+        "top5_trits_rank": 2,
+        "full_read_sparse_write_rank": 2,
+        "all_values_rank": 2
+      },
+      {
+        "story_index": 7,
+        "position": 17,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 7,
+        "position": 18,
+        "target_oov": false,
+        "top5_trits_rank": 2,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 3
+      },
+      {
+        "story_index": 7,
+        "position": 19,
+        "target_oov": false,
+        "top5_trits_rank": 511,
+        "full_read_sparse_write_rank": 498,
+        "all_values_rank": 196
+      },
+      {
+        "story_index": 7,
+        "position": 20,
+        "target_oov": false,
+        "top5_trits_rank": 260,
+        "full_read_sparse_write_rank": 377,
+        "all_values_rank": 160
+      },
+      {
+        "story_index": 7,
+        "position": 25,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 7,
+        "position": 28,
+        "target_oov": false,
+        "top5_trits_rank": 465,
+        "full_read_sparse_write_rank": 417,
+        "all_values_rank": 239
+      },
+      {
+        "story_index": 7,
+        "position": 29,
+        "target_oov": false,
+        "top5_trits_rank": 275,
+        "full_read_sparse_write_rank": 428,
+        "all_values_rank": 229
+      },
+      {
+        "story_index": 7,
+        "position": 43,
+        "target_oov": false,
+        "top5_trits_rank": 4,
+        "full_read_sparse_write_rank": 4,
+        "all_values_rank": 5
+      },
+      {
+        "story_index": 7,
+        "position": 50,
+        "target_oov": true,
+        "top5_trits_rank": 0,
+        "full_read_sparse_write_rank": 0,
+        "all_values_rank": 0
+      },
+      {
+        "story_index": 7,
+        "position": 51,
+        "target_oov": false,
+        "top5_trits_rank": 4,
+        "full_read_sparse_write_rank": 4,
+        "all_values_rank": 4
+      },
+      {
+        "story_index": 7,
+        "position": 54,
+        "target_oov": false,
+        "top5_trits_rank": 419,
+        "full_read_sparse_write_rank": 411,
+        "all_values_rank": 186
+      },
+      {
+        "story_index": 8,
+        "position": 4,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 8,
+        "position": 9,
+        "target_oov": false,
+        "top5_trits_rank": 4,
+        "full_read_sparse_write_rank": 16,
+        "all_values_rank": 8
+      },
+      {
+        "story_index": 8,
+        "position": 10,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 8,
+        "position": 21,
+        "target_oov": false,
+        "top5_trits_rank": 33,
+        "full_read_sparse_write_rank": 228,
+        "all_values_rank": 485
+      },
+      {
+        "story_index": 8,
+        "position": 30,
+        "target_oov": false,
+        "top5_trits_rank": 2,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 8,
+        "position": 31,
+        "target_oov": false,
+        "top5_trits_rank": 58,
+        "full_read_sparse_write_rank": 21,
+        "all_values_rank": 2
+      },
+      {
+        "story_index": 8,
+        "position": 36,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 23
+      },
+      {
+        "story_index": 8,
+        "position": 39,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 3
+      },
+      {
+        "story_index": 8,
+        "position": 43,
+        "target_oov": false,
+        "top5_trits_rank": 522,
+        "full_read_sparse_write_rank": 5,
+        "all_values_rank": 30
+      },
+      {
+        "story_index": 8,
+        "position": 49,
+        "target_oov": false,
+        "top5_trits_rank": 21,
+        "full_read_sparse_write_rank": 73,
+        "all_values_rank": 212
+      },
+      {
+        "story_index": 8,
+        "position": 51,
+        "target_oov": false,
+        "top5_trits_rank": 485,
+        "full_read_sparse_write_rank": 4,
+        "all_values_rank": 88
+      },
+      {
+        "story_index": 8,
+        "position": 63,
+        "target_oov": false,
+        "top5_trits_rank": 19,
+        "full_read_sparse_write_rank": 19,
+        "all_values_rank": 19
+      },
+      {
+        "story_index": 9,
+        "position": 4,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 9,
+        "position": 15,
+        "target_oov": true,
+        "top5_trits_rank": 0,
+        "full_read_sparse_write_rank": 0,
+        "all_values_rank": 0
+      },
+      {
+        "story_index": 9,
+        "position": 23,
+        "target_oov": false,
+        "top5_trits_rank": 92,
+        "full_read_sparse_write_rank": 53,
+        "all_values_rank": 463
+      },
+      {
+        "story_index": 9,
+        "position": 29,
+        "target_oov": false,
+        "top5_trits_rank": 525,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 9,
+        "position": 33,
+        "target_oov": false,
+        "top5_trits_rank": 134,
+        "full_read_sparse_write_rank": 134,
+        "all_values_rank": 134
+      },
+      {
+        "story_index": 9,
+        "position": 41,
+        "target_oov": false,
+        "top5_trits_rank": 453,
+        "full_read_sparse_write_rank": 331,
+        "all_values_rank": 217
+      },
+      {
+        "story_index": 9,
+        "position": 44,
+        "target_oov": false,
+        "top5_trits_rank": 13,
+        "full_read_sparse_write_rank": 13,
+        "all_values_rank": 13
+      },
+      {
+        "story_index": 10,
+        "position": 6,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 10,
+        "position": 8,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 10,
+        "position": 10,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 10,
+        "position": 25,
+        "target_oov": false,
+        "top5_trits_rank": 282,
+        "full_read_sparse_write_rank": 462,
+        "all_values_rank": 28
+      },
+      {
+        "story_index": 10,
+        "position": 31,
+        "target_oov": false,
+        "top5_trits_rank": 5,
+        "full_read_sparse_write_rank": 2,
+        "all_values_rank": 2
+      },
+      {
+        "story_index": 10,
+        "position": 35,
+        "target_oov": false,
+        "top5_trits_rank": 414,
+        "full_read_sparse_write_rank": 526,
+        "all_values_rank": 293
+      },
+      {
+        "story_index": 10,
+        "position": 40,
+        "target_oov": false,
+        "top5_trits_rank": 4,
+        "full_read_sparse_write_rank": 5,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 10,
+        "position": 43,
+        "target_oov": false,
+        "top5_trits_rank": 4,
+        "full_read_sparse_write_rank": 4,
+        "all_values_rank": 4
+      },
+      {
+        "story_index": 10,
+        "position": 47,
+        "target_oov": false,
+        "top5_trits_rank": 423,
+        "full_read_sparse_write_rank": 480,
+        "all_values_rank": 319
+      },
+      {
+        "story_index": 10,
+        "position": 49,
+        "target_oov": false,
+        "top5_trits_rank": 3,
+        "full_read_sparse_write_rank": 3,
+        "all_values_rank": 3
+      },
+      {
+        "story_index": 10,
+        "position": 54,
+        "target_oov": false,
+        "top5_trits_rank": 87,
+        "full_read_sparse_write_rank": 492,
+        "all_values_rank": 360
+      },
+      {
+        "story_index": 10,
+        "position": 58,
+        "target_oov": false,
+        "top5_trits_rank": 520,
+        "full_read_sparse_write_rank": 29,
+        "all_values_rank": 17
+      },
+      {
+        "story_index": 10,
+        "position": 62,
+        "target_oov": false,
+        "top5_trits_rank": 461,
+        "full_read_sparse_write_rank": 335,
+        "all_values_rank": 198
+      },
+      {
+        "story_index": 11,
+        "position": 18,
+        "target_oov": false,
+        "top5_trits_rank": 28,
+        "full_read_sparse_write_rank": 28,
+        "all_values_rank": 28
+      },
+      {
+        "story_index": 11,
+        "position": 26,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 11,
+        "position": 27,
+        "target_oov": false,
+        "top5_trits_rank": 23,
+        "full_read_sparse_write_rank": 14,
+        "all_values_rank": 8
+      },
+      {
+        "story_index": 11,
+        "position": 28,
+        "target_oov": false,
+        "top5_trits_rank": 444,
+        "full_read_sparse_write_rank": 493,
+        "all_values_rank": 426
+      },
+      {
+        "story_index": 11,
+        "position": 32,
+        "target_oov": true,
+        "top5_trits_rank": 0,
+        "full_read_sparse_write_rank": 0,
+        "all_values_rank": 0
+      },
+      {
+        "story_index": 11,
+        "position": 35,
+        "target_oov": false,
+        "top5_trits_rank": 9,
+        "full_read_sparse_write_rank": 133,
+        "all_values_rank": 318
+      },
+      {
+        "story_index": 11,
+        "position": 38,
+        "target_oov": false,
+        "top5_trits_rank": 2,
+        "full_read_sparse_write_rank": 5,
+        "all_values_rank": 7
+      },
+      {
+        "story_index": 11,
+        "position": 55,
+        "target_oov": false,
+        "top5_trits_rank": 469,
+        "full_read_sparse_write_rank": 355,
+        "all_values_rank": 146
+      }
+    ]
+  },
+  "stored": {
+    "queries": 120,
+    "target_oov": 0,
+    "mean_top5_state_energy_fraction": 0.43411,
+    "metrics": {
+      "top5_trits": {
+        "top1": 92,
+        "top5": 111,
+        "zero_scores": 0,
+        "mrr": 0.83602
+      },
+      "full_read_sparse_write": {
+        "top1": 83,
+        "top5": 99,
+        "zero_scores": 0,
+        "mrr": 0.75223
+      },
+      "all_values": {
+        "top1": 77,
+        "top5": 98,
+        "zero_scores": 0,
+        "mrr": 0.72285
+      }
+    },
+    "query_ranks": [
+      {
+        "story_index": 0,
+        "position": 15,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 0,
+        "position": 20,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 18,
+        "all_values_rank": 13
+      },
+      {
+        "story_index": 0,
+        "position": 31,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 1,
+        "position": 27,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 2,
+        "position": 7,
+        "target_oov": false,
+        "top5_trits_rank": 6,
+        "full_read_sparse_write_rank": 9,
+        "all_values_rank": 4
+      },
+      {
+        "story_index": 2,
+        "position": 38,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 2,
+        "position": 39,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 2,
+        "position": 44,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 22
+      },
+      {
+        "story_index": 2,
+        "position": 46,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 2,
+        "position": 51,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 3,
+        "position": 14,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 4,
+        "position": 17,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 5,
+        "position": 9,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 5,
+        "position": 31,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 5,
+        "position": 41,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 5,
+        "position": 48,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 5,
+        "position": 54,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 6,
+        "position": 15,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 6,
+        "position": 63,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 46,
+        "all_values_rank": 17
+      },
+      {
+        "story_index": 7,
+        "position": 56,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 3,
+        "all_values_rank": 11
+      },
+      {
+        "story_index": 8,
+        "position": 12,
+        "target_oov": false,
+        "top5_trits_rank": 7,
+        "full_read_sparse_write_rank": 8,
+        "all_values_rank": 8
+      },
+      {
+        "story_index": 9,
+        "position": 8,
+        "target_oov": false,
+        "top5_trits_rank": 2,
+        "full_read_sparse_write_rank": 3,
+        "all_values_rank": 5
+      },
+      {
+        "story_index": 9,
+        "position": 33,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 9,
+        "position": 61,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 10,
+        "position": 4,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 10,
+        "position": 36,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 55,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 11,
+        "position": 32,
+        "target_oov": false,
+        "top5_trits_rank": 2,
+        "full_read_sparse_write_rank": 6,
+        "all_values_rank": 6
+      },
+      {
+        "story_index": 11,
+        "position": 49,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 12,
+        "position": 23,
+        "target_oov": false,
+        "top5_trits_rank": 4,
+        "full_read_sparse_write_rank": 9,
+        "all_values_rank": 9
+      },
+      {
+        "story_index": 12,
+        "position": 52,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 13,
+        "position": 57,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 2
+      },
+      {
+        "story_index": 14,
+        "position": 25,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 4
+      },
+      {
+        "story_index": 14,
+        "position": 38,
+        "target_oov": false,
+        "top5_trits_rank": 2,
+        "full_read_sparse_write_rank": 3,
+        "all_values_rank": 4
+      },
+      {
+        "story_index": 15,
+        "position": 9,
+        "target_oov": false,
+        "top5_trits_rank": 5,
+        "full_read_sparse_write_rank": 15,
+        "all_values_rank": 6
+      },
+      {
+        "story_index": 15,
+        "position": 15,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 15,
+        "position": 32,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 15,
+        "position": 37,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 2
+      },
+      {
+        "story_index": 15,
+        "position": 54,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 16,
+        "position": 8,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 16,
+        "position": 31,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 2,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 16,
+        "position": 32,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 16,
+        "position": 33,
+        "target_oov": false,
+        "top5_trits_rank": 2,
+        "full_read_sparse_write_rank": 15,
+        "all_values_rank": 21
+      },
+      {
+        "story_index": 16,
+        "position": 63,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 17,
+        "position": 19,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 17,
+        "position": 31,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 17,
+        "position": 40,
+        "target_oov": false,
+        "top5_trits_rank": 17,
+        "full_read_sparse_write_rank": 61,
+        "all_values_rank": 86
+      },
+      {
+        "story_index": 17,
+        "position": 51,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 18,
+        "position": 11,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 18,
+        "position": 43,
+        "target_oov": false,
+        "top5_trits_rank": 63,
+        "full_read_sparse_write_rank": 104,
+        "all_values_rank": 69
+      },
+      {
+        "story_index": 19,
+        "position": 13,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 19,
+        "position": 34,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 20,
+        "position": 54,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 3,
+        "all_values_rank": 2
+      },
+      {
+        "story_index": 21,
+        "position": 37,
+        "target_oov": false,
+        "top5_trits_rank": 7,
+        "full_read_sparse_write_rank": 5,
+        "all_values_rank": 7
+      },
+      {
+        "story_index": 21,
+        "position": 53,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 22,
+        "position": 22,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 22,
+        "position": 27,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 22,
+        "position": 42,
+        "target_oov": false,
+        "top5_trits_rank": 2,
+        "full_read_sparse_write_rank": 9,
+        "all_values_rank": 4
+      },
+      {
+        "story_index": 23,
+        "position": 15,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 23,
+        "position": 27,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 23,
+        "position": 39,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 23,
+        "position": 58,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 24,
+        "position": 19,
+        "target_oov": false,
+        "top5_trits_rank": 4,
+        "full_read_sparse_write_rank": 4,
+        "all_values_rank": 10
+      },
+      {
+        "story_index": 24,
+        "position": 35,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 25,
+        "position": 15,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 103,
+        "all_values_rank": 29
+      },
+      {
+        "story_index": 25,
+        "position": 39,
+        "target_oov": false,
+        "top5_trits_rank": 5,
+        "full_read_sparse_write_rank": 5,
+        "all_values_rank": 4
+      },
+      {
+        "story_index": 26,
+        "position": 25,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 6
+      },
+      {
+        "story_index": 26,
+        "position": 42,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 2,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 27,
+        "position": 14,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 27,
+        "position": 19,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 2
+      },
+      {
+        "story_index": 28,
+        "position": 23,
+        "target_oov": false,
+        "top5_trits_rank": 69,
+        "full_read_sparse_write_rank": 70,
+        "all_values_rank": 67
+      },
+      {
+        "story_index": 28,
+        "position": 45,
+        "target_oov": false,
+        "top5_trits_rank": 2,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 28,
+        "position": 62,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 29,
+        "position": 29,
+        "target_oov": false,
+        "top5_trits_rank": 2,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 4
+      },
+      {
+        "story_index": 29,
+        "position": 59,
+        "target_oov": false,
+        "top5_trits_rank": 2,
+        "full_read_sparse_write_rank": 2,
+        "all_values_rank": 2
+      },
+      {
+        "story_index": 30,
+        "position": 53,
+        "target_oov": false,
+        "top5_trits_rank": 37,
+        "full_read_sparse_write_rank": 86,
+        "all_values_rank": 45
+      },
+      {
+        "story_index": 30,
+        "position": 57,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 30,
+        "position": 62,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 31,
+        "position": 43,
+        "target_oov": false,
+        "top5_trits_rank": 3,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 31,
+        "position": 44,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 32,
+        "position": 4,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 32,
+        "position": 7,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 32,
+        "position": 12,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 104,
+        "all_values_rank": 4
+      },
+      {
+        "story_index": 32,
+        "position": 44,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 25,
+        "all_values_rank": 2
+      },
+      {
+        "story_index": 32,
+        "position": 56,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 32,
+        "position": 63,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 33,
+        "position": 19,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 33,
+        "position": 47,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 34,
+        "position": 4,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 34,
+        "position": 41,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 34,
+        "position": 59,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 3,
+        "all_values_rank": 4
+      },
+      {
+        "story_index": 35,
+        "position": 7,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 35,
+        "position": 15,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 6,
+        "all_values_rank": 6
+      },
+      {
+        "story_index": 35,
+        "position": 30,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 35,
+        "position": 41,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 36,
+        "position": 46,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 36,
+        "position": 47,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 37,
+        "position": 36,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 37,
+        "position": 42,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 38,
+        "position": 5,
+        "target_oov": false,
+        "top5_trits_rank": 3,
+        "full_read_sparse_write_rank": 2,
+        "all_values_rank": 2
+      },
+      {
+        "story_index": 38,
+        "position": 40,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 38,
+        "position": 44,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 38,
+        "position": 51,
+        "target_oov": false,
+        "top5_trits_rank": 16,
+        "full_read_sparse_write_rank": 17,
+        "all_values_rank": 16
+      },
+      {
+        "story_index": 40,
+        "position": 12,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 40,
+        "position": 47,
+        "target_oov": false,
+        "top5_trits_rank": 2,
+        "full_read_sparse_write_rank": 10,
+        "all_values_rank": 6
+      },
+      {
+        "story_index": 40,
+        "position": 57,
+        "target_oov": false,
+        "top5_trits_rank": 2,
+        "full_read_sparse_write_rank": 2,
+        "all_values_rank": 7
+      },
+      {
+        "story_index": 41,
+        "position": 15,
+        "target_oov": false,
+        "top5_trits_rank": 4,
+        "full_read_sparse_write_rank": 4,
+        "all_values_rank": 4
+      },
+      {
+        "story_index": 41,
+        "position": 50,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 42,
+        "position": 26,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 42,
+        "position": 45,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 42,
+        "position": 62,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 43,
+        "position": 25,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 43,
+        "position": 55,
+        "target_oov": false,
+        "top5_trits_rank": 3,
+        "full_read_sparse_write_rank": 3,
+        "all_values_rank": 2
+      },
+      {
+        "story_index": 43,
+        "position": 61,
+        "target_oov": false,
+        "top5_trits_rank": 2,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 44,
+        "position": 29,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 44,
+        "position": 55,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      },
+      {
+        "story_index": 45,
+        "position": 29,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 3
+      },
+      {
+        "story_index": 45,
+        "position": 44,
+        "target_oov": false,
+        "top5_trits_rank": 24,
+        "full_read_sparse_write_rank": 13,
+        "all_values_rank": 43
+      },
+      {
+        "story_index": 45,
+        "position": 54,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 2,
+        "all_values_rank": 2
+      },
+      {
+        "story_index": 46,
+        "position": 16,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 2
+      },
+      {
+        "story_index": 47,
+        "position": 51,
+        "target_oov": false,
+        "top5_trits_rank": 1,
+        "full_read_sparse_write_rank": 1,
+        "all_values_rank": 1
+      }
+    ]
+  },
+  "limitations": "All rolling coordinates can influence a write or read, but each association still samples only matchings*5 state coordinates. Magnitude-weighted sampling adds variance. This does not materialize a 256-way tensor and does not prove preservation of long-context information."
+}

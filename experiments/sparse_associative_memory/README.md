@@ -18,6 +18,7 @@ The scripts are kept together because later experiments import helpers from earl
 | Learned and external tokenization | `recursive_context_tokenizer.py`, `huggingface_tokenizer_probe.py`, `huggingface_token_memory.py`, `huggingface_variable_arity_memory.py` | Corresponding results and reports |
 | Context weighting and rolling state | `sparse_polynomial_context.py`, `rolling_signed_context_memory.py`, `rolling_narity_token_memory.py` | Width-64/256 results, reports, and graphs |
 | Held-out TinyStories probe | `tinystories_probe.py`, `plot_tinystories_probe.py` | `tinystories_probe_report.md`, seeded JSON results, and graph |
+| TinyStories learning and state representation | `tinystories_error_learning.py`, `tinystories_dense_state_probe.py`, `tinystories_residual_mixture.py` | `tinystories_learning_followup_report.md`, seeded JSON results, and graph |
 
 The corpus for the span experiments is `concept_space_corpus.txt`. `token_memory_corpus.txt` is a separate text input for the earlier tokenized-memory probe. The report for each stage describes its query and storage semantics. In particular, exact return-all retrieval uses an association or span index; tensor contraction produces a scored candidate. The nested-span experiment keeps both mechanisms: reverse composition links enumerate all complete sequences containing `fox`, while the sparse tensor recovers a parent from two child codes.
 
@@ -53,3 +54,4 @@ The original 12-way experiment is more resource-intensive. See `n12_sparse_tenso
 - The reported noisy tensor cues erase or flip active **code trits**. Missing raw letters are handled by the separate relative-letter probe; an end-to-end noisy-text system was not benchmarked.
 - The rolling-context benchmark measures bounded prediction work at a fixed trained memory size. Its 4,096-token input is synthetic; it does not establish useful long-range language modeling. See `rolling_narity_token_memory_report.md` for held-out results and timing limits.
 - The TinyStories probe uses real held-out stories and shows a large gap between stored-prompt recall and held-out prediction. See `tinystories_probe_report.md`; the public text sample is fetched when rerunning and cached under ignored `work/`.
+- The follow-up shows that reading all 256 rolling values improves held-out prediction over selecting five trits in the tested runs, while reducing stored-prompt recall. Error-driven cell updates and residual mixing have mixed results. See `tinystories_learning_followup_report.md`.

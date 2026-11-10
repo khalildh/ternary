@@ -84,6 +84,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--train-stories", type=int, default=48)
     parser.add_argument("--validation-stories", type=int, default=12)
+    parser.add_argument("--validation-offset", type=int, default=0)
+    parser.add_argument("--evaluation-stories", type=int, default=12)
     parser.add_argument("--max-tokens", type=int, default=64)
     parser.add_argument("--queries", type=int, default=120)
     parser.add_argument("--min-query-position", type=int, default=4)
@@ -103,9 +105,13 @@ def main():
     parser.add_argument("--generate-tokens", type=int, default=20)
     parser.add_argument("--revision", default=REVISION)
     args = parser.parse_args()
-    if min(args.train_stories, args.validation_stories, args.max_tokens,
+    if min(args.train_stories, args.validation_stories, args.evaluation_stories,
+           args.max_tokens,
            args.queries, args.matchings) < 1 or args.max_tokens < 5:
         parser.error("counts must be positive and max-tokens must be at least five")
+    if (args.validation_offset < 0 or
+            args.validation_offset + args.evaluation_stories > args.validation_stories):
+        parser.error("validation offset and evaluation count exceed cached validation rows")
     if args.generate_prompts < 0 or args.generate_tokens < 1:
         parser.error("generation counts must be nonnegative prompts and positive tokens")
     if args.eval_story_limit is not None and args.eval_story_limit < 1:
@@ -123,8 +129,10 @@ def main():
         use_fast=True, trust_remote_code=False)
     train = [tokenizer.encode(row["text"], add_special_tokens=False)[:args.max_tokens]
              for row in sample["train"]]
+    selected_validation_rows = sample["validation"][args.validation_offset:
+                                                    args.validation_offset + args.evaluation_stories]
     validation = [tokenizer.encode(row["text"], add_special_tokens=False)[:args.max_tokens]
-                  for row in sample["validation"]]
+                  for row in selected_validation_rows]
     profiles, _ = build_memory_inputs(train)
     codes = learn_codes(profiles, args.seed, args.width)
     vocabulary = sorted(codes)
@@ -143,7 +151,8 @@ def main():
             trigram[tuple(story[position - 2:position])][story[position]] += 1
 
     evaluation = train if args.eval_split == "train" else validation
-    evaluation_rows = sample[args.eval_split]
+    evaluation_rows = (sample["train"] if args.eval_split == "train"
+                       else selected_validation_rows)
     if args.eval_story_limit is not None:
         evaluation = evaluation[:args.eval_story_limit]
         evaluation_rows = evaluation_rows[:args.eval_story_limit]
@@ -218,7 +227,7 @@ def main():
         prefix = story[:8]
         if len(prefix) < 8 or any(token not in codes for token in prefix[-2:]):
             continue
-        entry = {"story_idx": sample["validation"][story_index]["row_idx"],
+        entry = {"story_idx": selected_validation_rows[story_index]["row_idx"],
                  "prompt": tokenizer.decode(prefix),
                  "reference_next_tokens": tokenizer.decode(story[8:8 + args.generate_tokens]),
                  "continuations": {}}
@@ -253,7 +262,8 @@ def main():
         "dataset": DATASET, "dataset_revision_requested": args.revision,
         "sample_sha256": sample_hash,
         "train_story_rows": [row["row_idx"] for row in sample["train"]],
-        "validation_story_rows": [row["row_idx"] for row in sample["validation"]],
+        "validation_story_rows": [row["row_idx"] for row in selected_validation_rows],
+        "validation_offset": args.validation_offset,
         "evaluation_split": args.eval_split,
         "evaluation_story_limit": args.eval_story_limit,
         "tokenizer": TOKENIZER, "tokenizer_revision": TOKENIZER_REVISION,
