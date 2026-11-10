@@ -731,3 +731,100 @@ fn invalidate(body, st) {
     }
     return st
 }
+
+# ------------------------------------------------------------------ list indexes proven in range
+
+# ranges.py inbounds_indexes: the `xs[i]` / `xs[i] = v` nodes of `for i in lo..len(xs)` loops (lo an int
+# literal >= 0) whose body binds neither name, holds only plain statements and expressions, and calls
+# only builtins that never change a list's length nor run program code. builtin(name): does a call of
+# name reach the builtin at function entry.
+let INBOUNDS_CALLS = ["len", "print", "str", "float", "int", "abs", "min", "max", "sqrt"]
+
+fn inbounds_kind(k) {
+    return k == ast.K_INT | k == ast.K_FLOAT | k == ast.K_STR | k == ast.K_UNIT | k == ast.K_BOOL |
+        k == ast.K_TRIT | k == ast.K_LOGIC | k == ast.K_NAME | k == ast.K_UNARY | k == ast.K_BINARY |
+        k == ast.K_CALL | k == ast.K_LIST | k == ast.K_INDEX | k == ast.K_SLICE | k == ast.K_FIELD |
+        k == ast.K_MATCH | k == ast.K_ARM | k == ast.K_BLOCK | k == ast.K_LET | k == ast.K_ASSIGN |
+        k == ast.K_RETURN | k == ast.K_IF | k == ast.K_WHILE | k == ast.K_RECORD | k == ast.K_TUPLE |
+        k == ast.K_TINDEX | k == ast.K_TRY | k == ast.K_LETPAT | k == ast.K_FOR | k == ast.K_BREAK |
+        k == ast.K_CONTINUE | k == ast.K_SETINDEX | k == ast.K_PVAR | k == ast.K_PCTOR | k == ast.K_PTUPLE |
+        k == ast.K_PRECORD | k == ast.K_PWILD | k == ast.K_PLIT | k == ast.K_PUNIT | k == ast.K_TYNAME |
+        k == ast.K_TYTUPLE | k == ast.K_TYFN
+}
+
+# every name a subtree binds or assigns (let, assignment, pattern, loop variable, function)
+fn bound_names(node, out) {
+    for n in ast.walked(node) {
+        let k = nk[n]
+        if k == ast.K_LET | k == ast.K_ASSIGN | k == ast.K_FUNC | k == ast.K_FOR | k == ast.K_PARFOR |
+            k == ast.K_PARREDUCE | k == ast.K_PVAR {
+            set_add(out, sv[n])
+        }
+        if k == ast.K_FUNC {
+            for p in ast.strs[n] { set_add(out, p) }
+        }
+        if k == ast.K_ARM {
+            for m in ast.walked(kids[n][0]) {
+                if nk[m] == ast.K_PVAR { set_add(out, sv[m]) }
+            }
+        }
+    }
+}
+
+fn inbounds_indexes(stmts, builtin: fn(str) -> logic) {
+    let bound = set_new()
+    let nodes: list[int] = []
+    for s in stmts {
+        bound_names(s, bound)
+        if nk[s] != ast.K_FUNC {
+            for n in ast.owned(s) { push(nodes, n) }
+        }
+    }
+    let out = set_new()
+    for lp in nodes {
+        if nk[lp] == ast.K_FOR {
+            let ks = kids[lp]
+            if ks[1] >= 0 { inbounds_loop(lp, ks[0], ks[1], ks[2], bound, builtin, out) }
+        }
+    }
+    return out
+}
+
+fn inbounds_loop(lp, lo, hi, body, bound, builtin: fn(str) -> logic, out) {
+    if nk[lo] != ast.K_INT { return () }
+    if iv[lo] < 0 { return () }
+    if nk[hi] != ast.K_CALL { return () }
+    let hk = kids[hi]
+    if len(hk) != 2 { return () }
+    if nk[hk[0]] != ast.K_NAME { return () }
+    if sv[hk[0]] != "len" | nk[hk[1]] != ast.K_NAME { return () }
+    if set_has(bound, "len") | -builtin("len") { return () }
+    let xs = sv[hk[1]]
+    let i = sv[lp]
+    if xs == i | i == "_" { return () }
+    let ns = ast.walked(body)
+    for n in ns {
+        let k = nk[n]
+        if -inbounds_kind(k) { return () }
+        if k == ast.K_CALL {
+            let f = kids[n][0]
+            if nk[f] != ast.K_NAME { return () }
+            let name = sv[f]
+            if -has(INBOUNDS_CALLS, name) { return () }
+            if set_has(bound, name) | -builtin(name) { return () }
+        }
+    }
+    let inner = set_new()
+    bound_names(body, inner)
+    if set_has(inner, xs) | set_has(inner, i) { return () }
+    for n in ns {
+        let k = nk[n]
+        if k == ast.K_INDEX | k == ast.K_SETINDEX {
+            let o = kids[n][0]
+            let x = kids[n][1]
+            if nk[o] == ast.K_NAME & nk[x] == ast.K_NAME {
+                if sv[o] == xs & sv[x] == i { set_add(out, n) }
+            }
+        }
+    }
+}
