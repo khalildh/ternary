@@ -14,6 +14,24 @@ A ~225M-parameter integer-only ternary language model that calls **tools compile
 entirely in your browser. Nothing is computed by ordinary code on the side: the calculator, the list operations and
 the rest are nets of exact ternary weights that run in the same forward pass as the model.
 
+## The tools, and how to call them
+
+You don't call the tools yourself: ask a question in plain English and the model decides which tool to use. These
+wordings work best (copy one and change the numbers):
+
+| tool | what it does | ask it like this |
+|---|---|---|
+| **Calculator** | add, subtract, multiply, divide integers (up to 4 digits; exact division) | `What is 4821 * 937 as an exact integer result?` |
+| **Sort** | sort a list either way, reverse it, or list its distinct values | `Sort ascending [994, 422, 385, 554].` · `Sort descending [12, 7, 30].` · `Reverse [5, 1, 9].` · `List distinct values in ascending order from [3, 1, 3, 2].` |
+| **Min / max** | smallest or largest value of a list | `Find the minimum of [42, 7, 19].` · `Find the maximum of [42, 7, 19].` |
+| **K-th largest** | the k-th largest value, repeats counted | `Find the 2-th largest value, counting repeats, in [8, 3, 8, 1].` |
+| **Count** | how often a number appears in a list | `Count occurrences of 314 in [684, 936, 314, 754, 684].` |
+| **Chains** | several tools in a row, each using the last result | `First calculate 12 + 30; then calculate that result * 3.` · `Sort the list [8, 1, 3], add the two smallest values, then multiply that sum by 4.` · `Find the minimum of [42, 7, 19], then calculate it + 5.` |
+
+Lists: up to 5 numbers below 1000. The model also has big-number arithmetic and a small interpreter (sums, factorials,
+Fibonacci, gcd), which it uses inside longer questions. Bind and echo are helpers, not tools you ask for: they copy
+numbers into a call and the result back into the answer. The highlighted tokens in a reply are the ones a tool wrote.
+
 ## How the tools work
 
 The model is trained to do one thing when a question needs a tool: write a short **call**. It never types the numbers
@@ -54,25 +72,10 @@ setting can overturn.
 **What the page shows:** tokens forced by a circuit are highlighted; special tokens are drawn as chips. The **Tools**
 switch turns the circuits off, so you can see what the model writes without them.
 
-## Questions that work
+## How reliable it is
 
-These are the phrasings the models were trained on. On 1,000 held-out questions in exactly these forms, with numbers
-never seen in training, M5b is right 100% of the time and M5c 99.7%. Copy one and change the numbers (up to 4 digits
-for arithmetic, lists of up to 5 numbers below 1000):
-
-| tool | ask it like this |
-|---|---|
-| add / subtract / multiply / divide | `What is 4821 * 937 as an exact integer result?` (also `+`, `-`, `/`; division that comes out exact) |
-| sort | `Sort ascending [994, 422, 385, 554].` · `Sort descending [12, 7, 30].` |
-| reverse, unique | `Reverse [5, 1, 9].` · `List distinct values in ascending order from [3, 1, 3, 2].` |
-| min / max | `Find the minimum of [42, 7, 19].` · `Find the maximum of [42, 7, 19].` |
-| k-th largest | `Find the 2-th largest value, counting repeats, in [8, 3, 8, 1].` |
-| count | `Count occurrences of 314 in [684, 936, 314, 754, 684].` |
-| two calculations | `First calculate 12 + 30; then calculate that result * 3.` |
-| sort, add, multiply | `Sort the list [8, 1, 3], add the two smallest values, then multiply that sum by 4.` |
-| min/max, then a calculation | `Find the minimum of [42, 7, 19], then calculate it + 5.` |
-
-Other wordings often work for one-step questions (M5b gets about 80% of one-step questions in wordings it never saw)
+On 1,000 held-out questions in exactly the wordings of the table above, with numbers never seen in training, M5b is
+right 100% of the time and M5c 99.7%. Other wordings often work for one-step questions (M5b gets about 80% of one-step questions in wordings it never saw)
 and less often as the question gets longer: unfamiliar connectives between steps ("with that in hand", "subsequently") are the main
 weakness. Five-step and longer chains usually fail.
 
