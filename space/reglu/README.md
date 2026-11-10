@@ -5,7 +5,7 @@ colorFrom: indigo
 colorTo: gray
 sdk: static
 pinned: false
-short_description: A trained toy model + compiled actors + compiled addition as one ReGLU program
+short_description: A tiny ternary model compiled into one ReGLU program
 ---
 
 # Ternary ReGLU
