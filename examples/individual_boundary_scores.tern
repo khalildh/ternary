@@ -1,0 +1,85 @@
+# Read-only teacher-forced Session2 boundary scoring on the native full model.
+# HISTORIES contains paths.txt (N x 3 int64: token, source-role, outer flag).
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import skill_session_v2 as Q
+import skill_calls as C
+import train_files as Files
+
+fn score_case(d:Dec.Dec,session:str,call_path:str,history:str,out:str) {
+    let rows=load_tensor(history,"int64",2)
+    let n=shape(rows)[0]
+    assert(shape(rows)[1]==3 & n>1 & n<=d.Tmax & rows[0][0]==0,"boundary history dimensions")
+    Dec.reset(d); Dec.set_lazy(d,false)
+    let input:list[tensor[int64,1]]=[]
+    let s=Q.load(session); let calls=C.load(call_path)
+    let actor=tensor([0],"int64"); let epoch=tensor([1],"int64")
+    let token=zeros("int64",[1]); let role=zeros("int64",[1]); let outer=zeros("int64",[1])
+    gpu_batch_begin(); C.queue_initialize(calls,actor,epoch); gpu_batch_end()
+    for p in 0..n {
+        if p>0 & s.control[0]!=0 { assert(rows[p][0]==s.control[1] & rows[p][1]!=0,"forced history disagrees with compiled tool reply") }
+        token[0]=rows[p][0]; role[0]=rows[p][1]; outer[0]=rows[p][2]
+        push(input,tensor([rows[p][0]],"int64"))
+        gpu_batch_begin()
+        Q.queue_preview(s,token,role,outer)
+        C.queue_admit(calls,s.router.output,role,outer,actor,epoch)
+        Q.queue_prepare(s,calls.grants,calls.tickets)
+        gpu_batch_end()
+        Q.execute(s)
+        gpu_batch_begin(); C.queue_complete(calls,s.event,s.resolved_operation,s.route_input); gpu_batch_end()
+    }
+    assert(s.control[0]==0 & rows[n-1][1]!=0,"boundary must be model turn after a compiled reply")
+    # The compiled control consumes source roles independently of the LM.
+    # Feed the identical committed token history in the decoder's exact
+    # causal prefill path, then score only its last position.
+    Dec.feed(d,input)
+    Dec.skill_sample(d,s.control)
+    let chosen=d.TOK[0]
+    save_tensor(out+".logits.npy",d.X.LOG)
+    save_tensor(out+".group_logits.npy",d.X.GL)
+    save_tensor(out+".control.npy",s.control)
+    # Same integer group/member probabilities as skill_head2: padding removed
+    # from normalization; skill denials filter choices without renormalizing.
+    let pg=Dec.isoft30(cast(d.X.GL[0],"int64"))
+    let members=HM.members(); let width=shape(members)[1]
+    let flat=reshape(members,[-1])
+    let scores=cast(reshape(take(d.X.LOG[0],flat),[d.c.NG,width]),"int64")
+    let padding=reshape(take(d.padding,flat),[d.c.NG,width])
+    scores=where(eq(padding,0),scores,-1099511627776)
+    let exps=iexp(scores-HM.col(tmax(scores)))
+    let sums=tsum(exps)
+    assert(tmin(sums)>0,"boundary empty vocabulary group")
+    let conditional=floordiv(shl(exps,30)+HM.col(floordiv(sums,2)),HM.col(sums))
+    let grouped=rshr(conditional*HM.col(pg),30)
+    let joint=reshape(scatter_add(zeros("int64",[d.c.V,1]),flat,reshape(grouped,[-1,1])),[-1])
+    let ids=HM.range_t(d.c.V)
+    let allowed=eq(d.padding,0) & eq(s.control[2..2+d.c.V],0)
+    let keys=where(allowed,joint*262144+(262143-ids),-1)
+    let key=tmax(keys); let best=262143-(key-HM.fdiv(key,262144)*262144)
+    assert(best==chosen,"exported joint probabilities disagree with native compiled-skill sampler")
+    save_tensor(out+".joint_q30.npy",joint)
+    save_tensor(out+".choice.npy",tensor([chosen,n,rows[n-1][0],s.event[3],s.event[4]],"int64"))
+    print(format("boundary scored {} N{} choice{}",history,n,chosen))
+}
+let a=args()
+assert(len(a)==5 & env("TERN_DEVICE")=="gpu","individual_boundary_scores MODEL SESSION CALLS HISTORIES OUT")
+HM.forward_only()
+let c=Dec.load_cfg(a[0]);assert(c.D==768 & c.NL==12 & c.V==179334,"boundary full model required")
+let params=Dec.load_params_frozen(c,a[0]);Dec.load_window(c,a[0])
+let rg=Dec.load_rope_glob(a[0]);HM.set_rope_glob(rg[0],rg[1])
+let ri=1;let ql=0;let ry=tensor([0,0],"int64")
+for dir in [a[0]+"/..",a[0]] {
+    if file_exists(dir+"/ropeint.npy") { ri=load_tensor(dir+"/ropeint.npy","int64",1)[0] }
+    if file_exists(dir+"/qlevels.npy") { ql=load_tensor(dir+"/qlevels.npy","int64",1)[0] }
+    if file_exists(dir+"/rope.npy") { ry=load_tensor(dir+"/rope.npy","int64",1) }
+}
+HM.set_rope_int(ri)
+let cy=c;if ry[0]>0 { cy=Dec.with_bt(c,c.B,ry[0]) }
+let paths=split(trim(read_file(a[3]+"/paths.txt")),"\n")
+let limit=parse_int(trim(read_file(a[3]+"/max_length.txt")))
+let d=Dec.new_opts(cy,params,1,limit,true,[ry[1],ql,32,0,-1,0,ri,15])
+Dec.load_padding(d,a[0]);assert(d.mv,"boundary native decoder")
+assert(-file_exists(a[4]) && Files.make_dir(a[4])==0,"boundary output must be fresh")
+save_tensor(a[4]+"/padding.npy",d.padding)
+save_tensor(a[4]+"/members.npy",HM.members())
+for i in 0..len(paths) { score_case(d,a[1],a[2],a[3]+"/"+paths[i],a[4]+"/case_"+str(i)) }
