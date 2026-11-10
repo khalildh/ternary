@@ -1,0 +1,11 @@
+# Generic recurrent-state commit: used elementwise for actor registers,
+# logits, and pending-result state. A disabled clock freezes all of them.
+import toolnet
+from wire import w_lin
+from toolnet import tok_feat, gate_by
+let g=toolnet.new_graph(1,["old","candidate","enable"],[])
+let d=w_lin(g.c,[(tok_feat(g,"candidate"),1),(tok_feat(g,"old"),-1)],0)
+let value=w_lin(g.c,[(tok_feat(g,"old"),1),(gate_by(g.c,d,tok_feat(g,"enable")),1)],0)
+toolnet.name(g,"value",value)
+let z=w_lin(g.c,[],0)
+toolnet.export(toolnet.built(g,"clock_commit",1,0,0,[z],z,z),args()[0])
