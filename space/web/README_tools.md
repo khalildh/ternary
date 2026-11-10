@@ -57,7 +57,7 @@ switch turns the circuits off, so you can see what the model writes without them
 ## Questions that work
 
 These are the phrasings the models were trained on. On 1,000 held-out questions in exactly these forms, with numbers
-never seen in training, M5c is right 99.7% of the time and M5b 100%. Copy one and change the numbers (up to 4 digits
+never seen in training, M5b is right 100% of the time and M5c 99.7%. Copy one and change the numbers (up to 4 digits
 for arithmetic, lists of up to 5 numbers below 1000):
 
 | tool | ask it like this |
@@ -80,16 +80,16 @@ weakness. Five-step and longer chains usually fail.
 
 Pick one from the **Model** menu (each is ~95 MB, downloaded once and cached by the browser):
 
-| | M5c (default) | M5b (`?m=m5b`) |
+| | M5b (default) | M5c (`?m=m5c`) |
 |---|---|---|
-| held-out tool questions, 1 step | 76% | 91% |
-| held-out tool questions, 2 steps | 52% | 69% |
-| all held-out task graphs (1–10 steps) | 27% | 35% |
-| templated tool questions | 99.7% | 100% |
-| ordinary language | kept (passes the retention gate) | worse (fails it) |
+| held-out tool questions, 1 step | 91% | 76% |
+| held-out tool questions, 2 steps | 69% | 52% |
+| all held-out task graphs (1–10 steps) | 35% | 27% |
+| templated tool questions | 100% | 99.7% |
+| ordinary language | worse (fails it) | kept (passes the retention gate) |
 
 "Held-out" means paraphrased questions with numbers never seen in training, scored exactly on the final answer.
-Both start from the same base and differ only in how they were fine-tuned. M5b is the better tool user; M5c answers
+Both start from the same base and differ only in how they were fine-tuned. M5b, the default, is the better tool user; M5c answers
 ordinary questions better. Long chains (5+ steps) and unfamiliar phrasings are still weak in both.
 
 ## Limits
