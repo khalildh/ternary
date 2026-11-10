@@ -11,6 +11,7 @@ import numpy as np
 from tern import intref_hybrid as H
 from tern import intref as R
 from tern import intref_train as RT
+from .reglu_cpu import evaluate as reglu_network
 
 
 def reglu_init(initial, values, wires):
@@ -40,6 +41,8 @@ OPS={
     'cast':lambda x,dtype:np.asarray(x).astype(dtype),
     'clip':lambda x,limit:H.clampc(x,limit),
     'rshr':lambda x,shift:H.rshr(x,shift),
+    'round_shift':R.rshr,
+    'floor_shift':lambda x,shift:np.right_shift(x,shift),
     'iexp':R.iexp,
     'norm':lambda x,g,d0:RT.inorm(x,g,d0)[:2],
     'quant':H.quant,
@@ -49,8 +52,10 @@ OPS={
     'pair':lambda c,a,f:H.pair(c,a,SimpleNamespace(F=f)),
     'cube':lambda xy,a,w,e,x,d0:H.cube(xy,a,w,e,x,SimpleNamespace(D0=d0)),
     'tuple_item':lambda x,index:x[index],
+    'tuple':lambda *x:x,
+    'expand':lambda x,axis:np.expand_dims(x,axis),
     'probabilities':H.qprobs,
-    'reglu_init':reglu_init,'reglu_level':reglu_level,
+    'reglu_init':reglu_init,'reglu_level':reglu_level,'reglu_network':reglu_network,
 }
 
 
