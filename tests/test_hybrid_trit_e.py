@@ -245,7 +245,7 @@ def test_train_resume_etrit_settings(tmp_path, exe):
     out = run(CAP + [str(exe), "train", str(a), *opts, *eargs], cpu)
     spec = "egamma=0.030517578125 etau=0.2 efrac=4 elr=0.0009765625"
     assert f"trit update {spec}: eta 20000 gamma 2000 (Q16) frac 4, row scales elr 16384 (Q24)" in out
-    assert (a / "step_00012" / "E.tset.txt").read_text() == spec.replace(" ", "\n") + "\n"
+    assert (a / "step_00012" / "E.tset.txt").read_text() == spec.replace(" ", "\n") + f"\npeak={PEAK32}\n"
     # stopped, then resumed with etrit=1 alone: the kept settings
     run(CAP + [str(exe), "train", str(b), *opts, *eargs, "stop=6"], cpu)
     out = run(CAP + [str(exe), "train", str(b), *opts, "etrit=1"], cpu)
@@ -275,6 +275,46 @@ def test_train_resume_etrit_settings(tmp_path, exe):
     # etrit=1 left out on a resume of a trit E run: said loudly
     out = run(CAP + [str(exe), "train", str(d), *opts, "stop=8"], cpu)
     assert "WARNING: etrit:" in out and "etrit=1 is not given" in out
+
+PEAK32 = 8589935 * 192 // 32          # (the trainer's default lr at dim 32)
+
+
+@needs_metal
+def test_from_continues_trit_peak(tmp_path, exe):
+    """A from= continuation with its optimizer (from_opt=1) keeps the trit update's peak lr of its source (E.tset.txt's
+    peak=, else the source's sched.npy): at the source's final lr E's eta / gamma are the source's last ones, not the
+    peak's (the update scales them by lr / peak). The default equals an explicit peak=SOURCE'S and differs from
+    peak=LR (the old behavior: from= at next6's final lr ran E's update at 10x and its val rose 0.1 in 0.5M tokens)."""
+    rng = np.random.default_rng(2)
+    data = tmp_path / "data"
+    data.mkdir()
+    rng.integers(0, 70, 6000).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, 70, 2000).astype(np.uint16).tofile(data / "valid.bin")
+    opts = ["vocab=70", "dim=32", "layers=2", "heads=2", "ffn_dk=6", "batch=2", "seq=20", "eval_tokens=80",
+            f"data={data}"]
+    cpu = {"TERN_DEVICE": "cpu"}
+    base = tmp_path / "base"
+    run(CAP + [str(exe), "train", str(base), *opts, *ARGS, "tokens=400", "sched=wsd", "decay=0.5"], cpu)
+    assert f"peak={PEAK32}" in (base / "step_00010" / "E.tset.txt").read_text()
+    final = PEAK32 * 6554 // 65536
+    ft = [*opts, "etrit=1", "from=" + str(base / "step_00010"), "from_opt=1", f"lr={final}", "tokens=120",
+          "sched=wsd", "warmup_tokens=0", "ckpt_every=3"]
+    outs = {}
+    for n, extra in (("a", []), ("b", [f"peak={PEAK32}"]), ("c", [f"peak={final}"])):
+        outs[n] = run(CAP + [str(exe), "train", str(tmp_path / n), *ft, *extra], cpu)
+    for f in sorted((tmp_path / "a" / "step_00003").iterdir()):
+        assert f.read_bytes() == (tmp_path / "b" / "step_00003" / f.name).read_bytes(), f.name
+    acc = lambda n: np.load(tmp_path / n / "step_00003" / "E.tacc.npy")  # noqa: E731
+    assert not np.array_equal(acc("a"), acc("c"))
+    # (the source's E.tset.txt has peak=, so no sched.npy note; without it the note names sched.npy)
+    (base / "step_00010" / "E.tset.txt").write_text("\n".join(
+        ln for ln in (base / "step_00010" / "E.tset.txt").read_text().splitlines() if not ln.startswith("peak=")) + "\n")
+    out = run(CAP + [str(exe), "train", str(tmp_path / "d"), *ft], cpu)
+    assert "relative to" in out and f"peak lr {PEAK32}" in out
+    for f in sorted((tmp_path / "a" / "step_00003").iterdir()):
+        if f.name != "E.tset.txt":
+            assert f.read_bytes() == (tmp_path / "d" / "step_00003" / f.name).read_bytes(), f.name
+
 
 def test_trit_e_tool(tmp_path):
     """scripts/trit_e_ckpt.py: ternarize (the reference's rule) or import trits / scales; the other files symlinked."""

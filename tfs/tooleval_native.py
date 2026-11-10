@@ -136,14 +136,14 @@ def forced_check(ts, prompt_ids, reply, written):
 
 
 def evaluate(step, out, n=1000, seed=11, exclude=frozenset(), families=None, budget=256, score_only=False,
-             runtime=PACKAGE, binary=BINARY, log=print):
+             runtime=PACKAGE, binary=BINARY, log=print, probe=False):
     step, out = Path(step), Path(out)
     out.mkdir(parents=True, exist_ok=True)
     ts = layouts(step)
     tok_path = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
     from tokenizers import Tokenizer
     tok = Tokenizer.from_file(str(tok_path))
-    cases = TE.heldout(ts, n, seed, exclude, families)
+    cases = TE.heldout(ts, n, seed, exclude, families, probe=probe)
     render = chat_prompt(tok_path)
     rows = export_prefixes(cases, render, out)
     (out / "cases.json").write_text(json.dumps([dict(id=c.id, family=c.family, question=c.text(), answer=c.answer,
@@ -239,7 +239,7 @@ class ServeRunner:
 
 
 def evaluate_serve(step, out, n=1000, seed=11, exclude=frozenset(), families=None, budget=256, binary=None,
-                   log=print):
+                   log=print, probe=False):
     """The held-out evaluation through the serve runner (see ServeRunner): score.json and table.md in out."""
     step, out = Path(step), Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -248,7 +248,7 @@ def evaluate_serve(step, out, n=1000, seed=11, exclude=frozenset(), families=Non
     tok = Tokenizer.from_file(str(tok_path))
     run = ServeRunner(step, binary=binary)
     try:
-        cases = TE.heldout(run.ts, n, seed, exclude, families)
+        cases = TE.heldout(run.ts, n, seed, exclude, families, probe=probe)
         render = chat_prompt(tok_path)
         enc = lambda s: tok.encode(s, add_special_tokens=False).ids  # noqa: E731
         t0 = time.monotonic()
@@ -364,6 +364,7 @@ def main():
     ap.add_argument("--seed", type=int, default=11)
     ap.add_argument("--exclude", help="JSON with the training sets' operand pairs and lists")
     ap.add_argument("--families")
+    ap.add_argument("--probe", action="store_true", help="the out-of-template probe set (tfs/tooleval.py heldout(probe=True))")
     ap.add_argument("--budget", type=int, default=256)
     ap.add_argument("--score-only", action="store_true")
     ap.add_argument("--serve", action="store_true", help="the serve runner (hybrid_int_gen serve=1, specs on the host)")
@@ -372,10 +373,10 @@ def main():
     exclude = TE.keys_json(a.exclude) if a.exclude else frozenset()
     fams = a.families.split(",") if a.families else None
     if a.serve:
-        res = evaluate_serve(a.step, a.out, a.n, a.seed, exclude, fams, a.budget, a.binary)
+        res = evaluate_serve(a.step, a.out, a.n, a.seed, exclude, fams, a.budget, a.binary, probe=a.probe)
         res.setdefault("failed", 0)
     else:
-        res = evaluate(a.step, a.out, a.n, a.seed, exclude, fams, a.budget, a.score_only)
+        res = evaluate(a.step, a.out, a.n, a.seed, exclude, fams, a.budget, a.score_only, probe=a.probe)
     print(TE.table(res, Path(a.step).name), f"\nfailed cases: {res['failed']}")
 
 

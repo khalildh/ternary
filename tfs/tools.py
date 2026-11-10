@@ -470,6 +470,14 @@ class Toolset:
         self.padding = np.asarray(padding, I64)
         if self.padding.size and (self.padding.min() < v0 or self.padding.max() >= self.V):
             raise ValueError("tool vocabulary padding out of range")
+        # a tool placed on former padding ids (tfs/bind.py on a native package's padding: scripts/research_tools/
+        # bind_step.py) must leave them: the decoder masks every padding id of STEP/padding.npy at the readout, so a
+        # block left in the padding list is unwritable by the model (its argmax falls to the nearest unmasked id)
+        blocks = {x for t in self.tools for x in range(t.lo, t.lo + t.S)}
+        overlap = sorted(int(x) for x in self.padding if int(x) in blocks)
+        if overlap:
+            raise ValueError(f"tool vocabulary padding overlaps a tool block: ids {overlap[:3]}.. ({len(overlap)}); "
+                             f"remove them from the padding (tools.json and padding.npy)")
         self.nb = (self.V - 1).bit_length()
         self.Rc = CI.code_columns(self.V, self.nb)
         self.M = np.zeros(self.V, I64)

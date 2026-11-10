@@ -327,3 +327,131 @@ binary; RAW896's numbers reproduce the documented ones bit for bit, losses sha25
 
 The native fine-tunes cost 0.050 / 0.057 nats of language against the base they started from (the lineage's own
 gate was a 0.03 increase per step, applied step by step; summed over the lineage it is past the gate).
+
+**The held-out tool evaluation** (`tfs/tooleval_native.py`): 1,000 cases (`heldout(ts, 1000, seed=11)`: 66-67 per
+family, 15 families, the three chain families included), **every operand pair and list of every training set
+excluded** (`tooleval_native keys`: 13,515 pairs and 7,295 lists from RAW896's native corpus, the 44k curriculum, the
+provider line's plans and its reserved sets, a superset of the diagnostic's 508 pairs and 223 lists), prompts
+rendered as the native corpus renders them (`ternary.tokens.build_prompt`), greedy decoding, budget 256. Two runners
+on the same cases: the **native Session2 runtime** (the compiled tool nets on Metal, 5-7 s per case) on the first 200,
+and the **serve runner** (`hybrid_int_gen serve=1` with the tool specs on the host, 0.1 s per case) on all 1,000;
+on the 200 cases both ran they agree on every case (`call_exact` 200 / 200, `answer_ok` 200 / 200; 199 / 200
+replies token-identical, the one difference after a `<|big|>` call whose response the serve runner's Python spec
+and the native runtime render differently, scored wrong by both), so the serve runner's 1,000-case numbers stand
+for the native runtime's (80.0% [73.9, 85.0] on the 200 through the native runtime, 78.1% on the 1,000).
+
+| RAW896, 1,000 held-out cases | n | call exact | answer right | both |
+|---|---|---|---|---|
+| all | 1000 | 78.4% [75.7, 80.8] | 78.6% [76.0, 81.0] | **78.1% [75.4, 80.6]** |
+| single calls (calc.*, sort.*) | 802 | | | **96.0% [94.4, 97.2]** |
+| chains (calc→calc, sort→add→mul, min/max→calc) | 198 | | | **5.6% [3.1, 9.7]** |
+| calc.add / sub / mul / div | 67 each | 98.5 / 100 / 100 / 100% | | |
+| sort.sort / desc / min / max / rev / uniq / kth / count | 66-67 each | 100 / 74.6 / 100 / 97.0 / 100 / 100 / 98.5 / 87.9% | | |
+| chain.calc_calc | 66 | 16.7% [9.6, 27.4] | 19.7% | 16.7% |
+| chain.sort_add_mul (the #356 class) | 66 | **0.0% [0.0, 5.5]** | 0.0% | 0.0% |
+| chain.sort_min_calc | 66 | **0.0% [0.0, 5.5]** | 0.0% | 0.0% |
+
+Every forced token was the spec's (6,772); 211 of the 219 misses are `tool_input` (the model called the wrong tool or
+operation, or with the wrong operands: `<|sort_kth|>` for "sort the list, add the two smallest ...", `<|big_cmp|>` for
+a two-step calculation, `<|sort|>` ascending for "sort descending"), 3 `no_result`. The single-call families are
+what RAW896 was trained on (97%); the chains, phrased as a user would phrase them, are not solved (5.6%): with n = 66
+per chain family the interval excludes anything above 5.5%, where the lineage's 8 frozen chains could not
+distinguish 0 / 8 from 2 / 8.
+
+**next6 final** has no tool tokens in its vocabulary (V = 177,147: the toolset's blocks begin at 177,147), so its
+tool score is 0 by construction, and it needs the merge before any tool fine-tune. **The choice**: next6's final
+checkpoint is better on both language suites by 0.05 nats, RAW896 carries 97% of the single-call behaviour and the
+curriculum's token layouts. The tool gain of RAW896 is far outside noise (96.0% vs 0% on single calls), so by the
+rule "default to next6's final if RAW896's tool gain is within noise" **the base is RAW896**: the M4 run starts from
+`runs/stage1-local-native-20261108-v3/step_00896`, with its language cost (0.05 nats) as the thing to watch and the
+next6 numbers above as the reference the gates compare against.
+
+### M4: one SFT run from RAW896 with references and the echo
+
+**The data** (`scripts/research_tools/unified_data.py`): the calculator, list-tool and chain families regenerated in
+the unified format on RAW896's tokenizer (prompts rendered by `ternary.tokens.build_prompt` as the native corpus
+renders them; the teacher writes the skeletons, the bind net forces the calls, the echo restates), 16,000 sessions of
+1-3 turns with 15% small talk (`m4_data/tools`: train.bin + train.mask.bin, the mask 1 on the written tokens only,
+keys.json for the held-out exclusions); the other groups of the 44k curriculum (`build/stage1/full_skill_curriculum_v1`:
+spell, big, vm, fs, json, sha, dictionary, 28,000 documents) copied as they are (`m4_data/skills`), their token tapes
+and masks already verified and free of retyped operands; RAW896's own language replay (`assistant_replay_v1`,
+`general_replay_v1`, 2M tokens each). `sources=` shares 0.25 each (the tools set is 1.94M tokens, 374k of them targets; the kept curriculum groups 6.13M tokens, 1.30M targets).
+
+**The base** (`scripts/research_tools/bind_step.py`): RAW896 with the bind block on 24 of its padding ids
+(178609..178632: no vocabulary growth, the two-level head's groups unchanged; `tools.json` gains the bind entry,
+`bind/` its net for V = 179,334 with the five destinations and 13 result groups, 84 heads, 120 levels; the tokenizer
+names the 24 tokens). Staged with the data, the binaries and the gate scripts in `build/tools_unified/`
+(`m4_base/step_00896`, `m4_data/`, `hybrid_int_train`, `hybrid_int_gen`, `heldout_exclusions.json`, `m4_train.sh`,
+`m4_eval.sh`, `lang_ce.sh`).
+
+**The trainer**: `examples/hybrid_int_train` built from this branch (main + commit 99bae31 of `kd-next6`: a `from=
+.. from_opt=1` continuation keeps the trit update's peak lr from the source run's `sched.npy`, so E's update runs at
+the strength RAW896's run ended with, not 10x it; `tests/test_hybrid_trit_e.py::test_from_continues_trit_peak`
+passes here). The run:
+
+```sh
+hybrid_int_train train RUN from=m4_base/step_00896 from_opt=1 etrit=1 \
+    sources=m4_data/tools:0.25,m4_data/skills:0.25,assistant_replay_v1/corpus:0.25,general_replay_v1/corpus:0.25 \
+    data=m4_data/tools tokens=16000000 sched=wsd warmup_tokens=0 decay=0.5 lr=67109 eval_tokens=32768 etrit=1 batch=4 seq=512
+```
+
+(`build/tools_unified/m4_train.sh RUN 16000000`; TERN_DEVICE=gpu.) Batch 4 x 512 as RAW896's run (2,048 tokens per
+step; RAW896's log: ~0.9 s per step on this GPU, ~2.2k tokens/s, so 16M tokens is ~2 h, well under the 24 h
+limit); the kept egamma 0.000125 / etau 0.05 from `E.tset.txt`, lr 67109 = RAW896's peak, a WSD schedule with the
+second half decaying to 0.1x; checkpoints every 10% of the steps; the masked loss (prompts and forced tokens are not
+targets). 16M tokens sees the tool set about twice, the kept curriculum groups 0.65 times and the language replay twice.
+
+**The gates** (`build/tools_unified/m4_eval.sh RUN/step_N OUT`): the 1,000 held-out cases of M3 through the serve
+runner (the same seed and exclusions; RAW896: both 78.1% [75.4, 80.6], single calls 96.0%, chains 5.6%), and the
+two language suites (RAW896: 3.2045 / 1.9940; the gate: +0.03 at most). The training run is the main session's; its
+results go below when they are in.
+
+**Run notes** (`runs/tools-unified-m4`, launched 2026-11-09 16:04, `m4_train.sh` at 16M tokens, `ckpt_every=400`,
+under the memory guard): (1) the trainer refuses a `sources=` mix whose data dirs carry byte-different
+`tokenizer.json` files: `general_replay_v1/corpus` has RAW896's original (the 24 bind ids still named
+`<|skill_pad_N|>`), `m4_data/*` the bind-named one; the data dirs' tokenizers were renamed `tokenizer.bind.json` and
+RAW896's original copied in as `tokenizer.json`. The ids are the same (the bind tokens sit on padding ids), so the
+training is unaffected; `m4_eval.sh` copies the bind-named tokenizer from `m4_base/` beside a trained step, which is
+what the scorer and the serve runner read. (2) The trainer's start dips free memory to 23-24% for ~15 s (GPU
+buffers) before holding 33-37% with nothing else running, so the guard's floor had to be 20% (25% killed it at
+startup). (3) The first launch died at step 400's val: `eval_tokens=65536` reads past `m4_data/tools/valid.bin`
+(48,845 tokens; `tokfile load_u16: elements 97280..98306 outside the file`, the indices doubled because the reader
+takes a uint32 file as u16 pairs) before any checkpoint was written; relaunched 16:10 with `eval_tokens=32768`
+(the command above and `m4_train.sh` say so now; the first attempt's log is `runs/tools-unified-m4-attempt1.log`,
+whose step-40 train loss 2.1728 is identical: the data path is deterministic). Speed 2.7-2.9k tokens/s (gmul 2-4 x
+10^4 and a few saturations in the first steps), ~1.7 h for 16M tokens. (4) **A harness bug, found on step_00800**:
+the bind block sits on former padding ids, and `padding.npy` (copied forward by the trainer into the run dir and
+every step) still listed 178609..178632; the decoder (`hybrid_int_decode` `load_padding`) masks every id of that
+file at the readout, so the model's argmax `<|bind|>` was masked and fell to the neighbouring unmasked id
+(`<|define|>`, 178605): a 100-case serve eval scored 0 / 100 (every error `tool_input`) while the tools val loss was
+0.021. With the 24 ids removed from `padding.npy` (the original kept as `padding.orig.npy`) the same 100 cases scored
+100 / 100, chains 18 / 18. Fixed in three places: `scripts/research_tools/bind_step.py` writes the trimmed
+`padding.npy` into the step and the run dir; `m4_eval.sh` runs `scripts/research_tools/trim_padding.py STEP` before
+the eval (it also fixes the run dir); and `Toolset` now refuses a padding list that overlaps a tool block
+(`tests/test_tfs_bind.py::test_padding_must_not_hold_a_tool_block`), so a `tools.json` with the overlap cannot be
+loaded. The M2 toy never hit this (no `padding.npy`). The native Session2 package has the same mask as
+`blocked_ranges.npy`; a bind-trained checkpoint through that runtime needs a package rebuilt with the bind net and
+without those ids, which is why its evaluation here goes through the serve runner.
+
+**Interim results** (the run stopped by the main session at step 2590 / 5.3M tokens; checkpoints 400..2400 kept in
+`runs/tools-unified-m4`; gates by `m4_eval.sh` with the padding fix):
+
+| checkpoint | tokens | held-out tools (both right, 1,000) | chains (198) | retention CE | assistant CE |
+|---|---|---|---|---|---|
+| RAW896 (the base) | 0 | 78.1% [75.4, 80.6] | 5.6% [3.1, 9.7] | 3.2045 | 1.9940 |
+| step_00400 | 0.8M | 98.9% | | 3.2233 (+0.019) | 2.0168 (+0.023) |
+| **step_00800** | 1.6M | **100.0%** [99.6, 100.0] (1000 / 1000) | **100%** (66 / 66 in each of the three) | 3.2294 (+0.025) | 2.0224 (+0.028) |
+| step_01600 | 3.3M | (saturated) | | 3.2514 (+0.047, over the gate) | |
+| step_02400 | 4.9M | (saturated) | | 3.2559 (+0.051, over the gate) | |
+
+The tool evaluation saturates from step 400 (the same question templates as the training data, so this is the
+in-template result: the model has learned to point, and the net binds), and the language CE drifts up monotonically
+with steps: step_00800 is the last checkpoint inside both +0.03 gates. The main session is measuring the kept
+curriculum groups' (spell / big / vm / fs / json / sha / dictionary) val loss per checkpoint and deciding on a short
+second run (a lower lr with a decay); final numbers follow. Because the in-template set saturates, the held-out
+evaluation gained an **out-of-template probe set** (`tooleval ... --probe`, `heldout(probe=True)`): paraphrased
+question templates per family that no training record used (word problems, other operand orders, with the factor or
+the count's argument first), the list written in four formats, longer operands and lists, and two **no-tool
+families** (`notool.repeat`, `notool.first`: a question with numbers that needs no call; a call there is
+over-calling and fails `call_exact`). The scorer is unchanged; the probe numbers of the checkpoints go here when
+they are run.
