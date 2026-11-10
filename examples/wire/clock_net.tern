@@ -1,0 +1,99 @@
+# Bounded recurrent clock policy. All selection, finite memory addressing,
+# position counters, skill input gathering and stop/fault gates are ReGLUs.
+# The external engine evaluates these weights and executes enabled operators.
+import wire
+import toolnet
+from wire import w_lin
+from toolnet import tok_feat, eqb, geb, leb, andb, gate_by
+
+fn choose(c: wire.Circuit, flag: int, yes: int, no: int) -> int {
+    return w_lin(c, [(no,1),(gate_by(c,w_lin(c,[(yes,1),(no,-1)],0),flag),1)],0)
+}
+fn sum(c: wire.Circuit, xs: list[int]) -> int {
+    let ts: list[(int,int)]=[]
+    for x in xs { push(ts,(x,1)) }
+    return w_lin(c,ts,0)
+}
+let a=args();let V=parse_int(a[0]);let N=parse_int(a[1])
+assert(V>1 & N>0,"positive vocabulary and capacity")
+let flags=["at","halt","fault","owner","budget","prompt_length","forced","copy","source","literal","pending_valid","pending_token"]
+for prefix in ["p","t","o","j","c"] { for i in 0..N { push(flags,format("{}{}",prefix,i)) } }
+for i in 0..V { push(flags,format("l{}",i)) }
+let g=toolnet.new_graph(toolnet.bitlen_of(V-1),flags,[]);let c=g.c
+let zero=w_lin(c,[],0)
+let at=tok_feat(g,"at");let owner=tok_feat(g,"owner")
+# Balanced maximum tournament; strict comparison keeps the lower ID on ties.
+# Scores are signed int32; differences fit signed int64, with no squaring.
+let scores: list[int]=[];let ids: list[int]=[]
+for i in 0..V { push(scores,tok_feat(g,format("l{}",i)));push(ids,w_lin(c,[],i)) }
+while len(scores)>1 {
+    let ns: list[int]=[];let ni: list[int]=[];let i=0
+    while i<len(scores) {
+        if i+1<len(scores) {
+            let right=geb(c,w_lin(c,[(scores[i+1],1),(scores[i],-1)],0),1)
+            push(ns,choose(c,right,scores[i+1],scores[i]));push(ni,choose(c,right,ids[i+1],ids[i]))
+        } else { push(ns,scores[i]);push(ni,ids[i]) }
+        i=i+2
+    }
+    scores=ns;ids=ni
+}
+toolnet.name(g,"argmax",ids[0])
+let in_prompt=leb(c,w_lin(c,[(at,1),(tok_feat(g,"prompt_length"),-1)],0),-1)
+let pp: list[int]=[];let mm: list[int]=[];let cc: list[int]=[]
+for i in 0..N {
+    push(pp,gate_by(c,tok_feat(g,format("p{}",i)),eqb(c,at,i)))
+    push(mm,gate_by(c,tok_feat(g,format("t{}",i)),eqb(c,tok_feat(g,"source"),i)))
+    push(cc,gate_by(c,tok_feat(g,format("c{}",i)),eqb(c,owner,i)))
+}
+let prompt=sum(c,pp);let copied=sum(c,mm);let local=sum(c,cc)
+let actor=choose(c,tok_feat(g,"copy"),copied,tok_feat(g,"literal"))
+let pending=andb(c,[tok_feat(g,"pending_valid")],[tok_feat(g,"forced")])
+let forced=w_lin(c,[(tok_feat(g,"forced"),1),(pending,1)],0)
+let imposed=choose(c,tok_feat(g,"forced"),actor,tok_feat(g,"pending_token"))
+let selected=choose(c,in_prompt,prompt,choose(c,forced,imposed,ids[0]))
+let running=andb(c,[geb(c,at,0),leb(c,at,N-1),leb(c,w_lin(c,[(at,1),(tok_feat(g,"budget"),-1)],0),-1)],
+    [tok_feat(g,"halt"),tok_feat(g,"fault")])
+let copy_ok=andb(c,[geb(c,tok_feat(g,"source"),0),leb(c,w_lin(c,[(tok_feat(g,"source"),1),(at,-1)],0),-1)],[])
+let bad_copy=andb(c,[tok_feat(g,"copy")],[copy_ok])
+let bad_prompt=andb(c,[in_prompt,forced],[eqb(c,w_lin(c,[(prompt,1),(imposed,-1)],0),0)])
+let token_ok=andb(c,[geb(c,selected,0),leb(c,selected,V-1)],[])
+let owner_ok=andb(c,[geb(c,owner,0),leb(c,owner,N-1)],[])
+let bad=geb(c,w_lin(c,[(bad_copy,1),(bad_prompt,1),(token_ok,-1),(owner_ok,-1)],2),1)
+let error=andb(c,[running,bad],[])
+let active=andb(c,[running],[bad])
+let fault=geb(c,w_lin(c,[(tok_feat(g,"fault"),1),(error,1)],0),1)
+let token=gate_by(c,selected,active)
+toolnet.name(g,"active",active);toolnet.name(g,"fault",fault)
+toolnet.name(g,"bad_copy",bad_copy);toolnet.name(g,"bad_prompt",bad_prompt)
+toolnet.name(g,"token",token);toolnet.name(g,"address",at)
+toolnet.name(g,"owner",owner);toolnet.name(g,"local",local)
+toolnet.name(g,"next_at",w_lin(c,[(at,1),(active,1)],0))
+toolnet.name(g,"forced",gate_by(c,forced,active))
+toolnet.name(g,"skill_forced",gate_by(c,pending,active))
+toolnet.name(g,"from_prompt",andb(c,[active,in_prompt],[]))
+toolnet.name(g,"from_model",andb(c,[active],[in_prompt,forced]))
+let nt: list[int]=[];let nj: list[int]=[];let keep: list[int]=[]
+for i in 0..N {
+    let write=andb(c,[active,eqb(c,at,i)],[])
+    let own=choose(c,write,owner,tok_feat(g,format("o{}",i)))
+    push(nt,choose(c,write,token,tok_feat(g,format("t{}",i))))
+    push(nj,choose(c,write,local,tok_feat(g,format("j{}",i))))
+    let visible=andb(c,[active,geb(c,at,i),eqb(c,w_lin(c,[(own,1),(owner,-1)],0),0)],[])
+    push(keep,visible)
+    toolnet.name(g,format("t{}",i),nt[i]);toolnet.name(g,format("o{}",i),own)
+    toolnet.name(g,format("j{}",i),nj[i]);toolnet.name(g,format("k{}",i),visible)
+    toolnet.name(g,format("c{}",i),w_lin(c,[(tok_feat(g,format("c{}",i)),1),(andb(c,[active,eqb(c,owner,i)],[]),1)],0))
+}
+# Gather the seven most recent tokens of the active actor. Missing positions
+# are PAD=10. No host filtering, last-token parsing, or local-position counting.
+for j in 0..7 {
+    let terms: list[(int,int)]=[]
+    for i in 0..N {
+        let matching=eqb(c,w_lin(c,[(nj[i],1),(local,-1)],6-j),0)
+        let take=andb(c,[keep[i],matching],[])
+        push(terms,(gate_by(c,w_lin(c,[(nt[i],1)],-10),take),1))
+    }
+    toolnet.name(g,format("tail{}",j),w_lin(c,terms,10))
+}
+let out: list[int]=[];for _ in 0..toolnet.bitlen_of(V-1) { push(out,zero) }
+toolnet.export(toolnet.built(g,"clock",len(out),0,0,out,zero,zero),a[2])
