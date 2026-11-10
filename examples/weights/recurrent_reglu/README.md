@@ -57,3 +57,18 @@ python -m pytest -n0 -q -rs tests/test_packed_reglu.py
 Tests also accept `TERN_PACKED_REFERENCE` pointing to the original PR #382 export
 directory. That independent original-artifact path was used for the recorded
 comparison. See [format, measurements and limitations](../../../docs/tfs_packed_reglu_toy.md).
+
+## Metal GPU executor
+
+The same archives also run directly through `MetalPackedNetwork` on Apple GPUs:
+
+```sh
+unset TERN_NO_GPU
+python -m tfs.packed_reglu_gpu examples/weights/recurrent_reglu/inline.npz
+python -m tfs.packed_reglu_gpu_eval --out build/packed_gpu_comparison
+```
+
+The runner prints the Metal device and completed command-buffer count. It raises
+an error if GPU execution is unavailable; it does not fall back to CPU. See the
+[GPU implementation and CPU comparison](../../../docs/tfs_packed_reglu_gpu_toy.md)
+for exactness tests, measured speed, memory overhead and synchronization details.

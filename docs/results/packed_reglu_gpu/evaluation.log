@@ -1,0 +1,70 @@
+Memory probe complete cpu
+Memory probe complete gpu
+1/28 paired conversations exact
+2/28 paired conversations exact
+3/28 paired conversations exact
+4/28 paired conversations exact
+5/28 paired conversations exact
+6/28 paired conversations exact
+7/28 paired conversations exact
+8/28 paired conversations exact
+9/28 paired conversations exact
+10/28 paired conversations exact
+11/28 paired conversations exact
+12/28 paired conversations exact
+13/28 paired conversations exact
+14/28 paired conversations exact
+15/28 paired conversations exact
+16/28 paired conversations exact
+17/28 paired conversations exact
+18/28 paired conversations exact
+19/28 paired conversations exact
+20/28 paired conversations exact
+21/28 paired conversations exact
+22/28 paired conversations exact
+23/28 paired conversations exact
+24/28 paired conversations exact
+25/28 paired conversations exact
+26/28 paired conversations exact
+27/28 paired conversations exact
+28/28 paired conversations exact
+{
+  "inline": {
+    "pairs": 14,
+    "cpu_total_seconds": 93.51383941509994,
+    "gpu_total_seconds": 136.25167083204724,
+    "gpu_over_cpu": 1.4570214599706224,
+    "cpu_over_gpu": 0.6863316893219698,
+    "cpu_median_seconds": 7.6886853120231535,
+    "gpu_median_seconds": 11.493280228984077,
+    "correct_runs": 12,
+    "metal": {
+      "device": "Apple M4 Pro",
+      "levels": 12414,
+      "submissions": 4095,
+      "metal_buffer_bytes": 211887964,
+      "schedule_bytes": 23682624,
+      "last_gpu_seconds": 0.033509999979287386,
+      "cpu_fallback": false
+    }
+  },
+  "token": {
+    "pairs": 14,
+    "cpu_total_seconds": 101.09705433319323,
+    "gpu_total_seconds": 139.76843916805228,
+    "gpu_over_cpu": 1.3825174243693277,
+    "cpu_over_gpu": 0.7233181892489903,
+    "cpu_median_seconds": 8.00165139551973,
+    "gpu_median_seconds": 11.418531791510759,
+    "correct_runs": 12,
+    "metal": {
+      "device": "Apple M4 Pro",
+      "levels": 12409,
+      "submissions": 4203,
+      "metal_buffer_bytes": 211820911,
+      "schedule_bytes": 23676656,
+      "last_gpu_seconds": 0.034645000007003546,
+      "cpu_fallback": false
+    }
+  }
+}
