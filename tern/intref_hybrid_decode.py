@@ -221,6 +221,10 @@ class Decoder:
         self.KS, self.VS = np.zeros(shp[:4], np.int32), np.zeros(shp[:4], np.int32)
         self.pos = 0
         self.steer = None
+        # Optional CPU experiment hook: logical RoPE positions and a causal
+        # visibility matrix over the flat cache. No actor policy lives here.
+        self.attention_view = None
+        self.attention_observer = None
 
     def step(self, tok):
         """Feed tok (R ids) at the current position: the logits (R, V) Q16 of the next token."""
@@ -254,6 +258,19 @@ class Decoder:
         L = p0 + C
         x = H.embed(self.W8["E"], self.e["E"], tok.reshape(N))
         posn = p0 + np.arange(N) // Rr                  # the rows' positions
+        visibility = None
+        if self.attention_view is not None:
+            if Rr != 1 or bidir or self.win is not None or self.sparse is not None:
+                raise ValueError("custom attention view requires one causal row and global dense heads")
+            posn, visibility = self.attention_view(p0, C)
+            posn, visibility = np.asarray(posn), np.asarray(visibility)
+            if (posn.shape != (C,) or not np.issubdtype(posn.dtype, np.integer)
+                    or np.any(posn < 0) or np.any(posn >= self.tmax)
+                    or visibility.shape != (C, L) or visibility.dtype != np.bool_
+                    or not np.all(visibility.any(axis=1))):
+                raise ValueError("invalid attention view")
+            if np.any(visibility & (np.arange(L)[None, :] > (p0 + np.arange(C))[:, None])):
+                raise ValueError("attention view cannot expose future keys")
         for l in range(cfg.NL):
             hq, ha, _ = RT.inorm(x, self.g[f"{l}.ga"], cfg.D0)
             qkv = H.lin(hq, ha, self.W8[f"{l}.qkv"], self.e[f"{l}.qkv"], 20, H.QKV_MAX)
@@ -277,6 +294,8 @@ class Decoder:
             mask = np.arange(L)[None, :] <= (p0 + np.arange(C))[:, None]           # (C, L)
             if bidir:
                 mask = np.ones((C, L), bool)
+            if visibility is not None:
+                mask &= visibility
             mask = mask[:, None, None, :]
             if self.win is not None and self.win[0][l].any():
                 # local heads: the keys of the window (|p - j| < W: bidir's block too) and the sinks (j < S)
@@ -295,6 +314,8 @@ class Decoder:
             Ss = e.sum(axis=-1, keepdims=True)
             nb = self.head_bits(l)                                                     # (1, 1, H, 1)
             p = H.qprobs(e, Ss, nb)
+            if self.attention_observer is not None:
+                self.attention_observer(l, p, mask)
             pw = p * self.VS[l, :L].astype(I64).transpose(1, 2, 0)[None]
             O = np.einsum("crhj,jrhd->crhd", pw, self.VT[l, :L].astype(I64))
             O = H.clampc(H.rshr(O, nb - 4).reshape(N, D), H.I32MAX)

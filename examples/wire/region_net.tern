@@ -1,0 +1,112 @@
+# A bounded recurrent control circuit for the CPU region toy. The host carries
+# these integer registers between ticks without interpreting actor transitions.
+# Every transition, owner selection, forced-token/copy address and depth limit
+# is emitted as ReGLU weights. Fresh decoding of copied token IDs is essential:
+# neither the question's parent K/V nor the answer's child K/V is exported.
+import wire
+import toolnet
+from wire import w_lin
+from toolnet import tok_feat, eqb, leb, andb, gate_by
+
+let REGS = ["depth", "owner", "serial", "quote", "request", "qstart", "pub", "pstart",
+            "mode", "cursor", "limit", "parent0", "parent1", "halt"]
+
+fn choose(c: wire.Circuit, flag: int, yes: int, no: int) -> int {
+    return w_lin(c, [(no, 1), (gate_by(c, w_lin(c, [(yes, 1), (no, -1)], 0), flag), 1)], 0)
+}
+
+fn build(V: int) -> toolnet.Built {
+    let flags = ["token", "at"]
+    for r in REGS { push(flags, r) }
+    let g = toolnet.new_graph(toolnet.bitlen_of(V - 1), flags, [])
+    let c = g.c
+    let t = tok_feat(g, "token")
+    let at = tok_feat(g, "at")
+    let d = tok_feat(g, "depth")
+    let owner = tok_feat(g, "owner")
+    let serial = tok_feat(g, "serial")
+    let quote = tok_feat(g, "quote")
+    let req = tok_feat(g, "request")
+    let pub = tok_feat(g, "pub")
+    let mode = tok_feat(g, "mode")
+    let cur = tok_feat(g, "cursor")
+    let lim = tok_feat(g, "limit")
+    let zero = w_lin(c, [], 0)
+    let one = w_lin(c, [], 1)
+    let live = andb(c, [eqb(c, mode, 0)], [tok_feat(g, "halt")])
+    let unquoted = andb(c, [live], [quote])
+    let ask = andb(c, [unquoted, eqb(c, t, 1)], [req, pub])
+    let go = andb(c, [live, req, eqb(c, t, 2)], [])
+    let push_ = andb(c, [go, leb(c, d, 1)], [])
+    let deep = andb(c, [go, eqb(c, d, 2)], [])
+    let publishing = andb(c, [unquoted, eqb(c, t, 3)], [req, pub])
+    let ret = andb(c, [unquoted, pub, eqb(c, t, 4)], [req])
+    let pop = andb(c, [ret], [eqb(c, d, 0)])
+    let halt = andb(c, [ret, eqb(c, d, 0)], [])
+    let toggle = andb(c, [live, eqb(c, t, 8)], [req])
+    let copying = w_lin(c, [(eqb(c, mode, 1), 1), (eqb(c, mode, 2), 1)], 0)
+    let last = eqb(c, w_lin(c, [(cur, 1), (lim, -1)], 1), 0)
+    let after_copy = choose(c, eqb(c, mode, 1), zero, w_lin(c, [], 4))
+    let newmode = choose(c, copying, choose(c, last, after_copy, mode), mode)
+    let empty = eqb(c, w_lin(c, [(cur, 1), (lim, -1)], 0), 0)
+    newmode = choose(c, eqb(c, mode, 3), choose(c, empty, w_lin(c, [], 4), w_lin(c, [], 2)), newmode)
+    newmode = choose(c, eqb(c, mode, 4), zero, newmode)
+    newmode = choose(c, eqb(c, mode, 5), w_lin(c, [], 4), newmode)
+    # An empty request is rejected (never allocate a region with no prompt).
+    let emptyq = eqb(c, w_lin(c, [(tok_feat(g, "qstart"), 1), (at, -1)], 0), 0)
+    let opened = andb(c, [push_], [emptyq])
+    let reject = w_lin(c, [(deep, 1), (andb(c, [push_, emptyq], []), 1)], 0)
+    newmode = choose(c, opened, one, newmode)
+    newmode = choose(c, pop, w_lin(c, [], 3), newmode)
+    newmode = choose(c, reject, w_lin(c, [], 5), newmode)
+    let parent = choose(c, eqb(c, d, 1), tok_feat(g, "parent0"), tok_feat(g, "parent1"))
+    let reset = w_lin(c, [(opened, 1), (pop, 1)], 0)
+    for r in REGS {
+        let old = tok_feat(g, r)
+        let nw = old
+        if r == "depth" { nw = w_lin(c, [(d, 1), (opened, 1), (pop, -1)], 0) }
+        if r == "owner" { nw = choose(c, opened, w_lin(c, [(serial, 1)], 1), choose(c, pop, parent, owner)) }
+        if r == "serial" { nw = w_lin(c, [(serial, 1), (opened, 1)], 0) }
+        if r == "quote" { nw = choose(c, toggle, w_lin(c, [(quote, -1)], 1), quote) }
+        if r == "request" { nw = choose(c, go, zero, choose(c, ask, one, req)) }
+        if r == "qstart" { nw = choose(c, ask, w_lin(c, [(at, 1)], 1), old) }
+        if r == "pub" { nw = choose(c, reset, zero, choose(c, publishing, one, pub)) }
+        if r == "pstart" { nw = choose(c, publishing, w_lin(c, [(at, 1)], 1), old) }
+        if r == "mode" { nw = newmode }
+        if r == "cursor" {
+            nw = w_lin(c, [(cur, 1), (copying, 1)], 0)
+            nw = choose(c, opened, tok_feat(g, "qstart"), nw)
+            nw = choose(c, pop, tok_feat(g, "pstart"), nw)
+        }
+        if r == "limit" { nw = choose(c, reset, at, lim) }
+        if r == "parent0" { nw = choose(c, andb(c, [opened, eqb(c, d, 0)], []), owner, old) }
+        if r == "parent1" { nw = choose(c, andb(c, [opened, eqb(c, d, 1)], []), owner, old) }
+        if r == "halt" { nw = w_lin(c, [(old, 1), (halt, 1)], 0) }
+        toolnet.name(g, r, nw)
+    }
+    # Readout is a generic memory mux: -1 means sampled; >=0 copies a token ID;
+    # constants are RESULT/DONE/ERROR. No decoder/actor creation in the clock.
+    let copy = w_lin(c, [(eqb(c, mode, 1), 1), (eqb(c, mode, 2), 1)], 0)
+    toolnet.name(g, "copy", copy)
+    toolnet.name(g, "source", cur)
+    toolnet.name(g, "forced", w_lin(c, [(copy, 1), (eqb(c, mode, 3), 1), (eqb(c, mode, 4), 1), (eqb(c, mode, 5), 1)], 0))
+    toolnet.name(g, "literal", w_lin(c, [(eqb(c, mode, 3), 5), (eqb(c, mode, 4), 6), (eqb(c, mode, 5), 7)], 0))
+    # Registry provenance is circuit policy too. Quoted/copied delimiter IDs
+    # remain model-visible data, but cannot forge registry structure.
+    let trusted = w_lin(c, [(andb(c, [eqb(c, mode, 3), eqb(c, t, 5)], []), 1),
+                           (andb(c, [eqb(c, mode, 4), eqb(c, t, 6)], []), 1),
+                           (andb(c, [eqb(c, mode, 5), eqb(c, t, 7)], []), 1)], 0)
+    let special = w_lin(c, [(eqb(c, t, 5), 1), (eqb(c, t, 6), 1), (eqb(c, t, 7), 1), (eqb(c, t, 10), 1)], 0)
+    let neutral = andb(c, [special], [trusted])
+    toolnet.name(g, "registry_token", choose(c, neutral, w_lin(c, [], 11), t))
+    toolnet.name(g, "registry_eval", trusted)
+    toolnet.name(g, "registry_close", andb(c, [eqb(c, mode, 4), eqb(c, t, 6)], []))
+    let out: list[int] = []
+    for _ in 0..toolnet.bitlen_of(V - 1) { push(out, zero) }
+    return toolnet.built(g, "region", len(out), 0, 0, out, zero, zero)
+}
+
+let argv = args()
+let net = build(parse_int(argv[0]))
+toolnet.export(net, argv[1])
+print(toolnet.summary(net))

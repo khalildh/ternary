@@ -48,7 +48,7 @@ class Circuit(N.Net):
         ow = np.load(d / "out_w.npy")
         self.out_w, self.notfire_w, self.fire_w = ow[:self.nb], int(ow[self.nb]), int(ow[self.nb + 1])
         self.names = dict(zip((d / "names.txt").read_text().split(), (int(x) for x in np.load(d / "names_w.npy"))))
-        self.depth = int(max(self.op_d.max(), hd.max()))
+        self.depth = int(max(self.op_d.max(initial=0), hd.max(initial=0)))
         self.by_depth = []
         for dd in range(self.depth + 1):
             rows = np.nonzero(self.op_d == dd)[0]
