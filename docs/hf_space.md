@@ -23,10 +23,11 @@ to run the model in the visitor's browser.
 | `space/web/static/worker.js` | the Web Worker. It fetches the parts into the Cache Storage and streams them through `DecompressionStream("gzip")` straight into the WebAssembly memory. It renders the chat template exactly as `ternary/tokens.py` `render_template` does, keeps one conversation's K / V cache (only the tokens after the common prefix are fed), streams the reply, and stops at `<|end|>` or another chat marker, or on Stop between tokens |
 | `space/web/static/index.html` | the page (no dependencies): chat or complete mode, temperature, top-k, max tokens, seed, system text. `?bench=1` runs a fixed greedy, seeded and long reply and leaves the results in `window.__ternBench` |
 | `space/web/static/tokenizers.js` | `@huggingface/tokenizers` 0.2.0 (Apache-2.0), vendored |
-| `space/web/check_exact.py`, `test_native.c`, `wasm_cli.mjs` | the exactness checks (below) |
+| `space/web/tool_nets.c`, `space/web/toolnets.py` | the compiled tool nets in the browser, and their export / Python reference ([Tools in the browser](#tools-in-the-browser)) |
+| `space/web/check_exact.py`, `test_native.c`, `wasm_cli.mjs`, `chrome_check.mjs` | the exactness checks (below) |
 
 ```sh
-sh space/web/build_wasm.sh                                       # only after a decoder.c change (the outputs are committed)
+sh space/web/build_wasm.sh                                       # only after a decoder.c / tool_nets.c change (the outputs are committed)
 uv run python space/make_space.py OUT --static runs/next6-l8/step_03973                  # OUT: the Space's files
 (cd OUT && python3 -m http.server 8765)                          # then http://127.0.0.1:8765/
 uv run python space/make_space.py OUT --static runs/next6-l8/step_03973 --push loveofdoing/ternary-chat
@@ -89,6 +90,105 @@ group's 729 token rows. The flat 177,147-row head is never computed, as in hybri
   The spec's integer semantics (floor division, round-half-up shifts, the integer exp, the clamps) port one to one.
 - **ONNX Runtime Web**: its integer ops (MatMulInteger, …) don't cover the rounding shifts, the integer exp or the
   two-level sampler. Making it bit-exact would mean writing those as custom ops anyway.
+
+## Tools in the browser
+
+The tool-using model (docs/tools_unified.md: the integer hybrid fine-tuned to call compiled tools, with operand
+binding and the echo) runs in the Space with its tools, in the visitor's browser: route (a) of docs/tools_unified.md's
+Space estimate, the tool-net runner ported into the WebAssembly decoder. Nothing runs on a server; the tools are nets
+of exact ternary weights, evaluated beside the model. Built against the stand-in `runs/tools-unified-m5b/step_11719`
+(V 179,334: the 72 bind ids on the padding, the trimmed padding.npy); the export is checkpoint-agnostic, so a
+gate-passing checkpoint with the same layout (M5c) replaces it by re-running `make_space.py --static`.
+
+```sh
+uv run python space/make_space.py OUT --static runs/tools-unified-m5b/step_11719 \
+    --nets build/tools_web/m5b_nets --nets build/skills_native_next6/all_prepared/step_03973      # the nets' sources
+(cd OUT && python3 -m http.server 8765)                                                             # http://127.0.0.1:8765/
+NODE_PATH=…/node_modules node space/web/chrome_check.mjs http://127.0.0.1:8765/ Q.json              # headless Chrome
+```
+
+**Which tools.** The nets carried are `echo`, `bind`, `calc`, `big`, `sort` and `vm` (in that priority order, the
+arbiter's): the tools whose meaning is a function of the token stream alone, so they are complete in the browser.
+Left out for now: `fs` (the canonical filesystem needs the ABI2 byte session, not the token net), `ask` and `msg`
+(runtimes: a sub-conversation, a peer), `fetch` / `fetch2` / `fetch3` / `dns` / `find` (the network: a static page
+could make the requests, but the allowlist is empty in this checkpoint and the compaction paging is a runtime),
+`sha` (works alone, but every call is 261 reserved tokens of rows; not useful without an echo of bytes), `spell` (its
+letter table is fine; left out until the model's spell calls are evaluated), `json` and the `*_mask` parts (masking
+tools: the deny-mask composition on the two-level head is not implemented), `dictionary` (a lookup runtime). Their
+tokens stay in the vocabulary; their **reserved tokens are still masked** (below), so the model cannot write a
+`<|fs_data|>` or a `<|dict_done|>`; a call to an absent tool simply gets no answer.
+
+**Where the nets come from.** `space/web/toolnets.py load` takes each net from `STEP/<dir>`, then the checkpoint's
+weight source (`tfs.tools.weight_source`: the `native_bundle.json` chain), then the `--nets` directories; it refuses
+a net whose block (`meta.npy`) is not the toolset's, and a net built from the others (the echo's spans, the bind's
+destinations: `echo.json` / `bind.json`) whose declaration is not this toolset's. For M5b: `bind/` is the step's own
+(the M = 12 layout); calc / big / sort / vm are `build/skills_native_next6/all_prepared/step_03973`'s (exported at V
+178,605, the same 18-bit code as 179,334, their blocks unchanged; `build/tools_unified/m5_base/step_00896` holds no net
+but bind's); the echo is **re-exported for M5b's declaration** into `build/tools_web/m5b_nets/echo` (`tfs/echo.py
+export`, 1 s: the all_prepared echo was declared before the dictionary and bind existed, so it lacked `<|bind_go|>`,
+`<|bind_err|>`, `<|dict_done|>` and `<|dict_none|>` as result markers; the M5b spec has them). The M5c step should
+carry an echo net exported at its merge; the loader's refusal says so if it doesn't.
+
+**The blob** (`model/tools.bin.gz`, 1.54 MB raw, 229 KB gzip; the format in `toolnets.py`'s docstring, magic
+`toolnet1`): the masked ids (every tool's reserved tokens and the padding: 1,562 ids), then per net its wires, the
+feature table by columns (a column is a code bit or a default value with exception rows: the tools' tokens, the
+digits, the chat markers; 18 to 709 rows per net instead of 179,334 × n_feat), the position-feature descriptors, the
+constants, the ReGLU operations sorted by level with their trit triples, and the heads (depth, 4^m padding, the
+q / k terms with their int64 coefficients, the value and output wires). Totals: 30,000 wires, 26,000 ReGLUs, 281
+heads, 148 levels at most (bind), 181 (sort).
+
+**The runner** (`tool_nets.c`, linked into decoder.wasm, 32 KB in all): per position, each net's token features,
+position features (`pos`, `bos`, the base-32 digits of max(j + o, 0) and their squares) and constants, then level by
+level the heads (q and k formed from wires, `k` and the values cached as int32 per head, the scores
+`rshr(q·2^(6+m) · k · 2^(15−m), 21)` over every cached key, `iexp`, the Q15 probabilities `((e << 15) + S/2) // S`,
+the read `rshr(sat32(rshr(p·v, 10)), 5)`: tfs/net.py `Net.attend` with tern/intref.py's integers) and the ReGLUs
+(`vals[w] = left · max(gate, 0)`, every level's lefts and gates read before its writes, as the numpy forward). All
+arithmetic wraps in 64 bits as numpy's does. Then tfs/tools.py's arbiter: the first net that fires forces the token
+its code names. Per token the nets cost ~2.7 ms natively at 250 positions (the hybrid's forward ~22 ms on this D768
+model under load); their caches take 53 MB at 2048 positions (Σ nq = 4,639 key columns, Σ nv = 1,810 value columns).
+
+**The readout on the two-level head.** tfs/tools.py's composition is `logits = sat(base + B (Rc@code + nb M (1 −
+fire)), 32)` on flat logits; this model's head is two-level (246 groups × 729 members), where tfs/model.py refuses to
+compose. The browser applies the same rule where it is defined: where a tool fires, its token is the next token (under
+the flat readout it leads every other by 2B − the base range; the sampler is not consulted, so temperature and seed
+don't matter at forced positions, as in the tern runtimes); where none fires, every masked id's **member score** is
+lowered by B·nb (saturated to int32: `tn_mask_score`) and the group scores are unchanged, so the model's own
+distribution over writable tokens is the base's. The serve runner the evaluations used masks nothing and counted the
+reserved tokens the model picked: 0 in all 2,133 recorded replies, so on everything recorded the two rules agree.
+
+### Exactness of the tools
+
+- **Recorded streams** (`check_exact.py streams`): the 1,133 graph replies of the M5b gate run
+  (`scratchpad/m5b_gates_final/graphs/rows.json` after their prompts from `build/tools_unified/m5_data/eval_cases_m5b.json`)
+  and the 1,000 tool-evaluation replies (`tools/score.json`, their prompts regenerated as `tfs.tooleval_native` drew
+  them: seed 11, the exclusions), 2,133 streams, 739,194 positions, up to 1,524 tokens each. At every position the
+  C runner's trace (every net's fire, notfire and 18 code trits, and the arbiter's forced token or silence) equals
+  `toolnets.Reference.trace`, tfs/circuit.py's nets teacher-forced (`Net.forward`) with the arbiter: every forced
+  token and every silence, bit for bit; the reference's forced counts equal the runners' `forced` columns. (The
+  reference is slow, ~45 s per 1,400-token stream, so `--ref-dir` caches it.) The native build on all of them; the
+  wasm build under node on a subset. Int32 caches: |key| ≤ 1,441 and |value| ≤ 2^20 over every stream (`tn_err` 0).
+- **Tool questions** (`check_exact.py questions`): 12 greedy replies of the Mac (`tfs.tooleval_native.ServeRunner`:
+  `build/tools_unified/hybrid_int_gen serve=1`, `TERN_DEVICE=cpu`, the tools as Python specs; eight tooleval
+  families incl. two chains, four task-graph chains of 3, 4, 5 and 5 calls; 1,008 tokens, 714 of them forced) equal
+  the native build's and the wasm build's token for token, forced where the Mac's were forced.
+- **In Chrome** (`chrome_check.mjs`, headless Chrome 143 via puppeteer-core, `?bench=1` on the local server): the
+  page's greedy reply to "Sort the list [8, 1, 3], add the two smallest values, then multiply that sum by 4." with the
+  nets on is the Mac's reply (55 tokens, then the `<|end|>` the page stops at; 34 forced: the three bound calls, the
+  tool answers, the echo), and the page highlights the forced tokens.
+
+### The page
+
+`worker.js` loads `tools.bin.gz` into the WebAssembly memory after the weights (`tn_init`) and feeds the nets with
+every token (`dec_feed` calls `tn_feed`; `dec_sample` returns a forced token or masks). Each delta carries its kind:
+`forced` (green), `tool` (a tool token the model wrote, violet) or `text`; special tokens are drawn as chips (`calc`,
+`arg_1`, `bind_go`, …), so a bound call reads as the model's skeleton followed by the forced expansion. The "Tools"
+switch turns the nets off (the pure hybrid: it then writes reserved tokens freely and loops); switching re-reads the
+conversation from the start, since the nets' caches must hold every position. The chat template is the one the model
+was trained on (chat-v1-bos: BOS, `<|user|>…<|end|><|assistant|>`, `tfs.tooleval_native.chat_prompt`).
+
+Speed in Chrome (M4 Pro, one thread, while three reference processes ran): greedy 67 tokens/s, the tool question 58
+tokens/s with the nets and 50 without (a 160-token looping reply), a 234-token story 40 tokens/s; the load 7.6 s from
+the local server. The D768 L12 model is ~2.5× the work of next6-l8 per token.
 
 ## Which model
 

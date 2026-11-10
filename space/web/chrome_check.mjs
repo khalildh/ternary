@@ -12,10 +12,17 @@ const [url, refPath] = process.argv.slice(2);
 const chrome = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ["--no-sandbox"] });
 const page = await browser.newPage();
-page.on("console", (m) => { if (m.type() === "error") console.error("console:", m.text()); });
+page.on("console", (m) => { if (m.type() === "error" || process.env.DEBUG) console.error("console:", m.text()); });
+page.on("pageerror", (e) => console.error("page error:", e.message));
 const t0 = Date.now();
 await page.goto(url + (url.includes("?") ? "&" : "?") + "bench=1", { waitUntil: "load" });
-await page.waitForSelector("#bench", { timeout: 1200000 });
+try {
+  await page.waitForSelector("#bench", { timeout: Number(process.env.TIMEOUT_S || 1200) * 1000 });
+} catch (e) {
+  console.error("no bench; the page says:", await page.$eval("#stext", (el) => el.textContent),
+                "| log:", (await page.$eval("#log", (el) => el.innerText)).slice(-600));
+  throw e;
+}
 const bench = JSON.parse(await page.$eval("#bench", (e) => e.textContent));
 await browser.close();
 console.log(JSON.stringify({ ...bench, wall_s: (Date.now() - t0) / 1000 }));

@@ -125,7 +125,7 @@ function q16(s) {
 }
 
 const v0 = () => (meta.tools ? meta.tools.v0 : Infinity);
-const decode = (ids) => tok.decode(ids, { skip_special_tokens: false, clean_up_tokenization_spaces: false });
+const decode = (ids) => (ids.length ? tok.decode(ids, { skip_special_tokens: false, clean_up_tokenization_spaces: false }) : "");
 
 async function generate({ messages, system = "", mode = "chat", params = {} }) {
   const tmax = Number(meta.tmax), maxNew = Math.max(1, Math.min(params.max_new | 0 || 160, meta.max_new || 256, tmax - 2));
