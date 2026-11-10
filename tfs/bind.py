@@ -79,6 +79,15 @@ def n_tokens(k=K, ku=KU, j=J, kc=KC):
     return 2 * k + 8 + (ku - k) + j * kc
 
 
+def dims_for(S):
+    """The layout dims {"ku", "j", "kc"} of a tools.json bind entry that gives only its size (entries written before
+    the dims were recorded): the first block alone (24 tokens: M4's steps) or the full layout."""
+    for ku, j, kc in ((K, 0, 0), (KU, J, KC)):
+        if n_tokens(K, ku, j, kc) == int(S):
+            return {"ku": ku, "j": j, "kc": kc}
+    raise ValueError(f"no bind layout has {S} tokens")
+
+
 S = n_tokens()
 
 
@@ -435,15 +444,17 @@ class BindTool:
     copier's), before every destination tool (its forced <|bind_go|> wins over the tool's error at the skeleton's
     closer). Its net depends on the other tools (alphabets, spans): the merge exports it with its toolset."""
     kind, priority, dirname = "bind", 0.7, "bind"
-    S = S
 
     @staticmethod
-    def size(**_):
-        return S
+    def size(ku=KU, j=J, kc=KC, **_):
+        return n_tokens(K, ku, j, kc)
 
-    def __init__(self, lo, V, digits=None, user=2, end=4, **_):
+    def __init__(self, lo, V, digits=None, user=2, end=4, ku=KU, j=J, kc=KC, **_):
+        """ku, j, kc: the layout's dims (tools.json records them; an entry without them is sized by `dims_for`:
+        a step merged with the 24-token first block keeps that layout, so its evaluation uses its own references)."""
         self.lo, self.V = lo, V
-        self.lay = Layout(lo)                                # (the full layout: both blocks)
+        self.lay = Layout(lo, K, ku, j, kc)
+        self.S = self.lay.S
         self.digits = [list(map(int, d)) for d in digits] if digits else None
         self.user, self.end = int(user), int(end)
         self.net = None
@@ -456,7 +467,7 @@ class BindTool:
             self.decl = declare(ts, self.lay, self.digits, self.user, self.end)
 
     def config(self):
-        out = {"user": self.user, "end": self.end}
+        out = {"user": self.user, "end": self.end, "ku": self.lay.KU, "j": self.lay.J, "kc": self.lay.KC}
         if self.digits:
             out["digits"] = self.digits
         return out

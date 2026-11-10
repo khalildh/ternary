@@ -551,7 +551,18 @@ held-out-phrasing families within a few points of the in-distribution family at 
 separately; RAW896 and M4's step_00800 are the references to run first.
 
 **The base** (`m5_base/step_00896`, `bind_step.py` on RAW896 with the 72-token block, padding 941 -> 869 ids,
-trimmed `padding.npy`, the tokenizer naming the 72 tokens). Results go here when the main session has run them.
+trimmed `padding.npy`, the tokenizer naming the 72 tokens).
+
+**Results** (the main session's runs; the graph set is `m5_data/eval_cases.json`, 1,133 cases, budget 1,280, tmax
+1,536; "answers" is the final value right, "calls" every expected call exact):
+
+| checkpoint | graphs: answers | graphs: calls exact | length 1 | M4 tools (1,000) | retention CE | assistant CE |
+|---|---|---|---|---|---|---|
+| RAW896 (the base) | 2.8% | 0.4% | 10.2% | 78.0% | 3.2045 | 1.9940 |
+| M4 step_00800 (24-token block) | | | | 100.0% | 3.2294 | 2.0224 |
+| M5 checkpoints | | | | | | |
+
+The per-family and per-length tables of each checkpoint's `report.md` go here when the run has produced them.
 
 **Run notes**: (1) the serve decoder's context is the checkpoint's T = 512 unless `tmax=` says otherwise; the first
 baseline eval failed at once ("the prompt (513 tokens) is longer than the context (512)"), hence `--graphs`'s
@@ -560,4 +571,11 @@ default tmax above. (2) An eval killed by the memory guard (SIGTERM to the Pytho
 every live serve process and closes them at exit and on SIGTERM / SIGINT (`quit`, then SIGTERM, then SIGKILL after a
 short grace each; `tests/test_serve_cleanup.py`), so a killed eval takes its decoder with it. (3) The trainer refuses
 mixed sources with byte-different `tokenizer.json` files, as in M4: the graph data carries RAW896's original and the
-bind-named copy as `tokenizer.bind.json`.
+bind-named copy as `tokenizer.bind.json`. (4) The trainer takes the **first** occurrence of a `key=value` (a later
+`lr=` is ignored, as `eval_tokens=` was in M4), so `m5_train.sh` / `m4_train.sh` put the extra arguments before the
+defaults. (5) A checkpoint merged with the 24-token first block (M4's step_00800) is evaluated with **its own**
+layout: `tools.json` now records the bind dims (`ku`, `j`, `kc`; an older entry is sized by its `S`:
+`tfs/bind.py dims_for`), so its padding past the 24 ids is no overlap and the graph cases whose skeletons need
+`<|arg_9+|>` or `<|arg_c|>` references simply fail for it (the model has no such tokens), which is the intended
+baseline. The M5 run: `runs/tools-unified-m5`, launched 2026-11-09 20:23 at batch 2 x seq 1024, lr 33554 (half of
+RAW896's peak), 16M tokens, decay 0.5, `ckpt_every=400`, ~2.3k tokens/s.

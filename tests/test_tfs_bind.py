@@ -267,6 +267,17 @@ def test_padding_must_not_hold_a_tool_block():
         TL.Toolset(v0, [calc, bl], V=V, padding=pad)
     ts = TL.Toolset(v0, [calc, bl], V=V, padding=[p for p in pad if not lo <= p < lo + BD.S])
     assert ts.get("bind").lo == lo and ts.M[lo] == 0 and ts.M[lo + BD.S] == -1     # <|bind|> writable, padding masked
+    # a step merged with the 24-token first block (M4's: a tools.json entry with S = 24 and no dims) keeps that
+    # layout: its padding past the 24 ids is no overlap, and its references are the first block's only
+    e = {"kind": "bind", "lo": lo, "S": 24, "dir": "bind", "user": 2, "end": 4}
+    old = TL.KINDS["bind"](lo, V, **TL._cfg(e), v0=v0)
+    assert old.S == 24 and len(old.tokens()) == 24 and old.lay.KU == 8 and old.lay.J == 0 and not old.lay.C
+    assert old.config()["ku"] == 8 and old.config()["j"] == 0
+    ts_old = TL.Toolset(v0, [calc, old], V=V, padding=[p for p in pad if not lo <= p < lo + 24])
+    assert ts_old.M[lo + 21] == 0 and ts_old.M[lo + 23] == -1 and ts_old.M[lo + 24] == -1   # rall, err, padding
+    assert BD.dims_for(BD.S) == {"ku": BD.KU, "j": BD.J, "kc": BD.KC} and BD.BindTool.size() == BD.S
+    with pytest.raises(ValueError):
+        BD.dims_for(30)
 
 
 def test_second_block_slots_and_call_references(ts):
