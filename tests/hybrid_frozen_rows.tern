@@ -1,0 +1,12 @@
+import hybrid_int_decode as Dec
+let a=args()
+for path in a {
+    let p=load_tensor(path,"int16",2)
+    let rows=shape(p)[0]; let cols=shape(p)[1]
+    let expected=cast(rshr(cast(p,"int64"),8),"int8")
+    assert(Dec.frozen_w8(path,rows,cols)==expected,"frozen row quantization differs")
+}
+assert(Dec.frozen_master_offset(a[0],2051,64)>0,"canonical v1 master must stream")
+assert(Dec.frozen_master_offset(a[1],2051,64)>0,"canonical v2 master must stream")
+assert(Dec.frozen_master_offset(a[2],2051,64)==0,"legacy alternate integer dtype takes the original loader")
+print("frozen row boundaries and fallback exact")

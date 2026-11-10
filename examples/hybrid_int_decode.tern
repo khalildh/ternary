@@ -128,17 +128,64 @@ fn load_params_frozen(c: HM.Cfg, dir) -> HM.Params {
     return _load_params(c, dir, true)
 }
 
+# Check the checkpoint writer's canonical little-endian, C-order int16 NPY
+# header before reading rows. Unusual legacy arrays keep load_tensor's semantics.
+fn frozen_master_offset(path: str, rows, cols) -> int {
+    let size = file_size(path)
+    if size < 12 { return 0 }
+    let h = read_bytes_at(path,0,12)
+    if h[0]!=147 | h[1]!=78 | h[2]!=85 | h[3]!=77 | h[4]!=80 | h[5]!=89 | h[7]!=0 { return 0 }
+    let start = 10
+    let length = h[8]+256*h[9]
+    if h[6]==2 | h[6]==3 {
+        start=12
+        length=length+65536*h[10]+16777216*h[11]
+    } else if h[6]!=1 { return 0 }
+    if length<=0 | length>2048 | length>size-start { return 0 }
+    let want = format("{{'descr': '<i2', 'fortran_order': False, 'shape': ({}, {}), }}",rows,cols)
+    if trim(bytes_str(read_bytes_at(path,start,length)))!=want { return 0 }
+    let offset = start+length
+    assert(rows>0 & cols>0 & size-offset>=2*rows*cols,"frozen master payload size")
+    return offset
+}
+
+# Same little-endian sign extension and rshr/cast as the trainer's row loader.
+# One call per chunk lets the collector reuse the temporary byte/int buffers.
+fn frozen_w8_rows(path: str, offset, w: tensor[int8,2], first, end) {
+    let cols = shape(w)[1]
+    let count = 2*cols*(end-first)
+    let bytes = read_bytes_at(path,offset+2*cols*first,count)
+    assert(len(bytes)==count,"short frozen master row read")
+    let halves = transpose(reshape(tensor_of(bytes),[-1,2]))
+    let v = halves[0]+halves[1]*256
+    assign(w[first..end],reshape(cast(rshr(where(ge(v,32768),v-65536,v),8),"int8"),[end-first,cols]))
+}
+
+fn frozen_w8(path: str, rows, cols) -> tensor[int8,2] {
+    let offset = frozen_master_offset(path,rows,cols)
+    if offset==0 { return cast(rshr(cast(load_tensor(path,"int16",2),"int64"),8),"int8") }
+    let w = zeros("int8",[rows,cols])
+    let step = max(1,HM.fdiv(131072,cols))
+    let first = 0
+    while first<rows {
+        let end = min(rows,first+step)
+        frozen_w8_rows(path,offset,w,first,end)
+        first=end
+    }
+    return w
+}
+
 fn _load_params(c: HM.Cfg, dir, frozen: logic) -> HM.Params {
     if c.NG > 0 { load_groups(c, dir) }
     let mats = []
     let gains = []
     for i in 0..HM.n_mats(c) {
         let p = dir + "/" + mat_name(c, i)
-        let master = load_tensor(p + ".npy", "int16", 2)
         let scales = load_tensor(p + ".e.npy", "int64", 1)
         if frozen {
-            push(mats, HM.mat_frozen(cast(rshr(cast(master, "int64"), 8), "int8"), scales, 0))
-        } else { push(mats, HM.mat_of(master, scales, 0)) }
+            let dims = HM.mat_shape(c,i)
+            push(mats, HM.mat_frozen(frozen_w8(p+".npy",dims[0],dims[1]),scales,0))
+        } else { push(mats, HM.mat_of(load_tensor(p+".npy","int16",2),scales,0)) }
     }
     for i in 0..2 * c.NL + 1 {
         push(gains, HM.gain_of(load_tensor(dir + "/" + gain_name(c, i) + ".npy", "int64", 1), 0))
