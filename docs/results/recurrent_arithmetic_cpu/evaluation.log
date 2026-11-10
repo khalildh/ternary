@@ -1,0 +1,26 @@
+48/968 held-out pairs exact; leaf
+96/968 held-out pairs exact; leaf
+144/968 held-out pairs exact; leaf
+192/968 held-out pairs exact; delegate
+240/968 held-out pairs exact; delegate
+288/968 held-out pairs exact; delegate
+336/968 held-out pairs exact; nested
+384/968 held-out pairs exact; nested
+432/968 held-out pairs exact; nested
+480/968 held-out pairs exact; deep
+528/968 held-out pairs exact; deep
+576/968 held-out pairs exact; deep
+624/968 held-out pairs exact; chain
+672/968 held-out pairs exact; chain
+720/968 held-out pairs exact; siblings
+768/968 held-out pairs exact; siblings
+816/968 held-out pairs exact; siblings
+864/968 held-out pairs exact; ood_nested
+912/968 held-out pairs exact; ood_nested
+960/968 held-out pairs exact; ood_nested
+968/968 held-out pairs exact; ood_nested
+All held-out families: {"leaf": {"inline": {"total": 72, "correct": 72, "exact_execution": 72, "parity": 72}, "token": {"total": 72, "correct": 72, "exact_execution": 72, "parity": 72}}, "delegate": {"inline": {"total": 72, "correct": 72, "exact_execution": 72, "parity": 72}, "token": {"total": 72, "correct": 72, "exact_execution": 72, "parity": 72}}, "nested": {"inline": {"total": 72, "correct": 72, "exact_execution": 72, "parity": 72}, "token": {"total": 72, "correct": 72, "exact_execution": 72, "parity": 72}}, "deep": {"inline": {"total": 72, "correct": 72, "exact_execution": 72, "parity": 72}, "token": {"total": 72, "correct": 72, "exact_execution": 72, "parity": 72}}, "chain": {"inline": {"total": 64, "correct": 64, "exact_execution": 64, "parity": 64}, "token": {"total": 64, "correct": 64, "exact_execution": 64, "parity": 64}}, "siblings": {"inline": {"total": 72, "correct": 72, "exact_execution": 72, "parity": 72}, "token": {"total": 72, "correct": 72, "exact_execution": 72, "parity": 72}}, "ood_nested": {"inline": {"total": 60, "correct": 0, "exact_execution": 0, "parity": 60}, "token": {"total": 60, "correct": 0, "exact_execution": 0, "parity": 60}}}
+Counterfactual and disabled-port controls passed
+Timing repeat 1/2 complete
+Timing repeat 2/2 complete
+{"pairs": 968, "timing": {"inline": {"reference": {"seconds": 24.15927725099027, "median_ms": 869.3621670245193}, "compiled": {"seconds": 60.70969233295182, "median_ms": 2166.0709790012334}, "compiled_over_reference": 2.5128935647469905, "pairs": 24}, "token": {"reference": {"seconds": 25.14194783597486, "median_ms": 887.0645210263319}, "compiled": {"seconds": 55.132875540235545, "median_ms": 2194.0820000017993}, "compiled_over_reference": 2.1928641289020403, "pairs": 24}}}

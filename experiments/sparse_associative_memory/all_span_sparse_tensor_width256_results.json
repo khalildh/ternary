@@ -1,0 +1,116 @@
+{
+  "corpus": "concept_space_corpus.txt",
+  "seed": 20261109,
+  "span_types": 560,
+  "observed_triples": 21428,
+  "code_width": 256,
+  "active_trits": 5,
+  "same_seeded_queries_for_all_settings": true,
+  "results": [
+    {
+      "repetitions": 5,
+      "attempted_writes": 535700,
+      "occupied_cells": 408466,
+      "counter_payload_bytes": 2859262,
+      "conditions": {
+        "clean": {
+          "queries": 120,
+          "valid_top1": 105,
+          "valid_top5": 119,
+          "true_center_top5": 118,
+          "zero_signal": 0
+        },
+        "one_erasure_each": {
+          "queries": 120,
+          "valid_top1": 95,
+          "valid_top5": 112,
+          "true_center_top5": 110,
+          "zero_signal": 0
+        },
+        "one_sign_flip_each": {
+          "queries": 120,
+          "valid_top1": 62,
+          "valid_top5": 94,
+          "true_center_top5": 86,
+          "zero_signal": 0
+        }
+      },
+      "examples": [
+        {
+          "left": "th",
+          "true_center": "e qui",
+          "right": "ck f",
+          "top_five": [
+            "he q",
+            "e qui",
+            "mid r",
+            "the q",
+            "mall "
+          ],
+          "valid_centers": [
+            "e qui"
+          ]
+        },
+        {
+          "left": "tant ",
+          "true_center": "st",
+          "right": "a",
+          "top_five": [
+            "st",
+            "the",
+            "gr",
+            " gr",
+            "sm"
+          ],
+          "valid_centers": [
+            "st"
+          ]
+        },
+        {
+          "left": "all ",
+          "true_center": "ra",
+          "right": "bbit ",
+          "top_five": [
+            "ra",
+            "rab",
+            "a",
+            "he d",
+            "l ra"
+          ],
+          "valid_centers": [
+            "ra"
+          ]
+        }
+      ],
+      "illustrative_queries": [
+        {
+          "left_span": "red ",
+          "right_span": " run",
+          "exact_triple_seen": true,
+          "tensor_top_five": [
+            "wolf",
+            "fox",
+            " fox",
+            " wolf",
+            "olf"
+          ]
+        },
+        {
+          "left_span": "uick ",
+          "right_span": " run",
+          "exact_triple_seen": false,
+          "tensor_top_five": [
+            "wolf",
+            "fox",
+            " wolf",
+            " fox",
+            "olf"
+          ]
+        }
+      ]
+    }
+  ],
+  "memory_file": "all_span_sparse_tensor_width256_memory.npz",
+  "memory_file_bytes": 1246327,
+  "limitations": "The tensor is actual sparse signed additive cell storage. Exact triples are used only to score retrieval, not to form tensor answers. Heavy overlap among all spans may overload the chosen width. Payload excludes Python and index overhead."
+}

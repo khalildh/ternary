@@ -1,0 +1,38 @@
+MULTI-ANSWER RETRIEVAL ON THE 76,800-ASSOCIATION EXPERIMENT
+9 November 2026
+
+The five 5-way datasets were regenerated with the exact base seed and
+association-generation settings of the earlier five_way experiment:
+width 64, sparsity 5, 76,800 associations, seeds 20261109 + 500000 + rep
+for repetitions 0 through 4. Each association was queried by its first
+three role vectors; the decoder enumerated every distinct stored fifth-role
+vector matching those three cues exactly. The fourth role was unconstrained.
+
+Results on the original random datasets
+---------------------------------------
+Each of the five datasets had 76,800 distinct exact three-cue keys. None had
+a key with more than one fifth-role answer. Across 384,000 stored-association
+queries, the set-valued decoder therefore returned exactly one answer each.
+This is a property of the sampled random data, not a constraint of the
+decoder or a claim that ambiguity cannot occur.
+
+Controlled ambiguity within a 76,800-association dataset
+-------------------------------------------------------
+In a separate copy of repetition 0, the first three cues of 100 records were
+replaced with cues from 100 other records. The number of stored associations
+remained 76,800. This produced 100 ambiguous three-cue keys, each with two
+distinct fifth-role answers; 200 stored-association queries now returned two
+answers. The first affected key returned fifth-role active-bit vectors
+[1, 28, 30, 59, 63] and [17, 22, 25, 27, 41].
+
+The exact index was checked against a full association scan. Both returned
+the same candidate records for a query. This test uses the factorized list
+of stored associations, as in the earlier multi-answer demonstration. It
+does not establish that all original associations can be recovered from a
+superposed tensor alone.
+
+Reproduce from the outputs directory with the pinned requirements:
+
+  .venv/bin/python large_multi_answer_probe.py --output large_multi_answer_results.json
+
+The JSON file contains per-repetition counts and a sample two-answer query.

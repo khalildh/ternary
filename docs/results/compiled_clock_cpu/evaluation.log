@@ -1,0 +1,12 @@
+leaf: {'inline': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}, 'token': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}}
+delegate: {'inline': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}, 'token': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}}
+nested: {'inline': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}, 'token': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}}
+deep: {'inline': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}, 'token': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}}
+chain: {'inline': {'total': 64, 'correct': 64, 'exact_execution': 64, 'parity': 64}, 'token': {'total': 64, 'correct': 64, 'exact_execution': 64, 'parity': 64}}
+siblings: {'inline': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}, 'token': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}}
+ood_nested: {'inline': {'total': 60, 'correct': 0, 'exact_execution': 0, 'parity': 60}, 'token': {'total': 60, 'correct': 0, 'exact_execution': 0, 'parity': 60}}
+Counterfactual and disabled-port comparisons passed
+Fixed-clock idle ticks preserve architectural state
+Timing repeat 1/2 complete
+Timing repeat 2/2 complete
+{"pairs": 968, "timing": {"inline": {"previous": {"seconds": 15.195144750992768, "median_ms": 300.16256248927675}, "compiled": {"seconds": 15.631394626107067, "median_ms": 315.81695802742615}, "compiled_over_previous": 1.028709820292156, "pairs": 48}, "token": {"previous": {"seconds": 14.921250164275989, "median_ms": 304.80862499098293}, "compiled": {"seconds": 15.986956251901574, "median_ms": 321.85362550080754}, "compiled_over_previous": 1.0714220374226462, "pairs": 48}}}

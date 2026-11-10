@@ -5,6 +5,7 @@ import hybrid_int_train as HT
 import hybrid_int_model as HM
 import hybrid_int_decode as Dec
 import latent_runtime as Lat
+import latent_kernels as K
 import latent_train as LT
 import latent_policy as LP
 import latent_phase_io as IO
@@ -13,6 +14,7 @@ import latent_schedule_portable as P
 import latent_mixed_data as D
 import latent_mixed_counts as C
 import latent_mixed_transition as T
+import latent_fresh_support as Fresh
 import train_files as Files
 
 extern { fn malloc(size: int) -> ptr; fn readlink(path: str, buffer: ptr, size: int) -> int }
@@ -54,9 +56,12 @@ fn train_visit(active: list[LP.Policy], data: D.Data, row, step, class, lr, payl
     let tokens=contiguous(data.tokens[row])
     let before=tr.counters[0]
     let losses: list[int]=[]; let counts: list[int]=[]; let result: list[int]=[]
-    if class==2 {
+    if class>=2 {
         let targets=contiguous(data.targets[row])
-        let tape=LT.forward(tr,tokens,targets,contiguous(data.ledger[row]),reshape(contiguous(data.initial_z[row]),[1,tr.X.cfg.D]))
+        let d=tr.X.cfg.D
+        let ledger=zeros("int32",[0,0]); let initial=zeros("int32",[0,0])
+        if class==2 { ledger=contiguous(data.ledger[row]); initial=reshape(contiguous(data.initial_z[row]),[1,d]) } else { ledger=zeros("int32",[tr.X.cfg.T,d]); initial=zeros("int32",[1,d]) }
+        let tape=LT.forward(tr,tokens,targets,ledger,initial)
         LP.backward(p,tape,step)
         result=LP.update(p,lr,1,65536,0)
         for phase in 0..tape.k+1 { push(losses,tsum(tape.losses[phase])); push(counts,tsum(cast(ge(targets[phase],0),"int64"))) }
@@ -90,9 +95,17 @@ assert(iterations>0 & cadence>=0 & profile!="","mixed steps/cadence/profile")
 let original=Dec.load_cfg(source)
 IO.configure(Dec.with_bt(original,1,1),original,source)
 let schedule=D.load(a[2],a[3],profile,original,canonical,no_symlink)
+if HT.opt("require_gpu","0")=="1" {
+    assert(HT.GPU,"mixed training requires TERN_DEVICE=gpu")
+    let probe=tensor([37,0,0,0,0,0,0,0],"int64")
+    let copied=zeros("int64",[8])
+    launch(K.copy_control,1,probe,copied)
+    assert(copied==probe,"mixed GPU device readiness probe")
+}
 let old=load_tensor(source+"/bucket.meta.npy","int64",1)
-let meta=zeros("int64",[10]); let cursors=zeros("int64",[len(schedule.ids)])
-if len(old)==10 && old[0]==4 {
+let width=10; if schedule.version==4 { width=12 }
+let meta=zeros("int64",[width]); let cursors=zeros("int64",[len(schedule.ids)])
+if len(old)==len(meta) && old[0]==schedule.version+1 {
     assert(receipt=="","mixed already-version4 transition not supported")
     C.validate(old); assign(meta,old)
     assert(read_file(source+"/schedule.pin")==schedule.pin & read_file(source+"/dataset.profile.pin")==schedule.profile_pin,"mixed resume schedule/data profile changed")
@@ -102,6 +115,7 @@ if len(old)==10 && old[0]==4 {
     assert(len(saved)==len(cursors),"mixed resume cursor inventory")
     assign(cursors,saved)
 } else {
+    assert(schedule.version==3,"mixed teacher requires fresh or exact same-profile input")
     if receipt!="" { P.regular(receipt,canonical,no_symlink) }
     let converted=T.convert(source,schedule,receipt,inventory)
     assign(meta,converted.meta); assign(cursors,converted.cursors)
@@ -109,6 +123,13 @@ if len(old)==10 && old[0]==4 {
 let seed=parse_int(HT.opt("seed",str(meta[3]))); let base_seed=parse_int(HT.opt("base_seed",str(meta[6])))
 let lr=parse_int(HT.opt("lr",str(meta[4])))
 assert(seed==meta[3] & base_seed==meta[6] & lr==meta[4],"mixed resume seed/lr changed")
+let lr_peak=lr
+if schedule.version==4 { lr_peak=meta[11] }
+assert(parse_int(HT.opt("lr_peak",str(lr_peak)))==lr_peak,"mixed resume LR peak changed")
+let token_cadence=parse_int(HT.opt("ckpt_tokens","0"))
+let early_checkpoint=parse_int(HT.opt("ckpt_early","0"))
+assert(early_checkpoint>=0,"mixed early checkpoint step")
+assert(token_cadence>=0 & (schedule.version==4 | token_cadence==0),"mixed token checkpoint cadence")
 let seeds=load_tensor(source+"/policy.seeds.npy","int64",1)
 assert(len(seeds)==2 && seeds[0]==base_seed & seeds[1]==seed,"mixed source seed vector")
 assert(meta[2]>=0 & meta[2]<shape(schedule.order)[0],"mixed schedule cursor")
@@ -127,29 +148,45 @@ let first=schedule.order[meta[2]]
 let c=Dec.with_bt(original,1,schedule.profiles[first][0])
 IO.configure(c,original,source)
 let base=HT.load_params(c,source,base_seed,true)
-HT.setup_etrit(c,base,base_seed,lr,source)
+HT.setup_etrit(c,base,base_seed,lr_peak,source)
 HT.setup_ttrit(c,base,base_seed,lr,source,output)
 let active=begin(c,base,source,schedule.profiles[first][1],seed,base_seed)
 let shared=State.preserve(active[0])
 assert(shared.counters[0]==C.latent_steps(meta),"mixed carried latent/global class relation")
 let active_n=c.T; let active_k=schedule.profiles[first][1]
 let payload=source; let owned_cache=false
+let resident:list[D.Data]=[]; let resident_bucket=-1
+let processed=0
+if schedule.version==4 {
+    assert(meta[2]==meta[1]%len(schedule.order),"mixed teacher schedule/global cursor mismatch")
+    let cycle_tokens=0; let prefix_tokens=0
+    for i in 0..len(schedule.order) {
+        let n=schedule.profiles[schedule.order[i]][0]
+        cycle_tokens=cycle_tokens+n
+        if i<meta[2] { prefix_tokens=prefix_tokens+n }
+    }
+    processed=HM.fdiv(meta[1],len(schedule.order))*cycle_tokens+prefix_tokens
+}
 let origin=IO.latent_origin(source,shared.lp,true)
 HT.NATIVE_METADATA[0]=source
 for iteration in 0..iterations {
     let bucket=schedule.order[meta[2]]
     let n=schedule.profiles[bucket][0]; let k=schedule.profiles[bucket][1]; let class=schedule.classes[bucket]
     let rebuilt=0
-    if n!=active_n | k!=active_k {
+    if n!=active_n | (schedule.version==3 & k!=active_k) {
         State.drop(active)
         c=Dec.with_bt(original,1,n); IO.configure(c,original,source)
         push(active,State.attach(shared,c,HT.GPU,k))
-        active_n=n; active_k=k; rebuilt=1
+        active_n=n; rebuilt=1
     }
-    let data=D.read_data(schedule.paths[bucket],class)
+    active_k=k; shared.counters[1]=k
+    if resident_bucket!=bucket {
+        if len(resident)>0 { let old_data=pop(resident) }
+        push(resident,D.read_data(schedule.paths[bucket],class)); resident_bucket=bucket
+    }
     let row=cursors[bucket]
-    let result=train_visit(active,data,row,meta[1]+1,class,lr,payload)
-    if class==2 {
+    let result=train_visit(active,resident[0],row,meta[1]+1,class,lr,payload)
+    if class>=2 {
         let next=output+"/latent_cache_"+str(shared.counters[0])
         save_payload(active,next)
         if owned_cache { cache_remove(payload) }
@@ -160,10 +197,16 @@ for iteration in 0..iterations {
     let position=meta[2]+1
     if position==shape(schedule.order)[0] { position=0 }
     meta=C.after_visit(meta,class,position,result.before,result.after)
-    append_file(output+"/metrics.jsonl","{\"step\":"+str(meta[1])+",\"bucket\":"+str(bucket)+",\"class\":"+HT.json_str(D.class_name(class))+",\"record\":"+str(row)+",\"N\":"+str(n)+",\"K\":"+str(k)+",\"context_rebuilt\":"+str(rebuilt)+",\"phase_loss_q16\":"+HT.json_ints(result.losses)+",\"phase_tokens\":"+HT.json_ints(result.counts)+",\"latent_before\":"+str(result.before)+",\"latent_after\":"+str(result.after)+",\"latent_flips\":"+str(result.update[2])+"}\n")
+    let token_fields=""
+    if schedule.version==4 { token_fields=",\"processed_tokens\":"+str(processed+n) }
+    append_file(output+"/metrics.jsonl","{\"step\":"+str(meta[1])+token_fields+",\"bucket\":"+str(bucket)+",\"class\":"+HT.json_str(D.class_name(class))+",\"record\":"+str(row)+",\"N\":"+str(n)+",\"K\":"+str(k)+",\"context_rebuilt\":"+str(rebuilt)+",\"phase_loss_q16\":"+HT.json_ints(result.losses)+",\"phase_tokens\":"+HT.json_ints(result.counts)+",\"latent_before\":"+str(result.before)+",\"latent_after\":"+str(result.after)+",\"latent_flips\":"+str(result.update[2])+"}\n")
     print(format("mixed step{} class{} N{} K{} latent{}",meta[1],class,n,k,shared.counters[0]))
-    let checkpoint=iteration==iterations-1
+    let checkpoint=iteration==iterations-1 | meta[1]==early_checkpoint
     if cadence>0 { if meta[1]%cadence==0 { checkpoint=true } }
+    if token_cadence>0 {
+        if HM.fdiv(processed+n,token_cadence)>HM.fdiv(processed,token_cadence) { checkpoint=true }
+    }
+    processed=processed+n
     if -checkpoint { continue }
     let out=output+"/step_"+str(meta[1])
     save_model(active,original,out,payload)
@@ -172,7 +215,7 @@ for iteration in 0..iterations {
     save_metadata(schedule,a[2],out)
     IO.copy_model_metadata(source,out,output)
     write_file(out+"/latent_origin.json",origin)
-    write_file(out+"/policy.json","{\"version\":4,\"kind\":\"experimental_mixed_policy\",\"training_profile\":\"integer-hybrid-joint-mixed-buckets-v1\",\"optimizer_restart\":false,\"source\":"+HT.json_str(source)+",\"source_inventory_sha256\":"+HT.json_str(inventory)+",\"benefit\":\"unestablished\"}\n")
+    write_file(out+"/policy.json","{\"version\":"+str(meta[0])+",\"kind\":\"experimental_mixed_policy\",\"training_profile\":"+HT.json_str(Fresh.training_profile(schedule.version))+",\"optimizer_restart\":false,\"source\":"+HT.json_str(source)+",\"source_inventory_sha256\":"+HT.json_str(inventory)+",\"benefit\":\"unestablished\"}\n")
     if receipt!="" {
         IO.copy_bytes(receipt,out+"/mixed.transition.json")
         IO.copy_bytes(source+"/schedule.json",out+"/mixed.parent.schedule.json")

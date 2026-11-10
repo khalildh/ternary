@@ -1,0 +1,23 @@
+# Run under TERN_METAL_HEAP_WINDOW_MB=32. Each exact-width view is offset by
+# a different alignment unit, so at least one must cross a window boundary.
+gpu kernel sample_window(input:buf[int8], output:buf[int64], n:uint32) group 32 {
+    let i=global_id()
+    if i==0 { output[0]=int64(input[0]) }
+    if i==1 { output[1]=int64(input[16777216]) }
+    if i==2 { output[2]=int64(input[n-1]) }
+}
+let width=33554432
+let backing=zeros("int8",[width+96])
+let a=backing[16..width+16]; let b=backing[32..width+32]
+a[0]=-5; a[16777216]=34; a[width-1]=127
+b[0]=-128; b[16777216]=18; b[width-1]=49
+backing[0]=3; backing[16777216]=59; backing[width+95]=-9
+let x=zeros("int64",[3]); let y=zeros("int64",[3]); let z=zeros("int64",[3])
+gpu_batch_begin()
+launch(sample_window,1,a,x,width)
+launch(sample_window,1,b,y,width)
+launch(sample_window,1,backing,z,width+96)
+gpu_batch_end()
+assert(x==tensor([-5,34,127],"int64") & y==tensor([-128,18,49],"int64") &
+       z==tensor([3,59,-9],"int64"),"Metal crossing and oversized no-copy views")
+print("exact crossing-window and oversized values")

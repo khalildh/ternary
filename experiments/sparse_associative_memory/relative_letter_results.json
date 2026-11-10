@@ -1,0 +1,333 @@
+{
+  "corpus": "concept_space_corpus.txt",
+  "seed": 20261109,
+  "tokenizer": "letters plus <space>; underscores mark query gaps",
+  "code_width": 64,
+  "active_trits": 5,
+  "relative_profile_features": 254,
+  "radii": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "matchings": 100,
+  "memory": {
+    "1": {
+      "associations": 322,
+      "occupied_cells": 13016,
+      "counter_payload_bytes": 91112
+    },
+    "2": {
+      "associations": 286,
+      "occupied_cells": 120608,
+      "counter_payload_bytes": 1085472
+    },
+    "3": {
+      "associations": 250,
+      "occupied_cells": 124342,
+      "counter_payload_bytes": 1367762
+    },
+    "4": {
+      "associations": 214,
+      "occupied_cells": 106984,
+      "counter_payload_bytes": 1390792
+    },
+    "5": {
+      "associations": 178,
+      "occupied_cells": 89000,
+      "counter_payload_bytes": 1335000
+    }
+  },
+  "examples": {
+    "he quick f_x runs": {
+      "target_letter": "o",
+      "by_radius": {
+        "1": {
+          "all_stored_answers": [
+            {
+              "token": "o",
+              "count": 4,
+              "sentence_ids": [
+                0,
+                1,
+                2,
+                3
+              ]
+            }
+          ],
+          "tensor_token": "o",
+          "reason": "exact code match"
+        },
+        "2": {
+          "all_stored_answers": [
+            {
+              "token": "o",
+              "count": 4,
+              "sentence_ids": [
+                0,
+                1,
+                2,
+                3
+              ]
+            }
+          ],
+          "tensor_token": "o",
+          "reason": "exact code match"
+        },
+        "3": {
+          "all_stored_answers": [],
+          "tensor_token": "o",
+          "reason": "exact code match"
+        },
+        "4": {
+          "all_stored_answers": [],
+          "tensor_token": "o",
+          "reason": "exact code match"
+        },
+        "5": {
+          "all_stored_answers": [],
+          "tensor_token": null,
+          "reason": "no tensor signal"
+        }
+      },
+      "longest_exact_radius": 2,
+      "longest_exact_answers": [
+        {
+          "token": "o",
+          "count": 4,
+          "sentence_ids": [
+            0,
+            1,
+            2,
+            3
+          ]
+        }
+      ],
+      "relative_profile_top_five": [
+        {
+          "token": "o",
+          "similarity": 0.5483
+        },
+        {
+          "token": "l",
+          "similarity": 0.2896
+        },
+        {
+          "token": "u",
+          "similarity": 0.2722
+        },
+        {
+          "token": "h",
+          "similarity": 0.2695
+        },
+        {
+          "token": "i",
+          "similarity": 0.2292
+        }
+      ]
+    },
+    "the quick f_x runs": {
+      "target_letter": "o",
+      "by_radius": {
+        "1": {
+          "all_stored_answers": [
+            {
+              "token": "o",
+              "count": 4,
+              "sentence_ids": [
+                0,
+                1,
+                2,
+                3
+              ]
+            }
+          ],
+          "tensor_token": "o",
+          "reason": "exact code match"
+        },
+        "2": {
+          "all_stored_answers": [
+            {
+              "token": "o",
+              "count": 4,
+              "sentence_ids": [
+                0,
+                1,
+                2,
+                3
+              ]
+            }
+          ],
+          "tensor_token": "o",
+          "reason": "exact code match"
+        },
+        "3": {
+          "all_stored_answers": [],
+          "tensor_token": "o",
+          "reason": "exact code match"
+        },
+        "4": {
+          "all_stored_answers": [],
+          "tensor_token": "o",
+          "reason": "exact code match"
+        },
+        "5": {
+          "all_stored_answers": [],
+          "tensor_token": null,
+          "reason": "no tensor signal"
+        }
+      },
+      "longest_exact_radius": 2,
+      "longest_exact_answers": [
+        {
+          "token": "o",
+          "count": 4,
+          "sentence_ids": [
+            0,
+            1,
+            2,
+            3
+          ]
+        }
+      ],
+      "relative_profile_top_five": [
+        {
+          "token": "o",
+          "similarity": 0.5483
+        },
+        {
+          "token": "l",
+          "similarity": 0.2896
+        },
+        {
+          "token": "u",
+          "similarity": 0.2722
+        },
+        {
+          "token": "h",
+          "similarity": 0.2695
+        },
+        {
+          "token": "i",
+          "similarity": 0.2292
+        }
+      ]
+    },
+    "the red f_x runs": {
+      "target_letter": "o",
+      "by_radius": {
+        "1": {
+          "all_stored_answers": [
+            {
+              "token": "o",
+              "count": 4,
+              "sentence_ids": [
+                0,
+                1,
+                2,
+                3
+              ]
+            }
+          ],
+          "tensor_token": "o",
+          "reason": "exact code match"
+        },
+        "2": {
+          "all_stored_answers": [
+            {
+              "token": "o",
+              "count": 4,
+              "sentence_ids": [
+                0,
+                1,
+                2,
+                3
+              ]
+            }
+          ],
+          "tensor_token": "o",
+          "reason": "exact code match"
+        },
+        "3": {
+          "all_stored_answers": [
+            {
+              "token": "o",
+              "count": 1,
+              "sentence_ids": [
+                0
+              ]
+            }
+          ],
+          "tensor_token": "o",
+          "reason": "exact code match"
+        },
+        "4": {
+          "all_stored_answers": [
+            {
+              "token": "o",
+              "count": 1,
+              "sentence_ids": [
+                0
+              ]
+            }
+          ],
+          "tensor_token": "o",
+          "reason": "exact code match"
+        },
+        "5": {
+          "all_stored_answers": [
+            {
+              "token": "o",
+              "count": 1,
+              "sentence_ids": [
+                0
+              ]
+            }
+          ],
+          "tensor_token": "o",
+          "reason": "exact code match"
+        }
+      },
+      "longest_exact_radius": 5,
+      "longest_exact_answers": [
+        {
+          "token": "o",
+          "count": 1,
+          "sentence_ids": [
+            0
+          ]
+        }
+      ],
+      "relative_profile_top_five": [
+        {
+          "token": "o",
+          "similarity": 0.5483
+        },
+        {
+          "token": "l",
+          "similarity": 0.2896
+        },
+        {
+          "token": "u",
+          "similarity": 0.2722
+        },
+        {
+          "token": "h",
+          "similarity": 0.2695
+        },
+        {
+          "token": "i",
+          "similarity": 0.2292
+        }
+      ]
+    }
+  },
+  "first_letter_deletion_radius_2": {
+    "queries": 90,
+    "expected_in_exact_answers": 90,
+    "tensor_exact": 89
+  },
+  "limitations": "This uses local context windows and exact local matches. It is robust to edits outside the window but not necessarily to edits inside it. The tensor emits one letter; the exact index enumerates all stored local answers. No broad language claim."
+}

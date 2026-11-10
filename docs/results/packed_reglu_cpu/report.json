@@ -1,0 +1,267 @@
+{
+  "device": "cpu",
+  "gpu_used": false,
+  "training_updates": 0,
+  "paired_runs": 56,
+  "distinct_case_mode_pairs": 28,
+  "distinct_cases": 14,
+  "available_case_mode_pairs": 968,
+  "selected_indices": {
+    "leaf": [
+      0,
+      71
+    ],
+    "delegate": [
+      0,
+      71
+    ],
+    "nested": [
+      0,
+      71
+    ],
+    "deep": [
+      0,
+      71
+    ],
+    "chain": [
+      0,
+      63
+    ],
+    "siblings": [
+      0,
+      71
+    ],
+    "ood_nested": [
+      0,
+      59
+    ]
+  },
+  "case_catalog_sha256": "758aff4e81a5694948c81182cde4794e236adaf2670bfa3ef2c39fec1be8764d",
+  "checkpoint_sha256": "1d8e9ace2a7e405e4c331d5ee22e2d412976f4218da08252bcbd625532974b9d",
+  "source_commit": "55d0b2b255c039eb16904f6fbb0b93b1b703a0c1",
+  "artifacts": {
+    "inline": {
+      "file": "inline.npz",
+      "sha256": "f01d9db286da21189c7cdbbd790a2d74487f5c4e8266f5c7e47f844b68815a37",
+      "bytes": 38679082,
+      "source_artifact_sha256": "40911e11e913484639161f4aff6373bba20beaa304004534dcb0c29a3dfe892b",
+      "program_sha256": "403804a7199b7c64393e65c37386f5ff651159d254b3ddf3c0207d0e39335aa1",
+      "roundtrip_arrays_exact": true,
+      "unpacked_array_bytes": 442752712,
+      "packed_array_bytes": 136745556,
+      "workspace_bytes": 48729200,
+      "scalar_gates": 5908241,
+      "nonzero_coefficients": 15593046
+    },
+    "token": {
+      "file": "token.npz",
+      "sha256": "29bd7cf792489168e3d9ee64b9cd0aaf80a57633c8afddda7299cc448a470b28",
+      "bytes": 38669950,
+      "source_artifact_sha256": "342fa74ffd7cf3cbcb12eec23ea84c652c4573d21f923c591668982a16ca648f",
+      "program_sha256": "98047b0bd6a041987efd03f5cf06f4f985d1bd085d7b23be21d733da7af3f3c6",
+      "roundtrip_arrays_exact": true,
+      "unpacked_array_bytes": 442583616,
+      "packed_array_bytes": 136696375,
+      "workspace_bytes": 48717296,
+      "scalar_gates": 5906754,
+      "nonzero_coefficients": 15585452
+    },
+    "zero": {
+      "file": "zero.npz",
+      "sha256": "7e915aeac78dc18a0124b7fab6d3ee1629a61157baf5f989f20cb67a7fb7ad5b",
+      "bytes": 38672060,
+      "source_artifact_sha256": "d7bdb44fe0962fdaa12045b2c82497eb7a12150238bf9f9ac9b7e32f73d88ad3",
+      "program_sha256": "276e116416c250161cd6b64a9e1834b9c79684cf798b5cab6a5c5eafa0183947",
+      "roundtrip_arrays_exact": true,
+      "unpacked_array_bytes": 442639760,
+      "packed_array_bytes": 136713675,
+      "workspace_bytes": 48723328,
+      "scalar_gates": 5907508,
+      "nonzero_coefficients": 15587453
+    }
+  },
+  "summary": {
+    "inline": {
+      "reference": {
+        "total_seconds": 264.4752232939936,
+        "median_ms": 10810.022104007658
+      },
+      "packed": {
+        "total_seconds": 177.09763454302447,
+        "median_ms": 7199.965229490772
+      },
+      "pairs": 28,
+      "speedup": 1.4933865377504039,
+      "packed_over_reference": 0.6696189999853437,
+      "latency_reduction_percent": 33.03810000146563,
+      "peak_rss_reduction_percent": 56.45579671784014
+    },
+    "token": {
+      "reference": {
+        "total_seconds": 278.5376299987547,
+        "median_ms": 11265.656521485653
+      },
+      "packed": {
+        "total_seconds": 169.2643429590389,
+        "median_ms": 6947.386833518976
+      },
+      "pairs": 28,
+      "speedup": 1.6455777107536427,
+      "packed_over_reference": 0.6076893199665541,
+      "latency_reduction_percent": 39.231068003344596,
+      "peak_rss_reduction_percent": 56.81889434632667
+    }
+  },
+  "memory": {
+    "inline": {
+      "reference": {
+        "mode": "inline",
+        "kind": "reference",
+        "pid": 22655,
+        "baseline_rss_bytes": 41615360,
+        "baseline_peak_bytes": 41615360,
+        "loaded_rss_bytes": 563658752,
+        "load_peak_rss_bytes": 563658752,
+        "after_run_rss_bytes": 604274688,
+        "peak_rss_bytes": 618987520,
+        "program_array_bytes": 442752712,
+        "case": [
+          "chain",
+          2,
+          3,
+          0,
+          4
+        ],
+        "answer": [
+          72
+        ],
+        "tokens": 52,
+        "microticks": 313,
+        "diagnostic_seconds": [
+          11.00357758300379,
+          10.627634291013237
+        ],
+        "method": "Fresh process per format/mode; same imports and two complete conversations; RSS via ps, high-water mark via getrusage. Times are not the paired benchmark."
+      },
+      "packed": {
+        "mode": "inline",
+        "kind": "packed",
+        "pid": 22779,
+        "baseline_rss_bytes": 41631744,
+        "baseline_peak_bytes": 41631744,
+        "loaded_rss_bytes": 205291520,
+        "load_peak_rss_bytes": 205291520,
+        "after_run_rss_bytes": 269533184,
+        "peak_rss_bytes": 269533184,
+        "program_array_bytes": 136745556,
+        "case": [
+          "chain",
+          2,
+          3,
+          0,
+          4
+        ],
+        "answer": [
+          72
+        ],
+        "tokens": 52,
+        "microticks": 313,
+        "diagnostic_seconds": [
+          6.215721250046045,
+          6.162500208010897
+        ],
+        "method": "Fresh process per format/mode; same imports and two complete conversations; RSS via ps, high-water mark via getrusage. Times are not the paired benchmark."
+      }
+    },
+    "token": {
+      "reference": {
+        "mode": "token",
+        "kind": "reference",
+        "pid": 22816,
+        "baseline_rss_bytes": 41680896,
+        "baseline_peak_bytes": 41680896,
+        "loaded_rss_bytes": 561905664,
+        "load_peak_rss_bytes": 561905664,
+        "after_run_rss_bytes": 627113984,
+        "peak_rss_bytes": 627113984,
+        "program_array_bytes": 442583616,
+        "case": [
+          "chain",
+          2,
+          3,
+          0,
+          4
+        ],
+        "answer": [
+          72
+        ],
+        "tokens": 54,
+        "microticks": 325,
+        "diagnostic_seconds": [
+          11.129571333003696,
+          11.076216500019655
+        ],
+        "method": "Fresh process per format/mode; same imports and two complete conversations; RSS via ps, high-water mark via getrusage. Times are not the paired benchmark."
+      },
+      "packed": {
+        "mode": "token",
+        "kind": "packed",
+        "pid": 22903,
+        "baseline_rss_bytes": 41549824,
+        "baseline_peak_bytes": 41549824,
+        "loaded_rss_bytes": 205176832,
+        "load_peak_rss_bytes": 205176832,
+        "after_run_rss_bytes": 270794752,
+        "peak_rss_bytes": 270794752,
+        "program_array_bytes": 136696375,
+        "case": [
+          "chain",
+          2,
+          3,
+          0,
+          4
+        ],
+        "answer": [
+          72
+        ],
+        "tokens": 54,
+        "microticks": 325,
+        "diagnostic_seconds": [
+          6.854786499985494,
+          6.218037916987669
+        ],
+        "method": "Fresh process per format/mode; same imports and two complete conversations; RSS via ps, high-water mark via getrusage. Times are not the paired benchmark."
+      }
+    }
+  },
+  "timing": {
+    "seed": 8403,
+    "repeats": 2,
+    "started_unix": 1794298295.290947,
+    "load_before": [
+      4.1494140625,
+      4.65673828125,
+      5.24072265625
+    ],
+    "load_after": [
+      6.8828125,
+      7.197265625,
+      6.56640625
+    ],
+    "system": "macOS-26.1-arm64-arm-64bit",
+    "threads": {
+      "TERN_THREADS": "2",
+      "OMP_NUM_THREADS": "2",
+      "OPENBLAS_NUM_THREADS": "2",
+      "VECLIB_MAXIMUM_THREADS": "2"
+    },
+    "method": "Single-process warm paired free generation, seven families, both modes, randomized case order and counterbalanced executor order. Load/validation/compilation/Run construction excluded. Equal diagnostics. No concurrent test or corpus workers."
+  },
+  "limitations": [
+    "Bounded four-block d128 toy, one addition skill, CPU only.",
+    "ZIP archive expands once into packed arrays; coefficients/indices remain packed during execution.",
+    "Int64 activations and physical scalar gate execution remain; workspace is not compressed.",
+    "RAM includes interpreter, validation/load allocations and working buffers; it is measured in separate fresh processes.",
+    "Wall times include system noise; this is a 56-run benchmark over 28 distinct case/mode pairs, not the full 968-pair corpus."
+  ]
+}

@@ -1,0 +1,94 @@
+# CPU experiment driver. The frozen circuit/bridge shifts are precomputed from
+# the input-only skill by actor_mid_data.py. The existing latent hook inserts
+# them after block2 and propagates the native backbone gradients correctly.
+# In inference, the skill itself executes at that boundary (tfs/actor_mid.py).
+# Paired rows give token and inline delivery identical task exposure per update.
+import hybrid_int_model as HM
+import hybrid_int_train as HT
+import hybrid_model as FM
+import train_files as Files
+
+let a=args()
+assert(len(a)>=4 && a[0]=="actor-mid-train", "actor-mid-train DATA NEW_OUT STEPS [seed=0]")
+assert(env("TERN_DEVICE")=="cpu", "this experiment requires TERN_DEVICE=cpu")
+let data=a[1]; let out=a[2]; let steps=parse_int(a[3])
+let seed=parse_int(HT.opt("seed","0"))
+let lr=parse_int(HT.opt("lr","12884902"))
+let warm=parse_int(HT.opt("warm_steps","0"))
+let balance=parse_int(HT.opt("balance","1"))
+let leaf_slots=parse_int(HT.opt("leaf_slots","2"))
+assert(steps>0 & -file_exists(out), "positive steps and fresh output required")
+assert(warm>=0 & (balance==0 | balance==1), "nonnegative warm_steps and balance=0 or 1 required")
+assert(leaf_slots>=0 & leaf_slots<=8, "leaf_slots must be in 0..8")
+Files.make_dir(out)
+let c=HM.cfg_of(tensor([85,128,4,4,8,4,16,40],"int64"))
+HM.set_rope_int(1)
+let P=HM.from_float(c,FM.init_params(FM.cfg_of(HM.cfg_vec(c)),seed),seed)
+let X=HM.with_gain_wd(HM.ctx(c,false),0)
+let Bw=HM.bwd_bufs(X)
+save_tensor(out+"/cfg.npy",HM.cfg_vec(c))
+# Establish the result interface before long control/copy rows dominate loss.
+# Same parameters and optimizer state, shorter independent leaf conversations.
+if warm>0 {
+    let cw=HM.cfg_of(tensor([85,128,4,4,8,4,32,10],"int64"))
+    let W=HM.with_gain_wd(HM.ctx(cw,false),0)
+    let Bww=HM.bwd_bufs(W)
+    let wt=load_tensor(data+"/warm.tokens.npy","int64",2)
+    let wy=load_tensor(data+"/warm.targets.npy","int64",2)
+    let ws=load_tensor(data+"/warm.shifts.npy","int32",3)
+    let wpairs=HM.fdiv(shape(wt)[0],2)
+    let start=clock_ns(); let targets_seen=0
+    for step in 0..warm {
+        let draws=to_ints(rand32([16],seed+71,step+1))
+        let ids: list[int]=[]
+        for draw in draws {
+            let q=draw-wpairs*HM.fdiv(draw,wpairs)
+            push(ids,2*q); push(ids,2*q+1)
+        }
+        let index=tensor(ids,"int64")
+        let tk=reshape(take(wt,index),[-1]); let tg=reshape(take(wy,index),[-1])
+        HM.set_latent(W,1,reshape(take(ws,index),[cw.B*cw.T,cw.D]))
+        let rate=HM.fdiv(lr*HM.sched(step,warm,max(1,HM.fdiv(warm,10))),65536)
+        let r=HT.step(W,P,Bww,tk,tg,step+1,seed,rate)
+        let count=tsum(cast(ge(tg,0),"int64")); targets_seen=targets_seen+count
+        if (step+1)-100*HM.fdiv(step+1,100)==0 | step+1==warm {
+            print(format("warm {} loss {} positions {} supervised {} seconds {} cpu",
+                step+1,float(r[0])/65536.0/float(count),(step+1)*cw.B*cw.T,targets_seen,
+                float(clock_ns()-start)/1000000000.0))
+        }
+    }
+    HT.save_state(cw,W,P,out+"/warmup_"+HT.pad5(warm))
+}
+let tokens=load_tensor(data+"/train.tokens.npy","int64",2)
+let targets=load_tensor(data+"/train.targets.npy","int64",2)
+let shifts=load_tensor(data+"/train.shifts.npy","int32",3)
+let pairs=HM.fdiv(shape(tokens)[0],2)
+let leaves=to_ints(load_tensor(data+"/leaf.pairs.npy","int64",1))
+let started=clock_ns()
+let supervised=0
+for step in 0..steps {
+    let draws=to_ints(rand32([8],seed+97,step+1))
+    let ids: list[int]=[]
+    for j in 0..len(draws) {
+        let draw=draws[j]
+        let q=draw-pairs*HM.fdiv(draw,pairs)
+        if balance==1 & j<leaf_slots { q=leaves[draw-len(leaves)*HM.fdiv(draw,len(leaves))] }
+        push(ids,2*q); push(ids,2*q+1)
+    }
+    let index=tensor(ids,"int64")
+    let tk=reshape(take(tokens,index),[-1])
+    let tg=reshape(take(targets,index),[-1])
+    let ledger=reshape(take(shifts,index),[c.B*c.T,c.D])
+    HM.set_latent(X,1,ledger)
+    let rate=HM.fdiv(lr*HM.sched(step,steps,max(1,HM.fdiv(steps,10))),65536)
+    let r=HT.step(X,P,Bw,tk,tg,warm+step+1,seed,rate)
+    let count=tsum(cast(ge(tg,0),"int64"))
+    supervised=supervised+count
+    if (step+1)-100*HM.fdiv(step+1,100)==0 | step+1==steps {
+        print(format("step {} loss {} positions {} supervised {} seconds {} cpu",
+            step+1,float(r[0])/65536.0/float(count),(step+1)*c.B*c.T,supervised,
+            float(clock_ns()-started)/1000000000.0))
+    }
+}
+HT.save_state(c,X,P,out+"/step_"+HT.pad5(warm+steps))
+print("saved",out,"cpu")

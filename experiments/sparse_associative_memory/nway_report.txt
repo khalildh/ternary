@@ -1,0 +1,115 @@
+N-WAY SPARSE ASSOCIATIVE MEMORY: N-1 CUES RECOVER ONE MISSING ROLE
+9 November 2026
+
+Question and construction
+-------------------------
+For n roles, store associations of n sparse vectors in the additive n-way
+tensor M. Query any one missing role t using all other n-1 vectors. For
+association a and candidate output coordinate j, the exact contraction is
+
+  score_t(j) = sum_a x[a,t,j] * product_(r != t) <cue[r], x[a,r]>.
+
+This formula works for binary {0,1} and sparse ternary {-1,0,+1}
+hypervectors. Each vector has width 64 and exactly five active positions.
+The ternary decoder takes the five coordinates with largest absolute
+scores and assigns their score signs; the binary decoder takes the five
+largest positive scores. Thus the implementation is symmetric: it tests
+every missing role, not only the last. For an exact stored cue, the target
+association contributes 5^(n-1) to each of its true output coordinates.
+With s position swaps in EVERY cue, its own contribution is (5-s)^(n-1).
+
+Verification
+------------
+The general scorer matched an explicitly allocated signed tensor on small
+6-, 7-, and 8-way examples for every missing-role direction. This validates
+the contraction implementation. It does not validate an erasure-code
+guarantee: a conflicting association can still make a query ambiguous.
+
+Experiment
+----------
+For n = 3,...,8, store independent random associations at loads 1,600;
+6,400; 25,600; and 76,800. Use five independent seeded repetitions and
+16 queried stored associations per repetition and load, testing all n
+missing-role directions. Conditions are clean cues, two or four active
+position swaps per cue, and (for trits) one sign flip per cue. New active
+trits receive independent random signs. Binary and ternary trials use the
+same active positions and the same position-swap choices in each paired
+query. Seed is 20261109 + 100000*n + repetition. Summaries average queries
+within repetition, then report the mean and standard error across five
+repetitions. The full query-level data are in nway_results/raw.csv.
+
+Selected results: exact missing-vector recovery
+-----------------------------------------------
+At 76,800 stored associations:
+
+  n   bit clean   trit clean   bit swap2   trit swap2   trit flip1
+  3      0.000        0.000       0.000        0.000        0.000
+  4      0.928        0.997       0.000        0.000        0.003
+  5      1.000        1.000       0.842        1.000        0.997
+  6      1.000        1.000       1.000        1.000        1.000
+  7      1.000        1.000       1.000        1.000        1.000
+  8      1.000        1.000       1.000        1.000        1.000
+
+All models scored 0 on four swaps per cue at 76,800. With four of five cue
+positions replaced, the target association's own contribution is only
+1^(n-1)=1, so increasing n did not make this severe noise condition robust
+at the largest tested load. At 1,600 associations and four swaps per cue,
+8-way ternary exact recovery was 0.541 and binary was 0.391; performance
+fell as load increased.
+
+Clean interference measured as the maximum false-coordinate score divided
+by the target association's own signal fell sharply with n at 76,800:
+
+  n       binary       ternary
+  3       40.017         3.152
+  4        3.364         0.395
+  5        0.295         0.049
+  6        0.028         0.006
+  7        0.0029        0.0008
+  8        0.0003        0.0001
+
+This ratio is diagnostic, not an error probability: true output
+coordinates also receive crosstalk. The observed pattern is consistent
+with more independent cues suppressing accidental overlap, and with
+signed interference cancelling more than nonnegative binary interference.
+
+Cost and limits
+---------------
+Every extra role supplies another cue but multiplies a dense tensor's
+number of cells by 64. For 32-bit counters at width 64:
+
+  n       dense cells        dense counter storage    cells touched/write
+  3             64^3                   1 MiB                    125
+  4             64^4                  64 MiB                    625
+  5             64^5                   4 GiB                  3,125
+  6             64^6                 256 GiB                 15,625
+  7             64^7                  16 TiB                 78,125
+  8             64^8                   1 PiB                390,625
+
+The experiment does NOT allocate these tensors. It retains a factorized
+list of associations and computes the exact additive contraction from it.
+This stores roughly O(P*n*5) active coordinates and reads every stored
+association per query; it trades tensor storage for scan time. It is an
+exact mathematical implementation of the additive tensor, but not a RAM
+benchmark of a dense or sparse cell-array implementation. Binary cells here
+are additive counters, not one-bit OR cells; ternary cells are signed
+counters, not clipped trit cells. Equal-memory efficiency was not tested.
+
+The 100% values mean zero failures in the sampled queries, not universal
+recovery. If two stored associations agree on n-1 roles but differ in the
+last, a single-valued decoder cannot identify which answer was intended.
+Therefore, this N-1-of-N construction is an empirical associative memory,
+not an MDS-like erasure code with arbitrary-record guarantees. A set-valued
+decoder can enumerate conflicting records if an explicit association list
+is retained.
+
+Reproduction
+------------
+From the outputs directory with Python 3.11 and uv:
+
+  uv venv --python 3.11 .venv
+  uv pip install --python .venv/bin/python -r requirements.txt
+  .venv/bin/python nway_sweep.py --output nway_results
+
+The result directory contains config.json, raw.csv, summary.csv, and PNG
+plots for recovery versus n, two-swap capacity, and clean interference.

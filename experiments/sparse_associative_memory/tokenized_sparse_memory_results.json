@@ -1,0 +1,847 @@
+{
+  "method": "11 token roles predict the 12th via 12-way sparse ternary tensor",
+  "tokenizer": "lowercase Unicode words, apostrophes kept, punctuation separated",
+  "source": "token_memory_corpus.txt",
+  "seed": 20261109,
+  "width": 64,
+  "active_trits": 5,
+  "tokens": 778,
+  "vocabulary": 297,
+  "stored_windows": 767,
+  "unique_contexts": 717,
+  "ambiguous_contexts": 2,
+  "matchings": 100,
+  "cell_loss": 0.2,
+  "occupied_cells_before_loss": 383497,
+  "occupied_cells_after_loss": 306778,
+  "counter_payload_bytes_before_loss": 6135952,
+  "sampled_windows": 40,
+  "clean_exact_token": 40,
+  "erased_exact_token": 40,
+  "examples": [
+    {
+      "window": 41,
+      "cue": "encoded coordinates in uint64 , which holds at most ten width",
+      "expected": "-",
+      "possible_answers_in_text": [
+        "-"
+      ],
+      "clean": {
+        "token": "-",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 87
+      },
+      "one_erasure_per_cue": {
+        "token": "-",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 8
+      }
+    },
+    {
+      "window": 559,
+      "cue": "cell loss in this sampled 1 , 600 - association setting",
+      "expected": ".",
+      "possible_answers_in_text": [
+        "."
+      ],
+      "clean": {
+        "token": ".",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 91
+      },
+      "one_erasure_per_cue": {
+        "token": ".",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 9
+      }
+    },
+    {
+      "window": 57,
+      "cue": "bits per role ) . this program stores each 12 -",
+      "expected": "role",
+      "possible_answers_in_text": [
+        "role"
+      ],
+      "clean": {
+        "token": "role",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 88
+      },
+      "one_erasure_per_cue": {
+        "token": "role",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 8
+      }
+    },
+    {
+      "window": 515,
+      "cue": "memory . the 100 - matching memory uses 500 / 244",
+      "expected": ",",
+      "possible_answers_in_text": [
+        ","
+      ],
+      "clean": {
+        "token": ",",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 81
+      },
+      "one_erasure_per_cue": {
+        "token": ",",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 7
+      }
+    },
+    {
+      "window": 333,
+      "cue": "all writes , so repeated writes to the same coordinate are",
+      "expected": "lost",
+      "possible_answers_in_text": [
+        "lost"
+      ],
+      "clean": {
+        "token": "lost",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 87
+      },
+      "one_erasure_per_cue": {
+        "token": "lost",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 10
+      }
+    },
+    {
+      "window": 331,
+      "cue": "after aggregating all writes , so repeated writes to the same",
+      "expected": "coordinate",
+      "possible_answers_in_text": [
+        "coordinate"
+      ],
+      "clean": {
+        "token": "coordinate",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 79
+      },
+      "one_erasure_per_cue": {
+        "token": "coordinate",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 8
+      }
+    },
+    {
+      "window": 45,
+      "cue": ", which holds at most ten width - 64 roles (",
+      "expected": "six",
+      "possible_answers_in_text": [
+        "six"
+      ],
+      "clean": {
+        "token": "six",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 79
+      },
+      "one_erasure_per_cue": {
+        "token": "six",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 8
+      }
+    },
+    {
+      "window": 507,
+      "cue": "queries ; a faster search index would add memory . the",
+      "expected": "100",
+      "possible_answers_in_text": [
+        "100"
+      ],
+      "clean": {
+        "token": "100",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 84
+      },
+      "one_erasure_per_cue": {
+        "token": "100",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 9
+      }
+    },
+    {
+      "window": 623,
+      "cue": "cell loss ; loaded interference could require more . no arbitrary",
+      "expected": "-",
+      "possible_answers_in_text": [
+        "-"
+      ],
+      "clean": {
+        "token": "-",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 84
+      },
+      "one_erasure_per_cue": {
+        "token": "-",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 10
+      }
+    },
+    {
+      "window": 572,
+      "cue": "was not tested at 76 , 800 associations or with two",
+      "expected": "erased",
+      "possible_answers_in_text": [
+        "erased"
+      ],
+      "clean": {
+        "token": "erased",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 86
+      },
+      "one_erasure_per_cue": {
+        "token": "erased",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 9
+      }
+    },
+    {
+      "window": 732,
+      "cue": "n12_sparse_tensor . py - - output n12_minimal_results - - matchings 1",
+      "expected": "-",
+      "possible_answers_in_text": [
+        "-"
+      ],
+      "clean": {
+        "token": "-",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 88
+      },
+      "one_erasure_per_cue": {
+        "token": "-",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 8
+      }
+    },
+    {
+      "window": 151,
+      "cue": "hundred independent matchings write 500 cells per association . for comparison",
+      "expected": ",",
+      "possible_answers_in_text": [
+        ","
+      ],
+      "clean": {
+        "token": ",",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 83
+      },
+      "one_erasure_per_cue": {
+        "token": ",",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 9
+      }
+    },
+    {
+      "window": 46,
+      "cue": "which holds at most ten width - 64 roles ( six",
+      "expected": "bits",
+      "possible_answers_in_text": [
+        "bits"
+      ],
+      "clean": {
+        "token": "bits",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 81
+      },
+      "one_erasure_per_cue": {
+        "token": "bits",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 9
+      }
+    },
+    {
+      "window": 358,
+      "cue": "one erasure exact 1 0 % 8 , 000 128 kb",
+      "expected": "104",
+      "possible_answers_in_text": [
+        "104"
+      ],
+      "clean": {
+        "token": "104",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 83
+      },
+      "one_erasure_per_cue": {
+        "token": "104",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 11
+      }
+    },
+    {
+      "window": 709,
+      "cue": ". txt installed : . venv / bin / python n12_sparse_tensor",
+      "expected": ".",
+      "possible_answers_in_text": [
+        "."
+      ],
+      "clean": {
+        "token": ".",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 86
+      },
+      "one_erasure_per_cue": {
+        "token": ".",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 9
+      }
+    },
+    {
+      "window": 672,
+      "cue": "not merely an association - list contraction . exact duplicate or",
+      "expected": "conflicting",
+      "possible_answers_in_text": [
+        "conflicting"
+      ],
+      "clean": {
+        "token": "conflicting",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 84
+      },
+      "one_erasure_per_cue": {
+        "token": "conflicting",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 10
+      }
+    },
+    {
+      "window": 33,
+      "cue": "twelve roles . the earlier materialized tensor program encoded coordinates in",
+      "expected": "uint64",
+      "possible_answers_in_text": [
+        "uint64"
+      ],
+      "clean": {
+        "token": "uint64",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 87
+      },
+      "one_erasure_per_cue": {
+        "token": "uint64",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 7
+      }
+    },
+    {
+      "window": 137,
+      "cue": "- 1 . one matching writes five 12 - coordinate tensor",
+      "expected": "cells",
+      "possible_answers_in_text": [
+        "cells"
+      ],
+      "clean": {
+        "token": "cells",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 84
+      },
+      "one_erasure_per_cue": {
+        "token": "cells",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 7
+      }
+    },
+    {
+      "window": 159,
+      "cue": ". for comparison , a full outer - product write would",
+      "expected": "touch",
+      "possible_answers_in_text": [
+        "touch"
+      ],
+      "clean": {
+        "token": "touch",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 84
+      },
+      "one_erasure_per_cue": {
+        "token": "touch",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 10
+      }
+    },
+    {
+      "window": 141,
+      "cue": "matching writes five 12 - coordinate tensor cells . one hundred",
+      "expected": "independent",
+      "possible_answers_in_text": [
+        "independent"
+      ],
+      "clean": {
+        "token": "independent",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 80
+      },
+      "one_erasure_per_cue": {
+        "token": "independent",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 10
+      }
+    },
+    {
+      "window": 229,
+      "cue": "- - - - - - - - - - -",
+      "expected": "-",
+      "possible_answers_in_text": [
+        "-",
+        "for"
+      ],
+      "clean": {
+        "token": "-",
+        "reason": "exact vector match",
+        "nonzero_scores": 10,
+        "max_abs_score": 3872
+      },
+      "one_erasure_per_cue": {
+        "token": "-",
+        "reason": "exact vector match",
+        "nonzero_scores": 10,
+        "max_abs_score": 368
+      }
+    },
+    {
+      "window": 282,
+      "cue": ", 64 stored associations were queried with roles 1 - 11",
+      "expected": "to",
+      "possible_answers_in_text": [
+        "to"
+      ],
+      "clean": {
+        "token": "to",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 90
+      },
+      "one_erasure_per_cue": {
+        "token": "to",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 9
+      }
+    },
+    {
+      "window": 763,
+      "cue": "csv , raw . csv , summary . csv , and",
+      "expected": "example_query",
+      "possible_answers_in_text": [
+        "example_query"
+      ],
+      "clean": {
+        "token": "example_query",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 85
+      },
+      "one_erasure_per_cue": {
+        "token": "example_query",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 9
+      }
+    },
+    {
+      "window": 740,
+      "cue": "- matchings 1 - - cell - loss 0 - -",
+      "expected": "queries",
+      "possible_answers_in_text": [
+        "queries"
+      ],
+      "clean": {
+        "token": "queries",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 83
+      },
+      "one_erasure_per_cue": {
+        "token": "queries",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 9
+      }
+    },
+    {
+      "window": 201,
+      "cue": ". no dense tensor was allocated . measured storage and recall",
+      "expected": ":",
+      "possible_answers_in_text": [
+        ":"
+      ],
+      "clean": {
+        "token": ":",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 86
+      },
+      "one_erasure_per_cue": {
+        "token": ":",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 12
+      }
+    },
+    {
+      "window": 649,
+      "cue": "cue query and its correctly retrieved signed five - trit twelfth",
+      "expected": "vector",
+      "possible_answers_in_text": [
+        "vector"
+      ],
+      "clean": {
+        "token": "vector",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 88
+      },
+      "one_erasure_per_cue": {
+        "token": "vector",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 11
+      }
+    },
+    {
+      "window": 639,
+      "cue": "the example_query . json file records one real eleven - cue",
+      "expected": "query",
+      "possible_answers_in_text": [
+        "query"
+      ],
+      "clean": {
+        "token": "query",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 86
+      },
+      "one_erasure_per_cue": {
+        "token": "query",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 8
+      }
+    },
+    {
+      "window": 449,
+      "cue": "negative flags ; a conflict reads as zero . counter and",
+      "expected": "clipped",
+      "possible_answers_in_text": [
+        "clipped"
+      ],
+      "clean": {
+        "token": "clipped",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 88
+      },
+      "one_erasure_per_cue": {
+        "token": "clipped",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 9
+      }
+    },
+    {
+      "window": 582,
+      "cue": "two erased positions per cue . an isolated - record union",
+      "expected": "bound",
+      "possible_answers_in_text": [
+        "bound"
+      ],
+      "clean": {
+        "token": "bound",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 80
+      },
+      "one_erasure_per_cue": {
+        "token": "bound",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 9
+      }
+    },
+    {
+      "window": 617,
+      "cue": "two cue erasures and 20 % cell loss ; loaded interference",
+      "expected": "could",
+      "possible_answers_in_text": [
+        "could"
+      ],
+      "clean": {
+        "token": "could",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 85
+      },
+      "one_erasure_per_cue": {
+        "token": "could",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 10
+      }
+    },
+    {
+      "window": 247,
+      "cue": "- - - - - - - - - - -",
+      "expected": "-",
+      "possible_answers_in_text": [
+        "-",
+        "for"
+      ],
+      "clean": {
+        "token": "-",
+        "reason": "exact vector match",
+        "nonzero_scores": 10,
+        "max_abs_score": 3872
+      },
+      "one_erasure_per_cue": {
+        "token": "-",
+        "reason": "exact vector match",
+        "nonzero_scores": 10,
+        "max_abs_score": 342
+      }
+    },
+    {
+      "window": 721,
+      "cue": "py - - output n12_sparse_tensor_results . venv / bin / python",
+      "expected": "n12_sparse_tensor",
+      "possible_answers_in_text": [
+        "n12_sparse_tensor"
+      ],
+      "clean": {
+        "token": "n12_sparse_tensor",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 83
+      },
+      "one_erasure_per_cue": {
+        "token": "n12_sparse_tensor",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 14
+      }
+    },
+    {
+      "window": 717,
+      "cue": "/ python n12_sparse_tensor . py - - output n12_sparse_tensor_results . venv",
+      "expected": "/",
+      "possible_answers_in_text": [
+        "/"
+      ],
+      "clean": {
+        "token": "/",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 86
+      },
+      "one_erasure_per_cue": {
+        "token": "/",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 11
+      }
+    },
+    {
+      "window": 223,
+      "cue": "- - - - - - - - - - -",
+      "expected": "-",
+      "possible_answers_in_text": [
+        "-",
+        "for"
+      ],
+      "clean": {
+        "token": "-",
+        "reason": "exact vector match",
+        "nonzero_scores": 10,
+        "max_abs_score": 3872
+      },
+      "one_erasure_per_cue": {
+        "token": "-",
+        "reason": "exact vector match",
+        "nonzero_scores": 10,
+        "max_abs_score": 340
+      }
+    },
+    {
+      "window": 666,
+      "cue": "materialized coordinate - sparse tensor , not merely an association -",
+      "expected": "list",
+      "possible_answers_in_text": [
+        "list"
+      ],
+      "clean": {
+        "token": "list",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 87
+      },
+      "one_erasure_per_cue": {
+        "token": "list",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 12
+      }
+    },
+    {
+      "window": 107,
+      "cue": "from its other eleven vectors and matched the unaggregated edge -",
+      "expected": "list",
+      "possible_answers_in_text": [
+        "list"
+      ],
+      "clean": {
+        "token": "list",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 84
+      },
+      "one_erasure_per_cue": {
+        "token": "list",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 8
+      }
+    },
+    {
+      "window": 757,
+      "cue": "config . json , memory . csv , raw . csv",
+      "expected": ",",
+      "possible_answers_in_text": [
+        ","
+      ],
+      "clean": {
+        "token": ",",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 84
+      },
+      "one_erasure_per_cue": {
+        "token": ",",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 9
+      }
+    },
+    {
+      "window": 381,
+      "cue": ", 998 12 . 80 mb 10 . 40 mb 1",
+      "expected": ".",
+      "possible_answers_in_text": [
+        "."
+      ],
+      "clean": {
+        "token": ".",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 81
+      },
+      "one_erasure_per_cue": {
+        "token": ".",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 9
+      }
+    },
+    {
+      "window": 433,
+      "cue": "same coordinate plus a uint8 flag byte ( 13 bytes )",
+      "expected": ",",
+      "possible_answers_in_text": [
+        ","
+      ],
+      "clean": {
+        "token": ",",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 87
+      },
+      "one_erasure_per_cue": {
+        "token": ",",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 13
+      }
+    },
+    {
+      "window": 200,
+      "cue": "zib . no dense tensor was allocated . measured storage and",
+      "expected": "recall",
+      "possible_answers_in_text": [
+        "recall"
+      ],
+      "clean": {
+        "token": "recall",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 85
+      },
+      "one_erasure_per_cue": {
+        "token": "recall",
+        "reason": "exact vector match",
+        "nonzero_scores": 5,
+        "max_abs_score": 14
+      }
+    }
+  ],
+  "user_query": {
+    "tokens": [
+      "all",
+      "writes",
+      ",",
+      "so",
+      "repeated",
+      "writes",
+      "to",
+      "the",
+      "same",
+      "coordinate",
+      "are"
+    ],
+    "result": {
+      "token": "lost",
+      "reason": "exact vector match",
+      "nonzero_scores": 5,
+      "max_abs_score": 87
+    }
+  }
+}

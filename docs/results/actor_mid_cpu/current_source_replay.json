@@ -1,0 +1,22 @@
+[
+  {
+    "trace": "nested_inline",
+    "tokens": 52,
+    "all_records_identical": true
+  },
+  {
+    "trace": "nested_token",
+    "tokens": 53,
+    "all_records_identical": true
+  },
+  {
+    "trace": "chain_inline",
+    "tokens": 52,
+    "all_records_identical": true
+  },
+  {
+    "trace": "chain_token",
+    "tokens": 54,
+    "all_records_identical": true
+  }
+]

@@ -1,0 +1,85 @@
+{
+  "summary": {
+    "inline": {
+      "conversations": 14,
+      "packed_seconds": 185.8953462560005,
+      "incremental_seconds": 78.51557367600026,
+      "parallel_seconds": 26.918272032000004,
+      "incremental_speedup": 2.3676238681399693,
+      "parallel_speedup": 6.9059167704008315,
+      "incremental_state_bytes": 136204524,
+      "gates": 5908241,
+      "mean_gates_evaluated_per_tick": 0.2837806767918962,
+      "correct": 12
+    },
+    "token": {
+      "conversations": 14,
+      "packed_seconds": 194.48318190300006,
+      "incremental_seconds": 81.64413270099976,
+      "parallel_seconds": 27.673240954999756,
+      "incremental_speedup": 2.382083996350892,
+      "parallel_speedup": 7.027842608650526,
+      "incremental_state_bytes": 136156108,
+      "gates": 5906754,
+      "mean_gates_evaluated_per_tick": 0.28498406513402563,
+      "correct": 12
+    }
+  },
+  "cases": [
+    [
+      "leaf",
+      15,
+      13,
+      1
+    ],
+    [
+      "delegate",
+      15,
+      13,
+      1
+    ],
+    [
+      "nested",
+      15,
+      13,
+      1
+    ],
+    [
+      "deep",
+      15,
+      13,
+      1
+    ],
+    [
+      "chain",
+      7,
+      1,
+      0,
+      7
+    ],
+    [
+      "siblings",
+      15,
+      13,
+      1,
+      10,
+      2
+    ],
+    [
+      "nested",
+      28,
+      2,
+      1
+    ]
+  ],
+  "repeats": 2,
+  "threads": 4,
+  "system": "Linux-6.18.44-fc-v338-x86_64-with-glibc2.39",
+  "cpus": 4,
+  "load": [
+    1.4482421875,
+    1.263671875,
+    1.0771484375
+  ],
+  "method": "Warm full conversations to the capacity limit (the GPU evaluator's cases and limit). packed and incremental alternate order per case; parallel runs all cases on `threads` threads, one incremental executor each (its time is wall-clock for all of them). Every conversation is compared record for record and state for state (compare_runs). Load excluded."
+}

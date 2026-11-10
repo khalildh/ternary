@@ -1,0 +1,17 @@
+# Native CPU forward with the same fixed mid-block ledger used in training.
+# Tests compare every residual and logit to inference that executes the actual
+# exported skill inside the Python integer decoder at that boundary.
+import hybrid_int_decode as Dec
+import hybrid_int_model as HM
+let a=args()
+assert(env("TERN_DEVICE")=="cpu", "CPU probe only")
+let tokens=load_tensor(a[1],"int64",1)
+let ledger=load_tensor(a[2],"int32",2)
+let c=Dec.with_bt(Dec.load_cfg(a[0]),1,len(tokens))
+let p=Dec.load_params(c,a[0])
+HM.set_rope_int(1)
+let x=HM.ctx(c,false)
+HM.set_latent(x,1,ledger)
+HM.logits(x,p,tokens)
+save_tensor(a[3]+".logits.npy",x.LOG)
+for l in 0..c.NL { save_tensor(a[3]+".block"+str(l)+".npy",x.X[l+1]) }

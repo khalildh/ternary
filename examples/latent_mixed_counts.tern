@@ -1,13 +1,17 @@
-# Disabled mixed-profile metadata arithmetic only. No scheduler imports this.
-# Class order is language_sft, skill_sft, actor_phase; U-family counts stay own.
+# Class order is language_sft, skill_sft, actor_phase, then offline teacher_phase in v5.
+# Each class and independent U family retains its own counter.
 fn validate(m: tensor[int64,1]) {
-    assert(len(m)==10 && m[0]==4,"mixed counter metadata requires version4 int64[10]")
-    for i in [1,2,7,8,9] { assert(m[i]>=0 & m[i]<=9007199254740991,"mixed counter range") }
+    assert((len(m)==10 && m[0]==4) | (len(m)==12 && m[0]==5),"mixed counter metadata requires version4 int64[10] or version5 int64[12]")
+    for i in [1,2] { assert(m[i]>=0 & m[i]<=9007199254740991,"mixed counter range") }
+    let total=0
+    for i in 7..m[0]+6 { assert(m[i]>=0 & m[i]<=9007199254740991,"mixed class counter range"); total=total+m[i] }
     assert(m[4]>=0,"mixed learning rate range")
-    assert(m[1]==m[7]+m[8]+m[9],"mixed global/class count mismatch")
-    assert(m[5]+m[9]>=0 & m[5]+m[9]<=9007199254740991,"mixed latent counter range")
+    if m[0]==5 { assert(m[11]>0 & m[11]>=m[4],"mixed teacher LR peak") }
+    assert(m[1]==total,"mixed global/class count mismatch")
+    assert(phase_updates(m)>=0 & phase_updates(m)<=9007199254740991,"mixed latent counter range")
 }
-fn latent_steps(m: tensor[int64,1]) -> int { validate(m); return m[5]+m[9] }
+fn phase_updates(m: tensor[int64,1]) -> int { let x=m[5]+m[9]; if len(m)==12 { x=x+m[10] }; return x }
+fn latent_steps(m: tensor[int64,1]) -> int { validate(m); return phase_updates(m) }
 fn phase_counter(m: tensor[int64,1], phase) -> int {
     validate(m)
     assert(phase>=0 & phase<=2,"mixed phase counter bound")
@@ -32,12 +36,12 @@ fn from_positive(old: tensor[int64,1], profiles: tensor[int64,2]) -> tensor[int6
 # source headers or optimizer state, and no assumption that E.SRM/E-U equal G.
 fn after_visit(m: tensor[int64,1], class_id, next_position, latent_before, latent_after) -> tensor[int64,1] {
     validate(m)
-    assert(class_id>=0 & class_id<=2 & next_position>=0,"mixed visit class/position")
+    assert(class_id>=0 & class_id<m[0]-1 & next_position>=0,"mixed visit class/position")
     assert(latent_before==latent_steps(m),"mixed pre-visit latent count mismatch")
     let expected=latent_before
-    if class_id==2 { expected=expected+1 }
+    if class_id>=2 { expected=expected+1 }
     assert(latent_after==expected,"mixed ordinary/actor latent update mismatch")
-    let out=zeros("int64",[10])
+    let out=zeros("int64",[len(m)])
     assign(out,m)
     out[1]=out[1]+1; out[2]=next_position; out[7+class_id]=out[7+class_id]+1
     validate(out)

@@ -1,0 +1,41 @@
+SET-VALUED FIFTH-ROLE RETRIEVAL
+9 November 2026
+
+The previous top-five decoder always returned one vector. The new
+multi_answer_retrieval.py function instead examines every stored 5-way
+association whose first three cue vectors satisfy a specified match rule.
+It returns every distinct fifth-role vector, the rows supporting it, and
+the corresponding fourth-role vectors. It does not force one answer.
+
+With min_overlap_per_cue=5, all three cues must match exactly. In the
+seeded demonstration, three associations share those cues and have three
+different fifth-role vectors. The decoder returns all three:
+
+  [4, 12, 20, 22, 61]
+  [11, 13, 22, 49, 62]
+  [15, 32, 43, 47, 56]
+
+With min_overlap_per_cue=4, it returns every stored association within one
+bit swap of EACH supplied cue. The demonstration returns four candidates,
+including an intentionally similar fourth association. If the query is
+known to have at most one swap per cue and its source association was stored,
+this criterion includes the true answer, but can also include others.
+Without a specified noise bound or matching rule, "all possible answers"
+has no useful finite meaning.
+
+This exact enumeration uses the factorized list of stored associations that
+the experiment already retains. A superposed tensor alone does not generally
+identify a unique list of original associations, so tensor-only extraction
+cannot promise an exact complete answer set without extra assumptions or an
+item codebook.
+
+Run the demo from the outputs directory:
+
+  .venv/bin/python multi_answer_retrieval.py --output multi_answer_demo.json
+
+Query the supplied example data:
+
+  .venv/bin/python multi_answer_retrieval.py --associations multi_answer_associations.npy --cues multi_answer_cues.json --output multi_answer_query.json
+
+For up to one swap in each cue, add --min-overlap 4. The reusable
+retrieve_all_stored() function accepts arrays directly in Python.

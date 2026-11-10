@@ -1,0 +1,212 @@
+{
+  "dataset": "roneneldan/TinyStories",
+  "dataset_revision": "f54c09fd23315a6f9c86f9dc80f725de7d8f9c64",
+  "tokenizer": "openai-community/gpt2",
+  "tokenizer_revision": "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+  "sample_sha256": "bf34d4b03a85b63a67af104a006cbfa62d39e6dcfec03740cedafc5b7ad818ec",
+  "external_test_sha256": "b6f4f8bc3802fa3302a1c6592e84ee64f419be7ecf4b3dcb0422af6c38f013fb",
+  "training_stories": 768,
+  "training_associations": 43008,
+  "seed": 20261109,
+  "query_seed": 20261109,
+  "vocabulary_size": 3023,
+  "feature_width": 768,
+  "pair_width": 8,
+  "arity": 3,
+  "epochs": 20,
+  "batch_size": 256,
+  "learning_rate": 0.005,
+  "selected_epoch": 3,
+  "dev_correct": 149,
+  "dev_cross_entropy": 4.248399261379267,
+  "history": [
+    {
+      "epoch": 1,
+      "dev_correct": 142,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.5042393040763775,
+      "seconds": 2.375
+    },
+    {
+      "epoch": 2,
+      "dev_correct": 142,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.299869705769183,
+      "seconds": 2.443
+    },
+    {
+      "epoch": 3,
+      "dev_correct": 149,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.248399261379267,
+      "seconds": 2.456
+    },
+    {
+      "epoch": 4,
+      "dev_correct": 145,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.239483304746617,
+      "seconds": 2.61
+    },
+    {
+      "epoch": 5,
+      "dev_correct": 147,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.259970829287488,
+      "seconds": 2.168
+    },
+    {
+      "epoch": 6,
+      "dev_correct": 143,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.294074277623484,
+      "seconds": 2.375
+    },
+    {
+      "epoch": 7,
+      "dev_correct": 144,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.307114905848949,
+      "seconds": 4.156
+    },
+    {
+      "epoch": 8,
+      "dev_correct": 142,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.335470557358363,
+      "seconds": 2.165
+    },
+    {
+      "epoch": 9,
+      "dev_correct": 142,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.338067545486625,
+      "seconds": 2.078
+    },
+    {
+      "epoch": 10,
+      "dev_correct": 142,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.381717948686168,
+      "seconds": 2.216
+    },
+    {
+      "epoch": 11,
+      "dev_correct": 137,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.404658502584032,
+      "seconds": 2.253
+    },
+    {
+      "epoch": 12,
+      "dev_correct": 139,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.423882035460145,
+      "seconds": 3.425
+    },
+    {
+      "epoch": 13,
+      "dev_correct": 139,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.48829652437687,
+      "seconds": 2.08
+    },
+    {
+      "epoch": 14,
+      "dev_correct": 141,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.505535050034352,
+      "seconds": 2.236
+    },
+    {
+      "epoch": 15,
+      "dev_correct": 139,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.51953461514872,
+      "seconds": 2.336
+    },
+    {
+      "epoch": 16,
+      "dev_correct": 135,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.553424439383466,
+      "seconds": 2.296
+    },
+    {
+      "epoch": 17,
+      "dev_correct": 137,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.577740767205477,
+      "seconds": 2.208
+    },
+    {
+      "epoch": 18,
+      "dev_correct": 137,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.617207776203914,
+      "seconds": 2.174
+    },
+    {
+      "epoch": 19,
+      "dev_correct": 132,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.652442922166628,
+      "seconds": 2.24
+    },
+    {
+      "epoch": 20,
+      "dev_correct": 133,
+      "dev_queries": 480,
+      "dev_cross_entropy": 4.678159465542549,
+      "seconds": 2.199
+    }
+  ],
+  "parameter_bytes_float32": 1384448,
+  "parameter_shapes": {
+    "linear": [
+      768,
+      256
+    ],
+    "pair": [
+      512,
+      256
+    ],
+    "u": [
+      768,
+      8
+    ],
+    "v": [
+      768,
+      8
+    ],
+    "w": [
+      768,
+      8
+    ]
+  },
+  "selection": "best dev top-one accuracy, cross-entropy tie break",
+  "method": "3 learned unit code halves from the full cue, their outer product, a learned interaction-to-target map and linear path trained jointly by full-vocabulary softmax cross-entropy; no ranking fusion",
+  "results": {
+    "near": {
+      "correct": 541,
+      "queries": 1600,
+      "without_pair_correct": 438,
+      "without_linear_correct": 453,
+      "cross_entropy_known_targets": 3.841874636684861,
+      "target_oov": 52,
+      "late_correct": 260,
+      "late_queries": 905
+    },
+    "far": {
+      "correct": 459,
+      "queries": 1600,
+      "without_pair_correct": 357,
+      "without_linear_correct": 388,
+      "cross_entropy_known_targets": 4.150499802281239,
+      "target_oov": 71,
+      "late_correct": 223,
+      "late_queries": 907
+    }
+  },
+  "predictions_file": "tinystories_trilinear_768_f8_predictions.json.gz"
+}

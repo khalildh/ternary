@@ -1,0 +1,133 @@
+# Exact bounded integer arithmetic as ternary-weight ReGLU networks.
+# No division, square-root or bit-shift primitive occurs in exported weights.
+import wire
+import toolnet
+from wire import w_lin, w_reglu, w_const
+from toolnet import tok_feat, gate_by, andb, eqb, geb
+
+fn lin(c: wire.Circuit, ts: list[(int,int)], k: int) -> int { return w_lin(c,ts,k) }
+fn scale(c: wire.Circuit, x: int, k: int) -> int {
+    # Constant activations avoid a balanced-ternary coefficient ladder whose
+    # intermediate 3^k*x could overflow even when the requested product fits.
+    return w_reglu(c,[(x,1)],0,[(w_const(c,k),1)],0)
+}
+fn relu(c: wire.Circuit, x: int) -> int { return w_reglu(c,[],1,[(x,1)],0) }
+fn neg(c: wire.Circuit, x: int) -> int { return lin(c,[(x,-1)],0) }
+fn positive(c: wire.Circuit, x: int) -> int {
+    # x in [-INT64_MAX,INT64_MAX]. Unlike relu(x+1)-relu(x), safe at MAX.
+    return lin(c,[(relu(c,x),1),(w_reglu(c,[],1,[(x,1)],-1),-1)],0)
+}
+fn ge(c: wire.Circuit, a: int, b: int) -> int {
+    return lin(c,[(positive(c,lin(c,[(b,1),(a,-1)],0)),-1)],1)
+}
+fn absolute(c: wire.Circuit, x: int) -> int { return lin(c,[(relu(c,x),1),(relu(c,neg(c,x)),1)],0) }
+fn product(c: wire.Circuit, a: int, b: int) -> int {
+    return lin(c,[(w_reglu(c,[(a,1)],0,[(b,1)],0),1),(w_reglu(c,[(a,1)],0,[(b,-1)],0),-1)],0)
+}
+fn clamp(c: wire.Circuit, x: int, lo: int, hi: int) -> int {
+    return lin(c,[(w_reglu(c,[],1,[(x,1)],-lo),1),(w_reglu(c,[],1,[(x,1)],-hi),-1)],lo)
+}
+fn pow2(n: int) -> int { let p=1;for _ in 0..n { p=p*2 };return p }
+# High-to-low input bits, by comparisons and gated subtraction.
+fn bits(c: wire.Circuit, a: int, n: int) -> list[int] {
+    let out: list[int]=[];let rem=a
+    for j in 0..n {
+        let p=pow2(n-1-j);let take=ge(c,rem,w_const(c,p))
+        push(out,take);rem=lin(c,[(rem,1),(gate_by(c,w_const(c,p),take),-1)],0)
+    }
+    return out
+}
+fn udivide(c: wire.Circuit, a: int, b: int, n: int, small: logic) -> (int,int) {
+    let q=w_const(c,0);let r=w_const(c,0)
+    if small {
+        r=a
+        for j in 0..n {
+            let trial=scale(c,b,pow2(n-1-j));let take=ge(c,r,trial)
+            r=lin(c,[(r,1),(gate_by(c,trial,take),-1)],0)
+            q=lin(c,[(scale(c,q,2),1),(take,1)],0)
+        }
+    } else {
+        let bs=bits(c,a,n)
+        for bit in bs {
+            r=lin(c,[(scale(c,r,2),1),(bit,1)],0)
+            let take=ge(c,r,b)
+            r=lin(c,[(r,1),(gate_by(c,b,take),-1)],0)
+            q=lin(c,[(scale(c,q,2),1),(take,1)],0)
+        }
+    }
+    return (q,r)
+}
+fn sdivide(c: wire.Circuit, a: int, b: int, n: int, small: logic) -> (int,int,int) {
+    let aa=absolute(c,a);let bb=absolute(c,b)
+    let nz=positive(c,bb);let safe=lin(c,[(bb,1),(nz,-1)],1)
+    let qr=udivide(c,aa,safe,n,small)
+    let sa=positive(c,neg(c,a));let sb=positive(c,neg(c,b))
+    let both=andb(c,[sa,sb],[])
+    let different=lin(c,[(sa,1),(sb,1),(scale(c,both,2),-1)],0)
+    let same=lin(c,[(different,-1)],1);let has_rem=positive(c,qr.1)
+    let qm=lin(c,[(qr.0,1),(has_rem,1)],0)
+    let q=lin(c,[(gate_by(c,qr.0,same),1),(gate_by(c,qm,different),-1)],0)
+    let adjust=andb(c,[different,has_rem],[])
+    let rr=lin(c,[(gate_by(c,qr.1,lin(c,[(adjust,-1)],1)),1),
+        (gate_by(c,lin(c,[(safe,1),(qr.1,-1)],0),adjust),1)],0)
+    let r=lin(c,[(gate_by(c,rr,lin(c,[(sb,-1)],1)),1),(gate_by(c,rr,sb),-1)],0)
+    let valid=andb(c,[nz],[ge(c,qr.1,safe)])
+    return (gate_by(c,q,valid),gate_by(c,r,valid),valid)
+}
+fn sqrt_floor(c: wire.Circuit, a: int, n: int) -> (int,int) {
+    let bs=bits(c,a,n);let root=w_const(c,0);let rem=w_const(c,0);let i=0
+    if n%2==1 { let padded=[w_const(c,0)];for bit in bs { push(padded,bit) };bs=padded }
+    while i<len(bs) {
+        rem=lin(c,[(scale(c,rem,4),1),(scale(c,bs[i],2),1),(bs[i+1],1)],0)
+        let trial=lin(c,[(scale(c,root,4),1)],1);let take=ge(c,rem,trial)
+        rem=lin(c,[(rem,1),(gate_by(c,trial,take),-1)],0)
+        root=lin(c,[(scale(c,root,2),1),(take,1)],0);i=i+2
+    }
+    return (root,rem)
+}
+fn down(c: wire.Circuit, a: int, n: int, shift: int) -> (int,int) {
+    let rem=a;let q=w_const(c,0)
+    for j in 0..(n-shift) {
+        let p=pow2(n-1-j);let take=ge(c,rem,w_const(c,p))
+        rem=lin(c,[(rem,1),(gate_by(c,w_const(c,p),take),-1)],0)
+        q=lin(c,[(scale(c,q,2),1),(take,1)],0)
+    }
+    return (q,rem)
+}
+let args_=args();let kind=args_[0];let n=parse_int(args_[1]);let path=args_[2]
+let flags=["a","b"]
+if kind=="sqrt" || kind=="setup" || kind=="round32" || kind=="exp" { flags=["a"] }
+let g=toolnet.new_graph(1,flags,[]);let c=g.c;let a=tok_feat(g,"a")
+if kind=="div" || kind=="small" {
+    let r=sdivide(c,a,tok_feat(g,"b"),n,kind=="small")
+    toolnet.name(g,"q",r.0);toolnet.name(g,"r",r.1);toolnet.name(g,"valid",r.2)
+} else if kind=="sqrt" {
+    let r=sqrt_floor(c,a,n);toolnet.name(g,"root",r.0);toolnet.name(g,"remainder",r.1)
+} else if kind=="gain" {
+    let x=product(c,a,tok_feat(g,"b"))
+    let bounded=clamp(c,lin(c,[(x,1)],32768),-140737488355328,140737488289792)
+    let qr=down(c,absolute(c,bounded),48,16);let sign=positive(c,neg(c,bounded))
+    let q=lin(c,[(gate_by(c,qr.0,lin(c,[(sign,-1)],1)),1),
+        (gate_by(c,lin(c,[(qr.0,1),(positive(c,qr.1),1)],0),sign),-1)],0)
+    toolnet.name(g,"v",q)
+} else if kind=="setup" {
+    let ts: list[(int,int)]=[]
+    for j in 24..32 { push(ts,(ge(c,a,w_const(c,pow2(j))),1)) }
+    let s=lin(c,ts,0);let pp: list[(int,int)]=[];let hh: list[(int,int)]=[];let ee: list[(int,int)]=[]
+    for i in 0..9 {
+        let oh=eqb(c,s,i);let p=pow2(i);let half=0;if i>0 { half=p/2 }
+        push(pp,(gate_by(c,w_const(c,p),oh),1));push(hh,(gate_by(c,w_const(c,half),oh),1))
+        push(ee,(gate_by(c,w_const(c,42950/(p*p)),oh),1))
+    }
+    toolnet.name(g,"power",lin(c,pp,0));toolnet.name(g,"half",lin(c,hh,0));toolnet.name(g,"epsilon",lin(c,ee,0))
+} else if kind=="round32" {
+    let r=down(c,lin(c,[(a,1)],2147483648),40,32);toolnet.name(g,"q",r.0)
+} else if kind=="exp" {
+    let aa=clamp(c,neg(c,a),0,1862466)
+    let qr=udivide(c,aa,w_const(c,45426),6,true)
+    toolnet.name(g,"residual",lin(c,[(scale(c,qr.0,45426),1),(aa,-1)],0))
+    toolnet.name(g,"shift",clamp(c,qr.0,0,40))
+    toolnet.name(g,"live",lin(c,[(ge(c,qr.0,w_const(c,41)),-1)],1))
+} else { assert(false,"unknown arithmetic circuit") }
+let zero=w_const(c,0)
+toolnet.export(toolnet.built(g,"arithmetic_"+kind,1,0,0,[zero],zero,zero),path)

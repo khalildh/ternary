@@ -1,0 +1,12 @@
+{
+  "output": "trit_three_cue_results",
+  "seed": 20261109,
+  "reps": 5,
+  "queries": 64,
+  "loads": [
+    1600,
+    6400,
+    25600,
+    76800
+  ]
+}
