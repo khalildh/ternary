@@ -552,3 +552,12 @@ separately; RAW896 and M4's step_00800 are the references to run first.
 
 **The base** (`m5_base/step_00896`, `bind_step.py` on RAW896 with the 72-token block, padding 941 -> 869 ids,
 trimmed `padding.npy`, the tokenizer naming the 72 tokens). Results go here when the main session has run them.
+
+**Run notes**: (1) the serve decoder's context is the checkpoint's T = 512 unless `tmax=` says otherwise; the first
+baseline eval failed at once ("the prompt (513 tokens) is longer than the context (512)"), hence `--graphs`'s
+default tmax above. (2) An eval killed by the memory guard (SIGTERM to the Python parent) used to leave its
+`hybrid_int_gen serve=1` child running (three orphans holding 1.2 GB each were found): `ServePolicy` now registers
+every live serve process and closes them at exit and on SIGTERM / SIGINT (`quit`, then SIGTERM, then SIGKILL after a
+short grace each; `tests/test_serve_cleanup.py`), so a killed eval takes its decoder with it. (3) The trainer refuses
+mixed sources with byte-different `tokenizer.json` files, as in M4: the graph data carries RAW896's original and the
+bind-named copy as `tokenizer.bind.json`.

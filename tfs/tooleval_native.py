@@ -391,6 +391,8 @@ def write_keys(keys, out):
 
 
 def main():
+    from .act_rt import install_signal_handlers
+    install_signal_handlers()            # a killed eval (the memory guard's SIGTERM) ends its serve process too
     if len(os.sys.argv) > 1 and os.sys.argv[1] == "keys":
         kp = argparse.ArgumentParser(description="the training sets' operand keys -> JSON (tooleval --exclude)")
         kp.add_argument("out")
