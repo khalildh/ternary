@@ -106,6 +106,7 @@ RUNTIME_INT_PARAMS_C = Path(__file__).with_name("rt_int_params.c")  # integer up
 RUNTIME_FFI_C = Path(__file__).with_name("rt_ffi.c")  # C FFI helpers (tern/ffi.py)
 RUNTIME_STD_C = Path(__file__).with_name("rt_std.c")  # stdlib: args, strings, files, math, random, time
 RUNTIME_DP_C = Path(__file__).with_name("rt_dp.c")  # data-parallel BitLinear training step (tern/dp.py)
+RUNTIME_IC_C = Path(__file__).with_name("rt_ic.c")  # the Interaction Calculus reducer (tern/ic_native.py, docs/ic.md)
 RUNTIME_METAL_M = Path(__file__).with_name("rt_metal.m")  # GPU matmul via Metal (lazy; tern/metal/*.metal)
 RUNTIME_CONC_C = Path(__file__).with_name("rt_conc.c")  # tasks (threads) and channels
 RUNTIME_TENSOR_C = Path(__file__).with_name("rt_tensor.c")  # tensor[dtype, rank] (tern/tensor.py, tensor_types.py)
@@ -418,6 +419,9 @@ class Checker(TTY.TensorChecker):
         **{f"bitlinear_grad_dp{g}": (["tensor[ptrit, 2]", "tensor[trit, 2]", "tensor[int64, 1]", "tensor[int8, 2]", INT],
                                      "tdpg") for g in ("", "_gpu")},
         "ints_trits": ([INTS, INT], TRITS),
+        # the Interaction Calculus reducer (tern/rt_ic.c, tern/ic_native.py): a status code
+        "ic_reduce_native": (["tensor[int64, 1]"] * 7, INT), "ic_collapse_native": (["tensor[int64, 1]"] * 4, INT),
+        "ic_lane_run": (["tensor[int64, 1]"] * 3, INT), "ic_mdd_run": (["tensor[int64, 1]"] * 3, INT),
         # integer-only forward pass (tern/rt_int.c); each lowers to `bl _rt_<name>`
         "load_imodel": ([STR], "imodel"), "iembed": (["imodel", INT], INTS), "inorm": ([INTS, INTS], "iquant"),
         "irescale": ([INTS, INT, INT, INT], INTS), "irope": ([INTS, INT, INT, INTS], INTS),
@@ -4626,7 +4630,7 @@ RUNTIME_CUDA_C = Path(__file__).with_name("rt_cuda.c")  # Linux: gpu kernel laun
 RUNTIME_PINHEAP_C = Path(__file__).with_name("rt_pinheap.c")  # Linux: page-locked heap pages (rt_gc.c)
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C,
             RUNTIME_METAL_M, RUNTIME_BATCH_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
-            RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C,
+            RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C, RUNTIME_IC_C,
             RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C, RUNTIME_TENSOR_C, RUNTIME_TENSOR_GPU_C]
 if target.LINUX:  # (tern/target.py)
     RUNTIMES = [r for r in RUNTIMES if r.suffix != ".m"] + [RUNTIME_NOGPU_C, RUNTIME_CUDA_C, RUNTIME_PINHEAP_C]

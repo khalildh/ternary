@@ -1,0 +1,45 @@
+# Run an Interaction Calculus program (docs/ic.md) with the tern reducer (tern/std/ic.tern):
+#
+#   uv run python -m tern examples/ic_run.tern examples/ic/not_tower.ic [--collapse] [--stats] [--limit N]
+#
+# Prints the normal form (with --collapse: its superposition's branches, one per line), then with --stats a line of
+# interaction counts. The same output as `python -m tern.ic_ref` (the spec), byte for byte.
+import ic
+
+let a = args()
+let path = ""
+let want_collapse = false
+let want_stats = false
+let limit = 10000000
+let i = 0
+while i < len(a) {
+    if a[i] == "--collapse" {
+        want_collapse = true
+    } else if a[i] == "--stats" {
+        want_stats = true
+    } else if a[i] == "--limit" && i + 1 < len(a) {
+        limit = parse_int(a[i + 1])
+        i = i + 1
+    } else {
+        path = a[i]
+    }
+    i = i + 1
+}
+if path == "" {
+    print("usage: ic_run.tern FILE [--collapse] [--stats] [--limit N]")
+    exit(2)
+}
+match ic.run(read_file(path), limit) {
+    Ok(d) => {
+        if want_collapse {
+            for b in ic.collapse(d.term) { print(ic.show(b)) }
+        } else {
+            print(d.text)
+        }
+        if want_stats { print(d.stats) }
+    }
+    Err(e) => {
+        print("error: " + e)
+        exit(1)
+    }
+}
