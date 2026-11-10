@@ -22,10 +22,12 @@ Boundaries (stated, not hidden):
   is in the trace; it leaves no token in the actor's context (SFT documents do not hold latent steps).
 """
 
+import atexit
 import hashlib
 import html.parser
 import json
 import os
+import signal
 import subprocess
 import tempfile
 from collections import deque
@@ -784,15 +786,22 @@ class ServePolicy:
     `end max 1 _ K+len(ids)`: the sampled token is NOT in serve's cache, so it is fed with the next request; every
     request passes keep = the tokens this actor fed, so whatever the device's cache holds past them is truncated."""
 
+    live = set()                     # the policies whose serve process runs: closed at exit and on SIGTERM / SIGINT
+
     def __init__(self, cmd, env=None, workdir=None, timeout=120.0):
         import queue
         import threading
         self.dir = workdir or tempfile.mkdtemp(prefix="act-serve-")
         self.timeout = timeout
+        self.closed = False
         self.err = open(os.path.join(self.dir, "stderr.txt"), "w+b")      # noqa: SIM115 (closed in close())
         self.proc = subprocess.Popen([*cmd, "serve=1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=self.err, text=True,
                                      env={**os.environ, **(env or {}), "TERN_LINE_BUFFERED": "1"})
+        # the serve process is not in our process group's fate: a killed parent (the memory guard's SIGTERM) left
+        # orphans holding the weights; every live policy is closed at exit and by the signal handlers
+        ServePolicy.live.add(self)
+        install_signal_handlers()
         self.q = queue.Queue()
 
         def pump(f, q):
@@ -932,18 +941,70 @@ class ServePolicy:
         for f in glob.glob(self._pre(st) + "_*"):
             os.remove(f)
 
-    def close(self):
+    def close(self, grace=3.0):
+        """End the serve process: `quit`, then SIGTERM, then SIGKILL, each after `grace` seconds; idempotent."""
         import shutil
+        if self.closed:
+            return
+        self.closed = True
+        ServePolicy.live.discard(self)
         try:
             if self.proc.poll() is None:
                 self.proc.stdin.write("quit\n")
                 self.proc.stdin.flush()
-            self.proc.wait(timeout=10)
+            self.proc.wait(timeout=grace)
         except (OSError, ValueError, subprocess.TimeoutExpired):
-            self.proc.kill()
-            self.proc.wait()
-        self.err.close()
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                if self.proc.poll() is not None:
+                    break
+                try:
+                    self.proc.send_signal(sig)
+                    self.proc.wait(timeout=grace)
+                except (OSError, subprocess.TimeoutExpired):
+                    continue
+        try:
+            self.err.close()
+        except OSError:
+            pass
         shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def close_all():
+    """Close every live ServePolicy (atexit; the signal handlers)."""
+    for p in list(ServePolicy.live):
+        try:
+            p.close()
+        except Exception:                 # noqa: BLE001 (closing on the way out)
+            pass
+
+
+_handlers = {}
+
+
+def install_signal_handlers():
+    """SIGTERM / SIGINT close the live serve processes, then the previous handler runs (the default: exit; a
+    KeyboardInterrupt for SIGINT's Python default). Main thread only (a worker thread cannot set handlers);
+    installed once."""
+    import threading
+    if _handlers or threading.current_thread() is not threading.main_thread():
+        return
+    atexit.register(close_all)
+
+    def on_signal(signum, frame):
+        close_all()
+        prev = _handlers.get(signum)
+        if callable(prev):
+            prev(signum, frame)
+        elif prev == signal.SIG_IGN:
+            return
+        else:
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        try:
+            _handlers[signum] = signal.signal(signum, on_signal)
+        except (ValueError, OSError):
+            pass
 
 
 class ScriptPolicy:

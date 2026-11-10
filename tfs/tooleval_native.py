@@ -136,14 +136,14 @@ def forced_check(ts, prompt_ids, reply, written):
 
 
 def evaluate(step, out, n=1000, seed=11, exclude=frozenset(), families=None, budget=256, score_only=False,
-             runtime=PACKAGE, binary=BINARY, log=print):
+             runtime=PACKAGE, binary=BINARY, log=print, probe=False):
     step, out = Path(step), Path(out)
     out.mkdir(parents=True, exist_ok=True)
     ts = layouts(step)
     tok_path = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
     from tokenizers import Tokenizer
     tok = Tokenizer.from_file(str(tok_path))
-    cases = TE.heldout(ts, n, seed, exclude, families)
+    cases = TE.heldout(ts, n, seed, exclude, families, probe=probe)
     render = chat_prompt(tok_path)
     rows = export_prefixes(cases, render, out)
     (out / "cases.json").write_text(json.dumps([dict(id=c.id, family=c.family, question=c.text(), answer=c.answer,
@@ -197,12 +197,17 @@ class ServeRunner:
     counted (`reserved_picks` in the stats); the tools' nets are not run (their specs are, which the tests hold
     equal to the nets). A run of forced tokens is fed to the model in one request."""
 
-    def __init__(self, step, binary=None, env=None, timeout=300.0):
+    def __init__(self, step, binary=None, env=None, timeout=300.0, tmax=None, options=()):
+        """tmax: the decoder's context (default the checkpoint's trained window T: a prompt plus the budget past it
+        fails with "longer than the context"); for a tmax over T the decoder takes its RoPE tables from the
+        checkpoint's rope.npy (YaRN for the fine-tuned length, stretched to tmax past it: docs/long_context.md).
+        options: more key=value arguments of hybrid_int_gen (rope=, yarn=, pbits=)."""
         from .act_rt import ServePolicy
         self.ts = layouts(step)
         self.reserved = set(int(x) for x in np.nonzero(self.ts.M == -1)[0])
         binary = binary or str(MAIN / "build" / "hybrid_int_gen")
-        self.policy = ServePolicy([binary, str(step)], env=env, timeout=timeout)
+        args = [binary, str(step)] + ([f"tmax={int(tmax)}"] if tmax else []) + list(options)
+        self.policy = ServePolicy(args, env=env, timeout=timeout)
 
     def close(self):
         self.policy.close()
@@ -239,16 +244,16 @@ class ServeRunner:
 
 
 def evaluate_serve(step, out, n=1000, seed=11, exclude=frozenset(), families=None, budget=256, binary=None,
-                   log=print):
+                   log=print, probe=False, tmax=None, options=()):
     """The held-out evaluation through the serve runner (see ServeRunner): score.json and table.md in out."""
     step, out = Path(step), Path(out)
     out.mkdir(parents=True, exist_ok=True)
     tok_path = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
     from tokenizers import Tokenizer
     tok = Tokenizer.from_file(str(tok_path))
-    run = ServeRunner(step, binary=binary)
+    run = ServeRunner(step, binary=binary, tmax=tmax, options=options)
     try:
-        cases = TE.heldout(run.ts, n, seed, exclude, families)
+        cases = TE.heldout(run.ts, n, seed, exclude, families, probe=probe)
         render = chat_prompt(tok_path)
         enc = lambda s: tok.encode(s, add_special_tokens=False).ids  # noqa: E731
         t0 = time.monotonic()
@@ -269,6 +274,44 @@ def evaluate_serve(step, out, n=1000, seed=11, exclude=frozenset(), families=Non
     (out / "score.json").write_text(json.dumps(res, indent=1, default=str))
     (out / "table.md").write_text(TE.table(res, step.name) + "\n")
     return res
+
+
+def evaluate_graphs(step, cases_path, out, budget=768, binary=None, log=print, tmax=None, options=()):
+    """The task-graph evaluation (tfs/graphs.py eval_cases: frozen cases with their prompts, expected calls and
+    values; shape x phrasing families at every chain length, the OOD lengths) through the serve runner: rows.json
+    and report.md (per family and per chain length, Wilson intervals) in out. tmax: the decoder's context (default:
+    the longest prompt plus the budget, rounded up to a multiple of 512; the checkpoint's T is too short for a
+    chain's trace)."""
+    from . import graphs as G
+    step, out = Path(step), Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    cases = json.loads(Path(cases_path).read_text())
+    tok_path = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
+    from tokenizers import Tokenizer
+    tok = Tokenizer.from_file(str(tok_path))
+    longest = max(len(c["prompt"]) for c in cases)
+    if tmax is None:
+        tmax = -(-(longest + budget + 8) // 512) * 512
+    assert tmax >= longest + budget, f"tmax {tmax} < the longest prompt {longest} + the budget {budget}"
+    log(f"{len(cases)} cases, prompts up to {longest} tokens, budget {budget}, tmax {tmax}")
+    run = ServeRunner(step, binary=binary, tmax=tmax, options=options)
+    try:
+        t0 = time.monotonic()
+        done = [0]
+
+        def timed(prompt_ids, max_new):
+            r = run(prompt_ids, max_new)
+            done[0] += 1
+            if done[0] % 20 == 0:
+                log(f"{done[0]} / {len(cases)} cases, {time.monotonic() - t0:.0f} s")
+            return r
+        rows = G.score(cases, timed, run.ts, max_new=budget, tok=tok)
+    finally:
+        run.close()
+    (out / "rows.json").write_text(json.dumps(rows, indent=1, default=str))
+    rep = G.report(rows, step.name)
+    (out / "report.md").write_text(rep + "\n")
+    return rows, rep
 
 # ---- the training sets' operands: the held-out exclusions --------------------------------------------------------
 
@@ -348,6 +391,8 @@ def write_keys(keys, out):
 
 
 def main():
+    from .act_rt import install_signal_handlers
+    install_signal_handlers()            # a killed eval (the memory guard's SIGTERM) ends its serve process too
     if len(os.sys.argv) > 1 and os.sys.argv[1] == "keys":
         kp = argparse.ArgumentParser(description="the training sets' operand keys -> JSON (tooleval --exclude)")
         kp.add_argument("out")
@@ -362,20 +407,32 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--n", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=11)
-    ap.add_argument("--exclude", help="JSON with the training sets' operand pairs and lists")
+    ap.add_argument("--exclude", action="append", help="JSON with the training sets' operand pairs and lists (repeatable)")
     ap.add_argument("--families")
+    ap.add_argument("--probe", action="store_true", help="the out-of-template probe set (tfs/tooleval.py heldout(probe=True))")
     ap.add_argument("--budget", type=int, default=256)
     ap.add_argument("--score-only", action="store_true")
     ap.add_argument("--serve", action="store_true", help="the serve runner (hybrid_int_gen serve=1, specs on the host)")
     ap.add_argument("--binary", help="the compiled hybrid_int_gen for --serve")
+    ap.add_argument("--graphs", help="task-graph cases (tfs/graphs.py eval) instead of the tooleval families; with --serve")
+    ap.add_argument("--tmax", type=int, help="the serve decoder's context (default: the checkpoint's T; --graphs: the longest prompt + budget)")
+    ap.add_argument("--gen-opt", action="append", default=[], help="more hybrid_int_gen key=value options (rope=, yarn=, pbits=)")
     a = ap.parse_args()
-    exclude = TE.keys_json(a.exclude) if a.exclude else frozenset()
+    exclude = set()
+    for p in a.exclude or ():
+        exclude |= TE.keys_json(p)
     fams = a.families.split(",") if a.families else None
+    if a.graphs:
+        assert a.serve, "--graphs runs through the serve runner"
+        rows, rep = evaluate_graphs(a.step, a.graphs, a.out, a.budget, a.binary, tmax=a.tmax, options=a.gen_opt)
+        print(rep)
+        return
     if a.serve:
-        res = evaluate_serve(a.step, a.out, a.n, a.seed, exclude, fams, a.budget, a.binary)
+        res = evaluate_serve(a.step, a.out, a.n, a.seed, exclude, fams, a.budget, a.binary, probe=a.probe,
+                             tmax=a.tmax, options=a.gen_opt)
         res.setdefault("failed", 0)
     else:
-        res = evaluate(a.step, a.out, a.n, a.seed, exclude, fams, a.budget, a.score_only)
+        res = evaluate(a.step, a.out, a.n, a.seed, exclude, fams, a.budget, a.score_only, probe=a.probe)
     print(TE.table(res, Path(a.step).name), f"\nfailed cases: {res['failed']}")
 
 

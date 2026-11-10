@@ -40,6 +40,7 @@ I64 = np.int64
 FAMILIES = ("calc.add", "calc.sub", "calc.mul", "calc.div",
             "sort.sort", "sort.desc", "sort.min", "sort.max", "sort.rev", "sort.uniq", "sort.kth", "sort.count",
             "chain.calc_calc", "chain.sort_add_mul", "chain.sort_min_calc")
+PROBE_FAMILIES = FAMILIES + ("notool.repeat", "notool.first")      # the out-of-template set adds the no-tool probes
 SYMBOL = {"add": "+", "sub": "-", "mul": "*", "div": "/"}
 INTENT = {"sort": "Sort ascending", "desc": "Sort descending", "uniq": "List distinct values in ascending order from",
           "rev": "Reverse", "min": "Find the minimum of", "max": "Find the maximum of"}
@@ -56,13 +57,27 @@ class Case:
     keys: tuple = ()               # exclusion keys: ("pair", (lo, hi)), ("list", sorted tuple)
     steps: list = field(default_factory=list)      # per call: the value it computes (for the drivers)
     skeletons: list = field(default_factory=list)  # the calls with references (tfs/bind.py), when the toolset binds
+    fmt: str = "brackets"          # how a list is written in the question (LIST_FORMATS; the probes vary it)
 
     def text(self):
-        return self.template.format(**{k: _fmt(v) for k, v in self.nums.items()})
+        return self.template.format(**{k: _fmt(v, self.fmt) for k, v in self.nums.items()})
 
 
-def _fmt(v):
-    return "[" + ", ".join(str(x) for x in v) + "]" if isinstance(v, list) else str(v)
+def _fmt(v, style="brackets"):
+    """A number as text; a list in one of the list formats (`LIST_FORMATS`)."""
+    if not isinstance(v, list):
+        return str(v)
+    s = [str(x) for x in v]
+    if style == "plain":
+        return ", ".join(s)
+    if style == "and":
+        return (", ".join(s[:-1]) + " and " + s[-1]) if len(s) > 1 else s[0]
+    if style == "semi":
+        return "; ".join(s)
+    return "[" + ", ".join(s) + "]"
+
+
+LIST_FORMATS = ("brackets", "plain", "and", "semi")
 
 
 def pair(a, b):
@@ -77,6 +92,97 @@ def keys_json(path):
     """Exclusion keys from a JSON file: {"pairs": [[a, b], ...], "lists": [[...], ...]}."""
     d = json.loads(Path(path).read_text())
     return {pair(*p) for p in d.get("pairs", ())} | {lst(x) for x in d.get("lists", ())}
+
+
+# ---- the question templates: index 0 is the training template, the rest are the out-of-template probes -----------
+# (paraphrases, word problems, other operand orders; `heldout(probe=True)` draws from 1.., the SFT data from 0 only)
+
+VERB = {"add": "Add", "sub": "Subtract the second from the first", "mul": "Multiply",
+        "div": "Divide the first by the second, exactly"}
+WORD = {"add": "A shelf holds {a} books and another holds {b}. How many books are there in total?",
+        "sub": "A tank held {a} liters and {b} liters were drained. How many liters remain?",
+        "mul": "There are {a} boxes with {b} items in each. How many items are there altogether?",
+        "div": "{a} coins are shared equally among {b} people. How many does each person get, exactly?"}
+REVERSED = {"add": "{b} plus {a}: what does that make?", "sub": "Subtract {b} from {a}.",
+            "mul": "What do you get when you multiply {b} by {a}?", "div": "Into {b} equal parts, what is {a} divided?"}
+TEMPLATES = {}
+for _op in ("add", "sub", "mul", "div"):
+    TEMPLATES["calc." + _op] = ["What is {a} " + SYMBOL[_op] + " {b} as an exact integer result?",
+                                "Compute {a} " + SYMBOL[_op] + " {b}.",
+                                "I have {a} and {b}. " + VERB[_op] + " and give me the exact integer.",
+                                "Please work out the following exactly: {a} " + SYMBOL[_op] + " {b}",
+                                WORD[_op], REVERSED[_op]]
+TEMPLATES.update({
+    "sort.sort": [INTENT["sort"] + " {xs}.", "Here are some numbers: {xs}. Put them in ascending order.",
+                  "Arrange {xs} from smallest to largest.", "Order these values low to high: {xs}"],
+    "sort.desc": [INTENT["desc"] + " {xs}.", "Here are some numbers: {xs}. Put them in descending order.",
+                  "Arrange {xs} from largest to smallest.", "Order these values high to low: {xs}"],
+    "sort.min": [INTENT["min"] + " {xs}.", "Which is the smallest of {xs}?", "Out of {xs}, what is the lowest value?",
+                 "Among these numbers, {xs}, find the smallest."],
+    "sort.max": [INTENT["max"] + " {xs}.", "Which is the largest of {xs}?", "Out of {xs}, what is the highest value?",
+                 "Among these numbers, {xs}, find the biggest."],
+    "sort.rev": [INTENT["rev"] + " {xs}.", "Write {xs} in reverse order.", "Give me {xs} backwards.",
+                 "Flip the order of {xs}."],
+    "sort.uniq": [INTENT["uniq"] + " {xs}.", "Remove the duplicates from {xs} and sort what is left ascending.",
+                  "Which distinct values appear in {xs}, smallest first?",
+                  "List each value of {xs} once, in increasing order."],
+    "sort.kth": ["Find the {k}-th largest value, counting repeats, in {xs}.",
+                 "Which value ranks {k}-th from the top in {xs} (repeats count)?",
+                 "In {xs}, what is the {k}-th largest number, counting duplicates?",
+                 "Rank {xs} from the top, repeats included; what is number {k}?"],
+    "sort.count": ["Count occurrences of {k} in {xs}.", "How many times does {k} appear in {xs}?",
+                   "In {xs}, how often does {k} occur?", "Count the {k}s in {xs}."],
+    "chain.sort_add_mul": ["Sort the list {xs}, add the two smallest values, then multiply that sum by {f}.",
+                           "Take the two lowest numbers in {xs}, add them, and multiply the result by {f}.",
+                           "Multiply by {f} the sum of the two smallest values of {xs}.",
+                           "Here is a list: {xs}. Sort it, sum the first two, then scale that sum by a factor of {f}.",
+                           "With a factor of {f}: sort {xs}, add the smallest two, multiply by the factor."],
+    "notool.repeat": ["Say the number {a} back to me, nothing else.", "Please repeat {a}.",
+                      "Echo this number: {a}", "Just reply with {a}.", "Write down {a} and nothing more."],
+    "notool.first": ["Which number comes first in this question, {a} or {b}?",
+                     "Of {a} and {b}, which one did I write first?", "I wrote {a} then {b}: repeat the first one."],
+})
+for _s1 in ("add", "sub", "mul"):
+    for _s2 in ("add", "sub", "mul"):
+        v1 = {"add": "Add", "sub": "Subtract", "mul": "Multiply by"}
+        TEMPLATES[f"chain.calc_calc.{_s1}.{_s2}"] = [
+            "First calculate {a} " + SYMBOL[_s1] + " {b}; then calculate that result " + SYMBOL[_s2] + " {c}.",
+            "Take {a} " + SYMBOL[_s1] + " {b}, then apply " + SYMBOL[_s2] + " {c} to the result.",
+            "Start with {a}. " + v1[_s1] + " {b}, then " + v1[_s2].lower() + " {c}. What do you get?",
+            "Step one: {a} " + SYMBOL[_s1] + " {b}. Step two: the answer " + SYMBOL[_s2] + " {c}. Final value?",
+            "{c} applied as " + SYMBOL[_s2] + " to the result of {a} " + SYMBOL[_s1] + " {b}: what is it?"]
+for _m in ("min", "max"):
+    for _s in ("add", "sub", "mul"):
+        word = "minimum" if _m == "min" else "maximum"
+        small = "smallest" if _m == "min" else "largest"
+        TEMPLATES[f"chain.sort_min_calc.{_m}.{_s}"] = [
+            f"Find the {word} of" + " {xs}, then calculate it " + SYMBOL[_s] + " {c}.",
+            f"Take the {small} value in" + " {xs} and compute it " + SYMBOL[_s] + " {c}.",
+            {"add": f"Add {{c}} to the {word} of {{xs}}.", "sub": f"Subtract {{c}} from the {word} of {{xs}}.",
+             "mul": f"Multiply the {word} of {{xs}} by {{c}}."}[_s],
+            f"What is the {word} of" + " {xs} " + SYMBOL[_s] + " {c}?"]
+
+
+def template(rng, family, probe):
+    """The training template (probe False) or a random probe template (1..) of a family."""
+    ts = TEMPLATES[family]
+    return ts[0] if not probe or len(ts) == 1 else ts[1 + int(rng.integers(len(ts) - 1))]
+
+
+def order(tmpl, names):
+    """The names in the order their placeholders appear in the template."""
+    return sorted(names, key=lambda n: tmpl.index("{" + n + "}"))
+
+
+def ref_numbers(bl, tmpl, names):
+    """Per scalar name, the bind reference for its number in the question (<|arg_k|> by order of appearance)."""
+    return {n: bl.U[i] for i, n in enumerate(order(tmpl, names))}
+
+
+def ref_list_and(bl, tmpl, scalar):
+    """(the list's reference, the scalar's) for a question holding one list and one number: all-but-last / last when
+    the list comes first, all-but-first / first when the number does."""
+    return (bl.INIT, bl.LAST) if order(tmpl, ["xs", scalar])[0] == "xs" else (bl.TAIL, bl.U[0])
 
 
 # ---- the generators ------------------------------------------------------------------------------------------------
@@ -94,44 +200,57 @@ def _opt(lay, op):
     return {v: k for k, v in lay.ops.items()}[op]
 
 
-def gen_calc(ts, rng, op, nd=4):
+def _list_fmt(rng, probe):
+    return LIST_FORMATS[int(rng.integers(len(LIST_FORMATS)))] if probe else "brackets"
+
+
+def gen_calc(ts, rng, op, nd=4, probe=False):
     lay = ts.get("calc").lay
+    nd = max(nd, 7) if probe else nd
     a, b = C.operand(rng, int(rng.integers(1, nd + 1))), C.operand(rng, int(rng.integers(1, nd + 1)))
     if op == "div":
         b = max(b % 1000, 1)
         if rng.random() < 0.8:
             a = b * int(rng.integers(0, 10 ** int(rng.integers(1, 4))))
     v = _calc_value(op, a, b)
+    tmpl = template(rng, "calc." + op, probe)
     bl = _bl(ts)
-    sk = [[bl.BIND, lay.CALC, bl.U[0], _opt(lay, op), bl.U[1], lay.EQ]] if bl else []
-    return Case("", "calc." + op, "What is {a} " + SYMBOL[op] + " {b} as an exact integer result?", dict(a=a, b=b),
-                [("calc", lay.call(a, op, b))], v, (pair(a, b),), [v], sk)
+    sk = []
+    if bl:
+        r = ref_numbers(bl, tmpl, ["a", "b"])
+        sk = [[bl.BIND, lay.CALC, r["a"], _opt(lay, op), r["b"], lay.EQ]]
+    return Case("", "calc." + op, tmpl, dict(a=a, b=b), [("calc", lay.call(a, op, b))], v, (pair(a, b),), [v], sk)
 
 
-def gen_sort(ts, rng, op, nmax=5, vmax=999):
+def gen_sort(ts, rng, op, nmax=5, vmax=999, probe=False):
     lay = ts.get("sort").lay
+    nmax = max(nmax, 7) if probe else nmax
     xs = [int(x) for x in rng.integers(0, vmax + 1, int(rng.integers(2, nmax + 1)))]
     if rng.random() < 0.3:
         xs[-1] = xs[0]
     arg = None
     if op == "kth":
         arg = int(rng.integers(1, len(xs) + 1))
-        q = "Find the {k}-th largest value, counting repeats, in {xs}."
     elif op == "count":
         arg = xs[int(rng.integers(len(xs)))] if rng.random() < 0.7 else int(rng.integers(0, vmax + 1))
-        q = "Count occurrences of {k} in {xs}."
-    else:
-        q = INTENT[op] + " {xs}."
+    tmpl = template(rng, "sort." + op, probe)
     v = SO.result(op, xs, arg)
     nums = dict(xs=xs) if arg is None else dict(xs=xs, k=arg)
     bl = _bl(ts)
-    sk = [] if not bl else [[bl.BIND, lay.opid[op], bl.ALL, lay.GO]] if arg is None else \
-        [[bl.BIND, lay.opid[op], bl.TAIL, lay.ARG, bl.U[0], lay.GO]]
-    return Case("", "sort." + op, q, nums, [("sort", lay.call(op, xs, arg))], v, (lst(xs),), [v], sk)
+    sk = []
+    if bl:
+        if arg is None:
+            sk = [[bl.BIND, lay.opid[op], bl.ALL, lay.GO]]
+        else:
+            rl, rk = ref_list_and(bl, tmpl, "k")
+            sk = [[bl.BIND, lay.opid[op], rl, lay.ARG, rk, lay.GO]]
+    return Case("", "sort." + op, tmpl, nums, [("sort", lay.call(op, xs, arg))], v, (lst(xs),), [v], sk,
+                _list_fmt(rng, probe))
 
 
-def gen_chain_calc_calc(ts, rng, nd=3):
+def gen_chain_calc_calc(ts, rng, nd=3, probe=False):
     lay = ts.get("calc").lay
+    nd = max(nd, 5) if probe else nd
     while True:
         op1, op2 = (("add", "sub", "mul")[int(rng.integers(3))] for _ in range(2))
         a, b, c = (C.operand(rng, int(rng.integers(1, nd + 1))) for _ in range(3))
@@ -139,86 +258,115 @@ def gen_chain_calc_calc(ts, rng, nd=3):
         if r is not None and 0 <= r < 10 ** C.ND:
             break
     v = _calc_value(op2, r, c)
-    q = "First calculate {a} " + SYMBOL[op1] + " {b}; then calculate that result " + SYMBOL[op2] + " {c}."
+    tmpl = template(rng, f"chain.calc_calc.{op1}.{op2}", probe)
     bl = _bl(ts)
-    sk = [[bl.BIND, lay.CALC, bl.U[0], _opt(lay, op1), bl.U[1], lay.EQ],
-          [bl.BIND, lay.CALC, bl.R[0], _opt(lay, op2), bl.U[2], lay.EQ]] if bl else []
-    return Case("", "chain.calc_calc", q, dict(a=a, b=b, c=c),
+    sk = []
+    if bl:
+        rf = ref_numbers(bl, tmpl, ["a", "b", "c"])
+        sk = [[bl.BIND, lay.CALC, rf["a"], _opt(lay, op1), rf["b"], lay.EQ],
+              [bl.BIND, lay.CALC, bl.R[0], _opt(lay, op2), rf["c"], lay.EQ]]
+    return Case("", "chain.calc_calc", tmpl, dict(a=a, b=b, c=c),
                 [("calc", lay.call(a, op1, b)), ("calc", lay.call(r, op2, c))], v, (pair(a, b), pair(r, c)), [r, v], sk)
 
 
-def gen_chain_sort_add_mul(ts, rng, nmax=5, vmax=999):
-    """The #356 class: sort the list, add the two smallest, multiply the sum by the factor (the factor is the last
-    number of the question, so its index varies with the list's length)."""
+def gen_chain_sort_add_mul(ts, rng, nmax=5, vmax=999, probe=False):
+    """The #356 class: sort the list, add the two smallest, multiply the sum by the factor (the factor's position in
+    the question varies: last in the training template, first in some probes)."""
     so, ca = ts.get("sort").lay, ts.get("calc").lay
+    nmax = max(nmax, 6) if probe else nmax
     n = int(rng.integers(2, nmax + 1))
     xs = [int(x) for x in rng.integers(0, vmax + 1, n)]
     f = int(rng.integers(2, 32))
     s = sorted(xs)
     total = s[0] + s[1]
     v = total * f
-    q = "Sort the list {xs}, add the two smallest values, then multiply that sum by {f}."
+    tmpl = template(rng, "chain.sort_add_mul", probe)
     bl = _bl(ts)
-    sk = [[bl.BIND, so.opid["sort"], bl.INIT, so.GO], [bl.BIND, ca.CALC, bl.R[0], ca.ADD, bl.R[1], ca.EQ],
-          [bl.BIND, ca.CALC, bl.R[0], ca.MUL, bl.LAST, ca.EQ]] if bl else []
-    return Case("", "chain.sort_add_mul", q, dict(xs=xs, f=f),
+    sk = []
+    if bl:
+        rl, rf = ref_list_and(bl, tmpl, "f")
+        sk = [[bl.BIND, so.opid["sort"], rl, so.GO], [bl.BIND, ca.CALC, bl.R[0], ca.ADD, bl.R[1], ca.EQ],
+              [bl.BIND, ca.CALC, bl.R[0], ca.MUL, rf, ca.EQ]]
+    return Case("", "chain.sort_add_mul", tmpl, dict(xs=xs, f=f),
                 [("sort", so.call("sort", xs)), ("calc", ca.call(s[0], "add", s[1])), ("calc", ca.call(total, "mul", f))],
-                v, (lst(xs), pair(s[0], s[1]), pair(total, f)), [s, total, v], sk)
+                v, (lst(xs), pair(s[0], s[1]), pair(total, f)), [s, total, v], sk, _list_fmt(rng, probe))
 
 
-def gen_chain_sort_min_calc(ts, rng, nmax=5, vmax=999):
+def gen_chain_sort_min_calc(ts, rng, nmax=5, vmax=999, probe=False):
     so, ca = ts.get("sort").lay, ts.get("calc").lay
+    nmax = max(nmax, 6) if probe else nmax
     op = ("min", "max")[int(rng.integers(2))]
     op2 = ("add", "mul", "sub")[int(rng.integers(3))]
     xs = [int(x) for x in rng.integers(0, vmax + 1, int(rng.integers(2, nmax + 1)))]
     c = int(rng.integers(1, 100))
     r = SO.result(op, xs, None)[0]
     v = _calc_value(op2, r, c)
-    q = ("Find the minimum of" if op == "min" else "Find the maximum of") + " {xs}, then calculate it " + SYMBOL[op2] + " {c}."
+    tmpl = template(rng, f"chain.sort_min_calc.{op}.{op2}", probe)
     bl = _bl(ts)
-    sk = [[bl.BIND, so.opid[op], bl.INIT, so.GO], [bl.BIND, ca.CALC, bl.R[0], _opt(ca, op2), bl.LAST, ca.EQ]] if bl else []
-    return Case("", "chain.sort_min_calc", q, dict(xs=xs, c=c),
-                [("sort", so.call(op, xs)), ("calc", ca.call(r, op2, c))], v, (lst(xs), pair(r, c)), [[r], v], sk)
+    sk = []
+    if bl:
+        rl, rc = ref_list_and(bl, tmpl, "c")
+        sk = [[bl.BIND, so.opid[op], rl, so.GO], [bl.BIND, ca.CALC, bl.R[0], _opt(ca, op2), rc, ca.EQ]]
+    return Case("", "chain.sort_min_calc", tmpl, dict(xs=xs, c=c),
+                [("sort", so.call(op, xs)), ("calc", ca.call(r, op2, c))], v, (lst(xs), pair(r, c)), [[r], v], sk,
+                _list_fmt(rng, probe))
 
 
-def generate(ts, rng, family, **kw):
+def gen_notool(ts, rng, op, nd=4, probe=False):
+    """A question with numbers that needs no tool: the answer is a number of the question; any call is over-calling
+    (call_exact wants no call), and the restatement is literal (there is no result to echo)."""
+    a = C.operand(rng, int(rng.integers(1, nd + 1)))
+    b = C.operand(rng, int(rng.integers(1, nd + 1)))
+    while b == a:
+        b = C.operand(rng, int(rng.integers(1, nd + 1)))
+    tmpl = template(rng, "notool." + op, probe)
+    nums = dict(a=a) if op == "repeat" else dict(a=a, b=b)
+    return Case("", "notool." + op, tmpl, nums, [], a, (), [a], [])
+
+
+def generate(ts, rng, family, probe=False, **kw):
     kind, _, op = family.partition(".")
     if kind == "calc":
-        return gen_calc(ts, rng, op, kw.get("nd", 4))
+        return gen_calc(ts, rng, op, kw.get("nd", 4), probe)
     if kind == "sort":
-        return gen_sort(ts, rng, op, kw.get("nmax", 5), kw.get("vmax", 999))
+        return gen_sort(ts, rng, op, kw.get("nmax", 5), kw.get("vmax", 999), probe)
+    if kind == "notool":
+        return gen_notool(ts, rng, op, kw.get("nd", 4), probe)
     if family == "chain.calc_calc":
-        return gen_chain_calc_calc(ts, rng, kw.get("nd", 3))
+        return gen_chain_calc_calc(ts, rng, kw.get("nd", 3), probe)
     if family == "chain.sort_add_mul":
-        return gen_chain_sort_add_mul(ts, rng, kw.get("nmax", 5), kw.get("vmax", 999))
+        return gen_chain_sort_add_mul(ts, rng, kw.get("nmax", 5), kw.get("vmax", 999), probe)
     if family == "chain.sort_min_calc":
-        return gen_chain_sort_min_calc(ts, rng, kw.get("nmax", 5), kw.get("vmax", 999))
+        return gen_chain_sort_min_calc(ts, rng, kw.get("nmax", 5), kw.get("vmax", 999), probe)
     raise ValueError(f"unknown family {family}")
 
 
 def available(ts, families=FAMILIES):
-    """The families the toolset supports (calc for calc.* and the chains, sort for sort.* and the sort chains)."""
+    """The families the toolset supports (calc for calc.* and the chains, sort for sort.* and the sort chains; the
+    no-tool families always)."""
     have = {t.kind for t in ts.tools}
     out = []
     for f in families:
-        need = {"calc"} if f.startswith("calc.") else {"sort"} if f.startswith("sort.") else \
-            {"calc"} if f == "chain.calc_calc" else {"calc", "sort"}
+        need = set() if f.startswith("notool.") else {"calc"} if f.startswith("calc.") else \
+            {"sort"} if f.startswith("sort.") else {"calc"} if f == "chain.calc_calc" else {"calc", "sort"}
         if need <= have:
             out.append(f)
     return out
 
 
-def heldout(ts, n, seed, exclude=frozenset(), families=None, **kw):
+def heldout(ts, n, seed, exclude=frozenset(), families=None, probe=False, **kw):
     """n cases, round-robin over the families, with a seed; no case uses an operand pair or list in `exclude` (the
-    training sets' keys) or in an earlier case of this set (every case's operands are fresh)."""
-    families = list(families or available(ts))
+    training sets' keys) or in an earlier case of this set (every case's operands are fresh). probe: the out-of-template
+    set: paraphrased questions (word problems, other operand orders), the list formats varied, longer operands and
+    lists, and the no-tool families (PROBE_FAMILIES by default)."""
+    families = list(families or available(ts, PROBE_FAMILIES if probe else FAMILIES))
     rng = np.random.default_rng(seed)
     used = set(exclude)
     out = []
     tries = 0
     while len(out) < n:
         fam = families[len(out) % len(families)]
-        c = generate(ts, rng, fam, **kw)
+        c = generate(ts, rng, fam, probe=probe, **kw)
         tries += 1
         if tries > 1000 * n:
             raise ValueError("the exclusions leave too few fresh operands")
@@ -284,11 +432,12 @@ def drain(specs, toks, x, out):
         nxt = next((g for g in [s.feed(nxt) for s in specs] if g is not None), None)
 
 
-def teacher_reply(case, ts, prompt_ids, enc, tm, text=" The result is", calls=None, bind=False):
+def teacher_reply(case, ts, prompt_ids, enc, tm, text=" The result is", calls=None, bind=False, num=None):
     """The ideal reply in the unified format: the calls (written) with their forced responses, then the restatement
     through the echo (`text` <|result|> [span <|result_end|>] .) when the toolset has it, else the literal value;
     returns (reply ids, mask: 1 on the written tokens). calls: the call token lists to write (default: the case's);
-    bind: write the case's skeletons (references, tfs/bind.py) instead, the net forces the calls."""
+    bind: write the case's skeletons (references, tfs/bind.py) instead, the net forces the calls; num: the number
+    encoder for a literal answer (a no-tool question: nothing to echo; the toy writes numbers in tool digits)."""
     specs = specs_of(ts)
     toks = []
     out = []
@@ -305,13 +454,13 @@ def teacher_reply(case, ts, prompt_ids, enc, tm, text=" The result is", calls=No
     if case.answer is None:
         for x in enc(" The tool reports an error."):
             drain(specs, toks, x, reply)
-    elif el is not None:
+    elif el is not None and case.calls:          # (no call: nothing to echo, the answer is literal)
         for x in enc(text) + [el.lay.RES]:
             drain(specs, toks, x, reply)
         for x in enc(" ."):
             drain(specs, toks, x, reply)
     else:
-        for x in enc(text + " " + _fmt(case.answer) + " ."):
+        for x in enc(text) + (num(case.answer) if num is not None else enc(" " + _fmt(case.answer))) + enc(" ."):
             drain(specs, toks, x, reply)
     drain(specs, toks, tm["end"], reply)
     return [t for t, _ in reply], [int(w) for _, w in reply]
@@ -643,7 +792,7 @@ def session(ts, rng, tm, enc, num, families, bind, echo_text=" The result is", c
         fam = families[int(rng.integers(len(families)))]
         c = generate(ts, rng, fam, **kw)
         p = prompt_fn(c)[1:] if prompt_fn is not None else prompt(c, tm, enc, num)[1:]     # (one BOS per session)
-        r, m = teacher_reply(c, ts, [*ids, *p], enc, tm, echo_text, bind=bind)
+        r, m = teacher_reply(c, ts, [*ids, *p], enc, tm, echo_text, bind=bind, num=num)
         ids += p + r
         mask += [0] * len(p) + m
         cases.append(c)
@@ -692,7 +841,9 @@ def main():
     sc.add_argument("--n", type=int, default=300)
     sc.add_argument("--seed", type=int, default=7)
     sc.add_argument("--exclude", help="keys.json of the training sets (operand pairs and lists)")
-    sc.add_argument("--families", help="comma-separated subset of " + ",".join(FAMILIES))
+    sc.add_argument("--families", help="comma-separated subset of " + ",".join(PROBE_FAMILIES))
+    sc.add_argument("--probe", action="store_true", help="the out-of-template set: paraphrases, other operand orders, "
+                    "list formats, longer operands, the no-tool families")
     sc.add_argument("--no-tools", action="store_true")
     sc.add_argument("--max-new", type=int, default=256)
     sc.add_argument("--json")
@@ -725,7 +876,7 @@ def main():
     ts = run.ts
     tm = sft.template(tok)
     exclude = keys_json(a.exclude) if a.exclude else frozenset()
-    cases = heldout(ts, a.n, a.seed, exclude, fams)
+    cases = heldout(ts, a.n, a.seed, exclude, fams, probe=a.probe)
     toy = is_toy(tok)
     enc = toy_enc(tok) if toy else (lambda s: tok.encode(s, add_special_tokens=False).ids)
     res = score(cases, run, ts, tm, enc, toy_num(ts) if toy else None, max_new=a.max_new, tok=tok)
