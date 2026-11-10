@@ -1,0 +1,47 @@
+{
+  "bootstrap_seed": 20261110,
+  "bootstrap_replicates": 10000,
+  "sampling_unit": "story (20 query positions each)",
+  "seeds": {
+    "20261109": {
+      "near": {
+        "bilinear_correct": 649,
+        "linear_correct": 622,
+        "difference_percentage_points": 1.687,
+        "ci95": [
+          0.5,
+          3.0
+        ]
+      },
+      "far": {
+        "bilinear_correct": 559,
+        "linear_correct": 536,
+        "difference_percentage_points": 1.438,
+        "ci95": [
+          0.313,
+          2.625
+        ]
+      }
+    },
+    "20261110": {
+      "near": {
+        "bilinear_correct": 621,
+        "linear_correct": 621,
+        "difference_percentage_points": -0.0,
+        "ci95": [
+          -1.0,
+          1.0
+        ]
+      },
+      "far": {
+        "bilinear_correct": 560,
+        "linear_correct": 530,
+        "difference_percentage_points": 1.875,
+        "ci95": [
+          0.813,
+          2.938
+        ]
+      }
+    }
+  }
+}
