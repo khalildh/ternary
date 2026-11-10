@@ -155,18 +155,8 @@ worker.onmessage = (ev) => {
     $("note").textContent = info.tools
       ? `${name}: an integer-only ternary model whose tools (calculator, sort, min/max, count, chains) are compiled into its weights, running in your browser. Try an example below; the description lists every tool. A research demo: often wrong outside the tools.`
       : `${name}: an integer-only ternary hybrid, running in your browser. A research demo: often wrong, not for advice.`;
-    if (info.tools && $("empty")) {
-      const ex = ["What is 4821 * 937 as an exact integer result?", "Sort ascending [994, 422, 385, 554].",
-                  "Count occurrences of 314 in [684, 936, 314, 754, 684].", "Find the minimum of [42, 7, 19], then calculate it + 5.",
-                  "Sort the list [8, 1, 3], add the two smallest values, then multiply that sum by 4."];
-      const box = $("empty"); box.textContent = "Ask a tool question in these words (click one to use it):";
-      for (const q of ex) {
-        const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.style.display = "block";
-        b.style.margin = "6px 0"; b.style.textAlign = "left"; b.textContent = q;
-        b.onclick = () => { $("input").value = q; $("input").focus(); };
-        box.appendChild(b);
-      }
-    }
+    if (info.tools) { $("temp").value = "0"; }   // tool questions: greedy by default (the reference tokens are the model's choice)
+    if (info.tools) showExamples();
     if (info.tools) { $("toolsLabel").classList.add("on"); $("legend").hidden = false; }
     window.__ternLoad = { page_s: +s, worker_ms: info.load_ms, gz_bytes: info.gz_bytes, tools: info.tools ? info.tools.kinds : null };
     setBusy(false);
@@ -209,7 +199,23 @@ $("form").onsubmit = (e) => {
 };
 $("input").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("form").requestSubmit(); } };
 $("input").oninput = () => { $("input").style.height = "auto"; $("input").style.height = $("input").scrollHeight + "px"; };
-$("clear").onclick = () => { if (busy) return; messages = []; $("log").replaceChildren(); };
+$("clear").onclick = () => { if (busy) return; messages = []; $("log").replaceChildren(); if (info && info.tools) showExamples(); };
+// tool models: example questions in the trained wordings; clicking one starts a new chat with it
+const EXAMPLES = ["What is 4821 * 937 as an exact integer result?", "Sort ascending [994, 422, 385, 554].",
+                  "Count occurrences of 314 in [684, 936, 314, 754, 684].", "Find the minimum of [42, 7, 19], then calculate it + 5.",
+                  "Sort the list [8, 1, 3], add the two smallest values, then multiply that sum by 4."];
+function showExamples() {
+  let box = $("empty");
+  if (!box) { box = document.createElement("p"); box.className = "empty"; box.id = "empty"; $("log").appendChild(box); }
+  box.textContent = "Ask a tool question in these words (click one to use it). Each example starts a new chat; temperature is 0 for tools.";
+  for (const q of EXAMPLES) {
+    const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.style.display = "block";
+    b.style.margin = "6px auto"; b.style.textAlign = "left"; b.textContent = q;
+    b.onclick = () => { if (busy) return; messages = []; $("log").replaceChildren(); $("input").value = q; $("input").focus(); };
+    box.appendChild(b);
+  }
+}
+
 
 // ?bench=1: a fixed greedy reply and a seeded one, a long one, and (with tool nets) a tool question with the nets on and
 // off; the results in window.__ternBench (docs/hf_space.md "Speed")

@@ -113,7 +113,10 @@ def main():
         with open(os.path.join(a.out, name), "wb") as f:
             f.write(gzip.compress(b[i:i + n], 6, mtime=0))
         names.append(name)
-    tok = os.path.join(os.path.dirname(os.path.abspath(a.ckpt)), "tokenizer.json")
+    # the step's own tokenizer.json first (a tool checkpoint names its added tokens there, e.g. bind's), else the run's
+    tok = os.path.join(os.path.abspath(a.ckpt), "tokenizer.json")
+    if not os.path.exists(tok):
+        tok = os.path.join(os.path.dirname(os.path.abspath(a.ckpt)), "tokenizer.json")
     with open(tok, "rb") as f, open(os.path.join(a.out, "tokenizer.json.gz"), "wb") as g:
         g.write(gzip.compress(f.read(), 9, mtime=0))
     size = sum(os.path.getsize(os.path.join(a.out, x)) for x in names)
