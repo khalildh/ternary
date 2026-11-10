@@ -746,3 +746,40 @@ from the padding (k = 1..4, j = 1..10), the first blocks unchanged; theorems and
 block. A two-number calculator phrase ("add 3 and 4") is a two-element list by that rule, which is harmless: list
 references are only compiled for list operands, and the teacher numbers the lists by running the spec's rule on the
 prompt tokens, so it cannot disagree with the net.
+
+### M5c: the scaffolding widened, the error loop's exit (data for the language-fix run)
+
+From M5b's two findings (the held-out phrasing gap opens at two calls with the chain scaffolding; 307 replies loop
+on refused skeletons): `tfs/paraphrase_table.json` widened by hand, hold-outs unchanged: 30 connectives (12 before),
+reference wordings 20 / 16 / 13 for "that" / "step j" / "number k of step j" (8 / 6 / 4), chain frames 15 / 15 / 14
+for first / step / last (5 / 7 / 6); "tally {a} and {b}" dropped from calc.add (it collided with sort.count's "tally
+the {k}s in {xs}"), sort.rev widened (seven more wordings; "{xs} back to front" stays held out). The generator
+(`document(p_double=0.3, p_giveup=0.02)`): in 30% of the error-recovery examples a second, different wrong skeleton
+precedes the right one (a retry that differs); 2% of the documents refuse three distinct skeletons (mask 0) at their
+first bind call and reply ` The tool reports an error.` (the loop's exit). The M5b evaluation set stays the
+comparison point: the table change adds accepted (training) wordings and removes one held-out phrase; the 36 M5b
+cases with "tally" stay in the set and are reported as before, so no M5c evaluation set is needed. Data:
+`m5_data/graphs_m5c` (40,000 graphs, seed 20261112, two phrasings; sizes below when generated).
+
+### M5d (design, not built): references the net counts locally
+
+Two counting errors remain the model's: the question's k-th number (`<|arg_k|>`, the top M5b mode, 223) and a list's
+elements (30 after the shorter lists, 220 before). Both are counts over the whole question that the circuit can do
+instead. Design, for the block after the second one (new ids from the padding, the first 72 unchanged):
+
+- `<|arg_s{i}_{k}|>`: the k-th number of the i-th **sentence** of the user turn, i = 1..S, k = 1..KS. A sentence
+  boundary is a token of a SENT set (".", "?", "!", ";" when followed by a capital: the declaration lists the ids;
+  the tokenizer's "." and "?" are single tokens) counted since `<|user|>` (a sentence index chain like the run index
+  chain), and k counts the runs since the latest boundary (the run index chain re-anchored at a SENT token, as it is
+  re-anchored at a span open). The model then points inside the sentence it is reading ("the second number of this
+  sentence"), never across the question. The teacher numbers sentences and runs by the spec's rule on the prompt
+  tokens. Token budget: S = 12 sentences x KS = 4 numbers = 48 ids.
+- `<|arg_list_k|>`: the k-th list of the user turn, k = 1..4 (the rule: a maximal run of numbers whose gaps hold only
+  LISTSEP tokens: ",", ";", "and", "[", "]", "(", ")", the space token), expanded as `<|arg_all|>` is but filtered to
+  the list; and `<|arg_c{j}_list|>`, every number of result span j, j = 1..10: 14 ids. Element-wise stays available.
+- In all 62 ids on the padding after 178680 (869 free), S = 134 for the bind block; the net gains a sentence index
+  chain, a list index chain (two latest-flag comparisons per run start) and per-slot heads for the new reference
+  kinds, as the second block gained the `cref` heads; theorems and net == spec tests as before; the teacher prefers
+  sentence-local and list references wherever they apply and keeps `<|arg_k|>` for the rest. The model learns 62 new
+  tokens from scratch, so this goes with a data cut of its own and a run from a gate-passing checkpoint, after the
+  language-fix run.
