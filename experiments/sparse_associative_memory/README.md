@@ -1,8 +1,8 @@
 # Sparse associative memory experiments
 
-This directory preserves the Python experiments from the 2026-11-09 exploration of sparse ternary associative memories. It starts with 4- and 5-way recall, moves to variable arity and sparse tensor writes, then tests letter spans, context-derived codes, and nested spans. The small text corpus is deliberately patterned. These are research probes, not a trained language model or a claim of large-scale capacity.
+This directory preserves the Python experiments from the 2026-11-09 exploration of sparse ternary associative memories. It starts with 4- and 5-way recall, moves to variable arity and sparse tensor writes, then tests letter spans, context-derived codes, bounded composition, Hugging Face tokenization, sparse context weighting, and rolling-context prediction. The small text corpus is deliberately patterned. These are research probes, not a trained language model or a claim of large-scale capacity.
 
-The scripts are kept together because later experiments import helpers from earlier ones. `requirements.txt` pins the measured NumPy and Matplotlib versions. Historical CSV, JSON, PNG, and `.npz` results are retained; duplicate ZIP delivery bundles and Python bytecode caches are omitted. Paths in copied JSON were made relative to this directory and CSV line endings were normalized for portability; numeric results were not changed.
+The scripts are kept together because later experiments import helpers from earlier ones. `requirements.txt` pins the measured NumPy, Matplotlib, and Transformers versions. Historical CSV, JSON, PNG, and `.npz` results are retained; duplicate ZIP delivery bundles and Python bytecode caches are omitted. Paths in copied JSON were made relative to this directory and CSV line endings were normalized for portability; numeric results were not changed.
 
 ## Stages
 
@@ -14,6 +14,9 @@ The scripts are kept together because later experiments import helpers from earl
 | Token and character recall | `tokenized_sparse_memory.py`, `variable_length_token_memory.py`, `concept_space_memory.py`, `letter_concept_memory.py`, `relative_letter_memory.py` | Corresponding `*_results.json` and reports |
 | All overlapping spans and context | `span5_memory.py`, `span5_memory_sweep.py`, `all_span_token_context.py`, `all_span_sparse_tensor.py` | Corresponding results, reports, and saved sparse memories |
 | Nested spans and complete-sequence lookup | `nested_span_memory.py` | `nested_span_results.json`, `nested_span_memory.npz`, `nested_span_report.md` |
+| Bounded spans and sentence generation | `bounded_span_composition.py`, `fox_sentence_recovery.py` | Corresponding results, reports, timing, and graph |
+| Learned and external tokenization | `recursive_context_tokenizer.py`, `huggingface_tokenizer_probe.py`, `huggingface_token_memory.py`, `huggingface_variable_arity_memory.py` | Corresponding results and reports |
+| Context weighting and rolling state | `sparse_polynomial_context.py`, `rolling_signed_context_memory.py`, `rolling_narity_token_memory.py` | Width-64/256 results, reports, and graphs |
 
 The corpus for the span experiments is `concept_space_corpus.txt`. `token_memory_corpus.txt` is a separate text input for the earlier tokenized-memory probe. The report for each stage describes its query and storage semantics. In particular, exact return-all retrieval uses an association or span index; tensor contraction produces a scored candidate. The nested-span experiment keeps both mechanisms: reverse composition links enumerate all complete sequences containing `fox`, while the sparse tensor recovers a parent from two child codes.
 
@@ -33,6 +36,10 @@ work/venv/bin/python all_span_sparse_tensor.py \
   --output work/all_span_sparse_tensor_width256_results.json \
   --memory-file work/all_span_sparse_tensor_width256_memory.npz \
   --width 256 --repetitions 5
+work/venv/bin/python rolling_narity_token_memory.py \
+  --corpus concept_space_corpus.txt \
+  --output work/rolling_narity_token_memory_results.json \
+  --cache-dir work/hf_cache --width 64
 ```
 
 The original 12-way experiment is more resource-intensive. See `n12_sparse_tensor_report.txt` for its settings and limits. The original plots and raw tables are historical results; moving them here did not rerun those sweeps.
@@ -43,3 +50,4 @@ The original 12-way experiment is more resource-intensive. See `n12_sparse_tenso
 - All character spans are retained in the nested-span graph, so span counts grow roughly quadratically with sequence length. The toy storage figures do not establish large-corpus efficiency.
 - The width-64 all-span tensor is overloaded by 21,428 overlapping relationships; wider codes improve sampled retrieval at a storage cost. `all_span_sparse_tensor_report.md` gives the measured tradeoff.
 - The reported noisy tensor cues erase or flip active **code trits**. Missing raw letters are handled by the separate relative-letter probe; an end-to-end noisy-text system was not benchmarked.
+- The rolling-context benchmark measures bounded prediction work at a fixed trained memory size. Its 4,096-token input is synthetic; it does not establish useful long-range language modeling. See `rolling_narity_token_memory_report.md` for held-out results and timing limits.

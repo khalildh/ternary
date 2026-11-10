@@ -1,0 +1,1524 @@
+{
+  "corpus": "concept_space_corpus.txt",
+  "seeds": [
+    20261109,
+    20261110,
+    20261111
+  ],
+  "width": 256,
+  "active_trits": 5,
+  "matchings": 5,
+  "training_sentences": 18,
+  "span_length_limit": 5,
+  "stored_span_types": 560,
+  "stored_relationships": 21428,
+  "stored_complete_sentence_nodes": 0,
+  "heldout_context_pairs": 8,
+  "unsupported_context_pairs": 4,
+  "count_baseline": [
+    {
+      "pattern": "the red ___ jumps",
+      "top_five_spans": [
+        "fox",
+        "wolf",
+        "f"
+      ],
+      "both_targets_top_two": true
+    },
+    {
+      "pattern": "the red ___ hides",
+      "top_five_spans": [
+        "fox",
+        "wolf",
+        "f"
+      ],
+      "both_targets_top_two": true
+    },
+    {
+      "pattern": "the gray ___ jumps",
+      "top_five_spans": [
+        "fox",
+        "wolf",
+        "f"
+      ],
+      "both_targets_top_two": true
+    },
+    {
+      "pattern": "the gray ___ hides",
+      "top_five_spans": [
+        "fox",
+        "wolf",
+        "f"
+      ],
+      "both_targets_top_two": true
+    },
+    {
+      "pattern": "the quick ___ runs",
+      "top_five_spans": [
+        "fox",
+        "wolf",
+        "f"
+      ],
+      "both_targets_top_two": true
+    },
+    {
+      "pattern": "the quick ___ hides",
+      "top_five_spans": [
+        "fox",
+        "wolf",
+        "f"
+      ],
+      "both_targets_top_two": true
+    },
+    {
+      "pattern": "the clever ___ runs",
+      "top_five_spans": [
+        "fox",
+        "wolf",
+        "f"
+      ],
+      "both_targets_top_two": true
+    },
+    {
+      "pattern": "the clever ___ jumps",
+      "top_five_spans": [
+        "fox",
+        "wolf",
+        "f"
+      ],
+      "both_targets_top_two": true
+    }
+  ],
+  "count_baseline_both_targets_top_two": 8,
+  "queries_per_condition": 24,
+  "aggregate": {
+    "clean": {
+      "top_one_is_target": 20,
+      "both_targets_top_two": 20,
+      "both_targets_top_five": 23
+    },
+    "one_erasure_each": {
+      "top_one_is_target": 21,
+      "both_targets_top_two": 21,
+      "both_targets_top_five": 23
+    },
+    "one_sign_flip_each": {
+      "top_one_is_target": 11,
+      "both_targets_top_two": 10,
+      "both_targets_top_five": 14
+    }
+  },
+  "repetitions": [
+    {
+      "seed": 20261109,
+      "occupied_cells": 408466,
+      "counter_payload_bytes": 2859262,
+      "summary": {
+        "clean": {
+          "top_one_is_target": 5,
+          "both_targets_top_two": 5,
+          "both_targets_top_five": 7
+        },
+        "one_erasure_each": {
+          "top_one_is_target": 7,
+          "both_targets_top_two": 7,
+          "both_targets_top_five": 7
+        },
+        "one_sign_flip_each": {
+          "top_one_is_target": 2,
+          "both_targets_top_two": 2,
+          "both_targets_top_five": 5
+        }
+      },
+      "queries": [
+        {
+          "pattern": "the red ___ jumps",
+          "left_span": "red ",
+          "right_span": " jump",
+          "unseen_complete_sentences": [
+            "the red fox jumps",
+            "the red wolf jumps"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                " wolf",
+                " fox",
+                "olf"
+              ],
+              "top_score": 144,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                " wolf",
+                " fox",
+                "olf"
+              ],
+              "top_score": 91,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                " wolf",
+                "olf",
+                " fox",
+                "hite",
+                "ox"
+              ],
+              "top_score": 43,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": false
+            }
+          }
+        },
+        {
+          "pattern": "the red ___ hides",
+          "left_span": "red ",
+          "right_span": " hide",
+          "unseen_complete_sentences": [
+            "the red fox hides",
+            "the red wolf hides"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                " hare",
+                "fox",
+                " wolf",
+                "olf",
+                "wolf"
+              ],
+              "top_score": 36,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                " wolf",
+                " fox",
+                "olf"
+              ],
+              "top_score": 28,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "ight",
+                "fox",
+                "f",
+                "wolf",
+                " b"
+              ],
+              "top_score": 18,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": true
+            }
+          }
+        },
+        {
+          "pattern": "the gray ___ jumps",
+          "left_span": "gray ",
+          "right_span": " jump",
+          "unseen_complete_sentences": [
+            "the gray fox jumps",
+            "the gray wolf jumps"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                " wolf",
+                " fox",
+                "wolf",
+                "fox",
+                "olf"
+              ],
+              "top_score": 174,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                " wolf",
+                " fox",
+                "olf"
+              ],
+              "top_score": 114,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                " fox",
+                " wolf",
+                "olf",
+                "wolf",
+                "fox"
+              ],
+              "top_score": 113,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": true
+            }
+          }
+        },
+        {
+          "pattern": "the gray ___ hides",
+          "left_span": "gray ",
+          "right_span": " hide",
+          "unseen_complete_sentences": [
+            "the gray fox hides",
+            "the gray wolf hides"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                " hare",
+                " wolf",
+                " fox",
+                "hare",
+                "it"
+              ],
+              "top_score": 64,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": false
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                " hare",
+                " wolf",
+                "fox",
+                "olf",
+                " fox"
+              ],
+              "top_score": 36,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": false
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                " wolf",
+                " fox",
+                " hare",
+                " h",
+                "olf"
+              ],
+              "top_score": 55,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": false
+            }
+          }
+        },
+        {
+          "pattern": "the quick ___ runs",
+          "left_span": "uick ",
+          "right_span": " runs",
+          "unseen_complete_sentences": [
+            "the quick fox runs",
+            "the quick wolf runs"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "ve",
+                "olf",
+                " br"
+              ],
+              "top_score": 55,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "ve",
+                " br",
+                "olf"
+              ],
+              "top_score": 47,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "ve",
+                "v",
+                "ver w"
+              ],
+              "top_score": 39,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            }
+          }
+        },
+        {
+          "pattern": "the quick ___ hides",
+          "left_span": "uick ",
+          "right_span": " hide",
+          "unseen_complete_sentences": [
+            "the quick fox hides",
+            "the quick wolf hides"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "bbit",
+                " glo",
+                "on "
+              ],
+              "top_score": 37,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "hare",
+                "on ",
+                "on gl"
+              ],
+              "top_score": 32,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "bbit",
+                "wolf",
+                "fox",
+                " glo",
+                "ght"
+              ],
+              "top_score": 23,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": true
+            }
+          }
+        },
+        {
+          "pattern": "the clever ___ runs",
+          "left_span": "ever ",
+          "right_span": " runs",
+          "unseen_complete_sentences": [
+            "the clever fox runs",
+            "the clever wolf runs"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "e br",
+                "the g",
+                "e g"
+              ],
+              "top_score": 51,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "the g",
+                "the b",
+                " br"
+              ],
+              "top_score": 54,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                " b",
+                "e br",
+                "mo"
+              ],
+              "top_score": 20,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            }
+          }
+        },
+        {
+          "pattern": "the clever ___ jumps",
+          "left_span": "ever ",
+          "right_span": " jump",
+          "unseen_complete_sentences": [
+            "the clever fox jumps",
+            "the clever wolf jumps"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "ght",
+                "rig",
+                " glo"
+              ],
+              "top_score": 74,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                "e br",
+                "e b",
+                "ght"
+              ],
+              "top_score": 37,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "ray ",
+                " fo",
+                "t hid",
+                "n",
+                "is"
+              ],
+              "top_score": 11,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": false
+            }
+          }
+        }
+      ],
+      "unsupported_controls": [
+        {
+          "pattern": "the bright ___ runs",
+          "top_five_spans": [
+            "ar",
+            "lev",
+            "ar ",
+            "p",
+            " hide"
+          ],
+          "top_score": 16
+        },
+        {
+          "pattern": "the red ___ shines",
+          "top_five_spans": [
+            "the",
+            "the ",
+            "re",
+            " har",
+            "the g"
+          ],
+          "top_score": 66
+        },
+        {
+          "pattern": "the white ___ jumps",
+          "top_five_spans": [
+            "x",
+            "lf",
+            "hare ",
+            "glows",
+            "o"
+          ],
+          "top_score": 39
+        },
+        {
+          "pattern": "the quick ___ glows",
+          "top_five_spans": [
+            "i",
+            "ck ",
+            "r fo",
+            "y ",
+            "wolf"
+          ],
+          "top_score": 19
+        }
+      ]
+    },
+    {
+      "seed": 20261110,
+      "occupied_cells": 411813,
+      "counter_payload_bytes": 2882691,
+      "summary": {
+        "clean": {
+          "top_one_is_target": 8,
+          "both_targets_top_two": 8,
+          "both_targets_top_five": 8
+        },
+        "one_erasure_each": {
+          "top_one_is_target": 7,
+          "both_targets_top_two": 7,
+          "both_targets_top_five": 8
+        },
+        "one_sign_flip_each": {
+          "top_one_is_target": 5,
+          "both_targets_top_two": 4,
+          "both_targets_top_five": 5
+        }
+      },
+      "queries": [
+        {
+          "pattern": "the red ___ jumps",
+          "left_span": "red ",
+          "right_span": " jump",
+          "unseen_complete_sentences": [
+            "the red fox jumps",
+            "the red wolf jumps"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                " wolf",
+                " fox",
+                "r fox"
+              ],
+              "top_score": 132,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                " wolf",
+                " fox",
+                "r fox"
+              ],
+              "top_score": 124,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "wolf",
+                " wolf",
+                "fox",
+                " fox",
+                "re"
+              ],
+              "top_score": 62,
+              "top_one_is_target": true,
+              "both_targets_top_two": false,
+              "both_targets_top_five": true
+            }
+          }
+        },
+        {
+          "pattern": "the red ___ hides",
+          "left_span": "red ",
+          "right_span": " hide",
+          "unseen_complete_sentences": [
+            "the red fox hides",
+            "the red wolf hides"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                "re",
+                " wolf",
+                "fox "
+              ],
+              "top_score": 103,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                "re",
+                "re ",
+                " wolf"
+              ],
+              "top_score": 69,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                "brigh",
+                "fox ",
+                "jump"
+              ],
+              "top_score": 41,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            }
+          }
+        },
+        {
+          "pattern": "the gray ___ jumps",
+          "left_span": "gray ",
+          "right_span": " jump",
+          "unseen_complete_sentences": [
+            "the gray fox jumps",
+            "the gray wolf jumps"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                " wolf",
+                " fox",
+                "r fox"
+              ],
+              "top_score": 159,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                "r fox",
+                "x",
+                " wolf"
+              ],
+              "top_score": 97,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                " wolf",
+                " fox",
+                "r fox"
+              ],
+              "top_score": 83,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            }
+          }
+        },
+        {
+          "pattern": "the gray ___ hides",
+          "left_span": "gray ",
+          "right_span": " hide",
+          "unseen_complete_sentences": [
+            "the gray fox hides",
+            "the gray wolf hides"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "fox ",
+                "re",
+                "r fox"
+              ],
+              "top_score": 140,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "re",
+                "fox ",
+                "wolf "
+              ],
+              "top_score": 103,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                "fox ",
+                "wolf ",
+                "s"
+              ],
+              "top_score": 54,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            }
+          }
+        },
+        {
+          "pattern": "the quick ___ runs",
+          "left_span": "uick ",
+          "right_span": " runs",
+          "unseen_complete_sentences": [
+            "the quick fox runs",
+            "the quick wolf runs"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "x",
+                "r fox",
+                " wolf"
+              ],
+              "top_score": 201,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "k fox",
+                "x",
+                "r fox"
+              ],
+              "top_score": 151,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                " fox",
+                " wolf",
+                "fox",
+                "e",
+                "quick"
+              ],
+              "top_score": 34,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": false
+            }
+          }
+        },
+        {
+          "pattern": "the quick ___ hides",
+          "left_span": "uick ",
+          "right_span": " hide",
+          "unseen_complete_sentences": [
+            "the quick fox hides",
+            "the quick wolf hides"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "r fox",
+                "fox ",
+                "s"
+              ],
+              "top_score": 158,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "fox ",
+                "fox",
+                "s",
+                "wolf",
+                "wolf "
+              ],
+              "top_score": 57,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "bb",
+                "ll r",
+                "k fox",
+                "wol",
+                "ant"
+              ],
+              "top_score": 16,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": false
+            }
+          }
+        },
+        {
+          "pattern": "the clever ___ runs",
+          "left_span": "ever ",
+          "right_span": " runs",
+          "unseen_complete_sentences": [
+            "the clever fox runs",
+            "the clever wolf runs"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "x",
+                " wolf",
+                " fox"
+              ],
+              "top_score": 178,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                " wolf",
+                " fox",
+                "x"
+              ],
+              "top_score": 143,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                " wolf",
+                " fox",
+                "ever "
+              ],
+              "top_score": 44,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            }
+          }
+        },
+        {
+          "pattern": "the clever ___ jumps",
+          "left_span": "ever ",
+          "right_span": " jump",
+          "unseen_complete_sentences": [
+            "the clever fox jumps",
+            "the clever wolf jumps"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "x",
+                "r fox",
+                " wolf"
+              ],
+              "top_score": 126,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "x",
+                "r fox",
+                "ever"
+              ],
+              "top_score": 52,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                " j",
+                " ",
+                "are h",
+                "fox",
+                "fox r"
+              ],
+              "top_score": 22,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": false
+            }
+          }
+        }
+      ],
+      "unsupported_controls": [
+        {
+          "pattern": "the bright ___ runs",
+          "top_five_spans": [
+            "the",
+            "moon",
+            "he g",
+            "the g",
+            "ever"
+          ],
+          "top_score": 58
+        },
+        {
+          "pattern": "the red ___ shines",
+          "top_five_spans": [
+            "r",
+            " r",
+            "hid",
+            "t st",
+            "moon"
+          ],
+          "top_score": 60
+        },
+        {
+          "pattern": "the white ___ jumps",
+          "top_five_spans": [
+            " wolf",
+            " fox",
+            "t",
+            "it",
+            "ha"
+          ],
+          "top_score": 23
+        },
+        {
+          "pattern": "the quick ___ glows",
+          "top_five_spans": [
+            "wolf",
+            "fox",
+            "f",
+            "oon",
+            "moon"
+          ],
+          "top_score": 56
+        }
+      ]
+    },
+    {
+      "seed": 20261111,
+      "occupied_cells": 414743,
+      "counter_payload_bytes": 2903201,
+      "summary": {
+        "clean": {
+          "top_one_is_target": 7,
+          "both_targets_top_two": 7,
+          "both_targets_top_five": 8
+        },
+        "one_erasure_each": {
+          "top_one_is_target": 7,
+          "both_targets_top_two": 7,
+          "both_targets_top_five": 8
+        },
+        "one_sign_flip_each": {
+          "top_one_is_target": 4,
+          "both_targets_top_two": 4,
+          "both_targets_top_five": 4
+        }
+      },
+      "queries": [
+        {
+          "pattern": "the red ___ jumps",
+          "left_span": "red ",
+          "right_span": " jump",
+          "unseen_complete_sentences": [
+            "the red fox jumps",
+            "the red wolf jumps"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                "d rab",
+                "he w",
+                "ick"
+              ],
+              "top_score": 67,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                "he w",
+                "d rab",
+                "ick"
+              ],
+              "top_score": 51,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                " gray",
+                "wolf ",
+                "d rab"
+              ],
+              "top_score": 39,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            }
+          }
+        },
+        {
+          "pattern": "the red ___ hides",
+          "left_span": "red ",
+          "right_span": " hide",
+          "unseen_complete_sentences": [
+            "the red fox hides",
+            "the red wolf hides"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "fo",
+                "ick",
+                "he w"
+              ],
+              "top_score": 65,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "fo",
+                "ick",
+                "run"
+              ],
+              "top_score": 53,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "fo",
+                "ck fo",
+                "hite",
+                "rab",
+                "imi"
+              ],
+              "top_score": 34,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": false
+            }
+          }
+        },
+        {
+          "pattern": "the gray ___ jumps",
+          "left_span": "gray ",
+          "right_span": " jump",
+          "unseen_complete_sentences": [
+            "the gray fox jumps",
+            "the gray wolf jumps"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "sta",
+                "wolf ",
+                "moo"
+              ],
+              "top_score": 65,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "wolf ",
+                "e ",
+                "fox "
+              ],
+              "top_score": 49,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                "ll ra",
+                "c",
+                "wolf "
+              ],
+              "top_score": 45,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            }
+          }
+        },
+        {
+          "pattern": "the gray ___ hides",
+          "left_span": "gray ",
+          "right_span": " hide",
+          "unseen_complete_sentences": [
+            "the gray fox hides",
+            "the gray wolf hides"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "fo",
+                "sta",
+                "moo"
+              ],
+              "top_score": 68,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "fo",
+                "wolf",
+                "fox",
+                "rab",
+                "sta"
+              ],
+              "top_score": 33,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                "gr",
+                "sta",
+                "ever"
+              ],
+              "top_score": 33,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            }
+          }
+        },
+        {
+          "pattern": "the quick ___ runs",
+          "left_span": "uick ",
+          "right_span": " runs",
+          "unseen_complete_sentences": [
+            "the quick fox runs",
+            "the quick wolf runs"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "ick",
+                " ",
+                "he"
+              ],
+              "top_score": 98,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                "ick",
+                "he",
+                "lever"
+              ],
+              "top_score": 90,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                " ",
+                "re",
+                " quic",
+                " hops",
+                " ru"
+              ],
+              "top_score": 40,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": false
+            }
+          }
+        },
+        {
+          "pattern": "the quick ___ hides",
+          "left_span": "uick ",
+          "right_span": " hide",
+          "unseen_complete_sentences": [
+            "the quick fox hides",
+            "the quick wolf hides"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                "r",
+                "re",
+                "fo"
+              ],
+              "top_score": 60,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                "r",
+                "gr",
+                "ick"
+              ],
+              "top_score": 56,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                "r",
+                "gr",
+                "timid"
+              ],
+              "top_score": 42,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            }
+          }
+        },
+        {
+          "pattern": "the clever ___ runs",
+          "left_span": "ever ",
+          "right_span": " runs",
+          "unseen_complete_sentences": [
+            "the clever fox runs",
+            "the clever wolf runs"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                "ick",
+                "ck",
+                " fox"
+              ],
+              "top_score": 53,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "wolf",
+                "fox",
+                " fox",
+                "ck",
+                "ick"
+              ],
+              "top_score": 41,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "h",
+                "cl",
+                "ick f",
+                "are",
+                "ght m"
+              ],
+              "top_score": 13,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": false
+            }
+          }
+        },
+        {
+          "pattern": "the clever ___ jumps",
+          "left_span": "ever ",
+          "right_span": " jump",
+          "unseen_complete_sentences": [
+            "the clever fox jumps",
+            "the clever wolf jumps"
+          ],
+          "conditions": {
+            "clean": {
+              "top_five_spans": [
+                "e",
+                "wolf",
+                "fox",
+                " ",
+                "d f"
+              ],
+              "top_score": 23,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": true
+            },
+            "one_erasure_each": {
+              "top_five_spans": [
+                "fox",
+                "wolf",
+                " st",
+                "low",
+                " moo"
+              ],
+              "top_score": 11,
+              "top_one_is_target": true,
+              "both_targets_top_two": true,
+              "both_targets_top_five": true
+            },
+            "one_sign_flip_each": {
+              "top_five_spans": [
+                "e",
+                "r ",
+                "d f",
+                "ck w",
+                "d w"
+              ],
+              "top_score": 21,
+              "top_one_is_target": false,
+              "both_targets_top_two": false,
+              "both_targets_top_five": false
+            }
+          }
+        }
+      ],
+      "unsupported_controls": [
+        {
+          "pattern": "the bright ___ runs",
+          "top_five_spans": [
+            "lf",
+            "d fox",
+            "u",
+            "r",
+            "x"
+          ],
+          "top_score": 25
+        },
+        {
+          "pattern": "the red ___ shines",
+          "top_five_spans": [
+            "fo",
+            "star",
+            "ck fo",
+            "ed f",
+            "imi"
+          ],
+          "top_score": 25
+        },
+        {
+          "pattern": "the white ___ jumps",
+          "top_five_spans": [
+            "har",
+            "whit",
+            " har",
+            " st",
+            "k "
+          ],
+          "top_score": 29
+        },
+        {
+          "pattern": "the quick ___ glows",
+          "top_five_spans": [
+            "fox j",
+            " j",
+            "ed f",
+            "j",
+            "n "
+          ],
+          "top_score": 10
+        }
+      ]
+    }
+  ],
+  "interpretation": "A new phrase is formed by inserting a tensor-ranked known span into outer query text. The full phrase was absent from training. This does not create a learned code for the new full phrase, and synthetic plausibility is not linguistic truth."
+}

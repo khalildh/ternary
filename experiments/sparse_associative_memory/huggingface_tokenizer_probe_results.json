@@ -1,0 +1,469 @@
+{
+  "tokenizer": "openai-community/gpt2",
+  "tokenizer_class": "GPT2TokenizerFast",
+  "vocabulary_size": 50257,
+  "sentences": 18,
+  "characters": 358,
+  "token_positions": 77,
+  "distinct_token_ids_used": 24,
+  "probes": {
+    "fox": {
+      "ids": [
+        12792
+      ],
+      "tokens": [
+        "fox"
+      ],
+      "pieces": [
+        "fox"
+      ]
+    },
+    " fox": {
+      "ids": [
+        21831
+      ],
+      "tokens": [
+        "\u0120fox"
+      ],
+      "pieces": [
+        " fox"
+      ]
+    },
+    "the quick fox runs": {
+      "ids": [
+        1169,
+        2068,
+        21831,
+        4539
+      ],
+      "tokens": [
+        "the",
+        "\u0120quick",
+        "\u0120fox",
+        "\u0120runs"
+      ],
+      "pieces": [
+        "the",
+        " quick",
+        " fox",
+        " runs"
+      ]
+    },
+    "the red fox runs": {
+      "ids": [
+        1169,
+        2266,
+        21831,
+        4539
+      ],
+      "tokens": [
+        "the",
+        "\u0120red",
+        "\u0120fox",
+        "\u0120runs"
+      ],
+      "pieces": [
+        "the",
+        " red",
+        " fox",
+        " runs"
+      ]
+    }
+  },
+  "tokenized_sentences": [
+    {
+      "text": "the red fox runs",
+      "ids": [
+        1169,
+        2266,
+        21831,
+        4539
+      ],
+      "tokens": [
+        "the",
+        "\u0120red",
+        "\u0120fox",
+        "\u0120runs"
+      ],
+      "pieces": [
+        "the",
+        " red",
+        " fox",
+        " runs"
+      ]
+    },
+    {
+      "text": "the gray fox runs",
+      "ids": [
+        1169,
+        12768,
+        21831,
+        4539
+      ],
+      "tokens": [
+        "the",
+        "\u0120gray",
+        "\u0120fox",
+        "\u0120runs"
+      ],
+      "pieces": [
+        "the",
+        " gray",
+        " fox",
+        " runs"
+      ]
+    },
+    {
+      "text": "the quick fox jumps",
+      "ids": [
+        1169,
+        2068,
+        21831,
+        18045
+      ],
+      "tokens": [
+        "the",
+        "\u0120quick",
+        "\u0120fox",
+        "\u0120jumps"
+      ],
+      "pieces": [
+        "the",
+        " quick",
+        " fox",
+        " jumps"
+      ]
+    },
+    {
+      "text": "the clever fox hides",
+      "ids": [
+        1169,
+        14169,
+        21831,
+        30768
+      ],
+      "tokens": [
+        "the",
+        "\u0120clever",
+        "\u0120fox",
+        "\u0120hides"
+      ],
+      "pieces": [
+        "the",
+        " clever",
+        " fox",
+        " hides"
+      ]
+    },
+    {
+      "text": "the red wolf runs",
+      "ids": [
+        1169,
+        2266,
+        17481,
+        4539
+      ],
+      "tokens": [
+        "the",
+        "\u0120red",
+        "\u0120wolf",
+        "\u0120runs"
+      ],
+      "pieces": [
+        "the",
+        " red",
+        " wolf",
+        " runs"
+      ]
+    },
+    {
+      "text": "the gray wolf runs",
+      "ids": [
+        1169,
+        12768,
+        17481,
+        4539
+      ],
+      "tokens": [
+        "the",
+        "\u0120gray",
+        "\u0120wolf",
+        "\u0120runs"
+      ],
+      "pieces": [
+        "the",
+        " gray",
+        " wolf",
+        " runs"
+      ]
+    },
+    {
+      "text": "the quick wolf jumps",
+      "ids": [
+        1169,
+        2068,
+        17481,
+        18045
+      ],
+      "tokens": [
+        "the",
+        "\u0120quick",
+        "\u0120wolf",
+        "\u0120jumps"
+      ],
+      "pieces": [
+        "the",
+        " quick",
+        " wolf",
+        " jumps"
+      ]
+    },
+    {
+      "text": "the clever wolf hides",
+      "ids": [
+        1169,
+        14169,
+        17481,
+        30768
+      ],
+      "tokens": [
+        "the",
+        "\u0120clever",
+        "\u0120wolf",
+        "\u0120hides"
+      ],
+      "pieces": [
+        "the",
+        " clever",
+        " wolf",
+        " hides"
+      ]
+    },
+    {
+      "text": "the small rabbit hops",
+      "ids": [
+        1169,
+        1402,
+        22746,
+        29438
+      ],
+      "tokens": [
+        "the",
+        "\u0120small",
+        "\u0120rabbit",
+        "\u0120hops"
+      ],
+      "pieces": [
+        "the",
+        " small",
+        " rabbit",
+        " hops"
+      ]
+    },
+    {
+      "text": "the white rabbit hops",
+      "ids": [
+        1169,
+        2330,
+        22746,
+        29438
+      ],
+      "tokens": [
+        "the",
+        "\u0120white",
+        "\u0120rabbit",
+        "\u0120hops"
+      ],
+      "pieces": [
+        "the",
+        " white",
+        " rabbit",
+        " hops"
+      ]
+    },
+    {
+      "text": "the timid rabbit hides",
+      "ids": [
+        1169,
+        44295,
+        22746,
+        30768
+      ],
+      "tokens": [
+        "the",
+        "\u0120timid",
+        "\u0120rabbit",
+        "\u0120hides"
+      ],
+      "pieces": [
+        "the",
+        " timid",
+        " rabbit",
+        " hides"
+      ]
+    },
+    {
+      "text": "the small hare hops",
+      "ids": [
+        1169,
+        1402,
+        387,
+        260,
+        29438
+      ],
+      "tokens": [
+        "the",
+        "\u0120small",
+        "\u0120ha",
+        "re",
+        "\u0120hops"
+      ],
+      "pieces": [
+        "the",
+        " small",
+        " ha",
+        "re",
+        " hops"
+      ]
+    },
+    {
+      "text": "the white hare hops",
+      "ids": [
+        1169,
+        2330,
+        387,
+        260,
+        29438
+      ],
+      "tokens": [
+        "the",
+        "\u0120white",
+        "\u0120ha",
+        "re",
+        "\u0120hops"
+      ],
+      "pieces": [
+        "the",
+        " white",
+        " ha",
+        "re",
+        " hops"
+      ]
+    },
+    {
+      "text": "the timid hare hides",
+      "ids": [
+        1169,
+        44295,
+        387,
+        260,
+        30768
+      ],
+      "tokens": [
+        "the",
+        "\u0120timid",
+        "\u0120ha",
+        "re",
+        "\u0120hides"
+      ],
+      "pieces": [
+        "the",
+        " timid",
+        " ha",
+        "re",
+        " hides"
+      ]
+    },
+    {
+      "text": "the bright star shines",
+      "ids": [
+        1169,
+        6016,
+        3491,
+        32481
+      ],
+      "tokens": [
+        "the",
+        "\u0120bright",
+        "\u0120star",
+        "\u0120shines"
+      ],
+      "pieces": [
+        "the",
+        " bright",
+        " star",
+        " shines"
+      ]
+    },
+    {
+      "text": "the distant star shines",
+      "ids": [
+        1169,
+        12899,
+        3491,
+        32481
+      ],
+      "tokens": [
+        "the",
+        "\u0120distant",
+        "\u0120star",
+        "\u0120shines"
+      ],
+      "pieces": [
+        "the",
+        " distant",
+        " star",
+        " shines"
+      ]
+    },
+    {
+      "text": "the bright moon glows",
+      "ids": [
+        1169,
+        6016,
+        8824,
+        1278,
+        1666
+      ],
+      "tokens": [
+        "the",
+        "\u0120bright",
+        "\u0120moon",
+        "\u0120gl",
+        "ows"
+      ],
+      "pieces": [
+        "the",
+        " bright",
+        " moon",
+        " gl",
+        "ows"
+      ]
+    },
+    {
+      "text": "the distant moon glows",
+      "ids": [
+        1169,
+        12899,
+        8824,
+        1278,
+        1666
+      ],
+      "tokens": [
+        "the",
+        "\u0120distant",
+        "\u0120moon",
+        "\u0120gl",
+        "ows"
+      ],
+      "pieces": [
+        "the",
+        " distant",
+        " moon",
+        " gl",
+        "ows"
+      ]
+    }
+  ],
+  "note": "This is tokenizer inspection only. No associative memory was trained. A full pretrained vocabulary need not be materialized in the memory; only observed token IDs require codes."
+}
