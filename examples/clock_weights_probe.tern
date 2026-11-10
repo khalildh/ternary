@@ -1,0 +1,29 @@
+# Generic CPU evaluator of exported head-free sparse ReGLU weights. No actor
+# semantics, argmax algorithm, or clock branches are implemented here.
+let a=args()
+assert(env("TERN_DEVICE")=="cpu","CPU probe only")
+let meta=to_ints(load_tensor(a[0]+"/meta.npy","int64",1))
+let fw=to_ints(load_tensor(a[0]+"/feat_w.npy","int64",1))
+let cw=to_ints(load_tensor(a[0]+"/const_w.npy","int64",1))
+let cv=to_ints(load_tensor(a[0]+"/const_v.npy","int64",1))
+let ow=to_ints(load_tensor(a[0]+"/op_w.npy","int64",1))
+let left=to_ints(load_tensor(a[0]+"/op_l.npy","int64",1))
+let gate=to_ints(load_tensor(a[0]+"/op_g.npy","int64",1))
+let named=to_ints(load_tensor(a[0]+"/names_w.npy","int64",1))
+let inputs=load_tensor(a[1],"int64",2)
+assert(shape(inputs)[1]==len(fw),"feature width")
+let outputs=zeros("int64",[shape(inputs)[0],len(named)])
+for row in 0..shape(inputs)[0] {
+    let v=ints_zeros(meta[0])
+    for j in 0..len(cw) { v[cw[j]]=cv[j] }
+    for j in 0..len(fw) { v[fw[j]]=inputs[row][j] }
+    let il=0;let ig=0
+    for j in 0..len(ow) {
+        let l=0;let g=0
+        while il<len(left) && left[il]==j { l=l+left[il+2]*v[left[il+1]];il=il+3 }
+        while ig<len(gate) && gate[ig]==j { g=g+gate[ig+2]*v[gate[ig+1]];ig=ig+3 }
+        v[ow[j]]=l*max(g,0)
+    }
+    for j in 0..len(named) { outputs[row][j]=v[named[j]] }
+}
+save_tensor(a[2],outputs)
