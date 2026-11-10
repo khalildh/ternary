@@ -56,7 +56,7 @@ def assemble(out):
     print(f"{out}: {n} files, {size / 1e6:.1f} MB")
 
 
-def assemble_static(out, ckpt, tmax=2048, nets=(), no_tools=False, also=(), label="", about=""):
+def assemble_static(out, ckpt, tmax=2048, nets=(), no_tools=False, also=(), label="", about="", readme=None):
     import subprocess
     out = Path(out)
     if out.exists():
@@ -65,7 +65,7 @@ def assemble_static(out, ckpt, tmax=2048, nets=(), no_tools=False, also=(), labe
     for f in ("decoder.js", "decoder.wasm"):
         if not (out / f).exists():
             sys.exit(f"space/web/static/{f} missing: run sh space/web/build_wasm.sh")
-    shutil.copy2(ROOT / "space" / "web" / "README.md", out / "README.md")
+    shutil.copy2(Path(readme) if readme else ROOT / "space" / "web" / "README.md", out / "README.md")
     subprocess.run([sys.executable, str(ROOT / "space" / "web" / "export_web.py"), str(ckpt), str(out / "model"),
                     "--tmax", str(tmax), *(x for d in nets for x in ("--nets", str(d))),
                     *(["--no-tools"] if no_tools else [])], check=True)
@@ -109,12 +109,13 @@ def main():
     p.add_argument("--also", action="append", default=[], metavar="NAME=CKPT[=LABEL[=ABOUT]]",
                    help="--static: another model in model_NAME/, chosen on the page (?m=NAME)")
     p.add_argument("--label", default="", help="--static: the default model's name on the page")
+    p.add_argument("--readme", help="--static: the Space's README (default space/web/README.md; ternary-tools: space/web/README_tools.md)")
     p.add_argument("--about", default="", help="--static: a one-line description of the default model")
     p.add_argument("--public-ok", action="store_true",
                    help="--push: upload to a Space that is public (the owner's decision; its weights become downloadable)")
     a = p.parse_args()
     if a.static:
-        assemble_static(a.out, a.static, a.tmax, a.nets, a.no_tools, a.also, a.label, a.about)
+        assemble_static(a.out, a.static, a.tmax, a.nets, a.no_tools, a.also, a.label, a.about, a.readme)
     else:
         assemble(a.out)
     if a.push:
