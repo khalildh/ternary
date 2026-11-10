@@ -3752,8 +3752,7 @@ class CodeGen(DataGen, TTY.TensorGen):
                 self.checked([f"{'add' if rc > 0 else 'sub'} x2, {a}, #{abs(rc)}"], None, "_rt_add",
                              a, b, rc, upper=rc > 0, lower=rc < 0)
             else:
-                # (no 64-bit overflow check: the operands are in range, see checked)
-                self.checked([f"{'add' if op == '+' else 'sub'} x2, {a}, {self.rhs(b, rc)}"], None,
+                self.checked([f"{'adds' if op == '+' else 'subs'} x2, {a}, {self.rhs(b, rc)}"], "b.vs",
                              "_rt_add" if op == "+" else "_rt_sub", a, b, rc)
         elif op == "*":
             if b is None and rc in (0, 1, -1):
@@ -3781,17 +3780,13 @@ class CodeGen(DataGen, TTY.TensorGen):
             self.emit(f"bl _rt_{ {'/': 'div', '%': 'mod', '<<': 'shl', '>>': 'shr'}[op] }")
 
     def checked(self, compute, overflow_branch, slow, a, b, rc, upper=True, lower=True):
-        """Inline fast path into x2; the runtime wraps only results that leave the 40-trit range.
-        The two-sided check: x2 + MAX (x28 = MAX = (3^40 - 1) / 2), as an unsigned 64-bit number, is at
-        most 2 MAX exactly when -MAX <= x2 <= MAX. That holds for any 64-bit x2 (after the product's
-        overflow branch), and for the 64-bit sum or difference of two in-range ints without an overflow
-        check: its true value + MAX is in [-MAX, 3 MAX], and 3 MAX < 2^64, so a wrapped sum can't pass."""
+        """Inline fast path into x2; the runtime wraps only results that leave the 40-trit range."""
         slow_label, done = self.new_label("slow"), self.new_label("done")
         self.emit(*compute)
         if overflow_branch:
             self.emit(f"{overflow_branch} {slow_label}")
         if upper and lower:
-            self.emit("add x3, x2, x28", "cmp x3, x28, lsl #1", f"b.hi {slow_label}")
+            self.emit("cmp x2, x28", "ccmn x2, x28, #8, le", f"b.lt {slow_label}")
         elif upper:
             self.emit("cmp x2, x28", f"b.gt {slow_label}")
         else:

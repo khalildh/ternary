@@ -34,8 +34,9 @@ by hand (wrong code in general, for measuring only), median of 5:
 | neither | 450 | 56 | 88 |
 
 So the int range checks, not the bounds checks, are most of the list loop's gap, and in `s + xs[i] * 3 + 1`
-they can't be proved away (the values come from the list). The change made here makes each check cheaper
-instead (`CodeGen.checked` in `tern/compiler.py`, `checked` in `tern/tc/gen.tern`):
+they can't be proved away (the values come from the list). A change tried here made each check cheaper instead
+(`CodeGen.checked` in `tern/compiler.py`, `checked` in `tern/tc/gen.tern`; commit c255a59, **reverted**: within
+noise on the real programs below, so not worth changing both compilers for):
 
 - before, an int `+` / `-`: `adds x2, a, b; b.vs slow; cmp x2, x28; ccmn x2, x28, #8, le; b.lt slow`
   (5 instructions, 2 branches, flags chained through 3 of them);
@@ -47,8 +48,7 @@ instead (`CodeGen.checked` in `tern/compiler.py`, `checked` in `tern/tc/gen.tern
   (same count, and no `ccmn`, which x86 has to emulate with a branch).
 
 On x86 this measured collatz -3% (512 -> 494 ms), fib and the list sum unchanged: there the loops' variables
-x24-x27 live in memory (`tern/x86.py`, "Registers"), which swamps the checks. The ARM64 effect is to be measured on
-the Mac with `run.sh`.
+x24-x27 live in memory (`tern/x86.py`, "Registers"), which swamps the checks. Its ARM64 effect was not measured.
 
 ## Does it pay off on real programs? (2026-11-09, x86 container, idle)
 
