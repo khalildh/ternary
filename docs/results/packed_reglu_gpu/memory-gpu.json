@@ -1,0 +1,22 @@
+{
+  "kind": "gpu",
+  "baseline_rss_bytes": 41746432,
+  "loaded_rss_bytes": 436748288,
+  "after_run_rss_bytes": 451936256,
+  "peak_rss_bytes": 451936256,
+  "microticks": 313,
+  "answer": [
+    72
+  ],
+  "packed_array_bytes": 136745556,
+  "metal": {
+    "device": "Apple M4 Pro",
+    "levels": 12414,
+    "submissions": 626,
+    "metal_buffer_bytes": 211887964,
+    "schedule_bytes": 23682624,
+    "last_gpu_seconds": 0.033141083316877484,
+    "cpu_fallback": false
+  },
+  "method": "Fresh process per backend, same imports, one inline network and two full conversations; ps RSS and getrusage high-water mark."
+}

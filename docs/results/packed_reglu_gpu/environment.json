@@ -1,0 +1,14 @@
+{
+  "captured_utc": "2026-11-10T08:49:18.665024+00:00",
+  "cpu": "Apple M4 Pro",
+  "physical_memory_bytes": 25769803776,
+  "python": "3.11.13",
+  "clang": "Apple clang version 17.0.0 (clang-1700.6.4.2)",
+  "implementation_sha256": {
+    "tfs/packed_reglu_gpu.py": "02a4ba37f2e6e303d1473a78d5431dbb3c78be3d3c00457a88fb83d6d2a7d451",
+    "tfs/packed_reglu_gpu.m": "dbf43b21ffd565811b37363400cfe0c4e2f95f4256501af3e1cccbee7ee4890a",
+    "tfs/packed_reglu_gpu.metal": "3a6a36f06a12fb6e79557c66286ad4366f7ca80d9b8fdeb0ad831cc57c0d2efb",
+    "tfs/packed_reglu_gpu_eval.py": "726f100a80a46a914d4b9c2c5f954633839045359fa381a477a0c996ce1ea811",
+    "tests/test_packed_reglu_gpu.py": "37036df148ee496e73b227340b9ba52b9c1be072ad15236e2710fb072bd45f75"
+  }
+}
