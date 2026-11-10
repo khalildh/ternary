@@ -563,7 +563,7 @@ trimmed `padding.npy`, the tokenizer naming the 72 tokens).
 | M5 step_07813 (final, 16M tokens) | 17.0% [15.0, 19.3] | 7.9% [6.5, 9.7] | 63.0% | 44.0% [41.0, 47.1] (calls 44.3%, answers 51.5%) | 3.2226 (+0.018) | 1.9859 (-0.008) |
 | M5 step_07813 on the M5b set | 16.2% | 6.2% | | | | |
 | **M5b step_11719** (final, +24M from step_07813, the M5b set) | 35.3% [32.6, 38.1] | 23.9% [21.5, 26.5] | 90.7% | 100.0% | **3.3403 (+0.136, over the gate)** | **2.0757 (over the gate)** |
-| M5b gate-passing checkpoint | (the main session's measurement follows) | | | | | |
+| M5b, any checkpoint | | | | | **none passes**: 3.2504 at step 1600, 3.3355 at 8800 | over 2.0240 from step 3200 |
 
 M5's final checkpoint by family: train_shape.train_phrasing 20.0% / 11.1%, heldout_shape.train_phrasing 22.7% /
 11.5% (the shape hold-out costs nothing), the two heldout_phrasing families 14.1% / 5.2% and 14.8% / 5.6% (the
@@ -691,6 +691,13 @@ heldout_phrasing families 19.3% / 11.1% and 24.4% / 14.8%, ood_length 7.4% / 0. 
 6.5 / 7.4 / 0 / 0.9 / 0. M4's templated set is back at 100.0%. **The language gates failed**: retention 3.3403
 (gate 3.2345; M5's final was 3.2226 after 16M tokens: the drift is superlinear in the SFT tokens), assistant 2.0757
 (gate 2.0240); the main session is locating the last gate-passing checkpoint.
+
+**The M5b checkpoint sweep** (the main session, language on every 1,600 steps, graphs on 3200 / 4800 / 6400): no
+checkpoint passes the retention gate: step 1600 is already at 3.2504 (gate 3.2345, RAW896 3.2045), rising to
+3.3355 by step 8800; the assistant CE crosses its gate (2.0240) at step 3200. Graphs on the M5b set at step 3200:
+24.6% / 16.3% (length 1: 85.2%); 4800 and 6400 follow. The continuation at lr 33554 lost the gate within 1,600 steps
+(3.3M tokens), so the next run lowers the per-token pressure (lr 16777 or 8388, the decay from the start, replay 60%)
+and checks the language at 400-step checkpoints.
 
 Failure modes of step_11719 (`scripts/research_tools/graph_failures.py`): 265 right; the first error moved from step
 1-2 to step 2-3 (median 2 at lengths 3-5, 3 at 6-10, 4 at 11-12), so the chains fail one step later, not
