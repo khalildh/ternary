@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ternary ReGLU</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  --bg: #fafaf8; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e2dc; --accent: #3b4fd8;
+  --soft: #eef0fc; --warn: #a14a00; --ok: #1d7a3a; --bad: #b3261e; --skill: #8a5a00; --skillbg: #fff4dc;
+  --d0: #3b4fd8; --d1: #1d7a6a; --d2: #8a3fb0;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --muted: #9a9993; --line: #33332f;
+    --accent: #8c9bff; --soft: #232847; --warn: #f0a050; --ok: #6fcf8f; --bad: #ff8a80; --skill: #f0c060; --skillbg: #3a2e14;
+    --d0: #8c9bff; --d1: #5fd0b8; --d2: #d39bf0; color-scheme: dark; }
+}
+:root[data-theme="dark"] { --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --muted: #9a9993; --line: #33332f;
+  --accent: #8c9bff; --soft: #232847; --warn: #f0a050; --ok: #6fcf8f; --bad: #ff8a80; --skill: #f0c060; --skillbg: #3a2e14;
+  --d0: #8c9bff; --d1: #5fd0b8; --d2: #d39bf0; color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+header > div { max-width: 980px; margin: 0 auto; }
+h1 { font-size: 18px; margin: 0; font-weight: 650; }
+h2 { font-size: 14px; margin: 0 0 8px; font-weight: 650; }
+.note { color: var(--muted); font-size: 13px; margin: 2px 0 0; }
+main { max-width: 980px; margin: 0 auto; padding: 12px 16px 40px; display: flex; flex-direction: column; gap: 12px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+button, select, input, textarea { font: inherit; color: inherit; }
+.btn { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+.btn:hover { border-color: var(--muted); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn:disabled { opacity: .5; cursor: default; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px 14px; }
+.grid label { display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--muted); }
+.grid input, .grid select, textarea { border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; background: var(--panel); min-width: 0; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.hidden { display: none !important; }
+#status { font-size: 13px; color: var(--muted); }
+#bar { height: 3px; background: var(--line); border-radius: 2px; margin-top: 6px; overflow: hidden; }
+#bar > div { height: 100%; width: 0; background: var(--accent); transition: width .15s; }
+.task { font-size: 14px; margin-top: 10px; }
+.flag { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--line); margin-left: 6px; }
+.flag.seen { color: var(--muted); } .flag.held { color: var(--ok); border-color: var(--ok); } .flag.ood { color: var(--warn); border-color: var(--warn); }
+.warn { color: var(--warn); font-size: 13px; }
+code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+textarea { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+details summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+.stream { word-break: break-word; }
+#result { display: flex; gap: 16px; flex-wrap: wrap; align-items: baseline; }
+#result .big { font-size: 20px; font-weight: 650; }
+.ok { color: var(--ok); } .bad { color: var(--bad); }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 6px 14px; margin-top: 10px; }
+.stat { font-size: 12.5px; color: var(--muted); } .stat b { display: block; font-size: 15px; color: var(--ink); font-weight: 600; }
+/* the actor trace */
+.region { border-left: 3px solid var(--d0); padding: 4px 0 4px 10px; margin: 6px 0; }
+.region.d1 { border-color: var(--d1); margin-left: 14px; } .region.d2 { border-color: var(--d2); margin-left: 28px; }
+.region > .rhead { font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+.toks { display: flex; flex-wrap: wrap; gap: 3px; }
+.tok { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; padding: 1px 5px; border-radius: 5px;
+       border: 1px solid var(--line); background: var(--panel); position: relative; }
+.tok.prompt { background: var(--soft); }
+.tok.forced { border-style: dashed; color: var(--muted); }
+.tok.model { border-color: var(--accent); }
+.tok.skill { background: var(--skillbg); border-color: var(--skill); color: var(--skill); }
+.tok.pub { font-weight: 700; }
+.tok.miss { outline: 2px solid var(--bad); }
+.firing { font-size: 11.5px; color: var(--skill); background: var(--skillbg); border: 1px solid var(--skill); border-radius: 5px; padding: 1px 6px; }
+.legend { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 8px; }
+.legend .tok { font-size: 11px; }
+#log { font-size: 12.5px; max-height: 260px; overflow-y: auto; }
+#log div { padding: 1px 0; border-bottom: 1px dotted var(--line); }
+.muted { color: var(--muted); }
+footer { max-width: 980px; margin: 0 auto; padding: 0 16px 30px; font-size: 12.5px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header><div>
+  <h1>Ternary ReGLU</h1>
+  <p class="note">A trained tiny integer transformer (d128, 4 layers, 85-token vocabulary), its compiled actor controller
+    and a compiled addition skill, all one program of 5.9 million scalar ReGLU gates with ±1 coefficients, running in
+    your browser. It answers structured arithmetic tasks, not English.</p>
+</div></header>
+<main>
+  <section class="card">
+    <div id="status">Starting…</div>
+    <div id="bar"><div></div></div>
+  </section>
+
+  <section class="card" id="builder">
+    <h2>Task builder</h2>
+    <div class="grid">
+      <label>Task shape
+        <select id="kind">
+          <option value="leaf">Direct leaf: a + b</option>
+          <option value="delegate">One child: ask a child for a + b</option>
+          <option value="nested">Child → grandchild</option>
+          <option value="siblings">Two siblings: a + b, then c + d</option>
+          <option value="chain">Dependent call: (a + b) + c</option>
+          <option value="deep">Depth-limit refusal (3 levels)</option>
+        </select></label>
+      <label>a <input id="a" type="number" min="0" max="30" value="2"></label>
+      <label>b <input id="b" type="number" min="0" max="30" value="3"></label>
+      <label id="lc">c <input id="c" type="number" min="0" max="30" value="4"></label>
+      <label id="ld">d <input id="d" type="number" min="0" max="30" value="5"></label>
+      <label>Codebook (answer encoding)
+        <select id="book"><option value="0">A (labels)</option><option value="1">B (labels)</option><option value="2">number</option></select></label>
+      <label>Skill delivery
+        <select id="mode"><option value="inline">inline: between blocks 2 and 3</option><option value="token">token: result forced as a token</option></select></label>
+    </div>
+    <div class="task" id="taskline"></div>
+    <div class="row">
+      <button class="btn primary" id="run" type="button" disabled>Run</button>
+      <button class="btn" id="stop" type="button" disabled>Stop</button>
+      <button class="btn" id="example" type="button">Held-out example</button>
+      <span class="muted" id="runnote"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <details id="adv">
+      <summary>Advanced: the token stream</summary>
+      <p class="note">The root question the builder made, as token names (numbers <code>n0</code>…<code>n30</code>,
+        codebook labels <code>L0</code>…<code>L30</code>, control words). These tokens are forced into the network; everything after
+        them is the network's own. Edit and run it. <span class="warn">Streams outside the training distribution may fail:
+        the model was trained only on the task shapes above with operands 0..15.</span></p>
+      <textarea id="stream" rows="2" spellcheck="false"></textarea>
+      <div class="grid" style="margin-top:8px">
+        <label>Counterfactual: add Δ to the skill result of actor 1 <input id="delta" type="number" value="0" min="-30" max="30"></label>
+        <label>Token budget (≤ 160) <input id="limit" type="number" value="160" min="1" max="160"></label>
+      </div>
+      <div class="row"><button class="btn" id="runstream" type="button" disabled>Run this stream</button><span class="warn" id="streamerr"></span></div>
+      <p class="note" style="margin-top:10px">The expected full serial stream (the training teacher's, children spliced in after their <code>GO</code>):</p>
+      <div class="mono stream muted" id="expected"></div>
+    </details>
+  </section>
+
+  <section class="card hidden" id="out">
+    <h2>Result</h2>
+    <div id="result"></div>
+    <div class="stats" id="stats"></div>
+    <h2 style="margin-top:14px">Actor trace</h2>
+    <p class="note">Each box is one actor's region of the serial stream: the root (depth 0), its children (1), grandchildren (2).
+      The child's question is copied from the parent's <code>ASK … GO</code>; its <code>PUBLISH … RET</code> answer is copied back
+      after <code>RESULT</code>. Hover a token for its position, owner and microtick.</p>
+    <div id="trace"></div>
+    <div class="legend">
+      <span><span class="tok prompt">BOS</span> your prompt</span>
+      <span><span class="tok forced">n5</span> forced copy</span>
+      <span><span class="tok model">n5</span> model's choice</span>
+      <span><span class="tok skill">n5</span> skill result as a token</span>
+      <span><span class="firing">+ = 5</span> compiled addition fired</span>
+      <span><span class="tok miss">x</span> differs from the expected stream</span>
+    </div>
+    <details style="margin-top:12px"><summary>Microtick log</summary><div id="log" class="mono"></div></details>
+  </section>
+</main>
+<footer>
+  Exact integer execution: the in-browser executor gives the same records and final state as the native CPU executors
+  (checked conversation by conversation). Six microticks per token: begin, four transformer blocks, finish. Code:
+  <a href="https://github.com/khalildh/ternary">github.com/khalildh/ternary</a> (space/reglu, docs/tfs_packed_reglu_fast.md).
+</footer>
+<script type="module">
+import * as T from './toy.js';
+
+const $ = id => document.getElementById(id);
+const worker = new Worker('./worker.js', {type: 'module'});
+let data = null, loaded = null, loading = null, running = null, runId = 0, pendingRun = null;
+const DEPTHNAME = ['root', 'child', 'grandchild'];
+
+function setStatus(text, fraction) {
+  $('status').textContent = text;
+  if (fraction != null) $('bar').firstElementChild.style.width = (100 * Math.max(0, Math.min(1, fraction))) + '%';
+}
+
+function task() {
+  const kind = $('kind').value, v = k => Math.max(0, Math.min(30, parseInt($(k).value, 10) || 0)), book = +$('book').value;
+  if (kind === 'siblings') return [kind, v('a'), v('b'), book, v('c'), v('d')];
+  if (kind === 'chain') return [kind, v('a'), v('b'), book, v('c')];
+  return [kind, v('a'), v('b'), book];
+}
+const has = (list, x) => list.some(y => y.length === x.length && y.every((z, i) => z === x[i]));
+const same = (x, y) => x.length === y.length && x.every((z, i) => z === y[i]);
+
+function pairFlag(a, b) {
+  if (has(data.test_pairs, [a, b])) return ['held', 'held out: never trained on this pair'];
+  if (has(data.train_pairs, [a, b])) return ['seen', 'pair seen in training'];
+  return ['ood', 'outside the trained operands 0..15'];
+}
+function flags(t) {
+  const [kind, a, b, book, ...r] = t;
+  if (kind === 'chain') {
+    if (has(data.test_tasks.chain, t)) return [['held', 'held-out chain']];
+    if (has(data.train_chains, [a, b, book, r[0]])) return [['seen', 'chain seen in training']];
+    return [['ood', 'chains were trained only with a, b, c < 8']];
+  }
+  const out = [pairFlag(a, b)];
+  if (kind === 'siblings') out.push(pairFlag(r[0], r[1]));
+  return out;
+}
+function problems(t) {
+  const [kind, a, b, , ...r] = t;
+  if (a + b > 30) return 'a + b must be at most 30 (the vocabulary has the numbers 0..30)';
+  if (kind === 'siblings' && r[0] + r[1] > 30) return 'c + d must be at most 30';
+  if (kind === 'chain' && a + b + r[0] > 30) return 'a + b + c must be at most 30';
+  return null;
+}
+function valueOf(tok, book) {  // a published answer token as a number
+  if (tok === T.UNKNOWN) return 'UNKNOWN';
+  if (tok >= T.NUM && tok < T.LABEL) return String(tok - T.NUM);
+  if (tok >= T.LABEL && tok < T.V && book < 2) { const i = data.books[book].indexOf(tok - T.LABEL); return i < 0 ? '?' : String(i); }
+  return T.tokenName(tok);
+}
+function describe(t) {
+  const [kind, a, b, book, ...r] = t, bk = ['A', 'B', 'number'][book];
+  return {leaf: `${a} + ${b}`, delegate: `ask a child: ${a} + ${b}`, nested: `child asks a grandchild: ${a} + ${b}`,
+    deep: `three levels of delegation of ${a} + ${b}: past the depth limit, so the answer is UNKNOWN`,
+    siblings: `${a} + ${b}, then ${r[0]} + ${r[1]} (two children)`,
+    chain: `child 1: ${a} + ${b} (a number); child 2: that + ${r[0]}`}[kind] + `, answer in codebook ${bk}`;
+}
+
+function refresh() {
+  const t = task(), kind = t[0];
+  $('lc').classList.toggle('hidden', !(kind === 'siblings' || kind === 'chain'));
+  $('ld').classList.toggle('hidden', kind !== 'siblings');
+  const bad = problems(t), mode = $('mode').value;
+  let html = describe(t);
+  if (bad) html += ` <span class="warn">— ${bad}</span>`;
+  else {
+    const exp = T.teacher(t, mode, data.books).answer;
+    html += ` → expected answer <b class="mono">${exp.map(T.tokenName).join(' ')}</b> (${exp.map(x => valueOf(x, t[3])).join(', ')})`;
+    html += flags(t).map(([c, s]) => `<span class="flag ${c}">${s}</span>`).join('');
+    $('stream').value = T.prompt(t).map(T.tokenName).join(' ');
+    $('expected').textContent = T.flatTeacher(t, mode, data.books).map(T.tokenName).join(' ');
+  }
+  $('taskline').innerHTML = html;
+  $('run').disabled = !!bad || !!running || !!loading;
+  $('runnote').textContent = loaded && loaded !== mode ? `switching to the ${mode} archive (another ~39 MB download)` : '';
+}
+
+function ensure(mode) {
+  if (loaded === mode) return Promise.resolve();
+  if (loading && loading.mode === mode) return loading.promise;
+  let resolve, reject;
+  const promise = new Promise((a, b) => { resolve = a; reject = b; });
+  loading = {mode, promise, resolve, reject};
+  loaded = null;
+  worker.postMessage({type: 'load', mode});
+  refresh();
+  return promise;
+}
+
+worker.onmessage = e => {
+  const m = e.data;
+  if (m.type === 'status') setStatus(m.text, m.fraction);
+  else if (m.type === 'ready') {
+    loaded = m.mode;
+    const i = m.info;
+    setStatus(`Ready: ${m.mode} archive (${(i.archiveBytes / 1e6).toFixed(1)} MB, SHA-256 checked), ${i.gates.toLocaleString()} gates, ` +
+      `${(i.packedBytes / 1e6).toFixed(0)} MB packed + ${(i.stateBytes / 1e6).toFixed(0)} MB executor state in WebAssembly memory; loaded in ${i.loadSeconds.toFixed(1)} s.`, 1);
+    const l = loading; loading = null; l?.resolve();
+    refresh(); setButtons();
+  } else if (m.type === 'tick') onTick(m);
+  else if (m.type === 'done') onDone(m);
+  else if (m.type === 'error') {
+    setStatus('Error: ' + m.text, null);
+    if (loading) { const l = loading; loading = null; l.reject(new Error(m.text)); }
+    running = null; setButtons(); refresh();
+  }
+};
+
+function setButtons() {
+  const idle = !running && !loading;
+  $('run').disabled = !idle || !!problems(task());
+  $('runstream').disabled = !idle;
+  $('stop').disabled = !running;
+}
+
+async function start(promptTokens, opts) {
+  if (running) return;
+  const mode = $('mode').value;
+  running = {id: ++runId, mode, prompt: promptTokens, ...opts, records: [], events: [], log: []};
+  setButtons();
+  $('out').classList.remove('hidden');
+  $('result').innerHTML = '<span class="muted">Running…</span>'; $('stats').innerHTML = ''; $('trace').innerHTML = ''; $('log').innerHTML = '';
+  try { await ensure(mode); } catch (e) { running = null; setButtons(); return; }
+  window.__reglu = {state: 'running'};
+  worker.postMessage({type: 'run', id: running.id, prompt: promptTokens, limit: opts.limit, delta: opts.delta});
+}
+
+function onTick(m) {
+  const r = running;
+  if (!r || m.id !== r.id) return;
+  r.records.push(...m.records); r.events.push(...m.events);
+  for (const ev of m.events) r.log.push(`tick ${ev.tick}: compiled addition fired for actor ${ev.owner} (depth ${ev.depth}) at position ${ev.at}: ${ev.result}` +
+    (ev.delivered !== ev.result ? `, delivered ${ev.delivered}` : '') + (ev.delivery === 'inline' ? ' (added to the residual after block 2)' : ' (forced as the next token)'));
+  for (const rec of m.records) r.log.push(`tick ${rec.tick}: position ${rec.at}, actor ${rec.owner}, ${T.tokenName(rec.token)}${rec.forced ? ' (forced)' : ''}`);
+  const N = 6 * (r.task ? T.flatTeacher(r.task, r.mode, data.books).length : 60);
+  setStatus(`Running: microtick ${m.ticks}, ${r.records.length} tokens, ${m.seconds.toFixed(1)} s; this microtick recomputed ` +
+    `${m.evaluated.toLocaleString()} of ${m.gates.toLocaleString()} gates (${(100 * m.evaluated / m.gates).toFixed(1)} %)`, Math.min(0.98, m.ticks / N));
+  renderTrace(r.records, r.events, null, r.prompt.length);
+}
+
+function onDone(m) {
+  const r = running;
+  if (!r || m.id !== r.id) return;
+  running = null; setButtons(); refresh();
+  const t = r.task, expAns = t && !r.delta ? T.teacher(t, m.mode, data.books).answer : null;
+  const expStream = t && !r.delta ? T.flatTeacher(t, m.mode, data.books) : null;
+  const book = t ? t[3] : (m.tokens[2] >= T.BOOK_A && m.tokens[2] <= T.BOOK_RAW ? m.tokens[2] - T.BOOK_A : 2);
+  const ans = m.answer.length ? m.answer.map(T.tokenName).join(' ') + ` (${m.answer.map(x => valueOf(x, book)).join(', ')})` : '(no PUBLISH … RET)';
+  let verdict = '';
+  if (m.error) verdict = `<span class="bad">${m.error}</span>`;
+  else if (expAns) verdict = same(m.answer, expAns) ? `<span class="ok big">✓ matches the expected answer</span>` :
+    `<span class="bad big">✗ expected ${expAns.map(T.tokenName).join(' ')} (${expAns.map(x => valueOf(x, book)).join(', ')})</span>`;
+  else verdict = '<span class="muted">(no expected answer for an edited stream or a counterfactual)</span>';
+  const streamOk = expStream ? (same(m.tokens, expStream) ? 'the whole stream equals the expected one' : 'the stream differs from the expected one (outlined)') : '';
+  $('result').innerHTML = `<div>Answer <span class="big mono">${ans}</span></div><div>${verdict}</div><div class="muted">${streamOk}${m.regs.halt ? '; halted' : '; did not halt'}</div>`;
+  const ms = 1000 * m.seconds / Math.max(1, m.ticks);
+  const stat = (k, v) => `<div class="stat">${k}<b>${v}</b></div>`;
+  $('stats').innerHTML = [
+    stat('time in your browser', `${m.seconds.toFixed(2)} s`),
+    stat('microticks (6 per token)', `${m.ticks} · ${ms.toFixed(1)} ms each`),
+    stat('tokens', `${m.tokens.length} (${r.prompt.length} prompt)`),
+    stat('gates recomputed per microtick', `${(100 * m.meanEvaluated / m.gates).toFixed(1)} % (${Math.round(m.meanEvaluated).toLocaleString()})`),
+    stat('first microtick of this run', `${m.first.toLocaleString()} gates${m.first === m.gates ? ' (all)' : ''}`),
+    stat('compiled addition calls', `${m.events.length} fired / ${m.skill_calls} checks`),
+    stat('attention outside each actor\'s region', `${m.forbidden_nonzero} nonzero (of ${m.layer_checks} block passes)`),
+    stat('delivery', m.mode),
+  ].join('');
+  renderTrace(m.records, m.events, expStream, r.prompt.length);
+  $('log').innerHTML = r.log.map(s => `<div>${s}</div>`).join('');
+  window.__reglu = {state: 'done', seconds: m.seconds, ticks: m.ticks, answer: m.answer, expected: expAns, tokens: m.tokens,
+    match: expAns ? same(m.answer, expAns) : null, streamMatch: expStream ? same(m.tokens, expStream) : null,
+    gateFraction: m.meanEvaluated / m.gates, error: m.error, events: m.events, mode: m.mode};
+  setStatus(`Done in ${m.seconds.toFixed(2)} s (${m.ticks} microticks). ${loaded ? 'Ready.' : ''}`, 1);
+}
+
+function renderTrace(records, events, expected, promptLength) {
+  const el = $('trace'); el.innerHTML = '';
+  let region = null, owner = null;
+  const fired = new Map(events.map(e => [e.at, e]));
+  for (const rec of records) {
+    if (rec.owner !== owner) {
+      owner = rec.owner;
+      const d = Math.min(2, rec.depth);
+      region = document.createElement('div'); region.className = `region d${d}`;
+      region.innerHTML = `<div class="rhead">actor ${owner} · ${DEPTHNAME[d] || 'depth ' + rec.depth}</div><div class="toks"></div>`;
+      el.appendChild(region);
+    }
+    const toks = region.lastElementChild, s = document.createElement('span');
+    const kind = rec.at < promptLength ? 'prompt' : rec.skill_forced ? 'skill' : rec.forced ? 'forced' : 'model';
+    s.className = `tok ${kind}` + (expected && expected[rec.at] !== rec.token ? ' miss' : '');
+    s.textContent = T.tokenName(rec.token);
+    s.title = `position ${rec.at} · actor ${rec.owner} (depth ${rec.depth}) · local ${rec.local} · microtick ${rec.tick} · ${kind}`;
+    toks.appendChild(s);
+    const ev = fired.get(rec.at);
+    if (ev && ev.owner === rec.owner) {
+      const f = document.createElement('span'); f.className = 'firing';
+      f.textContent = `+ = ${ev.result}` + (ev.delivered !== ev.result ? ` → ${ev.delivered}` : '');
+      f.title = ev.delivery === 'inline' ? `the compiled addition ran inside this token's forward pass, between blocks 2 and 3 (microtick ${ev.tick}), and was added to the residual`
+        : `the compiled addition ran at this token's finish (microtick ${ev.tick}); its result is forced as the next token`;
+      toks.appendChild(f);
+    }
+  }
+}
+
+$('run').onclick = () => {
+  const t = task();
+  if (problems(t)) return;
+  start(T.prompt(t), {task: t, delta: 0, limit: 160});
+};
+$('runstream').onclick = () => {
+  $('streamerr').textContent = '';
+  let p;
+  try { p = T.parseTokens($('stream').value); } catch (e) { $('streamerr').textContent = e.message; return; }
+  const limit = Math.max(1, Math.min(160, parseInt($('limit').value, 10) || 160)), delta = parseInt($('delta').value, 10) || 0;
+  if (!p.length || p.length > limit) { $('streamerr').textContent = `the stream needs 1..${limit} tokens`; return; }
+  const t = task(), unchanged = same(p, T.prompt(t)) && !problems(t);
+  start(p, {task: unchanged && !delta && limit === 160 ? t : null, delta, limit});
+};
+$('stop').onclick = () => worker.postMessage({type: 'stop'});
+$('example').onclick = () => {
+  const kinds = {leaf: 'leaf', delegate: 'delegate', nested: 'nested', siblings: 'siblings', chain: 'chain', deep: 'deep'};
+  const fam = data.test_tasks[kinds[$('kind').value]], t = fam[Math.floor(Math.random() * fam.length)];
+  $('a').value = t[1]; $('b').value = t[2]; $('book').value = t[3];
+  if (t[0] === 'siblings') { $('c').value = t[4]; $('d').value = t[5]; }
+  if (t[0] === 'chain') $('c').value = t[4];
+  refresh();
+};
+for (const id of ['kind', 'a', 'b', 'c', 'd', 'book', 'mode']) $(id).addEventListener('input', () => { refresh(); setButtons(); });
+
+// ?task=chain,7,1,0,7&mode=token&run=1 presets the builder (and runs it)
+data = await (await fetch('toy_data.json')).json();
+const q = new URLSearchParams(location.search);
+if (q.get('task')) {
+  const [kind, ...n] = q.get('task').split(',');
+  $('kind').value = kind; ['a', 'b', 'book'].forEach((k, i) => { if (n[i] != null) $(k).value = n[i]; });
+  if (n[3] != null) $('c').value = n[3]; if (n[4] != null) $('d').value = n[4];
+} else { $('kind').value = 'chain'; $('a').value = 2; $('b').value = 3; $('book').value = 0; $('c').value = 4; }
+if (q.get('mode')) $('mode').value = q.get('mode');
+refresh();
+setStatus('Downloading the network (about 39 MB, once per delivery mode)…', 0);
+ensure($('mode').value).then(() => { if (q.get('run')) $('run').click(); }, () => {});
+window.__regluTools = {T, task, start, ensure};
+</script>
+</body>
+</html>
