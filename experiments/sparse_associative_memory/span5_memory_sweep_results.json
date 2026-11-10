@@ -1,0 +1,137 @@
+{
+  "corpus": "concept_space_corpus.txt",
+  "seed": 20261109,
+  "sample_per_span_length": 25,
+  "same_queries_for_every_setting": true,
+  "results": [
+    {
+      "repetitions": 1,
+      "attempted_writes": 8050,
+      "occupied_cells": 7881,
+      "counter_payload_bytes": 70339,
+      "sampled_queries": 125,
+      "tensor_in_stored_answer_set": 94,
+      "tensor_exact_original_letter": 94,
+      "fox_gap_tensor_letter": "o",
+      "by_span_length": {
+        "1": {
+          "queries": 25,
+          "tensor_in_answers": 6
+        },
+        "2": {
+          "queries": 25,
+          "tensor_in_answers": 19
+        },
+        "3": {
+          "queries": 25,
+          "tensor_in_answers": 22
+        },
+        "4": {
+          "queries": 25,
+          "tensor_in_answers": 23
+        },
+        "5": {
+          "queries": 25,
+          "tensor_in_answers": 24
+        }
+      }
+    },
+    {
+      "repetitions": 5,
+      "attempted_writes": 40250,
+      "occupied_cells": 36456,
+      "counter_payload_bytes": 330407,
+      "sampled_queries": 125,
+      "tensor_in_stored_answer_set": 114,
+      "tensor_exact_original_letter": 113,
+      "fox_gap_tensor_letter": "o",
+      "by_span_length": {
+        "1": {
+          "queries": 25,
+          "tensor_in_answers": 17
+        },
+        "2": {
+          "queries": 25,
+          "tensor_in_answers": 25
+        },
+        "3": {
+          "queries": 25,
+          "tensor_in_answers": 24
+        },
+        "4": {
+          "queries": 25,
+          "tensor_in_answers": 24
+        },
+        "5": {
+          "queries": 25,
+          "tensor_in_answers": 24
+        }
+      }
+    },
+    {
+      "repetitions": 20,
+      "attempted_writes": 161000,
+      "occupied_cells": 127088,
+      "counter_payload_bytes": 1182022,
+      "sampled_queries": 125,
+      "tensor_in_stored_answer_set": 115,
+      "tensor_exact_original_letter": 113,
+      "fox_gap_tensor_letter": "o",
+      "by_span_length": {
+        "1": {
+          "queries": 25,
+          "tensor_in_answers": 17
+        },
+        "2": {
+          "queries": 25,
+          "tensor_in_answers": 25
+        },
+        "3": {
+          "queries": 25,
+          "tensor_in_answers": 24
+        },
+        "4": {
+          "queries": 25,
+          "tensor_in_answers": 24
+        },
+        "5": {
+          "queries": 25,
+          "tensor_in_answers": 25
+        }
+      }
+    },
+    {
+      "repetitions": 100,
+      "attempted_writes": 805000,
+      "occupied_cells": 502030,
+      "counter_payload_bytes": 4853847,
+      "sampled_queries": 125,
+      "tensor_in_stored_answer_set": 116,
+      "tensor_exact_original_letter": 114,
+      "fox_gap_tensor_letter": "o",
+      "by_span_length": {
+        "1": {
+          "queries": 25,
+          "tensor_in_answers": 18
+        },
+        "2": {
+          "queries": 25,
+          "tensor_in_answers": 25
+        },
+        "3": {
+          "queries": 25,
+          "tensor_in_answers": 24
+        },
+        "4": {
+          "queries": 25,
+          "tensor_in_answers": 24
+        },
+        "5": {
+          "queries": 25,
+          "tensor_in_answers": 25
+        }
+      }
+    }
+  ],
+  "note": "Exact answer sets come from stored occurrences and do not depend on matchings. Only tensor single-answer accuracy is tested here. Payload omits Python and index overhead."
+}

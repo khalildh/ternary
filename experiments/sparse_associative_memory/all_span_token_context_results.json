@@ -1,0 +1,136 @@
+{
+  "corpus": "concept_space_corpus.txt",
+  "seed": 20261109,
+  "maximum_span": 5,
+  "representation": "all overlapping span tokens; adjacent spans share a boundary",
+  "sentence_ids_used_as_memory_keys": false,
+  "character_occurrences": 358,
+  "span_occurrences": 1610,
+  "span_token_types": 560,
+  "context_features": 1088,
+  "unique_observed_triples": 21428,
+  "packed_triple_payload_bytes": 214280,
+  "packed_context_pair_bytes": 65856,
+  "packed_code_bytes": 35904,
+  "compressed_memory_file_bytes": 81258,
+  "memory_file": "all_span_token_context_memory.npz",
+  "profile_relationships": [
+    {
+      "tokens": [
+        "fox",
+        "wolf"
+      ],
+      "context_cosine": 1.0,
+      "shared_signed_trits": 4
+    },
+    {
+      "tokens": [
+        "fox",
+        "fo"
+      ],
+      "context_cosine": 0.4165,
+      "shared_signed_trits": 1
+    },
+    {
+      "tokens": [
+        "fox",
+        "ox"
+      ],
+      "context_cosine": 0.5143,
+      "shared_signed_trits": 0
+    }
+  ],
+  "observed_query": {
+    "left_span": "red ",
+    "right_span": " run",
+    "all_middle_spans": [
+      {
+        "span": "fox",
+        "count": 1
+      },
+      {
+        "span": "wolf",
+        "count": 1
+      }
+    ]
+  },
+  "unseen_context_combinations": [
+    {
+      "left_span": "uick ",
+      "right_span": " run",
+      "exact_middle_spans": [],
+      "composed_candidates": [
+        {
+          "span": "fox",
+          "score": 0.25,
+          "left_support": 1,
+          "right_support": 2
+        },
+        {
+          "span": "wolf",
+          "score": 0.25,
+          "left_support": 1,
+          "right_support": 2
+        },
+        {
+          "span": "f",
+          "score": 0.125,
+          "left_support": 1,
+          "right_support": 2
+        }
+      ]
+    },
+    {
+      "left_span": "red ",
+      "right_span": " jum",
+      "exact_middle_spans": [],
+      "composed_candidates": [
+        {
+          "span": "fox",
+          "score": 0.25,
+          "left_support": 1,
+          "right_support": 1
+        },
+        {
+          "span": "wolf",
+          "score": 0.25,
+          "left_support": 1,
+          "right_support": 1
+        },
+        {
+          "span": "f",
+          "score": 0.125,
+          "left_support": 1,
+          "right_support": 1
+        }
+      ]
+    },
+    {
+      "left_span": "hite ",
+      "right_span": " hid",
+      "exact_middle_spans": [],
+      "composed_candidates": [
+        {
+          "span": "hare",
+          "score": 0.3333,
+          "left_support": 1,
+          "right_support": 1
+        }
+      ]
+    },
+    {
+      "left_span": "imid ",
+      "right_span": " hop",
+      "exact_middle_spans": [],
+      "composed_candidates": [
+        {
+          "span": "hare",
+          "score": 0.3333,
+          "left_support": 1,
+          "right_support": 2
+        }
+      ]
+    }
+  ],
+  "limitations": "All spans remain in the lattice; no unique segmentation is chosen. The composed query intersects separately observed left and right associations. It may propose combinations never seen together and is not calibrated. The packed array excludes profile/codebook and Python overhead."
+}

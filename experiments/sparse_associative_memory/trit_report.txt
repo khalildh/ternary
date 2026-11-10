@@ -1,0 +1,107 @@
+SPARSE TERNARY ASSOCIATIVE MEMORY: 3-, 4-, AND 5-WAY TEST
+9 November 2026
+
+Scope
+-----
+This extends the earlier 64-wide, five-active-position associative-memory
+experiment using the sparse ternary hypervectors in the supplied Triadic
+Memory notes: every active position is independently +1 or -1; all other
+positions are zero. A stored R-way association adds the signed outer product
+of its R vectors to an integer counter tensor. A query contracts the tensor
+with R-1 signed cues. The decoder selects the five output positions with
+largest absolute score and assigns their score signs.
+
+The paired binary baseline uses the SAME active positions, additive counter
+storage, and top-five positive-score decoding. This is the earlier additive
+binary model. It is not the one-bit OR memory in the supplied notes. Clipped
+two-bit trit cells, delta writes, and equal-byte comparisons are not tested
+here. In particular, these results do not overturn the supplied notes'
+finding that binary OR memory can win at equal physical memory size.
+
+Method
+------
+Five independent seeded repetitions; widths 64 and sparsity five; 3-, 4-,
+and 5-way associations at loads 400, 1,600, 6,400, 25,600, and 76,800.
+At each load and repetition, sample 32 stored associations and test every
+missing role. Trials use clean cues, one or two position swaps per cue, or
+one or two sign flips per cue. Each swap replaces an active position with a
+previously inactive one and gives the new trit a random sign. Sign flips
+keep the active positions. Every available cue is perturbed. The base seed
+is 20261109, with 100000*role_count + repetition added.
+
+Exact vector recovery for trits requires all five positions AND all five
+signs to match. The CSVs also record support-only exactness, signed active
+recall, maximum false score relative to the association's own signal, and
+score margin. Summaries average within repetition, then report mean and
+standard error across five repetitions. Scores were checked against an
+explicit dense signed tensor on small examples in every recall direction.
+
+Selected results: exact vector recovery
+---------------------------------------
+                   3-way              4-way              5-way
+Load / cue       bit    trit         bit    trit         bit    trit
+1,600 clean    0.896   0.981       1.000   1.000       1.000   1.000
+6,400 clean    0.054   0.133       1.000   1.000       1.000   1.000
+6,400 swap2    0.000   0.000       0.503   0.923       1.000   1.000
+76,800 clean   0.000   0.000       0.966   0.998       1.000   1.000
+76,800 swap2   0.000   0.000       0.000   0.000       0.861   0.999
+
+At 76,800 associations, the 4-way clean maximum false-score-to-own-signal
+ratio averages 3.353 for binary counters and 0.389 for ternary counters;
+for 5-way, 0.295 and 0.049. Random signs cause much of the unrelated
+interference to cancel. This ratio is diagnostic, not a direct error test:
+true output positions also receive crosstalk, so the full score margin
+determines top-five recovery.
+
+Sign errors are different from position errors. With one sign flip in EACH
+cue, the 5-way trit model still has 100% exact recovery at 76,800 in the
+sampled trials. With two flips in EACH cue, it has 0%. For k=5, the target
+association's cue dot product falls from five to one after two flips;
+the four-cue self-signal falls from 5^4=625 to 1^4=1. This sharp failure is
+specific to the all-cues-corrupted protocol and this decoder.
+
+Three cues for the fifth role
+----------------------------
+The supplementary test supplies roles 1, 2, and 3 in a 5-way memory, leaves
+role 4 unknown, and reads role 5. In the binary additive memory, summing
+over the unknown role 4 multiplies every stored contribution by five. In
+the ternary memory it multiplies each association by the signed sum of its
+five active role-4 trits, which can be -5, -3, -1, +1, +3, or +5. This can
+reverse or weaken a fifth-role answer. A small explicit dense-tensor test
+confirmed the three-cue formula.
+
+At 1,600 associations and clean cues, ternary exact fifth-vector recovery
+is 0.466, but exact active-position recovery is 1.000 and recovery allowing
+a GLOBAL sign reversal is 1.000. Thus the decoder often found the right
+five positions but could not determine whether the fifth vector or its
+negative was intended. At 76,800 associations, clean ternary exact recovery
+is 0.216 and support exactness is 0.475; the paired binary result is 0.969.
+This is a failure of naive tensor marginalization, not a test of set-valued
+lookup over an explicit association list or joint decoding of both unknown
+roles. Constraining trit codes so their coordinate sums are fixed could
+remove the global sign ambiguity, but that variant was not tested.
+
+Resource and interpretation limits
+----------------------------------
+The factorized implementation stores the association list and evaluates the
+additive counter contraction exactly; it does not allocate a dense tensor.
+At width 64, a dense 5-way int32 counter tensor would have 64^5 cells and
+require 4 GiB. The study compares recall at equal width, sparsity, and
+association count, not equal physical memory or compute. Random independent
+codes do not assess the structured-code generalization experiments in the
+supplied notes. Zero observed failures in sampled queries do not prove a
+worst-case recovery guarantee.
+
+Files and reproduction
+----------------------
+trit_results/ contains config.json, query-level and summary CSVs, and three
+PNG figures: capacity, position noise, and sign noise.
+trit_three_cue_results/ contains its config, raw and summary CSVs, and a
+three-cue recovery figure. Both scripts use the pinned requirements.txt.
+
+From the outputs directory, with Python 3.11 and uv:
+
+  uv venv --python 3.11 .venv
+  uv pip install --python .venv/bin/python -r requirements.txt
+  .venv/bin/python trit_experiment.py --output trit_results
+  .venv/bin/python trit_three_cue.py --output trit_three_cue_results

@@ -1,0 +1,8 @@
+{
+  "output": "sparse_tensor_cell_results",
+  "seed": 20261109,
+  "load": 1600,
+  "reps": 3,
+  "queries": 64,
+  "cell_loss": 0.2
+}

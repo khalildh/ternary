@@ -1,0 +1,242 @@
+{
+  "corpus": "concept_space_corpus.txt",
+  "seed": 20261109,
+  "span_types": 560,
+  "observed_triples": 21428,
+  "code_width": 64,
+  "active_trits": 5,
+  "same_seeded_queries_for_all_settings": true,
+  "results": [
+    {
+      "repetitions": 1,
+      "attempted_writes": 107140,
+      "occupied_cells": 76931,
+      "counter_payload_bytes": 538517,
+      "conditions": {
+        "clean": {
+          "queries": 120,
+          "valid_top1": 33,
+          "valid_top5": 49,
+          "true_center_top5": 45,
+          "zero_signal": 0
+        },
+        "one_erasure_each": {
+          "queries": 120,
+          "valid_top1": 24,
+          "valid_top5": 42,
+          "true_center_top5": 37,
+          "zero_signal": 0
+        },
+        "one_sign_flip_each": {
+          "queries": 120,
+          "valid_top1": 4,
+          "valid_top5": 15,
+          "true_center_top5": 13,
+          "zero_signal": 0
+        }
+      },
+      "examples": [
+        {
+          "left": "th",
+          "true_center": "e qui",
+          "right": "ck f",
+          "top_five": [
+            "e qui",
+            "e ",
+            "e sm",
+            "he g",
+            "sm"
+          ],
+          "valid_centers": [
+            "e qui"
+          ]
+        },
+        {
+          "left": "tant ",
+          "true_center": "st",
+          "right": "a",
+          "top_five": [
+            "ui",
+            " qui",
+            "e qui",
+            "k ",
+            "oon g"
+          ],
+          "valid_centers": [
+            "st"
+          ]
+        },
+        {
+          "left": "all ",
+          "true_center": "ra",
+          "right": "bbit ",
+          "top_five": [
+            "d ha",
+            "t mo",
+            " smal",
+            "ll h",
+            " m"
+          ],
+          "valid_centers": [
+            "ra"
+          ]
+        }
+      ]
+    },
+    {
+      "repetitions": 5,
+      "attempted_writes": 535700,
+      "occupied_cells": 176106,
+      "counter_payload_bytes": 1232742,
+      "conditions": {
+        "clean": {
+          "queries": 120,
+          "valid_top1": 56,
+          "valid_top5": 79,
+          "true_center_top5": 72,
+          "zero_signal": 0
+        },
+        "one_erasure_each": {
+          "queries": 120,
+          "valid_top1": 43,
+          "valid_top5": 67,
+          "true_center_top5": 61,
+          "zero_signal": 0
+        },
+        "one_sign_flip_each": {
+          "queries": 120,
+          "valid_top1": 18,
+          "valid_top5": 37,
+          "true_center_top5": 32,
+          "zero_signal": 0
+        }
+      },
+      "examples": [
+        {
+          "left": "th",
+          "true_center": "e qui",
+          "right": "ck f",
+          "top_five": [
+            "e ",
+            "op",
+            "e qui",
+            "i",
+            "it"
+          ],
+          "valid_centers": [
+            "e qui"
+          ]
+        },
+        {
+          "left": "tant ",
+          "true_center": "st",
+          "right": "a",
+          "top_five": [
+            "st",
+            " gl",
+            "ck fo",
+            "bbi",
+            "y wol"
+          ],
+          "valid_centers": [
+            "st"
+          ]
+        },
+        {
+          "left": "all ",
+          "true_center": "ra",
+          "right": "bbit ",
+          "top_five": [
+            "ra",
+            "l rab",
+            "ick w",
+            "d rab",
+            "ed w"
+          ],
+          "valid_centers": [
+            "ra"
+          ]
+        }
+      ]
+    },
+    {
+      "repetitions": 20,
+      "attempted_writes": 2142800,
+      "occupied_cells": 228053,
+      "counter_payload_bytes": 1596371,
+      "conditions": {
+        "clean": {
+          "queries": 120,
+          "valid_top1": 59,
+          "valid_top5": 80,
+          "true_center_top5": 73,
+          "zero_signal": 0
+        },
+        "one_erasure_each": {
+          "queries": 120,
+          "valid_top1": 54,
+          "valid_top5": 72,
+          "true_center_top5": 67,
+          "zero_signal": 0
+        },
+        "one_sign_flip_each": {
+          "queries": 120,
+          "valid_top1": 24,
+          "valid_top5": 38,
+          "true_center_top5": 35,
+          "zero_signal": 0
+        }
+      },
+      "examples": [
+        {
+          "left": "th",
+          "true_center": "e qui",
+          "right": "ck f",
+          "top_five": [
+            "e ",
+            "e qui",
+            "op",
+            "i",
+            "ops"
+          ],
+          "valid_centers": [
+            "e qui"
+          ]
+        },
+        {
+          "left": "tant ",
+          "true_center": "st",
+          "right": "a",
+          "top_five": [
+            "st",
+            "moon",
+            " cle",
+            "ox hi",
+            "rabbi"
+          ],
+          "valid_centers": [
+            "st"
+          ]
+        },
+        {
+          "left": "all ",
+          "true_center": "ra",
+          "right": "bbit ",
+          "top_five": [
+            "ra",
+            " ti",
+            " wh",
+            " clev",
+            "t m"
+          ],
+          "valid_centers": [
+            "ra"
+          ]
+        }
+      ]
+    }
+  ],
+  "memory_file": "all_span_sparse_tensor_memory.npz",
+  "memory_file_bytes": 492585,
+  "limitations": "The tensor is actual sparse signed additive cell storage. Exact triples are used only to score retrieval, not to form tensor answers. All 21,428 triples may overload width 64. Payload excludes Python and index overhead."
+}

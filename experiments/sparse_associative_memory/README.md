@@ -1,0 +1,45 @@
+# Sparse associative memory experiments
+
+This directory preserves the Python experiments from the 2026-11-09 exploration of sparse ternary associative memories. It starts with 4- and 5-way recall, moves to variable arity and sparse tensor writes, then tests letter spans, context-derived codes, and nested spans. The small text corpus is deliberately patterned. These are research probes, not a trained language model or a claim of large-scale capacity.
+
+The scripts are kept together because later experiments import helpers from earlier ones. `requirements.txt` pins the measured NumPy and Matplotlib versions. Historical CSV, JSON, PNG, and `.npz` results are retained; duplicate ZIP delivery bundles and Python bytecode caches are omitted. Paths in copied JSON were made relative to this directory and CSV line endings were normalized for portability; numeric results were not changed.
+
+## Stages
+
+| Stage | Main scripts | Results and notes |
+|---|---|---|
+| 4- and 5-way binary memory | `tetradic_experiment.py`, `three_cue_probe.py`, `multi_answer_retrieval.py`, `large_multi_answer_probe.py` | `results/`, `five_way/`, `three_cue_results/`, `multi_answer_*.json`, `large_multi_answer_results.json` |
+| Sparse ternary and arbitrary arity | `trit_experiment.py`, `trit_three_cue.py`, `nway_sweep.py` | `trit_results/`, `trit_three_cue_results/`, `nway_results/` |
+| Sparse writes and materialized cells | `sparse_write_coverage.py`, `sparse_write_load_probe.py`, `sparse_tensor_cells.py`, `n12_sparse_tensor.py` | `sparse_write_results/`, `sparse_write_load_results/`, `sparse_tensor_cell_results/`, `n12_sparse_tensor_results/` |
+| Token and character recall | `tokenized_sparse_memory.py`, `variable_length_token_memory.py`, `concept_space_memory.py`, `letter_concept_memory.py`, `relative_letter_memory.py` | Corresponding `*_results.json` and reports |
+| All overlapping spans and context | `span5_memory.py`, `span5_memory_sweep.py`, `all_span_token_context.py`, `all_span_sparse_tensor.py` | Corresponding results, reports, and saved sparse memories |
+| Nested spans and complete-sequence lookup | `nested_span_memory.py` | `nested_span_results.json`, `nested_span_memory.npz`, `nested_span_report.md` |
+
+The corpus for the span experiments is `concept_space_corpus.txt`. `token_memory_corpus.txt` is a separate text input for the earlier tokenized-memory probe. The report for each stage describes its query and storage semantics. In particular, exact return-all retrieval uses an association or span index; tensor contraction produces a scored candidate. The nested-span experiment keeps both mechanisms: reverse composition links enumerate all complete sequences containing `fox`, while the sparse tensor recovers a parent from two child codes.
+
+## Reproduce a focused run
+
+Run these commands from this directory. They write into ignored `work/`, leaving the committed snapshots untouched.
+
+```sh
+python -m venv work/venv
+work/venv/bin/python -m pip install -r requirements.txt
+work/venv/bin/python nested_span_memory.py \
+  --corpus concept_space_corpus.txt \
+  --output work/nested_span_results.json \
+  --memory-file work/nested_span_memory.npz
+work/venv/bin/python all_span_sparse_tensor.py \
+  --corpus concept_space_corpus.txt \
+  --output work/all_span_sparse_tensor_width256_results.json \
+  --memory-file work/all_span_sparse_tensor_width256_memory.npz \
+  --width 256 --repetitions 5
+```
+
+The original 12-way experiment is more resource-intensive. See `n12_sparse_tensor_report.txt` for its settings and limits. The original plots and raw tables are historical results; moving them here did not rerun those sweeps.
+
+## Current limits
+
+- The corpus is tiny and intentionally repetitive. Perfect or near-perfect stored-cue recovery is not evidence of open-ended text generation.
+- All character spans are retained in the nested-span graph, so span counts grow roughly quadratically with sequence length. The toy storage figures do not establish large-corpus efficiency.
+- The width-64 all-span tensor is overloaded by 21,428 overlapping relationships; wider codes improve sampled retrieval at a storage cost. `all_span_sparse_tensor_report.md` gives the measured tradeoff.
+- The reported noisy tensor cues erase or flip active **code trits**. Missing raw letters are handled by the separate relative-letter probe; an end-to-end noisy-text system was not benchmarked.

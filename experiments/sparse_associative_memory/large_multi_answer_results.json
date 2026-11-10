@@ -1,0 +1,138 @@
+{
+  "configuration": {
+    "width": 64,
+    "sparsity": 5,
+    "roles": 5,
+    "cue_roles": [
+      0,
+      1,
+      2
+    ],
+    "target_role": 4,
+    "load": 76800,
+    "reps": 5,
+    "base_seed": 20261109
+  },
+  "original_random_datasets": [
+    {
+      "associations_queried": 76800,
+      "distinct_three_cue_keys": 76800,
+      "keys_with_multiple_fifth_answers": 0,
+      "queries_with_multiple_fifth_answers": 0,
+      "max_distinct_answers_for_one_key": 1,
+      "rep": 0
+    },
+    {
+      "associations_queried": 76800,
+      "distinct_three_cue_keys": 76800,
+      "keys_with_multiple_fifth_answers": 0,
+      "queries_with_multiple_fifth_answers": 0,
+      "max_distinct_answers_for_one_key": 1,
+      "rep": 1
+    },
+    {
+      "associations_queried": 76800,
+      "distinct_three_cue_keys": 76800,
+      "keys_with_multiple_fifth_answers": 0,
+      "queries_with_multiple_fifth_answers": 0,
+      "max_distinct_answers_for_one_key": 1,
+      "rep": 2
+    },
+    {
+      "associations_queried": 76800,
+      "distinct_three_cue_keys": 76800,
+      "keys_with_multiple_fifth_answers": 0,
+      "queries_with_multiple_fifth_answers": 0,
+      "max_distinct_answers_for_one_key": 1,
+      "rep": 3
+    },
+    {
+      "associations_queried": 76800,
+      "distinct_three_cue_keys": 76800,
+      "keys_with_multiple_fifth_answers": 0,
+      "queries_with_multiple_fifth_answers": 0,
+      "max_distinct_answers_for_one_key": 1,
+      "rep": 4
+    }
+  ],
+  "one_modified_dataset": {
+    "associations_queried": 76800,
+    "distinct_three_cue_keys": 76700,
+    "keys_with_multiple_fifth_answers": 100,
+    "queries_with_multiple_fifth_answers": 200,
+    "max_distinct_answers_for_one_key": 2,
+    "injected_key_count": 100,
+    "first_query_cues": [
+      [
+        1,
+        29,
+        35,
+        41,
+        47
+      ],
+      [
+        15,
+        17,
+        26,
+        27,
+        32
+      ],
+      [
+        1,
+        39,
+        44,
+        46,
+        54
+      ]
+    ],
+    "first_query_answers": [
+      {
+        "target_active_bits": [
+          1,
+          28,
+          30,
+          59,
+          63
+        ],
+        "supporting_rows": [
+          76700
+        ],
+        "support_weight": 125,
+        "other_missing_role": 3,
+        "other_missing_vectors": [
+          [
+            4,
+            13,
+            21,
+            38,
+            50
+          ]
+        ]
+      },
+      {
+        "target_active_bits": [
+          17,
+          22,
+          25,
+          27,
+          41
+        ],
+        "supporting_rows": [
+          0
+        ],
+        "support_weight": 125,
+        "other_missing_role": 3,
+        "other_missing_vectors": [
+          [
+            26,
+            27,
+            30,
+            38,
+            63
+          ]
+        ]
+      }
+    ]
+  },
+  "note": "The modified dataset replaces cues in existing records; the original random datasets are measured separately."
+}
