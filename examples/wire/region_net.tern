@@ -101,6 +101,16 @@ fn build(V: int) -> toolnet.Built {
     toolnet.name(g, "registry_token", choose(c, neutral, w_lin(c, [], 11), t))
     toolnet.name(g, "registry_eval", trusted)
     toolnet.name(g, "registry_close", andb(c, [eqb(c, mode, 4), eqb(c, t, 6)], []))
+    # Permission for an in-model skill at this position (before the state
+    # transition). Ordinary unquoted work, or the LAST freshly copied child
+    # prompt token, is executable. Parent request text and published payloads
+    # remain data. The skill's own grammar still has to match.
+    let prompt_last = andb(c, [eqb(c, mode, 1), last], [])
+    let ordinary = andb(c, [live], [quote, req, pub])
+    toolnet.name(g, "skill_live", w_lin(c, [(ordinary, 1), (prompt_last, 1)], 0))
+    # Inline delivery occurs while processing the model's publication marker,
+    # so the remaining blocks directly predict the value to publish.
+    toolnet.name(g, "skill_publish", publishing)
     let out: list[int] = []
     for _ in 0..toolnet.bitlen_of(V - 1) { push(out, zero) }
     return toolnet.built(g, "region", len(out), 0, 0, out, zero, zero)
