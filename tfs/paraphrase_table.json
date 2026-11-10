@@ -2709,19 +2709,19 @@
    "accepted": [
     [
      "imp",
-     "find the {k}-th largest value in {xs}, counting repeats"
+     "find the value at rank {k} from the top in {xs}, counting repeats"
     ],
     [
      "imp",
-     "pick the {k}-th biggest number of {xs} (repeats count)"
+     "pick the number ranked {k} from the top in {xs} (repeats count)"
     ],
     [
      "np",
-     "the {k}-th largest value in {xs}, repeats included"
+     "the value at rank {k} from the top in {xs}, repeats included"
     ],
     [
      "np",
-     "the value ranked {k}-th from the top in {xs}, with repeats"
+     "the value ranked {k} from the top in {xs}, with repeats"
     ],
     [
      "np",
@@ -2734,7 +2734,8 @@
      "np",
      "number {k} of {xs} ranked from the top, duplicates counted"
     ]
-   ]
+   ],
+   "note": "k is a digit run (bound by the net), so no ordinal suffix: 'rank 3', never '3-th'"
   },
   "sort.count": {
    "accepted": [
@@ -2874,7 +2875,7 @@
    "accepted": [
     [
      "np",
-     "the {n}-th Fibonacci number"
+     "the Fibonacci number at index {n}"
     ],
     [
      "np",
@@ -3169,19 +3170,20 @@
    ],
    "holdout": [
     "the outcome of step {j}"
-   ]
+   ],
+   "note": "{j}: the step as a cardinal word (step one, step two): no digit run"
   },
   "step_k": {
    "accepted": [
-    "the {k}-th number of step {j}",
-    "number {k} from step {j}",
-    "the {k}-th value in step {j}'s result",
-    "item {k} of step {j}",
-    "the {k}-th entry of what step {j} gave"
+    "the {k} number of step {j}",
+    "the {k} value of step {j}'s result",
+    "the {k} entry of what step {j} gave",
+    "the {k} item of step {j}"
    ],
    "holdout": [
-    "the {k}-th entry of what step {j} gave"
-   ]
+    "the {k} entry of what step {j} gave"
+   ],
+   "note": "{k}: the position as an ordinal word (second), {j}: the step as a cardinal word (one)"
   },
   "ask": {
    "accepted": [
@@ -3278,6 +3280,7 @@
    "take {a} {b} times",
    "take {b} off {a}",
    "tally {a} and {b}",
+   "the Fibonacci number at index {n}",
    "the aggregate of {a} and {b}",
    "the littlest number in {xs}",
    "the top value of {xs}",

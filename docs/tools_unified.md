@@ -239,7 +239,7 @@ call as it always did, prefixed by `<|bind|>`, with **reference tokens** in the 
 | `<\|arg_last\|>` | its last number |
 | `<\|arg_all\|>`, `<\|arg_init\|>`, `<\|arg_tail\|>` | every number / all but the last / all but the first, joined by the destination's separator |
 | `<\|arg_rk\|>` (k = 1..8), `<\|arg_rall\|>` | the k-th number / every number of the latest closed result span (a tool's answer, an echo) |
-| `<\|bind_go\|>`, `<\|bind_err\|>` | reserved: forced at the skeleton's closer (valid / a reference to a number that is not there, an all-form into a tool without a separator, more than 8 slots, an opener that is not a destination's) |
+| `<\|bind_go\|>`, `<\|bind_err\|>` | reserved: forced at the skeleton's closer (valid / a reference to a number that is not there, an all-form into a tool without a separator, more than M = 12 slots (8 before M5), an opener that is not a destination's) |
 
 References are resolved **as of the `<|bind|>`** (the latest user turn and the latest closed result before it), so
 the model never retypes a number: it points at the question's k-th number or the previous tool's answer, and in a
@@ -455,3 +455,88 @@ the count's argument first), the list written in four formats, longer operands a
 families** (`notool.repeat`, `notool.first`: a question with numbers that needs no call; a call there is
 over-calling and fails `call_exact`). The scorer is unchanged; the probe numbers of the checkpoints go here when
 they are run.
+
+### M5: task graphs, chains to 10 calls, the widened bind, thesaurus paraphrases, hold-outs that cannot saturate
+
+M4's in-template evaluation saturated at step 400 because the training questions and the evaluation questions came
+from the same handful of templates and the same three chain shapes. M5 replaces the tool data with **verified task
+graphs** (`tfs/graphs.py`), widens the bind layout for long chains, paraphrases every graph from a reviewed thesaurus
+table, and holds out what a model could otherwise memorise: graph shapes, synonym sets, frames, operands. The
+self-call (`ask`) is implemented in the same generator but **off by default** (`ALL_SKILLS`; the actor work it belongs
+to is on hold): a graph with an ask node writes the caller's `<|ask1|> QUESTION <|ask_end|>` and the sub-conversation
+as a separate document at depth 1 (`<|ask_ctx1|>` after BOS) whose reply ends `Answer: N .` in the base digits (the
+ask copy quotes every other tool's token, so echoed tool digits would be unreadable in the caller); the copied answer
+is a result span like any tool's and later nodes reference its numbers with `<|arg_c{j}_{k}|>`. Nothing else in the
+data format changes when ask graphs are switched on (`--skills calc,sort,big,vm,ask`); what the evaluation then
+needs is the serve runner answering the sub-conversations (not written: the ServeRunner has no pager hook yet), and
+the scorer already drops ask calls from `call_exact` (their prompt is the model's wording) and judges them through the
+final value.
+
+**Graphs** (`tfs/graphs.py random_graph`): 1..10 nodes in training (11..12 for the OOD probe), each a stated number
+(`lit`: no call) or a call of calc (add / sub / mul / exact div), sort (the eight ops, lists of 2..5), big (add / sub /
+mul, up to 11 digits), vm (the four programs: sum 1..n, n!, Fibonacci, gcd, written literally: their operands are
+single digits), with arguments that are constants or **references**: number k of node j's result (`("ref", j, k)`), a
+list element from an earlier result, the previous node's whole list (`("refall", j)`). Every node is evaluated by the
+Python oracles (tfs/calc.py `OPS`, tfs/sort.py `result`, exact integers for big, the programs' meanings), only graphs
+whose every node has a well-defined, in-range, non-negative intermediate result are kept, and **every document is
+verified**: the result spans the toolset's specs force are read back (the bind spec's own span reading) and must
+equal the oracle's values node by node (an AssertionError otherwise; the nets equal the specs on these streams:
+`tests/test_tfs_graphs.py::test_nets_equal_specs_on_documents`). The generator budgets a question to at most KU = 16
+digit runs and references only spans the layout names (J = 10), so the teacher can compile every graph it emits.
+
+**The teacher** compiles the data flow to skeletons: a constant -> `<|arg_k|>` with k its digit run in the question
+(a stated number, a list element, a vm operand all count; the question's runs are numbered as the net numbers them:
+the real tokenizer puts a space token before every number, so adjacent numbers stay separate runs); number k of node
+j -> `<|arg_c{j'}_{k}|>` with j' the node's result span (every call makes exactly one; stated numbers make none); the
+previous list -> `<|arg_rall|>`; a list that is exactly the question's numbers / all but the last / all but the first
+-> `<|arg_all|>` / `<|arg_init|>` / `<|arg_tail|>`, else element-wise (a five-element list is 11 slots, hence M = 12).
+Then the restatement through the echo (`The result is <|result|> ... .`); a no-tool question (a stated number asked
+back) gets the literal number and no call. The mask is 1 on the written tokens only.
+
+**The widened bind** (`tfs/bind.py`, `examples/wire/bind_net.tern`; S = 72 on padding ids 178609..178680, the first
+block's 24 ids and meanings unchanged so step_00800 stays valid): `<|arg_9|>..<|arg_16|>` (lo + 24..31) and
+`<|arg_c{j}_{k}|>` for j = 1..10, k = 1..4 (lo + 32..71: number k of the j-th result span since the user turn, a
+span being the digit runs between a tool group's latest open and its close, references resolved as of the `<|bind|>`);
+M = 12 slots. The net for RAW896's toolset: 10,034 wires, 128 heads, 148 levels (5 destinations, 13 groups). Two
+fixes came with it: the net copied an invalid skeleton's slots while i < P[M] after a `<|bind_go|>` copied by a
+quoting tool (the spec has no expansion there; masked at M = 8 by the copier's priority, visible at M = 12: `sel` is
+now gated by the validity bit), and the spec's latest-position reads are kept incrementally (same meaning, 100x
+faster on long streams, which the generator needs). Open edge, not in the data: a turn with more than KU numbers
+(the spec numbers the 17th run, the net's one-hot is KU wide; the generator never emits one).
+
+**Paraphrases** (`tfs/paraphrase_table.json`, committed data): Datamuse `rel_syn` and `ml` candidates for every
+operation's verbs and nouns, reviewed by hand: 21 operations, 142 accepted phrases (imperative and noun-phrase forms
+that keep the operand order; e.g. "take {b} off {a}", "{a} increased by {b}", "line up {xs} biggest first"), 79
+rejected with the reason kept ("impart: not arithmetic", "so: causal, not sequential"), frames (single question,
+chain first / step / last, word problems per calculator op, no-tool, stated-number), 12 connectives, reference
+wordings ("that", "the result of step two", "the third number of step one": steps by cardinal words and positions by
+ordinal words, so no digit of a reference looks like an operand), list formats, ordinal words. Each graph renders in
+tens of phrasings. **Hold-outs**, never in the training data: 15% of graph shapes at every length (the shape is the
+node sequence with its data flow, without constants; `split_of` hashes it), 17 whole synonym sets (one phrase per op,
+e.g. "tally {a} and {b}", "how many times {b} goes into {a}"), one frame per kind, two connectives, two reference
+wordings, the list format "(a, b, c)", and fresh operands (no pair or list of the data's `keys.json`, nor of
+`heldout_exclusions.json`, nor of an earlier case). Chain lengths are **not** held out: training covers 1..10 with the
+long ones weighted up (lengths 7..10 are 44% of the graphs); the OOD probe at 11..12 is a separate family.
+
+**The data** (`build/tools_unified/m5_data/graphs`, `uv run python -m tfs.graphs data --step m5_base/step_00896
+--out ... --train 10000 --valid 300`, 5 min): 10,000 graphs / 6.15M tokens / 715k target tokens (train), 300 / 192k /
+21k (valid); per length 741 / 855 / 946 / 1003 / 977 / 1124 / 1128 / 1025 / 1134 / 1067 graphs for lengths 1..10;
+calc in 6,948 graphs, sort 6,962, big 6,810, vm 7,686, a stated number in 2,742. The target share is low (11.6%)
+because the forced responses dominate the tape (a vm run's trace is 20..120 tokens, a big multiplication's rows 40+).
+With M4's kept curriculum groups (`m4_data/skills`, 6.13M tokens: spell, big, vm, fs, json, sha, dictionary) and the
+two replay corpora (2M each) the suggested shares are graphs 0.3, skills 0.2, replay 0.25 + 0.25 (language 50%);
+`m5_train.sh RUN TOKENS` has them (the main session sets the final shares and runs it; M4's trainer binary).
+
+**The evaluation set** (`m5_data/eval_cases.json`, `uv run python -m tfs.graphs eval --n 1200 --seed 31 --exclude
+m5_data/graphs/keys.json --exclude heldout_exclusions.json`): 1,132 frozen cases with their prompts, expected calls
+and values: 27 per chain length 1..10 in each of four families (`train_shape.train_phrasing` 270,
+`heldout_shape.train_phrasing` 270, `train_shape.heldout_phrasing` 270, `heldout_shape.heldout_phrasing` 268) and
+54 `ood_length` cases (lengths 11..12, training shapes and phrasings, clearly labelled OOD). Run with `uv run python
+-m tfs.tooleval_native STEP --out DIR --graphs m5_data/eval_cases.json --budget 768 --serve --binary hybrid_int_gen`
+(`m5_eval.sh STEP OUT` adds M4's 1,000-case eval and the language suites); the report gives answer-right and
+calls-exact rates with Wilson 95% intervals per family and per chain length. The bar for M5: the held-out-shape and
+held-out-phrasing families within a few points of the in-distribution family at every length, the OOD rows reported
+separately; RAW896 and M4's step_00800 are the references to run first.
+
+**The base** (`m5_base/step_00896`, `bind_step.py` on RAW896 with the 72-token block, padding 941 -> 869 ids,
+trimmed `padding.npy`, the tokenizer naming the 72 tokens). Results go here when the main session has run them.

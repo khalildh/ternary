@@ -351,8 +351,9 @@ def refs(kind, hold):
     return _split(r["accepted"], set(r["holdout"]), hold)
 
 
-def ordinal(j):
-    return ORD[str(j)][0] if str(j) in ORD else CARD[j] + "th"
+def ordinal(k):
+    """A position as an ordinal word (second); a step is named by a cardinal word (step two): no digit run."""
+    return ORD[str(k)][0] if str(k) in ORD else CARD[k] + "th"
 
 
 def fmt_list(rng, xs, hold):
@@ -382,10 +383,10 @@ def render_arg(rng, a, i, nodes, hold, ai=0):
         if nodes[j - 1].skill == "ask":
             return pick(rng, refs("ask", hold))
         if isinstance(nodes[j - 1].value, list) and not (len(nodes[j - 1].value) == 1 and k == 1):
-            return pick(rng, refs("step_k", hold)).format(j=ordinal(j), k=ordinal(k))
+            return pick(rng, refs("step_k", hold)).format(j=CARD[j], k=ordinal(k))
         if j == i - 1 and rng.random() < 0.6:
             return pick(rng, refs("prev", hold))
-        return pick(rng, refs("step", hold)).format(j=ordinal(j))
+        return pick(rng, refs("step", hold)).format(j=CARD[j])
     if isinstance(a, list):
         return fmt_list(rng, [render_arg(rng, x, i, nodes, hold) if isinstance(x, tuple) else mark(x, i, ai, ei)
                               for ei, x in enumerate(a)], hold)

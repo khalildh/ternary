@@ -270,6 +270,37 @@ def evaluate_serve(step, out, n=1000, seed=11, exclude=frozenset(), families=Non
     (out / "table.md").write_text(TE.table(res, step.name) + "\n")
     return res
 
+
+def evaluate_graphs(step, cases_path, out, budget=768, binary=None, log=print):
+    """The task-graph evaluation (tfs/graphs.py eval_cases: frozen cases with their prompts, expected calls and
+    values; shape x phrasing families at every chain length, the OOD lengths) through the serve runner: rows.json
+    and report.md (per family and per chain length, Wilson intervals) in out."""
+    from . import graphs as G
+    step, out = Path(step), Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    cases = json.loads(Path(cases_path).read_text())
+    tok_path = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
+    from tokenizers import Tokenizer
+    tok = Tokenizer.from_file(str(tok_path))
+    run = ServeRunner(step, binary=binary)
+    try:
+        t0 = time.monotonic()
+        done = [0]
+
+        def timed(prompt_ids, max_new):
+            r = run(prompt_ids, max_new)
+            done[0] += 1
+            if done[0] % 20 == 0:
+                log(f"{done[0]} / {len(cases)} cases, {time.monotonic() - t0:.0f} s")
+            return r
+        rows = G.score(cases, timed, run.ts, max_new=budget, tok=tok)
+    finally:
+        run.close()
+    (out / "rows.json").write_text(json.dumps(rows, indent=1, default=str))
+    rep = G.report(rows, step.name)
+    (out / "report.md").write_text(rep + "\n")
+    return rows, rep
+
 # ---- the training sets' operands: the held-out exclusions --------------------------------------------------------
 
 def _task_keys(task):
@@ -362,16 +393,24 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--n", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=11)
-    ap.add_argument("--exclude", help="JSON with the training sets' operand pairs and lists")
+    ap.add_argument("--exclude", action="append", help="JSON with the training sets' operand pairs and lists (repeatable)")
     ap.add_argument("--families")
     ap.add_argument("--probe", action="store_true", help="the out-of-template probe set (tfs/tooleval.py heldout(probe=True))")
     ap.add_argument("--budget", type=int, default=256)
     ap.add_argument("--score-only", action="store_true")
     ap.add_argument("--serve", action="store_true", help="the serve runner (hybrid_int_gen serve=1, specs on the host)")
     ap.add_argument("--binary", help="the compiled hybrid_int_gen for --serve")
+    ap.add_argument("--graphs", help="task-graph cases (tfs/graphs.py eval) instead of the tooleval families; with --serve")
     a = ap.parse_args()
-    exclude = TE.keys_json(a.exclude) if a.exclude else frozenset()
+    exclude = set()
+    for p in a.exclude or ():
+        exclude |= TE.keys_json(p)
     fams = a.families.split(",") if a.families else None
+    if a.graphs:
+        assert a.serve, "--graphs runs through the serve runner"
+        rows, rep = evaluate_graphs(a.step, a.graphs, a.out, a.budget, a.binary)
+        print(rep)
+        return
     if a.serve:
         res = evaluate_serve(a.step, a.out, a.n, a.seed, exclude, fams, a.budget, a.binary, probe=a.probe)
         res.setdefault("failed", 0)
