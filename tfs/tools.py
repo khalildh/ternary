@@ -53,6 +53,7 @@ from . import fetch3 as F3
 from . import dns as DN
 from . import dictionary as DI
 from . import find as FD
+from . import front as FR
 from . import jsonmask as JM
 from . import msg as MS
 from . import net as N
@@ -349,6 +350,10 @@ KINDS["find_mask"] = FD.FindMaskTool
 # of the question, <|arg_rk|>: of the latest result) and the net forces the call with the exact digits; after the
 # copying tools in priority, before the destination tools; its net is built from the toolset (alphabets, spans)
 KINDS["bind"] = BD.BindTool
+# the front net (docs/tools_front.md, an exploration): one layer in front of the tool nets (spans, quoting, calls,
+# numbers, a result registry: published wires, no tokens), and the echo re-expressed on it (the echo's tokens)
+KINDS["front"] = FR.FrontTool
+KINDS["echo_front"] = FR.EchoFrontTool
 
 
 class Span:

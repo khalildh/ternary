@@ -2565,6 +2565,7 @@ class CodeGen(DataGen, TTY.TensorGen):
         self.loops = []  # (continue label, break label) of the enclosing while / for loops in this function
         self.trips = {}  # id(For) -> most iterations it can run (range analysis), for safepoint elision
         self.safe = set()  # ids of the int + - * nodes of the current function proven not to wrap (tern/ranges.py)
+        self.inbounds = set()  # ids of its list / ints `xs[i]` (and `xs[i] = v`) proven in range: no bounds check
         # Source positions of runtime errors, free on the hot path: every call emitted while
         # compiling a node with a position gets a label at its return address, and the table
         # (label, line, col, file) lets rt_error map the return addresses on the stack to the
@@ -2889,6 +2890,8 @@ class CodeGen(DataGen, TTY.TensorGen):
         analysis = R.RangeAnalysis(self, untracked)
         self.safe = analysis.analyze([p for p, _ in incoming], stmts)
         self.trips = analysis.trips
+        saved_inbounds = self.inbounds
+        self.inbounds = set() if self.ck.uses_tasks else R.inbounds_indexes(stmts, self.builtin_name)
         self.predeclare(stmts)
         for s in stmts:
             self.stmt(s)
@@ -2922,7 +2925,7 @@ class CodeGen(DataGen, TTY.TensorGen):
         self.emit("mov sp, x29", "ldp x29, x30, [sp], #16", "ret")
         self.lines += self.cold  # out-of-line slow paths
         self.loops = saved_loops
-        self.safe, self.trips = saved_safe, saved_trips
+        self.safe, self.trips, self.inbounds = saved_safe, saved_trips, saved_inbounds
         self.lines.append(f"Lend{symbol}:")
         self.func_ranges.append(symbol)
         self.pos = outer_pos
@@ -3131,7 +3134,7 @@ class CodeGen(DataGen, TTY.TensorGen):
             case P.Continue():
                 self.emit(f"b {self.loops[-1][0]}")
             case P.SetIndex(obj=obj, index=index, value=value):
-                self.set_index(obj, index, value)
+                self.set_index(obj, index, value, id(s) not in self.inbounds)
             case P.ParFor():
                 self.par_for(s)
             case P.Block():
@@ -3197,6 +3200,12 @@ class CodeGen(DataGen, TTY.TensorGen):
             t = self.type(n.args[0])
             return t in (INT, FLOAT, TRIT, LOGIC) or (n.func.name == "len" and isinstance(t, tuple) and t[0] == "list")
         return True
+
+    def builtin_name(self, name):
+        """Does a call of name, at function entry, reach the builtin (no function, extern, constructor
+        or variable of that name)?"""
+        return (name not in self.ck.funcs and name not in self.ck.externs and name not in self.ck.ctor_info
+                and self.resolve(name) is None)
 
     def builtin_call(self, n):
         """A call of a C / inline builtin (not a tern function: user, prelude or std-bound)."""
@@ -3514,10 +3523,11 @@ class CodeGen(DataGen, TTY.TensorGen):
                 a, b, rc = self.operands(obj, index)
                 self.normalize(a, b, rc)
                 fn = {INTS: "bl _rt_ints_get", TVEC: "bl _rt_tvec_get", FVEC: "bl _rt_fvec_get", STR: "bl _rt_str_get"}.get(self.type(obj))
+                checked = id(node) not in self.inbounds
                 if self.type(obj) == INTS:  # ints_t {len, v}: as a list's, the data pointer at 8
-                    self.list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_ints_get", 8)
+                    self.list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_ints_get", 8, checked)
                 elif fn is None:
-                    self.list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_list_get")
+                    self.list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_list_get", checked=checked)
                 else:
                     self.emit(fn)
             case P.Slice(obj=obj, lo=lo, hi=hi):
@@ -4212,7 +4222,7 @@ class CodeGen(DataGen, TTY.TensorGen):
 
     # -- element assignment and parallel loops
 
-    def set_index(self, obj, index, value):
+    def set_index(self, obj, index, value, checked=True):
         """a[i] = v: rt_<kind>_set(a, i, v) checks the index (tern/rt_par.c). For a tvec variable
         rt_tvec_set returns the tvec to store back into it (copy-on-write, see tvec_borrows)."""
         if TTY.is_tensor(self.type(obj)):
@@ -4233,18 +4243,22 @@ class CodeGen(DataGen, TTY.TensorGen):
             self.expr(value)
             self.emit("mov x2, x0", "ldr x1, [sp], #16", "ldr x0, [sp], #16")
         if fn == "_rt_list_set":
-            self.list_access(["str x2, [x9, x1, lsl #3]"], fn)
+            self.list_access(["str x2, [x9, x1, lsl #3]"], fn, checked=checked)
         elif fn == "_rt_ints_set":
-            self.list_access(["str x2, [x9, x1, lsl #3]"], fn, 8)
+            self.list_access(["str x2, [x9, x1, lsl #3]"], fn, 8, checked)
         else:
             self.emit(f"bl {fn}")
         if self.type(obj) == TVEC:
             self.store(self.resolve(obj.name))
 
-    def list_access(self, fast, slow, items=16):
+    def list_access(self, fast, slow, items=16, checked=True):
         """l[i] with the list in x0 and i in x1 (and a value in x2): the bounds check and fast path
         inline (list_t {len, cap, items}, tern/rt.c; ints_t {len, v}: items at 8); out of range, the
-        runtime's slow (which reports the error) is called out of line."""
+        runtime's slow (which reports the error) is called out of line. Not checked: i is proven in
+        range (tern/ranges.py inbounds_indexes), only the fast path."""
+        if not checked:
+            self.emit(f"ldr x9, [x0, #{items}]", *fast)
+            return
         cold, back = self.new_label("lcold"), self.new_label("lback")
         self.emit("ldr x9, [x0]", "cmp x1, x9", f"b.hs {cold}", f"ldr x9, [x0, #{items}]", *fast)
         self.label(back)
