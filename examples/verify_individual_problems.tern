@@ -1,0 +1,17 @@
+# CPU-only native data verification. No model allocation, forward or optimizer.
+import individual_problem_data as Data
+let a=args()
+assert(len(a)==2,"verify_individual_problems ROOT MANIFEST_SHA256")
+let index=Data.load_index(a[0],a[1])
+let rows=0; let targets=0; let long_rows=0; let max_n=0
+for shard in index.shards {
+    let data=Data.read_shard(shard)
+    for i in 0..shard.S {
+        let r=Data.row(shard,data,i)
+        rows=rows+1; targets=targets+tsum(cast(ge(r.targets,0),"int64"))
+        if r.N>512 { long_rows=long_rows+1 }
+        max_n=max(max_n,r.N)
+    }
+}
+assert(rows==index.records & targets==index.targets,"individual native total coverage")
+print(format("individual_native_verified shards={} rows={} targets={} over512={} maxN={}",len(index.shards),rows,targets,long_rows,max_n))
