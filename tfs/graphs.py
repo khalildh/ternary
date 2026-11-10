@@ -64,6 +64,10 @@ SKILLS = ("calc", "sort", "big", "vm")                   # the tools of the trai
 ALL_SKILLS = SKILLS + ("ask",)                             # with the self-call (docs/tfs_ask.md): on hold, --skills
 LENGTH_W = [6, 8, 9, 10, 10, 11, 11, 11, 12, 12]          # chain lengths 1..10: the long ones weighted up
 MARK, MEND = "\x01", "\x02"  # around a constant's key before its digits while rendering: its run is a slot
+# the tools' traces are the bulk of a document (a vm run emits ~8 tokens per loop iteration, a bignum ~2 rows of its
+# width per operation): the operand sizes keep a 10-call chain within ~1,200 tokens at p90 (the trainer's window)
+VM_SUM, VM_FIB = 20, 15                                    # sum 1..n (n iterations), Fibonacci(n) (n iterations)
+BIG_ND, BIG_MUL_ND = 9, 5                                  # bignum add / sub operands below 10^9, mul below 10^5
 
 
 def sha(x):
@@ -133,7 +137,8 @@ def oracle(node, values):
         return C.OPS[node.op](a, b)
     if node.skill == "big":
         a, b = xs
-        if not (0 <= a < 10 ** 12 and 0 <= b < 10 ** 12) or (node.op == "mul" and (a >= 10 ** 6 or b >= 10 ** 6)):
+        if not (0 <= a < 10 ** BIG_ND and 0 <= b < 10 ** BIG_ND) or \
+                (node.op == "mul" and (a >= 10 ** BIG_MUL_ND or b >= 10 ** BIG_MUL_ND)):
             return None
         return {"add": a + b, "sub": a - b, "mul": a * b}[node.op]
     if node.skill == "sort":
@@ -146,14 +151,14 @@ def oracle(node, values):
     if node.skill == "vm":
         n = xs[0]
         if node.op == "sum":
-            return n * (n + 1) // 2 if 1 <= n <= 99 else None
+            return n * (n + 1) // 2 if 1 <= n <= VM_SUM else None
         if node.op == "fact":
             return math.factorial(n) if 1 <= n <= 9 else None
         if node.op == "fib":
             a, b = 0, 1
             for _ in range(n):
                 a, b = b, a + b
-            return a if 1 <= n <= 29 else None
+            return a if 1 <= n <= VM_FIB else None
         if node.op == "gcd":
             return math.gcd(n, xs[1]) if 1 <= n <= 99 and 1 <= xs[1] <= 99 else None
     if node.skill == "ask":
@@ -263,7 +268,7 @@ def random_graph(rng, length, skills=SKILLS, depth=0, nd=4, p_ref=0.7, p_lit=0.1
                 n = Node("calc", op, args)
             elif skill == "big":
                 op = ("add", "sub", "mul")[int(rng.integers(3))]
-                nb = 6 if op == "mul" else 11
+                nb = BIG_MUL_ND - 1 if op == "mul" else BIG_ND - 1
                 args = [operand(nb), operand(nb)]
                 if all(isinstance(a, tuple) for a in args) and anyv and rng.random() < 0.5 and room >= 1:
                     args[int(rng.integers(2))] = const(rng, nb)
@@ -291,8 +296,8 @@ def random_graph(rng, length, skills=SKILLS, depth=0, nd=4, p_ref=0.7, p_lit=0.1
                 n = Node("sort", op, args)
             elif skill == "vm":
                 op = ("sum", "fact", "fib", "gcd")[int(rng.integers(4 if room >= 2 else 3))]
-                args = {"sum": [int(rng.integers(1, 100))], "fact": [int(rng.integers(1, 10))],
-                        "fib": [int(rng.integers(1, 30))],
+                args = {"sum": [int(rng.integers(1, VM_SUM + 1))], "fact": [int(rng.integers(1, 10))],
+                        "fib": [int(rng.integers(1, VM_FIB + 1))],
                         "gcd": [int(rng.integers(1, 100)), int(rng.integers(1, 100))]}[op]
                 n = Node("vm", op, args)
             else:
@@ -783,10 +788,14 @@ def _real(ts, tokenizer_path):
     return tok, tm, enc, prompt_fn(tokenizer_path, asks[0].lay if asks else None)
 
 
-def write(ts, tokenizer_path, out, n_train, n_valid, seed=20261110, skills=SKILLS, log=print, codec=None):
+def write(ts, tokenizer_path, out, n_train, n_valid, seed=20261110, skills=SKILLS, log=print, codec=None,
+          tokenizer_out=None):
     """Training and validation files (uint32 tokens, uint8 masks, meta.json, the tokenizer, keys.json: the operand
     pairs and lists used) from training shapes with training phrasings; a sub-conversation precedes its caller.
-    codec: (tok, tm, enc, prompt_of) in place of the tokenizer's (the tests' toy)."""
+    codec: (tok, tm, enc, prompt_of) in place of the tokenizer's (the tests' toy). tokenizer_out: the tokenizer.json
+    to put beside the data in place of the step's (the trainer refuses sources whose tokenizer.json differ byte for
+    byte: the base model's original, whose padding ids the step's tokenizer names as the bind tokens; the step's is
+    kept as tokenizer.bind.json)."""
     from . import data as D
     tok, tm, enc, prompt_of = codec or _real(ts, tokenizer_path)
     out = Path(out)
@@ -818,8 +827,11 @@ def write(ts, tokenizer_path, out, n_train, n_valid, seed=20261110, skills=SKILL
         np.asarray(mask, np.uint8).tofile(out / f"{split}.mask.bin")
         stats[split] = dict(graphs=n, documents=docs_n, with_ask=with_ask, tokens=len(ids), trained=int(np.sum(mask)),
                             lengths={str(k): v for k, v in sorted(lengths.items())}, skills=skills_n)
-    if tokenizer_path is not None and Path(tokenizer_path).exists():
-        import shutil
+    import shutil
+    if tokenizer_out is not None:
+        shutil.copyfile(tokenizer_out, out / "tokenizer.json")
+        shutil.copyfile(tokenizer_path, out / "tokenizer.bind.json")
+    elif tokenizer_path is not None and Path(tokenizer_path).exists():
         shutil.copyfile(tokenizer_path, out / "tokenizer.json")
     (out / "keys.json").write_text(json.dumps({"pairs": sorted(list(k[1]) for k in keys if k[0] == "pair"),
                                                 "lists": sorted(list(k[1]) for k in keys if k[0] == "list")}))
@@ -924,6 +936,8 @@ def main():
     d.add_argument("--valid", type=int, default=400)
     d.add_argument("--seed", type=int, default=20261110)
     d.add_argument("--skills", default=",".join(SKILLS))
+    d.add_argument("--tokenizer-out", help="the tokenizer.json to write beside the data (the base's original; the "
+                                           "step's goes to tokenizer.bind.json)")
     e = sub.add_parser("eval")
     e.add_argument("--step", required=True)
     e.add_argument("--out", required=True)
@@ -942,7 +956,8 @@ def main():
     step = Path(a.step)
     tj = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
     if a.cmd == "data":
-        print(json.dumps(write(ts, tj, a.out, a.train, a.valid, a.seed, tuple(a.skills.split(",")))))
+        print(json.dumps(write(ts, tj, a.out, a.train, a.valid, a.seed, tuple(a.skills.split(",")),
+                               tokenizer_out=a.tokenizer_out)))
     elif a.cmd == "eval":
         exclude = set()
         for p in a.exclude:

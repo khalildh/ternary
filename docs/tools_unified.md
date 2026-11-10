@@ -519,21 +519,33 @@ wordings, the list format "(a, b, c)", and fresh operands (no pair or list of th
 long ones weighted up (lengths 7..10 are 44% of the graphs); the OOD probe at 11..12 is a separate family.
 
 **The data** (`build/tools_unified/m5_data/graphs`, `uv run python -m tfs.graphs data --step m5_base/step_00896
---out ... --train 10000 --valid 300`, 5 min): 10,000 graphs / 6.15M tokens / 715k target tokens (train), 300 / 192k /
-21k (valid); per length 741 / 855 / 946 / 1003 / 977 / 1124 / 1128 / 1025 / 1134 / 1067 graphs for lengths 1..10;
-calc in 6,948 graphs, sort 6,962, big 6,810, vm 7,686, a stated number in 2,742. The target share is low (11.6%)
-because the forced responses dominate the tape (a vm run's trace is 20..120 tokens, a big multiplication's rows 40+).
-With M4's kept curriculum groups (`m4_data/skills`, 6.13M tokens: spell, big, vm, fs, json, sha, dictionary) and the
-two replay corpora (2M each) the suggested shares are graphs 0.3, skills 0.2, replay 0.25 + 0.25 (language 50%);
-`m5_train.sh RUN TOKENS` has them (the main session sets the final shares and runs it; M4's trainer binary).
+--out ... --train 10000 --valid 300 --tokenizer-out RAW896/tokenizer.json`, 4 min): 10,000 graphs / 3.97M tokens /
+716k target tokens (train), 300 / 122k / 21k (valid); per length 711 / 825 / 966 / 1041 / 1039 / 1089 / 1103 / 1073 /
+1098 / 1055 graphs for lengths 1..10; calc in 6,963 graphs, sort 7,034, big 6,943, vm 7,745, a stated number in
+2,594. The target share is 18% because the forced responses dominate the tape (a vm run's trace is ~8 tokens per
+loop iteration, a bignum's rows two per operation), so the operand sizes are capped to keep a 10-call chain inside the
+trainer's window (`VM_SUM` 20, `VM_FIB` 15, bignum add / sub below 10^9, mul below 10^5; a first cut at 99 / 29 /
+10^12 / 10^6 had p50 471, p90 1,324, max 4,075 tokens and 46% of the documents over 512): document lengths p50 383,
+p90 695, p99 966, max 1,327; 30% over 512, none over 1,024. Beside the data: RAW896's original `tokenizer.json` (the
+trainer refuses mixed sources whose tokenizer.json differ byte for byte, and M4's kept groups and the replay corpora
+carry the original; the step's tokenizer with the 72 bind tokens named is `tokenizer.bind.json`). With M4's kept
+curriculum groups (`m4_data/skills`, 6.13M tokens: spell, big, vm, fs, json, sha, dictionary) and the two replay
+corpora (2M each) the suggested shares are graphs 0.3, skills 0.2, replay 0.25 + 0.25 (language 50%); `m5_train.sh
+RUN TOKENS` has them (the main session sets the final shares, the window and runs it; M4's trainer binary). The
+window: RAW896 was fine-tuned at T = 512 but its RoPE tables are YaRN for L = 8192 over T0 = 1024 (`rope.npy`
+[1024, 8192], inherited from next6-l8), so a 1024 or 2048 window decodes and trains on tables the model already has
+(the decoder reads them by default for any `tmax` up to L); 30% of the documents need more than 512.
 
 **The evaluation set** (`m5_data/eval_cases.json`, `uv run python -m tfs.graphs eval --n 1200 --seed 31 --exclude
-m5_data/graphs/keys.json --exclude heldout_exclusions.json`): 1,132 frozen cases with their prompts, expected calls
+m5_data/graphs/keys.json --exclude heldout_exclusions.json`): 1,133 frozen cases with their prompts, expected calls
 and values: 27 per chain length 1..10 in each of four families (`train_shape.train_phrasing` 270,
-`heldout_shape.train_phrasing` 270, `train_shape.heldout_phrasing` 270, `heldout_shape.heldout_phrasing` 268) and
+`heldout_shape.train_phrasing` 269, `train_shape.heldout_phrasing` 270, `heldout_shape.heldout_phrasing` 270) and
 54 `ood_length` cases (lengths 11..12, training shapes and phrasings, clearly labelled OOD). Run with `uv run python
--m tfs.tooleval_native STEP --out DIR --graphs m5_data/eval_cases.json --budget 768 --serve --binary hybrid_int_gen`
-(`m5_eval.sh STEP OUT` adds M4's 1,000-case eval and the language suites); the report gives answer-right and
+-m tfs.tooleval_native STEP --out DIR --graphs m5_data/eval_cases.json --budget 1280 --serve --binary hybrid_int_gen`
+(`m5_eval.sh STEP OUT` adds M4's 1,000-case eval and the language suites; the serve decoder's context defaults to
+the checkpoint's T = 512, too short for a chain's trace, so `--graphs` sets `tmax=` to the longest prompt plus the
+budget rounded up to a multiple of 512, here 1,536: the eval prompts are 22..246 tokens, the teacher's replies p50
+273, p90 579, max 1,037; `--tmax` / `--gen-opt rope=... yarn=...` override); the report gives answer-right and
 calls-exact rates with Wilson 95% intervals per family and per chain length. The bar for M5: the held-out-shape and
 held-out-phrasing families within a few points of the in-distribution family at every length, the OOD rows reported
 separately; RAW896 and M4's step_00800 are the references to run first.

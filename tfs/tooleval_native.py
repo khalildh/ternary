@@ -197,12 +197,17 @@ class ServeRunner:
     counted (`reserved_picks` in the stats); the tools' nets are not run (their specs are, which the tests hold
     equal to the nets). A run of forced tokens is fed to the model in one request."""
 
-    def __init__(self, step, binary=None, env=None, timeout=300.0):
+    def __init__(self, step, binary=None, env=None, timeout=300.0, tmax=None, options=()):
+        """tmax: the decoder's context (default the checkpoint's trained window T: a prompt plus the budget past it
+        fails with "longer than the context"); for a tmax over T the decoder takes its RoPE tables from the
+        checkpoint's rope.npy (YaRN for the fine-tuned length, stretched to tmax past it: docs/long_context.md).
+        options: more key=value arguments of hybrid_int_gen (rope=, yarn=, pbits=)."""
         from .act_rt import ServePolicy
         self.ts = layouts(step)
         self.reserved = set(int(x) for x in np.nonzero(self.ts.M == -1)[0])
         binary = binary or str(MAIN / "build" / "hybrid_int_gen")
-        self.policy = ServePolicy([binary, str(step)], env=env, timeout=timeout)
+        args = [binary, str(step)] + ([f"tmax={int(tmax)}"] if tmax else []) + list(options)
+        self.policy = ServePolicy(args, env=env, timeout=timeout)
 
     def close(self):
         self.policy.close()
@@ -239,14 +244,14 @@ class ServeRunner:
 
 
 def evaluate_serve(step, out, n=1000, seed=11, exclude=frozenset(), families=None, budget=256, binary=None,
-                   log=print, probe=False):
+                   log=print, probe=False, tmax=None, options=()):
     """The held-out evaluation through the serve runner (see ServeRunner): score.json and table.md in out."""
     step, out = Path(step), Path(out)
     out.mkdir(parents=True, exist_ok=True)
     tok_path = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
     from tokenizers import Tokenizer
     tok = Tokenizer.from_file(str(tok_path))
-    run = ServeRunner(step, binary=binary)
+    run = ServeRunner(step, binary=binary, tmax=tmax, options=options)
     try:
         cases = TE.heldout(run.ts, n, seed, exclude, families, probe=probe)
         render = chat_prompt(tok_path)
@@ -271,10 +276,12 @@ def evaluate_serve(step, out, n=1000, seed=11, exclude=frozenset(), families=Non
     return res
 
 
-def evaluate_graphs(step, cases_path, out, budget=768, binary=None, log=print):
+def evaluate_graphs(step, cases_path, out, budget=768, binary=None, log=print, tmax=None, options=()):
     """The task-graph evaluation (tfs/graphs.py eval_cases: frozen cases with their prompts, expected calls and
     values; shape x phrasing families at every chain length, the OOD lengths) through the serve runner: rows.json
-    and report.md (per family and per chain length, Wilson intervals) in out."""
+    and report.md (per family and per chain length, Wilson intervals) in out. tmax: the decoder's context (default:
+    the longest prompt plus the budget, rounded up to a multiple of 512; the checkpoint's T is too short for a
+    chain's trace)."""
     from . import graphs as G
     step, out = Path(step), Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -282,7 +289,12 @@ def evaluate_graphs(step, cases_path, out, budget=768, binary=None, log=print):
     tok_path = next(p for p in (step / "tokenizer.json", step.parent / "tokenizer.json") if p.exists())
     from tokenizers import Tokenizer
     tok = Tokenizer.from_file(str(tok_path))
-    run = ServeRunner(step, binary=binary)
+    longest = max(len(c["prompt"]) for c in cases)
+    if tmax is None:
+        tmax = -(-(longest + budget + 8) // 512) * 512
+    assert tmax >= longest + budget, f"tmax {tmax} < the longest prompt {longest} + the budget {budget}"
+    log(f"{len(cases)} cases, prompts up to {longest} tokens, budget {budget}, tmax {tmax}")
+    run = ServeRunner(step, binary=binary, tmax=tmax, options=options)
     try:
         t0 = time.monotonic()
         done = [0]
@@ -401,6 +413,8 @@ def main():
     ap.add_argument("--serve", action="store_true", help="the serve runner (hybrid_int_gen serve=1, specs on the host)")
     ap.add_argument("--binary", help="the compiled hybrid_int_gen for --serve")
     ap.add_argument("--graphs", help="task-graph cases (tfs/graphs.py eval) instead of the tooleval families; with --serve")
+    ap.add_argument("--tmax", type=int, help="the serve decoder's context (default: the checkpoint's T; --graphs: the longest prompt + budget)")
+    ap.add_argument("--gen-opt", action="append", default=[], help="more hybrid_int_gen key=value options (rope=, yarn=, pbits=)")
     a = ap.parse_args()
     exclude = set()
     for p in a.exclude or ():
@@ -408,11 +422,12 @@ def main():
     fams = a.families.split(",") if a.families else None
     if a.graphs:
         assert a.serve, "--graphs runs through the serve runner"
-        rows, rep = evaluate_graphs(a.step, a.graphs, a.out, a.budget, a.binary)
+        rows, rep = evaluate_graphs(a.step, a.graphs, a.out, a.budget, a.binary, tmax=a.tmax, options=a.gen_opt)
         print(rep)
         return
     if a.serve:
-        res = evaluate_serve(a.step, a.out, a.n, a.seed, exclude, fams, a.budget, a.binary, probe=a.probe)
+        res = evaluate_serve(a.step, a.out, a.n, a.seed, exclude, fams, a.budget, a.binary, probe=a.probe,
+                             tmax=a.tmax, options=a.gen_opt)
         res.setdefault("failed", 0)
     else:
         res = evaluate(a.step, a.out, a.n, a.seed, exclude, fams, a.budget, a.score_only, probe=a.probe)
