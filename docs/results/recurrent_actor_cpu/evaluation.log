@@ -1,0 +1,31 @@
+leaf: 24/72 pairs per mode exact
+leaf: 48/72 pairs per mode exact
+leaf: 72/72 pairs per mode exact
+leaf: {'inline': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}, 'token': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}}
+delegate: 24/72 pairs per mode exact
+delegate: 48/72 pairs per mode exact
+delegate: 72/72 pairs per mode exact
+delegate: {'inline': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}, 'token': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}}
+nested: 24/72 pairs per mode exact
+nested: 48/72 pairs per mode exact
+nested: 72/72 pairs per mode exact
+nested: {'inline': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}, 'token': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}}
+deep: 24/72 pairs per mode exact
+deep: 48/72 pairs per mode exact
+deep: 72/72 pairs per mode exact
+deep: {'inline': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}, 'token': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}}
+chain: 24/64 pairs per mode exact
+chain: 48/64 pairs per mode exact
+chain: {'inline': {'total': 64, 'correct': 64, 'exact_execution': 64, 'parity': 64}, 'token': {'total': 64, 'correct': 64, 'exact_execution': 64, 'parity': 64}}
+siblings: 24/72 pairs per mode exact
+siblings: 48/72 pairs per mode exact
+siblings: 72/72 pairs per mode exact
+siblings: {'inline': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}, 'token': {'total': 72, 'correct': 72, 'exact_execution': 72, 'parity': 72}}
+ood_nested: 24/60 pairs per mode exact
+ood_nested: 48/60 pairs per mode exact
+ood_nested: {'inline': {'total': 60, 'correct': 0, 'exact_execution': 0, 'parity': 60}, 'token': {'total': 60, 'correct': 0, 'exact_execution': 0, 'parity': 60}}
+Intervention and disabled-skill comparisons passed
+Raw fixed feedback loops match and remain frozen after halt
+Timing repeat 1/2 complete
+Timing repeat 2/2 complete
+{"pairs": 968, "timing": {"inline": {"clock": {"seconds": 8.233859834901523, "median_ms": 237.48831247212365}, "recurrent": {"seconds": 35.957062167988624, "median_ms": 911.4979789883364}, "recurrent_over_clock": 4.366975256923191, "pairs": 24}, "token": {"clock": {"seconds": 10.922768790100235, "median_ms": 242.9746670241002}, "recurrent": {"seconds": 44.49081641610246, "median_ms": 1010.7688124990091}, "recurrent_over_clock": 4.073217814188867, "pairs": 24}}}
