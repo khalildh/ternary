@@ -225,6 +225,11 @@ class Decoder:
         # visibility matrix over the flat cache. No actor policy lives here.
         self.attention_view = None
         self.attention_observer = None
+        # Optional experiment boundary after each complete transformer block.
+        # The callback runs inside forward_rows, before the next block's norm,
+        # QKV projection and attention. Ordinary decoding has no callback.
+        self.block_transform = None
+        self.block_observer = None
 
     def step(self, tok):
         """Feed tok (R ids) at the current position: the logits (R, V) Q16 of the next token."""
@@ -331,6 +336,15 @@ class Decoder:
             x = H.cube(xy, axy, self.W8[f"{l}.C"], self.e[f"{l}.C"], xm, cfg, None if self.thr is None else self.thr[l])
             if self.steer is not None and l in self.steer:
                 x = H.clampc(x + self.steer[l], H.I32MAX)
+            if self.block_transform is not None:
+                transformed = np.asarray(self.block_transform(l, x, posn))
+                if transformed.shape != x.shape or transformed.dtype != np.int64:
+                    raise ValueError("block transform must preserve shape and int64 residual units")
+                if np.any((transformed < -H.I32MAX) | (transformed > H.I32MAX)):
+                    raise ValueError("block transform exceeded residual bounds")
+                x = transformed
+            if self.block_observer is not None:
+                self.block_observer(l, x)
         xl = x if bidir else x[N - Rr:]
         fq, fa, _ = RT.inorm(xl, self.g["gf"], cfg.D0)
         if not bidir:
