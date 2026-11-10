@@ -65,7 +65,7 @@ def fill_nets(step, nets_step=None, log=print):
             os.symlink(Path(nets_step).resolve() / src["dir"], d)
             log(f"{e['kind']}: linked from {nets_step}")
             continue
-        if hasattr(t, "export") and e["kind"] not in ("fs",):
+        if hasattr(t, "export"):                       # (the filesystem's exporter takes 25 s, the dictionary's 163 s)
             try:
                 info = t.export(d)
                 log(f"{e['kind']}: exported ({info.splitlines()[0]})")
@@ -77,9 +77,17 @@ def fill_nets(step, nets_step=None, log=print):
         missing.append(e["kind"])
     if missing:
         log(f"nets missing: {missing}")
-    else:
-        loaded = TL.Toolset.load(step)
-        log(f"all {len(loaded.tools)} nets load: {[t.kind for t in loaded.tools]}")
+    # every net loads (one at a time: a small footprint beside a training run)
+    import gc
+    weights = TL.weight_source(step, m)
+    for e in m["tools"]:
+        if e["kind"] in missing or not (weights / e["dir"]).exists():
+            continue
+        t = TL.KINDS[e["kind"]](e["lo"], m["V"], **TL._cfg(e), v0=m["v0"])
+        t.load(weights / e["dir"])
+        del t
+        gc.collect()
+    log(f"{len(m['tools']) - len(missing)} of {len(m['tools'])} nets load")
     return missing
 
 
