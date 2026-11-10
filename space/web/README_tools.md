@@ -54,6 +54,28 @@ setting can overturn.
 **What the page shows:** tokens forced by a circuit are highlighted; special tokens are drawn as chips. The **Tools**
 switch turns the circuits off, so you can see what the model writes without them.
 
+## Questions that work
+
+These are the phrasings the models were trained on. On 1,000 held-out questions in exactly these forms, with numbers
+never seen in training, M5c is right 99.7% of the time and M5b 100%. Copy one and change the numbers (up to 4 digits
+for arithmetic, lists of up to 5 numbers below 1000):
+
+| tool | ask it like this |
+|---|---|
+| add / subtract / multiply / divide | `What is 4821 * 937 as an exact integer result?` (also `+`, `-`, `/`; division that comes out exact) |
+| sort | `Sort ascending [994, 422, 385, 554].` · `Sort descending [12, 7, 30].` |
+| reverse, unique | `Reverse [5, 1, 9].` · `List distinct values in ascending order from [3, 1, 3, 2].` |
+| min / max | `Find the minimum of [42, 7, 19].` · `Find the maximum of [42, 7, 19].` |
+| k-th largest | `Find the 2-th largest value, counting repeats, in [8, 3, 8, 1].` |
+| count | `Count occurrences of 314 in [684, 936, 314, 754, 684].` |
+| two calculations | `First calculate 12 + 30; then calculate that result * 3.` |
+| sort, add, multiply | `Sort the list [8, 1, 3], add the two smallest values, then multiply that sum by 4.` |
+| min/max, then a calculation | `Find the minimum of [42, 7, 19], then calculate it + 5.` |
+
+Other wordings often work for one-step questions (M5b gets about 80% of one-step questions in wordings it never saw)
+and less often as the question gets longer: unfamiliar connectives between steps ("with that in hand", "subsequently") are the main
+weakness. Five-step and longer chains usually fail.
+
 ## The two models
 
 Pick one from the **Model** menu (each is ~95 MB, downloaded once and cached by the browser):
