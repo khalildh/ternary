@@ -1,10 +1,16 @@
-"""Failure modes of a graph eval: the model's calls (as the nets ran them) vs the teacher's, the first differing step,
-what the skeleton got wrong there, what follows a <|bind_err|>, retyped answers."""
+"""Failure modes of a graph evaluation (docs/tools_unified.md "M5"): the model's calls as the nets ran them against the
+teacher's, the first differing step and what the skeleton got wrong there (a wrong slot, a wrong result reference, a
+list with the wrong element count, a wrong op or tool, a vm program's digits), what follows a <|bind_err|>, retyped
+answers; per chain length and per skill of the failing call.
+
+    uv run python scripts/research_tools/graph_failures.py STEP ROWS.json EVAL_CASES.json
+"""
 import json
 import sys
 from collections import Counter, defaultdict
+from pathlib import Path
 
-sys.path.insert(0, "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/agent-ab88e2cad6cd8ab8b")
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tfs import tooleval_native as TN  # noqa: E402
 from tfs import graphs as G  # noqa: E402
 
