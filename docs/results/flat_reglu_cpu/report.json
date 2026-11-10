@@ -1,0 +1,1001 @@
+{
+  "device": "cpu",
+  "gpu_used": false,
+  "training_updates": 0,
+  "heldout_pairs": 224,
+  "available_pairs": 968,
+  "sampling": {
+    "per_family": 16,
+    "indices": {
+      "leaf": [
+        0,
+        4,
+        9,
+        14,
+        18,
+        23,
+        28,
+        33,
+        37,
+        42,
+        47,
+        52,
+        56,
+        61,
+        66,
+        71
+      ],
+      "delegate": [
+        0,
+        4,
+        9,
+        14,
+        18,
+        23,
+        28,
+        33,
+        37,
+        42,
+        47,
+        52,
+        56,
+        61,
+        66,
+        71
+      ],
+      "nested": [
+        0,
+        4,
+        9,
+        14,
+        18,
+        23,
+        28,
+        33,
+        37,
+        42,
+        47,
+        52,
+        56,
+        61,
+        66,
+        71
+      ],
+      "deep": [
+        0,
+        4,
+        9,
+        14,
+        18,
+        23,
+        28,
+        33,
+        37,
+        42,
+        47,
+        52,
+        56,
+        61,
+        66,
+        71
+      ],
+      "chain": [
+        0,
+        4,
+        8,
+        12,
+        16,
+        21,
+        25,
+        29,
+        33,
+        37,
+        42,
+        46,
+        50,
+        54,
+        58,
+        63
+      ],
+      "siblings": [
+        0,
+        4,
+        9,
+        14,
+        18,
+        23,
+        28,
+        33,
+        37,
+        42,
+        47,
+        52,
+        56,
+        61,
+        66,
+        71
+      ],
+      "ood_nested": [
+        0,
+        3,
+        7,
+        11,
+        15,
+        19,
+        23,
+        27,
+        31,
+        35,
+        39,
+        43,
+        47,
+        51,
+        55,
+        59
+      ]
+    },
+    "method": "Evenly spaced deterministic indices, including both family endpoints."
+  },
+  "checkpoint_sha256": "1d8e9ace2a7e405e4c331d5ee22e2d412976f4218da08252bcbd625532974b9d",
+  "dataset_manifest_sha256": "9f85d53ea4e513a99945b1f98dc47c5eb4fae0970a4af6ddda729c6abdd2fc60",
+  "graphs": {
+    "inline": {
+      "reference_sha256": "37acaf23a8e5ede59ce485b80fb6496959fb00367240eb130c6375e1a3732ca9",
+      "compiled_sha256": "40911e11e913484639161f4aff6373bba20beaa304004534dcb0c29a3dfe892b",
+      "scalar_wires": 6091150,
+      "scalar_gates": 5908241,
+      "nonzero_trits": 15593046,
+      "reference_tensor_nodes": 878,
+      "runtime_opcodes": [
+        "affine_times_relu_affine"
+      ],
+      "packed_state_bytes": 195600,
+      "flat_state_bytes": 1362960,
+      "weight_array_bytes": 442752712
+    },
+    "token": {
+      "reference_sha256": "6af720ea0ff9b3008330392a36d25b48b7cef994dae48aae94eded466c76b0aa",
+      "compiled_sha256": "342fa74ffd7cf3cbcb12eec23ea84c652c4573d21f923c591668982a16ca648f",
+      "scalar_wires": 6089662,
+      "scalar_gates": 5906754,
+      "nonzero_trits": 15585452,
+      "reference_tensor_nodes": 873,
+      "runtime_opcodes": [
+        "affine_times_relu_affine"
+      ],
+      "packed_state_bytes": 195600,
+      "flat_state_bytes": 1362960,
+      "weight_array_bytes": 442583616
+    },
+    "zero": {
+      "reference_sha256": "c1a65df87639bf09cd801e01151a6ec2df20ea4a6bdd3bee2aaf65e1c28d9868",
+      "compiled_sha256": "d7bdb44fe0962fdaa12045b2c82497eb7a12150238bf9f9ac9b7e32f73d88ad3",
+      "scalar_wires": 6090416,
+      "scalar_gates": 5907508,
+      "nonzero_trits": 15587453,
+      "reference_tensor_nodes": 879,
+      "runtime_opcodes": [
+        "affine_times_relu_affine"
+      ],
+      "packed_state_bytes": 195600,
+      "flat_state_bytes": 1362960,
+      "weight_array_bytes": 442639760
+    }
+  },
+  "summary": {
+    "leaf": {
+      "inline": {
+        "total": 16,
+        "correct": 16,
+        "exact_execution": 16,
+        "parity": 16
+      },
+      "token": {
+        "total": 16,
+        "correct": 16,
+        "exact_execution": 16,
+        "parity": 16
+      }
+    },
+    "delegate": {
+      "inline": {
+        "total": 16,
+        "correct": 16,
+        "exact_execution": 16,
+        "parity": 16
+      },
+      "token": {
+        "total": 16,
+        "correct": 16,
+        "exact_execution": 16,
+        "parity": 16
+      }
+    },
+    "nested": {
+      "inline": {
+        "total": 16,
+        "correct": 16,
+        "exact_execution": 16,
+        "parity": 16
+      },
+      "token": {
+        "total": 16,
+        "correct": 16,
+        "exact_execution": 16,
+        "parity": 16
+      }
+    },
+    "deep": {
+      "inline": {
+        "total": 16,
+        "correct": 16,
+        "exact_execution": 16,
+        "parity": 16
+      },
+      "token": {
+        "total": 16,
+        "correct": 16,
+        "exact_execution": 16,
+        "parity": 16
+      }
+    },
+    "chain": {
+      "inline": {
+        "total": 16,
+        "correct": 16,
+        "exact_execution": 16,
+        "parity": 16
+      },
+      "token": {
+        "total": 16,
+        "correct": 16,
+        "exact_execution": 16,
+        "parity": 16
+      }
+    },
+    "siblings": {
+      "inline": {
+        "total": 16,
+        "correct": 16,
+        "exact_execution": 16,
+        "parity": 16
+      },
+      "token": {
+        "total": 16,
+        "correct": 16,
+        "exact_execution": 16,
+        "parity": 16
+      }
+    },
+    "ood_nested": {
+      "inline": {
+        "total": 16,
+        "correct": 0,
+        "exact_execution": 0,
+        "parity": 16
+      },
+      "token": {
+        "total": 16,
+        "correct": 0,
+        "exact_execution": 0,
+        "parity": 16
+      }
+    }
+  },
+  "interventions": [
+    {
+      "case": [
+        "chain",
+        4,
+        1,
+        0,
+        0
+      ],
+      "mode": "inline",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        1,
+        0,
+        0
+      ],
+      "mode": "token",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        7,
+        1,
+        0,
+        1
+      ],
+      "mode": "inline",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        7,
+        1,
+        0,
+        1
+      ],
+      "mode": "token",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        1,
+        3,
+        1,
+        0
+      ],
+      "mode": "inline",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        1,
+        3,
+        1,
+        0
+      ],
+      "mode": "token",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        6,
+        2,
+        0,
+        2
+      ],
+      "mode": "inline",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        6,
+        2,
+        0,
+        2
+      ],
+      "mode": "token",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        0,
+        0,
+        2
+      ],
+      "mode": "inline",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        0,
+        0,
+        2
+      ],
+      "mode": "token",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        0,
+        6,
+        0,
+        2
+      ],
+      "mode": "inline",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        0,
+        6,
+        0,
+        2
+      ],
+      "mode": "token",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        5,
+        2,
+        0,
+        5
+      ],
+      "mode": "inline",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        5,
+        2,
+        0,
+        5
+      ],
+      "mode": "token",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        4,
+        1,
+        0
+      ],
+      "mode": "inline",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        4,
+        1,
+        0
+      ],
+      "mode": "token",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        4,
+        0,
+        7
+      ],
+      "mode": "inline",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        4,
+        0,
+        7
+      ],
+      "mode": "token",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        1,
+        0,
+        6
+      ],
+      "mode": "inline",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        1,
+        0,
+        6
+      ],
+      "mode": "token",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        3,
+        1,
+        1
+      ],
+      "mode": "inline",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        3,
+        1,
+        1
+      ],
+      "mode": "token",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        1,
+        0,
+        1,
+        2
+      ],
+      "mode": "inline",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        1,
+        0,
+        1,
+        2
+      ],
+      "mode": "token",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        0,
+        0,
+        1,
+        3
+      ],
+      "mode": "inline",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        0,
+        0,
+        1,
+        3
+      ],
+      "mode": "token",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        2,
+        0,
+        3
+      ],
+      "mode": "inline",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        2,
+        0,
+        3
+      ],
+      "mode": "token",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        0,
+        1,
+        6
+      ],
+      "mode": "inline",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        0,
+        1,
+        6
+      ],
+      "mode": "token",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        2,
+        0,
+        6
+      ],
+      "mode": "inline",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        2,
+        0,
+        6
+      ],
+      "mode": "token",
+      "parity": true,
+      "operand": true,
+      "follows": true
+    }
+  ],
+  "disabled_port": [
+    {
+      "case": [
+        "nested",
+        0,
+        12,
+        0
+      ],
+      "parity": true,
+      "correct": false
+    },
+    {
+      "case": [
+        "nested",
+        0,
+        12,
+        1
+      ],
+      "parity": true,
+      "correct": false
+    },
+    {
+      "case": [
+        "nested",
+        12,
+        0,
+        0
+      ],
+      "parity": true,
+      "correct": false
+    },
+    {
+      "case": [
+        "nested",
+        12,
+        0,
+        1
+      ],
+      "parity": true,
+      "correct": false
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        1,
+        0,
+        0
+      ],
+      "parity": true,
+      "correct": false
+    },
+    {
+      "case": [
+        "chain",
+        7,
+        1,
+        0,
+        1
+      ],
+      "parity": true,
+      "correct": false
+    },
+    {
+      "case": [
+        "chain",
+        1,
+        3,
+        1,
+        0
+      ],
+      "parity": true,
+      "correct": false
+    },
+    {
+      "case": [
+        "chain",
+        6,
+        2,
+        0,
+        2
+      ],
+      "parity": true,
+      "correct": false
+    }
+  ],
+  "frozen": [
+    {
+      "mode": "inline",
+      "extra_ticks": 17,
+      "unchanged": true
+    },
+    {
+      "mode": "token",
+      "extra_ticks": 17,
+      "unchanged": true
+    }
+  ],
+  "timing": {
+    "summary": {
+      "inline": {
+        "reference": {
+          "seconds": 19.928873459866736,
+          "median_ms": 2173.687874979805
+        },
+        "compiled": {
+          "seconds": 61.62080516887363,
+          "median_ms": 7381.793687469326
+        },
+        "compiled_over_reference": 3.092036551537504,
+        "pairs": 8
+      },
+      "token": {
+        "reference": {
+          "seconds": 18.456715915934183,
+          "median_ms": 2176.4474164810963
+        },
+        "compiled": {
+          "seconds": 67.63483479304705,
+          "median_ms": 7432.564687507693
+        },
+        "compiled_over_reference": 3.6645107992725867,
+        "pairs": 8
+      }
+    },
+    "raw": [
+      {
+        "repeat": 0,
+        "case": 1,
+        "mode": "token",
+        "reference_seconds": 2.246723416959867,
+        "compiled_seconds": 11.909470041980967,
+        "positions": 53,
+        "microticks": 319
+      },
+      {
+        "repeat": 0,
+        "case": 1,
+        "mode": "inline",
+        "reference_seconds": 2.164798499958124,
+        "compiled_seconds": 8.57743666699389,
+        "positions": 52,
+        "microticks": 313
+      },
+      {
+        "repeat": 0,
+        "case": 2,
+        "mode": "inline",
+        "reference_seconds": 2.1825772500014864,
+        "compiled_seconds": 7.410684457980096,
+        "positions": 52,
+        "microticks": 313
+      },
+      {
+        "repeat": 0,
+        "case": 2,
+        "mode": "token",
+        "reference_seconds": 2.197979208023753,
+        "compiled_seconds": 7.456809125025757,
+        "positions": 54,
+        "microticks": 325
+      },
+      {
+        "repeat": 0,
+        "case": 3,
+        "mode": "token",
+        "reference_seconds": 2.167447874962818,
+        "compiled_seconds": 11.279168249981012,
+        "positions": 54,
+        "microticks": 325
+      },
+      {
+        "repeat": 0,
+        "case": 3,
+        "mode": "inline",
+        "reference_seconds": 4.741601458983496,
+        "compiled_seconds": 8.596571375033818,
+        "positions": 52,
+        "microticks": 313
+      },
+      {
+        "repeat": 0,
+        "case": 0,
+        "mode": "inline",
+        "reference_seconds": 2.273990917019546,
+        "compiled_seconds": 7.352902916958556,
+        "positions": 52,
+        "microticks": 313
+      },
+      {
+        "repeat": 0,
+        "case": 0,
+        "mode": "token",
+        "reference_seconds": 2.1239221669966355,
+        "compiled_seconds": 7.353582292038482,
+        "positions": 53,
+        "microticks": 319
+      },
+      {
+        "repeat": 1,
+        "case": 2,
+        "mode": "token",
+        "reference_seconds": 2.1627706249710172,
+        "compiled_seconds": 7.406476458010729,
+        "positions": 54,
+        "microticks": 325
+      },
+      {
+        "repeat": 1,
+        "case": 2,
+        "mode": "inline",
+        "reference_seconds": 2.34751629200764,
+        "compiled_seconds": 7.25473820901243,
+        "positions": 52,
+        "microticks": 313
+      },
+      {
+        "repeat": 1,
+        "case": 0,
+        "mode": "token",
+        "reference_seconds": 2.1544681250234134,
+        "compiled_seconds": 7.33822458400391,
+        "positions": 53,
+        "microticks": 319
+      },
+      {
+        "repeat": 1,
+        "case": 0,
+        "mode": "inline",
+        "reference_seconds": 2.1053366249543615,
+        "compiled_seconds": 8.080384583969135,
+        "positions": 52,
+        "microticks": 313
+      },
+      {
+        "repeat": 1,
+        "case": 1,
+        "mode": "token",
+        "reference_seconds": 3.217957540997304,
+        "compiled_seconds": 7.482783792016562,
+        "positions": 53,
+        "microticks": 319
+      },
+      {
+        "repeat": 1,
+        "case": 1,
+        "mode": "inline",
+        "reference_seconds": 2.056141374981962,
+        "compiled_seconds": 7.186587166972458,
+        "positions": 52,
+        "microticks": 313
+      },
+      {
+        "repeat": 1,
+        "case": 3,
+        "mode": "inline",
+        "reference_seconds": 2.05691104196012,
+        "compiled_seconds": 7.161499791953247,
+        "positions": 52,
+        "microticks": 313
+      },
+      {
+        "repeat": 1,
+        "case": 3,
+        "mode": "token",
+        "reference_seconds": 2.1854469579993747,
+        "compiled_seconds": 7.408320249989629,
+        "positions": 54,
+        "microticks": 325
+      }
+    ],
+    "load_before": [
+      8.201171875,
+      10.56982421875,
+      8.740234375
+    ],
+    "load_after": [
+      5.892578125,
+      9.357421875,
+      8.61083984375
+    ],
+    "system": "macOS-26.1-arm64-arm-64bit",
+    "threads": {
+      "TERN_THREADS": "2",
+      "OMP_NUM_THREADS": "2",
+      "OPENBLAS_NUM_THREADS": "2",
+      "VECLIB_MAXIMUM_THREADS": "2"
+    },
+    "method": "Warm single-process paired free generation; randomized order seed9532; construction excluded; equal diagnostics; 8 pairs per mode; corpus pool closed."
+  },
+  "limitations": [
+    "Bounded d128/four-block, depth2 serial actors, one addition skill, 160-token cache.",
+    "The reported run may be a held-out subset; selected indices and full available corpus size are explicit.",
+    "Generic checked int64 sparse affine/ReGLU evaluation, fixed state feedback and storage remain physical execution.",
+    "Shapes/static indices are wiring; cache cast distribution uses the compiled 0/1 phase/slot write enables.",
+    "Signed-magnitude arithmetic excludes INT64_MIN; rounded-shift intermediates must fit int64, as in the source toy.",
+    "No GPU or retraining; no production-model or full-skill-set claim."
+  ]
+}
