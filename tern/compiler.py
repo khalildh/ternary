@@ -67,6 +67,7 @@ structs in tern/rt_numbers.c (arbitrary precision; every op calls the runtime).
 
 import argparse
 import functools
+import itertools
 import hashlib
 import os
 import re
@@ -781,7 +782,7 @@ class Checker(TTY.TensorChecker):
                 ftv(FnT(params, ret), acc)
         for t in self.rets:
             ftv(t, acc)
-        for c in self.pending[:mark[0]] + self.deferred[:mark[1]]:
+        for c in itertools.chain(itertools.islice(self.pending, mark[0]), itertools.islice(self.deferred, mark[1])):
             for t in c[1]:
                 ftv(t, acc)
         return acc
@@ -818,8 +819,9 @@ class Checker(TTY.TensorChecker):
         def mine(c):
             return any(v in qset for t in c[1] for v in ftv(t, {}))
         constraints = [c for c in self.pending[mark[0]:] + self.deferred[mark[1]:] if mine(c)]
-        self.pending = self.pending[:mark[0]] + [c for c in self.pending[mark[0]:] if not mine(c)]
-        self.deferred = self.deferred[:mark[1]] + [c for c in self.deferred[mark[1]:] if not mine(c)]
+        # (in place: copying the prefixes per group made checking quadratic in the program's constraints)
+        self.pending[mark[0]:] = [c for c in self.pending[mark[0]:] if not mine(c)]
+        self.deferred[mark[1]:] = [c for c in self.deferred[mark[1]:] if not mine(c)]
         for node, t in zip(nodes, fntypes):
             self.schemes[id(node)] = Scheme(qvars, t, constraints)
         return qvars

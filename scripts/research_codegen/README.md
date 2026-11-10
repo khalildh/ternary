@@ -109,3 +109,23 @@ live at the end and a 476 MB heap peak. Knobs that already exist, ternc ARM64 ru
 Transparent huge pages take about 13% off on Linux (tparse too: 48 -> 42 ms); fewer collections trade memory
 for time. No single change is worth more than ~15%: the cost is spread over collecting, faulting, allocating and
 string scans, all driven by the volume allocated.
+
+## Why 1.7 GB: a quadratic copy in the type checker (2026-11-10)
+
+Bytes per allocation site (uprobes on `rt_alloc*` with call stacks, every allocation of one run, mapped to source
+lines through the position table): 21M allocations, 1.46 GB counted. 28% of the bytes came from two lines of
+`generalize` in `tern/tc/check.tern`: `let keep_d = deferred[0..mk[1]]` (a copy of every deferred constraint so
+far, once per definition group: 3649 groups) and the pushes onto that copy (which reallocate it again). Filtered in
+place now (`take_mine`), and the same in `solve` and the prefix scan of `env_vars`; compiler.py's `generalize` had
+the same pattern (slice assignment in place now). Results:
+
+| | before | after |
+|---|---:|---:|
+| ternc on tern/tc: bytes allocated | 1709 MB | 1214 MB |
+| collections | 9 | 7 |
+| time (x86, noisy, median of 5) | 1901 ms | 1757 ms |
+| compiler.py `compile_source(tern/tc)` (best of 2) | 18.1 s | 15.1 s |
+
+ternc's output is byte-identical. After the fix the profile is flat: the top site is 6% (`ast._sub`, which slices
+bytes on purpose: slicing the text would cost a strlen each time), then ranges' state copies, `strings.join`,
+AST nodes and maps: the ordinary cost of the data structures.
