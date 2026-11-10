@@ -669,6 +669,16 @@ instructions take one digit each, and a reference expands to a whole number).
   held and its graph loss was still falling; the new data differs only in its mix, the layout and tokenizer are the
   same, so there is no reason to restart from the base), same window / shares / lr, 24M tokens.
 
+**The M5b data** (`m5_data/graphs_m5b`, 15 min): 40,000 graphs -> 79,838 documents (two phrasings each where
+both compile), 20.3M tokens, 3.97M target tokens (19.5%); 32,534 error-recovery examples (0.41 per document),
+3,150 tool-error questions; document lengths p50 211, p90 522, p99 692, max 941 tokens, 11% over 512, none over
+1,024; graphs per length 20,432 / 11,720 / 7,578 / 5,888 / 6,292 / 6,132 / 5,841 / 5,650 / 5,349 / 4,956 for 1..10
+(26 / 15 / 9 / 7 / 8 / 8 / 7 / 7 / 7 / 6%); calc in 47,475 documents, sort 44,267, big 42,995, vm 49,548, a stated
+number in 17,479; valid 400 graphs / 798 documents / 203k tokens. RAW896's original `tokenizer.json` beside the data
+(byte-equal to `m4_data/*`'s), the 72-token-named one as `tokenizer.bind.json`. The evaluation set
+`eval_cases_m5b.json`: 1,133 cases (270 / 269 / 270 / 270 in the four families, 54 OOD), fresh against both data
+sets' keys and the M3 exclusions. At the 0.3 share a 24M-token run sees 7.2M graph tokens, a third of the set.
+
 **M5c, first item: list-span references.** The largest M5 failure mode was counting: the model wrote four list
 elements whatever the list had. The bind layout should give it a reference the net counts: `<|arg_list_k|>` = the
 k-th list of the user turn (a maximal run of numbers whose gaps hold only list separators: the tokens of ",", ";",
