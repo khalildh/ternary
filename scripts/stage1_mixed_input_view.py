@@ -139,14 +139,21 @@ def base(pilot,pin,out,repo):
         fixed_circuit_locator='baseline compiled skills only; not selected learned parameters',
         historical_metadata='native_preparation/actor metadata are retained provenance, not current binding'))
     base_inv=inventory(view);base_pin=canonical(out/'base_inventory.json',base_inv)
-    request=dict(version=1,kind='native-fresh-latent-init-request',training_profile='integer-hybrid-joint-mixed-buckets-v1',
+    curriculum=p.get('kind')=='local-fresh-mixed-curriculum-plan'
+    profile='integer-hybrid-joint-mixed-teacher-buckets-v1' if curriculum else 'integer-hybrid-joint-mixed-buckets-v1'
+    assert json.loads((out/'logical.json').read_text())['training_profile']==profile
+    request=dict(version=2 if curriculum else 1,kind='native-fresh-latent-init-request',training_profile=profile,
         source_inventory_sha256=base_pin,source_cfg_sha256=base_inv['cfg.npy']['sha256'],
         logical_schedule_sha256=p['logical_sha256'],mapping_sha256=p['mapping_sha256'],data_profile_sha256=p['profile_sha256'],
         base_seed=20261108,latent_seed=0,layer=6,kmax=2,row_scale_q32=1<<24,norm_gain_q16=1<<16,fraction_bits=5,
         lr=p['numeric']['lr_proposal'],next_schedule_position=0,bucket_cursors=[0]*len(p['data_sources']))
+    if curriculum:request['lr_peak']=p['numeric']['lr_peak']
     request_pin=canonical(out/'request.json',request)
     binary=repo/'.claude/worktrees/codex-stage1-fresh-latent-init/build/latent_fresh_init_native'
-    assert sha(binary)=='c259d001aaca9fb9108858c14eeee06b55a3efb77f77885678be1f75ec47ed9f'
+    binary_pin='c259d001aaca9fb9108858c14eeee06b55a3efb77f77885678be1f75ec47ed9f'
+    if curriculum:
+        binary=Path(p['init_binary']['path']);binary_pin=p['init_binary']['sha256']
+    assert sha(binary)==binary_pin
     command=[str(binary),'fresh-latent-init-experimental',str(view),str(out/'request.json'),str(out/'logical.json'),
              str(out/'mapping.json'),str(out/'profile.json'),str(out/'base_inventory.json'),str(out/'delta'),base_pin,'enable_fresh_init=1']
     canonical(out/'init.command.json',command)
@@ -161,10 +168,14 @@ def base(pilot,pin,out,repo):
 def join(pilot,pin,out):
     assert sha(pilot/'pilot.json')==pin
     p=json.loads((pilot/'pilot.json').read_text());view=out/'input';delta=out/'delta'
+    curriculum=p.get('kind')=='local-fresh-mixed-curriculum-plan'
     assert not (out/'mixed_input_inventory.json').exists()
     receipt=json.loads((delta/'native_init.json').read_text());parent=json.loads((out/'base.receipt.json').read_text())
     assert receipt['source_inventory_sha256']==parent['base_inventory_sha256'] and receipt['request_sha256']==parent['request_sha256']
     declared=validate_delta(delta,receipt)
+    if curriculum:
+        assert receipt['version']==2 and receipt['class_counts']==[0,0,0,0]
+        assert receipt['logical_schedule_sha256']==p['logical_sha256']
     assert inventory(view)==json.loads((out/'base_inventory.json').read_text()),'prelatent source changed'
     for name in declared+['native_init.json']:link(delta/name,view/name)
     combined=inventory(view);combined_pin=canonical(out/'mixed_input_inventory.json',combined)
@@ -173,14 +184,19 @@ def join(pilot,pin,out):
         base_inventory_sha256=parent['base_inventory_sha256'],mixed_input_inventory_sha256=combined_pin,
         fresh_init_receipt_sha256=sha(delta/'native_init.json'),fresh_latent_files={name:sha(view/'latent'/name) for name in LATENT},
         delta_output_inventory_sha256=receipt['output_inventory_sha256'],delta_exact_regular_files=len(declared)+1,
-        initial_G=0,class_counts=[0,0,0],latent_U=0,source_base_clock=314629,E_U=314629,E_SRM=0,
+        initial_G=0,class_counts=receipt['class_counts'] if curriculum else [0,0,0],latent_U=0,
+        source_base_clock=p['selected_source']['base_clock'] if curriculum else 314629,
+        E_U=p['selected_source']['E_U_clock'] if curriculum else 314629,E_SRM=p['selected_source']['E_SRM_clock'] if curriculum else 0,
         original_cfg='preserved raw RUN bytes: B4/T512; execution B1/exact-N declared separately',
         serving_authority=False,ordinary_data_rng_continuation=False)
     canonical(out/'mixed_input.receipt.json',result)
     command=['build/latent_mixed_pilot','latent-mixed-experimental',str(view),str(out/'logical.json'),str(out/'mapping.json'),
         str(out/'train'),str(p['steps']),'enable_mixed=1','from_opt=1','profile='+str(out/'profile.json'),
-        'source_inventory_sha256='+combined_pin,'etrit=1','base_seed=20261108','seed=0','ckpt_every=100',
+        'source_inventory_sha256='+combined_pin,'etrit=1','base_seed=20261108','seed=0','ckpt_every='+str(p['checkpoint_every'] if curriculum else 100),
         'attn=recompute','attn_chunk=128','layer_recompute=1']
+    if curriculum:
+        command.extend(['lr_peak='+str(p['numeric']['lr_peak']),'ckpt_tokens='+str(p['checkpoint_tokens']),
+                        'egamma=0.0005','etau=0.05','efrac=5','elr=0','require_gpu=1'])
     canonical(out/'train.command.json',command);print(json.dumps(result))
 
 

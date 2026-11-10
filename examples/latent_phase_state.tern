@@ -4,6 +4,7 @@ import hybrid_int_model as HM
 import latent_runtime as Lat
 import latent_train as LT
 import latent_policy as LP
+import latent_kernels as K
 import trit_update as U
 from latent_train import Train
 from latent_policy import Policy
@@ -11,14 +12,15 @@ from latent_policy import Policy
 type Shared = {
     base: HM.Params, lp: Lat.Params, state: U.TState, counters: list[int],
     seed: int, base_seed: int,
-    matrices: list[tensor[int32, 2]], gains: list[tensor[int64, 2]], rows: tensor[int32, 1]
+    matrices: list[tensor[int32, 2]], gains: list[tensor[int64, 2]], rows: tensor[int32, 1],
+    head: list[HM.H2Shared]
 }
 
 fn preserve(p: LP.Policy) -> Shared {
     let t = p.latent
     return Shared { base: t.base, lp: t.lp, state: t.state, counters: t.counters,
         seed: t.seed, base_seed: t.base_backward_seed[0],
-        matrices: p.matrices, gains: p.gains, rows: p.rows }
+        matrices: p.matrices, gains: p.gains, rows: p.rows, head:HM.share_h2(t.X) }
 }
 
 fn reconcile(p: LP.Policy) {
@@ -32,7 +34,10 @@ fn reconcile(p: LP.Policy) {
         # master explicit; the old EP/EPT/WH/WT views are discarded, never used
         # as the next context's parameter source. No optimizer step is taken.
         let e = p.latent.base.mats[0]
-        assign(e.P,cast(shl(cast(e.W,"int64"),8),"int16"))
+        if p.latent.X.gpu {
+            let n=shape(e.W)[0]*shape(e.W)[1]
+            launch(K.sync_trit_master,HM.cdiv(n,256),HM.flat8(e.W),reshape(e.P,[-1]),n)
+        } else { assign(e.P,cast(shl(cast(e.W,"int64"),8),"int16")) }
     }
     HM.set_freeze(old)
 }
@@ -46,7 +51,7 @@ fn drop(active: list[LP.Policy]) {
 }
 
 fn attach(s: Shared, c: HM.Cfg, gpu: logic, k) -> LP.Policy {
-    let fresh = LT.create(c,s.base,s.lp,gpu,k,s.seed)
+    let fresh = LT.create_with_h2(c,s.base,s.lp,gpu,k,s.seed,s.head)
     s.counters[1] = k
     let t = Train { state: s.state, counters: s.counters,
         base_backward_seed: [s.base_seed], ..fresh }
