@@ -31,14 +31,25 @@ def sparse_state_code(vector, active=5):
     return code
 
 
-def build_tensor(sequences, codes, max_local, recent_window, matchings, seed):
+def constant_state_code(width):
+    code = np.zeros(width, dtype=np.int8)
+    code[:5] = 1
+    return code
+
+
+def build_tensor(sequences, codes, max_local, recent_window, matchings, seed,
+                 context_mode="rolling"):
+    if context_mode not in ("rolling", "constant"):
+        raise ValueError(f"Unknown context mode: {context_mode}")
     vectors_by_arity = defaultdict(list)
     skipped_complete_windows = 0
+    fixed_code = constant_state_code(len(next(iter(codes.values()))))
     for sequence in sequences:
         state = RollingContext(codes, recent_window)
         for target_position in range(1, len(sequence)):
             state.push(sequence[target_position - 1])
-            state_code = sparse_state_code(state.vector())
+            state_code = (sparse_state_code(state.vector()) if context_mode == "rolling"
+                          else fixed_code)
             target_code = codes[sequence[target_position]]
             for local in range(1, min(max_local, target_position) + 1):
                 if target_position - local == 0 and target_position == len(sequence) - 1:
@@ -59,13 +70,15 @@ def build_tensor(sequences, codes, max_local, recent_window, matchings, seed):
     return cells, skipped_complete_windows
 
 
-def tensor_rank(state, recent_tokens, cells, codes, candidates, candidate_codes, local):
+def tensor_rank(state, recent_tokens, cells, codes, candidates, candidate_codes, local,
+                context_mode="rolling"):
     arity = local + 2
     if arity not in cells or len(recent_tokens) < local:
         return None
     coordinates, counters, _associations = cells[arity]
     cue = np.zeros((arity, candidate_codes.shape[1]), dtype=np.int8)
-    cue[0] = sparse_state_code(state.vector())
+    cue[0] = (sparse_state_code(state.vector()) if context_mode == "rolling"
+              else constant_state_code(candidate_codes.shape[1]))
     cue[1:-1] = [codes[token] for token in recent_tokens[-local:]]
     scores = read_scores(coordinates, counters, cue, arity - 1)
     similarity = candidate_codes.astype(np.int64) @ scores

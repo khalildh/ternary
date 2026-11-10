@@ -1,8 +1,8 @@
 # Sparse associative memory experiments
 
-This directory preserves the Python experiments from the 2026-11-09 exploration of sparse ternary associative memories. It starts with 4- and 5-way recall, moves to variable arity and sparse tensor writes, then tests letter spans, context-derived codes, bounded composition, Hugging Face tokenization, sparse context weighting, and rolling-context prediction. The small text corpus is deliberately patterned. These are research probes, not a trained language model or a claim of large-scale capacity.
+This directory preserves the Python experiments from the 2026-11-09 exploration of sparse ternary associative memories. It starts with 4- and 5-way recall, moves to variable arity and sparse tensor writes, then tests letter spans, context-derived codes, bounded composition, Hugging Face tokenization, sparse context weighting, rolling-context prediction, and a small held-out TinyStories probe. The original text corpus is deliberately patterned. These are research probes, not a trained language model or a claim of large-scale capacity.
 
-The scripts are kept together because later experiments import helpers from earlier ones. `requirements.txt` pins the measured NumPy, Matplotlib, and Transformers versions. Historical CSV, JSON, PNG, and `.npz` results are retained; duplicate ZIP delivery bundles and Python bytecode caches are omitted. Paths in copied JSON were made relative to this directory and CSV line endings were normalized for portability; numeric results were not changed.
+The scripts are kept together because later experiments import helpers from earlier ones. `requirements.txt` pins the measured NumPy, Matplotlib, Transformers, and Requests versions. Historical CSV, JSON, PNG, and `.npz` results are retained; duplicate ZIP delivery bundles and Python bytecode caches are omitted. Paths in copied JSON were made relative to this directory and CSV line endings were normalized for portability; numeric results were not changed.
 
 ## Stages
 
@@ -17,6 +17,7 @@ The scripts are kept together because later experiments import helpers from earl
 | Bounded spans and sentence generation | `bounded_span_composition.py`, `fox_sentence_recovery.py` | Corresponding results, reports, timing, and graph |
 | Learned and external tokenization | `recursive_context_tokenizer.py`, `huggingface_tokenizer_probe.py`, `huggingface_token_memory.py`, `huggingface_variable_arity_memory.py` | Corresponding results and reports |
 | Context weighting and rolling state | `sparse_polynomial_context.py`, `rolling_signed_context_memory.py`, `rolling_narity_token_memory.py` | Width-64/256 results, reports, and graphs |
+| Held-out TinyStories probe | `tinystories_probe.py`, `plot_tinystories_probe.py` | `tinystories_probe_report.md`, seeded JSON results, and graph |
 
 The corpus for the span experiments is `concept_space_corpus.txt`. `token_memory_corpus.txt` is a separate text input for the earlier tokenized-memory probe. The report for each stage describes its query and storage semantics. In particular, exact return-all retrieval uses an association or span index; tensor contraction produces a scored candidate. The nested-span experiment keeps both mechanisms: reverse composition links enumerate all complete sequences containing `fox`, while the sparse tensor recovers a parent from two child codes.
 
@@ -51,3 +52,4 @@ The original 12-way experiment is more resource-intensive. See `n12_sparse_tenso
 - The width-64 all-span tensor is overloaded by 21,428 overlapping relationships; wider codes improve sampled retrieval at a storage cost. `all_span_sparse_tensor_report.md` gives the measured tradeoff.
 - The reported noisy tensor cues erase or flip active **code trits**. Missing raw letters are handled by the separate relative-letter probe; an end-to-end noisy-text system was not benchmarked.
 - The rolling-context benchmark measures bounded prediction work at a fixed trained memory size. Its 4,096-token input is synthetic; it does not establish useful long-range language modeling. See `rolling_narity_token_memory_report.md` for held-out results and timing limits.
+- The TinyStories probe uses real held-out stories and shows a large gap between stored-prompt recall and held-out prediction. See `tinystories_probe_report.md`; the public text sample is fetched when rerunning and cached under ignored `work/`.
