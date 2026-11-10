@@ -1,0 +1,305 @@
+// The compiled tool nets in the browser (docs/hf_space.md "Tools in the browser"): tfs/circuit.py's runner in C, one
+// position at a time beside decoder.c's hybrid, and tfs/tools.py's arbiter. A net is examples/wire/toolnet.tern's
+// export (space/web/toolnets.py packs it): a token feature table, a position table, constants, ReGLU operations in
+// levels (every coefficient a trit), and hard attention heads through the model's integer softmax (tern/intref.py
+// iscores / isoftmax / iexp, the integers of tfs/net.py Net.attend). The arbiter: the first tool that fires (in
+// priority order) forces the token its output code names; where none fires the readout's mask lowers every reserved
+// or padding token's score by B nb (the two-level head's member scores: tfs/tools.py `bump`, docs/hf_space.md).
+//
+// Integers only, int64 arithmetic wrapping as numpy's (the reference computes in int64 too); the key / value caches
+// are int32 (their ranges are a few thousand / a million: checked, and tn_err() reports an overflow).
+// C, not tern: tern has no WebAssembly target. Built into decoder.wasm with decoder.c (build_wasm.sh), and natively
+// for the checks (test_native.c).
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#define EXPORT EMSCRIPTEN_KEEPALIVE
+#else
+#define EXPORT
+#endif
+
+typedef int64_t i64;
+typedef int32_t i32;
+typedef uint64_t u64;
+
+#define TN_MAGIC 0x746F6F6C6E657431LL
+#define TN_MAXT 64
+#define TN_MAXNB 32
+#define MUL(a, b) ((i64)((u64)(a) * (u64)(b)))       // wrapping, as numpy's int64
+#define ADD(a, b) ((i64)((u64)(a) + (u64)(b)))
+#define SUB(a, b) ((i64)((u64)(a) - (u64)(b)))
+
+static inline i64 tn_rshr(i64 v, int s) { return s > 0 ? (i64)((u64)v + ((u64)1 << (s - 1))) >> s : v; }
+static inline i64 tn_fdiv(i64 a, i64 b) { i64 q = a / b; return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q; }
+static inline i64 tn_sat32(i64 v) { return v > 2147483647LL ? 2147483647LL : v < -2147483648LL ? -2147483648LL : v; }
+
+static const i64 TN_EXP_C[4] = {127494503, 515997870, 1070942615, 1073682383};
+#define TN_LN2 45426
+
+static int tn_error;
+
+static i64 tn_iexp(i64 d) {                       // intref.iexp: exp(d / 2^16) in Q30, d <= 0
+    if (d > 0) { tn_error = 1; d = 0; }           // (a wrapped score: never on the checked streams)
+    i64 z = tn_fdiv(-d, TN_LN2), r = ADD(d, MUL(z, TN_LN2)), y = TN_EXP_C[0];
+    for (int i = 1; i < 4; i++) y = ADD(tn_rshr(MUL(y, r), 16), TN_EXP_C[i]);
+    return z > 40 ? 0 : tn_rshr(y, (int)z);
+}
+
+typedef struct {
+    i32 depth, m, nq, nqt, nkt, nv;
+    const i32 *qc, *qw, *kc, *kw, *v, *o;
+    const i64 *qa, *ka;
+    i32 *K, *V;                                   // (tmax, nq), (tmax, nv)
+} Head;
+
+typedef struct {
+    i64 lo, S, n, nfeat, npos, nconst, nops, nopl, nopg, nheads, depth, fire_w, notfire_w, nrows;
+    const i32 *out_w, *feat_w, *rows_id, *pos_w, *pos_off, *const_w, *op_w, *op_d, *lr, *lw, *gr, *gw;
+    const int8_t *feat_code, *feat_def, *rows, *pos_kind, *lc, *gc;
+    const i64 *const_v;
+    Head *heads;
+    i64 *vals, *left, *gate, *q;
+    i32 *lvl_op, *lvl_l, *lvl_g, *lvl_h;          // the first op / left triple / gate triple / head of each level
+    i64 fire, notfire, code[TN_MAXNB];
+} Tool;
+
+static struct {
+    i64 V, v0, nb, NT, NM, tmax;
+    const i32 *masked;
+    uint8_t *mask;                                // a bit per token
+    Tool T[TN_MAXT];
+    int on;
+    i64 forced, fired;
+    i64 *e, *s;                                   // (tmax) scores and exps
+} N;
+
+static const uint8_t *tn_take(const uint8_t **p, size_t n) {
+    const uint8_t *r = *p;
+    *p += (n + 15) & ~(size_t)15;
+    return r;
+}
+
+// the blob of toolnets.py: 0 on success
+EXPORT int tn_init(const uint8_t *blob, i64 tmax) {
+    const i64 *h = (const i64 *)blob;
+    if (h[0] != TN_MAGIC) return 1;
+    N.V = h[1]; N.v0 = h[2]; N.nb = h[3]; N.NT = h[4]; N.NM = h[5]; N.tmax = tmax;
+    if (N.NT > TN_MAXT || N.nb > TN_MAXNB) return 2;
+    const uint8_t *p = blob + 16 * 8;
+    N.masked = (const i32 *)tn_take(&p, N.NM * 4);
+    N.mask = calloc((N.V + 7) / 8, 1);
+    if (!N.mask) return 3;
+    for (i64 i = 0; i < N.NM; i++) N.mask[N.masked[i] >> 3] |= (uint8_t)(1 << (N.masked[i] & 7));
+    N.e = malloc(tmax * 8); N.s = malloc(tmax * 8);
+    for (int t = 0; t < N.NT; t++) {
+        Tool *T = &N.T[t];
+        const i64 *th = (const i64 *)tn_take(&p, 32 * 8);
+        T->lo = th[0]; T->S = th[1]; T->n = th[2]; T->nfeat = th[3]; T->npos = th[4]; T->nconst = th[5];
+        T->nops = th[6]; T->nopl = th[7]; T->nopg = th[8]; T->nheads = th[9]; T->depth = th[10];
+        T->fire_w = th[11]; T->notfire_w = th[12]; T->nrows = th[13];
+        i64 nqt = th[14], nkt = th[15], nvt = th[16];
+        T->out_w = (const i32 *)tn_take(&p, N.nb * 4);
+        T->feat_w = (const i32 *)tn_take(&p, T->nfeat * 4);
+        T->feat_code = (const int8_t *)tn_take(&p, T->nfeat);
+        T->feat_def = (const int8_t *)tn_take(&p, T->nfeat);
+        T->rows_id = (const i32 *)tn_take(&p, T->nrows * 4);
+        T->rows = (const int8_t *)tn_take(&p, T->nrows * T->nfeat);
+        T->pos_w = (const i32 *)tn_take(&p, T->npos * 4);
+        T->pos_kind = (const int8_t *)tn_take(&p, T->npos);
+        T->pos_off = (const i32 *)tn_take(&p, T->npos * 4);
+        T->const_w = (const i32 *)tn_take(&p, T->nconst * 4);
+        T->const_v = (const i64 *)tn_take(&p, T->nconst * 8);
+        T->op_w = (const i32 *)tn_take(&p, T->nops * 4);
+        T->op_d = (const i32 *)tn_take(&p, T->nops * 4);
+        T->lr = (const i32 *)tn_take(&p, T->nopl * 4);
+        T->lw = (const i32 *)tn_take(&p, T->nopl * 4);
+        T->lc = (const int8_t *)tn_take(&p, T->nopl);
+        T->gr = (const i32 *)tn_take(&p, T->nopg * 4);
+        T->gw = (const i32 *)tn_take(&p, T->nopg * 4);
+        T->gc = (const int8_t *)tn_take(&p, T->nopg);
+        const i32 *hh = (const i32 *)tn_take(&p, T->nheads * 6 * 4);
+        const i32 *qc = (const i32 *)tn_take(&p, nqt * 4), *qw = (const i32 *)tn_take(&p, nqt * 4);
+        const i64 *qa = (const i64 *)tn_take(&p, nqt * 8);
+        const i32 *kc = (const i32 *)tn_take(&p, nkt * 4), *kw = (const i32 *)tn_take(&p, nkt * 4);
+        const i64 *ka = (const i64 *)tn_take(&p, nkt * 8);
+        const i32 *vw = (const i32 *)tn_take(&p, nvt * 4), *ow = (const i32 *)tn_take(&p, nvt * 4);
+        T->heads = calloc(T->nheads, sizeof(Head));
+        T->vals = calloc(T->n, 8); T->left = calloc(T->nops, 8); T->gate = calloc(T->nops, 8);
+        T->lvl_op = calloc(T->depth + 2, 4); T->lvl_l = calloc(T->depth + 2, 4);
+        T->lvl_g = calloc(T->depth + 2, 4); T->lvl_h = calloc(T->depth + 2, 4);
+        if (!T->heads || !T->vals || !T->left || !T->gate || !T->lvl_op || !T->lvl_l || !T->lvl_g || !T->lvl_h) return 3;
+        i64 oq = 0, ok = 0, ov = 0, maxq = 1;
+        for (int i = 0; i < T->nheads; i++) {
+            Head *H = &T->heads[i];
+            H->depth = hh[6 * i]; H->m = hh[6 * i + 1]; H->nq = hh[6 * i + 2];
+            H->nqt = hh[6 * i + 3]; H->nkt = hh[6 * i + 4]; H->nv = hh[6 * i + 5];
+            H->qc = qc + oq; H->qw = qw + oq; H->qa = qa + oq; oq += H->nqt;
+            H->kc = kc + ok; H->kw = kw + ok; H->ka = ka + ok; ok += H->nkt;
+            H->v = vw + ov; H->o = ow + ov; ov += H->nv;
+            H->K = calloc((size_t)tmax * H->nq, 4);
+            H->V = calloc((size_t)tmax * H->nv, 4);
+            if (!H->K || !H->V) return 3;
+            if (H->nq > maxq) maxq = H->nq;
+            if (i && H->depth < T->heads[i - 1].depth) return 4;
+        }
+        T->q = malloc(maxq * 8);
+        // the levels: the ops (and their triples, sorted by row) and the heads are sorted by depth
+        for (int d = 0, i = 0, l = 0, g = 0, hi = 0; d <= T->depth + 1; d++) {
+            while (i < T->nops && T->op_d[i] < d) i++;
+            while (l < T->nopl && T->lr[l] < i) l++;
+            while (g < T->nopg && T->gr[g] < i) g++;
+            while (hi < T->nheads && T->heads[hi].depth < d) hi++;
+            T->lvl_op[d] = i; T->lvl_l[d] = l; T->lvl_g[d] = g; T->lvl_h[d] = hi;
+        }
+        for (int i = 1; i < T->nops; i++) if (T->op_d[i] < T->op_d[i - 1]) return 4;
+        for (int i = 1; i < T->nopl; i++) if (T->lr[i] < T->lr[i - 1]) return 4;
+        for (int i = 1; i < T->nopg; i++) if (T->gr[i] < T->gr[i - 1]) return 4;
+    }
+    N.on = 1;
+    N.forced = -1; N.fired = 0;
+    tn_error = 0;
+    return 0;
+}
+
+EXPORT void tn_enable(int on) { N.on = on && N.NT > 0; N.forced = -1; N.fired = 0; }
+EXPORT int tn_enabled(void) { return N.on; }
+EXPORT i64 tn_forced(void) { return N.on ? N.forced : -1; }   // the token forced after the last fed one, or -1
+EXPORT int tn_err(void) { return tn_error; }
+EXPORT void tn_reset(void) { N.forced = -1; N.fired = 0; }   // after a cache truncation: the next feed recomputes
+
+static inline int tn_masked(i64 id) { return (N.mask[id >> 3] >> (id & 7)) & 1; }
+
+// the readout's mask on a member score where no tool fires: sat(score - B nb, 32) on reserved / padding tokens
+EXPORT i64 tn_mask_score(i64 id, i64 score) {
+    if (!N.on || N.fired || !tn_masked(id)) return score;
+    return tn_sat32(score - ((i64)N.nb << 24));
+}
+
+// tfs/net.py Net.attend for one query at position p over the cached keys 0..p of head H (nv values -> vals[o])
+static void tn_attend(Tool *T, Head *H, i64 p) {
+    i64 *q = T->q, *vals = T->vals;
+    int nq = H->nq, nv = H->nv;
+    i64 scale = (i64)1 << (6 + H->m), isq = (i64)1 << (15 - H->m);      // isqrt(2^30 / 4^m)
+    for (int c = 0; c < nq; c++) q[c] = 0;
+    for (int i = 0; i < H->nqt; i++) q[H->qc[i]] = ADD(q[H->qc[i]], MUL(H->qa[i], vals[H->qw[i]]));
+    for (int c = 0; c < nq; c++) q[c] = MUL(q[c], scale);
+    i64 mx = INT64_MIN;
+    for (i64 j = 0; j <= p; j++) {
+        const i32 *k = H->K + j * nq;
+        i64 dot = 0;
+        for (int c = 0; c < nq; c++) dot = ADD(dot, MUL(q[c], (i64)k[c]));
+        i64 sc = (i64)(((u64)MUL(dot, isq) + ((u64)1 << 20))) >> 21;    // rshr(dot isq, 2 F_H + F_ISQ - F_S)
+        N.s[j] = sc;
+        if (sc > mx) mx = sc;
+    }
+    i64 S = 0;
+    for (i64 j = 0; j <= p; j++) { N.e[j] = tn_iexp(SUB(N.s[j], mx)); S += N.e[j]; }
+    for (i64 j = 0; j <= p; j++) N.e[j] = ((N.e[j] << 15) + (S >> 1)) / S;     // the probabilities, Q15
+    for (int i = 0; i < nv; i++) {
+        i64 acc = 0;
+        for (i64 j = 0; j <= p; j++) acc = ADD(acc, MUL(N.e[j], (i64)H->V[j * nv + i]));
+        i64 o = tn_sat32(tn_rshr(acc, 10));                                   // rshr(p v, F_P + F_H - F_X), sat 32
+        vals[H->o[i]] = tn_rshr(o, 5);
+    }
+}
+
+static inline i32 tn_i32(i64 v) {
+    if (v > 2147483647LL || v < -2147483648LL) { tn_error = 2; return (i32)tn_sat32(v); }
+    return (i32)v;
+}
+
+static void tn_step(Tool *T, i64 tok, i64 p) {
+    i64 *vals = T->vals;
+    memset(vals, 0, T->n * 8);
+    // the token's features: its code bits, the flag columns' defaults or its exception row
+    const int8_t *row = NULL;
+    i64 lo = 0, hi = T->nrows - 1;
+    while (lo <= hi) {
+        i64 mid = (lo + hi) >> 1;
+        if (T->rows_id[mid] == tok) { row = T->rows + mid * T->nfeat; break; }
+        if (T->rows_id[mid] < tok) lo = mid + 1; else hi = mid - 1;
+    }
+    for (int f = 0; f < T->nfeat; f++) {
+        int b = T->feat_code[f];
+        vals[T->feat_w[f]] = b >= 0 ? 2 * ((tok >> b) & 1) - 1 : row ? row[f] : T->feat_def[f];
+    }
+    for (int f = 0; f < T->npos; f++) {                                       // tfs/net.py pos_features
+        i64 x = p + T->pos_off[f], v;
+        if (x < 0) x = 0;
+        i64 a = x >> 10, b = (x >> 5) & 31, c = x & 31;
+        switch (T->pos_kind[f]) {
+            case 0: v = p; break;
+            case 1: v = p == 0; break;
+            case 2: v = a; break;
+            case 3: v = a * a; break;
+            case 4: v = b; break;
+            case 5: v = b * b; break;
+            case 6: v = c; break;
+            case 7: v = c * c; break;
+            default: v = a * a + b * b + c * c;
+        }
+        vals[T->pos_w[f]] = v;
+    }
+    for (int i = 0; i < T->nconst; i++) vals[T->const_w[i]] = T->const_v[i];
+    for (int d = 1; d <= T->depth; d++) {
+        for (int hi2 = T->lvl_h[d]; hi2 < T->lvl_h[d + 1]; hi2++) {           // the heads of this level
+            Head *H = &T->heads[hi2];
+            i32 *k = H->K + p * H->nq;
+            for (int c = 0; c < H->nq; c++) k[c] = 0;
+            for (int i = 0; i < H->nkt; i++) {                                 // (int32: the keys' values are small)
+                i64 kv = ADD((i64)k[H->kc[i]], MUL(H->ka[i], vals[H->kw[i]]));
+                k[H->kc[i]] = tn_i32(kv);
+            }
+            for (int i = 0; i < H->nv; i++) H->V[p * H->nv + i] = tn_i32(vals[H->v[i]]);
+            tn_attend(T, H, p);
+        }
+        int o0 = T->lvl_op[d], o1 = T->lvl_op[d + 1];                           // the ReGLUs of this level
+        if (o0 == o1) continue;
+        for (int i = o0; i < o1; i++) { T->left[i] = 0; T->gate[i] = 0; }
+        for (int i = T->lvl_l[d]; i < T->lvl_l[d + 1]; i++)
+            T->left[T->lr[i]] = ADD(T->left[T->lr[i]], MUL((i64)T->lc[i], vals[T->lw[i]]));
+        for (int i = T->lvl_g[d]; i < T->lvl_g[d + 1]; i++)
+            T->gate[T->gr[i]] = ADD(T->gate[T->gr[i]], MUL((i64)T->gc[i], vals[T->gw[i]]));
+        for (int i = o0; i < o1; i++) vals[T->op_w[i]] = MUL(T->left[i], T->gate[i] > 0 ? T->gate[i] : 0);
+    }
+    T->fire = vals[T->fire_w];
+    T->notfire = vals[T->notfire_w];
+    for (int b = 0; b < N.nb; b++) T->code[b] = vals[T->out_w[b]];
+}
+
+// every net at position p on token tok, then the arbiter: 0 on success
+EXPORT int tn_feed(i64 tok, i64 p) {
+    if (!N.on) return 0;
+    if (p >= N.tmax || tok < 0 || tok >= N.V) return 1;
+    i64 before = 0, code[TN_MAXNB];
+    for (int b = 0; b < N.nb; b++) code[b] = 0;
+    N.fired = 0;
+    for (int t = 0; t < N.NT; t++) {
+        Tool *T = &N.T[t];
+        tn_step(T, tok, p);
+        i64 g = 1 - before > 0 ? 1 - before : 0;                              // tfs/tools.py Toolset.arbitrate
+        for (int b = 0; b < N.nb; b++) code[b] += T->code[b] * g;
+        N.fired += T->fire * g;
+        before += T->fire;
+    }
+    N.forced = -1;
+    if (N.fired) {
+        i64 id = 0;
+        for (int b = 0; b < N.nb; b++) if (code[b] > 0) id |= (i64)1 << b;    // tfs/net.py decode_code
+        N.forced = id;
+    }
+    return 0;
+}
+
+// for the checks: tool t's last outputs (what 0: fire, 1: notfire, 2 + b: code bit b), the tool count
+EXPORT i64 tn_out(int t, int what) {
+    if (t < 0 || t >= N.NT) return 0;
+    return what == 0 ? N.T[t].fire : what == 1 ? N.T[t].notfire : N.T[t].code[what - 2];
+}
+EXPORT i64 tn_count(void) { return N.NT; }
+EXPORT i64 tn_nb(void) { return N.nb; }
+EXPORT i64 tn_wire(int t, i64 w) { return (t < 0 || t >= N.NT || w < 0 || w >= N.T[t].n) ? 0 : N.T[t].vals[w]; }
+EXPORT i64 tn_wires(int t) { return (t < 0 || t >= N.NT) ? 0 : N.T[t].n; }

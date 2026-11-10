@@ -26,6 +26,14 @@
 typedef int64_t i64;
 typedef int32_t i32;
 
+// the tool nets (tool_nets.c, docs/hf_space.md "Tools in the browser"): fed beside the hybrid, they force a token
+// (the arbiter) or mask the reserved tokens' member scores
+int tn_enabled(void);
+int tn_feed(i64 tok, i64 p);
+i64 tn_forced(void);
+i64 tn_mask_score(i64 id, i64 score);
+void tn_reset(void);
+
 #define I32MAX ((i64)2147483647)
 #define QKV_MAX (((i64)1 << 20) - 1)
 #define P_MAX (((i64)1 << 24) - 1)
@@ -143,7 +151,7 @@ EXPORT int dec_init(const uint8_t *blob) {
 EXPORT i64 dec_tmax(void) { return M.TMAX; }
 EXPORT i64 dec_pos(void) { return M.pos; }
 // truncate the cache to keep positions (append-only: positions past keep are overwritten as they are fed again)
-EXPORT void dec_keep(i64 keep) { if (keep >= 0 && keep < M.pos) M.pos = keep; }
+EXPORT void dec_keep(i64 keep) { if (keep >= 0 && keep < M.pos) { M.pos = keep; tn_reset(); } }
 
 // ------------------------------------------------------------------ dot products
 
@@ -334,6 +342,7 @@ EXPORT int dec_feed(i64 tok) {
     M.fa = inorm(M.x, M.gf, M.fq);
     lin(M.fq, M.fa, M.grp, M.egrp, (int)M.NG, 16, I32MAX, NULL, M.gl);
     M.pos = Lk;
+    if (tn_enabled() && tn_feed(tok, p0)) return 2;              // the tool nets at the same position
     return 0;
 }
 
@@ -354,6 +363,7 @@ static void group_scores(int g, i64 *out) {
         i64 mult = rshr(M.fa * M.eE[v], 24);
         out[t] = clampv(rshr(acc * mult, 16), I32MAX);
     }
+    if (tn_enabled()) for (int t = 0; t < M.S; t++) out[t] = tn_mask_score(M.members[g * M.S + t], out[t]);
 }
 
 // ------------------------------------------------------------------ sampling (intref_hybrid_decode.sample, intref_head2)
@@ -390,9 +400,11 @@ static void isoft(const i64 *s, int n, i64 *out) {               // intref_head2
 }
 
 // the next token: temp Q16 (<= 0: the certified greedy of intref_head2.greedy), top_k (0: all), the seed; the
-// sampler's counter is the position (Decoder.pos)
+// sampler's counter is the position (Decoder.pos). With the tool nets on, a forced token is the next token (it leads
+// every other by 2B under the readout), else the reserved tokens are masked (group_scores)
 EXPORT i64 dec_sample(i64 temp, i64 top_k, double seedd) {
     i64 seed = (i64)seedd, ctr = M.pos;
+    if (tn_enabled() && tn_forced() >= 0) return tn_forced();
     if (temp > 0) {
         int g = sample1(M.gl, (int)M.NG, temp, top_k, seed, ctr, 0);
         group_scores(g, M.tok);

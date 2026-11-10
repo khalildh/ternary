@@ -1,9 +1,12 @@
 """The browser decoder's weights: an integer hybrid checkpoint as one blob for space/web/decoder.c (docs/hf_space.md).
 
-    uv run python space/web/export_web.py RUN/step_NNNNN OUT [--tmax 2048] [--chunk-mb 24]
+    uv run python space/web/export_web.py RUN/step_NNNNN OUT [--tmax 2048] [--chunk-mb 24] [--nets DIR] [--no-tools]
 
 OUT gets model.NNN.gz (the blob in gzip parts, each gunzipped on its own in the browser), tokenizer.json.gz (the
-run's) and model.json (the parts, the blob's size, the context, the reply cap). The blob is what decoder.c `dec_init` reads: a header of
+run's) and model.json (the parts, the blob's size, the context, the reply cap). A tools checkpoint (STEP/tools.json)
+also gets tools.bin.gz, the compiled tool nets for space/web/tool_nets.c (space/web/toolnets.py: the format and which
+nets; --nets DIR: where to find a net the step and its weight source lack; --no-tools: leave them out), and model.json
+lists them ("tools"). The blob is what decoder.c `dec_init` reads: a header of
 int64s, then the arrays in a fixed order, each starting at a multiple of 16 bytes:
 
     E          trits packed 4 per byte (2 bits: 0, 1 -> +1, 2 -> -1), (V, D) row-major; E.e int64 (V)
@@ -28,6 +31,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 MAGIC = 0x7465726E68796231          # "ternhyb1"
 I64 = np.int64
@@ -85,9 +89,23 @@ def main():
     p.add_argument("--tmax", type=int, default=2048)
     p.add_argument("--chunk-mb", type=int, default=24)
     p.add_argument("--max-new", type=int, default=256, help="the most new tokens per reply (the page's cap)")
+    p.add_argument("--nets", action="append", default=[], help="a directory holding tool nets (STEP/<dir> first)")
+    p.add_argument("--no-tools", action="store_true", help="no tool nets, even for a tools checkpoint")
     a = p.parse_args()
     b, cfg = blob(a.ckpt, a.tmax)
     os.makedirs(a.out, exist_ok=True)
+    tools = None
+    if not a.no_tools and os.path.exists(os.path.join(a.ckpt, "tools.json")):
+        import toolnets as TW
+        ts, nets = TW.load(a.ckpt, nets=a.nets)
+        assert ts.V == cfg.V, f"tools.json V {ts.V}, the model's {cfg.V}"
+        tb = TW.blob(ts, nets)
+        with open(os.path.join(a.out, "tools.bin.gz"), "wb") as f:
+            f.write(gzip.compress(tb, 9, mtime=0))
+        tools = {**TW.meta(ts, nets), "file": "tools.bin.gz", "bytes": len(tb),
+                 "gz_bytes": os.path.getsize(os.path.join(a.out, "tools.bin.gz")),
+                 "sources": {t.kind: t.net_dir for t in nets}}
+        print(f"tools: {[t.kind for t in nets]}, {len(tb) / 1e6:.2f} MB, {tools['gz_bytes'] / 1e6:.2f} MB gzip")
     n = a.chunk_mb << 20
     names = []
     for i in range(0, len(b), n):
@@ -101,7 +119,7 @@ def main():
     size = sum(os.path.getsize(os.path.join(a.out, x)) for x in names)
     meta = {"parts": names, "bytes": len(b), "gz_bytes": size, "tmax": a.tmax, "max_new": a.max_new, "vocab": cfg.V,
             "model": os.path.basename(os.path.dirname(os.path.abspath(a.ckpt))) + "/" +
-            os.path.basename(os.path.abspath(a.ckpt))}
+            os.path.basename(os.path.abspath(a.ckpt)), "tools": tools}
     with open(os.path.join(a.out, "model.json"), "w") as f:
         json.dump(meta, f)
     print(f"{a.out}: blob {len(b) / 1e6:.1f} MB, {len(names)} parts, {size / 1e6:.1f} MB gzip")

@@ -7,12 +7,12 @@
 <style>
 :root {
   --bg: #fafaf8; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e2dc; --accent: #3b4fd8;
-  --user: #eef0fc; --bot: #ffffff; --warn: #a14a00;
+  --user: #eef0fc; --bot: #ffffff; --warn: #a14a00; --forced: #0b6e4f; --forced-bg: #e3f4ec; --tool: #7a3e9d; --tool-bg: #f1e8f7;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --muted: #9a9993; --line: #33332f; --accent: #8c9bff;
-          --user: #232847; --bot: #1e1e1c; --warn: #f0a050; }
+          --user: #232847; --bot: #1e1e1c; --warn: #f0a050; --forced: #7fd8b0; --forced-bg: #16352a; --tool: #d3a6f0; --tool-bg: #33253d; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -27,6 +27,8 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .btn:hover { border-color: var(--muted); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .btn:disabled { opacity: .5; cursor: default; }
+label.toggle { display: none; align-items: center; gap: 6px; font-size: 13.5px; cursor: pointer; }
+label.toggle.on { display: inline-flex; }
 #status { padding: 6px 16px; font-size: 12.5px; color: var(--muted); border-bottom: 1px solid var(--line); min-height: 30px; }
 #bar { height: 3px; background: var(--line); border-radius: 2px; margin-top: 4px; overflow: hidden; }
 #bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
@@ -37,6 +39,12 @@ main { flex: 1; overflow-y: auto; padding: 16px; }
 .msg.assistant { background: var(--bot); }
 .msg .meta { display: block; color: var(--muted); font-size: 11.5px; margin-top: 6px; white-space: normal; }
 .msg.err { color: var(--warn); }
+.forced { color: var(--forced); background: var(--forced-bg); border-radius: 3px; }
+.tool { color: var(--tool); background: var(--tool-bg); border-radius: 3px; }
+.tok { font: 11.5px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 4px; margin: 0 1px; border-radius: 4px;
+       border: 1px solid currentColor; opacity: .9; white-space: nowrap; }
+.legend { font-size: 12px; color: var(--muted); }
+.legend span { margin-right: 10px; }
 .empty { color: var(--muted); text-align: center; margin-top: 12vh; }
 footer { border-top: 1px solid var(--line); padding: 10px 16px; }
 form { max-width: 760px; margin: 0 auto; display: flex; gap: 8px; align-items: flex-end; }
@@ -52,8 +60,9 @@ details textarea { width: 100%; margin-top: 8px; }
 <body>
 <header>
   <h1>Ternary Chat</h1>
-  <span class="note">next6-l8: an integer-only ternary hybrid (225M parameters), running in your browser. A base model, research demo: often wrong, not for advice.</span>
+  <span class="note" id="note">An integer-only ternary hybrid running in your browser. A research demo: often wrong, not for advice.</span>
   <span class="spacer"></span>
+  <label class="toggle" id="toolsLabel" title="Compiled tool nets beside the model: calculator, list operations, big numbers, the interpreter, operand binding and the echo. The tokens they force are highlighted."><input type="checkbox" id="tools" checked> Tools</label>
   <button class="btn" id="clear" type="button">Clear</button>
 </header>
 <div id="status"><span id="stext">Starting…</span><div id="bar"><div></div></div></div>
@@ -75,6 +84,8 @@ details textarea { width: 100%; margin-top: 8px; }
     <textarea id="system" rows="2" placeholder="System text (optional)"></textarea>
     <p>Temperature 0 is the certified greedy choice. The same seed and settings repeat a reply exactly, token for token
       the reply of the tern decoder on a Mac. Context 2048 tokens; replies of at most 256.</p>
+    <p class="legend" id="legend" hidden>In a reply: <span class="tool">tool tokens the model wrote</span> <span class="forced">tokens a tool net forced</span>
+      (a call's exact digits after <span class="tok">bind_go</span>, a result, an echoed answer). Turning tools off reads the conversation again from the start.</p>
   </details>
 </footer>
 <script type="module">
@@ -97,6 +108,18 @@ function add(role, text) {
   d.scrollIntoView({ block: "end" });
   return d;
 }
+// a reply's piece: special tokens <|name|> as chips, coloured by its kind (text / tool / forced)
+function piece(text, kind) {
+  const span = document.createElement("span");
+  if (kind !== "text") span.className = kind;
+  for (const part of text.split(/(<\|[^|>]+\|>)/)) {
+    if (!part) continue;
+    const m = part.match(/^<\|([^|>]+)\|>$/);
+    if (m) { const c = document.createElement("span"); c.className = "tok"; c.textContent = m[1]; span.append(c); }
+    else span.append(part);
+  }
+  return span;
+}
 function setBusy(b) {
   busy = b;
   $("send").textContent = b ? "Stop" : "Send";
@@ -105,7 +128,8 @@ function setBusy(b) {
 }
 function params() {
   const v = (id) => $(id).value;
-  return { temp: Number(v("temp")), top_k: Number(v("top_k")), max_new: Number(v("max_new")), seed: v("seed") };
+  return { temp: Number(v("temp")), top_k: Number(v("top_k")), max_new: Number(v("max_new")), seed: v("seed"),
+           tools: $("tools").checked };
 }
 function send(text) {
   if (!text.trim() || busy || !info) return;
@@ -124,8 +148,12 @@ worker.onmessage = (ev) => {
   } else if (m.type === "ready") {
     info = m.info;
     const s = ((performance.now() - t0) / 1000).toFixed(1);
-    status(`Ready in ${s} s (${(info.gz_bytes / 1e6).toFixed(0)} MB of weights, context ${info.tmax}).`, null);
-    window.__ternLoad = { page_s: +s, worker_ms: info.load_ms, gz_bytes: info.gz_bytes };
+    const tools = info.tools ? `, tools: ${info.tools.kinds.join(", ")}` : "";
+    status(`Ready in ${s} s (${(info.gz_bytes / 1e6).toFixed(0)} MB of weights, context ${info.tmax}${tools}).`, null);
+    $("note").textContent = `${info.model}: an integer-only ternary hybrid` + (info.tools ? " with compiled tool nets" : "") +
+      ", running in your browser. A research demo: often wrong, not for advice.";
+    if (info.tools) { $("toolsLabel").classList.add("on"); $("legend").hidden = false; }
+    window.__ternLoad = { page_s: +s, worker_ms: info.load_ms, gz_bytes: info.gz_bytes, tools: info.tools ? info.tools.kinds : null };
     setBusy(false);
     $("input").focus();
     if (bench) runBench();
@@ -134,7 +162,7 @@ worker.onmessage = (ev) => {
   } else if (m.type === "delta") {
     if (!cur.text) cur.el.textContent = "";
     cur.text += m.text;
-    cur.el.textContent = cur.text;
+    cur.el.append(piece(m.text, m.kind));
     cur.el.scrollIntoView({ block: "end" });
     status("Generating…", null);
   } else if (m.type === "done") {
@@ -143,8 +171,8 @@ worker.onmessage = (ev) => {
     messages.push({ role: "assistant", content: cur.text });
     const meta = document.createElement("span");
     meta.className = "meta";
-    meta.textContent = `${m.tokens} tokens${m.tok_s ? `, ${m.tok_s} tokens/s` : ""}, prompt ${m.fed} new tokens in ` +
-      `${(m.prefill_ms / 1000).toFixed(2)} s, seed ${m.seed}, ${m.reason}`;
+    meta.textContent = `${m.tokens} tokens${m.forced ? ` (${m.forced} forced by the tools)` : ""}${m.tok_s ? `, ${m.tok_s} tokens/s` : ""}, ` +
+      `prompt ${m.fed} new tokens in ${(m.prefill_ms / 1000).toFixed(2)} s, seed ${m.seed}, ${m.reason}`;
     cur.el.append(meta);
     status(`Done: ${m.tokens} tokens${m.tok_s ? ` at ${m.tok_s} tokens/s` : ""}.`, null);
     window.__ternLast = m;
@@ -168,11 +196,13 @@ $("input").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preven
 $("input").oninput = () => { $("input").style.height = "auto"; $("input").style.height = $("input").scrollHeight + "px"; };
 $("clear").onclick = () => { if (busy) return; messages = []; $("log").replaceChildren(); };
 
-// ?bench=1: a fixed greedy reply and a seeded one, the results in window.__ternBench (docs/hf_space.md "Speed")
+// ?bench=1: a fixed greedy reply and a seeded one, a long one, and (with tool nets) a tool question with the nets on and
+// off; the results in window.__ternBench (docs/hf_space.md "Speed")
 async function runBench() {
   const one = (text, p) => new Promise((resolve) => {
     messages = [];
     $("temp").value = p.temp; $("top_k").value = p.top_k; $("max_new").value = p.max_new; $("seed").value = p.seed;
+    $("tools").checked = p.tools !== false;
     send(text);
     cur.resolve = resolve;
   });
@@ -181,6 +211,14 @@ async function runBench() {
   const l = await one("Write a long story about a robot who learns to paint.", { temp: 0.8, top_k: 40, max_new: 256, seed: 3 });
   window.__ternBench = { load: window.__ternLoad, greedy: g.ids.join(","), sampled: s.ids.join(","),
                          long_tok_s: l.tok_s, long_tokens: l.tokens, greedy_tok_s: g.tok_s };
+  if (info.tools) {
+    const q = "Sort the list [8, 1, 3], add the two smallest values, then multiply that sum by 4.";
+    const on = await one(q, { temp: 0, top_k: 0, max_new: 160, seed: 0, tools: true });
+    const off = await one(q, { temp: 0, top_k: 0, max_new: 160, seed: 0, tools: false });
+    Object.assign(window.__ternBench, { tools_on: on.ids.join(","), tools_on_flags: on.flags.join(""), tools_on_forced: on.forced,
+                                        tools_on_tok_s: on.tok_s, tools_on_tokens: on.tokens, tools_off: off.ids.join(","),
+                                        tools_off_tok_s: off.tok_s, tools_off_tokens: off.tokens });
+  }
   const pre = document.createElement("pre");
   pre.id = "bench";
   pre.textContent = JSON.stringify(window.__ternBench);
