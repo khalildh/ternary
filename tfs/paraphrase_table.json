@@ -2170,6 +2170,10 @@
     [
      "np",
      "the aggregate of {a} and {b}"
+    ],
+    [
+     "np",
+     "{a} + {b} as an exact integer result"
     ]
    ],
    "rejected": {
@@ -2192,7 +2196,8 @@
      "np",
      "the aggregate of {a} and {b}"
     ]
-   ]
+   ],
+   "note": "M5b: the M4 training template (tfs/tooleval.py TEMPLATES[0]) added as a phrase"
   },
   "calc.sub": {
    "accepted": [
@@ -2243,6 +2248,10 @@
     [
      "np",
      "{a} decreased by {b}"
+    ],
+    [
+     "np",
+     "{a} - {b} as an exact integer result"
     ]
    ],
    "rejected": {
@@ -2268,7 +2277,8 @@
      "np",
      "{a} decreased by {b}"
     ]
-   ]
+   ],
+   "note": "M5b: the M4 training template (tfs/tooleval.py TEMPLATES[0]) added as a phrase"
   },
   "calc.mul": {
    "accepted": [
@@ -2311,6 +2321,10 @@
     [
      "np",
      "{b} lots of {a}"
+    ],
+    [
+     "np",
+     "{a} * {b} as an exact integer result"
     ]
    ],
    "rejected": {
@@ -2336,7 +2350,8 @@
      "np",
      "{b} lots of {a}"
     ]
-   ]
+   ],
+   "note": "M5b: the M4 training template (tfs/tooleval.py TEMPLATES[0]) added as a phrase"
   },
   "calc.div": {
    "accepted": [
@@ -2375,6 +2390,10 @@
     [
      "np",
      "{a} split {b} ways"
+    ],
+    [
+     "np",
+     "{a} / {b} as an exact integer result"
     ]
    ],
    "rejected": {
@@ -2394,7 +2413,8 @@
      "np",
      "how many times {b} goes into {a}"
     ]
-   ]
+   ],
+   "note": "M5b: the M4 training template (tfs/tooleval.py TEMPLATES[0]) added as a phrase"
   },
   "sort.sort": {
    "accepted": [
@@ -2433,6 +2453,10 @@
     [
      "np",
      "{xs} in increasing order"
+    ],
+    [
+     "imp",
+     "sort ascending {xs}"
     ]
    ],
    "rejected": {
@@ -2450,7 +2474,8 @@
      "imp",
      "line up {xs} smallest first"
     ]
-   ]
+   ],
+   "note": "M5b: the M4 training template (tfs/tooleval.py TEMPLATES[0]) added as a phrase"
   },
   "sort.desc": {
    "accepted": [
@@ -2489,6 +2514,10 @@
     [
      "np",
      "{xs} in decreasing order"
+    ],
+    [
+     "imp",
+     "sort descending {xs}"
     ]
    ],
    "rejected": {},
@@ -2497,7 +2526,8 @@
      "imp",
      "line up {xs} biggest first"
     ]
-   ]
+   ],
+   "note": "M5b: the M4 training template (tfs/tooleval.py TEMPLATES[0]) added as a phrase"
   },
   "sort.min": {
    "accepted": [
@@ -2552,7 +2582,8 @@
      "np",
      "the littlest number in {xs}"
     ]
-   ]
+   ],
+   "note": "M5b: the M4 training template (tfs/tooleval.py TEMPLATES[0]) added as a phrase"
   },
   "sort.max": {
    "accepted": [
@@ -2608,7 +2639,8 @@
      "np",
      "the top value of {xs}"
     ]
-   ]
+   ],
+   "note": "M5b: the M4 training template (tfs/tooleval.py TEMPLATES[0]) added as a phrase"
   },
   "sort.rev": {
    "accepted": [
@@ -2658,7 +2690,8 @@
      "np",
      "{xs} back to front"
     ]
-   ]
+   ],
+   "note": "M5b: the M4 training template (tfs/tooleval.py TEMPLATES[0]) added as a phrase"
   },
   "sort.uniq": {
    "accepted": [
@@ -2689,6 +2722,10 @@
     [
      "np",
      "each different value of {xs} once, ascending"
+    ],
+    [
+     "imp",
+     "list distinct values in ascending order from {xs}"
     ]
    ],
    "rejected": {
@@ -2703,7 +2740,8 @@
      "np",
      "each different value of {xs} once, ascending"
     ]
-   ]
+   ],
+   "note": "M5b: the M4 training template (tfs/tooleval.py TEMPLATES[0]) added as a phrase"
   },
   "sort.kth": {
    "accepted": [
@@ -2726,6 +2764,10 @@
     [
      "np",
      "number {k} of {xs} ranked from the top, duplicates counted"
+    ],
+    [
+     "imp",
+     "find the {k}-th largest value, counting repeats, in {xs}"
     ]
    ],
    "rejected": {},
@@ -2735,7 +2777,7 @@
      "number {k} of {xs} ranked from the top, duplicates counted"
     ]
    ],
-   "note": "k is a digit run (bound by the net), so no ordinal suffix: 'rank 3', never '3-th'"
+   "note": "k is a digit run (bound by the net), so no ordinal suffix: 'rank 3', never '3-th' | M5b: the M4 training template (tfs/tooleval.py TEMPLATES[0]) added as a phrase"
   },
   "sort.count": {
    "accepted": [
@@ -2766,6 +2808,10 @@
     [
      "np",
      "the count of {k} in {xs}"
+    ],
+    [
+     "imp",
+     "count occurrences of {k} in {xs}"
     ]
    ],
    "rejected": {
@@ -2779,7 +2825,8 @@
      "np",
      "how often {k} shows up in {xs}"
     ]
-   ]
+   ],
+   "note": "M5b: the M4 training template (tfs/tooleval.py TEMPLATES[0]) added as a phrase"
   },
   "big.add": {
    "accepted": [
@@ -3012,7 +3059,9 @@
     "Start by {ger}.",
     "First, {imp}.",
     "Begin with {np}.",
-    "Step one: {imp}."
+    "Step one: {imp}.",
+    "First calculate {np}.",
+    "Take {np}."
    ],
    "holdout": [
     "Begin with {np}."
@@ -3024,7 +3073,9 @@
     "{C} {imp}.",
     "{C}, take {np}.",
     "{C} compute {np}.",
-    "Step {j}: {imp}."
+    "Step {j}: {imp}.",
+    "{C} calculate {np}.",
+    "{C} apply {np}."
    ],
    "holdout": [
     "{C}, take {np}."
@@ -3035,7 +3086,9 @@
     "{C}, {imp}, and give me that number.",
     "{C} {imp}. What is the final value?",
     "{C}, {imp}; report the result.",
-    "Lastly {imp}, and that is the answer."
+    "Lastly {imp}, and that is the answer.",
+    "{C} calculate {np}. What do you get?",
+    "{C} calculate {np}. Final value?"
    ],
    "holdout": [
     "Lastly {imp}, and that is the answer."
@@ -3268,7 +3321,7 @@
   }
  },
  "holdout": {
-  "rule": "an op's 'holdout' phrases, the frames' and connectives' and refs' 'holdout' entries and the held-out list format never occur in the training data; the evaluation's held-out phrasing families draw from them only; the stated-number phrases and frames (ops.lit, frames.notool / lit_first / lit_step) are hand-written",
+  "rule": "an op's 'holdout' phrases, the frames' and connectives' and refs' 'holdout' entries and the held-out list format never occur in the training data; the evaluation's held-out phrasing families draw from them only; the stated-number phrases and frames (ops.lit, frames.notool / lit_first / lit_step) are hand-written; the M4 training templates (tfs/tooleval.py TEMPLATES index 0: 'What is {a} + {b} as an exact integer result?', 'Sort ascending {xs}.', ...) are accepted phrases from M5b on, never held out: the templated 1,000-case eval is a regression check",
   "synonym_sets": [
    "each different value of {xs} once, ascending",
    "first settle this: {q}",

@@ -560,13 +560,16 @@ trimmed `padding.npy`, the tokenizer naming the 72 tokens).
 |---|---|---|---|---|---|---|
 | RAW896 (the base) | 2.8% | 0.4% | 10.2% | 78.0% | 3.2045 | 1.9940 |
 | M4 step_00800 (24-token block) | | | | 100.0% | 3.2294 | 2.0224 |
-| M5 step_07813 (final, 16M tokens) | 17.0% [15.0, 19.3] | 7.9% [6.5, 9.7] | 63.0% | | | |
+| M5 step_07813 (final, 16M tokens) | 17.0% [15.0, 19.3] | 7.9% [6.5, 9.7] | 63.0% | 44.0% [41.0, 47.1] (calls 44.3%, answers 51.5%) | 3.2226 (+0.018) | 1.9859 (-0.008) |
 
 M5's final checkpoint by family: train_shape.train_phrasing 20.0% / 11.1%, heldout_shape.train_phrasing 22.7% /
 11.5% (the shape hold-out costs nothing), the two heldout_phrasing families 14.1% / 5.2% and 14.8% / 5.6% (the
 phrasing hold-out costs 6-8 points), ood_length 0 / 0. By chain length (answers): 63% / 36% / 25% / 20% / 15% / 7% /
 6% / 3% / 2% / 2% for lengths 1..10; calls exact 61% / 17% / 4% / 2% / 0. The graph validation loss fell 0.717 ->
-0.395 and was still falling at the end. Intermediate checkpoints and the final M4-set / language numbers follow.
+0.395 and was still falling at the end. On M4's templated 1,000-case set M5 **regressed** to 44.0% both right (RAW896
+78.0%, M4's step_00800 100%): the M4 templates ("What is {a} + {b} as an exact integer result?", "Sort ascending
+{xs}.") were never in M5's data, so they were held-out phrasing for it. The language gates held (retention +0.018,
+inside the +0.03 gate; the earlier checkpoints were at or below RAW896; assistant better).
 
 **Failure modes of step_07813** (`scratchpad/failures.py` over `rows.json`: the model's calls as the nets ran them
 against the teacher's, the first differing step; 1,133 cases, 88 right):
@@ -631,3 +634,49 @@ layout: `tools.json` now records the bind dims (`ku`, `j`, `kc`; an older entry 
 `<|arg_9+|>` or `<|arg_c|>` references simply fail for it (the model has no such tokens), which is the intended
 baseline. The M5 run: `runs/tools-unified-m5`, launched 2026-11-09 20:23 at batch 2 x seq 1024, lr 33554 (half of
 RAW896's peak), 16M tokens, decay 0.5, `ckpt_every=400`, ~2.3k tokens/s.
+
+### M5b: the second data cut (from the failure modes), continued from step_07813
+
+The recipe above, as built (`tfs/graphs.py`, commit 0de50ba9), with two decisions from the main session: lists are
+written element-wise now and get a **list-span reference the net counts** as the first M5c item (below), and the vm
+stays in the chains with single-digit operands (a vm program cannot be a bind destination: its `set` / `dig`
+instructions take one digit each, and a reference expands to a whole number).
+
+- Lengths: `LENGTH_W` 20 / 15 / 10% for 1 / 2 / 3 calls and 8% each for 4..10 (M5: 6 / 8 / 9% and 10..12%).
+- Error recovery (`document(p_err=0.15)`): per bind call, with probability 0.15 a wrong skeleton first (one reference
+  replaced by a slot past the question's numbers, or by a result reference to a span that does not exist yet), the
+  net's `<|bind_err|>`, then the right skeleton; the wrong skeleton has mask 0 (the context shows an error, the
+  supervised continuation is the retry), the retry mask 1. Not on a call that needs `<|arg_rall|>` / `<|arg_r{k}|>`:
+  a refused skeleton's closer is itself a span open that never closes, so the latest-span references are dead until
+  the next closed span (the spec's and the net's reading alike; `test_error_recovery_and_tool_error`).
+- Tool errors (`error_graph`, 3% of the questions): an inexact division; the calculator answers `<|calc_err|>` and
+  the reply is ` The tool reports an error.` with no `<|result|>` (M1's teacher form), so an error has a learned
+  continuation instead of the dictionary family's frame.
+- Lists: element-wise only (`<|arg_all|>` / `<|arg_init|>` / `<|arg_tail|>` stay in the layout, unused).
+- vm: operands 1..9 (`graphs.PROGRAMS`: one `set` per operand, so the only digit the model writes is the operand;
+  the jump targets are the shorter programs'; every run is verified against the oracle at generation).
+- Two phrasings per graph (`write(copies=2)`): the same data flow in two wordings, consecutive documents.
+- The M4 training templates (tfs/tooleval.py `TEMPLATES[0]`: "{a} + {b} as an exact integer result", "sort
+  ascending {xs}", "count occurrences of {k} in {xs}", the chain frames "First calculate ...; then calculate that
+  result ...") added to the table as accepted phrases and frames, never held out, so the templated 1,000-case eval
+  stays a regression check; and 5% of the mix is M4's own templated bind + echo sessions (`m4_data/tools`), so
+  single-call templated questions do not regress (shares: graphs 0.3, skills 0.15, M4 tools 0.05, replay 0.25 +
+  0.25).
+- 40,000 graphs (seed 20261111), valid 400; the evaluation set regenerated with the same generator as
+  `m5_data/eval_cases_m5b.json` (1,200 requested, fresh against both data sets' keys and the M3 exclusions; the M5
+  set `eval_cases.json` is kept for step_07813's numbers; `m5_eval.sh` takes `CASES=`), `m5_train.sh` takes
+  `GRAPHS=` (default `m5_data/graphs_m5b`). The run: continued from `runs/tools-unified-m5/step_07813` (its language
+  held and its graph loss was still falling; the new data differs only in its mix, the layout and tokenizer are the
+  same, so there is no reason to restart from the base), same window / shares / lr, 24M tokens.
+
+**M5c, first item: list-span references.** The largest M5 failure mode was counting: the model wrote four list
+elements whatever the list had. The bind layout should give it a reference the net counts: `<|arg_list_k|>` = the
+k-th list of the user turn (a maximal run of numbers whose gaps hold only list separators: the tokens of ",", ";",
+"and", the brackets and the space token: a per-token SEPTOK feature, and at a run's start "every token since the
+previous run was a separator" is the latest-flag comparison `latest(non-separator, non-digit) < latest(digit)`; a
+list index chain like the run index chain), expanded as `<|arg_all|>` is but filtered to the list; and
+`<|arg_c{j}_list|>` = every number of result span j (the C-reference machinery with the all-forms' walk). 14 new ids
+from the padding (k = 1..4, j = 1..10), the first blocks unchanged; theorems and net == spec tests as for the second
+block. A two-number calculator phrase ("add 3 and 4") is a two-element list by that rule, which is harmless: list
+references are only compiled for list operands, and the teacher numbers the lists by running the spec's rule on the
+prompt tokens, so it cannot disagree with the net.
