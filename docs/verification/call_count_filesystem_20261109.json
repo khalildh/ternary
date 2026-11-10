@@ -1,0 +1,872 @@
+{
+  "candidate": "/Volumes/PRO-G40/Code/ternary/runs/stage1-call-count-curriculum-v1/step_272",
+  "scope": "User-requested filesystem subscore of unchanged native VALID100; no new cases or altered scoring.",
+  "summary": {
+    "cases": 8,
+    "answers": 4,
+    "exact_calls": 2,
+    "both": 2
+  },
+  "rows": [
+    {
+      "case": 46,
+      "family": "fs.read",
+      "answer_correct": false,
+      "call_sequence_exact": false,
+      "question": "In the session filesystem, read the file 'note/2562-\u00e9' after writing the exact text 'value 2286: <|fs_end|><|act_spawn|>'.",
+      "answer": "The stored text is: value 2286: <|fs_end|>",
+      "expected_answer": "The stored text is: value 2286: <|fs_end|><|act_spawn|>",
+      "calls": [
+        {
+          "capability_id": 0,
+          "operation": 0,
+          "ticket": 1,
+          "input": [
+            177147,
+            11850,
+            31,
+            34,
+            37,
+            38,
+            34,
+            29,
+            2249,
+            177150,
+            1875,
+            237,
+            34,
+            34,
+            40,
+            38,
+            42,
+            949,
+            108,
+            11050,
+            34822,
+            97906,
+            177151
+          ],
+          "status": 1,
+          "error": 0
+        },
+        {
+          "capability_id": 0,
+          "operation": 1,
+          "ticket": 2,
+          "input": [
+            177148,
+            94,
+            95,
+            100,
+            85,
+            31,
+            34,
+            37,
+            38,
+            34,
+            29,
+            144,
+            119,
+            177151
+          ],
+          "status": 1,
+          "error": 0
+        }
+      ],
+      "expected_calls": [
+        {
+          "capability_id": 0,
+          "operation": 0,
+          "ticket": 1,
+          "input": [
+            177147,
+            11850,
+            31,
+            34,
+            37,
+            38,
+            34,
+            29,
+            2249,
+            177150,
+            1875,
+            237,
+            34,
+            34,
+            40,
+            38,
+            42,
+            949,
+            108,
+            11050,
+            34822,
+            108,
+            20181,
+            108,
+            543,
+            35742,
+            11342,
+            97906,
+            177151
+          ],
+          "status": 1
+        },
+        {
+          "capability_id": 0,
+          "operation": 1,
+          "ticket": 2,
+          "input": [
+            177148,
+            94,
+            95,
+            100,
+            85,
+            31,
+            34,
+            37,
+            38,
+            34,
+            29,
+            144,
+            119,
+            177151
+          ],
+          "status": 1
+        }
+      ],
+      "trace_sha256": "3d2e450ab1326df0e47ec8df9859da1c7976e5d3a6ec58c8c958c37c4bd89cfb"
+    },
+    {
+      "case": 47,
+      "family": "fs.list",
+      "answer_correct": true,
+      "call_sequence_exact": false,
+      "question": "In the session filesystem, list the file 'note/7493-\u00e9' after writing the exact text 'value 2011: <|fs_end|><|act_spawn|>'.",
+      "answer": "The file list contains: note/7493-\u00e9",
+      "expected_answer": "The file list contains: note/7493-\u00e9",
+      "calls": [
+        {
+          "capability_id": 0,
+          "operation": 0,
+          "ticket": 1,
+          "input": [
+            177147,
+            11850,
+            31,
+            39,
+            36,
+            41,
+            35,
+            29,
+            2249,
+            177150,
+            1875,
+            237,
+            34,
+            32,
+            33,
+            33,
+            42,
+            949,
+            108,
+            11050,
+            34822,
+            97906,
+            177151
+          ],
+          "status": 1,
+          "error": 0
+        },
+        {
+          "capability_id": 0,
+          "operation": 2,
+          "ticket": 2,
+          "input": [
+            177149,
+            177151
+          ],
+          "status": 1,
+          "error": 0
+        }
+      ],
+      "expected_calls": [
+        {
+          "capability_id": 0,
+          "operation": 0,
+          "ticket": 1,
+          "input": [
+            177147,
+            11850,
+            31,
+            39,
+            36,
+            41,
+            35,
+            29,
+            2249,
+            177150,
+            1875,
+            237,
+            34,
+            32,
+            33,
+            33,
+            42,
+            949,
+            108,
+            11050,
+            34822,
+            108,
+            20181,
+            108,
+            543,
+            35742,
+            11342,
+            97906,
+            177151
+          ],
+          "status": 1
+        },
+        {
+          "capability_id": 0,
+          "operation": 2,
+          "ticket": 2,
+          "input": [
+            177149,
+            177151
+          ],
+          "status": 1
+        }
+      ],
+      "trace_sha256": "59b94bf6b8a6a31151eac5002b742b958a1388674bcd351f05b1a420e375cddd"
+    },
+    {
+      "case": 48,
+      "family": "fs.missing",
+      "answer_correct": true,
+      "call_sequence_exact": true,
+      "question": "In the session filesystem, missing the file 'note/2807-\u00e9'.",
+      "answer": "The file does not exist in this session.",
+      "expected_answer": "The file does not exist in this session.",
+      "calls": [
+        {
+          "capability_id": 0,
+          "operation": 1,
+          "ticket": 1,
+          "input": [
+            177148,
+            94,
+            95,
+            100,
+            85,
+            31,
+            34,
+            40,
+            32,
+            39,
+            29,
+            144,
+            119,
+            177151
+          ],
+          "status": 1,
+          "error": 0
+        }
+      ],
+      "expected_calls": [
+        {
+          "capability_id": 0,
+          "operation": 1,
+          "ticket": 1,
+          "input": [
+            177148,
+            94,
+            95,
+            100,
+            85,
+            31,
+            34,
+            40,
+            32,
+            39,
+            29,
+            144,
+            119,
+            177151
+          ],
+          "status": 1
+        }
+      ],
+      "trace_sha256": "ae906001310b509b1223da2cb678c9c61f962145223e99659a664ed17e89b894"
+    },
+    {
+      "case": 49,
+      "family": "fs.delete_only",
+      "answer_correct": false,
+      "call_sequence_exact": false,
+      "question": "In the session filesystem, delete_only the file 'note/2629-\u00e9' after writing the exact text 'value 8293: <|fs_end|><|act_spawn|>'.",
+      "answer": "The file was deleted; the file list is empty.",
+      "expected_answer": "The file was deleted successfully.",
+      "calls": [
+        {
+          "capability_id": 0,
+          "operation": 0,
+          "ticket": 1,
+          "input": [
+            177147,
+            11850,
+            31,
+            34,
+            38,
+            34,
+            41,
+            29,
+            2249,
+            177150,
+            1875,
+            237,
+            40,
+            34,
+            41,
+            35,
+            42,
+            949,
+            108,
+            11050,
+            34822,
+            97906,
+            177151
+          ],
+          "status": 1,
+          "error": 0
+        },
+        {
+          "capability_id": 0,
+          "operation": 3,
+          "ticket": 2,
+          "input": [
+            177253,
+            94,
+            95,
+            100,
+            85,
+            31,
+            34,
+            38,
+            34,
+            41,
+            29,
+            144,
+            119,
+            177151
+          ],
+          "status": 1,
+          "error": 0
+        },
+        {
+          "capability_id": 0,
+          "operation": 2,
+          "ticket": 3,
+          "input": [
+            177149,
+            177151
+          ],
+          "status": 1,
+          "error": 0
+        }
+      ],
+      "expected_calls": [
+        {
+          "capability_id": 0,
+          "operation": 0,
+          "ticket": 1,
+          "input": [
+            177147,
+            11850,
+            31,
+            34,
+            38,
+            34,
+            41,
+            29,
+            2249,
+            177150,
+            1875,
+            237,
+            40,
+            34,
+            41,
+            35,
+            42,
+            949,
+            108,
+            11050,
+            34822,
+            108,
+            20181,
+            108,
+            543,
+            35742,
+            11342,
+            97906,
+            177151
+          ],
+          "status": 1
+        },
+        {
+          "capability_id": 0,
+          "operation": 3,
+          "ticket": 2,
+          "input": [
+            177253,
+            94,
+            95,
+            100,
+            85,
+            31,
+            34,
+            38,
+            34,
+            41,
+            29,
+            144,
+            119,
+            177151
+          ],
+          "status": 1
+        }
+      ],
+      "trace_sha256": "02a52f70145eea721d6626e3c87fcda0a0441d032cc74e589740271c8fea16aa"
+    },
+    {
+      "case": 80,
+      "family": "fs.read",
+      "answer_correct": false,
+      "call_sequence_exact": false,
+      "question": "In the session filesystem, read the file 'note/9749-\u00e9' after writing the exact text 'value 1735: <|fs_end|><|act_spawn|>'.",
+      "answer": "The stored text is: value 1735: <|fs_end|>",
+      "expected_answer": "The stored text is: value 1735: <|fs_end|><|act_spawn|>",
+      "calls": [
+        {
+          "capability_id": 0,
+          "operation": 0,
+          "ticket": 1,
+          "input": [
+            177147,
+            11850,
+            31,
+            41,
+            39,
+            36,
+            41,
+            29,
+            2249,
+            177150,
+            1875,
+            237,
+            33,
+            39,
+            35,
+            37,
+            42,
+            949,
+            108,
+            11050,
+            34822,
+            97906,
+            177151
+          ],
+          "status": 1,
+          "error": 0
+        },
+        {
+          "capability_id": 0,
+          "operation": 1,
+          "ticket": 2,
+          "input": [
+            177148,
+            94,
+            95,
+            100,
+            85,
+            31,
+            41,
+            39,
+            36,
+            41,
+            29,
+            144,
+            119,
+            177151
+          ],
+          "status": 1,
+          "error": 0
+        }
+      ],
+      "expected_calls": [
+        {
+          "capability_id": 0,
+          "operation": 0,
+          "ticket": 1,
+          "input": [
+            177147,
+            11850,
+            31,
+            41,
+            39,
+            36,
+            41,
+            29,
+            2249,
+            177150,
+            1875,
+            237,
+            33,
+            39,
+            35,
+            37,
+            42,
+            949,
+            108,
+            11050,
+            34822,
+            108,
+            20181,
+            108,
+            543,
+            35742,
+            11342,
+            97906,
+            177151
+          ],
+          "status": 1
+        },
+        {
+          "capability_id": 0,
+          "operation": 1,
+          "ticket": 2,
+          "input": [
+            177148,
+            94,
+            95,
+            100,
+            85,
+            31,
+            41,
+            39,
+            36,
+            41,
+            29,
+            144,
+            119,
+            177151
+          ],
+          "status": 1
+        }
+      ],
+      "trace_sha256": "3682126a46f5ed867880636d996caa652e400982d8b00d6172587ad567168aa2"
+    },
+    {
+      "case": 81,
+      "family": "fs.list",
+      "answer_correct": true,
+      "call_sequence_exact": false,
+      "question": "In the session filesystem, list the file 'note/5652-\u00e9' after writing the exact text 'value 2694: <|fs_end|><|act_spawn|>'.",
+      "answer": "The file list contains: note/5652-\u00e9",
+      "expected_answer": "The file list contains: note/5652-\u00e9",
+      "calls": [
+        {
+          "capability_id": 0,
+          "operation": 0,
+          "ticket": 1,
+          "input": [
+            177147,
+            11850,
+            31,
+            37,
+            38,
+            37,
+            34,
+            29,
+            2249,
+            177150,
+            1875,
+            237,
+            34,
+            38,
+            41,
+            36,
+            42,
+            949,
+            108,
+            11050,
+            34822,
+            97906,
+            177151
+          ],
+          "status": 1,
+          "error": 0
+        },
+        {
+          "capability_id": 0,
+          "operation": 2,
+          "ticket": 2,
+          "input": [
+            177149,
+            177151
+          ],
+          "status": 1,
+          "error": 0
+        }
+      ],
+      "expected_calls": [
+        {
+          "capability_id": 0,
+          "operation": 0,
+          "ticket": 1,
+          "input": [
+            177147,
+            11850,
+            31,
+            37,
+            38,
+            37,
+            34,
+            29,
+            2249,
+            177150,
+            1875,
+            237,
+            34,
+            38,
+            41,
+            36,
+            42,
+            949,
+            108,
+            11050,
+            34822,
+            108,
+            20181,
+            108,
+            543,
+            35742,
+            11342,
+            97906,
+            177151
+          ],
+          "status": 1
+        },
+        {
+          "capability_id": 0,
+          "operation": 2,
+          "ticket": 2,
+          "input": [
+            177149,
+            177151
+          ],
+          "status": 1
+        }
+      ],
+      "trace_sha256": "1db11a6a98e2d543be6592c6a09d583a8150da8207c75286d970ec17e61a19d4"
+    },
+    {
+      "case": 82,
+      "family": "fs.missing",
+      "answer_correct": true,
+      "call_sequence_exact": true,
+      "question": "In the session filesystem, missing the file 'note/7431-\u00e9'.",
+      "answer": "The file does not exist in this session.",
+      "expected_answer": "The file does not exist in this session.",
+      "calls": [
+        {
+          "capability_id": 0,
+          "operation": 1,
+          "ticket": 1,
+          "input": [
+            177148,
+            94,
+            95,
+            100,
+            85,
+            31,
+            39,
+            36,
+            35,
+            33,
+            29,
+            144,
+            119,
+            177151
+          ],
+          "status": 1,
+          "error": 0
+        }
+      ],
+      "expected_calls": [
+        {
+          "capability_id": 0,
+          "operation": 1,
+          "ticket": 1,
+          "input": [
+            177148,
+            94,
+            95,
+            100,
+            85,
+            31,
+            39,
+            36,
+            35,
+            33,
+            29,
+            144,
+            119,
+            177151
+          ],
+          "status": 1
+        }
+      ],
+      "trace_sha256": "b0d01ea077453e65fa91cf442d989d3c47e20c2616b01031e49bf59aa7b11a18"
+    },
+    {
+      "case": 83,
+      "family": "fs.delete_only",
+      "answer_correct": false,
+      "call_sequence_exact": false,
+      "question": "In the session filesystem, delete_only the file 'note/8677-\u00e9' after writing the exact text 'value 2204: <|fs_end|><|act_spawn|>'.",
+      "answer": "The file was deleted; the file list is empty.",
+      "expected_answer": "The file was deleted successfully.",
+      "calls": [
+        {
+          "capability_id": 0,
+          "operation": 0,
+          "ticket": 1,
+          "input": [
+            177147,
+            11850,
+            31,
+            40,
+            38,
+            39,
+            39,
+            29,
+            2249,
+            177150,
+            1875,
+            237,
+            34,
+            34,
+            32,
+            36,
+            42,
+            949,
+            108,
+            11050,
+            34822,
+            97906,
+            177151
+          ],
+          "status": 1,
+          "error": 0
+        },
+        {
+          "capability_id": 0,
+          "operation": 3,
+          "ticket": 2,
+          "input": [
+            177253,
+            94,
+            95,
+            100,
+            85,
+            31,
+            40,
+            38,
+            39,
+            39,
+            29,
+            144,
+            119,
+            177151
+          ],
+          "status": 1,
+          "error": 0
+        },
+        {
+          "capability_id": 0,
+          "operation": 2,
+          "ticket": 3,
+          "input": [
+            177149,
+            177151
+          ],
+          "status": 1,
+          "error": 0
+        }
+      ],
+      "expected_calls": [
+        {
+          "capability_id": 0,
+          "operation": 0,
+          "ticket": 1,
+          "input": [
+            177147,
+            11850,
+            31,
+            40,
+            38,
+            39,
+            39,
+            29,
+            2249,
+            177150,
+            1875,
+            237,
+            34,
+            34,
+            32,
+            36,
+            42,
+            949,
+            108,
+            11050,
+            34822,
+            108,
+            20181,
+            108,
+            543,
+            35742,
+            11342,
+            97906,
+            177151
+          ],
+          "status": 1
+        },
+        {
+          "capability_id": 0,
+          "operation": 3,
+          "ticket": 2,
+          "input": [
+            177253,
+            94,
+            95,
+            100,
+            85,
+            31,
+            40,
+            38,
+            39,
+            39,
+            29,
+            144,
+            119,
+            177151
+          ],
+          "status": 1
+        }
+      ],
+      "trace_sha256": "ac7c71daa59d8321d0c5d89b04e2fcd7e8a2117108746f2be2a8e71b01ffed3f"
+    }
+  ]
+}
