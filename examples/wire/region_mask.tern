@@ -1,0 +1,23 @@
+# Generic pairwise ownership permission, evaluated before every attention layer.
+# Inputs are integer metadata from the control circuit and flat cache indices.
+import wire
+import toolnet
+from wire import w_lin
+from toolnet import tok_feat, eqb, leb, andb
+
+let g = toolnet.new_graph(1, ["query_owner", "key_owner", "query_at", "key_at"], [])
+let c = g.c
+let same = eqb(c, w_lin(c, [(tok_feat(g, "query_owner"), 1), (tok_feat(g, "key_owner"), -1)], 0), 0)
+let causal = leb(c, w_lin(c, [(tok_feat(g, "key_at"), 1), (tok_feat(g, "query_at"), -1)], 0), 0)
+let keep = andb(c, [same, causal], [])
+toolnet.name(g, "keep", keep)
+let z = w_lin(c, [], 0)
+toolnet.export(toolnet.built(g, "region_mask", 1, 0, 0, [z], z, z), args()[0])
+
+fn relu(x) { if x > 0 { return x }; return 0 }
+theorem unequal_owners(q, k) {
+    requires -1000000 <= q & q <= 1000000
+    requires -1000000 <= k & k <= 1000000
+    requires q != k
+    ensures relu(q - k + 1) - relu(q - k) + relu(k - q + 1) - relu(k - q) - 1 == 0
+}
