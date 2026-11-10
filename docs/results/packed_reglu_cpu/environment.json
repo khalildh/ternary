@@ -1,0 +1,9 @@
+{
+  "captured_utc": "2026-11-10T08:15:00.513253+00:00",
+  "system": "macOS-26.1-arm64-arm-64bit",
+  "cpu": "Apple M4 Pro",
+  "physical_memory_bytes": 25769803776,
+  "environment_note": "Shared workstation. An unrelated model evaluation was observed active before the paired timing. No other tests or corpus workers were launched by this benchmark; machine-wide idle/exclusive access was not assumed.",
+  "python": "3.11.13",
+  "clang": "Apple clang version 17.0.0 (clang-1700.6.4.2)"
+}

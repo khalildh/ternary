@@ -1,0 +1,50 @@
+Memory probe complete inline reference
+Memory probe complete inline packed
+Memory probe complete token reference
+Memory probe complete token packed
+4/56 timed pairs exact
+8/56 timed pairs exact
+12/56 timed pairs exact
+16/56 timed pairs exact
+20/56 timed pairs exact
+24/56 timed pairs exact
+28/56 timed pairs exact
+32/56 timed pairs exact
+36/56 timed pairs exact
+40/56 timed pairs exact
+44/56 timed pairs exact
+48/56 timed pairs exact
+52/56 timed pairs exact
+56/56 timed pairs exact
+{
+  "inline": {
+    "reference": {
+      "total_seconds": 264.4752232939936,
+      "median_ms": 10810.022104007658
+    },
+    "packed": {
+      "total_seconds": 177.09763454302447,
+      "median_ms": 7199.965229490772
+    },
+    "pairs": 28,
+    "speedup": 1.4933865377504039,
+    "packed_over_reference": 0.6696189999853437,
+    "latency_reduction_percent": 33.03810000146563,
+    "peak_rss_reduction_percent": 56.45579671784014
+  },
+  "token": {
+    "reference": {
+      "total_seconds": 278.5376299987547,
+      "median_ms": 11265.656521485653
+    },
+    "packed": {
+      "total_seconds": 169.2643429590389,
+      "median_ms": 6947.386833518976
+    },
+    "pairs": 28,
+    "speedup": 1.6455777107536427,
+    "packed_over_reference": 0.6076893199665541,
+    "latency_reduction_percent": 39.231068003344596,
+    "peak_rss_reduction_percent": 56.81889434632667
+  }
+}
