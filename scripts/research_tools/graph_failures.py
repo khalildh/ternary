@@ -222,3 +222,24 @@ for c in cases.values():
         if e[0] == "bind" and blocks.get(e[1][1]) == "sort":
             forms["form" if any(t in FORMS for t in e[1]) else "element-wise"] += 1
 print("teacher's sort lists in the eval set:", dict(forms))
+
+# error loops: a reply that keeps writing refused skeletons (the error-recovery habit without a right retry)
+loops = Counter()
+same = Counter()
+errs_per_row = []
+for r in rows:
+    c = cases[r["id"]]
+    mev = events(c["prompt"], r["reply"])
+    errs = [tuple(e[1]) for e in mev if e[0] == "bind" and (not e[2] or e[2][0] != bl.GO)]
+    errs_per_row.append(len(errs))
+    if len(errs) >= 3:
+        loops[r["length"]] += 1
+        same[len(set(errs)) == 1] += 1
+n_loop = sum(loops.values())
+print(f"\nERROR LOOPS: {n_loop} replies with >= 3 refused skeletons (per length {dict(sorted(loops.items()))});",
+      f"the same skeleton repeated: {same[True]}, varied: {same[False]};",
+      f"refused skeletons per reply: 0: {errs_per_row.count(0)}, 1-2: {sum(1 for x in errs_per_row if 1 <= x <= 2)}, "
+      f"3+: {n_loop}, max {max(errs_per_row)}")
+recovered = sum(1 for r in rows for c in [cases[r['id']]]
+                if any(e[0] == 'bind' and (not e[2] or e[2][0] != bl.GO) for e in events(c['prompt'], r['reply'])) and r['answer_ok'])
+print(f"replies with a refused skeleton that still ended right: {recovered}")

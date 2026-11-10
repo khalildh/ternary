@@ -561,6 +561,9 @@ trimmed `padding.npy`, the tokenizer naming the 72 tokens).
 | RAW896 (the base) | 2.8% | 0.4% | 10.2% | 78.0% | 3.2045 | 1.9940 |
 | M4 step_00800 (24-token block) | | | | 100.0% | 3.2294 | 2.0224 |
 | M5 step_07813 (final, 16M tokens) | 17.0% [15.0, 19.3] | 7.9% [6.5, 9.7] | 63.0% | 44.0% [41.0, 47.1] (calls 44.3%, answers 51.5%) | 3.2226 (+0.018) | 1.9859 (-0.008) |
+| M5 step_07813 on the M5b set | 16.2% | 6.2% | | | | |
+| **M5b step_11719** (final, +24M from step_07813, the M5b set) | 35.3% [32.6, 38.1] | 23.9% [21.5, 26.5] | 90.7% | 100.0% | **3.3403 (+0.136, over the gate)** | **2.0757 (over the gate)** |
+| M5b gate-passing checkpoint | (the main session's measurement follows) | | | | | |
 
 M5's final checkpoint by family: train_shape.train_phrasing 20.0% / 11.1%, heldout_shape.train_phrasing 22.7% /
 11.5% (the shape hold-out costs nothing), the two heldout_phrasing families 14.1% / 5.2% and 14.8% / 5.6% (the
@@ -678,6 +681,59 @@ number in 17,479; valid 400 graphs / 798 documents / 203k tokens. RAW896's origi
 (byte-equal to `m4_data/*`'s), the 72-token-named one as `tokenizer.bind.json`. The evaluation set
 `eval_cases_m5b.json`: 1,133 cases (270 / 269 / 270 / 270 in the four families, 54 OOD), fresh against both data
 sets' keys and the M3 exclusions. At the 0.3 share a 24M-token run sees 7.2M graph tokens, a third of the set.
+
+**M5b results** (`runs/tools-unified-m5b`, 24M tokens continued from M5's step_07813 at batch 2 x seq 1024, lr 33554,
+one guard kill and resume at step 2400; the M5b-set validation loss 0.324 -> 0.156). The final step_11719 on the M5b
+set: 35.3% answers / 23.9% calls exact (M5's final on the same set: 16.2% / 6.2%); train_shape.train_phrasing 50.4%
+/ 36.7%, heldout_shape.train_phrasing 52.8% / 37.9% (the shape hold-out still costs nothing), the two
+heldout_phrasing families 19.3% / 11.1% and 24.4% / 14.8%, ood_length 7.4% / 0. By length (answers): 90.7 / 69.2 /
+45.4 / 34.3 / 31.5 / 23.1 / 22.2 / 16.7 / 17.6 / 16.7% for 1..10; calls exact 90.7 / 64.5 / 37.0 / 25.9 / 18.5 /
+6.5 / 7.4 / 0 / 0.9 / 0. M4's templated set is back at 100.0%. **The language gates failed**: retention 3.3403
+(gate 3.2345; M5's final was 3.2226 after 16M tokens: the drift is superlinear in the SFT tokens), assistant 2.0757
+(gate 2.0240); the main session is locating the last gate-passing checkpoint.
+
+Failure modes of step_11719 (`scripts/research_tools/graph_failures.py`): 265 right; the first error moved from step
+1-2 to step 2-3 (median 2 at lengths 3-5, 3 at 6-10, 4 at 11-12), so the chains fail one step later, not
+differently. Of the 868 failures: a wrong question slot (`<|arg_k|>` for another k) 223 (big 78, sort 104, calc 41:
+counting the question's numbers), wrong tool 135, wrong sort op 109, wrong calc / big op 80, a wrong result
+reference (`<|arg_c|>`) 59 (+ 50 mixed), list element count 30 (was 220: the shorter lists and the element-wise
+teacher), vm 38 (was 181: the single-digit operands), spurious extra call 16 (was 43), stopped early 2. The error
+recovery took: after a `<|bind_err|>` the model writes `<|bind|>` again (40,261 of 40,559 times) and never leaves
+the protocol (M5: never recovered, always prose), but it has no second idea: **307 replies loop on refused
+skeletons** (3 or more; max 235 in one reply; 257 of them vary the skeleton, 50 repeat it) until the budget, so 409
+replies write no `<|result|>`; only 5 replies with a refused skeleton ended right. The held-out phrasing is now the
+gap: per length, train phrasing vs held-out phrasing is 100 vs 81% at 1 call, 98 vs 41% at 2, 67 vs 24% at 3, 56 vs
+13% at 4, then 22-41% vs 4-13% (`scripts/research_tools/graph_holdout_phrasing.py`). It opens at two calls, where
+the held-out **chain scaffolding** enters (every held-out multi-step question carries them): the connectives "with
+that in hand" / "subsequently" (11-12% right), the reference wordings "the outcome of step two" (11%), "that
+answer" (13%), "the {k} entry of what step {j} gave" (4.7%), the frames "Begin with {np}." (15%), "{C}, take
+{np}." (12%), "We begin with {np}." (12%), the list format "(a, b, c)" (13%); at one call the held-out op synonyms
+mostly work (the held-out "I need {np}." frame 86%), with two collisions: "tally {a} and {b}" 0 / 36 (the training
+data has "tally the {k}s in {xs}" for sort.count, so the model counts), "{xs} back to front" 4 / 99 (reversal
+never named that way). The model has learned the scaffolding words, not their role: 12 connectives with 2 held
+out, 6 reference wordings with 1 held out are too few to generalise from.
+
+**Next run, proposal** (language inside the gate, the graphs still improving):
+1. The drift grows faster than linearly with the SFT tokens on the same mix, so the lever is the per-token pressure,
+   not the length: lr 16777 (half of M5b's, a quarter of RAW896's peak) with the WSD decay from the start
+   (`decay=1.0`), and the language replay at 60% (graphs 0.25, M4 skills 0.10, M4 tools 0.05, assistant 0.30,
+   general 0.30); 12M tokens; from M5's step_07813 (its language held at +0.018). The M5b-set loss fell 0.324 -> 0.156
+   over 24M, most of it early (the main session's intermediate checkpoints say where); the gate-passing M5b
+   checkpoint is the fallback model and the comparison point.
+2. Data (`graphs_m5c`, one generation): (a) more scaffolding paraphrases: 20+ connectives, 12+ reference wordings
+   per kind, 8+ chain frames per kind, hand-reviewed, the current hold-outs kept, so the role is learned from
+   variety; (b) the error loop: the teacher's recovery examples get a second wrong skeleton before the right one at
+   p = 0.3 of the error examples (a retry that differs), and a budget rule in the reply: after three refused skeletons
+   the teacher writes ` The tool reports an error.` (p = 0.02 of the documents, on questions the model is thereby told
+   to abandon), so a loop has a learned exit; (c) the collisions: "tally" dropped from calc.add, "back to front" kept
+   held out but "reverse" paraphrases widened.
+3. The M5c list-span references (`<|arg_list_k|>`, `<|arg_c{j}_list|>`): the list element-count mode is down to 30
+   with the shorter lists, and the dominant counting error is now the scalar slot index (223), which a list reference
+   does not touch. They are worth having (five-element lists will come back with longer questions) but they add 14
+   tokens the model must learn from scratch and a net rebuild: **not in the language-fix run**; the run after it, with
+   the slot-index problem addressed at the same time (a reference by the number's sentence, `<|arg_s{i}_{k}|>` = the
+   k-th number of the i-th sentence of the question, which a net counts as it counts lists, so that a 16-number
+   question needs no global count).
 
 **M5c, first item: list-span references.** The largest M5 failure mode was counting: the model wrote four list
 elements whatever the list had. The bind layout should give it a reference the net counts: `<|arg_list_k|>` = the
