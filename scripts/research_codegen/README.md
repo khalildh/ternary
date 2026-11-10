@@ -78,3 +78,34 @@ about 12% of ternc: strings are NUL-terminated, so a length is a scan unless rem
 better instruction selection in the compilers can't move ordinary programs by more than a few percent; the
 collector, the allocator and the string representation can. That is where the next speed work belongs
 (profile on the Mac first: macOS's allocator and page-fault costs differ from Linux's).
+
+## The runtime side (2026-11-10, x86 container, idle)
+
+ternc compiling tern/tc to ARM64 (what it does on the Mac; on Linux it also translates to x86, which is 43% of
+its time there and absent on the Mac), 1.67 s, perf with call graphs, samples attributed to the first tern
+function on the stack (`tern/tc` built by compiler.py):
+
+| where | share |
+|---|---:|
+| generated tern code | 28% |
+| collector (mark + sweep, 9 collections) | 20% |
+| page faults (first touch of fresh heap pages) | 10.5% |
+| allocation (`rt_alloc*`, `page_slots`, zeroing) | ~15% |
+| strings (`strcmp`, `strlen`, `rt_hash_str`, `rt_str_cmp`) | ~11% |
+| `rt_list_len` (`len` of a list is a call, not inlined) | 3.2% |
+
+It allocates 1.7 GB to compile 28k lines (about 60 KB per line; tparse: 53 MB for a 185 KB file), with 128 MB
+live at the end and a 476 MB heap peak. Knobs that already exist, ternc ARM64 run, median of 3:
+
+| setting | time | collections | heap peak |
+|---|---:|---:|---:|
+| default (`TERN_GC_GROWTH=4`) | 1837 ms | 9 | 476 MB |
+| `TERN_GC_GROWTH=2` | 2228 | 19 | 337 |
+| `TERN_GC_GROWTH=8` | 1752 | 6 | 731 |
+| `TERN_GC_GROWTH=12` | 1553 | 4 | 1110 |
+| `TERN_GC_HUGEPAGES=1` | 1599 | 9 | 476 |
+| both (8, huge pages) | 1464 | 6 | 731 |
+
+Transparent huge pages take about 13% off on Linux (tparse too: 48 -> 42 ms); fewer collections trade memory
+for time. No single change is worth more than ~15%: the cost is spread over collecting, faulting, allocating and
+string scans, all driven by the volume allocated.
