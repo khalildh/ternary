@@ -1,0 +1,28 @@
+{"mode": "inline", "repeat": 0, "case": ["leaf", 15, 13, 1], "microticks": 55, "packed_seconds": 2.61128571800009, "incremental_seconds": 1.1145949429999291, "answer": [58], "correct": true}
+{"mode": "inline", "repeat": 0, "case": ["chain", 7, 1, 0, 7], "microticks": 313, "packed_seconds": 15.18357158799995, "incremental_seconds": 6.266368610999962, "answer": [69], "correct": true}
+{"mode": "inline", "repeat": 0, "case": ["nested", 28, 2, 1], "microticks": 313, "packed_seconds": 15.090627985000083, "incremental_seconds": 6.623297355999966, "answer": [64], "correct": false}
+{"mode": "inline", "repeat": 0, "case": ["nested", 15, 13, 1], "microticks": 313, "packed_seconds": 14.940969322, "incremental_seconds": 6.584385731000111, "answer": [58], "correct": true}
+{"mode": "inline", "repeat": 0, "case": ["deep", 15, 13, 1], "microticks": 385, "packed_seconds": 18.74125187100003, "incremental_seconds": 8.231618013999878, "answer": [11], "correct": true}
+{"mode": "inline", "repeat": 0, "case": ["siblings", 15, 13, 1, 10, 2], "microticks": 331, "packed_seconds": 16.191233823000175, "incremental_seconds": 6.904285843000025, "answer": [58, 68], "correct": true}
+{"mode": "inline", "repeat": 0, "case": ["delegate", 15, 13, 1], "microticks": 181, "packed_seconds": 9.331578316999867, "incremental_seconds": 3.683381706000091, "answer": [58], "correct": true}
+{"mode": "inline", "repeat": 1, "case": ["leaf", 15, 13, 1], "microticks": 55, "packed_seconds": 2.730721698000025, "incremental_seconds": 1.0638209290000304, "answer": [58], "correct": true}
+{"mode": "inline", "repeat": 1, "case": ["deep", 15, 13, 1], "microticks": 385, "packed_seconds": 19.07606970300003, "incremental_seconds": 8.228723385000194, "answer": [11], "correct": true}
+{"mode": "inline", "repeat": 1, "case": ["nested", 28, 2, 1], "microticks": 313, "packed_seconds": 15.297466149000002, "incremental_seconds": 6.270834351000076, "answer": [64], "correct": false}
+{"mode": "inline", "repeat": 1, "case": ["nested", 15, 13, 1], "microticks": 313, "packed_seconds": 16.202939490000063, "incremental_seconds": 6.220674470999938, "answer": [58], "correct": true}
+{"mode": "inline", "repeat": 1, "case": ["siblings", 15, 13, 1, 10, 2], "microticks": 331, "packed_seconds": 16.034629574000064, "incremental_seconds": 6.940175726000007, "answer": [58, 68], "correct": true}
+{"mode": "inline", "repeat": 1, "case": ["delegate", 15, 13, 1], "microticks": 181, "packed_seconds": 8.924235906000149, "incremental_seconds": 3.6676031300000886, "answer": [58], "correct": true}
+{"mode": "inline", "repeat": 1, "case": ["chain", 7, 1, 0, 7], "microticks": 313, "packed_seconds": 15.538765111999965, "incremental_seconds": 6.715809479999962, "answer": [69], "correct": true}
+{"mode": "token", "repeat": 0, "case": ["leaf", 15, 13, 1], "microticks": 61, "packed_seconds": 2.9927401469999495, "incremental_seconds": 1.176448726999979, "answer": [58], "correct": true}
+{"mode": "token", "repeat": 0, "case": ["chain", 7, 1, 0, 7], "microticks": 325, "packed_seconds": 16.10096997200003, "incremental_seconds": 6.8092595179998625, "answer": [69], "correct": true}
+{"mode": "token", "repeat": 0, "case": ["nested", 28, 2, 1], "microticks": 319, "packed_seconds": 15.732349179000039, "incremental_seconds": 6.707798287999822, "answer": [64], "correct": false}
+{"mode": "token", "repeat": 0, "case": ["nested", 15, 13, 1], "microticks": 319, "packed_seconds": 15.92840150500001, "incremental_seconds": 6.728415027999972, "answer": [58], "correct": true}
+{"mode": "token", "repeat": 0, "case": ["deep", 15, 13, 1], "microticks": 385, "packed_seconds": 19.14257076900003, "incremental_seconds": 8.065537139999833, "answer": [11], "correct": true}
+{"mode": "token", "repeat": 0, "case": ["siblings", 15, 13, 1, 10, 2], "microticks": 343, "packed_seconds": 16.788501431999975, "incremental_seconds": 7.2022680810000566, "answer": [58, 68], "correct": true}
+{"mode": "token", "repeat": 0, "case": ["delegate", 15, 13, 1], "microticks": 187, "packed_seconds": 9.478848694999897, "incremental_seconds": 3.652011906000098, "answer": [58], "correct": true}
+{"mode": "token", "repeat": 1, "case": ["leaf", 15, 13, 1], "microticks": 61, "packed_seconds": 3.129996631999802, "incremental_seconds": 1.2437569730000178, "answer": [58], "correct": true}
+{"mode": "token", "repeat": 1, "case": ["deep", 15, 13, 1], "microticks": 385, "packed_seconds": 20.055805954000107, "incremental_seconds": 8.348489122000046, "answer": [11], "correct": true}
+{"mode": "token", "repeat": 1, "case": ["nested", 28, 2, 1], "microticks": 319, "packed_seconds": 16.426487937000047, "incremental_seconds": 6.9485859209999035, "answer": [64], "correct": false}
+{"mode": "token", "repeat": 1, "case": ["nested", 15, 13, 1], "microticks": 319, "packed_seconds": 15.821058932999904, "incremental_seconds": 6.804808323000088, "answer": [58], "correct": true}
+{"mode": "token", "repeat": 1, "case": ["siblings", 15, 13, 1, 10, 2], "microticks": 343, "packed_seconds": 17.171553853999967, "incremental_seconds": 7.239985315000013, "answer": [58, 68], "correct": true}
+{"mode": "token", "repeat": 1, "case": ["delegate", 15, 13, 1], "microticks": 187, "packed_seconds": 9.366713337000192, "incremental_seconds": 3.783579805000045, "answer": [58], "correct": true}
+{"mode": "token", "repeat": 1, "case": ["chain", 7, 1, 0, 7], "microticks": 325, "packed_seconds": 16.347183557000108, "incremental_seconds": 6.933188554000026, "answer": [69], "correct": true}
