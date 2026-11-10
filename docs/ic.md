@@ -398,6 +398,41 @@ an error.
 
 **Still unmeasured:** the GPU reducer on a real GPU.
 
+## Tables
+
+A sup fn can read a top-level `list[int]`, `T[i]` (LANGUAGE.md §35 "Tables"). The table is filled at run time, and
+each read is one node of the lane program (op 20 of `tern/rt_ic.c`). The lowering (`tern/sup.py` `_tables`) gives
+every table name a slot, and the call passes the tables it reaches (`lanes_call_t` / `lanes_find_t`). The table is
+copied into the arena at its first read in a call. On dense lanes a read is a gather. On decision diagrams it is a
+lookup per distinct index: the key stays the same, and the values that become equal are merged before the next join.
+Functions that read tables run only as lanes: the net has no tables.
+
+**Relation paths over a triadic memory** (`examples/sup_triadic_paths.tern`, compiled, x86-64 container, one run):
+- **The memory:** 256 entities and 8 relations get random sparse ternary codes (n = 200, p = 10), and the 2,048 facts
+  of a random graph are written into one triadic memory.
+- **The hop table** `NEXT[e * 8 + r]` is filled from 2,048 reads, each snapped to the nearest entity code
+  (twohop.py's `snap`). That took 30 ms, and all 2,048 facts were recalled.
+- **The search:** every relation path r1 .. rK from entity 0 to a goal (the end of one random path).
+
+| K | paths | hits | loop | hand DP + DFS | sup find |
+|---|---|---|---|---|---|
+| 6 | 262,144 | 817 | 11 ms | <1 ms | 6 ms (dense lanes), 2 ms (diagrams) |
+| 8 | 16,777,216 | 54,616 | 938 ms | 14 ms | 20 ms (diagrams) |
+
+- **loop:** every path walked through the table.
+- **hand DP + DFS:** a backward pass marks the entities that reach the goal in t steps, then a depth-first walk
+  visits only those.
+- **sup find:** the loop's predicate as written, `hop(hop(... hop(START, a) ...), h) == GOAL`, superposed.
+
+On diagrams the paths that reach the same entity share one node per depth, so the work grows like K · E · R, not
+R^K. That is the hand-written dynamic programming, found from the brute-force predicate. It's 47x the loop at K = 8
+and 1.4x the hand search's time. All four searches return the same paths (the example checks it).
+
+**Limits:**
+- the memory reads themselves (dense p² row sums and top-p) are tensor work and stay outside `sup`;
+- a table read in an arm an `if` doesn't take must still be in range;
+- a `sup fn` has at most 8 parameters, so K ≤ 8 with one argument per hop.
+
 ## Plan
 
 1. ~~A reference reducer in Python, with exact interaction counts.~~

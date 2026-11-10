@@ -223,6 +223,12 @@ HINTS = [
                                                                "== 0 { return acc }; return f(i - 1, acc + i) }."),
     (r"a superposition &\{\.\.\.\} is only allowed", "superpose a sup fn's argument instead: sup f(&{1, 2, 3}), or "
                                                      "&{...} inside a sup fn's body."),
+    (r"reads a table \(.*\), (which runs only as lanes|so it must run as lanes)", "a sup fn that reads a table T[i] "
+                                                 "runs as lanes only: call it as sup f(...) or sup find f(...), and keep "
+                                                 "it (and its callees) free of recursion and &{...}; LANGUAGE.md §35 "
+                                                 "\"Tables\"."),
+    (r"an index x\[i\] reads a table", "inside a sup fn, x[i] reads a top-level list[int] by its name (let T = [...] "
+                                       "at the top of the file); pass ints, not lists, as parameters."),
     (r"sup fn .*: every path must end in return", "a sup fn's value is the value of a return: give every if / else "
                                                   "branch (or the code after it) a return."),
     (r"parallel (sum|min|max).*(float|not defined on)", "parallel reductions combine ints or trits (all / any: "

@@ -4040,6 +4040,22 @@ print(sup iterate(&{turn, swap}, 64, &{A, C}))    # expect: [B, A, A, C]
 
 `sup find` needs an int result: for an enum, write the test as a predicate.
 
+**Tables.** A sup fn can read a top-level `list[int]` by index, `T[i]`: a lookup table filled at run time (from a
+memory's reads, a graph, a transition function). Such calls run as lanes only (no recursion, no `&{...}`, no enums or
+function values, divisions by nonzero literals; not `sup gpu` or `sup net`). The table is read when the call starts,
+and each read is one gather: on decision diagrams a lookup per distinct index, so a chain of reads keeps one node per
+distinct entity reached. Every lane's index must be in range, the arm an `if` doesn't take included (lanes compute
+both arms): `if i < len` doesn't guard a read. Searching the relation paths of a graph (docs/ic.md "Tables"):
+
+```tern
+let NEXT = [1, 2, 0, 2, 0, 1, 0, 1, 2]          # NEXT[e * 3 + r]: entity e's neighbour by relation r
+sup fn hop(e, r) { return NEXT[e * 3 + r] }
+sup fn hit(a, b, c) { return hop(hop(hop(0, a), b), c) == 2 }
+print(hop(1, 2))                                # expect: 1
+let paths = sup find hit(&{0..3}, &{0..3}, &{0..3})
+print(len(paths), paths[0])                     # expect: 9 [0, 0, 2]
+```
+
 **The superposable subset.** A sup fn takes ints and returns an int (or enums and functions, above). Its body may use `let`, assignment, `if` /
 `else` (any nesting, every path ending in `return`), int literals, `true` / `false` (1 / 0), `+ - * / %`
 (tern's rounding), comparisons (1 / 0), `&& || & |` (lazily: `n != 0 && 10 / n > 1` never divides by 0), unary

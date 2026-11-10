@@ -1,0 +1,168 @@
+# Relation-path search over a triadic memory with `sup find` (docs/ic.md "Tables"; the memory: triadic/README.md).
+#
+#   uv run python -m tern.compiler examples/sup_triadic_paths.tern --run            (8^8 paths: ~a minute, the loop)
+#   uv run python -m tern.compiler examples/sup_triadic_paths.tern --run -- quick   (8^6 paths only)
+#
+# E entities and 8 relations get random sparse ternary codes; the facts (e, r, next(e, r)) of a random graph are
+# written into one triadic memory (counter writes, examples/triadic_memory.tern). The hop table NEXT[e * 8 + r] is
+# filled by the memory's own reads: read (e, r), then snap to the nearest entity code (twohop.py's `snap` hand-off), so
+# it holds what the memory recalls, errors included. The question: which relation paths r1 .. rK lead from entity
+# START to entity GOAL? (GOAL is the end of one random path, so there's at least one hit.)
+#
+#   loop    every one of the 8^K paths walked, K table reads each (a compiled loop)
+#   dfs     a hand-written search: a backward pass marks the entities that reach GOAL in t steps, then a depth-first
+#           walk from START visits only those (the dynamic programming, written by hand)
+#   sup     `sup find hit(&{0..8}, ...)`: the loop's predicate as written, superposed; 8^6 paths run as dense lanes,
+#           8^8 on decision diagrams (above DENSE_MAX), where the paths reaching one entity share one node per depth
+import sup
+import triadic_memory as tm
+
+let NEXT: list[int] = []
+let START: list[int] = [0]
+let GOAL: list[int] = [0]
+
+sup fn hop(e, r) { return NEXT[e * 8 + r] }
+sup fn hit6(a, b, c, d, e, f) {
+    return hop(hop(hop(hop(hop(hop(START[0], a), b), c), d), e), f) == GOAL[0]
+}
+sup fn hit8(a, b, c, d, e, f, g, h) {
+    return hop(hop(hop(hop(hop(hop(hop(hop(START[0], a), b), c), d), e), f), g), h) == GOAL[0]
+}
+
+fn loop_find(k) {
+    let out = []
+    let total = bit_shl(1, 3 * k)
+    for c in 0..total {
+        let e = START[0]
+        for j in 0..k { e = NEXT[e * 8 + bit_and(bit_shr(c, 3 * (k - 1 - j)), 7)] }
+        if e == GOAL[0] {
+            let rs = []
+            for j in 0..k { push(rs, bit_and(bit_shr(c, 3 * (k - 1 - j)), 7)) }
+            push(out, rs)
+        }
+    }
+    return out
+}
+
+fn dfs_walk(e, t, k, reach, path, out) {
+    if t == k {
+        let rs = []
+        for r in path { push(rs, r) }
+        push(out, rs)
+        return 0
+    }
+    for r in 0..8 {
+        let x = NEXT[e * 8 + r]
+        if reach[k - t - 1][x] {
+            push(path, r)
+            dfs_walk(x, t + 1, k, reach, path, out)
+            let d = pop(path)
+        }
+    }
+    return 0
+}
+
+fn dfs_find(k, ne) {
+    # reach[t][e]: e reaches GOAL in exactly t steps
+    let reach = []
+    let r0 = []
+    for e in 0..ne { push(r0, e == GOAL[0]) }
+    push(reach, r0)
+    for t in 1..k {
+        let rt = []
+        for e in 0..ne {
+            let ok = false
+            for r in 0..8 { if reach[t - 1][NEXT[e * 8 + r]] { ok = true } }
+            push(rt, ok)
+        }
+        push(reach, rt)
+    }
+    let out = []
+    let path = []
+    dfs_walk(START[0], 0, k, reach, path, out)
+    return out
+}
+
+fn ms(t0) { return (clock_ns() - t0) / 1000000 }
+
+fn same(a, b) {
+    if len(a) != len(b) { return false }
+    for i in 0..len(a) { if list_eq(a[i], b[i]) == false { return false } }
+    return true
+}
+
+let quick = has(args(), "quick")
+let n = 200
+let p = 10
+let ne = 256
+let seed = 7
+
+# the memory: codes, the graph, the writes
+let ents = []
+for e in 0..ne { push(ents, tm.rand_code(n, p, seed, e)) }
+let rels = []
+for r in 0..8 { push(rels, tm.rand_code(n, p, seed, 1000 + r)) }
+let rnd = to_ints(rand32([ne * 8], seed, 5000))
+let truth = []
+for i in 0..ne * 8 { push(truth, bit_and(rnd[i], ne - 1)) }
+let xs = []
+let ys = []
+let zs = []
+for e in 0..ne {
+    for r in 0..8 {
+        push(xs, ents[e])
+        push(ys, rels[r])
+        push(zs, ents[truth[e * 8 + r]])
+    }
+}
+let X = tensor(xs, "trit")
+let Y = tensor(ys, "trit")
+let C = tm.write_sparse(tm.new_memory(n), X, Y, tensor(zs, "trit"), p)
+
+# the hop table from the memory's reads: read (e, r), snap to the nearest entity
+let t0 = clock_ns()
+let reads = tm.read_sparse(C, X, Y, p)
+let scores = reads @ transpose(cast(tensor(ents, "trit"), "int64"))
+let best = to_ints(reshape(topk(scores, 1), [ne * 8]))
+let right = 0
+for i in 0..ne * 8 {
+    push(NEXT, best[i])
+    if best[i] == truth[i] { right = right + 1 }
+}
+print(format("memory n={} p={}: {} entities, 8 relations, {} facts; table from {} reads + snap in {} ms, {} of {} recalled",
+             n, p, ne, ne * 8, ne * 8, ms(t0), right, ne * 8))
+
+# a goal at the end of one random path from START
+let walk = to_ints(rand32([8], seed, 6000))
+let ks = [6, 8]
+if quick { ks = [6] }
+for k in ks {
+    let g = START[0]
+    for j in 0..k { g = NEXT[g * 8 + bit_and(walk[j], 7)] }
+    GOAL[0] = g
+    t0 = clock_ns()
+    let a = loop_find(k)
+    let t_loop = ms(t0)
+    t0 = clock_ns()
+    let b = dfs_find(k, ne)
+    let t_dfs = ms(t0)
+    t0 = clock_ns()
+    let c = []
+    if k == 6 { c = sup find hit6(&{0..8}, &{0..8}, &{0..8}, &{0..8}, &{0..8}, &{0..8}) }
+    if k == 8 { c = sup find hit8(&{0..8}, &{0..8}, &{0..8}, &{0..8}, &{0..8}, &{0..8}, &{0..8}, &{0..8}) }
+    let t_sup = ms(t0)
+    let line = format("K={} ({} paths) START={} GOAL={}: {} hits | loop {} ms | dfs {} ms | sup {} ms", k,
+                      bit_shl(1, 3 * k), START[0], g, len(a), t_loop, t_dfs, t_sup)
+    if k == 6 {
+        sup.force_mode(1)
+        t0 = clock_ns()
+        let d = sup find hit6(&{0..8}, &{0..8}, &{0..8}, &{0..8}, &{0..8}, &{0..8})
+        line = format("{} (dense lanes) | sup on diagrams {} ms", line, ms(t0))
+        sup.force_mode(-1)
+        if same(a, d) == false { panic("the diagrams disagree with the loop") }
+    }
+    print(line)
+    if same(a, b) == false { panic("dfs disagrees with the loop") }
+    if same(a, c) == false { panic("sup disagrees with the loop") }
+}
+print("every search found the same paths")

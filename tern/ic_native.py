@@ -298,6 +298,14 @@ def ic_lane_run(PROG, ARENA, HDR):
         if op == 16:
             arena[off] = const
             continue
+        if op == 20:  # a table read: the table is p[8n+7] words at arena offset const
+            tl = p[8 * n + 7]
+            xs = [int(v) for v in arena[p[8 * a + 5]:p[8 * a + 5] + lanes(mo)]]
+            for v in xs:
+                if not 0 <= v < tl:
+                    raise TernError(f"index {v} out of range for length {tl}")
+            arena[off:off + len(xs)] = [int(arena[const + v]) for v in xs]
+            continue
         axes = [k for k in range(naxes) if mo >> k & 1]
         x, y = view(a, axes), view(b, axes)
         if op <= 10:
@@ -402,6 +410,21 @@ def ic_mdd_run(PROG, ARENA, HDR):
         memo[key] = r
         return r
 
+    def gather(a, toff, tl):
+        key = (20, a, toff, tl)
+        if key in memo:
+            return memo[key]
+        if lvl(a) == T:
+            v = nodes[a][1]
+            if not 0 <= v < tl:
+                raise TernError(f"index {v} out of range for length {tl}")
+            r = term(int(ARENA.a[toff + v]))
+        else:
+            level = lvl(a)
+            r = mk(level, tuple(gather(c, toff, tl) for c in nodes[a][1]))
+        memo[key] = r
+        return r
+
     old = sys.getrecursionlimit()
     sys.setrecursionlimit(max(old, 10_000))
     try:
@@ -413,6 +436,8 @@ def ic_mdd_run(PROG, ARENA, HDR):
                 k = p[8 * n + 4].bit_length() - 1
                 off = p[8 * n + 5]
                 res[n] = mk(k, tuple(term(int(ARENA.a[off + i])) for i in range(sizes[k])))
+            elif op == 20:
+                res[n] = gather(res[p[8 * n + 1]], p[8 * n + 6], p[8 * n + 7])
             else:
                 o = 14 if op == 19 else op
                 res[n] = apply(o, res[p[8 * n + 1]], res[p[8 * n + 2]], res[p[8 * n + 3]] if o == 14 else -1)

@@ -224,19 +224,33 @@ def finish(p, stmts):
         f = fns[n].func
         msg = f"{n}() superposes (&{{...}} in its body or a callee's): call it as sup {n}(...)"
         f.body = P.Block(f.pos, [P.Return(f.pos, P.Call(f.pos, P.Name(f.pos, "panic"), [P.Literal(f.pos, msg)]))])
-    text = lower_program(fns, enums)
+    slots, users = _tables(fns)
+    text = lower_program(fns, enums, skip=users)
     prog = P.Func((1, 1), "_sup_prog", [], P.Block((1, 1), [P.Return((1, 1), P.Literal((1, 1), text))]))
     imp = P.Import((1, 1), ["sup"], "_sup_rt", None)
     # lanes: the first-order functions as compiled tern over lane values
     lanes = lanes_eligible(fns, sup, enums)
+    for pos, name, nargs, node, forced, find in calls:
+        if name in users:
+            t = ", ".join(sorted(users[name]))
+            if forced:
+                raise TernError(f"sup {name}: it reads a table ({t}[...]), which runs only as lanes, not as a net "
+                                f"(no gpu or net)", pos)
+            if name not in lanes:
+                raise TernError(f"sup {name}: it reads a table ({t}[...]), so it must run as lanes: no recursion, no "
+                                f"&{{...}}, no enums or function values, divisions only by nonzero literals", pos)
     lane_fns = []
     if lanes:
-        src = lanes_source(fns, lanes)
+        src = lanes_source(fns, lanes, slots)
         lane_fns = P.Parser(src).program().stmts
         for pos, name, nargs, node, forced, find in calls:
             if name in lanes and not forced:
                 node.func = P.Field(pos, P.Name(pos, "_sup_rt"), "lanes_find" if find else "lanes_call")
                 node.args = [P.Name(pos, f"_lanes_{name}"), node.args[2]]
+                if name in users:  # the tables it reads, by slot ([] for the others: maybe not defined here)
+                    node.func.name += "_t"
+                    tabs = [P.Name(pos, t) if t in users[name] else P.ListLit(pos, []) for t in slots]
+                    node.args.append(P.ListLit(pos, tabs))
     # calls with enum or function arguments, or an enum result: the arguments tagged, the result untagged
     conv = _boundary(fns, calls, enums)
     return [imp, prog] + conv + lane_fns + stmts
@@ -552,11 +566,13 @@ def _dups(x, body):
     return body
 
 
-def lower_program(fns, enums=None) -> str:
-    """The Interaction Calculus definitions of the file's sup fns (tern/ic_ref.py syntax)."""
+def lower_program(fns, enums=None, skip=()) -> str:
+    """The Interaction Calculus definitions of the file's sup fns (tern/ic_ref.py syntax), but those in skip (the
+    ones that read tables: lanes only)."""
     low = _Lower(fns, enums)
     for f in fns.values():
-        low.function(f)
+        if f.name not in skip:
+            low.function(f)
     out = []
     for name, t in low.defs:
         out.append(f"@{name} = {_show(_affine(t))}")
@@ -649,8 +665,9 @@ def lanes_eligible(fns, superposing, enums=None) -> set:
 
 
 class _LanesGen:
-    def __init__(self, fns):
+    def __init__(self, fns, slots=()):
         self.fns = fns
+        self.slots = list(slots)
         self.out: list[str] = []
         self.k = 0
 
@@ -671,6 +688,8 @@ class _LanesGen:
             if e.op in ("||", "|"):
                 return f"{rt}.lv_op(12, {a}, {b})"
             return f"{rt}.lv_op({ic_ref.OPS.index(e.op)}, {a}, {b})"
+        if isinstance(e, P.Index) and isinstance(e.obj, P.Name) and e.obj.name in self.slots:
+            return f"{rt}.lv_gather({self.slots.index(e.obj.name)}, {self.expr(f, e.index)})"
         if isinstance(e, P.Call):
             args = [self.expr(f, a) for a in e.args] or [f"{rt}.lv_const(0)"]
             return f"_lanes_{e.func.name}([{', '.join(args)}])"
@@ -720,13 +739,54 @@ class _LanesGen:
         self.out.append("\n".join(lines))
 
 
-def lanes_source(fns, lanes) -> str:
+def lanes_source(fns, lanes, slots=()) -> str:
     """tern source of the lanes versions _lanes_<f>(vs: list[Lv]) -> Lv of the functions in lanes."""
-    g = _LanesGen(fns)
+    g = _LanesGen(fns, slots)
     for n in fns:
         if n in lanes:
             g.function(fns[n])
     return "\n\n".join(g.out) + "\n"
+
+
+# ------------------------------------------------------------------ tables
+
+
+def _tables(fns):
+    """The tables the sup fns read: `T[i]` with T a name the function doesn't bind (a top-level list[int]). Returns
+    the slots (every table name, sorted) and, per function that reads one (itself or through a callee), the tables
+    it reaches."""
+    direct = {}
+    for f in fns.values():
+        bound = _bound_names(f.func)
+        found = set()
+
+        def walk(node):
+            if isinstance(node, P.Index):
+                if not (isinstance(node.obj, P.Name) and node.obj.name not in bound and node.obj.name not in fns):
+                    raise TernError(f"sup fn {f.name}: an index x[i] reads a table: a top-level list[int] by its name "
+                                    f"(not a parameter, let or expression)", node.pos)
+                found.add(node.obj.name)
+            if isinstance(node, list):
+                for x in node:
+                    walk(x)
+            elif isinstance(node, P.Node):
+                for v in node.__dict__.values():
+                    if isinstance(v, (P.Node, list)):
+                        walk(v)
+
+        walk(f.body)
+        direct[f.name] = found
+    reach = {n: set(t) for n, t in direct.items()}
+    changed = True
+    while changed:
+        changed = False
+        for n, f in fns.items():
+            for c in f.calls:
+                if c in reach and not reach[c] <= reach[n]:
+                    reach[n] |= reach[c]
+                    changed = True
+    slots = sorted(set().union(*direct.values())) if direct else []
+    return slots, {n: t for n, t in reach.items() if t}
 
 
 # ------------------------------------------------------------------ enums, functions and the call boundary

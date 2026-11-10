@@ -593,6 +593,26 @@ fn lv_select(c: Lv, a: Lv, b: Lv) -> Lv {
     return r
 }
 
+# Tables: T[i] in a sup fn on a top-level list[int] (tern/sup.py gives each table a slot; the call passes the lists).
+# A table is copied into the arena once per call, at its first read; a read is one node (op 20), on dense lanes a
+# gather and on decision diagrams a lookup per distinct index (the key unchanged). Every lane's index must be in range,
+# the branches an if doesn't take included (lanes compute both arms).
+let _tabv: list[list[list[int]]] = [[]]   # the current call's tables, by slot
+let _tabs: list[int] = []                 # their arena offsets, -1 not copied yet
+
+fn lv_gather(slot: int, i: Lv) -> Lv {
+    let t = _tabv[0][slot]
+    let off = _tabs[slot]
+    if off < 0 {
+        off = _take(max(len(t), 1))
+        if len(t) > 0 { assign(_arena[0][off..off + len(t)], tensor(t, "int64")) }
+        _tabs[slot] = off
+    }
+    let r = _node(20, i.id, 0, i.id, i.mask, off)
+    _prog[8 * r.id + 7] = len(t)
+    return r
+}
+
 # if c (per lane) then f_then(vs) else f_else(vs): one arm when c is the same in every lane
 fn lv_switch(c: Lv, f_then: fn(list[Lv]) -> Lv, f_else: fn(list[Lv]) -> Lv, vs: list[Lv]) -> Lv {
     let u = _uniform(c)
@@ -609,6 +629,8 @@ fn _setup(args: list[list[int]]) -> list[Lv] {
     _top[0] = 0
     _done[0] = 0
     _pconv[0] = 0
+    while len(_tabs) > 0 { let d = pop(_tabs) }
+    for t in _tabv[0] { push(_tabs, -1) }
     if len(args) > 62 { return panic("sup: more than 62 superposed arguments") }
     let h: list[int] = [len(args)]
     let combos = 1
@@ -676,6 +698,26 @@ fn _lanes_run(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> tensor[int64, 1] 
 }
 
 fn lanes_call(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> list[int] {
+    _tabv[0] = []
+    return _lanes_call(f, args)
+}
+
+# with tables (by slot): T[i] in the sup fns
+fn lanes_call_t(f: fn(list[Lv]) -> Lv, args: list[list[int]], tables: list[list[int]]) -> list[int] {
+    _tabv[0] = tables
+    let out = _lanes_call(f, args)
+    _tabv[0] = []
+    return out
+}
+
+fn lanes_find_t(f: fn(list[Lv]) -> Lv, args: list[list[int]], tables: list[list[int]]) -> list[list[int]] {
+    _tabv[0] = tables
+    let out = _lanes_find(f, args)
+    _tabv[0] = []
+    return out
+}
+
+fn _lanes_call(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> list[int] {
     let out: list[int] = []
     for x in to_ints(_lanes_run(f, args)) { push(out, x) }
     return out
@@ -698,6 +740,11 @@ fn _values(c: int, args: list[list[int]]) -> list[int] {
 }
 
 fn lanes_find(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> list[list[int]] {
+    _tabv[0] = []
+    return _lanes_find(f, args)
+}
+
+fn _lanes_find(f: fn(list[Lv]) -> Lv, args: list[list[int]]) -> list[list[int]] {
     let out: list[list[int]] = []
     let vs = _setup(args)
     let r = f(vs)

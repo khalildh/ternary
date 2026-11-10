@@ -14,6 +14,7 @@
 // Returns 0 done (no active pair), 1 more nodes needed (ST[13]), 2 a longer stack needed, 3 the limit, 4 a
 // division by zero. On 1 and 2 nothing of the pending interaction has happened: grow and call again.
 
+#include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -454,6 +455,13 @@ static void lane_chain(int K, int nu, const int64_t *sz, int64_t st[][64], const
     }
 }
 
+// a table read out of range: the message of an ordinary list index
+static void table_range(int64_t v, int64_t tl) {
+    char msg[96];
+    snprintf(msg, sizeof msg, "index %lld out of range for length %lld", (long long)v, (long long)tl);
+    rt_error(msg);
+}
+
 int64_t rt_ic_lane_run(tensor_t *PROG, tensor_t *ARENA, tensor_t *HDR) {
     tensor_t *all[3] = {PROG, ARENA, HDR};
     for (int i = 0; i < 3; i++) {
@@ -474,6 +482,23 @@ int64_t rt_ic_lane_run(tensor_t *PROG, tensor_t *ARENA, tensor_t *HDR) {
         if (op == 16) {
             if (off >= cap) rt_error("ic_lane_run: the arena is too short");
             arena[off] = q[6];
+            continue;
+        }
+        if (op == 20) {  // a table read: table[index] per lane (the table: tl words at arena offset q[6])
+            int64_t ia = q[1], toff = q[6], tl = q[7];
+            if (ia < 0 || ia >= n) rt_error("ic_lane_run: an operand after its node");
+            if (p[8 * ia + 4] != mo) rt_error("ic_lane_run: a table read's mask differs from its index's");
+            int64_t L = 1;
+            for (int64_t k = 0; k < naxes; k++)
+                if (mo >> k & 1) L *= sizes[k];
+            const int64_t *x = arena + p[8 * ia + 5];
+            if (off + L > cap || p[8 * ia + 5] + L > cap || toff < 0 || toff + tl > cap)
+                rt_error("ic_lane_run: the arena is too short");
+            for (int64_t j = 0; j < L; j++) {
+                int64_t v = x[j];
+                if (v < 0 || v >= tl) table_range(v, tl);
+                arena[off + j] = arena[toff + v];
+            }
             continue;
         }
         if (op == 14 && p[8 * q[2]] == 19) {  // a fused chain of selects
@@ -1029,6 +1054,20 @@ int64_t rt_ic_mdd_run(tensor_t *PROG, tensor_t *ARENA, tensor_t *HDR) {
             v.toff = talloc(d, s);
             memcpy(d->tpool + v.toff, arena + q[5], (size_t)s * sizeof(int64_t));
             if (s == 1) v.key = term(d, 0);
+        } else if (op == 20) {  // a table read: the same key, each id's value looked up
+            int64_t a = q[1], toff = q[6], tl = q[7];
+            if (a < 0 || a >= n) rt_error("ic_mdd_run: an operand after its node");
+            if (toff < 0 || toff + tl > cap) rt_error("ic_mdd_run: the arena is too short");
+            mval_t x = d->res[a];
+            v.key = x.key;
+            v.m = x.m;
+            v.toff = talloc(d, x.m);
+            for (int64_t i = 0; i < x.m; i++) {
+                int64_t ix = d->tpool[x.toff + i];
+                if (ix < 0 || ix >= tl) table_range(ix, tl);
+                d->tpool[v.toff + i] = arena[toff + ix];
+            }
+            v.merged = 0;  // (equal values now: merged before a join)
         } else {
             int64_t a = q[1], b = q[2], c = q[3];
             if (a < 0 || a >= n || b < 0 || b >= n || ((op == 14 || op == 19) && (c < 0 || c >= n)))
