@@ -7,7 +7,8 @@
 
 --static: a static Space (free hosting): space/web/static (the page, the Web Worker, decoder.js / decoder.wasm built
 by space/web/build_wasm.sh, tokenizers.js) and OUT/model, the weights of the checkpoint for the browser
-(space/web/export_web.py), kept inside the (private) Space repository.
+(space/web/export_web.py), kept inside the Space repository. A tools checkpoint (STEP/tools.json) also gets its
+compiled tool nets (model/tools.bin.gz; --nets DIR where a net is not beside the step; --no-tools: without).
 
 Docker (the default), only the sources the Space needs: tern/ (the language: the compiler, the x86-64 translation, the C runtime, std),
 the decoder's tern programs, chat/ (server, engine, client), the lens/ modules chat/server.py imports, ternary/, and
@@ -53,7 +54,7 @@ def assemble(out):
     print(f"{out}: {n} files, {size / 1e6:.1f} MB")
 
 
-def assemble_static(out, ckpt, tmax=2048):
+def assemble_static(out, ckpt, tmax=2048, nets=(), no_tools=False):
     import subprocess
     out = Path(out)
     if out.exists():
@@ -64,7 +65,8 @@ def assemble_static(out, ckpt, tmax=2048):
             sys.exit(f"space/web/static/{f} missing: run sh space/web/build_wasm.sh")
     shutil.copy2(ROOT / "space" / "web" / "README.md", out / "README.md")
     subprocess.run([sys.executable, str(ROOT / "space" / "web" / "export_web.py"), str(ckpt), str(out / "model"),
-                    "--tmax", str(tmax)], check=True)
+                    "--tmax", str(tmax), *(x for d in nets for x in ("--nets", str(d))),
+                    *(["--no-tools"] if no_tools else [])], check=True)
     (out / ".gitattributes").write_text("*.gz filter=lfs diff=lfs merge=lfs -text\n*.wasm filter=lfs diff=lfs merge=lfs -text\n")
     size = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     print(f"{out}: {sum(1 for p in out.rglob('*') if p.is_file())} files, {size / 1e6:.1f} MB")
@@ -89,9 +91,11 @@ def main():
     p.add_argument("--push", metavar="USER/NAME", help="upload to this Space (created private if missing)")
     p.add_argument("--static", metavar="CKPT", help="the in-browser static Space of this checkpoint")
     p.add_argument("--tmax", type=int, default=2048, help="--static: the context")
+    p.add_argument("--nets", action="append", default=[], help="--static: a directory with tool nets the step lacks")
+    p.add_argument("--no-tools", action="store_true", help="--static: no tool nets")
     a = p.parse_args()
     if a.static:
-        assemble_static(a.out, a.static, a.tmax)
+        assemble_static(a.out, a.static, a.tmax, a.nets, a.no_tools)
     else:
         assemble(a.out)
     if a.push:
