@@ -1,0 +1,16 @@
+# Ordinary result port plus a controlled counterfactual input for experiments.
+import toolnet
+from toolnet import tok_feat, eqb, geb, leb, andb, gate_by
+from wire import w_lin
+let g=toolnet.new_graph(1,["valid","value","owner","target","delta"],[]);let c=g.c
+let valid=tok_feat(g,"valid")
+let selected=andb(c,[valid,eqb(c,w_lin(c,[(tok_feat(g,"owner"),1),(tok_feat(g,"target"),-1)],0),0)],[])
+let value=w_lin(c,[(tok_feat(g,"value"),1),(gate_by(c,tok_feat(g,"delta"),selected),1)],0)
+let okay=andb(c,[geb(c,value,0),leb(c,value,30)],[])
+let accepted=andb(c,[valid,okay],[])
+toolnet.name(g,"valid",accepted);toolnet.name(g,"rejected",andb(c,[valid],[okay]))
+toolnet.name(g,"delivered",gate_by(c,value,accepted))
+toolnet.name(g,"token",gate_by(c,w_lin(c,[(value,1)],23),accepted))
+for i in 0..31 { toolnet.name(g,format("y{}",i),andb(c,[accepted,eqb(c,value,i)],[])) }
+let zero=w_lin(c,[],0)
+toolnet.export(toolnet.built(g,"recurrent_result",1,0,0,[zero],zero,zero),args()[0])
