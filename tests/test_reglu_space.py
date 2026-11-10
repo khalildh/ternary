@@ -12,6 +12,11 @@ from tfs.actor_mid_eval import flat_teacher
 from tfs.lower_arithmetic import compare_runs
 from tfs.packed_reglu_fast import IncrementalPackedNetwork
 from tfs.recurrent_actor import Run
+from tfs.reglu_weights import WEIGHTS as _W, ensure as _ensure_weights   # the archives live on Hugging Face
+try:
+    _ensure_weights(_W)
+except RuntimeError as _e:
+    pytest.skip(f"the ReGLU weights are not available: {_e}", allow_module_level=True)
 
 SPACE = ROOT / 'space/reglu'
 pytestmark = [pytest.mark.skipif(shutil.which('node') is None, reason='node not installed'),

@@ -12,6 +12,11 @@ from tfs.lower_arithmetic import compare_runs
 from tfs import actor_mid_data as D
 
 ARTIFACTS=ROOT/'examples/weights/recurrent_reglu'
+from tfs.reglu_weights import ensure as _ensure_weights   # the archives live on Hugging Face
+try:
+    _ensure_weights(ARTIFACTS)
+except RuntimeError as _e:
+    pytest.skip(f"the ReGLU weights are not available: {_e}", allow_module_level=True)
 
 
 def small_network():

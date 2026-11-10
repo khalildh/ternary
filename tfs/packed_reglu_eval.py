@@ -22,6 +22,7 @@ from .actor_mid_eval import flat_teacher
 from . import actor_mid_data as D
 
 DEFAULT_WEIGHTS=ROOT/'examples/weights/recurrent_reglu'
+from tfs.reglu_weights import ensure as _ensure_weights; _ensure_weights(DEFAULT_WEIGHTS)   # fetched from Hugging Face when missing
 
 
 def sha(path):
