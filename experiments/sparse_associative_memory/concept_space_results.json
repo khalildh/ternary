@@ -1,0 +1,582 @@
+{
+  "corpus": "concept_space_corpus.txt",
+  "seed": 20261109,
+  "sentences": 18,
+  "vocabulary": 22,
+  "context_features": 26,
+  "code_width": 64,
+  "active_trits": 5,
+  "matchings": 100,
+  "prefix_arities": {
+    "2": {
+      "associations": 18,
+      "occupied_cells": 105,
+      "counter_payload_bytes": 630
+    },
+    "3": {
+      "associations": 18,
+      "occupied_cells": 795,
+      "counter_payload_bytes": 5565
+    },
+    "4": {
+      "associations": 18,
+      "occupied_cells": 3779,
+      "counter_payload_bytes": 30232
+    }
+  },
+  "stored_recall": {
+    "2": {
+      "queries": 36,
+      "tensor_answer_in_stored_answers": 18
+    },
+    "3": {
+      "queries": 54,
+      "tensor_answer_in_stored_answers": 38
+    },
+    "4": {
+      "queries": 72,
+      "tensor_answer_in_stored_answers": 58
+    }
+  },
+  "token_occurrences": {
+    "the": [
+      {
+        "sentence_id": 0,
+        "position": 0
+      },
+      {
+        "sentence_id": 1,
+        "position": 0
+      },
+      {
+        "sentence_id": 2,
+        "position": 0
+      },
+      {
+        "sentence_id": 3,
+        "position": 0
+      },
+      {
+        "sentence_id": 4,
+        "position": 0
+      },
+      {
+        "sentence_id": 5,
+        "position": 0
+      },
+      {
+        "sentence_id": 6,
+        "position": 0
+      },
+      {
+        "sentence_id": 7,
+        "position": 0
+      },
+      {
+        "sentence_id": 8,
+        "position": 0
+      },
+      {
+        "sentence_id": 9,
+        "position": 0
+      },
+      {
+        "sentence_id": 10,
+        "position": 0
+      },
+      {
+        "sentence_id": 11,
+        "position": 0
+      },
+      {
+        "sentence_id": 12,
+        "position": 0
+      },
+      {
+        "sentence_id": 13,
+        "position": 0
+      },
+      {
+        "sentence_id": 14,
+        "position": 0
+      },
+      {
+        "sentence_id": 15,
+        "position": 0
+      },
+      {
+        "sentence_id": 16,
+        "position": 0
+      },
+      {
+        "sentence_id": 17,
+        "position": 0
+      }
+    ],
+    "red": [
+      {
+        "sentence_id": 0,
+        "position": 1
+      },
+      {
+        "sentence_id": 4,
+        "position": 1
+      }
+    ],
+    "fox": [
+      {
+        "sentence_id": 0,
+        "position": 2
+      },
+      {
+        "sentence_id": 1,
+        "position": 2
+      },
+      {
+        "sentence_id": 2,
+        "position": 2
+      },
+      {
+        "sentence_id": 3,
+        "position": 2
+      }
+    ],
+    "runs": [
+      {
+        "sentence_id": 0,
+        "position": 3
+      },
+      {
+        "sentence_id": 1,
+        "position": 3
+      },
+      {
+        "sentence_id": 4,
+        "position": 3
+      },
+      {
+        "sentence_id": 5,
+        "position": 3
+      }
+    ],
+    "gray": [
+      {
+        "sentence_id": 1,
+        "position": 1
+      },
+      {
+        "sentence_id": 5,
+        "position": 1
+      }
+    ],
+    "quick": [
+      {
+        "sentence_id": 2,
+        "position": 1
+      },
+      {
+        "sentence_id": 6,
+        "position": 1
+      }
+    ],
+    "jumps": [
+      {
+        "sentence_id": 2,
+        "position": 3
+      },
+      {
+        "sentence_id": 6,
+        "position": 3
+      }
+    ],
+    "clever": [
+      {
+        "sentence_id": 3,
+        "position": 1
+      },
+      {
+        "sentence_id": 7,
+        "position": 1
+      }
+    ],
+    "hides": [
+      {
+        "sentence_id": 3,
+        "position": 3
+      },
+      {
+        "sentence_id": 7,
+        "position": 3
+      },
+      {
+        "sentence_id": 10,
+        "position": 3
+      },
+      {
+        "sentence_id": 13,
+        "position": 3
+      }
+    ],
+    "wolf": [
+      {
+        "sentence_id": 4,
+        "position": 2
+      },
+      {
+        "sentence_id": 5,
+        "position": 2
+      },
+      {
+        "sentence_id": 6,
+        "position": 2
+      },
+      {
+        "sentence_id": 7,
+        "position": 2
+      }
+    ],
+    "small": [
+      {
+        "sentence_id": 8,
+        "position": 1
+      },
+      {
+        "sentence_id": 11,
+        "position": 1
+      }
+    ],
+    "rabbit": [
+      {
+        "sentence_id": 8,
+        "position": 2
+      },
+      {
+        "sentence_id": 9,
+        "position": 2
+      },
+      {
+        "sentence_id": 10,
+        "position": 2
+      }
+    ],
+    "hops": [
+      {
+        "sentence_id": 8,
+        "position": 3
+      },
+      {
+        "sentence_id": 9,
+        "position": 3
+      },
+      {
+        "sentence_id": 11,
+        "position": 3
+      },
+      {
+        "sentence_id": 12,
+        "position": 3
+      }
+    ],
+    "white": [
+      {
+        "sentence_id": 9,
+        "position": 1
+      },
+      {
+        "sentence_id": 12,
+        "position": 1
+      }
+    ],
+    "timid": [
+      {
+        "sentence_id": 10,
+        "position": 1
+      },
+      {
+        "sentence_id": 13,
+        "position": 1
+      }
+    ],
+    "hare": [
+      {
+        "sentence_id": 11,
+        "position": 2
+      },
+      {
+        "sentence_id": 12,
+        "position": 2
+      },
+      {
+        "sentence_id": 13,
+        "position": 2
+      }
+    ],
+    "bright": [
+      {
+        "sentence_id": 14,
+        "position": 1
+      },
+      {
+        "sentence_id": 16,
+        "position": 1
+      }
+    ],
+    "star": [
+      {
+        "sentence_id": 14,
+        "position": 2
+      },
+      {
+        "sentence_id": 15,
+        "position": 2
+      }
+    ],
+    "shines": [
+      {
+        "sentence_id": 14,
+        "position": 3
+      },
+      {
+        "sentence_id": 15,
+        "position": 3
+      }
+    ],
+    "distant": [
+      {
+        "sentence_id": 15,
+        "position": 1
+      },
+      {
+        "sentence_id": 17,
+        "position": 1
+      }
+    ],
+    "moon": [
+      {
+        "sentence_id": 16,
+        "position": 2
+      },
+      {
+        "sentence_id": 17,
+        "position": 2
+      }
+    ],
+    "glows": [
+      {
+        "sentence_id": 16,
+        "position": 3
+      },
+      {
+        "sentence_id": 17,
+        "position": 3
+      }
+    ]
+  },
+  "concept_relationships": [
+    {
+      "tokens": [
+        "fox",
+        "wolf"
+      ],
+      "context_cosine": 1.0,
+      "shared_signed_trits": 4
+    },
+    {
+      "tokens": [
+        "rabbit",
+        "hare"
+      ],
+      "context_cosine": 1.0,
+      "shared_signed_trits": 4
+    },
+    {
+      "tokens": [
+        "fox",
+        "rabbit"
+      ],
+      "context_cosine": 0.7565,
+      "shared_signed_trits": 3
+    },
+    {
+      "tokens": [
+        "fox",
+        "runs"
+      ],
+      "context_cosine": 0.4454,
+      "shared_signed_trits": 1
+    },
+    {
+      "tokens": [
+        "star",
+        "moon"
+      ],
+      "context_cosine": 0.7143,
+      "shared_signed_trits": 2
+    }
+  ],
+  "observed_gap": {
+    "pattern": "the red ___ runs",
+    "all_stored_answers": [
+      {
+        "token": "fox",
+        "count": 1,
+        "sentence_ids": [
+          0
+        ]
+      },
+      {
+        "token": "wolf",
+        "count": 1,
+        "sentence_ids": [
+          4
+        ]
+      }
+    ],
+    "tensor_token": "fox",
+    "nonzero_scores": 12,
+    "concept_candidates": [
+      {
+        "token": "fox",
+        "context_similarity": 0.8487
+      },
+      {
+        "token": "wolf",
+        "context_similarity": 0.8487
+      },
+      {
+        "token": "hare",
+        "context_similarity": 0.5883
+      },
+      {
+        "token": "rabbit",
+        "context_similarity": 0.5883
+      },
+      {
+        "token": "moon",
+        "context_similarity": 0.5345
+      },
+      {
+        "token": "star",
+        "context_similarity": 0.5345
+      }
+    ]
+  },
+  "unseen_recombinations": [
+    {
+      "pattern": "the quick ___ runs",
+      "expected_group": [
+        "fox",
+        "wolf"
+      ],
+      "exact_complete_sentence_seen": false,
+      "all_stored_answers": [],
+      "tensor_token": "fox",
+      "nonzero_scores": 12,
+      "concept_top_two": [
+        {
+          "token": "fox",
+          "context_similarity": 0.8487
+        },
+        {
+          "token": "wolf",
+          "context_similarity": 0.8487
+        }
+      ],
+      "concept_top_two_match_group": true,
+      "tensor_in_group": true
+    },
+    {
+      "pattern": "the red ___ jumps",
+      "expected_group": [
+        "fox",
+        "wolf"
+      ],
+      "exact_complete_sentence_seen": false,
+      "all_stored_answers": [],
+      "tensor_token": "fox",
+      "nonzero_scores": 12,
+      "concept_top_two": [
+        {
+          "token": "fox",
+          "context_similarity": 0.7715
+        },
+        {
+          "token": "wolf",
+          "context_similarity": 0.7715
+        }
+      ],
+      "concept_top_two_match_group": true,
+      "tensor_in_group": true
+    },
+    {
+      "pattern": "the clever ___ runs",
+      "expected_group": [
+        "fox",
+        "wolf"
+      ],
+      "exact_complete_sentence_seen": false,
+      "all_stored_answers": [],
+      "tensor_token": "fox",
+      "nonzero_scores": 12,
+      "concept_top_two": [
+        {
+          "token": "fox",
+          "context_similarity": 0.8487
+        },
+        {
+          "token": "wolf",
+          "context_similarity": 0.8487
+        }
+      ],
+      "concept_top_two_match_group": true,
+      "tensor_in_group": true
+    },
+    {
+      "pattern": "the white ___ hides",
+      "expected_group": [
+        "hare",
+        "rabbit"
+      ],
+      "exact_complete_sentence_seen": false,
+      "all_stored_answers": [],
+      "tensor_token": "rabbit",
+      "nonzero_scores": 12,
+      "concept_top_two": [
+        {
+          "token": "hare",
+          "context_similarity": 0.7845
+        },
+        {
+          "token": "rabbit",
+          "context_similarity": 0.7845
+        }
+      ],
+      "concept_top_two_match_group": true,
+      "tensor_in_group": true
+    },
+    {
+      "pattern": "the timid ___ hops",
+      "expected_group": [
+        "hare",
+        "rabbit"
+      ],
+      "exact_complete_sentence_seen": false,
+      "all_stored_answers": [],
+      "tensor_token": "fox",
+      "nonzero_scores": 12,
+      "concept_top_two": [
+        {
+          "token": "hare",
+          "context_similarity": 0.8825
+        },
+        {
+          "token": "rabbit",
+          "context_similarity": 0.8825
+        }
+      ],
+      "concept_top_two_match_group": true,
+      "tensor_in_group": false
+    }
+  ],
+  "limitations": "Small designed corpus. Concept codes come from observed context counts, not gradient training. Concept ranking recombines known context features; no broad language generalization claim. Exact return-all uses the occurrence index, while the tensor yields one candidate."
+}

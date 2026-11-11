@@ -130,3 +130,10 @@ gpu kernel zero32(x: buf[int32], n: uint32) group 256 {
     let i = global_id()
     if i < n { x[i] = 0 }
 }
+
+
+# Reconcile W8/P16 across shape transitions without a full-vocabulary int64 temporary.
+gpu kernel sync_trit_master(w:buf[int8], p:buf[int16], n:uint32) group 256 {
+    let i=global_id()
+    if i<n { p[i]=int16(int32(w[i])*256) }
+}

@@ -1,0 +1,23 @@
+16/224 held-out pairs exact; leaf
+32/224 held-out pairs exact; leaf
+48/224 held-out pairs exact; delegate
+64/224 held-out pairs exact; delegate
+80/224 held-out pairs exact; nested
+96/224 held-out pairs exact; nested
+112/224 held-out pairs exact; deep
+128/224 held-out pairs exact; deep
+144/224 held-out pairs exact; chain
+160/224 held-out pairs exact; chain
+176/224 held-out pairs exact; siblings
+192/224 held-out pairs exact; siblings
+208/224 held-out pairs exact; ood_nested
+224/224 held-out pairs exact; ood_nested
+Corpus complete {"leaf": {"inline": {"total": 16, "correct": 16, "exact_execution": 16, "parity": 16}, "token": {"total": 16, "correct": 16, "exact_execution": 16, "parity": 16}}, "delegate": {"inline": {"total": 16, "correct": 16, "exact_execution": 16, "parity": 16}, "token": {"total": 16, "correct": 16, "exact_execution": 16, "parity": 16}}, "nested": {"inline": {"total": 16, "correct": 16, "exact_execution": 16, "parity": 16}, "token": {"total": 16, "correct": 16, "exact_execution": 16, "parity": 16}}, "deep": {"inline": {"total": 16, "correct": 16, "exact_execution": 16, "parity": 16}, "token": {"total": 16, "correct": 16, "exact_execution": 16, "parity": 16}}, "chain": {"inline": {"total": 16, "correct": 16, "exact_execution": 16, "parity": 16}, "token": {"total": 16, "correct": 16, "exact_execution": 16, "parity": 16}}, "siblings": {"inline": {"total": 16, "correct": 16, "exact_execution": 16, "parity": 16}, "token": {"total": 16, "correct": 16, "exact_execution": 16, "parity": 16}}, "ood_nested": {"inline": {"total": 16, "correct": 0, "exact_execution": 0, "parity": 16}, "token": {"total": 16, "correct": 0, "exact_execution": 0, "parity": 16}}}
+8/32 interventions exact
+16/32 interventions exact
+24/32 interventions exact
+32/32 interventions exact
+Controls complete; beginning isolated timing
+Timing repeat 1/2 complete
+Timing repeat 2/2 complete
+{"pairs": 224, "timing": {"inline": {"reference": {"seconds": 19.928873459866736, "median_ms": 2173.687874979805}, "compiled": {"seconds": 61.62080516887363, "median_ms": 7381.793687469326}, "compiled_over_reference": 3.092036551537504, "pairs": 8}, "token": {"reference": {"seconds": 18.456715915934183, "median_ms": 2176.4474164810963}, "compiled": {"seconds": 67.63483479304705, "median_ms": 7432.564687507693}, "compiled_over_reference": 3.6645107992725867, "pairs": 8}}}

@@ -1,0 +1,246 @@
+{
+  "corpus": "concept_space_corpus.txt",
+  "seed": 20261109,
+  "tokenizer": "letters plus <space> word-boundary token",
+  "sentences": 18,
+  "character_tokens": 358,
+  "vocabulary": 26,
+  "context_features": 169,
+  "code_width": 64,
+  "active_trits": 5,
+  "matchings": 100,
+  "arities": {
+    "2": {
+      "prefix_associations": 18,
+      "occupied_cells": 25,
+      "counter_payload_bytes": 150
+    },
+    "3": {
+      "prefix_associations": 18,
+      "occupied_cells": 125,
+      "counter_payload_bytes": 875
+    },
+    "4": {
+      "prefix_associations": 18,
+      "occupied_cells": 625,
+      "counter_payload_bytes": 5000
+    },
+    "5": {
+      "prefix_associations": 18,
+      "occupied_cells": 5463,
+      "counter_payload_bytes": 49167
+    },
+    "6": {
+      "prefix_associations": 18,
+      "occupied_cells": 8242,
+      "counter_payload_bytes": 82420
+    },
+    "7": {
+      "prefix_associations": 18,
+      "occupied_cells": 8882,
+      "counter_payload_bytes": 97702
+    },
+    "8": {
+      "prefix_associations": 18,
+      "occupied_cells": 8982,
+      "counter_payload_bytes": 107784
+    },
+    "9": {
+      "prefix_associations": 18,
+      "occupied_cells": 8999,
+      "counter_payload_bytes": 116987
+    },
+    "10": {
+      "prefix_associations": 18,
+      "occupied_cells": 9000,
+      "counter_payload_bytes": 126000
+    },
+    "11": {
+      "prefix_associations": 18,
+      "occupied_cells": 9000,
+      "counter_payload_bytes": 135000
+    },
+    "12": {
+      "prefix_associations": 18,
+      "occupied_cells": 9000,
+      "counter_payload_bytes": 144000
+    },
+    "13": {
+      "prefix_associations": 18,
+      "occupied_cells": 9000,
+      "counter_payload_bytes": 153000
+    },
+    "14": {
+      "prefix_associations": 18,
+      "occupied_cells": 9000,
+      "counter_payload_bytes": 162000
+    },
+    "15": {
+      "prefix_associations": 18,
+      "occupied_cells": 9000,
+      "counter_payload_bytes": 171000
+    },
+    "16": {
+      "prefix_associations": 18,
+      "occupied_cells": 9000,
+      "counter_payload_bytes": 180000
+    },
+    "17": {
+      "prefix_associations": 17,
+      "occupied_cells": 8500,
+      "counter_payload_bytes": 178500
+    },
+    "18": {
+      "prefix_associations": 15,
+      "occupied_cells": 7500,
+      "counter_payload_bytes": 165000
+    },
+    "19": {
+      "prefix_associations": 14,
+      "occupied_cells": 7000,
+      "counter_payload_bytes": 161000
+    },
+    "20": {
+      "prefix_associations": 11,
+      "occupied_cells": 5500,
+      "counter_payload_bytes": 132000
+    },
+    "21": {
+      "prefix_associations": 8,
+      "occupied_cells": 4000,
+      "counter_payload_bytes": 100000
+    },
+    "22": {
+      "prefix_associations": 4,
+      "occupied_cells": 2000,
+      "counter_payload_bytes": 52000
+    },
+    "23": {
+      "prefix_associations": 1,
+      "occupied_cells": 500,
+      "counter_payload_bytes": 13500
+    }
+  },
+  "total_prefix_associations": 340,
+  "total_occupied_cells": 139343,
+  "tensor_counter_payload_bytes": 2333085,
+  "observed_full_sentence_gap_recall": {
+    "queries": 358,
+    "tensor_in_stored_answers": 358,
+    "tensor_exact_token": 358,
+    "by_arity": {
+      "16": {
+        "queries": 16,
+        "tensor_in_stored_answers": 16
+      },
+      "17": {
+        "queries": 34,
+        "tensor_in_stored_answers": 34
+      },
+      "19": {
+        "queries": 57,
+        "tensor_in_stored_answers": 57
+      },
+      "20": {
+        "queries": 60,
+        "tensor_in_stored_answers": 60
+      },
+      "18": {
+        "queries": 18,
+        "tensor_in_stored_answers": 18
+      },
+      "21": {
+        "queries": 84,
+        "tensor_in_stored_answers": 84
+      },
+      "22": {
+        "queries": 66,
+        "tensor_in_stored_answers": 66
+      },
+      "23": {
+        "queries": 23,
+        "tensor_in_stored_answers": 23
+      }
+    }
+  },
+  "sampled_prefix_gap_recall": {
+    "2": {
+      "queries": 18,
+      "tensor_answer_in_stored_answers": 18
+    },
+    "3": {
+      "queries": 18,
+      "tensor_answer_in_stored_answers": 18
+    },
+    "4": {
+      "queries": 18,
+      "tensor_answer_in_stored_answers": 18
+    },
+    "5": {
+      "queries": 18,
+      "tensor_answer_in_stored_answers": 14
+    },
+    "8": {
+      "queries": 18,
+      "tensor_answer_in_stored_answers": 17
+    },
+    "12": {
+      "queries": 18,
+      "tensor_answer_in_stored_answers": 18
+    },
+    "16": {
+      "queries": 18,
+      "tensor_answer_in_stored_answers": 18
+    },
+    "20": {
+      "queries": 11,
+      "tensor_answer_in_stored_answers": 11
+    }
+  },
+  "observed_example": {
+    "pattern": "the red f_x runs",
+    "target": "o",
+    "all_stored_answers": [
+      {
+        "token": "o",
+        "count": 1,
+        "sentence_ids": [
+          0
+        ]
+      }
+    ],
+    "tensor_token": "o",
+    "nonzero_scores": 8
+  },
+  "unseen_example": {
+    "pattern": "the quick f_x runs",
+    "intended_letter": "o",
+    "complete_sentence_seen": false,
+    "all_stored_answers": [],
+    "tensor_token": null,
+    "nonzero_scores": 6,
+    "context_candidates_top_five": [
+      {
+        "token": "f",
+        "context_similarity": 0.604
+      },
+      {
+        "token": "m",
+        "context_similarity": 0.5603
+      },
+      {
+        "token": "x",
+        "context_similarity": 0.5594
+      },
+      {
+        "token": "w",
+        "context_similarity": 0.5487
+      },
+      {
+        "token": "o",
+        "context_similarity": 0.5318
+      }
+    ]
+  },
+  "limitations": "Small designed corpus. Letter context profiles reflect spelling and position, not necessarily word meanings. Exact return-all uses the incidence index; the tensor returns one decoded letter. Payload excludes Python/index overhead."
+}

@@ -1,0 +1,13 @@
+{
+  "command": ["/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-actors-midlayer-skills/build/actor_mid_balanced/train", "actor-mid-train", "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-actors-midlayer-skills/build/actor_mid_balanced/data", "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-actors-midlayer-skills/build/actor_mid_balanced/trained", "4000", "seed=0", "warm_steps=2000", "balance=1"],
+  "joint_steps": 4000,
+  "warmup_steps": 2000,
+  "balance": 1,
+  "seed": 0,
+  "cpu_threads": 2,
+  "seconds": 695.8953072089935,
+  "input_positions": 3200000,
+  "train_tasks": 3114,
+  "rows": 7988,
+  "binary_sha256": "f30e2ed2e4829c5086557f0700a0511032270351b6020a7aae4c845856e14ae4"
+}

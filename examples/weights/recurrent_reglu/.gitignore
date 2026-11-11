@@ -1,0 +1,2 @@
+# the archives are fetched from Hugging Face by tfs/reglu_weights.py (python -m tfs.reglu_weights)
+*.npz

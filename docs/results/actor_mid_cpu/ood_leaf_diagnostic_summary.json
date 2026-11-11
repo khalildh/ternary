@@ -1,0 +1,13 @@
+{
+  "purpose": "Post-evaluation diagnostic: remove delegation from the same 60 OOD requests; no retraining.",
+  "summary": {
+    "inline": {
+      "total": 60,
+      "correct": 35
+    },
+    "token": {
+      "total": 60,
+      "correct": 60
+    }
+  }
+}

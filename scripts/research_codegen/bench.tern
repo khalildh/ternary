@@ -1,0 +1,39 @@
+# Three scalar loops for comparing tern's compiled code with C (bench.c, the same programs): run.sh.
+# Prints each result, then one line of timings in ms.
+
+fn collatz(lim: int) -> int {
+    let total = 0
+    for n in 1..lim {
+        let x = n
+        while x != 1 {
+            if x % 2 == 0 { x = x / 2 } else { x = 3 * x + 1 }
+            total = total + 1
+        }
+    }
+    return total
+}
+
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn lsum(xs: list[int], reps: int) -> int {
+    let s = 0
+    for r in 0..reps {
+        for i in 0..len(xs) { s = s + xs[i] * 3 + 1 }
+    }
+    return s
+}
+
+let t0 = clock_ns()
+print(collatz(1000000))
+let t1 = clock_ns()
+print(fib(35))
+let t2 = clock_ns()
+let xs = []
+for i in 0..100000 { push(xs, i % 7) }  # (balanced: -3..3)
+let t3 = clock_ns()
+print(lsum(xs, 1000))
+let t4 = clock_ns()
+print("collatz_ms", (t1 - t0) / 1000000, "fib_ms", (t2 - t1) / 1000000, "lsum_ms", (t4 - t3) / 1000000)

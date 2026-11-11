@@ -8,8 +8,10 @@ import latent_fresh_support as M
 import train_files as Files
 
 fn validate(request: J.Json, source: str, schedule: M.Schedule, cfg: M.Cfg, inventory: M.Inventory) {
-    M.object(request,["version","kind","training_profile","source_inventory_sha256","source_cfg_sha256","logical_schedule_sha256","mapping_sha256","data_profile_sha256","base_seed","latent_seed","layer","kmax","row_scale_q32","norm_gain_q16","fraction_bits","lr","next_schedule_position","bucket_cursors"])
-    assert(M.number(request,"version")==1 & M.string(request,"kind")=="native-fresh-latent-init-request" & M.string(request,"training_profile")=="integer-hybrid-joint-mixed-buckets-v1","fresh latent request profile")
+    let keys=["version","kind","training_profile","source_inventory_sha256","source_cfg_sha256","logical_schedule_sha256","mapping_sha256","data_profile_sha256","base_seed","latent_seed","layer","kmax","row_scale_q32","norm_gain_q16","fraction_bits","lr","next_schedule_position","bucket_cursors"]
+    if schedule.version==4 { push(keys,"lr_peak") }
+    M.object(request,keys)
+    assert(M.number(request,"version")==schedule.version-2 & M.string(request,"kind")=="native-fresh-latent-init-request" & M.string(request,"training_profile")==M.training_profile(schedule.version),"fresh latent request profile")
     M.digest(inventory.pin)
     assert(M.string(request,"source_inventory_sha256")==inventory.pin,"fresh latent parent inventory binding")
     assert(file_exists(source+"/cfg.npy") & M.string(request,"source_cfg_sha256")==M.data_hash(source+"/cfg.npy"),"fresh latent local cfg binding")
@@ -19,6 +21,10 @@ fn validate(request: J.Json, source: str, schedule: M.Schedule, cfg: M.Cfg, inve
     assert(M.number(request,"row_scale_q32")==16777216 & M.number(request,"norm_gain_q16")==65536 & M.number(request,"fraction_bits")==5,"fresh latent fixed gain/scale/fraction profile")
     assert(cfg.D>0 & cfg.D<=1024 & cfg.NL>6,"fresh latent model dimensions/layer")
     assert(M.number(request,"lr")>=0 & M.number(request,"lr")<2147483648 & M.number(request,"next_schedule_position")==0,"fresh latent explicit LR/position")
+    if schedule.version==4 {
+        let peak=M.number(request,"lr_peak")
+        assert(peak>0 & peak>=M.number(request,"lr") & peak<2147483648,"fresh teacher LR peak")
+    }
     let cursors=unwrap(J.as_list(M.field(request,"bucket_cursors")))
     assert(len(cursors)==len(schedule.ids),"fresh latent cursor inventory")
     for x in cursors { assert(unwrap(J.as_int(x))==0,"fresh latent requires zero initial cursors") }
@@ -70,7 +76,12 @@ fn emit(request_path: str, source: str, logical: str, schedule: M.Schedule, cfg:
     save_tensor(out+"/latent/train.meta.npy",tensor([2,0,0,0,0,0,1,1],"int64"))
     write_file(out+"/latent/latent.json",description(6,2,d))
     let request_pin=M.data_hash(request_path)
-    save_tensor(out+"/bucket.meta.npy",tensor([4,0,0,0,M.number(request,"lr"),0,20261108,0,0,0],"int64"))
+    let width=10; if schedule.version==4 { width=12 }
+    let header=zeros("int64",[width]); header[0]=schedule.version+1; header[4]=M.number(request,"lr"); header[6]=20261108
+    if schedule.version==4 {
+        header[11]=M.number(request,"lr_peak")
+    }
+    save_tensor(out+"/bucket.meta.npy",header)
     save_tensor(out+"/bucket.cursors.npy",zeros("int64",[len(schedule.ids)]))
     save_tensor(out+"/bucket.profiles.npy",schedule.profiles)
     save_tensor(out+"/bucket.classes.npy",schedule.classes)
@@ -81,7 +92,7 @@ fn emit(request_path: str, source: str, logical: str, schedule: M.Schedule, cfg:
     M.copy_bytes(schedule.profile_path,out+"/dataset.profile.json"); write_file(out+"/dataset.profile.pin",schedule.profile_pin)
     M.copy_bytes(request_path,out+"/init.request.json")
     write_file(out+"/latent_origin.json","{\"version\":2,\"initialization_declaration\":\"fresh_zero\",\"initialization_profile\":\"fresh-zero-trit-v1\",\"initial_latent_source\":\"native:fresh-zero-trit-v1\",\"initial_optimizer_steps\":0,\"initial_effective_flips\":0,\"source_inventory_sha256\":"+M.json_str(inventory.pin)+",\"init_request_sha256\":"+M.json_str(request_pin)+",\"certificate_verified\":false,\"benefit\":\"unestablished\"}\n")
-    write_file(out+"/policy.json","{\"version\":4,\"kind\":\"fresh_mixed_policy\",\"training_profile\":\"integer-hybrid-joint-mixed-buckets-v1\",\"base_optimizer_restart\":false,\"fresh_latent\":true,\"benefit\":\"unestablished\"}\n")
+    write_file(out+"/policy.json","{\"version\":"+str(header[0])+",\"kind\":\"fresh_mixed_policy\",\"training_profile\":"+M.json_str(M.training_profile(schedule.version))+",\"base_optimizer_restart\":false,\"fresh_latent\":true,\"benefit\":\"unestablished\"}\n")
     let names=["bucket.classes.npy","bucket.cursors.npy","bucket.meta.npy","bucket.order.npy","bucket.profiles.npy","dataset.profile.json","dataset.profile.pin","init.request.json","latent/lat.e.npy","latent/lat.g.npy","latent/lat.npy","latent/latent.json","latent/meta.npy","latent/train.meta.npy","latent/trit.acc.npy","latent/trit.meta.npy","latent_origin.json","policy.json","policy.seeds.npy","schedule.json","schedule.mapping.json","schedule.mapping.pin","schedule.pin"]
     let records: list[str]=[]; let preimage="fresh-latent-delta-v1\n"
     for name in names {
@@ -89,5 +100,6 @@ fn emit(request_path: str, source: str, logical: str, schedule: M.Schedule, cfg:
         push(records,"{\"path\":"+M.json_str(name)+",\"size\":"+str(size)+",\"sha256\":"+M.json_str(pin)+"}")
         preimage=preimage+name+":"+str(size)+":"+pin+"\n"
     }
-    write_file(out+"/native_init.json","{\"version\":1,\"kind\":\"native-fresh-latent-init-receipt\",\"profile\":\"fresh-zero-trit-v1\",\"request_sha256\":"+M.json_str(request_pin)+",\"source_inventory_sha256\":"+M.json_str(inventory.pin)+",\"source_cfg_sha256\":"+M.json_str(M.string(request,"source_cfg_sha256"))+",\"logical_schedule_sha256\":"+M.json_str(trim(schedule.pin))+",\"mapping_sha256\":"+M.json_str(trim(schedule.mapping_pin))+",\"data_profile_sha256\":"+M.json_str(trim(schedule.profile_pin))+",\"D\":"+str(d)+",\"V\":"+str(cfg.V)+",\"layers\":"+str(cfg.NL)+",\"layer\":6,\"kmax\":2,\"latent_seed\":0,\"base_seed\":20261108,\"row_scale_q32\":16777216,\"norm_gain_q16\":65536,\"fraction_bits\":5,\"global_updates\":0,\"class_counts\":[0,0,0],\"latent_u_steps\":0,\"runtime_history\":\"fresh_allocation_required\",\"base_files_modified\":false,\"base_clock_inventory\":"+clock_inventory+",\"output_inventory\":["+join(records,",")+"],\"output_inventory_sha256\":"+M.json_str(Hash.hex(preimage))+"}\n")
+    let class_counts="[0,0,0]"; if schedule.version==4 { class_counts="[0,0,0,0]" }
+    write_file(out+"/native_init.json","{\"version\":"+str(schedule.version-2)+",\"kind\":\"native-fresh-latent-init-receipt\",\"profile\":\"fresh-zero-trit-v1\",\"request_sha256\":"+M.json_str(request_pin)+",\"source_inventory_sha256\":"+M.json_str(inventory.pin)+",\"source_cfg_sha256\":"+M.json_str(M.string(request,"source_cfg_sha256"))+",\"logical_schedule_sha256\":"+M.json_str(trim(schedule.pin))+",\"mapping_sha256\":"+M.json_str(trim(schedule.mapping_pin))+",\"data_profile_sha256\":"+M.json_str(trim(schedule.profile_pin))+",\"D\":"+str(d)+",\"V\":"+str(cfg.V)+",\"layers\":"+str(cfg.NL)+",\"layer\":6,\"kmax\":2,\"latent_seed\":0,\"base_seed\":20261108,\"row_scale_q32\":16777216,\"norm_gain_q16\":65536,\"fraction_bits\":5,\"global_updates\":0,\"class_counts\":"+class_counts+",\"latent_u_steps\":0,\"runtime_history\":\"fresh_allocation_required\",\"base_files_modified\":false,\"base_clock_inventory\":"+clock_inventory+",\"output_inventory\":["+join(records,",")+"],\"output_inventory_sha256\":"+M.json_str(Hash.hex(preimage))+"}\n")
 }

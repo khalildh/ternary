@@ -1,0 +1,456 @@
+{
+  "method": "one variable-arity sparse tensor store; each cell tagged by arity",
+  "text": "token_memory_corpus.txt",
+  "seed": 20261109,
+  "tokens": 778,
+  "vocabulary": 297,
+  "width": 64,
+  "active_trits": 5,
+  "cue_lengths": [
+    2,
+    4,
+    7,
+    11
+  ],
+  "matchings": 100,
+  "cell_loss": 0.2,
+  "by_cue_length": {
+    "2": {
+      "associations": 776,
+      "occupied_before_loss": 67435,
+      "occupied_after_loss": 53845,
+      "counter_payload_bytes_before_loss": 472045,
+      "sampled_queries": 24,
+      "target_roles_tested": [
+        0,
+        1,
+        2
+      ],
+      "ambiguous_cues_all_target_roles": 116,
+      "return_all_contains_expected": 24,
+      "tensor_clean_in_answers": 13,
+      "tensor_erased_in_answers": 7,
+      "tensor_clean_exact_sample": 13
+    },
+    "4": {
+      "associations": 774,
+      "occupied_before_loss": 333544,
+      "occupied_after_loss": 267040,
+      "counter_payload_bytes_before_loss": 3001896,
+      "sampled_queries": 24,
+      "target_roles_tested": [
+        0,
+        2,
+        4
+      ],
+      "ambiguous_cues_all_target_roles": 16,
+      "return_all_contains_expected": 24,
+      "tensor_clean_in_answers": 24,
+      "tensor_erased_in_answers": 24,
+      "tensor_clean_exact_sample": 24
+    },
+    "7": {
+      "associations": 771,
+      "occupied_before_loss": 384417,
+      "occupied_after_loss": 307164,
+      "counter_payload_bytes_before_loss": 4613004,
+      "sampled_queries": 24,
+      "target_roles_tested": [
+        0,
+        3,
+        7
+      ],
+      "ambiguous_cues_all_target_roles": 4,
+      "return_all_contains_expected": 24,
+      "tensor_clean_in_answers": 24,
+      "tensor_erased_in_answers": 24,
+      "tensor_clean_exact_sample": 24
+    },
+    "11": {
+      "associations": 767,
+      "occupied_before_loss": 383500,
+      "occupied_after_loss": 306534,
+      "counter_payload_bytes_before_loss": 6136000,
+      "sampled_queries": 24,
+      "target_roles_tested": [
+        0,
+        5,
+        11
+      ],
+      "ambiguous_cues_all_target_roles": 4,
+      "return_all_contains_expected": 24,
+      "tensor_clean_in_answers": 24,
+      "tensor_erased_in_answers": 24,
+      "tensor_clean_exact_sample": 24
+    }
+  },
+  "sample_examples": [
+    {
+      "cue_length": 2,
+      "target_role": 0,
+      "cue": "at most",
+      "expected": "holds",
+      "all_stored_answers": [
+        {
+          "token": "holds",
+          "stored_count": 1
+        }
+      ],
+      "tensor_clean": "holds",
+      "tensor_erased": "holds"
+    },
+    {
+      "cue_length": 2,
+      "target_role": 1,
+      "cue": "- -",
+      "expected": "-",
+      "all_stored_answers": [
+        {
+          "token": "-",
+          "stored_count": 61
+        },
+        {
+          "token": "cell",
+          "stored_count": 1
+        }
+      ],
+      "tensor_clean": "-",
+      "tensor_erased": "-"
+    },
+    {
+      "cue_length": 2,
+      "target_role": 2,
+      "cue": "role )",
+      "expected": ".",
+      "all_stored_answers": [
+        {
+          "token": ".",
+          "stored_count": 1
+        }
+      ],
+      "tensor_clean": "-",
+      "tensor_erased": "-"
+    },
+    {
+      "cue_length": 4,
+      "target_role": 0,
+      "cue": "2 , 139 matchings",
+      "expected": "about",
+      "all_stored_answers": [
+        {
+          "token": "about",
+          "stored_count": 1
+        }
+      ],
+      "tensor_clean": "about",
+      "tensor_erased": "about"
+    },
+    {
+      "cue_length": 4,
+      "target_role": 2,
+      "cue": "fits . implementation accepts",
+      "expected": "the",
+      "all_stored_answers": [
+        {
+          "token": "the",
+          "stored_count": 1
+        }
+      ],
+      "tensor_clean": "the",
+      "tensor_erased": "the"
+    },
+    {
+      "cue_length": 4,
+      "target_role": 4,
+      "cue": "used for queries ;",
+      "expected": "a",
+      "all_stored_answers": [
+        {
+          "token": "a",
+          "stored_count": 1
+        }
+      ],
+      "tensor_clean": "a",
+      "tensor_erased": "a"
+    },
+    {
+      "cue_length": 7,
+      "target_role": 0,
+      "cue": "positions per cue . an isolated -",
+      "expected": "erased",
+      "all_stored_answers": [
+        {
+          "token": "erased",
+          "stored_count": 1
+        }
+      ],
+      "tensor_clean": "erased",
+      "tensor_erased": "erased"
+    },
+    {
+      "cue_length": 7,
+      "target_role": 3,
+      "cue": "- cell - 0 - - queries",
+      "expected": "loss",
+      "all_stored_answers": [
+        {
+          "token": "loss",
+          "stored_count": 1
+        }
+      ],
+      "tensor_clean": "loss",
+      "tensor_erased": "loss"
+    },
+    {
+      "cue_length": 7,
+      "target_role": 7,
+      "cue": "bin / python n12_sparse_tensor . py -",
+      "expected": "-",
+      "all_stored_answers": [
+        {
+          "token": "-",
+          "stored_count": 2
+        }
+      ],
+      "tensor_clean": "-",
+      "tensor_erased": "-"
+    },
+    {
+      "cue_length": 11,
+      "target_role": 0,
+      "cue": "would require 16 zib . no dense tensor was allocated .",
+      "expected": "and",
+      "all_stored_answers": [
+        {
+          "token": "and",
+          "stored_count": 1
+        }
+      ],
+      "tensor_clean": "and",
+      "tensor_erased": "and"
+    },
+    {
+      "cue_length": 11,
+      "target_role": 5,
+      "cue": "sorted - coordinate scan was for queries ; a faster search",
+      "expected": "used",
+      "all_stored_answers": [
+        {
+          "token": "used",
+          "stored_count": 1
+        }
+      ],
+      "tensor_clean": "used",
+      "tensor_erased": "used"
+    },
+    {
+      "cue_length": 11,
+      "target_role": 11,
+      "cue": "a single - valued decoder . reproduce from outputs / with",
+      "expected": "python",
+      "all_stored_answers": [
+        {
+          "token": "python",
+          "stored_count": 1
+        }
+      ],
+      "tensor_clean": "python",
+      "tensor_erased": "python"
+    }
+  ],
+  "ambiguous_examples": [
+    {
+      "cue_length": 2,
+      "target_role": 2,
+      "cue": "12 -",
+      "all_stored_answers": [
+        {
+          "token": "byte",
+          "stored_count": 1
+        },
+        {
+          "token": "coordinate",
+          "stored_count": 1
+        },
+        {
+          "token": "role",
+          "stored_count": 1
+        },
+        {
+          "token": "way",
+          "stored_count": 2
+        }
+      ],
+      "tensor_single": "way"
+    },
+    {
+      "cue_length": 2,
+      "target_role": 2,
+      "cue": "- way",
+      "all_stored_answers": [
+        {
+          "token": "int32",
+          "stored_count": 1
+        },
+        {
+          "token": "rule",
+          "stored_count": 1
+        },
+        {
+          "token": "sparse",
+          "stored_count": 1
+        }
+      ],
+      "tensor_single": null
+    },
+    {
+      "cue_length": 2,
+      "target_role": 2,
+      "cue": "sparse tensor",
+      "all_stored_answers": [
+        {
+          "token": ",",
+          "stored_count": 1
+        },
+        {
+          "token": ":",
+          "stored_count": 1
+        }
+      ],
+      "tensor_single": null
+    },
+    {
+      "cue_length": 2,
+      "target_role": 2,
+      "cue": "to recover",
+      "all_stored_answers": [
+        {
+          "token": "one",
+          "stored_count": 1
+        },
+        {
+          "token": "role",
+          "stored_count": 1
+        }
+      ],
+      "tensor_single": null
+    },
+    {
+      "cue_length": 2,
+      "target_role": 2,
+      "cue": "- -",
+      "all_stored_answers": [
+        {
+          "token": "-",
+          "stored_count": 61
+        },
+        {
+          "token": "cell",
+          "stored_count": 1
+        },
+        {
+          "token": "for",
+          "stored_count": 1
+        },
+        {
+          "token": "matchings",
+          "stored_count": 1
+        },
+        {
+          "token": "output",
+          "stored_count": 2
+        },
+        {
+          "token": "queries",
+          "stored_count": 1
+        },
+        {
+          "token": "yes",
+          "stored_count": 1
+        }
+      ],
+      "tensor_single": "-"
+    },
+    {
+      "cue_length": 2,
+      "target_role": 2,
+      "cue": ". the",
+      "all_stored_answers": [
+        {
+          "token": "100",
+          "stored_count": 1
+        },
+        {
+          "token": "actual",
+          "stored_count": 1
+        },
+        {
+          "token": "clipped",
+          "stored_count": 1
+        },
+        {
+          "token": "code",
+          "stored_count": 1
+        },
+        {
+          "token": "counter",
+          "stored_count": 1
+        },
+        {
+          "token": "dense",
+          "stored_count": 1
+        },
+        {
+          "token": "earlier",
+          "stored_count": 1
+        },
+        {
+          "token": "example_query",
+          "stored_count": 1
+        },
+        {
+          "token": "implementation",
+          "stored_count": 1
+        },
+        {
+          "token": "mathematical",
+          "stored_count": 1
+        }
+      ],
+      "tensor_single": null
+    },
+    {
+      "cue_length": 2,
+      "target_role": 2,
+      "cue": ") .",
+      "all_stored_answers": [
+        {
+          "token": "the",
+          "stored_count": 1
+        },
+        {
+          "token": "this",
+          "stored_count": 1
+        }
+      ],
+      "tensor_single": null
+    },
+    {
+      "cue_length": 2,
+      "target_role": 2,
+      "cue": "stores each",
+      "all_stored_answers": [
+        {
+          "token": "12",
+          "stored_count": 1
+        },
+        {
+          "token": "occupied",
+          "stored_count": 1
+        }
+      ],
+      "tensor_single": null
+    }
+  ],
+  "caveat": "Return-all enumerates exact stored contexts using an association index; the tensor independently produces one candidate. This is stored recall, not unseen-text prediction."
+}

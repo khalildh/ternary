@@ -1,0 +1,200 @@
+{
+  "width": 64,
+  "sparsity": 5,
+  "stored_associations": 5,
+  "cue_roles": [
+    0,
+    1,
+    2
+  ],
+  "target_role": 4,
+  "cue_active_bits": [
+    [
+      10,
+      30,
+      33,
+      39,
+      51
+    ],
+    [
+      15,
+      16,
+      27,
+      50,
+      54
+    ],
+    [
+      9,
+      17,
+      23,
+      57,
+      59
+    ]
+  ],
+  "exact_matches": [
+    {
+      "target_active_bits": [
+        4,
+        12,
+        20,
+        22,
+        61
+      ],
+      "supporting_rows": [
+        0
+      ],
+      "support_weight": 125,
+      "other_missing_role": 3,
+      "other_missing_vectors": [
+        [
+          4,
+          16,
+          17,
+          28,
+          29
+        ]
+      ]
+    },
+    {
+      "target_active_bits": [
+        11,
+        13,
+        22,
+        49,
+        62
+      ],
+      "supporting_rows": [
+        1
+      ],
+      "support_weight": 125,
+      "other_missing_role": 3,
+      "other_missing_vectors": [
+        [
+          1,
+          10,
+          17,
+          21,
+          35
+        ]
+      ]
+    },
+    {
+      "target_active_bits": [
+        15,
+        32,
+        43,
+        47,
+        56
+      ],
+      "supporting_rows": [
+        2
+      ],
+      "support_weight": 125,
+      "other_missing_role": 3,
+      "other_missing_vectors": [
+        [
+          5,
+          8,
+          22,
+          39,
+          40
+        ]
+      ]
+    }
+  ],
+  "at_least_four_shared_bits_per_cue": [
+    {
+      "target_active_bits": [
+        4,
+        12,
+        20,
+        22,
+        61
+      ],
+      "supporting_rows": [
+        0
+      ],
+      "support_weight": 125,
+      "other_missing_role": 3,
+      "other_missing_vectors": [
+        [
+          4,
+          16,
+          17,
+          28,
+          29
+        ]
+      ]
+    },
+    {
+      "target_active_bits": [
+        11,
+        13,
+        22,
+        49,
+        62
+      ],
+      "supporting_rows": [
+        1
+      ],
+      "support_weight": 125,
+      "other_missing_role": 3,
+      "other_missing_vectors": [
+        [
+          1,
+          10,
+          17,
+          21,
+          35
+        ]
+      ]
+    },
+    {
+      "target_active_bits": [
+        15,
+        32,
+        43,
+        47,
+        56
+      ],
+      "supporting_rows": [
+        2
+      ],
+      "support_weight": 125,
+      "other_missing_role": 3,
+      "other_missing_vectors": [
+        [
+          5,
+          8,
+          22,
+          39,
+          40
+        ]
+      ]
+    },
+    {
+      "target_active_bits": [
+        7,
+        28,
+        32,
+        45,
+        61
+      ],
+      "supporting_rows": [
+        3
+      ],
+      "support_weight": 100,
+      "other_missing_role": 3,
+      "other_missing_vectors": [
+        [
+          7,
+          17,
+          46,
+          56,
+          57
+        ]
+      ]
+    }
+  ],
+  "note": "Exact matches enumerate all distinct stored fifth-role values. The relaxed set includes near matches; it is not a guaranteed answer set for an unknown noisy cue."
+}

@@ -25,6 +25,11 @@ type Tape = {
 }
 
 fn create(c: HM.Cfg, base: HM.Params, lp: Lat.Params, gpu: logic, max_k, seed) -> Train {
+    return create_with_h2(c,base,lp,gpu,max_k,seed,[])
+}
+
+fn create_with_h2(c: HM.Cfg, base: HM.Params, lp: Lat.Params, gpu: logic, max_k, seed,
+                  reusable: list[HM.H2Shared]) -> Train {
     assert(lp.enabled & lp.version == 2 & lp.kind == 1, "latent training: version2 trit module required")
     assert(c.B == 1 & max_k >= 0 & max_k <= lp.kmax, "latent training: one prefix and bounded K")
     assert(shape(lp.matrix.G)[0] == c.D, "latent training: load_training required")
@@ -32,7 +37,7 @@ fn create(c: HM.Cfg, base: HM.Params, lp: Lat.Params, gpu: logic, max_k, seed) -
     let previous_freeze = HM.FRZ[0]
     HM.set_freeze(2)                         # all base parameters, including DI>0 projector
     if c.NG > 0 { HM.use_gathered() }
-    let X = HM.ctx(c, gpu)
+    let X = HM.ctx_with_h2(c,gpu,reusable)
     let ix = len(base.mats)
     if gpu {
         push(X.G.WH, zeros("int16", [HM.p64(c.D) * HM.p64(c.D)]))
