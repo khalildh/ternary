@@ -224,3 +224,132 @@ y = W·x with O(nnz) field additions and no per-weight commitment at all, which 
   most 2^28 rows in this format; memory is ~3 KB per row.
 - **The AIR does not enforce layer order** (it does not need to: one write per wire, read by value), so
   the same proof says nothing about the layer schedule, only about the function.
+
+## Per-tick proofs of the recurrent ReGLU toy
+
+The [recurrent ReGLU toy](tfs_packed_reglu_toy.md) is one fixed program of 5,908,241 gates `v[o] = (Σ ±v) · relu(Σ ±v)`
+(checked int64, ±1 edges, int64 constant cells) applied once per microtick to a 170,370-value state. This section
+proves **real runs of it, tick by tick**: for tick t, "the program with SHA-256 H (and the range widths with SHA-256
+H_w), applied to the state committed by root r_t, produces the state committed by r_t+1", and a chain verifier checks a
+run from the public prompt to the final state and its answer. It is the "per-tick STARK proof of a real run" of
+[the paper's reviewer list](prior_art_reglu.md).
+
+```sh
+uv run python -m tfs.reglu_weights                                       # the archives (Hugging Face, SHA-256 checked)
+uv run python -m tfs.reglu_stark_export program                          # build/reglu_stark/inline.rprog (136.7 MB)
+uv run python -m tfs.reglu_stark_export run '["leaf",2,3,0]'             # S_0..S_55 of a real run (IncrementalPackedNetwork)
+uv run python -m tfs.reglu_stark_export run '["chain",2,3,0,4]'          # S_0..S_313
+cd build/reglu_stark; W=../../wire_stark/target/release/wire_stark
+$W reglu-calibrate inline.rprog leaf.states chain.states --out inline.widths --slack 20   # widths from 368 real ticks
+$W reglu-setup inline.rprog inline.widths --out inline.setup             # preprocessed roots (47 s, 3.0 GB)
+WIRE_STARK_THREADS=6 $W reglu-prove inline.rprog inline.widths inline.setup leaf.states --from 0 --to 5 --dir leafp
+$W reglu-verify inline.rprog inline.widths inline.setup leafp/tick_000{0,1,2,3,4}.proof \
+   --prompt 0,12,25,15,26,16 --limit 160 --final leaf.states:5 [--answer 56] [--recompute-setup]
+```
+
+Pieces: `tfs/reglu_stark_export.py` (Python glue: it reads the `.npz` archives and drives the Python `Run` shell and its
+C executor, which tern cannot load; it also builds the small test program), `wire_stark/src/reglu.rs` (program format,
+checked int64 evaluation, S_0 from a prompt, the answer from a state), `seg.rs` (the segmented STARK), `reglu_air.rs`
+(layout, bound analysis, witness), `reglu_tick.rs` (commands), `tests/test_reglu_stark.py`. crates.io downloads work
+on this machine now (`static.crates.io` answers 200), but the prover stays dependency-free like the rest of the crate.
+
+### Arithmetization
+
+**Rows.** The gate form is the existing AIR's `OUT = L · relu(G)`, but that layout (one row per term, bit columns on
+every row) would need ~16 M rows per tick, each with ~130 bit columns at 62-bit values. Instead:
+
+- Only the **cone of the next state** is proved (gates feeding `yw[:n_state]`): 5,908,238 gates (3 feed only observers).
+- **Constants are folded**: reads of constant cells (and of never-written wires, which hold 0) become per-gate
+  preprocessed offsets LC, GC. 3,886,129 gates (66 %) then have a *static* gate form, so R = relu(GC) is a preprocessed
+  constant and needs no sign proof. 9,546,076 dynamic reads remain.
+- **Gate rows** read two terms each (a wire in both forms is read once, with two coefficients); L and G accumulate
+  over a gate's rows (FIRST / LAST), and on its last row `OUT = L · R`: 6,107,882 rows. Columns: 17 preprocessed
+  (sources, coefficients, offsets, flags, DST, read count), 6 main (X0 X1 L G R OUT), 4 aux in F_p² (3 LogUp helpers
+  for 6 fractions and the running sum), 4 composition.
+- **Range rows** check one value `V = (2S − 1) · Σ_j C_j 2^16j`, the four limbs looked up in a limb table, and write
+  `R = S · M` back: every dynamic G (2,022,111: relu's sign), and where the bound analysis needs them 6,421 L sums and
+  809,551 gate outputs, plus all 170,370 state inputs: 3,008,453 rows (7 preprocessed, 7 main, 4 aux, 4 composition).
+- A **limb table** of 2^18 rows: for each class k ≤ 16 the values 0..2^k − 1, and class 17 = 0..2^14 inclusive, with
+  the prover's multiplicities. A limb is looked up as (class, value), the class in the key slot (preprocessed) and the
+  limb in the value slot. (A single key `class · s + limb` would let a free limb reach another class's entries; that
+  was caught in review and fixed before the measured runs.)
+- **State segments**: state-in writes (fw[i], S_t[i]) with the program's read counts, state-out reads (yw[i], S_t+1[i]);
+  each has a single main column, so its Merkle root is the **state commitment**.
+
+One LogUp over (key, value) pairs ties it together: wires, the virtual keys DST + 2^32 (G), + 2·2^32 (R), + 3·2^32 (L),
+and the limb classes. One tick = 12 segments of at most 2^20 rows (6 gate, 3 range, table, state in, state out),
+10,223,616 padded rows. This is not a phase split: the gates are cut into consecutive blocks of 2^20 rows, and since the
+LogUp challenges α, β are drawn after **all** segments' main traces are committed, a read in one segment is matched by
+a write in any other. Each segment is then a DEEP-ALI + FRI STARK as above (blowup 8, 40 queries) with its own sum
+Δ_s; the verifier checks Σ Δ_s + Δ_public = 0 (Δ_public: constant cells read directly by the next state). The prover
+commits all main traces in a first pass (38 s), then proves segment by segment, so its memory is one segment's.
+(Proving only the gates a phase activates was not used: an unchanged or gated-off gate still has to be shown to be so.)
+
+**Soundness over Goldilocks.** Honest values are large: over 368 real ticks (the leaf and chain conversations) the
+largest |L|, |G| and |out| are exactly 2^62 (the arithmetic circuits' `1 << 62` constants), and on the leaf run alone 1.29 M (gate, tick) pairs
+have bits(L) + bits(R) of 63 or 64. A uniform bit width does not work (a sum of two 2^62 values already nears p). So:
+static bounds. Every dynamic wire w gets a bound B(w) (state inputs: their range check; gate outputs: B(L) · B(R), or
+their own range check), and `analyze` checks, from the program and the widths file alone (the verifier runs it):
+
+- (C1) every range-checked value has A + bound(code) < p, where A = Σ |coeff| · B(src) + |constant part| bounds its
+  true integer: then the field value's sign/magnitude decomposition *is* the integer (so R = relu(G) exactly);
+- (C2) every gate has B(L) · B(R) ≤ (p − 1)/2: then OUT = L · R in F_p is the integer product;
+- (C5) every proper prefix of each form, in the C executor's edge order, is bounded below 2^63, and every full sum is
+  range-checked or bounded below 2^63: the checked int64 executor would not have failed.
+
+Width codes c ≤ 62 prove |x| < 2^c; c = 63 proves |x| ≤ 2^62 + 2^48 − 1. `reglu-calibrate` checks each dynamic G at its
+measured width, then adds L and output checks (an output when its static bound exceeds its measured width by 2^20,
+`--slack 20`) until `analyze` passes: **0 failing gates**. Any widths that pass are sound; wrong ones only make an
+honest run unprovable (the prover warns, and the proof does not verify). So an accepted chain means: every proved wire
+is the exact integer the program computes, no int64 overflow occurs anywhere (partial sums in the executor's order
+included), and each S_t+1 is exactly the state prefix `PackedNetwork.step` returns from S_t, before any dtype narrowing
+(the exporter checks that the Run shell's narrowing is lossless on the run).
+
+**Chaining.** The state commitment is the Merkle root of the state column's low-degree extension (2^18 rows, blowup 8,
+zero padding forced by a constraint). Tick t's state-out root must equal tick t+1's state-in root; the verifier builds
+S_0 from the public prompt and budget exactly as `Run.run` does (`p[:len] = prompt`, `prompt_length`, `budget`),
+computes its root, computes the root of the given final state S_T, and reads S_T's answer as
+`region.Clock.public_answer` does. Binding: equal roots are the same codeword, and a codeword FRI accepts is close to a
+unique low-degree polynomial in the unique-decoding regime (the same caveat level as the FRI soundness above).
+
+### Results (M4 Pro, 24 GB, shared; 6 threads, release build)
+
+| | measured |
+|---|---|
+| program | 5,908,241 gates, 15.6 M edges, 6,091,150 wires, 12,538 constants; state 170,370 values |
+| one tick | 12 segments, 10,223,616 padded rows (6.11 M gate + 3.01 M range rows) |
+| setup (verifier, once per program + widths) | 47 s, 3.0 GB peak |
+| prove one tick | **284 ± 2 s** (ticks 0–4: 283.5, 285.3, 287.0, 284.6, 283.9 s); main commitments 38 s, gate segment 26 s, range 24 s, table / state 5 s each |
+| prover peak memory | 5.3 GB RSS, 6.4 GB footprint |
+| proof per tick | 5,017,068 bytes (12 × ~420 KB) |
+| verify | 2.0 s for one tick, 2.6 s for five (≈ 0.15 s per tick + ~1.9 s for loading, the bound analysis and two state roots); 46 s with `--recompute-setup` |
+
+**Proved:** ticks 0–4 of the leaf conversation `["leaf",2,3,0]` (prompt `0 12 25 15 26 16`, budget 160), chained from
+the S_0 the verifier builds from the prompt to S_5: `ACCEPT: program b020ab37… (5 ticks, 25085340 proof bytes) maps
+S_0 a7879b51… to S_T be496660…`. Each proved S_t+1 equals the recorded IncrementalPackedNetwork state bit for bit (the
+prover's own checked evaluation is compared with it before proving). Rejected: a final state S_4 or S_6 given for S_5;
+another prompt (last token 17) or another budget (150); a missing tick; swapped ticks; a prover claiming a wrong S_1
+(one value + 1: "the LogUp sums of the segments do not balance"); a prover with one wire value + 1 ("constraints do not
+hold at the out-of-domain point"); 13/13 single-bit flips spread across tick 2's proof. The small test program
+(`tests/test_reglu_stark.py`, 7 tests, ~40 s) also covers another program (one edge sign flipped: the setup and then
+the proofs name the wrong hash) and widths that fail the bound analysis.
+
+**Not proved (extrapolated from the measured per-tick cost).** The whole leaf conversation is 55 microticks:
+**≈ 4.3 hours** on 6 threads of this machine, 276 MB of proofs, ≈ 10 s to verify the chain. The chain task
+`["chain",2,3,0,4]` is 313 microticks: **≈ 25 hours**, 1.57 GB of proofs, ≈ 50 s to verify. Assumptions: every tick
+has the same layout (it does: the program is fixed, only the witness changes) and the same cost (the 5 measured ticks
+are within ±1 %), and the calibrated widths cover the run (they were calibrated on exactly these two runs; another
+conversation may exceed a width and then needs recalibration, which changes H_w and the setup).
+
+### Limits of the per-tick proofs
+
+- Everything in **Limits and security caveats** applies per segment (blowup 8, 40 queries: ~120 conjectured bits, far
+  fewer proven; not zero-knowledge; not audited).
+- **Per tick, not aggregated**: a conversation is a list of 5 MB proofs, verified one by one; there is no recursion.
+- **Widths are part of the statement** and are calibrated on the runs that are proved: soundness does not depend on
+  them, completeness does.
+- **The statement covers the state**, not the observer outputs (`yw[n_state:]`) the Run shell uses for traces; and it
+  proves S_0 → S_T for the given T, not that T is where the run stops (the stop and the answer are read from S_T).
+- **Cost**: the prover recomputes every segment's preprocessed extension each tick; caching it, Merkle caps, a smaller
+  limb table and a faster hash are the obvious next savings. The incremental executor's observation (~70 % of gates
+  unchanged per tick) does not transfer directly: an unchanged gate still has to be shown unchanged.

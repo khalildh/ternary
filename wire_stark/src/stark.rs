@@ -80,7 +80,7 @@ pub fn threads() -> usize {
 }
 
 /// f over 0..n split into contiguous chunks, one per thread; results concatenated in order.
-fn par_range<R: Send>(n: usize, f: impl Fn(std::ops::Range<usize>) -> Vec<R> + Sync) -> Vec<R> {
+pub(crate) fn par_range<R: Send>(n: usize, f: impl Fn(std::ops::Range<usize>) -> Vec<R> + Sync) -> Vec<R> {
     let t = threads().min(n.max(1));
     if t <= 1 {
         return f(0..n);
@@ -98,7 +98,7 @@ fn par_range<R: Send>(n: usize, f: impl Fn(std::ops::Range<usize>) -> Vec<R> + S
     parts.into_iter().flatten().collect()
 }
 
-fn pair_tree(cols: &[Vec<F>]) -> Tree {
+pub(crate) fn pair_tree(cols: &[Vec<F>]) -> Tree {
     let big_n = cols[0].len();
     let h = big_n / 2;
     let leaves = par_range(h, |r| {
@@ -118,14 +118,14 @@ fn pair_tree(cols: &[Vec<F>]) -> Tree {
     Tree::new(leaves)
 }
 
-fn open(cols: &[Vec<F>], tree: &Tree, j: usize) -> Opening {
+pub(crate) fn open(cols: &[Vec<F>], tree: &Tree, j: usize) -> Opening {
     let h = cols[0].len() / 2;
     let mut vals: Vec<F> = cols.iter().map(|c| c[j]).collect();
     vals.extend(cols.iter().map(|c| c[j + h]));
     Opening { vals, path: tree.path(j) }
 }
 
-fn interp_and_extend(cols: &[Vec<F>], big_n: usize) -> (Vec<Vec<F>>, Vec<Vec<F>>) {
+pub(crate) fn interp_and_extend(cols: &[Vec<F>], big_n: usize) -> (Vec<Vec<F>>, Vec<Vec<F>>) {
     let both: Vec<(Vec<F>, Vec<F>)> = par_range(cols.len(), |r| {
         r.map(|k| {
             let mut a = cols[k].clone();
@@ -160,7 +160,7 @@ fn absorb_statement(t: &mut Transcript, s: &Statement, p: &Params, log_n: u32, p
 }
 
 /// The number of FRI folds: halve the degree bound n until it is at most final_deg.
-fn fri_folds(n: usize, final_deg: usize) -> usize {
+pub(crate) fn fri_folds(n: usize, final_deg: usize) -> usize {
     let mut d = n;
     let mut k = 0;
     while d > final_deg {
