@@ -145,8 +145,12 @@ value; it is not a proof that it never does.
 - **Replay is exact by construction.** Given the state at tick *t*, ticks *t+1…* are a deterministic function of the
   fixed program; there is no scheduler, thread interleaving or float reduction order to reproduce.
 - **Per-tick verification fits the shape.** Every tick is the same circuit applied to (state, constants). A STARK in the
-  style of a zkVM (one block of trace rows per tick) or of the repository's [wire_stark](../wire_stark.md) applies in
-  principle. **Not done**: wire_stark has proved small wire nets, not this 5.9 M-gate program.
+  style of a zkVM (one block of trace rows per tick) or of the repository's [wire_stark](../wire_stark.md) applies.
+  **Done for five ticks** ([wire_stark.md](../wire_stark.md), "Per-tick proofs"): a segmented STARK over Goldilocks
+  proves "program H applied to the state committed by r_t gives the state committed by r_t+1", with static bounds that
+  make every field value the exact integer and rule out int64 overflow; ticks 0–4 of a real leaf conversation are
+  proved and chained from the public prompt (284 s, 5.0 MB and 6.4 GB peak per tick on 6 threads; 2.6 s to verify all
+  five). A whole conversation is extrapolated, not run: ≈ 4.3 h for the 55-tick leaf case, ≈ 25 h for the 313-tick chain.
 - **In principle synthesizable, but not shown.** The program is a netlist of one gate type. But each gate is a checked
   int64 product of two int64 sums, and a microtick is 12,414 levels deep; a literal synthesis would be enormous and slow
   per clock. No synthesis, area or timing estimate exists. A real hardware path would need narrow datapaths derived from
@@ -442,8 +446,11 @@ For contrast, the architectural state that defines the run is 195,600 bytes.
   circuits do not fix a learned caller.
 - **Single runs.** One training seed; one development run whose held-out split informed the design; each timing table
   is one benchmark on a shared machine (the incremental speedup on a different, x86 machine, never on the Mac).
-- **Hardware, proofs, migration are not shown.** Section 2's consequences are properties of the form; none was
-  exercised beyond mid-forward serialization in tests.
+- **Hardware and migration are not shown; proofs only in part.** Section 2's consequences are properties of the form.
+  Per-tick STARK proofs were run for the first five microticks of one leaf conversation (verified as a chain from the
+  public prompt; tampered states, wires, prompts and proof bytes rejected), not for a whole conversation (measured
+  extrapolation: ≈ 4.3 h for 55 ticks, ≈ 25 h for 313). The proofs are per tick (5 MB each, no aggregation), not
+  zero-knowledge, not audited, and their range widths are calibrated on the proved runs.
 - **Ternary edges ≠ ternary model.** Edge coefficients are ±1, but constant cells hold int64 values, including the
   learned weights; activations are int64.
 
@@ -506,7 +513,7 @@ Every component is known. The thing we did not find is the composition: a traine
 management, a multi-actor runtime and a compiled skill as **one fixed combinational program plus registers**, run by
 a host that only copies state, and checked bit-exactly per microtick across four executors. That is an integration
 result at toy scale, appropriate for a technical report or a workshop / demo track, not a main-conference contribution
-without a payoff the form uniquely enables (a per-tick proof of a real run, a synthesis study, or a scaled model).
+without a payoff the form uniquely enables (a per-tick proof of a whole real run, a synthesis study, or a scaled model; the first is now done for five ticks, Section 2).
 
 ---
 
@@ -516,7 +523,7 @@ A small trained transformer and everything that turns it into an agent can be on
 ReGLU gates, and it can be made to agree with the ordinary software system in every bit of state at every microtick,
 on CPUs, a GPU and a browser. It is slower than the software it replaces, and it reproduces that software's mistakes
 exactly. What the form buys is a machine whose entire state is 195,600 bytes and whose every step is the same fixed
-function, which is the shape that per-step proofs, exact replay and hardware need. Those uses remain to be shown.
+function, which is the shape that per-step proofs, exact replay and hardware need. Per-step proofs are now shown for five microticks of a real run (Section 2), not yet for a whole conversation; replay across machines and hardware remain to be shown.
 
 **Reproduce.** The archives live on Hugging Face (`loveofdoing/ternary-recurrent-reglu`) and are fetched and checked
 against `manifest.json` by:
