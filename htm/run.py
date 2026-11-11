@@ -62,15 +62,20 @@ def zscore_scores(x, window=500):
     return out
 
 
-def tern_htm_scores(x, sp_mode, tm_mode, seed, compiled):
+def tern_htm_scores(x, sp_mode, tm_mode, seed, compiled, sp_kw=None):
     import tempfile
 
-    from .check_tern import FULL, run_program
+    from .check_tern import FULL, run_program, tern_sp_args
+    from .core import SpatialPooler
 
+    sp_kw = dict(sp_kw or {})
+    if sp_kw.get("learn") == "emeans":
+        sp_kw.setdefault("n_hint", len(x))
+    extra = tern_sp_args(SpatialPooler(8, 1024, 20, mode=sp_mode, **sp_kw)) if sp_kw else []  # the rule's B and shift
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         np.save(d / "values.npy", x)
-        run_program(FULL, [d / "values.npy", d, sp_mode, tm_mode, seed], compiled)
+        run_program(FULL, [d / "values.npy", d, sp_mode, tm_mode, seed, 1024, 20, 8, *extra], compiled)
         return dict(raw=np.load(d / "tern_raw.npy"), likelihood=np.load(d / "tern_lik.npy")), {}
 
 
@@ -214,8 +219,9 @@ def run_one(job):
     elif det.startswith("ae-"):
         scores, info = ae_scores(s.x, det[3:], seed)
     elif det.startswith("tern-"):
-        _, sp_mode, tm_mode = det.split("-")
-        scores, info = tern_htm_scores(s.x, sp_mode, tm_mode, seed, args["compiled"])
+        base, opts = split_detector(det)
+        _, sp_mode, tm_mode = base.split("-")
+        scores, info = tern_htm_scores(s.x, sp_mode, tm_mode, seed, args["compiled"], parse_sp_options(opts))
     else:
         base, opts = split_detector(det)
         _, sp_mode, tm_mode = base.split("-")
@@ -280,7 +286,7 @@ def main():
     args = p.parse_args()
     for d in args.detectors:
         base, opts = split_detector(d)
-        if base not in DETECTORS or (opts and not base.startswith("htm-")):
+        if base not in DETECTORS or (opts and not base.startswith(("htm-", "tern-"))):
             p.error(f"unknown detector {d}")
     a = dict(steps=args.steps, burn_in=args.burn_in, change_at=args.change_at, noise=args.noise, compiled=args.compiled)
     if args.detectors == DETECTORS:  # by default the tern runs are left out: identical to htm-*, and slow interpreted

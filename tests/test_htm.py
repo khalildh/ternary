@@ -177,3 +177,23 @@ def test_nab_scorer():
     late[[119, 339]] = 1  # detected at the windows' last rows: worth less than at their starts
     r = nab_score([(late, wins)])
     assert r["tp"] == 2 and 50 < r["score"] < 100
+
+
+@pytest.mark.parametrize("mode,batch", [("int", 16), ("ternary", 1)])
+def test_tern_htm_emeans_bit_exact(mode, batch, tmp_path):
+    """examples/htm.tern with the e-means pooler (integer S / N, alpha = 2^-shift) against Python."""
+    from htm.check_tern import check_full
+
+    sp_kw = dict(learn="emeans", batch=batch, n_hint=110)
+    r = check_full(mode, mode, steps=110, seed=2, out_dir=tmp_path, columns=128, k=10, cells=4, sp_kw=sp_kw)
+    assert r["same_raw"] and r["same_lik"] and r["same_synapses"] and r["same_sp"]
+    assert r["segments"] > 0 and r["mean_raw"] < 1.0
+
+
+@native
+def test_tern_htm_emeans_compiled(tmp_path):
+    from htm.check_tern import check_full
+
+    sp_kw = dict(learn="emeans", batch="auto", n_hint=130)
+    r = check_full("ternary", "ternary", 130, 3, tmp_path, columns=256, k=20, cells=4, compiled=True, sp_kw=sp_kw)
+    assert r["same_raw"] and r["same_lik"] and r["same_synapses"] and r["same_sp"]

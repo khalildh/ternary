@@ -10,6 +10,7 @@ of the temporal memory and the spatial pooler, must be identical.
 
     uv run python -m htm.check_tern                              # ternary / ternary, 1024 columns, 300 steps
     uv run python -m htm.check_tern --sp int --tm int --steps 2000 --compiled
+    uv run python -m htm.check_tern --sp int --tm int --sp-options learn=emeans,batch=auto   # the e-means pooler
     uv run python -m htm.check_tern --sp-only --mode int
 """
 
@@ -77,17 +78,26 @@ def check(mode, columns, k, steps, seed, out_dir, compiled=False):
                 inhibitory=int((sp.w == -1).sum()), connected=int((sp.w == 1).sum()))
 
 
-def check_full(sp_mode, tm_mode, steps, seed, out_dir, columns=1024, k=20, cells=8, compiled=False):
+def tern_sp_args(sp):
+    """The pooler's learning rule as examples/htm.tern's optional arguments (the tern program has the
+    default constants, no boosting, and the e-means rule without annealing)."""
+    if sp.boost or getattr(sp, "anneal", False) or (sp.INC, sp.DEC, sp.TAU) != (5, 1, 10):
+        raise ValueError("examples/htm.tern: boosting, annealing and other constants are Python only")
+    return ["emeans", sp.B, sp.shift] if sp.rule == "emeans" else []
+
+
+def check_full(sp_mode, tm_mode, steps, seed, out_dir, columns=1024, k=20, cells=8, compiled=False, sp_kw=None):
     from .core import HTM
 
     x = make_series(seed, n=steps).x
     out_dir.mkdir(parents=True, exist_ok=True)
     np.save(out_dir / "values.npy", x)
-    h = HTM(sp_mode, tm_mode, columns=columns, k=k, cells=cells, seed=seed)
+    h = HTM(sp_mode, tm_mode, columns=columns, k=k, cells=cells, seed=seed, sp_kw=sp_kw)
     t0 = time.perf_counter()
     py = np.array([h.step(float(v)) for v in x])
     py_secs = time.perf_counter() - t0
-    secs = run_program(FULL, [out_dir / "values.npy", out_dir, sp_mode, tm_mode, seed, columns, k, cells], compiled)
+    secs = run_program(FULL, [out_dir / "values.npy", out_dir, sp_mode, tm_mode, seed, columns, k, cells,
+                              *tern_sp_args(h.sp)], compiled)
     load = lambda name: np.load(out_dir / f"tern_{name}.npy")
     tm = h.tm
     n = tm.n_syn
@@ -111,10 +121,18 @@ def main():
     p.add_argument("--steps", type=int, default=300)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--compiled", action="store_true", help="native ARM64 build (Apple Silicon)")
+    p.add_argument("--sp-options", default="", help="the whole detector: pooler options as in htm.run, "
+                   "e.g. learn=emeans,batch=auto (n_hint defaults to --steps)")
     args = p.parse_args()
     if not args.sp_only:
-        r = check_full(args.sp, args.tm, args.steps, args.seed, CHECK, args.columns, args.k, compiled=args.compiled)
-        print(f"HTM {args.sp} / {args.tm}, {args.columns} columns, {args.steps} steps, learning online")
+        from .run import parse_sp_options
+
+        sp_kw = parse_sp_options(args.sp_options)
+        if sp_kw.get("learn") == "emeans":
+            sp_kw.setdefault("n_hint", args.steps)
+        r = check_full(args.sp, args.tm, args.steps, args.seed, CHECK, args.columns, args.k, compiled=args.compiled,
+                       sp_kw=sp_kw)
+        print(f"HTM {args.sp} / {args.tm} {args.sp_options}, {args.columns} columns, {args.steps} steps, learning online")
         print(f"tern ({'compiled' if args.compiled else 'interpreter'}) {r['tern_s']:.1f} s, Python {r['python_s']:.1f} s")
         print(f"raw anomaly identical every step: {r['same_raw']}   likelihood identical: {r['same_lik']}   "
               f"final TM synapses identical: {r['same_synapses']}   final SP trits identical: {r['same_sp']}")

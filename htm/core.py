@@ -166,7 +166,7 @@ class SpatialPooler:
                 self.perm = self.S / self.N[:, None]
             else:
                 self.shift = max(0, round(-math.log2(self.alpha0)))
-                N0 = round(n0 * (1 << self.SCALE))
+                N0 = (B * k * (2 << self.SCALE) + columns) // (2 * columns)  # n0 * 2^28, rounded half up
                 self.N = np.full(columns, N0, np.int64)
                 # p0 in Q16 (0.4..0.6), S0 = N0 p0
                 q = (3 * 65536) // 5 - (r >> 16) // 5
