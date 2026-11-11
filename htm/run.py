@@ -62,24 +62,91 @@ def zscore_scores(x, window=500):
     return out
 
 
-def tern_htm_scores(x, sp_mode, tm_mode, seed, compiled):
+def tern_htm_scores(x, sp_mode, tm_mode, seed, compiled, sp_kw=None):
     import tempfile
 
-    from .check_tern import FULL, run_program
+    from .check_tern import FULL, run_program, tern_sp_args
+    from .core import SpatialPooler
 
+    sp_kw = dict(sp_kw or {})
+    if sp_kw.get("learn") == "emeans":
+        sp_kw.setdefault("n_hint", len(x))
+    extra = tern_sp_args(SpatialPooler(8, 1024, 20, mode=sp_mode, **sp_kw)) if sp_kw else []  # the rule's B and shift
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         np.save(d / "values.npy", x)
-        run_program(FULL, [d / "values.npy", d, sp_mode, tm_mode, seed], compiled)
+        run_program(FULL, [d / "values.npy", d, sp_mode, tm_mode, seed, 1024, 20, 8, *extra], compiled)
         return dict(raw=np.load(d / "tern_raw.npy"), likelihood=np.load(d / "tern_lik.npy")), {}
 
 
-def htm_scores(x, sp_mode, tm_mode, seed):
-    h = HTM(sp_mode, tm_mode, seed=seed)
+def parse_sp_options(spec):
+    """'learn=emeans,batch=auto,boost=1' -> SpatialPooler keyword arguments."""
+    out = {}
+    for item in filter(None, spec.split(",")):
+        key, val = item.split("=")
+        for conv in (int, float):
+            try:
+                val = conv(val)
+                break
+            except ValueError:
+                pass
+        out[key] = {"true": True, "false": False}.get(val, val) if isinstance(val, str) else val
+    return out
+
+
+def split_detector(det):
+    """'htm-int-int/learn=emeans' -> ('htm-int-int', 'learn=emeans')."""
+    base, _, opts = det.partition("/")
+    return base, opts
+
+
+def sp_probe(sp, enc, buckets=None):
+    """Winners for every bucket's encoding, without learning (the pooler's current code book)."""
+    buckets = range(enc.n - enc.w + 1) if buckets is None else buckets
+    out = []
+    for b in buckets:
+        x = np.zeros(enc.n, np.int8)
+        x[b : b + enc.w] = 1
+        out.append(set(sp.winners(sp.overlap(x)).tolist()))
+    return out
+
+
+def sp_dynamics(wins, probes, columns, every):
+    """How fast the pooler settles. `wins`: the winners of every step; `probes`: the code book
+    every `every` steps. churn[i] = 1 - mean Jaccard between consecutive code books; entropy per
+    1000-step window = entropy of the column usage counts / log(columns)."""
+    churn = [1 - np.mean([len(a & b) / len(a | b) for a, b in zip(p, q)]) for p, q in zip(probes, probes[1:])]
+    ent = []
+    for a in range(0, len(wins), 1000):
+        c = np.bincount(np.concatenate(wins[a : a + 1000]), minlength=columns).astype(float)
+        p = c[c > 0] / c.sum()
+        ent.append(float(-(p * np.log(p)).sum() / np.log(columns)))
+    return dict(churn=[float(c) for c in churn], entropy=ent, every=every,
+                used=int((np.bincount(np.concatenate(wins), minlength=columns) > 0).sum()))
+
+
+def htm_scores(x, sp_mode, tm_mode, seed, sp_kw=None, probe_every=500):
+    sp_kw = dict(sp_kw or {})
+    if sp_kw.get("learn") == "emeans":
+        sp_kw.setdefault("n_hint", len(x))
+    h = HTM(sp_mode, tm_mode, seed=seed, sp_kw=sp_kw)
     raw, lik = np.zeros(len(x)), np.zeros(len(x))
+    wins, probes = [], [sp_probe(h.sp, h.enc)]
+    sp_secs = 0.0
     for t, v in enumerate(x):
-        raw[t], lik[t] = h.step(float(v))
-    return dict(raw=raw, likelihood=lik), dict(tm=h.tm.stats(), sp_bytes_per_synapse=h.sp.bytes_per_synapse())
+        t0 = time.perf_counter()
+        cols = h.sp.step(h.enc.encode(float(v)), True)
+        sp_secs += time.perf_counter() - t0
+        raw[t] = h.tm.step(cols, True)
+        lik[t] = h.lik.update(raw[t])
+        wins.append(cols)
+        if (t + 1) % probe_every == 0:
+            probes.append(sp_probe(h.sp, h.enc))
+    info = dict(tm=h.tm.stats(), sp_bytes_per_synapse=h.sp.bytes_per_synapse(), sp_secs=sp_secs,
+                sp=sp_dynamics(wins, probes, h.sp.columns, probe_every))
+    if getattr(h.sp, "B", None):
+        info.update(sp_batch=h.sp.B, sp_alpha=h.sp.alpha0, sp_shift=getattr(h.sp, "shift", None))
+    return dict(raw=raw, likelihood=lik), info
 
 
 def ae_scores(x, method, seed, L=48, batch=16, updates=2, flag_rate=0.02, replay=2048):
@@ -152,11 +219,13 @@ def run_one(job):
     elif det.startswith("ae-"):
         scores, info = ae_scores(s.x, det[3:], seed)
     elif det.startswith("tern-"):
-        _, sp_mode, tm_mode = det.split("-")
-        scores, info = tern_htm_scores(s.x, sp_mode, tm_mode, seed, args["compiled"])
+        base, opts = split_detector(det)
+        _, sp_mode, tm_mode = base.split("-")
+        scores, info = tern_htm_scores(s.x, sp_mode, tm_mode, seed, args["compiled"], parse_sp_options(opts))
     else:
-        _, sp_mode, tm_mode = det.split("-")
-        scores, info = htm_scores(s.x, sp_mode, tm_mode, seed)
+        base, opts = split_detector(det)
+        _, sp_mode, tm_mode = base.split("-")
+        scores, info = htm_scores(s.x, sp_mode, tm_mode, seed, parse_sp_options(opts))
     secs = time.perf_counter() - t0
     rows = []
     for name, sc in scores.items():
@@ -203,7 +272,9 @@ def tm_table(rows):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--detectors", nargs="+", default=DETECTORS, choices=DETECTORS)
+    p.add_argument("--detectors", nargs="+", default=DETECTORS,
+                   help="names from the list above; htm-* take spatial pooler options after a slash, "
+                        "e.g. htm-int-int/learn=emeans,batch=auto or htm-float-float/inc=0.1,dec=0.02,boost=1")
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
     p.add_argument("--steps", type=int, default=20000)
     p.add_argument("--burn-in", type=int, default=3000)
@@ -213,6 +284,10 @@ def main():
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--tag", default="main")
     args = p.parse_args()
+    for d in args.detectors:
+        base, opts = split_detector(d)
+        if base not in DETECTORS or (opts and not base.startswith(("htm-", "tern-"))):
+            p.error(f"unknown detector {d}")
     a = dict(steps=args.steps, burn_in=args.burn_in, change_at=args.change_at, noise=args.noise, compiled=args.compiled)
     if args.detectors == DETECTORS:  # by default the tern runs are left out: identical to htm-*, and slow interpreted
         args.detectors = [d for d in DETECTORS if not d.startswith("tern-")]
