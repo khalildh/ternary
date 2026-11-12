@@ -900,7 +900,26 @@ def test_h3(pair, case_own, case_donor):
     return out
 
 
-def confirm(families=FAMILIES, half='confirm', log=print):
+def test_h4(pair, case_own, case_donor):
+    """H4: in a siblings root, the block-1 and block-2 rows of each copied result label (the second one is predicted
+    to decide the second answer token at block 2)."""
+    own, eng = pair.own, pair.eng
+    T = list(range(1, own.T + 1))
+    root = [p for p in range(len(own.tokens)) if own.owners[p] == 0]
+    labels = [p for p in root if own.tokens[p] >= D.LABEL and p - 1 >= 0 and own.tokens[p - 1] == D.RESULT]
+    out = dict(labels=labels, rows={})
+    for i, p in enumerate(labels):
+        for l in (0, 1):
+            o = pair.run(cache_rows(eng, [p], [l], ticks=T))
+            o['reading'] = reading(o['answer'], case_own, case_donor)
+            out['rows'][f'result{i + 1} C[{p}] block{l + 1}'] = o
+    r = out['rows'][f'result2 C[{labels[1]}] block2']
+    out['prediction'] = dict(second_changed=r['answer'][1] != name(own.answer_tokens[1]),
+                             first_kept=r['answer'][0] == name(own.answer_tokens[0]))
+    return out
+
+
+def confirm(families=FAMILIES, half='confirm', log=print, tests=('H1', 'H3')):
     eng = Engine()
     split = task_split()
     out = {}
@@ -910,14 +929,18 @@ def confirm(families=FAMILIES, half='confirm', log=print):
         pair = Pair(eng, own, donor)
         row = dict(own=s['own'], donor=s['donor'], answer=[name(t) for t in own.answer_tokens],
                    donor_answer=[name(t) for t in donor.answer_tokens], margin=own.margins)
-        if fam != 'leaf':
+        if 'H1' in tests and fam != 'leaf':
             row['H1'] = test_h1(pair, s['own'], s['donor'])
             log(f"{fam} H1 {row['H1']['prediction']}")
-        if fam != 'deep':
+        if 'H3' in tests and fam != 'deep':
             row['H3'] = test_h3(pair, s['own'], s['donor'])
             log(f"{fam} H3 {row['H3']['prediction']}")
+        if 'H4' in tests and fam == 'siblings':
+            row['H4'] = test_h4(pair, s['own'], s['donor'])
+            log(f"{fam} H4 {row['H4']['prediction']}")
         out[fam] = row
-        write(f'{half}_hypotheses.json', out)
+        tag = '' if tuple(tests) == ('H1', 'H3') else '_' + '_'.join(tests)
+        write(f'{half}_hypotheses{tag}.json', out)
     return out
 
 
@@ -927,6 +950,7 @@ def main(argv=None):
     ap.add_argument('--half', default='screen')
     ap.add_argument('--families', default=','.join(FAMILIES))
     ap.add_argument('--workers', type=int, default=2)
+    ap.add_argument('--tests', default='H1,H3')
     a = ap.parse_args(argv)
     fams = a.families.split(',')
     if a.what == 'split':
@@ -939,7 +963,7 @@ def main(argv=None):
     elif a.what == 'confirm-screen':
         run_half('confirm', fams, a.workers)
     elif a.what == 'confirm':
-        confirm(fams, a.half if a.half != 'screen' else 'confirm')
+        confirm(fams, a.half if a.half != 'screen' else 'confirm', tests=tuple(a.tests.split(',')))
     elif a.what == 'summary':
         print(write(f'summary_{a.half}.json', summarize(a.half, fams)))
 
