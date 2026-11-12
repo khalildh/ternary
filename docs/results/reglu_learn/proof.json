@@ -1,0 +1,78 @@
+{
+ "config": {
+  "d": 16,
+  "T": 4,
+  "seed": 0,
+  "step": 7,
+  "tick_file": "d16s0/tick6.states"
+ },
+ "program_rprog_sha256": "a8e050fdefe52bf7ed3742fe4ba233b38dd710c365e796ab09e96d6fc22dd48f",
+ "program_arrays_sha256": "57776a4bd816f53b0ab55a5d3f720332ad49cccd9c5bd75d2969cbc785f8fa35",
+ "widths_sha256": "2320fea4dc339312dbabb84bbac4f0cd868e297668bcb1097cd357265a2682c3",
+ "calibrate": {
+  "ticks": 21,
+  "seeds": 3,
+  "steps": 7,
+  "gates": 372765,
+  "cone_gates": 372765,
+  "gate_rows": 423167,
+  "range_rows": 240364,
+  "g_checks": 167910,
+  "l_checks": 9194,
+  "out_checks": 62605,
+  "segments": 5,
+  "padded_rows": 1050624,
+  "fails": 0,
+  "slack": 20
+ },
+ "setup": {
+  "seconds": 4.3,
+  "peak_footprint_bytes": 1177421024
+ },
+ "prove": {
+  "threads": 2,
+  "bytes": 1424092,
+  "prove_s": 36.7,
+  "satisfied": true,
+  "state_in": "65d907f5974efc63",
+  "state_out": "ce420cb739f25c83",
+  "segments_ms": [
+   [
+    "gate",
+    19,
+    17451
+   ],
+   [
+    "range",
+    18,
+    7831
+   ],
+   [
+    "table",
+    18,
+    6570
+   ],
+   [
+    "state-in",
+    10,
+    23
+   ],
+   [
+    "state-out",
+    10,
+    23
+   ]
+  ],
+  "max_rss_bytes": 2529214464
+ },
+ "verify": {
+  "result": "ACCEPT: program a8e050fdefe52bf7 (1 ticks, 1424092 proof bytes) maps S_0 65d907f5974efc63 to S_T ce420cb739f25c83; answer None (0.0 s)",
+  "seconds": 0.12,
+  "max_rss_bytes": 81575936
+ },
+ "rejects": {
+  "wrong_final": "REJECT: the final state is not the last proved state",
+  "wrong_initial": "REJECT: tick 0: its input state is not the previous state (commitment 65d907f5974efc63 != 9e513c0e73594fea)"
+ },
+ "machine": "M4 Pro 24 GB, shared: a discovery sweep (2 processes at 100% CPU) ran beside it"
+}

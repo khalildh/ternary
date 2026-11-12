@@ -1,0 +1,80 @@
+[
+ {
+  "d": 16,
+  "T": 2,
+  "weights": 256,
+  "gates": {
+   "affine": 80518,
+   "relu": 98567,
+   "constant_product": 74180,
+   "product": 25674,
+   "total": 278939,
+   "edges": 878835,
+   "wires": 280200
+  },
+  "stages": {
+   "forward": 4962,
+   "loss": 28382,
+   "dx": 29937,
+   "grad": 33919,
+   "stats": 2277,
+   "update": 179016,
+   "state": 446
+  },
+  "state_bytes": {
+   "typed": 760,
+   "flat_int64": 4696
+  },
+  "program_mib": 21.94,
+  "build_s": 0.7,
+  "step_ms": 1.08,
+  "exact_pairs": 36,
+  "seeds": 3,
+  "steps": 12,
+  "flips": [
+   [
+    0,
+    0,
+    1,
+    0,
+    1,
+    1,
+    1,
+    1,
+    0,
+    2,
+    3,
+    1
+   ],
+   [
+    0,
+    0,
+    0,
+    1,
+    0,
+    2,
+    0,
+    5,
+    1,
+    2,
+    1,
+    2
+   ],
+   [
+    0,
+    0,
+    0,
+    0,
+    2,
+    1,
+    0,
+    0,
+    1,
+    1,
+    0,
+    2
+   ]
+  ],
+  "gates_per_weight": 1089.6
+ }
+]
