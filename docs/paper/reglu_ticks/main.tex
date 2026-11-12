@@ -72,6 +72,9 @@ arithmetic over Goldilocks coincide with the circuit's checked int64 arithmetic,
 proof of a whole conversation (\S\ref{sec:proofs}).
 \item Measured costs of each step: gates, bytes, levels, time on CPU, incremental CPU, Metal and WebAssembly, and
 prover time, memory and proof size (\S\ref{sec:cost}, \S\ref{sec:proofs}).
+\item Exact interpretability at gate level: provenance for every gate, exact patching and attribution, and a
+localization of the model's out-of-range failure to one cache bank, with the runtime and tool cleared
+(\S\ref{sec:lens}).
 \end{enumerate}
 
 \paragraph{What we do not claim.} No speedup: every lowering is slower than the tensor program it replaces. No accuracy
@@ -308,6 +311,31 @@ the observer outputs. Proofs are per tick with no aggregation, not zero-knowledg
 security is that of FRI at these parameters (about 120 bits under the usual conjecture, far fewer proven). Widths are
 calibrated on the proved runs; another conversation may need a recalibration and a new setup. The incremental
 executor's saving does not transfer: an unchanged gate must still be shown unchanged.
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Looking inside ticks}\label{sec:lens}
+
+The same properties that make a tick provable make it inspectable: every wire has an exact integer value at every
+microtick, and any wire can be patched and the run replayed exactly. We rebuilt the lowering with recorders that
+label each gate with the source operation that produced it (100\% of gates; the rebuilt program hashes to the
+published one) and a kind: \emph{learned} (reads trained weights, 1.39M gates), \emph{model} (weight-free transformer
+arithmetic: RoPE, quantizers, the integer softmax, 2.96M, of which softmax alone is 2.26M) and \emph{compiled}
+(clock, controller, cache, skill, 1.55M). One structural fact surfaced: the four transformer blocks share the same
+gates, and the phase counter selects which layer's weights and cache bank they use, so a gate's layer is a property of
+the microtick, not of the gate. Attribution is an exact integer decomposition (each product holds one factor at its
+value; the parts are checked to sum to the value).
+
+\paragraph{The out-of-range failure, localized.} In all 60 failing nested tasks the in-range operand is copied correctly
+and the out-of-range one is replaced by an in-range number. Comparing $\mathrm{nested}(0{+}12)$ with
+$\mathrm{nested}(0{+}16)$: of all cache entries that differ, only block 2's \emph{value} vector at the operand position
+flips the written token when patched, in both directions; patching the keys does not. All four block-2 heads put
+weight exactly $32768/32768$ on the operand, so attention finds it and what it reads is wrong. Transplanting that one
+entry from operands $b\in 0..15$ makes the root write $b$ (16/16); entries from $16..30$ never produce $16..30$ and have
+about half the $L_1$ norm. No child operand above 15 occurs in training. On the compiled side, the child's copied
+operand decomposes exactly to the root's written token times 1, and no compiled decision reads a learned wire within a
+microtick: learned outputs reach the compiled runtime only through registers (logits, token memory, residual, caches).
+The blame is therefore exact: the learned encoding of unseen operands, in one cache bank, and nothing in the runtime or
+the tool. This is one pair and one seed, with single-group patches.
 
 % ---------------------------------------------------------------------------------------------------------------------
 \section{Limitations}\label{sec:limits}
