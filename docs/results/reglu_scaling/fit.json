@@ -1,0 +1,831 @@
+{
+ "points": 37,
+ "shapes": [
+  {
+   "V": 85,
+   "D": 128,
+   "L": 12,
+   "H": 4,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 85,
+   "D": 128,
+   "L": 16,
+   "H": 4,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 85,
+   "D": 128,
+   "L": 2,
+   "H": 4,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 85,
+   "D": 128,
+   "L": 3,
+   "H": 4,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 85,
+   "D": 128,
+   "L": 4,
+   "H": 16,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 85,
+   "D": 128,
+   "L": 4,
+   "H": 1,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 85,
+   "D": 128,
+   "L": 4,
+   "H": 2,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 1360,
+   "D": 128,
+   "L": 4,
+   "H": 4,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 170,
+   "D": 128,
+   "L": 4,
+   "H": 4,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 340,
+   "D": 128,
+   "L": 4,
+   "H": 4,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 680,
+   "D": 128,
+   "L": 4,
+   "H": 4,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 85,
+   "D": 128,
+   "L": 4,
+   "H": 4,
+   "N": 160,
+   "F": 16
+  },
+  {
+   "V": 85,
+   "D": 128,
+   "L": 4,
+   "H": 4,
+   "N": 160,
+   "F": 32
+  },
+  {
+   "V": 85,
+   "D": 128,
+   "L": 4,
+   "H": 4,
+   "N": 160,
+   "F": 4
+  },
+  {
+   "V": 85,
+   "D": 128,
+   "L": 4,
+   "H": 4,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 85,
+   "D": 128,
+   "L": 4,
+   "H": 4,
+   "N": 320,
+   "F": 8
+  },
+  {
+   "V": 85,
+   "D": 128,
+   "L": 4,
+   "H": 4,
+   "N": 40,
+   "F": 8
+  },
+  {
+   "V": 85,
+   "D": 128,
+   "L": 4,
+   "H": 4,
+   "N": 512,
+   "F": 8
+  },
+  {
+   "V": 85,
+   "D": 128,
+   "L": 4,
+   "H": 4,
+   "N": 80,
+   "F": 8
+  },
+  {
+   "V": 85,
+   "D": 128,
+   "L": 4,
+   "H": 8,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 85,
+   "D": 128,
+   "L": 6,
+   "H": 4,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 85,
+   "D": 128,
+   "L": 8,
+   "H": 4,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 680,
+   "D": 128,
+   "L": 8,
+   "H": 8,
+   "N": 40,
+   "F": 16
+  },
+  {
+   "V": 85,
+   "D": 256,
+   "L": 2,
+   "H": 8,
+   "N": 40,
+   "F": 8
+  },
+  {
+   "V": 340,
+   "D": 256,
+   "L": 3,
+   "H": 2,
+   "N": 80,
+   "F": 4
+  },
+  {
+   "V": 85,
+   "D": 256,
+   "L": 4,
+   "H": 4,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 170,
+   "D": 256,
+   "L": 6,
+   "H": 4,
+   "N": 320,
+   "F": 8
+  },
+  {
+   "V": 85,
+   "D": 32,
+   "L": 2,
+   "H": 8,
+   "N": 512,
+   "F": 16
+  },
+  {
+   "V": 85,
+   "D": 32,
+   "L": 4,
+   "H": 4,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 170,
+   "D": 32,
+   "L": 6,
+   "H": 1,
+   "N": 320,
+   "F": 8
+  },
+  {
+   "V": 170,
+   "D": 512,
+   "L": 2,
+   "H": 8,
+   "N": 80,
+   "F": 8
+  },
+  {
+   "V": 85,
+   "D": 512,
+   "L": 4,
+   "H": 4,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 680,
+   "D": 512,
+   "L": 8,
+   "H": 8,
+   "N": 320,
+   "F": 16
+  },
+  {
+   "V": 170,
+   "D": 64,
+   "L": 2,
+   "H": 2,
+   "N": 80,
+   "F": 4
+  },
+  {
+   "V": 85,
+   "D": 64,
+   "L": 4,
+   "H": 16,
+   "N": 160,
+   "F": 32
+  },
+  {
+   "V": 85,
+   "D": 64,
+   "L": 4,
+   "H": 4,
+   "N": 160,
+   "F": 8
+  },
+  {
+   "V": 340,
+   "D": 64,
+   "L": 8,
+   "H": 4,
+   "N": 320,
+   "F": 16
+  }
+ ],
+ "gates_groups": {
+  "attention over the cache (scores, softmax, mix, mask)": {
+   "coeffs": {
+    "H N": 3964.0000000000005,
+    "N D": 6.000000000000005,
+    "N": 12.999999999998685,
+    "H": 648.9999999998694,
+    "D": 555.9999999999936,
+    "1": 5.736666392639373e-10
+   },
+   "max_rel_err": 1.2909303214141458e-15,
+   "rank": 6,
+   "terms": 6
+  },
+  "K/V cache writes and reads (phase/slot muxes over L banks)": {
+   "coeffs": {
+    "L N D": 15.989013549847467,
+    "N D": 2.0533537226024494,
+    "L N H": 16.395329232972728,
+    "L N": 3.0230477162571088,
+    "H N": 3.6425663845763743,
+    "D": 941.9585091429639,
+    "N": -15.42433062212606,
+    "1": 2523.3902465553588
+   },
+   "max_rel_err": 0.003001034791396165,
+   "rank": 8,
+   "terms": 8
+  },
+  "dense layers (QKV, O, FFN, norms, RoPE, quantizers, weight select)": {
+   "coeffs": {
+    "D^2": 15.97931041292439,
+    "F^2 D": 3.7950923261976572,
+    "F D": 18.40891078503754,
+    "H D": -4.1701674600112675,
+    "D": 8982.111720139113,
+    "H": 5163.796425937089,
+    "F^2": 26.77752931421899,
+    "F": 843.3002136002725,
+    "L": 2421.88933690245,
+    "N D/H": 2.3048430073456108,
+    "N": 12.100593602809415,
+    "1": 19464.94153577244
+   },
+   "max_rel_err": 0.0020806605361114805,
+   "rank": 12,
+   "terms": 12
+  },
+  "vocabulary (embedding, unembedding, argmax clock)": {
+   "coeffs": {
+    "V": 979.13502894088,
+    "V min(D,255)": 0.869731031340841,
+    "D min(V,255)": 0.6657751344840915,
+    "N": 119.27810232526994,
+    "D": 38.839863107244135,
+    "1": -2814.1639277053687
+   },
+   "max_rel_err": 0.03870949772397519,
+   "rank": 6,
+   "terms": 6
+  },
+  "other compiled (actor controller, phase, skill, state latches)": {
+   "coeffs": {
+    "N": 29.999508414896624,
+    "V": 4.999519921117876,
+    "L": 8.1142367368054,
+    "D": 1.0003254370868209,
+    "1": 1171.8277171496977
+   },
+   "max_rel_err": 0.00036387253054265045,
+   "rank": 5,
+   "terms": 5
+  }
+ },
+ "edges_groups": {
+  "attention over the cache (scores, softmax, mix, mask)": {
+   "coeffs": {
+    "H N": 10311.999999999998,
+    "N D": 16.000000000000007,
+    "N": 32.00000000000251,
+    "H": 1680.999999999988,
+    "D": 1439.9999999999943,
+    "1": -1.1104496795138956e-09
+   },
+   "max_rel_err": 1.0890318044017176e-15,
+   "rank": 6,
+   "terms": 6
+  },
+  "K/V cache writes and reads (phase/slot muxes over L banks)": {
+   "coeffs": {
+    "L N D": 41.97133284691381,
+    "N D": 2.139216881916073,
+    "L N H": 43.03154007743483,
+    "L N": 7.060138843855311,
+    "H N": 6.285979670148392,
+    "D": 2463.8917371185617,
+    "N": -40.24699889929279,
+    "1": 6584.330105703949
+   },
+   "max_rel_err": 0.0030697099488410317,
+   "rank": 8,
+   "terms": 8
+  },
+  "dense layers (QKV, O, FFN, norms, RoPE, quantizers, weight select)": {
+   "coeffs": {
+    "D^2": 35.97076538264702,
+    "F^2 D": 9.24297293771619,
+    "F D": 18.535291214087827,
+    "H D": -2.775914688133435,
+    "D": 23519.259928081807,
+    "H": 12684.795017754528,
+    "F^2": 43.40885385978924,
+    "F": 3824.204033291494,
+    "L": 4040.4721673019226,
+    "N D/H": 7.093292354726654,
+    "N": 24.26282668002813,
+    "1": 53266.69592324003,
+    "L D^2": 3.9937265468200533,
+    "L F^2 D": 0.8515569045272314,
+    "L F D": 5.508077943054564
+   },
+   "max_rel_err": 0.0004987421296358299,
+   "rank": 15,
+   "terms": 15
+  },
+  "vocabulary (embedding, unembedding, argmax clock)": {
+   "coeffs": {
+    "V": 2578.4306656773383,
+    "V min(D,255)": 1.0602914406556583,
+    "D min(V,255)": 1.1113398386108302,
+    "N": 364.48351459094823,
+    "D": 108.00244647242177,
+    "1": 1371.735763446407,
+    "V D": 2.5969771585272468
+   },
+   "max_rel_err": 0.019403297355153126,
+   "rank": 7,
+   "terms": 7
+  },
+  "other compiled (actor controller, phase, skill, state latches)": {
+   "coeffs": {
+    "N": 87.99758968276025,
+    "V": 17.997342417797732,
+    "L": 33.906759275454476,
+    "D": 32.0005922235747,
+    "1": 3457.649642907217
+   },
+   "max_rel_err": 0.0005218799778018534,
+   "rank": 5,
+   "terms": 5
+  }
+ },
+ "state": {
+  "state_bytes_typed": {
+   "coeffs": {
+    "L N D": 2.000000000000001,
+    "L N H": 8.000000000000048,
+    "N": 47.99999999999939,
+    "V": 7.999999999999996,
+    "D": 16.000000000000554,
+    "1": 871.9999999995022
+   },
+   "max_rel_err": 1.6176306084095087e-14,
+   "rank": 6,
+   "terms": 6
+  },
+  "state_values": {
+   "coeffs": {
+    "L N D": 2.0000000000000013,
+    "L N H": 2.000000000000029,
+    "N": 5.999999999999156,
+    "V": 0.9999999999999003,
+    "D": 1.9999999999999323,
+    "1": 108.99999999999531
+   },
+   "max_rel_err": 3.140891413402215e-15,
+   "rank": 6,
+   "terms": 6
+  }
+ },
+ "constants": {
+  "coeffs": {
+   "V": 52.457342555176645,
+   "N": 18.054673587681616,
+   "D": 81.09443667683266,
+   "F": 74.19009210581481,
+   "H": -298.20145804069153,
+   "L": 1235.4809413394057,
+   "1": -7966.163286288821
+  },
+  "max_rel_err": 0.6386482466301215,
+  "rank": 7,
+  "terms": 7
+ },
+ "rows_groups": {
+  "gate_rows": {
+   "attention over the cache (scores, softmax, mix, mask)": {
+    "coeffs": {
+     "H N": 3965.5000000000014,
+     "N D": 7.000000000000005,
+     "N": 13.000000000003984,
+     "H": 648.0000000000132,
+     "D": 554.9999999999903,
+     "1": -1.2590342557071077e-09
+    },
+    "max_rel_err": 3.281950312603339e-15,
+    "rank": 6,
+    "terms": 6
+   },
+   "K/V cache writes and reads (phase/slot muxes over L banks)": {
+    "coeffs": {
+     "L N D": 17.000047113596516,
+     "N D": -0.15849674973209998,
+     "L N H": 19.082226873991164,
+     "L N": -6.6631338195066645,
+     "H N": -6.387316419022121,
+     "D": 967.2486134058026,
+     "N": 48.05845267817065,
+     "1": 1043.3177496696874
+    },
+    "max_rel_err": 0.01583568691430756,
+    "rank": 8,
+    "terms": 8
+   },
+   "dense layers (QKV, O, FFN, norms, RoPE, quantizers, weight select)": {
+    "coeffs": {
+     "D^2": 13.656114900102075,
+     "F^2 D": 6.814909711812111,
+     "F D": -189.96255184007393,
+     "H D": 23.41639289608211,
+     "D": 10241.717545983132,
+     "H": 1175.7411243864638,
+     "F^2": -342.60445209932817,
+     "F": 17271.18057742239,
+     "L": -3245.9138760968117,
+     "N D/H": 3.526995596497146,
+     "N": -32.392996579916314,
+     "1": -48571.14864225034,
+     "L D^2": 2.0547322622061923,
+     "L F^2 D": 0.7920716429541332,
+     "L F D": 3.0776275753227154
+    },
+    "max_rel_err": 0.02261830874853087,
+    "rank": 15,
+    "terms": 15
+   },
+   "vocabulary (embedding, unembedding, argmax clock)": {
+    "coeffs": {
+     "V": 1001.1499426614887,
+     "V min(D,255)": 0.45595873559887773,
+     "D min(V,255)": 0.4748987564713456,
+     "N": 127.05032567043156,
+     "D": 46.18143593375409,
+     "1": 565.0514311529936,
+     "V D": 1.2449384342644731
+    },
+    "max_rel_err": 0.021714585311903286,
+    "rank": 7,
+    "terms": 7
+   },
+   "other compiled (actor controller, phase, skill, state latches)": {
+    "coeffs": {
+     "N": 31.998861760131955,
+     "V": 5.99926705037358,
+     "L": 11.351345921581856,
+     "D": 15.999831622958732,
+     "1": 1257.9335917316125
+    },
+    "max_rel_err": 0.00040684627579130016,
+    "rank": 5,
+    "terms": 5
+   }
+  },
+  "g_checks": {
+   "attention over the cache (scores, softmax, mix, mask)": {
+    "coeffs": {
+     "H N": 1086.9999999999998,
+     "N D": 4.0,
+     "N": 6.000000000001048,
+     "H": 137.9999999999756,
+     "D": 119.99999999999784,
+     "1": 2.476500976324399e-10
+    },
+    "max_rel_err": 1.2618945202281388e-15,
+    "rank": 6,
+    "terms": 6
+   },
+   "K/V cache writes and reads (phase/slot muxes over L banks)": {
+    "coeffs": {
+     "L N D": 7.99708603114234,
+     "N D": 0.014151166568401199,
+     "L N H": 8.104854348530347,
+     "L N": 2.0061130143484123,
+     "H N": 0.4356627686693933,
+     "D": 243.98899525655992,
+     "N": -4.09104109691219,
+     "1": 669.286301952901
+    },
+    "max_rel_err": 0.0019079271502909394,
+    "rank": 8,
+    "terms": 8
+   },
+   "dense layers (QKV, O, FFN, norms, RoPE, quantizers, weight select)": {
+    "coeffs": {
+     "D^2": 7.9988352372688025,
+     "F^2 D": 1.9969705977235164,
+     "F D": 4.117270305425242,
+     "H D": -0.10443807911307054,
+     "D": 2475.16676530845,
+     "H": 1573.2867354684035,
+     "F^2": 1.9095306819547384,
+     "F": 485.1050601968156,
+     "L": 12.605293351072655,
+     "N D/H": 0.00032634911409368613,
+     "N": -0.014670122963499257,
+     "1": 6277.122861369672,
+     "L D^2": 0.0002995828141707379,
+     "L F^2 D": 0.0009539823922751342,
+     "L F D": -0.02464101139810357
+    },
+    "max_rel_err": 7.589907598185498e-05,
+    "rank": 15,
+    "terms": 15
+   },
+   "vocabulary (embedding, unembedding, argmax clock)": {
+    "coeffs": {
+     "V": 209.92566548924853,
+     "V min(D,255)": -0.0005212464910121022,
+     "D min(V,255)": 0.0014119975609298212,
+     "N": 76.98221312395381,
+     "D": -0.1576485378945564,
+     "1": 61.56143931222975,
+     "V D": 4.874319909863811e-05
+    },
+    "max_rel_err": 0.0007239066219487543,
+    "rank": 7,
+    "terms": 7
+   },
+   "other compiled (actor controller, phase, skill, state latches)": {
+    "coeffs": {
+     "N": 16.000000000000014,
+     "V": 3.999999999999999,
+     "L": 5.000000000000438,
+     "D": -4.502057813410599e-15,
+     "1": 596.9999999999983
+    },
+    "max_rel_err": 1.9069640098677556e-15,
+    "rank": 5,
+    "terms": 5
+   }
+  }
+ },
+ "checks": {
+  "max_rel_err": {
+   "gates": 0.0029272062382912464,
+   "edges": 0.0012505680723565603,
+   "wires": 0.0019017768366538373,
+   "state_bytes_typed": 1.6297024786215198e-14,
+   "gate_rows": 0.009279321616289212,
+   "g_checks": 0.00043838407385839276
+  },
+  "max_leave_one_out_rel_err": {
+   "gates": 0.003975144273370055,
+   "edges": 0.00196186202725729,
+   "wires": 0.005567349580554576,
+   "state_bytes_typed": 5.406958458343674e-14,
+   "gate_rows": 0.041984319512255126,
+   "g_checks": 0.0006488538228855609
+  },
+  "holdout": {
+   "shape": {
+    "V": 680,
+    "D": 512,
+    "L": 8,
+    "H": 8,
+    "N": 320,
+    "F": 16
+   },
+   "largest_fitted_gates": 18513453,
+   "gates": {
+    "measured": 44107291,
+    "predicted": 44055713.698894024,
+    "rel_err": -0.0011693599841798514
+   },
+   "edges": {
+    "measured": 123400695,
+    "predicted": 123397390.60408242,
+    "rel_err": -2.6777773962938634e-05
+   },
+   "wires": {
+    "measured": 46870779,
+    "predicted": 46793922.83248406,
+    "rel_err": -0.001639745896178533
+   },
+   "state_bytes_typed": {
+    "measured": 2815144,
+    "predicted": 2815143.9999999995,
+    "rel_err": -1.6541295482850585e-16
+   },
+   "gate_rows": {
+    "measured": 49847826,
+    "predicted": 49552842.17995185,
+    "rel_err": -0.0059176867622703026
+   },
+   "g_checks": {
+    "measured": 18145742,
+    "predicted": 18143963.628125776,
+    "rel_err": -9.800491345156316e-05
+   }
+  }
+ },
+ "targets": {
+  "toy d128 L4 H4 N160 V85 F8": {
+   "shape": {
+    "D": 128,
+    "L": 4,
+    "H": 4,
+    "N": 160,
+    "V": 85,
+    "F": 8
+   },
+   "gates": 5913477.779516424,
+   "edges": 15606737.812801585,
+   "gates_by_group": {
+    "attention over the cache (scores, softmax, mix, mask)": 2735683.9999999995,
+    "K/V cache writes and reads (phase/slot muxes over L banks)": 1518736.8966206608,
+    "dense layers (QKV, O, FFN, norms, RoPE, quantizers, weight select)": 1531325.0565698256,
+    "vocabulary (embedding, unembedding, argmax clock)": 121174.61946621515,
+    "other compiled (actor controller, phase, skill, state latches)": 6557.2068597225125
+   },
+   "edges_by_group": {
+    "attention over the cache (scores, softmax, mix, mask)": 7123523.999999997,
+    "K/V cache writes and reads (phase/slot muxes over L banks)": 3916327.9596410096,
+    "dense layers (QKV, O, FFN, norms, RoPE, quantizers, weight select)": 4199024.6345889615,
+    "vocabulary (embedding, unembedding, argmax clock)": 344562.4776322377,
+    "other compiled (actor controller, phase, skill, state latches)": 23298.740939381045
+   },
+   "constants": 14104.185169606211,
+   "state_bytes_typed": 195599.99999999965,
+   "state_values": 170370.00000000006,
+   "gate_rows": 6117447.027161774,
+   "g_checks": 2022138.1053066885,
+   "wires": 6097951.9646860305,
+   "range_rows": 3009203.7581743584,
+   "segments": 12,
+   "padded_rows": 10223616.0,
+   "ticks_per_token": 6,
+   "prove_s_per_tick": 284.0,
+   "prove_s_per_token": 1704.0,
+   "proof_bytes_per_tick": 5017068.0
+  },
+  "small real d768 L12 H12 N2048 V32768 F80": {
+   "shape": {
+    "D": 768,
+    "L": 12,
+    "H": 12,
+    "N": 2048,
+    "V": 32768,
+    "F": 80
+   },
+   "gates": 494749711.672854,
+   "edges": 1420914373.7495713,
+   "gates_by_group": {
+    "attention over the cache (scores, softmax, mix, mask)": 107317868.00000003,
+    "K/V cache writes and reads (phase/slot muxes over L banks)": 310705523.8094056,
+    "dense layers (QKV, O, FFN, norms, RoPE, quantizers, weight select)": 36745707.37685374,
+    "vocabulary (embedding, unembedding, argmax clock)": 39753311.776091985,
+    "other compiled (actor controller, phase, skill, state latches)": 227300.71050257288
+   },
+   "edges_by_group": {
+    "attention over the cache (scores, softmax, mix, mask)": 279785163.99999994,
+    "K/V cache writes and reads (phase/slot muxes over L banks)": 810382017.9112805,
+    "dense layers (QKV, O, FFN, norms, RoPE, quantizers, weight select)": 170195658.43824223,
+    "vocabulary (embedding, unembedding, argmax clock)": 159753136.43445006,
+    "other compiled (actor controller, phase, skill, state latches)": 798396.9655986071
+   },
+   "constants": 1827395.0976051688,
+   "state_bytes_typed": 40481640.00000003,
+   "state_values": 38385261.00000003,
+   "gate_rows": 605305948.2863866,
+   "g_checks": 210704782.5702328,
+   "wires": 534962367.77045923,
+   "range_rows": 317418691.0846224,
+   "segments": 884,
+   "padded_rows": 1058275328.0,
+   "ticks_per_token": 14,
+   "prove_s_per_tick": 29397.641025641027,
+   "prove_s_per_token": 411566.9743589744,
+   "proof_bytes_per_tick": 369590676.0
+  },
+  "small real with F8": {
+   "shape": {
+    "D": 768,
+    "L": 12,
+    "H": 12,
+    "N": 2048,
+    "V": 32768,
+    "F": 8
+   },
+   "gates": 475034291.077261,
+   "edges": 1320982817.7193158,
+   "gates_by_group": {
+    "attention over the cache (scores, softmax, mix, mask)": 107317868.00000003,
+    "K/V cache writes and reads (phase/slot muxes over L banks)": 310705523.8094056,
+    "dense layers (QKV, O, FFN, norms, RoPE, quantizers, weight select)": 17030286.781260744,
+    "vocabulary (embedding, unembedding, argmax clock)": 39753311.776091985,
+    "other compiled (actor controller, phase, skill, state latches)": 227300.71050257288
+   },
+   "edges_by_group": {
+    "attention over the cache (scores, softmax, mix, mask)": 279785163.99999994,
+    "K/V cache writes and reads (phase/slot muxes over L banks)": 810382017.9112805,
+    "dense layers (QKV, O, FFN, norms, RoPE, quantizers, weight select)": 70264102.40798658,
+    "vocabulary (embedding, unembedding, argmax clock)": 159753136.43445006,
+    "other compiled (actor controller, phase, skill, state latches)": 798396.9655986071
+   },
+   "constants": 1822053.4109735503,
+   "state_bytes_typed": 40481640.00000003,
+   "state_values": 38385261.00000003,
+   "gate_rows": 535282387.0450137,
+   "g_checks": 200673377.9606293,
+   "wires": 515241605.4882345,
+   "range_rows": 304664438.95698947,
+   "segments": 805,
+   "padded_rows": 975437824.0,
+   "ticks_per_token": 14,
+   "prove_s_per_tick": 27096.51282051282,
+   "prove_s_per_token": 379351.1794871795,
+   "proof_bytes_per_tick": 336561645.0
+  }
+ }
+}
