@@ -203,3 +203,17 @@ token; the first token is kept. The known up-path reads the copied result at blo
   block-2 row, not only from its block-1 row.
 - *Prediction, CONFIRM `siblings` pair:* forcing that label's block-2 row (K+V) alone changes the second answer
   token and keeps the first.
+
+**H5: the book of a leaf can be redundant across rows** (added after the `chain` screen, before its test). The
+`chain` screen's joint sets reduce, inside the second leaf actor (ddmin on the SCREEN pair), to:
+
+- block-4 K (`kv.quant.K` or `attn.qkv`) at `BOOK` and `+` jointly: our sum, the donor's book;
+- block-1 softmax at `BOOK` and the two operand positions jointly: our sum, the donor's book.
+
+No single position changes the answer.
+
+- *Hypothesis.* In that leaf, the book reaches the label through several rows redundantly, so no single row decides
+  it.
+- *Prediction, CONFIRM `chain` pair, the same ddmin over the second leaf's positions for `attn.softmax`@b1,
+  `attn.qkv`@b4 and `kv.quant.K`@b4:* each minimal set has at least two positions, every position alone keeps the
+  answer, and the set gives the donor's book with our sum.
