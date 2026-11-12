@@ -193,3 +193,13 @@ the answer alone; both together write our sum in the donor's book. Restricted to
 **Not a hypothesis: the FFN2 × FFN3 pairs.** All 16 pairs of an FFN2 group with an FFN3 group are high-effect
 together and not alone. They are additive margin losses, not a redundancy: e = 0.415 and 0.147 alone, 0.625
 together (sum 0.561). The answer is kept in every case.
+
+**H4: siblings read the second result at block 2** (added after the H1/H3 CONFIRM runs and the `siblings` screen,
+before its own test). On the SCREEN `siblings` pair, the unexplained sites are block 2 at the root's *second* copied
+result label (position 49). Forcing block 2 there makes the root write the donor's second label as its second answer
+token; the first token is kept. The known up-path reads the copied result at block 1.
+
+- *Hypothesis.* The forward that writes the second answer label reads the second copied result from that label's
+  block-2 row, not only from its block-1 row.
+- *Prediction, CONFIRM `siblings` pair:* forcing that label's block-2 row (K+V) alone changes the second answer
+  token and keeps the first.

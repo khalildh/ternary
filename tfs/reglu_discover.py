@@ -851,9 +851,79 @@ def summarize(half='screen', families=FAMILIES):
                 negative_effects=flips, sign_flips=flip_units, cross_family=cross)
 
 
+# ----------------------------------------------------------------------------------------------- CONFIRM tests
+def cache_rows(eng, positions, blocks, parts=('K', 'V'), ticks=None):
+    """A state intervention: the K and / or V cache rows (levels and scales) of `blocks` at `positions`."""
+    idx = eng.net.port_index
+    ii = [idx(k + s)[l, p].ravel() for p in positions for l in blocks for k in parts for s in ('T', 'S')]
+    return [('state', np.concatenate(ii), ticks)]
+
+
+def test_h1(pair, case_own, case_donor):
+    """H1 (docs/reglu_discover.md section 4): the root's last DONE before its final PUBLISH, block-2 row."""
+    own, eng = pair.own, pair.eng
+    T = list(range(1, own.T + 1))
+    root = [p for p in range(len(own.tokens)) if own.owners[p] == 0]
+    pub = max(p for p in root if own.tokens[p] == D.PUBLISH)
+    done = max(p for p in root if own.tokens[p] == D.DONE and p < pub)
+    label = done - 1
+    out = dict(done=done, label=label, label_token=name(own.tokens[label]), rows={})
+    for l in range(4):
+        out['rows'][f'DONE block{l + 1}'] = pair.run(cache_rows(eng, [done], [l], ticks=T))
+    out['rows']['label block1'] = pair.run(cache_rows(eng, [label], [0], ticks=T))
+    for parts in (('K',), ('V',)):
+        out['rows'][f'DONE block2 {parts[0]} only'] = pair.run(cache_rows(eng, [done], [1], parts, ticks=T))
+    r = out['rows']
+    e2 = r['DONE block2']['e']
+    out['prediction'] = dict(
+        i=r['DONE block2']['category'] == 'kept' and e2 is not None and e2 >= 0.25,
+        ii=all(r[f'DONE block{l}']['e'] is not None and abs(r[f'DONE block{l}']['e']) < 0.05 for l in (1, 3, 4)),
+        iii=(r['label block1']['category'] != 'kept') if case_own[0] != 'deep' else None)
+    return out
+
+
+def test_h3(pair, case_own, case_donor):
+    """H3: block-4 rows of every BOOK / + position: K alone, V alone, K + V."""
+    own, eng = pair.own, pair.eng
+    T = list(range(1, own.T + 1))
+    ps = [p for p, t in enumerate(own.tokens) if t in (D.BOOK_A, D.BOOK_B, D.BOOK_RAW, D.PLUS)]
+    out = dict(positions=ps, rows={})
+    for parts in (('K',), ('V',), ('K', 'V')):
+        o = pair.run(cache_rows(eng, ps, [3], parts, ticks=T))
+        o['reading'] = reading(o['answer'], case_own, case_donor)
+        out['rows']['+'.join(parts)] = o
+    r = out['rows']
+    kv = r['K+V']['reading']
+    out['prediction'] = dict(
+        k_kept=r['K']['category'] == 'kept', v_kept=r['V']['category'] == 'kept',
+        kv_book=r['K+V']['category'] != 'kept' and all('sum:own,book:donor' in x for x in kv))
+    return out
+
+
+def confirm(families=FAMILIES, half='confirm', log=print):
+    eng = Engine()
+    split = task_split()
+    out = {}
+    for fam in families:
+        s = split[half][fam]
+        own, donor = Trace(eng, s['own']), Trace(eng, s['donor'])
+        pair = Pair(eng, own, donor)
+        row = dict(own=s['own'], donor=s['donor'], answer=[name(t) for t in own.answer_tokens],
+                   donor_answer=[name(t) for t in donor.answer_tokens], margin=own.margins)
+        if fam != 'leaf':
+            row['H1'] = test_h1(pair, s['own'], s['donor'])
+            log(f"{fam} H1 {row['H1']['prediction']}")
+        if fam != 'deep':
+            row['H3'] = test_h3(pair, s['own'], s['donor'])
+            log(f"{fam} H3 {row['H3']['prediction']}")
+        out[fam] = row
+        write(f'{half}_hypotheses.json', out)
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('what', choices=['split', 'boundary', 'screen', 'confirm-screen', 'summary'])
+    ap.add_argument('what', choices=['split', 'boundary', 'screen', 'confirm-screen', 'summary', 'confirm'])
     ap.add_argument('--half', default='screen')
     ap.add_argument('--families', default=','.join(FAMILIES))
     ap.add_argument('--workers', type=int, default=2)
@@ -868,6 +938,8 @@ def main(argv=None):
         run_half('screen', fams, a.workers)
     elif a.what == 'confirm-screen':
         run_half('confirm', fams, a.workers)
+    elif a.what == 'confirm':
+        confirm(fams, a.half if a.half != 'screen' else 'confirm')
     elif a.what == 'summary':
         print(write(f'summary_{a.half}.json', summarize(a.half, fams)))
 
