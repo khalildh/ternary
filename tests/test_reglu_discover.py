@@ -115,6 +115,17 @@ def test_localize_and_ddmin_find_planted_sets():
     assert sorted(mins) == ['a13', 'a2'] and complete
 
 
+def test_reading_and_carriers():
+    own, donor = ('nested', 13, 15, 1), ('nested', 0, 12, 0)
+    lab = lambda s, b: f'label{int(RD.D.BOOKS[b, s])}'
+    assert 'sum:donor,book:own' in RD.reading([lab(12, 1)], own, donor)[0]
+    assert 'sum:own,book:donor' in RD.reading([lab(28, 0)], own, donor)[0]
+    assert RD.reading(['UNKNOWN'], ('deep', 1, 2, 0), ('deep', 3, 4, 1)) == ['?']
+    assert RD.sums(('siblings', 1, 9, 1, 3, 5)) == [10, 8] and RD.sums(('chain', 5, 2, 0, 5)) == [12]
+    assert RD.is_carrier('gate:cache.write.VT:compiled@b2') and RD.is_carrier('gate:state.x:compiled@b1')
+    assert not RD.is_carrier('gate:attn.o:learned@b2') and not RD.is_carrier('state:VT')
+
+
 def test_known_story_table():
     r = lambda **k: dict(dict(source='struct', writes=None, kind='learned', leaf_actor=False), **k)
     assert RD.known('attn.qkv', 'b2', r(source='number', kind='prompt')).startswith('number code')

@@ -944,6 +944,29 @@ def test_h5(pair, case_own, case_donor):
     return out
 
 
+def same_answer_control(families=('delegate', 'nested', 'chain', 'siblings'), log=print):
+    """Exploratory control for H1: the CONFIRM task against held-out donors with the same answer (same sums and book,
+    other operands). If DONE's block-2 row carries the result, forcing it from such a donor should do nothing."""
+    eng = Engine()
+    split = task_split()
+    out = {}
+    for fam in families:
+        oc = tuple(split['confirm'][fam]['own'])
+        own = Trace(eng, oc)
+        cands = [tuple(c) for c in held_out()[fam] if tuple(c) != oc and c[3] == oc[3] and sums(tuple(c)) == sums(oc)]
+        row = dict(own=oc, same_answer_donors=cands, runs={})
+        for dc in cands[:2]:
+            donor = Trace(eng, dc)
+            if donor.answer_tokens != own.answer_tokens or donor.T != own.T:
+                continue
+            rh = test_h1(Pair(eng, own, donor), oc, dc)
+            row['runs'][str(dc)] = {k: dict(category=v['category'], e=v['e']) for k, v in rh['rows'].items()}
+            log(f'{fam} {dc} ' + str({k: v['e'] for k, v in row['runs'][str(dc)].items()}))
+        out[fam] = row
+    write('confirm_h1_same_answer.json', out)
+    return out
+
+
 def confirm(families=FAMILIES, half='confirm', log=print, tests=('H1', 'H3')):
     eng = Engine()
     split = task_split()
@@ -974,7 +997,8 @@ def confirm(families=FAMILIES, half='confirm', log=print, tests=('H1', 'H3')):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('what', choices=['split', 'boundary', 'screen', 'confirm-screen', 'summary', 'confirm'])
+    ap.add_argument('what', choices=['split', 'boundary', 'screen', 'confirm-screen', 'summary', 'confirm',
+                                     'same-answer'])
     ap.add_argument('--half', default='screen')
     ap.add_argument('--families', default=','.join(FAMILIES))
     ap.add_argument('--workers', type=int, default=2)
@@ -992,6 +1016,8 @@ def main(argv=None):
         run_half('confirm', fams, a.workers)
     elif a.what == 'confirm':
         confirm(fams, a.half if a.half != 'screen' else 'confirm', tests=tuple(a.tests.split(',')))
+    elif a.what == 'same-answer':
+        same_answer_control()
     elif a.what == 'summary':
         print(write(f'summary_{a.half}.json', summarize(a.half, fams)))
 

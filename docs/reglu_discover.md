@@ -14,7 +14,10 @@ chosen by hand. Then every high-effect unit is checked against the known story, 
 ```sh
 uv run python -m tfs.reglu_weights && uv run python -m tfs.reglu_lens provenance   # archive + sidecar
 uv run python -m tfs.reglu_discover split                 # the pre-registered tasks and donors
-TERN_THREADS=2 nice uv run python -m tfs.reglu_discover screen          # screen_<family>.json
+TERN_THREADS=2 nice uv run python -m tfs.reglu_discover screen --families nested --workers 1   # screen_nested.json
+uv run python -m tfs.reglu_discover summary               # summary_screen.json
+uv run python -m tfs.reglu_discover boundary              # runtime_inputs.json
+uv run python -m tfs.reglu_discover confirm [--tests H4 --families siblings]   # confirm_hypotheses*.json
 uv run pytest -n0 -q tests/test_reglu_discover.py
 ```
 
@@ -156,6 +159,108 @@ no unexpected runtime → learned channel. If that happens, this page says so.
 - **Full CONFIRM rescreen dropped.** The screen took about 5 h, more than planned, so the CONFIRM half runs only
   the targeted hypothesis tests of §4, not the whole screen again.
 
+## 3. Screen results
+
+Evidence: [screen_\<family\>.json](results/reglu_discover/) (every unit's outcome, the ranking, the localized sites,
+the pairs and the joint complement) and [summary_screen.json](results/reglu_discover/summary_screen.json).
+Everything below is one task and one donor per family, from one model.
+
+| family (SCREEN task → donor) | live units | high-effect | localized sites | explained | unexplained | joint complement → ddmin minimum |
+|---|---:|---:|---:|---:|---:|---|
+| leaf (13+15, B → 0+12, A) | 284 | 56 | 56 | **56** | 0 | donor's answer → {`cache.write.KT`@b4, `kv.quant.K`@b4}: e = 0.54, answer kept |
+| delegate (4+7, B → 4+10, A) | 284 | 70 | 146 | 137 | 9 | donor's answer → {`ffn.xy`@b3, `ffn.norm`@b4}: donor's answer |
+| nested (13+15, B → 0+12, A) | 284 | 69 | 269 | 260 | 9 (+3 truncated) | donor's answer → {`kv.quant.K`@b4, `kv.quant.V`@b4}: our sum, donor's book |
+| deep (6+11, B → 7+11, A) | 265 | **0** | 0 | — | 0 | kept (all 265 live units forced together) |
+| chain (5+2 then +5, A → 0+0 then +3, B) | 284 | 89 | 178 | 170 | 8 joint (+3 truncated) | donor's answer → {`ffn.xy`@b3, `ffn.norm`@b2}: a third label |
+| siblings (1+9, 3+5, B → 2+7, 7+4, A) | 284 | 69 | 295 | 292 | 3 (+3 truncated) | donor's answers → {`ffn.xy`@b3, `cache.write.VS`@b4}: e = 0.65, answers kept |
+
+Of the 504 units, 220 per family (239 in deep) are exact no-ops: equal to the donor's values at every tick. They
+include every control register (`regs`, `at`, `phase`, `o`, `j`, `c`, `budget`, `fault`, `pending`, the `ctx_*`
+control flags), as reglu_gates.md found. The only live `ctx_*` registers are the data registers `ctx_token` and
+`ctx_skill`, and neither changes the answer.
+
+**What the hypothesis-free ranking recovers on its own.** The answer's two parts separate by which units carry them.
+Take the nested pair: our answer is `label4` = (sum 28, book B), the donor's is `label26` = (sum 12, book A).
+
+- Every unit at block 2 that changes the answer, and the skill units (`skill.add`, `skill.projection`,
+  `skill.result_port`), writes `label14` = **the donor's sum in our book**.
+- Every block-4 attention and FFN-input unit writes `label19` = **our sum in the donor's book**.
+- Keys don't carry the operand: `state:KT` and `state:KS` keep the answer (e = −0.09, −0.01), while `state:VT`
+  changes it.
+
+The same split shows per answer token in `siblings`. This is the paper's story (operands through block-2 values, the
+book through block 4, the sum through the skill), found without choosing a site.
+
+**Deep.** No unit changes `UNKNOWN`, and none moves its margin by more than 3.3%. Forcing all 265 live units together
+keeps it too. The depth-limit answer does not depend on any task content the donor changes; with this donor, that is
+operands and book.
+
+**Classification.** 944 localized sites; **915 match the known-story table**. By mechanism, summed over families:
+
+| mechanism | sites |
+|---|---:|
+| number code | 156 |
+| operand read | 148 |
+| answer up-path | 123 |
+| decoding | 122 |
+| book path | 97 |
+| book written into a question | 86 |
+| compiled copy | 64 |
+| book × sum | 63 |
+| sum path | 47 |
+| prompt input | 7 |
+| the measured answer slot itself | 2 |
+
+The rest, all in the long multi-actor families:
+
+- **The root's `DONE`, blocks 1–2** (delegate: 9 sites, nested: 9). The `DONE` copied right after the returned
+  result, just before the root's final `PUBLISH`. In delegate, forcing it changes the answer; in nested, it keeps
+  the answer at e = 0.53–0.61. No rule covers it: the known up-path reads the copied *label* at block 1. → H1.
+- **The second copied result in siblings, block 2** (3 sites): forcing it changes the second answer token to the
+  donor's. → H4.
+- **Joint sets in chain** (8 units): blocks 1 and 4 inside the second leaf actor, high only over positions 27–51
+  together. → H5.
+- **Truncated bisections** (9): `clock.decision`@begin, the clock's token choice, which forces the written tokens
+  themselves. Classified as decoding by rule once localized; not pursued.
+
+**Pairs.** All high pairs (16–17 per family, none in siblings) are FFN groups of two adjacent blocks. Each is a sum of
+margin losses that crosses e = 0.5 (nested: 0.415 + 0.147 alone, 0.625 together); the answer is kept. There is no
+redundancy among the top sub-threshold units.
+
+**Joint complements.** In every family but deep, forcing all of the 195–228 live sub-threshold units together writes
+the donor's answer: the effects that are small one by one add up. The ddmin minimum is a pair in each family (15–32
+runs, complete):
+
+- *leaf:* the block-4 key through two groups (its quantizer and its cache-write mux). This is one carrier counted
+  twice; e = 0.48 and 0.50 alone, 0.54 together, answer kept.
+- *siblings:* FFN3 (the sum side) with block-4 value scales (the book side): e = 0.43 and 0.02 alone, 0.65
+  together, answers kept. The interaction is super-additive.
+- *delegate:* FFN3 with FFN4's input norm. Kept alone (e = 0.50, 0.25), the donor's answer together.
+- *chain:* FFN3 with FFN2's norm. Kept alone (e = 0.27, 0.12), a third label together.
+- *nested:* block-4 K with block-4 V. Kept alone (e = −0.05, −0.06), our sum in the donor's book together. Tested as
+  H3.
+
+Four of the five minima pair a sum-side group with a book-side group, or the two halves of the book path. That is
+what the bilinear (sum × book) combination of reglu_lens.md §6 predicts: moving one factor alone does not move the
+product past the other. It is consistent with the known story, but it is a joint dependency the single-carrier trace
+could not have shown.
+
+**Checks (c)–(f).**
+
+- (c) Cross-family units are high in at least 4 of 6 families, and are the transformer's main path. Their
+  unexplained sites are the `DONE` sites above.
+- (d) No unit has aligned e ≤ −0.25 anywhere: no sign flips.
+- (e) No unexplained site connects actors. Every one sits in the actor that writes the answer, or (chain) in the
+  leaf whose label is then copied.
+- (f) The static runtime → learned channels ([runtime_inputs.json](results/reglu_discover/runtime_inputs.json))
+  are 18 kinds of edge, all in the known interface:
+  - the attention mask into scores and softmax;
+  - the K/V cache reads into dots and value mixing;
+  - the phase net's token, position and layer one-hots into the embedding, RoPE and weight selection;
+  - the residual register `x` into the norms and the residual add.
+
+  Nothing else in the runtime reaches a learned or model gate.
+
 ## 4. Hypotheses, written before their CONFIRM tests
 
 Formed from the SCREEN `nested` pair: its localization, its joint complement, and targeted forcing of single cache
@@ -217,3 +322,112 @@ No single position changes the answer.
 - *Prediction, CONFIRM `chain` pair, the same ddmin over the second leaf's positions for `attn.softmax`@b1,
   `attn.qkv`@b4 and `kv.quant.K`@b4:* each minimal set has at least two positions, every position alone keeps the
   answer, and the set gives the donor's book with our sum.
+
+## 5. CONFIRM results
+
+Evidence: [confirm_hypotheses.json](results/reglu_discover/confirm_hypotheses.json) (H1, H3),
+[confirm_hypotheses_H4.json](results/reglu_discover/confirm_hypotheses_H4.json),
+[confirm_hypotheses_H5.json](results/reglu_discover/confirm_hypotheses_H5.json) and
+[confirm_h1_same_answer.json](results/reglu_discover/confirm_h1_same_answer.json). All runs are on the CONFIRM pairs
+of §1 (operands disjoint from SCREEN) and exact. `python -m tfs.reglu_discover confirm [--tests H4 | H5]`.
+
+**H1: the `DONE` relay.** Each cell forces one cache row of the root's last `DONE` (or of the copied label just
+before it) from the donor. It shows e, and the answer when it changes.
+
+| family (CONFIRM) | DONE b1 | **DONE b2** | DONE b3 | DONE b4 | label b1 (control) | DONE b2, K only | DONE b2, V only |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| delegate (9+1, B → 13+1, A) | 0.000 | **changes → donor's** | −0.003 | 0.001 | changes → donor's | 0.107 | 0.880 |
+| nested (5+3, A → 7+4, B) | 0.000 | **0.647** | −0.008 | −0.005 | changes → donor's | 0.037 | 0.806 |
+| chain (2+4 then +0, B → 4+1 then +6, A) | 0.000 | **changes → a third label** | −0.001 | 0.002 | changes → donor's | 0.000 | changes |
+| siblings (15+2, 10+7, B → 5+3, 7+11, A) | 0.000 | **0.657** | 0.005 | 0.004 | changes 2nd token | −0.001 | 0.693 |
+| deep (14+10, B → 15+11, A) | 0.000 | −0.002 | −0.001 | 0.000 | 0.000 (both `UNKNOWN`) | 0.000 | 0.000 |
+
+- (ii) Blocks 1, 3 and 4 of `DONE` have |e| < 0.05 in **5/5** families.
+- (iii) The control (the label's block-1 row) changes the answer in **4/4**.
+- (i) "Keeps the answer with e ≥ 0.25" holds in **2/5** (nested, siblings). It fails in delegate and chain because the
+  effect is *stronger* than predicted: the `DONE` row alone changes the answer. It fails in deep, where both runs
+  relay the same `UNKNOWN`. That prediction was mis-specified, and there is nothing to relay.
+- *Exploratory, not pre-registered.*
+  - The effect is carried by the **value** (V only: e 0.69–1.06; K only: ≤ 0.11).
+  - With a donor whose answer is the *same* (the same task with operands swapped), the `DONE` row does nothing:
+    |e| ≤ 0.002 in delegate, nested and siblings. Chain has no such donor among the held-out tasks.
+
+*Verdict:* the core of H1 replicates. Within its last microticks, the root reads the returned result from **two**
+rows:
+
+- the copied label's block-1 row (the known up-path);
+- the **block-2 value row of the copied `DONE` token** that follows it.
+
+Forcing the second alone moves the margin by 65–106 % and, in two of four families, changes the answer. The strict
+"kept" clause of the prediction does not hold.
+
+**H3: the book needs key and value together.** Block-4 rows of every `BOOK` / `+`:
+
+| family (CONFIRM) | K only | V only | K + V |
+|---|---|---|---|
+| leaf | kept (e 0.09) | kept (−0.04) | our sum, donor's book |
+| delegate | kept (0.01) | kept (0.01) | our sum, donor's book |
+| nested | **changes: donor's book** | **changes: donor's book** | our sum, donor's book |
+| chain | kept (0.00) | kept (0.01) | our sum, donor's book |
+| siblings | kept (0.03) | kept (0.00) | our sum, donor's book (both tokens) |
+
+*Verdict:*
+
+- K+V moves the book in 5/5, confirming the book path on new tasks.
+- "Neither alone" holds in 4/5 and **fails in nested**, where either alone moves the book.
+- Whether the key, the value or both carry the book depends on the context. H3 is not a general mechanism.
+
+**H4: siblings read the second result at block 2.** On the CONFIRM siblings pair, the second result's block-2 row
+keeps the answer with e = 0.74. Its block-1 row changes the second token (the known path). The first result's rows:
+block 2 e = 0.01, block 1 changes the first token. **Prediction failed.** Weaker statement: the second result's
+block-2 row carries a large share of the margin, like `DONE`'s in H1.
+
+**H5: the book of a leaf is redundant across rows.** On the CONFIRM chain, block-1 softmax and block-4 K over the
+second leaf have no effect at all (e = 0.000). Block-4 qkv decides with the `BOOK` row alone, which is the known
+single-row book path. **Prediction failed.** The SCREEN chain's redundancy is specific to that task.
+
+## 6. Verdict
+
+**Not a null result, and a modest one.** The screen was run over every gate group and state carrier, with no site
+chosen by hand. 915 of its 944 localized sites match the story that was written down before it. The screen also
+rediscovered that story's main split on its own: block-2 and skill units move the sum, block-4 units move the book.
+It produced four leads the story does not contain:
+
+| lead (SCREEN) | CONFIRM | status |
+|---|---|---|
+| the root's `DONE` block-2 row carries the returned result (H1) | the effect replicates in 4/4 families where the answers differ, block 2 only, V only, and vanishes with a same-answer donor; the "answer kept" clause fails (it changes the answer in 2/4) | **confirmed, with the stated exception** |
+| block-4 book needs K and V jointly (H3) | 4/5; fails in nested | context-dependent, not general |
+| siblings' second result read at block 2 (H4) | margin share (e = 0.74), not decisive | prediction failed |
+| book redundant across a leaf's rows (H5) | not replicated | prediction failed |
+
+*Why the earlier trace missed H1.* The single-carrier trace of reglu_lens.md §7 zeroed `DONE`'s cache row in
+`nested(1 + 9)` and saw no change, so it listed that row as "not a carrier". Zeroing removes the second copy, and the
+first copy still decides. Resampling puts a *conflicting* result into it, and then the answer forward is pulled
+toward it, enough to change the token in delegate and chain. The relay is invisible to zero-ablation and visible to
+resample-ablation. That is a property of the method as much as of the model.
+
+*What is not shown:*
+
+- what exactly `DONE`'s block-2 value encodes, or how `DONE`'s forward builds it (presumably by attending to the
+  label);
+- why the two copies weigh differently across families;
+- whether the relay generalizes beyond these tasks.
+
+The joint dependencies found (§3: sum × book pairs, block-4 K × V) are what the known bilinear combination
+predicts, but neither a single-carrier trace nor single-unit patching would have shown them.
+
+## 7. Limits
+
+- **One trained model, one seed.** One SCREEN task and one CONFIRM task per family, each with one donor, chosen by a
+  seeded rule. The hypotheses were formed on one pair and tested on one other; "4/4 families" is four tasks.
+- **Resampling within a family** cannot see anything equal across its tasks: structure, control flow, positions.
+  The control registers are exact no-ops for this reason, not because they don't matter. Deep tests only operand
+  and book content.
+- **Granularity.** Units are gate groups × phase and whole state ports; sites are positions, entries or (block,
+  position) rows. "Explained" means consistent with the rule table at this granularity. The table is coarse; for
+  example, "book written into a question" names a behaviour whose mechanism was never traced.
+- **Caps and ties.** Localization covered the top 40 non-carrier high-effect units per family. In families with
+  more ties, the state units fell outside that cap (`not_localized`). Nine bisections of the clock's token choice
+  were truncated.
+- **Compute.** The screen took about 7 h of wall time on the shared Mac, two niced processes at a time, more than
+  planned. Because of that, the full CONFIRM rescreen was dropped (§2).
