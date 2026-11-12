@@ -900,6 +900,28 @@ def proof_states(out_dir, net=None):
     return summary
 
 
+def read_states(path):
+    import struct
+    b = Path(path).read_bytes()
+    assert b[:8] == b'RGLUSTS1'
+    n, t = struct.unpack('<QQ', b[8:24])
+    return np.frombuffer(b[24:], '<i8').reshape(t, n)
+
+
+def proof_claim(out_dir, net=None):
+    """What the two proved sequences say, read from the states files the verifier binds by their commitments: the
+    entries in which the two start states differ (by port and index) and the token each final state holds at t[13]."""
+    net = net or RL.LensNetwork.load()
+    u, p = read_states(Path(out_dir) / 'unpatched.states'), read_states(Path(out_dir) / 'patched.states')
+    diff = np.flatnonzero(u[0] != p[0])
+    ports = sorted({k for k, v in net.layout.items() for i in diff if v['start'] <= i < v['stop']})
+    where = {k: sorted({tuple(int(x) for x in np.unravel_index(i - net.layout[k]['start'], net.layout[k]['shape'])[:2])
+                        for i in diff if net.layout[k]['start'] <= i < net.layout[k]['stop']}) for k in ports}
+    t13 = int(net.port_index('t', 13))
+    return dict(start_states_differ=int(len(diff)), ports=ports, layer_slot=where,
+                unpatched_final_t13=name(u[-1][t13]), patched_final_t13=name(p[-1][t13]), ticks=len(u) - 1)
+
+
 # ----------------------------------------------------------------------------------------------------------- CLI
 def _write(name_, obj):
     RESULTS.mkdir(parents=True, exist_ok=True)

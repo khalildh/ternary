@@ -373,12 +373,74 @@ cases. Code: `number_geometry` (`python -m tfs.reglu_lens2 numbers`, ~75 s). Evi
 Scope: one seed, one cache entry. The code's origin is not analyzed (the embedding of tokens 16–30, which were never
 operands, plus block 1). The geometric predictor was chosen among the seven reported, after looking.
 
+## 9. A proved intervention
+
+A K/V cache entry is part of the state, so the transplant of section 4 is a run of the same program from a patched
+state. The per-tick STARK of [wire_stark.md](wire_stark.md) ("Per-tick proofs") proves it unchanged:
+
+- `S_72` is the input state of microtick 73 (the begin of position 12's forward) in the failing run
+  `nested(0 + 16, A)`.
+- `S'_72` is `S_72` with block 2's V cache entry at the operand slot (`VT[1, 5]`, `VS[1, 5]`) copied from
+  `nested(0 + 12, A)`'s `S_72`. The two states differ in exactly **108 values, all in that entry** (132 values, 24
+  of them equal).
+- Seven ticks from each start: the four blocks and the finish of position 12, then the begin of 13, which writes the
+  root's operand token `t[13]`. Both sequences are the packed program's raw outputs (`proof_states`).
+
+```sh
+uv run python -c "from tfs import reglu_lens2 as L; print(L.proof_states('build/reglu_stark_lens'))"
+cd build/reglu_stark_lens        # inline.rprog, leaf.states, chain.states from build/reglu_stark (wire_stark.md)
+W=../../wire_stark/target/release/wire_stark
+$W reglu-calibrate inline.rprog leaf.states chain.states unpatched.states patched.states --out lens.widths --slack 20
+$W reglu-setup inline.rprog lens.widths --out lens.setup
+WIRE_STARK_THREADS=6 $W reglu-prove inline.rprog lens.widths lens.setup patched.states --from 0 --to 7 --dir patchedp
+$W reglu-verify inline.rprog lens.widths lens.setup patchedp/tick_000{0..6}.proof \
+   --initial patched.states:0 --final patched.states:7
+```
+
+**Widths had to be recalibrated.** The widths of wire_stark.md were calibrated on the leaf and chain runs (H_w
+`ee6c790d…`). They do not cover the nested run: recalibrating on leaf + chain + the unpatched sequence already
+changes them (806,162 output checks instead of 809,551). The proofs use widths calibrated on leaf + chain + both
+sequences here, H_w = `252198af90805748…` (0 failing gates in the bound analysis), with their own setup. The
+program is unchanged: H = `b020ab375b0c631b…`.
+
+**Results** ([proved_transplant.json](results/reglu_lens/proved_transplant.json); M4 Pro, 6 threads, shared):
+
+| | patched S'_72 → S'_79 | unpatched S_72 → S_79 |
+|---|---|---|
+| start commitment | `cdbe259312abfc7f` | `6a407fef260b32fa` |
+| end commitment | `96d38cc44dc1c5be` | `169e4a0772d1b92e` |
+| root's operand `t[13]` in the proved end state | **`12`** | **`4`** |
+| verify (7 proofs, 35,119,476 bytes) | ACCEPT, 3.0 s (46.8 s with the setup recomputed) | ACCEPT, 2.9 s |
+| prove | 2,958 s (first two ticks 987 s and 558 s at load average ~70, then 281–284 s) | 1,986 s (283–285 s per tick) |
+
+Rejected: the patched proofs from the unpatched start ("tick 0: its input state is not the previous state"), and the
+patched proofs with the unpatched end state ("the final state is not the last proved state"). Each proved next state
+equals the executor's step exactly; the prover checks it before proving.
+
+**What is proved, precisely.** The verifier accepts this statement: *the program with hash H and widths H_w,
+started from the state committed by root r(S'_72), runs seven ticks to the state committed by r(S'_79).* The final
+state is given in full and bound by its root, and its `t[13]` is the token `12`. The unpatched proofs make the same
+statement from r(S_72) to a state whose `t[13]` is `4`. S_72 and S'_72 differ only in that cache entry, which a
+reader checks by comparing the two given start states (`proof_claim`).
+
+**What is not proved.**
+- That S_72 is the state the honest run of `nested(0 + 16)` reaches from its prompt. That would take the 72-tick
+  prefix, about 5.7 h at 283 s per tick. Here it rests on the executor's run, as do the other ticks in this document.
+- That the donor entry is the one `nested(0 + 12)` computes.
+- Anything about other contexts.
+
+The proof certifies the causal claim "this entry, in this state, decides the operand": the effect is a theorem about
+the shipped program, not a property of a simulator.
+
 ## Gaps
 
-- Attribution through rounding and division circuits ends in constants (above). A rational "linear part + rounding
-  error" convention at the tensor level is not done.
-- No cross-tick attribution: leaves stop at the state inputs of the tick. Chaining through the previous tick's outputs
-  is possible with `bank_at` but not implemented.
+- Attribution through rounding and division circuits ends in constants (above). Section 6 adds a rational "linear part
+  + explicit rounding" decomposition at the tensor level, for the final norm and the attention / FFN rescales only.
+- Cross-tick dependencies (section 7) come from single-carrier state patches, not from a gate-level attribution
+  chained across ticks. Learned reads of a cache row are tested by zeroing it, so an edge says where information is
+  read, not how much of it.
+- Sections 6–8 use the tensor-level replay and check the decisive interventions on the circuit; the trained
+  checkpoint they read is a local build product like the provenance sources.
 - Provenance needs the PR #377–#381 build products to rebuild. They are local, not in git; the shipped archive alone
   gives no labels.
 - The viewer is static and covers one run; it does not re-run interventions.

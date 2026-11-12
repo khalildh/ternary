@@ -99,3 +99,14 @@ def test_conversation_copies_are_exact():
     src = next(i for i in range(p) if conv.owners[i] == 0 and conv.tokens[i] == D.NUM + 9 and conv.kind[i] == 'learned')
     assert coef == 1 and value == D.NUM + 9 and RL.leaf_key(net, RL.Provenance(), key, 'element') == f'state.t[{src}]'
     assert p in conv.changed(conv.token_patch(src))
+
+
+def test_proved_transplant_states(tmp_path):
+    """The two state sequences the STARK proves: they start apart only in block 2's V entry at the operand slot, and
+    the root then writes 12 (patched) or 4 (unpatched) on the shipped circuit."""
+    from tfs import reglu_lens2 as L2
+    s = L2.proof_states(tmp_path)
+    assert s['unpatched']['t13'] == '4' and s['patched']['t13'] == '12'
+    c = L2.proof_claim(tmp_path)
+    assert c['ports'] == ['VS', 'VT'] and c['layer_slot'] == {'VS': [(1, 5)], 'VT': [(1, 5)]}
+    assert c['start_states_differ'] == 108 and c['patched_final_t13'] == '12'

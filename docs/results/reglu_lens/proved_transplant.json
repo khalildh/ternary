@@ -1,0 +1,161 @@
+{
+ "statement": "program H with widths H_w, from the state committed by r(S_start), runs 7 ticks to the state committed by r(S_end); S_end is given in full and its t[13] read",
+ "program_hash": "b020ab375b0c631b",
+ "widths_sha256": "252198af90805748e4836274114ad1bc875bef94ce0cac75511ed3b23dcc368e",
+ "widths_note": "recalibrated on leaf + chain + both sequences (slack 20, 0 failing gates); the leaf/chain widths (ee6c790d...) do not cover the nested run",
+ "corrupt": [
+  "nested",
+  0,
+  16,
+  0
+ ],
+ "donor": [
+  "nested",
+  0,
+  12,
+  0
+ ],
+ "from_state": 72,
+ "claim": {
+  "start_states_differ": 108,
+  "ports": [
+   "VS",
+   "VT"
+  ],
+  "layer_slot": {
+   "VS": [
+    [
+     1,
+     5
+    ]
+   ],
+   "VT": [
+    [
+     1,
+     5
+    ]
+   ]
+  },
+  "unpatched_final_t13": "4",
+  "patched_final_t13": "12",
+  "ticks": 7
+ },
+ "patched": {
+  "start_root": "cdbe259312abfc7f",
+  "end_root": "96d38cc44dc1c5be",
+  "t13": "12",
+  "verify": "ACCEPT (3.0 s; 46.8 s with the setup recomputed)"
+ },
+ "unpatched": {
+  "start_root": "6a407fef260b32fa",
+  "end_root": "169e4a0772d1b92e",
+  "t13": "4",
+  "verify": "ACCEPT (2.9 s)"
+ },
+ "rejected": [
+  "patched proofs from the unpatched start: tick 0 input commitment mismatch",
+  "patched proofs with the unpatched final state: the final state is not the last proved state"
+ ],
+ "proof_bytes": 70238952,
+ "ticks": [
+  {
+   "proof": "patchedp/tick_0000.proof",
+   "prove_s": 987.4,
+   "satisfied": true,
+   "state_in": "cdbe259312abfc7f",
+   "state_out": "095d9aa8ba043567"
+  },
+  {
+   "proof": "patchedp/tick_0001.proof",
+   "prove_s": 558.3,
+   "satisfied": true,
+   "state_in": "095d9aa8ba043567",
+   "state_out": "060f991e06cd2af4"
+  },
+  {
+   "proof": "patchedp/tick_0002.proof",
+   "prove_s": 282.0,
+   "satisfied": true,
+   "state_in": "060f991e06cd2af4",
+   "state_out": "08382e8bea9a1042"
+  },
+  {
+   "proof": "patchedp/tick_0003.proof",
+   "prove_s": 281.1,
+   "satisfied": true,
+   "state_in": "08382e8bea9a1042",
+   "state_out": "d6b8717ae2786229"
+  },
+  {
+   "proof": "patchedp/tick_0004.proof",
+   "prove_s": 284.0,
+   "satisfied": true,
+   "state_in": "d6b8717ae2786229",
+   "state_out": "7df994d63382d96d"
+  },
+  {
+   "proof": "patchedp/tick_0005.proof",
+   "prove_s": 284.2,
+   "satisfied": true,
+   "state_in": "7df994d63382d96d",
+   "state_out": "33b723cf4853f677"
+  },
+  {
+   "proof": "patchedp/tick_0006.proof",
+   "prove_s": 281.1,
+   "satisfied": true,
+   "state_in": "33b723cf4853f677",
+   "state_out": "96d38cc44dc1c5be"
+  },
+  {
+   "proof": "unpatchedp/tick_0000.proof",
+   "prove_s": 282.6,
+   "satisfied": true,
+   "state_in": "6a407fef260b32fa",
+   "state_out": "47ac6e330a04b01c"
+  },
+  {
+   "proof": "unpatchedp/tick_0001.proof",
+   "prove_s": 283.1,
+   "satisfied": true,
+   "state_in": "47ac6e330a04b01c",
+   "state_out": "7ce3f9381f9e3687"
+  },
+  {
+   "proof": "unpatchedp/tick_0002.proof",
+   "prove_s": 282.7,
+   "satisfied": true,
+   "state_in": "7ce3f9381f9e3687",
+   "state_out": "68807f1e800a617e"
+  },
+  {
+   "proof": "unpatchedp/tick_0003.proof",
+   "prove_s": 283.8,
+   "satisfied": true,
+   "state_in": "68807f1e800a617e",
+   "state_out": "89ba24304c36450d"
+  },
+  {
+   "proof": "unpatchedp/tick_0004.proof",
+   "prove_s": 284.6,
+   "satisfied": true,
+   "state_in": "89ba24304c36450d",
+   "state_out": "1c134562270747be"
+  },
+  {
+   "proof": "unpatchedp/tick_0005.proof",
+   "prove_s": 284.7,
+   "satisfied": true,
+   "state_in": "1c134562270747be",
+   "state_out": "d477cc390380c514"
+  },
+  {
+   "proof": "unpatchedp/tick_0006.proof",
+   "prove_s": 284.8,
+   "satisfied": true,
+   "state_in": "d477cc390380c514",
+   "state_out": "169e4a0772d1b92e"
+  }
+ ],
+ "prove_s_total": 4944.4
+}
