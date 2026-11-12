@@ -363,6 +363,13 @@ cases. Code: `number_geometry` (`python -m tfs.reglu_lens2 numbers`, ~75 s). Evi
   not a fixed shift, and 16 does not map to 4 consistently. As second operand, 16 gives 4, 0 and 5 in its three
   contexts; as first operand it gives 3.
 
+- **No value of that entry repairs it.** In `0 + 16` we wrote 2,200 synthetic entries into the operand slot:
+  directions on spheres of 0.5–2.5× the shell radius in the subspace, and random 128-dim entries, all re-quantized
+  to cache levels. The root then writes one of 0..15 (2,197) or a malformed question (3), and **never 16–30**. The
+  downstream copy's image is the trained 16 numbers. So an exact repair cannot be an edit of this entry, or of the
+  embedding that feeds it. It would have to change the readout in blocks 2–4 at the writing position, which is
+  retraining, not an edit, so no repair was attempted.
+
 Scope: one seed, one cache entry. The code's origin is not analyzed (the embedding of tokens 16–30, which were never
 operands, plus block 1). The geometric predictor was chosen among the seven reported, after looking.
 

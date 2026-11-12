@@ -820,6 +820,40 @@ def number_geometry(m):
                 collapse=collapse)
 
 
+def readout_image(m, case=('nested', 0, 16, 0), pos=5, per_scale=400, random=600, seed=0):
+    """Which operands can the root write at all, whatever block 2's V entry at the operand slot holds? Synthetic
+    entries in `case`: directions on spheres of 0.5-2.5 times the in-range shell radius in the in-range subspace,
+    and random 128-dim entries, each re-quantized to cache levels. A repair through that entry (or through the
+    embedding that feeds it) needs some entry that makes the root write 16..30."""
+    import collections
+    kind, a, _, book = case
+    V = np.array([v_entry(root(m, (kind, a, k, book), n=0)[1], pos) for k in range(16)], float)
+    ctr = V.mean(0)
+    _, _, vt = np.linalg.svd(V - ctr, full_matrices=False)
+    radius = np.linalg.norm((V - ctr) @ vt[:3].T, axis=1).mean()
+    _, base, _ = root(m, case, n=0)
+    rng = np.random.default_rng(seed)
+
+    def write(z):
+        zq = H.levels(np.round(z).astype(I64).reshape(1, -1), m.cfg).reshape(m.cfg.H, m.cfg.DH)
+        lev, sc = m.dec.scale_levels(zq)
+        c = base.copy()
+        c.VT[BLOCK2, pos], c.VS[BLOCK2, pos] = lev, sc
+        w = written(root_from(m, case, c))
+        return 'malformed' if w is None else w[1 if pos == 5 else 0]
+    counts = collections.Counter()
+    for scale in (0.5, 1.0, 1.5, 2.5):
+        for _ in range(per_scale):
+            u = rng.normal(size=3)
+            counts[write(ctr + scale * radius * (u / np.linalg.norm(u)) @ vt[:3])] += 1
+    spread = np.abs(V - ctr).mean()
+    for _ in range(random):
+        counts[write(ctr + rng.normal(size=V.shape[1]) * spread * rng.uniform(0.5, 4))] += 1
+    out_of_range = sum(v for k, v in counts.items() if k.isdigit() and int(k) >= 16)
+    return dict(case=list(case), probes=sum(counts.values()), writes=dict(sorted(counts.items())),
+                writes_16_to_30=out_of_range)
+
+
 # --------------------------------------------------------------------------- 4. a proved intervention
 PROOF_CORRUPT = ('nested', 0, 16, 0)
 PROOF_DONOR = ('nested', 0, 12, 0)
@@ -893,6 +927,7 @@ def main(argv=None):
     m = Model()
     if a.what == 'numbers':
         out = number_geometry(m)
+        out['readout_image'] = readout_image(m)
         out['seconds'] = round(time.time() - t0, 1)
         _write('number_geometry.json', out)
         return
