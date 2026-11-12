@@ -120,10 +120,10 @@ paper's claim and is not new here; what this toy adds is that the equality is of
 - KV-cache snapshot / session migration and deterministic replay for agents exist in serving and agent tooling
   (e.g. thaw-vllm, replay tooling) **[S]**.
 
-A per-microtick proof of the 5.9 M-gate circuit now exists for the first five microticks of one real conversation
+A per-microtick proof of the 5.9 M-gate circuit now exists for one whole real conversation
 ([wire_stark.md](wire_stark.md), "Per-tick proofs": one segmented STARK per tick, state in / state out committed by
-Merkle roots and chained from the public prompt; 284 s and 5 MB per tick). A whole conversation is extrapolated
-(≈ 4.3 h for 55 ticks), not run.
+Merkle roots, chained from the public prompt to the halted final state and its answer; 55 ticks, 4.7 h, 276 MB, 11 s
+to verify). Longer conversations (313 ticks) are extrapolated, not run.
 
 ## 8. Searches that found nothing
 

@@ -3,9 +3,9 @@
 //!
 //!   wire_stark reglu-calibrate PROG STATES... --out WIDTHS
 //!   wire_stark reglu-setup PROG WIDTHS --out SETUP
-//!   wire_stark reglu-prove PROG WIDTHS SETUP STATES --from t0 --to t1 --dir DIR [--tamper state-out|value:W]
+//!   wire_stark reglu-prove PROG WIDTHS SETUP STATES --from t0 --to t1 --dir DIR [--resume] [--tamper state-out|value:W]
 //!   wire_stark reglu-verify PROG WIDTHS SETUP PROOF... (--prompt a,b,.. [--limit N] | --initial STATES[:t])
-//!                           --final STATES[:t] [--answer a,..] [--recompute-setup]
+//!                           --final STATES[:t] [--answer a,..] [--halt PORT:INDEX] [--recompute-setup]
 //! Common options: --seg-log K (segment size 2^K rows, default 20), --blowup, --queries, --final-deg, --quiet.
 
 use crate::field::E;
@@ -33,7 +33,7 @@ pub fn args(a: &[String]) -> Args {
     let mut i = 0;
     while i < a.len() {
         if let Some(k) = a[i].strip_prefix("--") {
-            if matches!(k, "recompute-setup" | "quiet") {
+            if matches!(k, "recompute-setup" | "quiet" | "resume") {
                 kv.insert(k.to_string(), "1".to_string());
             } else {
                 i += 1;
@@ -267,6 +267,10 @@ pub fn prove(a: &Args) {
     std::fs::create_dir_all(dir).unwrap_or_else(|e| die(&e.to_string()));
     let ns = c.prog.n_state();
     for t in t0..t1 {
+        if a.kv.contains_key("resume") && std::path::Path::new(&format!("{}/tick_{:04}.proof", dir, t)).exists() {
+            eprintln!("tick {}: already proved, skipped (--resume)", t);
+            continue;
+        }
         let te = Instant::now();
         let mut v = c.prog.eval(&states[t]).unwrap_or_else(|(i, e)| die(&format!("tick {}: gate {} error {}", t, i, e)));
         let next: Vec<i64> = c.prog.outputs(&v)[..ns].to_vec();
@@ -290,7 +294,10 @@ pub fn prove(a: &Args) {
         let prove_s = tp.elapsed().as_secs_f64();
         let bytes = tick_bytes(&c, &segs);
         let path = format!("{}/tick_{:04}.proof", dir, t);
-        std::fs::write(&path, &bytes).unwrap_or_else(|e| die(&e.to_string()));
+        // written whole, then renamed: a killed run leaves no partial proof, and --resume skips finished ticks
+        let tmp = format!("{}.tmp", path);
+        std::fs::write(&tmp, &bytes).unwrap_or_else(|e| die(&e.to_string()));
+        std::fs::rename(&tmp, &path).unwrap_or_else(|e| die(&e.to_string()));
         let ok = st.satisfied.iter().all(|&x| x);
         let per: Vec<String> = h.shapes.iter().zip(&st.ms).map(|((k, l), ms)| format!("[\"{}\", {}, {:.0}]", k.name(), l, ms)).collect();
         let k = segs.len();
@@ -386,14 +393,31 @@ pub fn verify(a: &Args) {
             reject(format!("the proved final state's answer is {:?}, not {:?}", ans, ints(want)));
         }
     }
+    // --halt PORT:INDEX: the final state must have halted (that state element nonzero; for the actor runtime
+    // `regs:13`, region.REGS' `halt`, which the program keeps frozen once set)
+    let mut halt_note = String::new();
+    if let Some(spec) = a.get("halt") {
+        let (name, idx) = spec.rsplit_once(':').unwrap_or_else(|| die("--halt PORT:INDEX"));
+        let idx: usize = idx.parse().unwrap_or_else(|_| die("--halt PORT:INDEX"));
+        let port = c.prog.port(name).unwrap_or_else(|e| reject(e));
+        if port.start + idx >= port.stop {
+            reject(format!("--halt: index {} outside port {}", idx, name));
+        }
+        let v = s_t[port.start + idx];
+        if v == 0 {
+            reject(format!("the proved final state has not halted ({}[{}] = 0)", name, idx));
+        }
+        halt_note = format!(", halted ({}[{}] = {})", name, idx, v);
+    }
     println!(
-        "ACCEPT: program {} ({} ticks, {} proof bytes) maps S_0 {} to S_T {}; answer {:?} ({:.1} s)",
+        "ACCEPT: program {} ({} ticks, {} proof bytes) maps S_0 {} to S_T {}; answer {:?}{} ({:.1} s)",
         &hex(&c.prog.hash)[..16],
         a.pos.len() - 3,
         total_bytes,
         &hex(&r0)[..16],
         &hex(&cur)[..16],
         ans,
+        halt_note,
         tv.elapsed().as_secs_f64()
     );
 }
