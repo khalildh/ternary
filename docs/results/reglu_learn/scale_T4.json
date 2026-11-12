@@ -1,0 +1,314 @@
+[
+ {
+  "d": 4,
+  "T": 4,
+  "weights": 16,
+  "gates": {
+   "affine": 17614,
+   "relu": 22545,
+   "constant_product": 19629,
+   "product": 5405,
+   "total": 65193,
+   "edges": 210340,
+   "wires": 65708
+  },
+  "stages": {
+   "forward": 1940,
+   "loss": 14724,
+   "dx": 15511,
+   "grad": 17503,
+   "stats": 1848,
+   "update": 13201,
+   "state": 466
+  },
+  "state_bytes": {
+   "typed": 232,
+   "flat_int64": 632
+  },
+  "program_mib": 5.2,
+  "build_s": 0.67,
+  "step_ms": 0.27,
+  "exact_pairs": 36,
+  "seeds": 3,
+  "steps": 12,
+  "flips": [
+   [
+    0,
+    0,
+    1,
+    1,
+    0,
+    0,
+    0,
+    1,
+    0,
+    1,
+    0,
+    0
+   ],
+   [
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    1,
+    0,
+    1,
+    2,
+    0,
+    0
+   ],
+   [
+    0,
+    0,
+    1,
+    0,
+    0,
+    1,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1
+   ]
+  ],
+  "gates_per_weight": 4074.6
+ },
+ {
+  "d": 8,
+  "T": 4,
+  "weights": 64,
+  "gates": {
+   "affine": 40086,
+   "relu": 50729,
+   "constant_product": 40821,
+   "product": 13005,
+   "total": 144641,
+   "edges": 459660,
+   "wires": 145332
+  },
+  "stages": {
+   "forward": 4292,
+   "loss": 28744,
+   "dx": 29607,
+   "grad": 33215,
+   "stats": 1948,
+   "update": 46369,
+   "state": 466
+  },
+  "state_bytes": {
+   "typed": 408,
+   "flat_int64": 1656
+  },
+  "program_mib": 11.44,
+  "build_s": 0.71,
+  "step_ms": 0.57,
+  "exact_pairs": 36,
+  "seeds": 3,
+  "steps": 12,
+  "flips": [
+   [
+    0,
+    0,
+    0,
+    0,
+    1,
+    2,
+    0,
+    2,
+    1,
+    1,
+    2,
+    1
+   ],
+   [
+    0,
+    0,
+    0,
+    0,
+    0,
+    1,
+    4,
+    3,
+    0,
+    1,
+    1,
+    0
+   ],
+   [
+    0,
+    0,
+    0,
+    0,
+    1,
+    3,
+    0,
+    0,
+    2,
+    2,
+    1,
+    0
+   ]
+  ],
+  "gates_per_weight": 2260.0
+ },
+ {
+  "d": 16,
+  "T": 4,
+  "weights": 256,
+  "gates": {
+   "affine": 105346,
+   "relu": 131217,
+   "constant_product": 100125,
+   "product": 36077,
+   "total": 372765,
+   "edges": 1174300,
+   "wires": 374098
+  },
+  "stages": {
+   "forward": 9924,
+   "loss": 56764,
+   "dx": 58727,
+   "grad": 65503,
+   "stats": 2340,
+   "update": 179041,
+   "state": 466
+  },
+  "state_bytes": {
+   "typed": 952,
+   "flat_int64": 5240
+  },
+  "program_mib": 29.32,
+  "build_s": 0.76,
+  "step_ms": 1.43,
+  "exact_pairs": 36,
+  "seeds": 3,
+  "steps": 12,
+  "flips": [
+   [
+    0,
+    0,
+    1,
+    1,
+    0,
+    3,
+    5,
+    3,
+    1,
+    3,
+    4,
+    4
+   ],
+   [
+    0,
+    0,
+    0,
+    0,
+    1,
+    3,
+    3,
+    2,
+    1,
+    3,
+    1,
+    3
+   ],
+   [
+    0,
+    0,
+    0,
+    0,
+    0,
+    3,
+    3,
+    0,
+    2,
+    4,
+    4,
+    4
+   ]
+  ],
+  "gates_per_weight": 1456.1
+ },
+ {
+  "d": 32,
+  "T": 4,
+  "weights": 1024,
+  "gates": {
+   "affine": 317014,
+   "relu": 388441,
+   "constant_product": 286181,
+   "product": 113709,
+   "total": 1105345,
+   "edges": 3465724,
+   "wires": 1109119
+  },
+  "stages": {
+   "forward": 24580,
+   "loss": 112784,
+   "dx": 120359,
+   "grad": 133535,
+   "stats": 3892,
+   "update": 709729,
+   "state": 466
+  },
+  "state_bytes": {
+   "typed": 2808,
+   "flat_int64": 18552
+  },
+  "program_mib": 86.69,
+  "build_s": 0.94,
+  "step_ms": 4.26,
+  "exact_pairs": 36,
+  "seeds": 3,
+  "steps": 12,
+  "flips": [
+   [
+    0,
+    0,
+    0,
+    0,
+    1,
+    2,
+    4,
+    3,
+    5,
+    11,
+    7,
+    4
+   ],
+   [
+    0,
+    0,
+    1,
+    1,
+    1,
+    2,
+    0,
+    4,
+    7,
+    6,
+    9,
+    7
+   ],
+   [
+    0,
+    0,
+    1,
+    2,
+    2,
+    1,
+    4,
+    3,
+    7,
+    1,
+    9,
+    5
+   ]
+  ],
+  "gates_per_weight": 1079.4
+ }
+]

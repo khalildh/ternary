@@ -1,0 +1,429 @@
+# The ReGLU kit's decisions, in tern (docs/reglu_kit.md): which units a screen ranks first, which of them a held-out
+# split confirms, which pairs a joint search tries within its budget, which pairs matter only together, and what two
+# proof start states differ in. The Python side (tfs/reglu_kit) runs the circuit and writes the effect tables; this
+# program reads them and decides, so the rules are one small, testable program.
+#
+#   kit rank EFFECTS METRIC TOP            the units of the screen split, best first (TOP 0: all)
+#   kit confirm EFFECTS METRIC MIN         each unit with confirm rows: confirmed or not (MIN: percent, see below)
+#   kit pairs RANKED BUDGET NTASKS         pairs of RANKED's units, best rank sums first, while pairs * NTASKS <= BUDGET
+#   kit joint EFFECTS METRIC               pairs "a+b" against their singles a and b, per task
+#   kit claim PORTS A.states:I B.states:J  the state entries in which two states differ, per port
+#
+# EFFECTS: TSV lines  unit  task  split  changed  donor  dmargin  statediff   (split: screen | confirm; changed: the
+# readout token differs from the unpatched run; donor: it is the donor's token; dmargin: the change of the readout's
+# logit margin; statediff: state values that differ at the readout tick). METRIC: changed | donor | margin.
+# Score of a unit: the count of its tasks with changed (or donor) = 1, or for margin the sum of |dmargin|; ties go to
+# the larger sum of |dmargin|, then to the unit name. Confirmed: for a count metric, the confirm split's rate is at
+# least MIN percent; for margin, the confirm split's mean dmargin has the screen's sign and at least MIN percent of
+# its size. Output: TSV lines, one per result.
+#
+# PORTS: TSV lines  name  start  stop  dims (comma separated); a states file is RGLUSTS1 (tfs/reglu_lens2.py
+# write_states): 8 magic bytes, n and t as u64, then t rows of n little-endian int64.
+
+fn die(msg) {
+    print("error: " + msg)
+    exit(2)
+    return ()
+}
+
+fn num(s) {
+    return match try_parse_int(s) {
+        Ok(v) => v,
+        Err(e) => die_int("not an integer: " + s)
+    }
+}
+
+fn die_int(msg) -> int {
+    print("error: " + msg)
+    exit(2)
+    return 0
+}
+
+fn abs_i(x) {
+    if x < 0 { return 0 - x }
+    return x
+}
+
+fn sign_i(x) {
+    if x > 0 { return 1 }
+    if x < 0 { return -1 }
+    return 0
+}
+
+fn lines_of(path) {
+    return match try_read_lines(path) {
+        Ok(ls) => ls,
+        Err(e) => die_lines("cannot read " + path)
+    }
+}
+
+fn die_lines(msg) -> list[str] {
+    print("error: " + msg)
+    exit(2)
+    return []
+}
+
+# ------------------------------------------------------------------------------------------------ effect tables
+type Eff = { unit: str, task: str, split: str, changed: int, donor: int, dm: int, sd: int }
+
+fn read_effects(path) {
+    let out = []
+    for l in lines_of(path) {
+        if len(l) == 0 || l[0] == 35 {
+            continue
+        }
+        let f = split(l, "\t")
+        if len(f) < 7 {
+            die("effects line with fewer than 7 fields: " + l)
+        }
+        push(out, Eff { unit: f[0], task: f[1], split: f[2], changed: num(f[3]), donor: num(f[4]), dm: num(f[5]),
+                        sd: num(f[6]) })
+    }
+    return out
+}
+
+fn b2i(x: logic) -> int {
+    if x { return 1 }
+    return 0
+}
+
+# a margin metric counts a task when the margin moved at all
+fn hit2(e: Eff, metric: str) -> int {
+    if metric == "margin" { return sign_i(abs_i(e.dm)) }
+    return hit(e, metric)
+}
+
+fn hit(e: Eff, metric: str) -> int {
+    if metric == "donor" { return e.donor }
+    if metric == "changed" { return e.changed }
+    return 0
+}
+
+# per unit and split: [n, changed, donor, sum dmargin, sum |dmargin|, sum statediff]
+fn aggregate(effs, which) {
+    let m = map_new()
+    let order = []
+    for e in effs {
+        if e.split != which {
+            continue
+        }
+        let a = match map_get(m, e.unit) {
+            Some(v) => v,
+            None => new_agg(m, order, e.unit)
+        }
+        a[0] = a[0] + 1
+        a[1] = a[1] + e.changed
+        a[2] = a[2] + e.donor
+        a[3] = a[3] + e.dm
+        a[4] = a[4] + abs_i(e.dm)
+        a[5] = a[5] + e.sd
+    }
+    return (m, order)
+}
+
+fn new_agg(m, order, unit) {
+    let a = [0, 0, 0, 0, 0, 0]
+    map_set(m, unit, a)
+    push(order, unit)
+    return a
+}
+
+fn score(a, metric) {
+    if metric == "changed" { return a[1] }
+    if metric == "donor" { return a[2] }
+    if metric == "margin" { return a[4] }
+    return die_int("metric must be changed, donor or margin: " + metric)
+}
+
+fn ranked_units(m, order, metric) {
+    let items = []
+    for u in order {
+        let a = unwrap(map_get(m, u))
+        push(items, (u, score(a, metric), a[4]))
+    }
+    fn best(p, q) {
+        return cmp_then(q.1 <=> p.1, cmp_then(q.2 <=> p.2, p.0 <=> q.0))
+    }
+    sort_by(items, best)
+    return items
+}
+
+fn rank(path, metric, top) {
+    let effs = read_effects(path)
+    let (m, order) = aggregate(effs, "screen")
+    let items = ranked_units(m, order, metric)
+    let k = 0
+    for it in items {
+        if top > 0 && k >= top {
+            break
+        }
+        let a = unwrap(map_get(m, it.0))
+        print(format("rank\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", k + 1, it.0, a[0], a[1], a[2], a[3], a[4], it.1))
+        k = k + 1
+    }
+    return ()
+}
+
+fn confirmed(s, c, metric, minp) -> logic {
+    if c[0] == 0 || s[0] == 0 {
+        return false
+    }
+    if metric == "margin" {
+        if sign_i(c[3]) != sign_i(s[3]) || sign_i(s[3]) == 0 {
+            return false
+        }
+        # |mean_c| >= minp% of |mean_s|:  |sum_c| * n_s * 100 >= minp * |sum_s| * n_c
+        return abs_i(c[3]) * s[0] * 100 >= minp * abs_i(s[3]) * c[0]
+    }
+    let sc = score(c, metric)
+    return sc > 0 && sc * 100 >= minp * c[0]
+}
+
+fn confirm(path, metric, minp) {
+    let effs = read_effects(path)
+    let (ms, os) = aggregate(effs, "screen")
+    let (mc, oc) = aggregate(effs, "confirm")
+    for u in oc {
+        let c = unwrap(map_get(mc, u))
+        let s = match map_get(ms, u) {
+            Some(v) => v,
+            None => [0, 0, 0, 0, 0, 0]
+        }
+        let ok = b2i(confirmed(s, c, metric, minp))
+        print(format("confirm\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", u, s[0], score(s, metric), s[3], c[0], score(c, metric), c[3], ok))
+    }
+    return ()
+}
+
+# ---------------------------------------------------------------------------------------------- joint search
+fn pairs(path, budget, ntasks) {
+    let units = []
+    for l in lines_of(path) {
+        if len(l) > 0 && l[0] != 35 {
+            push(units, split(l, "\t")[0])
+        }
+    }
+    let n = len(units)
+    let used = 0
+    # rank sums s = i + j (0-based ranks), small first: the best-ranked pairs are tried first
+    for s in 1..(2 * n - 2) {
+        for i in 0..n {
+            let j = s - i
+            if j <= i || j >= n {
+                continue
+            }
+            if (used + 1) * ntasks > budget {
+                return ()
+            }
+            print(units[i] + "\t" + units[j])
+            used = used + 1
+        }
+    }
+    return ()
+}
+
+fn joint(path, metric) {
+    let effs = read_effects(path)
+    let by = map_new()
+    for e in effs {
+        map_set(by, e.unit + "\t" + e.task, e)
+    }
+    let seen = map_new()
+    let order = []
+    for e in effs {
+        if contains(e.unit, "+") && map_get(seen, e.unit) == None {
+            map_set(seen, e.unit, 1)
+            push(order, e.unit)
+        }
+    }
+    let rows = []
+    for pu in order {
+        let parts = split(pu, "+")
+        let a = parts[0]
+        let b = join(slice(parts, 1, len(parts)), "+")
+        # n, joint, single a, single b, only together, interaction margin
+        let r = [0, 0, 0, 0, 0, 0]
+        for e in effs {
+            if e.unit != pu {
+                continue
+            }
+            let ea = map_get(by, a + "\t" + e.task)
+            let eb = map_get(by, b + "\t" + e.task)
+            match (ea, eb) {
+                (Some(x), Some(y)) => {
+                    let j = hit2(e, metric)
+                    let ha = hit2(x, metric)
+                    let hb = hit2(y, metric)
+                    r[0] = r[0] + 1
+                    r[1] = r[1] + j
+                    r[2] = r[2] + ha
+                    r[3] = r[3] + hb
+                    if j == 1 && ha == 0 && hb == 0 {
+                        r[4] = r[4] + 1
+                    }
+                    r[5] = r[5] + (e.dm - x.dm - y.dm)
+                },
+                _ => ()
+            }
+        }
+        if r[0] > 0 {
+            push(rows, (pu, r))
+        }
+    }
+    fn synergy(r) {
+        let m = r[2]
+        if r[3] > m { m = r[3] }
+        return r[1] - m
+    }
+    fn best(p, q) {
+        return cmp_then(q.1[4] <=> p.1[4], cmp_then(synergy(q.1) <=> synergy(p.1), abs_i(q.1[5]) <=> abs_i(p.1[5])))
+    }
+    sort_by(rows, best)
+    for row in rows {
+        let r = row.1
+        print(format("joint\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", row.0, r[0], r[1], r[2], r[3], r[4], synergy(r), r[5]))
+    }
+    return ()
+}
+
+# ------------------------------------------------------------------------------------------------- proof claim
+fn u64_at(b, o) {
+    let v = 0
+    let k = 7
+    while k >= 0 {
+        v = v * 256 + b[o + k]
+        k = k - 1
+    }
+    return v
+}
+
+# a little-endian int64 (|v| < 2^62 here: tern ints are 40 trits, about 2^62.4)
+fn i64_at(b, o) {
+    if b[o + 7] < 128 {
+        return u64_at(b, o)
+    }
+    let v = 0
+    let k = 7
+    while k >= 0 {
+        v = v * 256 + (255 - b[o + k])
+        k = k - 1
+    }
+    return 0 - v - 1
+}
+
+type States = { bytes: ints, n: int, t: int }
+
+fn load_states(spec) {
+    let parts = split(spec, ":")
+    let path = parts[0]
+    let b = match try_read_bytes(path) {
+        Ok(v) => v,
+        Err(e) => die_bytes("cannot read " + path)
+    }
+    if len(b) < 24 || b[0] != 82 || b[4] != 83 {
+        die(path + ": not an RGLUSTS1 states file")
+    }
+    let n = u64_at(b, 8)
+    let t = u64_at(b, 16)
+    let i = t - 1
+    if len(parts) > 1 {
+        i = num(parts[1])
+    }
+    if i < 0 || i >= t {
+        die(spec + ": state index out of range")
+    }
+    return (States { bytes: b, n: n, t: t }, i)
+}
+
+fn die_bytes(msg) -> ints {
+    print("error: " + msg)
+    exit(2)
+    return ints_zeros(0)
+}
+
+fn claim(ports_path, sa, sb) {
+    let (a, ia) = load_states(sa)
+    let (b, ib) = load_states(sb)
+    if a.n != b.n {
+        die("the two states files have different state sizes")
+    }
+    let oa = 24 + 8 * a.n * ia
+    let ob = 24 + 8 * b.n * ib
+    let total = 0
+    for l in lines_of(ports_path) {
+        if len(l) == 0 {
+            continue
+        }
+        let f = split(l, "\t")
+        let name = f[0]
+        let start = num(f[1])
+        let stop = num(f[2])
+        let dims = []
+        if len(f) > 3 && len(f[3]) > 0 {
+            for d in split(f[3], ",") {
+                push(dims, num(d))
+            }
+        }
+        # the stride of the first index (and of the second): where in the port a differing value is
+        let inner = 1
+        for k in 1..len(dims) {
+            inner = inner * dims[k]
+        }
+        let inner2 = 1
+        if len(dims) > 1 {
+            inner2 = floordiv_i(inner, dims[1])
+        }
+        let count = 0
+        let where = map_new()
+        let wl = []
+        for i in start..stop {
+            let x = i64_at(a.bytes, oa + 8 * i)
+            let y = i64_at(b.bytes, ob + 8 * i)
+            if x != y {
+                count = count + 1
+                if len(dims) > 1 {
+                    let off = i - start
+                    let key = str(floordiv_i(off, inner)) + "." + str(floordiv_i(off - floordiv_i(off, inner) * inner, inner2))
+                    if map_get(where, key) == None {
+                        map_set(where, key, 1)
+                        push(wl, key)
+                    }
+                }
+            }
+        }
+        if count > 0 {
+            print(format("port\t{}\t{}\t{}", name, count, join(wl, ";")))
+        }
+        total = total + count
+    }
+    print(format("claim\t{}", total))
+    return ()
+}
+
+fn floordiv_i(a, b) {
+    let q = a / b
+    if q * b > a {
+        q = q - 1
+    }
+    return q
+}
+
+# ------------------------------------------------------------------------------------------------------- main
+let a = args()
+if len(a) < 1 {
+    die("usage: kit rank|confirm|pairs|joint|claim ...")
+}
+let cmd = a[0]
+if cmd == "rank" && len(a) == 4 {
+    rank(a[1], a[2], num(a[3]))
+} else if cmd == "confirm" && len(a) == 4 {
+    confirm(a[1], a[2], num(a[3]))
+} else if cmd == "pairs" && len(a) == 4 {
+    pairs(a[1], num(a[2]), num(a[3]))
+} else if cmd == "joint" && len(a) == 3 {
+    joint(a[1], a[2])
+} else if cmd == "claim" && len(a) == 4 {
+    claim(a[1], a[2], a[3])
+} else {
+    die("usage: kit rank EFFECTS METRIC TOP | confirm EFFECTS METRIC MIN | pairs RANKED BUDGET NTASKS | joint EFFECTS METRIC | claim PORTS A.states:I B.states:J")
+}

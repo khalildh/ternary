@@ -297,6 +297,7 @@ fn main() {
         "reglu-setup" => reglu_tick::setup(&reglu_tick::args(&args[1..])),
         "reglu-prove" => reglu_tick::prove(&reglu_tick::args(&args[1..])),
         "reglu-verify" => reglu_tick::verify(&reglu_tick::args(&args[1..])),
+        "reglu-commit" => reglu_tick::commit(&reglu_tick::args(&args[1..])),
         _ => die("unknown command"),
     }
 }
