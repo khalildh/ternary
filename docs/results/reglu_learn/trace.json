@@ -1,0 +1,110 @@
+{
+ "config": {
+  "d": 16,
+  "T": 4,
+  "seed": 0
+ },
+ "step": 3,
+ "weight": [
+  12,
+  3
+ ],
+ "W_before": 0,
+ "W_after": 1,
+ "G": -1180,
+ "terms": [
+  -20,
+  -1080,
+  30,
+  -110
+ ],
+ "K": 1883872307,
+ "S": 30,
+ "acc_before": -2,
+ "u": -132749,
+ "threshold": 131072,
+ "direction": -1,
+ "examples": [
+  {
+   "example": 0,
+   "cls": 1,
+   "own_class": false,
+   "q_j": -4,
+   "a": 226758,
+   "dlogit": 670463,
+   "qw": 5,
+   "term": -20,
+   "u_without": -132714,
+   "flips_without": true
+  },
+  {
+   "example": 1,
+   "cls": 6,
+   "own_class": false,
+   "q_j": -45,
+   "a": 246906,
+   "dlogit": 2917188,
+   "qw": 24,
+   "term": -1080,
+   "u_without": -130854,
+   "flips_without": false
+  },
+  {
+   "example": 2,
+   "cls": 11,
+   "own_class": false,
+   "q_j": 15,
+   "a": 226213,
+   "dlogit": 165363,
+   "qw": 2,
+   "term": 30,
+   "u_without": -132801,
+   "flips_without": true
+  },
+  {
+   "example": 3,
+   "cls": 13,
+   "own_class": false,
+   "q_j": -110,
+   "a": 223344,
+   "dlogit": 194776,
+   "qw": 1,
+   "term": -110,
+   "u_without": -132556,
+   "flips_without": true
+  }
+ ],
+ "necessary": [
+  1
+ ],
+ "history": [
+  {
+   "step": 1,
+   "G": -13736,
+   "K": 1783335541,
+   "S": 30,
+   "acc_before": 0,
+   "acc_after": -1,
+   "W_after": 0
+  },
+  {
+   "step": 2,
+   "G": -13593,
+   "K": 1783335541,
+   "S": 30,
+   "acc_before": -1,
+   "acc_after": -2,
+   "W_after": 0
+  },
+  {
+   "step": 3,
+   "G": -1180,
+   "K": 1883872307,
+   "S": 30,
+   "acc_before": -2,
+   "acc_after": 0,
+   "W_after": 1
+  }
+ ],
+ "wire_bank_checked": true
+}

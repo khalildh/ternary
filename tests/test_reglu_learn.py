@@ -100,3 +100,22 @@ def test_tern_trainer(tmp_path, compiled):
             assert np.array_equal(np.asarray(v), np.asarray(b['state'][key])), key
         for key in ('dx', 'dlogits', 'G'):
             assert np.array_equal(a[key], b[key]), key
+
+
+def test_trace_of_a_flip():
+    """The wire bank of the program agrees with the executor, and the weight's pressure is the sum of its examples'
+    terms (tfs/reglu_learn_trace.py)."""
+    from tfs.reglu_learn_trace import trace
+    r = trace(d=4, T=4, steps=12, seed=0)
+    assert r['wire_bank_checked'] and r['W_after'] != r['W_before']
+    assert sum(r['terms']) == r['G'] and abs(r['u']) > r['threshold']
+    assert all(e['flips_without'] == (e['example'] not in r['necessary']) for e in r['examples'])
+
+
+def test_stark_export(tmp_path):
+    """The program in the per-tick prover's format, and one states file per tick whose second row is the raw output."""
+    from tfs.reglu_learn_eval import export
+    info = export(4, 2, 2, tmp_path / 'p')
+    assert (tmp_path / 'p.rprog').stat().st_size > 0 and len(info['states']) == 2
+    raw = np.fromfile(info['states'][0], dtype='<i8', offset=24).reshape(2, -1)
+    assert raw.shape[1] == info['state_values']
