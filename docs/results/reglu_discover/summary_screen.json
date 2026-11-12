@@ -1,0 +1,8807 @@
+{
+ "half": "screen",
+ "families": {
+  "leaf": {
+   "task": [
+    "leaf",
+    13,
+    15,
+    1
+   ],
+   "donor": [
+    "leaf",
+    0,
+    12,
+    0
+   ],
+   "answer": [
+    "label4"
+   ],
+   "donor_answer": [
+    "label26"
+   ],
+   "margin": [
+    506388
+   ],
+   "units": 504,
+   "live": 284,
+   "high": 56,
+   "high_categories": {
+    "donor": 24,
+    "other": 29,
+    "kept": 3
+   },
+   "localized_units": 40,
+   "not_localized": 16,
+   "sites": 56,
+   "explained_sites": 56,
+   "mechanisms": {
+    "decoding (argmax, embedding)": 9,
+    "prompt input": 3,
+    "prompt input (token memory read by compiled copies / the skill)": 2,
+    "the measured answer slot itself": 1,
+    "book path (BOOK / + rows)": 15,
+    "book x sum (blocks 3-4 at PUBLISH)": 13,
+    "decoding (readout)": 3,
+    "sum path (the skill)": 10
+   },
+   "high_pairs": [
+    [
+     "gate:cache.write.KT:compiled@b4",
+     "gate:attn.rope_k:model@b4"
+    ],
+    [
+     "gate:cache.write.KT:compiled@b4",
+     "gate:kv.quant.K:model@b4"
+    ],
+    [
+     "gate:cache.write.KT:compiled@b4",
+     "gate:cache.write.VT:compiled@b3"
+    ],
+    [
+     "gate:attn.rope_k:model@b4",
+     "gate:cache.write.KT:compiled@begin"
+    ],
+    [
+     "gate:attn.rope_k:model@b4",
+     "gate:cache.write.KT:compiled@finish"
+    ],
+    [
+     "gate:attn.rope_k:model@b4",
+     "state:KT"
+    ],
+    [
+     "gate:attn.rope_k:model@b4",
+     "gate:cache.write.VT:compiled@b3"
+    ],
+    [
+     "gate:attn.rope_k:model@b4",
+     "gate:cache.write.KT:compiled@b2"
+    ],
+    [
+     "gate:kv.quant.K:model@b4",
+     "gate:cache.write.KT:compiled@begin"
+    ],
+    [
+     "gate:kv.quant.K:model@b4",
+     "gate:cache.write.KT:compiled@finish"
+    ],
+    [
+     "gate:kv.quant.K:model@b4",
+     "state:KT"
+    ],
+    [
+     "gate:kv.quant.K:model@b4",
+     "gate:cache.write.VT:compiled@b3"
+    ],
+    [
+     "gate:kv.quant.K:model@b4",
+     "gate:cache.write.KT:compiled@b2"
+    ],
+    [
+     "gate:cache.write.KT:compiled@begin",
+     "gate:cache.write.VT:compiled@b3"
+    ],
+    [
+     "gate:cache.write.KT:compiled@finish",
+     "gate:cache.write.VT:compiled@b3"
+    ],
+    [
+     "state:KT",
+     "gate:cache.write.VT:compiled@b3"
+    ],
+    [
+     "gate:cache.write.VT:compiled@b3",
+     "gate:cache.write.KT:compiled@b2"
+    ]
+   ],
+   "joint_complement": {
+    "units": 228,
+    "category": "donor",
+    "e": 3.141200028436693,
+    "high": true,
+    "minimal": [
+     "gate:cache.write.KT:compiled@b4",
+     "gate:kv.quant.K:model@b4"
+    ]
+   },
+   "top": [
+    {
+     "unit": "gate:clock.decision:compiled@begin",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:state.t:compiled@begin",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:state.t:compiled@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:state.t:compiled@b2",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:state.t:compiled@b3",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:state.t:compiled@b4",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:state.t:compiled@finish",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "state:p",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "state:t",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.residual:model@b3",
+     "category": "donor",
+     "e": 3.4374570487452307
+    },
+    {
+     "unit": "gate:attn.residual:model@b4",
+     "category": "donor",
+     "e": 3.4374570487452307
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b3",
+     "category": "donor",
+     "e": 3.4374570487452307
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b4",
+     "category": "donor",
+     "e": 3.4374570487452307
+    },
+    {
+     "unit": "gate:final.norm:learned@finish",
+     "category": "donor",
+     "e": 3.4374570487452307
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b2",
+     "category": "donor",
+     "e": 3.4374570487452307
+    }
+   ],
+   "high_units": [
+    {
+     "unit": "gate:clock.decision:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@finish",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:p",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:t",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b3",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b4",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b3",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b4",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:final.norm:learned@finish",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.logits:compiled@finish",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:unembed:learned@finish",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:x",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.mix:model@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.norm:learned@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.o:learned@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.quant:model@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.mix:model@b1",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.norm:learned@b1",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.o:learned@b1",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b1",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.quant:model@b1",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b1",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b2",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:embed:learned@begin",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b1",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b2",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:phase:compiled@begin",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b1",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@begin",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b1",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.codes:model@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.norm:learned@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.pair:model@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.xy:learned@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.add:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.projection:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.result_port:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.ctx_tail:compiled@begin",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.ctx_tail:compiled@b1",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "state:ctx_tail",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "state:logits",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.dots:model@b4",
+     "category": "kept",
+     "answer": [
+      "label4"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.scores:model@b4",
+     "category": "kept",
+     "answer": [
+      "label4"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.softmax:model@b4",
+     "category": "kept",
+     "answer": [
+      "label4"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    }
+   ],
+   "seconds": 403
+  },
+  "delegate": {
+   "task": [
+    "delegate",
+    4,
+    7,
+    1
+   ],
+   "donor": [
+    "delegate",
+    4,
+    10,
+    0
+   ],
+   "answer": [
+    "label0"
+   ],
+   "donor_answer": [
+    "label24"
+   ],
+   "margin": [
+    722555
+   ],
+   "units": 504,
+   "live": 284,
+   "high": 70,
+   "high_categories": {
+    "donor": 47,
+    "other": 19,
+    "kept": 4
+   },
+   "localized_units": 40,
+   "not_localized": 30,
+   "sites": 146,
+   "explained_sites": 137,
+   "mechanisms": {
+    "number code (blocks 1-2 at the operand)": 14,
+    "book written into a question (behaviour known, mechanism not traced)": 15,
+    "book path (BOOK / + rows)": 17,
+    "answer up-path (block 1 reads the result row)": 18,
+    "operand read (block 2 at the writer, readout)": 12,
+    "book x sum (blocks 3-4 at PUBLISH)": 7,
+    "answer up-path (the copied result row)": 3,
+    "decoding (argmax, embedding)": 15,
+    "compiled copy": 12,
+    "decoding (readout)": 8,
+    "sum path (the skill)": 9,
+    "prompt input": 2,
+    "compiled copy (token memory)": 3,
+    "sum path (the skill reads token memory)": 1,
+    "the measured answer slot itself": 1
+   },
+   "high_pairs": [
+    [
+     "gate:ffn.codes:model@b3",
+     "gate:ffn.codes:model@b4"
+    ],
+    [
+     "gate:ffn.codes:model@b3",
+     "gate:ffn.norm:learned@b4"
+    ],
+    [
+     "gate:ffn.codes:model@b3",
+     "gate:ffn.pair:model@b4"
+    ],
+    [
+     "gate:ffn.codes:model@b3",
+     "gate:ffn.xy:learned@b4"
+    ],
+    [
+     "gate:ffn.norm:learned@b3",
+     "gate:ffn.codes:model@b4"
+    ],
+    [
+     "gate:ffn.norm:learned@b3",
+     "gate:ffn.norm:learned@b4"
+    ],
+    [
+     "gate:ffn.norm:learned@b3",
+     "gate:ffn.pair:model@b4"
+    ],
+    [
+     "gate:ffn.norm:learned@b3",
+     "gate:ffn.xy:learned@b4"
+    ],
+    [
+     "gate:ffn.pair:model@b3",
+     "gate:ffn.codes:model@b4"
+    ],
+    [
+     "gate:ffn.pair:model@b3",
+     "gate:ffn.norm:learned@b4"
+    ],
+    [
+     "gate:ffn.pair:model@b3",
+     "gate:ffn.pair:model@b4"
+    ],
+    [
+     "gate:ffn.pair:model@b3",
+     "gate:ffn.xy:learned@b4"
+    ],
+    [
+     "gate:ffn.xy:learned@b3",
+     "gate:ffn.codes:model@b4"
+    ],
+    [
+     "gate:ffn.xy:learned@b3",
+     "gate:ffn.norm:learned@b4"
+    ],
+    [
+     "gate:ffn.xy:learned@b3",
+     "gate:ffn.pair:model@b4"
+    ],
+    [
+     "gate:ffn.xy:learned@b3",
+     "gate:ffn.xy:learned@b4"
+    ]
+   ],
+   "joint_complement": {
+    "units": 214,
+    "category": "donor",
+    "e": null,
+    "high": true,
+    "minimal": [
+     "gate:ffn.xy:learned@b3",
+     "gate:ffn.norm:learned@b4"
+    ]
+   },
+   "top": [
+    {
+     "unit": "gate:attn.mix:model@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.mix:model@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.mix:model@b4",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.norm:learned@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.norm:learned@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.norm:learned@b4",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.o:learned@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.o:learned@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.o:learned@b4",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b4",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.quant:model@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.quant:model@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.quant:model@b4",
+     "category": "other",
+     "e": null
+    }
+   ],
+   "high_units": [
+    {
+     "unit": "gate:attn.mix:model@b1",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.mix:model@b2",
+     "category": "other",
+     "answer": [
+      "label2"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.mix:model@b4",
+     "category": "other",
+     "answer": [
+      "label17"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.norm:learned@b1",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.norm:learned@b2",
+     "category": "other",
+     "answer": [
+      "label2"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.norm:learned@b4",
+     "category": "other",
+     "answer": [
+      "label17"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.o:learned@b1",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.o:learned@b2",
+     "category": "other",
+     "answer": [
+      "label2"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.o:learned@b4",
+     "category": "other",
+     "answer": [
+      "label17"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b1",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b2",
+     "category": "other",
+     "answer": [
+      "label2"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b4",
+     "category": "other",
+     "answer": [
+      "label17"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.quant:model@b1",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.quant:model@b2",
+     "category": "other",
+     "answer": [
+      "label2"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.quant:model@b4",
+     "category": "other",
+     "answer": [
+      "label17"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b1",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b2",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b3",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b4",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.rope_q:model@b1",
+     "category": "other",
+     "answer": [
+      "label30"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.read.VT:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.read.VT:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label2"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@finish",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:clock.decision:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:embed:learned@begin",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b1",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b2",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b3",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b4",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:final.norm:learned@finish",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:kv.quant.V:model@b1",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:kv.quant.V:model@b2",
+     "category": "other",
+     "answer": [
+      "label2"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:phase:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.add:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label2"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.projection:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label2"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.result_port:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label2"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.ctx_tail:compiled@begin",
+     "category": "other",
+     "answer": [
+      "label2"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.ctx_tail:compiled@b1",
+     "category": "other",
+     "answer": [
+      "label2"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.logits:compiled@finish",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@finish",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:unembed:learned@finish",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:p",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:t",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:logits",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:ctx_tail",
+     "category": "other",
+     "answer": [
+      "label2"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "state:x",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:VT",
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.codes:model@b2",
+     "category": "kept",
+     "answer": [
+      "label0"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.norm:learned@b2",
+     "category": "kept",
+     "answer": [
+      "label0"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.pair:model@b2",
+     "category": "kept",
+     "answer": [
+      "label0"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.xy:learned@b2",
+     "category": "kept",
+     "answer": [
+      "label0"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    }
+   ],
+   "seconds": 1950
+  },
+  "nested": {
+   "task": [
+    "nested",
+    13,
+    15,
+    1
+   ],
+   "donor": [
+    "nested",
+    0,
+    12,
+    0
+   ],
+   "answer": [
+    "label4"
+   ],
+   "donor_answer": [
+    "label26"
+   ],
+   "margin": [
+    595430
+   ],
+   "units": 504,
+   "live": 284,
+   "high": 69,
+   "high_categories": {
+    "donor": 47,
+    "other": 22
+   },
+   "localized_units": 40,
+   "not_localized": 29,
+   "sites": 269,
+   "explained_sites": 260,
+   "mechanisms": {
+    "number code (blocks 1-2 at the operand)": 50,
+    "book written into a question (behaviour known, mechanism not traced)": 30,
+    "book path (BOOK / + rows)": 20,
+    "answer up-path (block 1 reads the result row)": 37,
+    "operand read (block 2 at the writer, readout)": 48,
+    "book x sum (blocks 3-4 at PUBLISH)": 11,
+    "answer up-path (the copied result row)": 6,
+    "decoding (argmax, embedding)": 18,
+    "compiled copy": 22,
+    "decoding (readout)": 9,
+    "sum path (the skill)": 9
+   },
+   "high_pairs": [
+    [
+     "gate:ffn.codes:model@b2",
+     "gate:ffn.codes:model@b3"
+    ],
+    [
+     "gate:ffn.codes:model@b2",
+     "gate:ffn.norm:learned@b3"
+    ],
+    [
+     "gate:ffn.codes:model@b2",
+     "gate:ffn.pair:model@b3"
+    ],
+    [
+     "gate:ffn.codes:model@b2",
+     "gate:ffn.xy:learned@b3"
+    ],
+    [
+     "gate:ffn.norm:learned@b2",
+     "gate:ffn.codes:model@b3"
+    ],
+    [
+     "gate:ffn.norm:learned@b2",
+     "gate:ffn.norm:learned@b3"
+    ],
+    [
+     "gate:ffn.norm:learned@b2",
+     "gate:ffn.pair:model@b3"
+    ],
+    [
+     "gate:ffn.norm:learned@b2",
+     "gate:ffn.xy:learned@b3"
+    ],
+    [
+     "gate:ffn.pair:model@b2",
+     "gate:ffn.codes:model@b3"
+    ],
+    [
+     "gate:ffn.pair:model@b2",
+     "gate:ffn.norm:learned@b3"
+    ],
+    [
+     "gate:ffn.pair:model@b2",
+     "gate:ffn.pair:model@b3"
+    ],
+    [
+     "gate:ffn.pair:model@b2",
+     "gate:ffn.xy:learned@b3"
+    ],
+    [
+     "gate:ffn.xy:learned@b2",
+     "gate:ffn.codes:model@b3"
+    ],
+    [
+     "gate:ffn.xy:learned@b2",
+     "gate:ffn.norm:learned@b3"
+    ],
+    [
+     "gate:ffn.xy:learned@b2",
+     "gate:ffn.pair:model@b3"
+    ],
+    [
+     "gate:ffn.xy:learned@b2",
+     "gate:ffn.xy:learned@b3"
+    ]
+   ],
+   "joint_complement": {
+    "units": 215,
+    "category": "donor",
+    "e": null,
+    "high": true,
+    "minimal": [
+     "gate:kv.quant.K:model@b4",
+     "gate:kv.quant.V:model@b4"
+    ]
+   },
+   "top": [
+    {
+     "unit": "gate:attn.mix:model@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.mix:model@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.mix:model@b4",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.norm:learned@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.norm:learned@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.norm:learned@b4",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.o:learned@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.o:learned@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.o:learned@b4",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b4",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.quant:model@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.quant:model@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.quant:model@b4",
+     "category": "other",
+     "e": null
+    }
+   ],
+   "high_units": [
+    {
+     "unit": "gate:attn.mix:model@b1",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.mix:model@b2",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.mix:model@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.norm:learned@b1",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.norm:learned@b2",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.norm:learned@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.o:learned@b1",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.o:learned@b2",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.o:learned@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b1",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b2",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.quant:model@b1",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.quant:model@b2",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.quant:model@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b1",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b2",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b3",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b4",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.read.VT:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.read.VT:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@finish",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:clock.decision:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:embed:learned@begin",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.codes:model@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b1",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b2",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b3",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b4",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.norm:learned@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.pair:model@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.xy:learned@b4",
+     "category": "other",
+     "answer": [
+      "label19"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:final.norm:learned@finish",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:kv.quant.V:model@b1",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:kv.quant.V:model@b2",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:phase:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.add:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.projection:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.result_port:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.ctx_tail:compiled@begin",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.ctx_tail:compiled@b1",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.logits:compiled@finish",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@finish",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:unembed:learned@finish",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:p",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:t",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:logits",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:ctx_tail",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "state:x",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:VT",
+     "category": "donor",
+     "answer": [
+      "label26"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    }
+   ],
+   "seconds": 5443
+  },
+  "deep": {
+   "task": [
+    "deep",
+    6,
+    11,
+    1
+   ],
+   "donor": [
+    "deep",
+    7,
+    11,
+    0
+   ],
+   "answer": [
+    "UNKNOWN"
+   ],
+   "donor_answer": [
+    "UNKNOWN"
+   ],
+   "margin": [
+    1059601
+   ],
+   "units": 504,
+   "live": 265,
+   "high": 0,
+   "high_categories": {},
+   "localized_units": 0,
+   "not_localized": 0,
+   "sites": 0,
+   "explained_sites": 0,
+   "mechanisms": {},
+   "high_pairs": [],
+   "joint_complement": {
+    "units": 265,
+    "category": "kept",
+    "e": null,
+    "high": false,
+    "minimal": null
+   },
+   "top": [
+    {
+     "unit": "gate:ffn.codes:model@b4",
+     "category": "kept",
+     "e": 0.033174751628207225
+    },
+    {
+     "unit": "gate:ffn.norm:learned@b4",
+     "category": "kept",
+     "e": 0.033174751628207225
+    },
+    {
+     "unit": "gate:ffn.pair:model@b4",
+     "category": "kept",
+     "e": 0.033174751628207225
+    },
+    {
+     "unit": "gate:ffn.xy:learned@b4",
+     "category": "kept",
+     "e": 0.033174751628207225
+    },
+    {
+     "unit": "gate:attn.mix:model@b3",
+     "category": "kept",
+     "e": 0.02660341015155705
+    },
+    {
+     "unit": "gate:attn.norm:learned@b3",
+     "category": "kept",
+     "e": 0.02660341015155705
+    },
+    {
+     "unit": "gate:attn.o:learned@b3",
+     "category": "kept",
+     "e": 0.02660341015155705
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b3",
+     "category": "kept",
+     "e": 0.02660341015155705
+    },
+    {
+     "unit": "gate:attn.quant:model@b3",
+     "category": "kept",
+     "e": 0.02660341015155705
+    },
+    {
+     "unit": "gate:attn.rope_k:model@b3",
+     "category": "kept",
+     "e": 0.01784917152777319
+    },
+    {
+     "unit": "gate:kv.quant.K:model@b3",
+     "category": "kept",
+     "e": 0.01784917152777319
+    },
+    {
+     "unit": "gate:cache.read.KT:compiled@b3",
+     "category": "kept",
+     "e": 0.016854457479749452
+    },
+    {
+     "unit": "gate:attn.dots:model@b3",
+     "category": "kept",
+     "e": 0.015584168002861455
+    },
+    {
+     "unit": "gate:attn.scores:model@b3",
+     "category": "kept",
+     "e": 0.015584168002861455
+    },
+    {
+     "unit": "gate:attn.softmax:model@b3",
+     "category": "kept",
+     "e": 0.015584168002861455
+    }
+   ],
+   "high_units": [],
+   "seconds": 1649
+  },
+  "chain": {
+   "task": [
+    "chain",
+    5,
+    2,
+    0,
+    5
+   ],
+   "donor": [
+    "chain",
+    0,
+    0,
+    1,
+    3
+   ],
+   "answer": [
+    "label26"
+   ],
+   "donor_answer": [
+    "label28"
+   ],
+   "margin": [
+    658923
+   ],
+   "units": 504,
+   "live": 284,
+   "high": 89,
+   "high_categories": {
+    "other": 42,
+    "donor": 47
+   },
+   "localized_units": 40,
+   "not_localized": 49,
+   "sites": 178,
+   "explained_sites": 170,
+   "mechanisms": {
+    "book x sum (blocks 3-4 at PUBLISH)": 14,
+    "number code (blocks 1-2 at the operand)": 40,
+    "book written into a question (behaviour known, mechanism not traced)": 11,
+    "book path (BOOK / + rows)": 11,
+    "answer up-path (block 1 reads the result row)": 11,
+    "operand read (block 2 at the writer, readout)": 40,
+    "answer up-path (the copied result row)": 3,
+    "decoding (argmax, embedding)": 21,
+    "compiled copy": 11,
+    "decoding (readout)": 8
+   },
+   "high_pairs": [
+    [
+     "gate:ffn.codes:model@b3",
+     "gate:ffn.codes:model@b2"
+    ],
+    [
+     "gate:ffn.codes:model@b3",
+     "gate:ffn.norm:learned@b2"
+    ],
+    [
+     "gate:ffn.codes:model@b3",
+     "gate:ffn.pair:model@b2"
+    ],
+    [
+     "gate:ffn.codes:model@b3",
+     "gate:ffn.xy:learned@b2"
+    ],
+    [
+     "gate:ffn.norm:learned@b3",
+     "gate:ffn.codes:model@b2"
+    ],
+    [
+     "gate:ffn.norm:learned@b3",
+     "gate:ffn.norm:learned@b2"
+    ],
+    [
+     "gate:ffn.norm:learned@b3",
+     "gate:ffn.pair:model@b2"
+    ],
+    [
+     "gate:ffn.norm:learned@b3",
+     "gate:ffn.xy:learned@b2"
+    ],
+    [
+     "gate:ffn.pair:model@b3",
+     "gate:ffn.codes:model@b2"
+    ],
+    [
+     "gate:ffn.pair:model@b3",
+     "gate:ffn.norm:learned@b2"
+    ],
+    [
+     "gate:ffn.pair:model@b3",
+     "gate:ffn.pair:model@b2"
+    ],
+    [
+     "gate:ffn.pair:model@b3",
+     "gate:ffn.xy:learned@b2"
+    ],
+    [
+     "gate:ffn.xy:learned@b3",
+     "gate:ffn.codes:model@b2"
+    ],
+    [
+     "gate:ffn.xy:learned@b3",
+     "gate:ffn.norm:learned@b2"
+    ],
+    [
+     "gate:ffn.xy:learned@b3",
+     "gate:ffn.pair:model@b2"
+    ],
+    [
+     "gate:ffn.xy:learned@b3",
+     "gate:ffn.xy:learned@b2"
+    ]
+   ],
+   "joint_complement": {
+    "units": 195,
+    "category": "donor",
+    "e": null,
+    "high": true,
+    "minimal": [
+     "gate:ffn.xy:learned@b3",
+     "gate:ffn.norm:learned@b2"
+    ]
+   },
+   "top": [
+    {
+     "unit": "gate:attn.dots:model@b1",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.dots:model@b4",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.mix:model@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.mix:model@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.mix:model@b4",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.norm:learned@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.norm:learned@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.norm:learned@b4",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.o:learned@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.o:learned@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.o:learned@b4",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b4",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.quant:model@b1",
+     "category": "donor",
+     "e": null
+    }
+   ],
+   "high_units": [
+    {
+     "unit": "gate:attn.dots:model@b1",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.dots:model@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.mix:model@b1",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.mix:model@b2",
+     "category": "other",
+     "answer": [
+      "label6"
+     ],
+     "reading": [
+      "sum:donor,book:own|sum:new,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.mix:model@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.norm:learned@b1",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.norm:learned@b2",
+     "category": "other",
+     "answer": [
+      "label6"
+     ],
+     "reading": [
+      "sum:donor,book:own|sum:new,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.norm:learned@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.o:learned@b1",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.o:learned@b2",
+     "category": "other",
+     "answer": [
+      "label6"
+     ],
+     "reading": [
+      "sum:donor,book:own|sum:new,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.o:learned@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b1",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b2",
+     "category": "other",
+     "answer": [
+      "label6"
+     ],
+     "reading": [
+      "sum:donor,book:own|sum:new,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.quant:model@b1",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.quant:model@b2",
+     "category": "other",
+     "answer": [
+      "label6"
+     ],
+     "reading": [
+      "sum:donor,book:own|sum:new,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.quant:model@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b1",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b2",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b3",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b4",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.rope_k:model@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.rope_q:model@b1",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.scores:model@b1",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.scores:model@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.softmax:model@b1",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:attn.softmax:model@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:cache.read.KT:compiled@b1",
+     "category": "other",
+     "answer": [
+      "label16"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:new,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:cache.read.KT:compiled@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:cache.read.VT:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:cache.read.VT:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label6"
+     ],
+     "reading": [
+      "sum:donor,book:own|sum:new,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:cache.read.VT:compiled@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.KT:compiled@begin",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.KT:compiled@b1",
+     "category": "other",
+     "answer": [
+      "label16"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:new,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.KT:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.KT:compiled@b3",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.KT:compiled@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.KT:compiled@finish",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@finish",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:clock.decision:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:embed:learned@begin",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:ffn.codes:model@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b1",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b2",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b3",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b4",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:ffn.norm:learned@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:ffn.pair:model@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:ffn.xy:learned@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:final.norm:learned@finish",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:kv.quant.K:model@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:kv.quant.V:model@b1",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:kv.quant.V:model@b2",
+     "category": "other",
+     "answer": [
+      "label6"
+     ],
+     "reading": [
+      "sum:donor,book:own|sum:new,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:kv.quant.V:model@b4",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:phase:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:skill.add:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label6"
+     ],
+     "reading": [
+      "sum:donor,book:own|sum:new,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:skill.projection:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label6"
+     ],
+     "reading": [
+      "sum:donor,book:own|sum:new,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:skill.result_port:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label6"
+     ],
+     "reading": [
+      "sum:donor,book:own|sum:new,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:state.ctx_tail:compiled@begin",
+     "category": "other",
+     "answer": [
+      "label6"
+     ],
+     "reading": [
+      "sum:donor,book:own|sum:new,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:state.ctx_tail:compiled@b1",
+     "category": "other",
+     "answer": [
+      "label6"
+     ],
+     "reading": [
+      "sum:donor,book:own|sum:new,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:state.logits:compiled@finish",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@finish",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "gate:unembed:learned@finish",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "state:p",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "state:t",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "state:logits",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "state:ctx_tail",
+     "category": "other",
+     "answer": [
+      "label6"
+     ],
+     "reading": [
+      "sum:donor,book:own|sum:new,book:donor"
+     ]
+    },
+    {
+     "unit": "state:x",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    },
+    {
+     "unit": "state:KT",
+     "category": "other",
+     "answer": [
+      "label14"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    {
+     "unit": "state:VT",
+     "category": "donor",
+     "answer": [
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:own|sum:donor,book:donor"
+     ]
+    }
+   ],
+   "seconds": 4277
+  },
+  "siblings": {
+   "task": [
+    "siblings",
+    1,
+    9,
+    1,
+    3,
+    5
+   ],
+   "donor": [
+    "siblings",
+    2,
+    7,
+    0,
+    7,
+    4
+   ],
+   "answer": [
+    "label20",
+    "label5"
+   ],
+   "donor_answer": [
+    "label18",
+    "label17"
+   ],
+   "margin": [
+    689194,
+    493431
+   ],
+   "units": 504,
+   "live": 284,
+   "high": 69,
+   "high_categories": {
+    "donor": 47,
+    "other": 22
+   },
+   "localized_units": 40,
+   "not_localized": 29,
+   "sites": 295,
+   "explained_sites": 292,
+   "mechanisms": {
+    "number code (blocks 1-2 at the operand)": 52,
+    "book written into a question (behaviour known, mechanism not traced)": 30,
+    "book path (BOOK / + rows)": 34,
+    "answer up-path (the copied result row)": 12,
+    "answer up-path (block 1 reads the result row)": 33,
+    "operand read (block 2 at the writer, readout)": 48,
+    "book x sum (blocks 3-4 at PUBLISH)": 18,
+    "decoding (argmax, embedding)": 21,
+    "compiled copy": 16,
+    "decoding (readout)": 10,
+    "sum path (the skill)": 18
+   },
+   "high_pairs": [],
+   "joint_complement": {
+    "units": 215,
+    "category": "donor",
+    "e": null,
+    "high": true,
+    "minimal": [
+     "gate:ffn.xy:learned@b3",
+     "gate:cache.write.VS:compiled@b4"
+    ]
+   },
+   "top": [
+    {
+     "unit": "gate:attn.mix:model@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.mix:model@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.mix:model@b4",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.norm:learned@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.norm:learned@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.norm:learned@b4",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.o:learned@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.o:learned@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.o:learned@b4",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b4",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.quant:model@b1",
+     "category": "donor",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.quant:model@b2",
+     "category": "other",
+     "e": null
+    },
+    {
+     "unit": "gate:attn.quant:model@b4",
+     "category": "other",
+     "e": null
+    }
+   ],
+   "high_units": [
+    {
+     "unit": "gate:attn.mix:model@b1",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.mix:model@b2",
+     "category": "other",
+     "answer": [
+      "label24",
+      "label0"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own",
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.mix:model@b4",
+     "category": "other",
+     "answer": [
+      "label5",
+      "label28"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own",
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.norm:learned@b1",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.norm:learned@b2",
+     "category": "other",
+     "answer": [
+      "label24",
+      "label0"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own",
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.norm:learned@b4",
+     "category": "other",
+     "answer": [
+      "label5",
+      "label28"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own",
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.o:learned@b1",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.o:learned@b2",
+     "category": "other",
+     "answer": [
+      "label24",
+      "label0"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own",
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.o:learned@b4",
+     "category": "other",
+     "answer": [
+      "label5",
+      "label28"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own",
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b1",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b2",
+     "category": "other",
+     "answer": [
+      "label24",
+      "label0"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own",
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.qkv:learned@b4",
+     "category": "other",
+     "answer": [
+      "label5",
+      "label28"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own",
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.quant:model@b1",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.quant:model@b2",
+     "category": "other",
+     "answer": [
+      "label24",
+      "label0"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own",
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.quant:model@b4",
+     "category": "other",
+     "answer": [
+      "label5",
+      "label28"
+     ],
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own",
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b1",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b2",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b3",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:attn.residual:model@b4",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.read.VT:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.read.VT:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label24",
+      "label0"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own",
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:cache.write.VT:compiled@finish",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:clock.decision:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:embed:learned@begin",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.codes:model@b4",
+     "category": "other",
+     "answer": [
+      "label20",
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own",
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b1",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b2",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b3",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.cube:learned@b4",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.norm:learned@b4",
+     "category": "other",
+     "answer": [
+      "label20",
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own",
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.pair:model@b4",
+     "category": "other",
+     "answer": [
+      "label20",
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own",
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:ffn.xy:learned@b4",
+     "category": "other",
+     "answer": [
+      "label20",
+      "label28"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own",
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:final.norm:learned@finish",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:kv.quant.V:model@b1",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:kv.quant.V:model@b2",
+     "category": "other",
+     "answer": [
+      "label24",
+      "label0"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own",
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:phase:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.add:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label24",
+      "label0"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own",
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.inject:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.projection:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label24",
+      "label0"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own",
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:skill.result_port:compiled@b2",
+     "category": "other",
+     "answer": [
+      "label24",
+      "label0"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own",
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.ctx_tail:compiled@begin",
+     "category": "other",
+     "answer": [
+      "label24",
+      "label0"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own",
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.ctx_tail:compiled@b1",
+     "category": "other",
+     "answer": [
+      "label24",
+      "label0"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own",
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.logits:compiled@finish",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.t:compiled@finish",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@begin",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b1",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b2",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b3",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:state.x:compiled@b4",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "gate:unembed:learned@finish",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:p",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:t",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:logits",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:ctx_tail",
+     "category": "other",
+     "answer": [
+      "label24",
+      "label0"
+     ],
+     "reading": [
+      "sum:new,book:donor|sum:donor,book:own",
+      "sum:new,book:donor|sum:donor,book:own"
+     ]
+    },
+    {
+     "unit": "state:x",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    {
+     "unit": "state:VT",
+     "category": "donor",
+     "answer": [
+      "label18",
+      "label17"
+     ],
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    }
+   ],
+   "seconds": 6317
+  }
+ },
+ "unexplained": [
+  {
+   "family": "delegate",
+   "unit": "gate:attn.mix:model@b1",
+   "atoms": [
+    "gate:attn.mix:model@b1@pos26"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 26,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label8"
+    ],
+    "e": 1.1813882680211194,
+    "aligned": true,
+    "margins": [
+     -131063
+    ],
+    "ran": 24,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "delegate",
+   "unit": "gate:attn.norm:learned@b2",
+   "atoms": [
+    "gate:attn.norm:learned@b2@pos26"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 26,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label8"
+    ],
+    "e": 1.1790908650552554,
+    "aligned": true,
+    "margins": [
+     -129403
+    ],
+    "ran": 23,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "delegate",
+   "unit": "gate:attn.o:learned@b1",
+   "atoms": [
+    "gate:attn.o:learned@b1@pos26"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 26,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label8"
+    ],
+    "e": 1.1813882680211194,
+    "aligned": true,
+    "margins": [
+     -131063
+    ],
+    "ran": 24,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "delegate",
+   "unit": "gate:attn.qkv:learned@b2",
+   "atoms": [
+    "gate:attn.qkv:learned@b2@pos26"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 26,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label8"
+    ],
+    "e": 1.1790908650552554,
+    "aligned": true,
+    "margins": [
+     -129403
+    ],
+    "ran": 23,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "delegate",
+   "unit": "gate:attn.quant:model@b1",
+   "atoms": [
+    "gate:attn.quant:model@b1@pos26"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 26,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label8"
+    ],
+    "e": 1.1813882680211194,
+    "aligned": true,
+    "margins": [
+     -131063
+    ],
+    "ran": 24,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "delegate",
+   "unit": "gate:attn.residual:model@b1",
+   "atoms": [
+    "gate:attn.residual:model@b1@pos26"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 26,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label8"
+    ],
+    "e": 1.1813882680211194,
+    "aligned": true,
+    "margins": [
+     -131063
+    ],
+    "ran": 24,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "delegate",
+   "unit": "gate:ffn.cube:learned@b1",
+   "atoms": [
+    "gate:ffn.cube:learned@b1@pos26"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 26,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label8"
+    ],
+    "e": 1.1813882680211194,
+    "aligned": true,
+    "margins": [
+     -131063
+    ],
+    "ran": 24,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "delegate",
+   "unit": "gate:kv.quant.V:model@b2",
+   "atoms": [
+    "gate:kv.quant.V:model@b2@pos26"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 26,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label8"
+    ],
+    "e": 1.173942468047415,
+    "aligned": true,
+    "margins": [
+     -125683
+    ],
+    "ran": 23,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "delegate",
+   "unit": "gate:skill.inject:compiled@b1",
+   "atoms": [
+    "gate:skill.inject:compiled@b1@pos26"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 26,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label8"
+    ],
+    "e": 1.1813882680211194,
+    "aligned": true,
+    "margins": [
+     -131063
+    ],
+    "ran": 24,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "nested",
+   "unit": "gate:attn.mix:model@b1",
+   "atoms": [
+    "gate:attn.mix:model@b1@pos48"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 48,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "label4"
+    ],
+    "e": 0.602050618880473,
+    "aligned": true,
+    "margins": [
+     236951
+    ],
+    "ran": 24,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "nested",
+   "unit": "gate:attn.norm:learned@b2",
+   "atoms": [
+    "gate:attn.norm:learned@b2@pos48"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 48,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "label4"
+    ],
+    "e": 0.6131619165980888,
+    "aligned": true,
+    "margins": [
+     230335
+    ],
+    "ran": 23,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "nested",
+   "unit": "gate:attn.o:learned@b1",
+   "atoms": [
+    "gate:attn.o:learned@b1@pos48"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 48,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "label4"
+    ],
+    "e": 0.602050618880473,
+    "aligned": true,
+    "margins": [
+     236951
+    ],
+    "ran": 24,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "nested",
+   "unit": "gate:attn.qkv:learned@b2",
+   "atoms": [
+    "gate:attn.qkv:learned@b2@pos48"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 48,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "label4"
+    ],
+    "e": 0.6131619165980888,
+    "aligned": true,
+    "margins": [
+     230335
+    ],
+    "ran": 23,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "nested",
+   "unit": "gate:attn.quant:model@b1",
+   "atoms": [
+    "gate:attn.quant:model@b1@pos48"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 48,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "label4"
+    ],
+    "e": 0.602050618880473,
+    "aligned": true,
+    "margins": [
+     236951
+    ],
+    "ran": 24,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "nested",
+   "unit": "gate:attn.residual:model@b1",
+   "atoms": [
+    "gate:attn.residual:model@b1@pos48"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 48,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "label4"
+    ],
+    "e": 0.602050618880473,
+    "aligned": true,
+    "margins": [
+     236951
+    ],
+    "ran": 24,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "nested",
+   "unit": "gate:clock.decision:compiled@begin",
+   "atoms": [
+    "gate:clock.decision:compiled@begin@pos35"
+   ],
+   "reason": "bisection truncated"
+  },
+  {
+   "family": "nested",
+   "unit": "gate:clock.decision:compiled@begin",
+   "atoms": [
+    "gate:clock.decision:compiled@begin@pos36",
+    "gate:clock.decision:compiled@begin@pos37",
+    "gate:clock.decision:compiled@begin@pos38"
+   ],
+   "reason": "bisection truncated"
+  },
+  {
+   "family": "nested",
+   "unit": "gate:clock.decision:compiled@begin",
+   "atoms": [
+    "gate:clock.decision:compiled@begin@pos39",
+    "gate:clock.decision:compiled@begin@pos40",
+    "gate:clock.decision:compiled@begin@pos41",
+    "gate:clock.decision:compiled@begin@pos42",
+    "gate:clock.decision:compiled@begin@pos43",
+    "gate:clock.decision:compiled@begin@pos44",
+    "gate:clock.decision:compiled@begin@pos45",
+    "gate:clock.decision:compiled@begin@pos46",
+    "gate:clock.decision:compiled@begin@pos47",
+    "gate:clock.decision:compiled@begin@pos48",
+    "gate:clock.decision:compiled@begin@pos49",
+    "gate:clock.decision:compiled@begin@pos50",
+    "gate:clock.decision:compiled@begin@pos51"
+   ],
+   "reason": "bisection truncated"
+  },
+  {
+   "family": "nested",
+   "unit": "gate:ffn.cube:learned@b1",
+   "atoms": [
+    "gate:ffn.cube:learned@b1@pos48"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 48,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "label4"
+    ],
+    "e": 0.602050618880473,
+    "aligned": true,
+    "margins": [
+     236951
+    ],
+    "ran": 24,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "nested",
+   "unit": "gate:kv.quant.V:model@b2",
+   "atoms": [
+    "gate:kv.quant.V:model@b2@pos48"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 48,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "label4"
+    ],
+    "e": 0.5325529449305544,
+    "aligned": true,
+    "margins": [
+     278332
+    ],
+    "ran": 23,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "nested",
+   "unit": "gate:skill.inject:compiled@b1",
+   "atoms": [
+    "gate:skill.inject:compiled@b1@pos48"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 48,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "label4"
+    ],
+    "e": 0.602050618880473,
+    "aligned": true,
+    "margins": [
+     236951
+    ],
+    "ran": 24,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "chain",
+   "unit": "gate:attn.dots:model@b1",
+   "atoms": [
+    "gate:attn.dots:model@b1@pos27",
+    "gate:attn.dots:model@b1@pos28",
+    "gate:attn.dots:model@b1@pos29",
+    "gate:attn.dots:model@b1@pos30",
+    "gate:attn.dots:model@b1@pos31",
+    "gate:attn.dots:model@b1@pos32",
+    "gate:attn.dots:model@b1@pos33",
+    "gate:attn.dots:model@b1@pos34",
+    "gate:attn.dots:model@b1@pos35",
+    "gate:attn.dots:model@b1@pos36",
+    "gate:attn.dots:model@b1@pos37",
+    "gate:attn.dots:model@b1@pos38",
+    "gate:attn.dots:model@b1@pos39",
+    "gate:attn.dots:model@b1@pos40",
+    "gate:attn.dots:model@b1@pos41",
+    "gate:attn.dots:model@b1@pos42",
+    "gate:attn.dots:model@b1@pos43",
+    "gate:attn.dots:model@b1@pos44",
+    "gate:attn.dots:model@b1@pos45",
+    "gate:attn.dots:model@b1@pos46",
+    "gate:attn.dots:model@b1@pos47",
+    "gate:attn.dots:model@b1@pos48",
+    "gate:attn.dots:model@b1@pos49",
+    "gate:attn.dots:model@b1@pos50",
+    "gate:attn.dots:model@b1@pos51"
+   ],
+   "mechanisms": [
+    "number code (blocks 1-2 at the operand)",
+    null,
+    null,
+    "book written into a question (behaviour known, mechanism not traced)",
+    "book path (BOOK / + rows)",
+    "number code (blocks 1-2 at the operand)",
+    "book path (BOOK / + rows)",
+    "number code (blocks 1-2 at the operand)",
+    null,
+    null,
+    null,
+    "book path (BOOK / + rows)",
+    null,
+    "book path (BOOK / + rows)",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    "answer up-path (the copied result row)",
+    null,
+    "answer up-path (block 1 reads the result row)",
+    null,
+    null
+   ],
+   "roles": [
+    {
+     "pos": 27,
+     "token": "7",
+     "owner": 0,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 28,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 29,
+     "token": "ASK",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 30,
+     "token": "BOS",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "book",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 31,
+     "token": "BOOK_A",
+     "owner": 0,
+     "kind": "learned",
+     "source": "book",
+     "writes": "number",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 32,
+     "token": "7",
+     "owner": 0,
+     "kind": "learned",
+     "source": "number",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 33,
+     "token": "+",
+     "owner": 0,
+     "kind": "learned",
+     "source": "plus",
+     "writes": "number",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 34,
+     "token": "5",
+     "owner": 0,
+     "kind": "learned",
+     "source": "number",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 35,
+     "token": "=",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 36,
+     "token": "GO",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 37,
+     "token": "BOS",
+     "owner": 2,
+     "kind": "copy",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 38,
+     "token": "BOOK_A",
+     "owner": 2,
+     "kind": "copy",
+     "source": "book",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 39,
+     "token": "7",
+     "owner": 2,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 40,
+     "token": "+",
+     "owner": 2,
+     "kind": "copy",
+     "source": "plus",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 41,
+     "token": "5",
+     "owner": 2,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 42,
+     "token": "=",
+     "owner": 2,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 43,
+     "token": "PUBLISH",
+     "owner": 2,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "answer",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 44,
+     "token": "label26",
+     "owner": 2,
+     "kind": "learned",
+     "source": "answer",
+     "writes": "struct",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 45,
+     "token": "RET",
+     "owner": 2,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 46,
+     "token": "RESULT",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 47,
+     "token": "label26",
+     "owner": 0,
+     "kind": "copy",
+     "source": "answer",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 48,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 49,
+     "token": "PUBLISH",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "answer",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 50,
+     "token": "label26",
+     "owner": 0,
+     "kind": "learned",
+     "source": "answer",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": true
+    },
+    {
+     "pos": 51,
+     "token": "RET",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label14"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     -908192
+    ],
+    "ran": 150,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "chain",
+   "unit": "gate:attn.norm:learned@b4",
+   "atoms": [
+    "gate:attn.norm:learned@b4@pos27",
+    "gate:attn.norm:learned@b4@pos28",
+    "gate:attn.norm:learned@b4@pos29",
+    "gate:attn.norm:learned@b4@pos30",
+    "gate:attn.norm:learned@b4@pos31",
+    "gate:attn.norm:learned@b4@pos32",
+    "gate:attn.norm:learned@b4@pos33",
+    "gate:attn.norm:learned@b4@pos34",
+    "gate:attn.norm:learned@b4@pos35",
+    "gate:attn.norm:learned@b4@pos36",
+    "gate:attn.norm:learned@b4@pos38",
+    "gate:attn.norm:learned@b4@pos39",
+    "gate:attn.norm:learned@b4@pos40",
+    "gate:attn.norm:learned@b4@pos41",
+    "gate:attn.norm:learned@b4@pos42",
+    "gate:attn.norm:learned@b4@pos43",
+    "gate:attn.norm:learned@b4@pos44",
+    "gate:attn.norm:learned@b4@pos45",
+    "gate:attn.norm:learned@b4@pos46",
+    "gate:attn.norm:learned@b4@pos47",
+    "gate:attn.norm:learned@b4@pos48",
+    "gate:attn.norm:learned@b4@pos49",
+    "gate:attn.norm:learned@b4@pos50",
+    "gate:attn.norm:learned@b4@pos51"
+   ],
+   "mechanisms": [
+    null,
+    null,
+    null,
+    "book written into a question (behaviour known, mechanism not traced)",
+    "operand read (block 2 at the writer, readout)",
+    null,
+    "operand read (block 2 at the writer, readout)",
+    null,
+    null,
+    null,
+    "book path (BOOK / + rows)",
+    null,
+    "book path (BOOK / + rows)",
+    null,
+    null,
+    "book x sum (blocks 3-4 at PUBLISH)",
+    null,
+    null,
+    null,
+    null,
+    null,
+    "answer up-path (block 1 reads the result row)",
+    null,
+    null
+   ],
+   "roles": [
+    {
+     "pos": 27,
+     "token": "7",
+     "owner": 0,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 28,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 29,
+     "token": "ASK",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 30,
+     "token": "BOS",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "book",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 31,
+     "token": "BOOK_A",
+     "owner": 0,
+     "kind": "learned",
+     "source": "book",
+     "writes": "number",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 32,
+     "token": "7",
+     "owner": 0,
+     "kind": "learned",
+     "source": "number",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 33,
+     "token": "+",
+     "owner": 0,
+     "kind": "learned",
+     "source": "plus",
+     "writes": "number",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 34,
+     "token": "5",
+     "owner": 0,
+     "kind": "learned",
+     "source": "number",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 35,
+     "token": "=",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 36,
+     "token": "GO",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 38,
+     "token": "BOOK_A",
+     "owner": 2,
+     "kind": "copy",
+     "source": "book",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 39,
+     "token": "7",
+     "owner": 2,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 40,
+     "token": "+",
+     "owner": 2,
+     "kind": "copy",
+     "source": "plus",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 41,
+     "token": "5",
+     "owner": 2,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 42,
+     "token": "=",
+     "owner": 2,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 43,
+     "token": "PUBLISH",
+     "owner": 2,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "answer",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 44,
+     "token": "label26",
+     "owner": 2,
+     "kind": "learned",
+     "source": "answer",
+     "writes": "struct",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 45,
+     "token": "RET",
+     "owner": 2,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 46,
+     "token": "RESULT",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 47,
+     "token": "label26",
+     "owner": 0,
+     "kind": "copy",
+     "source": "answer",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 48,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 49,
+     "token": "PUBLISH",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "answer",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 50,
+     "token": "label26",
+     "owner": 0,
+     "kind": "learned",
+     "source": "answer",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": true
+    },
+    {
+     "pos": 51,
+     "token": "RET",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label14"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     -822742
+    ],
+    "ran": 147,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "chain",
+   "unit": "gate:attn.qkv:learned@b4",
+   "atoms": [
+    "gate:attn.qkv:learned@b4@pos27",
+    "gate:attn.qkv:learned@b4@pos28",
+    "gate:attn.qkv:learned@b4@pos29",
+    "gate:attn.qkv:learned@b4@pos30",
+    "gate:attn.qkv:learned@b4@pos31",
+    "gate:attn.qkv:learned@b4@pos32",
+    "gate:attn.qkv:learned@b4@pos33",
+    "gate:attn.qkv:learned@b4@pos34",
+    "gate:attn.qkv:learned@b4@pos35",
+    "gate:attn.qkv:learned@b4@pos36",
+    "gate:attn.qkv:learned@b4@pos38",
+    "gate:attn.qkv:learned@b4@pos39",
+    "gate:attn.qkv:learned@b4@pos40",
+    "gate:attn.qkv:learned@b4@pos41",
+    "gate:attn.qkv:learned@b4@pos42",
+    "gate:attn.qkv:learned@b4@pos43",
+    "gate:attn.qkv:learned@b4@pos44",
+    "gate:attn.qkv:learned@b4@pos45",
+    "gate:attn.qkv:learned@b4@pos46",
+    "gate:attn.qkv:learned@b4@pos47",
+    "gate:attn.qkv:learned@b4@pos48",
+    "gate:attn.qkv:learned@b4@pos49",
+    "gate:attn.qkv:learned@b4@pos50",
+    "gate:attn.qkv:learned@b4@pos51"
+   ],
+   "mechanisms": [
+    null,
+    null,
+    null,
+    "book written into a question (behaviour known, mechanism not traced)",
+    "operand read (block 2 at the writer, readout)",
+    null,
+    "operand read (block 2 at the writer, readout)",
+    null,
+    null,
+    null,
+    "book path (BOOK / + rows)",
+    null,
+    "book path (BOOK / + rows)",
+    null,
+    null,
+    "book x sum (blocks 3-4 at PUBLISH)",
+    null,
+    null,
+    null,
+    null,
+    null,
+    "answer up-path (block 1 reads the result row)",
+    null,
+    null
+   ],
+   "roles": [
+    {
+     "pos": 27,
+     "token": "7",
+     "owner": 0,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 28,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 29,
+     "token": "ASK",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 30,
+     "token": "BOS",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "book",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 31,
+     "token": "BOOK_A",
+     "owner": 0,
+     "kind": "learned",
+     "source": "book",
+     "writes": "number",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 32,
+     "token": "7",
+     "owner": 0,
+     "kind": "learned",
+     "source": "number",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 33,
+     "token": "+",
+     "owner": 0,
+     "kind": "learned",
+     "source": "plus",
+     "writes": "number",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 34,
+     "token": "5",
+     "owner": 0,
+     "kind": "learned",
+     "source": "number",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 35,
+     "token": "=",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 36,
+     "token": "GO",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 38,
+     "token": "BOOK_A",
+     "owner": 2,
+     "kind": "copy",
+     "source": "book",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 39,
+     "token": "7",
+     "owner": 2,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 40,
+     "token": "+",
+     "owner": 2,
+     "kind": "copy",
+     "source": "plus",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 41,
+     "token": "5",
+     "owner": 2,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 42,
+     "token": "=",
+     "owner": 2,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 43,
+     "token": "PUBLISH",
+     "owner": 2,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "answer",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 44,
+     "token": "label26",
+     "owner": 2,
+     "kind": "learned",
+     "source": "answer",
+     "writes": "struct",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 45,
+     "token": "RET",
+     "owner": 2,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 46,
+     "token": "RESULT",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 47,
+     "token": "label26",
+     "owner": 0,
+     "kind": "copy",
+     "source": "answer",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 48,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 49,
+     "token": "PUBLISH",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "answer",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 50,
+     "token": "label26",
+     "owner": 0,
+     "kind": "learned",
+     "source": "answer",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": true
+    },
+    {
+     "pos": 51,
+     "token": "RET",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label14"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     -822742
+    ],
+    "ran": 147,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "chain",
+   "unit": "gate:attn.rope_k:model@b4",
+   "atoms": [
+    "gate:attn.rope_k:model@b4@pos27",
+    "gate:attn.rope_k:model@b4@pos28",
+    "gate:attn.rope_k:model@b4@pos29",
+    "gate:attn.rope_k:model@b4@pos30",
+    "gate:attn.rope_k:model@b4@pos31",
+    "gate:attn.rope_k:model@b4@pos32",
+    "gate:attn.rope_k:model@b4@pos33",
+    "gate:attn.rope_k:model@b4@pos34",
+    "gate:attn.rope_k:model@b4@pos35",
+    "gate:attn.rope_k:model@b4@pos36",
+    "gate:attn.rope_k:model@b4@pos38",
+    "gate:attn.rope_k:model@b4@pos39",
+    "gate:attn.rope_k:model@b4@pos40",
+    "gate:attn.rope_k:model@b4@pos41",
+    "gate:attn.rope_k:model@b4@pos42",
+    "gate:attn.rope_k:model@b4@pos43",
+    "gate:attn.rope_k:model@b4@pos44",
+    "gate:attn.rope_k:model@b4@pos45",
+    "gate:attn.rope_k:model@b4@pos46",
+    "gate:attn.rope_k:model@b4@pos47",
+    "gate:attn.rope_k:model@b4@pos48",
+    "gate:attn.rope_k:model@b4@pos49",
+    "gate:attn.rope_k:model@b4@pos50",
+    "gate:attn.rope_k:model@b4@pos51"
+   ],
+   "mechanisms": [
+    null,
+    null,
+    null,
+    "book written into a question (behaviour known, mechanism not traced)",
+    "operand read (block 2 at the writer, readout)",
+    null,
+    "operand read (block 2 at the writer, readout)",
+    null,
+    null,
+    null,
+    "book path (BOOK / + rows)",
+    null,
+    "book path (BOOK / + rows)",
+    null,
+    null,
+    "book x sum (blocks 3-4 at PUBLISH)",
+    null,
+    null,
+    null,
+    null,
+    null,
+    "answer up-path (block 1 reads the result row)",
+    null,
+    null
+   ],
+   "roles": [
+    {
+     "pos": 27,
+     "token": "7",
+     "owner": 0,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 28,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 29,
+     "token": "ASK",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 30,
+     "token": "BOS",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "book",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 31,
+     "token": "BOOK_A",
+     "owner": 0,
+     "kind": "learned",
+     "source": "book",
+     "writes": "number",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 32,
+     "token": "7",
+     "owner": 0,
+     "kind": "learned",
+     "source": "number",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 33,
+     "token": "+",
+     "owner": 0,
+     "kind": "learned",
+     "source": "plus",
+     "writes": "number",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 34,
+     "token": "5",
+     "owner": 0,
+     "kind": "learned",
+     "source": "number",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 35,
+     "token": "=",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 36,
+     "token": "GO",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 38,
+     "token": "BOOK_A",
+     "owner": 2,
+     "kind": "copy",
+     "source": "book",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 39,
+     "token": "7",
+     "owner": 2,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 40,
+     "token": "+",
+     "owner": 2,
+     "kind": "copy",
+     "source": "plus",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 41,
+     "token": "5",
+     "owner": 2,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 42,
+     "token": "=",
+     "owner": 2,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 43,
+     "token": "PUBLISH",
+     "owner": 2,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "answer",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 44,
+     "token": "label26",
+     "owner": 2,
+     "kind": "learned",
+     "source": "answer",
+     "writes": "struct",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 45,
+     "token": "RET",
+     "owner": 2,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 46,
+     "token": "RESULT",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 47,
+     "token": "label26",
+     "owner": 0,
+     "kind": "copy",
+     "source": "answer",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 48,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 49,
+     "token": "PUBLISH",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "answer",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 50,
+     "token": "label26",
+     "owner": 0,
+     "kind": "learned",
+     "source": "answer",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": true
+    },
+    {
+     "pos": 51,
+     "token": "RET",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label14"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     -863007
+    ],
+    "ran": 147,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "chain",
+   "unit": "gate:attn.rope_q:model@b1",
+   "atoms": [
+    "gate:attn.rope_q:model@b1@pos27",
+    "gate:attn.rope_q:model@b1@pos31",
+    "gate:attn.rope_q:model@b1@pos32",
+    "gate:attn.rope_q:model@b1@pos34",
+    "gate:attn.rope_q:model@b1@pos38",
+    "gate:attn.rope_q:model@b1@pos39",
+    "gate:attn.rope_q:model@b1@pos41",
+    "gate:attn.rope_q:model@b1@pos44",
+    "gate:attn.rope_q:model@b1@pos47",
+    "gate:attn.rope_q:model@b1@pos50"
+   ],
+   "mechanisms": [
+    "number code (blocks 1-2 at the operand)",
+    "book path (BOOK / + rows)",
+    "number code (blocks 1-2 at the operand)",
+    "number code (blocks 1-2 at the operand)",
+    "book path (BOOK / + rows)",
+    null,
+    null,
+    null,
+    "answer up-path (the copied result row)",
+    null
+   ],
+   "roles": [
+    {
+     "pos": 27,
+     "token": "7",
+     "owner": 0,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 31,
+     "token": "BOOK_A",
+     "owner": 0,
+     "kind": "learned",
+     "source": "book",
+     "writes": "number",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 32,
+     "token": "7",
+     "owner": 0,
+     "kind": "learned",
+     "source": "number",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 34,
+     "token": "5",
+     "owner": 0,
+     "kind": "learned",
+     "source": "number",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 38,
+     "token": "BOOK_A",
+     "owner": 2,
+     "kind": "copy",
+     "source": "book",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 39,
+     "token": "7",
+     "owner": 2,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 41,
+     "token": "5",
+     "owner": 2,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 44,
+     "token": "label26",
+     "owner": 2,
+     "kind": "learned",
+     "source": "answer",
+     "writes": "struct",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 47,
+     "token": "label26",
+     "owner": 0,
+     "kind": "copy",
+     "source": "answer",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 50,
+     "token": "label26",
+     "owner": 0,
+     "kind": "learned",
+     "source": "answer",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": true
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label14"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     -857590
+    ],
+    "ran": 150,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "chain",
+   "unit": "gate:attn.scores:model@b1",
+   "atoms": [
+    "gate:attn.scores:model@b1@pos27",
+    "gate:attn.scores:model@b1@pos28",
+    "gate:attn.scores:model@b1@pos29",
+    "gate:attn.scores:model@b1@pos30",
+    "gate:attn.scores:model@b1@pos31",
+    "gate:attn.scores:model@b1@pos32",
+    "gate:attn.scores:model@b1@pos33",
+    "gate:attn.scores:model@b1@pos34",
+    "gate:attn.scores:model@b1@pos35",
+    "gate:attn.scores:model@b1@pos36",
+    "gate:attn.scores:model@b1@pos37",
+    "gate:attn.scores:model@b1@pos38",
+    "gate:attn.scores:model@b1@pos39",
+    "gate:attn.scores:model@b1@pos40",
+    "gate:attn.scores:model@b1@pos41",
+    "gate:attn.scores:model@b1@pos42",
+    "gate:attn.scores:model@b1@pos43",
+    "gate:attn.scores:model@b1@pos44",
+    "gate:attn.scores:model@b1@pos45",
+    "gate:attn.scores:model@b1@pos46",
+    "gate:attn.scores:model@b1@pos47",
+    "gate:attn.scores:model@b1@pos48",
+    "gate:attn.scores:model@b1@pos49",
+    "gate:attn.scores:model@b1@pos50",
+    "gate:attn.scores:model@b1@pos51"
+   ],
+   "mechanisms": [
+    "number code (blocks 1-2 at the operand)",
+    null,
+    null,
+    "book written into a question (behaviour known, mechanism not traced)",
+    "book path (BOOK / + rows)",
+    "number code (blocks 1-2 at the operand)",
+    "book path (BOOK / + rows)",
+    "number code (blocks 1-2 at the operand)",
+    null,
+    null,
+    null,
+    "book path (BOOK / + rows)",
+    null,
+    "book path (BOOK / + rows)",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    "answer up-path (the copied result row)",
+    null,
+    "answer up-path (block 1 reads the result row)",
+    null,
+    null
+   ],
+   "roles": [
+    {
+     "pos": 27,
+     "token": "7",
+     "owner": 0,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 28,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 29,
+     "token": "ASK",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 30,
+     "token": "BOS",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "book",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 31,
+     "token": "BOOK_A",
+     "owner": 0,
+     "kind": "learned",
+     "source": "book",
+     "writes": "number",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 32,
+     "token": "7",
+     "owner": 0,
+     "kind": "learned",
+     "source": "number",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 33,
+     "token": "+",
+     "owner": 0,
+     "kind": "learned",
+     "source": "plus",
+     "writes": "number",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 34,
+     "token": "5",
+     "owner": 0,
+     "kind": "learned",
+     "source": "number",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 35,
+     "token": "=",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 36,
+     "token": "GO",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 37,
+     "token": "BOS",
+     "owner": 2,
+     "kind": "copy",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 38,
+     "token": "BOOK_A",
+     "owner": 2,
+     "kind": "copy",
+     "source": "book",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 39,
+     "token": "7",
+     "owner": 2,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 40,
+     "token": "+",
+     "owner": 2,
+     "kind": "copy",
+     "source": "plus",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 41,
+     "token": "5",
+     "owner": 2,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 42,
+     "token": "=",
+     "owner": 2,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 43,
+     "token": "PUBLISH",
+     "owner": 2,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "answer",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 44,
+     "token": "label26",
+     "owner": 2,
+     "kind": "learned",
+     "source": "answer",
+     "writes": "struct",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 45,
+     "token": "RET",
+     "owner": 2,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 46,
+     "token": "RESULT",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 47,
+     "token": "label26",
+     "owner": 0,
+     "kind": "copy",
+     "source": "answer",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 48,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 49,
+     "token": "PUBLISH",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "answer",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 50,
+     "token": "label26",
+     "owner": 0,
+     "kind": "learned",
+     "source": "answer",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": true
+    },
+    {
+     "pos": 51,
+     "token": "RET",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label14"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     -908192
+    ],
+    "ran": 150,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "chain",
+   "unit": "gate:attn.softmax:model@b1",
+   "atoms": [
+    "gate:attn.softmax:model@b1@pos27",
+    "gate:attn.softmax:model@b1@pos28",
+    "gate:attn.softmax:model@b1@pos29",
+    "gate:attn.softmax:model@b1@pos30",
+    "gate:attn.softmax:model@b1@pos31",
+    "gate:attn.softmax:model@b1@pos32",
+    "gate:attn.softmax:model@b1@pos33",
+    "gate:attn.softmax:model@b1@pos34",
+    "gate:attn.softmax:model@b1@pos35",
+    "gate:attn.softmax:model@b1@pos36",
+    "gate:attn.softmax:model@b1@pos38",
+    "gate:attn.softmax:model@b1@pos39",
+    "gate:attn.softmax:model@b1@pos40",
+    "gate:attn.softmax:model@b1@pos41",
+    "gate:attn.softmax:model@b1@pos42",
+    "gate:attn.softmax:model@b1@pos43",
+    "gate:attn.softmax:model@b1@pos44",
+    "gate:attn.softmax:model@b1@pos45",
+    "gate:attn.softmax:model@b1@pos46",
+    "gate:attn.softmax:model@b1@pos47",
+    "gate:attn.softmax:model@b1@pos48",
+    "gate:attn.softmax:model@b1@pos49",
+    "gate:attn.softmax:model@b1@pos50",
+    "gate:attn.softmax:model@b1@pos51"
+   ],
+   "mechanisms": [
+    "number code (blocks 1-2 at the operand)",
+    null,
+    null,
+    "book written into a question (behaviour known, mechanism not traced)",
+    "book path (BOOK / + rows)",
+    "number code (blocks 1-2 at the operand)",
+    "book path (BOOK / + rows)",
+    "number code (blocks 1-2 at the operand)",
+    null,
+    null,
+    "book path (BOOK / + rows)",
+    null,
+    "book path (BOOK / + rows)",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    "answer up-path (the copied result row)",
+    null,
+    "answer up-path (block 1 reads the result row)",
+    null,
+    null
+   ],
+   "roles": [
+    {
+     "pos": 27,
+     "token": "7",
+     "owner": 0,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 28,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 29,
+     "token": "ASK",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 30,
+     "token": "BOS",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "book",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 31,
+     "token": "BOOK_A",
+     "owner": 0,
+     "kind": "learned",
+     "source": "book",
+     "writes": "number",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 32,
+     "token": "7",
+     "owner": 0,
+     "kind": "learned",
+     "source": "number",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 33,
+     "token": "+",
+     "owner": 0,
+     "kind": "learned",
+     "source": "plus",
+     "writes": "number",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 34,
+     "token": "5",
+     "owner": 0,
+     "kind": "learned",
+     "source": "number",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 35,
+     "token": "=",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 36,
+     "token": "GO",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 38,
+     "token": "BOOK_A",
+     "owner": 2,
+     "kind": "copy",
+     "source": "book",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 39,
+     "token": "7",
+     "owner": 2,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 40,
+     "token": "+",
+     "owner": 2,
+     "kind": "copy",
+     "source": "plus",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 41,
+     "token": "5",
+     "owner": 2,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 42,
+     "token": "=",
+     "owner": 2,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 43,
+     "token": "PUBLISH",
+     "owner": 2,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "answer",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 44,
+     "token": "label26",
+     "owner": 2,
+     "kind": "learned",
+     "source": "answer",
+     "writes": "struct",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 45,
+     "token": "RET",
+     "owner": 2,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 46,
+     "token": "RESULT",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 47,
+     "token": "label26",
+     "owner": 0,
+     "kind": "copy",
+     "source": "answer",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 48,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 49,
+     "token": "PUBLISH",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "answer",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 50,
+     "token": "label26",
+     "owner": 0,
+     "kind": "learned",
+     "source": "answer",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": true
+    },
+    {
+     "pos": 51,
+     "token": "RET",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label14"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     -908192
+    ],
+    "ran": 150,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "chain",
+   "unit": "gate:clock.decision:compiled@begin",
+   "atoms": [
+    "gate:clock.decision:compiled@begin@pos36"
+   ],
+   "reason": "bisection truncated"
+  },
+  {
+   "family": "chain",
+   "unit": "gate:clock.decision:compiled@begin",
+   "atoms": [
+    "gate:clock.decision:compiled@begin@pos37",
+    "gate:clock.decision:compiled@begin@pos38"
+   ],
+   "reason": "bisection truncated"
+  },
+  {
+   "family": "chain",
+   "unit": "gate:clock.decision:compiled@begin",
+   "atoms": [
+    "gate:clock.decision:compiled@begin@pos39",
+    "gate:clock.decision:compiled@begin@pos40",
+    "gate:clock.decision:compiled@begin@pos41",
+    "gate:clock.decision:compiled@begin@pos42",
+    "gate:clock.decision:compiled@begin@pos43",
+    "gate:clock.decision:compiled@begin@pos44",
+    "gate:clock.decision:compiled@begin@pos45",
+    "gate:clock.decision:compiled@begin@pos46",
+    "gate:clock.decision:compiled@begin@pos47",
+    "gate:clock.decision:compiled@begin@pos48",
+    "gate:clock.decision:compiled@begin@pos49",
+    "gate:clock.decision:compiled@begin@pos50",
+    "gate:clock.decision:compiled@begin@pos51"
+   ],
+   "reason": "bisection truncated"
+  },
+  {
+   "family": "chain",
+   "unit": "gate:kv.quant.K:model@b4",
+   "atoms": [
+    "gate:kv.quant.K:model@b4@pos27",
+    "gate:kv.quant.K:model@b4@pos28",
+    "gate:kv.quant.K:model@b4@pos29",
+    "gate:kv.quant.K:model@b4@pos30",
+    "gate:kv.quant.K:model@b4@pos31",
+    "gate:kv.quant.K:model@b4@pos32",
+    "gate:kv.quant.K:model@b4@pos33",
+    "gate:kv.quant.K:model@b4@pos34",
+    "gate:kv.quant.K:model@b4@pos35",
+    "gate:kv.quant.K:model@b4@pos36",
+    "gate:kv.quant.K:model@b4@pos38",
+    "gate:kv.quant.K:model@b4@pos39",
+    "gate:kv.quant.K:model@b4@pos40",
+    "gate:kv.quant.K:model@b4@pos41",
+    "gate:kv.quant.K:model@b4@pos42",
+    "gate:kv.quant.K:model@b4@pos43",
+    "gate:kv.quant.K:model@b4@pos44",
+    "gate:kv.quant.K:model@b4@pos45",
+    "gate:kv.quant.K:model@b4@pos46",
+    "gate:kv.quant.K:model@b4@pos47",
+    "gate:kv.quant.K:model@b4@pos48",
+    "gate:kv.quant.K:model@b4@pos49",
+    "gate:kv.quant.K:model@b4@pos50",
+    "gate:kv.quant.K:model@b4@pos51"
+   ],
+   "mechanisms": [
+    null,
+    null,
+    null,
+    "book written into a question (behaviour known, mechanism not traced)",
+    "operand read (block 2 at the writer, readout)",
+    null,
+    "operand read (block 2 at the writer, readout)",
+    null,
+    null,
+    null,
+    "book path (BOOK / + rows)",
+    null,
+    "book path (BOOK / + rows)",
+    null,
+    null,
+    "book x sum (blocks 3-4 at PUBLISH)",
+    null,
+    null,
+    null,
+    null,
+    null,
+    "answer up-path (block 1 reads the result row)",
+    null,
+    null
+   ],
+   "roles": [
+    {
+     "pos": 27,
+     "token": "7",
+     "owner": 0,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 28,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 29,
+     "token": "ASK",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 30,
+     "token": "BOS",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "book",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 31,
+     "token": "BOOK_A",
+     "owner": 0,
+     "kind": "learned",
+     "source": "book",
+     "writes": "number",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 32,
+     "token": "7",
+     "owner": 0,
+     "kind": "learned",
+     "source": "number",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 33,
+     "token": "+",
+     "owner": 0,
+     "kind": "learned",
+     "source": "plus",
+     "writes": "number",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 34,
+     "token": "5",
+     "owner": 0,
+     "kind": "learned",
+     "source": "number",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 35,
+     "token": "=",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 36,
+     "token": "GO",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 38,
+     "token": "BOOK_A",
+     "owner": 2,
+     "kind": "copy",
+     "source": "book",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 39,
+     "token": "7",
+     "owner": 2,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 40,
+     "token": "+",
+     "owner": 2,
+     "kind": "copy",
+     "source": "plus",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 41,
+     "token": "5",
+     "owner": 2,
+     "kind": "copy",
+     "source": "number",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 42,
+     "token": "=",
+     "owner": 2,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 43,
+     "token": "PUBLISH",
+     "owner": 2,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "answer",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 44,
+     "token": "label26",
+     "owner": 2,
+     "kind": "learned",
+     "source": "answer",
+     "writes": "struct",
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 45,
+     "token": "RET",
+     "owner": 2,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": true,
+     "answer": false
+    },
+    {
+     "pos": 46,
+     "token": "RESULT",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 47,
+     "token": "label26",
+     "owner": 0,
+     "kind": "copy",
+     "source": "answer",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 48,
+     "token": "DONE",
+     "owner": 0,
+     "kind": "copy",
+     "source": "struct",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 49,
+     "token": "PUBLISH",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": "answer",
+     "leaf_actor": false,
+     "answer": false
+    },
+    {
+     "pos": 50,
+     "token": "label26",
+     "owner": 0,
+     "kind": "learned",
+     "source": "answer",
+     "writes": "struct",
+     "leaf_actor": false,
+     "answer": true
+    },
+    {
+     "pos": 51,
+     "token": "RET",
+     "owner": 0,
+     "kind": "learned",
+     "source": "struct",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label14"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     -863007
+    ],
+    "ran": 147,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "siblings",
+   "unit": "gate:attn.norm:learned@b2",
+   "atoms": [
+    "gate:attn.norm:learned@b2@pos49"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 49,
+     "token": "label5",
+     "owner": 0,
+     "kind": "copy",
+     "source": "answer",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label20",
+     "label17"
+    ],
+    "e": 1.3944259683724776,
+    "aligned": true,
+    "margins": [
+     683180,
+     -194622
+    ],
+    "ran": 35,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "siblings",
+   "unit": "gate:attn.qkv:learned@b2",
+   "atoms": [
+    "gate:attn.qkv:learned@b2@pos49"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 49,
+     "token": "label5",
+     "owner": 0,
+     "kind": "copy",
+     "source": "answer",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label20",
+     "label17"
+    ],
+    "e": 1.3944259683724776,
+    "aligned": true,
+    "margins": [
+     683180,
+     -194622
+    ],
+    "ran": 35,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "siblings",
+   "unit": "gate:clock.decision:compiled@begin",
+   "atoms": [
+    "gate:clock.decision:compiled@begin@pos34",
+    "gate:clock.decision:compiled@begin@pos35",
+    "gate:clock.decision:compiled@begin@pos36"
+   ],
+   "reason": "bisection truncated"
+  },
+  {
+   "family": "siblings",
+   "unit": "gate:clock.decision:compiled@begin",
+   "atoms": [
+    "gate:clock.decision:compiled@begin@pos37",
+    "gate:clock.decision:compiled@begin@pos38",
+    "gate:clock.decision:compiled@begin@pos39",
+    "gate:clock.decision:compiled@begin@pos40"
+   ],
+   "reason": "bisection truncated"
+  },
+  {
+   "family": "siblings",
+   "unit": "gate:clock.decision:compiled@begin",
+   "atoms": [
+    "gate:clock.decision:compiled@begin@pos41",
+    "gate:clock.decision:compiled@begin@pos42",
+    "gate:clock.decision:compiled@begin@pos43",
+    "gate:clock.decision:compiled@begin@pos44",
+    "gate:clock.decision:compiled@begin@pos45",
+    "gate:clock.decision:compiled@begin@pos46",
+    "gate:clock.decision:compiled@begin@pos47",
+    "gate:clock.decision:compiled@begin@pos48",
+    "gate:clock.decision:compiled@begin@pos49",
+    "gate:clock.decision:compiled@begin@pos50",
+    "gate:clock.decision:compiled@begin@pos51",
+    "gate:clock.decision:compiled@begin@pos52",
+    "gate:clock.decision:compiled@begin@pos53",
+    "gate:clock.decision:compiled@begin@pos54"
+   ],
+   "reason": "bisection truncated"
+  },
+  {
+   "family": "siblings",
+   "unit": "gate:kv.quant.V:model@b2",
+   "atoms": [
+    "gate:kv.quant.V:model@b2@pos49"
+   ],
+   "mechanisms": [
+    null
+   ],
+   "roles": [
+    {
+     "pos": 49,
+     "token": "label5",
+     "owner": 0,
+     "kind": "copy",
+     "source": "answer",
+     "writes": null,
+     "leaf_actor": false,
+     "answer": false
+    }
+   ],
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label20",
+     "label17"
+    ],
+    "e": 1.389043250221409,
+    "aligned": true,
+    "margins": [
+     682963,
+     -191966
+    ],
+    "ran": 35,
+    "exact_noop": false,
+    "converged": null
+   }
+  }
+ ],
+ "joint_sets": [
+  {
+   "family": "chain",
+   "unit": "gate:attn.dots:model@b1",
+   "atoms": [
+    "gate:attn.dots:model@b1@pos27",
+    "gate:attn.dots:model@b1@pos28",
+    "gate:attn.dots:model@b1@pos29",
+    "gate:attn.dots:model@b1@pos30",
+    "gate:attn.dots:model@b1@pos31",
+    "gate:attn.dots:model@b1@pos32",
+    "gate:attn.dots:model@b1@pos33",
+    "gate:attn.dots:model@b1@pos34",
+    "gate:attn.dots:model@b1@pos35",
+    "gate:attn.dots:model@b1@pos36",
+    "gate:attn.dots:model@b1@pos37",
+    "gate:attn.dots:model@b1@pos38",
+    "gate:attn.dots:model@b1@pos39",
+    "gate:attn.dots:model@b1@pos40",
+    "gate:attn.dots:model@b1@pos41",
+    "gate:attn.dots:model@b1@pos42",
+    "gate:attn.dots:model@b1@pos43",
+    "gate:attn.dots:model@b1@pos44",
+    "gate:attn.dots:model@b1@pos45",
+    "gate:attn.dots:model@b1@pos46",
+    "gate:attn.dots:model@b1@pos47",
+    "gate:attn.dots:model@b1@pos48",
+    "gate:attn.dots:model@b1@pos49",
+    "gate:attn.dots:model@b1@pos50",
+    "gate:attn.dots:model@b1@pos51"
+   ],
+   "explained": false,
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label14"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     -908192
+    ],
+    "ran": 150,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "chain",
+   "unit": "gate:attn.norm:learned@b4",
+   "atoms": [
+    "gate:attn.norm:learned@b4@pos27",
+    "gate:attn.norm:learned@b4@pos28",
+    "gate:attn.norm:learned@b4@pos29",
+    "gate:attn.norm:learned@b4@pos30",
+    "gate:attn.norm:learned@b4@pos31",
+    "gate:attn.norm:learned@b4@pos32",
+    "gate:attn.norm:learned@b4@pos33",
+    "gate:attn.norm:learned@b4@pos34",
+    "gate:attn.norm:learned@b4@pos35",
+    "gate:attn.norm:learned@b4@pos36",
+    "gate:attn.norm:learned@b4@pos38",
+    "gate:attn.norm:learned@b4@pos39",
+    "gate:attn.norm:learned@b4@pos40",
+    "gate:attn.norm:learned@b4@pos41",
+    "gate:attn.norm:learned@b4@pos42",
+    "gate:attn.norm:learned@b4@pos43",
+    "gate:attn.norm:learned@b4@pos44",
+    "gate:attn.norm:learned@b4@pos45",
+    "gate:attn.norm:learned@b4@pos46",
+    "gate:attn.norm:learned@b4@pos47",
+    "gate:attn.norm:learned@b4@pos48",
+    "gate:attn.norm:learned@b4@pos49",
+    "gate:attn.norm:learned@b4@pos50",
+    "gate:attn.norm:learned@b4@pos51"
+   ],
+   "explained": false,
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label14"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     -822742
+    ],
+    "ran": 147,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "chain",
+   "unit": "gate:attn.qkv:learned@b4",
+   "atoms": [
+    "gate:attn.qkv:learned@b4@pos27",
+    "gate:attn.qkv:learned@b4@pos28",
+    "gate:attn.qkv:learned@b4@pos29",
+    "gate:attn.qkv:learned@b4@pos30",
+    "gate:attn.qkv:learned@b4@pos31",
+    "gate:attn.qkv:learned@b4@pos32",
+    "gate:attn.qkv:learned@b4@pos33",
+    "gate:attn.qkv:learned@b4@pos34",
+    "gate:attn.qkv:learned@b4@pos35",
+    "gate:attn.qkv:learned@b4@pos36",
+    "gate:attn.qkv:learned@b4@pos38",
+    "gate:attn.qkv:learned@b4@pos39",
+    "gate:attn.qkv:learned@b4@pos40",
+    "gate:attn.qkv:learned@b4@pos41",
+    "gate:attn.qkv:learned@b4@pos42",
+    "gate:attn.qkv:learned@b4@pos43",
+    "gate:attn.qkv:learned@b4@pos44",
+    "gate:attn.qkv:learned@b4@pos45",
+    "gate:attn.qkv:learned@b4@pos46",
+    "gate:attn.qkv:learned@b4@pos47",
+    "gate:attn.qkv:learned@b4@pos48",
+    "gate:attn.qkv:learned@b4@pos49",
+    "gate:attn.qkv:learned@b4@pos50",
+    "gate:attn.qkv:learned@b4@pos51"
+   ],
+   "explained": false,
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label14"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     -822742
+    ],
+    "ran": 147,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "chain",
+   "unit": "gate:attn.rope_k:model@b4",
+   "atoms": [
+    "gate:attn.rope_k:model@b4@pos27",
+    "gate:attn.rope_k:model@b4@pos28",
+    "gate:attn.rope_k:model@b4@pos29",
+    "gate:attn.rope_k:model@b4@pos30",
+    "gate:attn.rope_k:model@b4@pos31",
+    "gate:attn.rope_k:model@b4@pos32",
+    "gate:attn.rope_k:model@b4@pos33",
+    "gate:attn.rope_k:model@b4@pos34",
+    "gate:attn.rope_k:model@b4@pos35",
+    "gate:attn.rope_k:model@b4@pos36",
+    "gate:attn.rope_k:model@b4@pos38",
+    "gate:attn.rope_k:model@b4@pos39",
+    "gate:attn.rope_k:model@b4@pos40",
+    "gate:attn.rope_k:model@b4@pos41",
+    "gate:attn.rope_k:model@b4@pos42",
+    "gate:attn.rope_k:model@b4@pos43",
+    "gate:attn.rope_k:model@b4@pos44",
+    "gate:attn.rope_k:model@b4@pos45",
+    "gate:attn.rope_k:model@b4@pos46",
+    "gate:attn.rope_k:model@b4@pos47",
+    "gate:attn.rope_k:model@b4@pos48",
+    "gate:attn.rope_k:model@b4@pos49",
+    "gate:attn.rope_k:model@b4@pos50",
+    "gate:attn.rope_k:model@b4@pos51"
+   ],
+   "explained": false,
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label14"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     -863007
+    ],
+    "ran": 147,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "chain",
+   "unit": "gate:attn.rope_q:model@b1",
+   "atoms": [
+    "gate:attn.rope_q:model@b1@pos27",
+    "gate:attn.rope_q:model@b1@pos31",
+    "gate:attn.rope_q:model@b1@pos32",
+    "gate:attn.rope_q:model@b1@pos34",
+    "gate:attn.rope_q:model@b1@pos38",
+    "gate:attn.rope_q:model@b1@pos39",
+    "gate:attn.rope_q:model@b1@pos41",
+    "gate:attn.rope_q:model@b1@pos44",
+    "gate:attn.rope_q:model@b1@pos47",
+    "gate:attn.rope_q:model@b1@pos50"
+   ],
+   "explained": false,
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label14"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     -857590
+    ],
+    "ran": 150,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "chain",
+   "unit": "gate:attn.scores:model@b1",
+   "atoms": [
+    "gate:attn.scores:model@b1@pos27",
+    "gate:attn.scores:model@b1@pos28",
+    "gate:attn.scores:model@b1@pos29",
+    "gate:attn.scores:model@b1@pos30",
+    "gate:attn.scores:model@b1@pos31",
+    "gate:attn.scores:model@b1@pos32",
+    "gate:attn.scores:model@b1@pos33",
+    "gate:attn.scores:model@b1@pos34",
+    "gate:attn.scores:model@b1@pos35",
+    "gate:attn.scores:model@b1@pos36",
+    "gate:attn.scores:model@b1@pos37",
+    "gate:attn.scores:model@b1@pos38",
+    "gate:attn.scores:model@b1@pos39",
+    "gate:attn.scores:model@b1@pos40",
+    "gate:attn.scores:model@b1@pos41",
+    "gate:attn.scores:model@b1@pos42",
+    "gate:attn.scores:model@b1@pos43",
+    "gate:attn.scores:model@b1@pos44",
+    "gate:attn.scores:model@b1@pos45",
+    "gate:attn.scores:model@b1@pos46",
+    "gate:attn.scores:model@b1@pos47",
+    "gate:attn.scores:model@b1@pos48",
+    "gate:attn.scores:model@b1@pos49",
+    "gate:attn.scores:model@b1@pos50",
+    "gate:attn.scores:model@b1@pos51"
+   ],
+   "explained": false,
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label14"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     -908192
+    ],
+    "ran": 150,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "chain",
+   "unit": "gate:attn.softmax:model@b1",
+   "atoms": [
+    "gate:attn.softmax:model@b1@pos27",
+    "gate:attn.softmax:model@b1@pos28",
+    "gate:attn.softmax:model@b1@pos29",
+    "gate:attn.softmax:model@b1@pos30",
+    "gate:attn.softmax:model@b1@pos31",
+    "gate:attn.softmax:model@b1@pos32",
+    "gate:attn.softmax:model@b1@pos33",
+    "gate:attn.softmax:model@b1@pos34",
+    "gate:attn.softmax:model@b1@pos35",
+    "gate:attn.softmax:model@b1@pos36",
+    "gate:attn.softmax:model@b1@pos38",
+    "gate:attn.softmax:model@b1@pos39",
+    "gate:attn.softmax:model@b1@pos40",
+    "gate:attn.softmax:model@b1@pos41",
+    "gate:attn.softmax:model@b1@pos42",
+    "gate:attn.softmax:model@b1@pos43",
+    "gate:attn.softmax:model@b1@pos44",
+    "gate:attn.softmax:model@b1@pos45",
+    "gate:attn.softmax:model@b1@pos46",
+    "gate:attn.softmax:model@b1@pos47",
+    "gate:attn.softmax:model@b1@pos48",
+    "gate:attn.softmax:model@b1@pos49",
+    "gate:attn.softmax:model@b1@pos50",
+    "gate:attn.softmax:model@b1@pos51"
+   ],
+   "explained": false,
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label14"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     -908192
+    ],
+    "ran": 150,
+    "exact_noop": false,
+    "converged": null
+   }
+  },
+  {
+   "family": "chain",
+   "unit": "gate:kv.quant.K:model@b4",
+   "atoms": [
+    "gate:kv.quant.K:model@b4@pos27",
+    "gate:kv.quant.K:model@b4@pos28",
+    "gate:kv.quant.K:model@b4@pos29",
+    "gate:kv.quant.K:model@b4@pos30",
+    "gate:kv.quant.K:model@b4@pos31",
+    "gate:kv.quant.K:model@b4@pos32",
+    "gate:kv.quant.K:model@b4@pos33",
+    "gate:kv.quant.K:model@b4@pos34",
+    "gate:kv.quant.K:model@b4@pos35",
+    "gate:kv.quant.K:model@b4@pos36",
+    "gate:kv.quant.K:model@b4@pos38",
+    "gate:kv.quant.K:model@b4@pos39",
+    "gate:kv.quant.K:model@b4@pos40",
+    "gate:kv.quant.K:model@b4@pos41",
+    "gate:kv.quant.K:model@b4@pos42",
+    "gate:kv.quant.K:model@b4@pos43",
+    "gate:kv.quant.K:model@b4@pos44",
+    "gate:kv.quant.K:model@b4@pos45",
+    "gate:kv.quant.K:model@b4@pos46",
+    "gate:kv.quant.K:model@b4@pos47",
+    "gate:kv.quant.K:model@b4@pos48",
+    "gate:kv.quant.K:model@b4@pos49",
+    "gate:kv.quant.K:model@b4@pos50",
+    "gate:kv.quant.K:model@b4@pos51"
+   ],
+   "explained": false,
+   "outcome": {
+    "category": "other",
+    "answer": [
+     "label14"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     -863007
+    ],
+    "ran": 147,
+    "exact_noop": false,
+    "converged": null
+   }
+  }
+ ],
+ "negative_effects": [],
+ "sign_flips": [],
+ "cross_family": {
+  "gate:clock.decision:compiled@begin": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:state.t:compiled@begin": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:state.t:compiled@b1": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:state.t:compiled@b2": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:state.t:compiled@b3": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:state.t:compiled@b4": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:state.t:compiled@finish": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "state:p": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "state:t": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.residual:model@b3": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.residual:model@b4": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:ffn.cube:learned@b3": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:ffn.cube:learned@b4": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:final.norm:learned@finish": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:skill.inject:compiled@b2": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:skill.inject:compiled@b3": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:skill.inject:compiled@b4": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:state.logits:compiled@finish": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:state.x:compiled@b2": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:state.x:compiled@b3": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:state.x:compiled@b4": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:unembed:learned@finish": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "state:x": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.mix:model@b4": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.norm:learned@b4": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.o:learned@b4": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.qkv:learned@b4": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.quant:model@b4": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.mix:model@b1": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.norm:learned@b1": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.o:learned@b1": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.qkv:learned@b1": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.quant:model@b1": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.residual:model@b1": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.residual:model@b2": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:embed:learned@begin": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:ffn.cube:learned@b1": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:ffn.cube:learned@b2": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:phase:compiled@begin": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:skill.inject:compiled@b1": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:state.x:compiled@begin": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:state.x:compiled@b1": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:ffn.codes:model@b4": [
+   "leaf",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:ffn.norm:learned@b4": [
+   "leaf",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:ffn.pair:model@b4": [
+   "leaf",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:ffn.xy:learned@b4": [
+   "leaf",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:skill.add:compiled@b2": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:skill.projection:compiled@b2": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:skill.result_port:compiled@b2": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:state.ctx_tail:compiled@begin": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:state.ctx_tail:compiled@b1": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "state:ctx_tail": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "state:logits": [
+   "leaf",
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.mix:model@b2": [
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.norm:learned@b2": [
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.o:learned@b2": [
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.qkv:learned@b2": [
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:attn.quant:model@b2": [
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:cache.read.VT:compiled@b1": [
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:cache.read.VT:compiled@b2": [
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:cache.write.VT:compiled@begin": [
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:cache.write.VT:compiled@b1": [
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:cache.write.VT:compiled@b2": [
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:cache.write.VT:compiled@b3": [
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:cache.write.VT:compiled@b4": [
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:cache.write.VT:compiled@finish": [
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:kv.quant.V:model@b1": [
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "gate:kv.quant.V:model@b2": [
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ],
+  "state:VT": [
+   "delegate",
+   "nested",
+   "chain",
+   "siblings"
+  ]
+ }
+}

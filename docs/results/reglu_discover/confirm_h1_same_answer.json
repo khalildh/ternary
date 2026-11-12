@@ -1,0 +1,161 @@
+{
+ "delegate": {
+  "own": [
+   "delegate",
+   9,
+   1,
+   1
+  ],
+  "same_answer_donors": [
+   [
+    "delegate",
+    1,
+    9,
+    1
+   ]
+  ],
+  "runs": {
+   "('delegate', 1, 9, 1)": {
+    "DONE block1": {
+     "category": "kept",
+     "e": 0.0
+    },
+    "DONE block2": {
+     "category": "kept",
+     "e": 0.0
+    },
+    "DONE block3": {
+     "category": "kept",
+     "e": 0.001140861591528701
+    },
+    "DONE block4": {
+     "category": "kept",
+     "e": -0.0007056737778587152
+    },
+    "label block1": {
+     "category": "kept",
+     "e": 0.0
+    },
+    "DONE block2 K only": {
+     "category": "kept",
+     "e": 0.0
+    },
+    "DONE block2 V only": {
+     "category": "kept",
+     "e": 0.0
+    }
+   }
+  }
+ },
+ "nested": {
+  "own": [
+   "nested",
+   5,
+   3,
+   0
+  ],
+  "same_answer_donors": [
+   [
+    "nested",
+    3,
+    5,
+    0
+   ]
+  ],
+  "runs": {
+   "('nested', 3, 5, 0)": {
+    "DONE block1": {
+     "category": "kept",
+     "e": 0.0
+    },
+    "DONE block2": {
+     "category": "kept",
+     "e": 0.0
+    },
+    "DONE block3": {
+     "category": "kept",
+     "e": -0.003598302339409099
+    },
+    "DONE block4": {
+     "category": "kept",
+     "e": -0.002032740597110228
+    },
+    "label block1": {
+     "category": "kept",
+     "e": 0.0
+    },
+    "DONE block2 K only": {
+     "category": "kept",
+     "e": 0.0
+    },
+    "DONE block2 V only": {
+     "category": "kept",
+     "e": 0.0
+    }
+   }
+  }
+ },
+ "chain": {
+  "own": [
+   "chain",
+   2,
+   4,
+   1,
+   0
+  ],
+  "same_answer_donors": [],
+  "runs": {}
+ },
+ "siblings": {
+  "own": [
+   "siblings",
+   15,
+   2,
+   1,
+   10,
+   7
+  ],
+  "same_answer_donors": [
+   [
+    "siblings",
+    2,
+    15,
+    1,
+    7,
+    10
+   ]
+  ],
+  "runs": {
+   "('siblings', 2, 15, 1, 7, 10)": {
+    "DONE block1": {
+     "category": "kept",
+     "e": 0.0
+    },
+    "DONE block2": {
+     "category": "kept",
+     "e": 0.0017026451809060504
+    },
+    "DONE block3": {
+     "category": "kept",
+     "e": 0.009298374260011089
+    },
+    "DONE block4": {
+     "category": "kept",
+     "e": -0.0011464239085722462
+    },
+    "label block1": {
+     "category": "kept",
+     "e": 0.0
+    },
+    "DONE block2 K only": {
+     "category": "kept",
+     "e": 0.0013485235991629854
+    },
+    "DONE block2 V only": {
+     "category": "kept",
+     "e": -0.0011517893870835046
+    }
+   }
+  }
+ }
+}
