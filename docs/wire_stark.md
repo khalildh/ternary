@@ -250,7 +250,9 @@ $W reglu-verify inline.rprog inline.widths inline.setup leafp/tick_00{00..54}.pr
 Pieces: `tfs/reglu_stark_export.py` (Python glue: it reads the `.npz` archives and drives the Python `Run` shell and its
 C executor, which tern cannot load; it also builds the small test program), `wire_stark/src/reglu.rs` (program format,
 checked int64 evaluation, S_0 from a prompt, the answer from a state), `seg.rs` (the segmented STARK), `reglu_air.rs`
-(layout, bound analysis, witness), `reglu_tick.rs` (commands), `tests/test_reglu_stark.py`. crates.io downloads work
+(layout, bound analysis, witness), `reglu_tick.rs` (commands), `tests/test_reglu_stark.py`. `reglu-commit PROG WIDTHS STATES [--check]` prints a
+states file's commitments without proving and, with `--check`, whether the widths cover every value of its ticks (used
+by [the ReGLU kit](reglu_kit.md)). crates.io downloads work
 on this machine now (`static.crates.io` answers 200), but the prover stays dependency-free like the rest of the crate.
 
 ### Arithmetization
