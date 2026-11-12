@@ -60,6 +60,34 @@ def summary_logits(lg, clean_tok, corrupt_tok, intended):
                 intended=int(lg[intended]), clean_minus_corrupt=int(lg[clean_tok] - lg[corrupt_tok]))
 
 
+def through_by_component(prov, through):
+    """attribute()'s per-node `through` summed by component (largest magnitude first)."""
+    out = {}
+    for n, v in through.items():
+        c = prov.nodes[n]['component']
+        out[c] = out.get(c, 0) + v
+    return dict(sorted(out.items(), key=lambda kv: -abs(kv[1])))
+
+
+def timeline(run, prov):
+    """Per microtick of a LensRun: phase, position, changed wires per component and per kind (vs the previous
+    microtick)."""
+    rows = []
+    phases = {p['tick']: p for p in run.phases}
+    for i, counts in enumerate(run.node_changes):
+        tick = run.first_tick + i
+        ph = phases.get(tick, {})
+        comp, kind = {}, {}
+        for n in np.flatnonzero(counts):
+            c = prov.nodes[n]['component']
+            comp[c] = comp.get(c, 0) + int(counts[n])
+            k = prov.nodes[n]['kind']
+            kind[k] = kind.get(k, 0) + int(counts[n])
+        rows.append(dict(tick=tick, phase=int(ph.get('phase', -1)), at=int(ph.get('at', -1)),
+                         changed=int(run.changed[i]), components=comp, kinds=kind))
+    return rows
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--out', type=Path, default=OUT)
@@ -194,7 +222,8 @@ def main(argv=None):
         att[f'acc[{name(tok)}]'] = dict(value=r['value'], gates=r['gates'], leaves=len(r['leaves']),
                                          sum_exact=sum(k * v for k, v in r['leaves'].values()) == r['value'],
                                          by_kind=RL.aggregate(net, prov, r['leaves'], 'kind'),
-                                         top=list(RL.aggregate(net, prov, r['leaves'], 'element').items())[:6])
+                                         top=list(RL.aggregate(net, prov, r['leaves'], 'element').items())[:6],
+                                         through=through_by_component(prov, r['through']))
     copy_tick = 21 * TPT + 1
     b = corrupt.bank_at(copy_tick)
     tw = int(net.output_wires('t', 21))
@@ -234,6 +263,11 @@ def main(argv=None):
     bnd = RL.boundary(net, prov)
     report['boundary'] = [dict(source=k[0], reader=k[1], **v) for k, v in bnd.items()]
     report['seconds'] = time.time() - t0
+    from .reglu_lens_view import write_viewer
+    write_viewer(out / 'viewer.html', dict(
+        case=CORRUPT, tokens=[name(t) for t in corrupt.tokens], owners=corrupt.owners, timeline=timeline(corrupt, prov),
+        report={k: report[k] for k in ('runs', 'logits_at_finish', 'cache_patching', 'op_patching', 'head_patching',
+                                       'attention', 'attribution', 'boundary', 'transplant')}))
     (out / 'case_study.json').write_text(json.dumps(report, indent=1) + '\n')
     print(json.dumps(dict(runs=report['runs'], logits=report['logits_at_finish']), indent=1))
     return report

@@ -582,6 +582,20 @@ def replay(net, flat, tick, patches=None, ticks=None, provenance=None, keep_wire
     return r
 
 
+def feedback(net, flat, tick, n, patches=None):
+    """The raw recurrence without the Run shell: n microticks from input `flat` at absolute `tick`, each output's
+    state prefix narrowed per port dtype and fed back. Returns the n next states (flat int64 vectors)."""
+    net.patches = dict(patches or {})
+    net.calls = tick - 1
+    net.on_step = None
+    states = []
+    for _ in range(n):
+        out = net.step(flat)
+        flat = net.flat(net.typed(out[:net.nf]))
+        states.append(flat)
+    return states
+
+
 def fresh(net, prompt, patches=None, provenance=None, keep_wires=(), limit=None, state_edits=None):
     """A fresh LensRun of `prompt` (token ids). state_edits: {tick: {flat index: value}} written into the input
     state before that microtick (an intervention on the state rather than on a wire)."""

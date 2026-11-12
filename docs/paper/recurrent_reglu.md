@@ -451,6 +451,14 @@ For contrast, the architectural state that defines the run is 195,600 bytes.
   public prompt; tampered states, wires, prompts and proof bytes rejected), not for a whole conversation (measured
   extrapolation: ≈ 4.3 h for 55 ticks, ≈ 25 h for 313). The proofs are per tick (5 MB each, no aggregation), not
   zero-knowledge, not audited, and their range widths are calibrated on the proved runs.
+- **Interpretability: exact, but only as deep as the tools.** Every gate is labeled with its source tensor op (100 %
+  of 5,908,241, recovered by rebuilding the lowering with recorders; the rebuilt programs hash to the manifest), and
+  patches and replays from any microtick are exact ([reglu_lens.md](../reglu_lens.md)). On one clean/corrupted pair
+  they localize the 0/60 failure to block 2's cached value vector at the operand position: all four heads attend to
+  the operand exactly (weight 32768/32768), and transplanting that one cache entry from any in-range operand 0–15 makes
+  the root write that operand (16/16). No in-range source restores 16. Gate-level attribution is an exact integer
+  identity, but through rounding and division circuits it ends in constant cells, so it explains accumulators, not
+  rounded outputs. One pair, one seed.
 - **Ternary edges ≠ ternary model.** Edge coefficients are ±1, but constant cells hold int64 values, including the
   learned weights; activations are int64.
 
