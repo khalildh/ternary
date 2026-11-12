@@ -172,3 +172,19 @@ def test_midforward_fault_freezes_all_state(fixture):
     snapshot=state_bytes(r.state)
     for _ in range(7):assert r.tick()['stopped'][0]==1
     assert state_bytes(r.state)==snapshot
+
+
+def test_other_shapes_only_with_toy_only_false(fixture):
+    # docs/reglu_scaling.md re-lowers the program at other widths; the default keeps the toy's shape check.
+    import copy
+    p,_,_,actors,skill,nets,graphs=fixture
+    (p/'d64').mkdir(exist_ok=True)
+    cfg,params=HD.load_params(make_ckpt(p/'d64',[D.V,64,4,4,8,4,1,40]))
+    narrow=copy.copy(skill);narrow.projection=np.random.default_rng(1).choice([-1,1],(31,64)).astype(np.int64)*65536
+    with pytest.raises(ValueError,match='toy only'):compile_graph(cfg,params,actors,narrow,nets,p/'phase')
+    with pytest.raises(ValueError,match='projection'):compile_graph(cfg,params,actors,skill,nets,p/'phase',toy_only=False)
+    g=compile_graph(cfg,params,actors,narrow,nets,p/'phase',toy_only=False)
+    assert g.initial['KT'].shape==(4,nets.capacity,4,16) and g.initial['x'].shape==(1,64)
+    assert len(g.nodes)==len(graphs['inline'].nodes)
+    prompt=flat_teacher(('leaf',2,3,0),'inline');r=Run(g);r.run(prompt,len(prompt))   # it runs at the other width
+    assert r.ticks==6*len(prompt)+1

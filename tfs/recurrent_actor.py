@@ -17,9 +17,13 @@ from .compiled_clock import Ports, SIGNALS
 from .tensor_recurrence import Graph
 
 
-def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline'):
+def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',toy_only=True):
+    """toy_only=False lifts the d128 / L4 / V85 shape check, for measuring how the circuit grows
+    (scripts/research_reglu_scaling/, docs/reglu_scaling.md): the actor rules still name the toy's token ids, so a
+    graph of another shape is a sizing artifact, not a trained or tested system."""
     if mode not in ('inline','token','zero'):raise ValueError('mode')
-    if cfg.NL!=4 or cfg.V!=D.V or cfg.D!=D.WIDTH:raise ValueError('bounded four-block actor toy only')
+    if toy_only and (cfg.NL!=4 or cfg.V!=D.V or cfg.D!=D.WIDTH):raise ValueError('bounded four-block actor toy only')
+    if skill.projection.shape[1]!=cfg.D:raise ValueError('skill projection width differs from the model')
     if any(getattr(cfg,k,0) for k in ('GATE','FK','NG')) or getattr(cfg,'codegate',None) is not None:
         raise ValueError('gated/grouped/alternate blocks are not supported')
     if skill.inline_stage!='publish':raise ValueError('publish-stage toy required')
