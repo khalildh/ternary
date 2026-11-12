@@ -502,9 +502,50 @@ exactly what it should with the wrong input it is given; execution is correct an
 % ---------------------------------------------------------------------------------------------------------------------
 \section{Scaling}\label{sec:scaling}
 
-\tbd{Measured gate count, levels, state and proof rows per tick against width, layers, cache capacity, vocabulary and
-heads (re-lowered with random weights), the fitted terms and the extrapolation to a small real configuration. In
-progress.}
+To see how the circuit grows, we re-lowered the whole program (graph $\to$ arithmetic $\to$ scalar ReGLU) at 37 shapes
+with random integer weights: width $D$ 32--512, layers $L$ 2--16, heads $H$ 1--16, cache slots $N$ 40--512, vocabulary
+$V$ 85--1360 and FFN code width $F$ 4--32, varying one dimension at a time (26 shapes) and several at once (11). The
+rebuilt toy hashes to the shipped program. Weight values barely change the count (random weights $+0.1\%$, half the
+entries zeroed $-0.4\%$): each block's weights are selected by the phase every tick, so they are changing wires, and
+only a weight that is zero in every layer folds away. Fitting each group of source operations with terms from its
+construction predicts every shape within 0.3\% (0.4\% leave-one-out), and a 44.1M-gate shape held out of a fit made
+only on shapes up to 18.5M gates is predicted within 0.12\%.
+
+Per microtick the dominant term is $16\,LND$ gates of K/V cache multiplexers: every tick writes through a 5-gate mux
+at every (layer, slot, element) and reads every layer's bank through the layer one-hot. Next come $3{,}964\,HN$ for
+the integer softmax (bit-serial exponent, rounding and division per head and key), $16\,D^2 + 3.8\,F^2 D$ for the dense
+layers, and about $1{,}000\,V$ for the vocabulary. Depth stays at about 12.4k levels at every shape, because
+reductions are single gates of unbounded fan-in. The typed state is exactly $2LND + 8LNH + 48N + 8V + 16D + 872$ bytes.
+A static model of the STARK layout reproduces the toy's measured 10{,}223{,}616 padded rows exactly.
+
+Extrapolated, not measured, to $D{=}768$, $L{=}12$, $H{=}12$, $N{=}2048$, $V{=}32$k, $F{=}80$
+(Table~\ref{tab:scaling}): about 495M gates per microtick, 63\% of them cache muxes, and 40.5\,MB of state; at the
+measured prover rate, 8.2\,h per microtick and 4.8 days per token. The construction as it stands does not scale to a
+useful model, and the fits say why and what would change it. Keeping the cache in addressed memory with a
+memory-checking argument in the proof would remove the $LND$ term, and lookup tables for the exponent and division
+would shrink the softmax; the dense layers and the vocabulary head would then dominate, as in any per-token proof of
+a transformer. Caveats: one seed per shape; the arithmetic circuits' int64 domain checks were bypassed for counting
+($N{=}2048$ would need a wider probability division, so the softmax term is likely an underestimate); range-check rows
+are taken at the toy's share; prover time is assumed linear in padded rows.
+
+\begin{table}[h]\centering\small
+\begin{tabular}{@{}lrr@{}}\toprule
+ & toy (measured) & $D768$ $L12$ $N2048$ $V32$k (extrapolated) \\\midrule
+gates per microtick & 5{,}908{,}241 & 495M \\
+\quad K/V cache muxes ($16LND$) & 1.52M & 311M (63\%) \\
+\quad softmax and attention ($3{,}964HN$) & 2.74M & 107M (22\%) \\
+\quad vocabulary ($\approx1{,}000V$) & 0.12M & 40M (8\%) \\
+\quad dense layers ($16D^2{+}3.8F^2D$) & 1.53M & 37M (7\%) \\
+nonzero edges & 15.6M & 1.42G \\
+levels per microtick & 12{,}414 & $\approx$12.5k \\
+state (typed / raw) & 195.6\,kB / 1.36\,MB & 40.5\,MB / 307\,MB \\
+padded proof rows per microtick & 10.2M & 1.06G \\
+prove one microtick / one token & 284\,s / 28\,min & 8.2\,h / 4.8\,days \\\bottomrule
+\end{tabular}
+\caption{Circuit size per microtick, from per-group fits over 37 re-lowered shapes. The right column is an
+extrapolation ($H{=}12$, $F{=}80$, $L{+}2{=}14$ microticks per token). The toy's group split differs slightly from
+\S\ref{sec:substrate}'s provenance kinds because attention arithmetic is grouped with the softmax here.}\label{tab:scaling}
+\end{table}
 
 % ---------------------------------------------------------------------------------------------------------------------
 \section{Security assumptions and reproducibility}\label{sec:security}
@@ -591,13 +632,15 @@ one transition function, checked across executors and proved. A broader reading 
 could be compiled, model and runtime together, into one fixed transition system that serves as the common object for
 execution, replay, verification and inspection, so that the boundary between ``the model'' and ``the software that
 runs it'' stops mattering for these purposes. We state this as a conjecture, not a result. The evidence for it here is
-one toy; the evidence against it is cost (\S\ref{sec:scaling}): bounded multiplexers over the cache grow with its
-capacity, the integer softmax dominates the gate count, and proving is four orders of magnitude slower than running.
+one toy; the evidence against it is cost (\S\ref{sec:scaling}): at a small real size the circuit would be about
+495M gates per microtick, dominated by cache multiplexers (63\%) and the softmax (22\%), and proving a token would take
+days. Whether addressed memory with memory-checking arguments, lookup-based arithmetic and proof aggregation change that
+picture is the question a follow-up would have to answer.
+
 The analogy to nervous systems, where heterogeneous behavior arises from the organization of a fairly uniform element,
 is suggestive but breaks where it would matter most: here the runtime is compiled by hand and only the transformer is
 learned. A system in which the controlling machinery is itself learned, or rewired by the model, is a different and
-open problem. Whether addressed memory with memory-checking arguments, narrower datapaths derived from the proven bounds, and proof
-aggregation change that picture is the question a follow-up would have to answer.
+open problem.
 
 % ---------------------------------------------------------------------------------------------------------------------
 \section{Conclusion}
