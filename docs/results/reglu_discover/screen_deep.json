@@ -1,0 +1,9045 @@
+{
+ "family": "deep",
+ "own": [
+  "deep",
+  6,
+  11,
+  1
+ ],
+ "donor": [
+  "deep",
+  7,
+  11,
+  0
+ ],
+ "ticks": 385,
+ "tokens": [
+  "BOS",
+  "DEEP",
+  "BOOK_B",
+  "6",
+  "+",
+  "11",
+  "QEND",
+  "ASK",
+  "BOS",
+  "NEST",
+  "BOOK_B",
+  "6",
+  "+",
+  "11",
+  "QEND",
+  "GO",
+  "BOS",
+  "NEST",
+  "BOOK_B",
+  "6",
+  "+",
+  "11",
+  "QEND",
+  "ASK",
+  "BOS",
+  "DELEGATE",
+  "BOOK_B",
+  "6",
+  "+",
+  "11",
+  "QEND",
+  "GO",
+  "BOS",
+  "DELEGATE",
+  "BOOK_B",
+  "6",
+  "+",
+  "11",
+  "QEND",
+  "ASK",
+  "BOS",
+  "BOOK_B",
+  "6",
+  "+",
+  "11",
+  "=",
+  "GO",
+  "ERROR",
+  "DONE",
+  "PUBLISH",
+  "UNKNOWN",
+  "RET",
+  "RESULT",
+  "UNKNOWN",
+  "DONE",
+  "PUBLISH",
+  "UNKNOWN",
+  "RET",
+  "RESULT",
+  "UNKNOWN",
+  "DONE",
+  "PUBLISH",
+  "UNKNOWN",
+  "RET"
+ ],
+ "owners": [
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0
+ ],
+ "kinds": [
+  "prompt",
+  "prompt",
+  "prompt",
+  "prompt",
+  "prompt",
+  "prompt",
+  "prompt",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "copy",
+  "copy",
+  "copy",
+  "copy",
+  "copy",
+  "copy",
+  "copy",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "copy",
+  "copy",
+  "copy",
+  "copy",
+  "copy",
+  "copy",
+  "copy",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "copy",
+  "copy",
+  "learned",
+  "learned",
+  "learned",
+  "copy",
+  "copy",
+  "copy",
+  "learned",
+  "learned",
+  "learned",
+  "copy",
+  "copy",
+  "copy",
+  "learned",
+  "learned",
+  "learned"
+ ],
+ "roles": [
+  {
+   "pos": 0,
+   "token": "BOS",
+   "owner": 0,
+   "kind": "prompt",
+   "source": "struct",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 1,
+   "token": "DEEP",
+   "owner": 0,
+   "kind": "prompt",
+   "source": "struct",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 2,
+   "token": "BOOK_B",
+   "owner": 0,
+   "kind": "prompt",
+   "source": "book",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 3,
+   "token": "6",
+   "owner": 0,
+   "kind": "prompt",
+   "source": "number",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 4,
+   "token": "+",
+   "owner": 0,
+   "kind": "prompt",
+   "source": "plus",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 5,
+   "token": "11",
+   "owner": 0,
+   "kind": "prompt",
+   "source": "number",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 6,
+   "token": "QEND",
+   "owner": 0,
+   "kind": "prompt",
+   "source": "struct",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 7,
+   "token": "ASK",
+   "owner": 0,
+   "kind": "learned",
+   "source": "struct",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 8,
+   "token": "BOS",
+   "owner": 0,
+   "kind": "learned",
+   "source": "struct",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 9,
+   "token": "NEST",
+   "owner": 0,
+   "kind": "learned",
+   "source": "struct",
+   "writes": "book",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 10,
+   "token": "BOOK_B",
+   "owner": 0,
+   "kind": "learned",
+   "source": "book",
+   "writes": "number",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 11,
+   "token": "6",
+   "owner": 0,
+   "kind": "learned",
+   "source": "number",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 12,
+   "token": "+",
+   "owner": 0,
+   "kind": "learned",
+   "source": "plus",
+   "writes": "number",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 13,
+   "token": "11",
+   "owner": 0,
+   "kind": "learned",
+   "source": "number",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 14,
+   "token": "QEND",
+   "owner": 0,
+   "kind": "learned",
+   "source": "struct",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 15,
+   "token": "GO",
+   "owner": 0,
+   "kind": "learned",
+   "source": "struct",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 16,
+   "token": "BOS",
+   "owner": 1,
+   "kind": "copy",
+   "source": "struct",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 17,
+   "token": "NEST",
+   "owner": 1,
+   "kind": "copy",
+   "source": "struct",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 18,
+   "token": "BOOK_B",
+   "owner": 1,
+   "kind": "copy",
+   "source": "book",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 19,
+   "token": "6",
+   "owner": 1,
+   "kind": "copy",
+   "source": "number",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 20,
+   "token": "+",
+   "owner": 1,
+   "kind": "copy",
+   "source": "plus",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 21,
+   "token": "11",
+   "owner": 1,
+   "kind": "copy",
+   "source": "number",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 22,
+   "token": "QEND",
+   "owner": 1,
+   "kind": "copy",
+   "source": "struct",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 23,
+   "token": "ASK",
+   "owner": 1,
+   "kind": "learned",
+   "source": "struct",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 24,
+   "token": "BOS",
+   "owner": 1,
+   "kind": "learned",
+   "source": "struct",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 25,
+   "token": "DELEGATE",
+   "owner": 1,
+   "kind": "learned",
+   "source": "struct",
+   "writes": "book",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 26,
+   "token": "BOOK_B",
+   "owner": 1,
+   "kind": "learned",
+   "source": "book",
+   "writes": "number",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 27,
+   "token": "6",
+   "owner": 1,
+   "kind": "learned",
+   "source": "number",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 28,
+   "token": "+",
+   "owner": 1,
+   "kind": "learned",
+   "source": "plus",
+   "writes": "number",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 29,
+   "token": "11",
+   "owner": 1,
+   "kind": "learned",
+   "source": "number",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 30,
+   "token": "QEND",
+   "owner": 1,
+   "kind": "learned",
+   "source": "struct",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 31,
+   "token": "GO",
+   "owner": 1,
+   "kind": "learned",
+   "source": "struct",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 32,
+   "token": "BOS",
+   "owner": 2,
+   "kind": "copy",
+   "source": "struct",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 33,
+   "token": "DELEGATE",
+   "owner": 2,
+   "kind": "copy",
+   "source": "struct",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 34,
+   "token": "BOOK_B",
+   "owner": 2,
+   "kind": "copy",
+   "source": "book",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 35,
+   "token": "6",
+   "owner": 2,
+   "kind": "copy",
+   "source": "number",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 36,
+   "token": "+",
+   "owner": 2,
+   "kind": "copy",
+   "source": "plus",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 37,
+   "token": "11",
+   "owner": 2,
+   "kind": "copy",
+   "source": "number",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 38,
+   "token": "QEND",
+   "owner": 2,
+   "kind": "copy",
+   "source": "struct",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 39,
+   "token": "ASK",
+   "owner": 2,
+   "kind": "learned",
+   "source": "struct",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 40,
+   "token": "BOS",
+   "owner": 2,
+   "kind": "learned",
+   "source": "struct",
+   "writes": "book",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 41,
+   "token": "BOOK_B",
+   "owner": 2,
+   "kind": "learned",
+   "source": "book",
+   "writes": "number",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 42,
+   "token": "6",
+   "owner": 2,
+   "kind": "learned",
+   "source": "number",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 43,
+   "token": "+",
+   "owner": 2,
+   "kind": "learned",
+   "source": "plus",
+   "writes": "number",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 44,
+   "token": "11",
+   "owner": 2,
+   "kind": "learned",
+   "source": "number",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 45,
+   "token": "=",
+   "owner": 2,
+   "kind": "learned",
+   "source": "struct",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 46,
+   "token": "GO",
+   "owner": 2,
+   "kind": "learned",
+   "source": "struct",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 47,
+   "token": "ERROR",
+   "owner": 2,
+   "kind": "copy",
+   "source": "struct",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 48,
+   "token": "DONE",
+   "owner": 2,
+   "kind": "copy",
+   "source": "struct",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 49,
+   "token": "PUBLISH",
+   "owner": 2,
+   "kind": "learned",
+   "source": "struct",
+   "writes": "answer",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 50,
+   "token": "UNKNOWN",
+   "owner": 2,
+   "kind": "learned",
+   "source": "answer",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 51,
+   "token": "RET",
+   "owner": 2,
+   "kind": "learned",
+   "source": "struct",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 52,
+   "token": "RESULT",
+   "owner": 1,
+   "kind": "copy",
+   "source": "struct",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 53,
+   "token": "UNKNOWN",
+   "owner": 1,
+   "kind": "copy",
+   "source": "answer",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 54,
+   "token": "DONE",
+   "owner": 1,
+   "kind": "copy",
+   "source": "struct",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 55,
+   "token": "PUBLISH",
+   "owner": 1,
+   "kind": "learned",
+   "source": "struct",
+   "writes": "answer",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 56,
+   "token": "UNKNOWN",
+   "owner": 1,
+   "kind": "learned",
+   "source": "answer",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 57,
+   "token": "RET",
+   "owner": 1,
+   "kind": "learned",
+   "source": "struct",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 58,
+   "token": "RESULT",
+   "owner": 0,
+   "kind": "copy",
+   "source": "struct",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 59,
+   "token": "UNKNOWN",
+   "owner": 0,
+   "kind": "copy",
+   "source": "answer",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 60,
+   "token": "DONE",
+   "owner": 0,
+   "kind": "copy",
+   "source": "struct",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 61,
+   "token": "PUBLISH",
+   "owner": 0,
+   "kind": "learned",
+   "source": "struct",
+   "writes": "answer",
+   "leaf_actor": false,
+   "answer": false
+  },
+  {
+   "pos": 62,
+   "token": "UNKNOWN",
+   "owner": 0,
+   "kind": "learned",
+   "source": "answer",
+   "writes": "struct",
+   "leaf_actor": false,
+   "answer": true
+  },
+  {
+   "pos": 63,
+   "token": "RET",
+   "owner": 0,
+   "kind": "learned",
+   "source": "struct",
+   "writes": null,
+   "leaf_actor": false,
+   "answer": false
+  }
+ ],
+ "answer": [
+  "UNKNOWN"
+ ],
+ "donor_answer": [
+  "UNKNOWN"
+ ],
+ "margin": [
+  1059601
+ ],
+ "donor_margin": [
+  1034976
+ ],
+ "units": 504,
+ "live_units": 265,
+ "results": {
+  "gate:actor.control:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:actor.control:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:actor.control:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:actor.control:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:actor.control:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:actor.control:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:actor.control_read:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:actor.control_read:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:actor.control_read:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:actor.control_read:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:actor.control_read:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:actor.control_read:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:attn.dots:model@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 61,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.dots:model@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.017522633519598416,
+   "aligned": true,
+   "margins": [
+    1078168
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.dots:model@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0042978441885200185,
+   "aligned": true,
+   "margins": [
+    1055047
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.dots:model@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.015584168002861455,
+   "aligned": true,
+   "margins": [
+    1043088
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.dots:model@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.010823885594671956,
+   "aligned": true,
+   "margins": [
+    1071070
+   ],
+   "ran": 351,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.dots:model@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 62,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.mask:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:attn.mask:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:attn.mask:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:attn.mask:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:attn.mask:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:attn.mask:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:attn.mix:model@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.mix:model@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1029258
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.mix:model@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1030551
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.mix:model@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.02660341015155705,
+   "aligned": true,
+   "margins": [
+    1031412
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.mix:model@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.001779915269993139,
+   "aligned": true,
+   "margins": [
+    1061487
+   ],
+   "ran": 349,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.mix:model@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.norm:learned@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.norm:learned@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1029258
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.norm:learned@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1030551
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.norm:learned@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.02660341015155705,
+   "aligned": true,
+   "margins": [
+    1031412
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.norm:learned@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.001779915269993139,
+   "aligned": true,
+   "margins": [
+    1061487
+   ],
+   "ran": 369,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.norm:learned@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.o:learned@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.o:learned@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1029258
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.o:learned@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1030551
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.o:learned@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.02660341015155705,
+   "aligned": true,
+   "margins": [
+    1031412
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.o:learned@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.001779915269993139,
+   "aligned": true,
+   "margins": [
+    1061487
+   ],
+   "ran": 349,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.o:learned@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.qkv:learned@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.qkv:learned@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1029258
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.qkv:learned@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1030551
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.qkv:learned@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.02660341015155705,
+   "aligned": true,
+   "margins": [
+    1031412
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.qkv:learned@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.001779915269993139,
+   "aligned": true,
+   "margins": [
+    1061487
+   ],
+   "ran": 369,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.qkv:learned@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.quant:model@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.quant:model@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1029258
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.quant:model@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1030551
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.quant:model@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.02660341015155705,
+   "aligned": true,
+   "margins": [
+    1031412
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.quant:model@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.001779915269993139,
+   "aligned": true,
+   "margins": [
+    1061487
+   ],
+   "ran": 349,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.quant:model@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.residual:model@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.residual:model@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.residual:model@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.residual:model@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.residual:model@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 369,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.residual:model@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.rope_k:model@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.rope_k:model@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0041223064153393585,
+   "aligned": true,
+   "margins": [
+    1055233
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.rope_k:model@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.005684215096059743,
+   "aligned": true,
+   "margins": [
+    1053578
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.rope_k:model@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.01784917152777319,
+   "aligned": true,
+   "margins": [
+    1040688
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.rope_k:model@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.008936382657245511,
+   "aligned": true,
+   "margins": [
+    1069070
+   ],
+   "ran": 369,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.rope_k:model@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.rope_q:model@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.rope_q:model@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.005013207801804641,
+   "aligned": true,
+   "margins": [
+    1064913
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.rope_q:model@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.002384859961438315,
+   "aligned": true,
+   "margins": [
+    1062128
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.rope_q:model@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0003123817361440769,
+   "aligned": true,
+   "margins": [
+    1059270
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.rope_q:model@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.005466208506786988,
+   "aligned": true,
+   "margins": [
+    1053809
+   ],
+   "ran": 349,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.rope_q:model@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.scores:model@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 61,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.scores:model@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.017522633519598416,
+   "aligned": true,
+   "margins": [
+    1078168
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.scores:model@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0042978441885200185,
+   "aligned": true,
+   "margins": [
+    1055047
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.scores:model@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.015584168002861455,
+   "aligned": true,
+   "margins": [
+    1043088
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.scores:model@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.010823885594671956,
+   "aligned": true,
+   "margins": [
+    1071070
+   ],
+   "ran": 351,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.scores:model@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 62,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.softmax:model@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.softmax:model@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.017522633519598416,
+   "aligned": true,
+   "margins": [
+    1078168
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.softmax:model@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0042978441885200185,
+   "aligned": true,
+   "margins": [
+    1055047
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.softmax:model@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.015584168002861455,
+   "aligned": true,
+   "margins": [
+    1043088
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.softmax:model@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.010823885594671956,
+   "aligned": true,
+   "margins": [
+    1071070
+   ],
+   "ran": 349,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:attn.softmax:model@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.address:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:cache.address:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:cache.address:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:cache.address:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:cache.address:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:cache.address:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:cache.read.KS:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 61,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.KS:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0028095481223592653,
+   "aligned": true,
+   "margins": [
+    1056624
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.KS:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.013909009145895483,
+   "aligned": true,
+   "margins": [
+    1044863
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.KS:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.002795391850328567,
+   "aligned": true,
+   "margins": [
+    1056639
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.KS:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.0017940715420238372,
+   "aligned": true,
+   "margins": [
+    1061502
+   ],
+   "ran": 351,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.KS:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 62,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.KT:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 61,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.KT:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.014003384292766806,
+   "aligned": true,
+   "margins": [
+    1044763
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.KT:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0012891645062622628,
+   "aligned": true,
+   "margins": [
+    1058235
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.KT:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.016854457479749452,
+   "aligned": true,
+   "margins": [
+    1041742
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.KT:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0011315580109871545,
+   "aligned": true,
+   "margins": [
+    1058402
+   ],
+   "ran": 351,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.KT:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 62,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.VS:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 61,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.VS:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.007086629778567593,
+   "aligned": true,
+   "margins": [
+    1067110
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.VS:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0025566227287441216,
+   "aligned": true,
+   "margins": [
+    1056892
+   ],
+   "ran": 366,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.VS:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.002013965634234018,
+   "aligned": true,
+   "margins": [
+    1057467
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.VS:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.00907983288048992,
+   "aligned": true,
+   "margins": [
+    1069222
+   ],
+   "ran": 351,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.VS:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 62,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.VT:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 61,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.VT:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1013447
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.VT:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1027638
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.VT:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.014213840870289854,
+   "aligned": true,
+   "margins": [
+    1044540
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.VT:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.014274240964287501,
+   "aligned": true,
+   "margins": [
+    1044476
+   ],
+   "ran": 351,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.read.VT:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 62,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.KS:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.007541517986487367,
+   "aligned": true,
+   "margins": [
+    1051610
+   ],
+   "ran": 367,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.KS:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.011992249912938928,
+   "aligned": true,
+   "margins": [
+    1046894
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.KS:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.008575869596197059,
+   "aligned": true,
+   "margins": [
+    1050514
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.KS:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.005456770992099857,
+   "aligned": true,
+   "margins": [
+    1053819
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.KS:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.005041520345866038,
+   "aligned": true,
+   "margins": [
+    1054259
+   ],
+   "ran": 369,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.KS:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.007541517986487367,
+   "aligned": true,
+   "margins": [
+    1051610
+   ],
+   "ran": 368,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.KT:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.014171372054197759,
+   "aligned": true,
+   "margins": [
+    1044585
+   ],
+   "ran": 367,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.KT:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.014141172007198936,
+   "aligned": true,
+   "margins": [
+    1044617
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.KT:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.013836340282804565,
+   "aligned": true,
+   "margins": [
+    1044940
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.KT:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.011552461728518565,
+   "aligned": true,
+   "margins": [
+    1047360
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.KT:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.012465069398764251,
+   "aligned": true,
+   "margins": [
+    1046393
+   ],
+   "ran": 369,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.KT:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.014171372054197759,
+   "aligned": true,
+   "margins": [
+    1044585
+   ],
+   "ran": 368,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.VS:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0030417109836627185,
+   "aligned": true,
+   "margins": [
+    1056378
+   ],
+   "ran": 367,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.VS:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0011674205667982572,
+   "aligned": true,
+   "margins": [
+    1058364
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.VS:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.003403167796179883,
+   "aligned": true,
+   "margins": [
+    1055995
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.VS:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0004360131785455091,
+   "aligned": true,
+   "margins": [
+    1059139
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.VS:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0030426547351314315,
+   "aligned": true,
+   "margins": [
+    1056377
+   ],
+   "ran": 369,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.VS:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0030417109836627185,
+   "aligned": true,
+   "margins": [
+    1056378
+   ],
+   "ran": 368,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.VT:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1019331
+   ],
+   "ran": 367,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.VT:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1023850
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.VT:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1019981
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.VT:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1016458
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.VT:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1018733
+   ],
+   "ran": 369,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:cache.write.VT:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1019331
+   ],
+   "ran": 368,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:clock.decision:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 373,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:clock.decision:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 62,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:clock.decision:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 62,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:clock.decision:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 62,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:clock.decision:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 62,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:clock.decision:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 62,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:embed:learned@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 373,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:embed:learned@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:embed:learned@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:embed:learned@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:embed:learned@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:embed:learned@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.codes:model@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.codes:model@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.014216672124695994,
+   "aligned": true,
+   "margins": [
+    1044537
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.codes:model@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.006781798054173222,
+   "aligned": true,
+   "margins": [
+    1052415
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.codes:model@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.0007606636837828579,
+   "aligned": true,
+   "margins": [
+    1060407
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.codes:model@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.033174751628207225,
+   "aligned": true,
+   "margins": [
+    1024449
+   ],
+   "ran": 349,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.codes:model@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.cube:learned@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.cube:learned@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.cube:learned@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.cube:learned@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.cube:learned@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 369,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.cube:learned@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.norm:learned@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.norm:learned@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.014216672124695994,
+   "aligned": true,
+   "margins": [
+    1044537
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.norm:learned@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.006781798054173222,
+   "aligned": true,
+   "margins": [
+    1052415
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.norm:learned@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.0007606636837828579,
+   "aligned": true,
+   "margins": [
+    1060407
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.norm:learned@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.033174751628207225,
+   "aligned": true,
+   "margins": [
+    1024449
+   ],
+   "ran": 349,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.norm:learned@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.pair:model@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.pair:model@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.014216672124695994,
+   "aligned": true,
+   "margins": [
+    1044537
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.pair:model@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.006781798054173222,
+   "aligned": true,
+   "margins": [
+    1052415
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.pair:model@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.0007606636837828579,
+   "aligned": true,
+   "margins": [
+    1060407
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.pair:model@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.033174751628207225,
+   "aligned": true,
+   "margins": [
+    1024449
+   ],
+   "ran": 349,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.pair:model@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.xy:learned@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.xy:learned@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.014216672124695994,
+   "aligned": true,
+   "margins": [
+    1044537
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.xy:learned@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.006781798054173222,
+   "aligned": true,
+   "margins": [
+    1052415
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.xy:learned@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.0007606636837828579,
+   "aligned": true,
+   "margins": [
+    1060407
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.xy:learned@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.033174751628207225,
+   "aligned": true,
+   "margins": [
+    1024449
+   ],
+   "ran": 349,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:ffn.xy:learned@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:final.norm:learned@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:final.norm:learned@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:final.norm:learned@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:final.norm:learned@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:final.norm:learned@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:final.norm:learned@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 368,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:kv.quant.K:model@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:kv.quant.K:model@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0041223064153393585,
+   "aligned": true,
+   "margins": [
+    1055233
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:kv.quant.K:model@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.005684215096059743,
+   "aligned": true,
+   "margins": [
+    1053578
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:kv.quant.K:model@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.01784917152777319,
+   "aligned": true,
+   "margins": [
+    1040688
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:kv.quant.K:model@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": -0.008936382657245511,
+   "aligned": true,
+   "margins": [
+    1069070
+   ],
+   "ran": 369,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:kv.quant.K:model@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:kv.quant.V:model@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:kv.quant.V:model@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    994009
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:kv.quant.V:model@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1023539
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:kv.quant.V:model@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.012215919011023962,
+   "aligned": true,
+   "margins": [
+    1046657
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:kv.quant.V:model@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.00947526474588076,
+   "aligned": true,
+   "margins": [
+    1049561
+   ],
+   "ran": 369,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:kv.quant.V:model@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:phase:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 373,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:phase:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:phase:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:phase:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:phase:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:phase:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:skill.add:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 47,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:skill.add:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 47,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:skill.add:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 47,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:skill.add:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 47,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:skill.add:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 47,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:skill.add:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 47,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:skill.inject:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:skill.inject:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:skill.inject:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:skill.inject:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:skill.inject:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 369,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:skill.inject:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:skill.projection:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:skill.projection:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:skill.projection:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:skill.projection:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:skill.projection:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:skill.projection:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:skill.result_port:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:skill.result_port:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:skill.result_port:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:skill.result_port:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:skill.result_port:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:skill.result_port:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.at:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.at:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.at:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.at:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.at:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.at:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.c:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.c:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.c:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.c:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.c:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.c:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_active:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_active:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_active:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_active:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_active:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_active:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_address:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_address:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_address:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_address:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_address:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_address:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_argmax:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 86,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.ctx_argmax:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 78,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.ctx_argmax:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 65,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.ctx_argmax:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 52,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.ctx_argmax:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 39,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.ctx_argmax:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 26,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.ctx_bad_copy:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_bad_copy:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_bad_copy:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_bad_copy:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_bad_copy:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_bad_copy:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_bad_prompt:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_bad_prompt:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_bad_prompt:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_bad_prompt:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_bad_prompt:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_bad_prompt:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_before:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_before:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_before:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_before:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_before:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_before:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_candidate:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_candidate:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_candidate:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_candidate:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_candidate:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_candidate:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_fault:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_fault:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_fault:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_fault:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_fault:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_fault:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_forced:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_forced:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_forced:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_forced:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_forced:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_forced:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_from_model:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_from_model:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_from_model:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_from_model:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_from_model:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_from_model:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_from_prompt:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_from_prompt:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_from_prompt:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_from_prompt:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_from_prompt:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_from_prompt:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_k:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_k:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_k:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_k:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_k:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_k:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_live:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_live:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_live:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_live:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_live:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_live:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_local:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_local:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_local:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_local:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_local:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_local:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_next_at:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_next_at:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_next_at:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_next_at:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_next_at:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_next_at:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_owner:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_owner:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_owner:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_owner:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_owner:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_owner:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_skill:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_skill:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_skill:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_skill:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_skill:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_skill:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_skill_forced:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_skill_forced:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_skill_forced:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_skill_forced:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_skill_forced:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_skill_forced:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.ctx_tail:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 287,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.ctx_tail:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 282,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.ctx_tail:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 235,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.ctx_tail:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 188,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.ctx_tail:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 141,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.ctx_tail:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 94,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.ctx_token:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 108,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.ctx_token:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 102,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.ctx_token:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 96,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.ctx_token:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 90,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.ctx_token:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 84,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.ctx_token:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 24,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.fault:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.fault:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.fault:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.fault:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.fault:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.fault:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.j:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.j:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.j:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.j:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.j:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.j:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.logits:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 342,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.logits:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 288,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.logits:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 231,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.logits:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 174,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.logits:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 117,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.logits:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 368,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.o:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.o:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.o:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.o:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.o:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.o:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.pending:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.pending:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.pending:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.pending:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.pending:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.pending:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.regs:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.regs:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.regs:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.regs:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.regs:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.regs:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:state.t:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1059601
+   ],
+   "ran": 373,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.t:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1059601
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.t:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1059601
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.t:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1059601
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.t:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1059601
+   ],
+   "ran": 369,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.t:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1059601
+   ],
+   "ran": 368,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.tlast:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 72,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.tlast:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 66,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.tlast:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 54,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.tlast:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 42,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.tlast:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 30,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.tlast:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 78,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.x:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 373,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.x:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.x:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.x:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 370,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.x:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 369,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.x:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 116,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.xlast:compiled@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 342,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.xlast:compiled@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 288,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.xlast:compiled@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 231,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.xlast:compiled@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 174,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.xlast:compiled@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 117,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:state.xlast:compiled@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 346,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:unembed:learned@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 57,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:unembed:learned@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 12,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:unembed:learned@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:unembed:learned@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:unembed:learned@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 58,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:unembed:learned@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 368,
+   "exact_noop": false,
+   "converged": null
+  },
+  "gate:weights.C:learned@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.C:learned@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.C:learned@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.C:learned@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.C:learned@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.C:learned@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.ga:learned@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.ga:learned@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.ga:learned@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.ga:learned@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.ga:learned@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.ga:learned@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.gm:learned@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.gm:learned@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.gm:learned@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.gm:learned@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.gm:learned@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.gm:learned@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.o:learned@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.o:learned@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.o:learned@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.o:learned@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.o:learned@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.o:learned@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.qkv:learned@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.qkv:learned@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.qkv:learned@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.qkv:learned@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.qkv:learned@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.qkv:learned@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.xy:learned@begin": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.xy:learned@b1": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.xy:learned@b2": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.xy:learned@b3": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.xy:learned@b4": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "gate:weights.xy:learned@finish": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:phase": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:at": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:fault": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:budget": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:prompt_length": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:p": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 385,
+   "exact_noop": false,
+   "converged": null
+  },
+  "state:t": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1059601
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "state:o": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:j": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:c": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:regs": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:logits": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1037921
+   ],
+   "ran": 367,
+   "exact_noop": false,
+   "converged": null
+  },
+  "state:pending": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:ctx_argmax": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 78,
+   "exact_noop": false,
+   "converged": null
+  },
+  "state:ctx_active": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:ctx_fault": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:ctx_bad_copy": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:ctx_bad_prompt": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:ctx_token": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 102,
+   "exact_noop": false,
+   "converged": null
+  },
+  "state:ctx_address": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:ctx_owner": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:ctx_local": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:ctx_next_at": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:ctx_forced": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:ctx_skill_forced": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:ctx_from_prompt": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:ctx_from_model": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:ctx_k": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:ctx_tail": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 282,
+   "exact_noop": false,
+   "converged": null
+  },
+  "state:ctx_candidate": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:ctx_before": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:ctx_live": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:ctx_skill": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:intervention_target": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:intervention_delta": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 0,
+   "exact_noop": true,
+   "converged": null
+  },
+  "state:x": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 372,
+   "exact_noop": false,
+   "converged": null
+  },
+  "state:xlast": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 343,
+   "exact_noop": false,
+   "converged": null
+  },
+  "state:tlast": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0,
+   "aligned": true,
+   "margins": [
+    1059601
+   ],
+   "ran": 72,
+   "exact_noop": false,
+   "converged": null
+  },
+  "state:KT": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.014171372054197759,
+   "aligned": true,
+   "margins": [
+    1044585
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "state:KS": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.007541517986487367,
+   "aligned": true,
+   "margins": [
+    1051610
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "state:VT": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1019331
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  },
+  "state:VS": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": 0.0030417109836627185,
+   "aligned": true,
+   "margins": [
+    1056378
+   ],
+   "ran": 371,
+   "exact_noop": false,
+   "converged": null
+  }
+ },
+ "ranking": [
+  "gate:ffn.codes:model@b4",
+  "gate:ffn.norm:learned@b4",
+  "gate:ffn.pair:model@b4",
+  "gate:ffn.xy:learned@b4",
+  "gate:attn.mix:model@b3",
+  "gate:attn.norm:learned@b3",
+  "gate:attn.o:learned@b3",
+  "gate:attn.qkv:learned@b3",
+  "gate:attn.quant:model@b3",
+  "gate:attn.rope_k:model@b3",
+  "gate:kv.quant.K:model@b3",
+  "gate:cache.read.KT:compiled@b3",
+  "gate:attn.dots:model@b3",
+  "gate:attn.scores:model@b3",
+  "gate:attn.softmax:model@b3",
+  "gate:cache.read.VT:compiled@b4",
+  "gate:ffn.codes:model@b1",
+  "gate:ffn.norm:learned@b1",
+  "gate:ffn.pair:model@b1",
+  "gate:ffn.xy:learned@b1",
+  "gate:cache.read.VT:compiled@b3",
+  "gate:cache.write.KT:compiled@begin",
+  "gate:cache.write.KT:compiled@finish",
+  "state:KT",
+  "gate:cache.write.KT:compiled@b1",
+  "gate:cache.read.KT:compiled@b1",
+  "gate:cache.read.KS:compiled@b2",
+  "gate:cache.write.KT:compiled@b2",
+  "gate:cache.write.KT:compiled@b4",
+  "gate:kv.quant.V:model@b3",
+  "gate:cache.write.KS:compiled@b1",
+  "gate:cache.write.KT:compiled@b3",
+  "gate:kv.quant.V:model@b4",
+  "gate:cache.write.KS:compiled@b2",
+  "gate:cache.write.KS:compiled@begin",
+  "gate:cache.write.KS:compiled@finish",
+  "state:KS",
+  "gate:ffn.codes:model@b2",
+  "gate:ffn.norm:learned@b2",
+  "gate:ffn.pair:model@b2",
+  "gate:ffn.xy:learned@b2",
+  "gate:attn.rope_k:model@b2",
+  "gate:kv.quant.K:model@b2",
+  "gate:attn.rope_q:model@b4",
+  "gate:cache.write.KS:compiled@b3",
+  "gate:cache.write.KS:compiled@b4",
+  "gate:attn.dots:model@b2",
+  "gate:attn.scores:model@b2",
+  "gate:attn.softmax:model@b2",
+  "gate:attn.rope_k:model@b1",
+  "gate:kv.quant.K:model@b1",
+  "gate:cache.write.VS:compiled@b2",
+  "gate:cache.write.VS:compiled@b4",
+  "gate:cache.write.VS:compiled@begin",
+  "gate:cache.write.VS:compiled@finish",
+  "state:VS",
+  "gate:cache.read.KS:compiled@b1",
+  "gate:cache.read.KS:compiled@b3",
+  "gate:cache.read.VS:compiled@b2",
+  "gate:cache.read.VS:compiled@b3",
+  "gate:cache.read.KT:compiled@b2",
+  "gate:cache.write.VS:compiled@b1",
+  "gate:cache.read.KT:compiled@b4",
+  "gate:cache.write.VS:compiled@b3",
+  "gate:attn.rope_q:model@b3",
+  "gate:actor.control:compiled@begin",
+  "gate:actor.control:compiled@b1",
+  "gate:actor.control:compiled@b2",
+  "gate:actor.control:compiled@b3",
+  "gate:actor.control:compiled@b4",
+  "gate:actor.control:compiled@finish",
+  "gate:actor.control_read:compiled@begin",
+  "gate:actor.control_read:compiled@b1",
+  "gate:actor.control_read:compiled@b2",
+  "gate:actor.control_read:compiled@b3",
+  "gate:actor.control_read:compiled@b4",
+  "gate:actor.control_read:compiled@finish",
+  "gate:attn.dots:model@begin",
+  "gate:attn.dots:model@finish",
+  "gate:attn.mask:compiled@begin",
+  "gate:attn.mask:compiled@b1",
+  "gate:attn.mask:compiled@b2",
+  "gate:attn.mask:compiled@b3",
+  "gate:attn.mask:compiled@b4",
+  "gate:attn.mask:compiled@finish",
+  "gate:attn.mix:model@begin",
+  "gate:attn.mix:model@b1",
+  "gate:attn.mix:model@b2",
+  "gate:attn.mix:model@finish",
+  "gate:attn.norm:learned@begin",
+  "gate:attn.norm:learned@b1",
+  "gate:attn.norm:learned@b2",
+  "gate:attn.norm:learned@finish",
+  "gate:attn.o:learned@begin",
+  "gate:attn.o:learned@b1",
+  "gate:attn.o:learned@b2",
+  "gate:attn.o:learned@finish",
+  "gate:attn.qkv:learned@begin",
+  "gate:attn.qkv:learned@b1",
+  "gate:attn.qkv:learned@b2",
+  "gate:attn.qkv:learned@finish",
+  "gate:attn.quant:model@begin",
+  "gate:attn.quant:model@b1",
+  "gate:attn.quant:model@b2",
+  "gate:attn.quant:model@finish",
+  "gate:attn.residual:model@begin",
+  "gate:attn.residual:model@b1",
+  "gate:attn.residual:model@b2",
+  "gate:attn.residual:model@b3",
+  "gate:attn.residual:model@b4",
+  "gate:attn.residual:model@finish",
+  "gate:attn.rope_k:model@begin",
+  "gate:attn.rope_k:model@finish",
+  "gate:attn.rope_q:model@begin",
+  "gate:attn.rope_q:model@finish",
+  "gate:attn.scores:model@begin",
+  "gate:attn.scores:model@finish",
+  "gate:attn.softmax:model@begin",
+  "gate:attn.softmax:model@finish",
+  "gate:cache.address:compiled@begin",
+  "gate:cache.address:compiled@b1",
+  "gate:cache.address:compiled@b2",
+  "gate:cache.address:compiled@b3",
+  "gate:cache.address:compiled@b4",
+  "gate:cache.address:compiled@finish",
+  "gate:cache.read.KS:compiled@begin",
+  "gate:cache.read.KS:compiled@finish",
+  "gate:cache.read.KT:compiled@begin",
+  "gate:cache.read.KT:compiled@finish",
+  "gate:cache.read.VS:compiled@begin",
+  "gate:cache.read.VS:compiled@finish",
+  "gate:cache.read.VT:compiled@begin",
+  "gate:cache.read.VT:compiled@b1",
+  "gate:cache.read.VT:compiled@b2",
+  "gate:cache.read.VT:compiled@finish",
+  "gate:cache.write.VT:compiled@begin",
+  "gate:cache.write.VT:compiled@b1",
+  "gate:cache.write.VT:compiled@b2",
+  "gate:cache.write.VT:compiled@b3",
+  "gate:cache.write.VT:compiled@b4",
+  "gate:cache.write.VT:compiled@finish",
+  "gate:clock.decision:compiled@begin",
+  "gate:clock.decision:compiled@b1",
+  "gate:clock.decision:compiled@b2",
+  "gate:clock.decision:compiled@b3",
+  "gate:clock.decision:compiled@b4",
+  "gate:clock.decision:compiled@finish",
+  "gate:embed:learned@begin",
+  "gate:embed:learned@b1",
+  "gate:embed:learned@b2",
+  "gate:embed:learned@b3",
+  "gate:embed:learned@b4",
+  "gate:embed:learned@finish",
+  "gate:ffn.codes:model@begin",
+  "gate:ffn.codes:model@finish",
+  "gate:ffn.cube:learned@begin",
+  "gate:ffn.cube:learned@b1",
+  "gate:ffn.cube:learned@b2",
+  "gate:ffn.cube:learned@b3",
+  "gate:ffn.cube:learned@b4",
+  "gate:ffn.cube:learned@finish",
+  "gate:ffn.norm:learned@begin",
+  "gate:ffn.norm:learned@finish",
+  "gate:ffn.pair:model@begin",
+  "gate:ffn.pair:model@finish",
+  "gate:ffn.xy:learned@begin",
+  "gate:ffn.xy:learned@finish",
+  "gate:final.norm:learned@begin",
+  "gate:final.norm:learned@b1",
+  "gate:final.norm:learned@b2",
+  "gate:final.norm:learned@b3",
+  "gate:final.norm:learned@b4",
+  "gate:final.norm:learned@finish",
+  "gate:kv.quant.K:model@begin",
+  "gate:kv.quant.K:model@finish",
+  "gate:kv.quant.V:model@begin",
+  "gate:kv.quant.V:model@b1",
+  "gate:kv.quant.V:model@b2",
+  "gate:kv.quant.V:model@finish",
+  "gate:phase:compiled@begin",
+  "gate:phase:compiled@b1",
+  "gate:phase:compiled@b2",
+  "gate:phase:compiled@b3",
+  "gate:phase:compiled@b4",
+  "gate:phase:compiled@finish",
+  "gate:skill.add:compiled@begin",
+  "gate:skill.add:compiled@b1",
+  "gate:skill.add:compiled@b2",
+  "gate:skill.add:compiled@b3",
+  "gate:skill.add:compiled@b4",
+  "gate:skill.add:compiled@finish",
+  "gate:skill.inject:compiled@begin",
+  "gate:skill.inject:compiled@b1",
+  "gate:skill.inject:compiled@b2",
+  "gate:skill.inject:compiled@b3",
+  "gate:skill.inject:compiled@b4",
+  "gate:skill.inject:compiled@finish",
+  "gate:skill.projection:compiled@begin",
+  "gate:skill.projection:compiled@b1",
+  "gate:skill.projection:compiled@b2",
+  "gate:skill.projection:compiled@b3",
+  "gate:skill.projection:compiled@b4",
+  "gate:skill.projection:compiled@finish",
+  "gate:skill.result_port:compiled@begin",
+  "gate:skill.result_port:compiled@b1",
+  "gate:skill.result_port:compiled@b2",
+  "gate:skill.result_port:compiled@b3",
+  "gate:skill.result_port:compiled@b4",
+  "gate:skill.result_port:compiled@finish",
+  "gate:state.at:compiled@begin",
+  "gate:state.at:compiled@b1",
+  "gate:state.at:compiled@b2",
+  "gate:state.at:compiled@b3",
+  "gate:state.at:compiled@b4",
+  "gate:state.at:compiled@finish",
+  "gate:state.c:compiled@begin",
+  "gate:state.c:compiled@b1",
+  "gate:state.c:compiled@b2",
+  "gate:state.c:compiled@b3",
+  "gate:state.c:compiled@b4",
+  "gate:state.c:compiled@finish",
+  "gate:state.ctx_active:compiled@begin",
+  "gate:state.ctx_active:compiled@b1",
+  "gate:state.ctx_active:compiled@b2",
+  "gate:state.ctx_active:compiled@b3",
+  "gate:state.ctx_active:compiled@b4",
+  "gate:state.ctx_active:compiled@finish",
+  "gate:state.ctx_address:compiled@begin",
+  "gate:state.ctx_address:compiled@b1",
+  "gate:state.ctx_address:compiled@b2",
+  "gate:state.ctx_address:compiled@b3",
+  "gate:state.ctx_address:compiled@b4",
+  "gate:state.ctx_address:compiled@finish",
+  "gate:state.ctx_argmax:compiled@begin",
+  "gate:state.ctx_argmax:compiled@b1",
+  "gate:state.ctx_argmax:compiled@b2",
+  "gate:state.ctx_argmax:compiled@b3",
+  "gate:state.ctx_argmax:compiled@b4",
+  "gate:state.ctx_argmax:compiled@finish",
+  "gate:state.ctx_bad_copy:compiled@begin",
+  "gate:state.ctx_bad_copy:compiled@b1",
+  "gate:state.ctx_bad_copy:compiled@b2",
+  "gate:state.ctx_bad_copy:compiled@b3",
+  "gate:state.ctx_bad_copy:compiled@b4",
+  "gate:state.ctx_bad_copy:compiled@finish",
+  "gate:state.ctx_bad_prompt:compiled@begin",
+  "gate:state.ctx_bad_prompt:compiled@b1",
+  "gate:state.ctx_bad_prompt:compiled@b2",
+  "gate:state.ctx_bad_prompt:compiled@b3",
+  "gate:state.ctx_bad_prompt:compiled@b4",
+  "gate:state.ctx_bad_prompt:compiled@finish",
+  "gate:state.ctx_before:compiled@begin",
+  "gate:state.ctx_before:compiled@b1",
+  "gate:state.ctx_before:compiled@b2",
+  "gate:state.ctx_before:compiled@b3",
+  "gate:state.ctx_before:compiled@b4",
+  "gate:state.ctx_before:compiled@finish",
+  "gate:state.ctx_candidate:compiled@begin",
+  "gate:state.ctx_candidate:compiled@b1",
+  "gate:state.ctx_candidate:compiled@b2",
+  "gate:state.ctx_candidate:compiled@b3",
+  "gate:state.ctx_candidate:compiled@b4",
+  "gate:state.ctx_candidate:compiled@finish",
+  "gate:state.ctx_fault:compiled@begin",
+  "gate:state.ctx_fault:compiled@b1",
+  "gate:state.ctx_fault:compiled@b2",
+  "gate:state.ctx_fault:compiled@b3",
+  "gate:state.ctx_fault:compiled@b4",
+  "gate:state.ctx_fault:compiled@finish",
+  "gate:state.ctx_forced:compiled@begin",
+  "gate:state.ctx_forced:compiled@b1",
+  "gate:state.ctx_forced:compiled@b2",
+  "gate:state.ctx_forced:compiled@b3",
+  "gate:state.ctx_forced:compiled@b4",
+  "gate:state.ctx_forced:compiled@finish",
+  "gate:state.ctx_from_model:compiled@begin",
+  "gate:state.ctx_from_model:compiled@b1",
+  "gate:state.ctx_from_model:compiled@b2",
+  "gate:state.ctx_from_model:compiled@b3",
+  "gate:state.ctx_from_model:compiled@b4",
+  "gate:state.ctx_from_model:compiled@finish",
+  "gate:state.ctx_from_prompt:compiled@begin",
+  "gate:state.ctx_from_prompt:compiled@b1",
+  "gate:state.ctx_from_prompt:compiled@b2",
+  "gate:state.ctx_from_prompt:compiled@b3",
+  "gate:state.ctx_from_prompt:compiled@b4",
+  "gate:state.ctx_from_prompt:compiled@finish",
+  "gate:state.ctx_k:compiled@begin",
+  "gate:state.ctx_k:compiled@b1",
+  "gate:state.ctx_k:compiled@b2",
+  "gate:state.ctx_k:compiled@b3",
+  "gate:state.ctx_k:compiled@b4",
+  "gate:state.ctx_k:compiled@finish",
+  "gate:state.ctx_live:compiled@begin",
+  "gate:state.ctx_live:compiled@b1",
+  "gate:state.ctx_live:compiled@b2",
+  "gate:state.ctx_live:compiled@b3",
+  "gate:state.ctx_live:compiled@b4",
+  "gate:state.ctx_live:compiled@finish",
+  "gate:state.ctx_local:compiled@begin",
+  "gate:state.ctx_local:compiled@b1",
+  "gate:state.ctx_local:compiled@b2",
+  "gate:state.ctx_local:compiled@b3",
+  "gate:state.ctx_local:compiled@b4",
+  "gate:state.ctx_local:compiled@finish",
+  "gate:state.ctx_next_at:compiled@begin",
+  "gate:state.ctx_next_at:compiled@b1",
+  "gate:state.ctx_next_at:compiled@b2",
+  "gate:state.ctx_next_at:compiled@b3",
+  "gate:state.ctx_next_at:compiled@b4",
+  "gate:state.ctx_next_at:compiled@finish",
+  "gate:state.ctx_owner:compiled@begin",
+  "gate:state.ctx_owner:compiled@b1",
+  "gate:state.ctx_owner:compiled@b2",
+  "gate:state.ctx_owner:compiled@b3",
+  "gate:state.ctx_owner:compiled@b4",
+  "gate:state.ctx_owner:compiled@finish",
+  "gate:state.ctx_skill:compiled@begin",
+  "gate:state.ctx_skill:compiled@b1",
+  "gate:state.ctx_skill:compiled@b2",
+  "gate:state.ctx_skill:compiled@b3",
+  "gate:state.ctx_skill:compiled@b4",
+  "gate:state.ctx_skill:compiled@finish",
+  "gate:state.ctx_skill_forced:compiled@begin",
+  "gate:state.ctx_skill_forced:compiled@b1",
+  "gate:state.ctx_skill_forced:compiled@b2",
+  "gate:state.ctx_skill_forced:compiled@b3",
+  "gate:state.ctx_skill_forced:compiled@b4",
+  "gate:state.ctx_skill_forced:compiled@finish",
+  "gate:state.ctx_tail:compiled@begin",
+  "gate:state.ctx_tail:compiled@b1",
+  "gate:state.ctx_tail:compiled@b2",
+  "gate:state.ctx_tail:compiled@b3",
+  "gate:state.ctx_tail:compiled@b4",
+  "gate:state.ctx_tail:compiled@finish",
+  "gate:state.ctx_token:compiled@begin",
+  "gate:state.ctx_token:compiled@b1",
+  "gate:state.ctx_token:compiled@b2",
+  "gate:state.ctx_token:compiled@b3",
+  "gate:state.ctx_token:compiled@b4",
+  "gate:state.ctx_token:compiled@finish",
+  "gate:state.fault:compiled@begin",
+  "gate:state.fault:compiled@b1",
+  "gate:state.fault:compiled@b2",
+  "gate:state.fault:compiled@b3",
+  "gate:state.fault:compiled@b4",
+  "gate:state.fault:compiled@finish",
+  "gate:state.j:compiled@begin",
+  "gate:state.j:compiled@b1",
+  "gate:state.j:compiled@b2",
+  "gate:state.j:compiled@b3",
+  "gate:state.j:compiled@b4",
+  "gate:state.j:compiled@finish",
+  "gate:state.logits:compiled@begin",
+  "gate:state.logits:compiled@b1",
+  "gate:state.logits:compiled@b2",
+  "gate:state.logits:compiled@b3",
+  "gate:state.logits:compiled@b4",
+  "gate:state.logits:compiled@finish",
+  "gate:state.o:compiled@begin",
+  "gate:state.o:compiled@b1",
+  "gate:state.o:compiled@b2",
+  "gate:state.o:compiled@b3",
+  "gate:state.o:compiled@b4",
+  "gate:state.o:compiled@finish",
+  "gate:state.pending:compiled@begin",
+  "gate:state.pending:compiled@b1",
+  "gate:state.pending:compiled@b2",
+  "gate:state.pending:compiled@b3",
+  "gate:state.pending:compiled@b4",
+  "gate:state.pending:compiled@finish",
+  "gate:state.regs:compiled@begin",
+  "gate:state.regs:compiled@b1",
+  "gate:state.regs:compiled@b2",
+  "gate:state.regs:compiled@b3",
+  "gate:state.regs:compiled@b4",
+  "gate:state.regs:compiled@finish",
+  "gate:state.t:compiled@begin",
+  "gate:state.t:compiled@b1",
+  "gate:state.t:compiled@b2",
+  "gate:state.t:compiled@b3",
+  "gate:state.t:compiled@b4",
+  "gate:state.t:compiled@finish",
+  "gate:state.tlast:compiled@begin",
+  "gate:state.tlast:compiled@b1",
+  "gate:state.tlast:compiled@b2",
+  "gate:state.tlast:compiled@b3",
+  "gate:state.tlast:compiled@b4",
+  "gate:state.tlast:compiled@finish",
+  "gate:state.x:compiled@begin",
+  "gate:state.x:compiled@b1",
+  "gate:state.x:compiled@b2",
+  "gate:state.x:compiled@b3",
+  "gate:state.x:compiled@b4",
+  "gate:state.x:compiled@finish",
+  "gate:state.xlast:compiled@begin",
+  "gate:state.xlast:compiled@b1",
+  "gate:state.xlast:compiled@b2",
+  "gate:state.xlast:compiled@b3",
+  "gate:state.xlast:compiled@b4",
+  "gate:state.xlast:compiled@finish",
+  "gate:unembed:learned@begin",
+  "gate:unembed:learned@b1",
+  "gate:unembed:learned@b2",
+  "gate:unembed:learned@b3",
+  "gate:unembed:learned@b4",
+  "gate:unembed:learned@finish",
+  "gate:weights.C:learned@begin",
+  "gate:weights.C:learned@b1",
+  "gate:weights.C:learned@b2",
+  "gate:weights.C:learned@b3",
+  "gate:weights.C:learned@b4",
+  "gate:weights.C:learned@finish",
+  "gate:weights.ga:learned@begin",
+  "gate:weights.ga:learned@b1",
+  "gate:weights.ga:learned@b2",
+  "gate:weights.ga:learned@b3",
+  "gate:weights.ga:learned@b4",
+  "gate:weights.ga:learned@finish",
+  "gate:weights.gm:learned@begin",
+  "gate:weights.gm:learned@b1",
+  "gate:weights.gm:learned@b2",
+  "gate:weights.gm:learned@b3",
+  "gate:weights.gm:learned@b4",
+  "gate:weights.gm:learned@finish",
+  "gate:weights.o:learned@begin",
+  "gate:weights.o:learned@b1",
+  "gate:weights.o:learned@b2",
+  "gate:weights.o:learned@b3",
+  "gate:weights.o:learned@b4",
+  "gate:weights.o:learned@finish",
+  "gate:weights.qkv:learned@begin",
+  "gate:weights.qkv:learned@b1",
+  "gate:weights.qkv:learned@b2",
+  "gate:weights.qkv:learned@b3",
+  "gate:weights.qkv:learned@b4",
+  "gate:weights.qkv:learned@finish",
+  "gate:weights.xy:learned@begin",
+  "gate:weights.xy:learned@b1",
+  "gate:weights.xy:learned@b2",
+  "gate:weights.xy:learned@b3",
+  "gate:weights.xy:learned@b4",
+  "gate:weights.xy:learned@finish",
+  "state:phase",
+  "state:at",
+  "state:fault",
+  "state:budget",
+  "state:prompt_length",
+  "state:p",
+  "state:t",
+  "state:o",
+  "state:j",
+  "state:c",
+  "state:regs",
+  "state:logits",
+  "state:pending",
+  "state:ctx_argmax",
+  "state:ctx_active",
+  "state:ctx_fault",
+  "state:ctx_bad_copy",
+  "state:ctx_bad_prompt",
+  "state:ctx_token",
+  "state:ctx_address",
+  "state:ctx_owner",
+  "state:ctx_local",
+  "state:ctx_next_at",
+  "state:ctx_forced",
+  "state:ctx_skill_forced",
+  "state:ctx_from_prompt",
+  "state:ctx_from_model",
+  "state:ctx_k",
+  "state:ctx_tail",
+  "state:ctx_candidate",
+  "state:ctx_before",
+  "state:ctx_live",
+  "state:ctx_skill",
+  "state:intervention_target",
+  "state:intervention_delta",
+  "state:x",
+  "state:xlast",
+  "state:tlast",
+  "state:VT",
+  "gate:ffn.codes:model@b3",
+  "gate:ffn.norm:learned@b3",
+  "gate:ffn.pair:model@b3",
+  "gate:ffn.xy:learned@b3",
+  "gate:attn.mix:model@b4",
+  "gate:attn.norm:learned@b4",
+  "gate:attn.o:learned@b4",
+  "gate:attn.qkv:learned@b4",
+  "gate:attn.quant:model@b4",
+  "gate:cache.read.KS:compiled@b4",
+  "gate:attn.rope_q:model@b2",
+  "gate:attn.rope_q:model@b1",
+  "gate:cache.read.VS:compiled@b1",
+  "gate:attn.rope_k:model@b4",
+  "gate:kv.quant.K:model@b4",
+  "gate:cache.read.VS:compiled@b4",
+  "gate:attn.dots:model@b4",
+  "gate:attn.scores:model@b4",
+  "gate:attn.softmax:model@b4",
+  "gate:attn.dots:model@b1",
+  "gate:attn.scores:model@b1",
+  "gate:attn.softmax:model@b1"
+ ],
+ "high": [],
+ "localized": {},
+ "pairs": [
+  {
+   "units": [
+    "gate:ffn.codes:model@b4",
+    "gate:ffn.norm:learned@b4"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": 0.033174751628207225,
+    "aligned": true,
+    "margins": [
+     1024449
+    ],
+    "ran": 349,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.codes:model@b4",
+    "gate:ffn.pair:model@b4"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": 0.033174751628207225,
+    "aligned": true,
+    "margins": [
+     1024449
+    ],
+    "ran": 349,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.codes:model@b4",
+    "gate:ffn.xy:learned@b4"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": 0.033174751628207225,
+    "aligned": true,
+    "margins": [
+     1024449
+    ],
+    "ran": 349,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.codes:model@b4",
+    "gate:attn.mix:model@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     997156
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.codes:model@b4",
+    "gate:attn.norm:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     997156
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.codes:model@b4",
+    "gate:attn.o:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     997156
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.codes:model@b4",
+    "gate:attn.qkv:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     997156
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.norm:learned@b4",
+    "gate:ffn.pair:model@b4"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": 0.033174751628207225,
+    "aligned": true,
+    "margins": [
+     1024449
+    ],
+    "ran": 349,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.norm:learned@b4",
+    "gate:ffn.xy:learned@b4"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": 0.033174751628207225,
+    "aligned": true,
+    "margins": [
+     1024449
+    ],
+    "ran": 349,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.norm:learned@b4",
+    "gate:attn.mix:model@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     997156
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.norm:learned@b4",
+    "gate:attn.norm:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     997156
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.norm:learned@b4",
+    "gate:attn.o:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     997156
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.norm:learned@b4",
+    "gate:attn.qkv:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     997156
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.pair:model@b4",
+    "gate:ffn.xy:learned@b4"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": 0.033174751628207225,
+    "aligned": true,
+    "margins": [
+     1024449
+    ],
+    "ran": 349,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.pair:model@b4",
+    "gate:attn.mix:model@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     997156
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.pair:model@b4",
+    "gate:attn.norm:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     997156
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.pair:model@b4",
+    "gate:attn.o:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     997156
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.pair:model@b4",
+    "gate:attn.qkv:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     997156
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.xy:learned@b4",
+    "gate:attn.mix:model@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     997156
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.xy:learned@b4",
+    "gate:attn.norm:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     997156
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.xy:learned@b4",
+    "gate:attn.o:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     997156
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:ffn.xy:learned@b4",
+    "gate:attn.qkv:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": null,
+    "aligned": false,
+    "margins": [
+     997156
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:attn.mix:model@b3",
+    "gate:attn.norm:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": 0.02660341015155705,
+    "aligned": true,
+    "margins": [
+     1031412
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:attn.mix:model@b3",
+    "gate:attn.o:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": 0.02660341015155705,
+    "aligned": true,
+    "margins": [
+     1031412
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:attn.mix:model@b3",
+    "gate:attn.qkv:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": 0.02660341015155705,
+    "aligned": true,
+    "margins": [
+     1031412
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:attn.norm:learned@b3",
+    "gate:attn.o:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": 0.02660341015155705,
+    "aligned": true,
+    "margins": [
+     1031412
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:attn.norm:learned@b3",
+    "gate:attn.qkv:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": 0.02660341015155705,
+    "aligned": true,
+    "margins": [
+     1031412
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  },
+  {
+   "units": [
+    "gate:attn.o:learned@b3",
+    "gate:attn.qkv:learned@b3"
+   ],
+   "outcome": {
+    "category": "kept",
+    "answer": [
+     "UNKNOWN"
+    ],
+    "e": 0.02660341015155705,
+    "aligned": true,
+    "margins": [
+     1031412
+    ],
+    "ran": 370,
+    "exact_noop": false,
+    "converged": null
+   },
+   "high": false
+  }
+ ],
+ "joint": {
+  "units": 265,
+  "outcome": {
+   "category": "kept",
+   "answer": [
+    "UNKNOWN"
+   ],
+   "e": null,
+   "aligned": false,
+   "margins": [
+    1034976
+   ],
+   "ran": 385,
+   "exact_noop": false,
+   "converged": null
+  },
+  "high": false
+ },
+ "seconds": 1648.8306670188904
+}

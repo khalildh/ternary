@@ -1,0 +1,20 @@
+{
+ "attn.mask -> attn.scores:model": 1280,
+ "attn.mask -> attn.softmax:model": 2560,
+ "cache.read.KS -> attn.dots:model": 1280,
+ "cache.read.KT -> attn.dots:model": 40960,
+ "cache.read.VS -> attn.mix:model": 1280,
+ "cache.read.VT -> attn.mix:model": 40960,
+ "phase -> attn.rope_k:model": 5025,
+ "phase -> attn.rope_q:model": 5025,
+ "phase -> embed:learned": 5937,
+ "phase -> weights.C:learned": 1810,
+ "phase -> weights.ga:learned": 510,
+ "phase -> weights.gm:learned": 508,
+ "phase -> weights.o:learned": 2938,
+ "phase -> weights.qkv:learned": 5881,
+ "phase -> weights.xy:learned": 801,
+ "state.x -> attn.norm:learned": 640,
+ "state.x -> attn.residual:model": 128,
+ "state.x -> final.norm:learned": 512
+}

@@ -633,24 +633,30 @@ def runtime_inputs(eng):
     port_names = list(net.layout)
     for i, k in enumerate(port_names):
         port_of[fw[eng.port_slice[k]]] = i
-    names = np.array(prov.components + ['?'])
+    K = len(prov.components)
+    P = len(port_names)
+    kcode = {'learned': 0, 'model': 1, 'compiled': 2}
+    nkind = np.array([kcode[str(k)] for k in kind], np.int64)
     out = {}
     for side in ('l', 'g'):
         ptr = q[side + 'p'].astype(np.int64)
         idx = q[side + 'i'].astype(np.int64)
         rnode = np.repeat(prov.wire_node[ow], np.diff(ptr))
-        reader_ok = np.isin(kind[rnode], ('learned', 'model'))
+        reader = comp[rnode] * 3 + nkind[rnode]
+        reader_ok = nkind[rnode] < 2
         snode = prov.wire_node[idx]
-        comp_src = (snode >= 0) & (kind[np.maximum(snode, 0)] == 'compiled') & reader_ok
+        comp_src = (snode >= 0) & (nkind[np.maximum(snode, 0)] == 2) & reader_ok
         state_src = (snode == -1) & (port_of[idx] >= 0) & reader_ok
-        rd = np.char.add(np.char.add(names[comp[rnode]], ':'), kind[rnode].astype(str))
-        for mask, src in ((comp_src, names[comp[np.maximum(snode, 0)]]),
-                          (state_src, np.char.add('state.', np.array(port_names + ['?'])[port_of[idx]]))):
+        for mask, src, label in ((comp_src, comp[np.maximum(snode, 0)], lambda s: prov.components[s]),
+                                 (state_src, port_of[idx], lambda s: 'state.' + port_names[s])):
             if not mask.any():
                 continue
-            keys, n = np.unique(np.char.add(np.char.add(src[mask], ' -> '), rd[mask]), return_counts=True)
-            for k_, n_ in zip(keys, n):
-                out[str(k_)] = out.get(str(k_), 0) + int(n_)
+            keys, n = np.unique(src[mask] * (3 * K) + reader[mask], return_counts=True)
+            for k_, n_ in zip(keys.tolist(), n.tolist()):
+                s, r = divmod(k_, 3 * K)
+                key = f"{label(s)} -> {prov.components[r // 3]}:{('learned', 'model')[r % 3]}"
+                out[key] = out.get(key, 0) + n_
+    del P
     return dict(sorted(out.items()))
 
 
@@ -665,7 +671,7 @@ def unit_list(eng, trace):
     return gate_units(eng, trace) + state_units(eng, trace)
 
 
-def screen_pair(fam, own_case, donor_case, log=print, eng=None, cap_units=None):
+def screen_pair(fam, own_case, donor_case, log=print, eng=None, cap_units=None, checkpoint=None):
     """The full screen of one (task, donor) pair: every unit; the ranking; localization of the high-effect units;
     pairs among the strongest sub-threshold units; the joint complement of all sub-threshold units (and ddmin if it
     is high-effect); classification of every localized site against the known story."""
@@ -687,8 +693,16 @@ def screen_pair(fam, own_case, donor_case, log=print, eng=None, cap_units=None):
     ranked = sorted(res, key=lambda n: score(res[n]), reverse=True)
     hi = [n for n in ranked if high(res[n])]
     sub = [n for n in ranked if not high(res[n]) and not res[n]['exact_noop']]
+    if checkpoint:
+        write(checkpoint, dict(family=fam, own=list(own_case), donor=list(donor_case), results=res, ranking=ranked,
+                               high=hi, partial=True))
     sites = {}
-    for n in hi[:LOCALIZE_UNITS]:
+    # Deviation from the protocol (docs/reglu_discover.md section 2): gate groups that carry a whole state port
+    # from tick to tick (the cache-write and cache-read muxes, the state.* muxes) are not localized by position: forcing
+    # them at one tick replaces every row of the port, so a position atom is not a site. Their content is localized
+    # by the state units' (block, position) and entry atoms instead.
+    carriers = [n for n in hi if is_carrier(n)]
+    for n in [n for n in hi if not is_carrier(n)][:LOCALIZE_UNITS]:
         ats = atoms(pair, n, ivs[n])
         found, runs = localize(pair, ats, budget=LOCALIZE_RUNS)
         for s in found:
@@ -715,7 +729,13 @@ def screen_pair(fam, own_case, donor_case, log=print, eng=None, cap_units=None):
                 owners=own.owners, kinds=kinds, roles=rs, answer=[name(t) for t in own.answer_tokens],
                 donor_answer=[name(t) for t in donor.answer_tokens], margin=own.margins, donor_margin=donor.margins,
                 units=len(units), live_units=sum(not r['exact_noop'] for r in res.values()), results=res,
-                ranking=ranked, high=hi, localized=sites, pairs=pairs, joint=joint, seconds=time.time() - t0)
+                ranking=ranked, high=hi, carriers_not_localized=carriers, localized=sites, pairs=pairs, joint=joint,
+                seconds=time.time() - t0)
+
+
+def is_carrier(unit):
+    """A gate unit whose group is a whole-port state mux (see screen_pair)."""
+    return unit.startswith(('gate:cache.write.', 'gate:cache.read.', 'gate:state.'))
 
 
 def _worker(args):
@@ -726,7 +746,7 @@ def _worker(args):
     def log(msg):
         with open(logpath, 'a') as f:
             f.write(msg + '\n')
-    out = screen_pair(fam, own, donor, log=log)
+    out = screen_pair(fam, own, donor, log=log, checkpoint=f'{half}_{fam}.partial.json')
     write(f'{half}_{fam}.json', out)
     return fam
 
@@ -744,9 +764,63 @@ def run_half(half, families=FAMILIES, workers=2):
             print('done', fam, flush=True)
 
 
+def summarize(half='screen', families=FAMILIES):
+    """The pre-registered checks (a)-(e) over the per-family JSONs of one half."""
+    data = {}
+    for f in families:
+        p = RESULTS / f'{half}_{f}.json'
+        if p.exists():
+            data[f] = json.loads(p.read_text())
+    fam_rows, unexplained, joints, flips = {}, [], [], []
+    unit_high = {}
+    for f, d in data.items():
+        res = d['results']
+        cats = {}
+        for n in d['high']:
+            cats[res[n]['category']] = cats.get(res[n]['category'], 0) + 1
+            unit_high.setdefault(n, []).append(f)
+        n_sites = n_expl = 0
+        mech = {}
+        for n, loc in d['localized'].items():
+            for s in loc['sites']:
+                if s.get('truncated'):
+                    unexplained.append(dict(family=f, unit=n, atoms=s['atoms'], reason='bisection truncated'))
+                    continue
+                n_sites += 1
+                if s['joint']:
+                    joints.append(dict(family=f, unit=n, atoms=s['atoms'], explained=s['explained'],
+                                       outcome=s['outcome']))
+                if s['explained']:
+                    n_expl += 1
+                    for m in s['mechanisms']:
+                        mech[m] = mech.get(m, 0) + 1
+                else:
+                    unexplained.append(dict(family=f, unit=n, atoms=s['atoms'], mechanisms=s['mechanisms'],
+                                            roles=[x.get('role') for x in s['details']], outcome=s['outcome']))
+        for n, r in res.items():
+            if r['e'] is not None and r['e'] <= -0.25:
+                flips.append(dict(family=f, unit=n, e=r['e']))
+        fam_rows[f] = dict(task=d['own'], donor=d['donor'], answer=d['answer'], donor_answer=d['donor_answer'],
+                           margin=d['margin'], units=d['units'], live=d['live_units'], high=len(d['high']),
+                           high_categories=cats, localized_units=len(d['localized']),
+                           not_localized=max(0, len(d['high']) - len(d['localized'])), sites=n_sites,
+                           explained_sites=n_expl, mechanisms=mech,
+                           high_pairs=[p['units'] for p in d['pairs'] if p['high']],
+                           joint_complement=dict(units=d['joint']['units'], category=d['joint']['outcome']['category'],
+                                                 e=d['joint']['outcome']['e'], high=d['joint']['high'],
+                                                 minimal=d['joint'].get('minimal')),
+                           top=[dict(unit=n, category=res[n]['category'], e=res[n]['e']) for n in d['ranking'][:15]],
+                           seconds=round(d['seconds']))
+    flip_units = [x for x in flips if any(f != x['family'] for f in unit_high.get(x['unit'], []))]
+    cross = {n: fs for n, fs in unit_high.items() if len(fs) >= 4}
+    return dict(half=half, families=fam_rows, unexplained=unexplained, joint_sets=joints,
+                negative_effects=flips, sign_flips=flip_units, cross_family=cross)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('what', choices=['split', 'boundary', 'screen', 'confirm-screen'])
+    ap.add_argument('what', choices=['split', 'boundary', 'screen', 'confirm-screen', 'summary'])
+    ap.add_argument('--half', default='screen')
     ap.add_argument('--families', default=','.join(FAMILIES))
     ap.add_argument('--workers', type=int, default=2)
     a = ap.parse_args(argv)
@@ -760,6 +834,8 @@ def main(argv=None):
         run_half('screen', fams, a.workers)
     elif a.what == 'confirm-screen':
         run_half('confirm', fams, a.workers)
+    elif a.what == 'summary':
+        print(write(f'summary_{a.half}.json', summarize(a.half, fams)))
 
 
 if __name__ == '__main__':
