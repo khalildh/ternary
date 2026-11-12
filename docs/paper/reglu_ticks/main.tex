@@ -1,0 +1,387 @@
+% An LLM agent as one clocked circuit: exact, replayable and provable tick by tick.
+% Draft, 2026-11-11. Sources for every number: docs/paper/recurrent_reglu.md (the long working paper) and the reports
+% it cites; the per-tick proofs: docs/wire_stark.md, "Per-tick proofs of the recurrent ReGLU toy".
+% Numbers marked \tbd{} come from the full 55-tick leaf proof run started 2026-11-11 19:06 (build/reglu_stark/).
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\setlist{nosep,leftmargin=*}
+
+\newcommand{\tbd}[1]{\textcolor{red}{[#1]}}
+\newcommand{\relu}{\operatorname{relu}}
+\newcommand{\F}{\mathbb{F}_p}
+
+\title{An LLM Agent as One Clocked Circuit:\\Exact, Replayable and Provable Tick by Tick}
+\author{\tbd{authors}}
+\date{Draft, November 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We compile a small trained transformer language model, together with everything that turns it into an agent (the
+greedy decoding loop, the key/value cache manager, a runtime that lets the model delegate questions to isolated copies
+of itself, and an exact addition tool that runs between its layers), into a single synchronous sequential circuit.
+The combinational part is one fixed program of 5{,}908{,}241 scalar gates of a single kind,
+$v = (\sum \pm v_i)\cdot\relu(\sum \pm v_j)$, with every edge coefficient $-1$ or $+1$; the sequential part is a
+195{,}600-byte state vector. One evaluation of the program is one \emph{microtick}; six make a token. The host only
+copies part of the output back into the state. Each lowering was checked against its predecessor by whole-state
+equality, at every microtick on full conversations, and the circuit runs bit-identically on a CPU, an event-driven CPU
+executor, an Apple GPU and WebAssembly in a browser. Because every tick is the same fixed integer function of the
+state, the run can be paused, replayed and \emph{proved} at microtick granularity: we give a segmented STARK over the
+Goldilocks field whose static bound analysis makes every field value the exact int64 integer the circuit computes, and
+we prove \tbd{a complete 55-microtick conversation}, chained from the public prompt to a halted final state
+(\tbd{$X$} h to prove on a laptop, 5.0\,MB and 284\,s per tick, \tbd{$Y$}\,s to verify). The system is a toy (width 128,
+four layers, one skill) and slower than the tensor software it replaces; we report the costs and what is not shown.
+\end{abstract}
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Introduction}
+
+An LLM agent today lives in four places. A trained network runs on an accelerator; a decoding loop and a K/V cache
+manager run in an inference server; an agent runtime decides who calls whom, what each call may see and when it
+returns; tools run as host code. Only the first is a fixed function. Everything else is ordinary software, with its
+own state, scheduling and failure modes, and none of it is captured by the network's weights.
+
+We ask a narrow question: can all four be \emph{one fixed circuit}, so that running the agent is nothing but clocking
+it? Not whether a transformer can simulate a computer, which is known
+\cite{weiss2021rasp,lindner2023tracr,giannou2023looped}, but whether a \emph{trained} model, the loop that runs it, the
+runtime that isolates its delegated calls and a compiled tool can be lowered together into identical gates and a
+register file, \emph{exactly}, so that the circuit's run equals the original software's run in every bit of state.
+
+For a toy the answer is yes, and the form has a consequence we think is the interesting part: the entire agent is a
+195{,}600-byte state and one fixed function applied to it once per microtick. That is the shape that exact replay,
+checkpointing mid-forward-pass and per-step proofs need. We exercise the last of these: a STARK proof of each
+microtick, chained across a conversation, checked from the public prompt alone.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+\item A complete lowering of a trained integer transformer \emph{plus} its decoding loop, cache, multi-actor runtime
+and a compiled skill into one synchronous circuit of a single gate type with $\pm1$ edges (\S\ref{sec:machine},
+\S\ref{sec:construction}).
+\item An exactness discipline: whole-state equality between every lowering and its predecessor and across four
+executors, at every microtick on full conversations, with negative controls for isolation (\S\ref{sec:exact}).
+\item Per-tick STARK proofs of real runs of the 5.9M-gate circuit, with a static bound analysis that makes field
+arithmetic over Goldilocks coincide with the circuit's checked int64 arithmetic, chained by state commitments into a
+proof of a whole conversation (\S\ref{sec:proofs}).
+\item Measured costs of each step: gates, bytes, levels, time on CPU, incremental CPU, Metal and WebAssembly, and
+prover time, memory and proof size (\S\ref{sec:cost}, \S\ref{sec:proofs}).
+\end{enumerate}
+
+\paragraph{What we do not claim.} No speedup: every lowering is slower than the tensor program it replaces. No accuracy
+gain: the circuit reproduces the trained policy's failures exactly. No hardware: nothing was synthesized. No scale:
+one $d{=}128$, four-layer model with one skill, trained once. The proofs are not zero-knowledge, not aggregated and not
+audited.
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{The machine view}\label{sec:machine}
+
+The artifact is a clocked digital machine in the ordinary sense of synchronous logic: combinational logic between
+registers, one clock edge per microtick. Let $S_t\in\mathbb{Z}^{n}$ be the state ($n = 170{,}370$ values in 42 tensors)
+and $P$ the program. A microtick computes
+\[
+  (S_{t+1}, O_t) = P(S_t), \qquad
+  P:\; v_o = \Big(\sum_{i\in L_o}\pm v_i\Big)\cdot\relu\Big(\sum_{j\in G_o}\pm v_j\Big)\ \text{for each gate } o,
+\]
+evaluated in topological order over 6{,}091{,}150 wires, where some wires are the state, some are constant cells
+(integer constants, including every learned weight), and $O_t$ are observer outputs (logits, events) used only for
+traces. All gate arithmetic is checked int64: an overflow is an error, not a wrap. The host stores $S_t$, writes the
+prompt into it before the first tick, calls $P$, and narrows each state port back to its dtype.
+
+\begin{table}[h]\centering\small
+\begin{tabular}{@{}lll@{}}\toprule
+function & conventional system & here \\\midrule
+transformer forward (attention, triadic FFN, norms) & accelerator kernels & gates \\
+greedy argmax over 85 logits, first-index ties & sampler in the server & gates (balanced tournament) \\
+K/V write at (layer, address) & cache manager & gates (one-hot selectors) \\
+which block runs, RoPE position & the loop & gates (phase counter in the state) \\
+spawn a child, allocate an owner, copy the question & agent framework & gates (actor controller) \\
+region isolation (owner-equal, causal) & separate contexts & gates (mask per query) \\
+return the child's answer, re-encode it in the parent & agent framework & gates \\
+depth limit, refusal, halting, faults & host code & gates; halt and fault are absorbing \\
+the addition tool & host tool call & gates, injected after block 2 \\\bottomrule
+\end{tabular}
+\caption{What runs inside the circuit.}\label{tab:inside}
+\end{table}
+
+Six microticks make one token: phase 0 chooses the token, writes token memory, latches actor transitions and loads the
+embedding; phases 1--4 each run one transformer block and write only that block's addressed K/V row (phase 2 also adds
+the skill's result to the residual); phase 5 computes logits and commits the actor registers. Every gate runs every
+microtick; compiled selectors decide which candidates become state. After the run halts, further ticks leave every
+state value unchanged (checked for 974 extra microticks).
+
+Three properties follow from the form. \textbf{The whole agent is its state}: a run can be serialized and resumed
+between any two microticks, including mid-forward-pass right after the tool fires (tested). \textbf{Replay is exact by
+construction}: there is no scheduler, thread interleaving or float reduction order. \textbf{Each tick is one statement
+about integers}: ``$P$ maps $S_t$ to $S_{t+1}$'', the same statement every tick with a different witness, which is what
+a STARK proves well (\S\ref{sec:proofs}).
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Construction}\label{sec:construction}
+
+\paragraph{Model and tasks.} The model is an integer-only ternary hybrid transformer (width 128, 4 blocks, 4 heads, a
+triadic FFN, 2-trit K/V, vocabulary 85) trained by an integer trainer (seed 0, 6{,}000 updates, 965{,}818 supervised
+tokens, 700\,s on two CPU threads). A leaf task is \texttt{BOS BOOK a + b =}: the tool computes $a{+}b$ exactly for
+sums up to 30, and the model must publish the sum's label in one of two random codebooks, or the number itself. Other
+families delegate: one child, child plus grandchild, depth-limit refusals, two dependent children (the first child's
+answer is the second's operand), two siblings. No weight changes after training.
+
+\paragraph{Actors in one flat cache.} A parent writes \texttt{ASK q GO}; the controller allocates a fresh owner and
+forces a copy of the question's \emph{token IDs} into the child's region, which re-encodes them through every layer. The
+child's public answer is copied back as token IDs and decoded afresh in the parent. The attention mask is
+$(\mathrm{owner}_q = \mathrm{owner}_k)\wedge(\mathrm{pos}_k\le\mathrm{pos}_q)$ at every layer, with RoPE on
+region-local positions so that a private prefix's length does not leak either. Reusing the parent's or the child's K/V
+instead would leak; both leaky variants are kept as negative controls and both are detected.
+
+\paragraph{The skill between blocks.} A compiled circuit parses the last visible tokens, checks bounds, adds and emits
+31 one-hot wires; a frozen $31\times128$ matrix adds the result's encoding to the residual after block 2, inside the
+forward pass of the child's \texttt{PUBLISH} token, so blocks 3--4 predict the answer directly. Permission gates
+silence it everywhere else.
+
+\paragraph{Lowering.} Table~\ref{tab:lowering} lists the stages; each is a pull request in the repository and each
+was checked against its predecessor (\S\ref{sec:exact}). The compiled clock turns argmax, token priority, stop, cache
+addressing and actor bookkeeping into ReGLU weights. The recurrent graph makes clock, controller, skill, transformer
+and cache updates one state-to-state integer tensor graph with no conditional execution. Division, integer square
+root, normalization and the integer softmax's range reduction become ReGLU programs with $\pm1$ coefficients that
+reproduce the reference's rounding and saturation (tested exhaustively on 8- and 16-bit domains). Finally every tensor
+operation is resolved into scalar gates: reshapes and static gathers become wiring, matrix products become sparse
+affine forms over constant cells, and products of two changing values, max/sign/abs/clip, dynamic selection, cache
+writes and narrowing casts become gates. The loader checks ternary coefficients and causal single-assignment wiring.
+
+\begin{table}[h]\centering\small
+\begin{tabular}{@{}ll@{}}\toprule
+stage & result \\\midrule
+actors in one cache & compiled ownership mask and controller; trained $d128$/L4 \\
+mid-layer skill & compiled addition between blocks 2 and 3; trained to read it \\
+compiled clock & argmax, priority, stop, cache addressing as ReGLU weights (20{,}323 wires, 58 levels) \\
+recurrent graph & one state-to-state integer graph, six microticks per token (606 tensor nodes) \\
+compiled arithmetic & division, isqrt, normalization as ReGLU programs (878 nodes) \\
+scalar ReGLU & 5{,}908{,}241 gates, 15{,}593{,}046 nonzero $\pm1$ edges, 12{,}414 levels per microtick \\
+packed & uint32 wiring, one sign bit per edge: 38.7\,MB archive, 136.7\,MB resident \\
+executors & packed CPU, incremental CPU, Apple Metal, WebAssembly \\\bottomrule
+\end{tabular}
+\caption{The lowering pipeline.}\label{tab:lowering}
+\end{table}
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Exactness}\label{sec:exact}
+
+Two runs are \emph{equal} when their token, control and logit records, tool events and every final state tensor (with
+dtype) are equal; in the every-microtick checks, every state and observer scalar is compared after every microtick,
+before narrowing. Each stage is compared with its predecessor rather than with task answers, so wrong trajectories must
+match too.
+
+\begin{table}[h]\centering\small
+\begin{tabular}{@{}lr@{}}\toprule
+comparison & equal runs \\\midrule
+compiled clock vs Python loop (all held-out tasks $\times$ 2 modes) & 968/968 \\
+recurrent graph vs compiled clock & 968/968 \\
+compiled arithmetic vs recurrent graph (+ every microtick on one conversation per mode) & 968/968 \\
+scalar ReGLU vs arithmetic graph (16 per family $\times$ 7 $\times$ 2; + every microtick) & 224/224 sampled \\
+packed CPU vs unpacked CPU & 56/56 \\
+Metal vs packed CPU & 28/28 \\
+incremental vs packed CPU & 28/28 \\
+WebAssembly vs packed vs incremental (incl. per-microtick phase trace) & 16/16 \\\bottomrule
+\end{tabular}
+\caption{Equality checks along the lowering and across executors.}\label{tab:exact}
+\end{table}
+
+\paragraph{Controls.} Leaky K/V reuse in either direction changes logits. Changing a parent's secret and its length
+leaves every child logit and K/V cell equal. Adding 1 to the first child's tool result changes the second child's
+operand and the final answer in 32/32 cases per mode at every stage. Tests replace the decoder, the old clock, the actor
+and skill callbacks, host argmax and the tensor kernels by functions that fail, and still run.
+
+\paragraph{Scope.} Equality is shown per tested run: the tensor stages on all 968 held-out pairs, the scalar lowering on
+a 224-pair sample, the executors on 16--56 runs. There is no translation-validation proof for all inputs; isolation is
+tested, not proved.
+
+\paragraph{Task accuracy} is a property of the trained policy and every lowering preserves it exactly: 424/424
+held-out tasks in the training operand range with exact execution traces (child questions, publications, number of
+calls, halting), and 0/60 nested tasks with an operand above the training range. The failure is the learned caller's:
+for $0+16$ the root writes a child question with 4 instead of 16, and the circuit then correctly computes $0+4$. An
+exact tool does not repair a learned caller.
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Running ticks: cost}\label{sec:cost}
+
+Each lowering was slower than the stage before it (Table~\ref{tab:cost}); multiplied, the packed circuit is roughly
+an order of magnitude slower than the compiled clock with tensor kernels. The GPU is slower than the CPU because a
+microtick is 12{,}414 dependent levels with little width per level. The incremental executor exploits that only
+28--30\% of gates have a changed input from one microtick to the next: it re-evaluates a gate exactly when an input
+changed (event-driven simulation \cite{ulrich1969}), so outputs, overflow semantics and the first failing gate equal
+the full evaluator's.
+
+\begin{table}[h]\centering\small
+\begin{tabular}{@{}lrr@{}}\toprule
+stage vs previous (paired, warm, M4 Pro unless noted) & inline & token \\\midrule
+compiled clock vs Python loop & 1.03$\times$ & 1.07$\times$ \\
+recurrent graph vs compiled clock & 4.37$\times$ & 4.07$\times$ \\
+compiled arithmetic vs recurrent graph & 2.51$\times$ & 2.19$\times$ \\
+scalar ReGLU vs arithmetic graph & 3.09$\times$ & 3.66$\times$ \\
+packed vs unpacked scalar & 0.67$\times$ & 0.61$\times$ \\
+Metal vs packed CPU & 1.46$\times$ & 1.38$\times$ \\
+incremental vs packed CPU (x86-64 Linux) & 0.42$\times$ & 0.42$\times$ \\\bottomrule
+\end{tabular}
+\caption{Time ratios of each stage to the previous one ($>1$: slower).}\label{tab:cost}
+\end{table}
+
+In a browser the incremental executor compiled to WebAssembly runs a 55-microtick leaf conversation in 1.2--1.4\,s and
+a 313-microtick chain in 7.0--7.4\,s (about 22\,ms per microtick, single-threaded; native: 0.7\,s and 3.9\,s). Memory is
+far above the state: 137\,MB of packed program, a 49\,MB workspace (136\,MB more for the incremental executor), about
+450\,MB on Metal, against 195{,}600 bytes of state.
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Proving ticks}\label{sec:proofs}
+
+\paragraph{Statement.} For tick $t$: \emph{the program with SHA-256 hash $H$ and range widths with hash $H_w$, applied to
+the state committed by root $r_t$, produces the state committed by root $r_{t+1}$.} A chain verifier is given $H$,
+$H_w$, the public prompt and budget, the final state $S_T$ and $T$ proofs. It builds $S_0$ from the prompt exactly as the
+host does, computes $r_0$ and $r_T$, checks that consecutive proofs agree on their shared root, that $S_T$ is halted,
+and reads the answer from $S_T$. The proof system is a self-contained STARK (DEEP-ALI with FRI, blowup 8, 40 queries,
+SHA-256 Merkle commitments) over the Goldilocks field $p = 2^{64}-2^{32}+1$, written for this repository without
+external dependencies.
+
+\paragraph{Rows.} Only the cone of the next state is proved (5{,}908{,}238 gates; 3 feed only observers). Reads of
+constant cells are folded into preprocessed per-gate offsets; 66\% of gates then have a constant gate input, so
+$\relu(G)$ is a preprocessed constant and needs no sign proof. \emph{Gate rows} read two terms each and accumulate $L$
+and $G$ over a gate's rows; on its last row $\mathrm{OUT} = L\cdot R$ (6.11M rows; 17 preprocessed, 6 main columns).
+\emph{Range rows} check a value as a sign and four 16-bit limbs looked up in a $2^{18}$-row table of per-class limb
+ranges, and write back $R = \relu$ of it: every dynamic $G$ (2.02M), the $L$ sums and gate outputs the bound analysis
+asks for, and all 170{,}370 state inputs (3.01M rows). \emph{State segments} have a single main column, so that column's
+Merkle root is the state commitment and chaining is root equality.
+
+\paragraph{One lookup across segments.} A tick is 12 segments of at most $2^{20}$ rows (6 gate, 3 range, the limb
+table, state in, state out; 10.2M padded rows). All segments' main traces are committed first; the LogUp challenges
+are drawn after, so one logarithmic-derivative lookup over (key, value) pairs ties every read of a wire, in any
+segment, to its single write. Each segment is then proved separately, with its own partial sum $\Delta_s$; the verifier
+checks $\sum_s \Delta_s + \Delta_{\text{public}} = 0$. The prover's memory is one segment's.
+
+\paragraph{Exact integers in a 64-bit field.} The circuit's honest values are large: over 368 real ticks the largest
+$|L|$, $|G|$ and $|\mathrm{OUT}|$ are exactly $2^{62}$ (constants of the compiled arithmetic), and on the leaf run alone
+1.29M (gate, tick) pairs have $\mathrm{bits}(L)+\mathrm{bits}(R)\ge 63$. A uniform bit width cannot work. Instead every
+dynamic wire gets a static bound $B(w)$ from its range check or from $B(L)\cdot B(R)$, and an analysis the
+\emph{verifier} runs on $(P, \text{widths})$ checks:
+\begin{description}
+\item[(C1)] every range-checked value's true integer is bounded by $A + \mathrm{bound} < p$, where $A$ sums
+$|\mathrm{coeff}|\cdot B(\mathrm{src})$ and the constant part; so its field decomposition \emph{is} the integer and $R =
+\relu(G)$ exactly;
+\item[(C2)] every gate has $B(L)\cdot B(R)\le (p-1)/2$, so $L\cdot R$ in $\F$ is the integer product;
+\item[(C3)] every proper prefix of every sum, in the executor's edge order, is below $2^{63}$, and every full sum is
+range-checked or bounded below $2^{63}$: the checked int64 executor would not have failed.
+\end{description}
+Widths are calibrated on real runs (each dynamic $G$ at its measured width, plus $L$ and output checks until the
+analysis passes; 0 failing gates). Any widths that pass are sound; wrong widths only make an honest run unprovable.
+An accepted chain therefore means that every proved wire is the exact integer the program computes, that no int64
+overflow occurs anywhere, and that each $S_{t+1}$ is exactly the executor's next state.
+
+\paragraph{Results.} On an Apple M4 Pro laptop (24\,GB, 6 threads, shared with other work):
+
+\begin{table}[h]\centering\small
+\begin{tabular}{@{}ll@{}}\toprule
+setup (once per program and widths) & 47\,s, 3.0\,GB \\
+prove one tick & 284\,s ($\pm$1\%); peak 6.4\,GB \\
+proof per tick & 5{,}017{,}068 bytes \\
+verify one tick / five ticks & 2.0\,s / 2.6\,s (0.15\,s per tick plus fixed loading and analysis) \\
+whole leaf conversation, 55 ticks: prove & \tbd{measured total} \\
+\phantom{whole leaf conversation, 55 ticks:} proofs / verify & \tbd{276\,MB} / \tbd{s} \\\bottomrule
+\end{tabular}
+\caption{Per-tick STARK proofs of the 5.9M-gate circuit.}\label{tab:stark}
+\end{table}
+
+\tbd{All 55 microticks of the leaf conversation \texttt{["leaf",2,3,0]} (prompt \texttt{0 12 25 15 26 16}, budget 160)
+are proved and the chain verifies from the public prompt to a halted $S_{55}$ with answer \ldots.} Each proved
+$S_{t+1}$ equals the incremental executor's state bit for bit. The verifier rejects: a different final state; another
+prompt or budget; a missing or swapped tick; a prover claiming a wrong next state (the segments' LogUp sums do not
+balance); a prover with one wire value off by one (constraints fail at the out-of-domain point); and 13/13 single-bit
+flips in a proof. A test program also checks rejection of a proof against another program hash and of widths that
+fail the bound analysis.
+
+\paragraph{What the proof does not cover.} It proves $S_0\to S_T$ and that $S_T$ is halted, not that the run did not
+halt earlier (halted states are absorbing, so an earlier halt would only repeat the state). It covers the state, not
+the observer outputs. Proofs are per tick with no aggregation, not zero-knowledge, and the prover is not audited;
+security is that of FRI at these parameters (about 120 bits under the usual conjecture, far fewer proven). Widths are
+calibrated on the proved runs; another conversation may need a recalibration and a new setup. The incremental
+executor's saving does not transfer: an unchanged gate must still be shown unchanged.
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Limitations}\label{sec:limits}
+
+\begin{itemize}
+\item \textbf{Toy scale.} $d{=}128$, four blocks, vocabulary 85, a 160-token cache, one addition skill on 0..30, depth
+$\le 2$, serial actors. Cache selection and tool input gathering are bounded multiplexers, so gate count grows with
+capacity; we have not measured how it scales.
+\item \textbf{Slower than tensors.} The tensor version remains the practical way to run this model; the circuit is
+about an order of magnitude slower even with the incremental executor, and proving costs about \tbd{$10^4$}$\times$ more
+than running.
+\item \textbf{Sampled, not proved, equivalence of the lowering.} The STARK proves that the \emph{circuit} ran correctly,
+not that the circuit equals the original software for all inputs; that link rests on the tested runs of
+\S\ref{sec:exact}.
+\item \textbf{One seed, development splits.} One training run, whose held-out split informed the design; timings are
+single benchmarks on a shared machine.
+\item \textbf{Ternary edges $\neq$ ternary model.} Edges are $\pm1$, but constant cells (including learned weights) and
+activations are int64.
+\item \textbf{No hardware.} Gates are checked int64 products 12{,}414 levels deep; synthesis would need narrow datapaths
+derived from the proven bounds and time-multiplexing, neither done.
+\end{itemize}
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Related work}\label{sec:related}
+
+\paragraph{Networks as circuits.} FINN \cite{umuroglu2017finn}, LogicNets \cite{umuroglu2020logicnets} and NullaNet
+\cite{nazemi2018nullanet} realize quantized networks as LUT or Boolean netlists; hls4ml \cite{duarte2018hls4ml}
+synthesizes them; differentiable logic gate networks \cite{petersen2022dlgn} train gates directly. These lower one
+forward pass; the loop and any runtime stay outside.
+
+\paragraph{Programs in weights.} RASP \cite{weiss2021rasp}, Tracr \cite{lindner2023tracr} and ALTA
+\cite{shaw2025alta} compile programs into transformers; looped transformers \cite{giannou2023looped} put a computer in
+a transformer's loop. We go the other way: a trained transformer and its loop inside a circuit. IGC
+\cite{dietz2025igc} inserts a fixed calculator inside a frozen LLM's forward pass; our mid-layer skill is a small
+instance with the parsing compiled as well.
+
+\paragraph{Agents and isolation.} THREAD \cite{schroeder2024thread}, APR \cite{pan2025apr} and recursive language
+models \cite{zhang2025rlm} let a model call itself; APR's children see only the passed tokens and return only a message,
+the protocol of our actors, but run by an inference server. Block-Attention \cite{ma2025blockattn} and Parallel Context
+Windows \cite{ratner2023pcw} use block masks with re-encoded positions, our region mask's mechanism. We found no agent
+runtime compiled into a model's weights.
+
+\paragraph{Verifiable inference.} zkCNN \cite{liu2021zkcnn}, zkLLM \cite{sun2024zkllm} and EZKL prove one forward pass
+of a quantized network, with the decoding loop and any tool use outside the statement. zkVMs such as Cairo
+\cite{goldberg2021cairo} prove machine traces step by step. Our per-tick statement covers the forward pass, the
+sampler, the cache, the actor runtime and the tool together, because they are one circuit; the price is a toy model
+and a circuit far larger than the forward pass alone.
+
+\paragraph{Sequential machines and simulation.} Synchronous neural nets as automata go back to McCulloch--Pitts and
+\cite{siegelmann1995}; \cite{omlin1996} construct automata in recurrent nets. The incremental executor is event-driven
+logic simulation \cite{ulrich1969}; delta networks \cite{neil2016delta} propagate changes approximately, ours exactly.
+
+\paragraph{Novelty.} Every component is known. What we did not find is the composition, a trained LM with its loop,
+cache, multi-actor runtime and a tool as one fixed combinational program plus registers, checked bit-exactly per
+microtick across executors and proved per microtick over a whole run.
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Conclusion}
+
+A small trained transformer and everything that makes it an agent can be one clocked circuit of identical $\pm1$ ReGLU
+gates, equal to the original software in every bit of state at every microtick, on CPUs, a GPU and a browser. It is
+slower, and it repeats the trained policy's mistakes exactly. What the form buys is a machine whose entire state is
+195{,}600 bytes and whose every step is the same fixed integer function, and we used that to prove \tbd{a whole
+conversation}, tick by tick, from its public prompt. Scaling the model, aggregating the per-tick proofs, and deriving
+narrow hardware datapaths from the proven bounds are the next steps.
+
+\appendix
+\section{Reproduction}
+The packed archives are on Hugging Face (\texttt{loveofdoing/ternary-recurrent-reglu}) and are fetched and checked
+against the repository's manifest by \texttt{python -m tfs.reglu\_weights}. Running: \texttt{python -m tfs.packed\_reglu
+run examples/weights/recurrent\_reglu/inline.npz}. Proving: the commands in \texttt{docs/wire\_stark.md}, ``Per-tick
+proofs of the recurrent ReGLU toy'' (\texttt{reglu-calibrate}, \texttt{reglu-setup}, \texttt{reglu-prove},
+\texttt{reglu-verify}). A browser version is the Hugging Face Space \texttt{loveofdoing/ternary-reglu}.
+
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}
