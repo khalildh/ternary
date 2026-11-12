@@ -9,6 +9,7 @@
 \usepackage{microtype}
 \usepackage{amsmath,amssymb}
 \usepackage{booktabs}
+\usepackage{graphicx}
 \usepackage{xcolor}
 \usepackage{hyperref}
 \hypersetup{colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black}
@@ -105,8 +106,9 @@ arithmetic over Goldilocks coincide with the circuit's checked int64 arithmetic,
 proof of a whole conversation (\S\ref{sec:proofs}).
 \item Measured costs of each step: gates, bytes, levels, time on CPU, incremental CPU, Metal and WebAssembly, and
 prover time, memory and proof size (\S\ref{sec:cost}, \S\ref{sec:proofs}).
-\item Exact interpretability at gate level: provenance for every gate, exact patching and attribution, and a
-localization of the model's out-of-range failure to one cache bank, with the runtime and tool cleared
+\item Exact interpretability down to single gates: provenance for every gate, exact patching and attribution, a
+complete mechanism for one behavior, the complete cross-tick dataflow of a conversation, gate-level repairs of a failure
+(14 gates), and a localization of the model's out-of-range failure to one cache bank, with the runtime and tool cleared
 (\S\ref{sec:lens}).
 \end{enumerate}
 
@@ -551,6 +553,33 @@ makes the root write the predicted number in 57/60 cases, so restoring the magni
 direction picks the number. The collapse depends on the operand and its slot (54/60 follow their group's majority);
 it is not a fixed shift.
 
+
+\paragraph{Gate level.} Below heads and cache entries the circuit is individual gates, and every one can be compared
+across runs. Changing the single prompt token 12 to 16 changes the value of 2.24M of the 5.91M gates at some microtick
+(37.8\%: 70.5\% of learned, 31.0\% of model and 21.6\% of compiled gates); 26.2\% ever carry the difference into the
+next state, and the rest compute values that a phase multiplexer discards (Figure~\ref{fig:footprint}). While a child
+processes tokens that agree in both runs, \emph{not one learned gate differs}: the child's compiled mask confines the
+root's differing cache entries to masked score gates and the multiplexers that carry them, so actor isolation holds
+exactly, gate by gate. The same comparison localizes repairs below the tensor level. Writing the clean values of 14
+gates into the corrupted run (14 of the 128 cached 2-trit value levels of block 2 at the operand, with the wrong scales
+left in place) makes the root write 12, and the rest of the run then equals the clean run in all 313 microticks; six
+gain products in block 2's input norm do the same. Conversely, nine pre-quantization gates break the clean run (it
+writes 15), because they move the head maxima and with them 46 cached levels. Each set was found by delta debugging over
+the 182k differing gates of the value's cone and is minimal under removal of any single gate, not necessarily the
+smallest. These are mid-tick patches, runs of a modified program that the STARK does not cover; patches of the state at
+tick boundaries remain provable. Compiled decisions read differently: the child's copy of the operand depends, within
+its microtick, on 2{,}852 gates, all compiled, whose leaves are registers and constants. The token travels a path of 20
+gates, each mapped to a line of the compiled clock's source, gated by eight flags with values in $\{0,1\}$; the argmax
+over the logits register is computed on that tick too, and a \texttt{forced} flag discards it. A learned decision
+differs in 0.09--0.57M gates per microtick; a compiled one is a path one can read line by line.
+
+\begin{figure}[h]\centering
+\includegraphics[width=\linewidth]{footprint.pdf}
+\caption{Gates whose value differs between $\mathrm{nested}(0{+}16)$ and $\mathrm{nested}(0{+}12)$ per microtick (top),
+and those whose difference reaches the next state (bottom), by kind. Dotted: the operand is written (31), block 2 caches
+its value (33), the root chooses the child's operand (78). Shaded: child regions whose tokens agree; no learned gate
+differs there.}\label{fig:footprint}
+\end{figure}
 
 % ---------------------------------------------------------------------------------------------------------------------
 \section{Scaling}\label{sec:scaling}
