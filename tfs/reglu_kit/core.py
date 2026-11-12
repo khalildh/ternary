@@ -577,6 +577,8 @@ class Kit:
                 d['source'] = G.gate_source(prov, w, stacks)
             except (KeyError, IndexError, FileNotFoundError):
                 d['source'] = dict(file='tfs/recurrent_actor.py', line=node['line'])
+            if d['source'].get('file') == 'tfs/recurrent_actor.py':
+                d['source'].update(_current_line(node))
         else:
             d.update(kind='state' if n == -1 else 'const')
         gi = int(g.gate_of[w])
@@ -665,6 +667,24 @@ class Kit:
                     by_kind={KINDS[i]: int(k[i]) for i in range(3)},
                     by_component={self.prov.components[i]: int(c[i]) for i in np.argsort(-c) if c[i]},
                     state_diff=int(len(sd)), state_ports=port_counts(self.net, sd), wires=ow[d])
+
+
+def _current_line(node):
+    """The sidecar records compile_graph's line when it was built; tfs/recurrent_actor.py may have moved since. Find
+    the statement that assigns the node's variable nearest that line in the current file: {line, text, sidecar_line}
+    (line None when no such statement is found within 40 lines)."""
+    lines = (RL.ROOT / 'tfs' / 'recurrent_actor.py').read_text().splitlines()
+    var, at = node.get('var', '?'), int(node['line'])
+    key = var[4:] if var.startswith('out.') else var
+    if var.startswith('out.'):
+        pat = re.compile(r'outputs\[[\'"]' + re.escape(key) + r'[\'"]\]\s*=[^=]')
+    else:
+        pat = re.compile(r'(^|[\s,(;])' + re.escape(key) + r'\s*(\[[^\]]*\])?\s*=[^=]') if key not in ('?', '') else None
+    for d in range(0, 41):
+        for ln in (at - d, at + d):
+            if pat and 1 <= ln <= len(lines) and pat.search(lines[ln - 1]):
+                return dict(line=ln, text=lines[ln - 1].strip()[:160], sidecar_line=at)
+    return dict(line=None, text='', sidecar_line=at)
 
 
 def _values(mode, cur, src, value):

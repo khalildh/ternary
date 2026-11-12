@@ -213,3 +213,38 @@ def test_viewer_routes(kit):
             assert e.code == 400 and 'tick' in json.loads(e.read())['error']
     finally:
         httpd.shutdown()
+
+
+def test_reglu_commit_on_toy_program(tmp_path):
+    """wire_stark reglu-commit (the kit's commitment and widths check): one root per state, the widths cover a run they
+    were calibrated on, and a recorded next state that is not the program's evaluation is reported (exit 1)."""
+    import shutil
+    if not shutil.which('cargo'):
+        pytest.skip('cargo not installed')
+    crate = ROOT / 'wire_stark'
+    r = subprocess.run(['cargo', 'build', '--release', '--quiet', '--offline'], cwd=crate, capture_output=True,
+                       text=True, timeout=600)
+    exe = crate / 'target' / 'release' / 'wire_stark'
+    if r.returncode != 0 or not exe.exists():
+        pytest.skip('wire_stark does not build here')
+    fast = ['--seg-log', '10', '--blowup', '4', '--queries', '16']
+    r = subprocess.run([sys.executable, '-m', 'tfs.reglu_stark_export', 'toy', '--ticks', '3', '--out', str(tmp_path / 'toy')],
+                       capture_output=True, text=True, timeout=300, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    prog, states, widths = tmp_path / 'toy.rprog', tmp_path / 'toy.states', tmp_path / 'toy.widths'
+    run_ = lambda *a: subprocess.run([str(exe), *map(str, a)], capture_output=True, text=True, timeout=300)
+    assert run_('reglu-calibrate', prog, states, '--out', widths, *fast).returncode == 0
+    r = run_('reglu-commit', prog, widths, states, '--check', '--quiet', *fast)
+    c = json.loads(r.stdout.strip().splitlines()[-1])
+    assert r.returncode == 0 and len(c['roots']) == 4 and len(set(c['roots'])) == 4
+    assert c['misfits'] == 0 and c['next_states_equal'] and c['ticks_checked'] == 3
+    import struct
+    b = bytearray(states.read_bytes())
+    n = struct.unpack('<Q', b[8:16])[0]
+    off = 24 + 8 * n * 2                      # S_2's first value + 1: no longer the evaluation of S_1
+    b[off:off + 8] = struct.pack('<q', struct.unpack('<q', b[off:off + 8])[0] + 1)
+    bad = tmp_path / 'bad.states'
+    bad.write_bytes(bytes(b))
+    r = run_('reglu-commit', prog, widths, bad, '--check', '--quiet', *fast)
+    c2 = json.loads(r.stdout.strip().splitlines()[-1])
+    assert r.returncode == 1 and not c2['next_states_equal'] and c2['roots'][0] == c['roots'][0] != c2['roots'][2]

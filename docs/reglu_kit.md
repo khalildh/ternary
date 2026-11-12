@@ -25,7 +25,7 @@ The kit, `tfs/reglu_kit/`, puts them behind one interface. It wraps those module
 | [examples.py](../tfs/reglu_kit/examples.py) | the worked examples below, checked against the docs' numbers | Python |
 | `wire_stark reglu-commit` | state commitments, and a check that the widths cover a run, without proving | Rust (new subcommand) |
 
-Tests: [tests/test_reglu_kit.py](../tests/test_reglu_kit.py), 8 tests, ~40 s. kit.tern is checked interpreted and
+Tests: [tests/test_reglu_kit.py](../tests/test_reglu_kit.py), 9 tests, ~45 s. Evidence: [results/reglu_kit/](results/reglu_kit/). kit.tern is checked interpreted and
 compiled on the same inputs, and the circuit tests skip without the archive and the provenance sidecar.
 
 ```sh
@@ -190,7 +190,23 @@ uv run python -m tfs.reglu_kit prove nested:0,16,0@13 cache:2.5.V --tick 73 --do
     --rprog build/reglu_stark_lens/inline.rprog --widths build/reglu_stark_lens/lens.widths --setup build/reglu_stark_lens/lens.setup
 ```
 
-PROOF_RESULT
+One proving run (M4 Pro, shared, 4 prover threads, 23 min in all). Evidence:
+[proved_transplant_2ticks.json](results/reglu_kit/proved_transplant_2ticks.json).
+
+| | patched S'_72 → S'_74 | control S_72 → S_74 |
+|---|---|---|
+| start states differ | 108 values: `VT` 104 + `VS` 4, entry 2.5 only (kit.tern's claim) | |
+| commitments | `cdbe259312abfc7f → 060f991e06cd2af4` | `6a407fef260b32fa → 7ce3f9381f9e3687` |
+| widths cover the run (`reglu-commit --check`) | 0 misfits | 0 misfits |
+| prove | 339 s + 331 s | 364 s + 324 s |
+| verify (2 proofs, 10,034,136 bytes) | **ACCEPT**, 2.2 s | **ACCEPT**, 2.2 s |
+| patched proofs from the control's start | **REJECT**: "tick 0: its input state is not the previous state" | |
+
+The two patched tick proofs are **byte-identical** to ticks 0 and 1 of the 7-tick proof in reglu_lens.md section 9, and
+so is the control's tick 0. The prover is deterministic, so the kit's states, program and widths are exactly those of
+the earlier proof. The proved state after two ticks (block 1 of position 12) does not yet hold the root's operand. The
+7-tick chain, which reaches `t[13]` (`12` patched, `4` unpatched), is the one in reglu_lens.md, and the kit runs it with
+`--ticks 7`.
 
 **Run with `--ticks 7 --dry`** (states, commitments and the widths check, no proving), the kit reproduces every number
 of the proved transplant in reglu_lens.md section 9:

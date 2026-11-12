@@ -159,7 +159,8 @@ function drawToks() {
 function drawStrip() {
   const rows = dstrip ? dstrip.rows : A.strip;
   const n = A.ticks, W = 1000, H = 90;
-  const max = Math.max(1, ...rows.map(r => r.learned + r.model + r.compiled));
+  // tick 1 counts every wire as changed (nothing before it): leave it out of the scale
+  const max = Math.max(1, ...rows.filter(r => dstrip || r.tick > 1).map(r => r.learned + r.model + r.compiled));
   let s = '';
   for (const r of rows) {
     let y = H; const x = (r.tick - 1) / n * W, w = Math.max(W / n, 1);
@@ -208,7 +209,8 @@ async function showGate(w, attribute) {
   catch (e) { $('gate').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   const s = d.source || {};
   const rows = [['wire', d.wire], ['label', d.label], ['source op', d.component], ['kind', d.kind], ['op', `${d.op || ''} ${d.sub ? '(' + d.sub + ')' : ''}`],
-    ['source', s.file ? `${s.file}:${s.line}` + (s.net ? ` (net ${s.net}, wire ${s.net_wire}, ${s.helper})` : '') : ''], ['line', s.text || ''],
+    ['source', s.file ? `${s.file}:${s.line ?? '?'}` + (s.net ? ` (net ${s.net}, wire ${s.net_wire}, ${s.helper})` : '') +
+      (s.sidecar_line && s.sidecar_line !== s.line ? ` (sidecar: line ${s.sidecar_line}; the file has moved since)` : '') : ''], ['line', s.text || ''],
     ['value A', d.value], ['value B', d.value_b], ['gate inputs', d.inputs ? `L: ${d.inputs.L.join(' ')} · G: ${d.inputs.G.join(' ')}` : '']];
   let h = '<div class="kv">' + rows.map(([k, v]) => `<div>${k}</div><div class="mono">${esc(v ?? '')}</div>`).join('') + '</div>';
   if (d.attribution) {
@@ -235,7 +237,7 @@ $('dstrip').onclick = async () => {
 $('carry').onclick = async () => {
   $('graph').innerHTML = '<p class="hint">reading attention and copies off the run…</p>';
   let g; try { g = await api('carriers', {task: $('ta').value}); } catch (e) { $('graph').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
-  const n = g.tokens.length, dx = 26, lane = 46, top = 20;
+  const n = g.tokens.length, dx = 26, lane = 46, top = 44;
   const owners = [...new Set(g.owners)].sort();
   const W = n * dx + 40, H = top + owners.length * lane + 40;
   const X = p => 20 + p * dx + dx / 2, Y = p => top + owners.indexOf(g.owners[p]) * lane + lane / 2;
@@ -244,11 +246,11 @@ $('carry').onclick = async () => {
   for (const e of g.edges) {
     const m = /\[(\d+)\]/.exec(e.src); if (!m) continue;
     const q = +m[1], p = e.dst; if (q >= n) continue;
-    const x1 = X(q), y1 = Y(q), x2 = X(p), y2 = Y(p), cy = Math.min(y1, y2) - 8 - Math.abs(x2 - x1) / 8;
+    const x1 = X(q), y1 = Y(q), x2 = X(p), y2 = Y(p), cy = Math.min(y1, y2) - 8 - Math.min(Math.abs(x2 - x1) / 8, 34);
     s += `<path d="M${x1},${y1} Q${(x1 + x2) / 2},${cy} ${x2},${y2}" fill="none" stroke="${col(e.via)}" stroke-width="${e.via.startsWith('block') ? Math.max(.4, 2.5 * e.weight) : 1.6}" opacity=".7"><title>${esc(e.src)} → ${p} via ${esc(e.via)} (${e.weight})</title></path>`;
   }
   for (let p = 0; p < n; p++) s += `<g><circle cx="${X(p)}" cy="${Y(p)}" r="9" fill="var(--o${g.owners[p] % 4})" stroke="${g.kind[p] === 'copy' ? 'var(--compiled)' : g.kind[p] === 'learned' ? 'var(--learned)' : 'var(--muted)'}"/><text x="${X(p)}" y="${Y(p) + 3}" text-anchor="middle">${p}</text><title>${p}: ${esc(g.tokens[p])} (${g.kind[p]}, owner ${g.owners[p]})</title></g>`;
-  owners.forEach((o, i) => s += `<text x="2" y="${top + i * lane + 10}">owner ${o}</text>`);
+  owners.forEach((o, i) => s += `<text x="2" y="${top + i * lane + 6}">owner ${o}</text>`);
   $('graph').innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${s}</svg>` +
     `<div class="legend"><span><i style="background:var(--learned)"></i>cache read (block, width = weight)</span><span><i style="background:var(--compiled)"></i>compiled copy (coefficient 1)</span><span><i style="background:var(--model)"></i>argmax of logits</span><span>${g.edges.length} edges, ${n} positions</span></div>`;
 };
