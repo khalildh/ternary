@@ -137,3 +137,17 @@ def test_unsound_widths_refused(toy):
     out = run("reglu-verify", toy["prog"], bad, toy["setup"], *toy["proofs"], "--initial", f"{toy['states']}:0",
               "--final", f"{toy['states']}:3", "--quiet", *FAST, ok=False)
     assert "static bound analysis" in out
+
+
+def test_halt_check(toy):
+    """--halt PORT:INDEX requires that state element of the proved final state to be nonzero (the actor runtime's
+    `regs:13`); the toy's `flag` is 1 on every tick."""
+    assert "halted (flag[0] = 1)" in verify(toy, toy["proofs"], extra=["--halt", "flag:0"])
+    assert "outside port" in verify(toy, toy["proofs"], extra=["--halt", "flag:1"], ok=False)
+    assert "no state port" in verify(toy, toy["proofs"], extra=["--halt", "nope:0"], ok=False)
+
+
+def test_resume_skips_proved_ticks(toy):
+    out = run("reglu-prove", toy["prog"], toy["widths"], toy["setup"], toy["states"], "--from", 0, "--to", 3,
+              "--dir", toy["d"] / "p", "--quiet", "--resume", *FAST)
+    assert out.count("already proved, skipped") == 3 and not any(l.startswith("{") for l in out.splitlines())

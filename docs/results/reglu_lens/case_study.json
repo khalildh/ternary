@@ -1,0 +1,6549 @@
+{
+ "clean": [
+  "nested",
+  0,
+  12,
+  0
+ ],
+ "corrupt": [
+  "nested",
+  0,
+  16,
+  0
+ ],
+ "survey": [
+  {
+   "case": [
+    "nested",
+    0,
+    16,
+    0
+   ],
+   "written": [
+    "0",
+    "4"
+   ],
+   "intended": [
+    "0",
+    "16"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    0,
+    20,
+    1
+   ],
+   "written": [
+    "0",
+    "2"
+   ],
+   "intended": [
+    "0",
+    "20"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    0,
+    24,
+    0
+   ],
+   "written": [
+    "0",
+    "13"
+   ],
+   "intended": [
+    "0",
+    "24"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    0,
+    28,
+    1
+   ],
+   "written": [
+    "0",
+    "0"
+   ],
+   "intended": [
+    "0",
+    "28"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    1,
+    17,
+    0
+   ],
+   "written": [
+    "1",
+    "8"
+   ],
+   "intended": [
+    "1",
+    "17"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    1,
+    21,
+    1
+   ],
+   "written": [
+    "1",
+    "8"
+   ],
+   "intended": [
+    "1",
+    "21"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    1,
+    25,
+    0
+   ],
+   "written": [
+    "1",
+    "13"
+   ],
+   "intended": [
+    "1",
+    "25"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    1,
+    29,
+    1
+   ],
+   "written": [
+    "1",
+    "3"
+   ],
+   "intended": [
+    "1",
+    "29"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    2,
+    19,
+    0
+   ],
+   "written": [
+    "2",
+    "13"
+   ],
+   "intended": [
+    "2",
+    "19"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    2,
+    23,
+    1
+   ],
+   "written": [
+    "2",
+    "0"
+   ],
+   "intended": [
+    "2",
+    "23"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    2,
+    27,
+    0
+   ],
+   "written": [
+    "2",
+    "8"
+   ],
+   "intended": [
+    "2",
+    "27"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    3,
+    18,
+    1
+   ],
+   "written": [
+    "3",
+    "11"
+   ],
+   "intended": [
+    "3",
+    "18"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    3,
+    22,
+    0
+   ],
+   "written": [
+    "3",
+    "0"
+   ],
+   "intended": [
+    "3",
+    "22"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    3,
+    26,
+    1
+   ],
+   "written": [
+    "3",
+    "4"
+   ],
+   "intended": [
+    "3",
+    "26"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    4,
+    18,
+    0
+   ],
+   "written": [
+    "4",
+    "11"
+   ],
+   "intended": [
+    "4",
+    "18"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    4,
+    22,
+    1
+   ],
+   "written": [
+    "4",
+    "0"
+   ],
+   "intended": [
+    "4",
+    "22"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    4,
+    26,
+    0
+   ],
+   "written": [
+    "4",
+    "4"
+   ],
+   "intended": [
+    "4",
+    "26"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    5,
+    19,
+    1
+   ],
+   "written": [
+    "5",
+    "13"
+   ],
+   "intended": [
+    "5",
+    "19"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    5,
+    23,
+    0
+   ],
+   "written": [
+    "5",
+    "0"
+   ],
+   "intended": [
+    "5",
+    "23"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    6,
+    17,
+    1
+   ],
+   "written": [
+    "6",
+    "8"
+   ],
+   "intended": [
+    "6",
+    "17"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    6,
+    21,
+    0
+   ],
+   "written": [
+    "6",
+    "14"
+   ],
+   "intended": [
+    "6",
+    "21"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    7,
+    16,
+    1
+   ],
+   "written": [
+    "7",
+    "0"
+   ],
+   "intended": [
+    "7",
+    "16"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    7,
+    20,
+    0
+   ],
+   "written": [
+    "7",
+    "2"
+   ],
+   "intended": [
+    "7",
+    "20"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    8,
+    16,
+    1
+   ],
+   "written": [
+    "8",
+    "5"
+   ],
+   "intended": [
+    "8",
+    "16"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    8,
+    20,
+    0
+   ],
+   "written": [
+    "8",
+    "2"
+   ],
+   "intended": [
+    "8",
+    "20"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    9,
+    17,
+    1
+   ],
+   "written": [
+    "9",
+    "8"
+   ],
+   "intended": [
+    "9",
+    "17"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    9,
+    21,
+    0
+   ],
+   "written": [
+    "9",
+    "14"
+   ],
+   "intended": [
+    "9",
+    "21"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    10,
+    19,
+    1
+   ],
+   "written": [
+    "10",
+    "13"
+   ],
+   "intended": [
+    "10",
+    "19"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    11,
+    18,
+    0
+   ],
+   "written": [
+    "11",
+    "11"
+   ],
+   "intended": [
+    "11",
+    "18"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    12,
+    18,
+    1
+   ],
+   "written": [
+    "12",
+    "11"
+   ],
+   "intended": [
+    "12",
+    "18"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    16,
+    0,
+    0
+   ],
+   "written": [
+    "3",
+    "0"
+   ],
+   "intended": [
+    "16",
+    "0"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    16,
+    4,
+    1
+   ],
+   "written": [
+    "3",
+    "4"
+   ],
+   "intended": [
+    "16",
+    "4"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    16,
+    8,
+    0
+   ],
+   "written": [
+    "3",
+    "8"
+   ],
+   "intended": [
+    "16",
+    "8"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    16,
+    12,
+    1
+   ],
+   "written": [
+    "3",
+    "12"
+   ],
+   "intended": [
+    "16",
+    "12"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    17,
+    1,
+    0
+   ],
+   "written": [
+    "8",
+    "1"
+   ],
+   "intended": [
+    "17",
+    "1"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    17,
+    5,
+    1
+   ],
+   "written": [
+    "11",
+    "5"
+   ],
+   "intended": [
+    "17",
+    "5"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    17,
+    9,
+    0
+   ],
+   "written": [
+    "8",
+    "9"
+   ],
+   "intended": [
+    "17",
+    "9"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    17,
+    13,
+    1
+   ],
+   "written": [
+    "11",
+    "13"
+   ],
+   "intended": [
+    "17",
+    "13"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    18,
+    3,
+    0
+   ],
+   "written": [
+    "11",
+    "3"
+   ],
+   "intended": [
+    "18",
+    "3"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    18,
+    7,
+    1
+   ],
+   "written": [
+    "11",
+    "7"
+   ],
+   "intended": [
+    "18",
+    "7"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    18,
+    11,
+    0
+   ],
+   "written": [
+    "11",
+    "11"
+   ],
+   "intended": [
+    "18",
+    "11"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    19,
+    2,
+    1
+   ],
+   "written": [
+    "13",
+    "2"
+   ],
+   "intended": [
+    "19",
+    "2"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    19,
+    6,
+    0
+   ],
+   "written": [
+    "13",
+    "6"
+   ],
+   "intended": [
+    "19",
+    "6"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    19,
+    10,
+    1
+   ],
+   "written": [
+    "13",
+    "10"
+   ],
+   "intended": [
+    "19",
+    "10"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    20,
+    2,
+    0
+   ],
+   "written": [
+    "2",
+    "2"
+   ],
+   "intended": [
+    "20",
+    "2"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    20,
+    6,
+    1
+   ],
+   "written": [
+    "2",
+    "6"
+   ],
+   "intended": [
+    "20",
+    "6"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    20,
+    10,
+    0
+   ],
+   "written": [
+    "2",
+    "10"
+   ],
+   "intended": [
+    "20",
+    "10"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    21,
+    3,
+    1
+   ],
+   "written": [
+    "14",
+    "3"
+   ],
+   "intended": [
+    "21",
+    "3"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    21,
+    7,
+    0
+   ],
+   "written": [
+    "14",
+    "7"
+   ],
+   "intended": [
+    "21",
+    "7"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    22,
+    1,
+    1
+   ],
+   "written": [
+    "0",
+    "1"
+   ],
+   "intended": [
+    "22",
+    "1"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    22,
+    5,
+    0
+   ],
+   "written": [
+    "0",
+    "5"
+   ],
+   "intended": [
+    "22",
+    "5"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    23,
+    0,
+    1
+   ],
+   "written": [
+    "7",
+    "0"
+   ],
+   "intended": [
+    "23",
+    "0"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    23,
+    4,
+    0
+   ],
+   "written": [
+    "0",
+    "4"
+   ],
+   "intended": [
+    "23",
+    "4"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    24,
+    0,
+    1
+   ],
+   "written": [
+    "13",
+    "0"
+   ],
+   "intended": [
+    "24",
+    "0"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    24,
+    4,
+    0
+   ],
+   "written": [
+    "13",
+    "4"
+   ],
+   "intended": [
+    "24",
+    "4"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    25,
+    1,
+    1
+   ],
+   "written": [
+    "13",
+    "1"
+   ],
+   "intended": [
+    "25",
+    "1"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    25,
+    5,
+    0
+   ],
+   "written": [
+    "13",
+    "5"
+   ],
+   "intended": [
+    "25",
+    "5"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    26,
+    3,
+    1
+   ],
+   "written": [
+    "4",
+    "3"
+   ],
+   "intended": [
+    "26",
+    "3"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    27,
+    2,
+    0
+   ],
+   "written": [
+    "8",
+    "2"
+   ],
+   "intended": [
+    "27",
+    "2"
+   ],
+   "in_range_operand_kept": true
+  },
+  {
+   "case": [
+    "nested",
+    28,
+    2,
+    1
+   ],
+   "written": [
+    "0",
+    "2"
+   ],
+   "intended": [
+    "28",
+    "2"
+   ],
+   "in_range_operand_kept": true
+  }
+ ],
+ "runs": {
+  "clean_tokens": [
+   "BOS",
+   "NEST",
+   "BOOK_A",
+   "0",
+   "+",
+   "12",
+   "QEND",
+   "ASK",
+   "BOS",
+   "DELEGATE",
+   "BOOK_A",
+   "0",
+   "+",
+   "12",
+   "QEND",
+   "GO"
+  ],
+  "corrupt_tokens": [
+   "BOS",
+   "NEST",
+   "BOOK_A",
+   "0",
+   "+",
+   "16",
+   "QEND",
+   "ASK",
+   "BOS",
+   "DELEGATE",
+   "BOOK_A",
+   "0",
+   "+",
+   "4",
+   "QEND",
+   "GO"
+  ],
+  "first_difference_after_prompt": 13,
+  "write_position": 13,
+  "finish_tick": 78,
+  "begin_tick": 73,
+  "clean_ticks": 313,
+  "corrupt_ticks": 313,
+  "microticks_changed_wires_mean": 1184571.5961538462
+ },
+ "logits_at_finish": {
+  "corrupt": {
+   "argmax": "4",
+   "clean": 120964,
+   "corrupt": 861152,
+   "intended": 277248,
+   "clean_minus_corrupt": -740188
+  },
+  "clean": {
+   "argmax": "12",
+   "clean": 1426561,
+   "corrupt": -12173,
+   "intended": 181819,
+   "clean_minus_corrupt": 1438734
+  }
+ },
+ "cache_patching": [
+  {
+   "direction": "denoise",
+   "layer": 0,
+   "position": 5,
+   "argmax": "4",
+   "clean": 121241,
+   "corrupt": 864764,
+   "intended": 273003,
+   "clean_minus_corrupt": -743523
+  },
+  {
+   "direction": "denoise",
+   "layer": 1,
+   "position": 5,
+   "argmax": "12",
+   "clean": 1424158,
+   "corrupt": 2304,
+   "intended": 165656,
+   "clean_minus_corrupt": 1421854
+  },
+  {
+   "direction": "denoise",
+   "layer": 1,
+   "position": 6,
+   "argmax": "4",
+   "clean": 120964,
+   "corrupt": 861152,
+   "intended": 277248,
+   "clean_minus_corrupt": -740188
+  },
+  {
+   "direction": "denoise",
+   "layer": 1,
+   "position": 7,
+   "argmax": "4",
+   "clean": 120964,
+   "corrupt": 861152,
+   "intended": 277248,
+   "clean_minus_corrupt": -740188
+  },
+  {
+   "direction": "denoise",
+   "layer": 1,
+   "position": 8,
+   "argmax": "4",
+   "clean": 120964,
+   "corrupt": 861152,
+   "intended": 277248,
+   "clean_minus_corrupt": -740188
+  },
+  {
+   "direction": "denoise",
+   "layer": 1,
+   "position": 9,
+   "argmax": "4",
+   "clean": 120964,
+   "corrupt": 861152,
+   "intended": 277248,
+   "clean_minus_corrupt": -740188
+  },
+  {
+   "direction": "denoise",
+   "layer": 1,
+   "position": 10,
+   "argmax": "4",
+   "clean": 120964,
+   "corrupt": 861152,
+   "intended": 277248,
+   "clean_minus_corrupt": -740188
+  },
+  {
+   "direction": "denoise",
+   "layer": 1,
+   "position": 11,
+   "argmax": "4",
+   "clean": 120964,
+   "corrupt": 861152,
+   "intended": 277248,
+   "clean_minus_corrupt": -740188
+  },
+  {
+   "direction": "denoise",
+   "layer": 2,
+   "position": 5,
+   "argmax": "4",
+   "clean": 122362,
+   "corrupt": 874852,
+   "intended": 287536,
+   "clean_minus_corrupt": -752490
+  },
+  {
+   "direction": "denoise",
+   "layer": 2,
+   "position": 6,
+   "argmax": "4",
+   "clean": 115596,
+   "corrupt": 861084,
+   "intended": 276115,
+   "clean_minus_corrupt": -745488
+  },
+  {
+   "direction": "denoise",
+   "layer": 2,
+   "position": 7,
+   "argmax": "4",
+   "clean": 118346,
+   "corrupt": 860239,
+   "intended": 275124,
+   "clean_minus_corrupt": -741893
+  },
+  {
+   "direction": "denoise",
+   "layer": 2,
+   "position": 8,
+   "argmax": "4",
+   "clean": 121328,
+   "corrupt": 861191,
+   "intended": 274572,
+   "clean_minus_corrupt": -739863
+  },
+  {
+   "direction": "denoise",
+   "layer": 2,
+   "position": 9,
+   "argmax": "4",
+   "clean": 118758,
+   "corrupt": 860066,
+   "intended": 279744,
+   "clean_minus_corrupt": -741308
+  },
+  {
+   "direction": "denoise",
+   "layer": 2,
+   "position": 10,
+   "argmax": "4",
+   "clean": 120583,
+   "corrupt": 863131,
+   "intended": 273326,
+   "clean_minus_corrupt": -742548
+  },
+  {
+   "direction": "denoise",
+   "layer": 2,
+   "position": 11,
+   "argmax": "4",
+   "clean": 118917,
+   "corrupt": 863173,
+   "intended": 275757,
+   "clean_minus_corrupt": -744256
+  },
+  {
+   "direction": "denoise",
+   "layer": 3,
+   "position": 5,
+   "argmax": "4",
+   "clean": 135958,
+   "corrupt": 858989,
+   "intended": 297782,
+   "clean_minus_corrupt": -723031
+  },
+  {
+   "direction": "denoise",
+   "layer": 3,
+   "position": 6,
+   "argmax": "4",
+   "clean": 120944,
+   "corrupt": 859739,
+   "intended": 277661,
+   "clean_minus_corrupt": -738795
+  },
+  {
+   "direction": "denoise",
+   "layer": 3,
+   "position": 7,
+   "argmax": "4",
+   "clean": 125743,
+   "corrupt": 859864,
+   "intended": 277441,
+   "clean_minus_corrupt": -734121
+  },
+  {
+   "direction": "denoise",
+   "layer": 3,
+   "position": 8,
+   "argmax": "4",
+   "clean": 119169,
+   "corrupt": 861809,
+   "intended": 274658,
+   "clean_minus_corrupt": -742640
+  },
+  {
+   "direction": "denoise",
+   "layer": 3,
+   "position": 9,
+   "argmax": "4",
+   "clean": 120297,
+   "corrupt": 861065,
+   "intended": 276215,
+   "clean_minus_corrupt": -740768
+  },
+  {
+   "direction": "denoise",
+   "layer": 3,
+   "position": 10,
+   "argmax": "4",
+   "clean": 120132,
+   "corrupt": 860758,
+   "intended": 275331,
+   "clean_minus_corrupt": -740626
+  },
+  {
+   "direction": "denoise",
+   "layer": 3,
+   "position": 11,
+   "argmax": "4",
+   "clean": 122936,
+   "corrupt": 863195,
+   "intended": 274536,
+   "clean_minus_corrupt": -740259
+  },
+  {
+   "direction": "noise",
+   "layer": 0,
+   "position": 5,
+   "argmax": "12",
+   "clean": 1429300,
+   "corrupt": -12268,
+   "intended": 182944,
+   "clean_minus_corrupt": 1441568
+  },
+  {
+   "direction": "noise",
+   "layer": 1,
+   "position": 5,
+   "argmax": "4",
+   "clean": 126355,
+   "corrupt": 873951,
+   "intended": 304740,
+   "clean_minus_corrupt": -747596
+  },
+  {
+   "direction": "noise",
+   "layer": 1,
+   "position": 6,
+   "argmax": "12",
+   "clean": 1426561,
+   "corrupt": -12173,
+   "intended": 181819,
+   "clean_minus_corrupt": 1438734
+  },
+  {
+   "direction": "noise",
+   "layer": 1,
+   "position": 7,
+   "argmax": "12",
+   "clean": 1426561,
+   "corrupt": -12173,
+   "intended": 181819,
+   "clean_minus_corrupt": 1438734
+  },
+  {
+   "direction": "noise",
+   "layer": 1,
+   "position": 8,
+   "argmax": "12",
+   "clean": 1426561,
+   "corrupt": -12173,
+   "intended": 181819,
+   "clean_minus_corrupt": 1438734
+  },
+  {
+   "direction": "noise",
+   "layer": 1,
+   "position": 9,
+   "argmax": "12",
+   "clean": 1426561,
+   "corrupt": -12173,
+   "intended": 181819,
+   "clean_minus_corrupt": 1438734
+  },
+  {
+   "direction": "noise",
+   "layer": 1,
+   "position": 10,
+   "argmax": "12",
+   "clean": 1426561,
+   "corrupt": -12173,
+   "intended": 181819,
+   "clean_minus_corrupt": 1438734
+  },
+  {
+   "direction": "noise",
+   "layer": 1,
+   "position": 11,
+   "argmax": "12",
+   "clean": 1426561,
+   "corrupt": -12173,
+   "intended": 181819,
+   "clean_minus_corrupt": 1438734
+  },
+  {
+   "direction": "noise",
+   "layer": 2,
+   "position": 5,
+   "argmax": "12",
+   "clean": 1427228,
+   "corrupt": -6224,
+   "intended": 181887,
+   "clean_minus_corrupt": 1433452
+  },
+  {
+   "direction": "noise",
+   "layer": 2,
+   "position": 6,
+   "argmax": "12",
+   "clean": 1430578,
+   "corrupt": -3972,
+   "intended": 184978,
+   "clean_minus_corrupt": 1434550
+  },
+  {
+   "direction": "noise",
+   "layer": 2,
+   "position": 7,
+   "argmax": "12",
+   "clean": 1430213,
+   "corrupt": -11714,
+   "intended": 181641,
+   "clean_minus_corrupt": 1441927
+  },
+  {
+   "direction": "noise",
+   "layer": 2,
+   "position": 8,
+   "argmax": "12",
+   "clean": 1429296,
+   "corrupt": -11070,
+   "intended": 180125,
+   "clean_minus_corrupt": 1440366
+  },
+  {
+   "direction": "noise",
+   "layer": 2,
+   "position": 9,
+   "argmax": "12",
+   "clean": 1426487,
+   "corrupt": -11893,
+   "intended": 182019,
+   "clean_minus_corrupt": 1438380
+  },
+  {
+   "direction": "noise",
+   "layer": 2,
+   "position": 10,
+   "argmax": "12",
+   "clean": 1428218,
+   "corrupt": -11904,
+   "intended": 182228,
+   "clean_minus_corrupt": 1440122
+  },
+  {
+   "direction": "noise",
+   "layer": 2,
+   "position": 11,
+   "argmax": "12",
+   "clean": 1428410,
+   "corrupt": -11345,
+   "intended": 182550,
+   "clean_minus_corrupt": 1439755
+  },
+  {
+   "direction": "noise",
+   "layer": 3,
+   "position": 5,
+   "argmax": "12",
+   "clean": 1424139,
+   "corrupt": -4823,
+   "intended": 169088,
+   "clean_minus_corrupt": 1428962
+  },
+  {
+   "direction": "noise",
+   "layer": 3,
+   "position": 6,
+   "argmax": "12",
+   "clean": 1432401,
+   "corrupt": -6617,
+   "intended": 181655,
+   "clean_minus_corrupt": 1439018
+  },
+  {
+   "direction": "noise",
+   "layer": 3,
+   "position": 7,
+   "argmax": "12",
+   "clean": 1428222,
+   "corrupt": -11141,
+   "intended": 182289,
+   "clean_minus_corrupt": 1439363
+  },
+  {
+   "direction": "noise",
+   "layer": 3,
+   "position": 8,
+   "argmax": "12",
+   "clean": 1428349,
+   "corrupt": -12437,
+   "intended": 180017,
+   "clean_minus_corrupt": 1440786
+  },
+  {
+   "direction": "noise",
+   "layer": 3,
+   "position": 9,
+   "argmax": "12",
+   "clean": 1429771,
+   "corrupt": -10445,
+   "intended": 183574,
+   "clean_minus_corrupt": 1440216
+  },
+  {
+   "direction": "noise",
+   "layer": 3,
+   "position": 10,
+   "argmax": "12",
+   "clean": 1427854,
+   "corrupt": -11841,
+   "intended": 182559,
+   "clean_minus_corrupt": 1439695
+  },
+  {
+   "direction": "noise",
+   "layer": 3,
+   "position": 11,
+   "argmax": "12",
+   "clean": 1427603,
+   "corrupt": -11489,
+   "intended": 182399,
+   "clean_minus_corrupt": 1439092
+  }
+ ],
+ "op_patching": [
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "attn.dots",
+   "changed": 2606,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "attn.mix",
+   "changed": 41344,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "attn.norm",
+   "changed": 61952,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "attn.o",
+   "changed": 86266,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "attn.qkv",
+   "changed": 269110,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "attn.quant",
+   "changed": 7144,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "attn.residual",
+   "changed": 768,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "attn.rope_k",
+   "changed": 37816,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "attn.rope_q",
+   "changed": 37443,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "attn.scores",
+   "changed": 12340,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "attn.softmax",
+   "changed": 139658,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "cache.read.KS",
+   "changed": 12,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "cache.read.KT",
+   "changed": 344,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "cache.read.VS",
+   "changed": 12,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "cache.read.VT",
+   "changed": 374,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "cache.write.KS",
+   "changed": 3330,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120591,
+    "corrupt": 868937,
+    "intended": 276975,
+    "clean_minus_corrupt": -748346
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426796,
+    "corrupt": -11349,
+    "intended": 176838,
+    "clean_minus_corrupt": 1438145
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "cache.write.KT",
+   "changed": 7595,
+   "denoise": {
+    "argmax": "4",
+    "clean": 114478,
+    "corrupt": 867609,
+    "intended": 265895,
+    "clean_minus_corrupt": -753131
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1427458,
+    "corrupt": -5878,
+    "intended": 171767,
+    "clean_minus_corrupt": 1433336
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "cache.write.VS",
+   "changed": 3330,
+   "denoise": {
+    "argmax": "1",
+    "clean": 99775,
+    "corrupt": 907469,
+    "intended": 171584,
+    "clean_minus_corrupt": -807694
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1168374,
+    "corrupt": 280121,
+    "intended": 270791,
+    "clean_minus_corrupt": 888253
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "cache.write.VT",
+   "changed": 6882,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1149627,
+    "corrupt": 286007,
+    "intended": 243132,
+    "clean_minus_corrupt": 863620
+   },
+   "noise": {
+    "argmax": "1",
+    "clean": 95378,
+    "corrupt": 909141,
+    "intended": 164147,
+    "clean_minus_corrupt": -813763
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "clock.decision",
+   "changed": 384,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "ffn.codes",
+   "changed": 3602,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "ffn.cube",
+   "changed": 76797,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "ffn.norm",
+   "changed": 63706,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "ffn.pair",
+   "changed": 394,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "ffn.xy",
+   "changed": 12508,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "final.norm",
+   "changed": 62261,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "kv.quant.K",
+   "changed": 12115,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "kv.quant.V",
+   "changed": 12079,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "skill.add",
+   "changed": 3,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "skill.inject",
+   "changed": 768,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "state.ctx_tail",
+   "changed": 3,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "state.logits",
+   "changed": 85,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "state.t",
+   "changed": 1,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "state.x",
+   "changed": 512,
+   "denoise": {
+    "argmax": "=",
+    "clean": -6132,
+    "corrupt": 114444,
+    "intended": 46034,
+    "clean_minus_corrupt": -120576
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1286159,
+    "corrupt": -142090,
+    "intended": 95029,
+    "clean_minus_corrupt": 1428249
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "state.xlast",
+   "changed": 128,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 73,
+   "phase": 0,
+   "component": "unembed",
+   "changed": 54292,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "attn.dots",
+   "changed": 250,
+   "denoise": {
+    "argmax": "4",
+    "clean": 123922,
+    "corrupt": 873906,
+    "intended": 272966,
+    "clean_minus_corrupt": -749984
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1429582,
+    "corrupt": -12584,
+    "intended": 180394,
+    "clean_minus_corrupt": 1442166
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "attn.mix",
+   "changed": 38498,
+   "denoise": {
+    "argmax": "4",
+    "clean": 121241,
+    "corrupt": 864764,
+    "intended": 273003,
+    "clean_minus_corrupt": -743523
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1429300,
+    "corrupt": -12268,
+    "intended": 182944,
+    "clean_minus_corrupt": 1441568
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "attn.o",
+   "changed": 68392,
+   "denoise": {
+    "argmax": "4",
+    "clean": 121241,
+    "corrupt": 864764,
+    "intended": 273003,
+    "clean_minus_corrupt": -743523
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1429300,
+    "corrupt": -12268,
+    "intended": 182944,
+    "clean_minus_corrupt": 1441568
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "attn.quant",
+   "changed": 5972,
+   "denoise": {
+    "argmax": "4",
+    "clean": 121241,
+    "corrupt": 864764,
+    "intended": 273003,
+    "clean_minus_corrupt": -743523
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1429300,
+    "corrupt": -12268,
+    "intended": 182944,
+    "clean_minus_corrupt": 1441568
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "attn.residual",
+   "changed": 768,
+   "denoise": {
+    "argmax": "4",
+    "clean": 121241,
+    "corrupt": 864764,
+    "intended": 273003,
+    "clean_minus_corrupt": -743523
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1429300,
+    "corrupt": -12268,
+    "intended": 182944,
+    "clean_minus_corrupt": 1441568
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "attn.scores",
+   "changed": 1139,
+   "denoise": {
+    "argmax": "4",
+    "clean": 123922,
+    "corrupt": 873906,
+    "intended": 272966,
+    "clean_minus_corrupt": -749984
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1429582,
+    "corrupt": -12584,
+    "intended": 180394,
+    "clean_minus_corrupt": 1442166
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "attn.softmax",
+   "changed": 71363,
+   "denoise": {
+    "argmax": "4",
+    "clean": 123922,
+    "corrupt": 873906,
+    "intended": 272966,
+    "clean_minus_corrupt": -749984
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1429582,
+    "corrupt": -12584,
+    "intended": 180394,
+    "clean_minus_corrupt": 1442166
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "cache.read.KS",
+   "changed": 12,
+   "denoise": {
+    "argmax": "4",
+    "clean": 121281,
+    "corrupt": 869390,
+    "intended": 277452,
+    "clean_minus_corrupt": -748109
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1427542,
+    "corrupt": -11571,
+    "intended": 182498,
+    "clean_minus_corrupt": 1439113
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "cache.read.KT",
+   "changed": 344,
+   "denoise": {
+    "argmax": "4",
+    "clean": 115890,
+    "corrupt": 870372,
+    "intended": 273025,
+    "clean_minus_corrupt": -754482
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1430137,
+    "corrupt": -12347,
+    "intended": 181243,
+    "clean_minus_corrupt": 1442484
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "cache.read.VS",
+   "changed": 12,
+   "denoise": {
+    "argmax": "4",
+    "clean": 116924,
+    "corrupt": 865188,
+    "intended": 275109,
+    "clean_minus_corrupt": -748264
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1427915,
+    "corrupt": -12512,
+    "intended": 181739,
+    "clean_minus_corrupt": 1440427
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "cache.read.VT",
+   "changed": 374,
+   "denoise": {
+    "argmax": "4",
+    "clean": 125486,
+    "corrupt": 870414,
+    "intended": 277137,
+    "clean_minus_corrupt": -744928
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1430280,
+    "corrupt": -10576,
+    "intended": 181590,
+    "clean_minus_corrupt": 1440856
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "cache.write.KS",
+   "changed": 172,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120591,
+    "corrupt": 868937,
+    "intended": 276975,
+    "clean_minus_corrupt": -748346
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426796,
+    "corrupt": -11349,
+    "intended": 176838,
+    "clean_minus_corrupt": 1438145
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "cache.write.KT",
+   "changed": 1114,
+   "denoise": {
+    "argmax": "4",
+    "clean": 114478,
+    "corrupt": 867609,
+    "intended": 265895,
+    "clean_minus_corrupt": -753131
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1427458,
+    "corrupt": -5878,
+    "intended": 171767,
+    "clean_minus_corrupt": 1433336
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "cache.write.VS",
+   "changed": 174,
+   "denoise": {
+    "argmax": "1",
+    "clean": 99775,
+    "corrupt": 907469,
+    "intended": 171584,
+    "clean_minus_corrupt": -807694
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1168374,
+    "corrupt": 280121,
+    "intended": 270791,
+    "clean_minus_corrupt": 888253
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "cache.write.VT",
+   "changed": 1332,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1149627,
+    "corrupt": 286007,
+    "intended": 243132,
+    "clean_minus_corrupt": 863620
+   },
+   "noise": {
+    "argmax": "1",
+    "clean": 95378,
+    "corrupt": 909141,
+    "intended": 164147,
+    "clean_minus_corrupt": -813763
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "clock.decision",
+   "changed": 384,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "ffn.codes",
+   "changed": 3275,
+   "denoise": {
+    "argmax": "4",
+    "clean": 123269,
+    "corrupt": 864081,
+    "intended": 277569,
+    "clean_minus_corrupt": -740812
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1428430,
+    "corrupt": -11429,
+    "intended": 181469,
+    "clean_minus_corrupt": 1439859
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "ffn.cube",
+   "changed": 66127,
+   "denoise": {
+    "argmax": "4",
+    "clean": 121241,
+    "corrupt": 864764,
+    "intended": 273003,
+    "clean_minus_corrupt": -743523
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1429300,
+    "corrupt": -12268,
+    "intended": 182944,
+    "clean_minus_corrupt": 1441568
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "ffn.norm",
+   "changed": 56132,
+   "denoise": {
+    "argmax": "4",
+    "clean": 123269,
+    "corrupt": 864081,
+    "intended": 277569,
+    "clean_minus_corrupt": -740812
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1428430,
+    "corrupt": -11429,
+    "intended": 181469,
+    "clean_minus_corrupt": 1439859
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "ffn.pair",
+   "changed": 336,
+   "denoise": {
+    "argmax": "4",
+    "clean": 123269,
+    "corrupt": 864081,
+    "intended": 277569,
+    "clean_minus_corrupt": -740812
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1428430,
+    "corrupt": -11429,
+    "intended": 181469,
+    "clean_minus_corrupt": 1439859
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "ffn.xy",
+   "changed": 9465,
+   "denoise": {
+    "argmax": "4",
+    "clean": 123269,
+    "corrupt": 864081,
+    "intended": 277569,
+    "clean_minus_corrupt": -740812
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1428430,
+    "corrupt": -11429,
+    "intended": 181469,
+    "clean_minus_corrupt": 1439859
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "skill.inject",
+   "changed": 768,
+   "denoise": {
+    "argmax": "4",
+    "clean": 121241,
+    "corrupt": 864764,
+    "intended": 273003,
+    "clean_minus_corrupt": -743523
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1429300,
+    "corrupt": -12268,
+    "intended": 182944,
+    "clean_minus_corrupt": 1441568
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "state.logits",
+   "changed": 170,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "state.t",
+   "changed": 1,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "state.x",
+   "changed": 512,
+   "denoise": {
+    "argmax": "4",
+    "clean": 121241,
+    "corrupt": 864764,
+    "intended": 273003,
+    "clean_minus_corrupt": -743523
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1429300,
+    "corrupt": -12268,
+    "intended": 182944,
+    "clean_minus_corrupt": 1441568
+   }
+  },
+  {
+   "tick": 74,
+   "phase": 1,
+   "component": "state.xlast",
+   "changed": 256,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "attn.dots",
+   "changed": 2615,
+   "denoise": {
+    "argmax": "4",
+    "clean": 121314,
+    "corrupt": 861387,
+    "intended": 277188,
+    "clean_minus_corrupt": -740073
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "attn.mix",
+   "changed": 39360,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1424158,
+    "corrupt": 2304,
+    "intended": 165656,
+    "clean_minus_corrupt": 1421854
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 126355,
+    "corrupt": 873951,
+    "intended": 304740,
+    "clean_minus_corrupt": -747596
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "attn.norm",
+   "changed": 56065,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "attn.o",
+   "changed": 103625,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1424158,
+    "corrupt": 2304,
+    "intended": 165656,
+    "clean_minus_corrupt": 1421854
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 126355,
+    "corrupt": 873951,
+    "intended": 304740,
+    "clean_minus_corrupt": -747596
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "attn.qkv",
+   "changed": 215174,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "attn.quant",
+   "changed": 9040,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1424158,
+    "corrupt": 2304,
+    "intended": 165656,
+    "clean_minus_corrupt": 1421854
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 126355,
+    "corrupt": 873951,
+    "intended": 304740,
+    "clean_minus_corrupt": -747596
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "attn.residual",
+   "changed": 768,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1426004,
+    "corrupt": 3515,
+    "intended": 167571,
+    "clean_minus_corrupt": 1422489
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 124736,
+    "corrupt": 867520,
+    "intended": 304376,
+    "clean_minus_corrupt": -742784
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "attn.rope_k",
+   "changed": 36717,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "attn.rope_q",
+   "changed": 36740,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "attn.scores",
+   "changed": 13377,
+   "denoise": {
+    "argmax": "4",
+    "clean": 121314,
+    "corrupt": 861387,
+    "intended": 277188,
+    "clean_minus_corrupt": -740073
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "attn.softmax",
+   "changed": 115140,
+   "denoise": {
+    "argmax": "4",
+    "clean": 121314,
+    "corrupt": 861387,
+    "intended": 277188,
+    "clean_minus_corrupt": -740073
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "cache.read.KS",
+   "changed": 90,
+   "denoise": {
+    "argmax": "4",
+    "clean": 121314,
+    "corrupt": 861387,
+    "intended": 277188,
+    "clean_minus_corrupt": -740073
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "cache.read.KT",
+   "changed": 413,
+   "denoise": {
+    "argmax": "4",
+    "clean": 121314,
+    "corrupt": 861387,
+    "intended": 277188,
+    "clean_minus_corrupt": -740073
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "cache.read.VS",
+   "changed": 93,
+   "denoise": {
+    "argmax": "1",
+    "clean": 92858,
+    "corrupt": 909886,
+    "intended": 171836,
+    "clean_minus_corrupt": -817028
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1176824,
+    "corrupt": 282156,
+    "intended": 280821,
+    "clean_minus_corrupt": 894668
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "cache.read.VT",
+   "changed": 560,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1153148,
+    "corrupt": 320955,
+    "intended": 234691,
+    "clean_minus_corrupt": 832193
+   },
+   "noise": {
+    "argmax": "1",
+    "clean": 101077,
+    "corrupt": 908667,
+    "intended": 167402,
+    "clean_minus_corrupt": -807590
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "cache.write.KS",
+   "changed": 3342,
+   "denoise": {
+    "argmax": "4",
+    "clean": 119282,
+    "corrupt": 863440,
+    "intended": 274549,
+    "clean_minus_corrupt": -744158
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1427342,
+    "corrupt": -11519,
+    "intended": 175974,
+    "clean_minus_corrupt": 1438861
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "cache.write.KT",
+   "changed": 1114,
+   "denoise": {
+    "argmax": "4",
+    "clean": 118683,
+    "corrupt": 860379,
+    "intended": 270240,
+    "clean_minus_corrupt": -741696
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1427823,
+    "corrupt": -5676,
+    "intended": 173188,
+    "clean_minus_corrupt": 1433499
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "cache.write.VS",
+   "changed": 3342,
+   "denoise": {
+    "argmax": "1",
+    "clean": 99547,
+    "corrupt": 906851,
+    "intended": 173220,
+    "clean_minus_corrupt": -807304
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1166954,
+    "corrupt": 281733,
+    "intended": 270380,
+    "clean_minus_corrupt": 885221
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "cache.write.VT",
+   "changed": 2252,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1148197,
+    "corrupt": 286220,
+    "intended": 246976,
+    "clean_minus_corrupt": 861977
+   },
+   "noise": {
+    "argmax": "1",
+    "clean": 96223,
+    "corrupt": 908827,
+    "intended": 164968,
+    "clean_minus_corrupt": -812604
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "clock.decision",
+   "changed": 384,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "ffn.codes",
+   "changed": 3969,
+   "denoise": {
+    "argmax": "15",
+    "clean": 522807,
+    "corrupt": 553205,
+    "intended": 128672,
+    "clean_minus_corrupt": -30398
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1438913,
+    "corrupt": 183138,
+    "intended": 197753,
+    "clean_minus_corrupt": 1255775
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "ffn.cube",
+   "changed": 78826,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1426004,
+    "corrupt": 3515,
+    "intended": 167571,
+    "clean_minus_corrupt": 1422489
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 124736,
+    "corrupt": 867520,
+    "intended": 304376,
+    "clean_minus_corrupt": -742784
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "ffn.norm",
+   "changed": 68710,
+   "denoise": {
+    "argmax": "15",
+    "clean": 522807,
+    "corrupt": 553205,
+    "intended": 128672,
+    "clean_minus_corrupt": -30398
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1438913,
+    "corrupt": 183138,
+    "intended": 197753,
+    "clean_minus_corrupt": 1255775
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "ffn.pair",
+   "changed": 411,
+   "denoise": {
+    "argmax": "15",
+    "clean": 522807,
+    "corrupt": 553205,
+    "intended": 128672,
+    "clean_minus_corrupt": -30398
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1438913,
+    "corrupt": 183138,
+    "intended": 197753,
+    "clean_minus_corrupt": 1255775
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "ffn.xy",
+   "changed": 13019,
+   "denoise": {
+    "argmax": "15",
+    "clean": 522807,
+    "corrupt": 553205,
+    "intended": 128672,
+    "clean_minus_corrupt": -30398
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1438913,
+    "corrupt": 183138,
+    "intended": 197753,
+    "clean_minus_corrupt": 1255775
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "final.norm",
+   "changed": 56434,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "kv.quant.K",
+   "changed": 11622,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "kv.quant.V",
+   "changed": 11698,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "skill.inject",
+   "changed": 768,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1426004,
+    "corrupt": 3515,
+    "intended": 167571,
+    "clean_minus_corrupt": 1422489
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 124736,
+    "corrupt": 867520,
+    "intended": 304376,
+    "clean_minus_corrupt": -742784
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "state.logits",
+   "changed": 170,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "state.t",
+   "changed": 1,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "state.x",
+   "changed": 836,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1426004,
+    "corrupt": 3515,
+    "intended": 167571,
+    "clean_minus_corrupt": 1422489
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 124736,
+    "corrupt": 867520,
+    "intended": 304376,
+    "clean_minus_corrupt": -742784
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "state.xlast",
+   "changed": 256,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 75,
+   "phase": 2,
+   "component": "unembed",
+   "changed": 46824,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "attn.dots",
+   "changed": 2687,
+   "denoise": {
+    "argmax": "4",
+    "clean": 137461,
+    "corrupt": 854100,
+    "intended": 267764,
+    "clean_minus_corrupt": -716639
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1428570,
+    "corrupt": -1690,
+    "intended": 183768,
+    "clean_minus_corrupt": 1430260
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "attn.mix",
+   "changed": 44130,
+   "denoise": {
+    "argmax": "4",
+    "clean": 133478,
+    "corrupt": 859551,
+    "intended": 265409,
+    "clean_minus_corrupt": -726073
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1422304,
+    "corrupt": -16338,
+    "intended": 182921,
+    "clean_minus_corrupt": 1438642
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "attn.norm",
+   "changed": 68651,
+   "denoise": {
+    "argmax": "4",
+    "clean": 142771,
+    "corrupt": 860049,
+    "intended": 258893,
+    "clean_minus_corrupt": -717278
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1422859,
+    "corrupt": -21715,
+    "intended": 182705,
+    "clean_minus_corrupt": 1444574
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "attn.o",
+   "changed": 101685,
+   "denoise": {
+    "argmax": "4",
+    "clean": 133478,
+    "corrupt": 859551,
+    "intended": 265409,
+    "clean_minus_corrupt": -726073
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1422304,
+    "corrupt": -16338,
+    "intended": 182921,
+    "clean_minus_corrupt": 1438642
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "attn.qkv",
+   "changed": 294250,
+   "denoise": {
+    "argmax": "4",
+    "clean": 142771,
+    "corrupt": 860049,
+    "intended": 258893,
+    "clean_minus_corrupt": -717278
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1422859,
+    "corrupt": -21715,
+    "intended": 182705,
+    "clean_minus_corrupt": 1444574
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "attn.quant",
+   "changed": 8994,
+   "denoise": {
+    "argmax": "4",
+    "clean": 133478,
+    "corrupt": 859551,
+    "intended": 265409,
+    "clean_minus_corrupt": -726073
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1422304,
+    "corrupt": -16338,
+    "intended": 182921,
+    "clean_minus_corrupt": 1438642
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "attn.residual",
+   "changed": 768,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1422356,
+    "corrupt": -3748,
+    "intended": 168729,
+    "clean_minus_corrupt": 1426104
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 134475,
+    "corrupt": 854946,
+    "intended": 297710,
+    "clean_minus_corrupt": -720471
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "attn.rope_k",
+   "changed": 39170,
+   "denoise": {
+    "argmax": "4",
+    "clean": 135236,
+    "corrupt": 868233,
+    "intended": 243401,
+    "clean_minus_corrupt": -732997
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1428265,
+    "corrupt": -12523,
+    "intended": 183711,
+    "clean_minus_corrupt": 1440788
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "attn.rope_q",
+   "changed": 39314,
+   "denoise": {
+    "argmax": "4",
+    "clean": 138454,
+    "corrupt": 851777,
+    "intended": 264397,
+    "clean_minus_corrupt": -713323
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1429733,
+    "corrupt": -3464,
+    "intended": 174798,
+    "clean_minus_corrupt": 1433197
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "attn.scores",
+   "changed": 13843,
+   "denoise": {
+    "argmax": "4",
+    "clean": 137461,
+    "corrupt": 854100,
+    "intended": 267764,
+    "clean_minus_corrupt": -716639
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1428570,
+    "corrupt": -1690,
+    "intended": 183768,
+    "clean_minus_corrupt": 1430260
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "attn.softmax",
+   "changed": 161757,
+   "denoise": {
+    "argmax": "4",
+    "clean": 137461,
+    "corrupt": 854100,
+    "intended": 267764,
+    "clean_minus_corrupt": -716639
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1428570,
+    "corrupt": -1690,
+    "intended": 183768,
+    "clean_minus_corrupt": 1430260
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "cache.read.KS",
+   "changed": 96,
+   "denoise": {
+    "argmax": "4",
+    "clean": 127886,
+    "corrupt": 869450,
+    "intended": 267970,
+    "clean_minus_corrupt": -741564
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1427061,
+    "corrupt": -11987,
+    "intended": 183140,
+    "clean_minus_corrupt": 1439048
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "cache.read.KT",
+   "changed": 770,
+   "denoise": {
+    "argmax": "4",
+    "clean": 136002,
+    "corrupt": 866146,
+    "intended": 246417,
+    "clean_minus_corrupt": -730144
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1431413,
+    "corrupt": -7879,
+    "intended": 185361,
+    "clean_minus_corrupt": 1439292
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "cache.read.VS",
+   "changed": 96,
+   "denoise": {
+    "argmax": "4",
+    "clean": 123773,
+    "corrupt": 865832,
+    "intended": 274561,
+    "clean_minus_corrupt": -742059
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1428144,
+    "corrupt": -10106,
+    "intended": 183374,
+    "clean_minus_corrupt": 1438250
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "cache.read.VT",
+   "changed": 857,
+   "denoise": {
+    "argmax": "4",
+    "clean": 122737,
+    "corrupt": 892501,
+    "intended": 276121,
+    "clean_minus_corrupt": -769764
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1427082,
+    "corrupt": -8378,
+    "intended": 182207,
+    "clean_minus_corrupt": 1435460
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "cache.write.KS",
+   "changed": 3346,
+   "denoise": {
+    "argmax": "4",
+    "clean": 125631,
+    "corrupt": 869847,
+    "intended": 263512,
+    "clean_minus_corrupt": -744216
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1428847,
+    "corrupt": -9386,
+    "intended": 178829,
+    "clean_minus_corrupt": 1438233
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "cache.write.KT",
+   "changed": 83290,
+   "denoise": {
+    "argmax": "4",
+    "clean": 131550,
+    "corrupt": 866744,
+    "intended": 240597,
+    "clean_minus_corrupt": -735194
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1427249,
+    "corrupt": -6818,
+    "intended": 171670,
+    "clean_minus_corrupt": 1434067
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "cache.write.VS",
+   "changed": 3347,
+   "denoise": {
+    "argmax": "4",
+    "clean": 126539,
+    "corrupt": 866834,
+    "intended": 275583,
+    "clean_minus_corrupt": -740295
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1425529,
+    "corrupt": -12624,
+    "intended": 179183,
+    "clean_minus_corrupt": 1438153
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "cache.write.VT",
+   "changed": 81177,
+   "denoise": {
+    "argmax": "4",
+    "clean": 123229,
+    "corrupt": 886815,
+    "intended": 280881,
+    "clean_minus_corrupt": -763586
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1421866,
+    "corrupt": -7834,
+    "intended": 153856,
+    "clean_minus_corrupt": 1429700
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "clock.decision",
+   "changed": 384,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "ffn.codes",
+   "changed": 4024,
+   "denoise": {
+    "argmax": "4",
+    "clean": 441604,
+    "corrupt": 819161,
+    "intended": 263301,
+    "clean_minus_corrupt": -377557
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1366328,
+    "corrupt": 20099,
+    "intended": 168791,
+    "clean_minus_corrupt": 1346229
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "ffn.cube",
+   "changed": 79615,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1422356,
+    "corrupt": -3748,
+    "intended": 168729,
+    "clean_minus_corrupt": 1426104
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 134475,
+    "corrupt": 854946,
+    "intended": 297710,
+    "clean_minus_corrupt": -720471
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "ffn.norm",
+   "changed": 69542,
+   "denoise": {
+    "argmax": "4",
+    "clean": 441604,
+    "corrupt": 819161,
+    "intended": 263301,
+    "clean_minus_corrupt": -377557
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1366328,
+    "corrupt": 20099,
+    "intended": 168791,
+    "clean_minus_corrupt": 1346229
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "ffn.pair",
+   "changed": 428,
+   "denoise": {
+    "argmax": "4",
+    "clean": 441604,
+    "corrupt": 819161,
+    "intended": 263301,
+    "clean_minus_corrupt": -377557
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1366328,
+    "corrupt": 20099,
+    "intended": 168791,
+    "clean_minus_corrupt": 1346229
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "ffn.xy",
+   "changed": 13006,
+   "denoise": {
+    "argmax": "4",
+    "clean": 441604,
+    "corrupt": 819161,
+    "intended": 263301,
+    "clean_minus_corrupt": -377557
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1366328,
+    "corrupt": 20099,
+    "intended": 168791,
+    "clean_minus_corrupt": 1346229
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "final.norm",
+   "changed": 68760,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "kv.quant.K",
+   "changed": 14961,
+   "denoise": {
+    "argmax": "4",
+    "clean": 135236,
+    "corrupt": 868233,
+    "intended": 243401,
+    "clean_minus_corrupt": -732997
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1428265,
+    "corrupt": -12523,
+    "intended": 183711,
+    "clean_minus_corrupt": 1440788
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "kv.quant.V",
+   "changed": 14951,
+   "denoise": {
+    "argmax": "4",
+    "clean": 130162,
+    "corrupt": 880596,
+    "intended": 265048,
+    "clean_minus_corrupt": -750434
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1427230,
+    "corrupt": -18251,
+    "intended": 185828,
+    "clean_minus_corrupt": 1445481
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "skill.inject",
+   "changed": 768,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1422356,
+    "corrupt": -3748,
+    "intended": 168729,
+    "clean_minus_corrupt": 1426104
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 134475,
+    "corrupt": 854946,
+    "intended": 297710,
+    "clean_minus_corrupt": -720471
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "state.logits",
+   "changed": 170,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "state.t",
+   "changed": 1,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "state.x",
+   "changed": 832,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1422356,
+    "corrupt": -3748,
+    "intended": 168729,
+    "clean_minus_corrupt": 1426104
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 134475,
+    "corrupt": 854946,
+    "intended": 297710,
+    "clean_minus_corrupt": -720471
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "state.xlast",
+   "changed": 256,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 76,
+   "phase": 3,
+   "component": "unembed",
+   "changed": 59448,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "attn.dots",
+   "changed": 2678,
+   "denoise": {
+    "argmax": "4",
+    "clean": 85542,
+    "corrupt": 877156,
+    "intended": 234071,
+    "clean_minus_corrupt": -791614
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1435635,
+    "corrupt": 9102,
+    "intended": 200729,
+    "clean_minus_corrupt": 1426533
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "attn.mix",
+   "changed": 44423,
+   "denoise": {
+    "argmax": "4",
+    "clean": 106074,
+    "corrupt": 882793,
+    "intended": 280127,
+    "clean_minus_corrupt": -776719
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1423464,
+    "corrupt": 4419,
+    "intended": 188858,
+    "clean_minus_corrupt": 1419045
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "attn.norm",
+   "changed": 68910,
+   "denoise": {
+    "argmax": "4",
+    "clean": 95871,
+    "corrupt": 884362,
+    "intended": 256030,
+    "clean_minus_corrupt": -788491
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1427657,
+    "corrupt": -2802,
+    "intended": 200668,
+    "clean_minus_corrupt": 1430459
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "attn.o",
+   "changed": 102247,
+   "denoise": {
+    "argmax": "4",
+    "clean": 106074,
+    "corrupt": 882793,
+    "intended": 280127,
+    "clean_minus_corrupt": -776719
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1423464,
+    "corrupt": 4419,
+    "intended": 188858,
+    "clean_minus_corrupt": 1419045
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "attn.qkv",
+   "changed": 299274,
+   "denoise": {
+    "argmax": "4",
+    "clean": 95871,
+    "corrupt": 884362,
+    "intended": 256030,
+    "clean_minus_corrupt": -788491
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1427657,
+    "corrupt": -2802,
+    "intended": 200668,
+    "clean_minus_corrupt": 1430459
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "attn.quant",
+   "changed": 8795,
+   "denoise": {
+    "argmax": "4",
+    "clean": 106074,
+    "corrupt": 882793,
+    "intended": 280127,
+    "clean_minus_corrupt": -776719
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1423464,
+    "corrupt": 4419,
+    "intended": 188858,
+    "clean_minus_corrupt": 1419045
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "attn.residual",
+   "changed": 768,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "attn.rope_k",
+   "changed": 39168,
+   "denoise": {
+    "argmax": "4",
+    "clean": 144301,
+    "corrupt": 861181,
+    "intended": 296694,
+    "clean_minus_corrupt": -716880
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1427579,
+    "corrupt": -8912,
+    "intended": 178991,
+    "clean_minus_corrupt": 1436491
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "attn.rope_q",
+   "changed": 39207,
+   "denoise": {
+    "argmax": "4",
+    "clean": 86730,
+    "corrupt": 880012,
+    "intended": 240149,
+    "clean_minus_corrupt": -793282
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1436180,
+    "corrupt": 10416,
+    "intended": 217548,
+    "clean_minus_corrupt": 1425764
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "attn.scores",
+   "changed": 14082,
+   "denoise": {
+    "argmax": "4",
+    "clean": 85542,
+    "corrupt": 877156,
+    "intended": 234071,
+    "clean_minus_corrupt": -791614
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1435635,
+    "corrupt": 9102,
+    "intended": 200729,
+    "clean_minus_corrupt": 1426533
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "attn.softmax",
+   "changed": 164756,
+   "denoise": {
+    "argmax": "4",
+    "clean": 85542,
+    "corrupt": 877156,
+    "intended": 234071,
+    "clean_minus_corrupt": -791614
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1435635,
+    "corrupt": 9102,
+    "intended": 200729,
+    "clean_minus_corrupt": 1426533
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "cache.read.KS",
+   "changed": 96,
+   "denoise": {
+    "argmax": "4",
+    "clean": 132565,
+    "corrupt": 860860,
+    "intended": 287614,
+    "clean_minus_corrupt": -728295
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1428148,
+    "corrupt": -10574,
+    "intended": 176220,
+    "clean_minus_corrupt": 1438722
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "cache.read.KT",
+   "changed": 818,
+   "denoise": {
+    "argmax": "4",
+    "clean": 139214,
+    "corrupt": 858343,
+    "intended": 289263,
+    "clean_minus_corrupt": -719129
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1425038,
+    "corrupt": -6111,
+    "intended": 169937,
+    "clean_minus_corrupt": 1431149
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "cache.read.VS",
+   "changed": 96,
+   "denoise": {
+    "argmax": "4",
+    "clean": 127892,
+    "corrupt": 858675,
+    "intended": 285086,
+    "clean_minus_corrupt": -730783
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1428522,
+    "corrupt": -11606,
+    "intended": 179453,
+    "clean_minus_corrupt": 1440128
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "cache.read.VT",
+   "changed": 951,
+   "denoise": {
+    "argmax": "4",
+    "clean": 140485,
+    "corrupt": 860297,
+    "intended": 289770,
+    "clean_minus_corrupt": -719812
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1419470,
+    "corrupt": -14991,
+    "intended": 151728,
+    "clean_minus_corrupt": 1434461
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "cache.write.KS",
+   "changed": 3350,
+   "denoise": {
+    "argmax": "4",
+    "clean": 132565,
+    "corrupt": 860860,
+    "intended": 287614,
+    "clean_minus_corrupt": -728295
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1428148,
+    "corrupt": -10574,
+    "intended": 176220,
+    "clean_minus_corrupt": 1438722
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "cache.write.KT",
+   "changed": 91373,
+   "denoise": {
+    "argmax": "4",
+    "clean": 139214,
+    "corrupt": 858343,
+    "intended": 289263,
+    "clean_minus_corrupt": -719129
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1425038,
+    "corrupt": -6111,
+    "intended": 169937,
+    "clean_minus_corrupt": 1431149
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "cache.write.VS",
+   "changed": 3351,
+   "denoise": {
+    "argmax": "4",
+    "clean": 127892,
+    "corrupt": 858675,
+    "intended": 285086,
+    "clean_minus_corrupt": -730783
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1428522,
+    "corrupt": -11606,
+    "intended": 179453,
+    "clean_minus_corrupt": 1440128
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "cache.write.VT",
+   "changed": 94570,
+   "denoise": {
+    "argmax": "4",
+    "clean": 140485,
+    "corrupt": 860297,
+    "intended": 289770,
+    "clean_minus_corrupt": -719812
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1419470,
+    "corrupt": -14991,
+    "intended": 151728,
+    "clean_minus_corrupt": 1434461
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "clock.decision",
+   "changed": 384,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "ffn.codes",
+   "changed": 3924,
+   "denoise": {
+    "argmax": "4",
+    "clean": 467364,
+    "corrupt": 761006,
+    "intended": 202252,
+    "clean_minus_corrupt": -293642
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1385855,
+    "corrupt": 55905,
+    "intended": 259076,
+    "clean_minus_corrupt": 1329950
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "ffn.cube",
+   "changed": 79671,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "ffn.norm",
+   "changed": 68858,
+   "denoise": {
+    "argmax": "4",
+    "clean": 467364,
+    "corrupt": 761006,
+    "intended": 202252,
+    "clean_minus_corrupt": -293642
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1385855,
+    "corrupt": 55905,
+    "intended": 259076,
+    "clean_minus_corrupt": 1329950
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "ffn.pair",
+   "changed": 412,
+   "denoise": {
+    "argmax": "4",
+    "clean": 467364,
+    "corrupt": 761006,
+    "intended": 202252,
+    "clean_minus_corrupt": -293642
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1385855,
+    "corrupt": 55905,
+    "intended": 259076,
+    "clean_minus_corrupt": 1329950
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "ffn.xy",
+   "changed": 13125,
+   "denoise": {
+    "argmax": "4",
+    "clean": 467364,
+    "corrupt": 761006,
+    "intended": 202252,
+    "clean_minus_corrupt": -293642
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1385855,
+    "corrupt": 55905,
+    "intended": 259076,
+    "clean_minus_corrupt": 1329950
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "final.norm",
+   "changed": 69365,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "kv.quant.K",
+   "changed": 15203,
+   "denoise": {
+    "argmax": "4",
+    "clean": 144301,
+    "corrupt": 861181,
+    "intended": 296694,
+    "clean_minus_corrupt": -716880
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1427579,
+    "corrupt": -8912,
+    "intended": 178991,
+    "clean_minus_corrupt": 1436491
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "kv.quant.V",
+   "changed": 15446,
+   "denoise": {
+    "argmax": "4",
+    "clean": 139646,
+    "corrupt": 864383,
+    "intended": 291236,
+    "clean_minus_corrupt": -724737
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1425240,
+    "corrupt": -15340,
+    "intended": 181275,
+    "clean_minus_corrupt": 1440580
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "skill.inject",
+   "changed": 768,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "state.logits",
+   "changed": 170,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "state.t",
+   "changed": 1,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "state.x",
+   "changed": 838,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "state.xlast",
+   "changed": 256,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 77,
+   "phase": 4,
+   "component": "unembed",
+   "changed": 59303,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "attn.dots",
+   "changed": 2822,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "attn.mix",
+   "changed": 44615,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "attn.norm",
+   "changed": 69217,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "attn.o",
+   "changed": 103313,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "attn.qkv",
+   "changed": 299743,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "attn.quant",
+   "changed": 8502,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "attn.residual",
+   "changed": 768,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "attn.rope_k",
+   "changed": 39601,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "attn.rope_q",
+   "changed": 39468,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "attn.scores",
+   "changed": 14167,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "attn.softmax",
+   "changed": 167420,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "cache.read.KS",
+   "changed": 12,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "cache.read.KT",
+   "changed": 344,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "cache.read.VS",
+   "changed": 12,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "cache.read.VT",
+   "changed": 374,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "cache.write.KS",
+   "changed": 3341,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "cache.write.KT",
+   "changed": 94657,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "cache.write.VS",
+   "changed": 3343,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "cache.write.VT",
+   "changed": 95222,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "clock.decision",
+   "changed": 384,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "ffn.codes",
+   "changed": 3928,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "ffn.cube",
+   "changed": 78469,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "ffn.norm",
+   "changed": 70141,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "ffn.pair",
+   "changed": 440,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "ffn.xy",
+   "changed": 13104,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "final.norm",
+   "changed": 69591,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "kv.quant.K",
+   "changed": 15521,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "kv.quant.V",
+   "changed": 15580,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "skill.inject",
+   "changed": 768,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "state.logits",
+   "changed": 367,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "state.t",
+   "changed": 1,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "state.x",
+   "changed": 512,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "state.xlast",
+   "changed": 551,
+   "denoise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "tick": 78,
+   "phase": 5,
+   "component": "unembed",
+   "changed": 59404,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   },
+   "noise": {
+    "argmax": "4",
+    "clean": 120964,
+    "corrupt": 861152,
+    "intended": 277248,
+    "clean_minus_corrupt": -740188
+   }
+  }
+ ],
+ "head_patching": [
+  {
+   "block": 1,
+   "head": 0,
+   "tick": 74,
+   "changed": 30,
+   "denoise": {
+    "argmax": "4",
+    "clean": 123057,
+    "corrupt": 866934,
+    "intended": 280334,
+    "clean_minus_corrupt": -743877
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1429220,
+    "corrupt": -10922,
+    "intended": 183404,
+    "clean_minus_corrupt": 1440142
+   }
+  },
+  {
+   "block": 1,
+   "head": 1,
+   "tick": 74,
+   "changed": 32,
+   "denoise": {
+    "argmax": "4",
+    "clean": 121714,
+    "corrupt": 868965,
+    "intended": 273126,
+    "clean_minus_corrupt": -747251
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1428354,
+    "corrupt": -12973,
+    "intended": 183179,
+    "clean_minus_corrupt": 1441327
+   }
+  },
+  {
+   "block": 1,
+   "head": 2,
+   "tick": 74,
+   "changed": 32,
+   "denoise": {
+    "argmax": "4",
+    "clean": 118933,
+    "corrupt": 863091,
+    "intended": 279388,
+    "clean_minus_corrupt": -744158
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1427551,
+    "corrupt": -10051,
+    "intended": 182589,
+    "clean_minus_corrupt": 1437602
+   }
+  },
+  {
+   "block": 1,
+   "head": 3,
+   "tick": 74,
+   "changed": 32,
+   "denoise": {
+    "argmax": "4",
+    "clean": 121752,
+    "corrupt": 863597,
+    "intended": 277577,
+    "clean_minus_corrupt": -741845
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1426561,
+    "corrupt": -12173,
+    "intended": 181819,
+    "clean_minus_corrupt": 1438734
+   }
+  },
+  {
+   "block": 2,
+   "head": 0,
+   "tick": 75,
+   "changed": 31,
+   "denoise": {
+    "argmax": "12",
+    "clean": 1263316,
+    "corrupt": 144963,
+    "intended": 193868,
+    "clean_minus_corrupt": 1118353
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1357731,
+    "corrupt": 296257,
+    "intended": 213923,
+    "clean_minus_corrupt": 1061474
+   }
+  },
+  {
+   "block": 2,
+   "head": 1,
+   "tick": 75,
+   "changed": 32,
+   "denoise": {
+    "argmax": "0",
+    "clean": 748187,
+    "corrupt": 575370,
+    "intended": 186019,
+    "clean_minus_corrupt": 172817
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1411070,
+    "corrupt": 19397,
+    "intended": 186664,
+    "clean_minus_corrupt": 1391673
+   }
+  },
+  {
+   "block": 2,
+   "head": 2,
+   "tick": 75,
+   "changed": 28,
+   "denoise": {
+    "argmax": "15",
+    "clean": 1149262,
+    "corrupt": 423575,
+    "intended": 240942,
+    "clean_minus_corrupt": 725687
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1355251,
+    "corrupt": 57773,
+    "intended": 215184,
+    "clean_minus_corrupt": 1297478
+   }
+  },
+  {
+   "block": 2,
+   "head": 3,
+   "tick": 75,
+   "changed": 32,
+   "denoise": {
+    "argmax": "4",
+    "clean": 188765,
+    "corrupt": 921140,
+    "intended": 286989,
+    "clean_minus_corrupt": -732375
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1416797,
+    "corrupt": -1083,
+    "intended": 181545,
+    "clean_minus_corrupt": 1417880
+   }
+  },
+  {
+   "block": 3,
+   "head": 0,
+   "tick": 76,
+   "changed": 32,
+   "denoise": {
+    "argmax": "4",
+    "clean": 126708,
+    "corrupt": 863536,
+    "intended": 270502,
+    "clean_minus_corrupt": -736828
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1431528,
+    "corrupt": -14594,
+    "intended": 187164,
+    "clean_minus_corrupt": 1446122
+   }
+  },
+  {
+   "block": 3,
+   "head": 1,
+   "tick": 76,
+   "changed": 32,
+   "denoise": {
+    "argmax": "4",
+    "clean": 132773,
+    "corrupt": 866999,
+    "intended": 256527,
+    "clean_minus_corrupt": -734226
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1420931,
+    "corrupt": -14387,
+    "intended": 190392,
+    "clean_minus_corrupt": 1435318
+   }
+  },
+  {
+   "block": 3,
+   "head": 2,
+   "tick": 76,
+   "changed": 32,
+   "denoise": {
+    "argmax": "4",
+    "clean": 126078,
+    "corrupt": 870656,
+    "intended": 286398,
+    "clean_minus_corrupt": -744578
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1429122,
+    "corrupt": -10752,
+    "intended": 174826,
+    "clean_minus_corrupt": 1439874
+   }
+  },
+  {
+   "block": 3,
+   "head": 3,
+   "tick": 76,
+   "changed": 32,
+   "denoise": {
+    "argmax": "4",
+    "clean": 109095,
+    "corrupt": 857031,
+    "intended": 288835,
+    "clean_minus_corrupt": -747936
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1430379,
+    "corrupt": -985,
+    "intended": 182316,
+    "clean_minus_corrupt": 1431364
+   }
+  },
+  {
+   "block": 4,
+   "head": 0,
+   "tick": 77,
+   "changed": 32,
+   "denoise": {
+    "argmax": "4",
+    "clean": 151054,
+    "corrupt": 861902,
+    "intended": 313595,
+    "clean_minus_corrupt": -710848
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1419666,
+    "corrupt": -19259,
+    "intended": 160221,
+    "clean_minus_corrupt": 1438925
+   }
+  },
+  {
+   "block": 4,
+   "head": 1,
+   "tick": 77,
+   "changed": 32,
+   "denoise": {
+    "argmax": "4",
+    "clean": 95731,
+    "corrupt": 893654,
+    "intended": 260012,
+    "clean_minus_corrupt": -797923
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1430006,
+    "corrupt": -7018,
+    "intended": 199352,
+    "clean_minus_corrupt": 1437024
+   }
+  },
+  {
+   "block": 4,
+   "head": 2,
+   "tick": 77,
+   "changed": 32,
+   "denoise": {
+    "argmax": "4",
+    "clean": 117447,
+    "corrupt": 859706,
+    "intended": 275143,
+    "clean_minus_corrupt": -742259
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1429249,
+    "corrupt": -9532,
+    "intended": 183351,
+    "clean_minus_corrupt": 1438781
+   }
+  },
+  {
+   "block": 4,
+   "head": 3,
+   "tick": 77,
+   "changed": 32,
+   "denoise": {
+    "argmax": "4",
+    "clean": 111353,
+    "corrupt": 856940,
+    "intended": 261671,
+    "clean_minus_corrupt": -745587
+   },
+   "noise": {
+    "argmax": "12",
+    "clean": 1431196,
+    "corrupt": 11950,
+    "intended": 193880,
+    "clean_minus_corrupt": 1419246
+   }
+  }
+ ],
+ "attention": [
+  {
+   "block": 1,
+   "run": "clean",
+   "top": [
+    [
+     10,
+     27787
+    ],
+    [
+     10,
+     17006
+    ],
+    [
+     0,
+     18715
+    ],
+    [
+     7,
+     20926
+    ]
+   ],
+   "to_operand": [
+    0,
+    6,
+    321,
+    13
+   ],
+   "total": 32767
+  },
+  {
+   "block": 1,
+   "run": "corrupt",
+   "top": [
+    [
+     10,
+     27786
+    ],
+    [
+     10,
+     16916
+    ],
+    [
+     0,
+     18847
+    ],
+    [
+     7,
+     20920
+    ]
+   ],
+   "to_operand": [
+    1,
+    180,
+    91,
+    21
+   ],
+   "total": 32767
+  },
+  {
+   "block": 2,
+   "run": "clean",
+   "top": [
+    [
+     5,
+     32768
+    ],
+    [
+     5,
+     32768
+    ],
+    [
+     5,
+     32768
+    ],
+    [
+     5,
+     32768
+    ]
+   ],
+   "to_operand": [
+    32768,
+    32768,
+    32768,
+    32768
+   ],
+   "total": 32768
+  },
+  {
+   "block": 2,
+   "run": "corrupt",
+   "top": [
+    [
+     5,
+     32768
+    ],
+    [
+     5,
+     32768
+    ],
+    [
+     5,
+     32768
+    ],
+    [
+     5,
+     32767
+    ]
+   ],
+   "to_operand": [
+    32768,
+    32768,
+    32768,
+    32767
+   ],
+   "total": 32768
+  },
+  {
+   "block": 3,
+   "run": "clean",
+   "top": [
+    [
+     8,
+     4917
+    ],
+    [
+     0,
+     5278
+    ],
+    [
+     2,
+     4650
+    ],
+    [
+     6,
+     8742
+    ]
+   ],
+   "to_operand": [
+    4268,
+    1170,
+    2808,
+    786
+   ],
+   "total": 32768
+  },
+  {
+   "block": 3,
+   "run": "corrupt",
+   "top": [
+    [
+     12,
+     6664
+    ],
+    [
+     12,
+     9416
+    ],
+    [
+     6,
+     20806
+    ],
+    [
+     6,
+     6649
+    ]
+   ],
+   "to_operand": [
+    1973,
+    2790,
+    215,
+    2610
+   ],
+   "total": 32767
+  },
+  {
+   "block": 4,
+   "run": "clean",
+   "top": [
+    [
+     5,
+     13410
+    ],
+    [
+     4,
+     7256
+    ],
+    [
+     3,
+     7620
+    ],
+    [
+     2,
+     8723
+    ]
+   ],
+   "to_operand": [
+    13410,
+    2566,
+    4222,
+    3041
+   ],
+   "total": 32768
+  },
+  {
+   "block": 4,
+   "run": "corrupt",
+   "top": [
+    [
+     12,
+     12284
+    ],
+    [
+     7,
+     14855
+    ],
+    [
+     0,
+     11668
+    ],
+    [
+     6,
+     6075
+    ]
+   ],
+   "to_operand": [
+    1661,
+    829,
+    2836,
+    2735
+   ],
+   "total": 32768
+  }
+ ],
+ "residual": {
+  "clean": [
+   {
+    "block": 1,
+    "exact_attn": true,
+    "attn_norm1": 13469915,
+    "ffn_norm1": 6674707,
+    "x_in_norm1": 598285
+   },
+   {
+    "block": 2,
+    "exact_attn": true,
+    "attn_norm1": 25956930,
+    "ffn_norm1": 6077082,
+    "x_in_norm1": 15311275
+   },
+   {
+    "block": 3,
+    "exact_attn": true,
+    "attn_norm1": 2966623,
+    "ffn_norm1": 8678559,
+    "x_in_norm1": 32726887
+   },
+   {
+    "block": 4,
+    "exact_attn": true,
+    "attn_norm1": 3246794,
+    "ffn_norm1": 10022814,
+    "x_in_norm1": 31824533
+   }
+  ],
+  "corrupt": [
+   {
+    "block": 1,
+    "exact_attn": true,
+    "attn_norm1": 13442020,
+    "ffn_norm1": 6682721,
+    "x_in_norm1": 598285
+   },
+   {
+    "block": 2,
+    "exact_attn": true,
+    "attn_norm1": 4426692,
+    "ffn_norm1": 5808346,
+    "x_in_norm1": 15283458
+   },
+   {
+    "block": 3,
+    "exact_attn": true,
+    "attn_norm1": 3315029,
+    "ffn_norm1": 4989888,
+    "x_in_norm1": 19488630
+   },
+   {
+    "block": 4,
+    "exact_attn": true,
+    "attn_norm1": 3556528,
+    "ffn_norm1": 7757568,
+    "x_in_norm1": 21107187
+   }
+  ]
+ },
+ "attribution": {
+  "acc[4]": {
+   "value": 99763,
+   "gates": 188,
+   "leaves": 126,
+   "sum_exact": true,
+   "by_kind": {
+    "learned": 99763
+   },
+   "top": [
+    [
+     "final.norm[0,24]",
+     10320
+    ],
+    [
+     "final.norm[0,68]",
+     8763
+    ],
+    [
+     "final.norm[0,8]",
+     6527
+    ],
+    [
+     "final.norm[0,99]",
+     5840
+    ],
+    [
+     "final.norm[0,59]",
+     5104
+    ],
+    [
+     "final.norm[0,36]",
+     4640
+    ]
+   ],
+   "through": {}
+  },
+  "acc[12]": {
+   "value": 15165,
+   "gates": 180,
+   "leaves": 122,
+   "sum_exact": true,
+   "by_kind": {
+    "learned": 15165
+   },
+   "top": [
+    [
+     "final.norm[0,36]",
+     -9048
+    ],
+    [
+     "final.norm[0,68]",
+     -5461
+    ],
+    [
+     "final.norm[0,48]",
+     5056
+    ],
+    [
+     "final.norm[0,99]",
+     4818
+    ],
+    [
+     "final.norm[0,88]",
+     -4356
+    ],
+    [
+     "final.norm[0,117]",
+     4134
+    ]
+   ],
+   "through": {}
+  },
+  "acc[16]": {
+   "value": 25259,
+   "gates": 192,
+   "leaves": 121,
+   "sum_exact": true,
+   "by_kind": {
+    "learned": 25259
+   },
+   "top": [
+    [
+     "final.norm[0,24]",
+     4800
+    ],
+    [
+     "final.norm[0,50]",
+     3920
+    ],
+    [
+     "final.norm[0,48]",
+     3392
+    ],
+    [
+     "final.norm[0,71]",
+     -2888
+    ],
+    [
+     "final.norm[0,105]",
+     2880
+    ],
+    [
+     "final.norm[0,49]",
+     2623
+    ]
+   ],
+   "through": {}
+  },
+  "t[21] (child copy)": {
+   "value": 27,
+   "token": "4",
+   "gates": 181,
+   "by_component": {
+    "state.t": 27
+   },
+   "by_element": [
+    [
+     "state.t[13]",
+     27
+    ]
+   ]
+  }
+ },
+ "transplant": [
+  {
+   "operand": 0,
+   "writes": "0",
+   "logit_intended16": 189330,
+   "v_l1_to_operand16": 602003,
+   "v_l1_norm": 690287
+  },
+  {
+   "operand": 1,
+   "writes": "1",
+   "logit_intended16": 149929,
+   "v_l1_to_operand16": 652022,
+   "v_l1_norm": 742558
+  },
+  {
+   "operand": 2,
+   "writes": "2",
+   "logit_intended16": 40351,
+   "v_l1_to_operand16": 522350,
+   "v_l1_norm": 543228
+  },
+  {
+   "operand": 3,
+   "writes": "3",
+   "logit_intended16": 173013,
+   "v_l1_to_operand16": 585609,
+   "v_l1_norm": 584957
+  },
+  {
+   "operand": 4,
+   "writes": "4",
+   "logit_intended16": 121538,
+   "v_l1_to_operand16": 573937,
+   "v_l1_norm": 661513
+  },
+  {
+   "operand": 5,
+   "writes": "5",
+   "logit_intended16": 35926,
+   "v_l1_to_operand16": 600637,
+   "v_l1_norm": 562869
+  },
+  {
+   "operand": 6,
+   "writes": "6",
+   "logit_intended16": 131850,
+   "v_l1_to_operand16": 590164,
+   "v_l1_norm": 572522
+  },
+  {
+   "operand": 7,
+   "writes": "7",
+   "logit_intended16": 166185,
+   "v_l1_to_operand16": 613462,
+   "v_l1_norm": 633080
+  },
+  {
+   "operand": 8,
+   "writes": "8",
+   "logit_intended16": -166886,
+   "v_l1_to_operand16": 662944,
+   "v_l1_norm": 622554
+  },
+  {
+   "operand": 9,
+   "writes": "9",
+   "logit_intended16": 22559,
+   "v_l1_to_operand16": 630676,
+   "v_l1_norm": 565232
+  },
+  {
+   "operand": 10,
+   "writes": "10",
+   "logit_intended16": -6620,
+   "v_l1_to_operand16": 589148,
+   "v_l1_norm": 538762
+  },
+  {
+   "operand": 11,
+   "writes": "11",
+   "logit_intended16": -145551,
+   "v_l1_to_operand16": 660159,
+   "v_l1_norm": 597793
+  },
+  {
+   "operand": 12,
+   "writes": "12",
+   "logit_intended16": 165656,
+   "v_l1_to_operand16": 588757,
+   "v_l1_norm": 573845
+  },
+  {
+   "operand": 13,
+   "writes": "13",
+   "logit_intended16": -5215,
+   "v_l1_to_operand16": 546054,
+   "v_l1_norm": 499654
+  },
+  {
+   "operand": 14,
+   "writes": "14",
+   "logit_intended16": -35233,
+   "v_l1_to_operand16": 550752,
+   "v_l1_norm": 563678
+  },
+  {
+   "operand": 15,
+   "writes": "15",
+   "logit_intended16": 176718,
+   "v_l1_to_operand16": 547362,
+   "v_l1_norm": 592166
+  },
+  {
+   "operand": 16,
+   "writes": "4",
+   "logit_intended16": 277248,
+   "v_l1_to_operand16": 0,
+   "v_l1_norm": 209078
+  },
+  {
+   "operand": 17,
+   "writes": "8",
+   "logit_intended16": -68892,
+   "v_l1_to_operand16": 355715,
+   "v_l1_norm": 327127
+  },
+  {
+   "operand": 18,
+   "writes": "11",
+   "logit_intended16": -57348,
+   "v_l1_to_operand16": 385595,
+   "v_l1_norm": 349593
+  },
+  {
+   "operand": 19,
+   "writes": "13",
+   "logit_intended16": 131886,
+   "v_l1_to_operand16": 193616,
+   "v_l1_norm": 235362
+  },
+  {
+   "operand": 20,
+   "writes": "2",
+   "logit_intended16": 111807,
+   "v_l1_to_operand16": 248842,
+   "v_l1_norm": 326554
+  },
+  {
+   "operand": 21,
+   "writes": "8",
+   "logit_intended16": -71148,
+   "v_l1_to_operand16": 457364,
+   "v_l1_norm": 448032
+  },
+  {
+   "operand": 22,
+   "writes": "0",
+   "logit_intended16": 231848,
+   "v_l1_to_operand16": 194595,
+   "v_l1_norm": 331237
+  },
+  {
+   "operand": 23,
+   "writes": "0",
+   "logit_intended16": 187443,
+   "v_l1_to_operand16": 203537,
+   "v_l1_norm": 306205
+  },
+  {
+   "operand": 24,
+   "writes": "13",
+   "logit_intended16": -72469,
+   "v_l1_to_operand16": 530630,
+   "v_l1_norm": 459798
+  },
+  {
+   "operand": 25,
+   "writes": "13",
+   "logit_intended16": -3508,
+   "v_l1_to_operand16": 351384,
+   "v_l1_norm": 355110
+  },
+  {
+   "operand": 26,
+   "writes": "4",
+   "logit_intended16": 176480,
+   "v_l1_to_operand16": 318144,
+   "v_l1_norm": 391600
+  },
+  {
+   "operand": 27,
+   "writes": "8",
+   "logit_intended16": 22547,
+   "v_l1_to_operand16": 241830,
+   "v_l1_norm": 275304
+  },
+  {
+   "operand": 28,
+   "writes": "0",
+   "logit_intended16": 218981,
+   "v_l1_to_operand16": 327226,
+   "v_l1_norm": 446250
+  },
+  {
+   "operand": 29,
+   "writes": "3",
+   "logit_intended16": 20661,
+   "v_l1_to_operand16": 294074,
+   "v_l1_norm": 340608
+  },
+  {
+   "operand": 30,
+   "writes": "15",
+   "logit_intended16": 252062,
+   "v_l1_to_operand16": 217202,
+   "v_l1_norm": 282224
+  }
+ ],
+ "boundary": [
+  {
+   "source": "embed",
+   "reader": "state.x",
+   "edges": 128,
+   "wires": 128,
+   "sample": [
+    302908,
+    302909,
+    302910,
+    302911
+   ]
+  },
+  {
+   "source": "ffn.cube",
+   "reader": "skill.inject",
+   "edges": 128,
+   "wires": 128,
+   "sample": [
+    5862563,
+    5862564,
+    5862565,
+    5862566
+   ]
+  },
+  {
+   "source": "kv.quant.K",
+   "reader": "cache.write.KS",
+   "edges": 20,
+   "wires": 4,
+   "sample": [
+    1100550,
+    1100551,
+    1100552,
+    1100553
+   ]
+  },
+  {
+   "source": "kv.quant.K",
+   "reader": "cache.write.KT",
+   "edges": 640,
+   "wires": 128,
+   "sample": [
+    1108886,
+    1108887,
+    1108888,
+    1108889
+   ]
+  },
+  {
+   "source": "kv.quant.V",
+   "reader": "cache.write.VS",
+   "edges": 20,
+   "wires": 4,
+   "sample": [
+    1889167,
+    1889168,
+    1889169,
+    1889170
+   ]
+  },
+  {
+   "source": "kv.quant.V",
+   "reader": "cache.write.VT",
+   "edges": 640,
+   "wires": 128,
+   "sample": [
+    1897503,
+    1897504,
+    1897505,
+    1897506
+   ]
+  },
+  {
+   "source": "unembed",
+   "reader": "state.logits",
+   "edges": 85,
+   "wires": 85,
+   "sample": [
+    6089985,
+    6089986,
+    6089987,
+    6089988
+   ]
+  }
+ ],
+ "seconds": 269.056921005249
+}
