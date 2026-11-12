@@ -919,6 +919,31 @@ def test_h4(pair, case_own, case_donor):
     return out
 
 
+def test_h5(pair, case_own, case_donor):
+    """H5: inside the last leaf actor, ddmin over its positions for three gate groups at one phase each."""
+    own, eng = pair.own, pair.eng
+    g = {k: i for i, k in enumerate(eng.groups)}
+    leaf = [p for p in range(len(own.tokens)) if own.owners[p] == max(own.owners)]
+    out = dict(leaf_positions=leaf, units={})
+    for comp, kind, blk in (('attn.softmax', 'model', 'b1'), ('attn.qkv', 'learned', 'b4'), ('kv.quant.K', 'model', 'b4')):
+        gi = g[(comp, kind)]
+        ticks = [t for t in range(1, own.T + 1) if own.labels[t] == blk]
+        ats = [(f'{comp}@{blk}@pos{p}', restrict([('gate', gi, ticks)], [p])) for p in leaf]
+        ats = [a for a in ats if live(pair, a[1])]
+        full = pair.run(union(a for _, a in ats))
+        row = dict(full=full)
+        if high(full):
+            mins, runs, ok = ddmin(pair, ats)
+            o = pair.run(union(a for n, a in ats if n in mins))
+            o['reading'] = reading(o['answer'], case_own, case_donor)
+            singles = {n: pair.run(a) for n, a in ats if n in mins}
+            row.update(minimal=mins, outcome=o, singles=singles, runs=runs, complete=ok,
+                       prediction=len(mins) >= 2 and all(not high(v) for v in singles.values())
+                       and o['category'] != 'kept' and all('sum:own,book:donor' in x for x in o['reading']))
+        out['units'][f'{comp}@{blk}'] = row
+    return out
+
+
 def confirm(families=FAMILIES, half='confirm', log=print, tests=('H1', 'H3')):
     eng = Engine()
     split = task_split()
@@ -938,8 +963,11 @@ def confirm(families=FAMILIES, half='confirm', log=print, tests=('H1', 'H3')):
         if 'H4' in tests and fam == 'siblings':
             row['H4'] = test_h4(pair, s['own'], s['donor'])
             log(f"{fam} H4 {row['H4']['prediction']}")
+        if 'H5' in tests and fam == 'chain':
+            row['H5'] = test_h5(pair, s['own'], s['donor'])
+            log(f"{fam} H5 " + str({k: v.get('prediction') for k, v in row['H5']['units'].items()}))
         out[fam] = row
-        tag = '' if tuple(tests) == ('H1', 'H3') else '_' + '_'.join(tests)
+        tag ='' if tuple(tests) == ('H1', 'H3') else '_' + '_'.join(tests)
         write(f'{half}_hypotheses{tag}.json', out)
     return out
 
