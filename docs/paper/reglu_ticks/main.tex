@@ -13,6 +13,8 @@
 \usepackage{hyperref}
 \hypersetup{colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black}
 \usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,backgrounds}
 \setlist{nosep,leftmargin=*}
 
 \newcommand{\tbd}[1]{\textcolor{red}{[#1]}}
@@ -60,7 +62,33 @@ register file, \emph{exactly}, so that the circuit's run equals the original sof
 For a toy the answer is yes, and the form has a consequence we think is the interesting part: the entire agent is a
 195{,}600-byte state and one fixed function applied to it once per microtick. That is the shape that exact replay,
 checkpointing mid-forward-pass and per-step proofs need. We exercise the last of these: a STARK proof of each
-microtick, chained across a conversation, checked from the public prompt alone.
+microtick, chained across a conversation, checked from the public prompt alone. The proof covers the agent's whole
+execution (sampling, cache management, delegation, isolation and tool use), not only the network's forward pass.
+
+\paragraph{Three guarantees, kept apart.} The paper establishes three different things by three different means, and
+they should not be confused (Table~\ref{tab:guarantees}). The \emph{lowering} from the software agent to the circuit is
+checked by testing: whole-state equality on sampled runs, not a proof for all inputs. The \emph{executors} agree with
+each other, again by testing. The \emph{execution} of the circuit is proved: a verifier that accepts our chain of proofs
+knows, under standard cryptographic assumptions, that the circuit with a given hash turned this prompt into this
+final state. A verified execution of an incorrectly compiled agent is still a verified execution of the wrong program;
+the STARK says nothing about whether the circuit is the agent we meant, and that link rests on the tests of
+\S\ref{sec:exact}. Likewise the proof says the agent did what its circuit computes, not that the answer is right: the
+trained policy's mistakes are proved as faithfully as its successes.
+
+\begin{table}[h]\centering\footnotesize
+\begin{tabular}{@{}lll@{}}\toprule
+claim & established by & scope \\\midrule
+lowering preserves the agent & equality tests & 968 runs (tensor stages), 224 (scalar) \\
+executors agree (CPU, Metal, wasm) & equality tests & 16--56 runs per pair \\
+this circuit execution is correct & STARK, chained & every gate, every tick, 1 run \\\bottomrule
+\end{tabular}
+\caption{What is tested and what is proved.}\label{tab:guarantees}
+\end{table}
+
+\paragraph{A feasibility result.} Proving the 55-microtick conversation took 4.7 hours on a laptop, about $2\times10^4$
+times longer than running it, and produced 276\,MB of proofs that verify in 11 seconds. This is not a deployable
+verification system; it shows that a complete, gate-by-gate proof of an agent's execution, runtime included, is within
+reach of commodity hardware for a small agent, and \S\ref{sec:scaling} measures how the cost grows.
 
 \paragraph{Contributions.}
 \begin{enumerate}
@@ -80,9 +108,9 @@ localization of the model's out-of-range failure to one cache bank, with the run
 \end{enumerate}
 
 \paragraph{What we do not claim.} No speedup: every lowering is slower than the tensor program it replaces. No accuracy
-gain: the circuit reproduces the trained policy's failures exactly. No hardware: nothing was synthesized. No scale:
-one $d{=}128$, four-layer model with one skill, trained once. The proofs are not zero-knowledge, not aggregated and not
-audited.
+gain: the circuit reproduces the trained policy's failures exactly. No proof of compiler correctness: the lowering is
+tested, not verified. No hardware: nothing was synthesized. No scale: one $d{=}128$, four-layer model with one skill,
+trained once. The proofs are not zero-knowledge, not aggregated, and the prover is not audited.
 
 % ---------------------------------------------------------------------------------------------------------------------
 \section{The machine view}\label{sec:machine}
@@ -98,6 +126,41 @@ evaluated in topological order over 6{,}091{,}150 wires, where some wires are th
 (integer constants, including every learned weight), and $O_t$ are observer outputs (logits, events) used only for
 traces. All gate arithmetic is checked int64: an overflow is an error, not a wrap. The host stores $S_t$, writes the
 prompt into it before the first tick, calls $P$, and narrows each state port back to its dtype.
+
+\begin{figure}[t]\centering
+\begin{tikzpicture}[font=\footnotesize, >=Stealth,
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=4pt},
+  ph/.style={draw, fill=white, minimum width=1.5cm, minimum height=0.75cm, align=center, inner sep=1pt, text width=1.4cm}]
+\node[box, fill=gray!12, text width=13.4cm] (state) at (0,0)
+  {\textbf{state $S_t$} (195{,}600 bytes): token / owner / position memory $\cdot$ K/V cache (4 banks) $\cdot$ residual
+   $\cdot$ logits $\cdot$ actor registers $\cdot$ phase};
+\node[box, fill=blue!5, minimum width=13.8cm, minimum height=3.2cm, below=0.6cm of state] (prog) {};
+\node[anchor=north west] at (prog.north west) {\textbf{program $P$}: 5{,}908{,}241 gates
+  $v=(\sum\pm v)\cdot\relu(\sum\pm v)$, 12{,}414 levels};
+\node[ph] (p0) at ($(prog.west)+(1.05,0.0)$) {0: choose token};
+\node[ph, right=0.2cm of p0] (p1) {1: block};
+\node[ph, right=0.2cm of p1, fill=orange!15] (p2) {2: block + skill};
+\node[ph, right=0.2cm of p2] (p3) {3: block};
+\node[ph, right=0.2cm of p3] (p4) {4: block};
+\node[ph, right=0.2cm of p4] (p5) {5: logits, commit};
+\node[box, fill=green!8, right=0.35cm of p5, text width=2.3cm] (ctl)
+  {compiled: clock, argmax, actor controller, region mask, cache writes};
+\node[below=0.15cm of p2.south east, anchor=north, text width=9.5cm, align=center]
+  {one shared block: the phase selects its weights and cache bank\\
+   (learned 1.39M $\cdot$ model arithmetic 2.96M $\cdot$ compiled 1.55M gates)};
+\node[box, below=0.6cm of prog, text width=13.4cm] (host) {\textbf{host}: $S_{t+1} \leftarrow \mathrm{narrow}(P(S_t))$, nothing else};
+\draw[->, thick] (state.south) -- (prog.north);
+\draw[->, thick] (prog.south) -- (host.north);
+\draw[->, thick] (host.east) -- ++(0.3,0) |- (state.east);
+\begin{scope}[on background layer]
+\node[draw=red!70, dashed, thick, rounded corners=4pt, fit=(state)(prog), inner sep=4pt] (pb) {};
+\end{scope}
+\node[red!70, anchor=south east] at (pb.north east) {per-tick STARK: $P$ maps root$(S_t)$ to root$(S_{t+1})$};
+\end{tikzpicture}
+\caption{The agent as a clocked machine. One evaluation of $P$ is a microtick; the phase in the state selects which of
+the six steps of a token the shared gates perform. The skill's result enters the residual in phase 2. The dashed box is
+what each tick's proof covers.}\label{fig:arch}
+\end{figure}
 
 \begin{table}[h]\centering\footnotesize
 \begin{tabular}{@{}lll@{}}\toprule
@@ -342,6 +405,51 @@ microtick: learned outputs reach the compiled runtime only through registers (lo
 The blame is therefore exact: the learned encoding of unseen operands, in one cache bank, and nothing in the runtime or
 the tool. This is one pair and one seed, with single-group patches.
 
+\begin{figure}[h]\centering
+\begin{tikzpicture}[font=\footnotesize, >=Stealth, node distance=0.42cm,
+  st/.style={draw, rounded corners=2pt, align=center, text width=3.3cm, inner sep=3pt, minimum height=1.05cm}]
+\node[st, fill=gray!10] (a) {prompt operand \textbf{16}\\(outside the trained range)};
+\node[st, fill=orange!18, right=of a] (b) {block 2 \textbf{value} vector cached at the operand\\(half the $L_1$ norm)};
+\node[st, fill=orange!18, right=of b] (c) {root writes the child question with \textbf{4}\\(learned caller)};
+\node[st, fill=green!10, below=0.75cm of c] (d) {controller copies the question exactly\\(token memory $\times 1$)};
+\node[st, fill=green!10, left=of d] (e) {skill computes $0{+}4$ exactly};
+\node[st, fill=green!10, left=of e] (f) {answer returned and published exactly: \textbf{wrong}};
+\draw[->, thick] (a) -- (b); \draw[->, thick] (b) -- (c); \draw[->, thick] (c) -- (d);
+\draw[->, thick] (d) -- (e); \draw[->, thick] (e) -- (f);
+\node[above=0.08cm of b, text width=4.6cm, align=center, orange!60!black]
+  {patch V (not K) here: flips the token both ways; all 4 heads attend 32768/32768};
+\end{tikzpicture}
+\caption{The out-of-range failure as an exact causal chain. Orange: learned; green: compiled. Every compiled step does
+exactly what it should with the wrong input it is given; execution is correct and behavior is not.}\label{fig:chain}
+\end{figure}
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Scaling}\label{sec:scaling}
+
+\tbd{Measured gate count, levels, state and proof rows per tick against width, layers, cache capacity, vocabulary and
+heads (re-lowered with random weights), the fitted terms and the extrapolation to a small real configuration. In
+progress.}
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Security assumptions and reproducibility}\label{sec:security}
+
+\paragraph{What a verifier must trust.} (i) SHA-256 as a collision-resistant hash and, through Fiat--Shamir, as a
+random oracle. (ii) FRI soundness at our parameters (blowup 8, 40 queries over Goldilocks with an extension field for
+challenges): about 120 bits under the commonly used proximity-gap conjecture, far fewer under proven bounds. (iii) The
+correctness of our prover and verifier, about 5{,}000 lines of dependency-free Rust written for this project and not
+audited; one soundness bug (a lookup-key encoding that let a limb reach another range class) was found in review and
+fixed before the measured runs. (iv) The verifier's static bound analysis, which runs on the program and the published
+range widths; widths that fail it are rejected, so wrong widths can make an honest run unprovable but cannot make a
+false one provable. The proofs are not zero-knowledge: they reveal information about the internal wire values.
+
+\paragraph{What is tested, not proved.} The equivalence of the circuit to the software agent
+(Table~\ref{tab:guarantees}), the isolation of actors, and the cross-executor agreement.
+
+\paragraph{Artifacts.} The packed program archives are published with SHA-256 hashes in a manifest that the loader
+checks; the program hash $H$ in every proof is the hash of the decoded program. Each verification command, the range
+widths, the per-tick logs and the measured numbers are in the repository (Appendix~\ref{app:repro}); the proofs
+themselves (276\,MB) can be regenerated from the published program and prompt.
+
 % ---------------------------------------------------------------------------------------------------------------------
 \section{Limitations}\label{sec:limits}
 
@@ -393,9 +501,24 @@ and a circuit far larger than the forward pass alone.
 on their computational power see \cite{siegelmann1995}, and \cite{omlin1996} construct automata in recurrent nets. The incremental executor is event-driven
 logic simulation \cite{ulrich1969}; delta networks \cite{neil2016delta} propagate changes approximately, ours exactly.
 
-\paragraph{Novelty.} Every component is known. What we did not find is the composition, a trained LM with its loop,
-cache, multi-actor runtime and a tool as one fixed combinational program plus registers, checked bit-exactly per
-microtick across executors and proved per microtick over a whole run.
+\paragraph{Novelty, stated narrowly.} Every component is known: networks as circuits, programs in weights, isolated
+self-calls, event-driven simulation, STARKs over machine traces. We claim no new gate type and no new proof system. What
+we did not find is the composition: a \emph{trained} language model, its decoder, a stateful multi-actor runtime and an
+internal tool composed into \emph{one fixed transition system}, validated bit-exactly across four executors at every
+microtick, with a complete execution proved tick by tick.
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Discussion: proofs of agent executions, or a compilation architecture?}\label{sec:discussion}
+
+What this paper demonstrates is narrow: a complete execution of a small agent, runtime included, can be compiled into
+one transition function, checked across executors and proved. A broader reading is tempting: that agents in general
+could be compiled, model and runtime together, into one fixed transition system that serves as the common object for
+execution, replay, verification and inspection, so that the boundary between ``the model'' and ``the software that
+runs it'' stops mattering for these purposes. We state this as a conjecture, not a result. The evidence for it here is
+one toy; the evidence against it is cost (\S\ref{sec:scaling}): bounded multiplexers over the cache grow with its
+capacity, the integer softmax dominates the gate count, and proving is four orders of magnitude slower than running.
+Whether addressed memory with memory-checking arguments, narrower datapaths derived from the proven bounds, and proof
+aggregation change that picture is the question a follow-up would have to answer.
 
 % ---------------------------------------------------------------------------------------------------------------------
 \section{Conclusion}
@@ -408,7 +531,7 @@ conversation, tick by tick, from its public prompt. Scaling the model, aggregati
 narrow hardware datapaths from the proven bounds are the next steps.
 
 \appendix
-\section{Reproduction}
+\section{Reproduction}\label{app:repro}
 \begin{itemize}
 \item Code: \url{https://github.com/khalildh/ternary}.
 \item Packed archives: Hugging Face model repository \texttt{loveofdoing/ternary-recurrent-reglu}.
