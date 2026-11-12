@@ -551,6 +551,7 @@ class Kit:
                 out.append(dict(unit=u.spec, wire=int(w), label=prov.label(int(w)), value=r['value'], gates=r['gates'],
                                 leaves=len(r['leaves']), exact=sum(k * v for k, v in r['leaves'].values()) == r['value'],
                                 parts=dict(list(agg.items())[:top]),
+                                by_kind=RL.aggregate(net, prov, r['leaves'], 'kind'),
                                 elements=dict(list(RL.aggregate(net, prov, r['leaves'], 'element').items())[:top])))
         return out
 
@@ -586,6 +587,68 @@ class Kit:
         if task is not None and tick is not None:
             d['value'] = int(self.trace(task).bank(tick)[w])
         return d
+
+    def strip(self, task):
+        """Per microtick of the task's run: the wires that changed from the previous tick, by kind (needs a Kit with
+        ops=True), with the tick's position and phase."""
+        tr = self.trace(task)
+        if not tr.run.node_changes:
+            raise KitError('this trace has no per-op records: use Kit(ops=True)')
+        kinds = np.array([KINDS.index(k) for k in self.prov.node_kind])
+        out = []
+        for i, counts in enumerate(tr.run.node_changes):
+            t = tr.run.first_tick + i
+            k = np.bincount(kinds, weights=counts, minlength=3).astype(np.int64)
+            pos, ph = role_of(t)
+            out.append(dict(tick=t, pos=pos, phase=ph, **{KINDS[j]: int(k[j]) for j in range(3)}))
+        return out
+
+    def carriers(self, task, min_weight=1 / 64):
+        """The cross-tick carrier graph of a whole run, read off the run exactly: between ticks the state is the only
+        carrier, and a position's forward reads (a) the cache rows of its owner through attention: an edge C[q] -> p per
+        block whose probabilities (the circuit's observer, Q15 per head) put at least min_weight of the four heads'
+        total on slot q; (b) for a forced copy, token memory: exact attribution of t[p] at its begin tick
+        (reglu_lens.attribute), an edge t[src] -> p when it is state.t[src] with coefficient 1; (c) for a learned
+        token, the logits register of p-1's forward (the clock's argmax). Edges say where values are read, not how
+        much they matter: the patch-tested edges are reglu_lens2.dataflow's (docs/reglu_lens.md section 7)."""
+        task = Task.parse(task)
+        tr = self.trace(Task(task.case, None, task.limit))
+        net, prov = self.net, self.prov
+        toks, owners = tr.tokens, tr.owners
+        n = len(toks)
+        plen = int(tr.run.state['prompt_length'][0])
+        forced = {r['at']: r['forced'] or r['skill_forced'] for r in tr.run.records}
+        kind = ['prompt' if p < plen else 'copy' if forced.get(p) else 'learned' for p in range(n)]
+        pw = net.observer_wires('probabilities')
+        edges = []
+        for p in range(n):
+            for b in range(1, 5):
+                t = tick_of(p, b)
+                if t > tr.ticks:
+                    break
+                pr = tr.bank(t)[pw].reshape(4, -1).astype(np.int64)
+                w = pr.sum(0)
+                tot = int(pr.sum())
+                for q in np.flatnonzero(w):
+                    if q != p and tot and w[q] / tot >= min_weight:
+                        edges.append(dict(src=f'C[{int(q)}]', dst=p, via=f'block{b}', weight=round(float(w[q] / tot), 4)))
+            if kind[p] == 'copy' and tick_of(p, 'begin') <= tr.ticks:
+                net.evaluate(tr.flat(tick_of(p, 'begin')))
+                r = RL.attribute(net, int(net.output_wires('t', p)), prov=prov)
+                leaves = {}
+                for key, (k, v) in r['leaves'].items():
+                    e = leaves.setdefault(RL.leaf_key(net, prov, key, 'element'), [0, 0])
+                    e[0] += int(k)
+                    e[1] += int(k) * int(v)
+                src = [k for k, e in leaves.items() if k.startswith('state.t[') and e[0] == 1]
+                if len(src) == 1 and len(leaves) == 1:
+                    edges.append(dict(src=src[0].replace('state.t', 't'), dst=p, via='copy', weight=1.0))
+                else:
+                    edges.append(dict(src='const', dst=p, via='literal', weight=1.0, leaves=len(leaves)))
+            elif kind[p] == 'learned' and p > 0:
+                edges.append(dict(src=f'logits[{p - 1}]', dst=p, via='argmax', weight=1.0))
+        return dict(task=task.key, tokens=[name(t) for t in toks], owners=owners, kind=kind, edges=edges,
+                    ticks=tr.ticks, min_weight=min_weight)
 
     def diff(self, a, b, tick):
         """Gates whose value differs between traces a and b at `tick`, by kind and by component, and the state

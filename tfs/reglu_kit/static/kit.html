@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReGLU Kit</title>
+<style>
+:root {
+  --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e2dd;
+  --accent: #3d5afe; --accent-ink: #ffffff; --err: #b3261e;
+  --learned: #2f55d4; --model: #c98a00; --compiled: #2a9d8f; --diff: #c4512f; --sel: #fff4d6;
+  --o0: #eceefb; --o1: #e3f3ef; --o2: #fbeee3; --o3: #f1e8fa;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9a9993; --line: #33332f;
+    --accent: #8c9eff; --accent-ink: #10131f; --err: #f2b8b5;
+    --learned: #8c9eff; --model: #f0c050; --compiled: #5fc9b8; --diff: #f08a6c; --sel: #3a3220;
+    --o0: #262a3d; --o1: #1f3530; --o2: #3a2c20; --o3: #31263d;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9a9993; --line: #33332f;
+  --accent: #8c9eff; --accent-ink: #10131f; --err: #f2b8b5;
+  --learned: #8c9eff; --model: #f0c050; --compiled: #5fc9b8; --diff: #f08a6c; --sel: #3a3220;
+  --o0: #262a3d; --o1: #1f3530; --o2: #3a2c20; --o3: #31263d;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 10px; padding: 10px 16px;
+         border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+select, input[type=text] { font: inherit; font-size: 13px; color: var(--ink); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; max-width: 100%; min-width: 0; }
+input[type=text] { width: 150px; font-family: var(--mono); }
+main { padding: 16px; max-width: 1400px; margin: 0 auto; display: grid; gap: 14px; }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+@media (max-width: 900px) { .row { grid-template-columns: minmax(0, 1fr); } }
+h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; min-width: 0; }
+.hint { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+.err { color: var(--err); }
+.btn { font: inherit; font-size: 13px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent);
+       color: var(--accent-ink); padding: 5px 14px; cursor: pointer; white-space: nowrap; }
+.btn.ghost { background: transparent; color: var(--ink); border-color: var(--line); }
+.btn:disabled { opacity: .5; cursor: default; }
+.mono { font-family: var(--mono); }
+.toks { display: flex; flex-wrap: wrap; gap: 3px; }
+.tok { font-family: var(--mono); font-size: 12px; padding: 2px 5px; border-radius: 5px; border: 1px solid transparent; cursor: pointer; }
+.tok.d { border-color: var(--diff); }
+.tok.cur { outline: 2px solid var(--accent); }
+.tok small { color: var(--muted); margin-right: 3px; }
+.strip { width: 100%; height: 90px; display: block; cursor: crosshair; }
+.legend { display: flex; gap: 12px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+.tickbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.tickbar input[type=range] { flex: 1; min-width: 160px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+td, th { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 12px; }
+td.n { text-align: right; font-family: var(--mono); }
+tr.click { cursor: pointer; }
+tr.click:hover { background: var(--sel); }
+.scroll { max-height: 360px; overflow: auto; }
+.kv { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 2px 10px; font-size: 13px; }
+.kv div:nth-child(odd) { color: var(--muted); }
+.bar { height: 10px; border-radius: 2px; display: inline-block; vertical-align: middle; }
+svg text { fill: var(--ink); font-family: var(--mono); font-size: 10px; }
+.graph { overflow-x: auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ReGLU kit</h1>
+  <select id="preset" aria-label="preset"></select>
+  <label class="hint">A <input type="text" id="ta" value="nested:0,16,0"></label>
+  <label class="hint">B <input type="text" id="tb" value="nested:0,12,0"></label>
+  <button class="btn" id="load">Load runs</button>
+  <span id="status" class="hint"></span>
+</header>
+<main>
+  <section class="card">
+    <h2>Tokens (run A; outlined where B differs)</h2>
+    <div id="toks" class="toks"></div>
+    <p class="hint">Click a token to jump to its forward's begin tick. Owner = background colour.</p>
+  </section>
+  <section class="card">
+    <h2>Microticks</h2>
+    <svg id="strip" class="strip" preserveAspectRatio="none"></svg>
+    <div class="legend"><span><i style="background:var(--learned)"></i>learned</span><span><i style="background:var(--model)"></i>model</span>
+      <span><i style="background:var(--compiled)"></i>compiled</span><span id="stripmode">changed wires of A vs its previous tick</span></div>
+    <div class="tickbar">
+      <input type="range" id="tick" min="1" max="1" value="1" aria-label="tick">
+      <span id="ticklabel" class="mono"></span>
+      <button class="btn ghost" id="dstrip">A vs B strip (±60 ticks)</button>
+    </div>
+  </section>
+  <div class="row">
+    <section class="card">
+      <h2>Gates that differ between A and B at this tick</h2>
+      <div id="diff"><p class="hint">Load runs, pick a tick.</p></div>
+    </section>
+    <section class="card">
+      <h2 id="gtitle">Gates of a source op</h2>
+      <div id="gates" class="scroll"><p class="hint">Click a source op on the left.</p></div>
+    </section>
+  </div>
+  <section class="card">
+    <h2>Gate</h2>
+    <div id="gate"><p class="hint">Click a gate above, or enter a wire id: <input type="text" id="wire" placeholder="wire"> <button class="btn ghost" id="go">Show</button></p></div>
+  </section>
+  <section class="card">
+    <h2>Cross-tick carriers of run A</h2>
+    <button class="btn ghost" id="carry">Build the carrier graph</button>
+    <span class="hint">Attention reads of cache rows (per block, ≥ 1/64 of the heads' weight), compiled copies by exact attribution, argmax of the logits register. Takes a few seconds.</span>
+    <div id="graph" class="graph"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const KC = {learned: 'var(--learned)', model: 'var(--model)', compiled: 'var(--compiled)'};
+const PH = ['begin', 'block1', 'block2', 'block3', 'block4', 'finish'];
+let A = null, B = null, tick = 1, dstrip = null;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const fmt = n => Number(n).toLocaleString('en-US');
+async function api(path, q) {
+  const r = await fetch('/api/' + path + '?' + new URLSearchParams(q));
+  const j = await r.json();
+  if (j && j.error) throw new Error(j.error);
+  return j;
+}
+function status(s, err) { $('status').textContent = s; $('status').className = err ? 'hint err' : 'hint'; }
+
+async function init() {
+  const ps = await api('presets', {});
+  $('preset').innerHTML = '<option value="">presets…</option>' + ps.map((p, i) => `<option value="${i}">${esc(p.label)}</option>`).join('');
+  $('preset').onchange = () => { const p = ps[$('preset').value]; if (!p) return; $('ta').value = p.a; $('tb').value = p.b; load(p.tick); };
+}
+async function load(t0) {
+  status('running A and B on the circuit…');
+  try {
+    A = await api('run', {task: $('ta').value}); B = await api('run', {task: $('tb').value});
+  } catch (e) { status(e.message, true); return; }
+  dstrip = null; $('stripmode').textContent = 'changed wires of A vs its previous tick';
+  status(`A: ${A.tokens.length} tokens, ${A.ticks} ticks · B: ${B.tokens.length} tokens, ${B.ticks} ticks`);
+  $('tick').max = Math.min(A.ticks, B.ticks);
+  setTick(t0 || 1);
+}
+function drawToks() {
+  const pos = Math.floor((tick - 1) / 6);
+  $('toks').innerHTML = A.tokens.map((t, i) => {
+    const d = B.tokens[i] !== t;
+    return `<span class="tok${d ? ' d' : ''}${i === pos ? ' cur' : ''}" style="background:var(--o${A.owners[i] % 4})" data-p="${i}" title="pos ${i}, owner ${A.owners[i]}${d ? ', B: ' + esc(B.tokens[i] ?? '–') : ''}"><small>${i}</small>${esc(t)}</span>`;
+  }).join('');
+  for (const el of $('toks').children) el.onclick = () => setTick(6 * (+el.dataset.p) + 1);
+}
+function drawStrip() {
+  const rows = dstrip ? dstrip.rows : A.strip;
+  const n = A.ticks, W = 1000, H = 90;
+  const max = Math.max(1, ...rows.map(r => r.learned + r.model + r.compiled));
+  let s = '';
+  for (const r of rows) {
+    let y = H; const x = (r.tick - 1) / n * W, w = Math.max(W / n, 1);
+    for (const k of ['compiled', 'model', 'learned']) {
+      const h = Math.sqrt(r[k] / max) * (H - 4);
+      if (h > 0) { s += `<rect x="${x}" y="${y - h}" width="${w}" height="${h}" fill="${KC[k]}"/>`; y -= h; }
+    }
+  }
+  s += `<rect x="${(tick - 1) / n * W}" y="0" width="${Math.max(W / n, 1.5)}" height="${H}" fill="var(--diff)" opacity=".6"/>`;
+  $('strip').setAttribute('viewBox', `0 0 ${W} ${H}`); $('strip').innerHTML = s;
+}
+$('strip').onclick = e => { const r = $('strip').getBoundingClientRect(); setTick(1 + Math.floor((e.clientX - r.left) / r.width * A.ticks)); };
+$('tick').oninput = () => setTick(+$('tick').value);
+let diffTimer = null;
+function setTick(t) {
+  if (!A) return;
+  tick = Math.max(1, Math.min(t, +$('tick').max)); $('tick').value = tick;
+  const pos = Math.floor((tick - 1) / 6), ph = PH[(tick - 1) % 6];
+  $('ticklabel').textContent = `tick ${tick} · position ${pos} (${A.tokens[pos] ?? '–'}) · ${ph}`;
+  drawToks(); drawStrip();
+  clearTimeout(diffTimer); diffTimer = setTimeout(loadDiff, 150);
+}
+async function loadDiff() {
+  $('diff').innerHTML = '<p class="hint">evaluating both banks…</p>';
+  let d; try { d = await api('diff', {a: $('ta').value, b: $('tb').value, tick}); } catch (e) { $('diff').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const tot = Math.max(1, d.gates);
+  let h = `<p><b class="mono">${fmt(d.gates)}</b> gates differ; input state differs in <b class="mono">${fmt(d.state_diff)}</b> values.</p>`;
+  h += '<p>' + Object.entries(d.by_kind).map(([k, v]) => `<span class="bar" style="width:${Math.max(2, v / tot * 260)}px;background:${KC[k]}"></span> ${k} <span class="mono">${fmt(v)}</span>`).join('<br>') + '</p>';
+  const sp = Object.entries(d.state_ports).filter(([k]) => k !== 'cache_entries');
+  if (sp.length) h += `<p class="hint">state ports: ${sp.map(([k, v]) => `${esc(k)} ${v}`).join(', ')}</p>`;
+  h += '<div class="scroll"><table><tr><th>source op</th><th class="n">gates</th></tr>' +
+    Object.entries(d.by_component).map(([c, v]) => `<tr class="click" data-c="${esc(c)}"><td class="mono">${esc(c)}</td><td class="n">${fmt(v)}</td></tr>`).join('') + '</table></div>';
+  $('diff').innerHTML = h;
+  for (const tr of $('diff').querySelectorAll('tr.click')) tr.onclick = () => loadGates(tr.dataset.c);
+}
+async function loadGates(c) {
+  $('gtitle').textContent = 'Gates of ' + c;
+  const g = await api('diffgates', {a: $('ta').value, b: $('tb').value, tick, component: c});
+  $('gates').innerHTML = `<p class="hint">${fmt(g.total)} differ${g.total > g.gates.length ? ', first ' + g.gates.length + ' shown' : ''}</p><table><tr><th>wire</th><th>label</th><th class="n">A</th><th class="n">B</th></tr>` +
+    g.gates.map(x => `<tr class="click" data-w="${x.wire}"><td class="mono">${x.wire}</td><td class="mono">${esc(x.label)}</td><td class="n">${fmt(x.a)}</td><td class="n">${fmt(x.b)}</td></tr>`).join('') + '</table>';
+  for (const tr of $('gates').querySelectorAll('tr.click')) tr.onclick = () => showGate(+tr.dataset.w);
+}
+async function showGate(w, attribute) {
+  $('gate').innerHTML = '<p class="hint">…</p>';
+  let d; try { d = await api('gate', {wire: w, task: $('ta').value, b: $('tb').value, tick, attribute: attribute ? 1 : 0}); }
+  catch (e) { $('gate').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const s = d.source || {};
+  const rows = [['wire', d.wire], ['label', d.label], ['source op', d.component], ['kind', d.kind], ['op', `${d.op || ''} ${d.sub ? '(' + d.sub + ')' : ''}`],
+    ['source', s.file ? `${s.file}:${s.line}` + (s.net ? ` (net ${s.net}, wire ${s.net_wire}, ${s.helper})` : '') : ''], ['line', s.text || ''],
+    ['value A', d.value], ['value B', d.value_b], ['gate inputs', d.inputs ? `L: ${d.inputs.L.join(' ')} · G: ${d.inputs.G.join(' ')}` : '']];
+  let h = '<div class="kv">' + rows.map(([k, v]) => `<div>${k}</div><div class="mono">${esc(v ?? '')}</div>`).join('') + '</div>';
+  if (d.attribution) {
+    const a = d.attribution;
+    h += `<h2 style="margin-top:12px">Exact attribution at tick ${tick} (run A): ${fmt(a.value)} = Σ parts ${a.exact ? '(checked)' : '(NOT exact)'} · ${fmt(a.gates)} gates crossed, ${fmt(a.leaves)} leaves</h2>`;
+    h += '<div class="row"><table><tr><th>by kind</th><th class="n">part</th></tr>' + Object.entries(a.by_kind).map(([k, v]) => `<tr><td class="mono">${esc(k)}</td><td class="n">${fmt(v)}</td></tr>`).join('') + '</table>';
+    h += '<table><tr><th>by source op</th><th class="n">part</th></tr>' + Object.entries(a.parts).map(([k, v]) => `<tr><td class="mono">${esc(k)}</td><td class="n">${fmt(v)}</td></tr>`).join('') + '</table></div>';
+    h += '<table style="margin-top:8px"><tr><th>largest leaves</th><th class="n">part</th></tr>' + Object.entries(a.elements).map(([k, v]) => `<tr><td class="mono">${esc(k)}</td><td class="n">${fmt(v)}</td></tr>`).join('') + '</table>';
+  } else if (d.gate !== undefined) {
+    h += '<p><button class="btn ghost" id="attr">Attribute exactly</button> <span class="hint">decomposes the value into state inputs and constants; a deep gate can take a while</span></p>';
+  }
+  $('gate').innerHTML = h;
+  if ($('attr')) $('attr').onclick = () => showGate(w, true);
+}
+$('go') && ($('go').onclick = () => showGate(+$('wire').value));
+$('dstrip').onclick = async () => {
+  if (!A) return;
+  status('evaluating A and B tick by tick…');
+  try { dstrip = await api('diffstrip', {a: $('ta').value, b: $('tb').value, lo: Math.max(1, tick - 60), hi: tick + 60}); }
+  catch (e) { status(e.message, true); return; }
+  $('stripmode').textContent = `gates differing between A and B, ticks ${dstrip.lo}–${dstrip.hi}`;
+  status(''); drawStrip();
+};
+$('carry').onclick = async () => {
+  $('graph').innerHTML = '<p class="hint">reading attention and copies off the run…</p>';
+  let g; try { g = await api('carriers', {task: $('ta').value}); } catch (e) { $('graph').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const n = g.tokens.length, dx = 26, lane = 46, top = 20;
+  const owners = [...new Set(g.owners)].sort();
+  const W = n * dx + 40, H = top + owners.length * lane + 40;
+  const X = p => 20 + p * dx + dx / 2, Y = p => top + owners.indexOf(g.owners[p]) * lane + lane / 2;
+  const col = v => v === 'copy' ? 'var(--compiled)' : v === 'argmax' ? 'var(--model)' : v === 'literal' ? 'var(--muted)' : 'var(--learned)';
+  let s = '';
+  for (const e of g.edges) {
+    const m = /\[(\d+)\]/.exec(e.src); if (!m) continue;
+    const q = +m[1], p = e.dst; if (q >= n) continue;
+    const x1 = X(q), y1 = Y(q), x2 = X(p), y2 = Y(p), cy = Math.min(y1, y2) - 8 - Math.abs(x2 - x1) / 8;
+    s += `<path d="M${x1},${y1} Q${(x1 + x2) / 2},${cy} ${x2},${y2}" fill="none" stroke="${col(e.via)}" stroke-width="${e.via.startsWith('block') ? Math.max(.4, 2.5 * e.weight) : 1.6}" opacity=".7"><title>${esc(e.src)} → ${p} via ${esc(e.via)} (${e.weight})</title></path>`;
+  }
+  for (let p = 0; p < n; p++) s += `<g><circle cx="${X(p)}" cy="${Y(p)}" r="9" fill="var(--o${g.owners[p] % 4})" stroke="${g.kind[p] === 'copy' ? 'var(--compiled)' : g.kind[p] === 'learned' ? 'var(--learned)' : 'var(--muted)'}"/><text x="${X(p)}" y="${Y(p) + 3}" text-anchor="middle">${p}</text><title>${p}: ${esc(g.tokens[p])} (${g.kind[p]}, owner ${g.owners[p]})</title></g>`;
+  owners.forEach((o, i) => s += `<text x="2" y="${top + i * lane + 10}">owner ${o}</text>`);
+  $('graph').innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${s}</svg>` +
+    `<div class="legend"><span><i style="background:var(--learned)"></i>cache read (block, width = weight)</span><span><i style="background:var(--compiled)"></i>compiled copy (coefficient 1)</span><span><i style="background:var(--model)"></i>argmax of logits</span><span>${g.edges.length} edges, ${n} positions</span></div>`;
+};
+$('load').onclick = () => load(tick);
+init().catch(e => status(e.message, true));
+</script>
+</body>
+</html>
