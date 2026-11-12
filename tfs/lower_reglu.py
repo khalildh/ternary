@@ -8,7 +8,9 @@ import numpy as np
 from .flat_reglu import Builder,Network
 
 
-def lower(source,division_program,progress=False):
+def lower(source,division_program,progress=False,provenance=None):
+    """provenance: an optional dict, filled with each source node's builder-wire span, its output wires and the
+    final wire map (tfs/reglu_lens.py labels the program from them); the program is the same with or without it."""
     b=Builder();names={k:b.const(v) for k,v in source.constants.items()}
     inputs=[]
     for k,v in source.initial.items():
@@ -51,7 +53,9 @@ def lower(source,division_program,progress=False):
                     # These source muxes have 0/1 phase-and-slot enables.
                     return b.select(names[gate],cast_value(sn['inputs'][0],dtype),cast_value(old,dtype))
         return b.cast(names[name],dtype)
+    spans=[];outs=[]
     for index,node in enumerate(source.nodes):
+        start=b.size
         op=node['op'];args=[names[k] for k in node['inputs']];a=node['attrs'];counts[op]=counts.get(op,0)+1
         if op=='add':y=b.add(*args)
         elif op=='sub':y=b.sub(*args)
@@ -102,6 +106,7 @@ def lower(source,division_program,progress=False):
         elif op=='reglu_network':y=b.circuit([constant(x) for x in args[:10]],args[10:])
         else:raise ValueError('Unsupported opcode '+op)
         names[node['name']]=y
+        if provenance is not None:spans.append((start,b.size));outs.append(y)
         if progress and (index%100==0 or index==len(source.nodes)-1):print('lower',index,op,'wires',b.size,flush=True)
     output=[];layout={};observers={}
     for mapping,destination in (({k:source.outputs[k] for k in source.initial},layout),(source.observers,observers)):
@@ -110,6 +115,9 @@ def lower(source,division_program,progress=False):
             dtype=source.initial[k].dtype if destination is layout else np.dtype('int64')
             destination[k]=dict(start=start,stop=len(output),shape=list(v.shape),dtype=str(dtype))
     program=b.finish(inputs,output)
+    if provenance is not None:
+        provenance.update(spans=np.asarray(spans,np.int64).reshape(-1,2),outputs=outs,retained=b.retained,
+            inputs={k:names['s:'+k] for k in source.initial},output=np.asarray(output,np.int64))
     assert set(np.unique(program['lc']))<={-1,1} and set(np.unique(program['gc']))<={-1,1}
     meta=copy.deepcopy(source.meta);meta.update(format='flat-recurrent-reglu-v1',lowered_tensor_ops=counts,
         scalar_wires=len(program['initial']),scalar_gates=len(program['ow']),
