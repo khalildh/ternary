@@ -63,7 +63,10 @@ For a toy the answer is yes, and the form has a consequence we think is the inte
 195{,}600-byte state and one fixed function applied to it once per microtick. That is the shape that exact replay,
 checkpointing mid-forward-pass and per-step proofs need. We exercise the last of these: a STARK proof of each
 microtick, chained across a conversation, checked from the public prompt alone. The proof covers the agent's whole
-execution (sampling, cache management, delegation, isolation and tool use), not only the network's forward pass.
+execution (sampling, cache management, delegation, isolation and tool use), not only the network's forward pass. The
+idea underneath is that an agent needs no special architecture: it can be treated as a circuit with state, with the
+wiring expressing everything else, and one uniform substrate then serves execution, verification and interpretability
+at once (\S\ref{sec:substrate}).
 
 \paragraph{Three guarantees, kept apart.} The paper establishes three different things by three different means, and
 they should not be confused (Table~\ref{tab:guarantees}). The \emph{lowering} from the software agent to the circuit is
@@ -189,6 +192,36 @@ between any two microticks, including mid-forward-pass right after the tool fire
 construction}: there is no scheduler, thread interleaving or float reduction order. \textbf{Each tick is one statement
 about integers}: ``$P$ maps $S_t$ to $S_{t+1}$'', the same statement every tick with a different witness, which is what
 a STARK proves well (\S\ref{sec:proofs}).
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{One substrate, three jobs}\label{sec:substrate}
+
+Inside $P$ there is no distinction of kind between a learned matrix product, an integer square root, a branch, a
+cache write, the allocation of a new actor, the addition tool and halting: each is a set of gates of the same form,
+reading and writing integer wires. What distinguishes neural computation from conventional software here is wiring and
+constants, not the computational substrate. That uniformity does three jobs that usually need separate
+infrastructure:
+\begin{itemize}
+\item \textbf{Execution.} Every function of the agent runs through one primitive, on any executor that evaluates it
+(\S\ref{sec:cost}).
+\item \textbf{Verification.} Every function is covered by the same proof: the STARK constrains a learned attention
+score and a runtime decision with the same constraints (\S\ref{sec:proofs}).
+\item \textbf{Interpretability.} Every function exposes the same interface: read a wire, patch its integer value,
+replay, and observe exactly what changes, whether the wire is a learned representation, a tool result or a runtime
+decision (\S\ref{sec:lens}).
+\end{itemize}
+
+Three qualifications keep this honest. \emph{Expressiveness is not the point}: products and ReLU over integers express
+any piecewise-polynomial function, so it is unsurprising that one gate can do all of the above; what matters is that
+each step reproduces the original software's rounding, saturation and overflow bit for bit, so uniformity costs no
+fidelity. \emph{Uniformity has a price}: functions that are cheap in specialized code become large when spelled out in
+one primitive (the integer softmax alone is 2.26M of the 5.9M gates, more than all learned weight products, 1.39M), and
+\S\ref{sec:scaling} measures how that price grows. \emph{Meaning lives in wiring and time}: the four transformer layers
+share one set of gates and the phase in the state selects which layer they compute, so there is no fixed ``block 3''
+in the circuit, only a state in which the shared gates act as block 3. Finally, intervention and verification overlap
+only partly: any wire can be patched and replayed, but only a change to the \emph{state}, at a tick boundary, yields a
+run of the same program that the STARK can prove. Where they overlap, causal claims about the model can be proved
+rather than measured.
 
 % ---------------------------------------------------------------------------------------------------------------------
 \section{Construction}\label{sec:construction}
@@ -517,7 +550,10 @@ execution, replay, verification and inspection, so that the boundary between ``t
 runs it'' stops mattering for these purposes. We state this as a conjecture, not a result. The evidence for it here is
 one toy; the evidence against it is cost (\S\ref{sec:scaling}): bounded multiplexers over the cache grow with its
 capacity, the integer softmax dominates the gate count, and proving is four orders of magnitude slower than running.
-Whether addressed memory with memory-checking arguments, narrower datapaths derived from the proven bounds, and proof
+The analogy to nervous systems, where heterogeneous behavior arises from the organization of a fairly uniform element,
+is suggestive but breaks where it would matter most: here the runtime is compiled by hand and only the transformer is
+learned. A system in which the controlling machinery is itself learned, or rewired by the model, is a different and
+open problem. Whether addressed memory with memory-checking arguments, narrower datapaths derived from the proven bounds, and proof
 aggregation change that picture is the question a follow-up would have to answer.
 
 % ---------------------------------------------------------------------------------------------------------------------
