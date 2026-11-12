@@ -42,8 +42,10 @@ executor, an Apple GPU and WebAssembly in a browser. Because every tick is the s
 state, the run can be paused, replayed and \emph{proved} at microtick granularity: we give a segmented STARK over the
 Goldilocks field whose static bound analysis makes every field value the exact int64 integer the circuit computes, and
 we prove a complete 55-microtick conversation, chained from the public prompt to a halted final state
-(4.7\,h to prove on a laptop, 283\,s and 5.0\,MB per tick, 11\,s to verify). The same proofs make an
-interpretability claim checkable: we prove that transplanting one cache entry changes the operand the agent writes. The system is a toy (width 128,
+(4.7\,h to prove on a laptop, 283\,s and 5.0\,MB per tick, 11\,s to verify). Because model, runtime and
+tool share one representation, the same wires serve interpretation: we trace behaviors exactly from learned
+activations through cache state, compiled delegation and the tool and back, and we prove one counterfactual
+intervention, a single transplanted cache entry that changes the operand the agent writes. The system is a toy (width 128,
 four layers, one skill) and slower than the tensor software it replaces; we report the costs and what is not shown.
 \end{abstract}
 
@@ -108,8 +110,9 @@ proof of a whole conversation (\S\ref{sec:proofs}).
 \item Measured costs of each step: gates, bytes, levels, time on CPU, incremental CPU, Metal and WebAssembly, and
 prover time, memory and proof size (\S\ref{sec:cost}, \S\ref{sec:proofs}).
 \item Exact interpretability down to single gates: provenance for every gate, exact patching and attribution, a
-complete mechanism for one behavior, the complete cross-tick dataflow of a conversation, gate-level repairs of a failure
-(14 gates), an intervention proved by the STARK, and a localization of the model's out-of-range failure to one cache bank, with the runtime and tool cleared
+mechanism for one behavior that is complete at the level of residual sites, heads, cache entries and FFN codes, an
+exact causal trace of a delegated conversation across learned and compiled state, gate-level repairs of a failure
+(14 gates), a counterfactual intervention whose execution the STARK proves, and a localization of the model's out-of-range failure to one cache bank, with the runtime and tool cleared
 (\S\ref{sec:lens}).
 \end{enumerate}
 
@@ -477,13 +480,15 @@ dependency on state entries. Each position's forward leaves three carriers: its 
 compiled code), its K/V cache rows (read by later forwards of the same actor) and the logits register. We edited one
 carrier at a time in the shipped circuit's state (token memory after the forward had embedded the token; a cache row
 zeroed after block 4 wrote it) and replayed exactly to the end. For the held-out $\mathrm{nested}(1{+}9, A)$
-(52 tokens, 313 microticks, three actors), 31 of 145 carriers change the root's answer, and together they form the whole
+(52 tokens, 313 microticks, three actors), 31 of 145 carriers change the root's answer, and together they form a connected
 trace from prompt to answer (Figure~\ref{fig:dataflow}); the other 114 change nothing. Actors meet only through token
 memory, and each crossing is a compiled copy whose exact attribution has one term, the source token with coefficient 1
 (13/13 copies). Inside an actor, learned tokens read cache rows, never token memory. The root and the child read the
 operand from block 2's cache row (zeroing the row of block 1, 3 or 4 instead changes nothing); the grandchild's skill
 reads its operands from token memory; the book reaches the label through block 4's cache row of \texttt{BOOK}, the
-leaf mechanism above, now inside a live conversation; the answers travel back up by copy.
+leaf mechanism above, now inside a live conversation; the answers travel back up by copy. This is a trace at the
+granularity of single carriers edited one at a time: it finds every carrier that is necessary alone, not dependencies
+that only matter jointly (redundant pairs would be missed), and it is one conversation.
 
 \begin{figure}[h]\centering
 \begin{tikzpicture}[x=1.62cm, y=0.95cm, font=\scriptsize, >=Stealth,
@@ -506,7 +511,7 @@ leaf mechanism above, now inside a live conversation; the answers travel back up
 \draw[c] (lab)--node[right]{$\times1$}(c41); \draw[l] (c41)--node[above]{blk 1}(c44);
 \draw[c] (c44)--node[above]{$\times1$}(r47); \draw[l] (r47)--node[above]{blk 1}(ans);
 \end{tikzpicture}
-\caption{The complete cross-tick dataflow of a nested conversation (gc: grandchild; $t_i$: token $i$). Solid green:
+\caption{The cross-tick dataflow of a nested conversation, carriers edited one at a time (gc: grandchild; $t_i$: token $i$). Solid green:
 compiled reads of token memory (exact attribution coefficient 1). Dashed orange: learned reads of a cache row, at the
 one block whose row, zeroed alone, changes the next token. Every carrier drawn changes the answer when edited alone;
 the other 114 tested carriers do not.}\label{fig:dataflow}
@@ -594,8 +599,10 @@ match) and against the unpatched final state.
 \item \emph{Not proved.} That $S_{72}$ is what the honest run reaches from the prompt (that is the 72-tick prefix,
 about 5.7\,h more), that the donor entry is what $\mathrm{nested}(0{+}12)$ computes, or anything about other contexts.
 \end{itemize}
-So the claim ``this one cache entry decides the operand the root writes'' is a verified statement about the shipped
-program's arithmetic, not about a simulator or our analysis code. The range widths calibrated on the leaf and chain
+The proof does not prove an interpretation. It proves a computational relationship, that from these two committed
+states the shipped program writes 12 and 4, and that relationship supports the interpretation ``this one cache entry
+decides the operand the root writes''; the choice of site and the reading of the result remain experimental design.
+What the proof removes is trust in our simulator and analysis code for that step. The range widths calibrated on the leaf and chain
 runs do not cover the nested run, so they were recalibrated on these sequences (a new $H_w$, the program unchanged, no
 failing gate); proving took 283\,s per tick on a quiet machine. Mid-tick interventions, like the gate repairs above,
 cannot be proved this way: they change the program, and a proof of them would be a proof about a different circuit.
@@ -701,7 +708,8 @@ themselves (276\,MB) can be regenerated from the published program and prompt.
 \begin{itemize}
 \item \textbf{Toy scale.} $d{=}128$, four blocks, vocabulary 85, a 160-token cache, one addition skill on 0..30, depth
 $\le 2$, serial actors. Cache selection and tool input gathering are bounded multiplexers, so gate count grows with
-capacity; we have not measured how it scales.
+capacity; \S\ref{sec:scaling} measures the growth on re-lowered shapes, but the large-model costs there are
+extrapolated, not run.
 \item \textbf{Slower than tensors.} The tensor version remains the practical way to run this model; the circuit is
 about an order of magnitude slower even with the incremental executor, and proving costs about $2\times10^4$ times more
 than running.
@@ -710,6 +718,10 @@ not that the circuit equals the original software for all inputs; that link rest
 \S\ref{sec:exact}.
 \item \textbf{One seed, development splits.} One training run, whose held-out split informed the design; timings are
 single benchmarks on a shared machine.
+\item \textbf{Local interpretability.} Every mechanism in \S\ref{sec:lens} comes from one trained model on one task
+family, and was found by looking where we expected (cache entries, heads, FFN codes, chosen intervention sites).
+Exact access to every gate makes the system \emph{inspectable}; it does not supply the abstractions that make it
+\emph{understandable}. We have not shown that the method finds a mechanism nobody knew to look for.
 \item \textbf{Ternary edges $\neq$ ternary model.} Edges are $\pm1$, but constant cells (including learned weights) and
 activations are int64.
 \item \textbf{No hardware.} Gates are checked int64 products 12{,}414 levels deep; synthesis would need narrow datapaths
@@ -738,9 +750,21 @@ runtime compiled into a model's weights.
 
 \paragraph{Verifiable inference.} zkCNN \cite{liu2021zkcnn}, zkLLM \cite{sun2024zkllm} and EZKL \cite{zkonduit2022ezkl} prove one forward pass
 of a quantized network, with the decoding loop and any tool use outside the statement. zkVMs such as Cairo
-\cite{goldberg2021cairo} prove machine traces step by step. Our per-tick statement covers the forward pass, the
+\cite{goldberg2021cairo} prove machine traces step by step. Closest to us, zkAgent \cite{wang2026zkagent} proves
+complete agent executions: the whole inference pipeline of a GPT-2-sized model with decoding, over a multi-step
+transcript in one batched proof, with tool observations bound by zkTLS or zkVM subproofs, far faster than our prover.
+VET \cite{grigor2025vet} authenticates agent outputs by TEEs, proofs and notarized TLS transcripts. So proving what an
+agent did is not new, and we do not claim it. The difference is the object: in zkAgent the tools are proved by separate
+systems around the model; here the runtime and the tool are compiled into the same gates as the model, so one
+representation is executed, proved and patched. Our per-tick statement covers the forward pass, the
 sampler, the cache, the actor runtime and the tool together, because they are one circuit; the price is a toy model
 and a circuit far larger than the forward pass alone.
+
+\paragraph{Formal guarantees for interpretability.} Formal mechanistic interpretability
+\cite{hadad2026formalmi} uses neural network verification to certify discovered circuits: agreement with the model
+over continuous input regions, robustness under continuous patching, and minimality. Our proved intervention is a
+different and narrower statement: one counterfactual state transition of the exact compiled agent, with no claim over
+an input region.
 
 \paragraph{Sequential machines and simulation.} Synchronous neural nets as automata go back to McCulloch and Pitts \cite{mcculloch1943};
 on their computational power see \cite{siegelmann1995}, and \cite{omlin1996} construct automata in recurrent nets. The incremental executor is event-driven
@@ -750,7 +774,11 @@ logic simulation \cite{ulrich1969}; delta networks \cite{neil2016delta} and Delt
 self-calls, event-driven simulation, STARKs over machine traces. We claim no new gate type and no new proof system. What
 we did not find is the composition: a \emph{trained} language model, its decoder, a stateful multi-actor runtime and an
 internal tool composed into \emph{one fixed transition system}, validated bit-exactly across four executors at every
-microtick, with a complete execution proved tick by tick.
+microtick, with a complete execution proved tick by tick, and the same representation used for exact causal tracing
+across learned and compiled state and for a proved counterfactual intervention. We do not claim the first
+cryptographic proof of an LLM agent \cite{wang2026zkagent} nor the first formal approach to mechanistic
+interpretability \cite{hadad2026formalmi}; the contribution is architectural and experimental: the unified
+compilation, and what it lets one measure and verify.
 
 % ---------------------------------------------------------------------------------------------------------------------
 \section{Discussion: proofs of agent executions, or a compilation architecture?}\label{sec:discussion}
@@ -761,14 +789,17 @@ could be compiled, model and runtime together, into one fixed transition system 
 execution, replay, verification and inspection, so that the boundary between ``the model'' and ``the software that
 runs it'' stops mattering for these purposes. We state this as a conjecture, not a result. The evidence for it here is
 one toy; the evidence against it is cost (\S\ref{sec:scaling}): at a small real size the circuit would be about
-495M gates per microtick, dominated by cache multiplexers (63\%) and the softmax (22\%), and proving a token would take
-days. Whether addressed memory with memory-checking arguments, lookup-based arithmetic and proof aggregation change that
+495M gates per microtick, dominated by cache multiplexers (63\%) and the softmax (22\%), and at the toy's measured prover rate a
+token would take days. The structure of that cost (which terms dominate and how they grow) is measured; the wall-clock
+figures are an extrapolation of the toy's prover to a shape we did not build. Whether addressed memory with memory-checking arguments, lookup-based arithmetic and proof aggregation change that
 picture is the question a follow-up would have to answer.
 
 The analogy to nervous systems, where heterogeneous behavior arises from the organization of a fairly uniform element,
 is suggestive but breaks where it would matter most: here the runtime is compiled by hand and only the transformer is
 learned. A system in which the controlling machinery is itself learned, or rewired by the model, is a different and
-open problem.
+open problem. What the uniform substrate does make possible is to study the boundaries between model, memory,
+control and tool as objects rather than assume them: in \S\ref{sec:lens} one trace crosses all four without a change
+of representation.
 
 % ---------------------------------------------------------------------------------------------------------------------
 \section{Conclusion}
@@ -776,9 +807,12 @@ open problem.
 A small trained transformer and everything that makes it an agent can be one clocked circuit of identical $\pm1$ ReGLU
 gates, equal to the original software in every bit of state at every microtick, on CPUs, a GPU and a browser. It is
 slower, and it repeats the trained policy's mistakes exactly. What the form buys is a machine whose entire state is
-195{,}600 bytes and whose every step is the same fixed integer function, and we used that to prove a whole
-conversation, tick by tick, from its public prompt. Scaling the model, aggregating the per-tick proofs, and deriving
-narrow hardware datapaths from the proven bounds are the next steps.
+195{,}600 bytes and whose every step is the same fixed integer function: one exact object that can be executed,
+replayed, causally interrogated and cryptographically verified. We used it to prove a whole conversation, tick by tick,
+from its public prompt, to trace behaviors across learned and compiled state, and to prove one counterfactual
+intervention. Scaling the model, aggregating the per-tick proofs, and deriving
+narrow hardware datapaths from the proven bounds are engineering next steps; the scientific one is to ask whether
+exact tracing on this substrate can find a mechanism we did not already know to look for.
 
 \appendix
 \section{Reproduction}\label{app:repro}
