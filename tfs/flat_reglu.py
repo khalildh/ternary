@@ -171,6 +171,7 @@ class Builder:
                 o,l,c,g,d=o[live],l[live],c[live],g[live],d[live]
                 needed[l]=True;needed[g]=True;parts.append((o,l,c,g,d))
         retained=np.flatnonzero(needed);remap=np.empty(self.size,np.int64)
+        self.retained=retained  # builder wire of each final wire: provenance only (tfs/reglu_lens.py)
         remap[retained]=np.arange(len(retained))
         ow=[];li=[];lc=[];gi=[];gc=[];nl=[];ng=[]
         for o,l,c,g,d in reversed(parts):
