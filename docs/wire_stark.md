@@ -242,9 +242,9 @@ uv run python -m tfs.reglu_stark_export run '["chain",2,3,0,4]'          # S_0..
 cd build/reglu_stark; W=../../wire_stark/target/release/wire_stark
 $W reglu-calibrate inline.rprog leaf.states chain.states --out inline.widths --slack 20   # widths from 368 real ticks
 $W reglu-setup inline.rprog inline.widths --out inline.setup             # preprocessed roots (47 s, 3.0 GB)
-WIRE_STARK_THREADS=6 $W reglu-prove inline.rprog inline.widths inline.setup leaf.states --from 0 --to 5 --dir leafp
-$W reglu-verify inline.rprog inline.widths inline.setup leafp/tick_000{0,1,2,3,4}.proof \
-   --prompt 0,12,25,15,26,16 --limit 160 --final leaf.states:5 [--answer 56] [--recompute-setup]
+WIRE_STARK_THREADS=6 $W reglu-prove inline.rprog inline.widths inline.setup leaf.states --from 0 --to 55 --dir leafp --resume
+$W reglu-verify inline.rprog inline.widths inline.setup leafp/tick_00{00..54}.proof \
+   --prompt 0,12,25,15,26,16 --limit 160 --final leaf.states:55 --answer 56 --halt regs:13 [--recompute-setup]
 ```
 
 Pieces: `tfs/reglu_stark_export.py` (Python glue: it reads the `.npz` archives and drives the Python `Run` shell and its
@@ -308,38 +308,57 @@ included), and each S_t+1 is exactly the state prefix `PackedNetwork.step` retur
 **Chaining.** The state commitment is the Merkle root of the state column's low-degree extension (2^18 rows, blowup 8,
 zero padding forced by a constraint). Tick t's state-out root must equal tick t+1's state-in root; the verifier builds
 S_0 from the public prompt and budget exactly as `Run.run` does (`p[:len] = prompt`, `prompt_length`, `budget`),
-computes its root, computes the root of the given final state S_T, and reads S_T's answer as
-`region.Clock.public_answer` does. Binding: equal roots are the same codeword, and a codeword FRI accepts is close to a
+computes its root, computes the root of the given final state S_T, reads S_T's answer as `region.Clock.public_answer`
+does and compares it with the claimed one (`--answer`), and with `--halt regs:13` requires S_T's halt register
+(`region.REGS`' last) to be set. Binding: equal roots are the same codeword, and a codeword FRI accepts is close to a
 unique low-degree polynomial in the unique-decoding regime (the same caveat level as the FRI soundness above).
 
 ### Results (M4 Pro, 24 GB, shared; 6 threads, release build)
+
+**A whole conversation is proved**: all 55 microticks of the leaf conversation `["leaf",2,3,0]` (prompt
+`0 12 25 15 26 16`, budget 160), from the S_0 the verifier builds from the prompt to S_55, whose answer is the public
+answer `[56]` (what the executor's run published, 2 + 3 in book 0's code) and whose halt register is set:
+
+```
+ACCEPT: program b020ab375b0c631b (55 ticks, 275938740 proof bytes) maps S_0 a7879b511abf452b to S_T 26bf0c6fecd845d0;
+        answer Some([56]), halted (regs[13] = 1) (11.0 s)
+```
 
 | | measured |
 |---|---|
 | program | 5,908,241 gates, 15.6 M edges, 6,091,150 wires, 12,538 constants; state 170,370 values |
 | one tick | 12 segments, 10,223,616 padded rows (6.11 M gate + 3.01 M range rows) |
 | setup (verifier, once per program + widths) | 47 s, 3.0 GB peak |
-| prove one tick | **284 ± 2 s** (ticks 0–4: 283.5, 285.3, 287.0, 284.6, 283.9 s); main commitments 38 s, gate segment 26 s, range 24 s, table / state 5 s each |
-| prover peak memory | 5.3 GB RSS, 6.4 GB footprint |
-| proof per tick | 5,017,068 bytes (12 × ~420 KB) |
-| verify | 2.0 s for one tick, 2.6 s for five (≈ 0.15 s per tick + ~1.9 s for loading, the bound analysis and two state roots); 46 s with `--recompute-setup` |
+| prove one tick, machine otherwise quiet | **283 s** median of ticks 0–40 (280–288 s on all but 3 of them); main commitments 38 s, gate segment 26 s, range 24 s, table / state 5 s each |
+| prove the conversation | **16,964 s = 4.71 h** of prover time (the sum over the 55 ticks of each tick's first proof); 55 × 283 s = 4.33 h on a quiet machine. Ticks 41–54 took 297–391 s: other jobs (load average ~11), and from tick 48 duplicate provers (below) |
+| prover peak memory | 5.3 GB RSS, 6.4 GB footprint (per process, measured on ticks 0–4 with the same binary and parameters) |
+| proofs | 5,017,068 bytes per tick; **275,938,740 bytes** for the conversation |
+| verify the conversation | **11.0 s** (2.1 GB RSS): ≈ 0.17 s per tick + ~1.9 s for loading, the bound analysis and two state roots; 68.5 s with `--recompute-setup` (54.5 s of it the setup) |
 
-**Proved:** ticks 0–4 of the leaf conversation `["leaf",2,3,0]` (prompt `0 12 25 15 26 16`, budget 160), chained from
-the S_0 the verifier builds from the prompt to S_5: `ACCEPT: program b020ab37… (5 ticks, 25085340 proof bytes) maps
-S_0 a7879b51… to S_T be496660…`. Each proved S_t+1 equals the recorded IncrementalPackedNetwork state bit for bit (the
-prover's own checked evaluation is compared with it before proving). Rejected: a final state S_4 or S_6 given for S_5;
-another prompt (last token 17) or another budget (150); a missing tick; swapped ticks; a prover claiming a wrong S_1
-(one value + 1: "the LogUp sums of the segments do not balance"); a prover with one wire value + 1 ("constraints do not
-hold at the out-of-domain point"); 13/13 single-bit flips spread across tick 2's proof. The small test program
-(`tests/test_reglu_stark.py`, 7 tests, ~40 s) also covers another program (one edge sign flipped: the setup and then
-the proofs name the wrong hash) and widths that fail the bound analysis.
+Each proved S_t+1 equals the recorded IncrementalPackedNetwork state bit for bit (the prover's own checked evaluation is
+compared with it before proving), and every tick's segments satisfy their constraints. The halt register is first set
+in S_54; the last tick (S_54 → S_55, the one after which the Run shell sees `stopped`) leaves the state unchanged, as
+the program freezes a halted state.
 
-**Not proved (extrapolated from the measured per-tick cost).** The whole leaf conversation is 55 microticks:
-**≈ 4.3 hours** on 6 threads of this machine, 276 MB of proofs, ≈ 10 s to verify the chain. The chain task
-`["chain",2,3,0,4]` is 313 microticks: **≈ 25 hours**, 1.57 GB of proofs, ≈ 50 s to verify. Assumptions: every tick
-has the same layout (it does: the program is fixed, only the witness changes) and the same cost (the 5 measured ticks
-are within ±1 %), and the calibrated widths cover the run (they were calibrated on exactly these two runs; another
-conversation may exceed a width and then needs recalibration, which changes H_w and the setup).
+Rejected on the whole chain: a claimed answer 57; a final state from before the halt (ticks 0–52 to S_53 with
+`--halt`: "has not halted"); another prompt (2 + 4); tick 30 missing; ticks 30 and 31 swapped; tick 0 replaced by a
+prover claiming a wrong S_1 (one value + 1: "the LogUp sums of the segments do not balance") or by one with one wire
+value + 1 ("constraints do not hold at the out-of-domain point"); 13/13 single-bit flips spread across tick 40's proof.
+Earlier, on the 5-tick prefix: a final state S_4 or S_6 given for S_5, another budget (150), 13/13 flips in tick 2.
+The small test program (`tests/test_reglu_stark.py`, 9 tests, ~40 s) also covers another program (one edge sign
+flipped: the setup and then the proofs name the wrong hash), widths that fail the bound analysis, the halt check and
+`--resume`.
+
+**How the run went.** One process under `scripts/research_smol/memguard.sh` (MIN_FREE = 30, nice), resumable
+(`--resume` skips ticks whose proof exists; proofs are written whole and renamed). memguard stopped it three times when
+other jobs pushed free memory below 30 %; it was resumed each time. A lesson for long runs: the first runs were wrapped
+in `/usr/bin/time -l`, and memguard's kill reached `time` but not the prover under it, so the old prover kept running
+beside the resumed one (ticks 48–51 were proved twice or three times, identically; the duplicates were killed at
+23:14). Run the prover directly under memguard.
+
+**Not run (extrapolated):** the chain task `["chain",2,3,0,4]` is 313 microticks: ≈ 313 × 283 s ≈ **25 hours** on a
+quiet machine, 1.57 GB of proofs, ≈ 55 s to verify. The calibrated widths cover it (they were calibrated on this run
+too).
 
 ### Limits of the per-tick proofs
 
@@ -349,7 +368,8 @@ conversation may exceed a width and then needs recalibration, which changes H_w 
 - **Widths are part of the statement** and are calibrated on the runs that are proved: soundness does not depend on
   them, completeness does.
 - **The statement covers the state**, not the observer outputs (`yw[n_state:]`) the Run shell uses for traces; and it
-  proves S_0 → S_T for the given T, not that T is where the run stops (the stop and the answer are read from S_T).
+  proves S_0 → S_T for the given T and, with `--halt`, that S_T has halted, not that no earlier state had (that would
+  need the intermediate states, which only their commitments represent).
 - **Cost**: the prover recomputes every segment's preprocessed extension each tick; caching it, Merkle caps, a smaller
   limb table and a faster hash are the obvious next savings. The incremental executor's observation (~70 % of gates
   unchanged per tick) does not transfer directly: an unchanged gate still has to be shown unchanged.
