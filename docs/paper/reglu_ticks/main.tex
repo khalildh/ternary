@@ -311,8 +311,8 @@ far above the state: 137\,MB of packed program, a 49\,MB workspace (136\,MB more
 the state committed by root $r_t$, produces the state committed by root $r_{t+1}$.} A chain verifier is given $H$,
 $H_w$, the public prompt and budget, the final state $S_T$ and $T$ proofs. It builds $S_0$ from the prompt exactly as the
 host does, computes $r_0$ and $r_T$, checks that consecutive proofs agree on their shared root, that $S_T$ is halted,
-and reads the answer from $S_T$. The proof system is a self-contained STARK (DEEP-ALI with FRI, blowup 8, 40 queries,
-SHA-256 Merkle commitments) over the Goldilocks field $p = 2^{64}-2^{32}+1$, written for this repository without
+and reads the answer from $S_T$. The proof system is a self-contained STARK \cite{bensasson2018stark} (DEEP-ALI \cite{bensasson2019deepfri} with FRI \cite{bensasson2018fri}, blowup 8, 40 queries,
+SHA-256 Merkle commitments) over the Goldilocks field $p = 2^{64}-2^{32}+1$ \cite{polygonzero2022plonky2}, written for this repository without
 external dependencies.
 
 \paragraph{Rows.} Only the cone of the next state is proved (5{,}908{,}238 gates; 3 feed only observers). Reads of
@@ -326,7 +326,7 @@ Merkle root is the state commitment and chaining is root equality.
 
 \paragraph{One lookup across segments.} A tick is 12 segments of at most $2^{20}$ rows (6 gate, 3 range, the limb
 table, state in, state out; 10.2M padded rows). All segments' main traces are committed first; the LogUp challenges
-are drawn after, so one logarithmic-derivative lookup over (key, value) pairs ties every read of a wire, in any
+are drawn after, so one logarithmic-derivative lookup (LogUp \cite{haboeck2022logup}) over (key, value) pairs ties every read of a wire, in any
 segment, to its single write. Each segment is then proved separately, with its own partial sum $\Delta_s$; the verifier
 checks $\sum_s \Delta_s + \Delta_{\text{public}} = 0$. The prover's memory is one segment's.
 
@@ -476,7 +476,7 @@ derived from the proven bounds and time-multiplexing, neither done.
 
 \paragraph{Networks as circuits.} FINN \cite{umuroglu2017finn}, LogicNets \cite{umuroglu2020logicnets} and NullaNet
 \cite{nazemi2018nullanet} realize quantized networks as LUT or Boolean netlists; hls4ml \cite{duarte2018hls4ml}
-synthesizes them; differentiable logic gate networks \cite{petersen2022dlgn} train gates directly. These lower one
+synthesizes them; differentiable logic gate networks \cite{petersen2022dlgn} train gates directly. Under homomorphic encryption, programmable bootstrapping \cite{chillotti2021pbs} and Concrete ML \cite{zama2022concreteml} run quantized networks. These lower one
 forward pass; the loop and any runtime stay outside.
 
 \paragraph{Programs in weights.} RASP \cite{weiss2021rasp}, Tracr \cite{lindner2023tracr} and ALTA
@@ -488,18 +488,18 @@ instance with the parsing compiled as well.
 \paragraph{Agents and isolation.} THREAD \cite{schroeder2024thread}, APR \cite{pan2025apr} and recursive language
 models \cite{zhang2025rlm} let a model call itself; APR's children see only the passed tokens and return only a message,
 the protocol of our actors, but run by an inference server. Block-Attention \cite{ma2025blockattn} and Parallel Context
-Windows \cite{ratner2023pcw} use block masks with re-encoded positions, our region mask's mechanism. We found no agent
+Windows \cite{ratner2023pcw} use block masks with re-encoded positions, our region mask's mechanism; Hogwild! Inference \cite{rodionov2025hogwild} shares one cache between workers instead, and CaMeL \cite{debenedetti2025camel} isolates untrusted data by a system design around the model. We found no agent
 runtime compiled into a model's weights.
 
-\paragraph{Verifiable inference.} zkCNN \cite{liu2021zkcnn}, zkLLM \cite{sun2024zkllm} and EZKL prove one forward pass
+\paragraph{Verifiable inference.} zkCNN \cite{liu2021zkcnn}, zkLLM \cite{sun2024zkllm} and EZKL \cite{zkonduit2022ezkl} prove one forward pass
 of a quantized network, with the decoding loop and any tool use outside the statement. zkVMs such as Cairo
 \cite{goldberg2021cairo} prove machine traces step by step. Our per-tick statement covers the forward pass, the
 sampler, the cache, the actor runtime and the tool together, because they are one circuit; the price is a toy model
 and a circuit far larger than the forward pass alone.
 
-\paragraph{Sequential machines and simulation.} Synchronous neural nets as automata go back to McCulloch and Pitts;
+\paragraph{Sequential machines and simulation.} Synchronous neural nets as automata go back to McCulloch and Pitts \cite{mcculloch1943};
 on their computational power see \cite{siegelmann1995}, and \cite{omlin1996} construct automata in recurrent nets. The incremental executor is event-driven
-logic simulation \cite{ulrich1969}; delta networks \cite{neil2016delta} propagate changes approximately, ours exactly.
+logic simulation \cite{ulrich1969}; delta networks \cite{neil2016delta} and DeltaCNN \cite{parger2022deltacnn} propagate changes approximately, ours exactly.
 
 \paragraph{Novelty, stated narrowly.} Every component is known: networks as circuits, programs in weights, isolated
 self-calls, event-driven simulation, STARKs over machine traces. We claim no new gate type and no new proof system. What
