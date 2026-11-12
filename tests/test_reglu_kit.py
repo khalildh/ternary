@@ -177,6 +177,12 @@ def test_small_screen_and_joint(kit, tmp_path):
     rep = joint(kit, ['cache:4.1', 'cache:4.3'], tasks[:2], plan, 'donor', candidates=2, budget=10, out=tmp_path / 'j', log=None)
     (p,) = rep['pairs']
     assert p['pair'] in ('cache:4.1+cache:4.3', 'cache:4.3+cache:4.1') and p['joint'] == 2
+    # residual: leaf(10 + 2, A) is one of the 7 leaves block 4's BOOK entry alone does not flip (12 + 0 is flipped);
+    # there the pair with '+' flips it, and neither entry alone does
+    rep = joint(kit, ['cache:4.1', 'cache:4.3'], ['leaf:10,2,0', 'leaf:12,0,0'], plan, 'donor', candidates=2, budget=10,
+                out=tmp_path / 'r', log=None, residual='cache:4.1')
+    (p,) = rep['pairs']
+    assert rep['tasks'] == ['leaf:10,2,0@7'] and (p['joint'], p['single_a'], p['single_b'], p['only_together']) == (1, 0, 0, 1)
 
 
 def test_viewer_routes(kit):

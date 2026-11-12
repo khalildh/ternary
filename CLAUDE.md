@@ -181,6 +181,7 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   Masking tools (a grammar the model can't break: denied tokens B nb lower, allowed ones untouched): the JSON mask
   `examples/wire/json_net.tern` (spec + reference grammar `tfs/jsonmask.py`, SFT / eval `tfs/json_sft.py`; `docs/tfs_json.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
+  `tfs/reglu_kit/` — one interface for the recurrent ReGLU toy circuit: units (gates, ops, heads, FFN codes, cache, memory, registers), exact effects / attribution, screen + joint search (decisions in `kit.tern`), patch → per-tick proof, viewer on 127.0.0.1 (`python -m tfs.reglu_kit`; `docs/reglu_kit.md`).
   SHA-256 as wire circuits: one block per forward pass (`examples/wire/sha256_wire.tern`, CLI `sha256_net.tern`) and
   round-serial as a compiled tool (`examples/wire/sha_tool_net.tern`, spec `tfs/sha_tool.py`); STARK segments, the
   I/O log chain, TLS costs (`docs/wire_sha256.md`, `scripts/research_sha256/`).

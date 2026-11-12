@@ -132,12 +132,26 @@ def screen(kit, cls, tasks, plan, metric='donor', top=8, min_rate=50, confirm_ta
     return rep
 
 
-def joint(kit, cls, tasks, plan, metric='donor', candidates=8, budget=400, out=None, log=print, singles=None):
+def joint(kit, cls, tasks, plan, metric='donor', candidates=8, budget=400, out=None, log=print, singles=None,
+          residual=None):
     """Pairs of units that matter together: singles on every task, then pairs of the `candidates` best singles (by
     |dmargin|, so units that never flip a token alone still qualify), best rank sums first, within `budget` runs in
-    all. A pair 'matters only together' on a task when the pair changes the readout (metric) and neither unit does."""
+    all. A pair 'matters only together' on a task when the pair changes the readout (metric) and neither unit does.
+    residual=UNIT: search only the tasks on which UNIT alone does not change the readout (the cases a screen's best
+    single unit leaves unexplained)."""
     t0 = time.time()
     tasks = [Task.parse(t) for t in tasks]
+    all_tasks = tasks
+    if residual:
+        rows = []
+        measure(kit, [residual], tasks, plan, 'screen', rows, None, None, tasks)
+        col = 4 if metric == 'donor' else 3
+        missed = {r.split('\t')[1] for r in rows if r.split('\t')[col] == '0'}
+        tasks = [t for t in tasks if t.key in missed]
+        if log:
+            log(f'  {residual} alone misses {len(tasks)} of {len(all_tasks)} tasks: searching those')
+        if not tasks:
+            raise KitError(f'{residual} alone changes the readout on every task: nothing left to explain')
     pos = plan.position(kit, tasks[0])
     units = unit_class(kit, cls, pos) if isinstance(cls, str) else list(cls)
     out = Path(out or OUT / 'joint')
@@ -145,7 +159,7 @@ def joint(kit, cls, tasks, plan, metric='donor', candidates=8, budget=400, out=N
     rows = list(singles or [])
     runs = 0
     if not singles:
-        runs = measure(kit, units, tasks, plan, 'screen', rows, log, budget, tasks)
+        runs = measure(kit, units, tasks, plan, 'screen', rows, log, budget, all_tasks)
     eff = out / 'effects.tsv'
     eff.write_text('\n'.join(rows) + '\n')
     ranked = tern('rank', eff, 'margin', candidates)
@@ -154,11 +168,12 @@ def joint(kit, cls, tasks, plan, metric='donor', candidates=8, budget=400, out=N
     left = max(budget - runs, 0)
     pairs = tern('pairs', rk, left, len(tasks))
     pair_units = [f'{a}+{b}' for a, b in pairs]
-    runs += measure(kit, pair_units, tasks, plan, 'screen', rows, log, left, tasks)
+    runs += measure(kit, pair_units, tasks, plan, 'screen', rows, log, left, all_tasks)
     eff.write_text('\n'.join(rows) + '\n')
     res = tern('joint', eff, metric)
     rep = dict(cls=cls if isinstance(cls, str) else 'custom', units=len(units), metric=metric, budget=budget, runs=runs,
                candidates=[r[2] for r in ranked], pairs_tried=len(pair_units), tasks=[t.key for t in tasks],
+               residual=residual,
                plan=vars(plan), seconds=round(time.time() - t0, 1),
                pairs=[dict(pair=r[1], n=int(r[2]), joint=int(r[3]), single_a=int(r[4]), single_b=int(r[5]),
                            only_together=int(r[6]), synergy=int(r[7]), interaction_dmargin=int(r[8])) for r in res])

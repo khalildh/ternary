@@ -9,7 +9,7 @@
     diff TASK_A TASK_B --tick T                          gates that differ between two runs, by kind and source op
     screen CLASS --tasks SPLIT [--confirm-tasks SPLIT] [--pos P | --back K] [--phase PH] [--metric donor|changed|margin]
                      [--top 8] [--min-rate 50] [--limit N] [--max-runs N]
-    joint CLASS --tasks SPLIT [--candidates 8] [--budget 400] ...
+    joint CLASS --tasks SPLIT [--candidates 8] [--budget 400] [--residual UNIT] ...
     prove TASK UNIT --tick T [--ticks 2] [--rprog P --widths W --setup S] [--dry] [--threads 4] [--no-control]
     reproduce [--quick]                                  the worked examples of docs/reglu_kit.md, checked
     serve [--port 8765]                                  the viewer, on 127.0.0.1 only
@@ -78,6 +78,7 @@ def main(argv=None):
     p.add_argument('--max-runs', type=int)
     p.add_argument('--candidates', type=int, default=8)
     p.add_argument('--budget', type=int, default=400)
+    p.add_argument('--residual', help='joint: only the tasks on which this unit alone does not change the readout')
     p.add_argument('--ticks', type=int, default=2)
     p.add_argument('--rprog')
     p.add_argument('--widths')
@@ -144,7 +145,7 @@ def run(a, kit):
                           log=lambda m: print(m, file=sys.stderr)))
         else:
             _print(joint(kit, args[0], tasks, plan, a.metric, a.candidates, a.budget, a.out,
-                         log=lambda m: print(m, file=sys.stderr)))
+                         log=lambda m: print(m, file=sys.stderr), residual=a.residual))
         return 0
     if cmd == 'prove':
         from .prove import prove_patch
