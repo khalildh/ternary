@@ -42,7 +42,8 @@ executor, an Apple GPU and WebAssembly in a browser. Because every tick is the s
 state, the run can be paused, replayed and \emph{proved} at microtick granularity: we give a segmented STARK over the
 Goldilocks field whose static bound analysis makes every field value the exact int64 integer the circuit computes, and
 we prove a complete 55-microtick conversation, chained from the public prompt to a halted final state
-(4.7\,h to prove on a laptop, 283\,s and 5.0\,MB per tick, 11\,s to verify). The system is a toy (width 128,
+(4.7\,h to prove on a laptop, 283\,s and 5.0\,MB per tick, 11\,s to verify). The same proofs make an
+interpretability claim checkable: we prove that transplanting one cache entry changes the operand the agent writes. The system is a toy (width 128,
 four layers, one skill) and slower than the tensor software it replaces; we report the costs and what is not shown.
 \end{abstract}
 
@@ -108,7 +109,7 @@ proof of a whole conversation (\S\ref{sec:proofs}).
 prover time, memory and proof size (\S\ref{sec:cost}, \S\ref{sec:proofs}).
 \item Exact interpretability down to single gates: provenance for every gate, exact patching and attribution, a
 complete mechanism for one behavior, the complete cross-tick dataflow of a conversation, gate-level repairs of a failure
-(14 gates), and a localization of the model's out-of-range failure to one cache bank, with the runtime and tool cleared
+(14 gates), an intervention proved by the STARK, and a localization of the model's out-of-range failure to one cache bank, with the runtime and tool cleared
 (\S\ref{sec:lens}).
 \end{enumerate}
 
@@ -551,7 +552,10 @@ wrong operand in 53/60 failures, against 12/60 for the best constant guess (we r
 this one was chosen after looking). Causally, moving each failing entry out onto the shell along its own direction
 makes the root write the predicted number in 57/60 cases, so restoring the magnitude does not repair the failure: the
 direction picks the number. The collapse depends on the operand and its slot (54/60 follow their group's majority);
-it is not a fixed shift.
+it is not a fixed shift. Nor can that entry be repaired by an exact edit: writing 2{,}200 synthetic entries into the
+slot (directions on shells of 0.5--2.5 times the radius in the code subspace, and random 128-dimensional entries), the
+root writes only $0..15$ or a malformed question, never $16..30$. The code has no point for an out-of-range operand;
+a repair has to change the readout downstream, which is retraining, not an edit.
 
 
 \paragraph{Gate level.} Below heads and cache entries the circuit is individual gates, and every one can be compared
@@ -572,6 +576,45 @@ its microtick, on 2{,}852 gates, all compiled, whose leaves are registers and co
 gates, each mapped to a line of the compiled clock's source, gated by eight flags with values in $\{0,1\}$; the argmax
 over the logits register is computed on that tick too, and a \texttt{forced} flag discards it. A learned decision
 differs in 0.09--0.57M gates per microtick; a compiled one is a path one can read line by line.
+
+\paragraph{A proved interpretability claim.} The results above are measurements a reader must trust. One of them can
+instead be verified. A cache entry is part of the state, so transplanting it is not a modified program but a run of the
+same program from a patched state, and the per-tick STARK of \S\ref{sec:proofs} proves it without change. Take the
+failing run $\mathrm{nested}(0{+}16)$, which writes 4. Its state $S_{72}$ is the input of the microtick that begins the
+forward pass choosing the root's operand. $S'_{72}$ equals $S_{72}$ except for block 2's value entry at the operand
+slot, copied from $\mathrm{nested}(0{+}12)$: 108 values differ, all in that entry. We proved seven ticks from each start
+(blocks 1--4, the finish, and the begin tick that writes the operand into token memory; Figure~\ref{fig:proved}).
+\begin{itemize}[nosep]
+\item \emph{Statement.} Program $H$ with widths $H_w$, started from the committed $r(S'_{72})$, reaches $r(S'_{79})$;
+the final state is given in full, is bound by its root, and its token-memory slot $t[13]$ holds \texttt{12}. The
+unpatched control from $r(S_{72})$ ends with \texttt{4}.
+\item \emph{Verification.} Seven proofs of 35\,MB per chain, each chain verified in 3.0\,s (46.8\,s with the setup
+recomputed). The patched proofs are rejected from the unpatched start (the first tick's input commitment does not
+match) and against the unpatched final state.
+\item \emph{Not proved.} That $S_{72}$ is what the honest run reaches from the prompt (that is the 72-tick prefix,
+about 5.7\,h more), that the donor entry is what $\mathrm{nested}(0{+}12)$ computes, or anything about other contexts.
+\end{itemize}
+So the claim ``this one cache entry decides the operand the root writes'' is a verified statement about the shipped
+program's arithmetic, not about a simulator or our analysis code. The range widths calibrated on the leaf and chain
+runs do not cover the nested run, so they were recalibrated on these sequences (a new $H_w$, the program unchanged, no
+failing gate); proving took 283\,s per tick on a quiet machine. Mid-tick interventions, like the gate repairs above,
+cannot be proved this way: they change the program, and a proof of them would be a proof about a different circuit.
+
+\begin{figure}[h]\centering
+\begin{tikzpicture}[node distance=5mm and 8mm,every node/.style={font=\scriptsize},
+  s/.style={draw,rounded corners,align=center,inner sep=3pt},a/.style={-Stealth}]
+\node[s] (u0) {$S_{72}$\\\texttt{6a407fef}};
+\node[s,right=of u0] (u1) {7 tick proofs\\blocks 1--4, finish, begin};
+\node[s,right=of u1] (u2) {$S_{79}$: $t[13]=\mathtt{4}$\\\texttt{169e4a07}};
+\node[s,below=9mm of u0] (p0) {$S'_{72}$\\\texttt{cdbe2593}};
+\node[s,right=of p0] (p1) {7 tick proofs\\same $H$, $H_w$};
+\node[s,right=of p1] (p2) {$S'_{79}$: $t[13]=\mathtt{12}$\\\texttt{96d38cc4}};
+\draw[a] (u0)--(u1); \draw[a] (u1)--(u2); \draw[a] (p0)--(p1); \draw[a] (p1)--(p2);
+\draw[dashed] (u0) -- node[left=3pt,align=right]{differ only in\\block 2's value entry\\(operand slot)} (p0);
+\end{tikzpicture}
+\caption{Two verified proof chains of the same program. The start states (commitment prefixes shown) differ only in one
+cache entry, and the proved end states hold different operand tokens.}\label{fig:proved}
+\end{figure}
 
 \begin{figure}[h]\centering
 \includegraphics[width=\linewidth]{footprint.pdf}
