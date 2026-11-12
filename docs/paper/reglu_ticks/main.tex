@@ -6,10 +6,12 @@
 \usepackage[margin=1in]{geometry}
 \usepackage[T1]{fontenc}
 \usepackage{lmodern}
+\usepackage{microtype}
 \usepackage{amsmath,amssymb}
 \usepackage{booktabs}
 \usepackage{xcolor}
 \usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black}
 \usepackage{enumitem}
 \setlist{nosep,leftmargin=*}
 
@@ -97,17 +99,17 @@ evaluated in topological order over 6{,}091{,}150 wires, where some wires are th
 traces. All gate arithmetic is checked int64: an overflow is an error, not a wrap. The host stores $S_t$, writes the
 prompt into it before the first tick, calls $P$, and narrows each state port back to its dtype.
 
-\begin{table}[h]\centering\small
+\begin{table}[h]\centering\footnotesize
 \begin{tabular}{@{}lll@{}}\toprule
 function & conventional system & here \\\midrule
 transformer forward (attention, triadic FFN, norms) & accelerator kernels & gates \\
 greedy argmax over 85 logits, first-index ties & sampler in the server & gates (balanced tournament) \\
 K/V write at (layer, address) & cache manager & gates (one-hot selectors) \\
 which block runs, RoPE position & the loop & gates (phase counter in the state) \\
-spawn a child, allocate an owner, copy the question & agent framework & gates (actor controller) \\
+spawn a child, allocate an owner, copy the question & agent framework & gates (controller) \\
 region isolation (owner-equal, causal) & separate contexts & gates (mask per query) \\
 return the child's answer, re-encode it in the parent & agent framework & gates \\
-depth limit, refusal, halting, faults & host code & gates; halt and fault are absorbing \\
+depth limit, refusal, halting, faults & host code & gates (absorbing halt/fault) \\
 the addition tool & host tool call & gates, injected after block 2 \\\bottomrule
 \end{tabular}
 \caption{What runs inside the circuit.}\label{tab:inside}
@@ -185,7 +187,7 @@ match too.
 comparison & equal runs \\\midrule
 compiled clock vs Python loop (all held-out tasks $\times$ 2 modes) & 968/968 \\
 recurrent graph vs compiled clock & 968/968 \\
-compiled arithmetic vs recurrent graph (+ every microtick on one conversation per mode) & 968/968 \\
+compiled arithmetic vs recurrent graph (+ every microtick, 1 run per mode) & 968/968 \\
 scalar ReGLU vs arithmetic graph (16 per family $\times$ 7 $\times$ 2; + every microtick) & 224/224 sampled \\
 packed CPU vs unpacked CPU & 56/56 \\
 Metal vs packed CPU & 28/28 \\
@@ -290,9 +292,10 @@ overflow occurs anywhere, and that each $S_{t+1}$ is exactly the executor's next
 setup (once per program and widths) & 47\,s, 3.0\,GB \\
 prove one tick & 284\,s ($\pm$1\%); peak 6.4\,GB \\
 proof per tick & 5{,}017{,}068 bytes \\
-verify one tick / five ticks & 2.0\,s / 2.6\,s (0.15\,s per tick plus fixed loading and analysis) \\
-whole leaf conversation, 55 ticks: prove & 16{,}964\,s (4.71\,h; ticks 41--54 under other load) \\
-\phantom{whole leaf conversation, 55 ticks:} proofs / verify & 276\,MB / 11.0\,s (68.5\,s recomputing the setup) \\\bottomrule
+verify one tick / five ticks & 2.0\,s / 2.6\,s (0.15\,s per tick + fixed cost) \\
+55-tick conversation: prove & 16{,}964\,s = 4.71\,h (ticks 41--54 under load) \\
+55-tick conversation: proofs & 276\,MB \\
+55-tick conversation: verify & 11.0\,s (68.5\,s recomputing the setup) \\\bottomrule
 \end{tabular}
 \caption{Per-tick STARK proofs of the 5.9M-gate circuit.}\label{tab:stark}
 \end{table}
@@ -386,8 +389,8 @@ of a quantized network, with the decoding loop and any tool use outside the stat
 sampler, the cache, the actor runtime and the tool together, because they are one circuit; the price is a toy model
 and a circuit far larger than the forward pass alone.
 
-\paragraph{Sequential machines and simulation.} Synchronous neural nets as automata go back to McCulloch--Pitts and
-\cite{siegelmann1995}; \cite{omlin1996} construct automata in recurrent nets. The incremental executor is event-driven
+\paragraph{Sequential machines and simulation.} Synchronous neural nets as automata go back to McCulloch and Pitts;
+on their computational power see \cite{siegelmann1995}, and \cite{omlin1996} construct automata in recurrent nets. The incremental executor is event-driven
 logic simulation \cite{ulrich1969}; delta networks \cite{neil2016delta} propagate changes approximately, ours exactly.
 
 \paragraph{Novelty.} Every component is known. What we did not find is the composition, a trained LM with its loop,
@@ -406,11 +409,20 @@ narrow hardware datapaths from the proven bounds are the next steps.
 
 \appendix
 \section{Reproduction}
-The packed archives are on Hugging Face (\texttt{loveofdoing/ternary-recurrent-reglu}) and are fetched and checked
-against the repository's manifest by \texttt{python -m tfs.reglu\_weights}. Running: \texttt{python -m tfs.packed\_reglu
-run examples/weights/recurrent\_reglu/inline.npz}. Proving: the commands in \texttt{docs/wire\_stark.md}, ``Per-tick
-proofs of the recurrent ReGLU toy'' (\texttt{reglu-calibrate}, \texttt{reglu-setup}, \texttt{reglu-prove},
-\texttt{reglu-verify}). A browser version is the Hugging Face Space \texttt{loveofdoing/ternary-reglu}.
+\begin{itemize}
+\item Code: \url{https://github.com/khalildh/ternary}.
+\item Packed archives: Hugging Face model repository \texttt{loveofdoing/ternary-recurrent-reglu}.
+\item Proving commands: \texttt{docs/wire\_stark.md}, section ``Per-tick proofs of the recurrent ReGLU toy''.
+\item In the browser: Hugging Face Space \texttt{loveofdoing/ternary-reglu}.
+\end{itemize}
+{\small
+\begin{verbatim}
+python -m tfs.reglu_weights          # fetch the archives, check SHA-256
+python -m tfs.packed_reglu run \
+    examples/weights/recurrent_reglu/inline.npz
+wire_stark reglu-calibrate | reglu-setup | reglu-prove | reglu-verify
+\end{verbatim}
+}
 
 \bibliographystyle{plain}
 \bibliography{refs}
