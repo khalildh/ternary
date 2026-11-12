@@ -184,6 +184,90 @@ give unseen operands small block-2 values is not analyzed.
 
 It lives under `build/` and is not committed.
 
+## 6. The leaf answer, end to end
+
+A direct leaf `BOS BOOK a + b =` makes the model write `PUBLISH`. The forward of `PUBLISH` (position 6) gets the
+skill's result after block 2: 31 one-hot wires `y` times the frozen 31×128 port `P` (±2^16), so `inject = P[a+b]`.
+Blocks 3–4 then turn it into the label `BOOKS[book, a+b]`. We traced how, over **all 72 held-out leaves (36 operand
+pairs × books A and B)**. Code: [tfs/reglu_lens2.py](../tfs/reglu_lens2.py) (`python -m tfs.reglu_lens2 leaf`,
+~2.5 min). Evidence: [leaf_mechanism.json](results/reglu_lens/leaf_mechanism.json). Tests:
+[tests/test_reglu_lens2.py](../tests/test_reglu_lens2.py).
+
+**Method.** `Model.forward` recomputes one position's forward on the trained integers. It is the tensor program the
+circuit was lowered from, and its logits equal `Decoder.forward_rows` and the circuit's logits register exactly
+(tested). Every intermediate is a named *site* (the residual, per-head attention outputs, the FFN's 16 code projections
+and its 64 pair activations, the skill's wires) that can be read or replaced. A replay of one forward takes about 3 ms;
+a microtick of the 6.09M-wire bank takes about 28 ms. Patching is **resample patching**: a site takes its value from
+another held-out leaf, the *donor*, usually the same operands with the other book, or another sum with the same book.
+Each count below is exact (no sampling, no noise). The three decisive interventions were then re-run on the shipped
+circuit, as state edits replayed through the six microticks of the `PUBLISH` forward. All 3 × 72 logit vectors equal
+the tensor-level ones bit for bit.
+
+**The mechanism.** Two paths that meet in block 4's FFN.
+
+| claim (resample patching, 72 held-out leaves) | result |
+|---|---|
+| blocks 1–2 at `PUBLISH` (the residual before the skill) from **any** other held-out leaf | label kept **5112/5112** |
+| the skill's injection from a leaf with another sum | writes the donor sum's label 70/72 |
+| block 4's input residual `x3` from the **other book** (same operands) | own label **72/72** |
+| `x3` from another sum, same book | donor sum's label **72/72** |
+| block-4 K/V cache entries of `BOOK` (pos 1) and `+` (pos 3) from the other book | other book's label **72/72** (circuit: 72/72, logits equal) |
+| all other block-3/4 cache entries of the prompt, jointly, from the other book | own label **72/72** |
+| single entries: block-4 `BOOK` alone 65/72, every other single entry (blocks 3–4) | 0/72 |
+| block-4 attention output (all heads) from the other book | other book 65/72 |
+| block-4 heads: 3 alone / 0 alone / 0+3 / 1+2 | 27 / 0 / 56 / 0 |
+| residual after block-4 attention (`x3 + attn4`) from the other book | other book **72/72** |
+| FFN4's 7 code projections {0, 3, 4, 8, 9, 11, 12} from the other book | other book **72/72** |
+| FFN4's other 9 codes, jointly, from the other book | own label **72/72** |
+| result port +1 (the circuit's `intervention_delta`, on the circuit) | label of a+b+1, 72/72 (logits equal) |
+
+1. *Sum path.* `y → P → inject → block 3 → x3`. The residual entering block 4 carries the sum and nothing about the
+   book that the answer needs (row 3 and row 4). Block 3 refines it: its 16 FFN codes are 73–98 % explained by the sum
+   (variance shares), and block 3's attention and FFN from another sum write that sum's label 60/72. Blocks 1–2 at
+   `PUBLISH` are irrelevant: any other leaf's residual works (5112/5112). The skill's port carries the sum.
+2. *Book path.* The `BOOK` token's own forward writes block 4's cache entry at position 1. Block 4's attention at
+   `PUBLISH` reads it, with heads 0 and 3 putting about half their weight on it (15,641 and 14,124 of 32,768 on
+   average; the rest mostly on `PUBLISH` itself). That entry, with the `+` entry at position 3 (a secondary carrier:
+   65 → 72), decides the book. Every other prompt entry of blocks 3–4, swapped jointly from the other book, changes
+   nothing.
+3. *Combination.* FFN4 is bilinear: two 8-dim code vectors, the 64 pair products `x_i y_j`, and a 128×64 matrix.
+   Seven of its 16 codes carry the book. They are 33–94 % explained by the book, and code 12 alone by 94 %. With those
+   seven from the other book, the model writes the other book's label in 72/72 cases. The 64 pairs mix book codes with
+   sum codes, and that product is the (sum, book) → label table.
+4. *Readout.* The unembedding reads what FFN4 writes. We split the *book-separating margin* exactly: own label vs the
+   other book's label for the same sum, over the 72 cases (positive in 72/72). The split is the linear part of each
+   residual component through the final norm at the row's fixed scale, plus explicit rounding terms. The parts sum to
+   the integer margin exactly (`Fraction`s). FFN4's pairs that touch a book code write **81.7 %** of it. The other
+   FFN4 pairs write 6.5 %, FFN3 5.0 %, block-4 heads 0/2/3 1.9/1.5/1.3 %, the injection itself 0.3 %, and rounding
+   0.01 %. Against the strongest other token instead, the margin is spread out (injection 22 %, FFN3 19 %, FFN4 book
+   pairs 29 %): every label's score rests on the sum code, and FFN4 adds the book-specific part.
+
+**Lookup or computation?** Computation, in block 4's FFN. The map cannot be a lookup in the unembedding. Suppose a
+readout adds a sum part and a book part through one norm scale. Correct answers for both books then require
+h(A(s)) > h(B(s)) for every sum, with h(t) the book preference of label t. That fails around any cycle of the
+permutation B∘A⁻¹, and the two codebooks' permutation has cycles of length 8 and 21 (plus 2 fixed points). Measured:
+zeroing FFN4's write leaves 53/72. The learned map itself: injecting every sum s into every held-out leaf gives
+`BOOKS[book, s]` in **2159/2232** (96.7 %). Of the 73 misses, 68 are at the extreme sums 0–3 and 26–30, all in prompts
+whose own operands give another sum (the 72 natural leaves are all right). Per-sum counts are in `sum_to_label`.
+
+**Circuit (complete at this granularity).**
+
+```text
+y[0..30] ──P (frozen 31×128)──► inject ─► block 3 (attn + FFN: the sum code) ─► x3 ──┐
+                                                                                     ├─► FFN4: 7 book codes × 9 sum codes
+BOOK (pos 1), '+' (pos 3) ─► their block-4 K/V ─► block-4 heads 3, 0 ─► attn4 ──────┘      → 64 pairs → write (81.7 %)
+                                                                                              ─► final norm ─► unembedding
+not needed: blocks 1–2 at PUBLISH (5112/5112), all other prompt K/V of blocks 3–4 (72/72), heads 1, 2 of block 4 (72/72),
+FFN4's 9 other codes as a book carrier (72/72)
+```
+
+**Scope.** One seed and one model. "Complete" is at the granularity of residual sites, heads, cache entries and FFN
+codes, under resample patching from held-out leaves. Single FFN4 pairs are not separable: no single pair moves any case,
+because the interaction is the bilinear form as a whole. Heads 0 and 3 together carry 56/72 of the book and all four
+65/72; the rest rides on the residual `x3`, which carries no book information that matters on its own. Zero-ablation
+is a harsher test, and the doc does not use it as evidence: zeroing 109 of block 3–4's 136 heads and pairs still
+leaves 72/72, but the 27 left are not a clean set.
+
 ## Gaps
 
 - Attribution through rounding and division circuits ends in constants (above). A rational "linear part + rounding
