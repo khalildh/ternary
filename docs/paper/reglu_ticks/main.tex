@@ -1,7 +1,7 @@
 % An LLM agent as one clocked circuit: exact, replayable and provable tick by tick.
 % Draft, 2026-11-11. Sources for every number: docs/paper/recurrent_reglu.md (the long working paper) and the reports
 % it cites; the per-tick proofs: docs/wire_stark.md, "Per-tick proofs of the recurrent ReGLU toy".
-% Numbers marked \tbd{} come from the full 55-tick leaf proof run started 2026-11-11 19:06 (build/reglu_stark/).
+% The full 55-tick leaf proof: 2026-11-11, PR #400 (docs/wire_stark.md). \tbd{} marks what is still open.
 \documentclass[11pt]{article}
 \usepackage[margin=1in]{geometry}
 \usepackage[T1]{fontenc}
@@ -36,8 +36,8 @@ equality, at every microtick on full conversations, and the circuit runs bit-ide
 executor, an Apple GPU and WebAssembly in a browser. Because every tick is the same fixed integer function of the
 state, the run can be paused, replayed and \emph{proved} at microtick granularity: we give a segmented STARK over the
 Goldilocks field whose static bound analysis makes every field value the exact int64 integer the circuit computes, and
-we prove \tbd{a complete 55-microtick conversation}, chained from the public prompt to a halted final state
-(\tbd{$X$} h to prove on a laptop, 5.0\,MB and 284\,s per tick, \tbd{$Y$}\,s to verify). The system is a toy (width 128,
+we prove a complete 55-microtick conversation, chained from the public prompt to a halted final state
+(4.7\,h to prove on a laptop, 283\,s and 5.0\,MB per tick, 11\,s to verify). The system is a toy (width 128,
 four layers, one skill) and slower than the tensor software it replaces; we report the costs and what is not shown.
 \end{abstract}
 
@@ -291,15 +291,17 @@ setup (once per program and widths) & 47\,s, 3.0\,GB \\
 prove one tick & 284\,s ($\pm$1\%); peak 6.4\,GB \\
 proof per tick & 5{,}017{,}068 bytes \\
 verify one tick / five ticks & 2.0\,s / 2.6\,s (0.15\,s per tick plus fixed loading and analysis) \\
-whole leaf conversation, 55 ticks: prove & \tbd{measured total} \\
-\phantom{whole leaf conversation, 55 ticks:} proofs / verify & \tbd{276\,MB} / \tbd{s} \\\bottomrule
+whole leaf conversation, 55 ticks: prove & 16{,}964\,s (4.71\,h; ticks 41--54 under other load) \\
+\phantom{whole leaf conversation, 55 ticks:} proofs / verify & 276\,MB / 11.0\,s (68.5\,s recomputing the setup) \\\bottomrule
 \end{tabular}
 \caption{Per-tick STARK proofs of the 5.9M-gate circuit.}\label{tab:stark}
 \end{table}
 
-\tbd{All 55 microticks of the leaf conversation \texttt{["leaf",2,3,0]} (prompt \texttt{0 12 25 15 26 16}, budget 160)
-are proved and the chain verifies from the public prompt to a halted $S_{55}$ with answer \ldots.} Each proved
-$S_{t+1}$ equals the incremental executor's state bit for bit. The verifier rejects: a different final state; another
+All 55 microticks of the leaf conversation \texttt{["leaf",2,3,0]} (prompt \texttt{0 12 25 15 26 16}, budget 160)
+are proved, and the chain verifies from the public prompt to a halted $S_{55}$ with answer token 56. The median tick
+took 283\,s on a quiet machine (ticks 0--40); the run was stopped three times by a memory guard when other jobs ran,
+and resumed from the last proved tick. Each proved
+$S_{t+1}$ equals the incremental executor's state bit for bit. On the whole chain the verifier rejects: a wrong answer (57); a final state from before the halt; a different final state; another
 prompt or budget; a missing or swapped tick; a prover claiming a wrong next state (the segments' LogUp sums do not
 balance); a prover with one wire value off by one (constraints fail at the out-of-domain point); and 13/13 single-bit
 flips in a proof. A test program also checks rejection of a proof against another program hash and of widths that
@@ -345,7 +347,7 @@ the tool. This is one pair and one seed, with single-group patches.
 $\le 2$, serial actors. Cache selection and tool input gathering are bounded multiplexers, so gate count grows with
 capacity; we have not measured how it scales.
 \item \textbf{Slower than tensors.} The tensor version remains the practical way to run this model; the circuit is
-about an order of magnitude slower even with the incremental executor, and proving costs about \tbd{$10^4$}$\times$ more
+about an order of magnitude slower even with the incremental executor, and proving costs about $2\times10^4$ times more
 than running.
 \item \textbf{Sampled, not proved, equivalence of the lowering.} The STARK proves that the \emph{circuit} ran correctly,
 not that the circuit equals the original software for all inputs; that link rests on the tested runs of
@@ -398,8 +400,8 @@ microtick across executors and proved per microtick over a whole run.
 A small trained transformer and everything that makes it an agent can be one clocked circuit of identical $\pm1$ ReGLU
 gates, equal to the original software in every bit of state at every microtick, on CPUs, a GPU and a browser. It is
 slower, and it repeats the trained policy's mistakes exactly. What the form buys is a machine whose entire state is
-195{,}600 bytes and whose every step is the same fixed integer function, and we used that to prove \tbd{a whole
-conversation}, tick by tick, from its public prompt. Scaling the model, aggregating the per-tick proofs, and deriving
+195{,}600 bytes and whose every step is the same fixed integer function, and we used that to prove a whole
+conversation, tick by tick, from its public prompt. Scaling the model, aggregating the per-tick proofs, and deriving
 narrow hardware datapaths from the proven bounds are the next steps.
 
 \appendix
