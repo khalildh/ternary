@@ -112,7 +112,8 @@ prover time, memory and proof size (\S\ref{sec:cost}, \S\ref{sec:proofs}).
 \item Exact interpretability down to single gates: provenance for every gate, exact patching and attribution, a
 mechanism for one behavior that is complete at the level of residual sites, heads, cache entries and FFN codes, an
 exact causal trace of a delegated conversation across learned and compiled state, gate-level repairs of a failure
-(14 gates), a counterfactual intervention whose execution the STARK proves, and a localization of the model's out-of-range failure to one cache bank, with the runtime and tool cleared
+(14 gates), a counterfactual intervention whose execution the STARK proves, a pre-registered hypothesis-free screen that recovers
+the known mechanisms and finds one carrier the targeted trace missed, and a localization of the model's out-of-range failure to one cache bank, with the runtime and tool cleared
 (\S\ref{sec:lens}).
 \end{enumerate}
 
@@ -488,7 +489,8 @@ operand from block 2's cache row (zeroing the row of block 1, 3 or 4 instead cha
 reads its operands from token memory; the book reaches the label through block 4's cache row of \texttt{BOOK}, the
 leaf mechanism above, now inside a live conversation; the answers travel back up by copy. This is a trace at the
 granularity of single carriers edited one at a time: it finds every carrier that is necessary alone, not dependencies
-that only matter jointly (redundant pairs would be missed), and it is one conversation.
+that only matter jointly (redundant pairs would be missed), and it is one conversation. The screen below found one
+such redundant carrier.
 
 \begin{figure}[h]\centering
 \begin{tikzpicture}[x=1.62cm, y=0.95cm, font=\scriptsize, >=Stealth,
@@ -581,6 +583,26 @@ its microtick, on 2{,}852 gates, all compiled, whose leaves are registers and co
 gates, each mapped to a line of the compiled clock's source, gated by eight flags with values in $\{0,1\}$; the argmax
 over the logits register is computed on that tick too, and a \texttt{forced} flag discards it. A learned decision
 differs in 0.09--0.57M gates per microtick; a compiled one is a path one can read line by line.
+
+\paragraph{A hypothesis-free screen.} The mechanisms above were found where we looked. To test whether exact tracing
+also finds what we did not look for, we pre-registered a screen of every unit: each of the 77 provenance groups of
+gates in each of the six microtick phases (462 units), and each of the 42 state ports. Each unit was forced, at every
+tick of a whole conversation, to its values in a donor task of the same family with a different sum and book, on six
+task families, one task and one donor each. Before running it we wrote down the known story as a fixed rule table. Of
+944 sites localized by bisection, 915 match it, and the screen recovers the story's main split unaided: block-2 and
+skill units move the sum, block-4 units move the book, and the depth-limited \texttt{deep} answer depends on no unit.
+Forcing all sub-threshold units together flips the answer in five families, and delta debugging reduces each to a
+pair, mostly a sum-side with a book-side group, as the bilinear combination predicts. One lead was new and replicated
+on held-out tasks with disjoint operands. When the root gets a result back, it reads it not only from the copied
+label's block-1 cache row (the known path) but also from the block-2 \emph{value} row of the \texttt{DONE} token
+copied after it. Forcing that row alone from the donor moves the answer margin by 65--106\% in four of four families
+whose answers differ, and changes the answer in two of them; blocks 1, 3 and 4 of that row do nothing; with a donor
+whose answer is the same, it does nothing. Our earlier single-carrier trace had zeroed this row and seen no change:
+zero-ablation removes a redundant copy, while resampling inserts a conflicting one. Two other leads failed to
+replicate, and a third (the book needs a key and a value together) held in four of five families. This is one model
+and one seed, with one task per family and half; we do not know what the \texttt{DONE} value encodes or why its weight
+varies across families. The screen does show that exhaustive exact patching can surface a carrier that a targeted
+trace missed, and that most of what it finds is the story we already had.
 
 \paragraph{A proved interpretability claim.} The results above are measurements a reader must trust. One of them can
 instead be verified. A cache entry is part of the state, so transplanting it is not a modified program but a run of the
@@ -721,7 +743,8 @@ single benchmarks on a shared machine.
 \item \textbf{Local interpretability.} Every mechanism in \S\ref{sec:lens} comes from one trained model on one task
 family, and was found by looking where we expected (cache entries, heads, FFN codes, chosen intervention sites).
 Exact access to every gate makes the system \emph{inspectable}; it does not supply the abstractions that make it
-\emph{understandable}. We have not shown that the method finds a mechanism nobody knew to look for.
+\emph{understandable}. A pre-registered screen found one carrier the targeted trace had missed, but 915 of 944 of its
+sites matched what we already knew, and it ran on one task per family.
 \item \textbf{Ternary edges $\neq$ ternary model.} Edges are $\pm1$, but constant cells (including learned weights) and
 activations are int64.
 \item \textbf{No hardware.} Gates are checked int64 products 12{,}414 levels deep; synthesis would need narrow datapaths
@@ -811,8 +834,8 @@ slower, and it repeats the trained policy's mistakes exactly. What the form buys
 replayed, causally interrogated and cryptographically verified. We used it to prove a whole conversation, tick by tick,
 from its public prompt, to trace behaviors across learned and compiled state, and to prove one counterfactual
 intervention. Scaling the model, aggregating the per-tick proofs, and deriving
-narrow hardware datapaths from the proven bounds are engineering next steps; the scientific one is to ask whether
-exact tracing on this substrate can find a mechanism we did not already know to look for.
+narrow hardware datapaths from the proven bounds are engineering next steps; the scientific one is to scale the hypothesis-free screen, which found one carrier a targeted trace missed, to more
+tasks and models and see whether it finds mechanisms, not only carriers.
 
 \appendix
 \section{Reproduction}\label{app:repro}
