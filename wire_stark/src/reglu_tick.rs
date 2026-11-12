@@ -6,6 +6,8 @@
 //!   wire_stark reglu-prove PROG WIDTHS SETUP STATES --from t0 --to t1 --dir DIR [--resume] [--tamper state-out|value:W]
 //!   wire_stark reglu-verify PROG WIDTHS SETUP PROOF... (--prompt a,b,.. [--limit N] | --initial STATES[:t])
 //!                           --final STATES[:t] [--answer a,..] [--halt PORT:INDEX] [--recompute-setup]
+//!   wire_stark reglu-commit PROG WIDTHS STATES [--check]   the state commitments; --check: every tick's evaluation
+//!                           equals the next recorded state and fits the widths (provable as is, no recalibration)
 //! Common options: --seg-log K (segment size 2^K rows, default 20), --blowup, --queries, --final-deg, --quiet.
 
 use crate::field::E;
@@ -33,7 +35,7 @@ pub fn args(a: &[String]) -> Args {
     let mut i = 0;
     while i < a.len() {
         if let Some(k) = a[i].strip_prefix("--") {
-            if matches!(k, "recompute-setup" | "quiet" | "resume") {
+            if matches!(k, "recompute-setup" | "quiet" | "resume" | "check") {
                 kv.insert(k.to_string(), "1".to_string());
             } else {
                 i += 1;
@@ -319,6 +321,61 @@ pub fn prove(a: &Args) {
 /// The commitment of a state: the Merkle root of its VAL column's LDE (what a StateIn / StateOut segment commits).
 fn state_root(c: &Ctx, s: &[i64]) -> Digest {
     seg::main_root(&[ra::state_column(s, c.lay.state_log)], &c.params)
+}
+
+/// reglu-commit PROG WIDTHS STATES [--check]: one JSON line with the commitment (state root, first 16 hex digits and
+/// in full) of every state of STATES, the roots reglu-verify binds. With --check, every tick S_t -> S_t+1 is evaluated:
+/// the next state must equal the recorded one, and every range-checked value (state inputs, dynamic G, the L and
+/// output checks) must fit its width code; the first misfits are listed. Nothing is proved (docs/reglu_kit.md).
+pub fn commit(a: &Args) {
+    need(a, 3, "reglu-commit PROG WIDTHS STATES [--check]");
+    let c = context(a, &a.pos[0], &a.pos[1]);
+    let states = load_states(&a.pos[2]).unwrap_or_else(|e| die(&e));
+    let roots: Vec<String> = states.iter().map(|s| format!("\"{}\"", hex(&state_root(&c, s)))).collect();
+    let mut misfits: Vec<String> = vec![];
+    let mut n_misfit = 0usize;
+    let mut checked = 0usize;
+    let mut equal = true;
+    if a.kv.contains_key("check") {
+        let ns = c.prog.n_state();
+        for t in 0..states.len().saturating_sub(1) {
+            let v = c.prog.eval(&states[t]).unwrap_or_else(|(i, e)| die(&format!("tick {}: gate {} error {}", t, i, e)));
+            if c.prog.outputs(&v)[..ns] != states[t + 1][..] {
+                equal = false;
+            }
+            for rr in &c.lay.ranges {
+                let x = if rr.id < 1 << 32 {
+                    v[rr.id as usize]
+                } else {
+                    let wire = (rr.id & 0xffff_ffff) as usize;
+                    let gi = c.pl.gate_of[wire] as usize - 1;
+                    let (l, g) = c.prog.sums(&v, gi).unwrap();
+                    if rr.id >> 32 == 1 { g } else { l }
+                };
+                if x.unsigned_abs() as u128 > ra::bound_of(rr.code) {
+                    n_misfit += 1;
+                    if misfits.len() < 8 {
+                        misfits.push(format!("[{}, {}, {}, {}]", t, rr.id, x, rr.code));
+                    }
+                }
+            }
+            checked += 1;
+        }
+    }
+    println!(
+        "{{\"program\": \"{}\", \"widths_sha256\": \"{}\", \"states\": {}, \"roots\": [{}], \"ticks_checked\": {}, \"next_states_equal\": {}, \"misfits\": {}, \"first_misfits\": [{}]}}",
+        hex(&c.prog.hash),
+        hex(&c.w.hash()),
+        states.len(),
+        roots.join(", "),
+        checked,
+        equal,
+        n_misfit,
+        misfits.join(", ")
+    );
+    if !equal || n_misfit > 0 {
+        std::process::exit(1);
+    }
 }
 
 /// reglu-verify: a chain of tick proofs from S_0 (built from the public prompt, or given) to S_T (given in full, its
