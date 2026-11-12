@@ -184,6 +184,9 @@ give unseen operands small block-2 values is not analyzed.
 
 It lives under `build/` and is not committed.
 
+Gate-level analysis (the footprint of one token per microtick, minimal gate cuts, compiled decisions with tern
+source lines): [reglu_gates.md](reglu_gates.md).
+
 ## 6. The leaf answer, end to end
 
 A direct leaf `BOS BOOK a + b =` makes the model write `PUBLISH`. The forward of `PUBLISH` (position 6) gets the
