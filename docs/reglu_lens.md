@@ -268,6 +268,104 @@ because the interaction is the bilinear form as a whole. Heads 0 and 3 together 
 is a harsher test, and the doc does not use it as evidence: zeroing 109 of block 3–4's 136 heads and pairs still
 leaves 72/72, but the 27 left are not a clean set.
 
+## 7. Cross-tick dataflow of a whole conversation
+
+Between microticks the state is the only carrier, so a dependency across ticks is exactly a dependency on state
+entries. Each position p's forward leaves three carriers:
+
+- its token in **token memory** `t[p]`, read only by the compiled side (copies, the skill's tail, the controller);
+- its **cache row** `C[p]` (K/V at all four blocks), read by later forwards of the same owner;
+- the **logits register**, which the clock's argmax turns into `t[p+1]`.
+
+`Conversation` patches one carrier alone and replays the shipped circuit exactly to the end of the run:
+
+- `t[p]` := another token right after its begin tick. The forward has already embedded the original, so only
+  token-memory readers see the edit. Numbers and labels go to the next one, markers to PAD.
+- `C[p]` := 0, right after block 4 wrote it. For rows that matter, the same is done one block at a time.
+
+An edge goes from a carrier to the first other position whose token changes. The compiled copies are also
+decomposed by exact attribution (`tfs/reglu_lens.attribute`). Code: `dataflow` (`python -m tfs.reglu_lens2
+dataflow --case nested,1,9,0`, 22 min on a loaded machine). Evidence:
+[dataflow_nested_1_9_0.json](results/reglu_lens/dataflow_nested_1_9_0.json).
+
+The conversation is the held-out `nested(1 + 9, book A)`: 52 tokens, 313 microticks, three actors. The root writes a
+DELEGATE question, the child writes a leaf question, the grandchild publishes `label5`, and the answer is copied back
+up twice. We tested 51 token-memory carriers, 50 cache rows and 44 single-block rows. **31 carriers change the root's
+answer** (20 token-memory, 11 cache rows). This is the whole trace from the prompt to the answer:
+
+```text
+prompt  C[3] '1' ─block 2─► root writes t[11] '1' ─copy×1─► child t[19] ─C[19] block 2─► child writes t[26] ─copy×1─► grandchild t[33] ─┐
+prompt  C[5] '9' ─block 2─► root writes t[13] '9' ─copy×1─► child t[21] ─C[21] block 2─► child writes t[28] ─copy×1─► grandchild t[35] ─┤ memory
+prompt  C[1] NEST ─block 1─► root writes DELEGATE (9)      child C[18] BOOK ─block 1─► child writes t[25] ─copy×1─► grandchild t[32] ─┤ (the skill's tail)
+                                                                                     grandchild C[32] BOOK ─block 4─────────────────────┤
+                                                                                                                                         ▼
+                 root answer t[50] ◄─C[47] block 1─ root t[47] ◄─copy×1─ child t[44] ◄─C[41] block 1─ child t[41] ◄─copy×1─ label t[38]
+```
+
+What the trace shows:
+
+- **Actors meet only through token memory, and every crossing is a compiled copy with coefficient 1.** Exact
+  attribution of each copied token gives a single leaf, `state.t[source]` with coefficient 1: 11 question tokens
+  and 2 answers. The literal markers (RESULT, DONE) attribute to constant cells. Inside an actor, learned tokens
+  read cache rows, never token memory: editing token memory at a learned or prompt position changes nothing unless
+  a compiled reader picks it up.
+- **The operand is read from block 2's cache row**, by the root and by the child alike. Zeroing that block alone
+  changes the written operand; zeroing blocks 1, 3 or 4 does nothing. This is the cache bank that loses out-of-range
+  operands (section 4).
+- **The grandchild's skill reads its operands from token memory, not from the cache.** Editing `t[33]` or `t[35]`
+  changes the label, while zeroing `C[33]` or `C[35]` does not. The book reaches the label through `C[32]` at
+  block 4, which is section 6's mechanism, here inside a live conversation. The format tokens BOS, `+`, `=` and
+  BOOK in its token memory also matter: the skill checks the question's shape.
+- **Answers travel up by copy and by block 1.** The child's answer `t[44]` reads its copied result through `C[41]`
+  at block 1, and so does the root's answer through `C[47]`.
+- **Not carriers of the answer:** all 7 prompt token-memory slots (the root reads its prompt only through cache
+  rows); every cache row of a forced copy except the operand, book and result rows above; the root's own question
+  rows `C[8..14]`; and `C[2]`, the root's BOOK, whose single-row zeroing does not change the root's written BOOK
+  (the book also reaches position 10 through other rows).
+
+Scope: one conversation, one alternative per carrier, single-carrier edits (no pairs). Registers (`regs`, `ctx_*`)
+were not patched; they are themselves functions of the tokens through the compiled controller. A zeroed cache row is
+an off-distribution value: the edges say that the information is read there, not how much of it.
+
+## 8. The number code and the 0/60 failure
+
+Section 4 found the out-of-range operand lost in block 2's V cache entry at the operand position. Here that entry is
+mapped for operands 0–30 in all 60 failing contexts. For each failing case `nested(a + b, book)`, the slot holding the
+out-of-range number (exactly one per case, since a + b ≤ 30) takes every value k = 0..30 while the rest of the prompt
+stays fixed. We record the block-2 V entry (levels × scales, 128 values), the residual entering block 2, and what the
+root writes. All 1860 roots run on the tensor model, and their written operands match the circuit's survey for all 60
+cases. Code: `number_geometry` (`python -m tfs.reglu_lens2 numbers`, ~75 s). Evidence:
+[number_geometry.json](results/reglu_lens/number_geometry.json).
+
+- **In range it is exact.** k = 0..15 is copied correctly in **960/960** (context, k) pairs. k = 16..30 is never
+  copied as itself, in any context.
+- **The code is three-dimensional and angular, not a number line.** Centered per context, the in-range entries span
+  a **3-dimensional subspace**: the first three principal components explain 39.3 + 29.7 + 28.3 = **97.3 %** of
+  their variance, and the next one 0.4 %. Within it, the 16 numbers sit on a shell at mean radius 66,417 from the
+  context's centre, each in its own direction. Neighbouring numbers are not neighbours: PC1's rank correlation with
+  k is 0.52. The mean cosine between k and k + d falls from 0.27 (d = 1) to −0.31 (d = 8–10) and rises to 0.46 at
+  d = 15. The code is a lookup of 16 directions, and no linear readout separates them: a least-squares probe
+  trained on the 960 in-range entries predicts only 5/60 failures.
+- **Out-of-range entries are small and point at a neighbour.** Entries for 16–30 lie at mean radius 26,316, inside
+  the shell (L1 305k vs 597k). Each is read as the in-range number whose direction is closest.
+  - *Prediction.* The nearest in-range direction (cosine in the 3-PC subspace, fitted on 0..15 only) predicts the
+    wrong operand in **53/60** failures. The best-guess baseline (always 13) gets 12/60.
+  - *Other metrics, all reported.* Cosine in the full 128-dim space 44, L2 37, L1 39, L2 after block 2's output
+    projection 41, L2 of the residual entering block 2 34.
+  - *Misses.* The 7 misses include `0 + 16` itself: it writes 4, and the angle points at 0.
+- **Causal check.** Move each failing entry onto the in-range shell along its own subspace direction, drop its other
+  components, re-quantize it to cache levels, and let the root write. It writes the predicted neighbour in **57/60**
+  cases, the same wrong operand as unpatched in 54/60, and an in-range number in 60/60. Magnitude alone is not the
+  failure: restoring the norm keeps the wrong number. The direction decides which number, and the out-of-range tokens'
+  directions are those of in-range numbers.
+- **Consistency.** The collapse depends mostly on the operand and its slot, not on the context. 54/60 cases write
+  their group's majority value: second-operand 17 → 8, 18 → 11, 19 → 13, 20 → 2; first-operand 16 → 3 (4/4). It is
+  not a fixed shift, and 16 does not map to 4 consistently. As second operand, 16 gives 4, 0 and 5 in its three
+  contexts; as first operand it gives 3.
+
+Scope: one seed, one cache entry. The code's origin is not analyzed (the embedding of tokens 16–30, which were never
+operands, plus block 1). The geometric predictor was chosen among the seven reported, after looking.
+
 ## Gaps
 
 - Attribution through rounding and division circuits ends in constants (above). A rational "linear part + rounding

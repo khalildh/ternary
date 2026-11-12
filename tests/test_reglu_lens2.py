@@ -69,3 +69,33 @@ def test_circuit_equals_tensor_forward(model):
     lg = r.bank_at(L2.PUBLISH_FINISH)[net.output_wires('logits')]
     ref, _ = model.leaf(*CASE)
     assert np.array_equal(lg, ref)
+
+
+@needs_checkpoint
+def test_root_operand_lives_in_block2_v_entry(model):
+    """nested(0 + 16, A): the root writes 4; the block-2 V entry of 0 + 12 at the operand slot makes it write 12."""
+    from tfs import reglu_lens2 as L2
+    toks, cache, _ = L2.root(model, ('nested', 0, 16, 0))
+    assert L2.written(toks) == ['0', '4']
+    _, donor, _ = L2.root(model, ('nested', 0, 12, 0))
+    cache = cache.copy()
+    cache.VT[L2.BLOCK2, 5], cache.VS[L2.BLOCK2, 5] = donor.VT[L2.BLOCK2, 5], donor.VS[L2.BLOCK2, 5]
+    assert L2.written(L2.root_from(model, ('nested', 0, 16, 0), cache)) == ['0', '12']
+
+
+def test_conversation_copies_are_exact():
+    """On the shipped circuit: a delegated child's copied operand is the root's written token with coefficient 1,
+    and editing that token in token memory alone changes the child's copy."""
+    from tfs import reglu_lens2 as L2
+    prov_dir = RL.OUT / 'inline' / 'nodes.json'
+    if not prov_dir.exists():
+        pytest.skip('no provenance sidecar (python -m tfs.reglu_lens provenance)')
+    net = RL.LensNetwork.load()
+    conv = L2.Conversation(net, ('delegate', 1, 9, 0))
+    p = next(i for i in range(conv.n) if conv.kind[i] == 'copy' and conv.tokens[i] == D.NUM + 9)
+    conv.run.bank_at(L2.begin_tick(p))
+    r = RL.attribute(net, int(net.output_wires('t', p)), prov=RL.Provenance())
+    (key, (coef, value)), = r['leaves'].items()
+    src = next(i for i in range(p) if conv.owners[i] == 0 and conv.tokens[i] == D.NUM + 9 and conv.kind[i] == 'learned')
+    assert coef == 1 and value == D.NUM + 9 and RL.leaf_key(net, RL.Provenance(), key, 'element') == f'state.t[{src}]'
+    assert p in conv.changed(conv.token_patch(src))

@@ -513,6 +513,359 @@ def circuit_leaf_checks(lv, net=None):
                                 n=rows['port_plus1'][2]))
 
 
+# --------------------------------------------------------------------------------- 2. cross-tick dataflow
+TPT = 6                 # microticks per position: begin, blocks 1-4, finish
+
+
+def begin_tick(p):
+    """The microtick that writes position p's token into token memory t[p] and starts its forward."""
+    return TPT * p + 1
+
+
+class Conversation:
+    """One actor conversation on the shipped circuit and its exact replays from edited states.
+
+    Between microticks the state S_t is the only carrier, so dataflow across ticks is exactly a set of state entries.
+    Position p's forward leaves three carriers: its token in token memory t[p] (written at the begin tick; read by the
+    compiled side: copies, the skill's tail, the controller), its K/V cache row C[p] (all four layers, read by later
+    forwards of the same owner) and the logits register (read by the clock's argmax at the next begin tick, which
+    writes t[p+1]). The patches edit one carrier alone: t[p] right after its begin tick (the forward already embedded
+    the original token, so only token-memory readers see the edit), or C[p] right after block 4 wrote it."""
+
+    def __init__(self, net, case):
+        self.net, self.case = net, case
+        self.run = RL.fresh(net, D.prompt(case))
+        self.tokens = list(self.run.tokens)
+        self.owners = list(self.run.owners)
+        self.n = len(self.tokens)
+        plen = int(self.run.state['prompt_length'][0])
+        forced = {r['at']: r['forced'] or r['skill_forced'] for r in self.run.records}
+        self.kind = ['prompt' if p < plen else 'copy' if forced.get(p) else 'learned' for p in range(self.n)]
+
+    def replay(self, tick, edits):
+        """Tokens of the run continued from the recorded state at `tick` with {flat index: value} written into it."""
+        flat = self.run.flat_at(tick).copy()
+        for i, v in edits.items():
+            flat[i] = v
+        r = RL.replay(self.net, flat, tick)
+        if r.state['fault'][0]:
+            return None
+        return list(r.tokens)
+
+    def changed(self, tokens):
+        """Positions whose token differs from the clean run (a fault or a different length counts from its start)."""
+        if tokens is None:
+            return ['fault']
+        out = [p for p in range(min(len(tokens), self.n)) if tokens[p] != self.tokens[p]]
+        if len(tokens) != self.n:
+            out.append(min(len(tokens), self.n))
+        return out
+
+    def hits(self, tokens, p):
+        """Does a replay's token list (None: a fault) differ from the clean run at position p?"""
+        return tokens is None or len(tokens) <= p or tokens[p] != self.tokens[p]
+
+    def alt_token(self, t):
+        if D.NUM <= t < D.LABEL:
+            return t + 1 if t - D.NUM < 30 else t - 1
+        if t >= D.LABEL:
+            return D.LABEL + (t - D.LABEL + 1) % 31
+        return D.PAD
+
+    def token_patch(self, p):
+        idx = int(self.net.port_index('t', p))
+        return self.replay(begin_tick(p) + 1, {idx: self.alt_token(self.tokens[p])})
+
+    def cache_patch(self, p, layers=(0, 1, 2, 3)):
+        idx = np.concatenate([self.net.port_index(k, (l, p)).ravel() for k in ('KT', 'KS', 'VT', 'VS') for l in layers])
+        return self.replay(begin_tick(p) + 5, {int(i): 0 for i in idx})
+
+    def copy_sources(self, prov):
+        """Exact attribution of every copied token t[p] at its begin tick (tfs/reglu_lens.attribute): {p: leaves by
+        element} (a copy is state.t[source] with coefficient 1; a literal marker is constant cells)."""
+        out = {}
+        for p in range(self.n):
+            if self.kind[p] != 'copy':
+                continue
+            self.run.bank_at(begin_tick(p))
+            r = RL.attribute(self.net, int(self.net.output_wires('t', p)), prov=prov)
+            leaves = {}
+            for key, (k, v) in r['leaves'].items():
+                e = leaves.setdefault(RL.leaf_key(self.net, prov, key, 'element'), [0, 0])
+                e[0] += int(k)
+                e[1] += int(k) * int(v)
+            out[p] = dict(value=r['value'], token=name(r['value']), leaves={k: dict(coefficient=c_, term=t_)
+                                                                          for k, (c_, t_) in leaves.items()})
+        return out
+
+
+def dataflow(conv, prov=None, layers=True):
+    """The cross-tick dependency trace of a conversation's final answer (the root's last label): for every position
+    p, the positions whose tokens change when t[p] alone or C[p] alone is edited (the run replayed exactly to its
+    end), the first one changed (the direct reader), and whether the answer changes; for rows that matter, which
+    layer of C[p] does; and the exact attribution of every compiled copy."""
+    answer = max(p for p in range(conv.n) if conv.tokens[p] >= D.LABEL and conv.owners[p] == 0)
+    rows = []
+    for p in range(conv.n - 1):
+        row = dict(pos=p, token=name(conv.tokens[p]), owner=int(conv.owners[p]), kind=conv.kind[p])
+        for what, fn in (('memory', conv.token_patch), ('cache', conv.cache_patch)):
+            if what == 'cache' and p >= answer:
+                continue
+            toks = fn(p)
+            ch = conv.changed(toks)
+            row[what] = dict(first=ch[0] if ch else None, answer=conv.hits(toks, answer), changed=ch[:12],
+                             n_changed=len(ch))
+        if layers and row.get('cache', {}).get('answer'):
+            row['cache_layers'] = {}
+            for l in range(4):
+                toks = conv.cache_patch(p, (l,))
+                ch = conv.changed(toks)
+                row['cache_layers'][f'block{l + 1}'] = dict(first=ch[0] if ch else None, answer=conv.hits(toks, answer))
+        rows.append(row)
+    out = dict(case=list(conv.case), tokens=[name(t) for t in conv.tokens], owners=conv.owners, kind=conv.kind,
+               answer_position=answer, answer=name(conv.tokens[answer]), rows=rows)
+    copies = conv.copy_sources(prov) if prov is not None else {}
+    out['copies'] = {str(p): v for p, v in copies.items()}
+    # the answer's dependency graph: every carrier whose edit changes the answer, with its direct reader (the first
+    # other position that changes) and, for a cache row, the one block whose entry alone does it; plus the compiled
+    # copies (exact attribution: t[p] = 1 * t[source]) that link the actors
+    edges = []
+    for row in rows:
+        p = row['pos']
+        m_ = row['memory']
+        if m_['answer']:
+            reader = next((c for c in m_['changed'] if c != p), None)
+            edges.append(dict(source=f'memory[{p}]', reader=reader, via='token memory (compiled read)'))
+        c = row.get('cache')
+        if c and c['answer']:
+            blocks = [b for b, v in row.get('cache_layers', {}).items() if v['answer']]
+            edges.append(dict(source=f'cache[{p}]', reader=c['first'], via='+'.join(blocks) or 'joint'))
+    for p, v in copies.items():
+        src = [k for k, e in v['leaves'].items() if k.startswith('state.t[') and e['coefficient'] == 1]
+        if len(src) == 1 and len(v['leaves']) == 1:
+            edges.append(dict(source=src[0].replace('state.t', 'memory'), reader=int(p), via='compiled copy (coefficient 1)'))
+    out['edges'] = edges
+    out['carriers_tested'] = dict(memory=len(rows), cache=sum('cache' in r for r in rows),
+                                  cache_layers=4 * sum('cache_layers' in r for r in rows))
+    out['answer_carriers'] = dict(memory=sum(r['memory']['answer'] for r in rows),
+                                  cache=sum(bool(r.get('cache', {}).get('answer')) for r in rows))
+    return out
+
+
+# ------------------------------------------------------------------- 3. the number representation, 0/60
+OPERAND_POS = (3, 5)      # BOS NEST BOOK a + b QEND: the operand positions of a nested root's prompt
+QUESTION_OPS = (11, 13)   # ... ASK BOS DELEGATE BOOK a' + b' QEND: where the root writes them
+BLOCK2 = 1
+
+
+def ood_cases():
+    return [tuple(c) for c in D.cases()[1]['ood_nested']]
+
+
+def root(m, case, edit_prompt=None, n=8, cache=None):
+    """The nested root's prompt and its first n greedy tokens (ASK and the child question), on the tensor model: the
+    root's positions are owner 0 with plain positions, so this is the circuit's root exactly (tested against the
+    survey). edit_prompt(position, layer, site, value) edits a prompt forward; `cache` (written by the prompt)
+    skips the prompt. Returns (all tokens, cache, captures of the prompt forwards {position: {(layer, site): v}})."""
+    toks = list(D.prompt(case))
+    caps = {}
+    if cache is None:
+        cache = Cache(m.cfg, len(toks) + 16)
+        for i, t in enumerate(toks):
+            caps[i] = {}
+            lg = m.forward(cache, i, t, capture=caps[i],
+                           edit=None if edit_prompt is None else (lambda l, s, v, i=i: edit_prompt(i, l, s, v)))
+    else:
+        cache = cache.copy()
+        lg = None
+    out = list(toks)
+    if lg is None:
+        raise ValueError('a cache needs the last prompt logits: use root_from')
+    for i in range(n):
+        t = argmax(lg)
+        out.append(t)
+        lg = m.forward(cache, len(out) - 1, t)
+    return out, cache, caps
+
+
+def root_from(m, case, cache, n=8, edit=None):
+    """root() continued from a prompt cache whose last prompt position (6) is recomputed (with `edit` on it)."""
+    toks = list(D.prompt(case))
+    cache = cache.copy()
+    lg = m.forward(cache, len(toks) - 1, toks[-1], edit=edit)
+    out = list(toks)
+    for _ in range(n):
+        t = argmax(lg)
+        out.append(t)
+        lg = m.forward(cache, len(out) - 1, t)
+    return out
+
+
+def written(tokens):
+    """The operands the root wrote into its child question (names), or None if the question is malformed."""
+    q = tokens[7:15]
+    if len(q) < 8 or q[0] != D.ASK:
+        return None
+    return [name(q[4]), name(q[6])]
+
+
+def v_entry(cache, pos, layer=BLOCK2):
+    """The dequantized V cache entry (H*DH,) of `layer` at `pos`: levels times the per-head scale."""
+    return (cache.VT[layer, pos].astype(I64) * cache.VS[layer, pos].astype(I64)[:, None]).ravel()
+
+
+def number_geometry(m):
+    """For each out-of-range nested case: the operand slot holding the out-of-range number n, and for every k in 0..30
+    in that slot (the rest of the prompt fixed) the block-2 V entry at the slot and the residual entering block 2
+    there; what the root writes for each k; the nearest in-range neighbour of n by several metrics, as a prediction
+    of the wrong operand; and a PCA of the entries fitted on 0..15."""
+    Wo = [m.dec.W8[f'{BLOCK2}.o'].astype(np.float64)]
+    rows, V, X, ctx_of = [], [], [], []
+    for ci, case in enumerate(ood_cases()):
+        kind, a, b, book = case
+        slot = 0 if a >= 16 else 1
+        n_ = (a, b)[slot]
+        pos = OPERAND_POS[slot]
+        vs, xs, wr = [], [], []
+        for k in range(31):
+            c = (kind, a, k, book) if slot else (kind, k, b, book)
+            toks, cache, caps = root(m, c)
+            vs.append(v_entry(cache, pos))
+            xs.append(caps[pos][(BLOCK2, 'x')].ravel())
+            w = written(toks)
+            wr.append(None if w is None else w[slot])
+        V.append(vs)
+        X.append(xs)
+        rows.append(dict(case=list(case), slot=slot, operand=n_, writes=wr[n_], writes_by_k=wr,
+                         in_range_copied=sum(wr[k] == str(k) for k in range(16)),
+                         other_operand_kept=None))
+        ctx_of.append(ci)
+    V = np.array(V, np.float64)          # (60, 31, 128)
+    X = np.array(X, np.float64)
+    metrics = {
+        'v_l2': lambda v, ref: np.linalg.norm(ref - v, axis=-1),
+        'v_cosine': lambda v, ref: -(ref @ v) / (np.linalg.norm(ref, axis=-1) * np.linalg.norm(v) + 1e-9),
+        'v_o_projected_l2': lambda v, ref: np.linalg.norm((ref - v) @ Wo[0].T, axis=-1),
+        'v_l1': lambda v, ref: np.abs(ref - v).sum(-1),
+        'x_l2': None,
+    }
+    # the in-range subspace: a PCA of the entries, centered per context, fitted on 0..15 only
+    Vc = V - V[:, :16].mean(axis=1, keepdims=True)
+    fit = Vc[:, :16].reshape(-1, Vc.shape[-1])
+    _, sv, vt = np.linalg.svd(fit, full_matrices=False)
+    ev = (sv ** 2) / (sv ** 2).sum()
+    pcs = Vc @ vt[:3].T                                    # (60, 31, 3)
+    radius = np.linalg.norm(pcs, axis=-1)                  # distance from the in-range centre in that subspace
+    # a linear probe V -> one-hot k fitted on the in-range entries only (least squares, centered per context)
+    Y = np.tile(np.eye(16), (len(rows), 1))
+    probe, *_ = np.linalg.lstsq(np.c_[fit, np.ones(len(fit))], Y, rcond=None)
+    metrics['pc3_cosine'] = None
+    metrics['linear_probe'] = None
+    pred = {k: 0 for k in metrics}
+    for i, r in enumerate(rows):
+        n_ = r['operand']
+        r['predicted'] = {}
+        for k, f in metrics.items():
+            if k == 'x_l2':
+                d = np.linalg.norm(X[i, :16] - X[i, n_], axis=-1)
+            elif k == 'pc3_cosine':
+                ref, v = pcs[i, :16], pcs[i, n_]
+                d = -(ref @ v) / (np.linalg.norm(ref, axis=-1) * np.linalg.norm(v) + 1e-9)
+            elif k == 'linear_probe':
+                d = -(np.r_[Vc[i, n_], 1.0] @ probe)
+            else:
+                d = f(V[i, n_], V[i, :16])
+            p = int(np.argmin(d))
+            r['predicted'][k] = p
+            pred[k] += str(p) == r['writes']
+        r['v_l1_norm'] = int(np.abs(V[i, n_]).sum())
+        # causal test of the angular code: move the entry out to the in-range shell along its own direction in the
+        # in-range subspace (dropping its other components), re-quantize it to cache levels, and let the root write
+        case = tuple(r['case'])
+        pos = OPERAND_POS[r['slot']]
+        centre = V[i, :16].mean(axis=0)
+        u = pcs[i, n_] / max(np.linalg.norm(pcs[i, n_]), 1e-9)
+        z = centre + float(radius[i, :16].mean()) * (u @ vt[:3])
+        zq = H.levels(np.round(z).astype(I64).reshape(1, -1), m.cfg).reshape(m.cfg.H, m.cfg.DH)
+        lev, sc = m.dec.scale_levels(zq)
+        _, cache, _ = root(m, case, n=0)
+        cache.VT[BLOCK2, pos], cache.VS[BLOCK2, pos] = lev, sc
+        w = written(root_from(m, case, cache))
+        r['shell_writes'] = None if w is None else w[r['slot']]
+    mean_pc = pcs.mean(axis=0)
+    rk = np.argsort(np.argsort(mean_pc[:16, 0])).astype(float)
+    rho = float(np.corrcoef(np.arange(16), rk)[0, 1])           # Spearman (no ties)
+    # similarity structure among in-range entries: cosine of k vs k+d, averaged over contexts and k
+    cos = np.einsum('cid,cjd->cij', V, V) / (np.linalg.norm(V, axis=-1)[:, :, None] * np.linalg.norm(V, axis=-1)[:, None, :])
+    by_gap = [float(np.mean([cos[:, k, k + d].mean() for k in range(16 - d)])) for d in range(1, 16)]
+    norms = np.abs(V).sum(-1).mean(axis=0)
+    # consistency: which value each out-of-range operand collapses to, over its contexts
+    collapse = {}
+    for r in rows:
+        collapse.setdefault(f"{'ab'[r['slot']]}={r['operand']}", []).append(r['writes'])
+    shell = dict(writes_pc3_prediction=sum(r['shell_writes'] == str(r['predicted']['pc3_cosine']) for r in rows),
+                 writes_as_unpatched=sum(r['shell_writes'] == r['writes'] for r in rows),
+                 writes_in_range=sum(r['shell_writes'] in [str(k) for k in range(16)] for r in rows), n=len(rows))
+    majority = max(set(r['writes'] for r in rows), key=lambda w: sum(r['writes'] == w for r in rows))
+    return dict(cases=len(rows), shell_rescale=shell,
+                majority_baseline=dict(value=majority, correct=sum(r['writes'] == majority for r in rows), n=len(rows)),
+                rows=rows, prediction_accuracy={k: dict(correct=int(v), n=len(rows)) for k, v in pred.items()},
+                in_range_copied=dict(correct=sum(r['in_range_copied'] for r in rows), n=16 * len(rows)),
+                written_out_of_range_by_k={str(k): int(sum(r['writes_by_k'][k] == str(k) for r in rows)) for k in range(16, 31)},
+                pca=dict(explained=np.round(ev[:6], 4).tolist(), pc1_spearman_0_15=round(rho, 4),
+                         radius_in_range=round(float(radius[:, :16].mean())), radius_out_of_range=round(float(radius[:, 16:].mean())),
+                         radius_failing=round(float(np.mean([radius[i, r['operand']] for i, r in enumerate(rows)]))),
+                         mean_pc=np.round(mean_pc, 1).tolist()),
+                cosine_by_gap_0_15=np.round(by_gap, 4).tolist(), mean_l1_by_k=np.round(norms).astype(int).tolist(),
+                collapse=collapse)
+
+
+# --------------------------------------------------------------------------- 4. a proved intervention
+PROOF_CORRUPT = ('nested', 0, 16, 0)
+PROOF_DONOR = ('nested', 0, 12, 0)
+PROOF_FROM = 6 * 12             # S_72: the input state of microtick 73, which begins position 12's forward
+PROOF_TICKS = 7                 # S_72 -> S_79: blocks 1-4 and finish of position 12, then the begin of 13 writes t[13]
+
+
+def write_states(path, states):
+    import struct
+    states = np.asarray(states, np.int64)
+    with open(path, 'wb') as f:
+        f.write(b'RGLUSTS1' + struct.pack('<QQ', states.shape[1], states.shape[0]))
+        f.write(states.astype('<i8').tobytes())
+
+
+def proof_states(out_dir, net=None):
+    """The two state sequences of the proved transplant (docs/reglu_lens.md section 9): S_72..S_79 of the failing run
+    nested(0 + 16, A), and S'_72..S'_79 from S'_72 = S_72 with block 2's V cache entry at the operand slot (VT and VS
+    of layer 1, slot 5: 128 levels + 4 scales) copied from nested(0 + 12, A)'s S_72. Each next state is the packed
+    program's raw output prefix (what the prover checks). Returns a summary: the entries that differ, and the token
+    each sequence writes at position 13."""
+    from .packed_reglu import PackedNetwork
+    net = net or RL.LensNetwork.load()
+    plain = PackedNetwork(net.packed)
+    corrupt = RL.fresh(net, D.prompt(PROOF_CORRUPT))
+    donor = RL.fresh(net, D.prompt(PROOF_DONOR))
+    s = corrupt.flat_at(PROOF_FROM + 1)
+    entry = np.concatenate([net.port_index(k, (BLOCK2, 5)).ravel() for k in ('VT', 'VS')])
+    p = s.copy()
+    p[entry] = donor.flat_at(PROOF_FROM + 1)[entry]
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    summary = dict(corrupt=list(PROOF_CORRUPT), donor=list(PROOF_DONOR), from_state=PROOF_FROM, ticks=PROOF_TICKS,
+                   patched_entries=int(np.sum(p != s)), entry_size=len(entry))
+    for tag, s0 in (('unpatched', s), ('patched', p)):
+        seq = [s0]
+        for _ in range(PROOF_TICKS):
+            seq.append(np.asarray(plain.step(seq[-1])[:len(s0)], np.int64).copy())
+        write_states(out_dir / f'{tag}.states', seq)
+        final = net.typed(seq[-1])
+        summary[tag] = dict(t13=name(final['t'][13]), logits_argmax=name(int(np.argmax(final['logits']))),
+                            at=int(final['at'][0]))
+    summary['clean_run_t13'] = name(corrupt.tokens[13])
+    return summary
+
+
 # ----------------------------------------------------------------------------------------------------------- CLI
 def _write(name_, obj):
     RESULTS.mkdir(parents=True, exist_ok=True)
@@ -525,11 +878,24 @@ def main(argv=None):
     import argparse
     import time
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('what', choices=['leaf'])
+    p.add_argument('what', choices=['leaf', 'dataflow', 'numbers'])
+    p.add_argument('--case', default='nested,1,9,0', help='dataflow: kind,a,b,book')
     p.add_argument('--no-circuit', action='store_true', help='skip the re-runs on the shipped circuit')
     a = p.parse_args(argv)
     t0 = time.time()
+    if a.what == 'dataflow':
+        kind, *rest = a.case.split(',')
+        conv = Conversation(RL.LensNetwork.load(), (kind, *map(int, rest)))
+        out = dataflow(conv, RL.Provenance())
+        out['seconds'] = round(time.time() - t0, 1)
+        _write('dataflow_' + '_'.join(a.case.split(',')) + '.json', out)
+        return
     m = Model()
+    if a.what == 'numbers':
+        out = number_geometry(m)
+        out['seconds'] = round(time.time() - t0, 1)
+        _write('number_geometry.json', out)
+        return
     if a.what == 'leaf':
         lv = Leaves(m)
         out = leaf_mechanism(lv)
