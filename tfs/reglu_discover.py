@@ -764,6 +764,37 @@ def run_half(half, families=FAMILIES, workers=2):
             print('done', fam, flush=True)
 
 
+def sums(case):
+    """The sums behind each answer token of a task (deep: none, its answer is UNKNOWN)."""
+    k, a, b, book, *rest = case
+    if k == 'deep':
+        return []
+    if k == 'chain':
+        return [a + b + rest[0]]
+    if k == 'siblings':
+        return [a + b, rest[0] + rest[1]]
+    return [a + b]
+
+
+def reading(answer, own, donor):
+    """What a changed answer took from the donor: per answer token, 'sum' and / or 'book' (or 'neither' / '?')."""
+    out = []
+    so, sd = sums(own), sums(donor)
+    for i, tok in enumerate(answer):
+        if not tok.startswith('label') or i >= len(so):
+            out.append('?')
+            continue
+        lab = int(tok[5:])
+        cand = [(s, b) for b in (0, 1) for s in range(31) if int(D.BOOKS[b, s]) == lab]
+        tags = []
+        for s, b in cand:
+            ss = 'own' if s == so[i] else 'donor' if s == sd[i] else 'new'
+            bb = 'own' if b == own[3] else 'donor'
+            tags.append(f'sum:{ss},book:{bb}')
+        out.append('|'.join(tags))
+    return out
+
+
 def summarize(half='screen', families=FAMILIES):
     """The pre-registered checks (a)-(e) over the per-family JSONs of one half."""
     data = {}
@@ -810,6 +841,9 @@ def summarize(half='screen', families=FAMILIES):
                                                  e=d['joint']['outcome']['e'], high=d['joint']['high'],
                                                  minimal=d['joint'].get('minimal')),
                            top=[dict(unit=n, category=res[n]['category'], e=res[n]['e']) for n in d['ranking'][:15]],
+                           high_units=[dict(unit=n, category=res[n]['category'], answer=res[n]['answer'],
+                                            reading=reading(res[n]['answer'], d['own'], d['donor']))
+                                       for n in d['high']],
                            seconds=round(d['seconds']))
     flip_units = [x for x in flips if any(f != x['family'] for f in unit_high.get(x['unit'], []))]
     cross = {n: fs for n, fs in unit_high.items() if len(fs) >= 4}
