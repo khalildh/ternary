@@ -1,0 +1,71 @@
+# The fuzzer, tool and serializer of the verified self-training loop, step 1 (docs/verified_selftrain.md;
+# tfs/selftrain.py is the Python spec, and the ReGLU circuit computes the same in gates). A second, independent
+# reference: tests/test_verified_selftrain.py checks its output against both.
+#
+#   uv run python -m tern examples/selftrain_fuzz.tern INST N      # the examples of ticks 0..N-1 of instance INST
+#
+# Fuzzer v1: u = lowbias32((key + 0) mod 2^32) mod 2^16 with key = prng_key(FUZZ_SEED, n + INST 2^20);
+# a = u mod 3, b = (u div 3) mod 3, op = (u div 9) mod 2 (0 add, 1 sub); sub orders a >= b.
+# Tool: calc's a OP b (single-digit operands, a one-digit answer). Serializer: tok = a OP b, tgt = OP b r with the
+# vocabulary 0..4 digits, 5 ADD, 6 SUB. One line per tick: "n a op b r | tok0 tok1 tok2 | tgt0 tgt1 tgt2".
+
+let FUZZ_VERSION = 1
+let FUZZ_SEED = 1579121169 + FUZZ_VERSION * 4294967296     # 0x5E1F7A11 + (version << 32)
+let ADD = 5
+let SUB = 6
+
+# floor(a / b) for a >= 0, b > 0 (tern's `/` rounds to nearest)
+fn fdiv(a: int, b: int) -> int {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+# x * c mod 2^32 for 0 <= x, c < 2^32, in 16-bit halves (within the 40-trit range)
+fn mul32(x: int, c: int) -> int {
+    let lo = bit_and(x, 65535)
+    let hi = bit_shr(x, 16)
+    return bit_and(lo * c + bit_shl(bit_and(hi * c, 65535), 16), 4294967295)
+}
+
+fn lowbias32(x: int) -> int {
+    let y = bit_xor(x, bit_shr(x, 16))
+    y = mul32(y, 2146121005)
+    y = bit_xor(y, bit_shr(y, 15))
+    y = mul32(y, 2221713035)
+    return bit_xor(y, bit_shr(y, 16))
+}
+
+fn prng_key(seed: int, ctr: int) -> int {
+    let lo = bit_and(seed, 4294967295)
+    return bit_xor(lowbias32(bit_xor(lo, lowbias32(bit_and(ctr, 4294967295)))), bit_and(bit_shr(seed, 32), 4294967295))
+}
+
+# the tool: a OP b for single digits (op 0 add, 1 sub)
+fn calc(a: int, op: int, b: int) -> int {
+    if op == 1 { return a - b }
+    return a + b
+}
+
+let av = args()
+let inst = parse_int(av[0])
+let n_ticks = parse_int(av[1])
+for n in 0..n_ticks {
+    let key = prng_key(FUZZ_SEED, n + inst * 1048576)
+    let u = bit_and(lowbias32(bit_and(key, 4294967295)), 65535)
+    let q = fdiv(u, 3)
+    let a = u - 3 * q
+    let q2 = fdiv(q, 3)
+    let b = q - 3 * q2
+    let op = q2 - 2 * fdiv(q2, 2)
+    if op == 1 && a < b {
+        let t = a
+        a = b
+        b = t
+    }
+    let r = calc(a, op, b)
+    if r < 0 || r > 4 { print("error: the answer is not one digit") }
+    let o = ADD
+    if op == 1 { o = SUB }
+    print(format("{} {} {} {} {} | {} {} {} | {} {} {}", n, a, op, b, r, a, o, b, o, b, r))
+}
