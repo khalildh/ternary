@@ -459,3 +459,164 @@ $W reglu-setup st.rprog st.widths --out st.setup
 WIRE_STARK_THREADS=2 $W reglu-prove st.rprog st.widths st.setup st/r1_i0.states --from 0 --to 3 --dir proof
 $W reglu-verify st.rprog st.widths st.setup proof/tick_000{0,1,2}.proof --initial st/r1_i0.states:0 --final st/r1_i0.states:3
 ```
+
+## Step 2c: a loop that learns
+
+Step 2b's null had two causes: the loop (every round restarted the candidate from the current weights, so the judge
+saw only 2000-step trajectories, which never crossed the early hump in the dev loss) and the model (at D = 4 with one
+token per number, plain training reached only 5–15 / 59 dev). Step 2c changes both: the candidate trains
+continuously and the judge ratchets the current weights up to its checkpoints, and the task is written in digit tokens
+whose every column reads the same relative positions, so a one-layer D = 8 hybrid can learn addition and subtraction
+with carries from 0..99 and generalize to held-out pairs. Proving is out of scope: no wire_stark runs here. Code:
+`tfs/selftrain3_spec.py` (tasks, split, fuzzer v3, formats, baselines), `tfs/selftrain3.py` (the circuit and the
+reference loop), `tfs/selftrain3_judge.py`, `tfs/selftrain3_eval.py` (run, compare, lockstep),
+`examples/selftrain3_fuzz.tern` (split, fuzzer, tool and serializer in tern), `scripts/research_selftrain3/` (sweep,
+analysis), `tests/test_selftrain3.py`. Results: `docs/results/verified_selftrain/step2c/`.
+
+### The design change: a persistent candidate, judged at checkpoints
+
+The circuit holds two weight copies, as before: `cand` and `cur`. Per tick, with no host write: fuzz v3 draws a TRAIN
+task, the tool computes the answer, the serializer writes the window into the buffer, and the hybrid's training step
+updates `cand` on the window the previous tick wrote. `cur` passes through unchanged. There is no round reset: the
+step-2b `phase` counter and `select(phase = 0, cur, cand)` are gone, so `cand` is one uninterrupted training run of the
+model seed on fuzz stream 0, bit for bit what `intref_hybrid.Trainer` computes on that stream.
+
+Every R = 2000 ticks the host reads the state and the frozen judge (`selftrain3_judge.py`, SHA-256 pinned with the
+split and checked every round) compares the checkpoint `cand` with `cur` on DEV:
+
+- **Selection, paired over the dev tasks.** Per dev task, d_i = ok_i(cand) − ok_i(cur) ∈ {−1, 0, 1}, the exact match
+  of the whole answer. Pass if mean(d) − 2·sem(d) > 0, sem over the 2258 dev tasks.
+- **Confirmation on fresh seeds.** On a pass, two replicate trajectories start from `cur` (its whole trainer state:
+  weights, momenta, step counter) on fresh fuzz streams 1024 + 2k, 1025 + 2k (k counts the replicate sets: one per
+  adoption epoch). Each is trained exactly as many steps as `cand` has taken since `cur`, through the same circuit, and
+  scored on dev. With G = (gain of cand, gains of the replicates) in exact matches over `cur`: adopt only if both
+  replicate gains are > 0 and mean(G) − 2·sem(G) > 0. The replicates persist until the next adoption; they are
+  ticked only when a confirmation needs them (lazily: their states are the same as if they ran beside `cand`).
+- **The write.** On adoption the host writes `cur.* := cand.*`, the only host write, logged with the state hashes in
+  the hash-chained ledger. The weights adopted are always `cand`'s, never a replicate's, and never a choice among past
+  checkpoints: a checkpoint is judged once, when it is reached.
+
+**Why the noise bar is over the dev tasks for selection, and over trajectories for confirmation.** rsi.md asks for
+wins "beyond the spread over several seeds or data orders, fixed in advance", confirmed on fresh seeds. A checkpoint
+is a fixed weight set, and whether it beats `cur` on the task distribution is uncertain only through which tasks are
+in DEV: the paired per-task SEM measures exactly that, and with 2258 dev tasks the bar is about 2.5% of the set (it
+was 56–65 tasks in the tuning run). It is not seed noise, and it is not used as such: whether *training from cur*
+improves beyond data-order noise is what the replicates test, as step 2b's selection instances did, with the same
+mean − 2 sem rule over three trajectories (step 2b: 3 selection streams, then 2 fresh). Here every trajectory but the
+candidate is fresh, and the per-task bar is added on top. Neither bar was tuned on results: the 2-sem rule and the 2
+replicates are step 2b's, carried over unchanged. A noise bar over eval sampling alone (dropping the replicates)
+would be looser, and was not considered.
+
+The tuning run (dev only, sweep model seed 0, 40k steps; `tune_ref_seed0.json`) shows the rule working: the first
+7 rounds were adopted (dev 0 → 629 / 2258), rounds 7–9 passed selection but a replicate disagreed (gains 59, −75,
+−49; 99, −10, 110; 68, 56, 299 with too wide a spread), round 11 was adopted at 943, round 13 at 1122, and the late
+checkpoints that passed selection (1236 at round 16) were vetoed by both replicates. The run ended with `cur` at
+1122 dev (step 28k) and the plain candidate at 1171 (step 40k).
+
+### Number tokenization and format
+
+Sweep in the Python spec (`scripts/research_selftrain3/sweep.py`: `intref_hybrid.Trainer` on fuzzer v3's TRAIN
+stream, plain training, one window per step, every option at its default; scored on DEV and a 2000-task TRAIN sample,
+never on SEALED). Tasks: a OP b with a, b ∈ 0..99, add or sub (a ≥ b): 15,050 tasks, 10,534 TRAIN / 2258 DEV / 2258
+SEALED. At this size a D = 8 model (about 660 parameters) cannot memorize the training set, so what it gets right on
+held-out pairs it has to compute: train and dev accuracy were within a few points of each other in every run below.
+Every format is least significant digit first with the loss on the answer positions only (`mask = 1`: the targets
+predicting operand digits are IGNORE, intref_hybrid's masked loss); the score is the exact match of every output
+position (teacher forced, which equals greedy decoding's exact match).
+
+| format | sequence (57 + 68 = 125) | V |
+|---|---|---:|
+| `lsb` | 7 5 + 8 6 → 5 2 1 | 12 |
+| `msb` | 5 7 + 6 8 → 1 2 5 | 12 |
+| `col` | + 7 8 5 · 5 6 2 · 1 (one column per digit: a_i b_i r_i) | 12 |
+| `colc` | + 7 8 5 1 · 5 6 2 1 (each column's carry after its digit) | 12 |
+| `colx` | + 7 8 5 +¹ · 5 6 2 +¹ (the carry token restates the op: +⁰ +¹ −⁰ −¹) | 14 |
+| `colr` | colx with the result digits as their own tokens: + 7 8 =5 +¹ · 5 6 =2 +¹ | 24 |
+| `colr2` | colr with b's digits as their own tokens too | 34 |
+
+The step from `col` to `colr` is about what one attention layer can read. In `col` and `colc` the digits of a, b and
+the answer are the same tokens and the op sits at a column-dependent offset, so a position cannot tell from its token
+whether it is predicting an answer digit, and column 1 has to look farther back than column 0. In `colx` every
+answer digit r_i is a function of (a_i, b_i, X_{i−1}) at fixed offsets (−1, 0, −2) and every carry token X_i of
+(b_i, r_i, X_{i−1}), the same in every column. `colr` also gives the result digits their own tokens, so the position
+predicting X_i knows it is a result position. Every token remains one readable unit: a digit, a result digit, or the op
+with its carry. Dev exact match after the schedule (D = 8, F = 4, H = 2 unless noted; best simple baseline on dev:
+no-carry, 921 / 2258):
+
+| format, shape | steps | dev exact match per seed | mean |
+|---|---|---|---:|
+| `lsb`, `msb`; D 8 / 16 | 20k | 24–72 (8 runs) | |
+| `col` D8 F4 H2 / F8 H2 / F4 H4 | 40k | 742, 273 / 931, 661 / 465, 571 | |
+| `col` D16 F4 H4 | 40k | 1168, 1110 | 1139 |
+| `colc` D8 F4 H2 / F8 H2 / F4 H4; D16 F4 H4 | 40k | 194, 721 / 486, 792 / 485, 298; 1199, 817 | |
+| `colx` D8 F4 H2 | 40k | 624, 762, 365, 626 | 594 |
+| **`colr` D8 F4 H2** | 40k | **1071, 1516, 1368, 1209, 1160, 1290, 843** (seeds 0–6) | **1208** |
+| `colr` D8 F4 H2 | 80k | 1311, 1609, 965 (seeds 4–6; at 40k: 1160, 1290, 843) | 1295 |
+| `colr` D8 F8 H2 | 40k | 1445, 1405, 1291 (seeds 4–6) | 1380 |
+| `colr` D8 F4 H4; lr ×4 | 40k | 677, 914; 667, 717 | |
+| `colr` D8 F4 H2, lr ×0.5 / ×2 | 40k | 953, 767, 874 / 821, 1422, 579 | |
+| `colr` D16 F4 H2 | 40k | 1036, 1165, 1541 (seeds 4–6) | 1247 |
+| `colr2` D8 F4 H2 | 40k | 681, 1117, 1017, 784, 1314, 1254, 1224 (seeds 0–6) | 1056 |
+
+(`docs/results/verified_selftrain/step2c/sweep{1..7}.json`. Sweeps 1 and 2a drew tasks with a 24-bit draft of fuzz
+v3's u, all later runs with the 32-bit draw below.) The orders `lsb` and `msb` stay near zero: one layer cannot
+gather a column's operands from positions that move with the column. Per-digit columns learn, and the format matters
+more than width: `colr` at D = 8 beats `col` and `colc` at D = 16. Seed spread is large (843–1516 at the chosen
+shape), and dev accuracy moves by ±10% between checkpoints late in a run, which a checkpoint judge can use and a
+single end-of-run number cannot. In a D8 F8 `colr` model with 1405 / 2258 dev, the carry tokens are 96% and 99%
+right and the answer digits 84% (r₀) and 77% (r₁): what is left is the digit tables themselves.
+
+**Shape.** D = 8, F = 4, H = 2, one layer, `colr`, mask = 1, every `Trainer` option at its default. F = 8 is a little
+better but does not build: the lowering's interval bound for the codes' backward (`reglu_hybrid_parts.l2_bwd`'s
+x̂·μ) passes 2⁶² at F = 8, although the spec's proof bounds it, and tightening it would touch the parts #413 and #416
+share. D = 16 is no better on average and about 3× the gates. H = 4 at D = 8 (head width 2) is worse. In the loop
+(the tuning runs on the reference backend, dev only, sweep seeds 0 and 1), 80k steps ended with `cur` at 1479 and
+1408 dev, against 1122 at 40k (seed 0).
+
+**The circuit at that shape.** 4,700,982 gates: fuzz 29,951 (the three 10,534-entry TRAIN tables), tool 10,
+serialize 104, the hybrid's step 4.67 M (forward 452,216, loss 87,160, backward 2,270,098, clip 55,882, srm rule
+1,800,269), commit 3,118. Build 21 s and 2.2 GB; one C-executor tick 32 ms beside three sweep workers. That is 2.3×
+step 2b's program; the C executor runs it without change.
+
+### Pre-registration
+
+Written and committed after the sweeps and the tuning runs above (dev only), **before** the final runs and before any
+sealed score of any trained model was computed. The only sealed numbers seen are the baselines' (fixed predictors).
+
+**Tasks and split.** a OP b, a, b ∈ 0..99, OP add or sub (sub: a ≥ b): 15,050 tasks. Every task is ranked by
+SHA-256(`selftrain-v3-split:100:a:op:b`); the first round(0.15 n) = 2258 are DEV, the next 2258 SEALED, the remaining
+10,534 TRAIN (split SHA-256 `e61d6f22…`). Fuzzer v3: TRAIN[u mod 10,534], u = lowbias32(prng_key(FUZZ_SEED, n +
+inst·2²⁰)), 32 bits (FUZZ_SEED = 0x5E1F7A11 + 3·2³²). It never draws a dev or sealed task. Held-out pairs are held out
+as pairs; every digit pair, carry and op occurs in TRAIN.
+
+**Format and shape.** `colr`: [X(op, 0), a₀, b₀, =r₀, X(op, c₀), a₁, b₁, =r₁, X(op, c₁)], T = 8, V = 24; the loss on
+the 4 output positions only. One-layer integer hybrid D = 8, F = 4, H = 2, run seed 1, `Trainer` defaults, schedule
+steps = 80,000, warmup = 4000 (the trainer's cosine). R = 2000 ticks per checkpoint, 40 checkpoints (80,000 ticks).
+Score: exact match of all 4 output positions.
+
+**Judge** (`selftrain3_judge.py` version 3, SHA-256 `c20058eb…`, pinned with the split and checked every round), as
+described above: selection by the paired 2-sem bar over the 2258 dev tasks; confirmation by 2 fresh-stream replicates
+from `cur`, each > 0 and the 3 trajectories' mean − 2·sem > 0; adopt `cand`. The sealed set is scored only in the
+reports (every 5 rounds) and never passed to `select` or `confirm`.
+
+**Final runs**: fresh model seeds **20, 21, 22** (the sweeps used 0–6, the tuning runs 0 and 1), in the circuit (C
+executor), 3 in parallel.
+
+**Metric and baselines.** The final `cur`'s SEALED exact-match count out of 2258. Sealed baselines: digitwise sum /
+difference with no carry **929** (the best), the TRAIN answers' majority 10, copy-a 25, copy-b 23, uniform ≈ 0.
+
+**Criterion** (`scripts/research_selftrain3/analyze.py`): the loop learned to generalize if (1) **every seed's** sealed
+count is above 929, and (2) the **pooled** Wilson 95% lower bound (3 × 2258 trials) is above 929 / 2258 = 41.1%.
+Reported beside it, not part of the criterion: Wilson intervals per seed, a t interval over the 3 seeds' accuracies
+(the honest interval for seed variation: the pooled one treats the seeds' trials as independent), and the judge's
+cost: the final candidate (= plain training of the same seed on the same stream for 80k steps, the outside-the-loop
+run) scored on sealed against the final `cur`. Any other outcome is reported as it is.
+
+**Exactness.** The reference backend runs the same loop for seeds 20 and 21: every per-round state hash (the
+instance, and the replicates at every confirmation) and the ledger head must equal the circuit's. A lockstep run at
+the final shape compares every state after every tick, replicate tick and host write, for model seeds 0 and 1.
+`dom` = 0 throughout.
+
+**Compute.** About 230k circuit ticks per seed (80k for the candidate, 130–150k for the replicates in the tuning
+runs) at 30–40 ms: about 2–2.5 h wall with the 3 seeds in parallel, plus about 15 min per reference run.
+
