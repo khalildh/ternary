@@ -203,6 +203,162 @@ Not shown:
 - the full-model cost: the extrapolation above comes from one layer's measured fits and covers the update and the
   three matrix products only.
 
+The next section lifts the first two limits for a tiny block.
+
+## A whole training step of a tiny block
+
+`tfs/reglu_block.py` compiles **one complete training step of a one-block integer transformer** into the same gates:
+embedding, RMSNorms, RoPE attention, SwiGLU, the tied head and loss gradient, the whole backward, the seven trit
+updates, the integer SR rule for the embedding, gains and scales with global gradient clipping, and the schedule
+computed from the step counter. Every parameter and all optimizer state are circuit state. The step is exact to the bit
+against the repo's integer trainer, and one step is proved with wire_stark.
+
+Code: `tfs/reglu_block_ops.py` (bounded integer ops on gates), `tfs/reglu_block_parts.py` (the trainer's ops, one
+function per spec function), `tfs/reglu_block.py` (the composed step, the reference glue), `tfs/reglu_block_eval.py`
+(measurements, export), `tests/test_reglu_block.py`. Results: `docs/results/reglu_block/`.
+
+**Which trainer.** The reference is `tern/intref_trainstep.py`'s `Trainer` (the spec of `examples/train_int.tern` and
+`examples/int_tensor_trainer.tern`). The BitLinear step of the previous sections came from this trainer, and the
+pieces this step needs all live there: the trit update with η and γ, RMSNorm gains, SwiGLU, RoPE and the tied int8
+embedding. The integer hybrid's trainer (`tern/intref_hybrid.py`) is a different model. It uses int16 master weights
+under the momentum SR rule, a triadic FFN and ternary K/V, and it has no trit update, so it is not what is lowered here.
+Its FFN is SwiGLU-free; this block's is the trainer's SwiGLU, with the SiLU and SiLU′ tables.
+
+**The tiny model.** One layer, V = 5, D = 4, H = 2 (head dim 2), F = 4, one window of T = 3 tokens per step, all
+`HP` defaults (err_dw = 0, the integer SR rule with nolag, clipping, scale_group = 1). The schedule runs 20 steps with
+a warmup of 3, so the checks cover the warmup and the cosine decay. The host writes only the batch (tokens, targets)
+into the state's slot. Everything else is gates:
+
+| Stage | Operations (each mirrors one spec function) | Spec |
+|---|---|---|
+| schedule | s = t; sc = sched(s) (warmup ramp, then the 65-entry cosine table with interpolation); γ, η, lr = ⌊peak · sc / 2¹⁶⌋; lrwd = ⌊lr / 10⌋ | `intref_trainstep.sched` |
+| forward | iembed (token one-hot); 5 × inorm (`intref_train.inorm`: bit length, variable shift, isqrt, two divisions); 7 BitLinears; irope on q, k; causal integer softmax attention (iexp, row sums, rounded divisions); SiLU table; imul; tied int8 head | `intref`, `intref_train.forward` |
+| loss | dlogits = p − onehot (Q24) | `intref_train.loss` |
+| backward | ihead_bwd; 5 × inorm_bwd (reciprocal 2⁶²/r, three variable shifts, rdivs, bit lengths); iattn_bwd; irope_bwd; SiLU′ table; imul_bwd; 7 × (iqerr8, ierr_rescale, iqerr8w, G = qwᵀ q) with their PRNG streams; iembed_bwd; the scale dots (idot) | `intref_bwd`, `Trainer.step` |
+| trit updates | 7 × `apply_update` with η and γ as wires: (K, S) now compare η · 2^(S+8) with rms · 2³¹ for every S (η is no longer a constant) | `intref_update` |
+| SR rule | isat_shr, scale_grad (a division by the scale), clip_gmul (isqrt of the summed squares), then `update` ("sr", lag off) for the embedding (a normalizer per row; row scales doubled or halved), 5 gains and the grouped scales (clamped to [1, 2²⁴ − 1]) | `intref_params.update`, `intref_trainstep` |
+
+**State** (334 int64 values; 810 bytes at their natural widths): t, the domain counter, E8 (V × D) and its row
+scales, five gains, seven trit matrices with their accumulators and their r2, c and flips, the scales, the SR
+normalizers (r2 per group as two 36-bit limbs, c), and the batch slot.
+
+### How the lowering stays exact
+
+Every value is a wire array with one static interval. The ops in `reglu_block_ops.py` size every bit decomposition,
+long division, variable shift (a one-hot of the shift and a divisor ladder) and comparison from those intervals. The
+intervals are computed when the circuit is built, and a bound past ±2⁶² refuses to build. Three devices cover what
+intervals can't see:
+
+- **`assume(x, lo, hi)`** clips x and adds [x outside] to the state's **domain counter** `dom`. The assumptions are
+  the spec's own limits: a BitLinear input unit a < 2³¹ (`iqerr8w`), scale · a < 2⁴⁴ (`irescale` raises), the head's
+  a < 2²⁴ (`ihead_bwd` raises), the embedding's SR step < 2³¹ (`update` raises). They also cover structural bounds
+  the spec relies on: |zx| ≤ 2²⁴, r ≥ r_min, |x̂| ≤ 2²³, |u′| ≤ 2³⁰, the softmax sum ≥ iexp(0), c ≥ 2²⁵ after the
+  fold, and the bounds of three products in `inorm_bwd`. The next state is also held to the state's domain: gains
+  |g| ≤ 2²⁴ (256.0), row scales < 2³⁸, t < 2²⁰. While `dom` stays 0, every value equals the spec's. A step that
+  leaves the domain is counted in the proved state, not silently wrong. In all the runs below `dom` stayed 0.
+  `test_domain_counter_flags_a_violation` checks that a step where `irescale` would raise is counted.
+- **`fact(x, lo, hi)`** narrows an interval without gates where the construction proves it: one-hot bits, softmax
+  probabilities ≤ 2^F (e ≤ S), quantized errors ≤ 127, gmul ≤ 2¹⁶, the interpolated cosine, and long-division
+  remainders. The exactness tests check them.
+- **No intermediate near 2⁶².** The spec computes some values up to 2⁶² in int64: m ≪ 31 in inorm, 2⁶² // r and
+  u · (Rc ≫ t₂) in inorm_bwd, and the SR rule's G · K. The prover's soundness check (C5 in
+  `wire_stark/src/reglu_air.rs`) needs every partial sum of every gate form below 2⁶³ under the calibrated widths.
+  The first lowering failed it on 5,515 gates at any slack. The final one streams those divisions over the
+  numerator's bits, so the remainder stays below twice the divisor (`udiv_shl`, `recip_pow2`). It takes the RMS
+  square root digit by digit (`isqrt_shl`) and splits u · R into a 12-bit low part and a high part, using sh ≥ 12.
+  The clamped shift of G · K becomes a 32-bit restoring division that saturates by itself. Each rewrite is exact and
+  is checked like the rest.
+
+### Exactness
+
+| Check | Result |
+|---|---|
+| composed step vs `Trainer.step`, every parameter and optimizer state after every step | **18/18** steps (3 seeds × 6) and **30/30** (1 seed through the whole 20-step schedule and past it: η from 2,621 up to 7,864, then down to 786), 25 trit flips in all, `dom` = 0 |
+| parts vs their spec functions on random inputs (60 trials at the middle size, ≥ 10 at the others; extreme magnitudes, zeros, saturations) | norm (fwd + bwd), attention (q/k/v + RoPE + fwd + bwd), SwiGLU (fwd + bwd), embedding / head / loss (fwd + bwd), BitLinear backward: **0 mismatches** at every size |
+| trit update with η, γ as wires (η = 0 included) | 3 sizes × 32 steps, 0 mismatches |
+| SR rule, fixed point (n = 4, 7, 16) and embedding (3, 5, 8 rows; saturated ±(2³¹ − 1) and zero gradients; rows that double and halve their scale) | 6 × 32 steps, 0 mismatches |
+| schedule | every step of three schedules (1,150 values), 0 mismatches |
+| packed executor (the prover's) vs the flat one | equal next states on all 12 exported ticks |
+
+### Size
+
+Composed step (V = 5, D = 4, H = 2, F = 4, T = 3): **962,341 gates** (affine 215,345 / relu 375,829 / constant
+product 320,108 / product 51,059), 3.28 M edges. By stage: schedule 1,128, forward 138,859, loss 13,983,
+backward 544,317, trit updates 110,885, SR rule 152,659. One C-executor tick takes 4.4 ms; the build takes 12 s and
+825 MB.
+
+Parts at a few sizes (gates; fits are least squares over these sizes, **in sample**. With as many sizes as terms a fit
+is exact by construction, so only the per-unit costs are informative):
+
+| Part | sizes → gates | fit |
+|---|---|---|
+| RMSNorm fwd + bwd, (rows N, width D) | (2, 4) 25,817; (3, 4) 38,723; (3, 8) 63,204; (4, 8) 84,269 | ≈ 4,745 N + 2,040 N D |
+| attention + q/k/v + RoPE, fwd + bwd, (T, D, H) | (2,4,2) 22,757; (3,4,2) 39,075; (4,4,2) 58,363; (3,8,2) 59,015 | ≈ 1,485 per causal score + 1,852 per (token, channel) |
+| SwiGLU gate/up + tables, fwd + bwd, (N, D, F) | (3,4,4) 198,049; (3,4,8) 396,061; (4,4,8) 528,081 | ≈ 16,500 per hidden unit (N F), the SiLU (4,561 breakpoints) and SiLU′ (11,052) tables |
+| embedding + head + loss, fwd + bwd, (N, D, V) | (3,4,5) 46,213; (3,4,8) 64,207; (4,8,8) 104,681 | ≈ 1,390 per logit + 4,860 per row |
+| BitLinear backward, (N, out, in) | (3,4,4) 30,931; (3,8,4) 56,423; (4,8,8) 78,018 | ≈ 1,980 per (token, output): two PRNG draws each |
+| trit update, η and γ wires | (4,4) 16,210; (4,8) 27,666; (8,8) 50,586 | ≈ 716 per weight + 4,750 (max error 0.01 %) |
+| SR rule | fixed n = 4, 7, 16: 12,903 / 18,000 / 33,291; embedding 3, 5, 8 rows × 4: 38,294 / 62,966 / 99,974 | ≈ 5,710 per normalizer group + 1,680 per parameter (max error 1.5 %) |
+| schedule | 712–822 | constant |
+
+The SiLU and SiLU′ lookups are the largest per-element cost. Each table is a sum of c_j · relu(x − j) over its
+nonzero second differences, one gate each, and that comes to ~15.6k gates per hidden unit. In the tiny block they
+make ~19 % of the step. The PRNG draws (one lowbias32, ~640 gates) dominate the BitLinear backward and the updates,
+as in the one-layer case.
+
+### Proof of one full step
+
+`tfs/reglu_block_eval.py export` writes the program and 12 real ticks (3 seeds × 4 steps). Widths were calibrated
+with `reglu-calibrate --slack 4` on those ticks. Slack 4, not the toy's 20, keeps the largest honest values
+provable; widths only decide which honest runs can be proved, not soundness.
+
+| | tiny block, one full step |
+|---|---|
+| program | 962,341 gates, all in the next state's cone; program id `00f623a10b8183bf`, widths `bdb8c043…` |
+| calibration | 0 failing gates; 1,145,638 gate rows, 856,751 range rows; 6 segments, **2,491,392 padded rows** (#408's layer: 1.05 M) |
+| setup | 10.8 s, 2.1 GB peak |
+| prove seed 0, step 4 (after warmup, one trit flip) | **89 s** on 2 threads (commitments 12.0 s, gate segments 35.2 + 4.3 s, range 31.1 s, table 6.2 s), **4.2 GB** peak RSS |
+| proof | **1,824,940 bytes** |
+| verify | **0.24 s**, 202 MB: `ACCEPT: program 00f623a10b8183bf maps S_0 ec64569136f3ebbf to S_T 4d5c814d6f242677` |
+| wrong claims | step 3's output as the final state: REJECT; seed 1's step-4 input as the initial state: REJECT |
+
+The statement is: *the program with hash H, under widths H_w, takes the committed state to the committed next state.*
+That state holds every parameter, every optimizer state, the step counter (and with it η, γ and lr), the domain
+counter and the batch. As before, the batch is the host's claim, and the ticks are proved one at a time, not
+chained. Numbers: `docs/results/reglu_block/proof.json`.
+
+### The PRNG's cost
+
+The task allowed cutting the hash cost if it stayed bit-exact. **This was not done.** These are estimates only, not
+built. The draw's 33-bit input decomposition (~5 gates per bit) could become a constant-add ripple on the key's
+bits, which `key` already has (~2.5 gates per bit). The bit extractions could feed later forms without materializing
+each bit (4 instead of 5 gates per bit). Together that would take a draw from ~640 to roughly 450–500 gates with the
+same stream. A larger cut needs random bits supplied as committed state, which changes the statement rather than the
+gates.
+
+### What is and isn't shown
+
+Shown: a complete training step of a one-block transformer: forward, loss gradient, backward, all seven trit
+updates, the SR rule for every non-ternary parameter with clipping, and the schedule. All of it runs as one fixed
+ReGLU program over a state that holds the whole model and its optimizer. It is exact to the bit against the repo's
+integer trainer for 48 steps over 3 seeds, its parts are exact on random inputs, and one step is proved and verified.
+
+Not shown:
+
+- **larger shapes**: only V = 5, D = 4, H = 2, F = 4, T = 3, one layer and one window were composed (parts at a few
+  more sizes). The fits above are in sample. A d = 768 block is not extrapolated here, because the SiLU tables and the
+  per-row norm costs scale differently from the matrix products;
+- **the loss value**: `iln` is not lowered, because only the gradient enters the step. The trainer's saturation
+  counts, `max_flips`, the SR rule's clip and renormalization counters and evaluation are diagnostics and are not
+  state;
+- **other configurations**: the `HP` options not taken: err_dw = 1 (ternary errors), sign-SGD, scale_group = 0,
+  acc_frac > 0, lag on;
+- **the hybrid**: `intref_hybrid.py`'s trainer (int16 masters with momentum, triadic FFN, ternary K/V) is not lowered;
+- **the domain**: exactness holds while `dom` = 0, that is, gains within ±256, row scales below 2³⁸ and the spec's
+  own limits. The runs never left it, but nothing shows that long training stays inside;
+- **data and chaining**: the host writes the batch; the proof is one tick, and widths calibrated on 12 ticks may not
+  cover other runs.
+
 ## Reproduce
 
 ```sh
@@ -217,4 +373,18 @@ $W reglu-calibrate d16s0.rprog d16s*/tick*.states --out d16.widths --slack 20
 $W reglu-setup d16s0.rprog d16.widths --out d16.setup
 WIRE_STARK_THREADS=2 $W reglu-prove d16s0.rprog d16.widths d16.setup d16s0/tick6.states --from 0 --to 1 --dir proof6
 $W reglu-verify d16s0.rprog d16.widths d16.setup proof6/tick_0000.proof --initial d16s0/tick6.states:0 --final d16s0/tick6.states:1
+```
+
+The block step:
+
+```sh
+uv run pytest -q -n 3 tests/test_reglu_block.py
+uv run python -m tfs.reglu_block_eval parts --out parts.json                  # parts: exactness, gates, fits
+uv run python -m tfs.reglu_block_eval block --k 6 --seeds 3 --out block.json  # the composed step vs the Trainer
+uv run python -m tfs.reglu_block_eval export --k 4 --seeds 3 --out build/reglu_block/b
+cd build/reglu_block && W=../../wire_stark/target/release/wire_stark
+$W reglu-calibrate b.rprog b/s*_tick*.states --out b.widths --slack 4
+$W reglu-setup b.rprog b.widths --out b.setup
+WIRE_STARK_THREADS=2 $W reglu-prove b.rprog b.widths b.setup b/s0_tick3.states --from 0 --to 1 --dir proof3
+$W reglu-verify b.rprog b.widths b.setup proof3/tick_0000.proof --initial b/s0_tick3.states:0 --final b/s0_tick3.states:1
 ```
