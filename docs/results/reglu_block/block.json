@@ -11,26 +11,26 @@
   "steps_max": 1048576,
   "debug": false
  },
- "gates": 936580,
- "build_s": 11.8,
- "build_peak_mb": 807,
+ "gates": 962341,
+ "build_s": 12.3,
+ "build_peak_mb": 825,
  "stages": {
   "schedule": 1128,
-  "forward": 130084,
+  "forward": 138859,
   "loss": 13983,
-  "backward": 526665,
+  "backward": 544317,
   "trit_update": 110885,
-  "sr_rule": 153325,
+  "sr_rule": 152659,
   "state": 510
  },
  "kinds": {
-  "affine": 206901,
-  "relu": 366984,
-  "constant_product": 311336,
-  "product": 51359,
-  "total": 936580,
-  "edges": 3198892,
-  "wires": 951538
+  "affine": 215345,
+  "relu": 375829,
+  "constant_product": 320108,
+  "product": 51059,
+  "total": 962341,
+  "edges": 3280781,
+  "wires": 977316
  },
  "state": {
   "typed": 810,
@@ -255,7 +255,7 @@
    "loss_sum": 330482
   }
  ],
- "tick_ms": 4.26,
+ "tick_ms": 4.37,
  "exact_steps": 18,
  "total_steps": 18
 }

@@ -6,16 +6,16 @@
      2,
      4
     ],
-    "gates": 22259,
+    "gates": 25817,
     "bad": 0,
     "kinds": {
-     "affine": 5285,
-     "relu": 8846,
-     "constant_product": 6152,
-     "product": 1976,
-     "total": 22259,
-     "edges": 76217,
-     "wires": 22632
+     "affine": 6431,
+     "relu": 10040,
+     "constant_product": 7410,
+     "product": 1936,
+     "total": 25817,
+     "edges": 87495,
+     "wires": 26202
     },
     "rows": 2,
     "elems": 8,
@@ -26,16 +26,16 @@
      3,
      4
     ],
-    "gates": 33386,
+    "gates": 38723,
     "bad": 0,
     "kinds": {
-     "affine": 7925,
-     "relu": 13269,
-     "constant_product": 9228,
-     "product": 2964,
-     "total": 33386,
-     "edges": 114323,
-     "wires": 33767
+     "affine": 9644,
+     "relu": 15060,
+     "constant_product": 11115,
+     "product": 2904,
+     "total": 38723,
+     "edges": 131240,
+     "wires": 39116
     },
     "rows": 3,
     "elems": 12,
@@ -46,16 +46,16 @@
      3,
      8
     ],
-    "gates": 55299,
+    "gates": 63204,
     "bad": 0,
     "kinds": {
-     "affine": 13083,
-     "relu": 22038,
-     "constant_product": 15150,
-     "product": 5028,
-     "total": 55299,
-     "edges": 191547,
-     "wires": 55708
+     "affine": 15342,
+     "relu": 24861,
+     "constant_product": 18093,
+     "product": 4908,
+     "total": 63204,
+     "edges": 217752,
+     "wires": 63625
     },
     "rows": 3,
     "elems": 24,
@@ -66,16 +66,16 @@
      4,
      8
     ],
-    "gates": 73729,
+    "gates": 84269,
     "bad": 0,
     "kinds": {
-     "affine": 17441,
-     "relu": 29384,
-     "constant_product": 20200,
-     "product": 6704,
-     "total": 73729,
-     "edges": 255393,
-     "wires": 74154
+     "affine": 20453,
+     "relu": 33148,
+     "constant_product": 24124,
+     "product": 6544,
+     "total": 84269,
+     "edges": 290333,
+     "wires": 84706
     },
     "rows": 4,
     "elems": 32,
@@ -83,11 +83,11 @@
    }
   ],
   "fit": {
-   "rows": 3822.2,
-   "elems": 1826.1,
+   "rows": 4745.2,
+   "elems": 2040.1,
    "one": 6.4
   },
-  "fit_max_rel_err": 1.4187046753369566e-05
+  "fit_max_rel_err": 1.2231842339810635e-05
  },
  "attn": {
   "sizes": [
@@ -269,16 +269,16 @@
      4,
      5
     ],
-    "gates": 44452,
+    "gates": 46213,
     "bad": 0,
     "kinds": {
-     "affine": 10326,
-     "relu": 17020,
-     "constant_product": 14829,
+     "affine": 11115,
+     "relu": 17437,
+     "constant_product": 15384,
      "product": 2277,
-     "total": 44452,
-     "edges": 151458,
-     "wires": 44754
+     "total": 46213,
+     "edges": 156018,
+     "wires": 46497
     },
     "logits": 15,
     "macs": 60,
@@ -291,16 +291,16 @@
      4,
      8
     ],
-    "gates": 62446,
+    "gates": 64207,
     "bad": 0,
     "kinds": {
-     "affine": 14430,
-     "relu": 23806,
-     "constant_product": 21042,
+     "affine": 15219,
+     "relu": 24223,
+     "constant_product": 21597,
      "product": 3168,
-     "total": 62446,
-     "edges": 212382,
-     "wires": 62763
+     "total": 64207,
+     "edges": 216942,
+     "wires": 64506
     },
     "logits": 24,
     "macs": 96,
@@ -313,16 +313,16 @@
      8,
      8
     ],
-    "gates": 102333,
+    "gates": 104681,
     "bad": 0,
     "kinds": {
-     "affine": 23773,
-     "relu": 38792,
-     "constant_product": 33912,
+     "affine": 24825,
+     "relu": 39348,
+     "constant_product": 34652,
      "product": 5856,
-     "total": 102333,
-     "edges": 349373,
-     "wires": 102728
+     "total": 104681,
+     "edges": 355453,
+     "wires": 105058
     },
     "logits": 32,
     "macs": 256,
@@ -331,12 +331,12 @@
    }
   ],
   "fit": {
-   "logits": 1388.1,
-   "macs": 152.8,
-   "rows": 4334.4,
-   "one": 1458.9
+   "logits": 1386.3,
+   "macs": 153.3,
+   "rows": 4862.7,
+   "one": 1634.9
   },
-  "fit_max_rel_err": 8.532095352447511e-16
+  "fit_max_rel_err": 1.1120960043077045e-15
  },
  "linbwd": {
   "sizes": [
@@ -461,7 +461,7 @@
      4
     ],
     "embed": false,
-    "gates": 12963,
+    "gates": 12903,
     "bad": 0,
     "steps": 32,
     "renorm": null,
@@ -475,7 +475,7 @@
      7
     ],
     "embed": false,
-    "gates": 18066,
+    "gates": 18000,
     "bad": 0,
     "steps": 32,
     "renorm": null,
@@ -489,7 +489,7 @@
      16
     ],
     "embed": false,
-    "gates": 33375,
+    "gates": 33291,
     "bad": 0,
     "steps": 32,
     "renorm": null,
@@ -503,7 +503,7 @@
      4
     ],
     "embed": true,
-    "gates": 38474,
+    "gates": 38294,
     "bad": 0,
     "steps": 32,
     "renorm": [
@@ -520,7 +520,7 @@
      4
     ],
     "embed": true,
-    "gates": 63266,
+    "gates": 62966,
     "bad": 0,
     "steps": 32,
     "renorm": [
@@ -537,7 +537,7 @@
      4
     ],
     "embed": true,
-    "gates": 100454,
+    "gates": 99974,
     "bad": 0,
     "steps": 32,
     "renorm": [
@@ -550,11 +550,11 @@
    }
   ],
   "fit": {
-   "groups": 5766.2,
-   "elems": 1682.3,
+   "groups": 5714.2,
+   "elems": 1680.3,
    "one": 657.8
   },
-  "fit_max_rel_err": 0.014684733219263878
+  "fit_max_rel_err": 0.014753018423724252
  },
  "schedule": [
   {

@@ -475,6 +475,56 @@ class Lo:
             root = IV(root.w, 0, min(root.hi, Rt))          # root^2 <= X throughout
         return IV(root.w, math.isqrt(X.lo), math.isqrt(X.hi))
 
+    def udiv_shl(self, x, k, den):
+        """floor((x << k) / den) for x >= 0, den >= 1, streamed over x's bits: the remainder stays below 2 den, so no
+        wire nears 2^62 however large x << k is (the prover bounds every partial sum below 2^63)."""
+        nb = max(bitlen(x.hi), 1)
+        qb = bitlen((x.hi << k) // den.lo)
+        bits = [IV(b_, 0, 1) for b_ in self.o.ubits(x.w, nb)[0]]
+        Rm = self.zeros(np.broadcast_shapes(x.shape, den.shape))
+        terms = []
+        for i, bit in enumerate([bits[j] for j in reversed(range(nb))] + [None] * k):
+            Rm = self.add(self.mulc(Rm, 2), bit) if bit is not None else self.mulc(Rm, 2)
+            f = self.ge2(Rm, den)
+            Rm = self.fact(self.sub(Rm, self.mul(den, f)), 0, den.hi - 1)
+            j = nb + k - 1 - i
+            if j < qb:
+                terms.append((self.mulc(f, 1 << j), 1))
+        q = self.lin(*terms) if terms else self.zeros(Rm.shape)
+        return IV(q.w, 0, (x.hi << k) // den.lo)
+
+    def recip_pow2(self, r, e):
+        """floor(2^e / r) for r >= 1, streamed (the remainder stays below r)."""
+        qb = bitlen((1 << e) // r.lo)
+        Rm = self.const(np.full(r.shape, 1 << (e - qb)))          # < r.lo
+        terms = []
+        for i in reversed(range(qb)):
+            Rm = self.mulc(Rm, 2)
+            f = self.ge2(Rm, r)
+            Rm = self.fact(self.sub(Rm, self.mul(r, f)), 0, r.hi - 1)
+            terms.append((self.mulc(f, 1 << i), 1))
+        q = self.lin(*terms)
+        return IV(q.w, (1 << e) // r.hi, (1 << e) // r.lo)
+
+    def isqrt_shl(self, x, k):
+        """floor(sqrt(x << k)) for x >= 0, k even, digit by digit from x's bits (the remainder stays below
+        2 root + 1)."""
+        assert k % 2 == 0 and x.lo >= 0
+        nb = max(bitlen(x.hi), 1)
+        bits = [IV(b_, 0, 1) for b_ in self.o.ubits(x.w, nb)[0]]
+        xb = [bits[j] for j in reversed(range(nb))] + [self.zeros(x.shape)] * k
+        if len(xb) % 2:
+            xb = [self.zeros(x.shape)] + xb
+        R_ = self.zeros(x.shape)
+        root = self.zeros(x.shape)
+        for i in range(len(xb) // 2):
+            R_ = self.lin((R_, 4), (xb[2 * i], 2), (xb[2 * i + 1], 1))
+            trial = self.addk(self.mulc(root, 4), 1)
+            f = self.ge2(R_, trial)
+            R_ = self.fact(self.sub(R_, self.mul(trial, f)), 0, 1 << (i + 2))
+            root = self.fact(self.add(self.mulc(root, 2), f), 0, (1 << (i + 1)) - 1)
+        return IV(root.w, math.isqrt(x.lo << k), math.isqrt(x.hi << k))
+
     def table(self, x, tbl, base):
         """tbl[x - base] for x in [x.lo, x.hi] (a constant table): f(lo) + d1 (x - lo) + sum_j d2_j relu(x - j)."""
         f = np.asarray(tbl, np.int64)[x.lo - base:x.hi - base + 1]

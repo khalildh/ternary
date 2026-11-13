@@ -351,7 +351,9 @@ def export(args):
     blk = RB.Block(cfg)
     net = blk.net
     net.layout = {'state': dict(start=0, stop=len(net.program['fw']), shape=[len(net.program['fw'])], dtype='int64')}
-    net.observer_layout = {}
+    ns, ny = len(net.program['fw']), len(net.program['yw'])
+    net.observer_layout = {'obs': dict(start=ns, stop=ny, shape=[ny - ns], dtype='int64')}
+    net.initial = {'state': np.zeros(len(net.program['fw']), np.int64)}
     packed = PackedNetwork(pack(net))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

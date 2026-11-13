@@ -66,10 +66,10 @@ def inorm(L, x, g, n=None):
     az = L.absval(zx)
     ssq = L.sumax(L.mul(az, az))
     ms = L.add(L.udiv_c(ssq, n)[0], L.pick(L.onehot(s), lambda k: R.EPS2 >> (2 * k)))
-    r = L.assume(L.isqrt(L.mulc(ms, 1 << (2 * R.RSQ_FRAC))), r_min(n), 1 << 40)
+    r = L.assume(L.isqrt_shl(ms, 2 * R.RSQ_FRAC), r_min(n), 1 << 40)
     rms = L.shl_v(r, s)
     pos = L.ge(m, 1)
-    a0, _ = L.udiv(L.mulc(m, 1 << (R.F_A + R.RSQ_FRAC)), L.mulc(rms, 127))
+    a0 = L.udiv_shl(m, R.F_A + R.RSQ_FRAC, L.mulc(rms, 127))
     a = L.assume(L.mul(a0, pos), 0, A_MAX)
     Rq0, _ = L.udiv(L.const(np.full(m.shape, 127 << 32)), L.maxk(m, 1))
     Rq = L.mul(Rq0, pos)
@@ -193,7 +193,7 @@ def inorm_bwd(L, x, g, dy, fw, n=None):
     N, D = x.shape
     n = n or D
     s, z, r = fw['s'], fw['z'], fw['r']
-    Rc = L.udiv(L.const(np.full(r.shape, 1 << 62)), r)[0]
+    Rc = L.recip_pow2(r, 62)
     t = L.relu(L.addk(L.bitlen(Rc), -39))
     Rt = L.shr_v(Rc, t)
     # |z Rt| ~ |z| 2^62 / (r 2^t), |z| <= sqrt(n (ms + 1)), r ~ sqrt(ms) 2^7: below 2^(56 + log2 sqrt n)
@@ -226,9 +226,16 @@ def inorm_bwd(L, x, g, dy, fw, n=None):
     au = L.maxax(L.absval(u))
     t2 = L.relu(L.add(L.addk(L.bitlen(au), -62), L.bitlen(Rc)))
     Rt2 = L.shr_v(Rc, t2)
-    ur = mulx(L, u, Rt2.reshape(N, 1), -(1 << 62), 1 << 62)
+    # dx = rshr(u Rt2, sh), sh = 39 + s - t2 >= 12, on Rt2's 12-bit split (u Rt2 nears 2^62): u Rt2 + h = A 2^12 + Bv + h
+    # with A = u (Rt2 >> 12), Bv = u (Rt2 mod 2^12); floor(. / 2^sh) = floor((A + floor((Bv + h) / 2^12)) / 2^(sh - 12))
     sh = L.lin((L.const(np.full(s.shape, 39)), 1), (s, 1), (t2, -1))
-    dx = L.satc(L.rshr_v(ur, sh.reshape(N, 1)))
+    sh12 = L.assume(L.addk(sh, -12), 0, 64)
+    R2h, R2l = L.udiv_c(Rt2, 1 << 12)
+    A_ = mulx(L, u, R2h.reshape(N, 1), -(1 << 50), 1 << 50)          # bitlen(u) + bitlen(Rt2) <= 62
+    Bv = L.mul(u, R2l.reshape(N, 1))
+    h = L.pick(L.onehot(L.addk(sh12, 12)), lambda kk: 1 << (kk - 1))
+    q1 = L.shr_c(L.add(Bv, h.reshape(N, 1)), 12)
+    dx = L.satc(L.shr_v(L.add(A_, q1), sh12.reshape(N, 1)))
     dg = L.sumax(L.rshr_c(L.mul(dy, xh), 16), axis=0)
     return dx, dg
 
@@ -296,7 +303,7 @@ def iqerr8(L, e, seed, ctr):
 def sr_bump(L, h, rem, mm):
     """[r mm < rem 2^32] for r = the hash value h: directly while both sides stay below 2^62, else on r's 16-bit
     halves: with Ph = floor(r mm / 2^32), r mm < rem 2^32 iff Ph < rem."""
-    if mm.hi <= 1 << 30:
+    if mm.hi <= 1 << 26:
         r = L.hval(h)
         return L.ge_terms([(L.mulc(rem, 1 << 32), 1), (L.mul(r, mm), -1)], 1)
     bits = h[0]
@@ -451,19 +458,15 @@ def ks_const(L, rms, eta):
 
 
 def clamp_shr(L, x, S, lo, hi):
-    """clamp(floor(x / 2^S), lo, hi) for a wire S >= 0 with lo = -2^k, hi = 2^k - 1, on |x|: v = min(|x|, 2^k 2^S)
-    (no wire passes |x|'s bound), (qa, ra) = divmod(v, 2^S); x >= 0: min(qa, hi); x < 0: max(-(qa + [ra > 0]), lo)."""
+    """clamp(floor(x / 2^S), lo, hi) for a wire S >= 0 with lo = -2^k, hi = 2^k - 1, on |x|: a (k+1)-bit restoring
+    division of |x| by 2^S gives (qa, ra) when the quotient fits and all ones (>= 2^k, clamped either way) when it
+    doesn't; x >= 0: min(qa, hi); x < 0: max(-(qa + [ra > 0]), lo)."""
     assert lo == -hi - 1
     ax = L.absval(x)
-    Bx = ax.hi
     oh = L.onehot(S)
-    capv = lambda k: min(Bx, (hi + 1) << k)  # noqa: E731
-    v = L.minimum(ax, L.pick(oh, capv))
-    v = IV(v.w, 0, max(capv(k) for k, _ in oh))
-    qmax = max(capv(k) >> k for k, _ in oh)
-    qb = max(bitlen(qmax), 1)
-    q, r, _ = L.o.udiv(v.w, L.dens(oh, qb, v.hi + 1), qb)
-    qa, ra = IV(q, 0, qmax), IV(r, 0, v.hi)
+    qb = bitlen(hi) + 1
+    q, r, _ = L.o.udiv(ax.w, L.dens(oh, qb, ax.hi + 1), qb)
+    qa, ra = IV(q, 0, (1 << qb) - 1), IV(r, 0, ax.hi)
     pos = L.mink(qa, hi)
     neg = L.maxk(L.neg(L.add(qa, L.ge(ra, 1))), lo)
     return L.select(L.ge(L.neg(x), 1), neg, pos)
