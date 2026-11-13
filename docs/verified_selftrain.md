@@ -47,8 +47,11 @@ Every step is ticks of one circuit (state → state); the host only copies outpu
 1. **Tiny loop, no filesystem** (built: [below](#step-1-built)). Calc tool + counter fuzzer + example buffer + the PR #411 training step, a candidate
    weight copy, and an outside judge. Bit-exact against a reference loop; a few ticks proved end to end (fuzz → tool →
    buffer → update) with no host writes in between, so the chain does not break.
-2. **The hybrid's trainer in gates** (`tern/intref_hybrid.py`: int16 masters with momentum, triadic FFN), so the model
-   that is trained is the agent's model family, not only `intref_trainstep`'s.
+2. **The hybrid's trainer in gates** (built: PR #413, [reglu_learn.md](reglu_learn.md) "The integer hybrid's training
+   step"; one step bit-exact and proved, not yet in the loop). Next: swap it into the step-1 loop.
+2b. **Judge and loop gaps from step 1:** the adoption write is outside the proof (ledger only); no sealed test set or
+   fresh-seed confirmation; the tiny model learned calibration, not arithmetic (larger shape, more tasks, a held-out
+   split of the fuzzer's support).
 3. **Filesystem in the circuit**, files as state, replacing the buffer.
 4. **Real tools and task mix** on the integer model.
 
