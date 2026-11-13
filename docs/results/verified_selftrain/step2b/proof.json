@@ -1,0 +1,318 @@
+{
+ "program_id": "af05da2e556ea194",
+ "program_sha256": "727876893cd46ce93871b3ee3ed7874f7cc8bafa3b0f3d97829c214040be537f",
+ "rprog_sha256": "af05da2e556ea1942ac5e1e1cd5f16ebd1cc041d492442f1f58c490cb2fc6fc1",
+ "config": {
+  "K": 16,
+  "R": 2000,
+  "D": 4,
+  "F": 4,
+  "H": 2,
+  "steps": 40000,
+  "warmup": 2000,
+  "run_seed": 1,
+  "fuzz_version": 2,
+  "fuzz_seed": 10169055761,
+  "split_salt": "selftrain-v2-split",
+  "hybrid": {
+   "V": 33,
+   "D": 4,
+   "H": 2,
+   "F": 4,
+   "T": 3,
+   "steps": 40000,
+   "warmup": 2000,
+   "seed": 1,
+   "steps_max": 1048576
+  }
+ },
+ "model_seed": 0,
+ "stretch": "r1_i0: round 1 of instance 0, S_0 = the state just after round 0's adoption write, ticks at phase 0, 1, 2",
+ "round0": {
+  "selected": true,
+  "adopt": true,
+  "gain_q16": [
+   397660,
+   211735,
+   416779
+  ],
+  "mean": 342058.0,
+  "sem": 65394.81958840471,
+  "bar": 130789.63917680942
+ },
+ "calibrate": {
+  "ticks": 75,
+  "slack": 4,
+  "gate_rows": 2263571,
+  "range_rows": 1524930,
+  "segments": 8,
+  "padded_rows": 4198400,
+  "fails": 0,
+  "widths_sha256": "e8f6d9d6e0e19006a9f94cb111bd964299d2773249f0f3b7a0ac0b64dcf0c341"
+ },
+ "setup": {
+  "s": 17.8,
+  "max_rss_bytes": 2397929472
+ },
+ "prove": {
+  "threads": 2,
+  "ticks": [
+   {
+    "tick": 0,
+    "proof": "proof/tick_0000.proof",
+    "bytes": 2782284,
+    "eval_s": 0.01,
+    "prove_s": 152.5,
+    "satisfied": true,
+    "state_in": "d13c89ff575669da",
+    "state_out": "33b8081a5ce828a1",
+    "segments_ms": [
+     [
+      "gate",
+      20,
+      36425
+     ],
+     [
+      "gate",
+      20,
+      35093
+     ],
+     [
+      "gate",
+      18,
+      8579
+     ],
+     [
+      "range",
+      20,
+      30845
+     ],
+     [
+      "range",
+      19,
+      15212
+     ],
+     [
+      "table",
+      18,
+      5989
+     ],
+     [
+      "state-in",
+      11,
+      45
+     ],
+     [
+      "state-out",
+      11,
+      45
+     ]
+    ]
+   },
+   {
+    "tick": 1,
+    "proof": "proof/tick_0001.proof",
+    "bytes": 2782284,
+    "eval_s": 0.01,
+    "prove_s": 151.2,
+    "satisfied": true,
+    "state_in": "33b8081a5ce828a1",
+    "state_out": "1e6a66100a1f9a89",
+    "segments_ms": [
+     [
+      "gate",
+      20,
+      34770
+     ],
+     [
+      "gate",
+      20,
+      35377
+     ],
+     [
+      "gate",
+      18,
+      8518
+     ],
+     [
+      "range",
+      20,
+      30786
+     ],
+     [
+      "range",
+      19,
+      15251
+     ],
+     [
+      "table",
+      18,
+      6026
+     ],
+     [
+      "state-in",
+      11,
+      47
+     ],
+     [
+      "state-out",
+      11,
+      46
+     ]
+    ]
+   },
+   {
+    "tick": 2,
+    "proof": "proof/tick_0002.proof",
+    "bytes": 2782284,
+    "eval_s": 0.01,
+    "prove_s": 152.0,
+    "satisfied": true,
+    "state_in": "1e6a66100a1f9a89",
+    "state_out": "301023c77e72258f",
+    "segments_ms": [
+     [
+      "gate",
+      20,
+      35721
+     ],
+     [
+      "gate",
+      20,
+      35083
+     ],
+     [
+      "gate",
+      18,
+      8973
+     ],
+     [
+      "range",
+      20,
+      30929
+     ],
+     [
+      "range",
+      19,
+      14983
+     ],
+     [
+      "table",
+      18,
+      6010
+     ],
+     [
+      "state-in",
+      11,
+      46
+     ],
+     [
+      "state-out",
+      11,
+      45
+     ]
+    ]
+   }
+  ],
+  "total_s": 456.2,
+  "max_rss_bytes": 4532486144,
+  "peak_footprint_bytes": 5760618984,
+  "min_free_pct": 33
+ },
+ "verify": {
+  "result": "ACCEPT: program af05da2e556ea194 (3 ticks, 8346852 proof bytes) maps S_0 d13c89ff575669da to S_T 301023c77e72258f",
+  "s": 0.64,
+  "max_rss_bytes": 399966208
+ },
+ "rejects": {
+  "wrong final (cand.E.P[0] + 1 in S_3)": "REJECT: the final state is not the last proved state",
+  "wrong start (round 0 state as S_0)": "REJECT: tick 0: its input state is not the previous state (commitment d13c89ff575669da != d8205c3e7a9d41bf)",
+  "ticks 0 and 1 swapped": "REJECT: tick 0: its input state is not the previous state",
+  "tick 1 missing": "REJECT: tick 1: its input state is not the previous state",
+  "host write: S_1 buffer replaced by another TRAIN example, honest tick proved from it, chained after tick 0": "REJECT: tick 1: its input state is not the previous state (commitment 4caa0f5128224430 != 33b8081a5ce828a1)",
+  "the host-written tick alone": "REJECT: tick 0: the LogUp sums of the segments do not balance: a read has no matching write"
+ },
+ "hostwrite": {
+  "tamper": {
+   "from_row": 1,
+   "old": [
+    [
+     9,
+     31,
+     0
+    ],
+    [
+     31,
+     0,
+     9
+    ]
+   ],
+   "new": [
+    [
+     1,
+     31,
+     10
+    ],
+    [
+     31,
+     10,
+     11
+    ]
+   ]
+  },
+  "prove": [
+   {
+    "tick": 0,
+    "proof": "hw/tick_0000.proof",
+    "bytes": 2782284,
+    "eval_s": 0.01,
+    "prove_s": 152.5,
+    "satisfied": true,
+    "state_in": "4caa0f5128224430",
+    "state_out": "8f529929722cfff8",
+    "segments_ms": [
+     [
+      "gate",
+      20,
+      35681
+     ],
+     [
+      "gate",
+      20,
+      35705
+     ],
+     [
+      "gate",
+      18,
+      8612
+     ],
+     [
+      "range",
+      20,
+      30493
+     ],
+     [
+      "range",
+      19,
+      15455
+     ],
+     [
+      "table",
+      18,
+      6059
+     ],
+     [
+      "state-in",
+      11,
+      45
+     ],
+     [
+      "state-out",
+      11,
+      45
+     ]
+    ]
+   }
+  ]
+ }
+}

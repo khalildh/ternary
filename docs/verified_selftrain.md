@@ -1,6 +1,8 @@
 # Verified self-training in the clocked circuit: design
 
-Status: step 1 (the tiny loop, no filesystem) is built and measured: [Step 1: built](#step-1-built). Steps 2–4 are
+Status: step 1 (the tiny loop, no filesystem) is built and measured: [Step 1: built](#step-1-built). Step 2b (the
+integer hybrid's training step in the loop, a held-out split, a two-tier judge) is built, exact and proved, but the
+loop did not learn to generalize (pre-registered null): [Step 2b](#step-2b-the-hybrid-in-the-loop). Steps 3–4 are
 proposals.
 
 ## Goal
@@ -40,7 +42,8 @@ Every step is ticks of one circuit (state → state); the host only copies outpu
 | training step in gates, bit-exact, proved | `docs/reglu_learn.md` (PRs #408, #411) |
 | per-tick STARK proofs | `wire_stark/`, `docs/wire_stark.md` |
 | interpretability and intervention kit | `tfs/reglu_kit/`, `docs/reglu_kit.md` |
-| **step 1: the tiny loop in one circuit, proved over 3 chained ticks** | `tfs/selftrain*.py`, below |
+| **step 1: the tiny loop in one circuit, proved over 3 chained ticks** | `tfs/selftrain.py`, `selftrain_judge.py`, `selftrain_eval.py`, below |
+| **step 2b: the hybrid's step in the loop, held-out split, two-tier judge, proved over 3 chained ticks** | `tfs/selftrain2*.py`, below |
 
 ## Missing, in build order
 
@@ -48,10 +51,12 @@ Every step is ticks of one circuit (state → state); the host only copies outpu
    weight copy, and an outside judge. Bit-exact against a reference loop; a few ticks proved end to end (fuzz → tool →
    buffer → update) with no host writes in between, so the chain does not break.
 2. **The hybrid's trainer in gates** (built: PR #413, [reglu_learn.md](reglu_learn.md) "The integer hybrid's training
-   step"; one step bit-exact and proved, not yet in the loop). Next: swap it into the step-1 loop.
-2b. **Judge and loop gaps from step 1:** the adoption write is outside the proof (ledger only); no sealed test set or
-   fresh-seed confirmation; the tiny model learned calibration, not arithmetic (larger shape, more tasks, a held-out
-   split of the fuzzer's support).
+   step"), and **in the loop** (built: [step 2b](#step-2b-the-hybrid-in-the-loop); bit-exact, 3 chained ticks proved).
+2b. **Judge and loop gaps from step 1:** a held-out split the fuzzer cannot cross, a sealed tier and confirmation on
+   fresh streams and fresh model seeds are built (step 2b). Still open: **a loop that actually learns**. The
+   restart-from-cur rounds stalled at initialization or near 10k steps on 3 fresh seeds, though the same model
+   generalizes when trained plainly. Candidates that continue their own trajectory and are judged at checkpoints are
+   the next thing to try. The adoption write is still outside the proof (ledger only).
 3. **Filesystem in the circuit**, files as state, replacing the buffer.
 4. **Real tools and task mix** on the integer model.
 
@@ -235,4 +240,222 @@ $W reglu-verify st.rprog st.widths st.setup proof/tick_000{0,1,2}.proof --initia
 WIRE_STARK_THREADS=2 $W reglu-prove st.rprog st.widths st.setup st/hostwrite.states --from 0 --to 1 --dir hw
 $W reglu-verify st.rprog st.widths st.setup proof/tick_0000.proof hw/tick_0000.proof \
    --initial st/r1_i0.states:0 --final st/hostwrite.states:1                     # REJECT: the chain breaks
+```
+
+## Step 2b: the hybrid in the loop
+
+Step 1's loop with **the integer hybrid's training step** (PR #413, `tfs/reglu_hybrid.py`) in place of #411's block,
+at a shape found to learn, on a wider calc task set with a split the fuzzer never crosses, and a two-tier judge. Code:
+`tfs/selftrain2_spec.py` (tasks, split, fuzzer v2, tool, serializer, baselines), `tfs/selftrain2.py` (the circuit and
+the reference loop), `tfs/selftrain2_judge.py`, `tfs/selftrain2_eval.py` (lockstep, run, compare, export),
+`examples/selftrain2_fuzz.tern` (split, fuzzer and tool in tern), `scripts/research_selftrain2/` (the sweep and the
+analysis), `tests/test_selftrain2.py`. Results: `docs/results/verified_selftrain/step2b/`.
+
+### Pre-registration
+
+Written and committed after the exploratory sweep and one tuning run (both below, dev only), **before** the final
+loop runs and before any sealed score was computed for any trained model.
+
+**Tasks and split.** a OP b with a, b ∈ 0..K−1, OP add or sub (sub: a ≥ b). Every task is ranked by
+SHA-256(`selftrain-v2-split:K:a:op:b`). The first round(0.15 n) are DEV, the next as many SEALED, the rest TRAIN.
+At K = 16: 392 tasks, **274 TRAIN, 59 DEV, 59 SEALED** (split SHA-256 `fe74e6ad…`). Fuzzer v2 draws
+TRAIN[u mod 274], u = lowbias32(prng_key(FUZZ_SEED, n + inst·2²⁰)) mod 2¹⁶. It never draws a dev or sealed task. Tokens:
+one per value 0..30, ADD = 31, SUB = 32 (V = 33). Window tok = [a, OP, b], tgt = [OP, b, r]. The answer is the target
+at position 2. Held-out pairs are held out as pairs: their operands all occur in TRAIN tasks.
+
+**Shape choice criterion.** Among the shapes swept (one layer, H = 2, T = 3, every `Trainer` option at its default),
+take the smallest by gate count whose dev accuracy over 4 sweep seeds is clearly above the best dev baseline (3 / 59),
+and which fits this Mac's build and proof budget. One reading of "clearly" is mean − 2·sem above the best baseline.
+On that reading K16 D4 F2 also qualifies (mean 5.5 over its 2 seeds), but its margin is under 3 tasks, so the choice
+is **K = 16, D = 4, F = 4**: 7, 5, 15, 9 / 59 over 4 seeds, mean 9.0, a 2-sem lower bound of 4.7. It is 2.02 M gates,
+1.14× D4 F2. The D = 8 shapes learn more (D8 F4: 13, 11, 15, 10 / 59), but D8 F4 is 3.58 M gates. By step 1's
+proof cost (4.2 GB per 1 M gates) its proof does not fit in 24 GB beside the shared load.
+
+**The loop.** R = 2000 ticks per round. The candidate's schedule is steps = 40000 with warmup = 2000, so it keeps its
+step counter across adoptions. 3 selection instances (fuzz streams 0, 1, 2) and 40 rounds. In the tuning run (model
+seed 0), rounds of 250 and 1000 ticks stalled: no round won after the second adoption. At 2000 ticks, 10 of 25 rounds
+were adopted, cur.t reached 20,000 and dev reached 11 / 59, still improving.
+
+**Judge** (`selftrain2_judge.py`, pinned by SHA-256 with the split, checked every round). Selection: for each
+instance, gain_s = dev_loss(cur) − dev_loss(cand_s), the answer loss in Q16 summed over the 59 dev tasks. Pass if
+mean − 2·sem > 0 and gain₀ > 0. **Confirmation on fresh seeds**: on a pass, the same round is run from cur on 2 fresh
+fuzz streams (1024 + 2·round + c) that are never selection streams. Adopt instance 0's candidate only if both
+confirmation gains are > 0. The sealed set is scored every 10 rounds into the run log and never passed to the
+decision functions.
+
+**Final runs**: fresh model seeds **10, 11, 12**, not used by the sweep (0–3) or the tuning (0), in the circuit.
+**Metrics**: the final current weights' SEALED answer accuracy and answer loss, against the sealed baselines: uniform
+1.79 / 59 (3.50 nats), the TRAIN answers' majority 1 / 59 (3.36 nats), copy-the-second-operand 5 / 59 and
+copy-the-first-operand 7 / 59. Intervals: Wilson 95% per seed (59 tasks) and pooled (177 trials, not independent
+across seeds), and a t interval over the seeds' accuracies. **Criterion** (`scripts/research_selftrain2/analyze.py`):
+the model learned to generalize if (1) every seed's sealed accuracy is above the best sealed baseline (7 / 59), (2) the
+pooled Wilson lower bound is above 7 / 59, and (3) the mean sealed loss is below uniform. Any other outcome is
+reported as it is.
+
+**Exactness**: the reference backend runs the same loop for seeds 10 and 11, and every per-round state hash (3
+selection instances and the confirmation instances) must match the circuit's. A lockstep run compares every state
+after every tick and every host write, at the final shape, for model seeds 0 and 1.
+
+### The sweep, outside the circuit
+
+`scripts/research_selftrain2/sweep.py` runs `intref_hybrid.Trainer`, the spec the circuit is exact to, on fuzzer v2's
+TRAIN stream with no judge and no rounds. It scores TRAIN and DEV only, never the sealed set. One window per step.
+Dev answer accuracy at the end, per seed (`docs/results/verified_selftrain/step2b/sweep*.json`):
+
+| K (tasks, dev) | shapes, steps | train acc | dev acc | best dev baseline |
+|---|---|---|---|---|
+| 4, 5, 8 (32–100, 4–15) | D 4 / 8 / 16 × F 2 / 4, 1k and 4k steps, 3 seeds | up to 28 / 28 at K = 5, D = 16 | at or below chance in all 54 runs | 1 / 4, 2 / 6, 2 / 15 |
+| 5 and 8 | D8 F2 / F4, 40k steps, lr ×1 / ×4, 2 seeds | 24–28 / 28 (K5), 33–65 / 70 (K8) | 0–1 / 6, 0–3 / 15; dev loss 4–8 nats | 2 / 6, 2 / 15 |
+| 10 (155, 23) | D8 F4, 40k steps, 2 seeds × lr ×1 / ×4 | 60–91 / 109 | 1–5 / 23 | 4 / 23 |
+| **16 (392, 59)** | D4 F2, 40k steps | 55, 65 / 274 | **5, 6** / 59 (2.5 nats) | 3 / 59 (uniform 3.50 nats) |
+| | **D4 F4**, 40k steps, 4 seeds | 70–101 / 274 | **7, 5, 15, 9** / 59 (2.18–2.40 nats) | |
+| | D8 F2, 40k steps | 81, 110 / 274 | 12, 12 / 59 | |
+| | D8 F4, 40k steps, 4 seeds | 119–137 / 274 | 13, 11, 15, 10 / 59 (1.82–2.02 nats) | |
+
+The small task sets are **memorized, not generalized**. At K ≤ 10 the model fits most TRAIN tasks and stays at or
+below chance on held-out pairs, and its dev loss rises as train accuracy rises. Generalization appears only at K = 16,
+where 274 training tasks are more than these shapes memorize in 40k steps: dev accuracy is 3–5× the best dev baseline
+and dev loss is 1–1.7 nats below uniform. Two runs of the same seed gave the same numbers, as exactness says they must.
+
+### Exactness
+
+| Check | Result |
+|---|---|
+| lockstep at the final shape (`lockstep.json`): every state of every instance after every tick, and after every host write; 4 rounds × 3 instances × 2000 ticks per model seed, plus confirmation instances; writes on judge passes and forced on others | model seed 0: **30,012 / 30,012** ticks equal in all 1,623 values; seed 1: **32,013 / 32,013**; 6 adoption writes, 14,007 confirmation ticks; `dom` = 0 |
+| the final runs, reference backend vs circuit, per-round SHA-256 of every instance's whole state (`compare_s1{0,1}.json`) | seed 10: 40 rounds, 120 state hashes equal, same ledger head; seed 11: 40 rounds, **138** hashes equal (9 rounds with confirmations), same ledger head. 516,018 circuit ticks behind them |
+| tests (`tests/test_selftrain2.py`; a smaller loop: K = 3, D = 4, F = 2, R = 3) | lockstep through confirmations and writes; the buffer is the previous tick's fuzz → tool → serialize; adoption touches only `cur.*`; the loop counter past its domain is counted in `dom`; the split is disjoint and fuzzer v2 never draws a dev or sealed task; the tern reference prints the spec's examples (K = 5, 16) |
+| the split, fuzzer, tool and serializer in tern (`examples/selftrain2_fuzz.tern`, SHA-256 ranking by `import sha256`) | the same examples as the Python spec |
+| `dom` | 0 in every run: 784,032 ticks of the final runs plus the lockstep |
+
+**Program.** K = 16, D = 4, H = 2, F = 4, T = 3, R = 2000: **2,022,175 gates** (affine 574,983 / relu 732,915 /
+constant product 587,706 / product 126,571), 6.58 M edges, every gate in the next state's cone. By stage: fuzz 2,574,
+tool 13, buffer 12, select 1,616, the hybrid's step 2,016,348 (forward 131,079, loss 89,712, backward 794,774, clip
+26,300, srm rule 972,625), commit 1,612. State: **1,623 values** (two hybrid trainer states of 806 values, the
+counters, the buffer). Program SHA-256 `727876893cd46ce9…`. Build 18–26 s, about 1 GB. One C-executor tick takes
+8.3 ms on a quiet machine and 13–20 ms beside the other runs. Only new files were added (and this doc), so the
+programs of #411, #413, #414 and the shipped toy are unchanged.
+
+### Did it learn? The pre-registered result
+
+Three fresh model seeds, 40 rounds each, in the circuit, 3,300–3,600 s per run
+(`final_circuit_s1{0,1,2}.json`, `final_summary.json`):
+
+| model seed | rounds passing selection | adopted (rounds) | confirmation vetoes | cur.t | train | dev | **sealed** |
+|---|---:|---|---:|---:|---:|---:|---:|
+| 10 | 0 / 40 | **0** | 0 | 0 | 9 / 274 | 2 / 59, 3.78 nats | **1 / 59**, 3.74 nats |
+| 11 | 9 / 40 | 6 (0, 1, 2, 6, 25, 37) | 3 | 11,999 | 41 / 274 | 4 / 59, 2.73 nats | **9 / 59**, 2.58 nats |
+| 12 | 7 / 40 | 5 (3, 4, 5, 6, 8) | 2 | 10,000 | 47 / 274 | 3 / 59, 2.81 nats | **2 / 59**, 2.89 nats |
+
+Sealed baselines: uniform 1.79 / 59 (3.50 nats), majority 1 / 59 (3.36 nats), copy-b 5 / 59, **copy-a 7 / 59**.
+
+| criterion (pre-registered) | result |
+|---|---|
+| every seed's sealed accuracy > 7 / 59 | **no**: 1, 9, 2 |
+| pooled Wilson 95% lower bound > 7 / 59 (11.9%) | **no**: 12 / 177 = 6.8%, [3.9%, 11.5%] |
+| mean sealed loss < uniform (3.50 nats) | yes: 3.07 nats, but the t interval over 3 seeds is [1.58, 4.57] |
+| **met** | **no** |
+
+**The loop did not learn to generalize.** The cause is the loop, not the model or the circuit. The same shape reaches
+5–15 / 59 dev in 40k plain steps, and the loop's adopted weights stopped at 10k–12k steps, and at 0 steps for
+seed 10. The judge's greedy rule stalls:
+
+- **Seed 10 never left its initialization.** Every round restarts the candidate from cur at t = 0, and the first
+  2000 steps of warmup raise the dev loss: all 120 candidates scored 3.79–4.13 nats, against 3.78 for the initial weights before the generalizing phase
+  the sweep saw after ~10k steps. A rule that keeps only rounds that win on dev cannot cross that hump. 0 of 40
+  rounds had a positive mean gain.
+- **Seeds 11 and 12 stalled near 10k steps.** From round 10 on, the candidates' dev gains ran from −1.5 M to +0.68 M
+  (seed 11) and from −3.5 M to +0.58 M (seed 12), Q16 summed over the 59 tasks: a 2000-step round at the schedule's
+  high lr moves the dev loss more than it improves it. 25 and 16 rounds had a positive mean gain, but most fell within
+  2·sem. The fresh-stream confirmation vetoed 3 and 2 of the selected rounds, which is its job. Seed 12 adopted
+  nothing after round 8.
+- The tuning run (seed 0, 25 rounds) had progressed: 10 adoptions, dev 11 / 59. That was seed luck, and the
+  pre-registered fresh seeds show it.
+
+What did hold: the judge kept nothing that hurt dev. Seed 11's sealed accuracy, 9 / 59 (2.58 nats, against
+2 / 59 and 3.79 at the start), is above every baseline, but one seed in three is not the pre-registered claim. Its
+dev score fell from 7 / 59 to 4 / 59 while its dev loss improved: the judge selects on loss, not on accuracy. For
+the next attempt, untested here: rounds that continue the candidate's own trajectory, not restart it, and are judged
+at checkpoints; or an lr schedule that is short within a round; or a judge on a lower-variance score, such as more
+dev tasks or a smoothed loss.
+
+### Proof of a chained stretch
+
+`selftrain2_eval.py export` (model seed 0) runs round 0 of 3 instances with the judge between rounds, then 12 ticks
+of round 1. The judge adopted round 0, so round 1 starts from the host's write. Widths were calibrated with
+`reglu-calibrate --slack 4` on 75 ticks: the last 13 of round 0 and the first 12 of round 1, for each instance. That
+gave 0 failing gates, 2,263,571 gate rows, 1,524,930 range rows and 8 segments, **4,198,400 padded rows** (step 1:
+2.62 M). The stretch proved is round 1 of instance 0, S₀ → S₃. S₀ is the state just after the adoption write. Tick 0
+is phase 0: reset cand := cur, then a step of the hybrid on the example the last tick of round 0 wrote. Ticks 1 and 2
+follow, and each tick fuzzes the next example. Before proving, the estimate from #411's 10 M-row tick (5.3 GB RSS)
+and step 1 was 5–6.5 GB. The prover ran under a watchdog that would stop it below 25% free memory. Free memory stayed
+at 33% or more. Numbers: `docs/results/verified_selftrain/step2b/proof.json`.
+
+| | 3 chained ticks |
+|---|---|
+| program | 2,022,175 gates, program id `af05da2e556ea194`, widths `e8f6d9d6…` |
+| setup | 17.8 s, 2.4 GB |
+| prove | **152.5 / 151.2 / 152.0 s** per tick on 2 threads (main commitments 20.1 s, gate segments 35.7 + 35.1 + 9.0 s, range 30.9 + 15.0 s, table 6.0 s); 456 s in all; **4.53 GB** max RSS (5.76 GB footprint) |
+| proofs | **2,782,284 bytes** per tick, 8,346,852 in all |
+| verify the chain | **0.64 s**, 400 MB: `ACCEPT: program af05da2e556ea194 (3 ticks, 8346852 proof bytes) maps S_0 d13c89ff575669da to S_T 301023c77e72258f` |
+| S₃ with one candidate weight + 1 as the final state | REJECT: the final state is not the last proved state |
+| round 0's state as the initial state; ticks 0 and 1 swapped; tick 1 missing | REJECT (input commitment ≠ previous state) |
+| **a host write inside the stretch**: S₁'s buffer replaced by another TRAIN example (1 + 10 = 11 for the fuzzer's 9 + 0 = 9), and the honest tick from there proved (152.5 s) | chained after tick 0: **REJECT: tick 1: its input state is not the previous state** (`4caa0f5128224430 != 33b8081a5ce828a1`) |
+
+The edited tick's proof does not verify even alone (`the LogUp sums of the segments do not balance`). The prover
+reported its constraints satisfied, so the likely cause is the same as step 1's label-only edit: the edited example
+takes some value outside the widths calibrated on the honest ticks, and the range lookup misses. That limits
+completeness for inputs the calibration never saw. It does not touch soundness, and the chain rejects the edit at the
+state commitment regardless.
+
+The statement of the chain is the same as step 1's, with the hybrid: *the program with hash H (fuzzer v2 with the
+TRAIN list as constants, the calc-semantics tool, the serializer, the integer hybrid's training step on the
+candidate) under widths H_w takes the committed S₀ through three ticks to the committed S₃.*
+
+### What is and isn't shown
+
+Shown:
+
+- the integer hybrid's complete training step (#413: ternary K / V attention, the triadic FFN, the hybrid's error
+  quantizers, clipping, the `srm` rule) running inside the self-training loop as one fixed ReGLU program, with fuzzer
+  v2, the tool, the buffer, the candidate copy and its round reset, at K = 16, D = 4, F = 4 (2.02 M gates);
+- exact to the bit against the reference loop composed from calc's spec and `intref_hybrid.Trainer`: 62,025 ticks
+  compared value by value (2 model seeds, through 6 adoption writes and the confirmation instances), and 80 rounds
+  of the final runs compared by state hash (258 hashes over 516k circuit ticks). `dom` = 0 throughout;
+- a held-out test of generalization: a TRAIN / DEV / SEALED split by hash, which the fuzzer cannot cross (in its
+  program hash). In the spec sweep, the hybrid at this shape generalizes to unseen operand pairs (7, 5, 15, 9 / 59 dev
+  over 4 seeds, against a best baseline of 3), at K = 16 only. At K ≤ 10 it memorizes;
+- a two-tier, hash-pinned judge with confirmation on fresh fuzz streams. The sealed tier is never read by the
+  decision. The pre-registered final runs were on fresh model seeds;
+- a STARK proof of 3 chained ticks of the new loop (152 s and 4.5 GB per tick). A host write inside the stretch, a
+  wrong final state, a wrong start, swapped or missing ticks are all rejected.
+
+Not shown:
+
+- **that the loop learns the task**: the pre-registered criterion failed. Sealed accuracy was 1, 9, 2 / 59 against
+  a best baseline of 7. The judge's restart-from-cur rounds stall: at initialization (seed 10, 0 adoptions) or near
+  10k steps (seeds 11, 12). The model can generalize at this shape (the sweep), but this loop does not get it there;
+- **the judge or the adoption in the proof**: unchanged from step 1, the write between rounds is in the ledger only;
+- **calc_net itself**: the tool is a 13-gate add/sub with calc's semantics on 0..15, checked against `calc.respond`;
+- **larger shapes in the proof**: D8 F4 (3.58 M gates) learns more in the sweep but was not built into a proof here;
+- **more than one layer, B > 1, masked targets**: as in #413.
+
+### Reproduce
+
+```sh
+export PYTHONPATH=. TERN_NO_GPU=1 TERN_THREADS=2
+uv run pytest -q -n 2 tests/test_selftrain2.py
+uv run python scripts/research_selftrain2/sweep.py --K 16 --D 4 --F 4 --steps 40000 --seeds 4 --out sweep.json
+A="--K 16 --D 4 --F 4 --R 2000 --steps 40000 --warmup 2000 --rounds 40"
+uv run python -m tfs.selftrain2_eval lockstep $A --rounds 4 --model-seeds 0,1 --out lockstep.json
+uv run python -m tfs.selftrain2_eval run --backend circuit $A --model-seed 10 --out final_circuit_s10.json   # 11, 12
+uv run python -m tfs.selftrain2_eval run --backend ref $A --model-seed 10 --out final_ref_s10.json           # 11
+uv run python -m tfs.selftrain2_eval compare final_ref_s10.json final_circuit_s10.json
+uv run python scripts/research_selftrain2/analyze.py final_circuit_s1{0,1,2}.json
+uv run python -m tern examples/selftrain2_fuzz.tern 16 0 8        # the first 8 examples of stream 0, in tern
+uv run python -m tfs.selftrain2_eval export $A --model-seed 0 --window 12 --out build/st2/ex/st
+cd build/st2/ex && W=../../../wire_stark/target/release/wire_stark
+$W reglu-calibrate st.rprog st/r*_i*.states --out st.widths --slack 4
+$W reglu-setup st.rprog st.widths --out st.setup
+WIRE_STARK_THREADS=2 $W reglu-prove st.rprog st.widths st.setup st/r1_i0.states --from 0 --to 3 --dir proof
+$W reglu-verify st.rprog st.widths st.setup proof/tick_000{0,1,2}.proof --initial st/r1_i0.states:0 --final st/r1_i0.states:3
 ```
