@@ -384,6 +384,83 @@ def parts(args):
     Path(args.out).write_text(json.dumps(out, indent=1) + '\n')
 
 
+def state_bytes(cfg):
+    from . import reglu_hybrid as RH
+    typed = flat = 0
+    for name, shape, lo, hi in RH.ports(cfg):
+        k = int(np.prod(shape))
+        flat += 8 * k
+        typed += k * (1 if hi <= 127 and lo >= -128 else 2 if hi <= 32767 and lo >= -32768 else
+                      4 if hi < 1 << 31 and lo >= -(1 << 31) else 8)
+    return dict(typed=typed, flat_int64=flat, values=flat // 8)
+
+
+def block(args):
+    from . import reglu_hybrid as RH
+    cfg = RH.HybridConfig(V=args.V, D=args.D, H=args.H, F=args.F, T=args.T, steps=args.total, warmup=args.warmup)
+    t0 = time.time()
+    circ = RH.Hybrid(cfg)
+    built = time.time() - t0
+    res = dict(config=cfg.__dict__, gates=circ.gates, build_s=round(built, 1), build_peak_mb=peak_mb(),
+               stages=circ.stage_counts(), kinds=gate_kinds(circ.net), state=state_bytes(cfg), runs=[])
+    print('gates', circ.gates, res['stages'], res['state'], flush=True)
+    ticks = []
+    plan = [(s, args.k) for s in range(args.seeds)] + ([(args.seeds, args.long)] if args.long else [])
+    for seed, k in plan:
+        cs = None
+        for i, (ts, cs, obs, info) in enumerate(RH.run_both(cfg, circ, seed, seed, k)):
+            bad = RH.compare(cfg, ts, cs)
+            res['runs'].append(dict(seed=seed, step=i + 1, bad=bad, dom=int(cs['dom']), lr=int(obs['lr']),
+                                    gmul=int(obs['gmul']), loss=info['loss'], clips=info['clips']))
+            print(res['runs'][-1], flush=True)
+        t1 = time.time()
+        for _ in range(5):
+            circ.run(dict(cs))
+        ticks.append((time.time() - t1) / 5)
+    res['tick_ms'] = round(1000 * float(np.median(ticks)), 2)
+    res['exact_steps'] = sum(not r['bad'] and r['dom'] == 0 for r in res['runs'])
+    res['total_steps'] = len(res['runs'])
+    res['clipped_steps'] = sum(r['gmul'] < 1 << 16 for r in res['runs'])
+    Path(args.out).write_text(json.dumps(res, indent=1, default=str) + '\n')
+
+
+def export(args):
+    """The composed program and real ticks' states (the input with the batch in its slot, the raw output)."""
+    from . import reglu_hybrid as RH
+    from .packed_reglu import PackedNetwork, pack
+    from .reglu_stark_export import write_program
+    from .reglu_learn_eval import write_states, program_sha
+    cfg = RH.HybridConfig()
+    circ = RH.Hybrid(cfg)
+    net = circ.net
+    net.layout = {'state': dict(start=0, stop=len(net.program['fw']), shape=[len(net.program['fw'])], dtype='int64')}
+    ns, ny = len(net.program['fw']), len(net.program['yw'])
+    net.observer_layout = {'obs': dict(start=ns, stop=ny, shape=[ny - ns], dtype='int64')}
+    net.initial = {'state': np.zeros(len(net.program['fw']), np.int64)}
+    packed = PackedNetwork(pack(net))
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    sha = write_program(packed, out.with_suffix('.rprog'))
+    files = []
+    for seed in range(args.seeds):
+        tr = RH.make_trainer(cfg, seed)
+        cs = RH.trainer_state(cfg, tr)
+        for s, (tok, tgt) in enumerate(RH.batches(cfg, seed, args.k)):
+            tr.step(tok, tgt)
+            inp = circ.flat(dict(cs, tok=tok, tgt=tgt))
+            raw = packed.step(inp)[:len(inp)]
+            assert np.array_equal(raw, circ.net.step(inp)[:len(inp)])
+            cs = {n: raw[a:b].reshape(shape) for n, (a, b, shape, _, _) in circ.in_layout.items()}
+            assert not RH.compare(cfg, RH.trainer_state(cfg, tr), cs) and int(cs['dom']) == 0
+            f = out / f's{seed}_tick{s}.states'
+            write_states(f, [inp, raw])
+            files.append(str(f))
+    info = dict(program=str(out.with_suffix('.rprog')), rprog_sha256=sha, program_sha256=program_sha(net),
+                gates=gate_kinds(net), state_values=len(net.program['fw']), states=files, config=cfg.__dict__)
+    (out / 'export.json').write_text(json.dumps(info, indent=1) + '\n')
+    print(json.dumps({k: v for k, v in info.items() if k != 'states'}, indent=1))
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -394,8 +471,16 @@ def main():
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--only', default='')
     p.add_argument('--out', default='parts.json')
+    p = sub.add_parser('block')
+    for k, v in dict(V=5, D=4, H=2, F=2, T=3, total=20, warmup=3, k=6, seeds=3, long=30).items():
+        p.add_argument('--' + k, type=int, default=v)
+    p.add_argument('--out', default='block.json')
+    p = sub.add_parser('export')
+    p.add_argument('--k', type=int, default=4)
+    p.add_argument('--seeds', type=int, default=3)
+    p.add_argument('--out', default='build/reglu_hybrid/h')
     a = ap.parse_args()
-    dict(parts=parts)[a.cmd](a)
+    dict(parts=parts, block=block, export=export)[a.cmd](a)
 
 
 if __name__ == '__main__':
