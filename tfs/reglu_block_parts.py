@@ -289,7 +289,7 @@ def iqerr8(L, e, seed, ctr):
     key = L.key(seed, ctr)
     h8 = L.hash(key, np.arange(N * n).reshape(N, n))
     bump = sr_bump(L, h8, rem, mm.reshape(N, 1))
-    qv = L.add(q0, bump)
+    qv = L.fact(L.add(q0, bump), 0, 127)               # |e| <= m: q0 <= 127, and q0 = 127 leaves rem = 0
     return L.mul(qv, L.sign(e)), m
 
 
@@ -325,7 +325,7 @@ def iqerr8w(L, e, a, seed, ctr):
     key = L.key(seed, ctr)
     r = L.hval(L.hash(key, np.arange(N * n).reshape(N, n)))
     bump = L.ge_terms([(L.mulc(rem, 1 << 32), 1), (L.mul(r, mw), -1)], 1)
-    qv = L.add(q0, bump)
+    qv = L.fact(L.add(q0, bump), 0, 127)               # |e| <= m: q0 <= 127, and q0 = 127 leaves rem = 0
     return L.mul(qv, L.sign(u2))
 
 
@@ -529,7 +529,7 @@ def trit_update(L, W, A, G, st, eta, gamma, seed, t0, t1):
 def sched(L, s, total, warmup):
     """Q16 schedule factor of the step index s (a wire, s = t - 1 >= 0)."""
     warm = L.bnot(L.ge(s, warmup))
-    A = L.udiv_c(L.mulc(L.addk(s, 1), 65536), warmup)[0] if warmup > 0 else L.zeros(())
+    A = L.udiv_c(L.mulc(L.addk(L.mink(s, warmup - 1), 1), 65536), warmup)[0] if warmup > 0 else L.zeros(())
     span = max(1, total - warmup)
     ds = L.relu(L.addk(s, -warmup))
     f = L.mink(L.udiv_c(L.mulc(ds, 65536), span)[0], 65536)
@@ -661,6 +661,8 @@ def sr_update(L, P, G, nst, lr, lrwd, gmul, seed, t, f=None, e=None):
 
 def idot(L, a, b, shift):
     """intref_signsgd.idot: sum rshr(a b, shift), clamped to +-2^62 (never reached within the bounds here)."""
+    if a is b:                                          # a square: on |a| (nonnegative terms)
+        a = b = L.absval(a)
     s = L.sumax(L.rshr_c(L.mul(a, b), shift).reshape(-1))
     return L.clip(s, -(1 << 62), 1 << 62)
 
@@ -685,7 +687,7 @@ def clip_gmul(L, Ntok, ge, gains, gs):
     nt = Ntok << TS.CLIP_F
     over = L.ge(S2, nt * nt + 1)
     den = L.maxk(L.isqrt(S2), 1)
-    q = L.udiv(L.const(nt << 16), den)[0]
+    q = L.fact(L.udiv(L.const(nt << 16), den)[0], 0, 1 << 16)       # isqrt(S2) >= nt where it is used
     return L.select(over, q, L.const(1 << 16))
 
 
