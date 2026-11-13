@@ -4,8 +4,9 @@ tfs/selftrain3_judge.py).
     run       the loop with the judge on one backend: `circuit` (the ReGLU program on its C evaluator) or `ref` (the
               reference composed from the spec). The candidate (stream 0) trains continuously; at every checkpoint
               (R ticks) the judge scores it against cur on dev; on a selection pass the confirmation replicates (fresh
-              streams, from cur) are started if there are none, caught up to the candidate's steps since cur, and
-              then run beside it until the next adoption. Each round's state hashes are logged, so two runs, one per
+              streams, from cur) are started if there are none and caught up to the candidate's step count; they
+              persist until the next adoption (ticked only when a confirmation needs them: the same states as
+              ticking them beside the candidate). Each round's state hashes are logged, so two runs, one per
               backend, are compared round by round (`compare`).
     compare   two `run` logs: every state hash of every round equal, the same decisions
     lockstep  both backends side by side, every state compared after every tick and after every host write
@@ -120,15 +121,10 @@ def run_loop(lc, backend, rounds, model_seed, lp=None, report_every=5, log=print
         return out
     res['initial'] = rep_of(L3.trainer_part(main.state(), 'cur'))
     t0 = time.time()
-    adopted, since, reps, nsets, rep_ticks = 0, 0, None, 0, 0
+    adopted, reps, nsets, rep_ticks = 0, None, 0, 0
     for rnd in range(rounds):
         J.check_pins(lc, pinned)
         main.ticks(lc.R)
-        since += 1
-        if reps is not None:
-            for r in reps:
-                r.ticks(lc.R)
-            rep_ticks += len(reps) * lc.R
         st = main.state()
         res['dom_max'] = max(res['dom_max'], int(st['dom']))
         cur = J.dev_score(lc, L3.trainer_part(st, 'cur'))
@@ -140,14 +136,16 @@ def run_loop(lc, backend, rounds, model_seed, lp=None, report_every=5, log=print
                  state_hash=J.state_hash(st), cur_hash=J.state_hash(st, 'cur'))
         adopt = False
         if ok:
-            if reps is None:                       # fresh streams, from cur, caught up to the candidate's steps
+            if reps is None:                       # fresh streams, from cur
                 streams = J.confirm_streams(nsets)
                 nsets += 1
                 reps = [main.replicate(s) for s in streams]
-                for r in reps:
-                    r.ticks(since * lc.R + 1)
-                rep_ticks += len(reps) * (since * lc.R + 1)
-                e['replicates_started'] = dict(streams=streams, steps=since * lc.R)
+                e['replicates_started'] = dict(streams=streams, steps_since_cur=int(st['cand.t']) - int(st['cur.t']))
+            for r in reps:                         # caught up to the candidate's steps (lazily: they matter only here)
+                rs = r.state()
+                k = int(st['cand.t']) - int(rs['cand.t']) + (1 - int(rs['full']))   # (a fresh one's first tick
+                r.ticks(k)                                                          # only fills the buffer)
+                rep_ticks += k
             rsts = [r.state() for r in reps]
             res['dom_max'] = max([res['dom_max']] + [int(s['dom']) for s in rsts])
             assert all(int(s['cand.t']) == int(st['cand.t']) for s in rsts)
@@ -159,7 +157,7 @@ def run_loop(lc, backend, rounds, model_seed, lp=None, report_every=5, log=print
         if adopt:
             main.adopt()
             adopted += 1
-            since, reps = 0, None
+            reps = None
             e['write'] = dict(what='cur.* := cand.*', new_cur_hash=J.state_hash(main.state(), 'cur'))
         ent = ledger.add(**e)
         res['rounds'].append(ent)

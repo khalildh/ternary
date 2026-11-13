@@ -1,0 +1,294 @@
+{
+ "args": {
+  "kind": "colr",
+  "N": "100",
+  "mask": "1",
+  "D": "8",
+  "F": "4",
+  "H": "2",
+  "NL": "1",
+  "steps": "80000",
+  "lr": "1",
+  "wfrac": "0.05",
+  "seeds": 3,
+  "seed0": 4,
+  "points": 8,
+  "procs": 3,
+  "out": "docs/results/verified_selftrain/step2c/sweep4a.json"
+ },
+ "baselines": {
+  "colr100m": {
+   "dev": {
+    "n": 2258,
+    "uniform": {
+     "correct": 0.006805796682098766,
+     "nats": 12.712215321391783
+    },
+    "majority": {
+     "answer": 17,
+     "correct": 7
+    },
+    "copy_a": {
+     "correct": 30
+    },
+    "copy_b": {
+     "correct": 24
+    },
+    "nocarry": {
+     "correct": 921
+    }
+   }
+  }
+ },
+ "runs": [
+  {
+   "fmt": "colr100m",
+   "kind": "colr",
+   "N": 100,
+   "mask": 1,
+   "D": 8,
+   "F": 4,
+   "H": 2,
+   "NL": 1,
+   "steps": 80000,
+   "seed": 4,
+   "lr_mult": 1.0,
+   "warmup": 4000,
+   "n_train": 2000,
+   "n_dev": 2258,
+   "curve": [
+    {
+     "step": 10000,
+     "train_acc": 210,
+     "train_nats": 3.661145462036133,
+     "dev_acc": 244,
+     "dev_nats": 3.6624429126668545,
+     "dev_digit": 0.6440434012400355
+    },
+    {
+     "step": 20000,
+     "train_acc": 296,
+     "train_nats": 3.192347816467285,
+     "dev_acc": 315,
+     "dev_nats": 3.215446776262525,
+     "dev_digit": 0.6843445527015057
+    },
+    {
+     "step": 30000,
+     "train_acc": 465,
+     "train_nats": 3.3124277267456055,
+     "dev_acc": 495,
+     "dev_nats": 3.32982212468731,
+     "dev_digit": 0.7181133746678476
+    },
+    {
+     "step": 40000,
+     "train_acc": 522,
+     "train_nats": 2.9464802627563476,
+     "dev_acc": 576,
+     "dev_nats": 2.952945942367675,
+     "dev_digit": 0.7330602302922941
+    },
+    {
+     "step": 50000,
+     "train_acc": 821,
+     "train_nats": 1.9205215759277343,
+     "dev_acc": 882,
+     "dev_nats": 2.044570247085882,
+     "dev_digit": 0.8040301151461471
+    },
+    {
+     "step": 60000,
+     "train_acc": 1029,
+     "train_nats": 1.6596787109375,
+     "dev_acc": 1130,
+     "dev_nats": 1.750672075999744,
+     "dev_digit": 0.8459920283436669
+    },
+    {
+     "step": 70000,
+     "train_acc": 1433,
+     "train_nats": 1.0308760681152345,
+     "dev_acc": 1612,
+     "dev_nats": 1.0017708304500665,
+     "dev_digit": 0.91685119574845
+    },
+    {
+     "step": 80000,
+     "train_acc": 1158,
+     "train_nats": 1.4395344619750976,
+     "dev_acc": 1311,
+     "dev_nats": 1.4200232601250242,
+     "dev_digit": 0.8771036315323295
+    }
+   ],
+   "sec": 294.6
+  },
+  {
+   "fmt": "colr100m",
+   "kind": "colr",
+   "N": 100,
+   "mask": 1,
+   "D": 8,
+   "F": 4,
+   "H": 2,
+   "NL": 1,
+   "steps": 80000,
+   "seed": 5,
+   "lr_mult": 1.0,
+   "warmup": 4000,
+   "n_train": 2000,
+   "n_dev": 2258,
+   "curve": [
+    {
+     "step": 10000,
+     "train_acc": 249,
+     "train_nats": 3.4914500350952147,
+     "dev_acc": 235,
+     "dev_nats": 3.543718586356583,
+     "dev_digit": 0.6491364038972542
+    },
+    {
+     "step": 20000,
+     "train_acc": 473,
+     "train_nats": 2.4716672134399413,
+     "dev_acc": 489,
+     "dev_nats": 2.517454824793962,
+     "dev_digit": 0.728742249778565
+    },
+    {
+     "step": 30000,
+     "train_acc": 646,
+     "train_nats": 2.32057551574707,
+     "dev_acc": 750,
+     "dev_nats": 2.3145859061985337,
+     "dev_digit": 0.7735828166519043
+    },
+    {
+     "step": 40000,
+     "train_acc": 679,
+     "train_nats": 2.1581495056152344,
+     "dev_acc": 740,
+     "dev_nats": 2.1798438721784352,
+     "dev_digit": 0.7728077945084145
+    },
+    {
+     "step": 50000,
+     "train_acc": 871,
+     "train_nats": 1.6468861541748048,
+     "dev_acc": 999,
+     "dev_nats": 1.6605955585111445,
+     "dev_digit": 0.8224092116917626
+    },
+    {
+     "step": 60000,
+     "train_acc": 796,
+     "train_nats": 1.9662096405029297,
+     "dev_acc": 864,
+     "dev_nats": 1.9694886591922298,
+     "dev_digit": 0.8063551815766165
+    },
+    {
+     "step": 70000,
+     "train_acc": 1341,
+     "train_nats": 1.1008009719848633,
+     "dev_acc": 1471,
+     "dev_nats": 1.1323782867620855,
+     "dev_digit": 0.899800708591674
+    },
+    {
+     "step": 80000,
+     "train_acc": 1411,
+     "train_nats": 1.0265571670532228,
+     "dev_acc": 1609,
+     "dev_nats": 0.9997653403674954,
+     "dev_digit": 0.9236049601417183
+    }
+   ],
+   "sec": 294.9
+  },
+  {
+   "fmt": "colr100m",
+   "kind": "colr",
+   "N": 100,
+   "mask": 1,
+   "D": 8,
+   "F": 4,
+   "H": 2,
+   "NL": 1,
+   "steps": 80000,
+   "seed": 6,
+   "lr_mult": 1.0,
+   "warmup": 4000,
+   "n_train": 2000,
+   "n_dev": 2258,
+   "curve": [
+    {
+     "step": 10000,
+     "train_acc": 203,
+     "train_nats": 3.9717177124023437,
+     "dev_acc": 229,
+     "dev_nats": 3.9781982381329057,
+     "dev_digit": 0.6308680248007086
+    },
+    {
+     "step": 20000,
+     "train_acc": 184,
+     "train_nats": 4.116098503112793,
+     "dev_acc": 221,
+     "dev_nats": 4.079251778453087,
+     "dev_digit": 0.6266607617360496
+    },
+    {
+     "step": 30000,
+     "train_acc": 264,
+     "train_nats": 3.263956130981445,
+     "dev_acc": 325,
+     "dev_nats": 3.283873450766632,
+     "dev_digit": 0.6783658104517272
+    },
+    {
+     "step": 40000,
+     "train_acc": 663,
+     "train_nats": 2.6865374221801757,
+     "dev_acc": 722,
+     "dev_nats": 2.6573266636702315,
+     "dev_digit": 0.7740256864481843
+    },
+    {
+     "step": 50000,
+     "train_acc": 748,
+     "train_nats": 2.5328391494750977,
+     "dev_acc": 841,
+     "dev_nats": 2.4558694330963866,
+     "dev_digit": 0.795615589016829
+    },
+    {
+     "step": 60000,
+     "train_acc": 505,
+     "train_nats": 2.5208380126953127,
+     "dev_acc": 600,
+     "dev_nats": 2.540376843975327,
+     "dev_digit": 0.7516607617360496
+    },
+    {
+     "step": 70000,
+     "train_acc": 776,
+     "train_nats": 2.2685992736816405,
+     "dev_acc": 895,
+     "dev_nats": 2.1837771798362766,
+     "dev_digit": 0.8142161204605846
+    },
+    {
+     "step": 80000,
+     "train_acc": 839,
+     "train_nats": 2.059875930786133,
+     "dev_acc": 965,
+     "dev_nats": 2.046019203584737,
+     "dev_digit": 0.8103410097431355
+    }
+   ],
+   "sec": 292.4
+  }
+ ]
+}

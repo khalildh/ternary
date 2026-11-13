@@ -156,3 +156,22 @@ def test_judge_rules_and_ledger():
     assert J.Ledger.check(led.entries)
     led.entries[1]['adopt'] = False
     assert not J.Ledger.check(led.entries)
+
+
+def test_run_loop_backends_agree(loop, monkeypatch):
+    """The whole loop with the judge, on the circuit and on the reference: the same state hashes every round, the
+    same decisions; replicates start on a pass and are caught up to the candidate's steps since cur."""
+    lc, lp = loop
+    monkeypatch.setattr(J, 'select', lambda cur, cand: (True, dict(gain=0, fixed=0, broke=0, mean=0.0, sem=0.0,
+                                                                   bar=0.0)))
+    q = lambda *a, **k: None  # noqa: E731
+    runs = [E.run_loop(lc, b, 4, 2, lp=lp, report_every=2, log=q) for b in ('ref', 'circuit')]
+    for x in runs:
+        assert x['ledger_ok'] and x['dom_max'] == 0 and x['replicate_ticks'] > 0
+        assert all('replicate_hashes' in e for e in x['rounds'])
+    for ex, ey in zip(*(x['rounds'] for x in runs)):
+        for k in ('state_hash', 'replicate_hashes', 'adopt', 'cur_hash', 'confirm_gains'):
+            assert ex.get(k) == ey.get(k), k
+    assert runs[0]['ledger_head'] == runs[1]['ledger_head']
+    f = runs[1]['final']
+    assert f['cand_t'] == 4 * lc.R - 1 and 'sealed' in f['cand'] and 'sealed' in f['cur']

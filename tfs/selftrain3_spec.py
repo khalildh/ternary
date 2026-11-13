@@ -23,6 +23,8 @@ is checked against.
                       same relative offsets: r_i from (a_i, b_i, X_{i-1}), X_i from (b_i, r_i, X_{i-1}). V = 14.
                 colr  colx with the result digits as their own tokens 14..23 (an operand digit and a result digit
                       are told apart by their token, so a position knows its role). V = 24.
+                colr2 colr with the second operand's digits as their own tokens 24..33 too (every role its own
+                      tokens). V = 34.
                 lsb   seq = [a0..a_{d-1}, OP, b0..b_{d-1}, r0..r_d] (digits least significant first).
                 msb   seq = [a_{d-1}..a0, OP, b_{d-1}..b0, r_d..r0] (the reading order).
     score     exact match: every answer position's argmax is the answer's token (teacher forced: equal to greedy
@@ -49,7 +51,7 @@ DEV_FRAC = 0.15
 U_BITS = 32
 N_MAX = (1 << 20) - 1
 INST_MAX = (1 << 11) - 1
-FORMATS = ('num', 'col', 'colc', 'colx', 'colr', 'lsb', 'msb')
+FORMATS = ('num', 'col', 'colc', 'colx', 'colr', 'colr2', 'lsb', 'msb')
 
 _LAY = C.Layout(100)
 
@@ -66,7 +68,7 @@ class Fmt:
 
     @property
     def V(self):
-        return {'num': 2 * self.N + 1, 'colx': 14, 'colr': 24}.get(self.kind, 12)
+        return {'num': 2 * self.N + 1, 'colx': 14, 'colr': 24, 'colr2': 34}.get(self.kind, 12)
 
     @property
     def ADD(self):
@@ -94,13 +96,14 @@ class Fmt:
             for i in range(d):
                 s += [A[i], Bd[i], R[i]]
             return s + [R[d]]
-        if self.kind in ('colx', 'colr'):
+        if self.kind in ('colx', 'colr', 'colr2'):
             s, c = [o], 0
-            ro = 14 if self.kind == 'colr' else 0
+            ro = 14 if self.kind in ('colr', 'colr2') else 0
+            bo = 24 if self.kind == 'colr2' else 0
             for i in range(d):
                 v = A[i] - Bd[i] - c if op else A[i] + Bd[i] + c
                 c = int(v < 0) if op else int(v >= 10)
-                s += [A[i], Bd[i], ro + v % 10, o + 2 * c]
+                s += [A[i], bo + Bd[i], ro + v % 10, o + 2 * c]
             assert c == R[d] and v % 10 == R[d - 1]
             return s
         if self.kind == 'colc':
@@ -124,7 +127,7 @@ class Fmt:
             return [2]
         if self.kind == 'col':
             return [3 * i + 2 for i in range(d)] + [3 * d]
-        if self.kind in ('colc', 'colx', 'colr'):
+        if self.kind in ('colc', 'colx', 'colr', 'colr2'):
             return [j for i in range(d) for j in (4 * i + 2, 4 * i + 3)]
         return list(range(2 * d, 3 * d + 1))                     # lsb, msb: the last d + 1 targets
 
@@ -153,8 +156,8 @@ class Fmt:
             return ans[0]
         if self.kind == 'col':
             return sum(x * 10 ** i for i, x in enumerate(ans))
-        ro = 14 if self.kind == 'colr' else 0
-        top = (ans[-1] - self.ADD) // 2 if self.kind in ('colx', 'colr') else ans[-1]
+        ro = 14 if self.kind in ('colr', 'colr2') else 0
+        top = (ans[-1] - self.ADD) // 2 if self.kind in ('colx', 'colr', 'colr2') else ans[-1]
         return sum((x - ro) * 10 ** i for i, x in enumerate(ans[0::2])) + top * 10 ** d
 
     def name(self):
