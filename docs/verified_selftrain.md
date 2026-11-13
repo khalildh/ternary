@@ -620,3 +620,63 @@ the final shape compares every state after every tick, replicate tick and host w
 **Compute.** About 230k circuit ticks per seed (80k for the candidate, 130–150k for the replicates in the tuning
 runs) at 30–40 ms: about 2–2.5 h wall with the 3 seeds in parallel, plus about 15 min per reference run.
 
+### Run 1, as pre-registered: it learned, but every seed left the trainer's domain
+
+Three fresh model seeds, 40 checkpoints each (80k ticks), in the circuit on the C executor, 3 in parallel, 93–99 min
+each (`final_circuit_s2{0,1,2}.json`, `final_summary.json`; program `90065688…`, 4,700,937 gates, judge `c20058eb…`
+in every ledger entry, every ledger chain intact):
+
+| model seed | checkpoints passing selection | adopted | confirmation vetoes | cur.t | dev | **sealed** (Wilson 95%) | plain training, same seed: sealed |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 20 | 16 / 40 | 8 | 8 | 69,999 | 1282 | **1226 / 2258** (52.2–56.3%) | 1505 |
+| 21 | 18 / 40 | 9 | 9 | 69,999 | 1193 | **1225 / 2258** (52.2–56.3%) | 1049 |
+| 22 | 20 / 40 | 9 | 11 | 69,999 | 1308 | **1297 / 2258** (55.4–59.5%) | 1269 |
+
+Adoptions (checkpoint, dev): seed 20: 1 (27), 3 (81), 4 (285), 5 (363), 10 (443), 12 (995), 33 (1191), 34 (1282);
+seed 21: 1, 5, 6, 11, 16, 19, 25 (773), 30 (874), 34 (1193); seed 22: 1, 2, 3, 5, 8, 13 (758), 24 (1050), 27 (1159),
+34 (1308). Best sealed baseline: no-carry, 929 / 2258 (41.1%).
+
+| criterion (pre-registered) | result |
+|---|---|
+| every seed's sealed count > 929 | **yes**: 1226, 1225, 1297 |
+| pooled Wilson 95% lower bound > 41.1% | **yes**: 3748 / 6774 = 55.3%, [54.1%, 56.5%] |
+| (reported) t interval over the 3 seeds | [50.8%, 59.9%], above 41.1% |
+| (reported) the judge's cost: plain training − loop, sealed | +279, −176, −28 (mean +25) |
+| **exactness: `dom` = 0, reference hashes equal over the full runs** | **no** (below) |
+
+**The domain exit.** `dom` ended at 28,946, 20,905 and 25,996. The first difference between the circuit and the
+reference is the final RMSNorm gain `gf` crossing the circuit's declared state domain |g| ≤ 2²⁰ (16.0 real: the bound
+intref_hybrid's proofs assume), located by `scripts/research_selftrain3/locate.py`. For seed 20, starting the circuit
+from the reference's state at tick 50,000, the first differing state is tick 50,846: the spec's `gf.P[1]` = 1,048,590,
+the circuit's 1,048,576 (clamped), `dom` 0 → 1. A spec-only scan (`domain_scan_s2{0,1,2}.json`) puts the first exit
+at candidate steps 50,846, 62,950 and 51,919, always `gf`. The gain rises almost linearly over the whole run: the rule
+exempts gains from weight decay by default (`gain_wd = 0`). From the exit on, the circuit computes a clamped variant
+of the trainer and counts every clamp in `dom`, exactly as designed, but it is no longer the spec's trajectory. Before
+the exit, everything matched: seed 20's reference run equals the circuit in every hash of rounds 0–24 (41 state
+hashes: 25 checkpoints, 16 replicate states; 6 adoptions; 50,000 ticks), seed 21's in rounds 0–30 (59 hashes, 8
+adoptions, 62,000 ticks). Every final `cur` was adopted after its seed's exit. The last checkpoints adopted inside
+the domain score 990, 899 and 1029 sealed (seed 20 at step 25,999, seed 21 at 61,999, seed 22 at 49,999): not a
+pass. The reference runs (the spec, unclamped, but past the |g| < 16 its own proofs assume) end at 1560 and 1225
+sealed for seeds 20 and 21.
+
+So run 1 shows that the loop, run in the circuit, learned to generalize under the pre-registered criterion, but not
+that it did so as the exact spec trainer: the pre-registered exactness requirement failed in all three seeds. The
+tuning runs could not have caught it: the reference backend does not compute `dom`. The 80k schedule was chosen on
+those runs.
+
+### Run 2: the in-domain schedule (pre-registered after run 1)
+
+Written and committed after run 1 and its domain scans, before run 2 started. Run 1's sealed scores are known at
+this point (above); the change below is chosen for the domain, not for them, and both runs are reported in full.
+
+**Change.** Schedule steps = 40,000, warmup = 2000 (the trainer's cosine), R = 2000, **20 checkpoints** (40k ticks).
+In run 1's scans the largest gain at step 40k was 865k, 770k and 841k (0.73–0.83 of the bound), and in step 2c's
+tuning run this schedule ended at 1122 dev. Everything else is run 1's: split, format, shape, judge (`c20058eb…`,
+unchanged), metric, baselines, criterion. The program differs only in the schedule's constants.
+
+**Final runs**: fresh model seeds **23, 24, 25**, in the circuit; reference runs for 23 and 24.
+
+**Criterion**: as run 1 (every seed's sealed > 929; pooled Wilson lower bound > 41.1%), **and** exactness as run 1:
+`dom` = 0 in every circuit run and every per-round state hash equal to the reference's over the whole run. If a seed
+leaves the domain, the run is reported as it is.
+

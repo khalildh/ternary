@@ -1,0 +1,87 @@
+{
+ "config": {
+  "N": 100,
+  "kind": "colr",
+  "mask": 1,
+  "R": 500,
+  "D": 8,
+  "F": 4,
+  "H": 2,
+  "steps": 80000,
+  "warmup": 4000,
+  "lr_mult": 1.0,
+  "run_seed": 1,
+  "fuzz_version": 3,
+  "fuzz_seed": 14464023057,
+  "split_salt": "selftrain-v3-split",
+  "split_sha256": "e61d6f2247d0867786f5355a643d1dca748b146beadf2dbc5f9255ac17208db9",
+  "T": 8,
+  "V": 24,
+  "hybrid": {
+   "V": 24,
+   "D": 8,
+   "H": 2,
+   "F": 4,
+   "T": 8,
+   "steps": 80000,
+   "warmup": 4000,
+   "seed": 1,
+   "steps_max": 1048576,
+   "lr": 8589935,
+   "loss_pos": [
+    2,
+    3,
+    6,
+    7
+   ]
+  }
+ },
+ "build": {
+  "gates": 4700937,
+  "kinds": {
+   "affine": 1278102,
+   "relu": 1707370,
+   "constant_product": 1381718,
+   "product": 333747,
+   "total": 4700937,
+   "edges": 15481758,
+   "wires": 4716116
+  },
+  "stages": {
+   "fuzz": 29951,
+   "tool": 10,
+   "serialize": 104,
+   "schedule": 970,
+   "forward": 452216,
+   "loss": 87160,
+   "backward": 2270098,
+   "clip": 55882,
+   "srm_rule": 1800269,
+   "state": 1159,
+   "commit": 3118
+  },
+  "state_values": 3138,
+  "build_s": 19.2,
+  "program_sha256": "90065688c40f33deda6f030786fd18f628bdb400b80e6f9d6e72ae174141b064",
+  "build_peak_mb": 2155,
+  "tick_ms": 18.54
+ },
+ "seeds": {
+  "0": {
+   "ticks": 2810,
+   "exact": 2810,
+   "mismatches": [],
+   "writes": 2,
+   "dom_max": 0,
+   "replicate_ticks": 804
+  },
+  "1": {
+   "ticks": 2810,
+   "exact": 2810,
+   "mismatches": [],
+   "writes": 2,
+   "dom_max": 0,
+   "replicate_ticks": 804
+  }
+ }
+}

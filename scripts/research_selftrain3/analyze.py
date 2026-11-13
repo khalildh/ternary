@@ -5,8 +5,7 @@ final candidate, scored on SEALED).
 
     uv run python scripts/research_selftrain3/analyze.py final_circuit_s2{0,1,2}.json --out final_summary.json
 
-Python: it reads the run logs of tfs/selftrain3_eval.py (JSON), no tern counterpart needed for a summary script that
-pytest does not exercise... and scipy-free on purpose.
+Python: a summary of the JSON run logs written by tfs/selftrain3_eval.py (Python, as it drives the Python lowering).
 """
 import argparse
 import json
@@ -39,13 +38,20 @@ def main():
         assert base['best'] == best
         f = r['final']
         cur, cand = f['cur']['sealed'], f['cand']['sealed']
+        rs = r['rounds']
+        log = dict(selected=[e['round'] for e in rs if e['selected']], adopted=[(e['round'], e['cand_t'],
+                   e['cand']['correct']) for e in rs if e['adopt']],
+                   vetoed=[(e['round'], e['confirm_gains']) for e in rs if e['selected'] and not e['adopt']],
+                   dev_cand=[e['cand']['correct'] for e in rs], dev_cur=[e['cur']['correct'] for e in rs])
         rows.append(dict(model_seed=r['model_seed'], adoptions=r['adoptions'], cur_t=f['cur_t'], cand_t=f['cand_t'],
                          sealed=cur['correct'], n=cur['n'], sealed_nats=cur['nats'], wilson=wilson(cur['correct'],
                          cur['n']), dev=f['cur']['dev']['correct'], train=f['cur']['train']['correct'],
                          plain_sealed=cand['correct'], plain_dev=f['cand']['dev']['correct'],
                          judge_cost=cand['correct'] - cur['correct'], dom_max=r['dom_max'],
                          ledger_ok=r['ledger_ok'], main_ticks=r['main_ticks'], replicate_ticks=r['replicate_ticks'],
-                         run_s=r['run_s']))
+                         run_s=r['run_s'], judge_log=log,
+                         reports=[dict(round=x['round'], cur_t=x['cur_t'], dev=x['cur']['dev']['correct'],
+                                       sealed=x['cur']['sealed']['correct']) for x in r['reports']]))
     n = base['n']
     br = base['best'] / n
     K = sum(x['sealed'] for x in rows)
@@ -68,6 +74,7 @@ def main():
         print(f"seed {x['model_seed']}: sealed {x['sealed']}/{x['n']} ({x['sealed'] / x['n']:.3f}, Wilson "
               f"[{x['wilson'][0]:.3f}, {x['wilson'][1]:.3f}]), dev {x['dev']}, adoptions {x['adoptions']}, cur.t "
               f"{x['cur_t']}; plain (final candidate) sealed {x['plain_sealed']}, judge cost {x['judge_cost']}")
+        print(f"   adopted (round, step, dev): {x['judge_log']['adopted']}; vetoed: {len(x['judge_log']['vetoed'])}")
     print(f"best sealed baseline {base['name']} {base['best']}/{n} ({br:.3f}); pooled {K}/{Nt} = {K / Nt:.3f} "
           f"[{pw[0]:.3f}, {pw[1]:.3f}]; t over seeds [{tint[0]:.3f}, {tint[1]:.3f}]")
     print('criterion:', out['criterion'], 'secondary:', out['secondary'])
