@@ -684,3 +684,28 @@ unchanged), metric, baselines, criterion. The program differs only in the schedu
 `dom` = 0 in every circuit run and every per-round state hash equal to the reference's over the whole run. If a seed
 leaves the domain, the run is reported as it is.
 
+
+**Run 2's result: exact, and it learned.** Three fresh seeds, 20 checkpoints (40k ticks) each, in the circuit
+(program `5e4f7acd…`, 4,700,942 gates: the 2²⁰ program with the 40k schedule), 50–51 min each, 3 in parallel
+(`run2_circuit_s2{3,4,5}.json`, `run2_summary.json`):
+
+| model seed | passing selection | adopted | vetoes | cur.t | dev | **sealed** (Wilson 95%) | plain training, same seed: sealed |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 23 | 15 / 20 | 10 | 5 | 37,999 | 1225 | **1184 / 2258** (50.4–54.5%) | 1025 |
+| 24 | 11 / 20 | 7 | 4 | 37,999 | 1133 | **1148 / 2258** (48.8–52.9%) | 1179 |
+| 25 | 12 / 20 | 10 | 2 | 39,999 | 1041 | **1054 / 2258** (44.6–48.7%) | 1054 |
+
+| criterion (pre-registered) | result |
+|---|---|
+| every seed's sealed count > 929 | **yes**: 1184, 1148, 1054 |
+| pooled Wilson 95% lower bound > 41.1% | **yes**: 3386 / 6774 = 50.0%, [48.8%, 51.2%] |
+| exactness: `dom` = 0; per-round hashes equal to the reference | **yes**: `dom` = 0 in all three; seeds 23 and 24: 20 / 20 rounds, 50 and 42 state hashes (checkpoints and replicates) equal, the same ledger heads (`run2_compare_s2{3,4}.json`) |
+| (reported) t interval over the 3 seeds | [42.6%, 57.4%], above 41.1% |
+| (reported) the judge's cost: plain training − loop, sealed | −159, +31, 0 (mean −43: the loop's `cur` is on average better than the run's end) |
+
+Adoptions (checkpoint: dev): seed 23: 0, 2, 3, 5, 7, 9, 11 (892), 15 (1043), 16 (1166), 18 (1225); seed 24: 1, 3, 4, 7,
+12 (783), 14 (899), 18 (1133); seed 25: 0, 1, 3, 4, 5, 7, 10, 14 (722), 16 (928), 19 (1041). Sealed answer loss 1.41,
+1.73, 2.06 nats per task (uniform over the 4 output tokens: 12.7). Train (the first 2000 TRAIN tasks) 1075, 1003, 898 /
+2000: as on held-out pairs, so the model computes rather than memorizes. 76–80k replicate ticks per seed beside the
+40k of the candidate.
+

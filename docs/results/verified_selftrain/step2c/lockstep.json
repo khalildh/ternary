@@ -1,0 +1,89 @@
+{
+ "config": {
+  "N": 100,
+  "kind": "colr",
+  "mask": 1,
+  "R": 500,
+  "D": 8,
+  "F": 4,
+  "H": 2,
+  "steps": 80000,
+  "warmup": 4000,
+  "lr_mult": 1.0,
+  "run_seed": 1,
+  "g_max": 16777216,
+  "fuzz_version": 3,
+  "fuzz_seed": 14464023057,
+  "split_salt": "selftrain-v3-split",
+  "split_sha256": "e61d6f2247d0867786f5355a643d1dca748b146beadf2dbc5f9255ac17208db9",
+  "T": 8,
+  "V": 24,
+  "hybrid": {
+   "V": 24,
+   "D": 8,
+   "H": 2,
+   "F": 4,
+   "T": 8,
+   "steps": 80000,
+   "warmup": 4000,
+   "seed": 1,
+   "steps_max": 1048576,
+   "lr": 8589935,
+   "loss_pos": [
+    2,
+    3,
+    6,
+    7
+   ],
+   "g_max": 16777216
+  }
+ },
+ "build": {
+  "gates": 4752041,
+  "kinds": {
+   "affine": 1289170,
+   "relu": 1727718,
+   "constant_product": 1398126,
+   "product": 337027,
+   "total": 4752041,
+   "edges": 15661478,
+   "wires": 4767236
+  },
+  "stages": {
+   "fuzz": 29951,
+   "tool": 10,
+   "serialize": 104,
+   "schedule": 970,
+   "forward": 470520,
+   "loss": 87160,
+   "backward": 2302418,
+   "clip": 55882,
+   "srm_rule": 1800749,
+   "state": 1159,
+   "commit": 3118
+  },
+  "state_values": 3138,
+  "build_s": 26.7,
+  "program_sha256": "3eb6ac800d74c4f83e92d0ce7295a8e729966f1e229c7dfa96901937461ab5c4",
+  "build_peak_mb": 2040,
+  "tick_ms": 27.81
+ },
+ "seeds": {
+  "0": {
+   "ticks": 2810,
+   "exact": 2810,
+   "mismatches": [],
+   "writes": 2,
+   "dom_max": 0,
+   "replicate_ticks": 804
+  },
+  "1": {
+   "ticks": 2810,
+   "exact": 2810,
+   "mismatches": [],
+   "writes": 2,
+   "dom_max": 0,
+   "replicate_ticks": 804
+  }
+ }
+}
