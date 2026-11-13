@@ -2,8 +2,10 @@
 
 Status: step 1 (the tiny loop, no filesystem) is built and measured: [Step 1: built](#step-1-built). Step 2b (the
 integer hybrid's training step in the loop, a held-out split, a two-tier judge) is built, exact and proved, but the
-loop did not learn to generalize (pre-registered null): [Step 2b](#step-2b-the-hybrid-in-the-loop). Steps 3–4 are
-proposals.
+loop did not learn to generalize (pre-registered null): [Step 2b](#step-2b-the-hybrid-in-the-loop). Step 2c (a
+persistent candidate judged at checkpoints, digit-column tasks 0..99) learns and generalizes to held-out pairs, run
+bit-exactly in the circuit: sealed 69.1, 54.3, 62.8% against a best baseline of 41.1% (pre-registered; not blind
+after an exactness fix): [Step 2c](#step-2c-a-loop-that-learns). Steps 3–4 are proposals.
 
 ## Goal
 
@@ -54,10 +56,12 @@ Every step is ticks of one circuit (state → state); the host only copies outpu
 2. **The hybrid's trainer in gates** (built: PR #413, [reglu_learn.md](reglu_learn.md) "The integer hybrid's training
    step"), and **in the loop** (built: [step 2b](#step-2b-the-hybrid-in-the-loop); bit-exact, 3 chained ticks proved).
 2b. **Judge and loop gaps from step 1:** a held-out split the fuzzer cannot cross, a sealed tier and confirmation on
-   fresh streams and fresh model seeds are built (step 2b). Still open: **a loop that actually learns**. The
-   restart-from-cur rounds stalled at initialization or near 10k steps on 3 fresh seeds, though the same model
-   generalizes when trained plainly. Candidates that continue their own trajectory and are judged at checkpoints are
-   the next thing to try. The adoption write is still outside the proof (ledger only).
+   fresh streams and fresh model seeds are built (step 2b). **A loop that learns** is built (step 2c): the candidate
+   trains continuously and the judge adopts confirmed checkpoints; on digit-column tasks 0..99 the D = 8 hybrid beats
+   the best baseline on sealed held-out pairs in every seed of two pre-registered designs, exactly in the circuit.
+   Still open: **proofs of the step-2c program** (4.75 M gates; not attempted), **the adoption write inside a proof**
+   (ledger only), the rest of the task (about 40% of held-out pairs are still wrong), and a run that is blind for the
+   circuit backend after step 2c's exactness fix (the gains' domain).
 3. **Filesystem in the circuit**, files as state, replacing the buffer.
 4. **Real tools and task mix** on the integer model.
 
@@ -577,7 +581,8 @@ share. D = 16 is no better on average and about 3× the gates. H = 4 at D = 8 (h
 **The circuit at that shape.** 4,700,982 gates: fuzz 29,951 (the three 10,534-entry TRAIN tables), tool 10,
 serialize 104, the hybrid's step 4.67 M (forward 452,216, loss 87,160, backward 2,270,098, clip 55,882, srm rule
 1,800,269), commit 3,118. Build 21 s and 2.2 GB; one C-executor tick 32 ms beside three sweep workers. That is 2.3×
-step 2b's program; the C executor runs it without change.
+step 2b's program; the C executor runs it without change. (With the gains' domain widened after run 1, below:
+4,752,041 gates.)
 
 ### Pre-registration
 
@@ -666,6 +671,48 @@ widened to match.
   circuit and spec in lockstep: equal, `dom` = 0. With run 1's 2²⁰ domain the same state diverges on its first tick
   (`dom` 4, E, its scales and momenta differ), so this test would have caught run 1.
 
+### Run 1 rerun, exact: the pre-registered result
+
+The pre-registered runs again (seeds 20, 21, 22; 40 checkpoints, 80k ticks; same split, format, shape, schedule,
+judge `c20058eb…`), with the gains' exact domain fixed: program `3eb6ac80…`, 4,752,041 gates, 106–110 min each, 3 in
+parallel (`final_circuit_s2{0,1,2}.json`, `final_summary.json`). **These sealed numbers are not blind for the circuit
+backend**: run 1's non-exact circuit scores and the reference runs' scores for seeds 20 and 21 were seen before the
+fix. No pre-registered choice changed, and an exact rerun has to reproduce the reference runs bit for bit, so what was
+seen could not steer it.
+
+**Exactness, over every tick of every run.** `dom` = 0 in all three (the runner would have stopped otherwise). Every
+round's state hash (the candidate instance at all 40 checkpoints, the replicates at every confirmation), every
+decision and the ledger head equal the reference backend's: seed 20: 40 / 40 rounds, 62 state hashes; seed 21: 80;
+seed 22: 88 (`compare_s2{0,1,2}.json`; the reference run of seed 22 was added for this). Behind them: 232–240k circuit
+ticks per seed (80k for the candidate, 152–160k for the replicates). A lockstep run at this program compares every
+state value after every tick, replicate tick and host write: 2810 / 2810 for each of model seeds 0 and 1
+(`lockstep.json`).
+
+| model seed | passing selection | adopted | vetoes | cur.t | dev | **sealed** (Wilson 95%) | plain training, same seed: sealed |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 20 | 11 / 40 | 8 | 3 | 73,999 | 1556 | **1560 / 2258** (67.2–71.0%) | 934 |
+| 21 | 20 / 40 | 10 | 10 | 73,999 | 1156 | **1225 / 2258** (52.2–56.3%) | 914 |
+| 22 | 24 / 40 | 9 | 15 | 77,999 | 1422 | **1418 / 2258** (60.8–64.8%) | 1523 |
+
+| criterion (pre-registered) | result |
+|---|---|
+| every seed's sealed count > 929 | **yes**: 1560, 1225, 1418 |
+| pooled Wilson 95% lower bound > 41.1% | **yes**: 4203 / 6774 = 62.0%, [60.9%, 63.2%] |
+| exactness: `dom` = 0, per-round hashes equal to the reference over the whole run | **yes** (above) |
+| (reported) t interval over the 3 seeds | [43.5%, 80.5%], above 41.1% |
+| (reported) the judge's cost: plain training − loop, sealed | −626, −311, +105 (mean −277) |
+
+Adoptions (checkpoint: dev): seed 20: 1, 3, 4, 5, 10, 12 (995), 28 (1296), 36 (1556); seed 21: 1, 5, 6, 11, 16, 19,
+25 (773), 30 (874), 32 (964), 36 (1156); seed 22: 1, 2, 3, 5, 8, 13 (758), 24 (1050), 32 (1317), 38 (1422). Sealed
+answer loss 0.91, 1.59, 1.38 nats per task. Train (first 2000 TRAIN tasks): 1361, 1075, 1246 / 2000.
+
+**Does the judge cost anything?** Against plain training of the same seed on the same stream (the final candidate,
+which is exactly that run), the loop's `cur` is better on seeds 20 and 21 (by 626 and 311 sealed) and 105 worse on
+seed 22. Late in the schedule single checkpoints swing by hundreds of tasks (seed 20's candidate: 1556 at step 74k,
+1845 dev at 76k, 973 at 80k). The ratchet keeps a confirmed good checkpoint and the plain run ends wherever it
+ends. The price is the confirmation: on seed 22 the replicates vetoed 15 checkpoints, and `cur` trailed the
+candidate's late rise. In run 2 the loop's mean cost was −43 (also better).
+
 ### Run 2: the in-domain schedule (pre-registered after run 1)
 
 Written and committed after run 1 and its domain scans, before run 2 started, and before the fix above (run 2 runs
@@ -709,3 +756,57 @@ Adoptions (checkpoint: dev): seed 23: 0, 2, 3, 5, 7, 9, 11 (892), 15 (1043), 16 
 2000: as on held-out pairs, so the model computes rather than memorizes. 76–80k replicate ticks per seed beside the
 40k of the candidate.
 
+### What is and isn't shown
+
+Shown:
+
+- **a loop that learns the task and generalizes to held-out pairs, run exactly in the circuit**: with a persistent
+  candidate judged at checkpoints, the one-layer D = 8 integer hybrid learns two-digit addition and subtraction with
+  carries from fuzzed TRAIN tasks it labels itself, and the judge's current weights beat the strongest simple baseline
+  (no-carry, 41.1%) on 2258 sealed pairs in every seed of both pre-registered designs (the exact rerun of run 1:
+  69.1, 54.3, 62.8%, pooled 62.0% [60.9, 63.2]; run 2: 52.4, 50.8, 46.7%). All of it in the ReGLU circuit on the C
+  executor, with `dom` = 0 and every per-round state hash equal to the spec's over the whole runs;
+- the judge's design change: no restart per round; selection with a paired noise bar over the dev tasks; confirmation
+  by fresh-stream replicates from `cur` with step 2b's 2-sem rule over trajectories; one host write, logged. The
+  ratchet does better than plain training of the same seed on average (sealed, plain − loop: −626, −311, +105; run 2:
+  −43 on average), because it keeps confirmed checkpoints through the large late swings of single ones;
+- what makes the task learnable at this size: digit columns read at fixed relative offsets, a carry token that also
+  carries the op, and result digits with their own tokens (`colr`: from ~600 to ~1200 / 2258 dev at D = 8, more than
+  D = 16 bought for `col`);
+- the circuit at 4.75 M gates (2.3× step 2b) on the unchanged C executor, about 20 ms a tick;
+- a found and fixed exactness failure: the final norm's gain leaves #413's |g| ≤ 2²⁰ near step 51–63k of an 80k run,
+  which the spec allows. The fix widens the circuit's exact domain to 2²⁴ (an additive option), and the runner now
+  stops on `dom` > 0. The first divergent tick was located exactly.
+
+Not shown:
+
+- **blind circuit results for the rerun**: run 1's non-exact circuit scores and the reference runs' scores for seeds
+  20 and 21 were seen before the exact rerun. The rerun changes no pre-registered choice and must reproduce the
+  reference runs bit for bit (it did), so seeing them could not steer it. But its sealed numbers were not blind;
+- **proofs**: no wire_stark run here. By step 2b's cost (4.2 M padded rows and 4.5 GB per tick at 2.0 M gates), a
+  tick of this 4.75 M-gate program would need roughly 10 M rows and 10 GB, not tried. The adoption write is still
+  outside any proof (ledger only);
+- **learning the whole task**: about half of the held-out pairs are right. The answer digits' tables are the
+  remaining errors (carries are 96–99% right), and seed spread is large (sweep: 843–1516 dev at the chosen shape);
+- **generalization beyond 0..99**: held-out pairs of the same length only; longer numbers (more columns) are
+  untested, though every column reads the same offsets;
+- **calc_net itself**: the tool is a 10-gate add/sub with calc's semantics, checked against `calc.respond`; the
+  carry scratchpad is derived by the serializer from the operands' and the tool's digits;
+- **more than one layer, B > 1, F > 4** in the circuit: F = 8 learns a little more but trips the lowering's interval
+  bound in the codes' backward.
+
+### Reproduce
+
+```sh
+export PYTHONPATH=. TERN_NO_GPU=1 TERN_THREADS=2
+uv run pytest -q -n 2 tests/test_selftrain3.py
+uv run python scripts/research_selftrain3/sweep.py --kind colr --D 8 --F 4 --steps 40000 --seeds 4 --out sweep3a.json
+A="--kind colr --D 8 --F 4 --R 2000 --steps 80000 --warmup 4000 --rounds 40"        # run 1 (rerun); run 2: 40000 2000 20
+uv run python -m tfs.selftrain3_eval lockstep $A --R 500 --rounds 4 --model-seeds 0,1 --out lockstep.json
+uv run python -m tfs.selftrain3_eval run --backend circuit $A --model-seed 20 --out final_circuit_s20.json   # 21, 22
+uv run python -m tfs.selftrain3_eval run --backend ref $A --model-seed 20 --out final_ref_s20.json           # 21, 22
+uv run python -m tfs.selftrain3_eval compare final_ref_s20.json final_circuit_s20.json
+uv run python scripts/research_selftrain3/analyze.py final_circuit_s2{0,1,2}.json
+uv run python scripts/research_selftrain3/locate.py --model-seed 20 --n0 50000 --ticks 2001 --g-max 1048576  # run 1's divergence
+uv run python -m tern examples/selftrain3_fuzz.tern 100 colr 0 8   # the first 8 windows of stream 0, in tern
+```

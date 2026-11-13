@@ -23,13 +23,14 @@ def main():
     ap.add_argument('--ticks', type=int, default=2000)
     ap.add_argument('--steps', type=int, default=80000)
     ap.add_argument('--warmup', type=int, default=4000)
+    ap.add_argument('--g-max', type=int, default=1 << 24, help="the gains' domain (Q16; run 1: 2^20 = 1048576)")
     ap.add_argument('--scan', type=int, default=0, help='1: the reference only: the first tick whose candidate state '
                     'leaves the circuit\'s declared domain (tfs/reglu_hybrid.ports), and the max |gain| per 2000 ticks')
     ap.add_argument('--score-at', type=int, default=0, help='N: the reference to tick N, its candidate scored on DEV '
                     'and SEALED (the report: a checkpoint the loop adopted)')
     ap.add_argument('--out')
     a = ap.parse_args()
-    lc = L3.LoopConfig(N=100, kind='colr', D=8, F=4, H=2, steps=a.steps, warmup=a.warmup)
+    lc = L3.LoopConfig(N=100, kind='colr', D=8, F=4, H=2, steps=a.steps, warmup=a.warmup, g_max=a.g_max)
     if a.scan:
         return scan(lc, a)
     if a.score_at:

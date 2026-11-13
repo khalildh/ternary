@@ -63,8 +63,8 @@ class LoopConfig:
         h = dict(self.hybrid.__dict__)
         h['loss_pos'] = list(h['loss_pos']) if h['loss_pos'] is not None else None
         return dict(N=self.N, kind=self.kind, mask=self.mask, R=self.R, D=self.D, F=self.F, H=self.H,
-                    steps=self.steps, warmup=self.warmup, lr_mult=self.lr_mult, run_seed=self.run_seed, g_max=self.g_max,
-                    fuzz_version=S3.FUZZ_VERSION, fuzz_seed=S3.FUZZ_SEED, split_salt=S3.SPLIT_SALT,
+                    steps=self.steps, warmup=self.warmup, lr_mult=self.lr_mult, run_seed=self.run_seed,
+                    g_max=self.g_max, fuzz_version=S3.FUZZ_VERSION, fuzz_seed=S3.FUZZ_SEED, split_salt=S3.SPLIT_SALT,
                     split_sha256=S3.split_hash(self.N), T=self.fmt.T, V=self.fmt.V, hybrid=h)
 
 
