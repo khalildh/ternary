@@ -53,8 +53,10 @@ def r_min(n):
     return min(math.isqrt(R.EPS2 << 14), math.isqrt(((1 << 46) // n) << 14))
 
 
-def inorm(L, x, g, n=None):
-    """intref_train.inorm: (q, a, rms) and the internals inorm_bwd recomputes (s, z, r)."""
+def inorm(L, x, g, n=None, amax=A_MAX):
+    """intref_train.inorm: (q, a, rms) and the internals inorm_bwd recomputes (s, z, r). amax: the assumed bound on
+    the unit a (default A_MAX, iqerr8w's domain; a caller whose gains are bounded may pass the tighter bound they
+    imply, a <= sqrt(n) max|g| 2^8 / 127)."""
     N, D = x.shape
     n = n or D
     v = L.sat(L.rshr_c(L.mul(x, g.reshape(1, D)), R.F_G), 32)
@@ -70,7 +72,7 @@ def inorm(L, x, g, n=None):
     rms = L.shl_v(r, s)
     pos = L.ge(m, 1)
     a0 = L.udiv_shl(m, R.F_A + R.RSQ_FRAC, L.mulc(rms, 127))
-    a = L.assume(L.mul(a0, pos), 0, A_MAX)
+    a = L.assume(L.mul(a0, pos), 0, amax)
     Rq0, _ = L.udiv(L.const(np.full(m.shape, 127 << 32)), L.maxk(m, 1))
     Rq = L.mul(Rq0, pos)
     # |v| Rq <= m floor(127 2^32 / m) <= 127 2^32
@@ -87,8 +89,9 @@ def bitlinear(L, W, scale, shift, bits, h):
     return L.sat(L.rshr_c(L.mul(acc, c.reshape(-1, 1)), shift), bits)
 
 
-def irope(L, x, pos, H, table, sign=1):
-    """intref.irope (sign=1) on (N, D) rows at positions pos; sign=-1 gives irope_bwd's rotation (satc32)."""
+def irope(L, x, pos, H, table, sign=1, lim=None):
+    """intref.irope (sign=1) on (N, D) rows at positions pos; sign=-1 gives irope_bwd's rotation (satc32). lim: the
+    forward's clamp to +-lim instead of int16 (the integer hybrid's rope: +-(2^20 - 1))."""
     N, D = x.shape
     hd = D // H
     half = hd // 2
@@ -107,18 +110,21 @@ def irope(L, x, pos, H, table, sign=1):
         o2 = L.sub(L.mul(x2, C), L.mul(x1, S))
     o1, o2 = L.rshr_c(o1, R.F_ROPE), L.rshr_c(o2, R.F_ROPE)
     o = cat([o1.reshape(N, H, half), o2.reshape(N, H, half)], 2).reshape(N, D)
+    if sign > 0 and lim is not None:
+        return L.clip(o, -lim, lim)
     return L.sat(o, 16) if sign > 0 else L.satc(o)
 
 
-def attend(L, Q, K, V, H):
+def attend(L, Q, K, V, H, fh=R.F_H):
     """intref_train.attend for one window (T, D): out (T, D) Q16 and the probabilities p (H, T, T) Q15 (0 above
-    the diagonal), which iattn_bwd recomputes identically."""
+    the diagonal), which iattn_bwd recomputes identically. fh: q, k, v's fraction bits (R.F_H = 11; the integer
+    hybrid's are Q12: tern/intref_hybrid.py attend)."""
     T, D = Q.shape
     hd = D // H
     isq = math.isqrt((1 << (2 * R.F_ISQ)) // hd)
     qh, kh, vh = (x.reshape(T, H, hd).transpose(1, 0, 2) for x in (Q, K, V))       # (H, T, hd)
     dot = L.sumax(L.mul(IV(qh.w[:, :, None, :], qh.lo, qh.hi), IV(kh.w[:, None, :, :], kh.lo, kh.hi)))  # (H, T, T)
-    sc = L.rshr_c(L.mulc(dot, isq), 2 * R.F_H + R.F_ISQ - R.F_S)
+    sc = L.rshr_c(L.mulc(dot, isq), 2 * fh + R.F_ISQ - R.F_S)
     rows = []
     for i in range(T):
         si = sc[:, i, :i + 1]                                                        # (H, i+1)
@@ -131,7 +137,7 @@ def attend(L, Q, K, V, H):
         rows.append(cat([p, z], 1) if T - i - 1 else p)
     P = stack(rows, 1)                                                               # (H, T, T)
     o = L.sumax(L.mul(IV(P.w[:, :, :, None], P.lo, P.hi), IV(vh.w[:, None, :, :], vh.lo, vh.hi)), axis=2)  # (H, T, hd)
-    out = L.sat(L.rshr_c(o, R.F_P + R.F_H - R.F_X), 32).transpose(1, 0, 2).reshape(T, D)
+    out = L.sat(L.rshr_c(o, R.F_P + fh - R.F_X), 32).transpose(1, 0, 2).reshape(T, D)
     return out, P
 
 
@@ -249,9 +255,9 @@ def imul_bwd(L, a, b, dy, fa, fb):
     return L.satc(L.rshr_c(L.mul(dy, b), fb)), L.satc(L.rshr_c(L.mul(dy, a), fa))
 
 
-def iattn_bwd(L, Q, K, V, dO, P, H):
+def iattn_bwd(L, Q, K, V, dO, P, H, fh=R.F_H):
     """intref_bwd.iattn_bwd for one window, with the forward's probabilities P (H, T, T) (identical to its
-    recomputation)."""
+    recomputation). fh as attend's (the hybrid's attn_bwd: 12)."""
     T, D = Q.shape
     hd = D // H
     qh, kh, vh, dh = (x.reshape(T, H, hd).transpose(1, 0, 2) for x in (Q, K, V, dO))
@@ -259,7 +265,7 @@ def iattn_bwd(L, Q, K, V, dO, P, H):
     # dV[h, s] = sum_t P[h, t, s] dO[h, t]
     dV = L.satc(L.rshr_c(L.sumax(L.mul(e3(P, 3), e3(dh, 2)), axis=1), R.F_P))      # (H, T(s), hd)
     mask = np.tril(np.ones((T, T), bool))
-    dPf = L.satc(L.rshr_c(L.sumax(L.mul(e3(dh, 2), e3(vh, 1))), R.F_H))             # (H, T, T)
+    dPf = L.satc(L.rshr_c(L.sumax(L.mul(e3(dh, 2), e3(vh, 1))), fh))             # (H, T, T)
     dP = IV(np.where(mask[None], dPf.w, L.b.zero), min(dPf.lo, 0), max(dPf.hi, 0))
     rd = L.rshr_c(L.sumax(L.mul(P, dP)), R.F_P)                                      # (H, T)
     dS = L.rshr_c(L.mul(P, L.sub(dP, IV(rd.w[:, :, None], rd.lo, rd.hi))), R.F_P)
@@ -267,8 +273,8 @@ def iattn_bwd(L, Q, K, V, dO, P, H):
     isq = math.isqrt((1 << (2 * R.F_ISQ)) // hd)
     dS = L.rshr_c(L.mulc(dS, isq), R.F_ISQ)
     dS = IV(np.where(mask[None], dS.w, L.b.zero), min(dS.lo, 0), max(dS.hi, 0))
-    dQ = L.satc(L.rshr_c(L.sumax(L.mul(e3(dS, 3), e3(kh, 1)), axis=2), R.F_H))     # (H, T, hd)
-    dK = L.satc(L.rshr_c(L.sumax(L.mul(e3(dS, 3), e3(qh, 2)), axis=1), R.F_H))
+    dQ = L.satc(L.rshr_c(L.sumax(L.mul(e3(dS, 3), e3(kh, 1)), axis=2), fh))     # (H, T, hd)
+    dK = L.satc(L.rshr_c(L.sumax(L.mul(e3(dS, 3), e3(qh, 2)), axis=1), fh))
     back = lambda a: a.transpose(1, 0, 2).reshape(T, D)  # noqa: E731
     return back(dQ), back(dK), back(dV)
 

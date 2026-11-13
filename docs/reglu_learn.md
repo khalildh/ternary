@@ -222,7 +222,8 @@ function per spec function), `tfs/reglu_block.py` (the composed step, the refere
 pieces this step needs all live there: the trit update with η and γ, RMSNorm gains, SwiGLU, RoPE and the tied int8
 embedding. The integer hybrid's trainer (`tern/intref_hybrid.py`) is a different model. It uses int16 master weights
 under the momentum SR rule, a triadic FFN and ternary K/V, and it has no trit update, so it is not what is lowered here.
-Its FFN is SwiGLU-free; this block's is the trainer's SwiGLU, with the SiLU and SiLU′ tables.
+Its FFN is SwiGLU-free; this block's is the trainer's SwiGLU, with the SiLU and SiLU′ tables. The hybrid's step is
+lowered in [its own section](#the-integer-hybrids-training-step) below.
 
 **The tiny model.** One layer, V = 5, D = 4, H = 2 (head dim 2), F = 4, one window of T = 3 tokens per step, all
 `HP` defaults (err_dw = 0, the integer SR rule with nolag, clipping, scale_group = 1). The schedule runs 20 steps with
@@ -353,11 +354,153 @@ Not shown:
   state;
 - **other configurations**: the `HP` options not taken: err_dw = 1 (ternary errors), sign-SGD, scale_group = 0,
   acc_frac > 0, lag on;
-- **the hybrid**: `intref_hybrid.py`'s trainer (int16 masters with momentum, triadic FFN, ternary K/V) is not lowered;
+- **the hybrid**: `intref_hybrid.py`'s trainer (int16 masters with momentum, triadic FFN, ternary K/V) is not lowered
+  here; the next section does it;
 - **the domain**: exactness holds while `dom` = 0, that is, gains within ±256, row scales below 2³⁸ and the spec's
   own limits. The runs never left it, but nothing shows that long training stays inside;
 - **data and chaining**: the host writes the batch; the proof is one tick, and widths calibrated on 12 ticks may not
   cover other runs.
+
+## The integer hybrid's training step
+
+`tfs/reglu_hybrid.py` compiles **one complete training step of the integer hybrid** (`tern/intref_hybrid.py`'s
+`Trainer`: the model family the agents train) into the same gates. It covers the embedding, the RMSNorms, attention
+with ternary K and V, the triadic FFN (codes, pair code, cube), the tied head and loss gradient, the whole backward with
+the hybrid's own error quantizers, global clipping, the schedule, and the `srm` rule for every tensor (int16 masters with
+per-row scales, momentum, renormalization). Every parameter and all of the rule's state are circuit state. The step is
+exact to the bit against the Trainer, and one step is proved with wire_stark.
+
+Code: `tfs/reglu_hybrid_parts.py` (the hybrid's ops, one function per spec function), `tfs/reglu_hybrid.py` (the
+composed step, the reference glue), `tfs/reglu_hybrid_eval.py` (measurements, export),
+`tests/test_reglu_hybrid_train.py`. Results: `docs/results/reglu_hybrid_train/`.
+
+**The tiny model.** One layer, V = 5, D = 4 (D0 = D), H = 2 (head dim 2), F = 2 (a cube of 4 pairs), one window of
+T = 3 tokens per step (B = 1). It uses the `Trainer`'s defaults throughout: rule `srm` without lag, clipping on, peak
+lr 2e-3 with weight decay lr / 10 on the matrices and none on the gains, KVQ = 1 (ternary K / V), CQ = 127, no
+code gate, no output gates, no LoRA, global heads, integer RoPE tables, Q15 probabilities. The schedule runs 20 steps
+with a warmup of 3. No option is changed for the lowering. The host writes only the batch (tokens, targets) into the
+state's slot.
+
+| Stage | Operations (each mirrors one spec function) | Spec (`intref_hybrid`) |
+|---|---|---|
+| schedule | sc = sched(t − 1) (shared with #411), lr = ⌊LR sc / 2¹⁶⌋, lrwd = ⌊lr / 10⌋ | `Trainer.update` |
+| forward | W8 = rshr(P, 8) for every matrix; embed; 3 × inorm (n = D0); `lin` (rshr(acc rshr(a e, 24), s2), clamped, with the residual); RoPE (Q14, clamped to ±(2²⁰ − 1)); `ternary` k^, v^ (S1, the keep test, s = (2 S1 + dh) // 2dh); causal softmax attention at Q12; `quant` (absmax int8); `codes` (c8, n = isqrt(Σp² + 4295), ac); `pair`; `cube` | `embed`, `lin`, `rope`, `ternary`, `attend`, `quant`, `codes`, `pair`, `cube` |
+| loss | dlogits = p − onehot (Q24) | `masked_loss` (all targets kept) |
+| backward | 5 × `lin_dx` (per-row k = bitlen − 30, a variable rounded shift, iqerr8, c, rshr by 40 − k) and 5 × `lin_dw` (per-channel k, SR int8 against M_r, G = q8ᵀ X8, the shift k + 20 − A − 24 either way, rdivs by 127), the cube's √D0 variants; `codes_bwd` with the l2 norm's backward; `attn_bwd`, `rope_bwd`, straight through the ternary quantizers; 3 × inorm_bwd; the embedding's scatter | `lin_dx`, `lin_dw`, `codes_bwd`, `_l2_bwd`, `attn_bwd`, `rope_bwd`, `Trainer.backward` |
+| clipping | S2 = Σ_matrices (ΣG²) ≫ 24 + Σ_gains (ΣG²) ≫ 32 on the gradients' 16-bit halves; gmul | `clip_s2`, `clip_of` |
+| srm rule | per matrix row (per gain vector) the normalizer folded first: r2 as two 36-bit limbs, rms, (K, S) at η = 2¹⁶ (#411's pieces); z = sat32(G K ≫ S); zq; momentum m + ((zq − m + h₃) ≫ 3) with 3 bits of the step hash; L = min((lr ≪ 24) // e, 2³¹ − 1); v; stochastic rounding; the rows' scale doubling and halving; clip to ±32512 | `intref_params.update` ("srm", lag off) |
+
+**State** (365 int64 values; 1,246 bytes at their natural widths): t, the domain counter, and for each of the five
+matrices (E, Wqkv, Wo, Wxy, C) its int16 master, row scales, int16 momentum, the per-row r2 (two limbs) and c. For the
+three gains: the Q16 values, momentum, r2 and c. Then the batch slot.
+
+### What is reused, and what is new
+
+The parts of #411 whose integers are the hybrid's are used unchanged: `inorm` and `inorm_bwd` (the hybrid calls
+`intref_train.inorm` and `intref_bwd.inorm_bwd` with n = D0), the embedding, the attention forward and backward, RoPE
+and its backward, the loss gradient, `iqerr8`, the schedule, and the SR rule's normalizer pieces (`msq_bits`,
+`ema_bits`, `rms_stream`, `ks_const`, `clamp_shr`). Four keyword arguments were added to `reglu_block_parts.py`, with
+defaults that keep #411's program bit for bit (its program hash is unchanged): `fh` on `attend` and `iattn_bwd` (the
+hybrid's q, k, v are Q12, not Q11, so the score, output and gradient shifts move by one or two bits), `lim` on `irope`
+(the hybrid's clamp is ±(2²⁰ − 1), not int16), and `amax` on `inorm` (a tighter assumed bound on the unit a).
+
+New in `reglu_hybrid_parts.py`: `lin`, `quant`, `ternary`, `codes`, `pair`, `cube`, `lin_dx`, `lin_dw`, `codes_bwd`
+with `l2_bwd`, the embedding's gradient, the clipping norm and `srm_update`.
+
+How it stays exact (the devices of #411, plus three more):
+
+- **Domain.** The gains are held to |g| ≤ 2²⁰ (16.0 real; `intref_hybrid.Cfg`'s bounds assume |g| < 2⁴), and the
+  row scales to 1 ≤ e < 2²⁹ (the Trainer raises at 2²⁹). From the gain bound, the norms' unit a is assumed below
+  2 (√D + 1) 2²⁰ 2⁸ / 127 (m / rms ≤ √n |g|). That keeps u = dY a well inside int64, where the spec's own bound is
+  2⁶². A violation is counted in `dom`. In every run below, `dom` stayed 0.
+- **Facts the construction proves** (no gates; the tests check them): |rshr(w, k)| ≤ 2³⁰ and |rshr(u, k)| ≤ 2²²
+  after the quantizers' shifts, ac ≤ 2³² / CQ (max |p| ≤ n), and |xh| ≤ 2²⁸.
+- **No product near 2⁶².** The l2 norm's backward has two: xh = rshr(p (2⁶² // n), 34), where |p| ≤ n makes the
+  product reach 2⁶² on a dominant coordinate, and dp = rshr(u (Rn ≫ t2), 46 − t2), where t2 is chosen to bring the
+  product just below 2⁶². Both are taken on a 12-bit split of the large factor, as #411's `inorm_bwd` does, so the
+  split products stay below 2⁵¹. Calibration at slack 4 finds no failing gate.
+- **A saturating division.** L = min((lr ≪ 24) // e, 2³¹ − 1) is a 31-bit restoring division with no comparison. When
+  the true quotient is 2³¹ or more, every trial subtraction succeeds and the bits come out all ones, which is the
+  minimum itself.
+
+### Exactness
+
+| Check | Result |
+|---|---|
+| composed step vs `Trainer.step`, every parameter and rule state after every step | **48/48** steps: 3 seeds × 6, and one seed through the 20-step schedule and 10 steps past it (lr 2,863,267 in the warmup up to 8,589,935, then down to 859,045); `dom` = 0; every step clipped (gmul 6,382 to 35,544) |
+| components vs their spec functions on random inputs, 3 sizes each (40 trials at the first size, 10 at the others; zeros, extreme magnitudes, saturations) | embedding (fwd + E's scatter), norm (fwd + bwd), attention (qkv lin, RoPE, ternary k^ / v^, softmax, O; attn_bwd and rope_bwd), lin (quant, lin with residual, lin_dx, lin_dw), triadic FFN (lin, codes, pair, cube; the cube's lin_dx and lin_dw, codes_bwd, the xy lin_dx and lin_dw), head (logits, loss gradient, dh, E's gradient), clipping: **0 mismatches** |
+| srm rule over 4 runs × 8 steps with its state carried, gains (1 × 4, 1 × 12) and matrices (4, 5, 12 rows × 4; zero and ±(2³¹ − 1) gradients, rows that double and halve their scale: 26 doublings and 6 halvings) | 160 steps, 0 mismatches |
+| schedule | three schedules, 1,120 values, 0 mismatches |
+| packed executor (the prover's) vs the flat one | equal next states on all 12 exported ticks |
+
+### Size
+
+Composed step (V = 5, D = 4, H = 2, F = 2, T = 3): **998,990 gates** (affine 283,334 / relu 363,922 / constant product
+289,571 / product 62,163), 3.25 M edges. By stage: schedule 1,030, forward 90,119, loss 13,983, backward 444,066,
+clipping 11,836, srm rule 437,457. One C-executor tick takes 4.4 ms. The build takes 12 s and 771 MB. #411's block
+with the `intref_trainstep` trainer is 962,341 gates at a similar shape (F = 4 SwiGLU).
+
+Components (gates, each with the forward pieces it needs; `docs/results/reglu_hybrid_train/parts.json`):
+
+| Component | sizes → gates |
+|---|---|
+| embedding + E's scatter (N, D, V) | (3,4,5) 5,778; (4,4,8) 9,192; (3,8,5) 11,454 |
+| RMSNorm fwd + bwd (N, D) | (3,4) 37,572; (4,4) 50,089; (3,8) 61,283 |
+| attention: qkv lin, RoPE, ternary, softmax, fwd + bwd (T, D, H) | (3,4,2) 51,513; (4,4,2) 74,531; (3,8,2) 85,949 |
+| a matrix: quant, lin, lin_dx, lin_dw (N, out, in) | (3,4,4) 53,351; (4,4,4) 66,742; (3,8,4) 97,406 |
+| triadic FFN fwd + bwd, both matrices (N, D, F) | (3,4,2) 135,506; (4,4,2) 172,403; (3,4,3) 178,028 |
+| head + loss gradient + dh, dE (N, D, V) | (3,4,5) 70,824; (4,4,5) 89,974; (3,4,8) 109,086 |
+| clipping (tensors) | 6 tensors, 128 values: 11,658 |
+| srm rule, gains (1 × n) | n = 4: 14,305; n = 12: 31,345 (≈ 2.1k per value) |
+| srm rule, matrix rows (g × 4) | g = 4: 55,223; 5: 68,707; 12: 163,095 (≈ 13.5k per row of 4) |
+| schedule | 735–812 |
+
+The two big stages have the same cause as in #411: one lowbias32 draw (~640 gates) per element. The backward
+quantizes 174 error elements, twice per matrix. The rule hashes each of the 128 parameters once. In this rule the
+normalizer is per row, not per tensor. Each of its 32 groups (29 matrix rows, 3 gains) streams a 72-bit r2 through a
+division and a square root (#411's fit: ~5.7k gates per group). By that estimate the normalizers take ~180k of the
+rule's 437k gates and its hashes ~82k.
+
+### Proof of one full step
+
+`tfs/reglu_hybrid_eval.py export` writes the program and 12 real ticks (3 seeds × 4 steps). Widths were calibrated with
+`reglu-calibrate --slack 4` on those ticks, as #411's were.
+
+| | the hybrid's step |
+|---|---|
+| program | 998,990 gates, all in the next state's cone; program id `a9870500fb4eb0c0`, widths `db98a8a5…` |
+| calibration | 0 failing gates; 1,119,549 gate rows, 755,209 range rows; 6 segments, **2,491,392 padded rows** (the same padding as #411's block) |
+| setup | 10.1 s |
+| prove seed 0, step 4 (after the warmup, lr at its peak, clipped) | **100 s** on 2 threads (commitments 12.1 s, gate segments 41.4 + 4.4 s, range 33.8 s, table 8.0 s), **3.4 GB** max RSS (5.6 GB peak footprint) |
+| proof | **1,824,940 bytes** |
+| verify | **0.26 s**, 207 MB: `ACCEPT: program a9870500fb4eb0c0 maps S_0 7e8335a24e1bf965 to S_T 55efb96fed348f40` |
+| wrong claims | step 3's output as the final state: REJECT; seed 1's step-4 input as the initial state: REJECT |
+
+The statement is the same as #411's: *the program with hash H, under widths H_w, takes the committed state (every
+parameter, every rule state, the step counter, the domain counter, the batch) to the committed next state.* The batch
+is the host's claim, and ticks are proved one at a time. Numbers: `docs/results/reglu_hybrid_train/proof.json`.
+
+### What is and isn't shown
+
+Shown: a complete training step of the integer hybrid as one fixed ReGLU program. That covers ternary K / V attention,
+the triadic FFN with its codes and cube, the hybrid's two error quantizers, clipping, the schedule, and the `srm` rule
+with int16 masters, row scales, momentum and renormalization. The whole model and its optimizer are the state, with
+the Trainer's default options. The step is exact to the bit for 48 steps over 4 seeds, its components are exact on
+random inputs at three sizes each, and one step is proved and verified.
+
+Not shown:
+
+- **larger shapes or more layers**: one layer, B = 1, V = 5, D = 4, H = 2, F = 2, T = 3 composed (components at two
+  more sizes each);
+- **masked targets**: the batch slot holds targets in 0..V − 1, so SFT's IGNORE rows are not lowered;
+- **other options**: KVQ > 1, CQ < 127, the code gate, output gates, LoRA, local windows, the two-level head,
+  qlevels, teacher / KL losses, mixed diffusion steps, etrit / ttrit, lr multipliers, gain_wd = 1. The Trainer's
+  `attn=recompute` computes the same integers as the stored attention lowered here;
+- **diagnostics**: the loss value, the saturation counters, and the rule's clip and renormalization counts are not
+  state;
+- **the domain**: exactness holds while `dom` = 0, that is gains within ±16.0 and row scales below 2²⁹. The runs
+  stayed inside, but nothing shows that long training does;
+- **data and chaining**: as for #411's block.
 
 ## Reproduce
 
@@ -387,4 +530,18 @@ $W reglu-calibrate b.rprog b/s*_tick*.states --out b.widths --slack 4
 $W reglu-setup b.rprog b.widths --out b.setup
 WIRE_STARK_THREADS=2 $W reglu-prove b.rprog b.widths b.setup b/s0_tick3.states --from 0 --to 1 --dir proof3
 $W reglu-verify b.rprog b.widths b.setup proof3/tick_0000.proof --initial b/s0_tick3.states:0 --final b/s0_tick3.states:1
+```
+
+The hybrid's step:
+
+```sh
+uv run pytest -q -n 3 tests/test_reglu_hybrid_train.py
+uv run python -m tfs.reglu_hybrid_eval parts --out parts.json                 # components: exactness, gates
+uv run python -m tfs.reglu_hybrid_eval block --out block.json                 # the composed step vs the Trainer
+uv run python -m tfs.reglu_hybrid_eval export --k 4 --seeds 3 --out build/reglu_hybrid/h
+cd build/reglu_hybrid && W=../../wire_stark/target/release/wire_stark
+$W reglu-calibrate h.rprog h/s*_tick*.states --out h.widths --slack 4
+$W reglu-setup h.rprog h.widths --out h.setup
+WIRE_STARK_THREADS=2 $W reglu-prove h.rprog h.widths h.setup h/s0_tick3.states --from 0 --to 1 --dir proof3
+$W reglu-verify h.rprog h.widths h.setup proof3/tick_0000.proof --initial h/s0_tick3.states:0 --final h/s0_tick3.states:1
 ```
