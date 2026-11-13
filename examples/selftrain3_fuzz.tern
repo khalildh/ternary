@@ -71,7 +71,7 @@ fn ndigits(x: int) -> int {
     return d
 }
 
-fn sequence(kind: str, d: int, a: int, op: int, b: int, r: int) -> [int] {
+fn sequence(kind: str, d: int, a: int, op: int, b: int, r: int) -> list[int] {
     let s = [10 + op]
     let c = 0
     for i in 0..d {
@@ -93,7 +93,7 @@ fn sequence(kind: str, d: int, a: int, op: int, b: int, r: int) -> [int] {
     return s
 }
 
-fn join(xs: [int], lo: int, hi: int) -> str {
+fn join(xs: list[int], lo: int, hi: int) -> str {
     let out = ""
     for i in lo..hi {
         if i > lo { out = out + " " }

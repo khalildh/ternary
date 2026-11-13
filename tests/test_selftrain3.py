@@ -58,7 +58,7 @@ def test_baselines():
 
 
 def test_tern_reference_matches_spec():
-    for N, kind, inst in ((12, 'colc', 0), (12, 'col', 7)):
+    for N, kind, inst in ((12, 'colc', 0), (12, 'col', 7), (12, 'colr', 3)):
         r = subprocess.run([sys.executable, '-m', 'tern', str(ROOT / 'examples/selftrain3_fuzz.tern'), str(N), kind,
                             str(inst), '24'], capture_output=True, text=True, cwd=ROOT, timeout=300)
         assert r.returncode == 0, r.stderr
@@ -86,7 +86,7 @@ def test_masked_step_matches_trainer():
     assert int(cs['dom']) == 0
 
 
-@pytest.fixture(scope='module', params=['colc'])
+@pytest.fixture(scope='module', params=['colr'])
 def loop(request):
     lc = L3.LoopConfig(N=12, kind=request.param, R=3, D=4, F=2, steps=12, warmup=2)
     return lc, L3.Loop(lc)
