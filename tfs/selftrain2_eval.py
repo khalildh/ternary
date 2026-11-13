@@ -305,6 +305,7 @@ def main():
         p.add_argument('--backend', default='circuit', choices=('circuit', 'ref'))
         p.add_argument('--report-every', type=int, default=10)
         p.add_argument('--sealed', type=int, default=1, help='0: do not score the sealed set (tuning runs)')
+        p.add_argument('--window', type=int, default=12, help='export: ticks per exported stretch')
         p.add_argument('--out', required=True)
     p = sub.add_parser('compare')
     p.add_argument('a')
@@ -315,7 +316,83 @@ def main():
 
 
 def export_cmd(a):
-    raise SystemExit('export: see below')
+    """The program (wire_stark format) and real states: 3 selection instances run round 0 (the judge between rounds,
+    as in `run`), then W ticks of round 1. Files: r0_i{i}.states (the last W + 1 states of round 0) and
+    r1_i{i}.states (the W + 1 states from the start of round 1: after the host's write, if the judge adopted); the
+    tampered claims about r1_i0."""
+    from .packed_reglu import PackedNetwork, pack
+    from .reglu_stark_export import write_program
+    from .reglu_learn_eval import write_states
+    lc = lc_of(a)
+    lp, info = build(lc)
+    net = lp.net
+    ns, ny = len(net.program['fw']), len(net.program['yw'])
+    net.layout = {'state': dict(start=0, stop=ns, shape=[ns], dtype='int64')}
+    net.observer_layout = {'obs': dict(start=ns, stop=ny, shape=[ny - ns], dtype='int64')}
+    net.initial = {'state': np.zeros(ns, np.int64)}
+    packed = PackedNetwork(pack(net))
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    sha = write_program(packed, out.with_suffix('.rprog'))
+    W = a.window
+    cur0 = L2.new_trainer(lc, a.model_seed)
+    sel = [CircInst(lp, lc, cur0, i) for i in range(SEL)]
+    tails = [[] for _ in sel]
+    for k in range(lc.R):
+        for i, s in enumerate(sel):
+            if k >= lc.R - W - 1:
+                tails[i].append(s.x.copy())
+            s.ticks(1)
+    for i, s in enumerate(sel):
+        tails[i].append(s.x.copy())
+    sts = [s.state() for s in sel]
+    cur = J.dev_score(lc, L2.trainer_part(sts[0], 'cur'))
+    ok, det = J.select(cur, [J.dev_score(lc, L2.trainer_part(x, 'cand')) for x in sts])
+    adopt = False
+    if ok:
+        conf = []
+        for c in J.confirm_streams(0):
+            ci = _confirm_inst('circuit', lp, lc, sel[0], c)
+            ci.ticks(lc.R + 1)
+            conf.append(J.dev_score(lc, L2.trainer_part(ci.state(), 'cand')))
+        adopt = J.confirm(cur, conf)[0]
+    if adopt:
+        for s in sel[1:]:
+            s.set_cur(sel[0])
+        sel[0].set_cur(sel[0])
+    heads = [[s.x.copy()] for s in sel]
+    for _ in range(W):
+        for i, s in enumerate(sel):
+            s.ticks(1)
+            heads[i].append(s.x.copy())
+    files = []
+    for i in range(SEL):
+        for nm, st in ((f'r0_i{i}', tails[i]), (f'r1_i{i}', heads[i])):
+            for t in range(len(st) - 1):                  # the prover's executor agrees with the flat one
+                assert np.array_equal(packed.step(st[t])[:ns], st[t + 1])
+            write_states(out / f'{nm}.states', list(st))
+            files.append(str(out / f'{nm}.states'))
+    st = np.stack(heads[0])
+    lo = lp.in_layout['cand.E.P'][0]
+    Wf = st.copy()
+    Wf[3, lo] += 1
+    write_states(out / 'wrongfinal.states', list(Wf))
+    a0, a1 = lp.in_layout['tok'][:2]
+    b0, b1 = lp.in_layout['tgt'][:2]
+    H = st[1].copy()
+    cur_task = tuple(int(v) for v in H[a0:a1])
+    alt = next(t for t in S2.split(lc.K)['train'] if (t[0], S2.sub_tok(lc.K) if t[1] else S2.add_tok(lc.K), t[2])
+               != cur_task)
+    H[a0:a1], H[b0:b1] = S2.serialize(lc.K, *alt)
+    write_states(out / 'hostwrite.states', [H, packed.step(H)[:ns].copy()])
+    tamper = dict(wrongfinal=dict(row=3, index=int(lo)),
+                  hostwrite=dict(from_row=1, old=[st[1][a0:a1].tolist(), st[1][b0:b1].tolist()],
+                                 new=[H[a0:a1].tolist(), H[b0:b1].tolist()]))
+    meta = dict(program=str(out.with_suffix('.rprog')), rprog_sha256=sha, build=info, state_values=ns, states=files,
+                config=lc.as_dict(), model_seed=a.model_seed, window=W, round0=dict(selected=ok, adopt=adopt, **det),
+                phases_r1=[int(x[lp.in_layout['phase'][0]]) for x in heads[0]], tamper=tamper)
+    (out / 'export.json').write_text(json.dumps(meta, indent=1, default=str) + '\n')
+    print(json.dumps({k: v for k, v in meta.items() if k != 'states'}, indent=1, default=str))
 
 
 if __name__ == '__main__':

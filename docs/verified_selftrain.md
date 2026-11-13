@@ -236,3 +236,57 @@ WIRE_STARK_THREADS=2 $W reglu-prove st.rprog st.widths st.setup st/hostwrite.sta
 $W reglu-verify st.rprog st.widths st.setup proof/tick_0000.proof hw/tick_0000.proof \
    --initial st/r1_i0.states:0 --final st/hostwrite.states:1                     # REJECT: the chain breaks
 ```
+
+## Step 2b: the hybrid in the loop
+
+Step 1's loop with **the integer hybrid's training step** (PR #413, `tfs/reglu_hybrid.py`) in place of #411's block,
+at a shape found to learn, on a wider calc task set with a split the fuzzer never crosses, and a two-tier judge. Code:
+`tfs/selftrain2_spec.py` (tasks, split, fuzzer v2, tool, serializer, baselines), `tfs/selftrain2.py` (the circuit and
+the reference loop), `tfs/selftrain2_judge.py`, `tfs/selftrain2_eval.py` (lockstep, run, compare, export),
+`examples/selftrain2_fuzz.tern` (split, fuzzer and tool in tern), `scripts/research_selftrain2/` (the sweep and the
+analysis), `tests/test_selftrain2.py`. Results: `docs/results/verified_selftrain/step2b/`.
+
+### Pre-registration
+
+Written and committed after the exploratory sweep and one tuning run (both below, dev only), **before** the final
+loop runs and before any sealed score was computed for any trained model.
+
+**Tasks and split.** a OP b with a, b ∈ 0..K−1, OP add or sub (sub: a ≥ b). Every task is ranked by
+SHA-256(`selftrain-v2-split:K:a:op:b`). The first round(0.15 n) are DEV, the next as many SEALED, the rest TRAIN.
+At K = 16: 392 tasks, **274 TRAIN, 59 DEV, 59 SEALED** (split SHA-256 `fe74e6ad…`). Fuzzer v2 draws
+TRAIN[u mod 274], u = lowbias32(prng_key(FUZZ_SEED, n + inst·2²⁰)) mod 2¹⁶. It never draws a dev or sealed task. Tokens:
+one per value 0..30, ADD = 31, SUB = 32 (V = 33). Window tok = [a, OP, b], tgt = [OP, b, r]. The answer is the target
+at position 2. Held-out pairs are held out as pairs: their operands all occur in TRAIN tasks.
+
+**Shape choice criterion.** Among the shapes swept (one layer, H = 2, T = 3, every `Trainer` option at its default),
+take the smallest by gate count whose dev accuracy over 4 sweep seeds is clearly above the best dev baseline (3 / 59),
+and which fits this Mac's build and proof budget. One reading of "clearly" is mean − 2·sem above the best baseline.
+On that reading K16 D4 F2 also qualifies (mean 5.5 over its 2 seeds), but its margin is under 3 tasks, so the choice
+is **K = 16, D = 4, F = 4**: 7, 5, 15, 9 / 59 over 4 seeds, mean 9.0, a 2-sem lower bound of 4.7. It is 2.02 M gates,
+1.14× D4 F2. The D = 8 shapes learn more (D8 F4: 13, 11, 15, 10 / 59), but D8 F4 is 3.58 M gates. By step 1's
+proof cost (4.2 GB per 1 M gates) its proof does not fit in 24 GB beside the shared load.
+
+**The loop.** R = 2000 ticks per round. The candidate's schedule is steps = 40000 with warmup = 2000, so it keeps its
+step counter across adoptions. 3 selection instances (fuzz streams 0, 1, 2) and 40 rounds. In the tuning run (model
+seed 0), rounds of 250 and 1000 ticks stalled: no round won after the second adoption. At 2000 ticks, 10 of 25 rounds
+were adopted, cur.t reached 20,000 and dev reached 11 / 59, still improving.
+
+**Judge** (`selftrain2_judge.py`, pinned by SHA-256 with the split, checked every round). Selection: for each
+instance, gain_s = dev_loss(cur) − dev_loss(cand_s), the answer loss in Q16 summed over the 59 dev tasks. Pass if
+mean − 2·sem > 0 and gain₀ > 0. **Confirmation on fresh seeds**: on a pass, the same round is run from cur on 2 fresh
+fuzz streams (1024 + 2·round + c) that are never selection streams. Adopt instance 0's candidate only if both
+confirmation gains are > 0. The sealed set is scored every 10 rounds into the run log and never passed to the
+decision functions.
+
+**Final runs**: fresh model seeds **10, 11, 12**, not used by the sweep (0–3) or the tuning (0), in the circuit.
+**Metrics**: the final current weights' SEALED answer accuracy and answer loss, against the sealed baselines: uniform
+1.79 / 59 (3.50 nats), the TRAIN answers' majority 1 / 59 (3.36 nats), copy-the-second-operand 5 / 59 and
+copy-the-first-operand 7 / 59. Intervals: Wilson 95% per seed (59 tasks) and pooled (177 trials, not independent
+across seeds), and a t interval over the seeds' accuracies. **Criterion** (`scripts/research_selftrain2/analyze.py`):
+the model learned to generalize if (1) every seed's sealed accuracy is above the best sealed baseline (7 / 59), (2) the
+pooled Wilson lower bound is above 7 / 59, and (3) the mean sealed loss is below uniform. Any other outcome is
+reported as it is.
+
+**Exactness**: the reference backend runs the same loop for seeds 10 and 11, and every per-round state hash (3
+selection instances and the confirmation instances) must match the circuit's. A lockstep run compares every state
+after every tick and every host write, at the final shape, for model seeds 0 and 1.
