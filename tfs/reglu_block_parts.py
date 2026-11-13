@@ -285,7 +285,7 @@ def iqerr8(L, e, seed, ctr):
     ae = L.absval(e)
     m = L.maxax(ae)
     mm = L.maxk(m, 1)
-    q0, rem = L.udiv(L.mulc(ae, 127), mm.reshape(N, 1))
+    q0, rem = L.udiv(L.mulc(ae, 127), mm.reshape(N, 1), qmax=127)          # |e| <= m
     key = L.key(seed, ctr)
     h8 = L.hash(key, np.arange(N * n).reshape(N, n))
     bump = sr_bump(L, h8, rem, mm.reshape(N, 1))
@@ -321,7 +321,7 @@ def iqerr8w(L, e, a, seed, ctr):
     u2 = L.assume(L.rshr_v(u, k), -(1 << 30), 1 << 30)     # k makes |u2| <= 2^30
     au2 = L.absval(u2)
     mw = L.maxk(L.maxax(au2.reshape(-1)), 1)
-    q0, rem = L.udiv(L.mulc(au2, 127), mw)
+    q0, rem = L.udiv(L.mulc(au2, 127), mw, qmax=127)                       # |u2| <= mw
     key = L.key(seed, ctr)
     r = L.hval(L.hash(key, np.arange(N * n).reshape(N, n)))
     bump = L.ge_terms([(L.mulc(rem, 1 << 32), 1), (L.mul(r, mw), -1)], 1)
@@ -462,8 +462,7 @@ def clamp_shr(L, x, S, lo, hi):
     v = IV(v.w, 0, max(capv(k) for k, _ in oh))
     qmax = max(capv(k) >> k for k, _ in oh)
     qb = max(bitlen(qmax), 1)
-    dens = [L.pick(oh, lambda k, i=i: min(1 << (k + i), v.hi + 1)).w for i in range(qb)]
-    q, r, _ = L.o.udiv(v.w, dens, qb)
+    q, r, _ = L.o.udiv(v.w, L.dens(oh, qb, v.hi + 1), qb)
     qa, ra = IV(q, 0, qmax), IV(r, 0, v.hi)
     pos = L.mink(qa, hi)
     neg = L.maxk(L.neg(L.add(qa, L.ge(ra, 1))), lo)
@@ -495,8 +494,7 @@ def trit_update(L, W, A, G, st, eta, gamma, seed, t0, t1):
     vv = L.lin((L.relu_terms([(x, 1), (O, 1)]), 1), (L.relu_terms([(x, 1), (O, 1), (U, -1)]), -1))
     vv = IV(vv.w, 0, max(((2 * cv(k) + 1) << sv(k)) - 1 for k, _ in oh))
     dq = bitlen(2 * DCLAMP + 1)
-    dens = [L.pick(oh, lambda k, i=i: min(1 << min(sv(k) + i, 62), vv.hi + 1)).w for i in range(dq)]
-    qd, _, _ = L.o.udiv(vv.w, dens, dq)
+    qd, _, _ = L.o.udiv(vv.w, L.dens(oh, dq, vv.hi + 1, sv), dq)
     qd = IV(qd, 0, 2 * DCLAMP + 1)
     keep = L.lin((L.const(IU.LEVEL_ONE), 1), (gamma, -1))
     u = L.lin((L.mul(A, keep), 1), (qd, 1), (L.pick(oh, cv), -1))

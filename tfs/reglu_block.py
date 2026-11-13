@@ -276,11 +276,12 @@ def step_fn(cfg):
         L.stage('state')
         new['t'] = t1
         new['tok'], new['tgt'] = S['tok'], S['tgt']
-        out = {}
+        nxt = {}
         for name, shape, lo, hi in ports(cfg):
             if name != 'dom':
-                out[name] = L.assume(new[name], lo, hi)          # the next step's domain
-        out['dom'] = L.add(S['dom'], L.domain())
+                nxt[name] = L.assume(new[name], lo, hi)          # the next step's domain
+        nxt['dom'] = L.add(S['dom'], L.domain())
+        out = {name: nxt[name] for name, _, _, _ in ports(cfg)}  # the input's order: the recurrent state
         for k, v in obs.items():
             out['obs.' + k] = v
         return out

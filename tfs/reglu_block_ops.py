@@ -333,12 +333,13 @@ class Lo:
         """intref.rshr: floor((x + 2^(s-1)) / 2^s), x for s = 0."""
         return self.shr_c(self.addk(x, 1 << (s - 1)), s) if s else x
 
-    def udiv(self, num, den):
-        """(floor(num / den), remainder) for num >= 0, den >= 1 (wires)."""
+    def udiv(self, num, den, qmax=None):
+        """(floor(num / den), remainder) for num >= 0, den >= 1 (wires). qmax: a structural bound on the quotient
+        (stated where used), else the intervals'."""
         assert num.lo >= 0 and den.lo >= 1, (num, den)
-        if den.lo == den.hi:
+        if den.lo == den.hi and qmax is None:
             return self.udiv_c(num, den.lo)
-        qb = bitlen(num.hi // den.lo)
+        qb = bitlen(min(num.hi // den.lo, qmax if qmax is not None else num.hi))
         if qb == 0:
             return self.zeros(np.broadcast_shapes(num.shape, den.shape)), num
         dens = []
@@ -349,7 +350,8 @@ class Lo:
             dens.append(self.mulc(d, 1 << i).w)
         q, r, _ = self.o.udiv(num.w, dens, qb)
         shape = np.broadcast_shapes(num.shape, den.shape)
-        return IV(np.broadcast_to(q, shape), num.lo // den.hi, num.hi // den.lo), IV(np.broadcast_to(r, shape), 0, min(num.hi, den.hi - 1))
+        qhi = num.hi // den.lo if qmax is None else min(num.hi // den.lo, qmax)
+        return IV(np.broadcast_to(q, shape), min(num.lo // den.hi, qhi), qhi), IV(np.broadcast_to(r, shape), 0, min(num.hi, den.hi - 1))
 
     def rdivs(self, a, b):
         """round(a / b), ties away from zero: sign(a) floor((|a| + b // 2) / b); b a constant or a wire >= 1."""
@@ -389,6 +391,20 @@ class Lo:
         w = self.o.lin(*terms)
         return IV(w, min(vals), max(vals))
 
+    def dens(self, oh, qb, cap, sv=lambda k: k):
+        """trial divisors 2^(sv(k) + i), i < qb, for a one-hot oh, any value >= cap where that would pass cap (such a
+        trial fails either way). Few values: one pick per bit; many: P = 2^sv(k) once, then min(P, ceil(cap / 2^i)) 2^i
+        (3 gates per bit)."""
+        if len(oh) <= 3:
+            return [self.pick(oh, lambda k, i=i: min(1 << (sv(k) + i), cap)).w for i in range(qb)]
+        Pw = self.pick(oh, lambda k: min(1 << sv(k), cap))
+        out = []
+        for i in range(qb):
+            c = -(-cap >> i)
+            d = Pw if Pw.hi <= c else self.mink(Pw, c)
+            out.append(self.mulc(d, 1 << i).w)
+        return out
+
     def pow2(self, s):
         return self.pick(self.onehot(s), lambda k: 1 << k)
 
@@ -416,8 +432,7 @@ class Lo:
         qb = bitlen(xo.hi >> s.lo)
         if qb == 0:
             return self.zeros(xo.shape), xo
-        dens = [self.pick(oh, lambda k, i=i: min(1 << (k + i), xo.hi + 1)).w for i in range(qb)]
-        qw, rw, _ = self.o.udiv(xo.w, dens, qb)
+        qw, rw, _ = self.o.udiv(xo.w, self.dens(oh, qb, xo.hi + 1), qb)
         return IV(qw, xo.lo >> s.hi, xo.hi >> s.lo), IV(rw, 0, min(xo.hi, (1 << s.hi) - 1))
 
     def rshr_v(self, x, s):
