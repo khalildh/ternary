@@ -1,0 +1,21 @@
+{
+ "program": "tfs/reglu_hybrid_eval.py export --k 4 --seeds 3 (HybridConfig defaults: V 5, D 4, H 2, F 2, T 3, 1 layer, steps 20, warmup 3, seed 1)",
+ "rprog_sha256": "a9870500fb4eb0c00d1f1097ce84e9c4c5264e1def3647b89d9ed2b65f620d21",
+ "program_sha256": "86aa3f57118e04a7bbfe3777e38e3dbd6bffab4b1ec9a2a0932a91a3540ee6a7",
+ "gates": 998990,
+ "cone_gates": 998990,
+ "state_values": 365,
+ "calibration": {"ticks": 12, "slack": 4, "fails": 0, "gate_rows": 1119549, "range_rows": 755209, "g_checks": 487940,
+                 "l_checks": 16649, "out_checks": 250255, "segments": 6, "padded_rows": 2491392,
+                 "widths_sha256": "db98a8a566afaea3315c16c15230f133864841b4648abbcd92931e6c63dc005b"},
+ "setup_s": 10.1,
+ "proved_tick": "seed 0, step 4 (s0_tick3: after the warmup, lr at its peak 8589935, clipped: gmul 20806)",
+ "prove": {"threads": 2, "prove_s": 99.8, "wall_s": 100.2, "commitments_s": 12.1, "gate_2^20_s": 41.4, "gate_2^17_s": 4.4,
+           "range_2^20_s": 33.8, "table_2^18_s": 8.0, "max_rss_bytes": 3449602048, "peak_footprint_bytes": 5561749752},
+ "proof_bytes": 1824940,
+ "verify": {"s": 0.26, "max_rss_bytes": 207241216,
+            "result": "ACCEPT: program a9870500fb4eb0c0 (1 ticks, 1824940 proof bytes) maps S_0 7e8335a24e1bf965 to S_T 55efb96fed348f40"},
+ "wrong_claims": {"final = step 3's output (s0_tick2:1)": "REJECT: the final state is not the last proved state",
+                  "initial = seed 1's step-4 input (s1_tick3:0)": "REJECT: tick 0: its input state is not the previous state"},
+ "machine": "M4 Pro 24 GB, shared; WIRE_STARK_THREADS=2, nice"
+}
