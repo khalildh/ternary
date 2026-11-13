@@ -242,6 +242,13 @@ def trainer_part(state, pre):
     return {k[len(pre) + 1:]: v for k, v in state.items() if k.startswith(pre + '.')}
 
 
+def domain_exits(lc, state):
+    """the state's names outside the circuit's declared domain (ports' bounds): what the circuit would clamp and
+    count in dom. The reference backend computes no dom, so its runs check this instead."""
+    return [n for n, _, lo, hi in ports(lc) if n != 'dom' and
+            ((np.asarray(state[n]) < lo).any() or (np.asarray(state[n]) > hi).any())]
+
+
 def adopt(state, src=None):
     """The host's one write: cur.* := cand.* of src (default: state itself). Returns a new state."""
     src = state if src is None else src

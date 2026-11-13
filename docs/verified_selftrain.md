@@ -44,6 +44,7 @@ Every step is ticks of one circuit (state → state); the host only copies outpu
 | interpretability and intervention kit | `tfs/reglu_kit/`, `docs/reglu_kit.md` |
 | **step 1: the tiny loop in one circuit, proved over 3 chained ticks** | `tfs/selftrain.py`, `selftrain_judge.py`, `selftrain_eval.py`, below |
 | **step 2b: the hybrid's step in the loop, held-out split, two-tier judge, proved over 3 chained ticks** | `tfs/selftrain2*.py`, below |
+| **step 2c: a persistent candidate judged at checkpoints, digit-column tasks 0..99; the loop learns in the circuit** | `tfs/selftrain3*.py`, below |
 
 ## Missing, in build order
 

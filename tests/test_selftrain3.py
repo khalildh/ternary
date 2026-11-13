@@ -129,6 +129,21 @@ def test_domain_counter_counts_the_loop_counter(loop):
     assert int(s2['dom']) == 1
 
 
+def test_gain_past_its_domain_is_clamped_counted_and_flagged(loop):
+    """step 2c run 1's exit: a gain the trainer pushes past |g| <= 2^20 is clamped by the circuit and counted in dom;
+    the reference backend's check (domain_exits) flags the same state."""
+    lc, lp = loop
+    s = L3.initial_state(lc, L3.new_trainer(lc, 0), 0)
+    s, _ = lp.tick(s)                                     # (a full buffer: the next tick trains)
+    s['cand.gf.P'] = np.full_like(s['cand.gf.P'], RH.G_MAX)
+    assert not L3.domain_exits(lc, s)
+    s2, _ = lp.tick(s)
+    over = dict(s, **{'cand.gf.P': s['cand.gf.P'] + 1})
+    assert L3.domain_exits(lc, over) == ['cand.gf.P']
+    assert int(np.abs(s2['cand.gf.P']).max()) <= RH.G_MAX and (int(s2['dom']) > 0) == (
+        int(np.abs(s2['cand.gf.P']).max()) == RH.G_MAX)
+
+
 def _sc(ok):
     ok = np.array(ok, np.int64)
     return dict(ok=ok, correct=int(ok.sum()))

@@ -127,6 +127,9 @@ def run_loop(lc, backend, rounds, model_seed, lp=None, report_every=5, log=print
         main.ticks(lc.R)
         st = main.state()
         res['dom_max'] = max(res['dom_max'], int(st['dom']))
+        ex = L3.domain_exits(lc, st)              # (the reference: the checkpoint outside the circuit's domain)
+        if ex:
+            res.setdefault('domain_exits', []).append(dict(round=rnd, names=ex))
         cur = J.dev_score(lc, L3.trainer_part(st, 'cur'))
         cand = J.dev_score(lc, L3.trainer_part(st, 'cand'))
         ok, det = J.select(cur, cand)
