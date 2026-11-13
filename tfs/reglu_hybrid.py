@@ -34,6 +34,11 @@ class HybridConfig:
     warmup: int = 3       # Trainer warmup
     seed: int = 1         # the run seed: every PRNG stream
     steps_max: int = 1 << 20
+    lr: int = HY.LR       # the rule's peak lr (Q32): the Trainer's lr=
+    loss_pos: tuple = None  # the target positions with a loss (the others IGNORE: SFT masking); None: all
+    g_max: int = G_MAX    # the gains' state domain |g| <= g_max (Q16); a wider one is exact as far as the lowering's
+                          # intervals hold (they are checked at build; intref_hybrid's own int64 proofs state |g| < 2^4
+                          # for any D <= 1024, which at a small D leaves wide slack)
 
     def hcfg(self):
         return HY.Cfg(self.V, self.D, 1, self.H, self.F, 1, 1, self.T)
@@ -46,7 +51,7 @@ class HybridConfig:
 
 
 def amax(cfg):
-    return ((math.isqrt(cfg.D) + 1) * G_MAX << 9) // 127
+    return ((math.isqrt(cfg.D) + 1) * cfg.g_max << 9) // 127
 
 
 def ports(cfg):
@@ -56,7 +61,7 @@ def ports(cfg):
         out += [(f'{n}.P', (r, c), -HY.QMAX16, HY.QMAX16), (f'{n}.e', (r,), 1, E_MAX), (f'{n}.m', (r, c), -32767, 32767),
                 (f'{n}.r2lo', (r,), 0, M36), (f'{n}.r2hi', (r,), 0, M36), (f'{n}.c', (), 0, 1 << 32)]
     for n in cfg.gains():
-        out += [(f'{n}.P', (cfg.D,), -G_MAX, G_MAX), (f'{n}.m', (cfg.D,), -32767, 32767),
+        out += [(f'{n}.P', (cfg.D,), -cfg.g_max, cfg.g_max), (f'{n}.m', (cfg.D,), -32767, 32767),
                 (f'{n}.r2lo', (1,), 0, M36), (f'{n}.r2hi', (1,), 0, M36), (f'{n}.c', (), 0, 1 << 32)]
     out += [('tok', (cfg.T,), 0, cfg.V - 1), ('tgt', (cfg.T,), 0, cfg.V - 1)]
     return out
@@ -82,7 +87,7 @@ def step_fn(cfg):
         t0 = S['t']
         t1 = L.addk(t0, 1)
         sc = P.sched(L, t0, cfg.steps, cfg.warmup)
-        lr = P.scaled(L, HY.LR, sc)
+        lr = P.scaled(L, cfg.lr, sc)
         lrwd = L.udiv_c(lr, HY.WD_DIV)[0]
         L.stage('forward')
         W8 = {n: HP.w8(L, S[f'{n}.P']) for n, _, _ in cfg.mats()}
@@ -106,7 +111,13 @@ def step_fn(cfg):
         hf = P.inorm(L, x2, g['gf'], D0, amax=AM)
         logits = HP.lin(L, hf['q'], hf['a'], W8['E'], e['E'], 16, I32M)
         L.stage('loss')
-        dl = P.softmax_grad(L, logits, S['tgt'])
+        if cfg.loss_pos is None:
+            dl = P.softmax_grad(L, logits, S['tgt'])
+        else:                                   # intref_hybrid.masked_loss: an IGNORE target's dlogits row is 0
+            kp = list(cfg.loss_pos)
+            dk = P.softmax_grad(L, logits[kp], S['tgt'][kp])
+            z = L.zeros((1, V))
+            dl = cat([dk[kp.index(i):kp.index(i) + 1] if i in kp else z for i in range(T)], 0)
         obs.update(logits=logits, dlogits=dl)
 
         L.stage('backward')
