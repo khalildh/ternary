@@ -46,6 +46,8 @@ class LoopConfig:
     warmup: int = 2000
     lr_mult: float = 1.0
     run_seed: int = 1          # the Trainer's seed (every PRNG stream of the step)
+    g_max: int = 1 << 24       # the gains' exact domain (Q16: 256 real; reglu_hybrid's default 2^20 = 16 real is left
+                               # by the final norm's gain near step 51k-63k of an 80k run: step 2c run 1)
     fmt: S3.Fmt = field(init=False)
     hybrid: RH.HybridConfig = field(init=False)
 
@@ -54,13 +56,14 @@ class LoopConfig:
         assert self.kind in ('col', 'colc', 'colx', 'colr'), 'the circuit serializes the column formats'
         self.hybrid = RH.HybridConfig(V=self.fmt.V, D=self.D, H=self.H, F=self.F, T=self.fmt.T, steps=self.steps,
                                       warmup=self.warmup, seed=self.run_seed, lr=int(HY.LR * self.lr_mult),
-                                      loss_pos=tuple(self.fmt.answer_pos()) if self.mask else None)
+                                      loss_pos=tuple(self.fmt.answer_pos()) if self.mask else None,
+                                      g_max=self.g_max)
 
     def as_dict(self):
         h = dict(self.hybrid.__dict__)
         h['loss_pos'] = list(h['loss_pos']) if h['loss_pos'] is not None else None
         return dict(N=self.N, kind=self.kind, mask=self.mask, R=self.R, D=self.D, F=self.F, H=self.H,
-                    steps=self.steps, warmup=self.warmup, lr_mult=self.lr_mult, run_seed=self.run_seed,
+                    steps=self.steps, warmup=self.warmup, lr_mult=self.lr_mult, run_seed=self.run_seed, g_max=self.g_max,
                     fuzz_version=S3.FUZZ_VERSION, fuzz_seed=S3.FUZZ_SEED, split_salt=S3.SPLIT_SALT,
                     split_sha256=S3.split_hash(self.N), T=self.fmt.T, V=self.fmt.V, hybrid=h)
 

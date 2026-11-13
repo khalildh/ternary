@@ -129,19 +129,27 @@ def test_domain_counter_counts_the_loop_counter(loop):
     assert int(s2['dom']) == 1
 
 
-def test_gain_past_its_domain_is_clamped_counted_and_flagged(loop):
-    """step 2c run 1's exit: a gain the trainer pushes past |g| <= 2^20 is clamped by the circuit and counted in dom;
-    the reference backend's check (domain_exits) flags the same state."""
+def test_gains_past_2_20_stay_exact(loop):
+    """step 2c run 1's divergence: the final norm's gain passed reglu_hybrid's default domain |g| <= 2^20 (16 real) near
+    step 51k-63k and the circuit clamped it (dom > 0). The loop's domain is 2^24: the circuit stays bit-exact with the
+    spec with every gain far past 2^20, dom = 0; the reference backend's check flags a gain past the loop's domain."""
     lc, lp = loop
-    s = L3.initial_state(lc, L3.new_trainer(lc, 0), 0)
-    s, _ = lp.tick(s)                                     # (a full buffer: the next tick trains)
-    s['cand.gf.P'] = np.full_like(s['cand.gf.P'], RH.G_MAX)
-    assert not L3.domain_exits(lc, s)
-    s2, _ = lp.tick(s)
-    over = dict(s, **{'cand.gf.P': s['cand.gf.P'] + 1})
-    assert L3.domain_exits(lc, over) == ['cand.gf.P']
-    assert int(np.abs(s2['cand.gf.P']).max()) <= RH.G_MAX and (int(s2['dom']) > 0) == (
-        int(np.abs(s2['cand.gf.P']).max()) == RH.G_MAX)
+    assert lc.hybrid.g_max == 1 << 24 > RH.G_MAX
+    ref = L3.RefInstance(lc, L3.new_trainer(lc, 0), 0)
+    ref.tick()                                            # (a full buffer: the next tick trains)
+    rng = np.random.default_rng(5)
+    for n in lc.hybrid.gains():                           # gains of 20..200 real, both signs
+        P = ref.cand.st[n].P
+        P[...] = (rng.integers(20 << 16, 200 << 16, P.shape) * rng.choice([-1, 1], P.shape)).reshape(P.shape)
+    x = lp.flat(ref.state())
+    for _ in range(6):
+        ref.tick()
+        x, _ = lp.tick_flat(x)
+        s = lp.unflat(x)
+        assert not L3.compare(ref.state(), s) and int(s['dom']) == 0
+    assert int(np.abs(s['cand.gf.P']).max()) > RH.G_MAX
+    over = dict(s, **{'cand.gf.P': np.full_like(s['cand.gf.P'], lc.g_max + 1)})
+    assert L3.domain_exits(lc, over) == ['cand.gf.P'] and not L3.domain_exits(lc, s)
 
 
 def _sc(ok):

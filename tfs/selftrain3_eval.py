@@ -35,7 +35,7 @@ def peak_mb():
 
 def lc_of(a):
     return L3.LoopConfig(N=a.N, kind=a.kind, mask=a.mask, R=a.R, D=a.D, F=a.F, H=a.H, steps=a.steps,
-                         warmup=a.warmup, lr_mult=a.lr_mult)
+                         warmup=a.warmup, lr_mult=a.lr_mult, g_max=a.g_max)
 
 
 # ---------------------------------------------------------------- backends: one instance each
@@ -105,7 +105,19 @@ def make_inst(backend, lp, lc, cur, inst):
 # ---------------------------------------------------------------- the loop with the judge
 
 
-def run_loop(lc, backend, rounds, model_seed, lp=None, report_every=5, log=print, sealed=True):
+class DomainExit(RuntimeError):
+    """a state left the circuit's declared domain: the circuit would clamp it (dom > 0) and stop being the spec's
+    trainer, so the run is not exact and stops."""
+
+
+def check_domain(lc, st, where):
+    """dom = 0 and every value inside the ports' bounds (the reference computes no dom: the bounds are checked)."""
+    ex = L3.domain_exits(lc, st)
+    if int(st['dom']) or ex:
+        raise DomainExit(f'{where}: dom {int(st["dom"])}, outside the domain: {ex}')
+
+
+def run_loop(lc, backend, rounds, model_seed, lp=None, report_every=5, log=print, sealed=True, strict=True):
     cur0 = L3.new_trainer(lc, model_seed)
     main = make_inst(backend, lp, lc, cur0, 0)
     pinned = J.pins(lc)
@@ -127,9 +139,8 @@ def run_loop(lc, backend, rounds, model_seed, lp=None, report_every=5, log=print
         main.ticks(lc.R)
         st = main.state()
         res['dom_max'] = max(res['dom_max'], int(st['dom']))
-        ex = L3.domain_exits(lc, st)              # (the reference: the checkpoint outside the circuit's domain)
-        if ex:
-            res.setdefault('domain_exits', []).append(dict(round=rnd, names=ex))
+        if strict:                                # dom > 0 or a value outside the domain: a hard failure
+            check_domain(lc, st, f'round {rnd}')
         cur = J.dev_score(lc, L3.trainer_part(st, 'cur'))
         cand = J.dev_score(lc, L3.trainer_part(st, 'cand'))
         ok, det = J.select(cur, cand)
@@ -151,6 +162,9 @@ def run_loop(lc, backend, rounds, model_seed, lp=None, report_every=5, log=print
                 rep_ticks += k
             rsts = [r.state() for r in reps]
             res['dom_max'] = max([res['dom_max']] + [int(s['dom']) for s in rsts])
+            if strict:
+                for s in rsts:
+                    check_domain(lc, s, f'round {rnd}, replicate stream {int(s["inst"])}')
             assert all(int(s['cand.t']) == int(st['cand.t']) for s in rsts)
             rsc = [J.dev_score(lc, L3.trainer_part(s, 'cand')) for s in rsts]
             adopt, cdet = J.confirm(cur, cand, rsc)
@@ -308,6 +322,7 @@ def main():
         p.add_argument('--backend', default='circuit', choices=('circuit', 'ref'))
         p.add_argument('--report-every', type=int, default=5)
         p.add_argument('--sealed', type=int, default=1, help='0: do not score the sealed set (tuning runs)')
+        p.add_argument('--g-max', type=int, default=1 << 24, help="the gains' domain (Q16; step 2c run 1 used 2^20)")
         p.add_argument('--out', required=True)
     p = sub.add_parser('compare')
     p.add_argument('a')
