@@ -3,8 +3,9 @@
 
 The sparse token codes and output codebook remain fixed. A tanh recurrence,
 per-coordinate decay, state-to-output map, and one map per recent position are
-trained jointly by either full-vocabulary next-token cross-entropy or a
-one- or multi-negative energy loss. The fixed-state control freezes the recurrence
+trained jointly by full-vocabulary next-token cross-entropy, a pairwise
+softplus energy loss, or a polynomial-margin energy loss. The fixed-state
+control freezes the recurrence
 parameters but still trains its readers.
 """
 from __future__ import annotations
@@ -102,6 +103,32 @@ def score_gradient(logits, targets, codebook, objective, margin, negatives=16):
         differences = codebook[competing] - codebook[targets, None, :]
         dz = np.sum(differences * strength[:, :, None], axis=1)
         return loss, dz / (len(targets) * k)
+    if objective in ("energy_poly_topk2", "energy_poly_topk3"):
+        degree = 2 if objective == "energy_poly_topk2" else 3
+        positive = logits[rows, targets].copy()
+        logits[rows, targets] = -np.inf
+        k = min(negatives, logits.shape[1] - 1)
+        competing = np.argpartition(logits, -k, axis=1)[:, -k:]
+        gap = np.take_along_axis(logits, competing, axis=1) - positive[:, None] + margin
+        violation = np.maximum(gap, 0)
+        strength = violation if degree == 2 else violation * violation
+        loss = float((violation * strength).sum(dtype=np.float64) /
+                     (degree * len(targets) * k))
+        differences = codebook[competing] - codebook[targets, None, :]
+        dz = np.sum(differences * strength[:, :, None], axis=1)
+        return loss, dz / (len(targets) * k)
+    if objective in ("energy_poly2", "energy_poly3"):
+        # A polynomial margin loss over every wrong token. It is normalized
+        # by vocabulary size for a bounded average gradient, not by softmax.
+        degree = 2 if objective == "energy_poly2" else 3
+        gap = logits - logits[rows, targets, None] + margin
+        gap[rows, targets] = 0
+        violation = np.maximum(gap, 0)
+        strength = violation if degree == 2 else violation * violation
+        denominator = len(targets) * (logits.shape[1] - 1)
+        loss = float((violation * strength).sum(dtype=np.float64) / (degree * denominator))
+        dz = strength @ codebook - strength.sum(axis=1, keepdims=True) * codebook[targets]
+        return loss, dz / denominator
     raise ValueError(f"unknown objective: {objective}")
 
 
@@ -237,12 +264,14 @@ def main():
     p.add_argument("--epochs", type=int, default=12)
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument("--learning-rate", type=float, default=.003)
-    p.add_argument("--objective", choices=("softmax", "energy_hard", "energy_topk"),
+    p.add_argument("--objective", choices=("softmax", "energy_hard", "energy_topk",
+                                            "energy_poly2", "energy_poly3",
+                                            "energy_poly_topk2", "energy_poly_topk3"),
                    default="softmax")
     p.add_argument("--margin", type=float, default=1.0,
                    help="Energy training gap required between positive and selected negatives")
     p.add_argument("--negatives", type=int, default=16,
-                   help="Number of strongest incorrect tokens in energy_topk")
+                   help="Number of strongest incorrect tokens in top-k energy losses")
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--model-output", type=Path)
     a = p.parse_args()
@@ -318,7 +347,8 @@ def main():
               "epochs": a.epochs, "batch_size_stories": a.batch_size,
               "learning_rate": a.learning_rate, "selected_epoch": best[2],
               "objective": a.objective, "energy_margin": a.margin,
-              "energy_negatives": a.negatives if a.objective == "energy_topk" else None,
+              "energy_negatives": a.negatives if a.objective in (
+                  "energy_topk", "energy_poly_topk2", "energy_poly_topk3") else None,
               "dev_correct": best[0], "dev_cross_entropy": best[1],
               "history": history,
               "decay_min_mean_max": [float(learned_decay.min()),
@@ -331,7 +361,11 @@ def main():
               "method": "Tanh rolling state with trainable per-coordinate decay and input map "
                         "or fixed control; separate readout for each recent token position; "
                         + ("joint full-vocabulary softmax cross-entropy" if a.objective == "softmax"
-                           else "joint unnormalized pairwise softplus energy training")
+                           else "joint unnormalized pairwise softplus energy training"
+                           if a.objective in ("energy_hard", "energy_topk")
+                           else "joint top-k polynomial-margin energy training"
+                           if a.objective in ("energy_poly_topk2", "energy_poly_topk3")
+                           else "joint all-vocabulary polynomial-margin energy training")
                         + "; no ranking fusion",
               "results": results, "predictions_file": prediction_file.name,
               "model_file": a.model_output.name if a.model_output else None}

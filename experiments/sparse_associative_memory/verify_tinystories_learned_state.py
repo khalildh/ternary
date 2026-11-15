@@ -34,7 +34,10 @@ def main():
                  for row in sample["validation"][24:128] + distant]
     cases = ((20261109, ""), (20261110, "_seed20261110"),
              (20261109, "_energy"), (20261109, "_energy_topk16"),
-             (20261110, "_energy_topk16_seed20261110"))
+             (20261110, "_energy_topk16_seed20261110"),
+             (20261109, "_energy_poly2"), (20261109, "_energy_poly3"),
+             (20261109, "_energy_poly_topk2"), (20261109, "_energy_poly_topk3"),
+             (20261110, "_energy_poly_topk2_seed20261110"))
     for seed, suffix in cases:
         summary = json.loads((here / f"tinystories_learned_state_3072_r2{suffix}_results.json").read_text())
         with np.load(here / summary["model_file"]) as saved:
