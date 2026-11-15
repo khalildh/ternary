@@ -66,6 +66,22 @@ The fixed three-term sum changes correct counts by **−11 / −8** in seed 1 an
 
 This particular polynomial is **never negative**: `s²+s³+s⁴ = s²(1+s+s²)`, and `1+s+s² > 0` for every real `s`. Its measured negative-attention fraction is therefore zero. Mean nearby attention Frobenius norm is **33.81** and **23.18** for the fixed runs, versus **13.84** and **10.17** for the two-term runs. The learned-scale three-term run has norm **33.49** at its selected checkpoint; its scale fell from **0.125** to **0.0896**. These measurements show that adding a quartic term with coefficient one changes both sign behavior and magnitude. They do not isolate which change caused the accuracy loss, and they do not rule out other coefficients.
 
+### Adding a fifth-power term
+
+The next direct sum, `P(s)=s²+s³+s⁴+s⁵`, again gives each term coefficient one and uses fixed `1/sqrt(64)` scaling. The same two seeds, data, training budget, and checkpoint selection were used.
+
+| Attention activation | Seed 20261109 nearby / distant | Seed 20261110 nearby / distant |
+|---|---:|---:|
+| Powers 2–3 | **653 / 579** | **678 / 608** |
+| Powers 2–4 | 642 / 571 | 654 / 573 |
+| Powers 2–5 | 626 / 564 | 637 / 565 |
+
+![Fifth-power addition results](tinystories_polynomial_attention_quintic.png)
+
+Relative to powers 2–4, adding `s⁵` changes correct counts by **−16 / −7** in seed 1 and **−17 / −8** in seed 2. The paired story-bootstrap 95% intervals are **−42 to +9 / −30 to +17** and **−44 to +11 / −38 to +23**, so those individual paired comparisons do not establish a reliable difference. Relative to powers 2–3, the seed-2 gaps are **−41 / −43**, with intervals **−70 to −12 / −74 to −14**.
+
+Unlike powers 2–4, the five-power sum can be negative: `P(s)=s²(1+s)(1+s²)` is negative only for `s < −1`. At the selected checkpoints, just **1.96%** and **1.72%** of causally allowed weights are negative in seeds 1 and 2. Nearby attention Frobenius norm rises to **60.37** and **54.40**, from **33.81** and **23.18** for powers 2–4. The fixed fifth-power addition therefore restores only a small fraction of negative weights while increasing magnitude. This tests the literal sum, not separately learned term coefficients or a rescaled fifth-power coefficient.
+
 ## Reproduce and verify
 
 From the repository root, install `experiments/sparse_associative_memory/requirements_polynomial_attention.txt`. The dataset and tokenizer are fetched on first run and cached in the ignored `work/` directory. With `D=experiments/sparse_associative_memory`:
@@ -87,4 +103,4 @@ python "$D/summarize_tinystories_polynomial_attention.py"
 python "$D/plot_tinystories_polynomial_attention.py"
 ```
 
-Use `--attention softmax` for the attention control, `--attention mixed23` for `s³+s²`, `--attention mixed234` for `s²+s³+s⁴`, and `--attention mixed23_centered` for `s³+s²−1`; `--objective energy_poly_topk2` and optionally `--attention-norm-penalty .001` select the energy extensions. The verifier reloads all 22 saved checkpoints, reproduces their predictions, and checks that future-token changes cannot alter earlier outputs. The sequence is bounded at 64 tokens and the attention matrix is dense, so this experiment does **not** establish context-independent per-token cost or long-context performance.
+Use `--attention softmax` for the attention control, `--attention mixed23` for `s³+s²`, `--attention mixed234` for `s²+s³+s⁴`, `--attention mixed2345` for `s²+s³+s⁴+s⁵`, and `--attention mixed23_centered` for `s³+s²−1`; `--objective energy_poly_topk2` and optionally `--attention-norm-penalty .001` select the energy extensions. The verifier reloads all 24 saved checkpoints, reproduces their predictions, and checks that future-token changes cannot alter earlier outputs. The sequence is bounded at 64 tokens and the attention matrix is dense, so this experiment does **not** establish context-independent per-token cost or long-context performance.

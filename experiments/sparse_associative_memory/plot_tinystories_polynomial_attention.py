@@ -101,3 +101,27 @@ fig.suptitle("Adding a quartic term to the mixed polynomial")
 fig.tight_layout()
 fig.savefig(HERE / "tinystories_polynomial_attention_quartic.png", dpi=180)
 plt.close(fig)
+
+quintic = [
+    ("Seed 20261109", ""),
+    ("Seed 20261110", "_seed20261110"),
+]
+fig, axes = plt.subplots(1, 2, figsize=(10, 3.4), sharey=True)
+for ax, (title, suffix) in zip(axes, quintic):
+    for stem, display in (("softmax_pos_ce", "Softmax"),
+                          ("mixed23_pos_ce", "Powers 2–3"),
+                          ("mixed234_pos_ce", "Powers 2–4"),
+                          ("mixed2345_pos_ce", "Powers 2–5")):
+        data = json.loads((HERE / f"tinystories_attention_{stem}{suffix}_results.json").read_text())
+        values = [data["results"][split]["correct"] / 1600 for split in ("near", "far")]
+        ax.plot([0, 1], values, marker="o", label=display)
+    ax.set_xticks([0, 1], ["Nearby", "Distant"])
+    ax.set_title(title)
+    ax.set_ylim(.30, .48)
+    ax.grid(alpha=.2)
+    ax.legend(fontsize=7)
+axes[0].set_ylabel("Next-token top-1 accuracy")
+fig.suptitle("Adding a fifth-power term")
+fig.tight_layout()
+fig.savefig(HERE / "tinystories_polynomial_attention_quintic.png", dpi=180)
+plt.close(fig)
