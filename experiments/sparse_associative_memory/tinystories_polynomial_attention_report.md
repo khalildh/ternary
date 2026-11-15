@@ -50,6 +50,22 @@ Against cubic alone, the direct sum changes the nearby/distant scores by **+15 /
 
 The plain mixture had mean nearby attention Frobenius norm **13.84** and **10.17** and negative-weight fraction **4.4%** and **3.3%** in the two seeds, versus **13.29** and **9.18** with about **47%** negative weights for fixed cubic. The square term supplies positive attention even for small negative scores. Coefficients were fixed at one; this experiment does not establish whether learned coefficients or other power combinations would perform better.
 
+### Adding a quartic term
+
+The next direct sum was `P(s)=s²+s³+s⁴`, with all three coefficients fixed at one. This follow-up kept the same architecture, stories, queries, seeds, 30-epoch budget, and development selection. A one-seed exploratory run also learned a **single overall scale** for the three-term sum; it did not learn separate coefficients.
+
+| Attention activation | Seed 20261109 nearby / distant | Seed 20261110 nearby / distant |
+|---|---:|---:|
+| Two terms, `s²+s³` | **653 / 579** | **678 / 608** |
+| Three terms, `s²+s³+s⁴` | 642 / 571 | 654 / 573 |
+| Three terms, learned overall scale | 646 / 567 | — |
+
+![Quartic addition results](tinystories_polynomial_attention_quartic.png)
+
+The fixed three-term sum changes correct counts by **−11 / −8** in seed 1 and **−24 / −35** in seed 2 relative to the two-term sum. Paired story-bootstrap 95% intervals are **−36 to +13 / −33 to +16** and **−53 to +5 / −65 to −6**, respectively. Thus both observed runs are lower; the clearest paired difference is on the distant slice in seed 2. The learned-scale run scores **−7 / −12** relative to the fixed two-term sum in seed 1.
+
+This particular polynomial is **never negative**: `s²+s³+s⁴ = s²(1+s+s²)`, and `1+s+s² > 0` for every real `s`. Its measured negative-attention fraction is therefore zero. Mean nearby attention Frobenius norm is **33.81** and **23.18** for the fixed runs, versus **13.84** and **10.17** for the two-term runs. The learned-scale three-term run has norm **33.49** at its selected checkpoint; its scale fell from **0.125** to **0.0896**. These measurements show that adding a quartic term with coefficient one changes both sign behavior and magnitude. They do not isolate which change caused the accuracy loss, and they do not rule out other coefficients.
+
 ## Reproduce and verify
 
 From the repository root, install `experiments/sparse_associative_memory/requirements_polynomial_attention.txt`. The dataset and tokenizer are fetched on first run and cached in the ignored `work/` directory. With `D=experiments/sparse_associative_memory`:
@@ -71,4 +87,4 @@ python "$D/summarize_tinystories_polynomial_attention.py"
 python "$D/plot_tinystories_polynomial_attention.py"
 ```
 
-Use `--attention softmax` for the attention control, `--attention mixed23` for `s³+s²`, and `--attention mixed23_centered` for `s³+s²−1`; `--objective energy_poly_topk2` and optionally `--attention-norm-penalty .001` select the energy extensions. The verifier reloads all 19 saved checkpoints, reproduces their predictions, and checks that future-token changes cannot alter earlier outputs. The sequence is bounded at 64 tokens and the attention matrix is dense, so this experiment does **not** establish context-independent per-token cost or long-context performance.
+Use `--attention softmax` for the attention control, `--attention mixed23` for `s³+s²`, `--attention mixed234` for `s²+s³+s⁴`, and `--attention mixed23_centered` for `s³+s²−1`; `--objective energy_poly_topk2` and optionally `--attention-norm-penalty .001` select the energy extensions. The verifier reloads all 22 saved checkpoints, reproduces their predictions, and checks that future-token changes cannot alter earlier outputs. The sequence is bounded at 64 tokens and the attention matrix is dense, so this experiment does **not** establish context-independent per-token cost or long-context performance.

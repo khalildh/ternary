@@ -73,3 +73,31 @@ fig.suptitle("Adding a quadratic term to cubic attention")
 fig.tight_layout()
 fig.savefig(HERE / "tinystories_polynomial_attention_mixtures.png", dpi=180)
 plt.close(fig)
+
+quartic = [
+    ("Seed 20261109", [
+        ("softmax_pos_ce", "Softmax"),
+        ("mixed23_pos_ce", "Square + cubic"),
+        ("mixed234_pos_ce", "Square + cubic + quartic"),
+        ("mixed234_pos_dynamic_ce", "Three powers, learned scale")]),
+    ("Seed 20261110", [
+        ("softmax_pos_ce_seed20261110", "Softmax"),
+        ("mixed23_pos_ce_seed20261110", "Square + cubic"),
+        ("mixed234_pos_ce_seed20261110", "Square + cubic + quartic")]),
+]
+fig, axes = plt.subplots(1, 2, figsize=(10, 3.4), sharey=True)
+for ax, (title, names) in zip(axes, quartic):
+    for name, display in names:
+        data = json.loads((HERE / f"tinystories_attention_{name}_results.json").read_text())
+        values = [data["results"][split]["correct"] / 1600 for split in ("near", "far")]
+        ax.plot([0, 1], values, marker="o", label=display)
+    ax.set_xticks([0, 1], ["Nearby", "Distant"])
+    ax.set_title(title)
+    ax.set_ylim(.30, .48)
+    ax.grid(alpha=.2)
+    ax.legend(fontsize=7)
+axes[0].set_ylabel("Next-token top-1 accuracy")
+fig.suptitle("Adding a quartic term to the mixed polynomial")
+fig.tight_layout()
+fig.savefig(HERE / "tinystories_polynomial_attention_quartic.png", dpi=180)
+plt.close(fig)

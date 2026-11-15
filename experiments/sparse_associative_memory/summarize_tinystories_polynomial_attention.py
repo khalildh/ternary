@@ -10,6 +10,11 @@ import numpy as np
 
 HERE = Path(__file__).parent
 PAIRS = [
+    ("mixed234_seed1_vs_mixed23", "mixed23_pos_ce", "mixed234_pos_ce"),
+    ("mixed234_seed2_vs_mixed23", "mixed23_pos_ce_seed20261110", "mixed234_pos_ce_seed20261110"),
+    ("mixed234_seed1_vs_softmax", "softmax_pos_ce", "mixed234_pos_ce"),
+    ("mixed234_seed2_vs_softmax", "softmax_pos_ce_seed20261110", "mixed234_pos_ce_seed20261110"),
+    ("mixed234_dynamic_seed1_vs_mixed23", "mixed23_pos_ce", "mixed234_pos_dynamic_ce"),
     ("mixed23_seed1_vs_cubic", "cubic_pos_ce", "mixed23_pos_ce"),
     ("mixed23_seed1_vs_softmax", "softmax_pos_ce", "mixed23_pos_ce"),
     ("mixed23_centered_seed1_vs_cubic", "cubic_pos_ce", "mixed23_centered_pos_ce"),

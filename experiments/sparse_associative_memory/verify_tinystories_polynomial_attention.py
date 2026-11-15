@@ -34,6 +34,7 @@ def main():
                  for row in sample["validation"][24:128] + distant]
     names = ("softmax_ce", "cubic_ce", "cubic_dynamic_ce", "cubic_dynamic_energy",
              "mixed23_pos_ce", "mixed23_centered_pos_ce", "mixed23_pos_ce_seed20261110",
+             "mixed234_pos_ce", "mixed234_pos_ce_seed20261110", "mixed234_pos_dynamic_ce",
              "cubic_pos_ce_seed20261110",
              "softmax_pos_ce", "cubic_pos_ce", "cubic_pos_dynamic_ce",
              "softmax_pos_energy", "cubic_pos_energy", "cubic_pos_dynamic_energy",
@@ -78,6 +79,8 @@ def main():
         assert torch.count_nonzero(weights[:, ~model.causal]) == 0
         if summary["attention"] == "softmax":
             assert torch.allclose(weights.sum(dim=-1), torch.ones_like(weights.sum(dim=-1)), atol=1e-6)
+        elif summary["attention"] == "mixed234":
+            assert torch.all(weights[:, model.causal] >= 0)
         else:
             assert torch.any(weights[:, model.causal] < 0)
         print(f"{name}: predictions, causal mask, and attention signs verified")
