@@ -82,6 +82,21 @@ Relative to powers 2–4, adding `s⁵` changes correct counts by **−16 / −7
 
 Unlike powers 2–4, the five-power sum can be negative: `P(s)=s²(1+s)(1+s²)` is negative only for `s < −1`. At the selected checkpoints, just **1.96%** and **1.72%** of causally allowed weights are negative in seeds 1 and 2. Nearby attention Frobenius norm rises to **60.37** and **54.40**, from **33.81** and **23.18** for powers 2–4. The fixed fifth-power addition therefore restores only a small fraction of negative weights while increasing magnitude. This tests the literal sum, not separately learned term coefficients or a rescaled fifth-power coefficient.
 
+### Removing the square term from powers 2–5
+
+To test `P(s)=s³+s⁴+s⁵`, we kept all other settings and both seeds fixed. Algebraically, `P(s)=s³(1+s+s²)`, so its sign matches `s`: unlike the powers 2–5 sum, negative query–key scores always receive negative attention weights.
+
+| Attention activation | Seed 20261109 nearby / distant | Seed 20261110 nearby / distant |
+|---|---:|---:|
+| Cubic `s³` | 638 / 588 | 634 / 562 |
+| Powers 2–3 | **653 / 579** | **678 / 608** |
+| Powers 2–5 | 626 / 564 | 637 / 565 |
+| Powers 3–5 | 640 / 566 | 608 / 544 |
+
+![Removing the square term](tinystories_polynomial_attention_drop_square.png)
+
+Removing `s²` from powers 2–5 changes correct counts by **+14 / +2** in seed 1 and **−29 / −21** in seed 2. Paired story-bootstrap 95% intervals are **−11 to +39 / −22 to +26** and **−53 to −5 / −49 to +8**, respectively. The sign fraction returns to **48.84%** and **47.16%** negative, but the nearby attention Frobenius norms remain large at **60.52** and **38.08**. The result is therefore sensitive to training seed; restoring signed weights alone did not consistently improve held-out prediction in this fixed-coefficient, fixed-scale setup.
+
 ## Reproduce and verify
 
 From the repository root, install `experiments/sparse_associative_memory/requirements_polynomial_attention.txt`. The dataset and tokenizer are fetched on first run and cached in the ignored `work/` directory. With `D=experiments/sparse_associative_memory`:
@@ -103,4 +118,4 @@ python "$D/summarize_tinystories_polynomial_attention.py"
 python "$D/plot_tinystories_polynomial_attention.py"
 ```
 
-Use `--attention softmax` for the attention control, `--attention mixed23` for `s³+s²`, `--attention mixed234` for `s²+s³+s⁴`, `--attention mixed2345` for `s²+s³+s⁴+s⁵`, and `--attention mixed23_centered` for `s³+s²−1`; `--objective energy_poly_topk2` and optionally `--attention-norm-penalty .001` select the energy extensions. The verifier reloads all 24 saved checkpoints, reproduces their predictions, and checks that future-token changes cannot alter earlier outputs. The sequence is bounded at 64 tokens and the attention matrix is dense, so this experiment does **not** establish context-independent per-token cost or long-context performance.
+Use `--attention softmax` for the attention control, `--attention mixed23` for `s³+s²`, `--attention mixed234` for `s²+s³+s⁴`, `--attention mixed2345` for `s²+s³+s⁴+s⁵`, `--attention mixed345` for `s³+s⁴+s⁵`, and `--attention mixed23_centered` for `s³+s²−1`; `--objective energy_poly_topk2` and optionally `--attention-norm-penalty .001` select the energy extensions. The verifier reloads all 26 saved checkpoints, reproduces their predictions, and checks that future-token changes cannot alter earlier outputs. The sequence is bounded at 64 tokens and the attention matrix is dense, so this experiment does **not** establish context-independent per-token cost or long-context performance.

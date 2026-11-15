@@ -36,6 +36,7 @@ def main():
              "mixed23_pos_ce", "mixed23_centered_pos_ce", "mixed23_pos_ce_seed20261110",
              "mixed234_pos_ce", "mixed234_pos_ce_seed20261110", "mixed234_pos_dynamic_ce",
              "mixed2345_pos_ce", "mixed2345_pos_ce_seed20261110",
+             "mixed345_pos_ce", "mixed345_pos_ce_seed20261110",
              "cubic_pos_ce_seed20261110",
              "softmax_pos_ce", "cubic_pos_ce", "cubic_pos_dynamic_ce",
              "softmax_pos_energy", "cubic_pos_energy", "cubic_pos_dynamic_energy",
