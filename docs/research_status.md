@@ -69,6 +69,7 @@ Costs are the docs' own estimates where they give one ("~" otherwise rough), on 
 | Golay codes add nothing over random spaced codes | golay_ecoc.md | MNIST |
 | energy models, Datalog as trit tensors, wire compile / decompile / VM / merge / proofs | energy.md, tensor_logic.md, wire*.md | exact results on their own (small) problems; nothing scale-dependent is claimed |
 | a ternary-converted SmolLM2-135M heals past next6 (1.078 bpb) within ~0.1B tokens | smollm_conversion.md | float proxy only (fit: 57-110M). In the integer trainer (fully ternary, rotated, trit update, KL to an int8 teacher at 0.954) **not reached**: 1.214 bpb at 37.5M tokens (constant lr, run stopped); next6's own format (int8 matrices) passes it in the proxy at 1.5M but the integer CE heal reaches 1.205 there |
+| distilling SmolLM2-135M into next6 across tokenizers (byte-aligned, exact-string projection) improves next6 | smollm_conversion.md | **no**: 5M tokens at next6's final lr, one seed: CE control 1.0784, teacher targets +0.008 to +0.029 bpb, 0.2 mix in English windows +0.0008 (neutral) |
 | the self-hosted compiler reaches its fixed point | selfhost.md | on x86-64 Linux and the Mac (`scripts/bootstrap.py`) |
 
 ## Checks run for this audit

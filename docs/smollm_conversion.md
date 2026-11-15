@@ -413,7 +413,7 @@ improve our own architecture). bpb on next6's 64 windows (the trainer's val, eve
   Llama-block checkpoint: the scored forward and the rotations; no decoder benches), and the decay phase.
 - Caveat as before: SmolLM2's pretraining data overlaps the sources of these windows.
 
-State: `runs/smol-int/m4_long/step_18325` (37.5M tokens; local).
+State: `runs/smol-int/m4_long/step_18325` (37.5M tokens), archived with its start and teacher ([archive.md](archive.md)).
 
 ## Next: grow it, distill from bigger teachers, or convert a bigger model (design note)
 
@@ -521,3 +521,80 @@ uv run python scripts/research_smol/extrapolate.py runs/smol-int/m4_long --int -
 Every run goes through `memguard.sh` alone (one heavy process at a time on the shared 24 GB machine: a stage-1 run beside a
 modelbench eval once exhausted it), and MLX is capped (`smol.setup_memory`: the default cache limit is the whole
 working set, ~17.8 GB).
+
+## Distilling SmolLM2 into next6 (cross-tokenizer)
+
+The question after stage 3: can SmolLM2-135M (0.852 bpb on the 64 windows) improve **next6 itself** (the integer
+hybrid, its 3^11 tokenizer, 1.078) as a teacher? The two tokenizers differ, so the teacher's targets are computed
+offline and mapped onto next6's tokens. **Answer: not with this projection.** The best variant ties the control
+(+0.0008 bpb); targets built from the teacher alone are worse (+0.008 to +0.029), most of all on non-English text but
+also on English.
+
+**Method** (`scripts/research_smol/kd_cache.py`, `scripts/research_kd/`):
+- windows: 4,882 × 2 × 1024 tokens of next-pile's train.bin at random starts (the trainer's `starts=` file); each
+  window decoded to bytes with next6's pieces and re-tokenized for SmolLM2 (float, bf16, MLX), which scores every token;
+- alignment: a next6 target is covered when its bytes start and end on SmolLM2 token boundaries (no special token
+  inside): **96.4 %** of the trained positions;
+- targets, as a hybrid_int_train teacher cache (`teacher_cache=` with the two-level teacher part: p Q24 and log p
+  Q16 on K = 8 ascending ids, the rest a tail bucket): **p\*** = the product of SmolLM2's probabilities of the tokens
+  spanning the target's bytes (B); C adds the teacher's other first tokens whose bytes are a whole next6 token and not a
+  prefix of the target's (`--alts`, p(c) each; mean mass 0.38 next to p\*'s 0.37); uncovered rows and the control
+  arm A one-hot (exactly CE). Teacher cost: 13.5k tokens/s (7.6k with the alternatives), 12 min and 1.7 GB per 10M
+  tokens. Training through the cache uses the dense two-level head: 1,960 tok/s at batch 2 × 1024 (next6: 4.2k).
+- the teacher is the better model on these positions: 2.59 / 2.64 nats per next6 token on train / held-out
+  next-pile windows, next6 3.10 / 3.19.
+
+**The control had to be made faithful first.** Continuing next6 (from=step_317449 with its optimizer) at any lr above
+0 raised its val (3.195 → 3.29 nats in 0.5M tokens at its own final lr): a `from=` run took its own lr= as the trit
+update's peak, so E's trit update ran at 10× its final strength. With E at next6's final strength (egamma=0.00005;
+the trainer now keeps the source's peak: `peak=`, docs/integer_hybrid.md "Trit E") the control holds next6 exactly.
+Every earlier arm (B, C at a re-warmed lr; their 1M-token variants) ran at that 10× pressure and is not reported.
+
+**Results** (next6 continued at its final lr 26844, constant, 5M tokens, the same windows, seed 1; bpb on next6's 64
+windows, modelbench lm):
+
+| arm | target | bpb | vs A |
+|---|---|---:|---:|
+| next6 (start) | | 1.0783 | |
+| A | CE (one-hot cache) | 1.0784 | |
+| C | the teacher's p\* and alternatives (no CE) | 1.1072 | +0.029 |
+| Cw | C only in windows where the teacher beats next6 by ≥ 0.1 nats (85.6 % of windows) | 1.1008 | +0.022 |
+| E α0.2 | 0.2 C + 0.8 CE in English prose windows (55.9 %), CE elsewhere | 1.0792 | +0.0008 |
+| E α1 | C in English prose windows, CE elsewhere | 1.0864 | +0.008 |
+
+Per source (next-pile valid, nats per token, the first 64k tokens of each file):
+
+| source | A | C | Cw | E α0.2 | E α1 |
+|---|---:|---:|---:|---:|---:|
+| fineweb-edu | 3.974 | 4.032 | 4.021 | 3.973 | 3.995 |
+| cosmopedia | 3.072 | 3.125 | 3.116 | 3.073 | 3.096 |
+| wikipedia (en) | 3.953 | 4.018 | 4.004 | 3.956 | 3.985 |
+| gutenberg | 4.157 | 4.229 | 4.218 | 4.158 | 4.196 |
+| wiki_de | 4.663 | 5.258 | 4.748 | 4.666 | 4.674 |
+| wiki_es | 4.243 | 4.807 | 4.371 | 4.242 | 4.258 |
+| europarl | 4.424 | 5.113 | 4.519 | 4.422 | 4.428 |
+| python | 2.210 | 2.309 | 2.281 | 2.210 | 2.225 |
+| math | 2.753 | 2.827 | 2.801 | 2.753 | 2.767 |
+| tern | 2.484 | 2.595 | 2.565 | 2.487 | 2.499 |
+| chat | 2.187 | 2.295 | 2.267 | 2.190 | 2.241 |
+
+- The teacher's targets hurt most where SmolLM2 is weak (de / es / europarl: +0.5-0.7 nats under C), but also on
+  English (+0.02-0.07), even when they are applied to English windows only (E α1). Mixed at α = 0.2 they are neutral
+  everywhere (within 0.003).
+- In the earlier (10× E) rounds the same ordering held: the true token's soft target p\* alone (no alternatives) was
+  worse than C, and a per-position gate (p\* > next6's q\*) did not help.
+- So the limit is the projection, not the teacher: a byte-aligned next-token distribution of another tokenizer, mapped
+  by exact strings, is a poor target for next6's tokens (the alternatives over-weight tokens next6 would merge with what
+  follows; p\* says nothing about the rest of the distribution). Bigger SmolLM2 teachers would carry the same
+  projection; a better route would be a teacher on next6's own tokenizer, or a byte-level objective.
+- One seed: A, E α0.2 and the rest share the data and the seed, so the +0.02-0.03 gaps are clear; +0.0008 is not.
+- next-pile's valid_wiki_fr (next6 0.52 nats) is degenerate: 2 % unique tokens in its first 64k, and 5 of 8 random
+  16-token chunks occur verbatim in train.bin (wiki_de: 0 of 8); its deltas mean nothing.
+
+Runs: `runs/kd/`; deleted locally on 2026-11-15, its logs, bench results and run configs are archived (the 46 GB of checkpoints and teacher caches were not kept: [archive.md](archive.md)). Reproduce: `kd_cache.py runs/kd/cache_alts_b2 --steps 4882 --B 2 --alts` (and `--onehot`),
+`scripts/research_kd/enmix.py` / `wingate.py` for E / Cw, the arms `scripts/research_kd/kd_arm.sh` with
+`TOK=4999168 LR=26844 SCHED="sched=wsd warmup_tokens=0 egamma=0.00005"`.
+
+This section and its scripts were written on the branch `kd-next6`, which was never merged; they were brought to main
+on 2026-11-15. The trainer changes made on that branch (`peak=`, eval `starts=` / `losses=`) may differ in detail from
+main's; the exact code of these runs is `origin/kd-next6`.
