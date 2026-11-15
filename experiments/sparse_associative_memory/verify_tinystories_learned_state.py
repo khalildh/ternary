@@ -32,7 +32,10 @@ def main():
     distant, _ = external_test_rows(a.external_test_cache, 10000)
     sequences = [tokenizer.encode(row["text"], add_special_tokens=False)[:LENGTH]
                  for row in sample["validation"][24:128] + distant]
-    for seed, suffix in ((20261109, ""), (20261110, "_seed20261110")):
+    cases = ((20261109, ""), (20261110, "_seed20261110"),
+             (20261109, "_energy"), (20261109, "_energy_topk16"),
+             (20261110, "_energy_topk16_seed20261110"))
+    for seed, suffix in cases:
         summary = json.loads((here / f"tinystories_learned_state_3072_r2{suffix}_results.json").read_text())
         with np.load(here / summary["model_file"]) as saved:
             vocab = saved["vocabulary"]
@@ -59,7 +62,8 @@ def main():
         first = representations(original, states(original, par), par, 2)
         changed = representations(mutated, states(mutated, par), par, 2)
         assert np.array_equal(first[:, :25], changed[:, :25])
-        print(f"seed {seed}: checkpoint predictions reproduced; future-token independence confirmed")
+        print(f"seed {seed}, {summary.get('objective', 'softmax')}: "
+              "checkpoint predictions reproduced; future-token independence confirmed")
 
 
 if __name__ == "__main__":

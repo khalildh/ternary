@@ -3,8 +3,9 @@
 
 The sparse token codes and output codebook remain fixed. A tanh recurrence,
 per-coordinate decay, state-to-output map, and one map per recent position are
-trained jointly by full-vocabulary next-token cross-entropy. The fixed-state
-control freezes the recurrence parameters but still trains its readers.
+trained jointly by either full-vocabulary next-token cross-entropy or a
+one- or multi-negative energy loss. The fixed-state control freezes the recurrence
+parameters but still trains its readers.
 """
 from __future__ import annotations
 
@@ -67,8 +68,45 @@ def representations(codes, state, par, recent):
     return z
 
 
+def score_gradient(logits, targets, codebook, objective, margin, negatives=16):
+    """Return loss and d(loss)/d(cue) for softmax or unnormalized energies."""
+    rows = np.arange(len(targets))
+    if objective == "softmax":
+        logits = logits - logits.max(axis=1, keepdims=True)
+        probs = np.exp(logits)
+        normalizer = probs.sum(axis=1, keepdims=True)
+        loss = float((np.log(normalizer[:, 0]) - logits[rows, targets]).mean())
+        probs /= normalizer
+        probs[rows, targets] -= 1
+        return loss, (probs @ codebook) / len(targets)
+    if objective == "energy_hard":
+        # E(c,v) = -z(c)·code(v). Lower energy is preferred. The positive
+        # competes only with the hardest incorrect token; no partition
+        # function or probability-normalized ranking is trained.
+        positive = logits[rows, targets].copy()
+        logits[rows, targets] = -np.inf
+        competitor = logits.argmax(axis=1)
+        gap = logits[rows, competitor] - positive + margin
+        loss = float(np.logaddexp(0, gap).mean())
+        strength = np.exp(-np.logaddexp(0, -gap)).astype(np.float32)
+        dz = (codebook[competitor] - codebook[targets]) * strength[:, None]
+        return loss, dz / len(targets)
+    if objective == "energy_topk":
+        positive = logits[rows, targets].copy()
+        logits[rows, targets] = -np.inf
+        k = min(negatives, logits.shape[1] - 1)
+        competing = np.argpartition(logits, -k, axis=1)[:, -k:]
+        gap = np.take_along_axis(logits, competing, axis=1) - positive[:, None] + margin
+        loss = float(np.logaddexp(0, gap).mean())
+        strength = np.exp(-np.logaddexp(0, -gap)).astype(np.float32)
+        differences = codebook[competing] - codebook[targets, None, :]
+        dz = np.sum(differences * strength[:, :, None], axis=1)
+        return loss, dz / (len(targets) * k)
+    raise ValueError(f"unknown objective: {objective}")
+
+
 def train_step(ids, mask, lengths, lookup, target_index, par, codebook,
-               recent, train_update):
+               recent, train_update, objective="softmax", margin=1.0, negatives=16):
     codes = token_codes(ids, mask, lookup)
     state = states(codes, par)
     z = representations(codes, state, par, recent)
@@ -79,14 +117,9 @@ def train_step(ids, mask, lengths, lookup, target_index, par, codebook,
     y = target_index[target_tokens]
     assert (y >= 0).all()
     logits = z[rows, times] @ codebook.T
-    logits -= logits.max(axis=1, keepdims=True)
-    probs = np.exp(logits)
-    normalizer = probs.sum(axis=1, keepdims=True)
-    loss = float((np.log(normalizer[:, 0]) - logits[np.arange(len(y)), y]).mean())
-    probs /= normalizer
-    probs[np.arange(len(y)), y] -= 1
+    loss, cue_gradient = score_gradient(logits, y, codebook, objective, margin, negatives)
     dz = np.zeros_like(z)
-    dz[rows, times] = (probs @ codebook) / len(y)
+    dz[rows, times] = cue_gradient
     grad = {"state_read": state.reshape(-1, WIDTH).T @ dz.reshape(-1, WIDTH)}
     for offset in range(recent):
         grad[f"recent_{offset}"] = (codes[:, :LENGTH - offset].reshape(-1, WIDTH).T @
@@ -141,7 +174,8 @@ def evaluate(sequences, query_rows, lookup, index, par, codebook,
 
 
 def train(sequences, dev_sequences, dev_rows, lookup, target_index, index,
-          codebook, recent, train_update, epochs, batch_size, lr, seed):
+          codebook, recent, train_update, epochs, batch_size, lr, seed,
+          objective="softmax", margin=1.0, negatives=16):
     rng = np.random.default_rng(seed)
     par = {"input": np.eye(WIDTH, dtype=np.float32) * .5,
            "decay_logit": np.full(WIDTH, math.log(9), np.float32),
@@ -164,7 +198,8 @@ def train(sequences, dev_sequences, dev_rows, lookup, target_index, index,
         for start in range(0, len(order), batch_size):
             batch = order[start:start + batch_size]
             grad, loss = train_step(ids[batch], mask[batch], lengths[batch], lookup,
-                                    target_index, par, codebook, recent, train_update)
+                                    target_index, par, codebook, recent, train_update,
+                                    objective, margin, negatives)
             losses.append(loss)
             step += 1
             factor = lr * np.sqrt(1 - .999**step) / (1 - .9**step)
@@ -202,11 +237,21 @@ def main():
     p.add_argument("--epochs", type=int, default=12)
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument("--learning-rate", type=float, default=.003)
+    p.add_argument("--objective", choices=("softmax", "energy_hard", "energy_topk"),
+                   default="softmax")
+    p.add_argument("--margin", type=float, default=1.0,
+                   help="Energy training gap required between positive and selected negatives")
+    p.add_argument("--negatives", type=int, default=16,
+                   help="Number of strongest incorrect tokens in energy_topk")
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--model-output", type=Path)
     a = p.parse_args()
     if a.train_stories > a.sample_train_stories:
         p.error("training stories exceed the cached sample")
+    if a.margin < 0:
+        p.error("margin must be nonnegative")
+    if a.negatives < 1:
+        p.error("negatives must be positive")
     sample, digest = get_sample(a.sample_cache, a.sample_train_stories, 128, REVISION)
     tokenizer = AutoTokenizer.from_pretrained(TOKENIZER, revision=TOKENIZER_REVISION,
                                                cache_dir=a.tokenizer_cache, use_fast=True,
@@ -234,7 +279,7 @@ def main():
     best, history = train(training, query_sequences[:24], dev_rows, lookup,
                           target_index, index, codebook, a.recent,
                           a.update == "learned", a.epochs, a.batch_size,
-                          a.learning_rate, a.seed)
+                          a.learning_rate, a.seed, a.objective, a.margin, a.negatives)
     results = {}
     predictions = {}
     for split, sequences, rows in (("near", query_sequences[:104], near_rows),
@@ -272,6 +317,8 @@ def main():
               "recent_roles": a.recent, "state_update": a.update,
               "epochs": a.epochs, "batch_size_stories": a.batch_size,
               "learning_rate": a.learning_rate, "selected_epoch": best[2],
+              "objective": a.objective, "energy_margin": a.margin,
+              "energy_negatives": a.negatives if a.objective == "energy_topk" else None,
               "dev_correct": best[0], "dev_cross_entropy": best[1],
               "history": history,
               "decay_min_mean_max": [float(learned_decay.min()),
@@ -283,7 +330,9 @@ def main():
               "parameter_shapes": {key: list(value.shape) for key, value in best[3].items()},
               "method": "Tanh rolling state with trainable per-coordinate decay and input map "
                         "or fixed control; separate readout for each recent token position; "
-                        "joint full-vocabulary softmax cross-entropy; no ranking fusion",
+                        + ("joint full-vocabulary softmax cross-entropy" if a.objective == "softmax"
+                           else "joint unnormalized pairwise softplus energy training")
+                        + "; no ranking fusion",
               "results": results, "predictions_file": prediction_file.name,
               "model_file": a.model_output.name if a.model_output else None}
     a.output.write_text(json.dumps(output, indent=2) + "\n")
