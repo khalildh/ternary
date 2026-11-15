@@ -1,0 +1,99 @@
+{
+  "dataset": "roneneldan/TinyStories",
+  "dataset_revision": "f54c09fd23315a6f9c86f9dc80f725de7d8f9c64",
+  "tokenizer": "openai-community/gpt2",
+  "tokenizer_revision": "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+  "sample_sha256": "bf34d4b03a85b63a67af104a006cbfa62d39e6dcfec03740cedafc5b7ad818ec",
+  "external_test_sha256": "b6f4f8bc3802fa3302a1c6592e84ee64f419be7ecf4b3dcb0422af6c38f013fb",
+  "checkpoint_sha256": "70ac225bcb446ef2cd2a1401fc480f34f7a14659c428d1f8ffcc0bf268bd9b2c",
+  "training_stories": 3072,
+  "training_contexts": 172024,
+  "representation": "learned_unit",
+  "dimension": 256,
+  "seed": 20261109,
+  "e_means_epochs": 5,
+  "max_prototypes_per_token": 4,
+  "rows_per_prototype": 32,
+  "classes_with_multiple_prototypes": 313,
+  "tokens_in_training": 4842,
+  "prototype_training_seconds": 9.462508957949467,
+  "faiss_version": "1.16.0",
+  "faiss_e_means_source_commit": "ebab8f784c1d177129602269d5ad966c525fbdcb",
+  "method": "Official NumpyEmeans class-conditional clusters; one nearest centroid predicts its token; class mean and equal-epoch Lloyd controls; no ranking fusion",
+  "results": {
+    "class_mean": {
+      "prototypes": 4842,
+      "float32_centroid_bytes": 4958208,
+      "label_bytes_int32": 19368,
+      "train_context_mse": 0.4422681152083256,
+      "dev": {
+        "correct": 61,
+        "queries": 480,
+        "late_correct": 33,
+        "late_queries": 270
+      },
+      "near": {
+        "correct": 276,
+        "queries": 1600,
+        "late_correct": 117,
+        "late_queries": 905
+      },
+      "far": {
+        "correct": 220,
+        "queries": 1600,
+        "late_correct": 106,
+        "late_queries": 907
+      }
+    },
+    "lloyd": {
+      "prototypes": 5560,
+      "float32_centroid_bytes": 5693440,
+      "label_bytes_int32": 22240,
+      "train_context_mse": 0.3561581311761205,
+      "dev": {
+        "correct": 107,
+        "queries": 480,
+        "late_correct": 55,
+        "late_queries": 270
+      },
+      "near": {
+        "correct": 487,
+        "queries": 1600,
+        "late_correct": 199,
+        "late_queries": 905
+      },
+      "far": {
+        "correct": 416,
+        "queries": 1600,
+        "late_correct": 191,
+        "late_queries": 907
+      }
+    },
+    "e_means": {
+      "prototypes": 5560,
+      "float32_centroid_bytes": 5693440,
+      "label_bytes_int32": 22240,
+      "train_context_mse": 0.350264998998375,
+      "dev": {
+        "correct": 128,
+        "queries": 480,
+        "late_correct": 66,
+        "late_queries": 270
+      },
+      "near": {
+        "correct": 513,
+        "queries": 1600,
+        "late_correct": 209,
+        "late_queries": 905
+      },
+      "far": {
+        "correct": 417,
+        "queries": 1600,
+        "late_correct": 189,
+        "late_queries": 907
+      }
+    }
+  },
+  "predictions_file": "tinystories_emeans_learned_unit_predictions.json.gz",
+  "memory_file": "tinystories_emeans_learned_unit_memory.npz"
+}
