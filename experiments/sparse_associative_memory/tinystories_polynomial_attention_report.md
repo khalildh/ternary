@@ -1,0 +1,57 @@
+# Signed polynomial attention on TinyStories
+
+This experiment tests the **attention operation** in [Saratchandran et al., *Transformers without Normalization*](https://arxiv.org/abs/2410.18613), rather than the polynomial **output loss** tested earlier. For the causal attention score matrix `S = QKᵀ / sqrt(64)` and sequence width `N=64`, the paper-style variant uses `Aᵢⱼ = Sᵢⱼ³ / sqrt(64)` for `j <= i` and zero otherwise. The learned-scale variant multiplies those entries by one learned positive scalar. The control uses row-wise causal softmax. Attention weights can be negative in the cubic variants. All variants compute `AV` and use the same trainable projections and feedforward block.
+
+## Protocol
+
+- One causal attention head, 64-dimensional Q/K/V, 256-dimensional residual stream, 512-dimensional feedforward layer, learned position vectors, and fixed sparse five-trit GPT-2 token codes. There are about 1.57 MiB of float32 model parameters. This is a small controlled language block, not the paper's full vision-transformer benchmark or our earlier rolling-state model.
+- First 3,072 TinyStories training stories, truncated to 64 tokens, give 172,024 next-token training positions. Development uses 480 fixed queries from 24 separate validation stories. Nearby and distant tests each use 1,600 fixed queries from 80 separate stories. The distant slice begins at validation story 10,000. Data/tokenizer revisions and hashes are in each result JSON.
+- AdamW, learning rate .001, batch 16 stories, 30 epochs, gradient clipping at norm 1. Checkpoint selection maximizes development top-one correct, with cross-entropy to break ties. Seeds 20261109 and 20261110 initialize and train independent models. The same fixed sparse token codebook is used in both seeds; these are training-initialization repetitions, not independently resampled codebooks.
+- The main experiment trains full-vocabulary cross-entropy. An additional experiment trains a quadratic margin against the 16 highest-scoring wrong tokens, with identical attention alternatives. A separate norm-penalty extension uses `0.001 × mean(max(0, ||A||F / sqrt(64) − 1)²)`; **this penalty is our extension, not part of the paper's tested attention activation**.
+- All reported scores are single-model top-one predictions. No model rankings are combined. Per-query predictions and selected checkpoints are saved. Paired 95% intervals resample the 80 stories 10,000 times, retaining all 20 queries from each story.
+
+## Held-out results
+
+Correct predictions out of 1,600 per split, **with position vectors**:
+
+| Loss | Attention | Seed 20261109 nearby / distant | Seed 20261110 nearby / distant |
+|---|---|---:|---:|
+| Cross-entropy | Softmax | **689 / 625** | **705 / 631** |
+| Cross-entropy | Cubic, fixed scale | 638 / 588 | — |
+| Cross-entropy | Cubic, learned scale | 638 / 591 | 641 / 556 |
+| Quadratic energy | Softmax | 629 / 539 | 595 / 531 |
+| Quadratic energy | Cubic, learned scale | 597 / 518 | — |
+| Quadratic energy | Cubic, learned scale + norm penalty | 618 / 540 | 633 / 538 |
+
+![Attention comparison](tinystories_polynomial_attention.png)
+
+With cross-entropy, the learned-scale cubic model scores 51 fewer nearby and 34 fewer distant correct than softmax in seed 1. The paired story-bootstrap 95% intervals for those differences are **−78 to −24** and **−62 to −5**. In seed 2 the gaps are **−64** (interval **−90 to −38**) and **−75** (**−103 to −47**). Thus this small text block learns with paper-style polynomial attention, but does not match its softmax control here.
+
+With the energy loss, the norm-penalized cubic variant is close to softmax attention on the distant slice: +1 and +7 correct in the two seeds, with paired intervals **−27 to +30** and **−21 to +34**. Nearby, it is −11 in seed 1 (interval −39 to +17) and +38 in seed 2 (+15 to +61). This is a different training objective, so those scores should be compared with the energy-loss softmax rows, not the cross-entropy rows.
+
+The attention matrix Frobenius norm measured on nearby test examples was approximately **3.53** for softmax cross-entropy, **12.41** for learned-scale cubic cross-entropy, **5.14** for softmax energy, **107.90** for unpenalized cubic energy, and **7.44** for penalized cubic energy in seed 1. In seed 2 it was **3.53**, **9.12**, **5.05**, and **8.02** for the corresponding available runs. Cubic weights were signed; about 47% of causally allowed weights were negative in the cross-entropy run. The penalty reduces the large norm observed in the unpenalized energy run. The paper's norm result is an *expected* scaling statement under its assumptions, not a guarantee that every trained model's observed norm stays below `sqrt(N)`.
+
+A no-position control also ran: softmax cross-entropy scored 686 / 615, fixed cubic 660 / 596, learned cubic 646 / 593. Position-aware results are the main comparison because positions matter in language and are used by the paper's transformer models. The no-position results and all other ablations are saved in the JSON files.
+
+## Reproduce and verify
+
+From the repository root, install `experiments/sparse_associative_memory/requirements_polynomial_attention.txt`. The dataset and tokenizer are fetched on first run and cached in the ignored `work/` directory. With `D=experiments/sparse_associative_memory`:
+
+```bash
+D=experiments/sparse_associative_memory
+python "$D/tinystories_polynomial_attention.py" \
+  --sample-cache "$D/work/tinystories_sample_3072_val128.json" \
+  --tokenizer-cache "$D/work/tokenizer" \
+  --external-test-cache "$D/work/tinystories_validation_10000_80.json" \
+  --codebook-checkpoint "$D/tinystories_learned_state_3072_r2_model.npz" \
+  --attention cubic --learned-scale --positional --epochs 30 --seed 20261109 \
+  --output "$D/work/recheck_results.json" --model-output "$D/work/recheck_model.pt"
+python "$D/verify_tinystories_polynomial_attention.py" \
+  --sample-cache "$D/work/tinystories_sample_3072_val128.json" \
+  --tokenizer-cache "$D/work/tokenizer" \
+  --external-test-cache "$D/work/tinystories_validation_10000_80.json"
+python "$D/summarize_tinystories_polynomial_attention.py"
+python "$D/plot_tinystories_polynomial_attention.py"
+```
+
+Use `--attention softmax` for the attention control; `--objective energy_poly_topk2` and optionally `--attention-norm-penalty .001` for the energy extensions. The verifier reloads all 15 saved checkpoints, reproduces their predictions, and checks that future-token changes cannot alter earlier outputs. The sequence is bounded at 64 tokens and the attention matrix is dense, so this experiment does **not** establish context-independent per-token cost or long-context performance.

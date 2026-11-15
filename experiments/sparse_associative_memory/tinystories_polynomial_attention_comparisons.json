@@ -1,0 +1,122 @@
+{
+  "ce_seed1_fixed": {
+    "near": {
+      "baseline_correct": 689,
+      "candidate_correct": 638,
+      "candidate_minus_baseline": -51,
+      "story_bootstrap_95_interval": [
+        -77,
+        -24
+      ]
+    },
+    "far": {
+      "baseline_correct": 625,
+      "candidate_correct": 588,
+      "candidate_minus_baseline": -37,
+      "story_bootstrap_95_interval": [
+        -64,
+        -9
+      ]
+    }
+  },
+  "ce_seed1_learned": {
+    "near": {
+      "baseline_correct": 689,
+      "candidate_correct": 638,
+      "candidate_minus_baseline": -51,
+      "story_bootstrap_95_interval": [
+        -78,
+        -24
+      ]
+    },
+    "far": {
+      "baseline_correct": 625,
+      "candidate_correct": 591,
+      "candidate_minus_baseline": -34,
+      "story_bootstrap_95_interval": [
+        -62,
+        -5
+      ]
+    }
+  },
+  "ce_seed2_learned": {
+    "near": {
+      "baseline_correct": 705,
+      "candidate_correct": 641,
+      "candidate_minus_baseline": -64,
+      "story_bootstrap_95_interval": [
+        -90,
+        -38
+      ]
+    },
+    "far": {
+      "baseline_correct": 631,
+      "candidate_correct": 556,
+      "candidate_minus_baseline": -75,
+      "story_bootstrap_95_interval": [
+        -103,
+        -47
+      ]
+    }
+  },
+  "energy_seed1_norm": {
+    "near": {
+      "baseline_correct": 629,
+      "candidate_correct": 618,
+      "candidate_minus_baseline": -11,
+      "story_bootstrap_95_interval": [
+        -39,
+        17
+      ]
+    },
+    "far": {
+      "baseline_correct": 539,
+      "candidate_correct": 540,
+      "candidate_minus_baseline": 1,
+      "story_bootstrap_95_interval": [
+        -27,
+        30
+      ]
+    }
+  },
+  "energy_seed2_norm": {
+    "near": {
+      "baseline_correct": 595,
+      "candidate_correct": 633,
+      "candidate_minus_baseline": 38,
+      "story_bootstrap_95_interval": [
+        15,
+        61
+      ]
+    },
+    "far": {
+      "baseline_correct": 531,
+      "candidate_correct": 538,
+      "candidate_minus_baseline": 7,
+      "story_bootstrap_95_interval": [
+        -21,
+        34
+      ]
+    }
+  },
+  "energy_seed1_penalty_effect": {
+    "near": {
+      "baseline_correct": 597,
+      "candidate_correct": 618,
+      "candidate_minus_baseline": 21,
+      "story_bootstrap_95_interval": [
+        -3,
+        45
+      ]
+    },
+    "far": {
+      "baseline_correct": 518,
+      "candidate_correct": 540,
+      "candidate_minus_baseline": 22,
+      "story_bootstrap_95_interval": [
+        -5,
+        50
+      ]
+    }
+  }
+}
