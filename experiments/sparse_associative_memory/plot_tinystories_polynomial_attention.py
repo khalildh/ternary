@@ -150,3 +150,24 @@ fig.suptitle("Removing the square term from powers 2–5")
 fig.tight_layout()
 fig.savefig(HERE / "tinystories_polynomial_attention_drop_square.png", dpi=180)
 plt.close(fig)
+
+only_high_powers = [("Seed 20261109", ""), ("Seed 20261110", "_seed20261110")]
+fig, axes = plt.subplots(1, 2, figsize=(10, 3.4), sharey=True)
+for ax, (title, suffix) in zip(axes, only_high_powers):
+    for stem, display in (("softmax_pos_ce", "Softmax"),
+                          ("cubic_pos_ce", "Cubic"),
+                          ("mixed345_pos_ce", "Powers 3–5"),
+                          ("mixed45_pos_ce", "Powers 4–5")):
+        data = json.loads((HERE / f"tinystories_attention_{stem}{suffix}_results.json").read_text())
+        values = [data["results"][split]["correct"] / 1600 for split in ("near", "far")]
+        ax.plot([0, 1], values, marker="o", label=display)
+    ax.set_xticks([0, 1], ["Nearby", "Distant"])
+    ax.set_title(title)
+    ax.set_ylim(.30, .48)
+    ax.grid(alpha=.2)
+    ax.legend(fontsize=7)
+axes[0].set_ylabel("Next-token top-1 accuracy")
+fig.suptitle("Testing only fourth- and fifth-power attention terms")
+fig.tight_layout()
+fig.savefig(HERE / "tinystories_polynomial_attention_45.png", dpi=180)
+plt.close(fig)

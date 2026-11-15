@@ -75,6 +75,8 @@ class TinyAttention(nn.Module):
                 polynomial = cubic + scores.square() + scores.pow(4) + scores.pow(5)
             elif self.attention == "mixed345":
                 polynomial = cubic + scores.pow(4) + scores.pow(5)
+            elif self.attention == "mixed45":
+                polynomial = scores.pow(4) + scores.pow(5)
             elif self.attention == "mixed23_centered":
                 polynomial = cubic + scores.square() - 1
             else:
@@ -207,7 +209,7 @@ def main():
     p.add_argument("--external-test-cache", type=Path, required=True)
     p.add_argument("--codebook-checkpoint", type=Path, required=True)
     p.add_argument("--train-stories", type=int, default=3072)
-    p.add_argument("--attention", choices=("softmax", "cubic", "mixed23", "mixed234", "mixed2345", "mixed345", "mixed23_centered"), required=True)
+    p.add_argument("--attention", choices=("softmax", "cubic", "mixed23", "mixed234", "mixed2345", "mixed345", "mixed45", "mixed23_centered"), required=True)
     p.add_argument("--learned-scale", action="store_true")
     p.add_argument("--positional", action="store_true",
                    help="Add learned position vectors to the causal transformer block")
