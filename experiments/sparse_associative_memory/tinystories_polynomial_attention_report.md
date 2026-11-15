@@ -33,6 +33,23 @@ The attention matrix Frobenius norm measured on nearby test examples was approxi
 
 A no-position control also ran: softmax cross-entropy scored 686 / 615, fixed cubic 660 / 596, learned cubic 646 / 593. Position-aware results are the main comparison because positions matter in language and are used by the paper's transformer models. The no-position results and all other ablations are saved in the JSON files.
 
+## Combining polynomial powers
+
+A follow-up tested the user's proposed **sum of powers in one attention activation**, `P(s)=s³+s²`, using the same fixed `1/sqrt(64)` scale and cross-entropy protocol. This is a mixed polynomial applied to each query–key score, rather than two attention layers. A separate diagnostic variant subtracts one from the squared term: `s³+s²−1`. These mixtures are our follow-up, not a result reported by the paper.
+
+| Attention activation | Seed 20261109 nearby / distant | Seed 20261110 nearby / distant |
+|---|---:|---:|
+| Softmax | **689 / 625** | **705 / 631** |
+| Fixed cubic `s³` | 638 / 588 | 634 / 562 |
+| Fixed mixture `s³+s²` | 653 / 579 | 678 / 608 |
+| Fixed mixture `s³+s²−1` | 635 / 575 | — |
+
+![Combined polynomial results](tinystories_polynomial_attention_mixtures.png)
+
+Against cubic alone, the direct sum changes the nearby/distant scores by **+15 / −9** in seed 1 and **+44 / +46** in seed 2. Story-bootstrap 95% intervals are **−12 to +44 / −32 to +15** for seed 1 and **+18 to +71 / +21 to +72** for seed 2. The mixture therefore helps substantially in one initialization but has mixed effects in the other. It remains below softmax in both seeds. The `−1` diagnostic is weaker than the direct sum in seed 1.
+
+The plain mixture had mean nearby attention Frobenius norm **13.84** and **10.17** and negative-weight fraction **4.4%** and **3.3%** in the two seeds, versus **13.29** and **9.18** with about **47%** negative weights for fixed cubic. The square term supplies positive attention even for small negative scores. Coefficients were fixed at one; this experiment does not establish whether learned coefficients or other power combinations would perform better.
+
 ## Reproduce and verify
 
 From the repository root, install `experiments/sparse_associative_memory/requirements_polynomial_attention.txt`. The dataset and tokenizer are fetched on first run and cached in the ignored `work/` directory. With `D=experiments/sparse_associative_memory`:
@@ -54,4 +71,4 @@ python "$D/summarize_tinystories_polynomial_attention.py"
 python "$D/plot_tinystories_polynomial_attention.py"
 ```
 
-Use `--attention softmax` for the attention control; `--objective energy_poly_topk2` and optionally `--attention-norm-penalty .001` for the energy extensions. The verifier reloads all 15 saved checkpoints, reproduces their predictions, and checks that future-token changes cannot alter earlier outputs. The sequence is bounded at 64 tokens and the attention matrix is dense, so this experiment does **not** establish context-independent per-token cost or long-context performance.
+Use `--attention softmax` for the attention control, `--attention mixed23` for `s³+s²`, and `--attention mixed23_centered` for `s³+s²−1`; `--objective energy_poly_topk2` and optionally `--attention-norm-penalty .001` select the energy extensions. The verifier reloads all 19 saved checkpoints, reproduces their predictions, and checks that future-token changes cannot alter earlier outputs. The sequence is bounded at 64 tokens and the attention matrix is dense, so this experiment does **not** establish context-independent per-token cost or long-context performance.

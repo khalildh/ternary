@@ -64,9 +64,17 @@ class TinyAttention(nn.Module):
         if self.attention == "softmax":
             weights = torch.softmax(scores.masked_fill(~causal, -torch.inf), dim=-1)
         else:
-            # The paper's signed cubic activation, fixed 1/sqrt(N) scale.
-            # A learnable positive multiplier tests its dynamic-scale option.
-            weights = scores.pow(3).masked_fill(~causal, 0) * (
+            cubic = scores.pow(3)
+            if self.attention == "cubic":
+                polynomial = cubic
+            elif self.attention == "mixed23":
+                polynomial = cubic + scores.square()
+            elif self.attention == "mixed23_centered":
+                polynomial = cubic + scores.square() - 1
+            else:
+                raise ValueError(f"unknown attention activation: {self.attention}")
+            # Fixed 1/sqrt(N) scaling; optional positive learned multiplier.
+            weights = polynomial.masked_fill(~causal, 0) * (
                 self.log_scale.exp() / math.sqrt(LENGTH))
         x = x + self.out(weights @ v)
         x = x + self.ff2(F.gelu(self.ff1(self.ff_norm(x))))
@@ -193,7 +201,7 @@ def main():
     p.add_argument("--external-test-cache", type=Path, required=True)
     p.add_argument("--codebook-checkpoint", type=Path, required=True)
     p.add_argument("--train-stories", type=int, default=3072)
-    p.add_argument("--attention", choices=("softmax", "cubic"), required=True)
+    p.add_argument("--attention", choices=("softmax", "cubic", "mixed23", "mixed23_centered"), required=True)
     p.add_argument("--learned-scale", action="store_true")
     p.add_argument("--positional", action="store_true",
                    help="Add learned position vectors to the causal transformer block")
@@ -280,7 +288,7 @@ def main():
                "results": results, "predictions_file": pred_path.name,
                "model_file": a.model_output.name if a.model_output else None,
                "torch_version": torch.__version__, "device": a.device,
-               "method": "One causal QK attention head with signed cubic / sqrt(64) or causal softmax; "
+               "method": "One causal QK attention head with stated polynomial / sqrt(64) or causal softmax; "
                          "same residual feedforward and sparse target-code readout; independent models"}
     a.output.write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps({"output": str(a.output), "selected_epoch": best[1],
