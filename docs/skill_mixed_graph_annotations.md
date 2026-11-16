@@ -54,3 +54,33 @@ They cover these six-circuit graph tapes only; they do not establish arbitrary
 quoted-control user-input behavior, filesystem, provider, or actor support. In a
 live mixed frontend, opaque user bytes must remain non-executable regardless of
 whether their spelling matches a control token.
+
+## Omitting idle prose from native events
+
+The current unretired Session2/binding_v2 package leaves semantic tool state
+unchanged on ordinary MODEL prose when persistent `native.route_input[0] == -1`,
+`Bind.state[0] == 0`, and no native or binder force is pending. Use persistent
+owner state: `current_owner` can still describe a just-consumed terminal.
+
+`scripts/stage1_audit_idle_prose.py PACKAGE STEP OUT.json`, run with
+`TERN_NO_GPU=1`, checks the exact router, adapter, commit, Calls binding, and
+ledger artifacts. The 177,130 ordinary base IDs have two relevant feature
+classes. All 16 router and 32 adapter conditions leave frontend/component clocks,
+binder execution/observation, ownership/force state, and reference validity
+unchanged. Admission, resolution, and terminal ledger phases all emit event -1
+and preserve records and budget. Source review confirms disabled frontends
+preserve parser state and disabled runtime engines preserve private histories.
+BOS is a deliberate exception that initializes private clocks and must remain
+framed. Active tool arguments and all forced events also remain native events.
+
+This is semantic-state equivalence, not equality of every runtime buffer. A
+delivered idle event refreshes `current_owner`, one-shot events, control/source
+routes, and transient grants. A consumer omitting prose must not treat the
+retained terminal event as a fresh event or use stale `current_owner` as its
+mode gate. Source routes are only read on owned forced events; the next admitted
+call recomputes them before those events. The graph-local deny masks are static.
+The audit does not prove arbitrary dynamic-mask or actor-parser equivalence;
+Session2's actor-enable output would still be 1 on ordinary idle prose.
+
+Pinned evidence: `docs/verification/idle_prose_audit_20261116.json`. No native
+launch binary, GPU, model, or frozen baseline harness is involved in this audit.

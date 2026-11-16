@@ -1,0 +1,61 @@
+{
+  "status": "passed",
+  "TERN_NO_GPU": "1",
+  "backend": "CPU exact serialized artifact evaluator plus pinned source argument",
+  "ordinary_legacy_ids": 177130,
+  "token_feature_classes": 2,
+  "representatives": [
+    17,
+    32
+  ],
+  "router_conditions": 16,
+  "adapter_conditions": 32,
+  "ledger_checks": [
+    {
+      "phase": 1,
+      "event": -1,
+      "charged": 0
+    },
+    {
+      "phase": 2,
+      "event": -1,
+      "charged": 0
+    },
+    {
+      "phase": 3,
+      "event": -1,
+      "charged": 0
+    }
+  ],
+  "gate": "persistent route_input owner=-1, binder phase=0, no pending native or binder forcing; ordinary non-special non-BOS token",
+  "conclusion": "No frontend/component/binder execution or observation clocks, semantic histories, ownership/force state, validity bits, or Calls state advance.",
+  "scratch_caveat": "Feeding idle prose does refresh current_owner, events, deny/source-route buffers and Calls transient grant outputs. Omission is semantic-state equivalence, not bitwise equality of all buffers. Actor-enable output would also be1; no actor parser equivalence is claimed.",
+  "future_route_argument": "source_routes are consumed only by an owned role1 force event; the next admitted owner event recomputes its composition routes before any such event. Prior terminal event/grants are not reused for ledger admission.",
+  "scope": "Current unretired Session2/binding_v2/Calls package and ordinary idle prose. No arbitrary actor/provider parser or active-tool argument omission. Graph-local deny masks are static; no all-capability dynamic-deny equivalence claim.",
+  "manifests": {
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/manifest.json": "0025d7ebe55ba4bf0c6fe25d3571120ca81ab07024ec5e68411fa24e48055bea",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/binding_v2/manifest.json": "7617e40abc1c2b65523c2f7454cc9c77f1d7e3e876e876c70df3f6100b1de4a6",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/calls/manifest.json": "54381e3460d783b4f6ae63d2d199b0abd1e9926d2af9b9ff7c0ee09303a62917"
+  },
+  "artifact_sha256": {
+    "router": "658e4c380adb9d5197eb7f115a495880feede9cddab749fa2d3a41f13ec951ea",
+    "adapter": "e6b97b23a2ab500ded272e3ca2064b1f9ce727fc05944a2eed857902ef7cda55",
+    "commit": "2e5258739329c0e11b3b274cf41a66a0bd30cb4a295a9fc79636846925e487c9",
+    "call_binding": "d710086f999c519132fd066ac90cfc70f7bc0a176e75e87f1c7c2e335c0e1bec",
+    "ledger": "b173e8c2f0c55f847cf1d4940b6076e2c04e493a6377265d88557f30cc64b9d1"
+  },
+  "source_sha256": {
+    "scripts/stage1_audit_idle_prose.py": "3935a5e512395e04ebca83309f801802150004fd0a63bf6841f4feac19a99fc0",
+    "examples/wire/skill_route.tern": "6b6eb0c9f67d57666208fb50ea7582d018871301e3f1b9a101f5ee4e6a1b5001",
+    "examples/wire/skill_route_commit.tern": "0ba63f3a737122e58637ec290712035c52a2a22ec3e8c07f715c9954032fc8de",
+    "examples/wire/skill_bind_adapter.tern": "a3e9dd6f16eb71166fa3f2229257b632677f2013b74247bc20e5baaeee43e680",
+    "examples/wire/skill_call_binding.tern": "6c34c784431e422f3fa76d0bb1940ed50a1b304a405f2bd88d49797106412cbd",
+    "examples/wire/actor_calls.tern": "72d1394f6b1b42db4e5623a59d34a922d9557a7fdfb49d42020dfb4a3240cbf3",
+    "examples/skill_session_v2.tern": "f4d33a44d0eb34f77648ad5dfac33adb9d2799c763efe85b1eb6d9aefb63c5d2",
+    "examples/skill_bind_session.tern": "ef6a18d1732cf020411e2717c392d7a21763240b35de06bda7de5211f98bda58",
+    "examples/skill_runtime.tern": "70bf92245f7bd6216963f8a2cb74ac0ff7f32e128df8388ff81b282fd3ee9a03",
+    "examples/skill_calls.tern": "fb43b6993116e5a7a7f6b9fe8d50e319767d90e2df9d75d164714a9b6541ae0a",
+    "examples/skill_fs_frontend.tern": "628c225d15292d763d5bf4e7454debfafe566cf801fdb83cd1d659fd51cc4b31",
+    "examples/skill_fs_bytes.tern": "16b91958b1c77af9fbd86c04bdc52531e921bd32312ca13641bab87ca27be5a3"
+  }
+}
