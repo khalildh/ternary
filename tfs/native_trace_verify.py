@@ -28,6 +28,7 @@ class Verifier:
         self.loaded={}
         self.telemetry=telemetry
         self.cpu_stream_work=cpu_stream_work
+        self.prepared_streams={}
         self.calls=None
         if calls is not None:
             directory=Path(calls)
@@ -58,12 +59,18 @@ class Verifier:
         # Core includes JSON grammar classes. Extra named copy bits are checked
         # below, rather than silently truncating them to the forcing prefix.
         if self.cpu_stream_work is not None and (len(rows)>1024 or graph.work_estimate(len(rows))>graph.max_work_bytes):
-            from .native_cpu_stream import Stream
+            from .native_cpu_stream import PreparedStream
             inputs=np.asarray(rows,np.int64)
             if not np.all(inputs[:,1:]==inputs[0,1:]):
                 raise ValueError('long CPU stream requires fixed permission inputs')
-            stream=Stream(self.bundle/self.components[component],graph.identity,self.nb,inputs[0,1:].tolist(),
-                          self.cpu_stream_work,len(rows),all_outputs=True)
+            fixed=tuple(map(int,inputs[0,1:]))
+            key=(graph.identity,self.nb,fixed,True,False)
+            if key not in self.prepared_streams:
+                self.prepared_streams[key]=PreparedStream(self.bundle/self.components[component],graph.identity,
+                    self.nb,fixed,self.cpu_stream_work,all_outputs=True)
+            # Only serialized weights are reused. Each reference gets fresh
+            # actual-length K/V, clock, outputs, errors and virtual-page state.
+            stream=self.prepared_streams[key].new_context(len(rows))
             try:
                 fields=[]
                 for token in inputs[:,0]:
