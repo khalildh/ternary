@@ -54,6 +54,35 @@ def test_mismatched_mask_or_provenance_rejected(tmp_path):
         read_attempt(tmp_path, REQUEST, 12)
 
 
+@pytest.mark.parametrize('rejected', [False, True])
+def test_additive_denials_preserve_admission_and_raw_evidence(tmp_path, rejected):
+    fixture_attempt(tmp_path, rejected=rejected)
+    mask = np.load(tmp_path / 'mask_0.npy')
+    mask[5] = 2
+    np.save(tmp_path / 'mask_0.npy', mask)
+    original = (tmp_path / 'mask_0.npy').read_bytes()
+    result = read_attempt(tmp_path, REQUEST, 12)
+    assert result['invalid'] == rejected
+    assert result['executed'] == [True, not rejected]
+    assert (tmp_path / 'mask_0.npy').read_bytes() == original
+    # An overlapping deny contribution still cannot admit a chosen token.
+    if not rejected:
+        mask[4] = 2
+        np.save(tmp_path / 'mask_0.npy', mask)
+        with pytest.raises(ValueError, match='admission'):
+            read_attempt(tmp_path, REQUEST, 12)
+
+
+@pytest.mark.parametrize('dtype,value', [(np.int8, -1), (np.float32, 2), (np.int64, 2)])
+def test_invalid_mask_encoding_still_rejected(tmp_path, dtype, value):
+    fixture_attempt(tmp_path)
+    mask = np.zeros(12, dtype=dtype)
+    mask[5] = value
+    np.save(tmp_path / 'mask_0.npy', mask)
+    with pytest.raises(ValueError, match='invalid native deny mask'):
+        read_attempt(tmp_path, REQUEST, 12)
+
+
 def test_explicit_prompt_span_and_long_budget():
     assert validate_request(REQUEST | {'budget':4536}, 12)['budget'] == 4536
     for change in ({'user_span':[0, 3]}, {'budget':8193}, {'prompt':[2, 7]}, {'temp_q16':-1}):

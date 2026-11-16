@@ -111,6 +111,19 @@ process changes610.24s→196.92s. These remain runtime measurements, not a
 held-out accuracy benchmark. This qualification enables the optimization in the
 new native training run, whose baseline evaluation starts before any update.
 
+The first native run stopped after generating all76 baseline attempts because
+the Python reader incorrectly required binary deny masks. The native executor
+uses nonzero denial; overlapping restrictions produced valid int8 counts of2.
+The reader now accepts nonnegative int8 counts, still checks every admission
+against the actual mask, and preserves raw arrays/hashes. All76 original GPU
+attempts revalidate without regeneration. The failed run remains unchanged;
+`runs/m5c-native-varied-maskfix-20261116` records a fresh run identity, the reader
+change and the exact reused baseline evidence before resuming from zero updates.
+The strict native baseline is0/76 exact chains (7 two-call,7 three-call,7 four-call,
+55 five-call); all76 stop, but48 include unsuccessful ledger calls. This broader
+panel differs from the numeric9/128 panel. No native learning improvement is
+claimed. The objective still mixes policy gradients, teacher CE and replay.
+
 The dense CPU verifier's work budget can be exceeded by a single SHA history
 shorter than1024 positions. Evaluator selection now uses its exact allocation
 estimate as well as history length, falling back to the existing streaming C

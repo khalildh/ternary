@@ -99,7 +99,12 @@ def read_attempt(directory, request, vocabulary):
     for i in range(int(status[7])):
         path = directory / f"mask_{i}.npy"
         mask = np.load(path, allow_pickle=False)
-        if mask.shape != (vocabulary,) or not np.isin(mask, [0, 1]).all():
+        # The compiled composition adds independent deny contributions. Its
+        # admission predicate is nonzero, so overlapping restrictions can be 2
+        # (or larger). Preserve the raw counts and their evidence hashes.
+        # The native writer explicitly serializes int8; negative values would
+        # indicate invalid counts or overflow, not an allowed token.
+        if mask.shape != (vocabulary,) or mask.dtype != np.int8 or np.any(mask < 0):
             raise ValueError("invalid native deny mask")
         masks.append(mask)
     for token, role, accepted, mask_id, _, _ in decisions:
