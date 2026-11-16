@@ -1,0 +1,119 @@
+{
+  "config": {
+    "seeds": [
+      0,
+      1,
+      2
+    ],
+    "train_size": 180,
+    "test_size": 32,
+    "steps": 300,
+    "lr": 1.0,
+    "l1": 0.0003,
+    "clues": [
+      4,
+      6,
+      8,
+      10,
+      12
+    ],
+    "masks_per_board": 2,
+    "chains": 4,
+    "moves": 1000,
+    "temperature": 0.4,
+    "output": "experiments/sparse_associative_memory/cram_mini_sudoku_results"
+  },
+  "total_boards": 288,
+  "training": [
+    {
+      "seed": 0,
+      "loss_first": 1.3862946033477783,
+      "loss_last": 0.1225985512137413,
+      "threshold": -16.653749465942383,
+      "nonzero_weights": 2968,
+      "train_energy_std": 0.7676758749512891
+    },
+    {
+      "seed": 1,
+      "loss_first": 1.3862946033477783,
+      "loss_last": 0.12246324867010117,
+      "threshold": -16.475807189941406,
+      "nonzero_weights": 2986,
+      "train_energy_std": 0.6977075730868502
+    },
+    {
+      "seed": 2,
+      "loss_first": 1.3862946033477783,
+      "loss_last": 0.12247072160243988,
+      "threshold": -16.605789184570312,
+      "nonzero_weights": 2982,
+      "train_energy_std": 0.7430986519247123
+    }
+  ],
+  "summary": [
+    {
+      "clues": 4,
+      "n": 192,
+      "unique_n": 10,
+      "valid_rate": 0.9375,
+      "exact_rate": 0.22395833333333334,
+      "unique_exact_rate": 0.9,
+      "halted_rate": 0.96875,
+      "wrong_halts": 12,
+      "median_moves": 64.0
+    },
+    {
+      "clues": 6,
+      "n": 192,
+      "unique_n": 87,
+      "valid_rate": 0.9583333333333334,
+      "exact_rate": 0.5885416666666666,
+      "unique_exact_rate": 0.9425287356321839,
+      "halted_rate": 0.8645833333333334,
+      "wrong_halts": 4,
+      "median_moves": 45.0
+    },
+    {
+      "clues": 8,
+      "n": 192,
+      "unique_n": 155,
+      "valid_rate": 0.9947916666666666,
+      "exact_rate": 0.8697916666666666,
+      "unique_exact_rate": 0.9935483870967742,
+      "halted_rate": 0.7916666666666666,
+      "wrong_halts": 0,
+      "median_moves": 18.0
+    },
+    {
+      "clues": 10,
+      "n": 192,
+      "unique_n": 184,
+      "valid_rate": 0.9947916666666666,
+      "exact_rate": 0.96875,
+      "unique_exact_rate": 0.9945652173913043,
+      "halted_rate": 0.7708333333333334,
+      "wrong_halts": 0,
+      "median_moves": 10.0
+    },
+    {
+      "clues": 12,
+      "n": 192,
+      "unique_n": 191,
+      "valid_rate": 1.0,
+      "exact_rate": 1.0,
+      "unique_exact_rate": 1.0,
+      "halted_rate": 0.7604166666666666,
+      "wrong_halts": 0,
+      "median_moves": 5.0
+    }
+  ],
+  "parity_probe": {
+    "relation": "fifth_bit = xor(first_four_bits)",
+    "examples": 16,
+    "pairwise_target_accuracy": 0.5,
+    "exact_five_way_accuracy": 1.0,
+    "final_pseudolikelihood": 0.6931473016738892,
+    "max_abs_pair_cost": 5.569308996200562e-07,
+    "max_abs_bias": 8.786878424871247e-07
+  }
+}
