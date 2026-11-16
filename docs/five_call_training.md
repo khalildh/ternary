@@ -60,15 +60,24 @@ to that length. [Coverage inventory](skill_all_tools_coverage.md) lists remainin
 provider, FIND-page, actor, ask/msg and real latent-module integration gaps.
 The all-tools target cannot pass while those capabilities remain unimplemented.
 
-## First64-update boundary
+## Completed128-update boundary
 
 Unassisted five-call development improved0/128→3/128. Shorter-family exact
 completion changed63/192→63/192 overall (two calls42→40, three15→18,
 four6→5). Fresh broad development changed29/128→27/128; language
 cross-entropy improved3.671108145846218→3.667625205016335. No accepted
 backward saturation was reported. This is a development result, far below
-acceptance, and the continuation has resumed toward update128. The original
-selected128 checkpoint remains available; this continuation is not promoted.
+acceptance.
+
+At128 additional updates, five-call exact completion is9/128. Shorter-family
+completion is69/192 (two calls39/64, three20/64, four10/64), compared with63/192
+initially. Fresh broad development is29/128, matching its starting score.
+Language cross-entropy is3.667751711034815, slightly below the starting3.671108.
+No accepted backward saturation was reported. These are development results;
+the reserved final panel has not been evaluated. The original selected128
+checkpoint remains available; this continuation is not promoted. The next
+native phase will use the saved continuation while extending actual callable
+tool coverage and retaining shorter examples.
 
 `tfs.workflow_rl` adds proof-gated native training and prompt-only evaluation,
 reusing the signed integer trainer and group-baseline loss. Its loader requires
