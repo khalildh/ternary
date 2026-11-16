@@ -1,0 +1,59 @@
+# Fresh filesystem and binding workflow retention set
+
+`scripts/stage1_heldout_fs_binding.py build STEP PACKAGE OUT` creates 20 authored
+heldout prompts: 12 filesystem cases and eight bound arithmetic/sort chains.
+Use this data only for evaluation. It has not been used for policy or adapter
+training; the report does not assert exhaustive deduplication against every
+historical training corpus.
+
+The DATA directory fits both `tryte_hnet_baseline_workflow.tern` and
+`tryte_hnet_workflow.tern`: `legacy_ids.npy`, `legacy_mask.npy`, `documents.npy`,
+and `controls.npy`. Each document contains BOS, USER, natural request, END,
+ASSISTANT, and one masked END sentinel. The sentinel marks the first generation
+position and is **not prefilled**. There are no supplied tool calls or assistant
+answers in model input. `gold/` and `cases.json` are independent verification and
+scoring targets; drivers must never load these as continuations or training data.
+The driver's `wholetraceexact` against the sentinel is not a workflow score.
+
+Examples include write/read with UTF8 or quoted control text, overwrites,
+list/delete/read-missing, retained files after deleting a neighbor, and fresh-case
+reads of paths written in earlier cases. Each case requires a fresh Session2
+context and **fresh Calls ledger**. Reinitializing an already active ledger with a
+new epoch does not reset its budget. There is no model-controlled child dispatcher
+in these drivers, so this set claims fresh-context isolation rather than actor
+spawning or provider support.
+
+Binding cases request actual compiled expansion for two-operation arithmetic or
+sort-to-smallest-result chains. Prompts contain operands, not computed answers.
+The current package and `binding_v2` hashes are pinned in the corpus manifest.
+
+Run gold verification with:
+
+```sh
+TERN_NO_GPU=1 TERN_DEVICE=cpu OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+  PYTHONPATH=. python scripts/stage1_heldout_fs_binding.py verify DATA
+```
+
+This uses the existing exact integer `tfs.native_verify.Circuit` evaluator on the
+serialized binder, calculator, sort, and real canonical filesystem graphs.
+Expected tokens come from independent reference specifications. The verifier
+checks each component's actual private input history and every forced-next token.
+It does not run native binaries or load a language model. This is component-graph
+CPU gold validation, not a new full Session2 controller replay or model-policy
+success result. Native explicit `launch` would use Metal despite `TERN_DEVICE=cpu`;
+therefore this command also requires `TERN_NO_GPU=1`.
+
+After either complete model workflow driver runs, execute:
+
+```sh
+PYTHONPATH=. python scripts/stage1_score_workflows.py DATA RUN_OUTPUT
+```
+
+The scorer separately reports operation multiset, operation order, call count,
+canonical arguments, exact forced results with consumed terminals, requested
+binding usage, successful tickets, valid conversation stop, and event/call budget
+status. Bound arguments are taken from the actual forced expansion, not skeleton
+reference IDs. Filesystem arguments compare exact UTF8 bytes across equivalent
+BPE segmentations. Incorrect arguments cannot pass merely by producing the same
+answer. English wording and the sentinel comparison are not used. Model-selected
+accuracy remains unmeasured until actual workflow traces are scored.
