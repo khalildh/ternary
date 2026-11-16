@@ -62,3 +62,13 @@ Provider-backed ask/msg/web/DNS, text helpers, wire.execute, actor dispatch, and
 latent control are not enabled by this package. Keeping their artifacts does not
 claim invocation coverage. Model-selected workflow accuracy is a separate test
 from supplied-action CPU conformance.
+
+Current CPU evidence is pinned in
+`docs/verification/session2_current24_binding_20261116.json`:
+83 binding workflow positions, 104 combined calculator/filesystem/isolation/stale
+reference positions, and 218 isolated canonical-FS positions all match independent
+expected tokens or all 21 reference trace columns. The exact final binding profile
+is version 2. The older version 1 extension is retained as a historical artifact;
+it must not be used for workflows mixing supported and unsupported result sources.
+The current package keeps all 24 raw component identities and separately identifies
+the FS replacement and binder permission/ownership extensions.
