@@ -124,3 +124,17 @@ Source checkpoint paths may differ because these are reference-only teachers.
 Their tokenizer and tool metadata hashes must agree; each original path and
 both vocabulary hashes are retained. No checkpoint weights are read by union
 construction, and the union records that explicitly.
+
+Completed union evidence is pinned in
+`verification/workflow_unions_20261116.json`. All 1,792 new cases passed compiled
+CPU checks (6,272 requested calls) and the existing `verified_cases` loader.
+The materialized `build/m5c_native_train_union_20261116` contains 3,328 cases and
+13,952 requested calls; `build/m5c_native_dev_union_20261116` contains 76 cases and
+338 calls. Maximum teacher lengths are 983 and 973 respectively; maximum
+prompt-plus-1,024 allocation is 1,131 and 1,118. No training case was excluded.
+Four repeated-SHA development cases remain in
+`build/m5c_native_dev_union_stress_20261116` with their proofs and origins.
+Both ordinary unions pass the existing loader and are internally unique, with
+zero complete-program intersection. The old training aggregate still preserves
+its 256 resource-limit failure witnesses and successful SHA retries. These
+results establish teacher/runtime agreement, not learned success.
