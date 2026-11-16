@@ -1,0 +1,31 @@
+# BASE: exact ordinary-token cache-capacity parity on a nonzero tiny fixture.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+let a = args()
+HM.forward_only()
+let c = Dec.load_cfg(a[0])
+let p = Dec.load_params_frozen(c, a[0])
+assert(c.NL == 1 & c.H == 1 & c.T == 8, "capacity test tiny fixture")
+for yarn in [0, 16] {
+    for window in [0, 4] {
+        HM.set_window(c, tensor([1, window], "int64"))
+        let options = [yarn, 4, 32, 0, -1, 0, 1, 15]
+        let bounded = Dec.new_opts(c, p, 1, 16, false, options)
+        let large = Dec.new_opts(c, p, 1, 2048, false, options)
+        assert(tmax(tmax(tmax(abs(bounded.tab - large.tab[0..16])))) == 0, "K RoPE capacity changed")
+        assert(tmax(tmax(tmax(abs(bounded.tabq - large.tabq[0..16])))) == 0, "Q YaRN capacity changed")
+        let prompt = [tensor([0], "int64"), tensor([100], "int64"), tensor([101], "int64")]
+        let left = Dec.feed(bounded, prompt)
+        let right = Dec.feed(large, prompt)
+        assert(tmax(tmax(abs(left - right))) == 0, "prefill logits depend on capacity")
+        for j in 0..9 {
+            let token = targmax(left[0])
+            assert(token == targmax(right[0]), "greedy token depends on capacity")
+            left = Dec.step(bounded, tensor([token], "int64"))
+            right = Dec.step(large, tensor([token], "int64"))
+            assert(tmax(tmax(abs(left - right))) == 0, "generation logits depend on capacity")
+            assert(tmax(tmax(abs(bounded.X.X[c.NL] - large.X.X[c.NL]))) == 0, "hidden depends on capacity")
+        }
+    }
+}
+print("PASS cache capacity16/2048 exact logits/tokens, RoPE/YaRN, local/global windows")

@@ -1,0 +1,92 @@
+# BASE MIXED_DATA OUTER PACKAGE BINDING GOLD_DIR OUT INDICES
+# Supplied-action transport proof, NEVER a model-selected quality evaluation.
+import hybrid_int_model as HM
+import tryte_hnet as H
+import tryte_hnet_m5c as Main
+import tryte_hnet_cached as Cached
+import tryte_codec as Codec
+import tryte_mixed as Mixed
+import tryte_workflow as W
+import skill_session_v2 as Native
+import skill_bind_session as Bind
+import skill_calls as Calls
+import train_files as Files
+let a = args()
+assert(len(a) == 8 & env("TERN_DEVICE") == "gpu", "mixed supplied-action proof needs reserved GPU")
+assert(Files.make_dir(a[6]) == 0, "mixed transport proof requires fresh output")
+write_file(a[6] + "/scope.txt", "Supplied gold actions; predictions never selected. Codec/runtime/cache conformance only.\n")
+let ids = load_tensor(a[1] + "/legacy_ids.npy", "int64", 1)
+let docs = load_tensor(a[1] + "/documents.npy", "int64", 2)
+let prompt_end = load_tensor(a[1] + "/prompt_end.npy", "int64", 1)
+let symbols = load_tensor(a[1] + "/symbols.npy", "int16", 1)
+let offsets = load_tensor(a[1] + "/legacy_offsets.npy", "int64", 1)
+let controls = load_tensor(a[1] + "/controls.npy", "int8", 1)
+let gold = load_tensor(a[5] + "/events.npy", "int64", 2)
+let gold_docs = load_tensor(a[5] + "/documents.npy", "int64", 2)
+let indices = load_tensor(a[7], "int64", 1)
+assert(len(indices) > 0 & len(indices) <= 5, "bounded transport cases")
+HM.forward_only()
+let trunk = Main.load(a[0])
+let meta = load_tensor(a[2] + "/architecture.npy", "int64", 1)
+let model = Cached.create(H.load(a[2]), trunk, 1024, true, true, meta[2], meta[3] == 1)
+let root = Bind.create(Native.load(a[3] + "/session"), a[4], 0, 1)
+let template_calls = Calls.load(a[3] + "/calls")
+let results = zeros("int64", [len(indices), 7])
+for c in 0..len(indices) {
+    let which = indices[c]
+    let doc = docs[which]
+    Mixed.check_prompt(ids, doc[0], prompt_end[which])
+    let s = Bind.new_context(root, 0, c + 1)
+    let calls = Calls.new_context(template_calls)
+    let lm = Cached.new_actor(model)
+    gpu_batch_begin()
+    Calls.queue_initialize(calls, s.actor, s.epoch)
+    gpu_batch_end()
+    W.feed(s, calls, 0, 0, 1)
+    let logits = Cached.step(lm, 515)
+    Bind.user_begin(s)
+    for i in doc[0] + 1..prompt_end[which] {
+        Bind.user_token(s, ids[i])
+        W.feed(s, calls, ids[i], 3, 0)
+        for at in offsets[i]..offsets[i + 1] { logits = Cached.step(lm, symbols[at]) }
+    }
+    Bind.user_end(s)
+    let start = gold_docs[which][0]
+    let count = gold_docs[which][1] - start
+    let trace = zeros("int64", [count, 24])
+    let prose_count = 0
+    for i in 0..count {
+        let token = gold[start + i][0]
+        let role = gold[start + i][1]
+        if role == 0 {
+            assert(s.control[0] == 0, "supplied model action bypassed force")
+            if Mixed.idle(s.native.route_input[0], s.state[0]) {
+                let budget_before = calls.ledger.output + 0
+                let clocks: list[int] = []
+                for e in s.native.engines { push(clocks, e.clock[0]) }
+                for byte in Codec.bytes("<|bind|> quoted café. ") {
+                    assert(Mixed.allowed_start(byte, s.native.route_input[0], s.state[0]), "idle byte mode")
+                    logits = Cached.step(lm, byte)
+                    prose_count = prose_count + 1
+                }
+                assert(tmax(abs(budget_before - calls.ledger.output)) == 0, "prose charged a native call")
+                for k in 0..len(clocks) { assert(s.native.engines[k].clock[0] == clocks[k], "prose clocked a tool") }
+            }
+        } else { assert(role == 1 & s.control[0] == 1 & s.control[1] == token, "compiled force differs from gold") }
+        let frame = Codec.frame(token, controls[token] != 0, len(controls))
+        if role == 0 {
+            assert(Mixed.decode_frame(frame, controls, s.native.route_input[0], s.state[0]) == token, "model frame/mode mismatch")
+            assert(s.control[2 + token] == 0, "gold model action denied")
+        }
+        for symbol in frame { logits = Cached.step(lm, symbol) }
+        W.feed(s, calls, token, role, 1)
+        W.record(s, calls, token, role, trace, i, [lm.position[0], lm.trunk.pos[0]])
+    }
+    assert(W.completed(s, gold[start + count - 1][0], gold[start + count - 1][1]), "supplied transport did not finish")
+    save_tensor(a[6] + "/transport_trace_" + str(which) + ".npy", trace)
+    save_tensor(a[6] + "/transport_ledger_" + str(which) + ".npy", calls.ledger.output)
+    assign(results[c], tensor([which,count,prose_count,lm.position[0],lm.trunk.pos[0],calls.ledger.output[1],1], "int64"))
+    save_tensor(a[6] + "/transport_cases.npy", results[0..c + 1])
+    print(format("transport_only case={} events={} raw_prose_bytes={} symbols={} chunks={} calls={} complete=1",which,count,prose_count,lm.position[0],lm.trunk.pos[0],calls.ledger.output[1]))
+}
+print("PASS supplied-action mixed compiled transport; no model-policy success claim")

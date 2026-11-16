@@ -113,6 +113,7 @@ def account(base,package,outer):
             'hybrid_int_decode.tern','tryte_hnet_cached.tern']},
         circuit_engine_loads=engines,codec_tables=codec,
         circuit_loaded_immutable_tensor_bytes=sum(e['immutable_tensor_bytes'] for e in engines)+immutable_aux,
+        circuit_serialized_int64_cells_including_indices_and_constants=sum(e['immutable_tensor_bytes']//8 for e in engines),
         circuit_engine_file_bytes_with_repeated_loads=sum(e['file_bytes'] for e in engines),
         circuit_unique_engine_file_bytes=sum(loaded_unique.values()),
         pinned_package_files=pinned_files,

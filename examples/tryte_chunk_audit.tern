@@ -1,0 +1,41 @@
+# DATA LEARNED FIXED NO_TRUNK OUT: outer-only training-window routing audit.
+import hybrid_int_model as HM
+import tryte_hnet as H
+import tryte_hnet_train as Train
+import tryte_hnet_alignment as A
+let a = args()
+assert(len(a) == 5, "chunk audit arguments")
+let final = H.load(a[1])
+let width = shape(final.embedding)[1]
+let p = Train.initialize(width, shape(final.down)[0])
+assign(p.enc, Train.identity(width) * 0.5)
+assign(p.dec, Train.identity(width) * 0.5)
+assign(p.down, p.down * 0.35)
+assign(p.wq, Train.random_matrix(width, width, 2.0 / sqrt(float(width)), 6))
+assign(p.wk, Train.random_matrix(width, width, 2.0 / sqrt(float(width)), 7))
+let docs = load_tensor(a[0] + "/documents.npy", "int64", 2)
+let offsets = load_tensor(a[0] + "/legacy_offsets.npy", "int64", 1)
+let symbols = load_tensor(a[0] + "/symbols.npy", "int16", 1)
+let labels = load_tensor(a[0] + "/labels.npy", "int16", 1)
+let doc = docs[0]
+let end = doc[1]
+while offsets[end] - doc[2] > 2049 { end = end - 1 }
+let window = A.window(symbols, labels, offsets, doc[0], end)
+let models = [p, final, H.load(a[2]), H.load(a[3])]
+let result = zeros("int64", [4, 5])
+for m in 0..4 {
+    let period = 0
+    if m == 2 { period = 4 }
+    let e = H.encode_mode(models[m], window.input, true, period)
+    let correct = 0
+    let targets = 0
+    for j in 1..len(window.input) {
+        let boundary = 0
+        if e.probability[j] >= 0.5 { boundary = 1 }
+        if boundary == window.boundary[j] { correct = correct + 1 }
+        targets = targets + window.boundary[j]
+    }
+    assign(result[m], tensor([m,len(window.input),len(e.starts),correct,targets], "int64"))
+    print(format("mode={} inputs={} chunks={} correct_boundaries={} target_boundaries={}",m,len(window.input),len(e.starts),correct,targets))
+}
+save_tensor(a[4], result)

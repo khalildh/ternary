@@ -71,6 +71,23 @@ a general task-accuracy estimate**. The language-only aligned H-Net proposed an
 invalid first frame and executed zero events. Its early failure is not a throughput
 advantage and says nothing about a future skill-adapted model.
 
+An explicit chat-boundary audit confirms that this successful smoke used case0's
+13-token user prompt only, with zero assistant/error tokens prefilled. However,
+four cases in the earlier31-case first-event panel (indices4/8/14/22) had7/13/9/22
+masked assistant/error tokens before the first loss-mask1. Those prefixes were
+scaffolded: a loss mask is not source provenance. On the27 clean prefixes the
+original first-event result is26/27 and H-Net0/27. The former30/31 figure includes
+four scaffolded successes. Teacher-forced scores retain their original masks and
+are unaffected. Fresh prompt-only retention data is unaffected.
+
+The existing workflow smoke is a **framed legacy-mode transport experiment**:
+even its English prompt BPE IDs were represented as five-symbol frames. Raw-byte
+language adaptation therefore does not transfer through a coherent text frontend
+in that driver. Planned framed-English skill continuation was cancelled. A separate
+mixed frontend will preserve direct bytes for natural text/prose and exact framed
+IDs for active tools, controls and forced results, with independent provenance
+annotations and explicit chat boundaries. Its skill-quality experiment is pending.
+
 The full-package smoke peaked at2,204,128KiB sampled process-group RSS for original
 M5c and2,398,928KiB for H-Net; OS peak footprints were3,086,126,296 and2,692,565,920
 bytes respectively. These include circuits, private contexts and two reserved4096
@@ -85,6 +102,9 @@ Session2, binding and Calls payload per independent case. An additional actor
 sharing the conversation's Calls ledger adds344,274,064 bytes. Explicit FS/frontend
 aliases count once; duplicate binder/null loads count separately. Large guarded
 component exports, including disabled provider graphs, are substantial costs.
+The serialized circuits execute as int64 arrays; their scalar inventory includes
+indices, constants and coefficient tables and is reported separately from learned
+model parameters. This is not a packed ternary-circuit memory measurement.
 The retained original compact24-source inventory is not the loaded Session2 size.
 The pinned serving package's Session2/binding/Calls files total2,263,416,080 bytes
 (2,263,415,800 after content deduplication), before model files or executables.
@@ -102,6 +122,17 @@ reserve9,984 bytes per position per actor in either trunk; H-Net also reserves
 private state/cache. The [reproducible inventory](../../../experiments/tryte_hnet/workflow_accounting.json)
 pins constructor sources and loaded artifact identities; measured RSS and OS
 footprint above remain the serving-memory evidence.
+
+The budget-specific baseline cache also passed an exact CPU-native capacity
+check on nonzero weights:16 versus2048 reserved positions produced identical
+prefill/generation logits and greedy tokens, with plain RoPE and YaRN, global and
+sliding attention, and qlevels4. RoPE phases/magnitude use the source training
+window/YaRN length, not reserved cache size. Both paths explicitly use pbits15.
+A separate full-M5c GPU parity probe is prepared before final workflow scoring.
+That full-M5c probe subsequently passed:146 versus2048 reserved positions,
+18-token prompt,16 greedy continuation tokens, with exact hidden states, group
+logits and tokens. Guard wall time was3.177s, peak process-group RSS675,232KiB,
+and minimum system free memory62%. It loaded no compiled-skill package.
 
 The original24 components remain preserved, but the current execution package
 supports11 local adapters and five binding destinations. Provider access, model

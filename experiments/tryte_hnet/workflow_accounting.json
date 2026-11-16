@@ -641,6 +641,7 @@
     }
   ],
   "circuit_loaded_immutable_tensor_bytes": 2272269392,
+  "circuit_serialized_int64_cells_including_indices_and_constants": 282401654,
   "circuit_engine_file_bytes_with_repeated_loads": 2259220272,
   "circuit_unique_engine_file_bytes": 2259215456,
   "pinned_package_files": {

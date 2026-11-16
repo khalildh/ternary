@@ -1,0 +1,55 @@
+# BASE DATA OUT: ordinary full-M5c bounded/2048 cache parity, fitting prompt.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import train_files as Files
+let a = args()
+assert(len(a) == 3 & env("TERN_DEVICE") == "gpu", "capacity probe requires reserved GPU")
+assert(Files.make_dir(a[2]) == 0, "fresh capacity output")
+HM.forward_only()
+let c = Dec.load_cfg(a[0])
+let p = Dec.load_params_frozen(c, a[0])
+Dec.load_window(c, a[0])
+let rg = Dec.load_rope_glob(a[0])
+let ri = 1
+let ql = 0
+let ry = tensor([0,0], "int64")
+for dir in [a[0] + "/..", a[0]] {
+    if file_exists(dir + "/ropeint.npy") { ri = load_tensor(dir + "/ropeint.npy", "int64", 1)[0] }
+    if file_exists(dir + "/qlevels.npy") { ql = load_tensor(dir + "/qlevels.npy", "int64", 1)[0] }
+    if file_exists(dir + "/rope.npy") { ry = load_tensor(dir + "/rope.npy", "int64", 1) }
+    if file_exists(dir + "/codegate.npy") { HM.set_codegate_rec(load_tensor(dir + "/codegate.npy", "int64", 1)) }
+}
+HM.set_rope_int(ri)
+let cy = c
+if ry[0] > 0 { cy = Dec.with_bt(c, 1, ry[0]) }
+let ids = load_tensor(a[1] + "/legacy_ids.npy", "int64", 1)
+let mask = load_tensor(a[1] + "/legacy_mask.npy", "int8", 1)
+let end = 1
+while end < len(ids) && mask[end] == 0 { end = end + 1 }
+assert(end < 256, "bounded capacity prompt")
+let prompt: list[tensor[int64,1]] = []
+for i in 0..end { push(prompt, tensor([ids[i]], "int64")) }
+let options = [ry[1], ql, 32, 0, -1, 0, ri, 15]
+let bounded = Dec.new_opts(cy, p, 1, end + 128, true, options)
+let large = Dec.new_opts(cy, p, 1, 2048, true, options)
+Dec.load_padding(bounded, a[0])
+Dec.load_padding(large, a[0])
+Dec.set_lazy(bounded, true)
+Dec.set_lazy(large, true)
+let left = Dec.feed(bounded, prompt)
+let right = Dec.feed(large, prompt)
+let output = zeros("int64", [16, 2])
+for j in 0..16 {
+    assert(tmax(tmax(abs(bounded.X.X[c.NL] - large.X.X[c.NL]))) == 0, "capacity changed hidden")
+    assert(tmax(tmax(abs(bounded.X.GL - large.X.GL))) == 0, "capacity changed group logits")
+    let l = Dec.sample_independent(bounded, [20261116], 0, [1])[0]
+    let r = Dec.sample_independent(large, [20261116], 0, [1])[0]
+    output[j][0] = l
+    output[j][1] = r
+    assert(l == r, "capacity changed greedy token")
+    left = Dec.step(bounded, tensor([l], "int64"))
+    right = Dec.step(large, tensor([r], "int64"))
+}
+save_tensor(a[2] + "/tokens.npy", output)
+save_tensor(a[2] + "/capacities.npy", tensor([end + 128, 2048, end], "int64"))
+print("PASS full M5c capacity hidden/group-logit/greedy-token exact")

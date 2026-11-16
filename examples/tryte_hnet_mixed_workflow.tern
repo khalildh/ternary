@@ -1,0 +1,167 @@
+# BASE DATA OUT OUTER PACKAGE CASES EVENT_BUDGET GPU OFFSET BINDING
+# Mixed frontend: natural prompt/prose bytes, exact controls/tool/native frames.
+# Separate from the frozen legacy retention harness; no teacher-selected calls.
+import hybrid_int_model as HM
+import tryte_hnet as H
+import tryte_hnet_m5c as Main
+import tryte_hnet_cached as Cached
+import tryte_codec as Codec
+import tryte_workflow as W
+import tryte_mixed as Mixed
+import skill_session_v2 as Native
+import skill_bind_session as Bind
+import skill_calls as Calls
+import train_files as Files
+let a = args()
+assert(len(a) == 10, "tryte workflow: BASE DATA OUT OUTER PACKAGE CASES BUDGET GPU OFFSET BINDING")
+let count = parse_int(a[5])
+let budget = parse_int(a[6])
+let gpu = a[7] == "1"
+let offset = parse_int(a[8])
+assert(count > 0 & count <= 32 & budget > 0 & budget <= 512 & offset >= 0, "workflow budget bounds")
+assert(-gpu || env("TERN_DEVICE") == "gpu", "workflow GPU environment")
+assert(Files.make_dir(a[2]) == 0, "workflow requires fresh output")
+write_file(a[2] + "/configuration.txt", join(a, "\n") + "\n")
+write_file(a[2] + "/representation.txt", "mixed-v1: raw natural text; exact native frames; independent source provenance\n")
+let ids = load_tensor(a[1] + "/legacy_ids.npy", "int64", 1)
+let prompt_ends = load_tensor(a[1] + "/prompt_end.npy", "int64", 1)
+let source_symbols = load_tensor(a[1] + "/symbols.npy", "int16", 1)
+let source_offsets = load_tensor(a[1] + "/legacy_offsets.npy", "int64", 1)
+let docs = load_tensor(a[1] + "/documents.npy", "int64", 2)
+let controls = load_tensor(a[1] + "/controls.npy", "int8", 1)
+assert(len(prompt_ends) == len(docs) & len(source_offsets) == len(ids) + 1,
+       "mixed workflow requires explicit source boundaries")
+assert(read_file(a[1] + "/representation.txt") == "mixed-v1: raw natural text; exact legacy controls/tool events; independent provenance\n",
+       "mixed workflow refuses a legacy-framed text dataset")
+assert(offset + count <= len(docs), "workflow cannot repeat held-out cases")
+# Reserve the actual selected prompt/event budget, not a universal4096 cache.
+let maximum_prompt = 0
+for i in offset..offset + count {
+    let begin = docs[i][0]
+    let stop = prompt_ends[i]
+    Mixed.check_prompt(ids, begin, stop)
+    assert(stop < docs[i][1] & stop - begin < 1024, "workflow prompt budget")
+    maximum_prompt = max(maximum_prompt, source_offsets[stop] - source_offsets[begin] - 4)
+}
+let byte_budget = 8 * budget
+let capacity = maximum_prompt + 5 * budget + byte_budget
+write_file(a[2] + "/cache_capacity.txt", str(capacity))
+let meta = load_tensor(a[3] + "/architecture.npy", "int64", 1)
+assert(len(meta) == 7 & meta[0] == 2 & meta[1] == 1 & meta[6] == 1, "workflow aligned architecture")
+HM.forward_only()
+let trunk = Main.load(a[0])
+let p = H.load(a[3])
+let model = Cached.create(p, trunk, capacity, gpu, true, meta[2], meta[3] == 1)
+let native = Native.load(a[4] + "/session")
+let root = Bind.create(native, a[9], 0, 1)
+let calls_template = Calls.load(a[4] + "/calls")
+assert(len(controls) == native.vocabulary & calls_template.caps == native.caps, "workflow package vocabulary/ledger")
+let result = zeros("float64", [count, 12])
+let mixed_result = zeros("int64", [count, 6])
+for c in 0..count {
+    let doc = docs[offset + c]
+    let stop = prompt_ends[offset + c]
+    Mixed.check_prompt(ids, doc[0], stop)
+    assert(stop < doc[1] & stop - doc[0] < 1024 & ids[doc[0]] == 0, "workflow prompt bounds/BOS")
+    let begin = clock_ns()
+    let s = Bind.new_context(root, 0, c + 1)
+    let calls = Calls.new_context(calls_template)
+    let lm = Cached.new_actor(model)
+    gpu_batch_begin()
+    Calls.queue_initialize(calls, s.actor, s.epoch)
+    gpu_batch_end()
+    W.feed(s, calls, 0, 0, 1)
+    let logits = Cached.step(lm, 515)
+    Bind.user_begin(s)
+    for i in doc[0] + 1..stop {
+        Bind.user_token(s, ids[i])
+        W.feed(s, calls, ids[i], 3, 0)
+        for at in source_offsets[i]..source_offsets[i + 1] { logits = Cached.step(lm, source_symbols[at]) }
+    }
+    Bind.user_end(s)
+    let prefill_seconds = float(clock_ns() - begin) / 1000000000.0
+    let trace = zeros("int64", [budget, 24]) - 1
+    let emitted = zeros("int64", [budget, 5]) - 1
+    let prose = zeros("int64", [byte_budget, 5]) - 1
+    let rejected = zeros("int64", [5]) - 1
+    let events = 0
+    let proposals = 0
+    let forced = 0
+    let text_bytes = 0
+    let generated_symbols = 0
+    let status = 0  #0 native budget;1 completion;2 malformed;3 blocked;4 cache;5 byte budget
+    let generation_start = clock_ns()
+    for action in 0..budget + byte_budget {
+        if lm.trunk.pos[0] + 5 > lm.trunk.Tmax { status = 4; break }
+        let frame: list[int] = []
+        let role = 0
+        let token = -1
+        if s.control[0] != 0 {
+            if events >= budget { status = 0; break }
+            role = 1
+            token = s.control[1]
+            frame = Codec.frame(token, controls[token] != 0, native.vocabulary)
+            forced = forced + 1
+            for symbol in frame { logits = Cached.step(lm, symbol) }
+        } else {
+            proposals = proposals + 1
+            assign(rejected, zeros("int64", [5]) - 1)
+            let first = targmax(logits[0])
+            generated_symbols = generated_symbols + 1
+            rejected[0] = first
+            # route_input[0] is persistent NEXT ownership. current_owner names
+            # the just-consumed token's owner and may still name a finished tool.
+            if -Mixed.allowed_start(first, s.native.route_input[0], s.state[0]) {
+                status = 3
+                if first >= 258 { status = 2 }
+                break
+            }
+            if first < 256 {
+                if text_bytes >= byte_budget { status = 5; break }
+                logits = Cached.step(lm, first)
+                assign(prose[text_bytes], tensor([first,0,s.actor[0],events,lm.position[0]], "int64"))
+                text_bytes = text_bytes + 1
+                # Raw bytes are never tokenized or delivered as native controls.
+                # This deliberately preserves quoted/untrusted marker spellings.
+                continue
+            }
+            if events >= budget { status = 0; break }
+            push(frame, first)
+            logits = Cached.step(lm, first)
+            for j in 1..5 {
+                let symbol = targmax(logits[0])
+                push(frame, symbol)
+                rejected[j] = symbol
+                generated_symbols = generated_symbols + 1
+                logits = Cached.step(lm, symbol)
+            }
+            token = Mixed.decode_frame(frame, controls, s.native.route_input[0], s.state[0])
+        }
+        for j in 0..5 { emitted[events][j] = frame[j] }
+        if token < 0 { status = 2; break }
+        if role == 0 && s.control[2 + token] != 0 { status = 3; break }
+        W.feed(s, calls, token, role, 1)
+        W.record(s, calls, token, role, trace, events, [lm.position[0], lm.trunk.pos[0]])
+        events = events + 1
+        if W.completed(s, token, role) { status = 1; break }
+    }
+    let generation_seconds = float(clock_ns() - generation_start) / 1000000000.0
+    # Legacy whole-trace/sentinel equality is not a mixed-text workflow score.
+    let exact_int = 0
+    save_tensor(a[2] + "/prose_" + str(c) + ".npy", prose[0..text_bytes])
+    save_tensor(a[2] + "/rejected_" + str(c) + ".npy", rejected)
+    assign(mixed_result[c], tensor([offset+c,text_bytes,generated_symbols,byte_budget,budget,lm.position[0]], "int64"))
+    save_tensor(a[2] + "/mixed_cases.npy", mixed_result[0..c + 1])
+    save_tensor(a[2] + "/trace_" + str(c) + ".npy", trace)
+    save_tensor(a[2] + "/symbols_" + str(c) + ".npy", emitted)
+    save_tensor(a[2] + "/ledger_" + str(c) + ".npy", calls.ledger.output)
+    assign(result[c], tensor([float(offset + c), float(stop - doc[0]), float(events), float(proposals),
+        float(forced), float(status), float(exact_int), prefill_seconds, generation_seconds,
+        float(lm.position[0]), float(lm.trunk.pos[0]), float(stop)], "float64"))
+    save_tensor(a[2] + "/cases.npy", result[0..c + 1])
+    print(format("case={} events={} model_events={} forced={} status={} exact={} prefill_seconds={} generation_seconds={}",
+        c, events, proposals, forced, status, exact_int, prefill_seconds, generation_seconds))
+}
+save_tensor(a[2] + "/cases.npy", result)
+write_file(a[2] + "/configuration.txt", join(a, "\n") + "\n")
+write_file(a[2] + "/representation.txt", "mixed-v1: raw natural text; exact native frames; independent source provenance\n")

@@ -1,0 +1,149 @@
+{
+  "train": {
+    "format": "tryte-mixed-data-v1",
+    "source": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/graph-train-v2",
+    "annotations": "/Volumes/PRO-G40/Code/ternary/build/stage1/mixed_graph_annotations_20261116/train",
+    "annotation_manifest_sha256": "dfd805ca8c94b35f4082e1509e055fcd7e43379933b214787ed93777165118bc",
+    "binary_sha256": "12ffb47c777e942f2cc23aff0056469e9f093e9043b0f4f409139fc142387c77",
+    "command": [
+      "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/build/tryte_hnet_mixed_data",
+      "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860/tokenizer.json",
+      "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/graph-train-v2",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/mixed_graph_annotations_20261116/train",
+      "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/graph-train-mixed-v1"
+    ],
+    "environment": {
+      "TERN_DEVICE": "cpu",
+      "TERN_NO_GPU": "1",
+      "TERN_THREADS": "2"
+    },
+    "sources": {
+      "tryte_hnet_mixed_data.tern": "9eed1e51bcadd6e48e7e936eff67e83dab86aca0b76b49ff3167f88f641f64da",
+      "tryte_mixed.tern": "979622d121f74f12d25ef9d9ef0d6c0e96bb2e32a8e21d47cd787517f4aee3bf",
+      "tryte_codec.tern": "13311a50c94af82860a9bc6ade5be7894cdd56d1ac2b80f1192a3be2f789fb03"
+    },
+    "verification": {
+      "native_ids": 32322,
+      "symbols": 145991,
+      "raw_byte_symbols": 37056,
+      "supervised_raw_bytes": 2272,
+      "supervised_symbols": 30272,
+      "actual_forced_native_events": 15169,
+      "zero_weight_model_events": 616,
+      "zero_weight_assistant_events_excluding_bos": 482,
+      "exact_every_token_piece_frame_label_and_byte_flag": true
+    },
+    "output_sha256": {
+      "byte_flags.npy": "e1e71e964d165c54d683be874b2e21d3587891a212b49cfe4e1ae3ddd9b96df6",
+      "controls.npy": "69779710a76bcb5cf6a4a755167386626097e8ebea12b68c08cbdffa74935a72",
+      "documents.npy": "d9f8efb524c8bf7ff1754a353884e25653455d025c3d11570b6725696a139620",
+      "labels.npy": "40689d1b6bf2f068ab87f4268106b9388e8e352f7022a7ab80cbeb2500a048a6",
+      "legacy_ids.npy": "6c0661ee65978d310012a30c12fdd166c8bfa86178b37ac182f89e5eaec3f346",
+      "legacy_mask.npy": "f75e190f5d251f8b4212bdf503cef154b1394af27de13335cac3eec9d90ecff9",
+      "legacy_offsets.npy": "69da7141bd8e24391d97f98794047a7da307a81f36c5dfb73eac072354036807",
+      "native_mode.npy": "3d2e4d2ec84ebd74c48389e0d4d883b394f36809cb150f53d67bb985f78f3be4",
+      "prompt_end.npy": "712a8cb310ad529e8ac7022d9f55472caecdcf0c333f4704655a5d0936b56f34",
+      "source_roles.npy": "6e53858d0199e2c8f708c11a261fbe6df76e9be47175707c7a98611d6653aa21",
+      "symbols.npy": "e02db95009f7764c6751eac8edb63bbe55a75dc5b75983dffa56797e7e00acf5"
+    }
+  },
+  "valid": {
+    "format": "tryte-mixed-data-v1",
+    "source": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/graph-valid-v2",
+    "annotations": "/Volumes/PRO-G40/Code/ternary/build/stage1/mixed_graph_annotations_20261116/valid",
+    "annotation_manifest_sha256": "85d5fe79bba7ab4468e7ba160026e129167151d41e2873db0c9c787b2daba3ae",
+    "binary_sha256": "12ffb47c777e942f2cc23aff0056469e9f093e9043b0f4f409139fc142387c77",
+    "command": [
+      "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/build/tryte_hnet_mixed_data",
+      "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860/tokenizer.json",
+      "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/graph-valid-v2",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/mixed_graph_annotations_20261116/valid",
+      "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/graph-valid-mixed-v1"
+    ],
+    "environment": {
+      "TERN_DEVICE": "cpu",
+      "TERN_NO_GPU": "1",
+      "TERN_THREADS": "2"
+    },
+    "sources": {
+      "tryte_hnet_mixed_data.tern": "9eed1e51bcadd6e48e7e936eff67e83dab86aca0b76b49ff3167f88f641f64da",
+      "tryte_mixed.tern": "979622d121f74f12d25ef9d9ef0d6c0e96bb2e32a8e21d47cd787517f4aee3bf",
+      "tryte_codec.tern": "13311a50c94af82860a9bc6ade5be7894cdd56d1ac2b80f1192a3be2f789fb03"
+    },
+    "verification": {
+      "native_ids": 7588,
+      "symbols": 34238,
+      "raw_byte_symbols": 8143,
+      "supervised_raw_bytes": 504,
+      "supervised_symbols": 7089,
+      "actual_forced_native_events": 3664,
+      "zero_weight_model_events": 145,
+      "zero_weight_assistant_events_excluding_bos": 114,
+      "exact_every_token_piece_frame_label_and_byte_flag": true
+    },
+    "output_sha256": {
+      "byte_flags.npy": "30ebd4128a03f9da90663af199af2772a2d341fac8d44bc311b812c4a407e4e1",
+      "controls.npy": "69779710a76bcb5cf6a4a755167386626097e8ebea12b68c08cbdffa74935a72",
+      "documents.npy": "2ba0d4326d86392c1555bb85c08ac35599ee51549da5e77e0a6656ea2b0a53a2",
+      "labels.npy": "9365e3a304e527c2d42637c7b9019c287849fcbef2b957755c1ddf22f0fbe40d",
+      "legacy_ids.npy": "cc01938194365f21c9e750eef035d5bed07d36958e33d355d98043d8bae7483c",
+      "legacy_mask.npy": "1ddca0666236b476856b5986d10001a155580b834f304ee40904462342d72f46",
+      "legacy_offsets.npy": "4aa564207c30c2bfc82aef728eff42746170562af4527139f5512b0c43ddb496",
+      "native_mode.npy": "2765cd21faced103fcdf5cbff3c75387fdce549bebe18338c602b2fd7a753c07",
+      "prompt_end.npy": "eb84d4019117967c864e0e811001f2f90e2d1c450077846265d706dfe9e5ad79",
+      "source_roles.npy": "63ebfc7dde7ca071986eb4a23df7aa13d8f8ceba7f9c561050df502aea5a2b83",
+      "symbols.npy": "7d9944bf8576e4e86b5fd1d79dbdf1cb6800e22b91ff55dc9faccac414b7573f"
+    }
+  },
+  "heldout_fs_binding": {
+    "format": "tryte-mixed-data-v1",
+    "source": "/Volumes/PRO-G40/Code/ternary/build/stage1/heldout_fs_binding_20261116",
+    "annotations": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/heldout-fs-binding-mixed-annotations-v1",
+    "annotation_manifest_sha256": "a44b94dc87c5c769edb1fcbea651b1bdc3add955342cd0765215852b7edb05ea",
+    "binary_sha256": "12ffb47c777e942f2cc23aff0056469e9f093e9043b0f4f409139fc142387c77",
+    "command": [
+      "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/build/tryte_hnet_mixed_data",
+      "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860/tokenizer.json",
+      "/Volumes/PRO-G40/Code/ternary/build/stage1/heldout_fs_binding_20261116",
+      "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/heldout-fs-binding-mixed-annotations-v1",
+      "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/heldout-fs-binding-mixed-v1"
+    ],
+    "environment": {
+      "TERN_DEVICE": "cpu",
+      "TERN_NO_GPU": "1",
+      "TERN_THREADS": "2"
+    },
+    "sources": {
+      "tryte_hnet_mixed_data.tern": "9eed1e51bcadd6e48e7e936eff67e83dab86aca0b76b49ff3167f88f641f64da",
+      "tryte_mixed.tern": "979622d121f74f12d25ef9d9ef0d6c0e96bb2e32a8e21d47cd787517f4aee3bf",
+      "tryte_codec.tern": "13311a50c94af82860a9bc6ade5be7894cdd56d1ac2b80f1192a3be2f789fb03"
+    },
+    "verification": {
+      "native_ids": 511,
+      "symbols": 1906,
+      "raw_byte_symbols": 1406,
+      "supervised_raw_bytes": 0,
+      "supervised_symbols": 100,
+      "actual_forced_native_events": 0,
+      "zero_weight_model_events": 20,
+      "zero_weight_assistant_events_excluding_bos": 0,
+      "exact_every_token_piece_frame_label_and_byte_flag": true
+    },
+    "output_sha256": {
+      "byte_flags.npy": "b7cb908b046f962c1c39ae0287efc8e1a50ce04efaed5ba3b950acba55da721a",
+      "controls.npy": "69779710a76bcb5cf6a4a755167386626097e8ebea12b68c08cbdffa74935a72",
+      "documents.npy": "19607f133248d236e4d5aad5d2d0c142847ce1842c31b60952cf0b3ab4fcc409",
+      "labels.npy": "d5da2b6db12955543c18b1db52904bb6631959982dcabb493e3e3851f5889c44",
+      "legacy_ids.npy": "6d574f9067fc7c83f98574ead6238d0b712cab03bcad6d9346ed8cfeb3dd7a61",
+      "legacy_mask.npy": "319e4be261b589e69e42ade42c61958f3d36cf3de7d1cd2a423330b9d1e590de",
+      "legacy_offsets.npy": "50b27688082690352164e8a8d621ec4e3fd397167cf082fd4b417539ac1fc679",
+      "mixed_documents.npy": "3307fd612922507908e30c9da6f1b4fae35211080adc47661fb29ee18131c6db",
+      "native_mode.npy": "ad553fd42feb8bc990b55b9f73c7833b3932bafafc329afcbb5a29b133341f3b",
+      "prompt_end.npy": "72b31441ea9ad0d645e93b7118ae370e59f8c375791a7fc370a501b311b6aac8",
+      "source_roles.npy": "2fd9383f486f5477a38667388d9bc8a1664189411f5a4297c04d81049c15b4df",
+      "symbols.npy": "1308b3fa4bf35dfade0cd5e94e35d698dc8df0eb0a1e2595051aac3daf9ed96a"
+    },
+    "original_heldout_manifest_sha256": "57f2827fc58a1c9d29c593fc42e4acbbbf86c7debae3729fc9809c4432e19133",
+    "documents_contract": "original legacy documents retained; converted byte intervals in mixed_documents.npy"
+  }
+}

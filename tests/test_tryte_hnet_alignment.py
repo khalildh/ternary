@@ -192,6 +192,13 @@ def test_aligned_driver_exact_continuation_and_controls(tmp_path):
                           capture_output=True,text=True,timeout=45)
     assert result.returncode==0,result.stdout+result.stderr
     assert 'PASS cached normalized' in result.stdout
+    capacity_source=ROOT/'examples/tryte_cache_capacity_test.tern'
+    capacity_executable=tmp_path/'capacity'
+    build(capacity_source.read_text(),str(capacity_executable),path=str(capacity_source))
+    result=subprocess.run([str(capacity_executable),str(base)],cwd=ROOT,env=env,
+                          capture_output=True,text=True,timeout=45)
+    assert result.returncode==0,result.stdout+result.stderr
+    assert 'PASS cache capacity16/2048' in result.stdout
 
 
 @pytest.mark.parametrize('compiled',[False,True])
