@@ -43,3 +43,8 @@ This is circuit/page verification. It does not enable any package capability,
 perform network effects, or certify Session2 admission, Calls, actor epochs,
 provider correlation, or learned invocation. Those integration layers must be
 checked independently before an enabled provider package can claim coverage.
+
+Committed-source C proof: `/Volumes/PRO-G40/Code/ternary/build/stage1/native_cpu_http_page_proof_committed_20261116/report.json`, SHA256 `c13edf8cfc0c7e63f00d7a0314a51e6ffd7d442c498545656c05a9578d7c5851`.
+The optional full 217-position production-interpreter run reached its
+180-second CPU timeout and was terminated; full HTTP interpreter parity is
+therefore unverified. The bounded production-interpreter paging tests passed.
