@@ -59,7 +59,7 @@ def check(package,actual,*,binding_profile="binding"):
                 bundle_manifest_sha256=file_sha256(p/'session/manifest.json'),
                 binding_manifest_sha256=file_sha256(p/binding_profile/'manifest.json'),
                 tape_sha256=file_sha256(p/'binding_tape.npy'),actual_sha256=file_sha256(actual),
-                scope='native compiled CPU graphs; supplied actions; no model-policy/GPU/provider/actor-execution claim',
+                scope='native compiled graph conformance; device must be reported from invocation, not TERN_DEVICE alone; supplied actions; no model-policy/GPU/provider/actor-execution claim',
                 covered=['calc reference expansion','prior result references','sort all user operands',
                          'opaque user controls','opaque insertion during skeleton and force','shared call budget',
                          'private child operand history','failed child references','denied fifth call'])

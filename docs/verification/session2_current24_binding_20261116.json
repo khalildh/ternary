@@ -1,7 +1,6 @@
 {
   "status": "passed",
-  "scope": "supplied-action compiled CPU conformance; no language model loaded or model-selected accuracy claim",
-  "gpu_jobs": 0,
+  "scope": "supplied-action compiled Metal conformance; no language model loaded or model-selected accuracy claim",
   "base_commit": "d1618d40a7769bc437a4b247c2efa65ef56ee076",
   "implementation_commits": [
     "b1064df0",
@@ -285,7 +284,7 @@
       "binding_manifest_sha256": "7617e40abc1c2b65523c2f7454cc9c77f1d7e3e876e876c70df3f6100b1de4a6",
       "tape_sha256": "c8e08505ba5ce1b6819399741f00fd59b2688784511794ed7946e9b0bc185c33",
       "actual_sha256": "57ba0babf37b1083d0c4fcb9a667bfd40a23c62e36936958c9552ed51af56118",
-      "scope": "native compiled CPU graphs; supplied actions; no model-policy/GPU/provider/actor-execution claim",
+      "scope": "native compiled Metal graphs; supplied actions; no model-policy/GPU/provider/actor-execution claim",
       "covered": [
         "calc reference expansion",
         "prior result references",
@@ -373,7 +372,7 @@
     "session_manifest_sha256": "0025d7ebe55ba4bf0c6fe25d3571120ca81ab07024ec5e68411fa24e48055bea",
     "binding_manifest_sha256": "7617e40abc1c2b65523c2f7454cc9c77f1d7e3e876e876c70df3f6100b1de4a6",
     "actual_sha256": "ba2338dbac11bb12803a40d09bb65a3f63f0755f32effac79a886382ac8ed68a",
-    "scope": "actual compiled canonical FS through full24 Session2 on CPU; supplied actions",
+    "scope": "actual compiled canonical FS through full24 Session2 with native Metal kernels; supplied actions",
     "coverage": [
       "calc27+13 prior result40 followed by stale-result reference rejection",
       "write/read/list/delete",
@@ -481,9 +480,25 @@
     "unsupported-source stale latest/indexed reference rejection"
   ],
   "limitations": [
-    "real-vocabulary execution on CPU only; no GPU parity claim",
+    "native explicit kernels ran on Metal; no separate CPU/native parity claim",
     "no live network/provider/actor execution",
     "binding operand alphabets/history limits remain original checkpoint declarations",
     "no new trained policy or full-model generation evidence"
-  ]
+  ],
+  "device_audit": {
+    "corrected": true,
+    "previous_cpu_only_and_zero_gpu_claims_withdrawn": true,
+    "run_environment": {
+      "TERN_DEVICE": "cpu",
+      "TERN_THREADS": "1",
+      "TERN_NO_GPU": "not set"
+    },
+    "build_command": "python -m tern.compiler examples/skill_bind_probe.tern -o PACKAGE/skill_bind_probe_v2",
+    "run_command": "TERN_DEVICE=cpu TERN_THREADS=1 PACKAGE/skill_bind_probe_v2 PACKAGE/session PACKAGE/calls4 PACKAGE/binding_v2 PACKAGE/binding_tape.npy PACKAGE/binding_v2_actual.npy",
+    "actual_backend": "native explicit launch requires Metal independently of TERN_DEVICE tensor backend selection",
+    "source_evidence": "tern/rt_gpu_lang.m rt_gpuk_launch mandatory Metal device check; tern/diagnostics.py recommends interpreter for CPU simulation",
+    "dispatch_telemetry_captured": false,
+    "effect_on_results": "exact tokens and ledger comparisons remain valid native conformance; CPU-only attribution was incorrect",
+    "future_cpu_validation": "TERN_NO_GPU=1 with Python interpreter or offline integer artifact evaluator; no native launch binary"
+  }
 }

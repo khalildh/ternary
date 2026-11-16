@@ -61,9 +61,9 @@ The binder's existing fixed history/reference/skeleton limits still apply.
 Provider-backed ask/msg/web/DNS, text helpers, wire.execute, actor dispatch, and
 latent control are not enabled by this package. Keeping their artifacts does not
 claim invocation coverage. Model-selected workflow accuracy is a separate test
-from supplied-action CPU conformance.
+from supplied-action native conformance.
 
-Current CPU evidence is pinned in
+Current native evidence is pinned in
 `docs/verification/session2_current24_binding_20261116.json`:
 83 binding workflow positions, 104 combined calculator/filesystem/isolation/stale
 reference positions, and 218 isolated canonical-FS positions all match independent
@@ -72,3 +72,12 @@ is version 2. The older version 1 extension is retained as a historical artifact
 it must not be used for workflows mixing supported and unsupported result sources.
 The current package keeps all 24 raw component identities and separately identifies
 the FS replacement and binder permission/ownership extensions.
+
+Device-label correction: the original report incorrectly called these native
+probe runs CPU-only because their environment set `TERN_DEVICE=cpu`. Explicit
+native `launch` still requires Metal; that variable selects tensor backends and
+batching, not a CPU implementation of GPU kernels. The 83/104/218-position
+results are native Metal conformance. No dispatch telemetry was captured. Future
+CPU-only gold checks must set `TERN_NO_GPU=1` and use the interpreter or the
+offline exact integer evaluator. The original CPU-only and zero-GPU claims are
+withdrawn; the token and ledger comparisons are unchanged.
