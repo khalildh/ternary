@@ -1,0 +1,28 @@
+{
+  "passed": true,
+  "positions": 8,
+  "feature_values": [
+    0,
+    127,
+    128,
+    129,
+    200,
+    254,
+    255,
+    0
+  ],
+  "wide_features": true,
+  "artifact_sha256": "e73bdbd68799917269628465166bb759149a498ec50019798c83bed93a18bd76",
+  "session_manifest_sha256": "09e0c0a7863142aa327be3f9f6178d35a89e821199a104cbc2a06b19d4daacfd",
+  "cpu_library_sha256": "d54c3733ee19e19a0c1a2909dc69b4756e030d8f1c560b64abdf32bf53dd5ec0",
+  "TERN_NO_GPU": "1",
+  "gpu_executed": false,
+  "network_executed": false,
+  "scope": "Actual full-vocabulary DNS graph at BOS/idle byte features vs exact normalized CPU evaluator; no DNS call/provider completion proof",
+  "source_sha256": {
+    "space/web/tool_nets.c": "e724cd7670b56e401d62ca619ce0be733dd08b33a3fb601dba50d8cc633104d7",
+    "space/web/toolnets.py": "0954c5dc374ad4d673a7b7152f8cdb498461dcc3ff802902e21a824bc24399af",
+    "tfs/native_cpu_stream.py": "064623b74b879e35d3cd59ecd2cf93006cc7ff380af707ac3bd584c76fa93b82",
+    "tfs/native_verify.py": "169e259ebd87fd262fd5433acd0ae3a84a90f3e9b38b550745294624d3462582"
+  }
+}

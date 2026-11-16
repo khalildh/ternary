@@ -29,6 +29,7 @@ typedef int32_t i32;
 typedef uint64_t u64;
 
 #define TN_MAGIC 0x746F6F6C6E657431LL
+#define TN_MAGIC_WIDE 0x746F6F6C6E657432LL
 #define TN_MAXT 64
 #define TN_MAXNB 32
 #ifdef TN_PROFILE
@@ -77,6 +78,8 @@ typedef struct {
     const i32 *out_w, *feat_w, *rows_id, *pos_w, *pos_off, *const_w, *op_w, *op_d, *lr, *lw, *gr, *gw;
     const int8_t *feat_code, *feat_def, *rows, *pos_kind, *lc, *gc;
     const i64 *const_v;
+    const i64 *wide_feat_def, *wide_rows;
+    int wide_features;
     Head *heads;
     i64 *vals, *left, *gate, *q;
     i32 *lvl_op, *lvl_l, *lvl_g, *lvl_h;          // the first op / left triple / gate triple / head of each level
@@ -148,7 +151,8 @@ static const uint8_t *tn_take(const uint8_t **p, size_t n) {
 // the blob of toolnets.py: 0 on success
 EXPORT int tn_init(const uint8_t *blob, i64 tmax) {
     const i64 *h = (const i64 *)blob;
-    if (h[0] != TN_MAGIC) return 1;
+    if (h[0] != TN_MAGIC && h[0] != TN_MAGIC_WIDE) return 1;
+    int wide_features = h[0] == TN_MAGIC_WIDE;
     N.V = h[1]; N.v0 = h[2]; N.nb = h[3]; N.NT = h[4]; N.NM = h[5]; N.tmax = tmax;
     if (N.NT > TN_MAXT || N.nb > TN_MAXNB) return 2;
     const uint8_t *p = blob + 16 * 8;
@@ -169,9 +173,12 @@ EXPORT int tn_init(const uint8_t *blob, i64 tmax) {
         T->out_w = (const i32 *)tn_take(&p, N.nb * 4);
         T->feat_w = (const i32 *)tn_take(&p, T->nfeat * 4);
         T->feat_code = (const int8_t *)tn_take(&p, T->nfeat);
-        T->feat_def = (const int8_t *)tn_take(&p, T->nfeat);
+        T->wide_features = wide_features;
+        if (wide_features) T->wide_feat_def = (const i64 *)tn_take(&p, T->nfeat * 8);
+        else T->feat_def = (const int8_t *)tn_take(&p, T->nfeat);
         T->rows_id = (const i32 *)tn_take(&p, T->nrows * 4);
-        T->rows = (const int8_t *)tn_take(&p, T->nrows * T->nfeat);
+        if (wide_features) T->wide_rows = (const i64 *)tn_take(&p, T->nrows * T->nfeat * 8);
+        else T->rows = (const int8_t *)tn_take(&p, T->nrows * T->nfeat);
         T->pos_w = (const i32 *)tn_take(&p, T->npos * 4);
         T->pos_kind = (const int8_t *)tn_take(&p, T->npos);
         T->pos_off = (const i32 *)tn_take(&p, T->npos * 4);
@@ -411,26 +418,28 @@ static inline i32 tn_i32(i64 v) {
     return (i32)v;
 }
 
-static const int8_t *tn_features(Tool *T, i64 tok) {
+static i64 tn_features(Tool *T, i64 tok) {
     // the token's features: its code bits, the flag columns' defaults or its exception row
-    const int8_t *row = NULL;
+    i64 row = -1;
     i64 lo = 0, hi = T->nrows - 1;
     while (lo <= hi) {
         i64 mid = (lo + hi) >> 1;
-        if (T->rows_id[mid] == tok) { row = T->rows + mid * T->nfeat; break; }
+        if (T->rows_id[mid] == tok) { row = mid; break; }
         if (T->rows_id[mid] < tok) lo = mid + 1; else hi = mid - 1;
     }
     return row;
 }
-static i64 tn_feature(Tool *T, const int8_t *row, i64 tok, int f) {
+static i64 tn_feature(Tool *T, i64 row, i64 tok, int f) {
     int b = T->feat_code[f];
-    return b >= 0 ? 2 * ((tok >> b) & 1) - 1 : row ? row[f] : T->feat_def[f];
+    if (b >= 0) return 2 * ((tok >> b) & 1) - 1;
+    if (T->wide_features) return row >= 0 ? T->wide_rows[row*T->nfeat+f] : T->wide_feat_def[f];
+    return row >= 0 ? T->rows[row*T->nfeat+f] : T->feat_def[f];
 }
 static void tn_step(Tool *T, i64 tok, i64 p) {
     TN_TICK(execute_start);
     i64 *vals = T->vals;
     memset(vals, 0, T->n * 8);
-    const int8_t *row = tn_features(T, tok);
+    i64 row = tn_features(T, tok);
     for (int f = 0; f < T->nfeat; f++) {
         vals[T->feat_w[f]] = tn_feature(T, row, tok, f);
     }
@@ -503,7 +512,7 @@ static void tn_step_shared(Tool *T, int t, i64 tok, i64 p) {
     if (source && source != tn_active && source->last_position == p && !source->error && !tn_error) {
         TN_TICK(compare_start);
         Tool *S = &source->T[t];
-        const int8_t *a = tn_features(T, tok), *b = tn_features(S, source->last_token);
+        i64 a = tn_features(T, tok), b = tn_features(S, source->last_token);
         int equal = 1;
         for (int f = 0; equal && f < T->nfeat; f++)
             equal = tn_feature(T, a, tok, f) == tn_feature(S, b, source->last_token, f);
@@ -535,7 +544,7 @@ static void tn_step_shared(Tool *T, int t, i64 tok, i64 p) {
     if (total > c->limit / 2 || tn_error) { c->bypasses++; tn_step(T, tok, p); return; }
     i64 key[3 + T->nfeat];
     key[0] = t; key[1] = p; key[2] = N.tmax;
-    const int8_t *features = tn_features(T, tok);
+    i64 features = tn_features(T, tok);
     u64 hash = 14695981039346656037ULL;
     for (int f = 0; f < T->nfeat; f++) key[3 + f] = tn_feature(T, features, tok, f);
     for (int f = 0; f < 3 + T->nfeat; f++) hash = (hash ^ (u64)key[f]) * 1099511628211ULL;
