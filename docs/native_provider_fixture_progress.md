@@ -31,3 +31,20 @@ admit only fetch and FIND for proof. Full serialized graph, mask, physical
 ingress, ledger and terminal validation is required before any availability
 claim. The source preparation and package executor remain experimental until
 that complete trace passes.
+
+The isolated source and fixture package have now been built at
+`build/stage1/provider_http_fixture_source_20261116` and
+`build/stage1/session2_http_fixture_20261116`. The fixture Session2 manifest is
+`09e0c0a7863142aa327be3f9f6178d35a89e821199a104cbc2a06b19d4daacfd`.
+The physical profile permits four bounded SEND/RECV requests per web ticket,
+keeps actor slices private, and gates HTTP endpoint selection on the compiled
+DNS-selected IPv4 address. Its actor wake guard requires the exact successful
+logical ticket, consumed page terminal, no owner/force and no outstanding
+physical slot. Endpoint/wake negative-control tests pass on CPU.
+
+The first full CPU proof stopped at BOS because the legacy C feature serializer
+could not represent DNS byte features128–255. A separately tested opt-in wide
+feature representation is integrated. The full proof has **not** been rerun.
+The experimental preparation/executor scripts are committed as reproducible
+work in progress while the user-prioritized byte-model experiment resumes.
+They do not constitute end-to-end provider validation or serving enablement.
