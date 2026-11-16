@@ -8,6 +8,10 @@ an insufficient-budget result, not evidence that more training will succeed.
 The subsequent512-window language warmup improved development loss from5.5171
 to4.9323 bits/byte but remains worse than the matched unigram4.8639 and original
 M5c1.2974. See [measured warmup results](results/tryte_hnet/byte-warmup640-20261116.md).
+The first384-window mixed block subsequently reached4.8956 BPB and757/1,508
+teacher-forced symbols, but still0/276 exact frames and0 generated calls. See
+[mixed-block results](results/tryte_hnet/byte-mixed1024-20261116.md). Its separate
+language-only unigram remains better at4.8644 BPB.
 
 The next experiment uses the corrected mixed frontend: natural prompts and idle
 assistant prose are raw byte symbols; active tool arguments, controls and forced
