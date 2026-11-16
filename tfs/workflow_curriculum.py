@@ -14,9 +14,12 @@ from .actor_registry import catalog
 from .native_cases import Call, Case, Factory
 from .native_trace import Description
 from .session2 import layouts, verify_bundle
+from . import workflow_variants
+from .native_history import validate_teacher_history
 
 
-FAMILIES = ('numeric', 'spelling', 'filesystem', 'sha_chain', 'json_filesystem', 'dictionary_filesystem', 'hash_pipeline')
+LEGACY_FAMILIES = ('numeric', 'spelling', 'filesystem', 'sha_chain', 'json_filesystem', 'dictionary_filesystem', 'hash_pipeline')
+FAMILIES = (*LEGACY_FAMILIES,*workflow_variants.FAMILIES)
 
 
 def context(step, package):
@@ -46,7 +49,9 @@ def word(rng, size):
     return ''.join(chr(97 + int(x)) for x in rng.integers(0, 26, size))
 
 
-def recipe(factory, family, rng):
+def recipe(factory, family, rng, *, call_count=5):
+    if family in workflow_variants.FAMILIES:return workflow_variants.recipe(factory,family,rng,call_count)
+    if call_count!=5:raise ValueError('short retention requires an explicit varied family')
     f = factory
     if family == 'numeric':
         n, a, b, c = map(int, rng.integers(1, 8, 4))
@@ -151,13 +156,57 @@ def recipe(factory, family, rng):
     return Case('five.' + family, question, answer, calls, arguments, entities)
 
 
-def build(step, package, out, *, per_family=100, split='train', seed=0, families=FAMILIES):
+def candidate_identity(family,case):
+    # A short case must not become a new example merely because its unused
+    # suffix differs. Partition and deduplicate the actual requested tape.
+    payload=([family,[(c.kind,c.tokens) for c in case.calls]] if family in workflow_variants.FAMILIES
+             else [case.family,case.arguments])
+    return hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()
+
+
+def program_signature(program):
+    """Complete ordered requested operations/arguments; excludes copy skeletons.
+
+    Supports numeric native_program records and the retired20's named program
+    records, whose request_tokens already contain expanded binding arguments.
+    This is not a claim of disjoint individual operands or equivalent BPE pieces.
+    """
+    reg=catalog();normalized=[]
+    for row in program:
+        cap=row['capability'];op=row['operation']
+        if isinstance(cap,str):
+            cap_id=reg['capability_ids'][cap]
+            op=reg['operations'][cap][op] if isinstance(op,str) else op
+        else:cap_id=int(cap)
+        normalized.append([int(cap_id),int(op),list(map(int,row['request_tokens']))])
+    return hashlib.sha256(json.dumps(normalized,separators=(',',':')).encode()).hexdigest()
+
+
+def exclusion_inventory(paths):
+    signatures=set();sources=[]
+    for value in paths:
+        path=Path(value).resolve();path=path/'cases.json' if path.is_dir() else path
+        payload=path.read_bytes();records=json.loads(payload)
+        if not isinstance(records,list):raise ValueError('exclusion source requires case records')
+        for row in records:
+            program=row.get('native_program',row.get('program'))
+            if program is None:raise ValueError('exclusion source has no comparable requested program')
+            signatures.add(program_signature(program))
+        sources.append(dict(path=str(path),sha256=hashlib.sha256(payload).hexdigest(),cases=len(records)))
+    return signatures,sources
+
+
+def build(step, package, out, *, per_family=100, split='train', seed=0, families=FAMILIES, call_counts=(5,), exclude_cases=()):
     """Emit reference candidates. Publication requires separate compiled checks."""
     from .graph_rl import dump
     if split not in ('train', 'development', 'final') or per_family < 1:
         raise ValueError('explicit split and positive family quota required')
     if not families or len(set(families)) != len(families) or set(families) - set(FAMILIES):
         raise ValueError('distinct implemented workflow families required')
+    if not call_counts or len(set(call_counts))!=len(call_counts) or set(call_counts)-{2,3,4,5}:
+        raise ValueError('distinct call counts from2 through5 required')
+    if set(call_counts)-{5} and set(families)&set(LEGACY_FAMILIES):
+        raise ValueError('short retention requires only explicit varied families')
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
     f, capacities = context(step, package)
@@ -166,44 +215,62 @@ def build(step, package, out, *, per_family=100, split='train', seed=0, families
     f.workflow_dictionary = [
         (key, body) for key, body in f.d.ts.get('dictionary').lay.entries
         if int(hashlib.sha256(np.asarray(body, dtype='<u4').tobytes()).hexdigest()[:8], 16) % 10 in bucket]
+    excluded,exclusion_sources=exclusion_inventory(exclude_cases)
+    excluded_collisions=0
     records = []
     seen = set()
-    for family in families:
+    for family,call_count in [(f,n) for f in families for n in call_counts]:
         count = 0
         for attempt in range(per_family * 500):
-            case = recipe(f, family, rng)
-            identity = hashlib.sha256(json.dumps([case.family, case.arguments], sort_keys=True).encode()).hexdigest()
+            case = recipe(f, family, rng,call_count=call_count)
+            identity = candidate_identity(family,case)
+            plan_id=hashlib.sha256(json.dumps([family,case.arguments],sort_keys=True).encode()).hexdigest()
             if int(identity[:8], 16) % 10 not in bucket or identity in seen:
                 continue
             trace = case.trace(f.d, f.tokenizer, max_tokens=6000)
             info = trace.finish()
             prompt_count = next(i for i, row in enumerate(trace.rows) if row['channel'] != 'prompt')
-            if len(trace.calls) != 5 or any(x['status'] != 1 for x in trace.calls):
-                raise ValueError('reference did not complete five successful requested calls')
-            records.append(dict(id=identity, family=family, split=split, question=case.question,
+            if len(trace.calls) != call_count or any(x['status'] != 1 for x in trace.calls):
+                raise ValueError('reference did not complete requested successful calls')
+            program=[dict(capability=x['capability'],operation=x['operation'],request_tokens=call.tokens,
+                          forced_results=[row['token'] for row in trace.rows[x['start']:x['terminal']+1] if row['role']==1])
+                     for x,call in zip(trace.calls,case.calls)]
+            signature=program_signature(program)
+            if signature in excluded:
+                excluded_collisions+=1
+                continue
+            history=validate_teacher_history(trace,Path(package)/'session')
+            if any(n>=history['component_capacities'][name] for name,n in history['component_positions'].items()):
+                raise ValueError('teacher has no spare history for conservative native rollout guard')
+            records.append(dict(id=identity, family=family, call_count=call_count, plan_id=plan_id, private_history=history, split=split, question=case.question,
                                 arguments=case.arguments, entities=list(case.entity_ids),
                                 prompt=trace.ids[:prompt_count], teacher=trace.ids[prompt_count:],
                                 teacher_mask=trace.mask[prompt_count:],
-                                native_program=[dict(capability=x['capability'], operation=x['operation'],
-                                                     request_tokens=call.tokens,
-                                                     forced_results=[row['token'] for row in trace.rows[x['start']:x['terminal']+1]
-                                                                     if row['role'] == 1])
-                                                for x, call in zip(trace.calls, case.calls)],
+                                native_program=program,native_program_sha256=signature,
                                 reference_summary=info, compiled_verified=False))
             count += 1; seen.add(identity)
             if count == per_family:
                 break
         if count != per_family:
             raise ValueError(f'could not fill {split}/{family}; no duplicate padding allowed')
-        print(family, count, flush=True)
+        print(family,call_count,count,flush=True)
     dump(out / 'cases.json', records)
-    manifest = dict(version=1, split=split, seed=seed, per_family=per_family, cases=len(records),
-                    families=list(families), checkpoint=str(step), package=str(package),
+    manifest = dict(version=2, split=split, seed=seed, per_family=per_family, cases=len(records),
+                    families=list(families), call_counts=list(call_counts), per_family_per_call_count=per_family,
+                    preflight_router_verified=True, binder_extension_checked=False,
+                    exclusion_sources=exclusion_sources,excluded_program_collisions=excluded_collisions,
+                    overlap_scope='complete ordered capability/operation/expanded request-token signatures; no individual-argument or tokenizer-equivalence claim',
+                    source_sha256={name:hashlib.sha256((Path(__file__).parent/name).read_bytes()).hexdigest()
+                                   for name in ('workflow_curriculum.py','workflow_variants.py','native_cases.py','native_trace.py','native_history.py')},
+                    split_rule='new-family published requested-call tape SHA256; unused suffix excluded; immutable dictionary definitions separately bucketed',
+                    checkpoint=str(step), package=str(package),
                     compiled_verified=False, policy_success_measured=False,
                     publication_status='reference candidates only; per-component routing/capacity and compiled verification required',
                     max_events=max(len(x['teacher']) for x in records), component_capacities=capacities,
                     entities_split_by='SHA256 of immutable definition token IDs, aliases kept together',
-                    semantics='five requested tool operations in order; scalar/text and stateful dependencies; no copy-only padding',
+                    semantics='requested dependent operations in order; complete2–5call prefixes with their own final answers; no copy-only padding',
+                    operation_counts={f'{cap}:{op}':sum(x['capability']==cap and x['operation']==op for r in records for x in r['native_program'])
+                                      for cap,op in sorted({(x['capability'],x['operation']) for r in records for x in r['native_program']})},
                     unimplemented=['find with page ingress', 'web.fetch', 'dns.resolve', 'ask', 'msg', 'reason_more', 'actor dispatch'],
                     cases_sha256=hashlib.sha256((out / 'cases.json').read_bytes()).hexdigest())
     dump(out / 'manifest.json', manifest)
@@ -218,5 +285,7 @@ if __name__ == '__main__':
     p.add_argument('--split', choices=['train', 'development', 'final'], default='train')
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--families', nargs='+', choices=FAMILIES, default=list(FAMILIES))
+    p.add_argument('--call-counts',nargs='+',type=int,choices=(2,3,4,5),default=[5])
+    p.add_argument('--exclude-cases',nargs='*',default=[])
     a = p.parse_args()
-    print(json.dumps(build(a.step, a.package, a.out, per_family=a.per_family, split=a.split, seed=a.seed, families=a.families)))
+    print(json.dumps(build(a.step, a.package, a.out, per_family=a.per_family, split=a.split, seed=a.seed, families=a.families,call_counts=tuple(a.call_counts),exclude_cases=a.exclude_cases)))
