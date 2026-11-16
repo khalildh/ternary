@@ -1,0 +1,61 @@
+# Five-call training work in progress
+
+Target: at least95% exact held-out completion of five requested calls, separately
+for every callable tool, with shorter-chain and language retention checks. This
+target is **not achieved**. Loaded components, supplied-action proofs and optional
+copy companions do not count as autonomous five-call skill coverage.
+
+The numeric continuation starts from `m5c-family128-20261116/step_0128` and uses
+8,192 training cases:4,383 contain five actual calls. Each eight-graph update
+mixes four dependent-five cases, two previously verified shorter-family training
+cases and two fresh broad cases. It retains graph teacher and language replay
+losses; half the eligible training groups use verified completed calls as context
+to learn the remaining suffix. All development/final generations are unassisted.
+The initial five-call development score is0/128. A maximum1,024-update run is
+configured, with a first64-update checkpoint/evaluation boundary; this number is
+not a completed-update count. Numeric coverage is calc/sort/big/VM with bind/echo.
+
+`tfs.graph_curriculum --lengths 5` supports longer dependent families without
+silently changing the old2/3/4 defaults. `tfs.graph_verify` checks every teacher
+against actual C circuit weights and independent specifications, including exact
+MODEL/forced provenance. The new numeric corpus's8,896 total traces passed,
+with872,583 forced tokens checked. Prior final panels remain excluded/retired.
+Local dataset: `build/m5c_five_balanced_20261116`; run:
+`runs/m5c-five1024-20261116`.
+
+Long runs can use `--prune-inference`: only their own marked inference-only
+snapshots behind a durable optimizer checkpoint are removed. All durable
+checkpoints, training arrays and rollout tapes remain. Deletion intent is
+journaled for recovery. Original checkpoints and previous experiment directories
+are untouched. This prevents thousands of temporary snapshots filling the drive.
+
+Full native integration uses `tfs.native_rollouts` and
+`examples/native_session2_rollout.tern`, with private conversation state and
+Calls budgets. It samples raw policy proposals and records native admission;
+rejected proposals never execute. This matches the existing unmasked signed
+policy-gradient objective. Successful completion requires idle MODEL END4,
+not BOS/USER/ASSISTANT tokens. Native GPU smoke is required before RL use.
+
+`tfs.workflow_curriculum` builds explicitly reference-only five-call cases for
+numeric, spelling, filesystem, JSON→filesystem, dictionary→filesystem and hashing
+workflows. Five repeated hashes are a separate long-history stress family;
+the ordinary hash pipeline has five dependent calls and one SHA invocation.
+No record is training-ready until `stage1_verify_workflow_candidates.py` and its
+per-component capacity/source/mask checks pass. Its worker reports verify disjoint
+index partitions and must be aggregated before declaring the full corpus verified.
+Twelve initial cases passed the full compiled-artifact verifier (60 closed calls).
+A larger1,536-case training candidate set is undergoing that verification.
+
+`tfs.workflow_score` compares requested capabilities, operations, requests and
+consumed forced results. Filesystem fields compare bytes across equivalent BPE
+segmentations. JSON regions complete on MODEL terminals without a forced result.
+Successful terminal-observed output-copy companions are excluded from requested
+operation counts, but still consume call budget. Free-form English is not scored.
+Replaying the prior frozen40 traces agrees with the corrected scorer:1/20 original,
+2/20 selected. This is scorer regression validation, not new model improvement.
+
+The separately hashed history extension retains all24 identities and expands
+SHA/echo/FIND/FIND-mask histories to8192; it does not pad every model conversation
+to that length. [Coverage inventory](skill_all_tools_coverage.md) lists remaining
+provider, FIND-page, actor, ask/msg and real latent-module integration gaps.
+The all-tools target cannot pass while those capabilities remain unimplemented.

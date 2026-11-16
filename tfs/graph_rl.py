@@ -700,6 +700,41 @@ def resumable_records(records):
     return records[:last]
 
 
+def prune_inference_snapshots(out, records):
+    """Remove only this run's ephemeral snapshots behind a durable checkpoint.
+
+    All optimizer checkpoints, rollout tapes and training arrays are retained.
+    This is opt-in for long runs; a removed snapshot can be reproduced by replay.
+    """
+    root = Path(out).resolve()
+    durable = [r for r in records if r.get('resumable', True)]
+    if not durable:
+        return
+    last = durable[-1]
+    checkpoint = Path(last['checkpoint'])
+    if not checkpoint.is_dir() or (checkpoint / 'inference_only.txt').exists():
+        raise ValueError('cannot prune without a durable checkpoint')
+    journal = root / 'inference_pruning.json'
+    planned = set(json.loads(journal.read_text())) if journal.exists() else set()
+    targets = []
+    for record in records:
+        if record['iteration'] >= last['iteration'] or record.get('resumable', True) or record.get('checkpoint_pruned'):
+            continue
+        path = Path(record['checkpoint'])
+        if path.is_symlink() or path.resolve().parent != root or path.name != f"step_{record['iteration']:04d}":
+            raise ValueError('refusing to prune outside the current run')
+        if not (path / 'inference_only.txt').is_file() and str(path) not in planned:
+            raise ValueError('refusing to prune an unmarked checkpoint')
+        targets.append((record, path))
+    # Persist intent before any deletion so interrupted rmtree is resumable.
+    planned.update(str(path) for _, path in targets)
+    dump(journal, sorted(planned))
+    for record, path in targets:
+        if path.exists():
+            shutil.rmtree(path)
+        record['checkpoint_pruned'] = True
+
+
 def evaluate(step, cases, decoder, circuits, tok, out, budget, device):
     run = None
     rows = []
@@ -762,7 +797,7 @@ def run_training(a):
     if a.resume:
         old = json.loads((out / "config.json").read_text())
         legacy_defaults = dict(eval_every=0, initial_optimizer="reset", trit_peak=None, gradient_divisor=1, prefix_curriculum=0.0,
-                               retention=None, retention_weight=0.0, monitor=None, train_budget=0)
+                               retention=None, retention_weight=0.0, monitor=None, train_budget=0, prune_inference=False)
         for key, value in vars(a).items():
             if key not in ("resume", "stop_after") and old.get(key, legacy_defaults.get(key)) != value:
                 raise ValueError(f"resume configuration changed: {key}")
@@ -1057,6 +1092,9 @@ def _training_updates(a, step, out, train, circuits, tok, package, replay, repla
                    seconds=previous_seconds+time.monotonic()-start)
         records.append(rec)
         dump(out / "progress.json", records)
+        if full and getattr(a, 'prune_inference', False):
+            prune_inference_snapshots(out, records)
+            dump(out / 'progress.json', records)
         print(json.dumps(rec), flush=True)
         if a.eval_every and iteration % a.eval_every == 0 and iteration < a.updates:
             # This is a development panel, not an untouched final benchmark.
@@ -1110,6 +1148,8 @@ def main():
     run.add_argument("--rollout-prefill", type=int, default=64,
                      help="prefill chunk capacity for batched/combined inference workspaces; does not truncate context")
     run.add_argument("--checkpoint-every", type=int, default=4, help="full optimizer checkpoint interval; final update always saved")
+    run.add_argument('--prune-inference', action='store_true',
+                     help='after each durable checkpoint, remove this run\'s older inference-only snapshots; retain optimizer checkpoints and tapes')
     run.add_argument("--eval-every", type=int, default=0,
                      help="development evaluation interval in updates; zero disables; multiple of checkpoint-every")
     run.add_argument("--budget", type=int, default=384)

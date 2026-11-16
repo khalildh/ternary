@@ -22,6 +22,16 @@ fn load(dir: str) -> Calls {
         tickets: zeros("int64", [cfg[1]]) - 1, admission: zeros("int64", [4]), caps: cfg[1], state_size: cfg[4],eligibility_offset: -1 }
 }
 
+# Independent conversations own fresh budgets. Actors inside one conversation
+# must instead share their Calls object. Immutable artifact tensors are shared.
+fn new_context(parent: Calls) -> Calls {
+    return Calls { ledger: S.new_context(parent.ledger), binding: S.new_context(parent.binding),
+        grant_graph: S.new_context(parent.grant_graph),
+        input: zeros("int64", [len(parent.input)]), ledger_input: zeros("int64", [len(parent.ledger_input)]),
+        grant_input: zeros("int64", [len(parent.grant_input)]), grants: zeros("int64", [parent.caps]),
+        tickets: zeros("int64", [parent.caps]) - 1, admission: zeros("int64", [4]), ..parent }
+}
+
 # New profile only, at run startup. Preserve initialized state and the old
 # artifact files; native eligibility is checked only by these explicit weights.
 fn with_retirement(c: Calls,extension: str) -> Calls {

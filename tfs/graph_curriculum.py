@@ -84,9 +84,12 @@ def resample(graph, rng, tries=200):
 
 
 def prepare(step, out, development, exclusions=(), families_per_cell=4, ntrain=64, ndev=4, nfinal=8, seed=2026111605,
-            latest_result=False):
+            latest_result=False, lengths=(2, 3, 4)):
     if min(families_per_cell, ntrain, ndev, nfinal) < 1:
         raise ValueError('family and split counts must be positive')
+    lengths = tuple(lengths)
+    if not lengths or len(set(lengths)) != len(lengths) or any(type(n) is not int or not 2 <= n <= G.LMAX for n in lengths):
+        raise ValueError(f'dependent family lengths must be distinct integers in 2..{G.LMAX}')
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
     ts = G.restrict(layouts(step))
@@ -97,7 +100,7 @@ def prepare(step, out, development, exclusions=(), families_per_cell=4, ntrain=6
         used_keys.update(TE.keys_json(p))
     seen_shapes, seen_prompts = set(), set()
     groups, trains, devs, finals = [], [], [], []
-    for length in (2, 3, 4):
+    for length in lengths:
         for root in G.SKILLS:
             found = 0
             for attempt in range(20000):
@@ -157,6 +160,7 @@ def prepare(step, out, development, exclusions=(), families_per_cell=4, ntrain=6
     for label, rows in [('train', trains), ('test', test), ('id_development', devs), ('id_final', finals)]:
         dump(out/f'{label}.json', rows)
     manifest = dict(seed=seed, train=len(trains), test=len(test), families=groups,
+                    lengths=list(lengths), callable_skills=list(G.SKILLS),
                     holdout='Family development/final: disjoint constant assignments, operand keys and prompts; same accepted wording distribution. test.json: prior OOD structures and phrasing.',
                     exclusions=list(map(str, exclusions)), final_reserved=True,
                     reference_lowering="latest-result" if latest_result else "indexed")
@@ -179,9 +183,11 @@ def main():
     p.add_argument('--final-per-family', type=int, default=8)
     p.add_argument('--seed', type=int, default=2026111605)
     p.add_argument('--latest-result', action='store_true', help='use compiled latest-result references for immediate dependencies')
+    p.add_argument('--lengths', type=int, nargs='+', default=[2, 3, 4],
+                   help='dependent call counts, up to the graph/binder limit (default: 2 3 4)')
     a = p.parse_args()
     prepare(a.step, a.out, a.development, a.exclude, a.families_per_cell,
-            a.train_per_family, a.dev_per_family, a.final_per_family, a.seed, a.latest_result)
+            a.train_per_family, a.dev_per_family, a.final_per_family, a.seed, a.latest_result, a.lengths)
 
 
 if __name__ == '__main__':

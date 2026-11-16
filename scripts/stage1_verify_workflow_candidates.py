@@ -53,8 +53,9 @@ def trace_record(record,description):
     return trace
 
 
-def verify(candidates,out):
+def verify(candidates,out,*,worker=0,workers=1):
     if os.environ.get('TERN_NO_GPU')!='1':raise ValueError('CPU proof requires TERN_NO_GPU=1')
+    if not 0 <= worker < workers:raise ValueError('invalid verification worker partition')
     candidates,out=Path(candidates),Path(out)
     out.mkdir(parents=True,exist_ok=False)
     meta=json.loads((candidates/'manifest.json').read_text());source=candidates/'cases.json'
@@ -75,19 +76,23 @@ def verify(candidates,out):
         calls_manifest_sha256=file_sha256(package/'calls/manifest.json'),
         binding_manifest_sha256=file_sha256(package/'binding_v2/manifest.json'),
         backend='exact normalized artifact CPU NumPy/int64 and existing tool_nets.c; no native Metal launches',
-        model_selected=False,gpu_executed=False,implementation_sha256=file_sha256(Path(__file__)),
+        model_selected=False,gpu_executed=False,worker=worker,workers=workers,
+        source_total_cases=meta['cases'],implementation_sha256=file_sha256(Path(__file__)),
         source_sha256={p:file_sha256(Path(__file__).resolve().parents[1]/p) for p in (
             'tfs/native_trace.py','tfs/native_trace_verify.py','tfs/native_history.py',
             'tfs/native_cpu_stream.py','tfs/native_verify.py','space/web/tool_nets.c','space/web/toolnets.py')},cases=[])
-    for index,record in enumerate(json.loads(source.read_text())):
+    records=json.loads(source.read_text())
+    expected_indices=list(range(worker,len(records),workers))
+    for index in expected_indices:
+        record=records[index]
         print(index,record['family'],record['id'],flush=True);start=time.monotonic()
         try:
             trace=trace_record(record,description);result=verifier.verify(trace)
             result.update(id=record['id'],family=record['family'],passed=True)
         except Exception as exc:
             result=dict(id=record['id'],family=record['family'],passed=False,error=repr(exc))
-        result['seconds']=time.monotonic()-start;report['cases'].append(result)
-        report['compiled_verified']=all(c['passed'] for c in report['cases']) and len(report['cases'])==meta['cases']
+        result['seconds']=time.monotonic()-start;result['source_index']=index;report['cases'].append(result)
+        report['compiled_verified']=all(c['passed'] for c in report['cases']) and len(report['cases'])==len(expected_indices)
         (out/'report.json').write_text(json.dumps(report,indent=2)+'\n')
         print(json.dumps({k:result[k] for k in ('family','passed','seconds','error') if k in result}),flush=True)
         # Large exact batch scratch is per history, never retained across cases.
@@ -97,6 +102,7 @@ def verify(candidates,out):
 
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('candidates');p.add_argument('out');args=p.parse_args()
-    result=verify(args.candidates,args.out)
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('candidates');p.add_argument('out')
+    p.add_argument('--worker',type=int,default=0);p.add_argument('--workers',type=int,default=1);args=p.parse_args()
+    result=verify(args.candidates,args.out,worker=args.worker,workers=args.workers)
     raise SystemExit(0 if result['compiled_verified'] else 1)
