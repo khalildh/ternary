@@ -57,3 +57,11 @@ reference IDs. Filesystem arguments compare exact UTF8 bytes across equivalent
 BPE segmentations. Incorrect arguments cannot pass merely by producing the same
 answer. English wording and the sentinel comparison are not used. Model-selected
 accuracy remains unmeasured until actual workflow traces are scored.
+
+Both drivers persist each completed case before beginning the next. Partial runs
+can therefore be scored without treating unexecuted cases as failures. Report
+the actual evaluated count and remaining cases. Status counts distinguish a
+completed continuation from protocol rejection, malformed frames, and event or
+cache exhaustion. A completed but semantically wrong workflow remains a failure
+in the operation/argument/result scores. The original blocked proposal is retained
+in `symbols_N.npy`, after the consumed events, for protocol diagnosis.

@@ -78,6 +78,31 @@ position/chunk caches. They provide **no serving-RAM advantage claim**. Subseque
 workflow drivers reserve the actual prompt/event budget and record capacity.
 Dense likelihood-scoring memory remains a separate measurement.
 
+Offline constructor/header accounting now includes the actual current package,
+including disabled components that remain loaded. Its immutable circuit/codec
+tensor payload is **2,272,269,392 bytes**, with **344,365,328 bytes** of private
+Session2, binding and Calls payload per independent case. An additional actor
+sharing the conversation's Calls ledger adds344,274,064 bytes. Explicit FS/frontend
+aliases count once; duplicate binder/null loads count separately. Large guarded
+component exports, including disabled provider graphs, are substantial costs.
+The retained original compact24-source inventory is not the loaded Session2 size.
+The pinned serving package's Session2/binding/Calls files total2,263,416,080 bytes
+(2,263,415,800 after content deduplication), before model files or executables.
+Provenance/export scratch copies elsewhere in the experiment directory are not
+required by these serving entry points and are not included in that subtotal.
+
+Original checkpoint parameter payload is456,531,936 bytes versus179,935,232 for
+the retained trunk plus width128 outer. Streaming inference loads229,256,160 bytes
+of original W8/scales/gains versus91,166,720 for the H-Net trunk/scales/gains/outer,
+plus565,704 bytes of unused dummy embedding/scales. These are payload subtotals:
+GPU execution adds derived matrix copies, rope tables, decoder/prefill scratch,
+allocator pages and framework objects. Four-bit K/V entries plus int32 head scales
+reserve9,984 bytes per position per actor in either trunk; H-Net also reserves
+4,964 bytes of outer recurrent state. Root templates and active cases both reserve
+private state/cache. The [reproducible inventory](../../../experiments/tryte_hnet/workflow_accounting.json)
+pins constructor sources and loaded artifact identities; measured RSS and OS
+footprint above remain the serving-memory evidence.
+
 The original24 components remain preserved, but the current execution package
 supports11 local adapters and five binding destinations. Provider access, model
 actor spawning and latent controls remain disabled. Native supplied-action skill
@@ -85,8 +110,8 @@ checks previously called CPU-only actually used explicit Metal kernels despite
 `TERN_DEVICE=cpu`; the [corrected report](../../verification/session2_current24_binding_20261116.json)
 records this. The new20-case filesystem/binding corpus was separately gold-checked
 under `TERN_NO_GPU=1` with the CPU exact-artifact evaluator. Model-selected scoring
-on that corpus, aligned skill adaptation with language replay, complete memory
-accounting and full repository checks remain outstanding. PR420 stays draft.
+on that corpus, aligned skill adaptation with language replay, final budget-matched
+serving measurements and full repository checks remain outstanding. PR420 stays draft.
 
 [Raw summary, hashes and measurements](../../../experiments/tryte_hnet/results_alignment_20261116/summary.json)
 include per-document and training rows, checkpoint hashes, native traces, memory

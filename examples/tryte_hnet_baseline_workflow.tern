@@ -18,6 +18,7 @@ let offset = parse_int(a[8])
 assert(count > 0 & count <= 32 & budget > 0 & budget <= 512 & offset >= 0, "workflow budget bounds")
 assert(-gpu || env("TERN_DEVICE") == "gpu", "workflow GPU environment")
 assert(Files.make_dir(a[2]) == 0, "workflow requires fresh output")
+write_file(a[2] + "/configuration.txt", join(a, "\n") + "\n")
 let ids = load_tensor(a[1] + "/legacy_ids.npy", "int64", 1)
 let masks = load_tensor(a[1] + "/legacy_mask.npy", "int8", 1)
 let docs = load_tensor(a[1] + "/documents.npy", "int64", 2)
@@ -129,6 +130,7 @@ for c in 0..count {
     assign(result[c], tensor([float(offset + c), float(stop - doc[0]), float(events), float(proposals),
         float(forced), float(status), float(exact_int), prefill_seconds, generation_seconds,
         float(lm.pos[0]), float(lm.pos[0]), float(stop)], "float64"))
+    save_tensor(a[2] + "/cases.npy", result[0..c + 1])
     print(format("case={} events={} model_events={} forced={} status={} exact={} prefill_seconds={} generation_seconds={}",
         c, events, proposals, forced, status, exact_int, prefill_seconds, generation_seconds))
 }

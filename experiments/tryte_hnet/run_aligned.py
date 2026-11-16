@@ -35,6 +35,8 @@ def main():
     p.add_argument('--cases', type=int, default=31)
     p.add_argument('--event-budget', type=int, default=256)
     p.add_argument('--baseline-candidate', type=Path, help='Compare two ordinary M5c checkpoints instead of H-Net')
+    p.add_argument('--baseline-workflow-binary', default='tryte_hnet_baseline_workflow_partial',
+                   choices=['tryte_hnet_baseline_workflow_partial','tryte_hnet_baseline_workflow'])
     a = p.parse_args()
     if not 1 <= a.seconds <= 1800 or not 1 <= a.updates <= 1024 or a.offset < 0 or not 1 <= a.block_size <= 64:
         p.error('bounded seconds/updates/offset required')
@@ -56,6 +58,8 @@ def main():
     manifest = dict(arguments={k:str(v) if isinstance(v,Path) else v for k,v in vars(a).items()},
                     sources={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest()
                              for path in sorted((ROOT/'examples').rglob('*.tern'))}, binaries={},stages=[])
+    manifest['runtime_sources']={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest()
+                                for path in sorted((ROOT/'tern').glob('rt*')) if path.is_file()}
     def persist():
         (a.out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     def stage(name,binary,arguments,cap=120,base=None):
@@ -145,9 +149,15 @@ def main():
                              'calls_manifest_sha256':file_sha256(package/'calls/manifest.json'),
                              'binding':str(binding),'binding_manifest_sha256':pins['binding_manifest_sha256']}
         persist()
-        comparisons=[('baseline','tryte_hnet_baseline_workflow','-',a.base)]
+        if a.data and (a.data/'manifest.json').exists():
+            corpus=json.loads((a.data/'manifest.json').read_text())
+            for name,digest in corpus['data_hashes'].items():
+                if file_sha256(a.data/name)!=digest:raise ValueError('Heldout data differs: '+name)
+            manifest['corpus_manifest_sha256']=file_sha256(a.data/'manifest.json')
+            persist()
+        comparisons=[('baseline',a.baseline_workflow_binary,'-',a.base)]
         if a.baseline_candidate:
-            comparisons.append(('candidate','tryte_hnet_baseline_workflow','-',a.baseline_candidate))
+            comparisons.append(('candidate',a.baseline_workflow_binary,'-',a.baseline_candidate))
         else:comparisons.append(('hnet','tryte_hnet_workflow',a.initial,a.base))
         for name,binary,initial,checkpoint in comparisons:
             stage(name,binary,lambda out,initial=initial:
@@ -164,8 +174,12 @@ def main():
         current=stage(f'{a.mode}-{global_offset+count:04}','tryte_hnet_aligned_adapt',
                       lambda out,previous=previous,count=count,global_offset=global_offset:
                       [data,out,previous,count,2048,.03,1,global_offset,a.mode,128,replay],cap=180)
+    import numpy as np
+    rows=np.concatenate([np.load(Path(s['output'])/'documents.npy') for s in manifest['stages']])
     manifest['completed']={'wall_seconds':time.monotonic()-started,'final_outer':str(current),
-                           'updates':a.updates,'next_iteration':a.offset+a.updates}
+                           'scheduled_windows':a.updates,'applied_optimizer_updates':int(np.count_nonzero(rows[:,9])),
+                           'supervised_bytes':int(rows[:,4].sum()),'supervised_symbols':int(rows[:,9].sum()),
+                           'language_replay_windows':int(rows[:,17].sum()),'next_iteration':a.offset+a.updates}
     persist()
 
 
