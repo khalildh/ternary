@@ -1,0 +1,52 @@
+# Supplied-action CPU/native conformance only; no model-policy claim.
+import skill_session_v2 as Q
+import skill_bind_session as A
+import skill_calls as C
+let a=args()
+let s=A.create(Q.load(a[0]),a[2],0,1)
+let calls=C.load(a[1])
+gpu_batch_begin()
+C.queue_initialize(calls,s.actor,s.epoch)
+gpu_batch_end()
+let child=A.new_context(s,1,1)
+let active=s
+let tape=load_tensor(a[3],"int64",2)
+let rows=zeros("int64",[len(tape),24])
+let token=zeros("int64",[1])
+let role=zeros("int64",[1])
+let outer=zeros("int64",[1])+1
+gpu kernel record(rows: buf[int64],p: uint32,state: buf[int64],control: buf[int64],event: buf[int64],ledger: buf[int64],
+    token: buf[int64],clock: buf[int64],owner: buf[int64]) group 1 {
+    let at=p*24
+    rows[at]=token[0]
+    for j in uint32(0)..3 { rows[at+1+j]=state[j] }
+    rows[at+4]=control[0];rows[at+5]=control[1]
+    for j in uint32(0)..12 { rows[at+6+j]=event[j] }
+    rows[at+18]=ledger[1];rows[at+19]=ledger[2]
+    rows[at+20]=clock[0];rows[at+21]=owner[0]
+    rows[at+22]=ledger[8];rows[at+23]=ledger[14]
+}
+for p in 0..len(tape) {
+    if tape[p][3]==4 { active=child }
+    if tape[p][3]==5 { active=s }
+    token[0]=tape[p][0];role[0]=tape[p][1];outer[0]=tape[p][2]
+    if tape[p][3]==1 { A.user_begin(active) } else {
+        if tape[p][3]==2 { A.user_token(active,token[0]) } else {
+            if tape[p][3]==3 { A.user_end(active) } else {
+                if token[0]<0 {
+                    save_tensor(a[4]+".partial.npy",rows)
+                    assert(active.control[0]==1,format("conformance expected runtime force at row {}",p))
+                    token[0]=active.control[1];role[0]=1
+                }
+                A.feed_native_event(active,calls,token,role,outer)
+            }
+        }
+    }
+    gpu_batch_begin()
+    launch(record,1,rows,p,active.state,active.control,active.event,calls.ledger.output,token,active.binder.clock,active.native.route_input)
+    gpu_batch_end()
+}
+save_tensor(a[4],rows)
+save_tensor(a[4]+".ledger.npy",calls.ledger.output)
+save_tensor(a[4]+".child-state.npy",child.state)
+save_tensor(a[4]+".child-clock.npy",child.binder.clock)

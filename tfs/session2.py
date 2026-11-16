@@ -82,7 +82,7 @@ def verify_bundle(directory,expected_manifest_sha256):
     return manifest
 
 
-def prepare(step,base_artifacts,fs_profile,catalog_file,out,*,enabled_native=LOCAL_NATIVE,plan_only=False):
+def prepare(step,base_artifacts,fs_profile,catalog_file,out,*,enabled_native=LOCAL_NATIVE,plan_only=False,weight_source=None):
     step,base,fs,catalog_file,out=map(Path,(step,base_artifacts,fs_profile,catalog_file,out))
     metadata=json.loads((step/'tools.json').read_text())
     catalog=json.loads(catalog_file.read_text())
@@ -102,7 +102,9 @@ def prepare(step,base_artifacts,fs_profile,catalog_file,out,*,enabled_native=LOC
     order=catalog['capability_order'];ncap=len(order)
     available=np.array([int(name in enabled_native) for name in order],np.int64)
     caps=np.array([catalog['component_capability'][name] for name in names],np.int64)
-    source=T.weight_source(step,metadata)
+    source=T.weight_source(step,metadata) if weight_source is None else Path(weight_source).resolve()
+    if json.loads((source/"tools.json").read_text()) != metadata:
+        raise ValueError("Session2 explicit weight source schema differs from checkpoint")
     widths=[];components=[];unavailable=[]
     declared={row['kind']:row for row in basemeta['circuits']}
     for index,(name,row) in enumerate(zip(names,metadata['tools'])):
@@ -128,10 +130,13 @@ def prepare(step,base_artifacts,fs_profile,catalog_file,out,*,enabled_native=LOC
     plan=dict(version=2,vocabulary=metadata['V'],code_bits=(metadata['V']-1).bit_length(),components=names,
               component_caps=caps.tolist(),enabled_native=list(enabled_native),available=available.tolist(),
               core_widths=widths,fs_component=fsindex,registry_sha256=catalog['sha256'],
-              source_checkpoint=str(step.resolve()),source_tools_sha256=file_sha256(step/'tools.json'),
+              source_checkpoint=str(step.resolve()),source_weight_directory=str(source.resolve()),source_tools_sha256=file_sha256(step/'tools.json'),
               source_native_manifest_sha256=file_sha256(base/'manifest.json'),
               canonical_fs_profile_sha256=file_sha256(fs/'manifest.json'),
               unavailable_namespace_ranges=unavailable,interface_sha256=schema_sha256(),
+              unsupported_native={name: ('operand observation/destination ownership adapter not installed' if name=='bind' else 'native lifecycle adapter not installed')
+                                  for name in order if not available[catalog['capability_ids'][name]]},
+              source_components=components,
               advertisement='separate proof-bound public allowlist; backend presence is not a capability claim')
     if plan_only:return plan
     if out.exists() and any(out.iterdir()):raise ValueError('Session2 preparation needs an empty output directory')
