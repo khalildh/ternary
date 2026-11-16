@@ -1,0 +1,29 @@
+# Optional codec legality, separate from the raw/unconstrained evaluation path.
+# This returns ALL legal next symbols, never a chosen skill or argument. Native
+# admission remains authoritative; this function has no tool/ledger side effects.
+import tryte_codec as Codec
+import tryte_mixed as Mixed
+
+fn allowed(prefix: list[int], controls: tensor[int8,1], deny: tensor[int64,1],
+           owner: int, binding: int, force_pending: logic) -> tensor[int8,1] {
+    assert(len(controls) == len(deny) & len(controls) > 0 & len(controls) <= Codec.LIMIT,
+           "frame grammar: vocabulary/mask mismatch")
+    let out = zeros("int8", [729])
+    # Forced events come only from compiled arbitration, never model sampling.
+    if force_pending || len(prefix) >= 5 { return out }
+    if len(prefix) == 0 & Mixed.idle(owner, binding) {
+        for byte in 0..256 { out[byte] = 1 }
+    }
+    for token in 0..len(controls) {
+        # Composition masks may add multiple denies; every nonzero value denies.
+        if deny[token] != 0 { continue }
+        let frame = Codec.frame(token, controls[token] != 0, len(controls))
+        if -Mixed.allowed_start(frame[0], owner, binding) { continue }
+        let matches = true
+        for j in 0..len(prefix) {
+            if prefix[j] != frame[j] { matches = false }
+        }
+        if matches { out[frame[len(prefix)]] = 1 }
+    }
+    return out
+}
