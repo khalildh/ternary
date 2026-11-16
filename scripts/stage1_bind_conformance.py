@@ -44,7 +44,7 @@ def build(step,package):
     return len(tape)
 
 
-def check(package,actual):
+def check(package,actual,*,binding_profile="binding"):
     p=Path(package);out=np.load(actual);expected=np.load(p/'binding_expected_tokens.npy')
     np.testing.assert_array_equal(out[:,0],expected)
     ledger=np.load(str(actual)+'.ledger.npy');records=ledger[3:27].reshape(4,6)
@@ -57,7 +57,7 @@ def check(package,actual):
             np.testing.assert_array_equal(out[index,[1,2,3,4,5,20,21]],out[index-1,[1,2,3,4,5,20,21]])
     return dict(status='passed',positions=len(out),records=records.tolist(),all_consumed_tokens_exact=True,
                 bundle_manifest_sha256=file_sha256(p/'session/manifest.json'),
-                binding_manifest_sha256=file_sha256(p/'binding/manifest.json'),
+                binding_manifest_sha256=file_sha256(p/binding_profile/'manifest.json'),
                 tape_sha256=file_sha256(p/'binding_tape.npy'),actual_sha256=file_sha256(actual),
                 scope='native compiled CPU graphs; supplied actions; no model-policy/GPU/provider/actor-execution claim',
                 covered=['calc reference expansion','prior result references','sort all user operands',
@@ -68,5 +68,6 @@ def check(package,actual):
 if __name__=='__main__':
     import argparse
     a=argparse.ArgumentParser();a.add_argument('action',choices=['build','check']);a.add_argument('package');a.add_argument('target')
+    a.add_argument('--binding-profile',default='binding')
     args=a.parse_args()
-    print(json.dumps(build(args.target,args.package) if args.action=='build' else check(args.package,args.target),indent=2))
+    print(json.dumps(build(args.target,args.package) if args.action=='build' else check(args.package,args.target,binding_profile=args.binding_profile),indent=2))

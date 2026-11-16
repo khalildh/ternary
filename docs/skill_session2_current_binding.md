@@ -51,6 +51,12 @@ The interface is:
 Supported binding destinations are calc, big, spell, sort and VM. Prior-result
 operand observation is restricted to these admitted deterministic protocols.
 FS, echo, provider and opaque output operands are not observed by this extension.
+An admitted result from an unsupported source invalidates latest-result and
+call-index references. A later supported result restores latest-result references;
+call-index references remain invalid until a trusted new-user boundary because
+intervening unsupported results would otherwise shift their ordinals. A rejected
+reference fails its destination ticket with adapter error 107 before replay.
+This is deliberately conservative: it never silently substitutes an older result.
 The binder's existing fixed history/reference/skeleton limits still apply.
 Provider-backed ask/msg/web/DNS, text helpers, wire.execute, actor dispatch, and
 latent control are not enabled by this package. Keeping their artifacts does not

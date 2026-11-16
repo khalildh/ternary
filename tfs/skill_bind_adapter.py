@@ -28,24 +28,26 @@ def prepare(bundle,identity,base,source,out):
     entry=next(x for x in original['circuits'] if x['kind']=='bind')
     graph=guard_artifact(base/'bind.npy',out/'bind.npy',names,expected_sha256=entry['sha256'],
                          code_bits=manifest['code_bits'],observation_features=('DIG','DVAL'),feature_permissions=permissions)
-    features=np.zeros((lite.V,6),np.int64);features[:,0]=-1
+    features=np.zeros((lite.V,8),np.int64);features[:,0]=-1
     raw=np.load(base/'bind.npy',mmap_mode='r');tab=raw[raw[14]:raw[14]+raw[7]*raw[5]].reshape(raw[7],raw[5])
     for i,n in enumerate(('SKEL','BIND','GO','ERR'),1):features[:,i]=tab[:,names.index(n)]
     features[0,5]=1
+    features[[*tool.lay.R,tool.lay.RALL],6]=1
+    features[[token for row in tool.lay.C for token in row],7]=1
     destcaps=[]
     for dst in decl['dst']:
         cap=CAPABILITY_ID['vm.execute' if dst['kind']=='vm' else dst['kind']]
         if not manifest['available'][cap]:continue
         features[dst['openers'],0]=cap;destcaps.append(cap)
     ctl=compile_control(out,features)
-    np.save(out/'config.npy',np.array([1,manifest['vocabulary'],manifest['code_bits'],tool.lo,tool.S,tool.user,tool.end],np.int64))
+    np.save(out/'config.npy',np.array([2,manifest['vocabulary'],manifest['code_bits'],tool.lo,tool.S,tool.user,tool.end],np.int64))
     np.save(out/'destination_caps.npy',np.array(destcaps,np.int64))
-    result=dict(version=1,session2_manifest_sha256=identity,source_bind_sha256=entry['sha256'],
+    result=dict(version=2,session2_manifest_sha256=identity,source_bind_sha256=entry['sha256'],
                 source_bind_declaration_sha256=file_sha256(source/'bind/bind.json'),destination_caps=destcaps,
                 artifacts={n:file_sha256(out/n) for n in ('bind.npy','adapter.npy','config.npy','destination_caps.npy')},
                 accounting='one MODEL destination skeleton opener admission; same ticket on forced role5 expansion; normal consumed result terminal',
                 user_input='explicit trusted begin/end; payload DIG/DVAL observation only, executable/control/span features gated off',
-                prior_results='only admitted deterministic binder destination protocols; opaque/provider/FS/echo result operand observation unsupported',
+                prior_results='unsupported admitted result sources invalidate latest and call-index references; supported result restores latest only; trusted user boundary resets call-index validity',
                 scope='compiled stage-separated binder adapter; conformance and model-selected policy evidence tracked separately')
     (out/'manifest.json').write_text(json.dumps(result,indent=2)+'\n')
     return result
