@@ -53,7 +53,7 @@ def trace_record(record,description):
     return trace
 
 
-def verify(candidates,out,*,worker=0,workers=1):
+def verify(candidates,out,*,worker=0,workers=1,indices=None):
     if os.environ.get('TERN_NO_GPU')!='1':raise ValueError('CPU proof requires TERN_NO_GPU=1')
     if not 0 <= worker < workers:raise ValueError('invalid verification worker partition')
     candidates,out=Path(candidates),Path(out)
@@ -82,7 +82,11 @@ def verify(candidates,out,*,worker=0,workers=1):
             'tfs/native_trace.py','tfs/native_trace_verify.py','tfs/native_history.py',
             'tfs/native_cpu_stream.py','tfs/native_verify.py','space/web/tool_nets.c','space/web/toolnets.py')},cases=[])
     records=json.loads(source.read_text())
-    expected_indices=list(range(worker,len(records),workers))
+    expected_indices=list(range(worker,len(records),workers)) if indices is None else list(indices)
+    if len(set(expected_indices))!=len(expected_indices) or any(type(i) is not int or not 0<=i<len(records) for i in expected_indices):
+        raise ValueError('explicit candidate indices must be distinct in-range integers')
+    if not expected_indices:raise ValueError('empty verification partition')
+    report['expected_indices']=expected_indices
     for index in expected_indices:
         record=records[index]
         print(index,record['family'],record['id'],flush=True);start=time.monotonic()
@@ -103,6 +107,8 @@ def verify(candidates,out,*,worker=0,workers=1):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('candidates');p.add_argument('out')
-    p.add_argument('--worker',type=int,default=0);p.add_argument('--workers',type=int,default=1);args=p.parse_args()
-    result=verify(args.candidates,args.out,worker=args.worker,workers=args.workers)
+    p.add_argument('--worker',type=int,default=0);p.add_argument('--workers',type=int,default=1)
+    p.add_argument('--indices',help='JSON array of explicit source indices for a separate retry proof');args=p.parse_args()
+    result=verify(args.candidates,args.out,worker=args.worker,workers=args.workers,
+                  indices=json.loads(Path(args.indices).read_text()) if args.indices else None)
     raise SystemExit(0 if result['compiled_verified'] else 1)

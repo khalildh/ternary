@@ -70,14 +70,18 @@ class Circuit(N.Net):
     @staticmethod
     def bucket(length):return 1<<(max(1,length)-1).bit_length()
 
+    def work_estimate(self,T):
+        work_T=self.bucket(T) if 8*self.n*T>8*1024**2 else T
+        return (8*self.n*work_T+16*self.max_layer*work_T+(64*min(T,32)*T if self.heads else 0)+
+                16*sum(head.hd for head in self.heads)*T+8*min(self.term_chunk,self.max_terms)*T)
+
     def inputs(self,rows):
         rows=np.asarray(rows,np.int64)
         if rows.ndim!=2 or rows.shape[1]!=len(self.input_w):raise ValueError('normalized explicit input map differs')
         T=len(rows)
         if not T:raise ValueError('normalized verification needs a nonempty enabled history')
         work_T=self.bucket(T) if 8*self.n*T>8*1024**2 else T
-        estimate=(8*self.n*work_T+16*self.max_layer*work_T+(64*min(T,32)*T if self.heads else 0)+16*sum(head.hd for head in self.heads)*T+
-                  8*min(self.term_chunk,self.max_terms)*T)
+        estimate=self.work_estimate(T)
         if estimate>self.max_work_bytes:raise ValueError('bounded normalized verifier work budget exceeded')
         position=rows[:,int(self.a[25])-1] if self.a[25] else (
             np.arange(T) if self.heads or len(self.pw) else np.zeros(T,np.int64))

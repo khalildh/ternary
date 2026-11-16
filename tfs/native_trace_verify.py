@@ -56,7 +56,7 @@ class Verifier:
         graph=self.graph(self.components[component],code_bits=self.nb)
         # Core includes JSON grammar classes. Extra named copy bits are checked
         # below, rather than silently truncating them to the forcing prefix.
-        if self.cpu_stream_work is not None and len(rows)>1024:
+        if self.cpu_stream_work is not None and (len(rows)>1024 or graph.work_estimate(len(rows))>graph.max_work_bytes):
             from .native_cpu_stream import Stream
             inputs=np.asarray(rows,np.int64)
             if not np.all(inputs[:,1:]==inputs[0,1:]):
