@@ -4,8 +4,10 @@ The127-update alignment trial supplied146,507 supervised raw bytes for465,152
 trainable outer parameters while removing the original large BPE embedding/head
 and retaining a frozen88,787,712-parameter trunk. Its negative result does not
 separate insufficient adaptation data from an architectural limit. It remains
-the latest measured aligned-model quality result, not evidence that more
-training will succeed.
+an insufficient-budget result, not evidence that more training will succeed.
+The subsequent512-window language warmup improved development loss from5.5171
+to4.9323 bits/byte but remains worse than the matched unigram4.8639 and original
+M5c1.2974. See [measured warmup results](results/tryte_hnet/byte-warmup640-20261116.md).
 
 The next experiment uses the corrected mixed frontend: natural prompts and idle
 assistant prose are raw byte symbols; active tool arguments, controls and forced
@@ -60,7 +62,8 @@ tests pass, including the1:1 replay schedule. A separate compiled transition
 probe is prepared against the pinned83-event binding and104-event canonical-FS
 traces, preserving private contexts, shared Calls, force priority and exact IDs.
 Its raw-prose omission is compared on semantic state, not stale event scratch.
-That live-runtime probe remains pending until an explicit GPU lease is granted.
+That live-runtime probe passed in the first exclusive lease on both fixtures;
+it establishes supplied-action transport, not model-selected skill success.
 
 Every block reports before/after byte likelihood on the same eight development
 documents, original M5c on exactly matching byte spans, and an add-one729-symbol
@@ -78,7 +81,7 @@ retains the separate prompt-only filesystem/binding corpus with no assistant
 prefill. Final speed/memory claims require matched cached and end-to-end serving
 paths including circuits, caches and actors; dense scoring RSS is insufficient.
 
-No new model-quality result, useful compression claim, all-tools learning claim,
-or byte-model serving advantage follows from this preparation. Original M5c is
+The first warmup has the limited development result linked above. No all-tools
+learning claim or byte-model serving advantage follows. Original M5c is
 unchanged. Provider fixture work is preserved separately and does not count as
 byte-model training or learned tool success.
