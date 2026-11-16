@@ -247,6 +247,10 @@ class Trace:
             if before[0]<0:raise ValueError('forced source lacks a live native owner')
             self.forced_by[self.d.tools[before[0]].kind]+=1
             trained=False;channel='forced'
+        # All sibling mask/copy graphs share their capability's private clock.
+        # Their outputs remain independently gated by eligibility below.
+        clocks=np.array([clocks[self.d.components[cap]] if cap in self.d.components else 0
+                         for cap in self.d.caps],np.int64)
         current=before[0] if before[0]>=0 else active
         actor=int(role==0 and before[0]<0 and before[4] is None and
                   (not outer or (token not in self.d.opens and not self.d.ts.M[token])))

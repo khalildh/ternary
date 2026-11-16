@@ -16,7 +16,7 @@ from .session2 import verify_bundle
 
 
 class Verifier:
-    def __init__(self,bundle,identity,*,calls=None,calls_identity=None,max_work_bytes=400*1024**2,telemetry=None):
+    def __init__(self,bundle,identity,*,calls=None,calls_identity=None,max_work_bytes=400*1024**2,telemetry=None,cpu_stream_work=None):
         self.bundle=Path(bundle)
         self.meta=verify_bundle(bundle,identity)
         self.identity=identity;self.max_work_bytes=max_work_bytes
@@ -26,6 +26,7 @@ class Verifier:
         self.fronts=(self.bundle/'controller_files.txt').read_text().split()
         self.loaded={}
         self.telemetry=telemetry
+        self.cpu_stream_work=cpu_stream_work
         self.calls=None
         if calls is not None:
             directory=Path(calls)
@@ -55,7 +56,20 @@ class Verifier:
         graph=self.graph(self.components[component],code_bits=self.nb)
         # Core includes JSON grammar classes. Extra named copy bits are checked
         # below, rather than silently truncating them to the forcing prefix.
-        fields=graph.evaluate(rows)
+        if self.cpu_stream_work is not None and len(rows)>1024:
+            from .native_cpu_stream import Stream
+            inputs=np.asarray(rows,np.int64)
+            if not np.all(inputs[:,1:]==inputs[0,1:]):
+                raise ValueError('long CPU stream requires fixed permission inputs')
+            stream=Stream(self.bundle/self.components[component],graph.identity,self.nb,inputs[0,1:].tolist(),
+                          self.cpu_stream_work,len(rows),all_outputs=True)
+            try:
+                fields=[]
+                for token in inputs[:,0]:
+                    stream.feed(token);fields.append(stream.outputs())
+                fields=np.array(fields,np.int64)
+            finally:stream.close()
+        else:fields=graph.evaluate(rows)
         want=np.array([-1 if token is None else token for token in expected],np.int64)
         fire=fields[:,self.nb]
         np.testing.assert_array_equal(fire,(want>=0).astype(np.int64),err_msg=name+' fire')
@@ -86,6 +100,14 @@ class Verifier:
         if self.names!=d.names or d.V!=self.V or d.nb!=self.nb:
             raise ValueError('reference description differs from pinned runtime')
         if self.meta['available']!=d.available:raise ValueError('reference capability allowlist differs')
+        from .native_history import validate_teacher_history
+        history=validate_teacher_history(trace,self.bundle)
+        siblings=[i for i in range(C) if i not in d.components.values()]
+        # Counting a passive sibling's history is sufficient only while its
+        # outputs are provably ineligible. Active sibling masks need their own
+        # independent output oracle before this verifier can certify them.
+        if any(row['eligible'][i] for row in trace.rows for i in siblings):
+            raise ValueError('eligible sibling output oracle is not implemented')
         fields=np.zeros((T,sum(self.widths)),np.int64)
         counts=Counter();component_cells=0;offsets=np.cumsum([0,*self.widths])
         for cap in d.tools:
@@ -166,7 +188,8 @@ class Verifier:
         if self.telemetry:self.telemetry('after_calls')
         return dict(**summary,artifact_verified=True,model_present=False,gpu_executed=False,**ledger,
                     backend='offline exact normalized int64 graphs plus independent protocol specifications',
-                    bundle_manifest_sha256=self.identity,component_positions=dict(counts),
+                    bundle_manifest_sha256=self.identity,component_positions=history['component_positions'],
+                    private_history_validation=history,primary_component_positions=dict(counts),
                     component_cells_checked=component_cells,frontend_cells_checked=frontend_cells,
                     canonical_codec_cells_checked=codec_cells,
                     router_cells_checked=router.size,commit_cells_checked=committed.size,
