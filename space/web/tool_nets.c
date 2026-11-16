@@ -608,6 +608,16 @@ EXPORT int tn_feed(i64 tok, i64 p) {
     return 0;
 }
 
+// Full normalized graph readout is independent of the <=32 token-code channels.
+// Validate every wire before copying anything; this does not advance state.
+EXPORT int tn_read_outputs(int tool, const i64 *wires, i64 count, i64 *output) {
+    if (tool < 0 || tool >= N.NT || count < 0 || !wires || !output) return 1;
+    Tool *T = &N.T[tool];
+    for (i64 i = 0; i < count; i++) if (wires[i] < 0 || wires[i] >= T->n) return 1;
+    for (i64 i = 0; i < count; i++) output[i] = T->vals[wires[i]];
+    return 0;
+}
+
 // for the checks: tool t's last outputs (what 0: fire, 1: notfire, 2 + b: code bit b), the tool count
 EXPORT i64 tn_out(int t, int what) {
     if (t < 0 || t >= N.NT) return 0;

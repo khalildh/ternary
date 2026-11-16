@@ -71,11 +71,9 @@ class Stream:
         net=normalized_net(path,identity,code_bits,fixed_inputs,virtual_pages=virtual_pages)
         if not 0<positions<=net.TREAL:raise ValueError('requested history exceeds artifact capacity')
         self.readout_all=all_outputs;self.code_bits=code_bits
-        if all_outputs:
-            artifact=np.load(path,mmap_mode='r')
-            net.out_w=artifact[artifact[18]:artifact[18]+artifact[19]]
-            if len(net.out_w)>32:raise ValueError('CPU readout exceeds existing C channel bound')
-            net.nb=len(net.out_w)
+        artifact=np.load(path,mmap_mode='r')
+        self.output_wires=np.array(artifact[artifact[18]:artifact[18]+artifact[19]],dtype=np.int64)
+        self.output_values=np.empty(len(self.output_wires),np.int64)
         source=ROOT/'space/web/tool_nets.c'
         library=work/('tool_nets_cpu_'+file_sha256(source)[:16]+'.dylib')
         if not library.exists():subprocess.run(['cc','-O3','-shared','-fPIC',str(source),'-o',str(library)],check=True,capture_output=True)
@@ -88,7 +86,8 @@ class Stream:
             ('tn_forced',[],ctypes.c_int64),('tn_out',[ctypes.c_int,ctypes.c_int],ctypes.c_int64),
             ('tn_page_reserve',[ctypes.c_int,ctypes.c_int,ctypes.c_int64],ctypes.c_int),
             ('tn_page_commit',[ctypes.c_int,ctypes.POINTER(ctypes.c_int64),ctypes.POINTER(ctypes.c_int64),ctypes.c_int64],ctypes.c_int),
-            ('tn_page_count',[ctypes.c_int,ctypes.c_int],ctypes.c_int64)]:
+            ('tn_page_count',[ctypes.c_int,ctypes.c_int],ctypes.c_int64),
+            ('tn_read_outputs',[ctypes.c_int,ctypes.POINTER(ctypes.c_int64),ctypes.c_int64,ctypes.POINTER(ctypes.c_int64)],ctypes.c_int)]:
             fn=getattr(self.lib,name);fn.argtypes=args;fn.restype=restype
         self.context=self.lib.tn_context_create(self.blob,positions)
         if not self.context:raise RuntimeError('CPU context allocation failed')
@@ -129,15 +128,16 @@ class Stream:
         self.lib.tn_context_select(self.context)
         if self.lib.tn_feed(int(token),self.position) or self.lib.tn_err():raise RuntimeError(f'CPU graph failed at {self.position}')
         self.position+=1
-        if self.readout_all:
-            fields=self.outputs()
-            return sum((int(v)>0)<<b for b,v in enumerate(fields[:self.code_bits])) if fields[self.code_bits] else -1
         return int(self.lib.tn_forced())
 
     def outputs(self):
         self.lib.tn_context_select(self.context)
-        fields=[int(self.lib.tn_out(0,2+b)) for b in range(self.nb)]
-        return fields if self.readout_all else fields+[int(self.lib.tn_out(0,0)),int(self.lib.tn_out(0,1))]
+        if self.readout_all:
+            if self.lib.tn_read_outputs(0,self.output_wires.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+                len(self.output_wires),self.output_values.ctypes.data_as(ctypes.POINTER(ctypes.c_int64))):
+                raise ValueError('normalized output map contains an invalid wire')
+            return self.output_values.tolist()
+        return [int(self.lib.tn_out(0,2+b)) for b in range(self.nb)]+[int(self.lib.tn_out(0,0)),int(self.lib.tn_out(0,1))]
 
     def close(self):
         if getattr(self,'context',None):self.lib.tn_context_destroy(self.context);self.context=None

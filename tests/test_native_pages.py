@@ -81,3 +81,28 @@ def test_invalid_page_writes_are_atomic_and_cannot_reveal_stale_slots(tmp_path,m
     stream.feed(0);assert stream.outputs()[0]==42
     assert np.array_equal(stream.page_counts(),[0,1])
     stream.close()
+
+
+def test_full_readout_is_independent_of_code_channel_count(tmp_path,monkeypatch):
+    monkeypatch.setenv('TERN_NO_GPU','1');path=tmp_path/'wide.npy'
+    metadata=write_artifact(path,wires=140,constants=[(i,i-7) for i in range(4,140)],
+        feature_wires=[0],features=np.arange(8,dtype=np.int64)[:,None],
+        position_wires=[1],position_specs=[(0,0)],inputs=[2],token_input=0,
+        outputs=[0,1,4,5,*range(6,140)],capacity=4)
+    wide=Stream(path,metadata['sha256'],2,[],tmp_path/'cpu',4,all_outputs=True)
+    plain=Stream(path,metadata['sha256'],2,[],tmp_path/'cpu',4)
+    actual=[]
+    for token in range(4):
+        assert wide.feed(token)==plain.feed(token)
+        actual.append(wide.outputs())
+        assert wide.outputs()[:4]==plain.outputs()
+        assert wide.nb==plain.nb==2
+    expected=Circuit(path,expected_sha256=metadata['sha256']).evaluate(np.arange(4)[:,None])
+    np.testing.assert_array_equal(actual,expected)
+    # Bad readout cannot partially replace a caller's output or change clocks.
+    wires=np.array([4,999],np.int64);output=np.array([123,456],np.int64)
+    wide.lib.tn_context_select(wide.context)
+    assert wide.lib.tn_read_outputs(0,wires.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),2,
+                                   output.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)))!=0
+    assert output.tolist()==[123,456] and wide.position==4
+    wide.close();plain.close()
