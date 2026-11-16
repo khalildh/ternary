@@ -67,7 +67,28 @@ typedef struct {
     int on;
     i64 forced, fired;
     i64 *e, *s;                                   // (tmax) scores and exps
+    struct TNReuse *reuse;                        // optional, owned by the caller
 } TNState;
+
+// Exact per-net transition memoization. Only an explicitly selected pure net
+// may use it. The key contains the complete input features and previous K/V;
+// the value contains wires, outputs and the new K/V row. Scratch arrays are
+// overwritten before use by tn_step/tn_attend and are not recurrent state.
+// No Python tool implementation supplies the cached result.
+#define TN_REUSE_SLOTS 256
+typedef struct {
+    u64 hash;
+    size_t key_n, value_n;
+    uint8_t *data;
+} TNEntry;
+typedef struct TNReuse {
+    const i32 *identity;
+    i64 tmax;
+    u64 tools;
+    size_t limit, bytes, peak;
+    u64 hits, misses, bypasses;
+    TNEntry slots[TN_REUSE_SLOTS];
+} TNReuse;
 
 static TNState tn_default;
 static TNState *tn_active = &tn_default;
@@ -202,6 +223,37 @@ EXPORT void *tn_context_create(const uint8_t *blob, i64 tmax) {
     return state;
 }
 
+EXPORT void *tn_reuse_create(void *context, u64 tools, i64 limit) {
+    TNState *state = context;
+    if (!state || !state->NT || limit <= 0) return NULL;
+    TNReuse *c = calloc(1, sizeof(TNReuse));
+    if (!c) return NULL;
+    c->identity = state->T[0].feat_w;
+    c->tmax = state->tmax;
+    c->tools = tools;
+    c->limit = (size_t)limit;
+    return c;
+}
+EXPORT int tn_reuse_attach(void *context, void *cache) {
+    TNState *state = context;
+    TNReuse *c = cache;
+    if (!state || (c && (c->identity != state->T[0].feat_w || c->tmax != state->tmax))) return 1;
+    state->reuse = c;
+    return 0;
+}
+EXPORT void tn_reuse_destroy(void *cache) {
+    TNReuse *c = cache;
+    if (!c) return;
+    for (int i = 0; i < TN_REUSE_SLOTS; i++) free(c->slots[i].data);
+    free(c);
+}
+EXPORT i64 tn_reuse_stat(void *cache, int what) {
+    TNReuse *c = cache;
+    if (!c) return 0;
+    return what == 0 ? c->hits : what == 1 ? c->misses : what == 2 ? c->bypasses :
+           what == 3 ? c->bytes : c->peak;
+}
+
 EXPORT void tn_enable(int on) { N.on = on && N.NT > 0; N.forced = -1; N.fired = 0; }
 EXPORT int tn_enabled(void) { return N.on; }
 EXPORT i64 tn_forced(void) { return N.on ? N.forced : -1; }   // the token forced after the last fed one, or -1
@@ -249,9 +301,7 @@ static inline i32 tn_i32(i64 v) {
     return (i32)v;
 }
 
-static void tn_step(Tool *T, i64 tok, i64 p) {
-    i64 *vals = T->vals;
-    memset(vals, 0, T->n * 8);
+static const int8_t *tn_features(Tool *T, i64 tok) {
     // the token's features: its code bits, the flag columns' defaults or its exception row
     const int8_t *row = NULL;
     i64 lo = 0, hi = T->nrows - 1;
@@ -260,9 +310,18 @@ static void tn_step(Tool *T, i64 tok, i64 p) {
         if (T->rows_id[mid] == tok) { row = T->rows + mid * T->nfeat; break; }
         if (T->rows_id[mid] < tok) lo = mid + 1; else hi = mid - 1;
     }
+    return row;
+}
+static i64 tn_feature(Tool *T, const int8_t *row, i64 tok, int f) {
+    int b = T->feat_code[f];
+    return b >= 0 ? 2 * ((tok >> b) & 1) - 1 : row ? row[f] : T->feat_def[f];
+}
+static void tn_step(Tool *T, i64 tok, i64 p) {
+    i64 *vals = T->vals;
+    memset(vals, 0, T->n * 8);
+    const int8_t *row = tn_features(T, tok);
     for (int f = 0; f < T->nfeat; f++) {
-        int b = T->feat_code[f];
-        vals[T->feat_w[f]] = b >= 0 ? 2 * ((tok >> b) & 1) - 1 : row ? row[f] : T->feat_def[f];
+        vals[T->feat_w[f]] = tn_feature(T, row, tok, f);
     }
     for (int f = 0; f < T->npos; f++) {                                       // tfs/net.py pos_features
         i64 x = p + T->pos_off[f], v;
@@ -308,16 +367,85 @@ static void tn_step(Tool *T, i64 tok, i64 p) {
     for (int b = 0; b < N.nb; b++) T->code[b] = vals[T->out_w[b]];
 }
 
+static void tn_reuse_value(Tool *T, i64 p, uint8_t *v, int restore) {
+    // Restore every persistent state change, not just the next forced token.
+#define TN_COPY(ptr, size) do { size_t z = (size); if (restore) memcpy((ptr), v, z); else memcpy(v, (ptr), z); v += z; } while (0)
+    TN_COPY(T->vals, T->n * 8);
+    TN_COPY(&T->fire, 8); TN_COPY(&T->notfire, 8); TN_COPY(T->code, N.nb * 8);
+    for (int h = 0; h < T->nheads; h++) {
+        Head *H = &T->heads[h];
+        TN_COPY(H->K + p * H->nq, H->nq * 4);
+        TN_COPY(H->V + p * H->nv, H->nv * 4);
+    }
+#undef TN_COPY
+}
+static void tn_step_shared(Tool *T, int t, i64 tok, i64 p) {
+    TNReuse *c = N.reuse;
+    if (!c || !(c->tools & ((u64)1 << t))) { tn_step(T, tok, p); return; }
+    size_t row_n = 0;
+    for (int h = 0; h < T->nheads; h++) row_n += (T->heads[h].nq + T->heads[h].nv) * 4;
+    size_t key_n = (3 + T->nfeat) * 8 + p * row_n;
+    size_t value_n = (T->n + 2 + N.nb) * 8 + row_n;
+    size_t total = key_n + value_n;
+    if (total > c->limit / 2 || tn_error) { c->bypasses++; tn_step(T, tok, p); return; }
+    i64 key[3 + T->nfeat];
+    key[0] = t; key[1] = p; key[2] = N.tmax;
+    const int8_t *features = tn_features(T, tok);
+    u64 hash = 14695981039346656037ULL;
+    for (int f = 0; f < T->nfeat; f++) key[3 + f] = tn_feature(T, features, tok, f);
+    for (int f = 0; f < 3 + T->nfeat; f++) hash = (hash ^ (u64)key[f]) * 1099511628211ULL;
+    // Index only the small feature key; compare every previous K/V byte before
+    // accepting a hit. No full-prefix hash, allocation or copy on a hit.
+    TNEntry *e = &c->slots[hash % TN_REUSE_SLOTS];
+    int equal = e->data && e->hash == hash && e->key_n == key_n && !memcmp(e->data, key, sizeof(key));
+    const uint8_t *saved = equal ? e->data + sizeof(key) : NULL;
+    for (int h = 0; equal && h < T->nheads; h++) {
+        Head *H = &T->heads[h];
+        size_t nk = p * H->nq * 4, nv = p * H->nv * 4;
+        equal = !memcmp(saved, H->K, nk) && !memcmp(saved + nk, H->V, nv);
+        saved += nk + nv;
+    }
+    if (equal) {
+        tn_reuse_value(T, p, e->data + key_n, 1);
+        c->hits++; return;
+    }
+    uint8_t *data = malloc(total);
+    if (!data) { c->bypasses++; tn_step(T, tok, p); return; }
+    size_t live_bytes = sizeof(*c) + c->bytes + total;
+    if (live_bytes > c->peak) c->peak = live_bytes;
+    memcpy(data, key, sizeof(key));
+    uint8_t *v = data + sizeof(key);
+    for (int h = 0; h < T->nheads; h++) {
+        Head *H = &T->heads[h];
+        size_t nk = p * H->nq * 4, nv = p * H->nv * 4;
+        memcpy(v, H->K, nk); v += nk;
+        memcpy(v, H->V, nv); v += nv;
+    }
+    c->misses++;
+    tn_step(T, tok, p);
+    if (tn_error) { free(data); return; }
+    tn_reuse_value(T, p, data + key_n, 0);
+    c->bytes -= e->key_n + e->value_n;
+    free(e->data); memset(e, 0, sizeof(*e));
+    for (int j = 0; c->bytes + total > c->limit && j < TN_REUSE_SLOTS; j++) {
+        TNEntry *old = &c->slots[j];
+        c->bytes -= old->key_n + old->value_n;
+        free(old->data); memset(old, 0, sizeof(*old));
+    }
+    e->hash = hash; e->key_n = key_n; e->value_n = value_n; e->data = data;
+    c->bytes += total;
+}
+
 // every net at position p on token tok, then the arbiter: 0 on success
 EXPORT int tn_feed(i64 tok, i64 p) {
     if (!N.on) return 0;
-    if (p >= N.tmax || tok < 0 || tok >= N.V) return 1;
+    if (p < 0 || p >= N.tmax || tok < 0 || tok >= N.V) return 1;
     i64 before = 0, code[TN_MAXNB];
     for (int b = 0; b < N.nb; b++) code[b] = 0;
     N.fired = 0;
     for (int t = 0; t < N.NT; t++) {
         Tool *T = &N.T[t];
-        tn_step(T, tok, p);
+        tn_step_shared(T, t, tok, p);
         i64 g = 1 - before > 0 ? 1 - before : 0;                              // tfs/tools.py Toolset.arbitrate
         for (int b = 0; b < N.nb; b++) code[b] += T->code[b] * g;
         N.fired += T->fire * g;

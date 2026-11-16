@@ -6459,7 +6459,7 @@ gpu fn pick(XS: shared[int64], WS: shared[int64], sel: shared[int64], red: share
 gpu kernel dn_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[int64], PE: buf[int32], eE: buf[int64],
                     MEM: buf[int32], TOK: buf[int64], OUT: buf[int64], SAT: buf[atomic_uint32], KW: uint32, NG: uint32,
                     S: uint32, tq: int64, k: uint32, key: uint32, R: uint32, slot: uint32, et: uint32,
-                    PAD: buf[int32], npad: uint32, KEYS: buf[int64], independent: uint32) group 256 {
+                    PAD: buf[int32], npad: uint32, KEYS: buf[int64], independent: uint32, ROWS: buf[int64]) group 256 {
     let GS = shared("int64", 1024)
     let XS = shared("int64", 1024)
     let WS = shared("int64", 1024)
@@ -6487,8 +6487,10 @@ gpu kernel dn_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[int6
     }
     let t = local_index()
     let sg = simd_id()
-    let qo = uint64(row) * uint64(KW)
-    let a = QA[row]
+    let source_row = row
+    if independent == 2 { source_row = uint32(ROWS[row]) }
+    let qo = uint64(source_row) * uint64(KW)
+    let a = QA[source_row]
     let ns: uint32 = 0
     let g = sg
     while g < NG {
@@ -8490,4 +8492,16 @@ gpu kernel skill_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[i
         OUT[row] = best_t
     }
     add_cnt(SAT, 1, ns)
+}
+
+# Copy only the live prefix when shared histories branch into private rows.
+gpu kernel prefix_rows32(SRC: buf[int32], DST: buf[int32], MAP: buf[int64], n: uint32,
+                         old_rows: uint32, new_rows: uint32, width: uint32) group 256 {
+    let i = global_id()
+    if i < n {
+        let col = floormod(i, width)
+        let row = floormod(floordiv(i, width), new_rows)
+        let pos = floordiv(i, width * new_rows)
+        DST[i] = SRC[(pos * old_rows + uint32(MAP[row])) * width + col]
+    }
 }

@@ -42,7 +42,8 @@ def model(tmp_path):
 
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
 @pytest.mark.parametrize("greedy", [False, True])
-def test_batched_sampler_has_private_rng_and_cache(model, decoder, device, greedy):
+@pytest.mark.parametrize("shared", [False, True])
+def test_batched_sampler_has_private_rng_and_cache(model, decoder, device, greedy, shared):
     if device == "gpu" and not target.METAL:
         pytest.skip("Metal required")
 
@@ -53,7 +54,7 @@ def test_batched_sampler_has_private_rng_and_cache(model, decoder, device, greed
     def policy(rows=1):
         cls = BatchPolicy if rows > 1 else ServePolicy
         return cls([str(decoder), str(model), f"cfg={model}", "tmax=64", "raw_policy=1",
-                    f"rows={rows}", f"batch_serve={int(rows > 1)}"], env=trainer_env(device))
+                    f"rows={rows}", f"batch_serve={int(rows > 1)}", f"batch_share={int(shared)}"], env=trainer_env(device))
 
     seq, batch = policy(), policy(3)
     histories = [[0, 2, 11, 4, 3]] * 3
@@ -120,7 +121,8 @@ def test_prompt_reuse_matches_reset(model, decoder, device):
             runner.close()
 
 
-def test_compiled_circuit_contexts_are_isolated(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reuse_mb", [0, 8])
+def test_compiled_circuit_contexts_are_isolated(tmp_path, monkeypatch, reuse_mb):
     from tfs import tools as TL, calc
     from tfs.graph_rl import Circuits
     from space.web import toolnets
@@ -129,7 +131,7 @@ def test_compiled_circuit_contexts_are_isolated(tmp_path, monkeypatch):
     for tool in ts.tools:
         tool.load(tmp_path / "nets" / tool.dirname)
     monkeypatch.setattr(toolnets, "load", lambda _: (ts, ts.tools))
-    root = Circuits(tmp_path / "nets", tmp_path / "native", 512)
+    root = Circuits(tmp_path / "nets", tmp_path / "native", 512, reuse_mb=reuse_mb)
     lanes = [root.fork() for _ in range(3)]
     streams = [calc.session(ts.get("calc").lay, np.random.default_rng(i), n_calls=5) for i in range(3)]
     expected = []
@@ -159,6 +161,107 @@ def test_compiled_circuit_contexts_are_isolated(tmp_path, monkeypatch):
         for lane in lanes:
             lane.close()
         root.close()
+
+
+def test_skill_reuse_matches_state_not_transformer_history(tmp_path, monkeypatch):
+    import ctypes
+    from tfs import tools as TL, calc
+    from tfs.graph_rl import Circuits
+    from space.web import toolnets
+    ts = TL.Toolset.plan(32, ["calc"])
+    ts.export(tmp_path / "nets", log=lambda _: None)
+    ts.get("calc").load(tmp_path / "nets" / "calc")
+    monkeypatch.setattr(toolnets, "load", lambda _: (ts, ts.tools))
+    root = Circuits(tmp_path / "nets", tmp_path / "native", 128, reuse_mb=8)
+    a, b, reference = [root.fork() for _ in range(3)]
+    root.lib.tn_reuse_attach(reference.context, None)
+    root.lib.tn_wire.argtypes = [ctypes.c_int, ctypes.c_int64]
+    root.lib.tn_wire.restype = ctypes.c_int64
+    root.lib.tn_wires.argtypes = [ctypes.c_int]
+    root.lib.tn_wires.restype = ctypes.c_int64
+    lay = ts.get("calc").lay
+    call = [lay.CALC, lay.digits[2], next(t for t, op in lay.ops.items() if op == "add"),
+            lay.digits[3], lay.EQ]
+    try:
+        # Different ordinary tokens are distinct transformer histories. The
+        # pure calculator may share only if its actual features and K/V agree.
+        for c, prefix in [(a, [0, 6, 7]), (b, [0, 8, 9]), (reference, [0, 8, 9])]:
+            for t in prefix:
+                c.feed(t)
+        before = root.reuse.stats()["hits"]
+        for t in call + [lay.digits[5], lay.DONE]:
+            a.feed(t)
+            assert b.feed(t) == reference.feed(t)
+            root.lib.tn_context_select(reference.context)
+            want = [root.lib.tn_wire(0, i) for i in range(root.lib.tn_wires(0))]
+            root.lib.tn_context_select(b.context)
+            assert [root.lib.tn_wire(0, i) for i in range(len(want))] == want
+        assert root.reuse.stats()["hits"] > before
+        # Same final EQ token, different resolved operand and circuit state.
+        for c in (b, reference):
+            c.reset()
+        other = call.copy()
+        other[1] = lay.digits[9]
+        for t in [0, 8, 9] + other:
+            assert b.feed(t) == reference.feed(t)
+        # Cache is version/limit scoped and cannot attach to a shorter context.
+        short = root.lib.tn_context_create(root.blob, 64)
+        assert root.lib.tn_reuse_attach(short, root.reuse.pointer) == 1
+        root.lib.tn_context_destroy(short)
+        other_blob = ctypes.create_string_buffer(root.blob.raw)
+        other_version = root.lib.tn_context_create(other_blob, 128)
+        assert root.lib.tn_reuse_attach(other_version, root.reuse.pointer) == 1
+        root.lib.tn_context_destroy(other_version)
+        assert root.reuse.stats()["stored_bytes"] <= 8 * 1048576
+    finally:
+        for c in (a, b, reference, root):
+            c.close()
+
+
+def test_skill_reuse_resolves_each_attempts_references(tmp_path, monkeypatch):
+    from tfs import tools as TL
+    from tfs.graph_rl import Circuits
+    from space.web import toolnets
+    ts = TL.Toolset.plan(70, ["calc", "bind"])
+    ts.export(tmp_path / "nets", log=lambda _: None)
+    for t in ts.tools:
+        t.load(tmp_path / "nets" / t.dirname)
+    monkeypatch.setattr(toolnets, "load", lambda _: (ts, ts.tools))
+    root = Circuits(tmp_path / "nets", tmp_path / "native", 256, reuse_mb=8)
+    cached, reference = root.fork(), root.fork()
+    root.lib.tn_reuse_attach(reference.context, None)
+    ca, bl = ts.get("calc").lay, ts.get("bind").lay
+    skeleton = [bl.BIND, ca.CALC, bl.U[0], ca.ADD, bl.U[1], ca.EQ]
+
+    def execute(c, a, word):
+        c.reset()
+        prompt = [0, 2, word, *ca.number(a), 12, *ca.number(13), 4, 3]
+        for t in prompt:
+            c.feed(t)
+        tape = []
+        for t in skeleton:
+            tape.append(t)
+            nxt = c.feed(t)
+            while nxt >= 0:
+                assert len(tape) < 128
+                tape.append(nxt)
+                nxt = c.feed(nxt)
+        return tape
+
+    try:
+        # Same skeleton resolves to 27+13 in different language contexts, then
+        # to 28+13. The binder must run independently before any pure-net reuse.
+        for a, word in [(27, 10), (27, 11), (28, 11), (27, 10)]:
+            hits = root.reuse.stats()["hits"]
+            got = execute(cached, a, word)
+            if (a, word) == (27, 11):
+                assert root.reuse.stats()["hits"] > hits
+            assert got == execute(reference, a, word)
+            assert got == skeleton + [bl.GO] + ca.call(a, "add", 13) + ca.number(a+13) + [ca.DONE]
+        assert root.reuse.stats()["hits"] > 0
+    finally:
+        for c in (cached, reference, root):
+            c.close()
 
 
 @pytest.mark.skipif(not target.METAL, reason="Metal required")
@@ -191,3 +294,54 @@ def test_trajectory_cache_reuses_continuations_without_crossing_branches(model, 
                 outputs = rows
         finally:
             runner.close()
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_shared_prefix_branches_inside_prefill_and_resets(model, decoder, device):
+    if device == "gpu" and not target.METAL:
+        pytest.skip("Metal required")
+
+    class BatchPolicy(ServePolicy):
+        def _query_latent(self):
+            return False, {}
+
+    cmd = [str(decoder), str(model), f"cfg={model}", "tmax=64", "raw_policy=1"]
+    seq = ServePolicy(cmd, env=trainer_env(device))
+    batch = BatchPolicy(cmd + ["rows=4", "batch_serve=1", "batch_share=1"], env=trainer_env(device))
+    seeds = [31, 39, 17, 107]
+    histories = [[] for _ in seeds]
+    keep = 0
+
+    def check(columns, live, expected_stats):
+        nonlocal keep, histories
+        feed = [t for col in columns for t in col]
+        response = batch.request(f"bgen keep={keep} ids={','.join(map(str, feed))} "
+                                 f"seeds={','.join(map(str, seeds))} live={','.join(map(str, live))} "
+                                 f"active={','.join(map(str, live))} temp=1", ("bend",))
+        got = next([int(v) for v in row[1:]] for row in response if row[0] == "bt")
+        stats = next([int(v) for v in row[1:]] for row in response if row[0] == "shared")
+        assert stats == expected_stats
+        for r in range(4):
+            histories[r] += [col[r] for col in columns]
+            if not live[r]:
+                assert got[r] == 0
+                continue
+            seq.request("reset", ("reset",))
+            response = seq.request(f"gen keep=0 ids={','.join(map(str, histories[r]))} "
+                                   f"n=1 temp=1 topk=0 seed={seeds[r]} stop=-1", ("end",))
+            assert got[r] == next(int(row[1]) for row in response if row[0] == "t")
+        keep += len(columns)
+
+    try:
+        check([[t]*4 for t in [0, 2, 11, 4, 3]], [1]*4, [20, 5, 0])
+        # Split 1 -> 2 -> 3 within a single feed. The equal final tokens cannot
+        # merge histories that diverged earlier.
+        check([[10, 10, 11, 11], [12, 13, 14, 14], [9, 9, 9, 9]], [1]*4, [32, 13, 2])
+        check([[0, 3, 6, 0]], [0, 1, 1, 0], [36, 16, 2])
+        batch.request("reset", ("reset",))
+        keep = 0
+        histories = [[] for _ in seeds]
+        check([[t]*4 for t in [0, 19, 3]], [1]*4, [12, 3, 0])
+    finally:
+        seq.close()
+        batch.close()

@@ -138,6 +138,7 @@
 
 import hybrid_int_model as HM
 import hybrid_int_decode as Dec
+import hybrid_int_prefix as Prefix
 import hybrid_int_model as HM
 import bpe
 import maxrl
@@ -1169,6 +1170,9 @@ if opt("tasks", "") != "" {
 if opt("batch_serve", "0") == "1" {
     assert(R >= 1 & R < Dec.MV_ROWS & c.NG > 0, "batch_serve needs 1..32 rows and grouped head")
     assert(-DIFF & -DRAFT & -BIASED, "batch_serve supports unmodified autoregressive policy")
+    let shared = opt("batch_share", "0") == "1"
+    let prefixes: list[Prefix.Batch] = []
+    if shared { push(prefixes, Prefix.new(D)) }
     print(format("ready {}", TMAX))
     let going = true
     while going {
@@ -1178,28 +1182,44 @@ if opt("batch_serve", "0") == "1" {
                 let f = split(trim(line), " ")
                 if f[0] == "quit" { going = false } else if f[0] == "reset" {
                     Dec.reset(D)
+                    if shared { Prefix.reset(prefixes[0]) }
                     print("reset 0")
                 } else {
                     assert(f[0] == "bgen", "expected bgen")
                     let keep = parse_int(field(f, "keep", "0"))
                     let ids = ids_of(field(f, "ids", ""))
                     let seeds = ids_of(field(f, "seeds", ""))
-                    assert(keep >= 0 & keep <= Dec.position(D), "invalid batch prefix")
+                    let position = Dec.position(D)
+                    if shared { position = Prefix.position(prefixes[0]) }
+                    assert(keep >= 0 & keep <= position, "invalid batch prefix")
+                    if shared { assert(keep == position, "shared batches append or reset; no rollback") }
                     assert(len(ids) > 0 & len(ids) - R * HM.fdiv(len(ids), R) == 0, "incomplete token column")
                     assert(keep + HM.fdiv(len(ids), R) <= TMAX, "batch cache exhausted")
-                    set_pos(keep)
                     let tq = Dec.q16(field(f, "temp", "1"))
-                    Dec.set_lazy(D, GPU)
-                    let fd = []
-                    for i in 0..HM.fdiv(len(ids), R) { push(fd, tensor(slice(ids, i*R, (i+1)*R), "int64")) }
-                    let lg = Dec.feed(D, fd)
+                    if -shared {
+                        set_pos(keep)
+                        Dec.set_lazy(D, GPU)
+                        let fd = []
+                        for i in 0..HM.fdiv(len(ids), R) { push(fd, tensor(slice(ids, i*R, (i+1)*R), "int64")) }
+                        let lg = Dec.feed(D, fd)
+                    }
                     let active = ids_of(field(f, "active", ""))
                     if len(active) == 0 { for r in 0..R { push(active, 1) } }
-                    let chosen = Dec.sample_independent(D, seeds, tq, active)
+                    let chosen = D.TOK
+                    if shared {
+                        let live = ids_of(field(f, "live", ""))
+                        if len(live) == 0 { for r in 0..R { push(live, 1) } }
+                        Prefix.feed(prefixes[0], ids, live)
+                        chosen = Prefix.sample(prefixes[0], seeds, tq, active)
+                        let st = prefixes[0].stats
+                        print(format("shared {} {} {}", st[0], st[1], st[2]))
+                    } else { chosen = Dec.sample_independent(D, seeds, tq, active) }
                     let reply = "bt"
                     for t in to_ints(chosen) { reply = reply + " " + str(t) }
                     print(reply)
-                    print(format("bend {}", Dec.position(D)))
+                    let end = Dec.position(D)
+                    if shared { end = Prefix.position(prefixes[0]) }
+                    print(format("bend {}", end))
                 }
             }
         }

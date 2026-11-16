@@ -25,7 +25,7 @@ involved.
   seeded attempts (default four) from the same policy snapshot. Reward baselines
   remain separate for each graph; a successful graph cannot borrow another graph's
   failures to obtain an advantage. Rollout execution is selected with
-  `--rollout-mode sequential|prefix|trajectory|batched` (details below).
+  `--rollout-mode sequential|prefix|trajectory|batched|combined` (details below).
   The reward is 1 for a correct answer, exactly the requested ordered calls, valid
   output and an explicit end token. Otherwise a valid attempt receives at most
   0.2 for its correct call prefix. Invalid attempts receive zero. Correct guesses
@@ -136,12 +136,63 @@ changed prompts and new model weights also invalidate reuse. This is a cache of
 the previous path, not a tree retaining every explored branch.
 
 The trajectory mode supports one-token, unsteered, raw-policy grouped GPU
-sampling. It does not reuse the chosen action, reward, or tool execution. Every
-attempt still runs its compiled circuits and specification checks independently;
-changed tool outputs therefore invalidate reuse like any other differing token.
+sampling. It does not reuse the chosen action or reward. Without the separate
+skill cache below, every attempt runs its compiled circuits independently;
+specification checks always remain independent.
+Changed tool outputs therefore invalidate reuse like any other differing token.
 `reused_prefix_tokens` counts prompt positions skipped by the host;
 `reused_trajectory_tokens` counts additional supplied positions whose model
 encoding was skipped by the native cache. The counters do not overlap.
+
+`--rollout-mode combined` batches attempts while computing each distinct complete
+token history once. Logical attempts map to computed decoder rows. The grouped
+output head samples independently with each logical attempt's original seed and
+position. When tokens diverge, a GPU kernel copies the shared KV prefix into
+separate rows; later equal tokens never merge previously diverged histories.
+Forced-only spans can branch inside a multi-token prefill. Each new graph resets
+history ownership; each updated model snapshot starts a new decoder.
+`shared_input_positions` counts avoided row-position computations relative to
+the padded batch, `computed_input_positions` counts work actually performed,
+and `prefix_branches` counts increases in the number of distinct histories.
+
+The current implementation pools contexts for each encountered row count. Weights
+and immutable RoPE tables are shared, but each pooled context has private KV and
+working buffers. This saves computation at an added memory cost and can lose
+time to copying/allocation, especially for small batches that diverge early.
+It is an opt-in experiment; ordinary batching remains the default.
+
+### Reusing compiled pure-skill transitions
+
+`--skill-cache-mb 32` enables a bounded C transition cache, independently of the
+decoder mode. The default is zero (disabled). Only calculator, sort, big-integer
+and bounded-VM nets are eligible. The bind and echo nets still execute in each
+attempt; no filesystem, actor, network or other external effect is coalesced.
+
+Matching uses the exact immutable weight-blob identity/net index, context limit,
+absolute position, current token's actual circuit feature vector, and **every
+previous key/value byte in that net's attention heads**. This includes the
+representation of the operation, resolved arguments and relevant prior state.
+Reference resolution happens separately in each attempt before the resulting
+literal tokens reach the pure nets. Two transformer histories can share a skill
+transition if these circuit inputs/state match; matching tool names or literal
+arguments alone is insufficient. The lookup hash only selects a candidate:
+feature and full KV equality are checked before accepting a hit.
+
+A hit restores the computed wires, fire/code output and new attention-cache row
+into the consumer's own context. Arbitration still runs independently, as do
+the Python specification checks. Scratch arrays are excluded because the native
+executor initializes them before reading them. Errors are never cached.
+This is reuse of executed compiled weights, not a substitution of Python answers.
+It is conservative transition reuse, not general symbolic memoization across
+different positions or arbitrary semantically equivalent sessions.
+
+The byte limit bounds stored entries; peak native cache memory also includes
+metadata and one temporary entry (at most half the configured limit).
+`skill_reuse` logs hits/misses/bypasses and stored/peak cache bytes;
+`circuit_seconds` measures native circuit execution, including cache lookup/copy.
+All circuit calls are serialized, and contexts hold the shared cache alive.
+See [combined reuse measurements](results/graph_rl/combined_reuse.md) for exactness,
+end-to-end timing, and memory limitations on full M5c.
 
 ## Data and evaluation
 
