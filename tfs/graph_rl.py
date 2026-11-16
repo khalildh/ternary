@@ -149,6 +149,41 @@ def outcome(case, sample, ts, tok):
                 prefix=prefix, got=answer, stopped=sample["stopped"], invalid=sample["invalid"])
 
 
+def curriculum_prefix(case, ts, seed, fraction):
+    """Verified completed calls as context; at least one call remains to learn."""
+    rng = np.random.default_rng(seed)
+    if not fraction or len(case["calls"]) < 2 or rng.random() >= fraction:
+        return [], [], 0
+    ids, mask = case["teacher"], case["teacher_mask"]
+    want = [(kind, list(tokens)) for kind, tokens in case["calls"]]
+    cuts, seen = [], set()
+    for i in range(1, len(ids)):
+        if not mask[i] or mask[i - 1]:
+            continue
+        calls = TE.calls_of(ts, ids[:i], mask[:i])
+        n = len(calls)
+        if not 0 < n < len(want) or n in seen:
+            continue
+        if calls != want[:n]:
+            raise ValueError("curriculum prefix differs from the verified graph")
+        cuts.append((i, n))
+        seen.add(n)
+    if not cuts:
+        return [], [], 0
+    i, n = cuts[int(rng.integers(len(cuts)))]
+    return ids[:i], mask[:i], n
+
+
+def continuation_outcome(case, sample, ts, tok, prefix, prefix_mask, provided_calls):
+    scored = {**sample, "reply": prefix + sample["reply"], "written": prefix_mask + sample["written"]}
+    result = outcome(case, scored, ts, tok)
+    if provided_calls and not result["success"] and not result["invalid"]:
+        # Provided calls cannot earn partial reward. Only decisions in the
+        # generated continuation contribute to either reward or direct loss.
+        result["reward"] = (Q16 // 5) * max(0, result["prefix"] - provided_calls) // max(1, len(case["calls"]) - provided_calls)
+    return result
+
+
 def prepare(step, out, ntrain=128, neval=32, seed=20261115, lengths=(1, 2, 3, 4), exclusions=()):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
@@ -331,7 +366,7 @@ class Runner:
     def close(self):
         self.policy.close()
 
-    def sample(self, prompt, budget, seed, greedy=False):
+    def sample(self, prompt, budget, seed, greedy=False, end_token=None):
         reuse = self.reuse_prompt and self.cached_prompt == list(prompt)
         if not reuse:
             self.policy.request("reset", ("reset",))
@@ -346,7 +381,7 @@ class Runner:
         reply, written = [], []
         invalid, stopped = False, False
         mismatch = None
-        end = prompt[-2]
+        end = prompt[-2] if end_token is None else end_token
         for _ in range(budget):
             forced = nxt >= 0
             if forced:
@@ -384,8 +419,8 @@ class Runner:
             sample["circuit_mismatch"] = mismatch
         return sample
 
-    def sample_group(self, prompt, budget, seeds, greedy=False):
-        return [self.sample(prompt, budget, seed, greedy) for seed in seeds]
+    def sample_group(self, prompt, budget, seeds, greedy=False, end_token=None):
+        return [self.sample(prompt, budget, seed, greedy, end_token) for seed in seeds]
 
 
 class BatchedRunner:
@@ -467,7 +502,7 @@ class BatchedRunner:
         for circuit in self.circuits:
             circuit.close()
 
-    def sample_group(self, prompt, budget, seeds, greedy=False):
+    def sample_group(self, prompt, budget, seeds, greedy=False, end_token=None):
         if len(seeds) != self.rows:
             raise ValueError("one seed per decoder row required")
         self.policy.request("reset", ("reset",))
@@ -484,6 +519,7 @@ class BatchedRunner:
         keep = 0
         stats = [0, 0, 0]
         costs = [0, 0]
+        end = prompt[-2] if end_token is None else end_token
         for _ in range(budget):
             if not any(alive):
                 break
@@ -526,7 +562,7 @@ class BatchedRunner:
                     sample["circuit_mismatch"] = exc.detail
                     alive[r] = False
                     continue
-                if not forced and token == prompt[-2] and nxt[r] < 0:
+                if not forced and token == end and nxt[r] < 0:
                     sample["stopped"] = True
                     alive[r] = False
             feed.extend(column)
@@ -542,6 +578,30 @@ def trainer_env(device):
     return {"TERN_DEVICE": device, "TERN_NO_GPU": "0", "TERN_THREADS": "4", "TERN_GC_MAX_MB": "512"}
 
 
+def optimizer_options(a, step):
+    """Resetting moments must not silently rebase the ternary update's LR scale."""
+    step = Path(step).resolve()
+    keep = step != Path(a.step).resolve() or getattr(a, "initial_optimizer", "reset") == "preserve"
+    peak = getattr(a, "trit_peak", None)
+    if peak is None:
+        settings = step / "E.tset.txt"
+        if settings.exists():
+            for line in settings.read_text().splitlines():
+                if line.startswith("peak="):
+                    peak = int(line.split("=", 1)[1])
+                    break
+    if peak is None:
+        for path in (step / "sched.npy", step.parent / "sched.npy"):
+            if path.exists():
+                peak = int(np.load(path)[2])
+                break
+    if peak is None:
+        peak = a.lr
+    if peak <= 0:
+        raise ValueError("ternary update reference learning rate must be positive")
+    return [f"from_opt={int(keep)}", f"peak={peak}"]
+
+
 def persistent_trainer(a, step):
     from .act_rt import ServePolicy
 
@@ -550,7 +610,8 @@ def persistent_trainer(a, step):
             return False, {}  # Training protocol has no actor/latent requests.
 
     return Trainer([str(a.trainer), "policy_serve", str(step), f"seed={a.seed}", f"lr={a.lr}",
-                    f"microbatch={a.microbatch}", f"from_opt={int(step != Path(a.step).resolve())}",
+                    f"microbatch={a.microbatch}", *optimizer_options(a, step),
+                    f"grad_divisor={getattr(a, 'gradient_divisor', 1)}", "diagnostics=1",
                     "etrit=1", "egamma=0.000125", "elr=0"], env=trainer_env(a.device), timeout=900)
 
 
@@ -614,8 +675,9 @@ def run_training(a):
         raise ValueError("run output path cannot contain tabs or newlines")
     if a.resume:
         old = json.loads((out / "config.json").read_text())
+        legacy_defaults = dict(eval_every=0, initial_optimizer="reset", trit_peak=None, gradient_divisor=1, prefix_curriculum=0.0)
         for key, value in vars(a).items():
-            if key != "resume" and old.get(key, 0 if key == "eval_every" else None) != value:
+            if key != "resume" and old.get(key, legacy_defaults.get(key)) != value:
                 raise ValueError(f"resume configuration changed: {key}")
         if (out / "result.json").exists():
             raise ValueError("run is already complete")
@@ -644,6 +706,16 @@ def run_training(a):
         raise ValueError("positive update/budget/lr and nonnegative auxiliary weights required")
     if a.eval_every < 0 or (a.eval_every and a.eval_every % a.checkpoint_every):
         raise ValueError("eval-every must be zero or a positive multiple of checkpoint-every")
+    if a.gradient_divisor not in (1, 2, 4, 8, 16, 32, 64, 128, 256):
+        raise ValueError("gradient-divisor must be a power of two in 1..256")
+    if not 0 <= a.prefix_curriculum <= 1:
+        raise ValueError("prefix-curriculum must be between zero and one")
+    if a.prefix_curriculum and max(len(c["prompt"]) + len(c["teacher"]) for c in train) + a.budget >= 2048:
+        raise ValueError("curriculum prefix plus rollout budget exceeds cache length")
+    if a.gradient_divisor > 1:
+        features = subprocess.run([str(a.trainer), "policy_features"], capture_output=True, text=True, timeout=30)
+        if features.returncode or "policy_features gradient_divisor 1" not in features.stdout.splitlines():
+            raise ValueError("trainer lacks gradient-divisor support; rebuild examples/hybrid_int_train.tern")
     if max(len(c["prompt"]) for c in train + test) + a.budget >= 2048:
         raise ValueError("prompt plus rollout budget exceeds the runner's 2048-token cache")
     dump(out / "config.json", {**vars(a), "initial_step": str(step), "objective":
@@ -759,9 +831,11 @@ def _training_updates(a, step, out, train, circuits, tok, package, replay, repla
         groups, traces = [], []
         try:
             for ci, case in enumerate(cases):
-                samples = runner.sample_group(case["prompt"], a.budget,
-                                              [a.seed + (first + ci + 1) * a.group + j for j in range(a.group)])
-                scores = [outcome(case, s, circuits.ts, tok) for s in samples]
+                prefix, prefix_mask, provided = curriculum_prefix(case, circuits.ts, a.seed + 2000000 + first + ci, a.prefix_curriculum)
+                samples = runner.sample_group(case["prompt"] + prefix, a.budget,
+                                              [a.seed + (first + ci + 1) * a.group + j for j in range(a.group)],
+                                              end_token=case["prompt"][-2])
+                scores = [continuation_outcome(case, s, circuits.ts, tok, prefix, prefix_mask, provided) for s in samples]
                 rewards = [s["reward"] for s in scores]
                 aux = []
                 if a.hint_weight:
@@ -774,7 +848,8 @@ def _training_updates(a, step, out, train, circuits, tok, package, replay, repla
                             if replay_mask is not None else [0] + [1]*a.replay_length)
                     aux.append((ids, mask, round(a.replay_weight * Q16)))
                 groups.append((samples, rewards, aux))
-                traces.append(dict(case=case, samples=samples, scores=scores, advantages=advantages(rewards).tolist()))
+                traces.append(dict(case=case, samples=samples, scores=scores, advantages=advantages(rewards).tolist(),
+                                   provided_calls=provided, provided_tokens=len(prefix)))
         finally:
             if not keep_decoder:
                 runner.close()
@@ -795,7 +870,8 @@ def _training_updates(a, step, out, train, circuits, tok, package, replay, repla
             cmd = [str(a.trainer), "policy_step", str(step), str(batch), str(dest),
                    f"iteration={iteration}", f"seed={a.seed}", f"lr={a.lr}",
                    f"microbatch={a.microbatch}",
-                   f"from_opt={int(step != Path(a.step).resolve())}", "etrit=1", "egamma=0.000125", "elr=0"]
+                   f"grad_divisor={a.gradient_divisor}", "diagnostics=1",
+                   *optimizer_options(a, step), "etrit=1", "egamma=0.000125", "elr=0"]
             with (batch / "train.log").open("w") as log:
                 if trainer is None:
                     subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=900,
@@ -836,6 +912,13 @@ def _training_updates(a, step, out, train, circuits, tok, package, replay, repla
                                 batch_write=prepared-sampled, train_and_save=time.monotonic()-prepared,
                                 trainer_start=trainer_start_seconds if iteration == completed+1 else 0),
                    gradient_scale=gradient_scale,
+                   gradient_divisor=a.gradient_divisor,
+                   saturations=(np.load(step / "saturations.npy").tolist()
+                                if updated and (step / "saturations.npy").exists() else None),
+                   backward_scale=(np.load(step / "backward_scale.npy").tolist()
+                                   if updated and (step / "backward_scale.npy").exists() else None),
+                   scaffolded_groups=sum(g["provided_calls"] > 0 for g in traces),
+                   unscaffolded_successes=sum(s["success"] for g in traces if not g["provided_calls"] for s in g["scores"]),
                    successes=sum(s["success"] for g in traces for s in g["scores"]),
                    circuit_mismatches=sum("circuit_mismatch" in s for g in traces for s in g["samples"]),
                    forced_tokens_verified=sum(len(s["written"])-sum(s["written"]) for g in traces for s in g["samples"]),
@@ -894,6 +977,14 @@ def main():
     run.add_argument("--budget", type=int, default=384)
     run.add_argument("--seed", type=int, default=31)
     run.add_argument("--lr", type=int, default=16777)
+    run.add_argument("--trit-peak", type=int,
+                     help="ternary update reference LR (Q32); default inherits checkpoint peak independently of moment reset")
+    run.add_argument("--initial-optimizer", choices=("reset", "preserve"), default="reset",
+                     help="reset or preserve the starting checkpoint optimizer; subsequent updates always preserve it")
+    run.add_argument("--gradient-divisor", type=int, default=16,
+                     help="initial power-of-two backward scale reduction; retries saturation, restores gradients before update")
+    run.add_argument("--prefix-curriculum", type=float, default=0.0,
+                     help="fraction of multi-call training groups started after verified teacher calls; evaluation stays unassisted")
     run.add_argument("--hint-weight", type=float, default=0.05)
     run.add_argument("--policy-weight", type=float, default=1.0, help="0: matched auxiliary-only control")
     run.add_argument("--normalization", choices=("group", "sequence"), default="group")

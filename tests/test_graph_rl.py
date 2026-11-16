@@ -103,7 +103,8 @@ def binary(tmp_path_factory):
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
 @pytest.mark.parametrize("microbatch", [1, 2])
 @pytest.mark.parametrize("trit", [False, True])
-def test_signed_gradient_matches_reference(tmp_path, binary, grouped, device, microbatch, trit):
+@pytest.mark.parametrize("divisor", [1, 16])
+def test_signed_gradient_matches_reference(tmp_path, binary, grouped, device, microbatch, trit, divisor):
     if device == "gpu" and not target.METAL:
         pytest.skip("Metal required")
     from test_hybrid_int import make_dir
@@ -129,7 +130,7 @@ def test_signed_gradient_matches_reference(tmp_path, binary, grouped, device, mi
     tok = np.load(d / "tok.npy")[0].reshape(2, 8)
     tgt = np.load(d / "tgt.npy")[0].reshape(2, 8)
     tgt[:, :2] = -1
-    weights = np.array([[0, 0, 65536, -65536, 32768, 0, -32768, 65536]]*2, np.int64)
+    weights = np.array([[0, 0, 65539, -65541, 32773, 0, -32771, 65536]]*2, np.int64)
     for name, v in [("tok", tok), ("tgt", tgt), ("weights", weights)]:
         np.save(batch / f"{name}.npy", v)
     grads, losses = [], []
@@ -139,12 +140,12 @@ def test_signed_gradient_matches_reference(tmp_path, binary, grouped, device, mi
         f = tr.forward(tok[sl].ravel(), tgt[sl].ravel())
         for key in ("dlogits", "dlg", "dgl"):
             if key in f:
-                f[key] = rshr(f[key] * weights[sl].ravel()[:, None], 16)
-        grads.append(tr.backward(f, tok[sl].ravel(), 1 if chunks == 1 else 1024+j))
+                f[key] = rshr(f[key] * rshr(weights[sl], divisor.bit_length() - 1).ravel()[:, None], 16)
+        grads.append({k: v.astype(np.int64)*divisor for k, v in tr.backward(f, tok[sl].ravel(), 1 if chunks == 1 else 1024+j).items()})
         losses.extend(f["loss"])
     want = {k: (sum(g[k].astype(np.int64) for g in grads) + chunks//2) // chunks for k in grads[0]}
     out = tmp_path / "grad"
-    p = subprocess.run([str(binary), "policy_step", str(d), str(batch), str(out), "update=0", "seed=31",
+    p = subprocess.run([str(binary), "policy_step", str(d), str(batch), str(out), "update=0", "seed=31", f"grad_divisor={divisor}",
                         f"microbatch={microbatch}", f"etrit={int(trit)}"],
                        capture_output=True, text=True, timeout=180,
                        env={**os.environ, "TERN_DEVICE": device, "TERN_THREADS": "2"})
@@ -160,7 +161,7 @@ def test_signed_gradient_matches_reference(tmp_path, binary, grouped, device, mi
         tr.lr = 16777
         tr.update(want, 1)
         dest = tmp_path / "updated"
-        p = subprocess.run([str(binary), "policy_step", str(d), str(batch), str(dest), "seed=31",
+        p = subprocess.run([str(binary), "policy_step", str(d), str(batch), str(dest), "seed=31", f"grad_divisor={divisor}",
                             f"microbatch={microbatch}", f"etrit={int(trit)}"],
                            capture_output=True, text=True, timeout=180,
                            env={**os.environ, "TERN_DEVICE": device, "TERN_THREADS": "2"})
@@ -176,11 +177,11 @@ def test_signed_gradient_matches_reference(tmp_path, binary, grouped, device, mi
                 f = tr.forward(tok[sl].ravel(), tgt[sl].ravel())
                 for key in ("dlogits", "dlg", "dgl"):
                     if key in f:
-                        f[key] = rshr(f[key] * weights[sl].ravel()[:, None], 16)
-                gs.append(tr.backward(f, tok[sl].ravel(), 2048+j))
+                        f[key] = rshr(f[key] * rshr(weights[sl], divisor.bit_length() - 1).ravel()[:, None], 16)
+                gs.append({k: v.astype(np.int64)*divisor for k, v in tr.backward(f, tok[sl].ravel(), 2048+j).items()})
             tr.update({k: (sum(g[k].astype(np.int64) for g in gs)+chunks//2)//chunks for k in gs[0]}, 2)
             dest2 = tmp_path / "resumed"
-            p = subprocess.run([str(binary), "policy_step", str(dest), str(batch), str(dest2), "seed=31",
+            p = subprocess.run([str(binary), "policy_step", str(dest), str(batch), str(dest2), "seed=31", f"grad_divisor={divisor}",
                                 "microbatch=1", "etrit=1", "from_opt=1", "iteration=2"],
                                capture_output=True, text=True, timeout=180,
                                env={**os.environ, "TERN_DEVICE": device, "TERN_THREADS": "2"})
@@ -198,7 +199,9 @@ def test_resume_discards_inference_only_suffix():
 
 
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
-def test_resident_optimizer_matches_restarted_updates(tmp_path, binary, device):
+@pytest.mark.parametrize("divisor", [1, 16])
+@pytest.mark.parametrize("microbatch", [1, 2])
+def test_resident_optimizer_matches_restarted_updates(tmp_path, binary, device, divisor, microbatch):
     if device == "gpu" and not target.METAL:
         pytest.skip("Metal required")
     from types import SimpleNamespace
@@ -215,7 +218,7 @@ def test_resident_optimizer_matches_restarted_updates(tmp_path, binary, device):
     for name, value in tr.state().items():
         np.save(d / f"{name}.npy", value)
     np.save(d / "groups.npy", groups)
-    a = SimpleNamespace(trainer=binary, seed=31, lr=16777, microbatch=1, step=str(d), device=device)
+    a = SimpleNamespace(trainer=binary, seed=31, lr=16777, microbatch=microbatch, gradient_divisor=divisor, step=str(d), device=device)
     server = persistent_trainer(a, d.resolve())
     reference = d
     try:
@@ -234,7 +237,8 @@ def test_resident_optimizer_matches_restarted_updates(tmp_path, binary, device):
             server.request(f"step\t{batch}\t{dest}\t{iteration}\t{int(iteration == 3)}", ("trained",))
             fresh = tmp_path / f"process-{iteration}"
             p = subprocess.run([str(binary), "policy_step", str(reference), str(batch), str(fresh),
-                                "seed=31", "microbatch=1", "etrit=1", "egamma=0.000125", "elr=0",
+                                "diagnostics=1",
+                                "seed=31", f"microbatch={microbatch}", f"grad_divisor={divisor}", "etrit=1", "egamma=0.000125", "elr=0",
                                 f"from_opt={int(iteration > 1)}", f"iteration={iteration}"],
                                capture_output=True, text=True, timeout=180,
                                env={**os.environ, "TERN_DEVICE": device, "TERN_THREADS": "2"})
@@ -250,7 +254,7 @@ def test_resident_optimizer_matches_restarted_updates(tmp_path, binary, device):
                     saved = tmp_path / "checkpoint-only"
                     server.request(f"checkpoint\t{saved}", ("checkpointed",))
                     for path in fresh.glob("*.npy"):
-                        if path.name != "losses.npy":
+                        if path.name not in ("losses.npy", "saturations.npy", "backward_scale.npy"):
                             np.testing.assert_array_equal(np.load(saved / path.name), np.load(path),
                                                           err_msg=path.name)
             else:
@@ -295,7 +299,7 @@ def test_circuit_disagreement_stops_only_affected_completion(batched):
         runner.policy, runner.rows, runner.circuits = policy, 2, [Circuit(), Circuit()]
         runner.shared_positions = runner.computed_positions = runner.prefix_branches = 0
         runner.prefix_allocation_seconds = runner.prefix_copy_seconds = 0
-        samples = runner.sample_group([1, 2, 3], 10, [11, 12])
+        samples = runner.sample_group([1, 2, 3, 4, 5], 10, [11, 12], end_token=2)
         assert samples[1]["stopped"] and not samples[1]["invalid"]
         assert samples[1]["reply"] == [2]
     else:
@@ -315,3 +319,65 @@ def test_circuit_disagreement_stops_only_affected_completion(batched):
             runner.sample_group([1, 7, 3], 10, [11, 12])
         else:
             runner.sample([1, 7, 3], 10, 11)
+
+
+def test_optimizer_reset_keeps_checkpoint_trit_reference_rate(tmp_path):
+    from types import SimpleNamespace
+    from tfs.graph_rl import optimizer_options
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "E.tset.txt").write_text("egamma=0.000125\npeak=67109\n")
+    np.save(tmp_path / "sched.npy", np.array([1, 0, 16777]))
+    a = SimpleNamespace(step=str(base), lr=8389)
+    assert optimizer_options(a, base) == ["from_opt=0", "peak=67109"]
+    a.initial_optimizer = "preserve"
+    assert optimizer_options(a, base) == ["from_opt=1", "peak=67109"]
+    resumed = tmp_path / "step_0016"
+    resumed.mkdir()
+    (resumed / "E.tset.txt").write_text("peak=8389\n")
+    # Existing runs resume at their own reference, even if the initial checkpoint
+    # has a different peak. An explicit override is recorded in the run config.
+    assert optimizer_options(a, resumed) == ["from_opt=1", "peak=8389"]
+    a.trit_peak = 33554
+    assert optimizer_options(a, resumed) == ["from_opt=1", "peak=33554"]
+    a.trit_peak = 0
+    with pytest.raises(ValueError, match="positive"):
+        optimizer_options(a, base)
+    a.trit_peak = None
+    (base / "E.tset.txt").unlink()
+    assert optimizer_options(a, base)[1] == "peak=16777"
+    (tmp_path / "sched.npy").unlink()
+    assert optimizer_options(a, base)[1] == "peak=8389"
+
+
+def test_graph_prefix_curriculum_masks_context_and_rewards_only_remaining_work():
+    from test_tfs_graphs import V0, KINDS, CONFIGS, codec_of
+    from tfs import graphs as G, tools as TL
+    from tfs.graph_rl import curriculum_prefix, continuation_outcome
+    ts = TL.Toolset.plan(V0, KINDS, configs=CONFIGS)
+    _, tm, enc, prompt = codec_of(ts)
+    rng = np.random.default_rng(71)
+    for _ in range(100):
+        generated = G.generate(ts, prompt, enc, tm, rng, "train", lengths=[3])
+        if generated is not None and len(G.calls(ts, generated[-1])) >= 2:
+            break
+    else:
+        pytest.fail("could not generate multi-call case")
+    ids, mask, _, info, graph = generated
+    n = info["prompt"]
+    case = dict(prompt=ids[:n], teacher=ids[n:], teacher_mask=mask[n:], calls=G.calls(ts, graph), value=info["value"])
+    prefix, pm, provided = curriculum_prefix(case, ts, 31, 1.0)
+    assert 0 < provided < len(case["calls"])
+    assert curriculum_prefix(case, ts, 31, 1.0) == (prefix, pm, provided)
+    assert curriculum_prefix(case, ts, 31, 0.0) == ([], [], 0)
+    cut = len(prefix)
+    sample = dict(prompt=case["prompt"] + prefix, reply=case["teacher"][cut:],
+                  written=case["teacher_mask"][cut:], stopped=True, invalid=False)
+    assert continuation_outcome(case, sample, ts, None, prefix, pm, provided)["success"]
+    incomplete = {**sample, "reply": [], "written": [], "stopped": False}
+    score = continuation_outcome(case, incomplete, ts, None, prefix, pm, provided)
+    assert score["prefix"] == provided and score["reward"] == 0
+    _, targets, weights = policy_batch([sample, sample], [65536, 0])
+    boundary = len(sample["prompt"]) - 1
+    assert (targets[:, :boundary] == -1).all() and not weights[:, :boundary].any()
+    assert weights[:, boundary:].any()

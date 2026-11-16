@@ -54,6 +54,24 @@ involved.
   attempts. If needed, one positive factor scales the entire batch objective so
   every weight stays within ±64 Q16, keeping dlogits inside int32. This preserves
   direction and the policy/auxiliary ratio up to Q16 rounding; the factor is logged.
+  That head bound does not guarantee that intermediate backward activations fit.
+  The default `--gradient-divisor 16` reduces signed row weights during backward, then restores
+  the factor in int64 gradient accumulators before averaging, clipping and the
+  optimizer. It preserves the intended objective scale up to integer rounding.
+  When enabled, a saturated activation/gain or weight-gradient backward pass is
+  discarded and retried at twice the divisor before any optimizer update. The
+  same inputs and rounding seeds are reused; accumulation buffers are cleared.
+  Persistent saturation at 256 and restored matrix gradients outside int32 are
+  rejected before updating. Divisors are powers of two from 1 to 256; 1 retains
+  the original path. Rebuild the native
+  trainer before a new run: a capability check rejects older binaries. Legacy
+  runs without this setting must explicitly use `--gradient-divisor 1` to resume
+  with their original numerical path.
+  The runner requests `diagnostics=1`, stores `saturations.npy` per update and
+  records activation/gain, forward-clamp and weight-gradient counts in progress.
+  `backward_scale.npy` records actual divisor, retry count and the three discarded
+  saturation counts. Only the final backward pass contributes to the update.
+  These are distinct from the optimizer's `clips` counter.
 - Training samples use temperature 1, top-k 0 and `raw_policy=1`. This disables
   inference's padding mask so the sampled distribution matches the integer CE
   distribution. Invalid tokens are failures, never silently rejected/resampled.
@@ -65,8 +83,18 @@ involved.
   the GPU at a time; int64 gradient accumulators remain on the device. Their mean
   feeds one optimizer update after all microbatches. The grouped head's stale
   gradients, row flags and norm statistics are cleared/rebuilt for accumulation.
-  The first RL update resets optimizer
-  state; subsequent updates retain it. The tied embedding retains its trit update.
+  The first RL update resets optimizer state by default; `--initial-optimizer
+  preserve` keeps the starting checkpoint's state. Subsequent updates retain it.
+  The tied embedding retains its trit update. Both modes inherit its reference
+  learning rate from `E.tset.txt` (then the saved schedule, then `--lr` as a
+  fallback). Resetting moments does not rebase that reference to the new rate.
+  `--trit-peak` explicitly overrides it. The learning rate and reference rate use
+  Q32; the signed loss coefficients use Q16.
+
+  This distinction matters for continued training: M5c's saved reference is
+  67109. At `--lr 8389`, preserving it scales the embedding's eta/gamma to about
+  one eighth of their peak values. Rebasing it to 8389 instead leaves them at
+  full strength, even though the other matrices use the smaller learning rate.
 
 `examples/hybrid_int_train.tern policy_step STATE BATCH OUT` consumes `tok.npy`,
 `tgt.npy` and signed Q16 `weights.npy`, all B×T int64 arrays. It evaluates the entire
@@ -75,6 +103,23 @@ tests. `microbatch=M` divides B rows into M-row forward/backward passes, then av
 their gradients before that update (M must divide B). The output retains the original context configuration, tokenizer, grouped
 head map, RoPE, query quantization, attention windows, action metadata and circuit
 references. Adapters and code gates are explicitly unsupported by this mode.
+
+### Training from verified partial executions
+
+`--prefix-curriculum 0.5` starts half of eligible multi-call training groups at
+a verified completed-call boundary in the graph's teacher trace. At least one
+call remains. Other groups still start from the original question. A separate
+seeded RNG chooses the boundaries without changing language-replay selection.
+The circuits replay the supplied prefix, and the native model samples its own
+continuation. The original end token remains the stop token after extending the
+context.
+
+All supplied tokens are context with zero direct loss. They earn no partial
+reward; only correct calls in the generated continuation do. Training traces
+record `provided_calls`/`provided_tokens`, and progress distinguishes
+`scaffolded_groups` and `unscaffolded_successes`. The aggregate training success
+count therefore includes continuation tasks and is not full-task accuracy.
+Development and final evaluation always use original prompts without prefixes.
 
 ### Resident trainer and checkpoints
 

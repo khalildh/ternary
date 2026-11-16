@@ -1715,21 +1715,25 @@ fn yarn_of(c: HM.Cfg, kept, base_t) -> list[int] {
 
 # Policy accumulation stays on the device, in int64, and is averaged once before
 # the optimizer. Independent conversations never share attention or KV state.
-gpu kernel pg_acc32(g: buf[int32], a: buf[int64], n: uint32) group 256 {
+gpu kernel pg_acc32(g: buf[int32], a: buf[int64], n: uint32, divisor: int64) group 256 {
     let i = global_id()
-    if i < n { a[i] = a[i] + int64(g[i]) }
+    if i < n { a[i] = a[i] + int64(g[i]) * divisor }
 }
 gpu kernel pg_set32(g: buf[int32], n: uint32, v: int32) group 256 {
     let i = global_id()
     if i < n { g[i] = v }
 }
-gpu kernel pg_acc64(g: buf[int64], a: buf[int64], n: uint32) group 256 {
+gpu kernel pg_acc64(g: buf[int64], a: buf[int64], n: uint32, divisor: int64) group 256 {
     let i = global_id()
-    if i < n { a[i] = a[i] + g[i] }
+    if i < n { a[i] = a[i] + g[i] * divisor }
 }
-gpu kernel pg_mean32(a: buf[int64], g: buf[int32], n: uint32, k: int64) group 256 {
+gpu kernel pg_mean32(a: buf[int64], g: buf[int32], n: uint32, k: int64, bad: buf[atomic_uint32]) group 256 {
     let i = global_id()
-    if i < n { g[i] = int32(floordiv(a[i] + floordiv(k, int64(2)), k)) }
+    if i < n {
+        let v = floordiv(a[i] + floordiv(k, int64(2)), k)
+        if v < -2147483648 | v > 2147483647 { atomic_add(bad, 0, 1) }
+        g[i] = int32(v)
+    }
 }
 gpu kernel pg_mean64(a: buf[int64], g: buf[int64], n: uint32, k: int64) group 256 {
     let i = global_id()
@@ -1786,6 +1790,11 @@ fn policy_apply(dir: str, batch: str, out: str, kept_cv: tensor[int64, 1], P: HM
     assert(rows - mb * fdiv(rows, mb) == 0, "microbatch must divide batch rows")
     let chunks = fdiv(rows, mb)
     assert(chunks <= 1024, "at most 1024 microbatches per update")
+    let divisor = parse_int(opt("grad_divisor", "1"))
+    assert(divisor >= 1 & divisor <= 256, "grad_divisor must be a power of two in 1..256")
+    let dv = divisor
+    while dv > 1 { assert(dv - fdiv(dv, 2) * 2 == 0, "grad_divisor must be a power of two"); dv = fdiv(dv, 2) }
+    let accumulate = chunks > 1 | divisor > 1
     cv[6] = mb
     cv[7] = shape(tok2)[1]
     let c = HM.cfg_of(cv)
@@ -1802,59 +1811,81 @@ fn policy_apply(dir: str, batch: str, out: str, kept_cv: tensor[int64, 1], P: HM
     let Bw = HM.bwd_bufs(X)
     let am: list[tensor[int64, 2]] = []
     let ag: list[tensor[int64, 2]] = []
-    if chunks > 1 {
+    let restore_bad = zeros("int32", [1])
+    if accumulate {
         for m in P.mats { push(am, zeros("int64", [shape(m.G)[0], shape(m.G)[1]])) }
         for g in P.gains { push(ag, zeros("int64", [shape(g.G)[0], shape(g.G)[1]])) }
     }
     let pg_loaded = clock_ns()
     let losses = zeros("int64", [len(tok)])
-    for j in 0..chunks {
-        let lo = j * X.N
-        let ti = contiguous(tok[lo..lo + X.N])
-        let gi = contiguous(tgt[lo..lo + X.N])
-        let wi = contiguous(w[lo..lo + X.N])
-        let gt = t
-        if chunks > 1 { gt = t * 1024 + j }
-        gpu_batch_begin()
-        if chunks > 1 {
-            # The gathered head writes only touched E rows. Without an optimizer
-            # between microbatches, untouched rows can still contain the previous
-            # microbatch's gradient. Clear them before accumulating a fresh one.
-            for m in P.mats {
-                let n = shape(m.G)[0] * shape(m.G)[1]
-                if GPU { launch(pg_set32, HM.cdiv(n, 256), m.G, n, 0) } else { assign(m.G, 0) }
-            }
+    let retries = 0
+    let discarded = [0, 0, 0]
+    let sat = [0, 0, 0]
+    let gradients_ready = false
+    while -gradients_ready {
+        if retries > 0 {
+            for a in am { assign(a, 0) }
+            for a in ag { assign(a, 0) }
         }
-        HM.forward(X, P, ti, gi)
-        HM.scale_rows(X, wi)
-        HM.backward(X, P, Bw, ti, gt, seed)
-        if chunks > 1 {
-            for i in 0..len(P.mats) {
-                let g = P.mats[i].G
-                let n = shape(g)[0] * shape(g)[1]
-                if GPU { launch(pg_acc32, HM.cdiv(n, 256), g, am[i], n) } else { assign(am[i], am[i] + cast(g, "int64")) }
+        for j in 0..chunks {
+            let lo = j * X.N
+            let ti = contiguous(tok[lo..lo + X.N])
+            let gi = contiguous(tgt[lo..lo + X.N])
+            let wi = contiguous(w[lo..lo + X.N])
+            let gt = t
+            if chunks > 1 { gt = t * 1024 + j }
+            gpu_batch_begin()
+            if accumulate {
+                # The gathered head writes only touched E rows. Without an optimizer
+                # between microbatches, untouched rows can still contain the previous
+                # microbatch's gradient. Clear them before accumulating a fresh one.
+                for m in P.mats {
+                    let n = shape(m.G)[0] * shape(m.G)[1]
+                    if GPU { launch(pg_set32, HM.cdiv(n, 256), m.G, n, 0) } else { assign(m.G, 0) }
+                }
             }
-            for i in 0..len(P.gains) {
-                let g = P.gains[i].G
-                let n = shape(g)[0] * shape(g)[1]
-                if GPU { launch(pg_acc64, HM.cdiv(n, 256), g, ag[i], n) } else { assign(ag[i], ag[i] + g) }
+            HM.forward(X, P, ti, gi)
+            HM.scale_rows(X, floordiv(wi + fdiv(divisor, 2), divisor))
+            HM.backward(X, P, Bw, ti, gt, seed)
+            if accumulate {
+                for i in 0..len(P.mats) {
+                    let g = P.mats[i].G
+                    let n = shape(g)[0] * shape(g)[1]
+                    if GPU { launch(pg_acc32, HM.cdiv(n, 256), g, am[i], n, divisor) } else { assign(am[i], am[i] + cast(g, "int64") * divisor) }
+                }
+                for i in 0..len(P.gains) {
+                    let g = P.gains[i].G
+                    let n = shape(g)[0] * shape(g)[1]
+                    if GPU { launch(pg_acc64, HM.cdiv(n, 256), g, ag[i], n, divisor) } else { assign(ag[i], ag[i] + g * divisor) }
+                }
             }
+            gpu_batch_end()
+            assign(losses[lo..lo + X.N], X.LOSS)
         }
-        gpu_batch_end()
-        assign(losses[lo..lo + X.N], X.LOSS)
+        sat = HM.sat_counts(X)
+        if divisor > 1 & (sat[0] > 0 | sat[2] > 0) {
+            assert(divisor < 256, "policy backward still saturates at grad_divisor=256")
+            for k in 0..3 { discarded[k] = discarded[k] + sat[k] }
+            divisor = divisor * 2
+            retries = retries + 1
+        } else { gradients_ready = true }
     }
     gpu_batch_begin()
-    if chunks > 1 {
+    if accumulate {
         for i in 0..len(P.mats) {
             let g = P.mats[i].G
             let n = shape(g)[0] * shape(g)[1]
             if GPU {
-                launch(pg_mean32, HM.cdiv(n, 256), am[i], g, n, chunks)
+                launch(pg_mean32, HM.cdiv(n, 256), am[i], g, n, chunks, restore_bad)
                 # Optimizer clipping/row normalization must use the accumulated
                 # gradient, not the last microbatch's cached sums of squares.
                 launch(K.rowsq, HM.cdiv(shape(g)[0] * 32, 256), g, X.G.RB.SQ,
                        shape(g)[1], 65536, shape(g)[0], X.G.RB.RO[i])
-            } else { assign(g, cast(floordiv(am[i] + fdiv(chunks, 2), chunks), "int32")) }
+            } else {
+                let restored = floordiv(am[i] + fdiv(chunks, 2), chunks)
+                assert(tmin(tmin(restored)) >= -2147483648 & tmax(tmax(restored)) <= 2147483647, "restored policy gradient outside int32")
+                assign(g, cast(restored, "int32"))
+            }
         }
         for i in 0..len(P.gains) {
             let g = P.gains[i].G
@@ -1868,11 +1899,22 @@ fn policy_apply(dir: str, batch: str, out: str, kept_cv: tensor[int64, 1], P: HM
         # The fast optimizer must not mask it using only the final microbatch.
         if GPU & len(X.H2B) > 0 { launch(pg_set32, HM.cdiv(c.V, 256), X.H2B[0].RF, c.V, 1) }
     }
+    if GPU & divisor > 1 {
+        gpu_batch_end()
+        assert(restore_bad[0] == 0, "restored policy gradient outside int32")
+        gpu_batch_begin()
+    }
     if opt("update", "1") == "1" { HM.update_queue(X, P, lr, CLIP) }
     gpu_batch_end()
     let pg_computed = clock_ns()
     Files.make_dir(out)
     save_tensor(out + "/losses.npy", losses)
+    if opt("diagnostics", "0") == "1" {
+        save_tensor(out + "/saturations.npy", ints_tensor(sat))
+        save_tensor(out + "/backward_scale.npy", ints_tensor([divisor, retries, discarded[0], discarded[1], discarded[2]]))
+        print(format("policy_backward divisor {} retries {} discarded_activation_gain {}", divisor, retries, discarded[0]))
+        print(format("policy_saturations activation_gain {} forward {} weight_gradient {}", sat[0], sat[1], sat[2]))
+    }
     if opt("update", "1") == "1" {
         let r = HM.update_result(X, P, lr, CLIP)
         policy_export(dir, out, kept_cv, P, X, full)
@@ -1885,6 +1927,10 @@ fn policy_apply(dir: str, batch: str, out: str, kept_cv: tensor[int64, 1], P: HM
 }
 
 let mode = arg(0, "steps")
+if mode == "policy_features" {
+    print("policy_features gradient_divisor 1")
+    exit(0)
+}
 if mode == "policy_step" | mode == "policy_serve" {
     let pg_start = clock_ns()
     let dir = arg(1, "")
