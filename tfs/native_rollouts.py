@@ -126,6 +126,7 @@ class NativeRollouts:
         self.environment = {k: v for k, v in os.environ.items() if k.startswith("TERN_")} | dict(environment or {})
         self.timeout, self.runner = timeout, runner
         verify_package(self.package, self.binding, pins)
+        self.binder_capacity = int(np.load(self.binding / "bind.npy", mmap_mode="r", allow_pickle=False)[8])
         for name in ("tokenizer", "tools"):
             if file_sha256(self.checkpoint / f"{name}.json") != pins[name + "_sha256"]:
                 raise ValueError("model/package metadata differs: " + name)
@@ -154,6 +155,8 @@ class NativeRollouts:
         requests = [validate_request(r, self.vocabulary) for r in requests]
         if not 1 <= len(requests) <= 256:
             raise ValueError("one to 256 attempts per invocation")
+        if any(r["user_span"][1] - r["user_span"][0] + 3 > self.binder_capacity for r in requests):
+            raise ValueError("user payload exceeds private binder history before generation")
         specification = dict(context=self.context, requests=requests)
         directory = self.output / identity(specification)
         directory.mkdir(exist_ok=True)

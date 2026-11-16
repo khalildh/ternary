@@ -50,6 +50,10 @@ if gpu { Dec.set_lazy(model, true) }
 let native = Native.load(a[3] + "/session")
 let root = Bind.create(native, a[4], 0, 1)
 let calls_template = Calls.load(a[3] + "/calls")
+for i in 0..count {
+    assert(requests[i][4] - requests[i][3] + 3 <= root.binder.capacity,
+        "rollout user payload exceeds binder history before generation")
+}
 assert(native.vocabulary == config.V & calls_template.caps == native.caps, "rollout package vocabulary/ledger")
 for c in 0..count {
     let r = requests[c]
