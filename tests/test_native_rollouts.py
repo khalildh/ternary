@@ -63,6 +63,7 @@ def test_resume_preserves_completed_failure_and_quarantines_partial(tmp_path):
     api = NativeRollouts.__new__(NativeRollouts)
     api.vocabulary, api.context, api.output = 12, {'fixture':True}, tmp_path
     api.environment = {}
+    api.binder_capacity = 1024
     api.checkpoint = api.package = api.binding = api.binary = tmp_path
     launched = []
     def runner(command, env, input_dir):
