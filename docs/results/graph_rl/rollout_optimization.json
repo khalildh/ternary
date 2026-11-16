@@ -1628,5 +1628,61 @@
       "reused_trajectory_tokens": 2959
     }
   },
-  "sequential_input_positions": 10952
+  "sequential_input_positions": 10952,
+  "reversed_order_check": {
+    "graphs": 4,
+    "attempts_per_measurement": 16,
+    "updates": 0,
+    "checkpoint": "tools-unified-m5c/step_05860",
+    "models_resident": true,
+    "warmup_graphs_per_mode": 1,
+    "rows": [
+      {
+        "mode": "old",
+        "seconds": 4.831780833075754,
+        "exact": true
+      },
+      {
+        "mode": "sequential",
+        "seconds": 4.736670666956343,
+        "exact": true
+      },
+      {
+        "mode": "batched",
+        "seconds": 4.418749833013862,
+        "exact": true
+      },
+      {
+        "mode": "trajectory",
+        "seconds": 5.293219667044468,
+        "exact": true
+      },
+      {
+        "mode": "trajectory",
+        "seconds": 3.9535902090137824,
+        "exact": true
+      },
+      {
+        "mode": "batched",
+        "seconds": 5.029091958072968,
+        "exact": true
+      },
+      {
+        "mode": "sequential",
+        "seconds": 5.1979583750944585,
+        "exact": true
+      },
+      {
+        "mode": "old",
+        "seconds": 5.220210499945097,
+        "exact": true
+      }
+    ],
+    "mean_seconds": {
+      "old": 5.0259956665104255,
+      "sequential": 4.967314521025401,
+      "batched": 4.723920895543415,
+      "trajectory": 4.623404938029125
+    }
+  }
 }

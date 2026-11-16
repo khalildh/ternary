@@ -24,6 +24,15 @@ load and caches. Baseline and final evaluations are outside the training-loop
 interval. The measurements do not establish a universal ranking for other
 models, prompt lengths, or branch divergence rates.
 
+A separate reversed-order check kept all decoders loaded and used the same
+four graphs / 16 attempts at a fixed checkpoint, with no training updates.
+Two measurements per mode averaged 5.03 seconds for the pre-change decoder,
+4.97 for the new sequential decoder, 4.72 for batching, and 4.62 for trajectory
+reuse. All tokens matched. The smaller warm-run gains and variation between
+measurements reinforce that the timing improvements depend on workload and
+system conditions; the new ordinary sampler did not show a large regression
+against the old decoder in this check.
+
 ## Exactness
 
 All four modes produced identical rollout token tapes, model-written/forced
