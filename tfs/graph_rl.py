@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
@@ -578,6 +579,26 @@ def trainer_env(device):
     return {"TERN_DEVICE": device, "TERN_NO_GPU": "0", "TERN_THREADS": "4", "TERN_GC_MAX_MB": "512"}
 
 
+def checkpoint_learning_rate(step, trainer):
+    """Use the native schedule arithmetic; an arbitrary default can reheat a model."""
+    step = Path(step)
+    number = re.fullmatch(r'(?:step|resume)_(\d+)', step.name)
+    schedule = next((p for p in (step/'sched.npy', step.parent/'sched.npy') if p.exists()), None)
+    if not number or schedule is None:
+        raise ValueError('cannot infer checkpoint learning rate; pass --lr explicitly')
+    iteration = int(number[1])
+    result = subprocess.run([str(trainer), 'lr', str(schedule), str(iteration), str(iteration)],
+                            capture_output=True, text=True, timeout=30,
+                            env={**os.environ, **trainer_env('cpu')})
+    rows = [line.split() for line in result.stdout.splitlines() if line.startswith('step ')]
+    if result.returncode or len(rows) != 1 or len(rows[0]) != 6 or rows[0][4] != 'lr':
+        raise ValueError('trainer cannot report checkpoint learning rate; pass --lr explicitly')
+    row = rows[0]
+    if int(row[1]) != iteration or int(row[5]) <= 0:
+        raise ValueError('invalid checkpoint learning rate; pass --lr explicitly')
+    return int(row[5])
+
+
 def optimizer_options(a, step):
     """Resetting moments must not silently rebase the ternary update's LR scale."""
     step = Path(step).resolve()
@@ -600,6 +621,59 @@ def optimizer_options(a, step):
     if peak <= 0:
         raise ValueError("ternary update reference learning rate must be positive")
     return [f"from_opt={int(keep)}", f"peak={peak}"]
+
+
+def load_retention(path, step):
+    """Whole original training documents, retaining their original target masks."""
+    if not path:
+        return []
+    data = json.loads(Path(path).read_text())
+    for name in ("tokenizer", "tools"):
+        digest = hashlib.sha256((Path(step) / f"{name}.json").read_bytes()).hexdigest()
+        if data.get(f"{name}_sha256") != digest:
+            raise ValueError(f"retention {name} differs from checkpoint")
+    docs = data["documents"]
+    if not docs:
+        raise ValueError("empty retention corpus")
+    from tokenizers import Tokenizer
+    vocab = Tokenizer.from_file(str(Path(step) / "tokenizer.json")).get_vocab_size()
+    for doc in docs:
+        ids, mask = doc["ids"], doc["mask"]
+        if not 2 <= len(ids) <= 2048 or len(ids) != len(mask):
+            raise ValueError("invalid retention document length")
+        if any(type(x) is not int or not 0 <= x < vocab for x in ids):
+            raise ValueError("invalid retention token")
+        if any(x not in (0, 1) for x in mask) or mask[0] or not any(mask):
+            raise ValueError("invalid retention target mask")
+    return docs
+
+
+def retention_example(docs, seed, index, weight):
+    # Stateless indexing leaves rollout/replay RNG unchanged and reproduces the
+    # same original document when resuming an inference-only checkpoint suffix.
+    rng = np.random.default_rng([seed, 3000000, index])
+    doc = docs[int(rng.integers(len(docs)))]
+    return (doc["ids"], doc["mask"], round(weight * Q16)), doc["id"]
+
+
+def check_monitor(cases, train, budget):
+    """An optional same-distribution panel still needs unseen inputs/operands."""
+    if not cases or max(len(c['prompt']) for c in cases) + budget >= 2048:
+        raise ValueError('invalid monitor length')
+    if {tuple(c['prompt']) for c in cases} & {tuple(c['prompt']) for c in train}:
+        raise ValueError('monitor prompts overlap training')
+    keys = lambda rows: {json.dumps(k, sort_keys=True) for c in rows for k in c['keys']}
+    if keys(cases) & keys(train):
+        raise ValueError('monitor operands overlap training')
+
+
+def rollout_budget(train_budget, evaluation_budget, train):
+    budget = train_budget or evaluation_budget
+    if not 1 <= budget <= evaluation_budget:
+        raise ValueError('train-budget must be positive and no larger than evaluation budget')
+    if train_budget and max(len(c['teacher']) for c in train) > budget:
+        raise ValueError('train-budget cannot fit a verified teacher completion')
+    return budget
 
 
 def persistent_trainer(a, step):
@@ -627,16 +701,24 @@ def resumable_records(records):
 
 
 def evaluate(step, cases, decoder, circuits, tok, out, budget, device):
-    run = Runner(step, decoder, circuits, device=device)
+    run = None
     rows = []
     try:
         for i, case in enumerate(cases):
+            # Bound native decoder lifetime on larger evaluation panels. Each
+            # case already resets context; model, order and global seeds stay
+            # unchanged across process blocks.
+            if i % 64 == 0:
+                if run is not None:
+                    run.close()
+                run = Runner(step, decoder, circuits, device=device)
             sample = run.sample(case["prompt"], budget, 700000 + i, greedy=True)
             rows.append(dict(id=case["id"], length=case["length"], **outcome(case, sample, circuits.ts, tok),
                              sample=sample))
             print(f"eval {i+1}/{len(cases)} success={rows[-1]['success']}", flush=True)
     finally:
-        run.close()
+        if run is not None:
+            run.close()
     summary = {k: sum(r[k] for r in rows) for k in ("success", "answer_ok", "call_exact", "stopped", "invalid")}
     summary["n"] = len(rows)
     summary["circuit_mismatches"] = sum("circuit_mismatch" in r["sample"] for r in rows)
@@ -671,19 +753,32 @@ def check_corpus(path, tok, v0):
 def run_training(a):
     from tokenizers import Tokenizer
     step, out, data = Path(a.step).resolve(), Path(a.out).resolve(), Path(a.data)
+    if a.lr is None:
+        a.lr = (json.loads((out/'config.json').read_text())['lr'] if a.resume
+                else checkpoint_learning_rate(step, a.trainer))
+        print(f'inherited continuation learning rate: {a.lr} (Q32)', flush=True)
     if any(c in str(out) for c in "\t\r\n"):
         raise ValueError("run output path cannot contain tabs or newlines")
     if a.resume:
         old = json.loads((out / "config.json").read_text())
-        legacy_defaults = dict(eval_every=0, initial_optimizer="reset", trit_peak=None, gradient_divisor=1, prefix_curriculum=0.0)
+        legacy_defaults = dict(eval_every=0, initial_optimizer="reset", trit_peak=None, gradient_divisor=1, prefix_curriculum=0.0,
+                               retention=None, retention_weight=0.0, monitor=None, train_budget=0)
         for key, value in vars(a).items():
-            if key != "resume" and old.get(key, legacy_defaults.get(key)) != value:
+            if key not in ("resume", "stop_after") and old.get(key, legacy_defaults.get(key)) != value:
                 raise ValueError(f"resume configuration changed: {key}")
         if (out / "result.json").exists():
             raise ValueError("run is already complete")
     out.mkdir(parents=True, exist_ok=a.resume)
     train = json.loads((data / "train.json").read_text())
     test = json.loads((data / "test.json").read_text())
+    monitor = json.loads(Path(a.monitor).read_text()) if a.monitor else []
+    if monitor:
+        check_monitor(monitor, train, a.budget)
+        saved = out / 'monitor.json'
+        if a.resume and (not saved.exists() or json.loads(saved.read_text()) != monitor):
+            raise ValueError('monitor changed after preparation')
+        if not a.resume:
+            dump(saved, monitor)
     manifest = json.loads((data / "manifest.json").read_text())
     for split in ("train", "test"):
         expected = manifest.get(f"{split}_sha256")
@@ -696,16 +791,29 @@ def run_training(a):
             raise ValueError(f"{name} differs from prepared curriculum")
     if a.group < 2 or a.graphs_per_update < 1 or a.updates * a.graphs_per_update > len(train):
         raise ValueError("group >= 2 and enough distinct training graphs required")
+    rollout_budget(a.train_budget, a.budget, train)
     if a.rollout_mode in ("batched", "combined") and a.group > 32:
         raise ValueError("batched rollouts support up to 32 attempts per graph")
     if a.decoder_mode == "resident" and a.rollout_mode not in ("batched", "combined"):
         raise ValueError("resident decoder currently requires batched or combined rollouts")
     if a.rollout_mode == "trajectory" and a.device != "gpu":
         raise ValueError("trajectory reuse currently requires the GPU grouped decoder")
-    if a.updates < 1 or a.microbatch < 1 or a.checkpoint_every < 1 or a.budget < 1 or a.lr < 1 or min(a.hint_weight, a.replay_weight) < 0 or not 0 <= a.policy_weight <= 1:
+    if a.updates < 1 or a.microbatch < 1 or a.checkpoint_every < 1 or a.budget < 1 or a.lr < 1 or min(a.hint_weight, a.replay_weight, a.retention_weight) < 0 or not 0 <= a.policy_weight <= 1:
         raise ValueError("positive update/budget/lr and nonnegative auxiliary weights required")
+    if a.retention_weight and not a.retention:
+        raise ValueError("retention-weight requires a retention corpus")
+    retention = load_retention(a.retention, step)
+    if a.retention:
+        digest = hashlib.sha256(Path(a.retention).read_bytes()).hexdigest()
+        pinned = out / "retention_sha256.txt"
+        if a.resume and (not pinned.exists() or pinned.read_text().strip() != digest):
+            raise ValueError("retention corpus changed after preparation")
+        if not a.resume:
+            pinned.write_text(digest + "\n")
     if a.eval_every < 0 or (a.eval_every and a.eval_every % a.checkpoint_every):
         raise ValueError("eval-every must be zero or a positive multiple of checkpoint-every")
+    if a.stop_after < 0 or a.stop_after > a.updates or a.stop_after % a.checkpoint_every:
+        raise ValueError('stop-after must be zero or a full checkpoint iteration within the run')
     if a.gradient_divisor not in (1, 2, 4, 8, 16, 32, 64, 128, 256):
         raise ValueError("gradient-divisor must be a power of two in 1..256")
     if not 0 <= a.prefix_curriculum <= 1:
@@ -719,7 +827,7 @@ def run_training(a):
     if max(len(c["prompt"]) for c in train + test) + a.budget >= 2048:
         raise ValueError("prompt plus rollout budget exceeds the runner's 2048-token cache")
     dump(out / "config.json", {**vars(a), "initial_step": str(step), "objective":
-         "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+         "group-mean REINFORCE + graph CE + language CE + optional retained-tool CE; forced positions excluded",
          "skill_device": "CPU compiled C circuit executor", "policy_device": a.device})
     shutil.copy2(data / "test.json", out / "test.json")
     circuits = Circuits(step, out / "circuits", 2048, reuse_mb=a.skill_cache_mb)
@@ -752,6 +860,13 @@ def run_training(a):
         baseline = json.loads((out / "baseline.json").read_text())["summary"]
     else:
         baseline = evaluate(step, test, a.decoder, circuits, tok, out / "baseline.json", a.budget, a.device)
+    baseline_monitor = None
+    if monitor:
+        if a.resume and (out / 'baseline_monitor.json').exists():
+            baseline_monitor = json.loads((out / 'baseline_monitor.json').read_text())['summary']
+        else:
+            baseline_monitor = evaluate(step, monitor, a.decoder, circuits, tok,
+                                        out / 'baseline_monitor.json', a.budget, a.device)
     replay = np.memmap(a.replay, dtype=np.uint32, mode="r") if a.replay else None
     replay_mask = None
     if a.replay:
@@ -764,6 +879,8 @@ def run_training(a):
     start = time.monotonic()
     records = resumable_records(json.loads((out / "progress.json").read_text())) if a.resume and (out / "progress.json").exists() else []
     completed = len(records)
+    if a.stop_after and a.stop_after <= completed:
+        raise ValueError('stop-after must be beyond the last completed checkpoint')
     previous_seconds = records[-1]["seconds"] if records else 0
     if records:
         step = Path(records[-1]["checkpoint"])
@@ -774,33 +891,41 @@ def run_training(a):
         trainer = persistent_trainer(a, step)
         trainer_start_seconds = time.monotonic() - started
     try:
-        _training_loop(a, step, out, train, circuits, tok, package, replay, replay_mask, rng,
+        _training_loop(a, step, out, train, circuits, tok, package, replay, replay_mask, rng, retention,
                        records, completed, previous_seconds, start, trainer, trainer_start_seconds)
     finally:
         if trainer is not None:
             trainer.close()
     records = json.loads((out / "progress.json").read_text())
     step = Path(records[-1]["checkpoint"])
+    if len(records) < a.updates:
+        stopped = dict(stopped_after_checkpoint=len(records), checkpoint=str(step), updates_requested=a.updates)
+        dump(out / f'stop_{len(records):04d}.json', stopped)
+        print(json.dumps(stopped), flush=True)
+        return
     final = evaluate(step, test, a.decoder, circuits, tok, out / "final.json", a.budget, a.device)
+    final_monitor = (evaluate(step, monitor, a.decoder, circuits, tok, out / 'final_monitor.json', a.budget, a.device)
+                     if monitor else None)
     final_language = language_eval(step, a, out / "final_language.log")
     language_pass = (final_language <= baseline_language + 0.03) if baseline_language is not None else None
     dump(out / "result.json", dict(baseline=baseline, final=final, checkpoint=str(step), updates=records,
          baseline_language_ce=baseline_language, final_language_ce=final_language, language_pass=language_pass,
+         baseline_monitor=baseline_monitor, final_monitor=final_monitor,
          promoted=False))
 
 
-def _training_loop(a, step, out, train, circuits, tok, package, replay, replay_mask, rng,
+def _training_loop(a, step, out, train, circuits, tok, package, replay, replay_mask, rng, retention,
                    records, completed, previous_seconds, start, trainer, trainer_start_seconds):
     resident = []
     try:
-        _training_updates(a, step, out, train, circuits, tok, package, replay, replay_mask, rng,
+        _training_updates(a, step, out, train, circuits, tok, package, replay, replay_mask, rng, retention,
                           records, completed, previous_seconds, start, trainer, trainer_start_seconds, resident)
     finally:
         for runner in resident:
             runner.close()
 
 
-def _training_updates(a, step, out, train, circuits, tok, package, replay, replay_mask, rng,
+def _training_updates(a, step, out, train, circuits, tok, package, replay, replay_mask, rng, retention,
                       records, completed, previous_seconds, start, trainer, trainer_start_seconds, resident):
     keep_decoder = a.decoder_mode != "process" and a.rollout_mode in ("batched", "combined")
     for iteration in range(1, a.updates + 1):
@@ -832,7 +957,7 @@ def _training_updates(a, step, out, train, circuits, tok, package, replay, repla
         try:
             for ci, case in enumerate(cases):
                 prefix, prefix_mask, provided = curriculum_prefix(case, circuits.ts, a.seed + 2000000 + first + ci, a.prefix_curriculum)
-                samples = runner.sample_group(case["prompt"] + prefix, a.budget,
+                samples = runner.sample_group(case["prompt"] + prefix, a.train_budget or a.budget,
                                               [a.seed + (first + ci + 1) * a.group + j for j in range(a.group)],
                                               end_token=case["prompt"][-2])
                 scores = [continuation_outcome(case, s, circuits.ts, tok, prefix, prefix_mask, provided) for s in samples]
@@ -847,9 +972,15 @@ def _training_updates(a, step, out, train, circuits, tok, package, replay, repla
                     mask = ([0] + replay_mask[offset+1:offset+a.replay_length+1].astype(int).tolist()
                             if replay_mask is not None else [0] + [1]*a.replay_length)
                     aux.append((ids, mask, round(a.replay_weight * Q16)))
+                retention_id = None
+                if retention:
+                    # Keep zero-weight rows for matched controls: identical
+                    # padding, microbatch boundaries and rounding seeds.
+                    example, retention_id = retention_example(retention, a.seed, first + ci, a.retention_weight)
+                    aux.append(example)
                 groups.append((samples, rewards, aux))
                 traces.append(dict(case=case, samples=samples, scores=scores, advantages=advantages(rewards).tolist(),
-                                   provided_calls=provided, provided_tokens=len(prefix)))
+                                   provided_calls=provided, provided_tokens=len(prefix), retention_id=retention_id))
         finally:
             if not keep_decoder:
                 runner.close()
@@ -918,6 +1049,7 @@ def _training_updates(a, step, out, train, circuits, tok, package, replay, repla
                    backward_scale=(np.load(step / "backward_scale.npy").tolist()
                                    if updated and (step / "backward_scale.npy").exists() else None),
                    scaffolded_groups=sum(g["provided_calls"] > 0 for g in traces),
+                   retention_examples=sum(g["retention_id"] is not None and a.retention_weight > 0 for g in traces),
                    unscaffolded_successes=sum(s["success"] for g in traces if not g["provided_calls"] for s in g["scores"]),
                    successes=sum(s["success"] for g in traces for s in g["scores"]),
                    circuit_mismatches=sum("circuit_mismatch" in s for g in traces for s in g["samples"]),
@@ -935,8 +1067,14 @@ def _training_updates(a, step, out, train, circuits, tok, package, replay, repla
             language = language_eval(step, a, out / f"eval_{iteration:04d}_language.log")
             checkpoint_eval = dict(iteration=iteration, checkpoint=str(step),
                                    tools=scores, language_ce=language)
+            if a.monitor:
+                checkpoint_eval['monitor'] = evaluate(step, json.loads((out / 'monitor.json').read_text()),
+                                                       a.decoder, circuits, tok,
+                                                       out / f'eval_{iteration:04d}_monitor.json', a.budget, a.device)
             dump(out / f"eval_{iteration:04d}_summary.json", checkpoint_eval)
             print(json.dumps(dict(development=checkpoint_eval)), flush=True)
+        if a.stop_after and iteration >= a.stop_after:
+            break
 
 
 def main():
@@ -975,8 +1113,13 @@ def main():
     run.add_argument("--eval-every", type=int, default=0,
                      help="development evaluation interval in updates; zero disables; multiple of checkpoint-every")
     run.add_argument("--budget", type=int, default=384)
+    run.add_argument("--train-budget", type=int, default=0,
+                     help="optional shorter rollout budget; must fit every verified teacher; evaluation keeps --budget")
+    run.add_argument('--stop-after', type=int, default=0,
+                     help='release resources after this full checkpoint; resume can change this execution limit')
     run.add_argument("--seed", type=int, default=31)
-    run.add_argument("--lr", type=int, default=16777)
+    run.add_argument("--lr", type=int,
+                     help="Q32 learning rate; default inherits the source checkpoint schedule's rate at its saved step")
     run.add_argument("--trit-peak", type=int,
                      help="ternary update reference LR (Q32); default inherits checkpoint peak independently of moment reset")
     run.add_argument("--initial-optimizer", choices=("reset", "preserve"), default="reset",
@@ -991,6 +1134,10 @@ def main():
     run.add_argument("--replay")
     run.add_argument("--replay-weight", type=float, default=0.2)
     run.add_argument("--replay-length", type=int, default=128)
+    run.add_argument("--retention", help="checkpoint-bound JSON with complete original tool-training documents and masks")
+    run.add_argument("--retention-weight", type=float, default=0.0,
+                     help="per-document CE coefficient for original tool replay, separate from language replay")
+    run.add_argument("--monitor", help="additional development panel with disjoint prompts/operands; may share training structures")
     run.add_argument("--language-valid")
     run.add_argument("--language-tokens", type=int, default=4096)
     run.add_argument("--device", choices=("cpu", "gpu"), default="gpu")

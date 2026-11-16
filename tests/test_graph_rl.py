@@ -381,3 +381,116 @@ def test_graph_prefix_curriculum_masks_context_and_rewards_only_remaining_work()
     boundary = len(sample["prompt"]) - 1
     assert (targets[:, :boundary] == -1).all() and not weights[:, :boundary].any()
     assert weights[:, boundary:].any()
+
+
+def test_retention_documents_preserve_masks_and_resume_selection(tmp_path):
+    import hashlib
+    import json
+    from tokenizers import Tokenizer, models
+    from tfs.graph_rl import load_retention, retention_example
+    t = Tokenizer(models.WordLevel({str(i): i for i in range(8)}, unk_token='0'))
+    t.save(str(tmp_path / 'tokenizer.json'))
+    (tmp_path / 'tools.json').write_text('{}')
+    data = {f'{name}_sha256': hashlib.sha256((tmp_path / f'{name}.json').read_bytes()).hexdigest()
+            for name in ('tokenizer', 'tools')}
+    doc = dict(id='original:0:6', ids=[0, 1, 2, 3, 4, 5], mask=[0, 0, 1, 0, 0, 1])
+    data['documents'] = [doc, {**doc, 'id': 'original:6:12'}]
+    p = tmp_path / 'retention.json'
+    p.write_text(json.dumps(data))
+    docs = load_retention(p, tmp_path)
+    first, label = retention_example(docs, 31, 7, 0.5)
+    assert (first, label) == retention_example(docs, 31, 7, 0.5)
+    samples = [dict(prompt=[0, 1], reply=[2], written=[1])] * 2
+    _, targets, weights = policy_batch(samples, [0, 0], [first])
+    assert targets[-1].tolist() == [-1, 2, -1, -1, 5]
+    assert weights[-1, [0, 2, 3]].tolist() == [0, 0, 0]
+    assert first[0] == doc['ids'] and first[1] == doc['mask'] and first[2] == 32768
+    data['documents'][0]['mask'][0] = 1
+    p.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match='mask'):
+        load_retention(p, tmp_path)
+    data['tools_sha256'] = 'incorrect'
+    p.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match='tools'):
+        load_retention(p, tmp_path)
+
+
+def test_retention_splits_only_complete_original_documents():
+    from tfs.graph_retention import select_documents
+    ids = np.array([7, 8, 4, 0, 2, 7, 4, 0, 2, 6, 8, 4, 0, 2, 9])
+    mask = np.array([1, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 1], dtype=np.uint8)
+    # Discard the leading partial document, an overlength complete document,
+    # and the trailing incomplete document. Never shorten any of them.
+    assert select_documents(ids, mask, 0, 4, 4) == [(3, 7)]
+    assert select_documents(ids, mask, 0, 4, 5) == [(3, 7), (7, 12)]
+    with pytest.raises(ValueError, match='length'):
+        select_documents(ids, mask[:-1], 0, 4, 5)
+    mask[5] = 2
+    with pytest.raises(ValueError, match='mask'):
+        select_documents(ids, mask, 0, 4, 5)
+
+
+def test_monitor_allows_shared_structures_but_rejects_seen_inputs():
+    from tfs.graph_rl import check_monitor
+    train = [dict(prompt=[0, 2, 3], keys=[['pair', [1, 2]]], shape='same')]
+    fresh = [dict(prompt=[0, 4, 3], keys=[['pair', [3, 4]]], shape='same')]
+    check_monitor(fresh, train, 384)
+    with pytest.raises(ValueError, match='prompts'):
+        check_monitor(train, train, 384)
+    with pytest.raises(ValueError, match='operands'):
+        check_monitor([{**fresh[0], 'keys': train[0]['keys']}], train, 384)
+
+
+def test_evaluation_process_blocks_keep_case_order_and_global_seeds(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from tfs import graph_rl as g
+    runs, seeds = [], []
+    class Runner:
+        def __init__(self, *args, **kwargs):
+            self.count, self.closed = 0, False
+            runs.append(self)
+        def sample(self, prompt, budget, seed, greedy):
+            assert greedy
+            self.count += 1
+            seeds.append((prompt[0], seed))
+            return {}
+        def close(self):
+            self.closed = True
+    monkeypatch.setattr(g, 'Runner', Runner)
+    monkeypatch.setattr(g, 'outcome', lambda *args: dict(success=True, answer_ok=True, call_exact=True,
+                                                        stopped=True, invalid=False))
+    cases = [dict(id=str(i), prompt=[i], length=1) for i in range(129)]
+    score = g.evaluate(None, cases, None, SimpleNamespace(ts=None), None, tmp_path/'score.json', 384, 'cpu')
+    assert [r.count for r in runs] == [64, 64, 1] and all(r.closed for r in runs)
+    assert seeds == [(i, 700000+i) for i in range(129)]
+    assert score['n'] == score['success'] == 129
+
+
+def test_continuation_rate_uses_checkpoint_step_not_schedule_peak(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from tfs.graph_rl import checkpoint_learning_rate
+    step = tmp_path/'step_05860'
+    step.mkdir()
+    np.save(tmp_path/'sched.npy', np.array([1, 0, 16777, 0, 5860, 6554, 0, 5860, 0]))
+    def native(cmd, **kwargs):
+        assert cmd == ['trainer', 'lr', str(tmp_path/'sched.npy'), '5860', '5860']
+        assert kwargs['env']['TERN_DEVICE'] == 'cpu'
+        return SimpleNamespace(returncode=0, stdout='step 5860 factor 6554 lr 1677\n')
+    monkeypatch.setattr('tfs.graph_rl.subprocess.run', native)
+    assert checkpoint_learning_rate(step, 'trainer') == 1677
+    with pytest.raises(ValueError, match='explicitly'):
+        checkpoint_learning_rate(tmp_path/'unknown', 'trainer')
+    monkeypatch.setattr('tfs.graph_rl.subprocess.run', lambda *a, **k: SimpleNamespace(returncode=0, stdout='unknown mode'))
+    with pytest.raises(ValueError, match='explicitly'):
+        checkpoint_learning_rate(step, 'trainer')
+
+
+def test_shorter_training_budget_keeps_every_complete_teacher():
+    from tfs.graph_rl import rollout_budget
+    rows = [dict(teacher=[1]*234), dict(teacher=[1]*38)]
+    assert rollout_budget(256, 384, rows) == 256
+    assert rollout_budget(0, 384, rows) == 384
+    with pytest.raises(ValueError, match='completion'):
+        rollout_budget(128, 384, rows)
+    with pytest.raises(ValueError, match='larger'):
+        rollout_budget(512, 384, rows)

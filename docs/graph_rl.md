@@ -385,3 +385,67 @@ The [pipeline optimization report](results/graph_rl/pipeline_optimization.md)
 records resident/process timing comparisons and exact checkpoint parity.
 The [rollout optimization report](results/graph_rl/rollout_optimization.md)
 compares sequential, prompt-prefix, trajectory-cache, and batched execution.
+
+### Continuing without reheating the checkpoint
+
+If `--lr` is omitted, the runner asks the native trainer for the saved checkpoint's
+learning rate using its WSD schedule and step number. It does not substitute the
+schedule peak. If that metadata is unavailable, an explicit rate is required.
+Resume retains the recorded run rate. For original M5c step 5860 the native
+schedule reports 1677 Q32; the earlier 8389 continuation was five times higher.
+The separate `--trit-peak` reference still follows the rules above.
+
+### Retaining original tool use
+
+Language replay alone does not explicitly rehearse established tool decisions.
+`python -m tfs.graph_retention --step STEP --source CORPUS/train.bin --out FILE`
+selects complete original documents and their existing masks. Repeat `--source`
+to mix corpora. It checks every used token ID against the checkpoint (including
+the corpus's binding-aware tokenizer where available), excludes partial and
+oversized documents without truncating them, and records source hashes/offsets.
+It never constructs new targets for forced outputs.
+
+Pass `--retention FILE --retention-weight 0.5` to append one original document
+per graph group, alongside graph-teacher and language replay rows. Documents have
+independent context. The selection is deterministic by seed and graph index,
+independent of rollout and language-replay random streams. Checkpoint tokenizer
+and tool hashes are required; resume checks the retention-file hash. An explicit
+retention file with weight zero keeps identical auxiliary rows, padding and
+microbatch layout for a matched control, while giving those rows zero loss.
+
+`--monitor CASES` adds a development panel that may share training graph
+structures, but must have disjoint prompts and tracked operand keys. It is scored
+before training, at development checkpoints, and after training; it never supplies
+gradients. The original `test.json` remains the distinct-structure/wording panel.
+Larger evaluations restart the native decoder every 64 cases, retaining case
+order, greedy sampling and global seeds.
+
+### Repeated dependent chain families
+
+`python -m tfs.graph_curriculum --step STEP --out DIR --development OOD_CASES`
+uses the existing fuzzer to select dependent two-, three- and four-call
+structures. Every call after the first reads the preceding result. It resamples
+constants while preserving operations/references, then uses the existing graph
+oracle and skill specifications to verify every intermediate result and teacher
+trace. Templates are balanced by length and first tool (calc, sort, big, VM).
+
+Each family has separate training, development and reserved final constant
+assignments, tracked operand keys and exact prompts. The family development set
+uses accepted wording and the same structures; the separate OOD panel tests
+unfamiliar structures/wording. These answer different questions and must be
+reported separately. Original-corpus exclusions can be supplied with repeated
+`--exclude`. All settings, family structures and file hashes are saved.
+
+For a bounded family curriculum, `--train-budget 256` can shorten sampled
+training attempts while keeping the normal evaluation `--budget 384`. An
+explicit training budget is rejected if it cannot fit any complete verified
+teacher trace. It does not shorten teacher documents or alter evaluation budgets.
+The default zero retains the existing shared-budget behavior.
+
+For coordinated GPU use, `--updates 128 --stop-after 32` releases the native
+processes after the full update-32 checkpoint and any scheduled development
+checks. It records `stop_0032.json`, not a completed `result.json`. Resume with
+`--resume --stop-after 64` (or zero to finish). This execution limit may change
+on resume; training parameters and data may not. The stop must coincide with a
+full optimizer checkpoint. Stateless tool replay and the existing replay-RNG
+restoration preserve the resumed batch sequence.
