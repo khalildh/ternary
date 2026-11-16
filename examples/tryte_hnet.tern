@@ -14,7 +14,8 @@ type Params = {
 }
 type Encoded = {
     hidden: tensor[float32, 2], probability: tensor[float32, 1],
-    starts: list[int], owners: list[int], chunks: tensor[float32, 2]
+    starts: list[int], owners: list[int], chunks: tensor[float32, 2],
+    raw_hidden: tensor[float32, 2], normalized: logic, fixed_period: int
 }
 type Output = { logits: tensor[float32, 2], encoded: Encoded }
 
@@ -39,12 +40,25 @@ fn validate(p: Params) {
     assert(shape(p.head)[0] == Codec.VOCAB & shape(p.head)[1] == d, "hnet: head shape")
 }
 
-fn encode(p: Params, symbols: list[int]) -> Encoded {
+fn rms(x: tensor[float32, 2]) -> tensor[float32, 2] {
+    let inverse = 1.0 / tsqrt(tsum(x * x) / float(shape(x)[1]) + 0.000001)
+    return x * reshape(inverse, [-1, 1])
+}
+
+fn rms_backward(x: tensor[float32, 2], dy: tensor[float32, 2]) -> tensor[float32, 2] {
+    let d = float(shape(x)[1])
+    let inverse = 1.0 / tsqrt(tsum(x * x) / d + 0.000001)
+    let inner = tsum(dy * x) / d
+    return dy * reshape(inverse, [-1, 1]) - x * reshape(inner * inverse * inverse * inverse, [-1, 1])
+}
+
+fn encode_mode(p: Params, symbols: list[int], normalized: logic, fixed_period: int) -> Encoded {
     validate(p)
     let T = len(symbols)
     assert(T > 0, "hnet: empty sequence")
     let d = shape(p.embedding)[1]
     let h = zeros("float32", [T, d])
+    let raw_hidden = zeros("float32", [T, d])
     let probability = zeros("float32", [T])
     let state = zeros("float32", [1, d])
     let previous_key = zeros("float32", [1, d])
@@ -54,14 +68,21 @@ fn encode(p: Params, symbols: list[int]) -> Encoded {
         let symbol = symbols[t]
         assert(symbol >= 0 & symbol < Codec.VOCAB, "hnet: invalid tryte")
         assign(state, ttanh(p.embedding[symbol..symbol + 1] + linear(state, p.enc)))
-        assign(h[t], state[0])
-        let query = linear(state, p.wq)
-        let key = linear(state, p.wk)
+        assign(raw_hidden[t], state[0])
+        let encoded = state
+        if normalized { encoded = rms(state) }
+        assign(h[t], encoded[0])
+        let query = linear(encoded, p.wq)
+        let key = linear(encoded, p.wk)
         let qnorm = sqrt(float(tsum(tsum(query * query)))) + 0.000001
         let knorm = sqrt(float(tsum(tsum(previous_key * previous_key)))) + 0.000001
         let cosine = float(tsum(tsum(query * previous_key))) / (qnorm * knorm)
         let prob = max(0.0, min(1.0, 0.5 * (1.0 - cosine)))
         if t == 0 { prob = 1.0 }
+        if fixed_period > 0 {
+            prob = 0.0
+            if t % fixed_period == 0 { prob = 1.0 }
+        }
         probability[t] = prob
         if prob >= 0.5 { push(starts, t) }
         push(owners, len(starts) - 1)
@@ -72,14 +93,19 @@ fn encode(p: Params, symbols: list[int]) -> Encoded {
     let selected = zeros("float32", [len(starts), d])
     for j in 0..len(starts) { assign(selected[j], h[starts[j]]) }
     return Encoded { hidden: h, probability: probability, starts: starts, owners: owners,
-                     chunks: linear(selected, p.down) }
+                     chunks: linear(selected, p.down), raw_hidden: raw_hidden,
+                     normalized: normalized, fixed_period: fixed_period }
 }
+
+fn encode(p: Params, symbols: list[int]) -> Encoded { return encode_mode(p, symbols, false, 0) }
 
 fn decode(p: Params, e: Encoded, main: tensor[float32, 2]) -> tensor[float32, 2] {
     assert(shape(main)[0] == len(e.starts) & shape(main)[1] == shape(p.down)[0], "hnet: trunk shape")
     let T = len(e.owners)
     let d = shape(p.embedding)[1]
-    let z = linear(main, p.up)
+    let main_input = main
+    if e.normalized { main_input = rms(main) }
+    let z = linear(main_input, p.up)
     let smooth = zeros("float32", [len(e.starts), d])
     let previous = zeros("float32", [1, d])
     for j in 0..len(e.starts) {
@@ -95,6 +121,7 @@ fn decode(p: Params, e: Encoded, main: tensor[float32, 2]) -> tensor[float32, 2]
         assign(state, ttanh(smooth[j..j + 1] + residual[t..t + 1] + linear(state, p.dec)))
         assign(decoded[t], state[0])
     }
+    if e.normalized { return linear(rms(decoded), p.head) }
     return linear(decoded, p.head)
 }
 

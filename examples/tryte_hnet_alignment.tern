@@ -1,0 +1,125 @@
+# Frozen-teacher transfer targets, inspired by public H-Net AppendixF.
+# Teacher boundaries/embeddings/hidden states are LOSSES ONLY. They never choose
+# student chunks or replace a student's forward vector. BPE lookahead is a
+# target prediction problem, not permission to condition on future bytes.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import tryte_hnet as H
+import tryte_hnet_train as Train
+import tryte_hnet_m5c as Main
+
+let BOS = 515   # conditioning-only alias; never an executable legacy event
+
+type Window = { input: list[int], targets: list[int], teacher_index: list[int],
+                boundary: list[int], source_positions: list[int] }
+type Teacher = { embedding: HM.Mat }
+type Targets = { embedding: tensor[float32, 2], hidden: tensor[float32, 2] }
+fn targets(embedding: tensor[float32, 2], hidden: tensor[float32, 2]) -> Targets {
+    return Targets { embedding: embedding, hidden: hidden }
+}
+type Loss = { input_gradient: tensor[float32, 2], boundary: float, embedding: float,
+              hidden: float, boundary_correct: int, boundary_count: int,
+              target_embedding_rms: float, input_rms: float }
+
+fn window(symbols: tensor[int16, 1], labels: tensor[int16, 1], offsets: tensor[int64, 1],
+          first_token: int, last_token: int) -> Window {
+    let first = offsets[first_token]
+    let last = offsets[last_token]
+    assert(last - first > 5, "alignment: document has no post-BOS input")
+    assert(symbols[first] == 257 & symbols[first + 1] == 259 & symbols[first + 2] == 259 &
+           symbols[first + 3] == 259 & symbols[first + 4] == 258,
+           "alignment: only trusted initial BOS0 frame may collapse")
+    let input = [BOS]
+    let target = [labels[first + 5]]
+    let index = [0]
+    let boundary = [1]
+    let positions = [first + 4]
+    let token = first_token + 1
+    for at in first + 5..last - 1 {
+        while token + 1 < last_token && offsets[token + 1] <= at { token = token + 1 }
+        let begin = offsets[token] == at
+        let matched = token
+        if begin { matched = token - 1 }
+        let expected = 0
+        # BOS is already represented once. The first text token's start must
+        # not send a second BOS to the trunk. Later starts send completed tokens.
+        if begin & token > first_token + 1 { expected = 1 }
+        push(input, symbols[at])
+        push(target, labels[at + 1])
+        push(index, matched - first_token)
+        push(boundary, expected)
+        push(positions, at)
+    }
+    return Window { input: input, targets: target, teacher_index: index,
+                    boundary: boundary, source_positions: positions }
+}
+
+fn load_teacher(step: str) -> Teacher {
+    let c = Dec.load_cfg(step)
+    return Teacher { embedding: HM.mat_frozen(Dec.frozen_w8(step + "/E.npy", c.V, c.D),
+                       load_tensor(step + "/E.e.npy", "int64", 1), 0) }
+}
+
+fn teacher(t: Teacher, trunk: Main.Trunk, student: HM.Ctx, ids: tensor[int64, 1]) -> Targets {
+    let x = zeros("int32", [len(ids), trunk.cfg.D])
+    HM.embed(t.embedding, ids, x)
+    let embedded = cast(x, "float32") * (1.0 / 65536.0)
+    # Read-only teacher forward shares immutable trunk weights; its temporary
+    # forward-only context cannot turn the student context into inference mode.
+    let c = Dec.with_bt(trunk.cfg, 1, len(ids))
+    let X = HM.infer_ctx(student, c)
+    if X.gpu { HM.gpu_sync(X, trunk.params) }
+    return Targets { embedding: embedded, hidden: Main.forward(trunk, X, embedded) }
+}
+
+fn auxiliary(a: Train.Tape, g: Train.Gradient, w: Window, target: Targets,
+             weights: list[float]) -> Loss {
+    assert(len(weights) == 3, "alignment: boundary/embedding/hidden weights")
+    let e = a.encoded
+    let T = len(w.input)
+    let J = len(e.starts)
+    let D = shape(e.chunks)[1]
+    let din = zeros("float32", [J, D])
+    let boundary_loss = 0.0
+    let embedding_loss = 0.0
+    let hidden_loss = 0.0
+    let correct = 0
+    let count = 0
+    let target_energy = 0.0
+    let input_energy = 0.0
+    let wb = weights[0]
+    if e.fixed_period > 0 { wb = 0.0 }
+    for t in 1..T {
+        let y = float(w.boundary[t])
+        let p = 0.00001 + 0.99998 * float(e.probability[t])
+        boundary_loss = boundary_loss - y * log(p) - (1.0 - y) * log(1.0 - p)
+        g.probability[t] = g.probability[t] + wb * 0.99998 * (p - y) / (p * (1.0 - p) * float(T - 1))
+        if (p >= 0.5) == (w.boundary[t] == 1) { correct = correct + 1 }
+        count = count + 1
+    }
+    for j in 0..J {
+        let position = e.starts[j]
+        let i = w.teacher_index[position]
+        assert(i >= 0 & i < len(target.embedding), "alignment: teacher index out of bounds")
+        let te = target.embedding[i]
+        let th = target.hidden[i]
+        let ee = float(tsum(te * te)) / float(D)
+        let he = float(tsum(th * th)) / float(D)
+        let ed = e.chunks[j] - te
+        let hd = a.raw_main[j] - th
+        # Original M5c embeddings are Q16-decoded vectors with much smaller
+        # norm than typical float models. Normalize loss by target energy;
+        # otherwise coefficient0.02 makes embedding matching effectively inert.
+        let ediv = (ee + 0.000001) * float(J * D)
+        let hdiv = (he + 0.000001) * float(J * D)
+        embedding_loss = embedding_loss + float(tsum(ed * ed)) / ediv
+        hidden_loss = hidden_loss + float(tsum(hd * hd)) / hdiv
+        assign(din[j], ed * (2.0 * weights[1] / ediv))
+        assign(g.main[j], g.main[j] + hd * (2.0 * weights[2] / hdiv))
+        target_energy = target_energy + ee
+        input_energy = input_energy + float(tsum(e.chunks[j] * e.chunks[j])) / float(D)
+    }
+    return Loss { input_gradient: din, boundary: boundary_loss / float(max(1, count)),
+        embedding: embedding_loss, hidden: hidden_loss, boundary_correct: correct, boundary_count: count,
+        target_embedding_rms: sqrt(target_energy / float(J)), input_rms: sqrt(input_energy / float(J)) }
+}

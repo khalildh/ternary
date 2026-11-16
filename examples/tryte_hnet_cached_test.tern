@@ -1,0 +1,54 @@
+# BASE OUT: tiny/native cache/full equivalence and actor-interleaving proof.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import tryte_hnet as H
+import tryte_hnet_train as Train
+import tryte_hnet_m5c as Main
+import tryte_hnet_cached as Cached
+let a = args()
+let gpu = env("TERN_DEVICE") == "gpu"
+HM.forward_only()
+let trunk = Main.load(a[0])
+let p = Train.initialize(8, trunk.cfg.D)
+let symbols = [515, 97, 98, 99, 257, 259, 300, 258, 100, 101]
+for period in [0, 4] {
+    let encoded = H.encode_mode(p, symbols, true, period)
+    let X = Main.context(trunk, len(encoded.starts), gpu)
+    let full = H.decode(p, encoded, Main.forward(trunk, X, encoded.chunks))
+    let cached = Cached.create(p, trunk, 32, gpu, true, period, true)
+    let other = Cached.new_actor(cached)
+    let result = zeros("float32", [len(symbols), 729])
+    for i in 0..len(symbols) {
+        let ignored = Cached.step(other, 728 - i)
+        assign(result[i], Cached.step(cached, symbols[i])[0])
+        # Future suffixes and another actor must not affect prefix logits.
+        let prefix = H.encode_mode(p, slice(symbols, 0, i + 1), true, period)
+        let px = Main.context(trunk, len(prefix.starts), gpu)
+        let expected = H.decode(p, prefix, Main.forward(trunk, px, prefix.chunks))
+        assert(tmax(tmax(abs(expected - full[0..i + 1]))) < 0.00001, "normalized prefix causality")
+    }
+    assert(cached.trunk.pos[0] == len(encoded.starts), "cached trunk position counts chunks")
+    let error = float(tmax(tmax(abs(result - full))))
+    print(format("period={} chunks={} cache_max_error={}", period, len(encoded.starts), error))
+    assert(error < 0.002, "cached residual decoder disagrees with batch forward")
+    save_tensor(a[1] + "/cached_" + str(period) + ".npy", result)
+    save_tensor(a[1] + "/full_" + str(period) + ".npy", full)
+}
+# Existing token-entry decoder must equal residual-entry layers for the exact
+# same quantized embedding and preserve its final token scores.
+if -gpu {
+    let c = Dec.load_cfg(a[0])
+    let teacher = Dec.load_params_frozen(c, a[0])
+    let token_decoder = Dec.new_opts(c, teacher, 1, 32, false, [0, 0, 0])
+    let residual_decoder = Dec.new_opts(c, teacher, 1, 32, false, [0, 0, 0])
+    for token in [0, 100, 101, 102] {
+        let ids = tensor([token], "int64")
+        let embedded = zeros("int32", [1, c.D])
+        HM.embed(teacher.mats[0], ids, embedded)
+        let logits = Dec.step(token_decoder, ids)
+        let hidden = Dec.residual_step(residual_decoder, embedded)
+        assert(tmax(tmax(abs(hidden - token_decoder.X.X[c.NL]))) == 0,
+               "residual-entry changed existing cached token layers")
+    }
+}
+print("PASS cached normalized learned/fixed, prefix causality, actor isolation, token seam")

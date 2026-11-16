@@ -1,0 +1,121 @@
+# BASE DATA OUT UNUSED PACKAGE CASES EVENT_BUDGET GPU OFFSET
+# Complete raw-policy generation, pinned compiled execution, exact forced replay,
+# resumed generation and terminal detection. No teacher-selected tool calls.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import tryte_codec as Codec
+import tryte_workflow as W
+import skill_session_v2 as Native
+import skill_bind_session as Bind
+import skill_calls as Calls
+import train_files as Files
+let a = args()
+assert(len(a) == 9, "baseline workflow: BASE DATA OUT UNUSED PACKAGE CASES BUDGET GPU OFFSET")
+let count = parse_int(a[5])
+let budget = parse_int(a[6])
+let gpu = a[7] == "1"
+let offset = parse_int(a[8])
+assert(count > 0 & count <= 32 & budget > 0 & budget <= 512 & offset >= 0, "workflow budget bounds")
+assert(-gpu || env("TERN_DEVICE") == "gpu", "workflow GPU environment")
+assert(Files.make_dir(a[2]) == 0, "workflow requires fresh output")
+let ids = load_tensor(a[1] + "/legacy_ids.npy", "int64", 1)
+let masks = load_tensor(a[1] + "/legacy_mask.npy", "int8", 1)
+let docs = load_tensor(a[1] + "/documents.npy", "int64", 2)
+let controls = load_tensor(a[1] + "/controls.npy", "int8", 1)
+assert(offset + count <= len(docs), "workflow cannot repeat held-out cases")
+HM.forward_only()
+let config = Dec.load_cfg(a[0])
+let weights = Dec.load_params_frozen(config, a[0])
+Dec.load_window(config, a[0])
+let rg = Dec.load_rope_glob(a[0])
+let ri = 1
+let ql = 0
+let ry = tensor([0, 0], "int64")
+for dir in [a[0] + "/..", a[0]] {
+    if file_exists(dir + "/ropeint.npy") { ri = load_tensor(dir + "/ropeint.npy", "int64", 1)[0] }
+    if file_exists(dir + "/qlevels.npy") { ql = load_tensor(dir + "/qlevels.npy", "int64", 1)[0] }
+    if file_exists(dir + "/rope.npy") { ry = load_tensor(dir + "/rope.npy", "int64", 1) }
+    if file_exists(dir + "/codegate.npy") { HM.set_codegate_rec(load_tensor(dir + "/codegate.npy", "int64", 1)) }
+}
+HM.set_rope_int(ri)
+let cy = config
+if ry[0] > 0 { cy = Dec.with_bt(config, 1, ry[0]) }
+let options = [ry[1], ql, 32, 0, -1, 0, ri, 15]
+let model = Dec.new_opts(cy, weights, 1, 4096, gpu, options)
+Dec.load_padding(model, a[0])
+if gpu { Dec.set_lazy(model, true) }
+let native = Native.load(a[4] + "/session")
+let root = Bind.create(native, a[4] + "/binding", 0, 1)
+let calls = Calls.load(a[4] + "/calls")
+assert(len(controls) == native.vocabulary & calls.caps == native.caps, "workflow package vocabulary/ledger")
+let result = zeros("float64", [count, 12])
+for c in 0..count {
+    let doc = docs[offset + c]
+    let stop = doc[0] + 1
+    while stop < doc[1] && masks[stop] == 0 { stop = stop + 1 }
+    assert(stop < doc[1] & stop - doc[0] < 1024 & ids[doc[0]] == 0, "workflow prompt bounds/BOS")
+    let begin = clock_ns()
+    let s = Bind.new_context(root, 0, c + 1)
+    let lm = Dec.new_opts_shared(cy, weights, 1, 4096, gpu, options, [model])
+    Dec.load_padding(lm, a[0])
+    if gpu { Dec.set_lazy(lm, true) }
+    gpu_batch_begin()
+    Calls.queue_initialize(calls, s.actor, s.epoch)
+    gpu_batch_end()
+    W.feed(s, calls, 0, 0, 1)
+    let logits = Dec.step(lm, tensor([0], "int64"))
+    Bind.user_begin(s)
+    for i in doc[0] + 1..stop {
+        Bind.user_token(s, ids[i])
+        W.feed(s, calls, ids[i], 3, 0)
+        logits = Dec.step(lm, tensor([ids[i]], "int64"))
+    }
+    Bind.user_end(s)
+    let prefill_seconds = float(clock_ns() - begin) / 1000000000.0
+    let trace = zeros("int64", [budget, 24]) - 1
+    let emitted = zeros("int64", [budget, 5]) - 1
+    let events = 0
+    let proposals = 0
+    let forced = 0
+    let status = 0  #0 exhausted;1 completion;2 invalid frame;3 blocked event;4 cache full
+    let generation_start = clock_ns()
+    for at in 0..budget {
+        if lm.pos[0] >= lm.Tmax { status = 4; break }
+        let role = 0
+        let token = -1
+        if s.control[0] != 0 {
+            role = 1
+            token = s.control[1]
+            forced = forced + 1
+        } else {
+            proposals = proposals + 1
+            if gpu & config.NG > 0 { token = Dec.sample_independent(lm, [20261116], 0, [1])[0] } else if config.NG > 0 { token = Dec.sample2(logits[0], lm.X.GL[0], 0, config.V, 20261116, lm.pos[0], 0, 1) } else { token = targmax(logits[0]) }
+        }
+        if role == 0 && s.control[2 + token] != 0 { status = 3; break }
+        let frame = Codec.frame(token, controls[token] != 0, native.vocabulary)
+        for j in 0..5 { emitted[at][j] = frame[j] }
+        logits = Dec.step(lm, tensor([token], "int64"))
+        W.feed(s, calls, token, role, 1)
+        W.record(s, calls, token, role, trace, at, [lm.pos[0], lm.pos[0]])
+        events = events + 1
+        if W.completed(s, token, role) { status = 1; break }
+    }
+    let generation_seconds = float(clock_ns() - generation_start) / 1000000000.0
+    let exact = status == 1 & events == doc[1] - stop
+    for j in 0..events {
+        if stop + j >= doc[1] { exact = false; continue }
+        if trace[j][0] != ids[stop + j] { exact = false }
+    }
+    let exact_int = 0
+    if exact { exact_int = 1 }
+    save_tensor(a[2] + "/trace_" + str(c) + ".npy", trace)
+    save_tensor(a[2] + "/symbols_" + str(c) + ".npy", emitted)
+    save_tensor(a[2] + "/ledger_" + str(c) + ".npy", calls.ledger.output)
+    assign(result[c], tensor([float(offset + c), float(stop - doc[0]), float(events), float(proposals),
+        float(forced), float(status), float(exact_int), prefill_seconds, generation_seconds,
+        float(lm.pos[0]), float(lm.pos[0]), float(stop)], "float64"))
+    print(format("case={} events={} model_events={} forced={} status={} exact={} prefill_seconds={} generation_seconds={}",
+        c, events, proposals, forced, status, exact_int, prefill_seconds, generation_seconds))
+}
+save_tensor(a[2] + "/cases.npy", result)
+write_file(a[2] + "/configuration.txt", join(a, "\n") + "\n")

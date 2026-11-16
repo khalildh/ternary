@@ -1025,6 +1025,22 @@ fn step(d: Dec, tok: tensor[int64, 1]) -> tensor[int32, 2] {
     return d.X.LOG
 }
 
+# Advance the existing private KV cache from Q16 residual vectors. This seam
+# intentionally excludes token embedding and final norm/head; H-Net owns them.
+fn residual_step(d: Dec, residual: tensor[int32, 2]) -> tensor[int32, 2] {
+    assert(d.pos[0] < d.Tmax, "decoder residual context full")
+    assert(len(residual) == d.R & shape(residual)[1] == d.c.D, "decoder residual shape")
+    assert(-d.gpu || d.mv, "decoder residual GPU requires matrix-vector path")
+    assign(d.X.X[0], residual)
+    if d.gpu {
+        gpu_batch_begin()
+        mv_layers(d, 0, d.c.NL)
+        gpu_batch_end()
+    } else { cpu_step_mode(d, zeros("int64", [d.R]), false, false) }
+    d.pos[0] = d.pos[0] + 1
+    return d.X.X[d.c.NL]
+}
+
 # RoPE of rows (R, D) Q12 at position p (layer l: rope_glob's tables on its global heads), clamped to +-(2^20 - 1)
 fn rope_at(d: Dec, x: tensor[int32, 2], p, q: logic, l) -> tensor[int64, 2] {
     let X = d.X
@@ -1087,6 +1103,11 @@ fn pb_mults(d: Dec, l) -> (tensor[int64, 4], tensor[int64, 4]) {
 }
 
 fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
+    cpu_step_mode(d, tok, true, true)
+}
+
+# Residual-entry clients share the exact same cached layers without a token head.
+fn cpu_step_mode(d: Dec, tok: tensor[int64, 1], embed: logic, head: logic) {
     let c = d.c
     let X = d.X
     let P = d.P
@@ -1097,7 +1118,7 @@ fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
     let p = d.pos[0]
     let L = p + 1
     let none = zeros("int32", [0, 0])
-    HM.embed(P.mats[0], tok, X.X[0])
+    if embed { HM.embed(P.mats[0], tok, X.X[0]) }
     for l in 0..c.NL {
         HM.inorm(X.X[l], P.gains[HM.gi(l, 0)].g[0], X.HQ[l], X.HA[l], c.D0)
         HM.lin(X.HQ[l], X.HA[l], P.mats[HM.mi(l, 0)], X.RAW, 20, HM.QKV_MAX, none, false)
@@ -1134,9 +1155,11 @@ fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
         HM.cube(X, l, P.mats[HM.mi(l, 3)])
         steer_cpu(d, X.X[l + 1], l, R, steer_row(d, p, R))
     }
-    HM.inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA, c.D0)
-    HM.lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HM.HI32, none, false)
-    if d.h2 { HM.lin(X.FQ, X.FA, P.mats[HM.hi(c)], X.GL, 16, HM.HI32, none, false) }
+    if head {
+        HM.inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA, c.D0)
+        HM.lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HM.HI32, none, false)
+        if d.h2 { HM.lin(X.FQ, X.FA, P.mats[HM.hi(c)], X.GL, 16, HM.HI32, none, false) }
+    }
 }
 
 # the head of the matrix-vector path on the final norm's words (QW, QA): the logits into Y.LOG and (two-level) the

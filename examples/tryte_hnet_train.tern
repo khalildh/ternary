@@ -5,7 +5,8 @@ import tryte_hnet as H
 
 type Tape = {
     encoded: H.Encoded, main: tensor[float32, 2], z: tensor[float32, 2],
-    smooth: tensor[float32, 2], decoded: tensor[float32, 2], logits: tensor[float32, 2]
+    smooth: tensor[float32, 2], decoded: tensor[float32, 2], logits: tensor[float32, 2],
+    raw_main: tensor[float32, 2], head_input: tensor[float32, 2]
 }
 type Gradient = { weights: list[tensor[float32, 2]], main: tensor[float32, 2],
     hidden: tensor[float32, 2], probability: tensor[float32, 1], nll: float, ratio: float }
@@ -44,7 +45,9 @@ fn save(p: H.Params, dir: str) {
 fn tape(p: H.Params, e: H.Encoded, main: tensor[float32, 2]) -> Tape {
     let T = len(e.owners)
     let d = shape(p.embedding)[1]
-    let z = H.linear(main, p.up)
+    let main_input = main
+    if e.normalized { main_input = H.rms(main) }
+    let z = H.linear(main_input, p.up)
     let smooth = zeros("float32", [len(e.starts), d])
     let previous = zeros("float32", [1, d])
     for j in 0..len(e.starts) {
@@ -60,8 +63,10 @@ fn tape(p: H.Params, e: H.Encoded, main: tensor[float32, 2]) -> Tape {
         assign(state, ttanh(smooth[j..j + 1] + residual[t..t + 1] + H.linear(state, p.dec)))
         assign(decoded[t], state[0])
     }
-    return Tape { encoded: e, main: main, z: z, smooth: smooth, decoded: decoded,
-                  logits: H.linear(decoded, p.head) }
+    let head_input = decoded
+    if e.normalized { head_input = H.rms(decoded) }
+    return Tape { encoded: e, main: main_input, z: z, smooth: smooth, decoded: decoded,
+                  logits: H.linear(head_input, p.head), raw_main: main, head_input: head_input }
 }
 
 # Cross entropy on selected target symbols; a target -1 is runtime-forced and
@@ -89,8 +94,9 @@ fn decoder_backward(p: H.Params, a: Tape, targets: list[int], ratio: float, alph
     }
     assert(count > 0, "hnet train: no supervised symbols")
     assign(dl, dl / float(count))
-    assign(w[8], transpose(dl) @ a.decoded)
+    assign(w[8], transpose(dl) @ a.head_input)
     let dh = dl @ p.head
+    if a.encoded.normalized { dh = H.rms_backward(a.decoded, dh) }
     let dx = zeros("float32", [T, d])
     let t = T - 1
     while t >= 0 {
@@ -131,8 +137,11 @@ fn decoder_backward(p: H.Params, a: Tape, targets: list[int], ratio: float, alph
         j = j - 1
     }
     dp[0] = 0.0
+    if a.encoded.fixed_period > 0 { assign(dp, 0.0) }
     assign(w[5], transpose(dz) @ a.main)
-    return Gradient { weights: w, main: dz @ p.up, hidden: hidden, probability: dp,
+    let main_gradient = dz @ p.up
+    if a.encoded.normalized { main_gradient = H.rms_backward(a.raw_main, main_gradient) }
+    return Gradient { weights: w, main: main_gradient, hidden: hidden, probability: dp,
                       nll: nll / float(count), ratio: ratio_loss }
 }
 
@@ -165,12 +174,13 @@ fn encoder_backward(p: H.Params, a: Tape, g: Gradient, symbols: list[int], dmain
     assign(g.weights[2], transpose(dq) @ e.hidden)
     assign(g.weights[3], transpose(dk) @ e.hidden)
     assign(g.hidden, g.hidden + dq @ p.wq + dk @ p.wk)
+    if e.normalized { assign(g.hidden, H.rms_backward(e.raw_hidden, g.hidden)) }
     let t = T - 1
     while t >= 0 {
-        let dx = reshape(g.hidden[t] * (1.0 - e.hidden[t] * e.hidden[t]), [1, d])
+        let dx = reshape(g.hidden[t] * (1.0 - e.raw_hidden[t] * e.raw_hidden[t]), [1, d])
         assign(g.weights[0][symbols[t]], g.weights[0][symbols[t]] + dx[0])
         if t > 0 {
-            assign(g.weights[1], g.weights[1] + transpose(dx) @ e.hidden[t - 1..t])
+            assign(g.weights[1], g.weights[1] + transpose(dx) @ e.raw_hidden[t - 1..t])
             assign(g.hidden[t - 1], g.hidden[t - 1] + (dx @ p.enc)[0])
         }
         t = t - 1

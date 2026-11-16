@@ -1,0 +1,78 @@
+# Causal single-symbol inference. Outer recurrent state and trunk KV caches are
+# actor-private; immutable learned weights can be shared. No prefix recompute.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import tryte_hnet as H
+import tryte_hnet_m5c as Main
+
+type State = { params: H.Params, trunk: Dec.Dec, encoder: tensor[float32, 2],
+    key: tensor[float32, 2], smooth: tensor[float32, 2], decoder: tensor[float32, 2],
+    logits: tensor[float32, 2], position: list[int], normalized: logic, period: int, enabled: logic, options: list[int] }
+
+fn state(p: H.Params, trunk: Dec.Dec, normalized: logic, period: int, enabled: logic, options: list[int]) -> State {
+    let d = shape(p.embedding)[1]
+    return State { params: p, trunk: trunk, encoder: zeros("float32", [1, d]),
+        key: zeros("float32", [1, d]), smooth: zeros("float32", [1, d]),
+        decoder: zeros("float32", [1, d]), logits: zeros("float32", [1, 729]),
+        position: [0], normalized: normalized, period: period, enabled: enabled, options: options }
+}
+
+fn create(p: H.Params, t: Main.Trunk, maximum_chunks: int, gpu: logic,
+          normalized: logic, period: int, enabled: logic) -> State {
+    let original = Dec.load_cfg(t.source)
+    let cy = Dec.with_bt(t.cfg, 1, original.T)
+    let ri = 1
+    let ql = 0
+    let ry = tensor([0, 0], "int64")
+    for dir in [t.source + "/..", t.source] {
+        if file_exists(dir + "/ropeint.npy") { ri = load_tensor(dir + "/ropeint.npy", "int64", 1)[0] }
+        if file_exists(dir + "/qlevels.npy") { ql = load_tensor(dir + "/qlevels.npy", "int64", 1)[0] }
+        if file_exists(dir + "/rope.npy") { ry = load_tensor(dir + "/rope.npy", "int64", 1) }
+    }
+    if ry[0] > 0 { cy = Dec.with_bt(cy, 1, ry[0]) }
+    let options = [ry[1], ql, 32, 0, -1, 0, ri, 15]
+    let decoder = Dec.new_opts(cy, t.params, 1, maximum_chunks, gpu, options)
+    return state(p, decoder, normalized, period, enabled, options)
+}
+
+fn new_actor(parent: State) -> State {
+    let d = parent.trunk
+    let decoder = Dec.new_opts_shared(d.c, d.P, 1, d.Tmax, d.gpu,
+        parent.options, [d])
+    return state(parent.params, decoder, parent.normalized, parent.period, parent.enabled, parent.options)
+}
+
+fn step(s: State, symbol: int) -> tensor[float32, 2] {
+    assert(symbol >= 0 & symbol < 729, "cached H-Net symbol out of range")
+    let p = s.params
+    assign(s.encoder, ttanh(p.embedding[symbol..symbol + 1] + H.linear(s.encoder, p.enc)))
+    let hidden = s.encoder
+    if s.normalized { hidden = H.rms(hidden) }
+    let query = H.linear(hidden, p.wq)
+    let key = H.linear(hidden, p.wk)
+    let qnorm = sqrt(float(tsum(tsum(query * query)))) + 0.000001
+    let knorm = sqrt(float(tsum(tsum(s.key * s.key)))) + 0.000001
+    let probability = max(0.0, min(1.0, 0.5 * (1.0 - float(tsum(tsum(query * s.key))) / (qnorm * knorm))))
+    if s.position[0] == 0 { probability = 1.0 }
+    if s.period > 0 {
+        probability = 0.0
+        if s.position[0] % s.period == 0 { probability = 1.0 }
+    }
+    if probability >= 0.5 {
+        let chunk = H.linear(hidden, p.down)
+        let main = zeros("float32", [1, shape(p.down)[0]])
+        if s.enabled {
+            assert(tmax(tmax(abs(chunk))) < 32767.0, "cached H-Net residual exceeds Q16")
+            main = cast(Dec.residual_step(s.trunk, cast(chunk * 65536.0, "int32")), "float32") * (1.0 / 65536.0)
+        }
+        if s.normalized { main = H.rms(main) }
+        assign(s.smooth, H.linear(main, p.up) * probability + s.smooth * (1.0 - probability))
+    }
+    assign(s.decoder, ttanh(s.smooth + H.linear(hidden, p.residual) + H.linear(s.decoder, p.dec)))
+    let head = s.decoder
+    if s.normalized { head = H.rms(head) }
+    assign(s.logits, H.linear(head, p.head))
+    assign(s.key, key)
+    s.position[0] = s.position[0] + 1
+    return s.logits
+}
