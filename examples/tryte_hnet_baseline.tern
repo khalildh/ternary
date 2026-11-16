@@ -5,7 +5,9 @@ import hybrid_int_model as HM
 import hybrid_int_decode as Dec
 import train_files as Files
 let a = args()
-assert(len(a) == 6, "tryte baseline: BASE DATA OUT DOCUMENTS MAX_SYMBOLS GPU")
+assert(len(a) == 6 || len(a) == 7, "tryte baseline: BASE DATA OUT DOCUMENTS MAX_SYMBOLS GPU [OFFSET]")
+let offset = 0
+if len(a) == 7 { offset = parse_int(a[6]) }
 let count = parse_int(a[3])
 let maximum = parse_int(a[4])
 let gpu = a[5] == "1"
@@ -18,7 +20,7 @@ let docs = load_tensor(a[1] + "/documents.npy", "int64", 2)
 let offsets = load_tensor(a[1] + "/legacy_offsets.npy", "int64", 1)
 let byte_flags = load_tensor(a[1] + "/byte_flags.npy", "int8", 1)
 let controls = load_tensor(a[1] + "/controls.npy", "int8", 1)
-assert(count <= len(docs), "tryte baseline: cannot repeat held-out documents")
+assert(offset >= 0 & offset + count <= len(docs), "tryte baseline: cannot repeat held-out documents")
 let base = Dec.load_cfg(a[0])
 assert(len(controls) == base.V, "tryte baseline: data vocabulary differs")
 HM.forward_only()
@@ -37,7 +39,7 @@ for dir in [a[0] + "/..", a[0]] {
 }
 let result = zeros("float64", [count, 8])
 for d in 0..count {
-    let doc = docs[d]
+    let doc = docs[offset + d]
     let old_start = doc[0]
     let old_end = doc[1]
     while offsets[old_end] - doc[2] > maximum + 1 { old_end = old_end - 1 }

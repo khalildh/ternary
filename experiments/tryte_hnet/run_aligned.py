@@ -31,7 +31,9 @@ def main():
     p.add_argument('--block-size', type=int, default=64)
     p.add_argument('--seconds', type=int, default=600)
     p.add_argument('--package', type=Path)
-    p.add_argument('--data', type=Path, help='Workflow held-out DATA override')
+    p.add_argument('--data', type=Path, help='Training, scoring or workflow DATA override')
+    p.add_argument('--replay-data',type=Path,help='Explicit language replay corpus for skills')
+    p.add_argument('--replay-period',type=int,choices=[2,4,8],default=4)
     p.add_argument('--cases', type=int, default=31)
     p.add_argument('--event-budget', type=int, default=256)
     p.add_argument('--baseline-candidate', type=Path, help='Compare two ordinary M5c checkpoints instead of H-Net')
@@ -54,12 +56,19 @@ def main():
            'TERN_GC_MAX_MB':'256', 'TERN_GC_STATS':'1',
            'TERN_METAL_HEAP_WINDOW_MB':'16', 'TERN_METAL_HEAP_TRACE':'1', 'TERN_LINE_BUFFERED':'1', 'OMP_NUM_THREADS':'4',
            'VECLIB_MAXIMUM_THREADS':'4', 'TERN_TRYTE_VERIFY_RETRY':'1'}
+    env['TERN_TRYTE_REPLAY_PERIOD']=str(a.replay_period)
     started = time.monotonic()
     manifest = dict(arguments={k:str(v) if isinstance(v,Path) else v for k,v in vars(a).items()},
                     sources={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest()
                              for path in sorted((ROOT/'examples').rglob('*.tern'))}, binaries={},stages=[])
     manifest['runtime_sources']={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest()
                                 for path in sorted((ROOT/'tern').glob('rt*')) if path.is_file()}
+    manifest['execution_environment']={k:v for k,v in env.items() if k.startswith('TERN_') or k in ['OMP_NUM_THREADS','VECLIB_MAXIMUM_THREADS']}
+    def pin_directory(path):
+        path=Path(path).resolve()
+        return dict(path=str(path),sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in sorted(path.iterdir()) if p.is_file() and p.suffix in ('.npy','.json','.txt')})
+    manifest['explicit_inputs']={name:pin_directory(path) for name,path in [('data',a.data),('replay',a.replay_data),('initial',a.initial)] if path}
     def persist():
         (a.out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     def stage(name,binary,arguments,cap=120,base=None):
@@ -116,11 +125,13 @@ def main():
     if a.phase=='score':
         # Development uses separate documents32..39; historical32-document test
         # set remains unchanged and is reported as previously inspected.
-        for split,count,offset in [('dev',8,32),('historical-test',32,0)]:
+        panels=[('dev',8,32),('historical-test',32,0)] if a.data is None else [('explicit',a.cases,a.offset)]
+        for split,count,offset in panels:
             stage(split,'tryte_hnet_aligned_score',lambda out,count=count,offset=offset:
-                  [valid,out,a.initial,count,2048,1,offset])
-        stage('graph-teacher-forced','tryte_hnet_aligned_score',lambda out:
-              [graph_valid,out,a.initial,31,2048,1,0])
+                  [a.data or valid,out,a.initial,count,2048,1,offset])
+        if a.data is None:
+            stage('graph-teacher-forced','tryte_hnet_aligned_score',lambda out:
+                  [graph_valid,out,a.initial,31,2048,1,0])
         return
     if a.phase=='workflow':
         from tfs.session2 import verify_bundle
@@ -165,8 +176,8 @@ def main():
                   cap=600,base=checkpoint)
         return
     current=a.initial.resolve() if a.initial else '-'
-    data=train if a.phase=='language' else graph
-    replay='-' if a.phase=='language' else train
+    data=a.data or (train if a.phase=='language' else graph)
+    replay='-' if a.phase=='language' else (a.replay_data or train)
     for local in range(0,a.updates,a.block_size):
         previous=current
         count=min(a.block_size,a.updates-local)

@@ -7,6 +7,7 @@ import tryte_hnet_m5c as Main
 import tryte_hnet_cached as Cached
 import tryte_codec as Codec
 import tryte_workflow as W
+import skill_workflow_events as Events
 import tryte_mixed as Mixed
 import skill_session_v2 as Native
 import skill_bind_session as Bind
@@ -143,7 +144,7 @@ for c in 0..count {
         W.feed(s, calls, token, role, 1)
         W.record(s, calls, token, role, trace, events, [lm.position[0], lm.trunk.pos[0]])
         events = events + 1
-        if W.completed(s, token, role) { status = 1; break }
+        if Events.completed(s, token, role) { status = 1; break }
     }
     let generation_seconds = float(clock_ns() - generation_start) / 1000000000.0
     # Legacy whole-trace/sentinel equality is not a mixed-text workflow score.

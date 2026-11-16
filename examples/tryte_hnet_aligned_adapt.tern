@@ -34,6 +34,10 @@ let gpu = a[7] == "1"
 let offset = parse_int(a[8])
 let mode = a[9]
 let width = parse_int(a[10])
+let replay_period = 4
+let requested_period = env("TERN_TRYTE_REPLAY_PERIOD")
+if len(requested_period) > 0 { replay_period = parse_int(requested_period) }
+assert(replay_period == 2 | replay_period == 4 | replay_period == 8, "aligned adaptation: replay period2/4/8")
 assert(mode == "learned" || mode == "fixed" || mode == "no-trunk", "aligned adapt: unknown control")
 assert(steps != 0 & abs(steps) <= 1024 & maximum >= 8 & maximum <= 2048 & offset >= 0,
        "aligned adaptation: bounded steps/windows")
@@ -77,8 +81,8 @@ for step in 0..abs(steps) {
     let selected = iteration
     let is_replay = 0
     if steps > 0 & a[11] != "-" {
-        let replay_before = HM.fdiv(iteration + 3, 4)
-        if iteration % 4 == 0 { current = replay; selected = HM.fdiv(iteration, 4); is_replay = 1 } else { selected = iteration - replay_before }
+        let replay_before = HM.fdiv(iteration + replay_period - 1, replay_period)
+        if iteration % replay_period == 0 { current = replay; selected = HM.fdiv(iteration, replay_period); is_replay = 1 } else { selected = iteration - replay_before }
     }
     let chosen = selected - len(current.documents) * HM.fdiv(selected, len(current.documents))
     let doc = current.documents[chosen]
@@ -163,4 +167,5 @@ if steps > 0 { next = offset + steps }
 save(p, a[2], period, enabled, next)
 save_tensor(a[2] + "/documents.npy", result)
 write_file(a[2] + "/configuration.txt", join(a, "\n") + "\n")
+write_file(a[2] + "/replay_period.txt", str(replay_period) + "\n")
 print(format("done updates_budget={} seconds={}", steps, float(clock_ns() - begin) / 1000000000.0))

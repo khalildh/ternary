@@ -128,10 +128,10 @@ def test_aligned_driver_exact_continuation_and_controls(tmp_path):
     source_path=ROOT/'examples/tryte_hnet_aligned_adapt.tern'
     executable=tmp_path/'adapt'
     build(source_path.read_text(),str(executable),path=str(source_path))
-    env={**os.environ,'TERN_NO_GPU':'1','TERN_DEVICE':'cpu','TERN_TRYTE_VERIFY_RETRY':'1'}
-    def run(output,initial,steps,offset=0,mode='learned',replay='-'):
+    env={**os.environ,'TERN_NO_GPU':'1','TERN_DEVICE':'cpu','TERN_TRYTE_VERIFY_RETRY':'1','TERN_TRYTE_REPLAY_PERIOD':'4'}
+    def run(output,initial,steps,offset=0,mode='learned',replay='-',period=4):
         command=[executable,base,data,output,initial,str(steps),'16','.001','0',str(offset),mode,'4',replay]
-        result=subprocess.run(list(map(str,command)),cwd=ROOT,env=env,capture_output=True,text=True,timeout=45)
+        result=subprocess.run(list(map(str,command)),cwd=ROOT,env=env|{'TERN_TRYTE_REPLAY_PERIOD':str(period)},capture_output=True,text=True,timeout=45)
         assert result.returncode==0,result.stdout+result.stderr
     whole,first,resumed=(tmp_path/x for x in ['whole','first','resumed'])
     run(whole,'-',4,replay=data)
@@ -145,6 +145,14 @@ def test_aligned_driver_exact_continuation_and_controls(tmp_path):
     np.testing.assert_array_equal(full[:,[i for i in range(19) if i!=7]],split[:,[i for i in range(19) if i!=7]])
     np.testing.assert_array_equal(full[:,17],[1,0,0,0])
     np.testing.assert_array_equal(full[:,4],[3,3,4,3])
+    paired,pa,pb=(tmp_path/x for x in ['paired','paired-a','paired-b'])
+    run(paired,'-',4,replay=data,period=2)
+    run(pa,'-',2,replay=data,period=2)
+    run(pb,pa,2,2,replay=data,period=2)
+    for name in NAMES:np.testing.assert_array_equal(np.load(paired/(name+'.npy')),np.load(pb/(name+'.npy')))
+    np.testing.assert_array_equal(np.load(paired/'documents.npy')[:,17],[1,0,1,0])
+    np.testing.assert_array_equal(np.load(paired/'documents.npy')[:,4],[3,3,4,4])
+    assert (paired/'replay_period.txt').read_text()=='2\n'
     evaluated=tmp_path/'evaluated'
     run(evaluated,whole,-2)
     np.testing.assert_array_equal(np.load(evaluated/'documents.npy')[:,4],[3,4])
@@ -157,6 +165,17 @@ def test_aligned_driver_exact_continuation_and_controls(tmp_path):
     assert result.returncode==0,result.stdout+result.stderr
     np.testing.assert_allclose(np.load(scored/'documents.npy')[:,:7],
                                np.load(evaluated/'documents.npy')[:,:7],atol=1e-6)
+    np.save(data/'legacy_mask.npy',np.array([0,1,1,0,1,1],np.int8))
+    controls=np.zeros(cfg.V,np.int8);controls[0]=1;np.save(data/'controls.npy',controls)
+    baseline_source=ROOT/'examples/tryte_hnet_baseline.tern';baseline_executable=tmp_path/'baseline'
+    build(baseline_source.read_text(),str(baseline_executable),path=str(baseline_source))
+    baseline_out=tmp_path/'baseline-offset'
+    result=subprocess.run(list(map(str,[baseline_executable,base,data,baseline_out,1,16,0,1])),
+                          cwd=ROOT,env=env,capture_output=True,text=True,timeout=45)
+    assert result.returncode==0,result.stdout+result.stderr
+    reference=np.load(baseline_out/'documents.npy')
+    np.testing.assert_array_equal(reference[0,1:3],[3,6])
+    assert reference[0,4]==4
     for mode in ['fixed','no-trunk']:
         trained=tmp_path/mode
         run(trained,'-',2,mode=mode)
