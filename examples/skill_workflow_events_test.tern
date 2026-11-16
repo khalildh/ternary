@@ -1,0 +1,10 @@
+import skill_workflow_events as W
+assert(W.terminal(4,0,-1,0,0), "idle assistant END completes")
+for token in [0,1,2,3,5] {
+    assert(-W.terminal(token,0,-1,0,0), "other chat/control IDs never complete")
+}
+assert(-W.terminal(4,1,-1,0,0), "forced END never completes assistant")
+assert(-W.terminal(4,0,1,0,0), "owned END never completes")
+assert(-W.terminal(4,0,-1,1,0), "binding END never completes")
+assert(-W.terminal(4,0,-1,0,1), "pending force never completes")
+print("ordinary workflow terminal contract passed")

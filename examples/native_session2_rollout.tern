@@ -3,7 +3,7 @@
 # Raw policy + fail-closed admission; no constrained renormalization.
 import hybrid_int_model as HM
 import hybrid_int_decode as Dec
-import tryte_workflow as W
+import skill_workflow_events as W
 import skill_session_v2 as Native
 import skill_bind_session as Bind
 import skill_calls as Calls

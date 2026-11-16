@@ -89,6 +89,9 @@ def read_attempt(directory, request, vocabulary):
         raise ValueError("native provenance counters differ")
     if (~admitted).any() and (code != 3 or admitted[-1] or not admitted[:-1].all() or decisions[-1, 1] != 0):
         raise ValueError("rejected action must be the final unexecuted MODEL proposal")
+    if code == 1 and (not len(trace) or decisions[-1, 0] != 4 or decisions[-1, 1] != 0
+                      or not admitted.all() or trace[-1, 19] >= 0 or trace[-1, 18] != 0 or trace[-1, 22] != 0):
+        raise ValueError("completion requires idle MODEL END4 without pending force")
     masks = []
     for i in range(int(status[7])):
         path = directory / f"mask_{i}.npy"
