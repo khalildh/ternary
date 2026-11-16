@@ -1,0 +1,4 @@
+-r requirements.txt
+torch==2.15.0
+scikit-learn==1.7.2
+s-means @ git+https://github.com/suayptalha/s-means.git@83c20d09621bf8be2b7ca896359d17c1cca54f0c
