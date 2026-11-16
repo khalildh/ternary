@@ -88,12 +88,39 @@ last full checkpoint and regenerates any later updates with the original seeds
 and replay positions. A final batch with zero gradient still saves the resident
 state, without applying an optimizer step or weight decay.
 
-The decoder still loads the new inference snapshot each update. Trainer
-residency and rollout batching are separate options; neither moves circuit
-execution onto the GPU. `progress.json` records decoder startup,
+The default `--decoder-mode process` releases the decoder between updates.
+Opt-in `--decoder-mode resident` retains it for batched and combined rollouts.
+After an update it loads the new snapshot into the existing inference buffers, refreshes packed/half weight representations and invalidates
+every KV history and output-head permutation. Pooled row-count contexts and
+immutable RoPE tables survive. Tokenizer, tool, grouping and attention metadata
+must remain identical; the host rejects a mismatch before sending a reload.
+Checkpoints are immutable snapshots in distinct directories. Residency is
+experimental: lower reload costs did not consistently improve total training
+time on the measured 24 GB Mac. Rebuild the decoder for the reload protocol.
+
+The batched decoder allocates inference-only parameters/workspaces, retaining no
+matrix gradient, momentum or master buffers. Reload reads each int16 master
+temporarily and converts it directly into the existing int8 weights on Metal;
+the same kernel checks that packed ternary embeddings remain ternary. Packed
+weights are regenerated, and the shared half-weight cache is marked stale.
+The CPU path uses the corresponding integer conversion. The tensor loader skips
+range scans only when the stored and requested integer dtypes are identical;
+narrowing and other dtype conversions keep their validation.
+
+`--rollout-prefill 64` limits the batched decoder's prefill workspace capacity.
+It does not limit the conversation or training sequence length: longer prefixes
+are processed in multiple chunks with the same attention history. This avoids
+retaining workspaces sized for long generic-generation prefills while the
+trainer runs. The value is configurable for workloads with longer prefixes.
+
+Trainer residency and rollout batching are separate options; neither moves
+circuit execution onto the GPU. `progress.json` records decoder startup/reload,
 rollout, batch-write, trainer startup, and train/save wall times. `train.log`
 records native setup, compute, and save times (the save interval also includes
-the optimizer's post-dispatch work).
+the optimizer's post-dispatch work). `reload_costs` separates file reads,
+parameter replacement, conversion and packing; prefix allocation/copy timers
+measure the extra costs of sharing decoder histories.
+See [resident decoder measurements](results/graph_rl/resident_decoder.md).
 
 ### Rollout batching and reusable state
 
@@ -144,21 +171,25 @@ Changed tool outputs therefore invalidate reuse like any other differing token.
 `reused_trajectory_tokens` counts additional supplied positions whose model
 encoding was skipped by the native cache. The counters do not overlap.
 
-`--rollout-mode combined` batches attempts while computing each distinct complete
-token history once. Logical attempts map to computed decoder rows. The grouped
+`--rollout-mode combined` batches attempts while computing their identical common
+token history once. Logical attempts map to one computed decoder row. The grouped
 output head samples independently with each logical attempt's original seed and
-position. When tokens diverge, a GPU kernel copies the shared KV prefix into
-separate rows; later equal tokens never merge previously diverged histories.
-Forced-only spans can branch inside a multi-token prefill. Each new graph resets
-history ownership; each updated model snapshot starts a new decoder.
+position. At the first divergence, a GPU kernel copies the shared KV prefix into
+the full batch's separate rows, and decoding continues through the ordinary
+batched path. This avoids intermediate two/three-row contexts and repeated
+prefix copies. Later equal tokens never merge previously diverged histories.
+The switch can occur inside a multi-token prefill. Each new graph resets
+history ownership; each updated model snapshot invalidates all histories.
 `shared_input_positions` counts avoided row-position computations relative to
 the padded batch, `computed_input_positions` counts work actually performed,
-and `prefix_branches` counts increases in the number of distinct histories.
+and `prefix_branches` counts switches to a full batch (at most one per graph).
 
-The current implementation pools contexts for each encountered row count. Weights
-and immutable RoPE tables are shared, but each pooled context has private KV and
-working buffers. This saves computation at an added memory cost and can lose
-time to copying/allocation, especially for small batches that diverge early.
+The implementation retains one single-row context and one full-batch context.
+Weights and immutable RoPE tables are shared, but each context has private KV and
+working buffers. The earlier tree of intermediate row counts remains accessible
+through native `batch_share=1` for parity tests; the runner selects the single
+switch with `batch_share=2`. This saves computation at an added memory cost and
+can lose time to copying/allocation when batches diverge early.
 It is an opt-in experiment; ordinary batching remains the default.
 
 ### Reusing compiled pure-skill transitions
@@ -178,6 +209,17 @@ transition if these circuit inputs/state match; matching tool names or literal
 arguments alone is insufficient. The lookup hash only selects a candidate:
 feature and full KV equality are checked before accepting a hit.
 
+Live lanes first compare against the preceding lane’s actual completed state.
+When the position, features and all prior K/V bytes match, they copy its result
+directly, avoiding a snapshot allocation. Prompt tokens are fed across lanes
+one position at a time to enable this path. Reset invalidates the source position;
+detach and destruction remove non-owning source pointers. Batched lanes
+recompute on a mismatch without constructing a snapshot: snapshot allocation
+and prefix copies erased the savings in measured training runs. Sequential
+attempts retain the bounded snapshot cache. The byte option enables both paths;
+batched execution does not add snapshots, though earlier sequential evaluations
+may have populated the cache.
+
 A hit restores the computed wires, fire/code output and new attention-cache row
 into the consumer's own context. Arbitration still runs independently, as do
 the Python specification checks. Scratch arrays are excluded because the native
@@ -188,7 +230,7 @@ different positions or arbitrary semantically equivalent sessions.
 
 The byte limit bounds stored entries; peak native cache memory also includes
 metadata and one temporary entry (at most half the configured limit).
-`skill_reuse` logs hits/misses/bypasses and stored/peak cache bytes;
+`skill_reuse` logs hits/misses/bypasses, the `live_hits` subset, and stored/peak cache bytes;
 `circuit_seconds` measures native circuit execution, including cache lookup/copy.
 All circuit calls are serialized, and contexts hold the shared cache alive.
 See [combined reuse measurements](results/graph_rl/combined_reuse.md) for exactness,

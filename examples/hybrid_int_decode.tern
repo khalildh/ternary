@@ -118,14 +118,18 @@ fn load_cfg(run) -> HM.Cfg {
     return HM.cfg_of(load_tensor(path, "int64", 1))
 }
 fn load_params(c: HM.Cfg, dir) -> HM.Params {
-    return _load_params(c, dir, false)
+    return _load_params(c, dir, false, false)
 }
 
 # Frozen bases need W8 and row scales for forward/backward-through only. Avoid
 # allocating masters, full matrix gradients and momentum for inference or a
 # separate latent-module training pilot. The default loader remains trainable.
 fn load_params_frozen(c: HM.Cfg, dir) -> HM.Params {
-    return _load_params(c, dir, true)
+    return _load_params(c, dir, true, true)
+}
+
+fn load_params_inference(c: HM.Cfg, dir) -> HM.Params {
+    return _load_params(c, dir, true, false)
 }
 
 # Check the checkpoint writer's canonical little-endian, C-order int16 NPY
@@ -175,7 +179,7 @@ fn frozen_w8(path: str, rows, cols) -> tensor[int8,2] {
     return w
 }
 
-fn _load_params(c: HM.Cfg, dir, frozen: logic) -> HM.Params {
+fn _load_params(c: HM.Cfg, dir, frozen: logic, stream: logic) -> HM.Params {
     if c.NG > 0 { load_groups(c, dir) }
     let mats = []
     let gains = []
@@ -184,7 +188,9 @@ fn _load_params(c: HM.Cfg, dir, frozen: logic) -> HM.Params {
         let scales = load_tensor(p + ".e.npy", "int64", 1)
         if frozen {
             let dims = HM.mat_shape(c,i)
-            push(mats, HM.mat_frozen(frozen_w8(p+".npy",dims[0],dims[1]),scales,0))
+            let w = zeros("int8", [0, 0])
+            if stream { w = frozen_w8(p+".npy",dims[0],dims[1]) } else { w = cast(rshr(cast(load_tensor(p+".npy", "int16", 2), "int64"), 8), "int8") }
+            push(mats, HM.mat_frozen(w,scales,0))
         } else { push(mats, HM.mat_of(load_tensor(p+".npy","int16",2),scales,0)) }
     }
     for i in 0..2 * c.NL + 1 {
@@ -199,6 +205,83 @@ fn load_groups(c: HM.Cfg, dir) {
     if -file_exists(p) { p = dir + "/../groups.npy" }
     if -file_exists(p) { panic(format("{}: a two-level head (cfg NG = {}) without groups.npy", dir, c.NG)) }
     HM.set_groups(c, load_tensor(p, "int64", 1))
+}
+
+# Policy updates change weights, not the inference architecture. Retain the
+# decoder workspaces, update the shared parameter buffers in place, and rebuild
+# every derived matrix representation. The caller invalidates ALL KV contexts.
+# The host additionally verifies tokenizer/tool/attention metadata before reload.
+fn reload_weights(d: Dec, dir: str) -> list[int] {
+    assert(-HM.sparse() & len(d.sv) == 0 & -HM.lora_on(), "weight reload requires a dense unsteered decoder")
+    let c = d.c
+    let costs = [0, 0, 0, 0]
+    if c.NG > 0 {
+        let path = dir + "/groups.npy"
+        if -file_exists(path) { path = dir + "/../groups.npy" }
+        let groups = load_tensor(path, "int64", 1)
+        assert(len(groups) == c.V, "weight reload changed vocabulary")
+        assert(tmin(cast(eq(groups, HM.groups()), "int64")) == 1, "weight reload changed group map")
+    }
+    for i in 0..HM.n_mats(c) {
+        let started = clock_ns()
+        let path = dir + "/" + mat_name(c, i)
+        let master = load_tensor(path + ".npy", "int16", 2)
+        let scales = load_tensor(path + ".e.npy", "int64", 1)
+        costs[0] = costs[0] + clock_ns() - started
+        started = clock_ns()
+        let dst = d.P.mats[i]
+        assert(HM.is_frozen(dst), "weight reload requires inference-only parameters")
+        assert(shape(master)[0] == shape(dst.W)[0] & shape(master)[1] == shape(dst.W)[1] &
+               len(scales) == len(dst.e), "weight reload changed matrix shape")
+        assign(dst.e, scales)
+        costs[1] = costs[1] + clock_ns() - started
+        started = clock_ns()
+        if d.gpu {
+            let trit = 0
+            if i == 0 & len(d.ET) > 0 { trit = 1 }
+            let count = shape(master)[0] * shape(master)[1]
+            gpu_batch_begin()
+            launch(K.dn_reload, HM.cdiv(count, 256), master, dst.W, count, trit)
+            gpu_batch_end()
+        } else { assign(dst.W, cast(rshr(cast(master, "int64"), 8), "int8")) }
+        costs[2] = costs[2] + clock_ns() - started
+    }
+    for i in 0..len(d.P.gains) {
+        let gain = load_tensor(dir + "/" + gain_name(c, i) + ".npy", "int64", 1)
+        assert(len(gain) == shape(d.P.gains[i].g)[1], "weight reload changed gain shape")
+        assign(d.P.gains[i].g, reshape(gain, [1, len(gain)]))
+    }
+    # All row-count contexts share this half-weight cache and sync flag.
+    d.X.G.sync[0] = 0
+    if d.mv {
+        let started = clock_ns()
+        gpu_batch_begin()
+        for i in 0..HM.n_mats(c) {
+            let W = d.P.mats[i].W
+            if i == 0 & len(d.ET) > 0 {
+                launch(K.dn_pack_t, HM.cdiv(c.V * (c.D / 16), 256), W, d.ET[0], c.V, c.D / 16)
+            } else {
+                let rows = shape(W)[0]
+                let cols = shape(W)[1]
+                let seg = cols
+                if i > 0 & HM.mat_kind_c(c, i) == "C" { seg = c.F }
+                let kw = HM.cdiv(cols, seg) * HM.cdiv(seg, 4)
+                launch(K.dn_pack, HM.cdiv(rows * kw, 256), W, d.PW[i], rows, cols, seg, kw)
+            }
+        }
+        gpu_batch_end()
+        costs[3] = clock_ns() - started
+    }
+    reset(d)
+    return costs
+}
+
+# Per-context output-head permutations must also be invalidated: these are
+# mutable derived weights even though the matrix half copies are shared.
+fn invalidate_weights(d: Dec) {
+    reset(d)
+    if len(d.X.H2B) > 0 { d.X.H2B[0].cur[0] = 0 }
+    for x in d.PX { if len(x.H2B) > 0 { x.H2B[0].cur[0] = 0 } }
 }
 
 # sparse pairs (HM.set_sparse; tern/intref_hybrid.py sparse_pairs) from a .npy of thresholds (NL, F^2) int64: for

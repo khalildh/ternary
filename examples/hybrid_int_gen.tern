@@ -177,7 +177,11 @@ if len(argv) < 1 {
 }
 let CK = argv[0]
 let c = Dec.load_cfg(opt("cfg", CK + "/.."))
-let P = Dec.load_params(c, CK)
+let P = HM.params([], [])
+if opt("batch_serve", "0") == "1" {
+    HM.forward_only()
+    P = Dec.load_params_inference(c, CK)
+} else { P = Dec.load_params(c, CK) }
 if opt("sparse", "") != "" { Dec.load_sparse(c, opt("sparse", "")) }
 let R = parse_int(opt("rows", "1"))
 let TMAX = parse_int(opt("tmax", str(c.T)))
@@ -1170,9 +1174,9 @@ if opt("tasks", "") != "" {
 if opt("batch_serve", "0") == "1" {
     assert(R >= 1 & R < Dec.MV_ROWS & c.NG > 0, "batch_serve needs 1..32 rows and grouped head")
     assert(-DIFF & -DRAFT & -BIASED, "batch_serve supports unmodified autoregressive policy")
-    let shared = opt("batch_share", "0") == "1"
+    let shared = opt("batch_share", "0") != "0"
     let prefixes: list[Prefix.Batch] = []
-    if shared { push(prefixes, Prefix.new(D)) }
+    if shared { push(prefixes, Prefix.new(D, opt("batch_share", "0") == "2")) }
     print(format("ready {}", TMAX))
     let going = true
     while going {
@@ -1180,7 +1184,19 @@ if opt("batch_serve", "0") == "1" {
             None => { going = false }
             Some(line) => {
                 let f = split(trim(line), " ")
-                if f[0] == "quit" { going = false } else if f[0] == "reset" {
+                let reload = split(trim(line), "\t")
+                if reload[0] == "reload" {
+                    assert(len(reload) == 2 & opt("raw_policy", "0") == "1", "reload requires a raw-policy checkpoint path")
+                    let before = HM.cfg_vec(c)
+                    let after = HM.cfg_vec(Dec.load_cfg(reload[1]))
+                    assert(len(before) == len(after), "reload changed decoder configuration")
+                    assert(tmin(cast(eq(before, after), "int64")) == 1, "reload changed decoder configuration")
+                    let costs = Dec.reload_weights(D, reload[1])
+                    Dec.invalidate_weights(D)
+                    if shared { Prefix.invalidate_weights(prefixes[0]) }
+                    print(format("reload_cost {} {} {} {}", costs[0], costs[1], costs[2], costs[3]))
+                    print("reloaded 0")
+                } else if f[0] == "quit" { going = false } else if f[0] == "reset" {
                     Dec.reset(D)
                     if shared { Prefix.reset(prefixes[0]) }
                     print("reset 0")
@@ -1213,6 +1229,7 @@ if opt("batch_serve", "0") == "1" {
                         chosen = Prefix.sample(prefixes[0], seeds, tq, active)
                         let st = prefixes[0].stats
                         print(format("shared {} {} {}", st[0], st[1], st[2]))
+                        print(format("shared_cost {} {}", prefixes[0].costs[0], prefixes[0].costs[1]))
                     } else { chosen = Dec.sample_independent(D, seeds, tq, active) }
                     let reply = "bt"
                     for t in to_ints(chosen) { reply = reply + " " + str(t) }

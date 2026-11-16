@@ -4495,6 +4495,17 @@ gpu kernel dn_pack(W: buf[int8], P: buf[int32], rows: uint32, cols: uint32, seg:
     P[i] = pack4(v[0], v[1], v[2], v[3])
 }
 
+# Refresh inference's int8 weights directly from checkpoint masters. Code 90
+# rejects a weight update that would invalidate the packed-trit E representation.
+gpu kernel dn_reload(P: buf[int16], W: buf[int8], n: uint32, trit: uint32) group 256 {
+    let i = global_id()
+    if i < n {
+        let v = rshr(int64(P[i]), 8)
+        if trit != 0 & (v < -1 | v > 1) { gpu_fail(90) }
+        W[i] = int8(v)
+    }
+}
+
 # the maximum / sum of v over a threadgroup of 8 simdgroups (red: 8 elements, one array per call)
 gpu fn red_max(v: int64, red: shared[int64]) -> int64 {
     let m = simd_max(v)

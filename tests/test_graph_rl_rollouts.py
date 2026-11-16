@@ -14,6 +14,23 @@ from tfs.graph_rl import Runner, trainer_env
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class EmptyCircuits:
+    ts = SimpleNamespace(M=np.zeros(80, dtype=np.int64), v0=80)
+    supported = set()
+
+    def fork(self):
+        return EmptyCircuits()
+
+    def reset(self):
+        pass
+
+    def close(self):
+        pass
+
+    def feed(self, token):
+        return -1
+
+
 @pytest.fixture(scope="module")
 def decoder(tmp_path_factory):
     if os.environ.get("GRAPH_RL_DECODER_BINARY"):
@@ -42,7 +59,7 @@ def model(tmp_path):
 
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
 @pytest.mark.parametrize("greedy", [False, True])
-@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("shared", [0, 1, 2])
 def test_batched_sampler_has_private_rng_and_cache(model, decoder, device, greedy, shared):
     if device == "gpu" and not target.METAL:
         pytest.skip("Metal required")
@@ -89,6 +106,98 @@ def test_batched_sampler_has_private_rng_and_cache(model, decoder, device, greed
     finally:
         seq.close()
         batch.close()
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("trit", [False, True])
+def test_resident_decoder_reloads_all_weight_forms(model, decoder, tmp_path, device, shared, trit):
+    import shutil
+    from tfs.graph_rl import BatchedRunner
+    if device == "gpu" and not target.METAL:
+        pytest.skip("Metal required")
+    if trit:
+        e = np.load(model / "E.npy")
+        np.save(model / "E.npy", np.sign(e).astype(np.int16)*256)
+    updated = tmp_path / "updated weights"
+    shutil.copytree(model, updated)
+    # Change embeddings, group scores, transformer matrices, scales and gains.
+    # A gain-only or last-layer-only update would miss stale packed/GEMM copies.
+    cfg = IH.Cfg(*np.load(model / "cfg.npy").tolist())
+    rng = np.random.default_rng(847)
+    for name, _, _ in IH.mat_names(cfg):
+        master = np.load(updated / f"{name}.npy")
+        value = rng.integers(-16000, 16000, master.shape, dtype=np.int16)
+        if trit and name == "E":
+            value = np.sign(value).astype(np.int16)*256
+        np.save(updated / f"{name}.npy", value)
+        scale = np.load(updated / f"{name}.e.npy")
+        np.save(updated / f"{name}.e.npy", np.maximum(1, scale//2))
+    for name in IH.gain_names(cfg):
+        gain = np.load(updated / f"{name}.npy")
+        np.save(updated / f"{name}.npy", gain*3//4)
+    c = EmptyCircuits()
+    resident = BatchedRunner(model, decoder, c, 4, tmax=128, device=device, shared=shared)
+    pid = resident.policy.proc.pid
+    histories = [[0, 2, 9, 4, 3], [0, 2, 17, 9, 20, 4, 3]]
+    old, new = [], []
+    try:
+        # Revisit original weights after the update as well: no old activation
+        # or derived weight may survive either transition.
+        for round_no, step in enumerate((model, updated, model)):
+            if round_no:
+                resident.reload(step)
+            fresh = BatchedRunner(step, decoder, c, 4, tmax=128, device=device, shared=shared)
+            try:
+                rows = []
+                for prompt in histories:
+                    got = resident.sample_group(prompt, 20, [11, 39, 73, 107])
+                    assert got == fresh.sample_group(prompt, 20, [11, 39, 73, 107])
+                    rows.extend(got)
+                if round_no == 0:
+                    old = rows
+                elif round_no == 1:
+                    new = rows
+                else:
+                    assert rows == old
+            finally:
+                fresh.close()
+            assert resident.policy.proc.pid == pid
+        assert new != old  # The test must actually exercise changed behavior.
+        np.save(updated / "qlevels.npy", np.array([4], dtype=np.int64))
+        with pytest.raises(ValueError, match="qlevels.npy"):
+            resident.reload(updated)
+        # Rejected metadata changes leave the running decoder usable.
+        assert resident.sample_group(histories[0], 20, [11, 39, 73, 107]) == old[:4]
+        if trit and device == "gpu":
+            (updated / "qlevels.npy").unlink()
+            e = np.load(updated / "E.npy")
+            e[0, 0] = 2048
+            np.save(updated / "E.npy", e)
+            with pytest.raises(RuntimeError, match="90|ended"):
+                resident.reload(updated)
+    finally:
+        resident.close()
+
+
+@pytest.mark.skipif(not target.METAL, reason="Metal required")
+@pytest.mark.parametrize("shared", [False, True])
+def test_rollout_prefill_chunk_capacity_does_not_change_history(model, decoder, shared):
+    from tfs.graph_rl import BatchedRunner
+    prompt = [0, 2] + [9, 17, 20]*30 + [4, 3]
+    seeds = [11, 39, 73, 107]
+    reference = Runner(model, decoder, EmptyCircuits(), tmax=128, reuse_prompt=False)
+    try:
+        want = reference.sample_group(prompt, 24, seeds)
+    finally:
+        reference.close()
+    for capacity in (16, 64, 256):
+        runner = BatchedRunner(model, decoder, EmptyCircuits(), 4, tmax=128,
+                               shared=shared, prefill=capacity)
+        try:
+            assert runner.sample_group(prompt, 24, seeds) == want
+        finally:
+            runner.close()
 
 
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
@@ -163,7 +272,8 @@ def test_compiled_circuit_contexts_are_isolated(tmp_path, monkeypatch, reuse_mb)
         root.close()
 
 
-def test_skill_reuse_matches_state_not_transformer_history(tmp_path, monkeypatch):
+@pytest.mark.parametrize("live_only", [False, True])
+def test_skill_reuse_matches_state_not_transformer_history(tmp_path, monkeypatch, live_only):
     import ctypes
     from tfs import tools as TL, calc
     from tfs.graph_rl import Circuits
@@ -174,6 +284,8 @@ def test_skill_reuse_matches_state_not_transformer_history(tmp_path, monkeypatch
     monkeypatch.setattr(toolnets, "load", lambda _: (ts, ts.tools))
     root = Circuits(tmp_path / "nets", tmp_path / "native", 128, reuse_mb=8)
     a, b, reference = [root.fork() for _ in range(3)]
+    for c in (a, b):
+        root.lib.tn_context_live_only(c.context, int(live_only))
     root.lib.tn_reuse_attach(reference.context, None)
     root.lib.tn_wire.argtypes = [ctypes.c_int, ctypes.c_int64]
     root.lib.tn_wire.restype = ctypes.c_int64
@@ -197,6 +309,11 @@ def test_skill_reuse_matches_state_not_transformer_history(tmp_path, monkeypatch
             root.lib.tn_context_select(b.context)
             assert [root.lib.tn_wire(0, i) for i in range(len(want))] == want
         assert root.reuse.stats()["hits"] > before
+        assert root.reuse.stats()["live_hits"] > 0
+        # The last live producer may disappear while another lane continues.
+        b.close()
+        b = root.fork()
+        root.lib.tn_context_live_only(b.context, int(live_only))
         # Same final EQ token, different resolved operand and circuit state.
         for c in (b, reference):
             c.reset()
@@ -213,6 +330,8 @@ def test_skill_reuse_matches_state_not_transformer_history(tmp_path, monkeypatch
         assert root.lib.tn_reuse_attach(other_version, root.reuse.pointer) == 1
         root.lib.tn_context_destroy(other_version)
         assert root.reuse.stats()["stored_bytes"] <= 8 * 1048576
+        if live_only:
+            assert root.reuse.stats()["stored_bytes"] == 0
     finally:
         for c in (a, b, reference, root):
             c.close()

@@ -6,10 +6,10 @@ import hybrid_int_model as HM
 import hybrid_int_kernels as K
 
 type Batch = { root: Dec.Dec, pool: list[Dec.Dec], made: list[int], owners: list[int],
-               live: list[int], n: list[int], stats: list[int] }
+               live: list[int], n: list[int], stats: list[int], costs: list[int], split_all: logic }
 
 
-fn new(root: Dec.Dec) -> Batch {
+fn new(root: Dec.Dec, split_all: logic) -> Batch {
     assert(root.h2 & len(root.sv) == 0, "shared-prefix batching requires an unsteered grouped decoder")
     let pool = []
     let made = []
@@ -25,7 +25,7 @@ fn new(root: Dec.Dec) -> Batch {
     if root.R > 1 { pool[0] = Dec.new_rows(root, 1) }
     made[0] = 1
     Dec.reset(pool[0])
-    return Batch { root: root, pool: pool, made: made, owners: owners, live: live, n: [1], stats: [0, 0, 0] }
+    return Batch { root: root, pool: pool, made: made, owners: owners, live: live, n: [1], stats: [0, 0, 0], costs: [0, 0], split_all: split_all }
 }
 
 fn reset(b: Batch) {
@@ -33,8 +33,14 @@ fn reset(b: Batch) {
     Dec.reset(b.pool[0])
     for r in 0..b.root.R { b.owners[r] = 0; b.live[r] = 1 }
     for i in 0..3 { b.stats[i] = 0 }
+    for i in 0..2 { b.costs[i] = 0 }
 }
 fn position(b: Batch) -> int { return Dec.position(b.pool[b.n[0] - 1]) }
+
+fn invalidate_weights(b: Batch) {
+    for i in 0..len(b.pool) { if b.made[i] != 0 { Dec.invalidate_weights(b.pool[i]) } }
+    reset(b)
+}
 
 fn branch(src: Dec.Dec, dst: Dec.Dec, parents: list[int]) {
     let n = Dec.position(src)
@@ -85,6 +91,14 @@ fn feed(b: Batch, ids: list[int], live: list[int]) {
     let fd: list[tensor[int64, 1]] = []
     for p in 0..HM.fdiv(len(ids), R) {
         let old = b.n[0]
+        # Once the attempts diverge, use the ordinary full-width GPU batch.
+        # Avoid several small row-count contexts and repeated prefix copies.
+        if b.split_all & old == R {
+            push(fd, tensor(slice(ids, p * R, (p + 1) * R), "int64"))
+            b.stats[0] = b.stats[0] + R
+            b.stats[1] = b.stats[1] + R
+            continue
+        }
         let parents = []
         let tokens = []
         let claimed = []
@@ -117,15 +131,28 @@ fn feed(b: Batch, ids: list[int], live: list[int]) {
         let nr = len(tokens)
         assert(nr <= R, "too many distinct prefixes")
         if nr > old {
+            if b.split_all {
+                parents = []; tokens = []
+                for r in 0..R {
+                    push(parents, b.owners[r])
+                    push(tokens, ids[p * R + r])
+                    owners[r] = r
+                }
+                nr = R
+            }
             let source = b.pool[old - 1]
             Dec.set_lazy(source, source.gpu)
             if len(fd) > 0 { let lg = Dec.feed(source, fd) }
             fd = []
             if b.made[nr - 1] == 0 {
+                let started = clock_ns()
                 b.pool[nr - 1] = Dec.new_rows(b.root, nr)
                 b.made[nr - 1] = 1
+                b.costs[0] = b.costs[0] + clock_ns() - started
             }
+            let started = clock_ns()
             branch(source, b.pool[nr - 1], parents)
+            b.costs[1] = b.costs[1] + clock_ns() - started
             b.n[0] = nr
             b.stats[2] = b.stats[2] + 1
         }
@@ -142,6 +169,7 @@ fn feed(b: Batch, ids: list[int], live: list[int]) {
 fn sample(b: Batch, seeds: list[int], temp, active: list[int]) -> tensor[int64, 1] {
     assert(len(active) == b.root.R, "shared sampler needs one active flag per attempt")
     for r in 0..b.root.R { assert(active[r] == 0 | b.live[r] != 0, "cannot sample a finished lane") }
+    if b.split_all & b.n[0] == b.root.R { return Dec.sample_independent(b.root, seeds, temp, active) }
     Dec.sample_shared(b.pool[b.n[0] - 1], seeds, temp, active, b.owners, b.root.TOK)
     return b.root.TOK
 }

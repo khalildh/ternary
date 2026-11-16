@@ -58,7 +58,7 @@ typedef struct {
     i64 fire, notfire, code[TN_MAXNB];
 } Tool;
 
-typedef struct {
+typedef struct TNState {
     int error;
     i64 V, v0, nb, NT, NM, tmax;
     const i32 *masked;
@@ -68,6 +68,8 @@ typedef struct {
     i64 forced, fired;
     i64 *e, *s;                                   // (tmax) scores and exps
     struct TNReuse *reuse;                        // optional, owned by the caller
+    i64 last_position, last_token;
+    int live_only;                                // batched lanes need no prefix snapshots
 } TNState;
 
 // Exact per-net transition memoization. Only an explicitly selected pure net
@@ -87,8 +89,15 @@ typedef struct TNReuse {
     u64 tools;
     size_t limit, bytes, peak;
     u64 hits, misses, bypasses;
+    u64 live_hits;
+    TNState *front[TN_MAXT];                       // non-owning, cleared on detach/destroy
     TNEntry slots[TN_REUSE_SLOTS];
 } TNReuse;
+
+static void tn_reuse_forget(TNState *state) {
+    if (state->reuse) for (int t = 0; t < TN_MAXT; t++)
+        if (state->reuse->front[t] == state) state->reuse->front[t] = NULL;
+}
 
 static TNState tn_default;
 static TNState *tn_active = &tn_default;
@@ -189,6 +198,7 @@ EXPORT int tn_init(const uint8_t *blob, i64 tmax) {
     }
     N.on = 1;
     N.forced = -1; N.fired = 0;
+    N.last_position = -1;
     tn_error = 0;
     return 0;
 }
@@ -198,9 +208,14 @@ EXPORT int tn_init(const uint8_t *blob, i64 tmax) {
 EXPORT void tn_context_select(void *context) {
     tn_active = context ? (TNState *)context : &tn_default;
 }
+
+EXPORT void tn_context_live_only(void *context, int on) {
+    if (context) ((TNState *)context)->live_only = on;
+}
 EXPORT void tn_context_destroy(void *context) {
     TNState *state = context;
     if (!state || state == &tn_default) return;
+    tn_reuse_forget(state);
     if (tn_active == state) tn_active = &tn_default;
     for (int t = 0; t < state->NT && t < TN_MAXT; t++) {
         Tool *tool = &state->T[t];
@@ -238,6 +253,7 @@ EXPORT int tn_reuse_attach(void *context, void *cache) {
     TNState *state = context;
     TNReuse *c = cache;
     if (!state || (c && (c->identity != state->T[0].feat_w || c->tmax != state->tmax))) return 1;
+    tn_reuse_forget(state);
     state->reuse = c;
     return 0;
 }
@@ -251,14 +267,14 @@ EXPORT i64 tn_reuse_stat(void *cache, int what) {
     TNReuse *c = cache;
     if (!c) return 0;
     return what == 0 ? c->hits : what == 1 ? c->misses : what == 2 ? c->bypasses :
-           what == 3 ? c->bytes : c->peak;
+           what == 3 ? c->bytes : what == 5 ? c->live_hits : c->peak;
 }
 
 EXPORT void tn_enable(int on) { N.on = on && N.NT > 0; N.forced = -1; N.fired = 0; }
 EXPORT int tn_enabled(void) { return N.on; }
 EXPORT i64 tn_forced(void) { return N.on ? N.forced : -1; }   // the token forced after the last fed one, or -1
 EXPORT int tn_err(void) { return tn_error; }
-EXPORT void tn_reset(void) { N.forced = -1; N.fired = 0; }   // after a cache truncation: the next feed recomputes
+EXPORT void tn_reset(void) { N.forced = -1; N.fired = 0; N.last_position = -1; }
 
 static inline int tn_masked(i64 id) { return (N.mask[id >> 3] >> (id & 7)) & 1; }
 
@@ -382,6 +398,35 @@ static void tn_reuse_value(Tool *T, i64 p, uint8_t *v, int restore) {
 static void tn_step_shared(Tool *T, int t, i64 tok, i64 p) {
     TNReuse *c = N.reuse;
     if (!c || !(c->tools & ((u64)1 << t))) { tn_step(T, tok, p); return; }
+    // In a live batch the previous lane often just computed this transition.
+    // Compare against its ACTUAL current state, avoiding a snapshot allocation
+    // or prefix copy. Its outputs are valid only at its last completed position;
+    // reset/detach/destruction invalidate this route. No hash establishes equality.
+    TNState *source = c->front[t];
+    c->front[t] = tn_active;
+    if (source && source != tn_active && source->last_position == p && !source->error && !tn_error) {
+        Tool *S = &source->T[t];
+        const int8_t *a = tn_features(T, tok), *b = tn_features(S, source->last_token);
+        int equal = 1;
+        for (int f = 0; equal && f < T->nfeat; f++)
+            equal = tn_feature(T, a, tok, f) == tn_feature(S, b, source->last_token, f);
+        for (int h = 0; equal && h < T->nheads; h++) {
+            Head *H = &T->heads[h], *J = &S->heads[h];
+            equal = !memcmp(H->K, J->K, p * H->nq * 4) && !memcmp(H->V, J->V, p * H->nv * 4);
+        }
+        if (equal) {
+            memcpy(T->vals, S->vals, T->n * 8);
+            T->fire = S->fire; T->notfire = S->notfire;
+            memcpy(T->code, S->code, N.nb * 8);
+            for (int h = 0; h < T->nheads; h++) {
+                Head *H = &T->heads[h], *J = &S->heads[h];
+                memcpy(H->K + p * H->nq, J->K + p * H->nq, H->nq * 4);
+                memcpy(H->V + p * H->nv, J->V + p * H->nv, H->nv * 4);
+            }
+            c->hits++; c->live_hits++; return;
+        }
+    }
+    if (N.live_only) { c->misses++; tn_step(T, tok, p); return; }
     size_t row_n = 0;
     for (int h = 0; h < T->nheads; h++) row_n += (T->heads[h].nq + T->heads[h].nv) * 4;
     size_t key_n = (3 + T->nfeat) * 8 + p * row_n;
@@ -457,6 +502,7 @@ EXPORT int tn_feed(i64 tok, i64 p) {
         for (int b = 0; b < N.nb; b++) if (code[b] > 0) id |= (i64)1 << b;    // tfs/net.py decode_code
         N.forced = id;
     }
+    N.last_position = p; N.last_token = tok;
     return 0;
 }
 

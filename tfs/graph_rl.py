@@ -207,8 +207,8 @@ class _CircuitReuse:
             raise RuntimeError("compiled circuit reuse allocation failed")
 
     def stats(self):
-        return dict(zip(("hits", "misses", "bypasses", "stored_bytes", "peak_bytes"),
-                        (int(self.lib.tn_reuse_stat(self.pointer, i)) for i in range(5))))
+        return dict(zip(("hits", "misses", "bypasses", "stored_bytes", "peak_bytes", "live_hits"),
+                        (int(self.lib.tn_reuse_stat(self.pointer, i)) for i in range(6))))
 
     def __del__(self):
         if getattr(self, "pointer", None):
@@ -240,6 +240,7 @@ class Circuits:
             ("tn_forced", [], ctypes.c_int64), ("tn_err", [], ctypes.c_int), ("tn_reset", [], None),
             ("tn_context_create", [ctypes.c_void_p, ctypes.c_int64], ctypes.c_void_p),
             ("tn_context_select", [ctypes.c_void_p], None), ("tn_context_destroy", [ctypes.c_void_p], None),
+            ("tn_context_live_only", [ctypes.c_void_p, ctypes.c_int], None),
             ("tn_reuse_create", [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_int64], ctypes.c_void_p),
             ("tn_reuse_attach", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int),
             ("tn_reuse_destroy", [ctypes.c_void_p], None),
@@ -372,8 +373,10 @@ class BatchedRunner:
     Finished lanes are padded only inside the decoder; padding never enters the
     returned tapes or the loss. Forced-only stretches are prefilled together.
     """
-    def __init__(self, step, decoder, circuits, rows, tmax=2048, device="gpu", shared=False):
+    def __init__(self, step, decoder, circuits, rows, tmax=2048, device="gpu", shared=False, prefill=64):
         from .act_rt import ServePolicy
+        if prefill < 1:
+            raise ValueError("rollout prefill must be positive")
 
         class BatchPolicy(ServePolicy):
             def _query_latent(self):
@@ -381,16 +384,61 @@ class BatchedRunner:
 
         self.rows = rows
         self.shared = shared
+        self.step = Path(step).resolve()
+        self.reload_costs = {}
+        self.metadata = self._metadata(self.step)
         self.shared_positions = self.computed_positions = self.prefix_branches = 0
+        self.prefix_allocation_seconds = self.prefix_copy_seconds = 0.0
         self.circuits = [circuits.fork() for _ in range(rows)]
+        for circuit in self.circuits:
+            if isinstance(circuit, Circuits):
+                circuit.lib.tn_context_live_only(circuit.context, 1)
         try:
             self.policy = BatchPolicy([str(decoder), str(step), f"cfg={step}", f"tmax={tmax}",
-                                       f"rows={rows}", "batch_serve=1", f"batch_share={int(shared)}", "raw_policy=1"],
+                                       f"rows={rows}", "batch_serve=1", f"batch_share={2 if shared else 0}",
+                                       f"prefill={prefill}", "raw_policy=1"],
                                       env=trainer_env(device), timeout=300)
         except BaseException:
             for circuit in self.circuits:
                 circuit.close()
             raise
+
+    @staticmethod
+    def _metadata(step):
+        """Reload is weight-only: fail before mutation if execution semantics change."""
+        result = {}
+        for name in ("cfg.npy", "groups.npy", "rope.npy", "qlevels.npy", "window.npy", "ropeint.npy",
+                     "rope_glob.npy", "rot.npy", "codegate.npy", "padding.npy", "tokenizer.json",
+                     "tools.json", "act.json", "actor_v2.json"):
+            path = Path(step) / name
+            if not path.exists():
+                path = Path(step).parent / name
+            result[name] = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+        return result
+
+    def reload(self, step):
+        step = Path(step).resolve()
+        if any(ch in str(step) for ch in "\t\n\r"):
+            raise ValueError("checkpoint path cannot contain tabs or newlines")
+        metadata = self._metadata(step)
+        changed = [k for k in self.metadata if metadata[k] != self.metadata[k]]
+        if changed:
+            raise ValueError(f"resident decoder metadata changed: {', '.join(changed)}")
+        # Even an unchanged checkpoint must start the next update with empty
+        # histories. Weight-derived buffers are refreshed by the native process.
+        self.reload_costs = {}
+        if step != self.step:
+            response = self.policy.request(f"reload\t{step}", ("reloaded",))
+            self.reload_costs = next((dict(zip(("read", "replace", "convert", "pack"),
+                                               (int(v)/1e9 for v in row[1:])))
+                                      for row in response if row[0] == "reload_cost"), {})
+            self.step = step
+        else:
+            self.policy.request("reset", ("reset",))
+        self.shared_positions = self.computed_positions = self.prefix_branches = 0
+        self.prefix_allocation_seconds = self.prefix_copy_seconds = 0.0
+        for circuit in self.circuits:
+            circuit.reset()
 
     def close(self):
         self.policy.close()
@@ -405,13 +453,15 @@ class BatchedRunner:
                    for _ in seeds]
         nxt = [-1] * self.rows
         alive = [True] * self.rows
-        for r, circuit in enumerate(self.circuits):
+        for circuit in self.circuits:
             circuit.reset()
-            for token in prompt:
+        for token in prompt:
+            for r, circuit in enumerate(self.circuits):
                 nxt[r] = circuit.feed(token)
         feed = [token for token in prompt for _ in seeds]
         keep = 0
         stats = [0, 0, 0]
+        costs = [0, 0]
         for _ in range(budget):
             if not any(alive):
                 break
@@ -425,6 +475,8 @@ class BatchedRunner:
                 for row in response:
                     if row[0] == "shared":
                         stats = [int(x) for x in row[1:]]
+                    if row[0] == "shared_cost":
+                        costs = [int(x) for x in row[1:]]
                 chosen = next([int(t) for t in row[1:]] for row in response if row[0] == "bt")
                 if len(chosen) != self.rows:
                     raise RuntimeError("decoder returned wrong row count")
@@ -453,6 +505,8 @@ class BatchedRunner:
         self.shared_positions += stats[0] - stats[1]
         self.computed_positions += stats[1]
         self.prefix_branches += stats[2]
+        self.prefix_allocation_seconds += costs[0] / 1e9
+        self.prefix_copy_seconds += costs[1] / 1e9
         return samples
 
 
@@ -553,6 +607,8 @@ def run_training(a):
         raise ValueError("group >= 2 and enough distinct training graphs required")
     if a.rollout_mode in ("batched", "combined") and a.group > 32:
         raise ValueError("batched rollouts support up to 32 attempts per graph")
+    if a.decoder_mode == "resident" and a.rollout_mode not in ("batched", "combined"):
+        raise ValueError("resident decoder currently requires batched or combined rollouts")
     if a.rollout_mode == "trajectory" and a.device != "gpu":
         raise ValueError("trajectory reuse currently requires the GPU grouped decoder")
     if a.updates < 1 or a.microbatch < 1 or a.checkpoint_every < 1 or a.budget < 1 or a.lr < 1 or min(a.hint_weight, a.replay_weight) < 0 or not 0 <= a.policy_weight <= 1:
@@ -632,6 +688,18 @@ def run_training(a):
 
 def _training_loop(a, step, out, train, circuits, tok, package, replay, replay_mask, rng,
                    records, completed, previous_seconds, start, trainer, trainer_start_seconds):
+    resident = []
+    try:
+        _training_updates(a, step, out, train, circuits, tok, package, replay, replay_mask, rng,
+                          records, completed, previous_seconds, start, trainer, trainer_start_seconds, resident)
+    finally:
+        for runner in resident:
+            runner.close()
+
+
+def _training_updates(a, step, out, train, circuits, tok, package, replay, replay_mask, rng,
+                      records, completed, previous_seconds, start, trainer, trainer_start_seconds, resident):
+    keep_decoder = a.decoder_mode != "process" and a.rollout_mode in ("batched", "combined")
     for iteration in range(1, a.updates + 1):
         first = (iteration - 1) * a.graphs_per_update
         cases = train[first:first+a.graphs_per_update]
@@ -641,11 +709,18 @@ def _training_loop(a, step, out, train, circuits, tok, package, replay, replay_m
                     rng.integers(0, len(replay) - a.replay_length - 1)
             continue
         tick = time.monotonic()
-        runner = (BatchedRunner(step, a.decoder, circuits, a.group, device=a.device, shared=a.rollout_mode == "combined")
-                  if a.rollout_mode in ("batched", "combined") else
-                  Runner(step, a.decoder, circuits, device=a.device,
-                         reuse_prompt=a.rollout_mode in ("prefix", "trajectory"),
-                         trajectory_cache=a.rollout_mode == "trajectory"))
+        if resident:
+            runner = resident[0]
+            runner.reload(step)
+        else:
+            runner = (BatchedRunner(step, a.decoder, circuits, a.group, device=a.device,
+                                    shared=a.rollout_mode == "combined", prefill=a.rollout_prefill)
+                      if a.rollout_mode in ("batched", "combined") else
+                      Runner(step, a.decoder, circuits, device=a.device,
+                             reuse_prompt=a.rollout_mode in ("prefix", "trajectory"),
+                             trajectory_cache=a.rollout_mode == "trajectory"))
+            if keep_decoder:
+                resident.append(runner)
         loaded = time.monotonic()
         circuit_rows = runner.circuits if isinstance(runner, BatchedRunner) else [circuits]
         circuit_start = sum(c.execution_seconds for c in circuit_rows)
@@ -670,7 +745,8 @@ def _training_loop(a, step, out, train, circuits, tok, package, replay, replay_m
                 groups.append((samples, rewards, aux))
                 traces.append(dict(case=case, samples=samples, scores=scores, advantages=advantages(rewards).tolist()))
         finally:
-            runner.close()
+            if not keep_decoder:
+                runner.close()
         sampled = time.monotonic()
         batch = out / f"batch_{iteration:04d}"
         batch.mkdir(exist_ok=a.resume)
@@ -718,8 +794,11 @@ def _training_loop(a, step, out, train, circuits, tok, package, replay, replay_m
                    shared_input_positions=getattr(runner, "shared_positions", 0),
                    computed_input_positions=getattr(runner, "computed_positions", 0),
                    prefix_branches=getattr(runner, "prefix_branches", 0),
+                   prefix_allocation_seconds=getattr(runner, "prefix_allocation_seconds", 0),
+                   prefix_copy_seconds=getattr(runner, "prefix_copy_seconds", 0),
+                   reload_costs=getattr(runner, "reload_costs", {}),
                    circuit_seconds=sum(c.execution_seconds for c in circuit_rows)-circuit_start,
-                   skill_reuse=({k: v-reuse_start[k] if k in ("hits", "misses", "bypasses") else v
+                   skill_reuse=({k: v-reuse_start[k] if k in ("hits", "misses", "bypasses", "live_hits") else v
                                  for k, v in circuits.reuse.stats().items()} if circuits.reuse else {}),
                    resumable=not (step / "inference_only.txt").exists(),
                    timings=dict(decoder_load=loaded-tick, rollouts=sampled-loaded,
@@ -762,6 +841,10 @@ def main():
     run.add_argument("--skill-cache-mb", type=int, default=0,
                      help="bounded exact compiled pure-skill transition cache; 0 disables")
     run.add_argument("--trainer-mode", choices=("resident", "process"), default="resident")
+    run.add_argument("--decoder-mode", choices=("resident", "process"), default="process",
+                     help="resident retains batched/combined decoder buffers across weight updates")
+    run.add_argument("--rollout-prefill", type=int, default=64,
+                     help="prefill chunk capacity for batched/combined inference workspaces; does not truncate context")
     run.add_argument("--checkpoint-every", type=int, default=4, help="full optimizer checkpoint interval; final update always saved")
     run.add_argument("--budget", type=int, default=384)
     run.add_argument("--seed", type=int, default=31)

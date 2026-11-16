@@ -1,5 +1,9 @@
 # Combining batched rollouts with decoder and skill-state reuse
 
+This report records the original tree/snapshot implementation. See
+[decoder overhead follow-up](resident_decoder.md) for the current single-switch,
+live-state path and subsequent measurements.
+
 Implemented and tested on full M5c `tools-unified-m5c/step_05860`, with the
 integer transformer on Metal and six compiled skill nets on CPU. **Exactness
 passes; a consistent end-to-end training speedup is not established.** Ordinary
