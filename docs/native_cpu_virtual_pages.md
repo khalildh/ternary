@@ -57,3 +57,21 @@ requested wire is validated before any output destination is changed. A
 138-output regression checks exact values, unchanged code width/forced IDs,
 and atomic rejection of an invalid readout wire. The focused paging/history/
 attention suite passes 17 tests after this readout extension.
+
+Wide non-code features use the opt-in self-contained `toolnet2` blob format.
+Only feature defaults and exception rows change from signed int8 to int64;
+code-column descriptors and all other arrays retain their layout. The original
+`toolnet1` format remains the default and its serialization is unchanged. Old
+readers reject the new magic instead of misreading a wider payload. Stream
+chooses the wide format only when the pinned normalized feature table requires
+it. No value is clipped, reinterpreted as a signed byte, or supplied by a semantic
+callback.
+
+The wide-format regression checks 128–255, negative values, large signed int64
+values, defaults and exception rows against the exact normalized evaluator and
+production Tern CPU interpreter. The combined feature/page/history/attention/
+context/reuse suite passes 24 tests. The actual full-vocabulary DNS fixture's
+column23 values 0,127,128,129,200,254,255 were also replayed at BOS/idle and matched
+the exact CPU artifact evaluator. That bounded fixture proof is archived in
+`verification/native_cpu_wide_dns_20261116.json`; it does not claim a completed
+DNS request or provider workflow.

@@ -78,7 +78,8 @@ class Stream:
         library=work/('tool_nets_cpu_'+file_sha256(source)[:16]+'.dylib')
         if not library.exists():subprocess.run(['cc','-O3','-shared','-fPIC',str(source),'-o',str(library)],check=True,capture_output=True)
         ts=SimpleNamespace(V=net.V,v0=net.V,nb=net.nb,M=np.zeros(net.V,np.int64))
-        self.blob=ctypes.create_string_buffer(toolnets.blob(ts,[SimpleNamespace(net=net)]))
+        self.wide_features=bool(net.ftable.min(initial=0)<-127 or net.ftable.max(initial=0)>127)
+        self.blob=ctypes.create_string_buffer(toolnets.blob(ts,[SimpleNamespace(net=net)],wide_features=self.wide_features))
         self.lib=ctypes.CDLL(str(library.resolve()));self.position=0;self.capacity=positions;self.nb=net.nb
         for name,args,restype in [('tn_context_create',[ctypes.c_void_p,ctypes.c_int64],ctypes.c_void_p),
             ('tn_context_select',[ctypes.c_void_p],None),('tn_context_destroy',[ctypes.c_void_p],None),
