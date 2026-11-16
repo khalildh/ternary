@@ -71,6 +71,9 @@ def verify_package(package, binding, pins):
 
 def read_attempt(directory, request, vocabulary):
     """Validate native commit marker and return trainer-compatible provenance."""
+    contract = np.load(directory / "policy_contract.npy", allow_pickle=False)
+    if contract.shape != (2,) or contract.tolist() != [2, 1]:
+        raise ValueError("native binary does not declare the full-vocabulary RL contract")
     status = np.load(directory / "status.npy", allow_pickle=False)
     decisions = np.load(directory / "decisions.npy", allow_pickle=False)
     trace = np.load(directory / "trace.npy", allow_pickle=False)

@@ -175,6 +175,8 @@ for c in 0..count {
     save_tensor(out + "/timing.npy", tensor([prefill_seconds, generation_seconds,
         float(sample_ns) / 1000000000.0, float(decoder_ns) / 1000000000.0,
         float(native_ns) / 1000000000.0], "float64"))
+    # Version2: full-vocabulary proposals, no checkpoint padding renormalization.
+    save_tensor(out + "/policy_contract.npy", tensor([2, 1], "int64"))
     # Last file is the native commit marker. Python validates/hashes all payloads.
     save_tensor(out + "/status.npy", tensor([status, events, attempts, proposals, forced,
         lm.pos[0], prompt_length + budget, mask_id + 1], "int64"))

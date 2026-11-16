@@ -24,6 +24,7 @@ def fixture_attempt(path, *, rejected=False):
     np.save(path / 'status.npy', np.array([3 if rejected else 1, len(trace), 2, 1, 1, 6, 10, 1], np.int64))
     np.save(path / 'ledger.npy', np.array([1, 0, 0], np.int64))
     np.save(path / 'timing.npy', np.array([.1, .2]))
+    np.save(path / 'policy_contract.npy', np.array([2, 1], np.int64))
 
 
 REQUEST = dict(prompt=[0, 2, 7, 4, 3], user_span=[2, 3], budget=5, seed=9, temp_q16=65536)

@@ -172,6 +172,14 @@ def run(config, *, resume=False, stop_after=0):
                       ('workflow_rl.py','workflow_score.py','native_rollouts.py','graph_rl.py')})
     if retention:
         signature['retention_sha256'] = file_sha256(Path(a.retention))
+    optimized = getattr(a,'native_optimizations',False)
+    if optimized:
+        qualification = Path(a.qualification_report)
+        evidence = json.loads(qualification.read_text())
+        if (not evidence['exact_parity'] or not evidence['long_forced_history_exercised'] or
+                evidence['binary_sha256'] != file_sha256(Path(a.binary)) or evidence['pins'] != pins):
+            raise ValueError('optimized native execution lacks matching long-history parity proof')
+        signature['qualification_sha256'] = file_sha256(qualification)
     out.mkdir(parents=True, exist_ok=resume)
     if resume:
         if json.loads((out/'config.json').read_text()) != signature:
@@ -195,7 +203,8 @@ def run(config, *, resume=False, stop_after=0):
     replay_mask = np.memmap(replay_mask_path, dtype=np.uint8, mode='r') if replay_mask_path.exists() else None
     if replay_mask is not None and len(replay_mask) != len(replay):
         raise ValueError('language replay mask length differs')
-    environment = G.trainer_env(a.device) | {'TERN_METAL_HEAP_WINDOW_MB':'16'}
+    environment = G.trainer_env(a.device) | {'TERN_METAL_HEAP_WINDOW_MB':'16',
+        'TERN_NATIVE_SKIP_IDLE':str(int(optimized)), 'TERN_NATIVE_FORCED_PREFILL':str(int(optimized))}
     def api(checkpoint, directory):
         return NativeRollouts(checkpoint, package, package/'binding_v2', a.binary, directory,
                               pins, environment=environment, timeout=a.rollout_timeout)
