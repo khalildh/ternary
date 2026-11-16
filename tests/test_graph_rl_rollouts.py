@@ -60,7 +60,8 @@ def model(tmp_path):
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
 @pytest.mark.parametrize("greedy", [False, True])
 @pytest.mark.parametrize("shared", [0, 1, 2])
-def test_batched_sampler_has_private_rng_and_cache(model, decoder, device, greedy, shared):
+@pytest.mark.parametrize("fused", [False, True])
+def test_batched_sampler_has_private_rng_and_cache(model, decoder, device, greedy, shared, fused):
     if device == "gpu" and not target.METAL:
         pytest.skip("Metal required")
 
@@ -71,7 +72,8 @@ def test_batched_sampler_has_private_rng_and_cache(model, decoder, device, greed
     def policy(rows=1):
         cls = BatchPolicy if rows > 1 else ServePolicy
         return cls([str(decoder), str(model), f"cfg={model}", "tmax=64", "raw_policy=1",
-                    f"rows={rows}", f"batch_serve={int(rows > 1)}", f"batch_share={int(shared)}"], env=trainer_env(device))
+                    f"rows={rows}", f"batch_serve={int(rows > 1)}", f"batch_share={int(shared)}",
+                    f"batch_fused={int(fused)}"], env=trainer_env(device))
 
     seq, batch = policy(), policy(3)
     histories = [[0, 2, 11, 4, 3]] * 3
@@ -464,3 +466,58 @@ def test_shared_prefix_branches_inside_prefill_and_resets(model, decoder, device
     finally:
         seq.close()
         batch.close()
+
+
+def test_live_binding_and_echo_preserve_reference_isolation(tmp_path, monkeypatch):
+    import ctypes
+    from tfs import tools as TL
+    from tfs.graph_rl import Circuits
+    from space.web import toolnets
+    ts = TL.Toolset.plan(70, ["calc", "bind", "echo"])
+    ts.export(tmp_path / "nets", log=lambda _: None)
+    for tool in ts.tools:
+        tool.load(tmp_path / "nets" / tool.dirname)
+    monkeypatch.setattr(toolnets, "load", lambda _: (ts, ts.tools))
+    root = Circuits(tmp_path / "nets", tmp_path / "native", 256, reuse_mb=8, profile=True)
+    live = [root.fork() for _ in range(2)]
+    reference = [root.fork() for _ in range(2)]
+    for lane in live:
+        root.lib.tn_context_live_only(lane.context, 1)
+    for lane in reference:
+        root.lib.tn_reuse_attach(lane.context, None)
+    root.lib.tn_wire.argtypes = [ctypes.c_int, ctypes.c_int64]
+    root.lib.tn_wire.restype = ctypes.c_int64
+    root.lib.tn_wires.argtypes = [ctypes.c_int]
+    root.lib.tn_wires.restype = ctypes.c_int64
+    ca, bl, ec = (ts.get(k).lay for k in ("calc", "bind", "echo"))
+    skeleton = [bl.BIND, ca.CALC, bl.U[0], ca.ADD, bl.U[1], ca.EQ]
+
+    def stream(a):
+        return ([0, 2, 10, *ca.number(a), 12, *ca.number(13), 4, 3] + skeleton +
+                [bl.GO] + ca.call(a, "add", 13) + ca.number(a+13) + [ca.DONE] +
+                [ec.RES] + ca.number(a+13) + [ec.END])
+
+    try:
+        for operands in [(27, 27), (27, 28), (28, 28), (28, 27)]:
+            streams = [stream(a) for a in operands]
+            for lane in live + reference:
+                lane.reset()
+            for p in range(max(map(len, streams))):
+                for lane, ref, tokens in zip(live, reference, streams):
+                    if p >= len(tokens):
+                        continue
+                    assert lane.feed(tokens[p]) == ref.feed(tokens[p])
+                    # All wires plus continued reference expansion/result copying,
+                    # not merely the first forced token, must be identical.
+                    for t in range(len(ts.tools)):
+                        root.lib.tn_context_select(ref.context)
+                        want = [root.lib.tn_wire(t, i) for i in range(root.lib.tn_wires(t))]
+                        root.lib.tn_context_select(lane.context)
+                        assert [root.lib.tn_wire(t, i) for i in range(len(want))] == want
+        for t, tool in enumerate(ts.tools):
+            if tool.kind in ("bind", "echo"):
+                assert root.lib.tn_profile_stat(t, 3) > 0  # Actual live-copy path used.
+        assert root.reuse.stats()["stored_bytes"] == 0
+    finally:
+        for lane in live + reference + [root]:
+            lane.close()

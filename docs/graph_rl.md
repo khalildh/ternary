@@ -124,6 +124,11 @@ See [resident decoder measurements](results/graph_rl/resident_decoder.md).
 
 ### Rollout batching and reusable state
 
+GPU batched requests enclose prefill, optional prefix copying and sampling in one
+outer command batch, preserving kernel order while avoiding intermediate CPU
+waits. Outputs are read after synchronization. `BatchedRunner(..., fused=False)`
+retains the unfused reference for profiling and tests.
+
 The default `--rollout-mode batched` decodes the attempts for one graph together. Model
 weights are shared. Attention caches have separate rows, and each attempt owns
 its own compiled-circuit context and Python specification checker. The C contexts
@@ -195,16 +200,18 @@ It is an opt-in experiment; ordinary batching remains the default.
 ### Reusing compiled pure-skill transitions
 
 `--skill-cache-mb 32` enables a bounded C transition cache, independently of the
-decoder mode. The default is zero (disabled). Only calculator, sort, big-integer
-and bounded-VM nets are eligible. The bind and echo nets still execute in each
-attempt; no filesystem, actor, network or other external effect is coalesced.
+decoder mode. The default is zero (disabled). Calculator, sort, big-integer,
+bounded-VM and reference-binding nets are eligible, as is ordinary result echo.
+Port-enabled echo is excluded because a held result can depend on external
+state. No filesystem, actor, network or other external effect is coalesced.
 
 Matching uses the exact immutable weight-blob identity/net index, context limit,
 absolute position, current token's actual circuit feature vector, and **every
 previous key/value byte in that net's attention heads**. This includes the
 representation of the operation, resolved arguments and relevant prior state.
-Reference resolution happens separately in each attempt before the resulting
-literal tokens reach the pure nets. Two transformer histories can share a skill
+Reference resolution retains private state for each attempt. Its computation
+can be copied only when its input features and full prior K/V agree; identical
+call syntax with different referenced values is insufficient. Two transformer histories can share a skill
 transition if these circuit inputs/state match; matching tool names or literal
 arguments alone is insufficient. The lookup hash only selects a candidate:
 feature and full KV equality are checked before accepting a hit.
@@ -225,6 +232,10 @@ into the consumer's own context. Arbitration still runs independently, as do
 the Python specification checks. Scratch arrays are excluded because the native
 executor initializes them before reading them. Errors are never cached.
 This is reuse of executed compiled weights, not a substitution of Python answers.
+The native attention kernel also skips exactly zero integer probabilities,
+short-circuits the existing exponent cutoff, and reads contributing value rows
+contiguously. Nonzero contributions retain their original order and rounding;
+this introduces no attention threshold or approximation.
 It is conservative transition reuse, not general symbolic memoization across
 different positions or arbitrary semantically equivalent sessions.
 
@@ -235,6 +246,19 @@ metadata and one temporary entry (at most half the configured limit).
 All circuit calls are serialized, and contexts hold the shared cache alive.
 See [combined reuse measurements](results/graph_rl/combined_reuse.md) for exactness,
 end-to-end timing, and memory limitations on full M5c.
+
+### Profiling reuse
+
+`python -m tfs.profile_graph_reuse --step STEP --data DATA/train.json --decoder BIN
+--out RESULTS` alternates modes graph by graph inside one resident decoder.
+Every mode occupies every order position across four rounds. It checks exact
+rollout tapes and reports decoder/request, native per-tool execution, comparison
+and copy times. `batch_profile=1` enables diagnostic reset-time mode switches;
+ordinary execution leaves these timers disabled. With fused dispatch, feed and
+sampling phase times measure enqueue/final synchronization, not separate GPU
+kernel execution. This isolates algorithm overhead; full training runs still
+measure startup, memory residency, gradients and saving separately.
+See [profiled reuse fixes](results/graph_rl/reuse_profile.md).
 
 ## Data and evaluation
 

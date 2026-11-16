@@ -1175,6 +1175,8 @@ if opt("batch_serve", "0") == "1" {
     assert(R >= 1 & R < Dec.MV_ROWS & c.NG > 0, "batch_serve needs 1..32 rows and grouped head")
     assert(-DIFF & -DRAFT & -BIASED, "batch_serve supports unmodified autoregressive policy")
     let shared = opt("batch_share", "0") != "0"
+    let profiled = opt("batch_profile", "0") == "1"
+    let fused = opt("batch_fused", "1") == "1"
     let prefixes: list[Prefix.Batch] = []
     if shared { push(prefixes, Prefix.new(D, opt("batch_share", "0") == "2")) }
     print(format("ready {}", TMAX))
@@ -1193,12 +1195,24 @@ if opt("batch_serve", "0") == "1" {
                     assert(tmin(cast(eq(before, after), "int64")) == 1, "reload changed decoder configuration")
                     let costs = Dec.reload_weights(D, reload[1])
                     Dec.invalidate_weights(D)
-                    if shared { Prefix.invalidate_weights(prefixes[0]) }
+                    if len(prefixes) > 0 { Prefix.invalidate_weights(prefixes[0]) }
                     print(format("reload_cost {} {} {} {}", costs[0], costs[1], costs[2], costs[3]))
                     print("reloaded 0")
                 } else if f[0] == "quit" { going = false } else if f[0] == "reset" {
+                    # Profiling ablations can alternate modes on one resident
+                    # model. Switching is allowed only at a history reset.
+                    let sharing = field(f, "share", "")
+                    let fusion = field(f, "fused", "")
+                    if sharing != "" {
+                        assert(profiled & len(prefixes) > 0 & (sharing == "0" | sharing == "1"), "profile sharing switch requires a prefix context")
+                        shared = sharing == "1"
+                    }
+                    if fusion != "" {
+                        assert(profiled & (fusion == "0" | fusion == "1"), "profile fusion switch is 0 or 1")
+                        fused = fusion == "1"
+                    }
                     Dec.reset(D)
-                    if shared { Prefix.reset(prefixes[0]) }
+                    if len(prefixes) > 0 { Prefix.reset(prefixes[0]) }
                     print("reset 0")
                 } else {
                     assert(f[0] == "bgen", "expected bgen")
@@ -1212,6 +1226,13 @@ if opt("batch_serve", "0") == "1" {
                     assert(len(ids) > 0 & len(ids) - R * HM.fdiv(len(ids), R) == 0, "incomplete token column")
                     assert(keep + HM.fdiv(len(ids), R) <= TMAX, "batch cache exhausted")
                     let tq = Dec.q16(field(f, "temp", "1"))
+                    let feed_start = 0
+                    let feed_end = 0
+                    if profiled { feed_start = clock_ns() }
+                    # Preserve dispatch ordering without waiting between prefill,
+                    # prefix copies and sampling. The result is read only after
+                    # the outer batch ends; nested decoder batches are supported.
+                    if GPU & fused { gpu_batch_begin() }
                     if -shared {
                         set_pos(keep)
                         Dec.set_lazy(D, GPU)
@@ -1226,11 +1247,22 @@ if opt("batch_serve", "0") == "1" {
                         let live = ids_of(field(f, "live", ""))
                         if len(live) == 0 { for r in 0..R { push(live, 1) } }
                         Prefix.feed(prefixes[0], ids, live)
+                        if profiled { feed_end = clock_ns() }
                         chosen = Prefix.sample(prefixes[0], seeds, tq, active)
                         let st = prefixes[0].stats
                         print(format("shared {} {} {}", st[0], st[1], st[2]))
                         print(format("shared_cost {} {}", prefixes[0].costs[0], prefixes[0].costs[1]))
-                    } else { chosen = Dec.sample_independent(D, seeds, tq, active) }
+                    } else {
+                        if profiled { feed_end = clock_ns() }
+                        chosen = Dec.sample_independent(D, seeds, tq, active)
+                    }
+                    if GPU & fused { gpu_batch_end() }
+                    if profiled {
+                        let sample_end = clock_ns()
+                        let width = R
+                        if shared { width = prefixes[0].n[0] }
+                        print(format("batch_cost {} {} {} {}", feed_end - feed_start, sample_end - feed_end, width, HM.fdiv(len(ids), R)))
+                    }
                     let reply = "bt"
                     for t in to_ints(chosen) { reply = reply + " " + str(t) }
                     print(reply)

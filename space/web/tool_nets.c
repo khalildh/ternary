@@ -14,6 +14,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef TN_PROFILE
+#include <time.h>
+#endif
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #define EXPORT EMSCRIPTEN_KEEPALIVE
@@ -28,6 +31,26 @@ typedef uint64_t u64;
 #define TN_MAGIC 0x746F6F6C6E657431LL
 #define TN_MAXT 64
 #define TN_MAXNB 32
+#ifdef TN_PROFILE
+static u64 tn_times[TN_MAXT][6];   // four time counters, then attention rows / nonzero rows
+static u64 tn_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (u64)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+#define TN_TICK(name) u64 name = tn_ns()
+#define TN_TIME(t, phase, start) (tn_times[t][phase] += tn_ns() - (start))
+#else
+#define TN_TICK(name)
+#define TN_TIME(t, phase, start)
+#endif
+EXPORT i64 tn_profile_stat(int t, int phase) {
+#ifdef TN_PROFILE
+    return t >= 0 && t < TN_MAXT && phase >= 0 && phase < 6 ? tn_times[t][phase] : 0;
+#else
+    return 0;
+#endif
+}
 #define MUL(a, b) ((i64)((u64)(a) * (u64)(b)))       // wrapping, as numpy's int64
 #define ADD(a, b) ((i64)((u64)(a) + (u64)(b)))
 #define SUB(a, b) ((i64)((u64)(a) - (u64)(b)))
@@ -106,6 +129,7 @@ static TNState *tn_active = &tn_default;
 
 static i64 tn_iexp(i64 d) {                       // intref.iexp: exp(d / 2^16) in Q30, d <= 0
     if (d > 0) { tn_error = 1; d = 0; }           // (a wrapped score: never on the checked streams)
+    if (d <= -41 * TN_LN2) return 0;             // the existing z > 40 branch, before polynomial work
     i64 z = tn_fdiv(-d, TN_LN2), r = ADD(d, MUL(z, TN_LN2)), y = TN_EXP_C[0];
     for (int i = 1; i < 4; i++) y = ADD(tn_rshr(MUL(y, r), 16), TN_EXP_C[i]);
     return z > 40 ? 0 : tn_rshr(y, (int)z);
@@ -180,6 +204,7 @@ EXPORT int tn_init(const uint8_t *blob, i64 tmax) {
             H->V = calloc((size_t)tmax * H->nv, 4);
             if (!H->K || !H->V) return 3;
             if (H->nq > maxq) maxq = H->nq;
+            if (H->nv > maxq) maxq = H->nv;        // q is reused as the value accumulator
             if (i && H->depth < T->heads[i - 1].depth) return 4;
         }
         T->q = malloc(maxq * 8);
@@ -303,11 +328,27 @@ static void tn_attend(Tool *T, Head *H, i64 p) {
     }
     i64 S = 0;
     for (i64 j = 0; j <= p; j++) { N.e[j] = tn_iexp(SUB(N.s[j], mx)); S += N.e[j]; }
-    for (i64 j = 0; j <= p; j++) N.e[j] = ((N.e[j] << 15) + (S >> 1)) / S;     // the probabilities, Q15
+    // Quantized hard-attention heads commonly assign exactly zero probability
+    // to almost every position. Accumulate only nonzero rows, reading each V
+    // row contiguously. Each component keeps the original increasing-j order
+    // and wrapping arithmetic; skipping a zero product is exact, not pruning.
+    // Query scores are finished, so the query scratch can hold nv accumulators.
+    for (int i = 0; i < nv; i++) q[i] = 0;
+    for (i64 j = 0; j <= p; j++) {
+#ifdef TN_PROFILE
+        tn_times[T - N.T][4]++;
+#endif
+        // Zero exponent implies exactly zero Q15 probability; no division.
+        if (N.e[j]) N.e[j] = ((N.e[j] << 15) + (S >> 1)) / S;
+        if (!N.e[j]) continue;
+#ifdef TN_PROFILE
+        tn_times[T - N.T][5]++;
+#endif
+        const i32 *v = H->V + j * nv;
+        for (int i = 0; i < nv; i++) q[i] = ADD(q[i], MUL(N.e[j], (i64)v[i]));
+    }
     for (int i = 0; i < nv; i++) {
-        i64 acc = 0;
-        for (i64 j = 0; j <= p; j++) acc = ADD(acc, MUL(N.e[j], (i64)H->V[j * nv + i]));
-        i64 o = tn_sat32(tn_rshr(acc, 10));                                   // rshr(p v, F_P + F_H - F_X), sat 32
+        i64 o = tn_sat32(tn_rshr(q[i], 10));                                  // rshr(p v, F_P + F_H - F_X), sat 32
         vals[H->o[i]] = tn_rshr(o, 5);
     }
 }
@@ -333,6 +374,7 @@ static i64 tn_feature(Tool *T, const int8_t *row, i64 tok, int f) {
     return b >= 0 ? 2 * ((tok >> b) & 1) - 1 : row ? row[f] : T->feat_def[f];
 }
 static void tn_step(Tool *T, i64 tok, i64 p) {
+    TN_TICK(execute_start);
     i64 *vals = T->vals;
     memset(vals, 0, T->n * 8);
     const int8_t *row = tn_features(T, tok);
@@ -381,6 +423,7 @@ static void tn_step(Tool *T, i64 tok, i64 p) {
     T->fire = vals[T->fire_w];
     T->notfire = vals[T->notfire_w];
     for (int b = 0; b < N.nb; b++) T->code[b] = vals[T->out_w[b]];
+    TN_TIME(T - N.T, 1, execute_start);
 }
 
 static void tn_reuse_value(Tool *T, i64 p, uint8_t *v, int restore) {
@@ -405,6 +448,7 @@ static void tn_step_shared(Tool *T, int t, i64 tok, i64 p) {
     TNState *source = c->front[t];
     c->front[t] = tn_active;
     if (source && source != tn_active && source->last_position == p && !source->error && !tn_error) {
+        TN_TICK(compare_start);
         Tool *S = &source->T[t];
         const int8_t *a = tn_features(T, tok), *b = tn_features(S, source->last_token);
         int equal = 1;
@@ -414,7 +458,9 @@ static void tn_step_shared(Tool *T, int t, i64 tok, i64 p) {
             Head *H = &T->heads[h], *J = &S->heads[h];
             equal = !memcmp(H->K, J->K, p * H->nq * 4) && !memcmp(H->V, J->V, p * H->nv * 4);
         }
+        TN_TIME(t, 2, compare_start);
         if (equal) {
+            TN_TICK(copy_start);
             memcpy(T->vals, S->vals, T->n * 8);
             T->fire = S->fire; T->notfire = S->notfire;
             memcpy(T->code, S->code, N.nb * 8);
@@ -423,6 +469,7 @@ static void tn_step_shared(Tool *T, int t, i64 tok, i64 p) {
                 memcpy(H->K + p * H->nq, J->K + p * H->nq, H->nq * 4);
                 memcpy(H->V + p * H->nv, J->V + p * H->nv, H->nv * 4);
             }
+            TN_TIME(t, 3, copy_start);
             c->hits++; c->live_hits++; return;
         }
     }
@@ -490,7 +537,9 @@ EXPORT int tn_feed(i64 tok, i64 p) {
     N.fired = 0;
     for (int t = 0; t < N.NT; t++) {
         Tool *T = &N.T[t];
+        TN_TICK(total_start);
         tn_step_shared(T, t, tok, p);
+        TN_TIME(t, 0, total_start);
         i64 g = 1 - before > 0 ? 1 - before : 0;                              // tfs/tools.py Toolset.arbitrate
         for (int b = 0; b < N.nb; b++) code[b] += T->code[b] * g;
         N.fired += T->fire * g;

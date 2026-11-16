@@ -198,10 +198,13 @@ class _CircuitReuse:
     """Keep the immutable blob and cache alive until the last consumer closes."""
     def __init__(self, circuits, megabytes):
         self.lib, self.blob = circuits.lib, circuits.blob
-        # Reference expansion/copying and effectful/stateful tools never enter
-        # this allowlist. Each consumer runs its own binder and arbiter.
+        # These nets are deterministic functions of features and their own K/V.
+        # Binding/copying may share ONLY after exact state comparison, so equal
+        # call skeletons with different references still resolve independently.
+        # Filesystem, actors and externally effectful tools remain excluded.
         mask = sum(1 << i for i, t in enumerate(circuits.spec_tools)
-                   if t.kind in ("calc", "sort", "big", "vm"))
+                   if t.kind in ("calc", "sort", "big", "vm", "bind", "echo")
+                   and (t.kind != "echo" or t.lay.HELD is None))
         self.pointer = self.lib.tn_reuse_create(circuits.context, mask, megabytes * 1048576)
         if not self.pointer:
             raise RuntimeError("compiled circuit reuse allocation failed")
@@ -217,14 +220,14 @@ class _CircuitReuse:
 
 class Circuits:
     """Compiled weights shared across independent mutable circuit contexts."""
-    def __init__(self, step, work, tmax, reuse_mb=0):
+    def __init__(self, step, work, tmax, reuse_mb=0, profile=False):
         from space.web import toolnets
         if reuse_mb < 0:
             raise ValueError("skill cache size must be nonnegative")
         work = Path(work)
         work.mkdir(parents=True, exist_ok=True)
         lib = work / "tool_nets.dylib"
-        subprocess.run(["cc", "-O3", "-shared", "-fPIC", str(ROOT / "space/web/tool_nets.c"),
+        subprocess.run(["cc", "-O3", "-shared", "-fPIC", *(["-DTN_PROFILE=1"] if profile else []), str(ROOT / "space/web/tool_nets.c"),
                         "-o", str(lib)], check=True, capture_output=True)
         self.ts, tools = toolnets.load(step)
         self.spec_tools = tools
@@ -241,6 +244,7 @@ class Circuits:
             ("tn_context_create", [ctypes.c_void_p, ctypes.c_int64], ctypes.c_void_p),
             ("tn_context_select", [ctypes.c_void_p], None), ("tn_context_destroy", [ctypes.c_void_p], None),
             ("tn_context_live_only", [ctypes.c_void_p, ctypes.c_int], None),
+            ("tn_profile_stat", [ctypes.c_int, ctypes.c_int], ctypes.c_int64),
             ("tn_reuse_create", [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_int64], ctypes.c_void_p),
             ("tn_reuse_attach", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int),
             ("tn_reuse_destroy", [ctypes.c_void_p], None),
@@ -373,7 +377,7 @@ class BatchedRunner:
     Finished lanes are padded only inside the decoder; padding never enters the
     returned tapes or the loss. Forced-only stretches are prefilled together.
     """
-    def __init__(self, step, decoder, circuits, rows, tmax=2048, device="gpu", shared=False, prefill=64):
+    def __init__(self, step, decoder, circuits, rows, tmax=2048, device="gpu", shared=False, prefill=64, profile=False, fused=True):
         from .act_rt import ServePolicy
         if prefill < 1:
             raise ValueError("rollout prefill must be positive")
@@ -396,7 +400,8 @@ class BatchedRunner:
         try:
             self.policy = BatchPolicy([str(decoder), str(step), f"cfg={step}", f"tmax={tmax}",
                                        f"rows={rows}", "batch_serve=1", f"batch_share={2 if shared else 0}",
-                                       f"prefill={prefill}", "raw_policy=1"],
+                                       f"prefill={prefill}", f"batch_profile={int(profile)}",
+                                       f"batch_fused={int(fused)}", "raw_policy=1"],
                                       env=trainer_env(device), timeout=300)
         except BaseException:
             for circuit in self.circuits:

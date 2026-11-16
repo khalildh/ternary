@@ -1,5 +1,8 @@
 # Decoder overhead during graph RL
 
+This report records the earlier investigation. See [profiled reuse fixes](reuse_profile.md)
+for the subsequent controlled measurements and kernel changes.
+
 The overhead fixes preserve the full M5c computation, but **combined reuse still
 has no demonstrated end-to-end training speedup**. Keep ordinary batched rollouts
 and process-scoped decoders as defaults. Resident decoding and combined reuse
