@@ -221,6 +221,19 @@ fn queue_enabled(e: Engine, inputs: tensor[int64, 1], enabled: tensor[int64, 1])
     return e.output
 }
 
+# Exact disabled execution: begin_enabled writes0, all compute kernels return,
+# read_output clears outputs, finish_enabled leaves the private clock unchanged.
+# An executor may use a compiled enable descriptor to avoid those idle launches.
+gpu kernel clear_disabled(out: buf[int64], clock: buf[int64], n: uint32) group 64 {
+    let i = global_id()
+    if i == 0 { clock[1] = 0 }
+    if i < n { out[i] = 0 }
+}
+fn queue_disabled(e: Engine) -> tensor[int64, 1] {
+    launch(clear_disabled, (len(e.output) + 63) / 64, e.output, e.clock, len(e.output))
+    return e.output
+}
+
 fn step_enabled(e: Engine, inputs: tensor[int64, 1], enabled: tensor[int64, 1]) -> tensor[int64, 1] {
     gpu_batch_begin()
     let out = queue_enabled(e, inputs, enabled)

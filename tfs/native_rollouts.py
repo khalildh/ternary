@@ -1,6 +1,6 @@
 """Pinned ordinary-M5c Session2 rollout orchestration (no Python model math).
 
-Raw policy proposals use the decoder's padding policy, then native admission.
+Raw full-vocabulary policy proposals are followed by native admission.
 Denied proposals remain MODEL actions for the existing unmasked RL objective.
 The native process executes independent attempts sequentially, sharing weights.
 """
@@ -112,7 +112,7 @@ def read_attempt(directory, request, vocabulary):
     return dict(prompt=request["prompt"], reply=decisions[:, 0].tolist(),
                 written=(decisions[:, 1] == 0).tolist(), invalid=code in (3, 4, 5),
                 stopped=code == 1, status=code, status_name={0:"budget",1:"completion",3:"native_denial",4:"cache_full",5:"history_capacity"}[code],
-                policy_mode="raw_with_decoder_padding", objective="unmasked_decoder_policy",
+                policy_mode="raw_full_vocabulary", objective="unmasked_decoder_policy",
                 constrained_sampling=False, decision_logprob=None,
                 executed=admitted.tolist(), trace=str(directory / "trace.npy"),
                 ledger=str(directory / "ledger.npy"), decisions=str(directory / "decisions.npy"),
@@ -144,9 +144,9 @@ class NativeRollouts:
                 path = parent / f"{name}.npy"
                 if path.exists():
                     files[str(path)] = file_sha256(path)
-        self.context = dict(format="native-session2-rollouts-v1", checkpoint=files,
+        self.context = dict(format="native-session2-rollouts-v2", checkpoint=files,
                             package_pins=json.loads(canonical(pins)), binary_sha256=file_sha256(self.binary),
-                            policy_mode="raw_with_decoder_padding", pbits=15,
+                            policy_mode="raw_full_vocabulary", pbits=15,
                             environment=self.environment, driver="ordinary_m5c")
         self.output.mkdir(parents=True, exist_ok=True)
 
