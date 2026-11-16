@@ -64,6 +64,20 @@ def extract_actions(trace,ledger,lite,pieces):
         if index>=len(starts):result.append(item);continue
         start=int(starts[index]);end=int(starts[index+1]) if index+1<len(starts) else len(trace)
         rows=trace[start:end];item['binding']=bool(rows[0,18]==1)
+        if kind=='echo':
+            # copy_latest has no argument body. Only a consumed successful END
+            # proves a completed copy; NONE, failure, and truncated echoes stay
+            # visible to comparison as extra/unsuccessful calls.
+            lay=lite.get('echo').lay
+            if operation=='copy_latest' and rows[0,0]==lay.RES and rows[0,1]==0:
+                terminal=np.flatnonzero((rows[:,0]==lay.END)&(rows[:,1]==1)&
+                                        (rows[:,7]==cap)&(rows[:,8]==1))
+                if len(terminal):
+                    stop=int(terminal[0])
+                    if stop>0 and np.all(rows[1:stop+1,1]==1):
+                        item['arguments']={};item['terminal_observed']=True
+                        item['results']=rows[1:stop+1,0].astype(int).tolist()
+            result.append(item);continue
         if kind not in ('fs','calc','sort'):result.append(item);continue
         lay=lite.get(kind).lay;close=lay.END if kind=='fs' else lay.EQ if kind=='calc' else lay.GO
         at=0;source=0
@@ -85,7 +99,17 @@ def extract_actions(trace,ledger,lite,pieces):
     return result
 
 
+def successful_copy_companion(action):
+    return (action['capability']=='echo' and action['operation']=='copy_latest' and
+            action['status']==2 and action['terminal_observed'] and action['arguments']=={})
+
+
 def compare(expected,actual):
+    # Keep raw actions for ticket success, auditing, and external budget checks.
+    # An explicitly requested echo remains part of the requested operation list.
+    raw=actual
+    if not any(e['capability']=='echo' and e['operation']=='copy_latest' for e in expected):
+        actual=[a for a in actual if not successful_copy_companion(a)]
     pairs=list(zip(expected,actual));same_count=len(expected)==len(actual)
     wanted=[(x['capability'],x['operation']) for x in expected]
     got=[(x['capability'],x['operation']) for x in actual]
@@ -94,9 +118,21 @@ def compare(expected,actual):
                 arguments=same_count and all(a['arguments']==e['arguments'] for e,a in pairs),
                 results=same_count and all(a['results']==e['results'] and a['terminal_observed'] for e,a in pairs),
                 binding_requirements=same_count and all(not e['binding'] or a['binding'] for e,a in pairs),
-                successful_tickets=all(a['status']==2 for a in actual) and same_count)
+                successful_tickets=all(a['status']==2 for a in raw) and same_count)
     scores['workflow']=all(scores.values())
     return scores
+
+
+def write_scores(run,result):
+    target=Path(run)/'structured_scores.json'
+    if target.exists():
+        previous=target.read_bytes()
+        if json.loads(previous).get('version')==1:
+            backup=target.with_name('structured_scores.v1.json')
+            if backup.exists() and backup.read_bytes()!=previous:
+                raise ValueError('existing v1 score backup differs; refusing to overwrite it')
+            if not backup.exists():backup.write_bytes(previous)
+    target.write_text(json.dumps(result,indent=2)+'\n')
 
 
 def score(data,run):
@@ -132,12 +168,13 @@ def score(data,run):
         rows.append(dict(index=index,id=case['id'],status=status,failure_category=failure_category,scores=parts,budgets=budgets,actual_actions=actual,
                          trace_sha256=file_sha256(run/f'trace_{local}.npy'),ledger_sha256=file_sha256(run/f'ledger_{local}.npy')))
     keys=list(rows[0]['scores']) if rows else []
-    result=dict(version=1,cases=len(rows),successes={key:sum(int(r['scores'][key]) for r in rows) for key in keys},
+    result=dict(version=2,cases=len(rows),successes={key:sum(int(r['scores'][key]) for r in rows) for key in keys},
                 status_counts={name:sum(r['failure_category']==name for r in rows) for name in ['completed','protocol_blocked','malformed_frame','event_budget','cache_budget','unknown']},
                 corpus_manifest_sha256=file_sha256(data/'manifest.json'),configuration=configuration,
+                comparison_scope='requested operations exclude unrequested successful terminal-observed echo.copy_latest companions; raw actions, ticket statuses and budgets retain every call',
                 exact_english_or_sentinel_match_used=False,policy_scope='model-selected runs only if input traces came from unmodified whole-workflow drivers',
                 rows=rows)
-    (run/'structured_scores.json').write_text(json.dumps(result,indent=2)+'\n')
+    write_scores(run,result)
     return result
 
 

@@ -88,3 +88,19 @@ The quoted-control filesystem payload consists entirely of ordinary BPE IDs.
 This is a compositional deny-mask compatibility proof, not full sequential
 Session2 admission replay or model-selected accuracy. The report pins the
 corpus, package, prior component proof, runtime source, and resulting masks.
+
+Structured scorer version 2 permits an unrequested successful `echo.copy_latest`
+companion without adding it to the requested-operation comparison. Extraction
+must observe its MODEL RES opener, contiguous forced copy, and forced END with a
+successful terminal event; its ledger status must also be successful. Failed,
+incomplete, missing-result, and other extra calls remain failures. Explicitly
+requested echoes remain part of the comparison. Bound arguments still come from
+the actual expansion and must match the requested values and operation order.
+
+`call_count` now compares the requested operations after that narrow exemption.
+Every raw action remains in `actual_actions`; ticket success, charged-call and
+event budgets, driver status, and clean-stop checks still use the full run. This
+is an evaluation correction, not a change to model behavior or policy accuracy
+on newly generated samples. Before replacing a version-1 score file, the writer
+preserves its exact bytes in `structured_scores.v1.json` and refuses a conflicting
+backup. Frozen traces are re-scored separately by the evaluation owner.
