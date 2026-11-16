@@ -39,14 +39,6 @@ static inline i64 tn_sat32(i64 v) { return v > 2147483647LL ? 2147483647LL : v <
 static const i64 TN_EXP_C[4] = {127494503, 515997870, 1070942615, 1073682383};
 #define TN_LN2 45426
 
-static int tn_error;
-
-static i64 tn_iexp(i64 d) {                       // intref.iexp: exp(d / 2^16) in Q30, d <= 0
-    if (d > 0) { tn_error = 1; d = 0; }           // (a wrapped score: never on the checked streams)
-    i64 z = tn_fdiv(-d, TN_LN2), r = ADD(d, MUL(z, TN_LN2)), y = TN_EXP_C[0];
-    for (int i = 1; i < 4; i++) y = ADD(tn_rshr(MUL(y, r), 16), TN_EXP_C[i]);
-    return z > 40 ? 0 : tn_rshr(y, (int)z);
-}
 
 typedef struct {
     i32 depth, m, nq, nqt, nkt, nv;
@@ -66,7 +58,8 @@ typedef struct {
     i64 fire, notfire, code[TN_MAXNB];
 } Tool;
 
-static struct {
+typedef struct {
+    int error;
     i64 V, v0, nb, NT, NM, tmax;
     const i32 *masked;
     uint8_t *mask;                                // a bit per token
@@ -74,7 +67,20 @@ static struct {
     int on;
     i64 forced, fired;
     i64 *e, *s;                                   // (tmax) scores and exps
-} N;
+} TNState;
+
+static TNState tn_default;
+static TNState *tn_active = &tn_default;
+#define N (*tn_active)
+#define tn_error (N.error)
+
+static i64 tn_iexp(i64 d) {                       // intref.iexp: exp(d / 2^16) in Q30, d <= 0
+    if (d > 0) { tn_error = 1; d = 0; }           // (a wrapped score: never on the checked streams)
+    i64 z = tn_fdiv(-d, TN_LN2), r = ADD(d, MUL(z, TN_LN2)), y = TN_EXP_C[0];
+    for (int i = 1; i < 4; i++) y = ADD(tn_rshr(MUL(y, r), 16), TN_EXP_C[i]);
+    return z > 40 ? 0 : tn_rshr(y, (int)z);
+}
+
 
 static const uint8_t *tn_take(const uint8_t **p, size_t n) {
     const uint8_t *r = *p;
@@ -94,6 +100,7 @@ EXPORT int tn_init(const uint8_t *blob, i64 tmax) {
     if (!N.mask) return 3;
     for (i64 i = 0; i < N.NM; i++) N.mask[N.masked[i] >> 3] |= (uint8_t)(1 << (N.masked[i] & 7));
     N.e = malloc(tmax * 8); N.s = malloc(tmax * 8);
+    if (!N.e || !N.s) return 3;
     for (int t = 0; t < N.NT; t++) {
         Tool *T = &N.T[t];
         const i64 *th = (const i64 *)tn_take(&p, 32 * 8);
@@ -146,6 +153,7 @@ EXPORT int tn_init(const uint8_t *blob, i64 tmax) {
             if (i && H->depth < T->heads[i - 1].depth) return 4;
         }
         T->q = malloc(maxq * 8);
+        if (!T->q) return 3;
         // the levels: the ops (and their triples, sorted by row) and the heads are sorted by depth
         for (int d = 0, i = 0, l = 0, g = 0, hi = 0; d <= T->depth + 1; d++) {
             while (i < T->nops && T->op_d[i] < d) i++;
@@ -162,6 +170,36 @@ EXPORT int tn_init(const uint8_t *blob, i64 tmax) {
     N.forced = -1; N.fired = 0;
     tn_error = 0;
     return 0;
+}
+
+// Independent streams share immutable blob storage but own all mutable arrays.
+// Selection is process-local and serialized by the host; not a thread-safe API.
+EXPORT void tn_context_select(void *context) {
+    tn_active = context ? (TNState *)context : &tn_default;
+}
+EXPORT void tn_context_destroy(void *context) {
+    TNState *state = context;
+    if (!state || state == &tn_default) return;
+    if (tn_active == state) tn_active = &tn_default;
+    for (int t = 0; t < state->NT && t < TN_MAXT; t++) {
+        Tool *tool = &state->T[t];
+        if (tool->heads) for (int h = 0; h < tool->nheads; h++) {
+            free(tool->heads[h].K); free(tool->heads[h].V);
+        }
+        free(tool->heads); free(tool->vals); free(tool->left); free(tool->gate); free(tool->q);
+        free(tool->lvl_op); free(tool->lvl_l); free(tool->lvl_g); free(tool->lvl_h);
+    }
+    free(state->mask); free(state->e); free(state->s); free(state);
+}
+EXPORT void *tn_context_create(const uint8_t *blob, i64 tmax) {
+    TNState *saved = tn_active;
+    TNState *state = calloc(1, sizeof(TNState));
+    if (!state) return NULL;
+    tn_active = state;
+    int error = tn_init(blob, tmax);
+    tn_active = saved;
+    if (error) { tn_context_destroy(state); return NULL; }
+    return state;
 }
 
 EXPORT void tn_enable(int on) { N.on = on && N.NT > 0; N.forced = -1; N.fired = 0; }

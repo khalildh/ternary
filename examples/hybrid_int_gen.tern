@@ -7,6 +7,8 @@
 #                             idsfile=F.npy (int64, rank 1: used as given)
 #   n=64                      new tokens per row (fewer when the context fills)
 #   temp=0.8 topk=40 seed=1   the integer sampler (temp parsed to Q16; temp=0: greedy)
+#   batch_serve=1 rows=G       synchronized graph-rollout rows; bgen keep=K ids=... seeds=... active=... temp=1
+#                             ids are time-major columns of G tokens; each seed has single-row PRNG semantics
 #   raw_policy=1              disable the checkpoint padding mask for on-policy training (temp=1, topk=0);
 #                             ordinary inference keeps it. Invalid sampled actions must be scored as failures.
 #   rows=1                    sequences decoded together (same prompt, the PRNG's element `row` each)
@@ -220,7 +222,7 @@ if opt("idsfile", "") != "" {
     prompt = []
     let f = load_tensor(opt("idsfile", ""), "int64", 1)
     for i in 0..len(f) { push(prompt, f[i]) }
-} else if opt("ids", "") != "" | opt("serve", "0") == "1" | opt("tasks", "") != "" {     # (serve=1, tasks=: the prompts come later)
+} else if opt("ids", "") != "" | opt("serve", "0") == "1" | opt("batch_serve", "0") == "1" | opt("tasks", "") != "" {     # (serve=1, tasks=: the prompts come later)
     prompt = ids_of(opt("ids", ""))
 } else {
     for i in bpe.encode(tokenizer(), opt("text", "Once upon a time")) { push(prompt, i) }
@@ -886,6 +888,19 @@ fn lat_restore(pre: str, cached: list[int]) {
     if t[4] == 1 { LAT[6] = 1 }
 }
 
+# Reuse the previous trajectory until the first differing input token. Final
+# normalized head inputs are small (D bytes/position); KV remains in place.
+# This mode is restricted to unsteered, one-token grouped GPU sampling.
+let TRAJECTORY_CACHE = opt("trajectory_cache", "0") == "1"
+let TRAJECTORY_VALID = zeros("int64", [TMAX])
+let TRAJECTORY_Q = zeros("int32", [0, 0])
+let TRAJECTORY_A = zeros("int64", [0])
+if TRAJECTORY_CACHE {
+    assert(D.mv & c.NG > 0 & R == 1 & -BIASED & opt("steer", "") == "" & opt("raw_policy", "0") == "1", "trajectory cache requires unsteered raw grouped GPU policy")
+    TRAJECTORY_Q = zeros("int32", [TMAX, HM.cdiv(c.D, 4)])
+    TRAJECTORY_A = zeros("int64", [TMAX])
+}
+
 fn serve_gen(f: list[str], cached: list[int]) {
     let keep = parse_int(field(f, "keep", "0"))
     let ids = ids_of(field(f, "ids", ""))
@@ -914,17 +929,38 @@ fn serve_gen(f: list[str], cached: list[int]) {
         lat_steer()                                 # (no latent state: unsteer(), as before)
     }
     LAT[3] = 0                                      # commit: the reason steps since the last commit
-    drop_to(cached, keep)
+    if TRAJECTORY_CACHE { assert(-lat_on() & sf == "" & field(f, "n", "64") == "1", "trajectory cache requires one unsteered token") }
     set_pos(keep)
     let tq = Dec.q16(field(f, "temp", "0.8"))
     let tk = parse_int(field(f, "topk", "40"))
     Dec.set_lazy(D, c.NG > 0 & Dec.gpu_samples(D, tq, tk))
     let t0 = clock_ns()
-    let fd = []
-    for t in ids { push(fd, row_ids(t)) }
-    let lg = Dec.feed(D, fd)
+    let end = keep + len(ids)
+    let reuse = TRAJECTORY_CACHE & end <= len(cached)
+    if reuse { reuse = TRAJECTORY_VALID[end - 1] != 0 }
+    if reuse {
+        for i in 0..len(ids) { if cached[keep + i] != ids[i] { reuse = false } }
+    }
+    let lg = D.X.LOG
+    if reuse {
+        assign(D.QW[0], TRAJECTORY_Q[end - 1])
+        D.QA[0] = TRAJECTORY_A[end - 1]
+        set_pos(end)
+        print(format("reused {}", len(ids)))
+    } else {
+        drop_to(cached, keep)
+        if TRAJECTORY_CACHE { assign(TRAJECTORY_VALID[keep..TMAX], 0) }
+        let fd = []
+        for t in ids { push(fd, row_ids(t)) }
+        lg = Dec.feed(D, fd)
+        for t in ids { push(cached, t) }
+        if TRAJECTORY_CACHE {
+            assign(TRAJECTORY_Q[end - 1], D.QW[0])
+            TRAJECTORY_A[end - 1] = D.QA[0]
+            TRAJECTORY_VALID[end - 1] = 1
+        }
+    }
     print(format("prefill {} {}", len(ids), ms(t0)))
-    for t in ids { push(cached, t) }
     let g = sample_loop(lg, parse_int(field(f, "n", "64")), tq, tk, parse_int(field(f, "seed", "1")),
                         ids_of(field(f, "stop", "0")), true, field(f, "cancel", ""))
     let valid = min(Dec.position(D), len(cached) + len(g.outs[0]))
@@ -946,6 +982,7 @@ fn serve_line(line: str, cached: list[int]) -> logic {
     }
     if len(f) == 0 { return true }
     let cmd = f[0]
+    if cmd != "gen" & TRAJECTORY_CACHE { assign(TRAJECTORY_VALID, 0) }
     if cmd == "gen" {
         serve_gen(f, cached)
     } else if cmd == "save" {
@@ -1124,6 +1161,49 @@ if opt("tasks", "") != "" {
     write_file(outd + "/summary.txt", join(lines, "\n") + "\n")
     if nsam > 0 { write_file(outd + "/samples.txt", join(sam, "\n") + "\n") }
     for ln in lines { print(ln) }
+    exit(0)
+}
+
+# Synchronous rows for graph-RL: each row owns its continuation cache and seed.
+# Python supplies row-major token columns, including compiled forced outputs.
+if opt("batch_serve", "0") == "1" {
+    assert(R >= 1 & R < Dec.MV_ROWS & c.NG > 0, "batch_serve needs 1..32 rows and grouped head")
+    assert(-DIFF & -DRAFT & -BIASED, "batch_serve supports unmodified autoregressive policy")
+    print(format("ready {}", TMAX))
+    let going = true
+    while going {
+        match read_line() {
+            None => { going = false }
+            Some(line) => {
+                let f = split(trim(line), " ")
+                if f[0] == "quit" { going = false } else if f[0] == "reset" {
+                    Dec.reset(D)
+                    print("reset 0")
+                } else {
+                    assert(f[0] == "bgen", "expected bgen")
+                    let keep = parse_int(field(f, "keep", "0"))
+                    let ids = ids_of(field(f, "ids", ""))
+                    let seeds = ids_of(field(f, "seeds", ""))
+                    assert(keep >= 0 & keep <= Dec.position(D), "invalid batch prefix")
+                    assert(len(ids) > 0 & len(ids) - R * HM.fdiv(len(ids), R) == 0, "incomplete token column")
+                    assert(keep + HM.fdiv(len(ids), R) <= TMAX, "batch cache exhausted")
+                    set_pos(keep)
+                    let tq = Dec.q16(field(f, "temp", "1"))
+                    Dec.set_lazy(D, GPU)
+                    let fd = []
+                    for i in 0..HM.fdiv(len(ids), R) { push(fd, tensor(slice(ids, i*R, (i+1)*R), "int64")) }
+                    let lg = Dec.feed(D, fd)
+                    let active = ids_of(field(f, "active", ""))
+                    if len(active) == 0 { for r in 0..R { push(active, 1) } }
+                    let chosen = Dec.sample_independent(D, seeds, tq, active)
+                    let reply = "bt"
+                    for t in to_ints(chosen) { reply = reply + " " + str(t) }
+                    print(reply)
+                    print(format("bend {}", Dec.position(D)))
+                }
+            }
+        }
+    }
     exit(0)
 }
 

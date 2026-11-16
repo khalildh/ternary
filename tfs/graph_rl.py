@@ -195,9 +195,7 @@ def prepare(step, out, ntrain=128, neval=32, seed=20261115, lengths=(1, 2, 3, 4)
 
 
 class Circuits:
-    """The existing browser/native C executor, fed the actual exported weights.
-    One instance per process (the C implementation has static state).
-    """
+    """Compiled weights shared across independent mutable circuit contexts."""
     def __init__(self, step, work, tmax):
         from space.web import toolnets
         work = Path(work)
@@ -211,24 +209,52 @@ class Circuits:
         for t in tools:
             t.net = None  # C owns compact weights; specs need layouts only.
         self.blob = ctypes.create_string_buffer(blob)
+        self.tmax = tmax
         self.lib = ctypes.CDLL(str(lib.resolve()))
         for name, args, result in [
             ("tn_init", [ctypes.c_void_p, ctypes.c_int64], ctypes.c_int),
             ("tn_feed", [ctypes.c_int64, ctypes.c_int64], ctypes.c_int),
-            ("tn_forced", [], ctypes.c_int64), ("tn_err", [], ctypes.c_int), ("tn_reset", [], None)]:
+            ("tn_forced", [], ctypes.c_int64), ("tn_err", [], ctypes.c_int), ("tn_reset", [], None),
+            ("tn_context_create", [ctypes.c_void_p, ctypes.c_int64], ctypes.c_void_p),
+            ("tn_context_select", [ctypes.c_void_p], None), ("tn_context_destroy", [ctypes.c_void_p], None)]:
             fn = getattr(self.lib, name)
             fn.argtypes, fn.restype = args, result
-        if self.lib.tn_init(self.blob, tmax):
+        self.context = self.lib.tn_context_create(self.blob, tmax)
+        if not self.context:
             raise RuntimeError("compiled circuit initialization failed")
         self.supported = {x for t in tools for x in range(t.lo, t.lo + t.S)}
         self.reset()
 
+    def fork(self):
+        child = object.__new__(Circuits)
+        for name in ("blob", "lib", "ts", "spec_tools", "supported", "tmax"):
+            setattr(child, name, getattr(self, name))
+        child.context = self.lib.tn_context_create(self.blob, self.tmax)
+        if not child.context:
+            raise RuntimeError("compiled circuit context allocation failed")
+        child.reset()
+        return child
+
+    def close(self):
+        if getattr(self, "context", None):
+            self.lib.tn_context_destroy(self.context)
+            self.context = None
+
+    def __del__(self):
+        self.close()
+
     def reset(self):
+        if not self.context:
+            raise RuntimeError("circuit context is closed")
+        self.lib.tn_context_select(self.context)
         self.lib.tn_reset()
         self.pos = 0
         self.specs = [t.spec() for t in self.spec_tools]
 
     def feed(self, token):
+        if not self.context:
+            raise RuntimeError("circuit context is closed")
+        self.lib.tn_context_select(self.context)
         if self.lib.tn_feed(token, self.pos) or self.lib.tn_err():
             raise RuntimeError(f"compiled circuit failed at position {self.pos}")
         self.pos += 1
@@ -240,10 +266,15 @@ class Circuits:
 
 
 class Runner:
-    def __init__(self, step, decoder, circuits, tmax=2048, device="gpu"):
+    def __init__(self, step, decoder, circuits, tmax=2048, device="gpu", reuse_prompt=True, trajectory_cache=False):
         from .act_rt import ServePolicy
         self.circuits = circuits
-        self.policy = ServePolicy([str(decoder), str(step), f"cfg={step}", f"tmax={tmax}", "raw_policy=1"],
+        self.reuse_prompt = reuse_prompt
+        self.cached_prompt = None
+        self.reused_prefix_tokens = 0
+        self.reused_trajectory_tokens = 0
+        self.policy = ServePolicy([str(decoder), str(step), f"cfg={step}", f"tmax={tmax}", "raw_policy=1",
+                                   f"trajectory_cache={int(trajectory_cache)}"],
                                   env={"TERN_DEVICE": device, "TERN_NO_GPU": "0", "TERN_THREADS": "4",
                                        "TERN_GC_MAX_MB": "512"}, timeout=300)
 
@@ -251,13 +282,17 @@ class Runner:
         self.policy.close()
 
     def sample(self, prompt, budget, seed, greedy=False):
-        self.policy.request("reset", ("reset",))
+        reuse = self.reuse_prompt and self.cached_prompt == list(prompt)
+        if not reuse:
+            self.policy.request("reset", ("reset",))
+            self.cached_prompt = None
         c = self.circuits
         c.reset()
         nxt = -1
         for token in prompt:
             nxt = c.feed(token)
-        feed, keep = list(prompt), 0
+        feed, keep = (list(prompt[-1:]), len(prompt)-1) if reuse else (list(prompt), 0)
+        self.reused_prefix_tokens += keep
         reply, written = [], []
         invalid, stopped = False, False
         end = prompt[-2]
@@ -271,9 +306,11 @@ class Runner:
                     f"gen keep={keep} ids={','.join(map(str, feed))} n=1 temp={0 if greedy else 1} "
                     f"topk=0 seed={seed} stop=-1", ("end",))
                 tokens = [int(x[1]) for x in response if x[0] == "t"]
+                self.reused_trajectory_tokens += sum(int(x[1]) for x in response if x[0] == "reused")
                 if len(tokens) != 1:
                     raise RuntimeError(f"decoder returned {tokens}")
                 token = tokens[0]
+                self.cached_prompt = list(prompt)
                 keep += len(feed)
                 feed = [token]
             reply.append(token)
@@ -286,6 +323,89 @@ class Runner:
                 stopped = True
                 break
         return dict(prompt=list(prompt), reply=reply, written=written, invalid=invalid, stopped=stopped)
+
+    def sample_group(self, prompt, budget, seeds, greedy=False):
+        return [self.sample(prompt, budget, seed, greedy) for seed in seeds]
+
+
+class BatchedRunner:
+    """Same-prompt attempts decoded together, with private KV and circuit rows.
+
+    Finished lanes are padded only inside the decoder; padding never enters the
+    returned tapes or the loss. Forced-only stretches are prefilled together.
+    """
+    def __init__(self, step, decoder, circuits, rows, tmax=2048, device="gpu"):
+        from .act_rt import ServePolicy
+
+        class BatchPolicy(ServePolicy):
+            def _query_latent(self):
+                return False, {}
+
+        self.rows = rows
+        self.circuits = [circuits.fork() for _ in range(rows)]
+        try:
+            self.policy = BatchPolicy([str(decoder), str(step), f"cfg={step}", f"tmax={tmax}",
+                                       f"rows={rows}", "batch_serve=1", "raw_policy=1"],
+                                      env=trainer_env(device), timeout=300)
+        except BaseException:
+            for circuit in self.circuits:
+                circuit.close()
+            raise
+
+    def close(self):
+        self.policy.close()
+        for circuit in self.circuits:
+            circuit.close()
+
+    def sample_group(self, prompt, budget, seeds, greedy=False):
+        if len(seeds) != self.rows:
+            raise ValueError("one seed per decoder row required")
+        self.policy.request("reset", ("reset",))
+        samples = [dict(prompt=list(prompt), reply=[], written=[], invalid=False, stopped=False)
+                   for _ in seeds]
+        nxt = [-1] * self.rows
+        alive = [True] * self.rows
+        for r, circuit in enumerate(self.circuits):
+            circuit.reset()
+            for token in prompt:
+                nxt[r] = circuit.feed(token)
+        feed = [token for token in prompt for _ in seeds]
+        keep = 0
+        for _ in range(budget):
+            if not any(alive):
+                break
+            chosen = [0] * self.rows
+            if any(active and token < 0 for active, token in zip(alive, nxt)):
+                active = [int(live and token < 0) for live, token in zip(alive, nxt)]
+                response = self.policy.request(
+                    f"bgen keep={keep} ids={','.join(map(str, feed))} seeds={','.join(map(str, seeds))} "
+                    f"active={','.join(map(str, active))} temp={0 if greedy else 1}", ("bend",))
+                chosen = next([int(t) for t in row[1:]] for row in response if row[0] == "bt")
+                if len(chosen) != self.rows:
+                    raise RuntimeError("decoder returned wrong row count")
+                keep += len(feed) // self.rows
+                feed = []
+            column = []
+            for r, (sample, circuit) in enumerate(zip(samples, self.circuits)):
+                if not alive[r]:
+                    column.append(0)
+                    continue
+                forced = nxt[r] >= 0
+                token = nxt[r] if forced else chosen[r]
+                column.append(token)
+                sample["reply"].append(token)
+                sample["written"].append(not forced)
+                if not forced and (circuit.ts.M[token] == -1 or
+                                   (token >= circuit.ts.v0 and token not in circuit.supported)):
+                    sample["invalid"] = True
+                    alive[r] = False
+                    continue
+                nxt[r] = circuit.feed(token)
+                if not forced and token == prompt[-2] and nxt[r] < 0:
+                    sample["stopped"] = True
+                    alive[r] = False
+            feed.extend(column)
+        return samples
 
 
 def trainer_env(device):
@@ -383,6 +503,10 @@ def run_training(a):
             raise ValueError(f"{name} differs from prepared curriculum")
     if a.group < 2 or a.graphs_per_update < 1 or a.updates * a.graphs_per_update > len(train):
         raise ValueError("group >= 2 and enough distinct training graphs required")
+    if a.rollout_mode == "batched" and a.group > 32:
+        raise ValueError("batched rollouts support up to 32 attempts per graph")
+    if a.rollout_mode == "trajectory" and a.device != "gpu":
+        raise ValueError("trajectory reuse currently requires the GPU grouped decoder")
     if a.updates < 1 or a.microbatch < 1 or a.checkpoint_every < 1 or a.budget < 1 or a.lr < 1 or min(a.hint_weight, a.replay_weight) < 0 or not 0 <= a.policy_weight <= 1:
         raise ValueError("positive update/budget/lr and nonnegative auxiliary weights required")
     if max(len(c["prompt"]) for c in train + test) + a.budget >= 2048:
@@ -469,13 +593,17 @@ def _training_loop(a, step, out, train, circuits, tok, package, replay, replay_m
                     rng.integers(0, len(replay) - a.replay_length - 1)
             continue
         tick = time.monotonic()
-        runner = Runner(step, a.decoder, circuits, device=a.device)
+        runner = (BatchedRunner(step, a.decoder, circuits, a.group, device=a.device)
+                  if a.rollout_mode == "batched" else
+                  Runner(step, a.decoder, circuits, device=a.device,
+                         reuse_prompt=a.rollout_mode in ("prefix", "trajectory"),
+                         trajectory_cache=a.rollout_mode == "trajectory"))
         loaded = time.monotonic()
         groups, traces = [], []
         try:
             for ci, case in enumerate(cases):
-                samples = [runner.sample(case["prompt"], a.budget, a.seed + (first + ci + 1) * a.group + j)
-                           for j in range(a.group)]
+                samples = runner.sample_group(case["prompt"], a.budget,
+                                              [a.seed + (first + ci + 1) * a.group + j for j in range(a.group)])
                 scores = [outcome(case, s, circuits.ts, tok) for s in samples]
                 rewards = [s["reward"] for s in scores]
                 aux = []
@@ -534,6 +662,8 @@ def _training_loop(a, step, out, train, circuits, tok, package, replay, replay_m
                    advantages=[advantages(r).tolist() for _, r, _ in groups], updated=updated, checkpoint=str(step),
                    shape=list(arrays[0].shape), policy_gradient=bool(rl_groups), rl_groups=rl_groups,
                    microbatches=arrays[0].shape[0] // a.microbatch,
+                   reused_prefix_tokens=getattr(runner, "reused_prefix_tokens", 0),
+                   reused_trajectory_tokens=getattr(runner, "reused_trajectory_tokens", 0),
                    resumable=not (step / "inference_only.txt").exists(),
                    timings=dict(decoder_load=loaded-tick, rollouts=sampled-loaded,
                                 batch_write=prepared-sampled, train_and_save=time.monotonic()-prepared,
@@ -571,6 +701,7 @@ def main():
     run.add_argument("--group", type=int, default=4)
     run.add_argument("--graphs-per-update", type=int, default=4)
     run.add_argument("--microbatch", type=int, default=2)
+    run.add_argument("--rollout-mode", choices=("sequential", "prefix", "trajectory", "batched"), default="batched")
     run.add_argument("--trainer-mode", choices=("resident", "process"), default="resident")
     run.add_argument("--checkpoint-every", type=int, default=4, help="full optimizer checkpoint interval; final update always saved")
     run.add_argument("--budget", type=int, default=384)

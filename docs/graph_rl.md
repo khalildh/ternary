@@ -24,7 +24,8 @@ involved.
 - Each update combines several graphs (default four), each with G independently
   seeded attempts (default four) from the same policy snapshot. Reward baselines
   remain separate for each graph; a successful graph cannot borrow another graph's
-  failures to obtain an advantage. Rollout generation is currently sequential.
+  failures to obtain an advantage. Rollout execution is selected with
+  `--rollout-mode sequential|prefix|trajectory|batched` (details below).
   The reward is 1 for a correct answer, exactly the requested ordered calls, valid
   output and an explicit end token. Otherwise a valid attempt receives at most
   0.2 for its correct call prefix. Invalid attempts receive zero. Correct guesses
@@ -87,12 +88,60 @@ last full checkpoint and regenerates any later updates with the original seeds
 and replay positions. A final batch with zero gradient still saves the resident
 state, without applying an optimizer step or weight decay.
 
-The decoder still loads the new inference snapshot each update, and rollout
-generation is sequential. Trainer residency does not make decoding batched or
-move circuit execution onto the GPU. `progress.json` records decoder startup,
+The decoder still loads the new inference snapshot each update. Trainer
+residency and rollout batching are separate options; neither moves circuit
+execution onto the GPU. `progress.json` records decoder startup,
 rollout, batch-write, trainer startup, and train/save wall times. `train.log`
 records native setup, compute, and save times (the save interval also includes
 the optimizer's post-dispatch work).
+
+### Rollout batching and reusable state
+
+The default `--rollout-mode batched` decodes the attempts for one graph together. Model
+weights are shared. Attention caches have separate rows, and each attempt owns
+its own compiled-circuit context and Python specification checker. The C contexts
+share immutable exported weights, while their wires, attention history, error
+flags, and pending forced outputs are private. Context selection on the host is
+serialized; it is not a thread-safe API.
+
+The sampler uses each attempt's original seed and position. Group and token
+draws use PRNG elements 0 and 1, just as separate one-row runs do. Simply using
+the ordinary batched sampler's row index would change those streams. Sampling
+is skipped for finished lanes and lanes receiving forced outputs. When every
+live lane is receiving forced tokens, those tokens are accumulated and prefilled
+together at the next model decision. Finished lanes receive decoder padding;
+that padding is never returned in a rollout or used as a training target.
+
+Attempts remain synchronized by token position. Unequal lengths can waste
+decoder work in finished lanes; different graph prompts are processed in
+separate groups. The native protocol supports 1–32 rows and grouped heads; the
+GPU path additionally requires the existing matrix-vector decoder's supported
+dimensions. This is actual multi-row decoding, not multiple competing model
+processes on the same GPU.
+
+`--rollout-mode prefix` keeps generation sequential but reuses the prompt cache
+for repeated attempts on the same graph. It truncates to the end of the shared
+prefix and re-feeds the last prompt token with the new attempt's seed. Changed
+prompts and new model snapshots invalidate reuse. Circuit state is reset and
+replayed for each attempt. This avoids most repeated prompt encoding, but short
+prompts may save too little work to produce a consistent wall-time improvement.
+`--rollout-mode sequential` retains the reset-and-prefill reference path.
+
+`--rollout-mode trajectory` extends sequential reuse to the previously decoded
+continuation. It caches the small normalized inputs to the grouped output head
+at model-decision positions, alongside the existing KV cache. If the complete
+input prefix matches, it restores those head inputs and samples again with the
+current attempt's seed. The first differing input invalidates the cached tail;
+changed prompts and new model weights also invalidate reuse. This is a cache of
+the previous path, not a tree retaining every explored branch.
+
+The trajectory mode supports one-token, unsteered, raw-policy grouped GPU
+sampling. It does not reuse the chosen action, reward, or tool execution. Every
+attempt still runs its compiled circuits and specification checks independently;
+changed tool outputs therefore invalidate reuse like any other differing token.
+`reused_prefix_tokens` counts prompt positions skipped by the host;
+`reused_trajectory_tokens` counts additional supplied positions whose model
+encoding was skipped by the native cache. The counters do not overlap.
 
 ## Data and evaluation
 
@@ -153,3 +202,5 @@ report the sample count.
 
 The [pipeline optimization report](results/graph_rl/pipeline_optimization.md)
 records resident/process timing comparisons and exact checkpoint parity.
+The [rollout optimization report](results/graph_rl/rollout_optimization.md)
+compares sequential, prompt-prefix, trajectory-cache, and batched execution.

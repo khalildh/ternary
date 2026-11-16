@@ -2198,11 +2198,42 @@ fn sample_launch(d: Dec, slot, temp, top_k, seed) {
         if len(d.ET) > 0 { pe = d.ET[0] }                 # (a trit E: its packed codes)
         launch(K.dn_head2, d.R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, pe, d.P.mats[0].e, HM.GMEM32[0], d.TOK, d.OUT,
                d.X.G.SAT, HM.cdiv(c.D, 4), c.NG, HM.fdiv(c.V, c.NG), temp, eff_k(c.V, top_k), HM.prng_key(seed, d.pos[0]),
-               d.R, slot, etrit(d), d.padding, d.npadding[0])
+               d.R, slot, etrit(d), d.padding, d.npadding[0], d.TOK, 0)
         return ()
     }
     launch(K.dn_sample, d.R, d.X.LOG, d.TOK, d.OUT, d.c.V, temp, eff_k(d.c.V, top_k),
            HM.prng_key(seed, d.pos[0]), d.R, slot)
+}
+
+# Independent row seeds preserve the single-row sampler's exact PRNG streams.
+# Group/token draws use elements 0/1 for every row, not row/R+row.
+fn sample_independent(d: Dec, seeds: list[int], temp, active: list[int]) -> tensor[int64, 1] {
+    assert(len(seeds) == d.R & len(active) == d.R & d.h2, "independent sampling requires one seed per row and grouped head")
+    if d.gpu {
+        assert(d.mv, "independent GPU sampling requires matrix-vector decoder")
+        let keys = []
+        for r in 0..d.R {
+            if active[r] != 0 { push(keys, HM.prng_key(seeds[r], d.pos[0])) } else { push(keys, -1) }
+        }
+        let c = d.c
+        let ng = HM.hi(c)
+        let pe = d.PW[0]
+        if len(d.ET) > 0 { pe = d.ET[0] }
+        gpu_batch_begin()
+        launch(K.dn_head2, d.R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, pe, d.P.mats[0].e,
+               HM.GMEM32[0], d.TOK, d.OUT, d.X.G.SAT, HM.cdiv(c.D, 4), c.NG,
+               HM.fdiv(c.V, c.NG), temp, c.V, 0, d.R, 0, etrit(d), d.padding, d.npadding[0],
+               tensor(keys, "int64"), 1)
+        gpu_batch_end()
+        return contiguous(d.OUT[0])
+    }
+    let ids = []
+    for r in 0..d.R {
+        if active[r] != 0 {
+            push(ids, sample_masked(d, d.X.LOG[r], d.X.GL[r], [temp, 0, seeds[r], d.pos[0], 0, 1]))
+        } else { push(ids, 0) }
+    }
+    return tensor(ids, "int64")
 }
 
 # Exact greedy joint-Q30 selection constrained by compiled circuit outputs.
