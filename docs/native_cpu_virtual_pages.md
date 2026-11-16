@@ -1,0 +1,45 @@
+# CPU virtual-page verification
+
+`native_cpu_stream.Stream(..., virtual_pages=True)` enables private virtual K/V
+pages for a pinned normalized artifact. Existing callers remain opt-out and
+virtual artifacts require this explicit option. Both the external-token and
+explicit device-token artifact forms are supported; additional inputs must be
+fixed, and explicit dynamic position/projector inputs still require the existing
+exact `Circuit` evaluator or production Tern CPU interpreter.
+
+Use `stream.page_commit(desc, projected)` with int64 vectors. `desc` has the same
+five cells as production `S.page_commit`: head, slot, key offset, value offset,
+and clear. `page_counts()` returns counts in original artifact head order.
+Capacity comes from the pinned artifact's virtual-capacity table. Clear requires
+slot zero; append cannot skip a slot; every head/slot/offset is validated before
+mutation. Replacing a page hides stale tail rows. Projected K/V stay int64,
+including values outside int32. Contexts own their pages independently.
+
+The existing CPU C evaluator adds opt-in page storage without changing its blob
+format or ordinary no-page path. Attention reads the causal history followed by
+the installed page rows, matching the native kernel. The bridge accounts for
+padded key widths and maps original head indices to C's depth-sorted order.
+Paged contexts cannot attach transition memoization: its existing keys do not
+include provider pages. Libraries are cached by C source hash.
+
+Regression tests cover zero-page parity, actual production-kernel interpreter
+parity for both token-port forms, mid-history page insertion, overwrite and
+clear, stale-row exclusion, invalid-write atomicity, padded/head-order mapping,
+large int64 values, context isolation, and memoization rejection. The original
+integer attention and nonpaged context/reuse tests also pass: 21 tests passed,
+40 unrelated rollout tests deselected, under `TERN_NO_GPU=1`.
+
+`stage1_verify_cpu_http_pages.py FIXTURE FRESH_OUTPUT [--native-parity]` reuses the
+actual compiled HTTP source and exact compiled-projector payload produced by the
+provider agent (the bounded 186-token fixture vocabulary, not the current24
+full-vocabulary package). Its deterministic offline HTTP trace has 217 positions and 194
+forced next tokens. It installs 42 virtual rows before consuming h_SEND at
+position 175 and compares every next token with the independent HTTP protocol
+specification. A private context with no installed pages is a negative control.
+The optional flag additionally runs all positions through production kernels in
+the Python Tern CPU interpreter, with a bounded 180-second timeout.
+
+This is circuit/page verification. It does not enable any package capability,
+perform network effects, or certify Session2 admission, Calls, actor epochs,
+provider correlation, or learned invocation. Those integration layers must be
+checked independently before an enabled provider package can claim coverage.

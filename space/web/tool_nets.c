@@ -68,6 +68,8 @@ typedef struct {
     const i32 *qc, *qw, *kc, *kw, *v, *o;
     const i64 *qa, *ka;
     i32 *K, *V;                                   // (tmax, nq), (tmax, nv)
+    i64 *page_K, *page_V;                         // optional normalized virtual rows, full int64
+    i64 page_capacity, page_count;
 } Head;
 
 typedef struct {
@@ -89,7 +91,8 @@ typedef struct TNState {
     Tool T[TN_MAXT];
     int on;
     i64 forced, fired;
-    i64 *e, *s;                                   // (tmax) scores and exps
+    i64 *e, *s;                                   // (score_capacity) scores and exps
+    i64 score_capacity;
     struct TNReuse *reuse;                        // optional, owned by the caller
     i64 last_position, last_token;
     int live_only;                                // batched lanes need no prefix snapshots
@@ -153,6 +156,7 @@ EXPORT int tn_init(const uint8_t *blob, i64 tmax) {
     N.mask = calloc((N.V + 7) / 8, 1);
     if (!N.mask) return 3;
     for (i64 i = 0; i < N.NM; i++) N.mask[N.masked[i] >> 3] |= (uint8_t)(1 << (N.masked[i] & 7));
+    N.score_capacity = tmax;
     N.e = malloc(tmax * 8); N.s = malloc(tmax * 8);
     if (!N.e || !N.s) return 3;
     for (int t = 0; t < N.NT; t++) {
@@ -246,6 +250,7 @@ EXPORT void tn_context_destroy(void *context) {
         Tool *tool = &state->T[t];
         if (tool->heads) for (int h = 0; h < tool->nheads; h++) {
             free(tool->heads[h].K); free(tool->heads[h].V);
+            free(tool->heads[h].page_K); free(tool->heads[h].page_V);
         }
         free(tool->heads); free(tool->vals); free(tool->left); free(tool->gate); free(tool->q);
         free(tool->lvl_op); free(tool->lvl_l); free(tool->lvl_g); free(tool->lvl_h);
@@ -263,6 +268,51 @@ EXPORT void *tn_context_create(const uint8_t *blob, i64 tmax) {
     return state;
 }
 
+// Opt-in virtual-page storage for offline normalized-artifact evaluation.
+// No blob-format change: legacy callers allocate no pages and retain their path.
+// Head indices use this C blob's depth-sorted order. The Python bridge maps the
+// normalized descriptor's original head index explicitly. All memory is private.
+EXPORT int tn_page_reserve(int tool, int head, i64 capacity) {
+    if (tool < 0 || tool >= N.NT || head < 0 || head >= N.T[tool].nheads ||
+        capacity < 0 || capacity > 32768 || N.reuse || N.last_position >= 0) return 1;
+    Head *H = &N.T[tool].heads[head];
+    if (H->page_capacity) return 1;
+    if (!capacity) return 0;
+    i64 *keys = calloc((size_t)capacity * H->nq, sizeof(i64));
+    i64 *values = calloc((size_t)capacity * H->nv, sizeof(i64));
+    if (!keys || !values) { free(keys); free(values); return 2; }
+    i64 need = N.tmax + capacity;
+    if (need > N.score_capacity) {
+        i64 *exps = malloc((size_t)need * sizeof(i64)), *scores = malloc((size_t)need * sizeof(i64));
+        if (!exps || !scores) { free(keys); free(values); free(exps); free(scores); return 2; }
+        free(N.e); free(N.s); N.e = exps; N.s = scores; N.score_capacity = need;
+    }
+    H->page_K = keys; H->page_V = values; H->page_capacity = capacity;
+    return 0;
+}
+
+// Matches skill_runtime.commit_page: [head,slot,keyOffset,valueOffset,clear].
+// All validation precedes mutation. Clear hides stale tail rows without exposing
+// skipped/uninitialized slots; projected K/V values remain int64 like native.
+EXPORT int tn_page_commit(int tool, const i64 *desc, const i64 *projected, i64 length) {
+    if (tool < 0 || tool >= N.NT || !desc || !projected || length < 0) return 1;
+    i64 head = desc[0], slot = desc[1], ko = desc[2], vo = desc[3];
+    if (head < 0 || head >= N.T[tool].nheads) return 1;
+    Head *H = &N.T[tool].heads[head];
+    if (slot < 0 || slot >= H->page_capacity || ko < 0 || vo < 0 ||
+        length < H->nq || length < H->nv || ko > length-H->nq || vo > length-H->nv ||
+        (desc[4] && slot != 0) || (!desc[4] && slot > H->page_count)) return 1;
+    memcpy(H->page_K + slot * H->nq, projected + ko, H->nq * sizeof(i64));
+    memcpy(H->page_V + slot * H->nv, projected + vo, H->nv * sizeof(i64));
+    if (desc[4]) H->page_count = 0;
+    if (slot + 1 > H->page_count) H->page_count = slot + 1;
+    return 0;
+}
+EXPORT i64 tn_page_count(int tool, int head) {
+    if (tool < 0 || tool >= N.NT || head < 0 || head >= N.T[tool].nheads) return -1;
+    return N.T[tool].heads[head].page_count;
+}
+
 EXPORT void *tn_reuse_create(void *context, u64 tools, i64 limit) {
     TNState *state = context;
     if (!state || !state->NT || limit <= 0) return NULL;
@@ -278,6 +328,9 @@ EXPORT int tn_reuse_attach(void *context, void *cache) {
     TNState *state = context;
     TNReuse *c = cache;
     if (!state || (c && (c->identity != state->T[0].feat_w || c->tmax != state->tmax))) return 1;
+    if (c) for (int t = 0; t < state->NT; t++)
+        for (int h = 0; h < state->T[t].nheads; h++)
+            if (state->T[t].heads[h].page_capacity) return 1; // reuse keys do not encode provider pages
     tn_reuse_forget(state);
     state->reuse = c;
     return 0;
@@ -316,25 +369,26 @@ static void tn_attend(Tool *T, Head *H, i64 p) {
     i64 scale = (i64)1 << (6 + H->m), isq = (i64)1 << (15 - H->m);      // isqrt(2^30 / 4^m)
     for (int c = 0; c < nq; c++) q[c] = 0;
     for (int i = 0; i < H->nqt; i++) q[H->qc[i]] = ADD(q[H->qc[i]], MUL(H->qa[i], vals[H->qw[i]]));
-    for (int c = 0; c < nq; c++) q[c] = MUL(q[c], scale);
+    if (!H->page_capacity) for (int c = 0; c < nq; c++) q[c] = MUL(q[c], scale);
+    i64 rows = p + 1 + H->page_count;
     i64 mx = INT64_MIN;
-    for (i64 j = 0; j <= p; j++) {
-        const i32 *k = H->K + j * nq;
+    for (i64 j = 0; j < rows; j++) {
         i64 dot = 0;
-        for (int c = 0; c < nq; c++) dot = ADD(dot, MUL(q[c], (i64)k[c]));
+        for (int c = 0; c < nq; c++) dot = ADD(dot, MUL(q[c], j <= p ? (i64)H->K[j * nq + c] : H->page_K[(j-p-1) * nq + c]));
         i64 sc = (i64)(((u64)MUL(dot, isq) + ((u64)1 << 20))) >> 21;    // rshr(dot isq, 2 F_H + F_ISQ - F_S)
+        if (H->page_capacity) sc = dot; // query/inverse scales cancel exactly in native
         N.s[j] = sc;
         if (sc > mx) mx = sc;
     }
     i64 S = 0;
-    for (i64 j = 0; j <= p; j++) { N.e[j] = tn_iexp(SUB(N.s[j], mx)); S += N.e[j]; }
+    for (i64 j = 0; j < rows; j++) { N.e[j] = tn_iexp(SUB(N.s[j], mx)); S += N.e[j]; }
     // Quantized hard-attention heads commonly assign exactly zero probability
     // to almost every position. Accumulate only nonzero rows, reading each V
     // row contiguously. Each component keeps the original increasing-j order
     // and wrapping arithmetic; skipping a zero product is exact, not pruning.
     // Query scores are finished, so the query scratch can hold nv accumulators.
     for (int i = 0; i < nv; i++) q[i] = 0;
-    for (i64 j = 0; j <= p; j++) {
+    for (i64 j = 0; j < rows; j++) {
 #ifdef TN_PROFILE
         tn_times[T - N.T][4]++;
 #endif
@@ -344,8 +398,7 @@ static void tn_attend(Tool *T, Head *H, i64 p) {
 #ifdef TN_PROFILE
         tn_times[T - N.T][5]++;
 #endif
-        const i32 *v = H->V + j * nv;
-        for (int i = 0; i < nv; i++) q[i] = ADD(q[i], MUL(N.e[j], (i64)v[i]));
+        for (int i = 0; i < nv; i++) q[i] = ADD(q[i], MUL(N.e[j], j <= p ? (i64)H->V[j * nv + i] : H->page_V[(j-p-1) * nv + i]));
     }
     for (int i = 0; i < nv; i++) {
         i64 o = tn_sat32(tn_rshr(q[i], 10));                                  // rshr(p v, F_P + F_H - F_X), sat 32
