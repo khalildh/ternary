@@ -1,7 +1,7 @@
 {
   "version": 1,
   "external_abi_sha256": "7e5bb3bad20db560170289a8f89761ee4bc7632d2f4a0c3f32684fbc6f6d4555",
-  "registry_catalog_sha256": "2bbf014c34de1690c77c436f034c980aff4e58d481fda2f772ef53d7bfd9cac3",
+  "registry_catalog_sha256": "72c299f405c716e8c130e8a8fc370b2bf6f93a1b3eb0c1e5205da45c93e911fb",
   "service_ids": {
     "SIGNED_SEND": 0,
     "SIGNED_RECV": 1,
@@ -129,5 +129,5 @@
   ],
   "correlation": "compiled pending ledger checks physical request ID, nonce, actor/epoch, ticket, peer, owner and codec",
   "transport_cache": "connection/auth cache may use sender+nonce+ticket; distinct physical-phase results must not be memoized by ticket alone",
-  "sha256": "f138fbc7d7c5bf7410d7b340c37b1c2313faea11cb6bc8453efd971f19d616b4"
+  "sha256": "0badaa9ef248a9f368c4fd021d298fbd57ffc60a08216dc69388a2337b63e64e"
 }

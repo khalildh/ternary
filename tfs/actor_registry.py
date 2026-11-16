@@ -12,7 +12,7 @@ from .token_bytes import byte_alphabet, export_token_bytes
 CATALOG_VERSION = 1
 # Fixed slots are declarations, never an automatic public allowlist or proof.
 CAPABILITY_ORDER = ("fs", "calc", "json", "spell", "big", "sort", "vm.execute", "web.fetch", "dns.resolve",
-                    "ask", "msg", "echo", "sha", "find", "dictionary.lookup", "text.upper", "text.length", "wire.execute")
+                    "ask", "msg", "echo", "sha", "find", "dictionary.lookup", "text.upper", "text.length", "wire.execute", "bind")
 CAPABILITY_ID = {name: index for index, name in enumerate(CAPABILITY_ORDER)}
 _OPS = {
     "fs": ("write", "read", "list", "delete"), "calc": ("add", "sub", "mul", "div"), "json": ("region",),
@@ -20,7 +20,7 @@ _OPS = {
     "sort": ("sort", "desc", "uniq", "rev", "min", "max", "kth", "count"), "vm.execute": ("execute",),
     "web.fetch": ("fetch", "follow"), "dns.resolve": ("resolve",), "ask": ("invoke",),
     "msg": ("ask", "get", "list", "put"), "echo": ("copy_latest",), "sha": ("sha256",), "find": ("search",),
-    "dictionary.lookup": ("define",), "text.upper": ("upper",), "text.length": ("length",), "wire.execute": ("execute",),
+    "dictionary.lookup": ("define",), "text.upper": ("upper",), "text.length": ("length",), "wire.execute": ("execute",), "bind": ("expand",),
 }
 OPERATIONS = {name: {op: index for index, op in enumerate(ops)} for name, ops in _OPS.items()}
 _COMPONENTS = {
@@ -28,7 +28,7 @@ _COMPONENTS = {
     "vm": "vm.execute", "fetch": "web.fetch", "fetch2": "web.fetch", "fetch3": "web.fetch",
     "fetch3_mask": "web.fetch", "dns": "dns.resolve", "ask": "ask", "ask_copy": "ask", "ask_mask": "ask",
     "msg": "msg", "msg_copy": "msg", "msg_mask": "msg", "echo": "echo", "sha": "sha", "find": "find",
-    "find_mask": "find", "dictionary": "dictionary.lookup", "wire_vm": "wire.execute",
+    "find_mask": "find", "dictionary": "dictionary.lookup", "wire_vm": "wire.execute", "bind": "bind",
 }
 COMPONENT_CAPABILITY = {component: CAPABILITY_ID[name] for component, name in _COMPONENTS.items()}
 
@@ -37,7 +37,7 @@ def catalog():
     value = dict(version=CATALOG_VERSION, capability_order=list(CAPABILITY_ORDER), capability_ids=CAPABILITY_ID,
                  operations=OPERATIONS, component_capability=COMPONENT_CAPABILITY,
                  advertisement="separate proof-bound allowlist; slot presence is not enabled support",
-                 reserved_unadvertised=["wire.execute"],
+                 reserved_unadvertised=["wire.execute", "bind"],
                  dns_scope="standalone MODEL DNS request uses dns.resolve; internal web DNS retains web.fetch ticket",
                  continuation="transport phases/copy/mask/pagination reuse their accepted logical ticket",
                  field_codec="owned protocol profiles; FS canonical UTF8-byte codec is distinct from legacy token identity")

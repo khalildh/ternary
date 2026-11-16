@@ -10,14 +10,14 @@ from tfs.skill_manifest import DECLARATIONS
 
 
 def test_fixed_slots_and_operations_match_component_contracts():
-    assert len(CAPABILITY_ORDER) == len(set(CAPABILITY_ORDER)) == 18
+    assert len(CAPABILITY_ORDER) == len(set(CAPABILITY_ORDER)) == 19
     assert CAPABILITY_ID["fs"] == 0 and CAPABILITY_ID["web.fetch"] == 7 and CAPABILITY_ID["wire.execute"] == 17
     assert OPERATIONS["fs"] == {"write": 0, "read": 1, "list": 2, "delete": 3}
     for name in set(CAPABILITY_ORDER) & set(DECLARATIONS):
         assert list(OPERATIONS[name]) == DECLARATIONS[name]["operations"]
     assert COMPONENT_CAPABILITY["fetch3_mask"] == CAPABILITY_ID["web.fetch"]
     assert COMPONENT_CAPABILITY["dns"] == CAPABILITY_ID["dns.resolve"]
-    assert catalog()["reserved_unadvertised"] == ["wire.execute"]
+    assert catalog()["reserved_unadvertised"] == ["wire.execute", "bind"]
 
 
 def test_generated_registry_artifacts_are_exact_and_source_roles_agree():
