@@ -1,0 +1,92 @@
+# Frozen M5c trunk adapter. No legacy token embeddings/head are used: chunks
+# enter as residual vectors and the outer decoder owns the 729-way head.
+# Weights execute as UNPACKED int8 with integer scales, not packed ternary.
+# Window sizes and positions now count learned chunks; adaptation is required.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+
+type Trunk = { cfg: HM.Cfg, params: HM.Params }
+
+fn load(step: str) -> Trunk {
+    let base = Dec.load_cfg(step)
+    assert(base.NE <= 1 & base.GT == 0 & base.FK == 0 & base.KV == base.H,
+           "tryte M5c adapter: unsupported trunk architecture")
+    let cv = HM.cfg_vec(base)
+    cv[0] = 729
+    cv[6] = 1
+    cv[7] = 1
+    if len(cv) > 9 { cv[9] = 0 }
+    if len(cv) > 11 { cv[11] = 0 }
+    let c = HM.cfg_of(cv)
+    # A zero dummy head supports HM's existing external-gradient backward
+    # seam. Crucially, do not load the 179334 x 768 legacy E allocation.
+    let mats = [HM.mat_frozen(zeros("int8", [729, c.D]), zeros("int64", [729]) + 1, 0)]
+    for i in 1..1 + 4 * c.NL {
+        let name = step + "/" + HM.mat_name(c, i)
+        let dims = HM.mat_shape(c, i)
+        push(mats, HM.mat_frozen(Dec.frozen_w8(name + ".npy", dims[0], dims[1]),
+            load_tensor(name + ".e.npy", "int64", 1), 0))
+    }
+    let gains: list[HM.Gain] = []
+    for i in 0..2 * c.NL + 1 {
+        push(gains, HM.gain_of(load_tensor(step + "/" + Dec.gain_name(c, i) + ".npy", "int64", 1), 0))
+    }
+    Dec.load_window(c, step)
+    let rg = Dec.load_rope_glob(step)
+    for name in ["qlevels", "ropeint"] {
+        let f = step + "/" + name + ".npy"
+        if -file_exists(f) { f = step + "/../" + name + ".npy" }
+        if file_exists(f) {
+            let value = load_tensor(f, "int64", 1)[0]
+            if name == "qlevels" { HM.set_qlevels(value) } else { HM.set_rope_int(value) }
+        }
+    }
+    for dir in [step + "/..", step] {
+        if file_exists(dir + "/rope.npy") {
+            let r = load_tensor(dir + "/rope.npy", "int64", 1)
+            if r[0] > 0 { HM.set_yarn(r[0], r[1]) }
+        }
+        if file_exists(dir + "/codegate.npy") { HM.set_codegate_rec(load_tensor(dir + "/codegate.npy", "int64", 1)) }
+    }
+    return Trunk { cfg: c, params: HM.params(mats, gains) }
+}
+
+fn context(t: Trunk, chunks: int, gpu: logic) -> HM.Ctx {
+    assert(chunks > 0, "tryte trunk: empty chunk sequence")
+    let c = Dec.with_bt(t.cfg, 1, chunks)
+    let X = HM.ctx(c, gpu)
+    if gpu { HM.gpu_sync(X, t.params) }
+    return X
+}
+
+fn forward(t: Trunk, X: HM.Ctx, chunks: tensor[float32, 2]) -> tensor[float32, 2] {
+    assert(len(chunks) == X.N & shape(chunks)[1] == t.cfg.D, "tryte trunk: residual shape")
+    assert(tmax(tmax(abs(chunks))) < 32767.0, "tryte trunk: residual exceeds Q16; refuse saturation")
+    assign(X.X[0], cast(chunks * 65536.0, "int32"))
+    if X.gpu { gpu_batch_begin() }
+    HM.run(X, t.params, zeros("int64", [X.N]), false, false)
+    if X.gpu { gpu_batch_end() }
+    return cast(X.X[t.cfg.NL], "float32") * (1.0 / 65536.0)
+}
+
+# Backprop through the frozen integer trunk using the existing Q24 STE.
+# Caller must use an ordinary training context (not HM.forward_only).
+fn backward(t: Trunk, X: HM.Ctx, dy: tensor[float32, 2], iteration: int) -> tensor[float32, 2] {
+    assert(len(dy) == X.N & shape(dy)[1] == t.cfg.D, "tryte trunk: gradient shape")
+    let frozen = HM.FRZ[0]
+    HM.set_freeze(2)
+    let Bw = HM.bwd_bufs(X)
+    assert(tmax(tmax(abs(dy))) < 127.0, "tryte trunk: gradient exceeds Q24; refuse saturation")
+    let incoming = cast(dy * 16777216.0, "int32")
+    let forward_saturation = HM.sat_counts(X)
+    assign(X.LOG, 0)
+    HM.set_dxin(true, incoming)
+    if X.gpu { gpu_batch_begin() }
+    HM.backward(X, t.params, Bw, zeros("int64", [X.N]), iteration, 20261116)
+    if X.gpu { gpu_batch_end() }
+    HM.set_dxin(false, incoming)
+    HM.set_freeze(frozen)
+    let saturated = HM.sat_counts(X)
+    assert(saturated[0] == 0 & saturated[2] == 0, "tryte trunk: backward saturated; no outer update permitted")
+    return cast(Bw.DX, "float32") * (1.0 / 16777216.0)
+}

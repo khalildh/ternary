@@ -1,0 +1,17 @@
+# CPU reference-gradient export for the pytest numerical differential check.
+import tryte_hnet as H
+import tryte_hnet_train as T
+let a = args()
+let p = H.load(a[0])
+let symbols: list[int] = []
+let targets: list[int] = []
+for x in to_ints(load_tensor(a[0] + "/symbols.npy", "int64", 1)) { push(symbols, x) }
+for x in to_ints(load_tensor(a[0] + "/targets.npy", "int64", 1)) { push(targets, x) }
+let e = H.encode(p, symbols)
+let tape = T.tape(p, e, e.chunks)
+let g = T.decoder_backward(p, tape, targets, 4.0, 0.03)
+T.encoder_backward(p, tape, g, symbols, g.main)
+for i in 0..len(g.weights) { save_tensor(a[1] + "/g" + str(i) + ".npy", g.weights[i]) }
+save_tensor(a[1] + "/logits.npy", tape.logits)
+save_tensor(a[1] + "/probability.npy", e.probability)
+print(g.nll, g.ratio)

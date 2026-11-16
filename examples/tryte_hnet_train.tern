@@ -1,0 +1,166 @@
+# Outer-network backprop. The discrete selections use the public 2025 H-Net
+# confidence STE; EMA and ratio loss provide the router's smooth gradients.
+# Frozen M5c backward is passed explicitly, preserving the existing integer STE.
+import tryte_hnet as H
+
+type Tape = {
+    encoded: H.Encoded, main: tensor[float32, 2], z: tensor[float32, 2],
+    smooth: tensor[float32, 2], decoded: tensor[float32, 2], logits: tensor[float32, 2]
+}
+type Gradient = { weights: list[tensor[float32, 2]], main: tensor[float32, 2],
+    hidden: tensor[float32, 2], probability: tensor[float32, 1], nll: float, ratio: float }
+
+fn weights(p: H.Params) -> list[tensor[float32, 2]] {
+    return [p.embedding, p.enc, p.wq, p.wk, p.down, p.up, p.residual, p.dec, p.head]
+}
+fn zeros_like(p: H.Params) -> list[tensor[float32, 2]] {
+    let out: list[tensor[float32, 2]] = []
+    for w in weights(p) { push(out, zeros("float32", [shape(w)[0], shape(w)[1]])) }
+    return out
+}
+
+fn tape(p: H.Params, e: H.Encoded, main: tensor[float32, 2]) -> Tape {
+    let T = len(e.owners)
+    let d = shape(p.embedding)[1]
+    let z = H.linear(main, p.up)
+    let smooth = zeros("float32", [len(e.starts), d])
+    let previous = zeros("float32", [1, d])
+    for j in 0..len(e.starts) {
+        let r = e.probability[e.starts[j]]
+        assign(previous, z[j..j + 1] * r + previous * (1.0 - r))
+        assign(smooth[j], previous[0])
+    }
+    let residual = H.linear(e.hidden, p.residual)
+    let state = zeros("float32", [1, d])
+    let decoded = zeros("float32", [T, d])
+    for t in 0..T {
+        let j = e.owners[t]
+        assign(state, ttanh(smooth[j..j + 1] + residual[t..t + 1] + H.linear(state, p.dec)))
+        assign(decoded[t], state[0])
+    }
+    return Tape { encoded: e, main: main, z: z, smooth: smooth, decoded: decoded,
+                  logits: H.linear(decoded, p.head) }
+}
+
+# Cross entropy on selected target symbols; a target -1 is runtime-forced and
+# excluded. Report control loss separately from language bits/raw byte.
+fn decoder_backward(p: H.Params, a: Tape, targets: list[int], ratio: float, alpha: float) -> Gradient {
+    let T = len(targets)
+    let d = shape(p.embedding)[1]
+    assert(T == len(a.decoded) & ratio > 1.0, "hnet train: target/ratio mismatch")
+    let w = zeros_like(p)
+    let dl = zeros("float32", [T, 729])
+    let nll = 0.0
+    let count = 0
+    for t in 0..T {
+        let y = targets[t]
+        assert(y >= -1 & y < 729, "hnet train: invalid target")
+        if y < 0 { continue }
+        let row = a.logits[t]
+        let mx = tmax(row)
+        let ex = texp(row - mx)
+        let total = tsum(ex)
+        nll = nll + log(float(total)) + float(mx) - float(row[y])
+        assign(dl[t], ex / total)
+        dl[t][y] = dl[t][y] - 1.0
+        count = count + 1
+    }
+    assert(count > 0, "hnet train: no supervised symbols")
+    assign(dl, dl / float(count))
+    assign(w[8], transpose(dl) @ a.decoded)
+    let dh = dl @ p.head
+    let dx = zeros("float32", [T, d])
+    let t = T - 1
+    while t >= 0 {
+        assign(dx[t], dh[t] * (1.0 - a.decoded[t] * a.decoded[t]))
+        if t > 0 {
+            assign(w[7], w[7] + transpose(dx[t..t + 1]) @ a.decoded[t - 1..t])
+            assign(dh[t - 1], dh[t - 1] + (dx[t..t + 1] @ p.dec)[0])
+        }
+        t = t - 1
+    }
+    assign(w[6], transpose(dx) @ a.encoded.hidden)
+    let hidden = dx @ p.residual
+    let ds = zeros("float32", [shape(a.smooth)[0], d])
+    let dp = zeros("float32", [T])
+    let F = float(len(a.encoded.starts)) / float(T)
+    let G = float(tsum(a.encoded.probability)) / float(T)
+    let ratio_loss = ratio / (ratio - 1.0) * ((ratio - 1.0) * F * G + (1.0 - F) * (1.0 - G))
+    let balance = alpha * ratio / (ratio - 1.0) * (ratio * F - 1.0) / float(T)
+    for i in 0..T {
+        let j = a.encoded.owners[i]
+        assign(ds[j], ds[j] + dx[i])
+        let sign = -1.0
+        if a.encoded.starts[j] == i { sign = 1.0 }
+        # confidence + stop_gradient(1-confidence) == 1 in forward;
+        # derivative sign (public paper equations 6-9).
+        dp[i] = sign * float(tsum(dx[i] * a.smooth[j])) + balance
+    }
+    let dz = zeros("float32", [shape(a.z)[0], d])
+    let j = len(a.encoded.starts) - 1
+    while j >= 0 {
+        let at = a.encoded.starts[j]
+        let r = a.encoded.probability[at]
+        assign(dz[j], ds[j] * r)
+        let previous = zeros("float32", [d])
+        if j > 0 { previous = a.smooth[j - 1] }
+        dp[at] = dp[at] + float(tsum(ds[j] * (a.z[j] - previous)))
+        if j > 0 { assign(ds[j - 1], ds[j - 1] + ds[j] * (1.0 - r)) }
+        j = j - 1
+    }
+    dp[0] = 0.0
+    assign(w[5], transpose(dz) @ a.main)
+    return Gradient { weights: w, main: dz @ p.up, hidden: hidden, probability: dp,
+                      nll: nll / float(count), ratio: ratio_loss }
+}
+
+fn encoder_backward(p: H.Params, a: Tape, g: Gradient, symbols: list[int], dmain: tensor[float32, 2]) {
+    let T = len(symbols)
+    let e = a.encoded
+    let d = shape(p.embedding)[1]
+    let selected = zeros("float32", [len(e.starts), d])
+    for j in 0..len(e.starts) { assign(selected[j], e.hidden[e.starts[j]]) }
+    assign(g.weights[4], transpose(dmain) @ selected)
+    let from_main = dmain @ p.down
+    for j in 0..len(e.starts) { assign(g.hidden[e.starts[j]], g.hidden[e.starts[j]] + from_main[j]) }
+    let q = H.linear(e.hidden, p.wq)
+    let k = H.linear(e.hidden, p.wk)
+    let dq = zeros("float32", [T, d])
+    let dk = zeros("float32", [T, d])
+    for t in 1..T {
+        let qn = sqrt(float(tsum(q[t] * q[t])))
+        let kn = sqrt(float(tsum(k[t - 1] * k[t - 1])))
+        let qa = qn + 0.000001
+        let ka = kn + 0.000001
+        let dot = float(tsum(q[t] * k[t - 1]))
+        let vq = k[t - 1] / (qa * ka)
+        let vk = q[t] / (qa * ka)
+        if qn > 0.0 { vq = vq - q[t] * (dot / (qn * qa * qa * ka)) }
+        if kn > 0.0 { vk = vk - k[t - 1] * (dot / (kn * ka * ka * qa)) }
+        assign(dq[t], vq * (-0.5 * g.probability[t]))
+        assign(dk[t - 1], vk * (-0.5 * g.probability[t]))
+    }
+    assign(g.weights[2], transpose(dq) @ e.hidden)
+    assign(g.weights[3], transpose(dk) @ e.hidden)
+    assign(g.hidden, g.hidden + dq @ p.wq + dk @ p.wk)
+    let t = T - 1
+    while t >= 0 {
+        let dx = reshape(g.hidden[t] * (1.0 - e.hidden[t] * e.hidden[t]), [1, d])
+        assign(g.weights[0][symbols[t]], g.weights[0][symbols[t]] + dx[0])
+        if t > 0 {
+            assign(g.weights[1], g.weights[1] + transpose(dx) @ e.hidden[t - 1..t])
+            assign(g.hidden[t - 1], g.hidden[t - 1] + (dx @ p.enc)[0])
+        }
+        t = t - 1
+    }
+}
+
+fn update(p: H.Params, g: Gradient, lr: float) -> float {
+    let norm2 = 0.0
+    for w in g.weights { norm2 = norm2 + float(tsum(tsum(w * w))) }
+    let norm = sqrt(norm2)
+    let scale = lr / max(1.0, norm)
+    let w = weights(p)
+    for i in 0..len(w) { assign(w[i], w[i] - g.weights[i] * scale) }
+    return norm
+}

@@ -1,0 +1,29 @@
+{
+  "command": [
+    "/usr/bin/time",
+    "-l",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/build/tryte_hnet_pilot",
+    "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/structural-pilot-01",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/docs/LANGUAGE.md",
+    "5",
+    "128",
+    "64",
+    "0.001",
+    "1"
+  ],
+  "lease": "parent /root explicit five-minute grant 2026-11-16",
+  "seconds": 290,
+  "group_rss_limit_kib": 4194304,
+  "minimum_free_percent": 25,
+  "environment": {
+    "TERN_DEVICE": "gpu",
+    "TERN_NO_GPU": "0",
+    "TERN_THREADS": "4",
+    "TERN_GC_MAX_MB": "512",
+    "TERN_GPU_LOG": "1",
+    "TERN_GPU_LOG_LIMIT": "64",
+    "TERN_METAL_LOG": "1",
+    "TERN_LINE_BUFFERED": "1"
+  }
+}
