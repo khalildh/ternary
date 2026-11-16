@@ -6,6 +6,7 @@ Native cache descriptors are validated separately by native_history.
 """
 import ctypes
 import os
+import operator
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace
@@ -63,24 +64,28 @@ def normalized_net(path,identity,code_bits,fixed_inputs,*,virtual_pages=False):
     return net
 
 
-class Stream:
-    def __init__(self,path,identity,code_bits,fixed_inputs,work,positions,*,all_outputs=False,virtual_pages=False):
+class PreparedStream:
+    """Prepare one pinned graph once, then allocate independent CPU histories.
+
+    Graph buffers and library code are read-only by contract. Keep this object
+    scoped to an immutable package. C contexts must be used serially: selecting
+    the active context and evaluating it is not a thread-safe operation.
+    """
+    def __init__(self,path,identity,code_bits,fixed_inputs,work,*,all_outputs=False,virtual_pages=False):
         if os.environ.get('TERN_NO_GPU')!='1':raise ValueError('CPU verifier requires TERN_NO_GPU=1')
         from space.web import toolnets
         work=Path(work);work.mkdir(parents=True,exist_ok=True)
         net=normalized_net(path,identity,code_bits,fixed_inputs,virtual_pages=virtual_pages)
-        if not 0<positions<=net.TREAL:raise ValueError('requested history exceeds artifact capacity')
         self.readout_all=all_outputs;self.code_bits=code_bits
         artifact=np.load(path,mmap_mode='r')
         self.output_wires=np.array(artifact[artifact[18]:artifact[18]+artifact[19]],dtype=np.int64)
-        self.output_values=np.empty(len(self.output_wires),np.int64)
         source=ROOT/'space/web/tool_nets.c'
         library=work/('tool_nets_cpu_'+file_sha256(source)[:16]+'.dylib')
         if not library.exists():subprocess.run(['cc','-O3','-shared','-fPIC',str(source),'-o',str(library)],check=True,capture_output=True)
         ts=SimpleNamespace(V=net.V,v0=net.V,nb=net.nb,M=np.zeros(net.V,np.int64))
         self.wide_features=bool(net.ftable.min(initial=0)<-127 or net.ftable.max(initial=0)>127)
         self.blob=ctypes.create_string_buffer(toolnets.blob(ts,[SimpleNamespace(net=net)],wide_features=self.wide_features))
-        self.lib=ctypes.CDLL(str(library.resolve()));self.position=0;self.capacity=positions;self.nb=net.nb
+        self.lib=ctypes.CDLL(str(library.resolve()));self.artifact_capacity=net.TREAL;self.nb=net.nb
         for name,args,restype in [('tn_context_create',[ctypes.c_void_p,ctypes.c_int64],ctypes.c_void_p),
             ('tn_context_select',[ctypes.c_void_p],None),('tn_context_destroy',[ctypes.c_void_p],None),
             ('tn_feed',[ctypes.c_int64,ctypes.c_int64],ctypes.c_int),('tn_err',[],ctypes.c_int),
@@ -90,10 +95,7 @@ class Stream:
             ('tn_page_count',[ctypes.c_int,ctypes.c_int],ctypes.c_int64),
             ('tn_read_outputs',[ctypes.c_int,ctypes.POINTER(ctypes.c_int64),ctypes.c_int64,ctypes.POINTER(ctypes.c_int64)],ctypes.c_int)]:
             fn=getattr(self.lib,name);fn.argtypes=args;fn.restype=restype
-        self.context=self.lib.tn_context_create(self.blob,positions)
-        if not self.context:raise RuntimeError('CPU context allocation failed')
         self.library_sha256=file_sha256(library)
-        artifact=np.load(path,mmap_mode='r')
         self.page_capacities=(artifact[artifact[28]:artifact[28]+artifact[3]].copy()
                               if artifact[28] else np.zeros(artifact[3],np.int64))
         # toolnets.blob sorts heads stably by depth, while native descriptors
@@ -101,6 +103,34 @@ class Stream:
         order=sorted(range(len(net.heads)),key=lambda h:net.heads[h].depth)
         self.page_head_map=np.argsort(order).astype(np.int64)
         self.virtual_pages=virtual_pages
+        self.identity=identity;self.fixed_inputs=tuple(fixed_inputs)
+        for values in (self.output_wires,self.page_capacities,self.page_head_map):values.setflags(write=False)
+
+    def new_context(self,positions):
+        """Fresh private state; no transition, page, K/V, or output reuse."""
+        stream=Stream.__new__(Stream)
+        stream._initialize(self,positions)
+        return stream
+
+
+class Stream:
+    def __init__(self,path,identity,code_bits,fixed_inputs,work,positions,*,all_outputs=False,virtual_pages=False):
+        prepared=PreparedStream(path,identity,code_bits,fixed_inputs,work,
+                                all_outputs=all_outputs,virtual_pages=virtual_pages)
+        self._initialize(prepared,positions)
+
+    def _initialize(self,prepared,positions):
+        if os.environ.get('TERN_NO_GPU')!='1':raise ValueError('CPU verifier requires TERN_NO_GPU=1')
+        positions=operator.index(positions)
+        if not 0<positions<=prepared.artifact_capacity:raise ValueError('requested history exceeds artifact capacity')
+        self.prepared=prepared # retain immutable blob/library while any context lives
+        for name in ('blob','lib','nb','code_bits','readout_all','output_wires','wide_features',
+                     'library_sha256','page_capacities','page_head_map','virtual_pages'):
+            setattr(self,name,getattr(prepared,name))
+        self.position=0;self.capacity=positions
+        self.output_values=np.empty(len(self.output_wires),np.int64)
+        self.context=self.lib.tn_context_create(self.blob,positions)
+        if not self.context:raise RuntimeError('CPU context allocation failed')
         self.lib.tn_context_select(self.context)
         for head,capacity in enumerate(self.page_capacities):
             if capacity and self.lib.tn_page_reserve(0,int(self.page_head_map[head]),int(capacity)):
