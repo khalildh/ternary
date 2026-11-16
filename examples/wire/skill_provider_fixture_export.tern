@@ -1,0 +1,30 @@
+# Deterministic two-actor provider fixture. RAW/1 opaque bytes only; no I/O.
+import actor_provider_context as P
+import actor_external_validate as V
+import actor_system as A
+import skill_provider_target as T
+import skill_provider_finish as Finish
+from actor_provider_context import Profile, Binding
+from actor_control import Config
+let a=args()
+let root=a[0]
+let rows:list[Binding]=[]
+for actor in 0..2 {
+    for endpoint in 0..2 {
+        for service in 0..2 {
+            push(rows,Binding { actor:actor,capability:7,operation:0,service:service,
+                peer:actor*2+endpoint+1,target:actor*10+endpoint+11,
+                protocol:0,version:1,codec:0,max_bytes:800,max_reply:512 })
+        }
+    }
+}
+let p=Profile { actors:2,inbox:2,calls:8,slots:4,tx:512,rx:512,
+    max_requests:32,ticket_bytes:3200,run_bytes:6400,bindings:rows }
+let net=P.build(p)
+P.export(net,root+"/context")
+V.export(V.build(2,19,2,32,8,2147483647),root+"/validator")
+let cfg=Config { actors:2,inbox:2,depth:2,context:2048,work:8192,calls:8,quantum:2048,turns:4096 }
+A.export(A.build_stage1(cfg,179334,64,1),root+"/system")
+T.export(T.build(),root+"/target")
+if len(a)>1 { Finish.export(Finish.build(p,parse_int(a[1])),root+"/finish") }
+save_ints(root+"/config.npy",[1,p.actors,p.inbox,p.calls,p.slots,p.tx,p.rx,net.state,net.physical,net.core,net.logical])
