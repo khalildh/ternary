@@ -44,7 +44,13 @@ No record is training-ready until `stage1_verify_workflow_candidates.py` and its
 per-component capacity/source/mask checks pass. Its worker reports verify disjoint
 index partitions and must be aggregated before declaring the full corpus verified.
 Twelve initial cases passed the full compiled-artifact verifier (60 closed calls).
-A larger1,536-case training candidate set is undergoing that verification.
+All1,536 larger training candidates now pass, including the256 SHA retries after
+correcting verifier resource selection. Their original resource-limit failures
+remain preserved. Another1,792 varied-operation and shorter-chain cases pass.
+The materialized union contains3,328 verified training cases and76 development
+cases with no exact complete-program or prompt overlap. Four repeated-SHA
+development cases exceed the1,024-event rollout budget and remain separately
+pinned stress cases. No final model evaluation was used to build this union.
 
 `tfs.workflow_score` compares requested capabilities, operations, requests and
 consumed forced results. Filesystem fields compare bytes across equivalent BPE
