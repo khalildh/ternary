@@ -15,7 +15,7 @@ from .native_cases import Call, Case, Factory
 from .native_trace import Description
 from .session2 import layouts, verify_bundle
 from . import workflow_variants
-from .native_history import validate_teacher_history
+from .native_history import TeacherHistoryValidator
 
 
 LEGACY_FAMILIES = ('numeric', 'spelling', 'filesystem', 'sha_chain', 'json_filesystem', 'dictionary_filesystem', 'hash_pipeline')
@@ -210,6 +210,7 @@ def build(step, package, out, *, per_family=100, split='train', seed=0, families
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
     f, capacities = context(step, package)
+    preflight=TeacherHistoryValidator(Path(package)/'session')
     rng = np.random.default_rng(seed)
     bucket = {'train': set(range(8)), 'development': {8}, 'final': {9}}[split]
     f.workflow_dictionary = [
@@ -239,7 +240,7 @@ def build(step, package, out, *, per_family=100, split='train', seed=0, families
             if signature in excluded:
                 excluded_collisions+=1
                 continue
-            history=validate_teacher_history(trace,Path(package)/'session')
+            history=preflight(trace)
             if any(n>=history['component_capacities'][name] for name,n in history['component_positions'].items()):
                 raise ValueError('teacher has no spare history for conservative native rollout guard')
             records.append(dict(id=identity, family=family, call_count=call_count, plan_id=plan_id, private_history=history, split=split, question=case.question,

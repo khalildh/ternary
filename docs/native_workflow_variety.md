@@ -58,3 +58,17 @@ short-case deduplication, and retired binding-signature normalization. Fresh
 bounded development/final smoke manifests and their separate gold-artifact
 proofs are reported independently. Final-model evaluation must wait until model
 selection is frozen; no model or GPU is used by this work.
+
+For repeated validation of one immutable package, construct
+`TeacherHistoryValidator(package / "session", expected_manifest_sha256)` once
+and call it on each fresh trace. Construction verifies every artifact hash and
+loads the exact router; each call resets all counts, source routes and physical
+FS accounting. Returned capacity dictionaries are copies. The one-shot
+`validate_teacher_history(trace, bundle)` API remains available. Keep the package
+immutable for the validator's lifetime; instantiate a new validator for new pins.
+
+The reusable validator matched all 32 pinned development preflights over 34
+replays, including long→short transitions and repeated endpoints. Initialization
+took 2.85 seconds and replay 9.95 seconds in this CPU run. The proof is archived in
+`verification/workflow_history_reuse_20261116.json`. Curriculum generation now
+uses this validator instead of rehashing the 2.27 GB package for every teacher.

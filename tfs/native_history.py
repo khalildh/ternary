@@ -130,51 +130,67 @@ def validate_private_counts(capacities,used):
         if not 0<=used[name]<=capacity:raise ValueError(f'{name} private history {used[name]} exceeds capacity {capacity}')
 
 
-def validate_teacher_history(trace,bundle):
-    """Exact-router preflight including mask/copy observers and FS physical bytes.
+class TeacherHistoryValidator:
+    """Reusable exact-router preflight for one immutable, hash-pinned bundle.
 
-    Does not treat Description.history as the capacity of every component, and
-    does not claim oracle/component-output parity. Intended before publishing a
-    direct-native teacher tape; binder extension histories need their own count.
+    All artifact hashes/capacities are checked once at construction. Per-case
+    counters, source routes and FS physical positions are always fresh. The
+    caller must keep this package immutable for the validator's lifetime.
+    This checks routing/capacity, not component-output or binding-adapter parity.
     """
-    from collections import Counter
-    from .native_verify import Circuit
-    bundle=Path(bundle);m=verify_bundle(bundle,file_sha256(bundle/'manifest.json'))
-    names=m['components'];caps=m['component_caps'];n=len(m['available']);nc=len(names)
-    if trace.d.names!=names or trace.d.available!=m['available']:raise ValueError('teacher/package catalogue differs')
-    files=(bundle/'component_files.txt').read_text().splitlines()
-    capacities={name:int(np.load(bundle/f,mmap_mode='r')[8]) for name,f in zip(names,files)}
-    route=Circuit(bundle/'router/route.npy',expected_sha256=m['artifacts']['router/route.npy'],max_work_bytes=128*1024**2)
-    rows=[];sources=np.ones(nc,np.int64)
-    for r in trace.rows:
-        grants=np.zeros(n,np.int64);tickets=np.full(n,-1,np.int64)
-        if r['request']>=0:grants[r['request']]=1;tickets[r['request']]=r['event'][2]
-        rows.append([*r['before'],r['token'],r['role'],r['outer'],*grants,*tickets,*([32768]*n),*sources])
-        if r['update']:
-            sources=np.ones(nc,np.int64) if r['expected_next'] is None else np.array([
-                int(readers(names[trace.d.components[r['selected']]],name)) for name in names])
-    rows=np.array(rows,np.int64);wide=route.evaluate(rows);used=dict.fromkeys(names,0)
-    physical=Counter(map(int,trace.fs.positions));clock_start=3*n+4
-    for position,(row,selection) in enumerate(zip(rows,wide)):
-        for cap in range(n):
-            remaining=[capacities[name]-used[name] for name,c in zip(names,caps) if c==cap]
-            row[8+2*n+cap]=min(remaining) if remaining else 32768
-        for i,name in enumerate(names):
-            demanded=int(selection[clock_start+i]);advance=physical[position] if name=='fs' else demanded
-            if demanded and used[name]>=capacities[name]:raise ValueError(f'{name} observer/owner would silently drop at raw position {position}')
-            used[name]+=advance
-        validate_private_counts(capacities,used)
-    actual=route.evaluate(rows)
-    np.testing.assert_array_equal(actual,wide,err_msg='actual per-component capacity changed router behavior')
-    # Primary spec histories must agree with demanded clocks. Sibling masks are
-    # deliberately counted separately even though old Trace has no spec for them.
-    for cap in trace.d.tools:
-        name=trace.d.tools[cap].kind
-        count=len(trace.fs.inputs) if cap==0 else len(trace.inputs[cap])
-        if used[name]!=count:raise ValueError(f'{name} teacher private count differs from exact router')
-    return dict(component_positions=used,component_capacities=capacities,router_positions=len(rows),
-                router_cells_checked=actual.size,all_private_histories_within_capacity=True,
-                sibling_observers_counted=True,binder_extension_checked=False)
+    def __init__(self,bundle,identity=None):
+        from .native_verify import Circuit
+        self.bundle=Path(bundle)
+        self.identity=file_sha256(self.bundle/'manifest.json') if identity is None else identity
+        self.meta=verify_bundle(self.bundle,self.identity)
+        self.names=self.meta['components'];self.caps=self.meta['component_caps']
+        self.n=len(self.meta['available']);self.nc=len(self.names)
+        files=(self.bundle/'component_files.txt').read_text().splitlines()
+        self.capacities={name:int(np.load(self.bundle/f,mmap_mode='r')[8]) for name,f in zip(self.names,files)}
+        self.route=Circuit(self.bundle/'router/route.npy',expected_sha256=self.meta['artifacts']['router/route.npy'],
+                           max_work_bytes=128*1024**2)
+
+    def __call__(self,trace):
+        from collections import Counter
+        names,caps,n,nc=self.names,self.caps,self.n,self.nc
+        capacities,route=self.capacities,self.route
+        if trace.d.names!=names or trace.d.available!=self.meta['available']:
+            raise ValueError('teacher/package catalogue differs')
+        rows=[];sources=np.ones(nc,np.int64)
+        for r in trace.rows:
+            grants=np.zeros(n,np.int64);tickets=np.full(n,-1,np.int64)
+            if r['request']>=0:grants[r['request']]=1;tickets[r['request']]=r['event'][2]
+            rows.append([*r['before'],r['token'],r['role'],r['outer'],*grants,*tickets,*([32768]*n),*sources])
+            if r['update']:
+                sources=np.ones(nc,np.int64) if r['expected_next'] is None else np.array([
+                    int(readers(names[trace.d.components[r['selected']]],name)) for name in names])
+        rows=np.array(rows,np.int64);wide=route.evaluate(rows);used=dict.fromkeys(names,0)
+        physical=Counter(map(int,trace.fs.positions));clock_start=3*n+4
+        for position,(row,selection) in enumerate(zip(rows,wide)):
+            for cap in range(n):
+                remaining=[capacities[name]-used[name] for name,c in zip(names,caps) if c==cap]
+                row[8+2*n+cap]=min(remaining) if remaining else 32768
+            for i,name in enumerate(names):
+                demanded=int(selection[clock_start+i]);advance=physical[position] if name=='fs' else demanded
+                if demanded and used[name]>=capacities[name]:raise ValueError(f'{name} observer/owner would silently drop at raw position {position}')
+                used[name]+=advance
+            validate_private_counts(capacities,used)
+        actual=route.evaluate(rows)
+        np.testing.assert_array_equal(actual,wide,err_msg='actual per-component capacity changed router behavior')
+        # Primary spec histories must agree with demanded clocks. Sibling masks are
+        # deliberately counted separately even though old Trace has no spec for them.
+        for cap in trace.d.tools:
+            name=trace.d.tools[cap].kind
+            count=len(trace.fs.inputs) if cap==0 else len(trace.inputs[cap])
+            if used[name]!=count:raise ValueError(f'{name} teacher private count differs from exact router')
+        return dict(component_positions=used,component_capacities=dict(capacities),router_positions=len(rows),
+                    router_cells_checked=actual.size,all_private_histories_within_capacity=True,
+                    sibling_observers_counted=True,binder_extension_checked=False)
+
+
+def validate_teacher_history(trace,bundle):
+    """One-shot compatibility API; use TeacherHistoryValidator for many cases."""
+    return TeacherHistoryValidator(bundle)(trace)
 
 
 if __name__=='__main__':

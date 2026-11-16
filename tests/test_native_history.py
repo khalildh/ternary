@@ -96,3 +96,10 @@ print("disabled-parity-ok")
         capture_output=True,text=True,timeout=30)
     assert result.returncode==0,result.stdout+result.stderr
     assert 'disabled-parity-ok' in result.stdout
+
+
+def test_reusable_validator_rejects_unpinned_manifest_before_loading(tmp_path):
+    from tfs.native_history import TeacherHistoryValidator
+    (tmp_path/'manifest.json').write_text('{}')
+    with pytest.raises(ValueError,match='manifest identity'):
+        TeacherHistoryValidator(tmp_path,'0'*64)
