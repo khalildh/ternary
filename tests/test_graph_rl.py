@@ -258,3 +258,60 @@ def test_resident_optimizer_matches_restarted_updates(tmp_path, binary, device):
             reference = fresh
     finally:
         server.close()
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_circuit_disagreement_stops_only_affected_completion(batched):
+    from types import SimpleNamespace
+    from tfs.graph_rl import Runner, BatchedRunner, CircuitMismatch
+
+    class Circuit:
+        ts = SimpleNamespace(M=np.zeros(16), v0=16)
+        supported = set()
+
+        def reset(self):
+            pass
+
+        def feed(self, token):
+            if token == 7:
+                raise CircuitMismatch(4, 8, 9)
+            return -1
+
+    class Policy:
+        def __init__(self):
+            self.requests = []
+
+        def request(self, command, _):
+            self.requests.append(command)
+            if command == "reset":
+                return []
+            if command.startswith("bgen"):
+                return [["bt", "7", "2"]]  # one failed lane, one valid stop
+            return [["t", "7"]]
+
+    policy = Policy()
+    if batched:
+        runner = object.__new__(BatchedRunner)
+        runner.policy, runner.rows, runner.circuits = policy, 2, [Circuit(), Circuit()]
+        runner.shared_positions = runner.computed_positions = runner.prefix_branches = 0
+        runner.prefix_allocation_seconds = runner.prefix_copy_seconds = 0
+        samples = runner.sample_group([1, 2, 3], 10, [11, 12])
+        assert samples[1]["stopped"] and not samples[1]["invalid"]
+        assert samples[1]["reply"] == [2]
+    else:
+        runner = object.__new__(Runner)
+        runner.policy, runner.circuits = policy, Circuit()
+        runner.reuse_prompt, runner.cached_prompt = False, None
+        runner.reused_prefix_tokens = runner.reused_trajectory_tokens = 0
+        samples = [runner.sample([1, 2, 3], 10, 11)]
+    sample = samples[0]
+    assert sample["invalid"] and not sample["stopped"]
+    assert sample["reply"] == [7] and sample["written"] == [True]
+    assert sample["circuit_mismatch"] == dict(position=4, compiled=8, expected=9)
+    assert len(policy.requests) == 2  # neither disputed output entered the decoder
+    # A broken prompt is a dataset error, not a failed model decision.
+    with pytest.raises(CircuitMismatch):
+        if batched:
+            runner.sample_group([1, 7, 3], 10, [11, 12])
+        else:
+            runner.sample([1, 7, 3], 10, 11)

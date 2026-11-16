@@ -218,6 +218,13 @@ class _CircuitReuse:
             self.lib.tn_reuse_destroy(self.pointer)
 
 
+class CircuitMismatch(RuntimeError):
+    """A compiled output disagrees with the independent specification."""
+    def __init__(self, position, compiled, expected):
+        self.detail = dict(position=int(position), compiled=int(compiled), expected=int(expected))
+        super().__init__(f"compiled/spec mismatch at {position}: {compiled} != {expected}")
+
+
 class Circuits:
     """Compiled weights shared across independent mutable circuit contexts."""
     def __init__(self, step, work, tmax, reuse_mb=0, profile=False):
@@ -304,7 +311,7 @@ class Circuits:
         nxt = self.lib.tn_forced()
         expected = next((v for v in [s.feed(token) for s in self.specs] if v is not None), -1)
         if nxt != expected:
-            raise RuntimeError(f"compiled/spec mismatch at {self.pos}: {nxt} != {expected}")
+            raise CircuitMismatch(self.pos, nxt, expected)
         return int(nxt)
 
 
@@ -338,6 +345,7 @@ class Runner:
         self.reused_prefix_tokens += keep
         reply, written = [], []
         invalid, stopped = False, False
+        mismatch = None
         end = prompt[-2]
         for _ in range(budget):
             forced = nxt >= 0
@@ -361,11 +369,20 @@ class Runner:
             if not forced and (c.ts.M[token] == -1 or (token >= c.ts.v0 and token not in c.supported)):
                 invalid = True
                 break
-            nxt = c.feed(token)
+            try:
+                nxt = c.feed(token)
+            except CircuitMismatch as exc:
+                # Never emit either the disputed output or an oracle substitute.
+                # Keep the triggering decision and full tape for reproduction.
+                invalid, mismatch = True, exc.detail
+                break
             if not forced and token == end and nxt < 0:
                 stopped = True
                 break
-        return dict(prompt=list(prompt), reply=reply, written=written, invalid=invalid, stopped=stopped)
+        sample = dict(prompt=list(prompt), reply=reply, written=written, invalid=invalid, stopped=stopped)
+        if mismatch is not None:
+            sample["circuit_mismatch"] = mismatch
+        return sample
 
     def sample_group(self, prompt, budget, seeds, greedy=False):
         return [self.sample(prompt, budget, seed, greedy) for seed in seeds]
@@ -502,7 +519,13 @@ class BatchedRunner:
                     sample["invalid"] = True
                     alive[r] = False
                     continue
-                nxt[r] = circuit.feed(token)
+                try:
+                    nxt[r] = circuit.feed(token)
+                except CircuitMismatch as exc:
+                    sample["invalid"] = True
+                    sample["circuit_mismatch"] = exc.detail
+                    alive[r] = False
+                    continue
                 if not forced and token == prompt[-2] and nxt[r] < 0:
                     sample["stopped"] = True
                     alive[r] = False
@@ -555,6 +578,7 @@ def evaluate(step, cases, decoder, circuits, tok, out, budget, device):
         run.close()
     summary = {k: sum(r[k] for r in rows) for k in ("success", "answer_ok", "call_exact", "stopped", "invalid")}
     summary["n"] = len(rows)
+    summary["circuit_mismatches"] = sum("circuit_mismatch" in r["sample"] for r in rows)
     dump(out, dict(summary=summary, rows=rows))
     return summary
 
@@ -591,7 +615,7 @@ def run_training(a):
     if a.resume:
         old = json.loads((out / "config.json").read_text())
         for key, value in vars(a).items():
-            if key != "resume" and old.get(key) != value:
+            if key != "resume" and old.get(key, 0 if key == "eval_every" else None) != value:
                 raise ValueError(f"resume configuration changed: {key}")
         if (out / "result.json").exists():
             raise ValueError("run is already complete")
@@ -618,6 +642,8 @@ def run_training(a):
         raise ValueError("trajectory reuse currently requires the GPU grouped decoder")
     if a.updates < 1 or a.microbatch < 1 or a.checkpoint_every < 1 or a.budget < 1 or a.lr < 1 or min(a.hint_weight, a.replay_weight) < 0 or not 0 <= a.policy_weight <= 1:
         raise ValueError("positive update/budget/lr and nonnegative auxiliary weights required")
+    if a.eval_every < 0 or (a.eval_every and a.eval_every % a.checkpoint_every):
+        raise ValueError("eval-every must be zero or a positive multiple of checkpoint-every")
     if max(len(c["prompt"]) for c in train + test) + a.budget >= 2048:
         raise ValueError("prompt plus rollout budget exceeds the runner's 2048-token cache")
     dump(out / "config.json", {**vars(a), "initial_step": str(step), "objective":
@@ -811,11 +837,23 @@ def _training_updates(a, step, out, train, circuits, tok, package, replay, repla
                                 trainer_start=trainer_start_seconds if iteration == completed+1 else 0),
                    gradient_scale=gradient_scale,
                    successes=sum(s["success"] for g in traces for s in g["scores"]),
+                   circuit_mismatches=sum("circuit_mismatch" in s for g in traces for s in g["samples"]),
                    forced_tokens_verified=sum(len(s["written"])-sum(s["written"]) for g in traces for s in g["samples"]),
                    seconds=previous_seconds+time.monotonic()-start)
         records.append(rec)
         dump(out / "progress.json", records)
         print(json.dumps(rec), flush=True)
+        if a.eval_every and iteration % a.eval_every == 0 and iteration < a.updates:
+            # This is a development panel, not an untouched final benchmark.
+            # The trainer is idle during evaluation; no optimizer state changes.
+            dev_cases = json.loads((out / "test.json").read_text())
+            scores = evaluate(step, dev_cases, a.decoder, circuits, tok,
+                              out / f"eval_{iteration:04d}.json", a.budget, a.device)
+            language = language_eval(step, a, out / f"eval_{iteration:04d}_language.log")
+            checkpoint_eval = dict(iteration=iteration, checkpoint=str(step),
+                                   tools=scores, language_ce=language)
+            dump(out / f"eval_{iteration:04d}_summary.json", checkpoint_eval)
+            print(json.dumps(dict(development=checkpoint_eval)), flush=True)
 
 
 def main():
@@ -851,6 +889,8 @@ def main():
     run.add_argument("--rollout-prefill", type=int, default=64,
                      help="prefill chunk capacity for batched/combined inference workspaces; does not truncate context")
     run.add_argument("--checkpoint-every", type=int, default=4, help="full optimizer checkpoint interval; final update always saved")
+    run.add_argument("--eval-every", type=int, default=0,
+                     help="development evaluation interval in updates; zero disables; multiple of checkpoint-every")
     run.add_argument("--budget", type=int, default=384)
     run.add_argument("--seed", type=int, default=31)
     run.add_argument("--lr", type=int, default=16777)

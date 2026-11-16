@@ -17,7 +17,12 @@ involved.
   the same C circuit executor used by the browser port. Python does orchestration,
   dataset generation and reward calculation. It does not substitute a tool oracle
   for an emitted circuit token. Every circuit output is additionally checked
-  against the independent Python spec, and a disagreement aborts the run.
+  against the independent Python spec. A disagreement during a completion ends
+  that attempt with zero reward, before emitting either disputed output. Its tape
+  and `circuit_mismatch` details are retained; progress/evaluation summaries count
+  these failures explicitly. They remain in the evaluation denominator. Prompt
+  disagreements and executor errors still abort the run. This containment does
+  not repair a defective circuit, and such failures must be investigated separately.
 - Other skills, including the session filesystem, remain referenced in saved
   checkpoints. They are not exercised by this initial RL curriculum. Unsupported
   tool initiations and model-written reserved tokens fail the rollout.
@@ -121,6 +126,20 @@ the optimizer's post-dispatch work). `reload_costs` separates file reads,
 parameter replacement, conversion and packing; prefix allocation/copy timers
 measure the extra costs of sharing decoder histories.
 See [resident decoder measurements](results/graph_rl/resident_decoder.md).
+
+### Development checks during longer runs
+
+`--eval-every 32 --checkpoint-every 16` evaluates the run's `test.json` panel and
+language validation every 32 updates, between optimizer steps. The interval must
+be a positive multiple of the full-checkpoint interval; zero disables it.
+`eval_NNNN.json`, `eval_NNNN_language.log` and `eval_NNNN_summary.json` record each
+check. The final update uses the existing final evaluation. No evaluation changes
+optimizer state. Cumulative wall time includes intervening development checks;
+the per-update phase timers still describe training work only.
+
+Treat a panel inspected during training as development data. Reserve a separate
+final set before training, select a checkpoint using only development metrics,
+and then score that checkpoint and its starting model on the reserved set.
 
 ### Rollout batching and reusable state
 
