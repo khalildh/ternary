@@ -34,8 +34,8 @@ The original SHA graph proves positions below 16,384, while the current exported
 artifact allocates only 1,024. Its algorithmic position encoding can support a
 new 8,192-capacity export without changing arithmetic weights. A safe repack must
 update every head's K/V/score/query cache offsets and total cache size as well as
-the capacity; changing just the header is unsafe. Echo observes SHA returns and
-also needs capacity extension. SHA cache at 8,192 is 62,526,176 bytes; echo is
+the capacity; changing just the header is unsafe. Echo, FIND and find_mask observe SHA returns and
+also need capacity extension. SHA cache at 8,192 is 62,526,176 bytes; echo is
 21,038,624 bytes. Allocate LM/training context by actual case length, not uniform
 8k padding. The existing workflow driver also has a 512-native-event cap.
 
