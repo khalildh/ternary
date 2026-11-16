@@ -43,3 +43,12 @@ and Tern interpreter, capacity bounds, and forged candidate argument/result
 rejection. A fresh evidence directory contains the immutable corpus/package/code
 hashes and per-record results; failed verification never promotes the source
 manifest.
+
+Final committed-source evidence: `/Volumes/PRO-G40/Code/ternary/build/stage1/native_five_candidates_proof_committed_20261116/report.json` (SHA256 `980756f0bcaf7271b6592457957ba9b56ef0e9cb4c544f0bcc544ad37b9ee83e`),
+also archived at `docs/verification/native_five_candidates_20261116.json`.
+All 12 records passed against implementation commit `1a020c9a684e107e7568167f682e3deaca99b567`.
+Every component retains spare history, so these cases also fit the rollout
+driver's stricter global full-history guard. For future cases, require
+`used < capacity` when a subsequent model stop/action remains, and separately
+check the binding adapter's prompt/observer history. The general helper
+`validate_teacher_history` establishes the weaker exact-router bound `used <= capacity`.
