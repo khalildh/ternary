@@ -46,7 +46,7 @@ def build(package):
     return len(tape)
 
 
-def check(package,actual):
+def check(package,actual,*,binding_profile="binding"):
     p=Path(package);out=np.load(actual)
     np.testing.assert_array_equal(out[:,0],np.load(p/'fs_session_expected_tokens.npy'))
     ledger=np.load(str(actual)+'.ledger.npy');records=ledger[3:51].reshape(8,6)
@@ -58,12 +58,12 @@ def check(package,actual):
     return dict(status='passed',positions=len(out),all_tokens_exact=True,records=records.tolist(),
                 canonical_fs_manifest_sha256=file_sha256(p/'fs/manifest.json'),
                 session_manifest_sha256=file_sha256(p/'session/manifest.json'),
-                binding_manifest_sha256=file_sha256(p/'binding_v2/manifest.json'),
+                binding_manifest_sha256=file_sha256(p/binding_profile/'manifest.json'),
                 actual_sha256=file_sha256(actual),scope='actual compiled canonical FS through full24 Session2 on CPU; supplied actions',
                 coverage=['calc27+13 prior result40 followed by stale-result reference rejection','write/read/list/delete','UTF8 payload','quoted binder text','raw foreign control stored as literal bytes',
                           'fresh actor child filesystem isolation','parent persistence after child','missing child/deleted key returns NONE (successful query terminal)' ])
 
 if __name__=='__main__':
     import argparse
-    a=argparse.ArgumentParser();a.add_argument('action');a.add_argument('package');a.add_argument('actual',nargs='?');x=a.parse_args()
-    print(json.dumps(build(x.package) if x.action=='build' else check(x.package,x.actual),indent=2))
+    a=argparse.ArgumentParser();a.add_argument('action');a.add_argument('package');a.add_argument('actual',nargs='?');a.add_argument('--binding-profile',default='binding');x=a.parse_args()
+    print(json.dumps(build(x.package) if x.action=='build' else check(x.package,x.actual,binding_profile=x.binding_profile),indent=2))

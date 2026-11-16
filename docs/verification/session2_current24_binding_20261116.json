@@ -1,0 +1,489 @@
+{
+  "status": "passed",
+  "scope": "supplied-action compiled CPU conformance; no language model loaded or model-selected accuracy claim",
+  "gpu_jobs": 0,
+  "base_commit": "d1618d40a7769bc437a4b247c2efa65ef56ee076",
+  "implementation_commits": [
+    "b1064df0",
+    "06dfd546"
+  ],
+  "source_checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+  "source_weight_directory": "/Volumes/PRO-G40/Code/ternary/runs/m5c-retention-retain32-20261116/skills",
+  "checkpoint_modified": false,
+  "source_tools_sha256": "56ceec1c758e2f92367999fe521fbf9f1aa6e86a3ffbe3ef6e5a664b8899eb28",
+  "tokenizer_sha256": "0166d81792777697d0e1301d4b985e6300ac1c88936c751bdc11a7c26cfe4303",
+  "historical_native_runtime_pins_reused": false,
+  "vocabulary": 179334,
+  "components": [
+    "echo",
+    "msg_copy",
+    "ask_copy",
+    "fs",
+    "sha",
+    "calc",
+    "json",
+    "big",
+    "spell",
+    "sort",
+    "dns",
+    "find",
+    "fetch3",
+    "vm",
+    "fetch2",
+    "dictionary",
+    "fetch",
+    "ask",
+    "ask_mask",
+    "find_mask",
+    "fetch3_mask",
+    "msg",
+    "msg_mask",
+    "bind"
+  ],
+  "package": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116",
+  "session_manifest_sha256": "0025d7ebe55ba4bf0c6fe25d3571120ca81ab07024ec5e68411fa24e48055bea",
+  "binding_directory": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/binding_v2",
+  "binding_manifest_sha256": "7617e40abc1c2b65523c2f7454cc9c77f1d7e3e876e876c70df3f6100b1de4a6",
+  "base_manifest_sha256": "66fc6dbc3bb4646ff89fca968f6f58f92e224dfd5a7a274ff92b3ce3504af97a",
+  "canonical_fs_manifest_sha256": "090913e9685b2c5261004768472122a1c294744899cad7d14115f5cc93df78fb",
+  "registry_sha256": "72c299f405c716e8c130e8a8fc370b2bf6f93a1b3eb0c1e5205da45c93e911fb",
+  "calls32_manifest_sha256": "54381e3460d783b4f6ae63d2d199b0abd1e9926d2af9b9ff7c0ee09303a62917",
+  "calls4_manifest_sha256": "ab4efdb49d859ea30f4036414e960140a3bda739db4db57bc0dc9282c9fc0156",
+  "calls8_manifest_sha256": "5b6e268a9ad3dc34332f3cc2a1e5195fcec80a68600fb3a9b80dbb7aa55ebe69",
+  "original_artifact_identities": [
+    {
+      "kind": "echo",
+      "sha256": "ee83a9eeb7f35830a2506712dac0fabad69b2bd2c21f4833241a4fa7c5f0dee1",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/tools_unified/m5_base/step_00896/echo",
+      "source_file_hashes_digest": "225a421d00f03f4d4921bb4906b08ed3f1a6d0cf71afe34e754d4975e188b205"
+    },
+    {
+      "kind": "msg_copy",
+      "sha256": "706cac65c4ea9e13b9c0d8259257cc11026ef9f442e35334606db52d8990ecfc",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/msg_copy",
+      "source_file_hashes_digest": "5603c1983f761376bf332faed39baa4f723d941df5593f3b110200742a913a2a"
+    },
+    {
+      "kind": "ask_copy",
+      "sha256": "b770cba257d27ef7b13f11f993a49bdc1858b7307bbc67cb7e6d89cae50109d3",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/ask_copy",
+      "source_file_hashes_digest": "5cfae96f5a1fd81e3ff8b79f42708f251c057ccaab40afe8b851852906fd3ed1"
+    },
+    {
+      "kind": "fs",
+      "sha256": "ac3a7149d44ccd3b7147efea5434e3464c249bea1b699325da27bda8286baa1f",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/tools_unified/m5_base/step_00896/tfs",
+      "source_file_hashes_digest": "b1a7bdbed35cbbf9d42c99c1cd56c6ed486c7db828b8999037eccbe07527ba97"
+    },
+    {
+      "kind": "sha",
+      "sha256": "ec8638b340085e587b6e1d7aaa3bbe914ae4ecd294f7e8d3357ea05a49ea1561",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/sha",
+      "source_file_hashes_digest": "125d30d65c736a133d133649647a51eaaa427738dd5bbd1989268cfc9f8dce33"
+    },
+    {
+      "kind": "calc",
+      "sha256": "e55f649c3993a9dad460c6818ef6774c4a43a8348451a064f037d2a6710ab132",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/calc",
+      "source_file_hashes_digest": "f01be2220cf8b5b56e76690789e05b937fd5d4249d0d167dadc85dc652cd3096"
+    },
+    {
+      "kind": "json",
+      "sha256": "85b4b2af56969056597a42dfd4d9974b0f91e1a7b55010c355e5f6ca90afdb1f",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/json",
+      "source_file_hashes_digest": "a15bc25f74454c9e6d95b323d0377b5e6068de3ef891a4abe590e1392c26a768"
+    },
+    {
+      "kind": "big",
+      "sha256": "0e7e6e8bfafa09dedf8bc70c8353154b0114c8cb9266a4cdda74d57683877c36",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/big",
+      "source_file_hashes_digest": "6c1cc1bc2801b7386d4d61af242b677b0e18f85bd680f7b4f0204122f44961d3"
+    },
+    {
+      "kind": "spell",
+      "sha256": "bbcc6bdb19b3184250edc6bbe5b60e2231df437d26f7f962e08093654bf79f44",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/spell",
+      "source_file_hashes_digest": "4d0d974c5b6dfc0c9700929a8d7cc75e8e166128d03d4e80ce800352af936a9e"
+    },
+    {
+      "kind": "sort",
+      "sha256": "416540d0c983d343e3ec57a0ce2bc12a34759c0876c8667fbd380f57e4f1c75b",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/sort",
+      "source_file_hashes_digest": "2d89d8adcaf183c7e78838214de50ac2a1a098b8071784c6c71e51396a9bb319"
+    },
+    {
+      "kind": "dns",
+      "sha256": "f86851b15b7e6f7a58ae68eff54576d6e38099906cc296d56c9780425a19b88a",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/dns",
+      "source_file_hashes_digest": "1351c017a48a06e40faf0c463ca64276307acbd09d8055a78d8ce9f62e4659b7"
+    },
+    {
+      "kind": "find",
+      "sha256": "163ace435e4f883bb62269042fbf2adf2aca2c9a11f7d981fed45e160b1c85db",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/find",
+      "source_file_hashes_digest": "c591d7941817d279ab4278e798277702c26f9421e60109239e6356cb8ca176a4"
+    },
+    {
+      "kind": "fetch3",
+      "sha256": "2fdf6aefb24d9169f2aaba99037a7d1831c6eba8caa93c2b03192341562cecee",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/fetch3",
+      "source_file_hashes_digest": "f5cbfdcef85e33a981d20d6051a9eb6a181674ee418fe52983c96947df4c38f3"
+    },
+    {
+      "kind": "vm",
+      "sha256": "2ea2ab1df5a83769cefdac618e6d6c9a959a758f081295c305da4df1630cf229",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/vm",
+      "source_file_hashes_digest": "70fcac2b68e7c0f2976423905fb0243006f435a6fe7fc34f36744eada5e96117"
+    },
+    {
+      "kind": "fetch2",
+      "sha256": "e45d7db2a3cac17f4ce0223cea68e6bb9691283454034b12003587bdbf87cb4d",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/fetch2",
+      "source_file_hashes_digest": "b1b6a1e36a35ef1853d595432882c70b91eb5f6d4b8fb2f9b12346467e8e36ca"
+    },
+    {
+      "kind": "dictionary",
+      "sha256": "a9bc7cdf4f1454799cf9c7c7a87c3d9cdaff722b4e9e35115e00ddc4ba720e6e",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/tools_unified/m5_base/step_00896/dictionary",
+      "source_file_hashes_digest": "43da335ee5a62e8214a821e61f41f13d912700b4d729cee0db1bc0f5f97baca7"
+    },
+    {
+      "kind": "fetch",
+      "sha256": "89df8ed25e6a80b14caca8ae814b3e2817bd36bf48b3666e9065d56bfd10b55e",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/fetch",
+      "source_file_hashes_digest": "3e9eaea4e0e3358979eeba69d4a80978943b17bb9c9ab3866003533346e607c9"
+    },
+    {
+      "kind": "ask",
+      "sha256": "3a04c93669a6997a6eaa433528ba7a1b0ce6b885a97833a84114a66a2276243f",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/ask",
+      "source_file_hashes_digest": "7e930c1109f2e3f605547aa6e2d8018d62d97a62d680bce4d42dc935c089ef21"
+    },
+    {
+      "kind": "ask_mask",
+      "sha256": "37d23ed5d7dbe7f88f93c0e4d8145f11daf781f84f9b63eb42b7a45bc56d3c1f",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/ask_mask",
+      "source_file_hashes_digest": "72594c60f16d3f1696b1b49b6bb68c60ab978d78b22c42b4afc6652906b0a8cf"
+    },
+    {
+      "kind": "find_mask",
+      "sha256": "e36a7ed598fa8df5b366884046a1e2b7fee65e4f05d87a2bbf82792cd7cef20b",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/find_mask",
+      "source_file_hashes_digest": "0f6f8f3f55e58ac4a67e2af28555b0973c91ecc6f3fbf34f39aeae3e48eb987c"
+    },
+    {
+      "kind": "fetch3_mask",
+      "sha256": "2ddb42495e1e003af8f4376f6d409de4bf6713f765387aa2260cbe831f7d0a29",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/fetch3_mask",
+      "source_file_hashes_digest": "d45155b68b16485479bbdb60b4463cfc22e661c39b32706514d9d0e7580d54ea"
+    },
+    {
+      "kind": "msg",
+      "sha256": "09d7747dc2bfafcafb22b323b6569f7c1d57b7191f3e07610354b49d3afd4c07",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/msg",
+      "source_file_hashes_digest": "efe5ce49d6828482abdbf51ed42405806371f2b5ca0dbebb61b97e1186c4b7fe"
+    },
+    {
+      "kind": "msg_mask",
+      "sha256": "e427f6258ba3997050a813b9061a229e083b8f11f5fa43915756305f7d4b7c29",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/build/skills_native_next6/all_prepared/step_03973/msg_mask",
+      "source_file_hashes_digest": "84d599ecba121a02edf98f85f2859f89b3cf9604cf9b568f9c04967a8a09e9d2"
+    },
+    {
+      "kind": "bind",
+      "sha256": "5db83d79c27888375c6048d2db243a6faedd2695810f007fd1de64ecf74ca2de",
+      "source_directory": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860/bind",
+      "source_file_hashes_digest": "4975f3358289a88fb679f7b09881988aeee8f22899710352e6253596c3578444"
+    }
+  ],
+  "enabled_native": [
+    "fs",
+    "calc",
+    "json",
+    "spell",
+    "big",
+    "sort",
+    "vm.execute",
+    "echo",
+    "sha",
+    "find",
+    "dictionary.lookup"
+  ],
+  "base_unavailable": {
+    "web.fetch": "native lifecycle adapter not installed",
+    "dns.resolve": "native lifecycle adapter not installed",
+    "ask": "native lifecycle adapter not installed",
+    "msg": "native lifecycle adapter not installed",
+    "text.upper": "native lifecycle adapter not installed",
+    "text.length": "native lifecycle adapter not installed",
+    "wire.execute": "native lifecycle adapter not installed",
+    "bind": "operand observation/destination ownership adapter not installed"
+  },
+  "binding": {
+    "extension": {
+      "version": 2,
+      "session2_manifest_sha256": "0025d7ebe55ba4bf0c6fe25d3571120ca81ab07024ec5e68411fa24e48055bea",
+      "source_bind_sha256": "5db83d79c27888375c6048d2db243a6faedd2695810f007fd1de64ecf74ca2de",
+      "source_bind_declaration_sha256": "d340edef4d8168354dad3a27f83f8057994c7c355ca1e210e81d735aca07d4e7",
+      "destination_caps": [
+        1,
+        4,
+        3,
+        5,
+        6
+      ],
+      "artifacts": {
+        "bind.npy": "2aa1693a31585509002fd39c5ef91f01294fb2c17029b3c541b290f88cf4d9c6",
+        "adapter.npy": "e6b97b23a2ab500ded272e3ca2064b1f9ce727fc05944a2eed857902ef7cda55",
+        "config.npy": "9a3475338197c5adfc2ac1a7adb9eb86c6fc17c5ac7c7a6400c53c97c9d1c739",
+        "destination_caps.npy": "772ff500f0887bf9b744781a6fd3cecf9d79cf03d90b19bd1254b961072af067"
+      },
+      "accounting": "one MODEL destination skeleton opener admission; same ticket on forced role5 expansion; normal consumed result terminal",
+      "user_input": "explicit trusted begin/end; payload DIG/DVAL observation only, executable/control/span features gated off",
+      "prior_results": "unsupported admitted result sources invalidate latest and call-index references; supported result restores latest only; trusted user boundary resets call-index validity",
+      "scope": "compiled stage-separated binder adapter; conformance and model-selected policy evidence tracked separately"
+    },
+    "conformance": {
+      "status": "passed",
+      "positions": 83,
+      "records": [
+        [
+          1,
+          0,
+          1,
+          1,
+          0,
+          2
+        ],
+        [
+          2,
+          0,
+          1,
+          1,
+          2,
+          2
+        ],
+        [
+          3,
+          0,
+          1,
+          5,
+          0,
+          2
+        ],
+        [
+          4,
+          1,
+          1,
+          1,
+          -1,
+          3
+        ]
+      ],
+      "all_consumed_tokens_exact": true,
+      "bundle_manifest_sha256": "0025d7ebe55ba4bf0c6fe25d3571120ca81ab07024ec5e68411fa24e48055bea",
+      "binding_manifest_sha256": "7617e40abc1c2b65523c2f7454cc9c77f1d7e3e876e876c70df3f6100b1de4a6",
+      "tape_sha256": "c8e08505ba5ce1b6819399741f00fd59b2688784511794ed7946e9b0bc185c33",
+      "actual_sha256": "57ba0babf37b1083d0c4fcb9a667bfd40a23c62e36936958c9552ed51af56118",
+      "scope": "native compiled CPU graphs; supplied actions; no model-policy/GPU/provider/actor-execution claim",
+      "covered": [
+        "calc reference expansion",
+        "prior result references",
+        "sort all user operands",
+        "opaque user controls",
+        "opaque insertion during skeleton and force",
+        "shared call budget",
+        "private child operand history",
+        "failed child references",
+        "denied fifth call"
+      ]
+    }
+  },
+  "filesystem": {
+    "status": "passed",
+    "positions": 104,
+    "all_tokens_exact": true,
+    "records": [
+      [
+        1,
+        0,
+        1,
+        1,
+        0,
+        2
+      ],
+      [
+        2,
+        0,
+        1,
+        0,
+        0,
+        2
+      ],
+      [
+        3,
+        0,
+        1,
+        0,
+        1,
+        2
+      ],
+      [
+        4,
+        0,
+        1,
+        0,
+        2,
+        2
+      ],
+      [
+        5,
+        1,
+        1,
+        0,
+        1,
+        2
+      ],
+      [
+        6,
+        0,
+        1,
+        0,
+        3,
+        2
+      ],
+      [
+        7,
+        0,
+        1,
+        0,
+        1,
+        2
+      ],
+      [
+        8,
+        0,
+        1,
+        1,
+        -1,
+        3
+      ]
+    ],
+    "canonical_fs_manifest_sha256": "090913e9685b2c5261004768472122a1c294744899cad7d14115f5cc93df78fb",
+    "session_manifest_sha256": "0025d7ebe55ba4bf0c6fe25d3571120ca81ab07024ec5e68411fa24e48055bea",
+    "binding_manifest_sha256": "7617e40abc1c2b65523c2f7454cc9c77f1d7e3e876e876c70df3f6100b1de4a6",
+    "actual_sha256": "ba2338dbac11bb12803a40d09bb65a3f63f0755f32effac79a886382ac8ed68a",
+    "scope": "actual compiled canonical FS through full24 Session2 on CPU; supplied actions",
+    "coverage": [
+      "calc27+13 prior result40 followed by stale-result reference rejection",
+      "write/read/list/delete",
+      "UTF8 payload",
+      "quoted binder text",
+      "raw foreign control stored as literal bytes",
+      "fresh actor child filesystem isolation",
+      "parent persistence after child",
+      "missing child/deleted key returns NONE (successful query terminal)"
+    ]
+  },
+  "isolated_canonical_fs": [
+    {
+      "episode": 1,
+      "positions": 77,
+      "all21_columns_exact": true,
+      "accepted_native_calls": 1,
+      "forced_positions": 4,
+      "error_codes": [],
+      "actual_sha256": "c54b43f85a5a472077739823a53345a141e3fcaf2b7fe4dc15b9ace95b040631",
+      "tape_manifest_sha256": "3a2b611535c794de2af53568a9e9ca3e16e454d351bbba770ef2ea38ed956184"
+    },
+    {
+      "episode": 2,
+      "positions": 78,
+      "all21_columns_exact": true,
+      "accepted_native_calls": 2,
+      "forced_positions": 32,
+      "error_codes": [],
+      "actual_sha256": "f4a8efe6d70767e5ecc04a6467af60fe4d4476c3a3e76019e99006c9dc35cbc2",
+      "tape_manifest_sha256": "af2a6d5a8aebc09f8f68c399372d0075c79e928f20dc1782b3e3225f90327dc2"
+    },
+    {
+      "episode": 3,
+      "positions": 63,
+      "all21_columns_exact": true,
+      "accepted_native_calls": 3,
+      "forced_positions": 29,
+      "error_codes": [
+        100,
+        101
+      ],
+      "actual_sha256": "0a201b1b0cec9c02543956d2603b4eaf1e7f73b61489fa4c36918378f8faf8a6",
+      "tape_manifest_sha256": "aa7174f84f89e382939945455f6a909899ee8f6a14afa0b2b661cd6f0c7401e2"
+    }
+  ],
+  "current_positive_operations": {
+    "bind": [
+      "expand user references",
+      "expand latest supported result",
+      "expand all user operands"
+    ],
+    "calc": [
+      "add",
+      "mul"
+    ],
+    "sort": [
+      "sort"
+    ],
+    "fs": [
+      "write",
+      "read",
+      "list",
+      "delete"
+    ]
+  },
+  "no_current_positive_operation_claim": [
+    "json",
+    "spell",
+    "big",
+    "vm.execute",
+    "echo",
+    "sha",
+    "find",
+    "dictionary.lookup",
+    "other calc/sort operations",
+    "other binding destinations"
+  ],
+  "actor_scope": "explicit new_context isolation of filesystem and binder histories; shared bounded ledger; no model actor spawning/dispatch proof",
+  "policy_scope": "none; H-Net/full model workflow accuracy is separate",
+  "unsupported_result_refs": "fail closed with error107; latest restored only by supported result; indexed calls require new user boundary after unsupported source",
+  "source_files": {
+    "examples/skill_bind_session.tern": "ef6a18d1732cf020411e2717c392d7a21763240b35de06bda7de5211f98bda58",
+    "examples/skill_bind_probe.tern": "38fa409872eecdc5a11468130b32dd350f7bb2c6a1cb04b39cd01cf1b4b62a42",
+    "examples/wire/skill_bind_adapter.tern": "a3e9dd6f16eb71166fa3f2229257b632677f2013b74247bc20e5baaeee43e680",
+    "examples/skill_session_v2.tern": "f4d33a44d0eb34f77648ad5dfac33adb9d2799c763efe85b1eb6d9aefb63c5d2",
+    "examples/skill_calls.tern": "fb43b6993116e5a7a7f6b9fe8d50e319767d90e2df9d75d164714a9b6541ae0a",
+    "tfs/skill_bind_adapter.py": "21d0591eed38ac872db2697d847b43d711558cb112ff17fcc4d99195d6e77b5c",
+    "tfs/session2.py": "138663373fb120b5b4c700a43295dbcec8a8f6943ad189275d0a862aa8ac867f",
+    "tfs/artifact_control.py": "0139087196c8125e88b6cebbe2fa53ae0916eb6edddc6b9450e7f12cbefba7dc",
+    "tfs/actor_registry.py": "f76c61efe8adf8f904bd8cd6013059091df1edea7c8025f1fe1f212e437bdfd2",
+    "scripts/stage1_current_package.py": "7cdc4b366b66379837a2eb048a969f3b8a3aa1b5f0237d0e21dec177d421e235",
+    "scripts/stage1_bind_conformance.py": "a7457dee70b533e62296a07aadd10867cf1d62680e6059e2d9a4d1f528dfdb6a",
+    "scripts/stage1_session2_current_fs.py": "aff020211833a0be42a7221a93dfb4e84da393e7c4b03c21e187d78733317b11",
+    "docs/skill_session2_current_binding.md": "6b6ed7ef924318b33ae9d2579ef757a0fba7971962b36bd32e4fd9d9c76e4602"
+  },
+  "binary_sha256": "cbe087fc0c7e3f2ba1ecd33582122416eacd180314fa713d8a7853fac7c90926",
+  "isolated_fs_binary_sha256": "a4256ecba1b2ee454a89fe276cdc565317a49ba17ed9b62cb9f6b9a7277098bf",
+  "tests": {
+    "current_adapter_artifact_registry_manifest": "16 passed",
+    "session2_regression": "5 passed in prior 15-test run; Session2 source unchanged since"
+  },
+  "regressions_found_and_fixed": [
+    "retained binder force across opaque disabled steps",
+    "unsupported-source stale latest/indexed reference rejection"
+  ],
+  "limitations": [
+    "real-vocabulary execution on CPU only; no GPU parity claim",
+    "no live network/provider/actor execution",
+    "binding operand alphabets/history limits remain original checkpoint declarations",
+    "no new trained policy or full-model generation evidence"
+  ]
+}
