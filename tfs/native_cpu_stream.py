@@ -16,13 +16,15 @@ from .native_verify import Circuit
 from .native_history import validate_cache
 
 
-def normalized_net(path,identity,code_bits,fixed_inputs):
+def normalized_net(path,identity,code_bits,fixed_inputs,*,virtual_pages=False):
     from .net import Head
     c=Circuit(path,expected_sha256=identity,code_bits=code_bits,max_work_bytes=128*1024**2);a=c.a
     validate_cache(a)
-    if a[26]!=1 or a[25] or a[24]!=1 or len(c.input_w)!=1+len(fixed_inputs):
-        raise ValueError('CPU stream requires device-token and fixed permission inputs with algorithmic positions')
-    if a[28] and np.any(a[a[28]:a[28]+a[3]]):raise ValueError('virtual pages require a different verifier')
+    token_inputs=int(a[24]>0)
+    if a[26]!=1 or a[25] or a[24] not in (0,1) or len(c.input_w)!=token_inputs+len(fixed_inputs):
+        raise ValueError('CPU stream requires external/device token and fixed inputs with algorithmic positions')
+    if a[28] and np.any(a[a[28]:a[28]+a[3]]) and not virtual_pages:
+        raise ValueError('virtual pages require explicit virtual_pages=True')
     operations=a[a[10]:a[10]+6*a[4]].reshape(-1,6)
     sparse=[]
     for pointer,count in ((2,3),(4,5)):
@@ -32,7 +34,7 @@ def normalized_net(path,identity,code_bits,fixed_inputs):
         t=np.array(triples,np.int64).reshape(-1,3);sparse.append(tuple(t[:,j] for j in range(3)))
     read_wires=set(sparse[0][1])|set(sparse[1][1])
     for h in c.heads:read_wires.update(h.q[1]);read_wires.update(h.k[1]);read_wires.update(h.v)
-    if c.input_w[0] in read_wires:raise ValueError('raw token input wire requires dynamic-input evaluator')
+    if token_inputs and c.input_w[0] in read_wires:raise ValueError('raw token input wire requires dynamic-input evaluator')
     # Use compact code-column encoding only after checking every serialized row.
     names=[];ids=np.arange(len(c.ftable),dtype=np.int64)
     for i in range(len(c.fw)):
@@ -47,21 +49,26 @@ def normalized_net(path,identity,code_bits,fixed_inputs):
             pnames.append(labels[kind])
         else:pnames.append(('pm'+str(-offset) if offset<0 else 'p'+str(offset))+'_'+labels[kind])
     heads=[Head(h.name,h.depth,h.q,h.k,h.v,h.o,None) for h in c.heads]
-    for old,new in zip(c.heads,heads):assert old.hd==new.hd
+    for i,(old,new) in enumerate(zip(c.heads,heads)):
+        if a[28] and a[a[28]+i]:
+            # Native pages contain the full padded key width, including zero
+            # query coordinates omitted from the legacy compact C storage.
+            new.nq=old.hd;new.hd=old.hd;new.scale=old.scale
+        else:assert old.hd==new.hd
     net=SimpleNamespace(lo=0,S=len(c.ftable),n=c.n,nb=code_bits,V=len(c.ftable),depth=c.depth,
         TREAL=c.TREAL,fnames=names,ftable=c.ftable,fw=c.fw,pnames=pnames,pw=c.pw,
-        cw=np.r_[c.cw,c.input_w[1:]],cv=np.r_[c.cv,np.array(fixed_inputs,np.int64)],
+        cw=np.r_[c.cw,c.input_w[token_inputs:]],cv=np.r_[c.cv,np.array(fixed_inputs,np.int64)],
         op_w=operations[:,1],op_d=operations[:,0],op_l=sparse[0],op_g=sparse[1],heads=heads,
         fire_w=c.fire_w,notfire_w=c.notfire_w,out_w=c.out_w)
     return net
 
 
 class Stream:
-    def __init__(self,path,identity,code_bits,fixed_inputs,work,positions,*,all_outputs=False):
+    def __init__(self,path,identity,code_bits,fixed_inputs,work,positions,*,all_outputs=False,virtual_pages=False):
         if os.environ.get('TERN_NO_GPU')!='1':raise ValueError('CPU verifier requires TERN_NO_GPU=1')
         from space.web import toolnets
         work=Path(work);work.mkdir(parents=True,exist_ok=True)
-        net=normalized_net(path,identity,code_bits,fixed_inputs)
+        net=normalized_net(path,identity,code_bits,fixed_inputs,virtual_pages=virtual_pages)
         if not 0<positions<=net.TREAL:raise ValueError('requested history exceeds artifact capacity')
         self.readout_all=all_outputs;self.code_bits=code_bits
         if all_outputs:
@@ -69,19 +76,53 @@ class Stream:
             net.out_w=artifact[artifact[18]:artifact[18]+artifact[19]]
             if len(net.out_w)>32:raise ValueError('CPU readout exceeds existing C channel bound')
             net.nb=len(net.out_w)
-        library=work/'tool_nets_cpu.dylib'
-        if not library.exists():subprocess.run(['cc','-O3','-shared','-fPIC',str(ROOT/'space/web/tool_nets.c'),'-o',str(library)],check=True,capture_output=True)
+        source=ROOT/'space/web/tool_nets.c'
+        library=work/('tool_nets_cpu_'+file_sha256(source)[:16]+'.dylib')
+        if not library.exists():subprocess.run(['cc','-O3','-shared','-fPIC',str(source),'-o',str(library)],check=True,capture_output=True)
         ts=SimpleNamespace(V=net.V,v0=net.V,nb=net.nb,M=np.zeros(net.V,np.int64))
         self.blob=ctypes.create_string_buffer(toolnets.blob(ts,[SimpleNamespace(net=net)]))
         self.lib=ctypes.CDLL(str(library.resolve()));self.position=0;self.capacity=positions;self.nb=net.nb
         for name,args,restype in [('tn_context_create',[ctypes.c_void_p,ctypes.c_int64],ctypes.c_void_p),
             ('tn_context_select',[ctypes.c_void_p],None),('tn_context_destroy',[ctypes.c_void_p],None),
             ('tn_feed',[ctypes.c_int64,ctypes.c_int64],ctypes.c_int),('tn_err',[],ctypes.c_int),
-            ('tn_forced',[],ctypes.c_int64),('tn_out',[ctypes.c_int,ctypes.c_int],ctypes.c_int64)]:
+            ('tn_forced',[],ctypes.c_int64),('tn_out',[ctypes.c_int,ctypes.c_int],ctypes.c_int64),
+            ('tn_page_reserve',[ctypes.c_int,ctypes.c_int,ctypes.c_int64],ctypes.c_int),
+            ('tn_page_commit',[ctypes.c_int,ctypes.POINTER(ctypes.c_int64),ctypes.POINTER(ctypes.c_int64),ctypes.c_int64],ctypes.c_int),
+            ('tn_page_count',[ctypes.c_int,ctypes.c_int],ctypes.c_int64)]:
             fn=getattr(self.lib,name);fn.argtypes=args;fn.restype=restype
         self.context=self.lib.tn_context_create(self.blob,positions)
         if not self.context:raise RuntimeError('CPU context allocation failed')
         self.library_sha256=file_sha256(library)
+        artifact=np.load(path,mmap_mode='r')
+        self.page_capacities=(artifact[artifact[28]:artifact[28]+artifact[3]].copy()
+                              if artifact[28] else np.zeros(artifact[3],np.int64))
+        # toolnets.blob sorts heads stably by depth, while native descriptors
+        # use original artifact order. Never silently install into a sibling.
+        order=sorted(range(len(net.heads)),key=lambda h:net.heads[h].depth)
+        self.page_head_map=np.argsort(order).astype(np.int64)
+        self.virtual_pages=virtual_pages
+        self.lib.tn_context_select(self.context)
+        for head,capacity in enumerate(self.page_capacities):
+            if capacity and self.lib.tn_page_reserve(0,int(self.page_head_map[head]),int(capacity)):
+                self.close();raise ValueError('CPU virtual-page capacity setup failed')
+
+    def page_commit(self,desc,projected):
+        if not self.virtual_pages:raise ValueError('page commit requires explicit virtual_pages=True')
+        desc=np.asarray(desc);projected=np.asarray(projected)
+        if desc.shape!=(5,) or desc.dtype!=np.int64 or projected.ndim!=1 or projected.dtype!=np.int64:
+            raise ValueError('page descriptor/projected values require int64 vectors and five descriptor cells')
+        head=int(desc[0])
+        if not 0<=head<len(self.page_head_map):raise ValueError('page head outside artifact')
+        mapped=np.array(desc,copy=True);mapped[0]=self.page_head_map[head]
+        projected=np.ascontiguousarray(projected)
+        self.lib.tn_context_select(self.context)
+        if self.lib.tn_page_commit(0,mapped.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+                                  projected.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),len(projected)):
+            raise ValueError('page descriptor violates capacity/offset/clear/contiguous-slot contract')
+
+    def page_counts(self):
+        self.lib.tn_context_select(self.context)
+        return np.array([self.lib.tn_page_count(0,int(h)) for h in self.page_head_map],np.int64)
 
     def feed(self,token):
         if self.position>=self.capacity:raise ValueError('CPU private capacity exhausted')
