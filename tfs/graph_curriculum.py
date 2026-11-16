@@ -83,7 +83,8 @@ def resample(graph, rng, tries=200):
     return None
 
 
-def prepare(step, out, development, exclusions=(), families_per_cell=4, ntrain=64, ndev=4, nfinal=8, seed=2026111605):
+def prepare(step, out, development, exclusions=(), families_per_cell=4, ntrain=64, ndev=4, nfinal=8, seed=2026111605,
+            latest_result=False):
     if min(families_per_cell, ntrain, ndev, nfinal) < 1:
         raise ValueError('family and split counts must be positive')
     out = Path(out)
@@ -120,7 +121,7 @@ def prepare(step, out, development, exclusions=(), families_per_cell=4, ntrain=6
                     keys = G.keys_of(g)
                     if identity in bindings or not keys.isdisjoint(used_keys) or not keys.isdisjoint(local_keys):
                         continue
-                    d = G.document(ts, g, prompt, enc, tm, rng, hold=False)
+                    d = G.document(ts, g, prompt, enc, tm, rng, hold=False, latest_result=latest_result)
                     if d is None:
                         continue
                     ids, mask, sub, info = d
@@ -157,7 +158,8 @@ def prepare(step, out, development, exclusions=(), families_per_cell=4, ntrain=6
         dump(out/f'{label}.json', rows)
     manifest = dict(seed=seed, train=len(trains), test=len(test), families=groups,
                     holdout='Family development/final: disjoint constant assignments, operand keys and prompts; same accepted wording distribution. test.json: prior OOD structures and phrasing.',
-                    exclusions=list(map(str, exclusions)), final_reserved=True)
+                    exclusions=list(map(str, exclusions)), final_reserved=True,
+                    reference_lowering="latest-result" if latest_result else "indexed")
     for name in ['train', 'test', 'id_development', 'id_final']:
         manifest[name+'_sha256'] = hashlib.sha256((out/f'{name}.json').read_bytes()).hexdigest()
     for name in ['tokenizer', 'tools']:
@@ -176,9 +178,10 @@ def main():
     p.add_argument('--dev-per-family', type=int, default=4)
     p.add_argument('--final-per-family', type=int, default=8)
     p.add_argument('--seed', type=int, default=2026111605)
+    p.add_argument('--latest-result', action='store_true', help='use compiled latest-result references for immediate dependencies')
     a = p.parse_args()
     prepare(a.step, a.out, a.development, a.exclude, a.families_per_cell,
-            a.train_per_family, a.dev_per_family, a.final_per_family, a.seed)
+            a.train_per_family, a.dev_per_family, a.final_per_family, a.seed, a.latest_result)
 
 
 if __name__ == '__main__':

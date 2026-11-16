@@ -89,6 +89,7 @@ training arguments. No incomplete run is labeled complete.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Original M5c | 38/192 | 31/64 | 5/64 | 2/64 | 53 | 19 | 3.674947 |
 | Update 32 | 49/192 | 39/64 | 8/64 | 2/64 | 57 | 20 | 3.676284 |
+| Update 64 | 50/192 | 43/64 | 7/64 | 0/64 | 54 | 18 | 3.673527 |
 
 Update 32 gains 17 and loses six family cases; broad128 gains eight and loses
 four. Family explicit stopping rises 190→192/192. All accepted backward passes
@@ -97,6 +98,25 @@ before updating. These results support continuing the unchanged run. They do
 not establish a general tool-use improvement or an RL-specific gain: the
 objective includes graph-teacher CE and has no matched auxiliary-only control
 for this focused run yet.
+
+Update 64 fails the OOD retention gate (18 versus 19). Its overall family gain
+is concentrated in two-call chains; four-call completion declines to zero. It
+is not selected over update 32. The planned indexed run remains unfinished.
+
+A separate teacher-lowering experiment is being prepared. The existing compiled
+binder can read the latest result through `<|arg_rk|>`; immediate dependencies
+need not require the policy to count absolute call indices. The optional lowering
+preserves explicit older-result references and excludes ask/literal sources and
+injected error-recovery traces. The paired corpus has identical prompts,
+computations, resolved calls, values, masks, sequence lengths and forced tokens;
+only 6,848 written reference tokens change across 3,072 training documents.
+The same reserved final cases remain reserved. All 3,648 lowered teacher traces
+passed actual C-circuit and independent-spec verification, including exact
+written/forced masks and 281,056 forced tokens, with `TERN_NO_GPU=1` set. Twelve
+CPU graph/curriculum tests also pass, including mixed latest/older references,
+list-element references, literal/ask exclusions and error-recovery rejection.
+A matched training comparison remains pending; equivalence does not establish
+improved learning.
 
 The failure tapes expose incorrect result references and omitted/incorrect
 later calls. In the four-call family panel, update 32 gets the first call right

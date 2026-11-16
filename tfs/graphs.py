@@ -559,7 +559,7 @@ def calls(ts, graph):
     return out
 
 
-def skeletons(ts, graph, runs):
+def skeletons(ts, graph, runs, latest_result=False):
     """The teacher's skeleton per tool node (("bind", tokens) to write, ("vm", the literal program), or ("ask", None)),
     from the data flow and the question's runs; None if a reference is out of the layout (a question number past KU,
     a span past J, a list of more than M slots)."""
@@ -582,6 +582,13 @@ def skeletons(ts, graph, runs):
             sj = span_index(nodes, j)
             if sj > bl.J or k > bl.KC:
                 return None
+            # An optional semantics-preserving lowering: let the compiled binder
+            # address the immediately preceding result without making the policy
+            # count absolute call ordinals. Older results still need C[j][k].
+            # Keep ask/literal/error-recovery semantics out of this local rewrite.
+            if (latest_result and j == i - 1 and k <= bl.K
+                    and nodes[j - 1].skill in ("calc", "sort", "big", "vm")):
+                return [bl.R[k - 1]]
             return [bl.C[sj - 1][k - 1]]
         if isinstance(a, list):
             out = []
@@ -672,7 +679,7 @@ def wrong_skeleton(bl, sk, nruns, spans):
 
 
 def document(ts, graph, prompt_of, enc, tm, rng, hold=False, depth=0, text=None, p_err=0.0, p_double=0.0,
-             p_giveup=0.0):
+             p_giveup=0.0, latest_result=False):
     """(ids, mask, docs, info) of a graph's conversation: the token tape and the mask (1 on the model's tokens), the
     ask nodes' sub-conversations as separate (ids, mask) documents, and the case's info; None if the graph has no
     skeleton (a reference out of the layout). prompt_of(text, depth) -> the conversation's prompt ids; the ask
@@ -683,11 +690,13 @@ def document(ts, graph, prompt_of, enc, tm, rng, hold=False, depth=0, text=None,
     right one; p_giveup: documents whose first bind call is refused three times (three distinct wrong skeletons,
     mask 0) and whose reply then says " The tool reports an error." (the loop's exit; info["gave_up"]). A graph
     whose value is None (`error_graph`): the tool refuses the call and the reply says so."""
+    if latest_result and (p_err or p_double or p_giveup):
+        raise ValueError("latest-result lowering requires clean teacher traces")
     if text is None:
         text, runs = render(rng, graph, hold)
     else:
         text, runs = _runs_of(text, graph.nodes)
-    sks = skeletons(ts, graph, runs)
+    sks = skeletons(ts, graph, runs, latest_result=latest_result)
     if sks is None:
         return None
     prompt = prompt_of(text, depth)

@@ -73,7 +73,7 @@
       "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen_fused_profile",
       "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_adaptive",
       "updates": 128,
-      "resume": false,
+      "resume": true,
       "group": 4,
       "graphs_per_update": 8,
       "microbatch": 2,
@@ -86,7 +86,7 @@
       "eval_every": 32,
       "budget": 384,
       "train_budget": 256,
-      "stop_after": 32,
+      "stop_after": 64,
       "seed": 31,
       "lr": 1677,
       "trit_peak": null,
@@ -255,9 +255,90 @@
             "losses": 4
           }
         }
+      },
+      "64": {
+        "iteration": 64,
+        "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0064",
+        "tools": {
+          "success": 18,
+          "answer_ok": 27,
+          "call_exact": 18,
+          "stopped": 64,
+          "invalid": 0,
+          "n": 64,
+          "circuit_mismatches": 0
+        },
+        "language_ce": 3.6735274017154227,
+        "monitor": {
+          "success": 104,
+          "answer_ok": 133,
+          "call_exact": 108,
+          "stopped": 319,
+          "invalid": 0,
+          "n": 320,
+          "circuit_mismatches": 0
+        },
+        "panels": {
+          "family": {
+            "n": 192,
+            "success": 50,
+            "answer_ok": 61,
+            "call_exact": 50,
+            "stopped": 192,
+            "invalid": 0,
+            "by_calls": {
+              "4": {
+                "n": 64,
+                "success": 0
+              },
+              "2": {
+                "n": 64,
+                "success": 43
+              },
+              "3": {
+                "n": 64,
+                "success": 7
+              }
+            },
+            "gains": 17,
+            "losses": 5
+          },
+          "broad": {
+            "n": 128,
+            "success": 54,
+            "answer_ok": 72,
+            "call_exact": 58,
+            "stopped": 127,
+            "invalid": 0,
+            "by_calls": {
+              "2": {
+                "n": 42,
+                "success": 18
+              },
+              "3": {
+                "n": 31,
+                "success": 8
+              },
+              "1": {
+                "n": 30,
+                "success": 24
+              },
+              "4": {
+                "n": 19,
+                "success": 1
+              },
+              "0": {
+                "n": 6,
+                "success": 3
+              }
+            },
+            "gains": 7,
+            "losses": 6
+          }
+        }
       }
     },
-    "updates_completed": 32,
+    "updates_completed": 64,
     "accepted_saturation_events": 0,
     "backward_records": [
       [
@@ -481,6 +562,230 @@
         32,
         1,
         20,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        6,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        8,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        5,
+        0,
+        0
+      ],
+      [
+        64,
+        2,
+        24,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        10,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        2,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
         0,
         0
       ]
@@ -1028,6 +1333,49 @@
           "0": 6
         }
       }
+    }
+  },
+  "latest_result_lowering": {
+    "status": "verified corpus; training not started",
+    "root": "/Volumes/PRO-G40/Code/ternary/build/m5c_graph_families_latest_20261116",
+    "equivalence": {
+      "source": "/Volumes/PRO-G40/Code/ternary/build/m5c_graph_families_20261116",
+      "changed_written_reference_tokens": {
+        "train": 6848,
+        "test": 0,
+        "id_development": 428,
+        "id_final": 856
+      },
+      "unchanged": "All prompts, resolved calls, values, assignments, keys, shapes, masks, lengths and forced tokens; monitors copied unchanged. The same final cases remain reserved; this is not a new final set."
+    },
+    "verification": {
+      "splits": {
+        "train": {
+          "documents": 3072,
+          "forced_tokens": 236582,
+          "max_teacher": 234
+        },
+        "id_development": {
+          "documents": 192,
+          "forced_tokens": 14875,
+          "max_teacher": 218
+        },
+        "id_final": {
+          "documents": 384,
+          "forced_tokens": 29599,
+          "max_teacher": 218
+        }
+      },
+      "seconds": 296.9115103749791,
+      "executor": "CPU C circuits; independent Python specs; teacher data validation, not model task evaluation"
+    },
+    "environment": {
+      "TERN_DEVICE": "cpu",
+      "TERN_NO_GPU": "1"
+    },
+    "tests": {
+      "passed": 12,
+      "scope": "graph/curriculum CPU tests, excluding old dense net/spec test; complete actualC lowered corpus verification separately"
     }
   }
 }

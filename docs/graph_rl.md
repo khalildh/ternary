@@ -436,6 +436,16 @@ unfamiliar structures/wording. These answer different questions and must be
 reported separately. Original-corpus exclusions can be supplied with repeated
 `--exclude`. All settings, family structures and file hashes are saved.
 
+Optional `--latest-result` lowers an immediate scalar dependency to the compiled
+binder's existing `<|arg_rk|>` reference. For example, call three consuming call
+two's first value can use `<|arg_r1|>` instead of `<|arg_c2_1|>`. References to
+older calls retain their explicit indices. This changes teacher decisions, not
+prompts, requested computations, resolved calls, forced outputs or the reward
+criterion. It excludes ask/literal source nodes and requires clean traces without
+injected error recovery. Indexed references remain the default. Test both forms
+through the actual compiled circuits before using a lowered corpus; improved
+learning must be established by a matched training comparison.
+
 For a bounded family curriculum, `--train-budget 256` can shorten sampled
 training attempts while keeping the normal evaluation `--budget 384`. An
 explicit training budget is rejected if it cannot fit any complete verified
