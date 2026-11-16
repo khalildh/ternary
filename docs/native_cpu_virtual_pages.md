@@ -48,3 +48,12 @@ Committed-source C proof: `/Volumes/PRO-G40/Code/ternary/build/stage1/native_cpu
 The optional full 217-position production-interpreter run reached its
 180-second CPU timeout and was terminated; full HTTP interpreter parity is
 therefore unverified. The bounded production-interpreter paging tests passed.
+
+Full output maps use `tn_read_outputs` to read arbitrary normalized wire IDs;
+they do not repurpose or expand the C token-code channels. Consequently masks
+with 54 or 130 outputs retain their complete readout while `feed()` and the
+existing default `outputs()` keep their original token-code behavior. Every
+requested wire is validated before any output destination is changed. A
+138-output regression checks exact values, unchanged code width/forced IDs,
+and atomic rejection of an invalid readout wire. The focused paging/history/
+attention suite passes 17 tests after this readout extension.
