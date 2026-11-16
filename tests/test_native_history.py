@@ -44,6 +44,10 @@ def test_extended_native_interpreter_and_existing_cpu_c_match_exact_artifact(tmp
     stream=Stream(new,report['sha256'],2,[1],tmp_path/'cpu',len(inputs));actual=[]
     for token,_ in inputs:stream.feed(token);actual.append(stream.outputs())
     stream.close();np.testing.assert_array_equal(actual,expected)
+    stream=Stream(new,report['sha256'],2,[1],tmp_path/'cpu',len(inputs),all_outputs=True)
+    actual=[]
+    for token,_ in inputs:stream.feed(token);actual.append(stream.outputs())
+    stream.close();np.testing.assert_array_equal(actual,expected)
     np.save(tmp_path/'inputs.npy',inputs)
     result=subprocess.run([sys.executable,'-m','tern',str(ROOT/'tests/native_history_probe.tern'),str(new),
                            str(tmp_path/'inputs.npy'),str(tmp_path/'actual.npy')],cwd=ROOT,

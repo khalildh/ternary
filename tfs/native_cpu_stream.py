@@ -57,17 +57,23 @@ def normalized_net(path,identity,code_bits,fixed_inputs):
 
 
 class Stream:
-    def __init__(self,path,identity,code_bits,fixed_inputs,work,positions):
+    def __init__(self,path,identity,code_bits,fixed_inputs,work,positions,*,all_outputs=False):
         if os.environ.get('TERN_NO_GPU')!='1':raise ValueError('CPU verifier requires TERN_NO_GPU=1')
         from space.web import toolnets
         work=Path(work);work.mkdir(parents=True,exist_ok=True)
         net=normalized_net(path,identity,code_bits,fixed_inputs)
         if not 0<positions<=net.TREAL:raise ValueError('requested history exceeds artifact capacity')
+        self.readout_all=all_outputs;self.code_bits=code_bits
+        if all_outputs:
+            artifact=np.load(path,mmap_mode='r')
+            net.out_w=artifact[artifact[18]:artifact[18]+artifact[19]]
+            if len(net.out_w)>32:raise ValueError('CPU readout exceeds existing C channel bound')
+            net.nb=len(net.out_w)
         library=work/'tool_nets_cpu.dylib'
         if not library.exists():subprocess.run(['cc','-O3','-shared','-fPIC',str(ROOT/'space/web/tool_nets.c'),'-o',str(library)],check=True,capture_output=True)
-        ts=SimpleNamespace(V=net.V,v0=net.V,nb=code_bits,M=np.zeros(net.V,np.int64))
+        ts=SimpleNamespace(V=net.V,v0=net.V,nb=net.nb,M=np.zeros(net.V,np.int64))
         self.blob=ctypes.create_string_buffer(toolnets.blob(ts,[SimpleNamespace(net=net)]))
-        self.lib=ctypes.CDLL(str(library.resolve()));self.position=0;self.capacity=positions;self.nb=code_bits
+        self.lib=ctypes.CDLL(str(library.resolve()));self.position=0;self.capacity=positions;self.nb=net.nb
         for name,args,restype in [('tn_context_create',[ctypes.c_void_p,ctypes.c_int64],ctypes.c_void_p),
             ('tn_context_select',[ctypes.c_void_p],None),('tn_context_destroy',[ctypes.c_void_p],None),
             ('tn_feed',[ctypes.c_int64,ctypes.c_int64],ctypes.c_int),('tn_err',[],ctypes.c_int),
@@ -82,11 +88,15 @@ class Stream:
         self.lib.tn_context_select(self.context)
         if self.lib.tn_feed(int(token),self.position) or self.lib.tn_err():raise RuntimeError(f'CPU graph failed at {self.position}')
         self.position+=1
+        if self.readout_all:
+            fields=self.outputs()
+            return sum((int(v)>0)<<b for b,v in enumerate(fields[:self.code_bits])) if fields[self.code_bits] else -1
         return int(self.lib.tn_forced())
 
     def outputs(self):
         self.lib.tn_context_select(self.context)
-        return [int(self.lib.tn_out(0,2+b)) for b in range(self.nb)]+[int(self.lib.tn_out(0,0)),int(self.lib.tn_out(0,1))]
+        fields=[int(self.lib.tn_out(0,2+b)) for b in range(self.nb)]
+        return fields if self.readout_all else fields+[int(self.lib.tn_out(0,0)),int(self.lib.tn_out(0,1))]
 
     def close(self):
         if getattr(self,'context',None):self.lib.tn_context_destroy(self.context);self.context=None
