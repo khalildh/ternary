@@ -1,0 +1,9 @@
+/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860
+/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/language-train-v3
+/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/outer-adaptation-v1/language-0128
+/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/outer-adaptation-v1/language-0064
+64
+2048
+0.03
+1
+64

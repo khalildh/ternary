@@ -10,6 +10,22 @@ type Tape = {
 type Gradient = { weights: list[tensor[float32, 2]], main: tensor[float32, 2],
     hidden: tensor[float32, 2], probability: tensor[float32, 1], nll: float, ratio: float }
 
+fn random_matrix(rows: int, cols: int, scale: float, stream: int) -> tensor[float32, 2] {
+    let u = cast(rand32([rows, cols], 20261116, stream), "float32")
+    return (u * (1.0 / 4294967296.0) - 0.5) * scale
+}
+fn identity(d: int) -> tensor[float32, 2] {
+    let out = zeros("float32", [d, d])
+    for i in 0..d { out[i][i] = 1.0 }
+    return out
+}
+fn initialize(d: int, D: int) -> H.Params {
+    return H.params([random_matrix(729, d, 0.1, 0), random_matrix(d, d, 0.2 / sqrt(float(d)), 1),
+        identity(d), identity(d), random_matrix(D, d, 0.2 / sqrt(float(d)), 2),
+        random_matrix(d, D, 0.2 / sqrt(float(D)), 3), identity(d) * 0.01,
+        random_matrix(d, d, 0.2 / sqrt(float(d)), 4), random_matrix(729, d, 0.2 / sqrt(float(d)), 5)])
+}
+
 fn weights(p: H.Params) -> list[tensor[float32, 2]] {
     return [p.embedding, p.enc, p.wq, p.wk, p.down, p.up, p.residual, p.dec, p.head]
 }
@@ -17,6 +33,12 @@ fn zeros_like(p: H.Params) -> list[tensor[float32, 2]] {
     let out: list[tensor[float32, 2]] = []
     for w in weights(p) { push(out, zeros("float32", [shape(w)[0], shape(w)[1]])) }
     return out
+}
+
+fn save(p: H.Params, dir: str) {
+    let names = ["embedding", "enc", "wq", "wk", "down", "up", "residual", "dec", "head"]
+    let w = weights(p)
+    for i in 0..len(names) { save_tensor(dir + "/" + names[i] + ".npy", w[i]) }
 }
 
 fn tape(p: H.Params, e: H.Encoded, main: tensor[float32, 2]) -> Tape {
@@ -159,6 +181,7 @@ fn update(p: H.Params, g: Gradient, lr: float) -> float {
     let norm2 = 0.0
     for w in g.weights { norm2 = norm2 + float(tsum(tsum(w * w))) }
     let norm = sqrt(norm2)
+    assert(norm >= 0.0 & norm < 1000000000000.0, "tryte train: nonfinite/unsafe gradient; no update permitted")
     let scale = lr / max(1.0, norm)
     let w = weights(p)
     for i in 0..len(w) { assign(w[i], w[i] - g.weights[i] * scale) }

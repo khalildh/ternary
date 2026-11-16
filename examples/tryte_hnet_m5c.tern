@@ -5,7 +5,8 @@
 import hybrid_int_model as HM
 import hybrid_int_decode as Dec
 
-type Trunk = { cfg: HM.Cfg, params: HM.Params }
+type Trunk = { cfg: HM.Cfg, params: HM.Params, source: str }
+let SHARED_SOURCE: list[str] = []
 
 fn load(step: str) -> Trunk {
     let base = Dec.load_cfg(step)
@@ -48,14 +49,27 @@ fn load(step: str) -> Trunk {
         }
         if file_exists(dir + "/codegate.npy") { HM.set_codegate_rec(load_tensor(dir + "/codegate.npy", "int64", 1)) }
     }
-    return Trunk { cfg: c, params: HM.params(mats, gains) }
+    return Trunk { cfg: c, params: HM.params(mats, gains), source: step }
 }
 
 fn context(t: Trunk, chunks: int, gpu: logic) -> HM.Ctx {
     assert(chunks > 0, "tryte trunk: empty chunk sequence")
     let c = Dec.with_bt(t.cfg, 1, chunks)
+    if gpu & len(HM.SHARED_W) > 0 {
+        assert(len(SHARED_SOURCE) == 1, "tryte trunk: foreign shared GPU weights")
+        assert(SHARED_SOURCE[0] == t.source, "tryte trunk: different checkpoint cannot share GPU weights")
+    }
     let X = HM.ctx(c, gpu)
-    if gpu { HM.gpu_sync(X, t.params) }
+    if gpu {
+        HM.gpu_sync(X, t.params)
+        # The trunk is immutable: share only its derived weight copies across
+        # exact-length training contexts. Keep every context's activations and
+        # backward scratch private; do not enable inference-only allocation.
+        if len(HM.SHARED_W) == 0 {
+            push(HM.SHARED_W, X.G)
+            push(SHARED_SOURCE, t.source)
+        }
+    }
     return X
 }
 
@@ -69,24 +83,77 @@ fn forward(t: Trunk, X: HM.Ctx, chunks: tensor[float32, 2]) -> tensor[float32, 2
     return cast(X.X[t.cfg.NL], "float32") * (1.0 / 65536.0)
 }
 
-# Backprop through the frozen integer trunk using the existing Q24 STE.
-# Caller must use an ordinary training context (not HM.forward_only).
-fn backward(t: Trunk, X: HM.Ctx, dy: tensor[float32, 2], iteration: int) -> tensor[float32, 2] {
+# Backprop through the frozen integer trunk using Q24 STE. Retry only the
+# immutable trunk's path. Direct decoder/residual/router gradients already use
+# float32 and retain their original scale; return dX restored in float64 before
+# combining it with those paths. Rounding differs from unscaled arithmetic.
+type Backward = { gradient: tensor[float32, 2], divisor: int, retries: int }
+fn backward_scaled(t: Trunk, X: HM.Ctx, dy: tensor[float32, 2], iteration: int,
+                   initial_divisor: int, maximum_divisor: int) -> Backward {
     assert(len(dy) == X.N & shape(dy)[1] == t.cfg.D, "tryte trunk: gradient shape")
+    assert(initial_divisor >= 1 & maximum_divisor >= initial_divisor & maximum_divisor <= 256,
+           "tryte trunk: invalid backward divisor bounds")
+    let check = initial_divisor
+    while check > 1 {
+        assert(check % 2 == 0, "tryte trunk: divisor must be a power of two")
+        check = HM.fdiv(check, 2)
+    }
+    let magnitude = float(tmax(tmax(abs(dy))))
+    let sum_abs = float(tsum(tsum(cast(abs(dy), "float64"))))
+    assert(magnitude >= 0.0 & magnitude < 1000000000000.0 & sum_abs >= 0.0 & sum_abs < 100000000000000000000.0,
+           "tryte trunk: nonfinite/unsafe external gradient")
+    let original = zeros("int32", [X.N, t.cfg.D])
+    assign(original, X.X[0])
     let frozen = HM.FRZ[0]
     HM.set_freeze(2)
+    let divisor = initial_divisor
+    let retries = 0
     let Bw = HM.bwd_bufs(X)
-    assert(tmax(tmax(abs(dy))) < 127.0, "tryte trunk: gradient exceeds Q24; refuse saturation")
-    let incoming = cast(dy * 16777216.0, "int32")
-    let forward_saturation = HM.sat_counts(X)
-    assign(X.LOG, 0)
-    HM.set_dxin(true, incoming)
-    if X.gpu { gpu_batch_begin() }
-    HM.backward(X, t.params, Bw, zeros("int64", [X.N]), iteration, 20261116)
-    if X.gpu { gpu_batch_end() }
-    HM.set_dxin(false, incoming)
-    HM.set_freeze(frozen)
-    let saturated = HM.sat_counts(X)
-    assert(saturated[0] == 0 & saturated[2] == 0, "tryte trunk: backward saturated; no outer update permitted")
-    return cast(Bw.DX, "float32") * (1.0 / 16777216.0)
+    while true {
+        if retries > 0 {
+            # Recreate identical activations, with the same iteration/seed for
+            # every backward attempt. No optimizer mutation occurs here.
+            assign(X.X[0], original)
+            if X.gpu { gpu_batch_begin() }
+            HM.run(X, t.params, zeros("int64", [X.N]), false, false)
+            if X.gpu { gpu_batch_end() }
+        }
+        let forward_saturation = HM.sat_counts(X)
+        let saturated = [0, 0, 0]
+        if magnitude / float(divisor) < 127.0 {
+            let incoming = cast(cast(dy, "float64") * (16777216.0 / float(divisor)), "int32")
+            assign(X.LOG, 0)
+            HM.set_dxin(true, incoming)
+            if X.gpu { gpu_batch_begin() }
+            HM.backward(X, t.params, Bw, zeros("int64", [X.N]), iteration, 20261116)
+            if X.gpu { gpu_batch_end() }
+            HM.set_dxin(false, incoming)
+            saturated = HM.sat_counts(X)
+            if saturated[0] == 0 & saturated[2] == 0 {
+                HM.set_freeze(frozen)
+                let restored = cast(cast(Bw.DX, "float64") * (float(divisor) / 16777216.0), "float32")
+                if retries > 0 && env("TERN_TRYTE_VERIFY_RETRY") == "1" {
+                    assign(X.X[0], original)
+                    if X.gpu { gpu_batch_begin() }
+                    HM.run(X, t.params, zeros("int64", [X.N]), false, false)
+                    if X.gpu { gpu_batch_end() }
+                    let direct = backward_scaled(t, X, dy, iteration, divisor, divisor)
+                    assert(direct.gradient == restored, "tryte trunk: retry/direct-final-scale dX differs; no update permitted")
+                    print(format("tryte backward verified direct final scale: iteration={} divisor={}", iteration, divisor))
+                }
+                return Backward { gradient: restored, divisor: divisor, retries: retries }
+            }
+        } else { saturated[0] = -1 }
+        print(format("tryte backward discard: iteration={} divisor={} saturation={}", iteration, divisor, saturated))
+        assert(divisor * 2 <= maximum_divisor, "tryte trunk: backward still saturated at limit; no outer update permitted")
+        divisor = divisor * 2
+        retries = retries + 1
+    }
+    panic("tryte backward unreachable")
+}
+
+fn backward(t: Trunk, X: HM.Ctx, dy: tensor[float32, 2], iteration: int) -> tensor[float32, 2] {
+    let result = backward_scaled(t, X, dy, iteration, 1, 256)
+    if result.retries > 0 { print(format("tryte backward accepted: iteration={} divisor={} retries={}", iteration, result.divisor, result.retries)) }
+    return result.gradient
 }

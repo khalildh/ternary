@@ -1,0 +1,7 @@
+/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860
+/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/graph-valid-v2
+/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/language512-graph-first-event
+/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/outer-adaptation-v1/language-0512
+31
+5
+1

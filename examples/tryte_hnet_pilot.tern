@@ -7,21 +7,6 @@ import tryte_hnet_train as Train
 import tryte_hnet_m5c as Main
 import train_files as Files
 
-fn random_matrix(rows: int, cols: int, scale: float, stream: int) -> tensor[float32, 2] {
-    let u = cast(rand32([rows, cols], 20261116, stream), "float32")
-    return (u * (1.0 / 4294967296.0) - 0.5) * scale
-}
-fn identity(d: int) -> tensor[float32, 2] {
-    let out = zeros("float32", [d, d])
-    for i in 0..d { out[i][i] = 1.0 }
-    return out
-}
-fn initialize(d: int, D: int) -> H.Params {
-    return H.params([random_matrix(729, d, 0.1, 0), random_matrix(d, d, 0.2 / sqrt(float(d)), 1),
-        identity(d), identity(d), random_matrix(D, d, 0.2 / sqrt(float(d)), 2),
-        random_matrix(d, D, 0.2 / sqrt(float(D)), 3), identity(d) * 0.01,
-        random_matrix(d, d, 0.2 / sqrt(float(d)), 4), random_matrix(729, d, 0.2 / sqrt(float(d)), 5)])
-}
 let a = args()
 assert(len(a) == 8, "tryte pilot: BASE OUT RAW_TRAIN_TEXT STEPS SYMBOLS WIDTH RATE GPU")
 let steps = parse_int(a[3])
@@ -37,7 +22,7 @@ let data = read_bytes(a[2])
 assert(len(data) >= steps * (T + 1), "pilot needs disjoint complete training windows")
 let start = clock_ns()
 let trunk = Main.load(a[0])
-let p = initialize(d, trunk.cfg.D)
+let p = Train.initialize(d, trunk.cfg.D)
 let loaded = clock_ns()
 print(format("structural pilot: loaded D{} NL{}; outer d{}; unpacked int8 trunk; load_s={}",
     trunk.cfg.D, trunk.cfg.NL, d, float(loaded - start) / 1000000000.0))
@@ -60,8 +45,6 @@ for step in 0..steps {
     print(format("step={} symbols={} chunks={} train_nll={} ratio_loss={} grad_norm={} seconds={} (structural only)",
         step, T, len(encoded.starts), gradient.nll, gradient.ratio, norm, float(end - begin) / 1000000000.0))
 }
-let names = ["embedding", "enc", "wq", "wk", "down", "up", "residual", "dec", "head"]
-let weights = Train.weights(p)
-for i in 0..len(names) { save_tensor(a[1] + "/" + names[i] + ".npy", weights[i]) }
+Train.save(p, a[1])
 write_file(a[1] + "/status.txt", "STRUCTURAL ONLY. Random outer network; no held-out quality claim.\n")
 print("PASS bounded structural pilot; quality comparison pending adaptation")

@@ -1,7 +1,9 @@
 # Tryte H-Net experiment
 
-Status: isolated implementation and CPU correctness checks. No adapted H-Net is
-available yet, and no model-quality, memory-efficiency, or speed win is claimed.
+Status: isolated implementation, CPU correctness checks and 512 saved language
+adaptation updates. Held-out language quality remains much worse than M5c; graph
+adaptation stopped on backward saturation before an unsafe update. See
+[measured results](results/tryte_hnet/20261116.md). No replacement is recommended.
 The preferred baseline remains the original `runs/tools-unified-m5c/step_05860`.
 Later graph-RL snapshots are experimental and must be labelled separately.
 
@@ -38,7 +40,12 @@ head supports the existing external-gradient backward API. The trunk is frozen;
 the outer parameters are float32. Trunk weights execute as unpacked int8 with
 integer row scales. Neither symbol representation nor small vocabulary implies
 packed ternary execution. The adapter rejects external-gradient overflow and
-observed backward saturation before any update.
+observed backward saturation before any update. The retry path discards a
+saturated attempt, halves the signed external gradient and restores dX in
+float64 before combining it with unscaled direct outer gradients. It keeps the
+same iteration/seed and aborts if divisor 256 remains unsafe. CPU tests compare
+retry against a direct run at the final scale; this is not bit-equivalence to
+unscaled fixed-point rounding.
 
 ## Exact skills and control vocabulary
 
@@ -103,8 +110,11 @@ isolated peak GPU allocation measurement. Minimum free memory was 60%.
 The random outer network selected 53–76 chunks per 128 symbols; this is only a
 structural observation. It has not learned useful language compression.
 See `experiments/tryte_hnet/structural_pilot_*` for exact commands, telemetry and
-logs. Ten CPU tests passed, including finite-difference gradient verification
-and exact transport/ledger equivalence. Quality adaptation is still pending.
+logs. Twelve CPU tests passed, including finite-difference gradient verification,
+matched source-byte windows and exact transport/ledger equivalence. The driver
+test additionally covers forward-only scoring, first-event generation and
+signed retry/direct-final-scale gradients for all nine outer parameter families
+in interpreter and native execution. Full repository checks remain pending.
 
 ## Adaptation and matched evaluation plan
 
@@ -117,10 +127,10 @@ and exact transport/ledger equivalence. Quality adaptation is still pending.
    Byte text and legacy event tapes remain explicitly distinct channels.
 3. After a successful structural pilot, allocate an initial adaptation pilot of
    1024 updates at 2048 source symbols/window, width 64, target compression 4,
-   frozen 88.8M-parameter trunk, outer learning-rate sweep on training/validation
-   only. This is approximately 2.1M observed symbols per run; report source bytes
-   separately because control frames are not text bytes. Wall time is unknown
-   until the structural pilot measures the actual backward path. Stop on
+   frozen 88.8M-parameter trunk, fixed outer learning rate 0.03: 512 language updates then 512 framed graph
+   updates. The 2.1M-symbol count is an upper bound, not observed work. The
+   language stage actually saw 658348 symbols and took 232.14 block-wall seconds.
+   Held-out losses do not select checkpoints or learning rates. Stop on
    saturation or memory pressure. Do not present this short adaptation budget
    as enough to regain the original model's language/tool quality.
 4. Use validation to decide whether a longer equal-compute continuation, outer
@@ -146,7 +156,32 @@ and exact transport/ledger equivalence. Quality adaptation is still pending.
    chunk, event-frame overhead, warmup, hardware, training time and compute.
    Do not compare tokenizer tokens/sec with tryte symbols/sec as if equivalent.
 
-Actual adapted quality, full skill conformance, streaming generation/KV,
-matched baseline timing, peak Metal allocation, byte control and task-throughput
-results remain outstanding. The current batch forward recomputes context;
+Full skill conformance, optimized streaming generation/KV, isolated peak Metal
+allocation, byte-alphabet control and end-to-end task-throughput remain
+outstanding. Matched held-out likelihood, process memory and the first-event
+probe are recorded in the results report. The current batch forward recomputes context;
 it must not be advertised as an optimized generation runtime.
+
+## Native data and bounded drivers
+
+`tryte_hnet_data.tern MODE TOKENIZER TOKENS MASK OUT LIMIT` converts at most
+1M legacy source tokens. It excludes a leading partial document and the trailing
+incomplete document, records offsets, expands masks, and preserves exact BPE
+byte pieces. All symbols of the document BOS frame are conditioning, even if
+the packed source marks BOS supervised. Language uses `bytes`; skill tapes use
+`legacy`, including ordinary IDs on which compiled circuits depend.
+
+`tryte_hnet_adapt.tern BASE DATA OUT INITIAL STEPS MAX_SYMBOLS RATE GPU [OFFSET]`
+uses positive STEPS for training and negative STEPS for evaluation; `INITIAL=-`
+initializes width64. Prefixes end on legacy-token boundaries. The frozen source
+checkpoint is never saved or modified. The evaluation mode also computes outer
+gradients for learning-curve instrumentation; use `tryte_hnet_score.tern` for
+forward-only latency. `tryte_hnet_baseline.tern` scores the same old-token windows
+and supervised raw-byte denominator under the original checkpoint.
+
+The bounded Python runner is process/memory orchestration around native Tern
+binaries and the existing qualification guard, not a model implementation. It
+requires an already granted exclusive GPU lease, uses fresh output paths,
+64-update processes, a 25% free-memory floor, 4GiB group-RSS cap, and a 30-minute
+total ceiling. `pin_data.py` hashes the converted artifacts and binaries;
+`summarize.py` aggregates saved native measurements.

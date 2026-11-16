@@ -1,0 +1,6 @@
+baseline doc=0 old_start=0 old_end=123 tokens=122 bytes=386 byte_nll=220.445556640625 control_nll=0.0 seconds=0.062568
+baseline doc=1 old_start=123 old_end=150 tokens=26 bytes=77 byte_nll=107.21784973144531 control_nll=0.0 seconds=0.153049
+baseline doc=2 old_start=150 old_end=549 tokens=398 bytes=2039 byte_nll=1760.0619812011719 control_nll=0.0 seconds=0.101845
+baseline doc=3 old_start=743 old_end=831 tokens=87 bytes=317 byte_nll=235.75677490234375 control_nll=0.0 seconds=0.027777
+baseline doc=4 old_start=831 old_end=1207 tokens=375 bytes=2043 byte_nll=1008.2554473876953 control_nll=0.0 seconds=0.039351
+baseline doc=5 old_start=1369 old_end=1523 tokens=153 bytes=548 byte_nll=399.54319763183594 control_nll=0.0 seconds=0.022678
