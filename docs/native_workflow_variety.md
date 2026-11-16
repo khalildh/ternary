@@ -101,3 +101,26 @@ zero complete-program overlap between all seven sets: old 1,536 training,
 and new 1,792 training. Every set is internally unique under that same expanded
 request-token signature. It does not assert individual-argument or arbitrary
 subchain separation. No old dataset, frozen harness, or model was changed.
+
+`tfs.workflow_union.build_union` materializes already-proved sources for the
+existing native training loader. Its `sources` list contains `{directory,
+proofs}` objects. It requires complete disjoint proof coverage, matching dataset
+and package pins, successful compiled calls, and the requested source split.
+Duplicate complete requested programs fail; none are silently dropped.
+
+Original case objects and IDs are retained. `origins.json` maps each union row
+to the source dataset index and source proof. The manifest pins every source
+case file, manifest and proof, while the union proof remaps only row indices and
+adds the same origin. This is evidence aggregation, not a new circuit run.
+
+For the configured native RL pilot, selection requires teacher length ≤1,024
+and prompt length +1,024 <2,048. The helper preserves all excluded proved cases
+in an explicitly separate `stress` dataset, whose split prevents accidental
+ordinary development/training admission. Repeated SHA chains can fit the total
+context limit yet exceed the generation budget; both constraints are checked.
+A new output directory is required, and source files remain unchanged. The
+helper does not modify training, scoring, runtime masks, or GPU behavior.
+Source checkpoint paths may differ because these are reference-only teachers.
+Their tokenizer and tool metadata hashes must agree; each original path and
+both vocabulary hashes are retained. No checkpoint weights are read by union
+construction, and the union records that explicitly.
