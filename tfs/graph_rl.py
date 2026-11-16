@@ -34,7 +34,10 @@ Q16 = 65536
 
 
 def dump(path, value):
-    Path(path).write_text(json.dumps(value, indent=2, default=lambda x: int(x)) + "\n")
+    path = Path(path)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(value, indent=2, default=lambda x: int(x)) + "\n")
+    temporary.replace(path)
 
 
 def advantages(rewards):
@@ -285,6 +288,33 @@ class Runner:
         return dict(prompt=list(prompt), reply=reply, written=written, invalid=invalid, stopped=stopped)
 
 
+def trainer_env(device):
+    return {"TERN_DEVICE": device, "TERN_NO_GPU": "0", "TERN_THREADS": "4", "TERN_GC_MAX_MB": "512"}
+
+
+def persistent_trainer(a, step):
+    from .act_rt import ServePolicy
+
+    class Trainer(ServePolicy):
+        def _query_latent(self):
+            return False, {}  # Training protocol has no actor/latent requests.
+
+    return Trainer([str(a.trainer), "policy_serve", str(step), f"seed={a.seed}", f"lr={a.lr}",
+                    f"microbatch={a.microbatch}", f"from_opt={int(step != Path(a.step).resolve())}",
+                    "etrit=1", "egamma=0.000125", "elr=0"], env=trainer_env(a.device), timeout=900)
+
+
+def resumable_records(records):
+    """Discard only the log suffix after the last durable optimizer checkpoint.
+
+    Intermediate inference snapshots cannot restart the optimizer. Their updates
+    are deterministically replayed from the last full checkpoint after a crash.
+    Old process-per-update logs are all durable.
+    """
+    last = max((i + 1 for i, r in enumerate(records) if r.get("resumable", True)), default=0)
+    return records[:last]
+
+
 def evaluate(step, cases, decoder, circuits, tok, out, budget, device):
     run = Runner(step, decoder, circuits, device=device)
     rows = []
@@ -329,6 +359,8 @@ def check_corpus(path, tok, v0):
 def run_training(a):
     from tokenizers import Tokenizer
     step, out, data = Path(a.step).resolve(), Path(a.out).resolve(), Path(a.data)
+    if any(c in str(out) for c in "\t\r\n"):
+        raise ValueError("run output path cannot contain tabs or newlines")
     if a.resume:
         old = json.loads((out / "config.json").read_text())
         for key, value in vars(a).items():
@@ -351,7 +383,7 @@ def run_training(a):
             raise ValueError(f"{name} differs from prepared curriculum")
     if a.group < 2 or a.graphs_per_update < 1 or a.updates * a.graphs_per_update > len(train):
         raise ValueError("group >= 2 and enough distinct training graphs required")
-    if a.updates < 1 or a.microbatch < 1 or a.budget < 1 or a.lr < 1 or min(a.hint_weight, a.replay_weight) < 0 or not 0 <= a.policy_weight <= 1:
+    if a.updates < 1 or a.microbatch < 1 or a.checkpoint_every < 1 or a.budget < 1 or a.lr < 1 or min(a.hint_weight, a.replay_weight) < 0 or not 0 <= a.policy_weight <= 1:
         raise ValueError("positive update/budget/lr and nonnegative auxiliary weights required")
     if max(len(c["prompt"]) for c in train + test) + a.budget >= 2048:
         raise ValueError("prompt plus rollout budget exceeds the runner's 2048-token cache")
@@ -399,11 +431,35 @@ def run_training(a):
                 raise ValueError("language replay mask length differs")
     rng = np.random.default_rng(a.seed)
     start = time.monotonic()
-    records = json.loads((out / "progress.json").read_text()) if a.resume and (out / "progress.json").exists() else []
+    records = resumable_records(json.loads((out / "progress.json").read_text())) if a.resume and (out / "progress.json").exists() else []
     completed = len(records)
     previous_seconds = records[-1]["seconds"] if records else 0
     if records:
         step = Path(records[-1]["checkpoint"])
+    trainer = None
+    trainer_start_seconds = 0
+    if a.trainer_mode == "resident":
+        started = time.monotonic()
+        trainer = persistent_trainer(a, step)
+        trainer_start_seconds = time.monotonic() - started
+    try:
+        _training_loop(a, step, out, train, circuits, tok, package, replay, replay_mask, rng,
+                       records, completed, previous_seconds, start, trainer, trainer_start_seconds)
+    finally:
+        if trainer is not None:
+            trainer.close()
+    records = json.loads((out / "progress.json").read_text())
+    step = Path(records[-1]["checkpoint"])
+    final = evaluate(step, test, a.decoder, circuits, tok, out / "final.json", a.budget, a.device)
+    final_language = language_eval(step, a, out / "final_language.log")
+    language_pass = (final_language <= baseline_language + 0.03) if baseline_language is not None else None
+    dump(out / "result.json", dict(baseline=baseline, final=final, checkpoint=str(step), updates=records,
+         baseline_language_ce=baseline_language, final_language_ce=final_language, language_pass=language_pass,
+         promoted=False))
+
+
+def _training_loop(a, step, out, train, circuits, tok, package, replay, replay_mask, rng,
+                   records, completed, previous_seconds, start, trainer, trainer_start_seconds):
     for iteration in range(1, a.updates + 1):
         first = (iteration - 1) * a.graphs_per_update
         cases = train[first:first+a.graphs_per_update]
@@ -412,7 +468,9 @@ def run_training(a):
                 for _ in cases:
                     rng.integers(0, len(replay) - a.replay_length - 1)
             continue
+        tick = time.monotonic()
         runner = Runner(step, a.decoder, circuits, device=a.device)
+        loaded = time.monotonic()
         groups, traces = [], []
         try:
             for ci, case in enumerate(cases):
@@ -434,6 +492,7 @@ def run_training(a):
                 traces.append(dict(case=case, samples=samples, scores=scores, advantages=advantages(rewards).tolist()))
         finally:
             runner.close()
+        sampled = time.monotonic()
         batch = out / f"batch_{iteration:04d}"
         batch.mkdir(exist_ok=a.resume)
         arrays, gradient_scale = grouped_batch(groups, round(a.policy_weight * Q16), a.normalization)
@@ -443,6 +502,8 @@ def run_training(a):
             np.save(batch / f"{name}.npy", arr)
         dump(batch / "rollouts.json", dict(groups=traces))
         updated = bool(np.any(arrays[2]))
+        prepared = time.monotonic()
+        full = trainer is None or iteration % a.checkpoint_every == 0 or iteration == a.updates
         if updated:
             dest = out / f"step_{iteration:04d}"
             cmd = [str(a.trainer), "policy_step", str(step), str(batch), str(dest),
@@ -450,9 +511,22 @@ def run_training(a):
                    f"microbatch={a.microbatch}",
                    f"from_opt={int(step != Path(a.step).resolve())}", "etrit=1", "egamma=0.000125", "elr=0"]
             with (batch / "train.log").open("w") as log:
-                subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=900,
-                               env={**os.environ, "TERN_DEVICE": a.device, "TERN_NO_GPU": "0",
-                                    "TERN_THREADS": "4", "TERN_GC_MAX_MB": "512"})
+                if trainer is None:
+                    subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=900,
+                                   env={**os.environ, **trainer_env(a.device)})
+                else:
+                    fields = ["step", str(batch), str(dest), str(iteration), str(int(full))]
+                    if any("\t" in f or "\n" in f or "\r" in f for f in fields):
+                        raise ValueError("trainer paths cannot contain tabs or newlines")
+                    response = trainer.request("\t".join(fields), ("trained",))
+                    log.write("\n".join(" ".join(row) for row in response) + "\n")
+            dump(dest / "native_bundle.json", dict(version=1, tool_weights=str(package)))
+            step = dest
+        elif full and trainer is not None and (step / "inference_only.txt").exists():
+            # A zero-gradient group must not apply weight decay, but the final
+            # checkpoint still needs the resident optimizer state for resume.
+            dest = out / f"step_{iteration:04d}"
+            trainer.request(f"checkpoint\t{dest}", ("checkpointed",))
             dump(dest / "native_bundle.json", dict(version=1, tool_weights=str(package)))
             step = dest
         rl_groups = sum(bool(a.policy_weight and np.any(advantages(r))) for _, r, _ in groups)
@@ -460,6 +534,10 @@ def run_training(a):
                    advantages=[advantages(r).tolist() for _, r, _ in groups], updated=updated, checkpoint=str(step),
                    shape=list(arrays[0].shape), policy_gradient=bool(rl_groups), rl_groups=rl_groups,
                    microbatches=arrays[0].shape[0] // a.microbatch,
+                   resumable=not (step / "inference_only.txt").exists(),
+                   timings=dict(decoder_load=loaded-tick, rollouts=sampled-loaded,
+                                batch_write=prepared-sampled, train_and_save=time.monotonic()-prepared,
+                                trainer_start=trainer_start_seconds if iteration == completed+1 else 0),
                    gradient_scale=gradient_scale,
                    successes=sum(s["success"] for g in traces for s in g["scores"]),
                    forced_tokens_verified=sum(len(s["written"])-sum(s["written"]) for g in traces for s in g["samples"]),
@@ -467,12 +545,6 @@ def run_training(a):
         records.append(rec)
         dump(out / "progress.json", records)
         print(json.dumps(rec), flush=True)
-    final = evaluate(step, test, a.decoder, circuits, tok, out / "final.json", a.budget, a.device)
-    final_language = language_eval(step, a, out / "final_language.log")
-    language_pass = (final_language <= baseline_language + 0.03) if baseline_language is not None else None
-    dump(out / "result.json", dict(baseline=baseline, final=final, checkpoint=str(step), updates=records,
-         baseline_language_ce=baseline_language, final_language_ce=final_language, language_pass=language_pass,
-         promoted=False))
 
 
 def main():
@@ -499,6 +571,8 @@ def main():
     run.add_argument("--group", type=int, default=4)
     run.add_argument("--graphs-per-update", type=int, default=4)
     run.add_argument("--microbatch", type=int, default=2)
+    run.add_argument("--trainer-mode", choices=("resident", "process"), default="resident")
+    run.add_argument("--checkpoint-every", type=int, default=4, help="full optimizer checkpoint interval; final update always saved")
     run.add_argument("--budget", type=int, default=384)
     run.add_argument("--seed", type=int, default=31)
     run.add_argument("--lr", type=int, default=16777)

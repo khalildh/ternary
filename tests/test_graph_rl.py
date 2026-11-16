@@ -186,3 +186,75 @@ def test_signed_gradient_matches_reference(tmp_path, binary, grouped, device, mi
                                env={**os.environ, "TERN_DEVICE": device, "TERN_THREADS": "2"})
             assert p.returncode == 0, p.stdout + p.stderr
             check_state(tr.state(), dest2)
+
+
+def test_resume_discards_inference_only_suffix():
+    from tfs.graph_rl import resumable_records
+    rows = [{"iteration": 1, "resumable": False}, {"iteration": 2, "resumable": True},
+            {"iteration": 3, "resumable": False}]
+    assert resumable_records(rows) == rows[:2]
+    assert resumable_records(rows[:1]) == []
+    assert resumable_records([{"iteration": 1}]) == [{"iteration": 1}]
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_resident_optimizer_matches_restarted_updates(tmp_path, binary, device):
+    if device == "gpu" and not target.METAL:
+        pytest.skip("Metal required")
+    from types import SimpleNamespace
+    from test_hybrid_int import make_dir
+    from tfs.graph_rl import persistent_trainer
+    d = make_dir(tmp_path / "model", cfg=[80, 32, 1, 2, 6, 1, 2, 8], batches=1, seed=48)
+    cv = np.load(d / "cfg.npy").tolist() + [127, 0, 32, 4]
+    np.save(d / "cfg.npy", np.array(cv, np.int64))
+    cfg = IH.Cfg(*cv)
+    groups = np.arange(cfg.V, dtype=np.int64) % 4
+    par = IH.from_float(cfg, np.load(d / "params.npy"), groups=groups)
+    par["E"], par["E.e"] = IH.ternarize_rows(par["E"], par["E.e"])
+    tr = IH.Trainer(cfg, par, seed=31, groups=groups, etrit=True, lr=16777, steps=10**9)
+    for name, value in tr.state().items():
+        np.save(d / f"{name}.npy", value)
+    np.save(d / "groups.npy", groups)
+    a = SimpleNamespace(trainer=binary, seed=31, lr=16777, microbatch=1, step=str(d), device=device)
+    server = persistent_trainer(a, d.resolve())
+    reference = d
+    try:
+        for iteration, length in enumerate([8, 5, 8], 1):
+            batch = tmp_path / f"batch-{iteration}"
+            batch.mkdir()
+            ids = np.load(d / "tok.npy")[0].reshape(2, 8)[:, :length]
+            targets = np.load(d / "tgt.npy")[0].reshape(2, 8)[:, :length].copy()
+            targets[:, :2] = -1
+            weights = np.full_like(ids, 65536)
+            weights[1] *= -1
+            weights[:, :2] = 0
+            for name, value in [("tok", ids), ("tgt", targets), ("weights", weights)]:
+                np.save(batch / f"{name}.npy", value)
+            dest = tmp_path / f"resident-{iteration}"
+            server.request(f"step\t{batch}\t{dest}\t{iteration}\t{int(iteration == 3)}", ("trained",))
+            fresh = tmp_path / f"process-{iteration}"
+            p = subprocess.run([str(binary), "policy_step", str(reference), str(batch), str(fresh),
+                                "seed=31", "microbatch=1", "etrit=1", "egamma=0.000125", "elr=0",
+                                f"from_opt={int(iteration > 1)}", f"iteration={iteration}"],
+                               capture_output=True, text=True, timeout=180,
+                               env={**os.environ, "TERN_DEVICE": device, "TERN_THREADS": "2"})
+            assert p.returncode == 0, p.stdout + p.stderr
+            for path in dest.glob("*.npy"):
+                np.testing.assert_array_equal(np.load(path), np.load(fresh / path.name), err_msg=path.name)
+            if iteration < 3:
+                assert (dest / "inference_only.txt").exists()
+                assert not (dest / "E.m.npy").exists()
+                if iteration == 1:
+                    # Saving after a skipped/zero-gradient batch must preserve
+                    # the resident optimizer without applying weight decay.
+                    saved = tmp_path / "checkpoint-only"
+                    server.request(f"checkpoint\t{saved}", ("checkpointed",))
+                    for path in fresh.glob("*.npy"):
+                        if path.name != "losses.npy":
+                            np.testing.assert_array_equal(np.load(saved / path.name), np.load(path),
+                                                          err_msg=path.name)
+            else:
+                assert {p.name for p in dest.glob("*.npy")} == {p.name for p in fresh.glob("*.npy")}
+            reference = fresh
+    finally:
+        server.close()

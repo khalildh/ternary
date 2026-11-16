@@ -7,6 +7,7 @@
 #                                                        prints one line per step, writes the state to DIR/tern/
 #   hybrid_int_train train RUN key=value ...             train with checkpoints (below)
 #   hybrid_int_train policy_step STATE BATCH OUT         one signed-weight policy-gradient batch (docs/graph_rl.md)
+#   hybrid_int_train policy_serve STATE                  resident optimizer, tab-delimited requests on stdin
 #
 # Images (docs/vlm.md): a model whose cfg has DI > 0 (a 10th entry) has the image projector "proj" (D x DI), and a data
 # dir with DIR/train.img.bin (int32 per token: the feature row whose projection is added to the token's embedding
@@ -1735,21 +1736,50 @@ gpu kernel pg_mean64(a: buf[int64], g: buf[int64], n: uint32, k: int64) group 25
     if i < n { g[i] = floordiv(a[i] + floordiv(k, int64(2)), k) }
 }
 
-let mode = arg(0, "steps")
-if mode == "policy_step" {
-    # One on-policy update, all group members evaluated at the SAME parameters.
-    # Signed Q16 weights are d(-A log p)/d(CE); prompt/forced/padding targets
-    # are -1 with weight 0. Sampling must use temp=1, topk=0, raw_policy=1.
-    let dir = arg(1, "")
-    let batch = arg(2, "")
-    let out = arg(3, "")
+# Inference snapshots omit optimizer arrays; full checkpoints remain restartable.
+fn save_policy_weights(c: HM.Cfg, P: HM.Params, out: str) {
+    native_metadata(NATIVE_METADATA[0], out)
+    for i in 0..len(P.mats) {
+        let m = P.mats[i]
+        let p = out + "/" + mat_name(c, i)
+        save_tensor(p + ".npy", m.P)
+        save_tensor(p + ".e.npy", m.e)
+    }
+    for i in 0..len(P.gains) { save_tensor(out + "/" + gain_name(c, i) + ".npy", contiguous(P.gains[i].g[0])) }
+    if c.NG > 0 { save_tensor(out + "/groups.npy", HM.groups()) }
+    write_file(out + "/inference_only.txt", "Optimizer state lives in policy_serve; resume from a full checkpoint.\n")
+}
+
+fn policy_export(dir: str, out: str, kept_cv: tensor[int64, 1], P: HM.Params, X: HM.Ctx, full: logic) {
+    let c = X.cfg
+    Files.make_dir(out)
+    NATIVE_METADATA[0] = dir
+    if full { save_state(c, X, P, out) } else {
+        HM.rule_pull(X, P)
+        save_policy_weights(c, P, out)
+    }
+    save_tensor(out + "/cfg.npy", kept_cv)
+    for f in ["rope.npy", "qlevels.npy", "window.npy", "ropeint.npy", "rope_glob.npy", "rot.npy"] {
+        let src = run_file(dir, f)
+        if src != "" { save_tensor(out + "/" + f, load_tensor(src, "int64", 1)) }
+    }
+    let tk = run_file(dir, "tokenizer.json")
+    if tk != "" { write_file(out + "/tokenizer.json", read_file(tk)) }
+}
+
+fn policy_apply(dir: str, batch: str, out: str, kept_cv: tensor[int64, 1], P: HM.Params,
+                options: list[int]) {
+    let t = options[0]
+    let seed = options[1]
+    let lr = options[2]
+    let full = options[3] == 1
+    let pg_start = options[4]
     let tok2 = load_tensor(batch + "/tok.npy", "int64", 2)
     let tgt2 = load_tensor(batch + "/tgt.npy", "int64", 2)
     let w2 = load_tensor(batch + "/weights.npy", "int64", 2)
     assert(shape(tok2)[0] == shape(tgt2)[0] & shape(tok2)[1] == shape(tgt2)[1] &
            shape(tok2)[0] == shape(w2)[0] & shape(tok2)[1] == shape(w2)[1], "policy batch shapes differ")
-    let cv = load_tensor(cfg_path(dir), "int64", 1)
-    let kept_cv = cv + 0
+    let cv = kept_cv + 0
     let rows = shape(tok2)[0]
     let mb = parse_int(opt("microbatch", str(rows)))
     assert(mb > 0 & mb <= rows, "microbatch must be positive and <= rows")
@@ -1768,24 +1798,6 @@ if mode == "policy_step" {
     assert(tmax(abs(w)) <= 4194304, "policy weight exceeds 64 Q16")
     assert(TEACHER == "" & TCACHE == "", "policy_step does not use teacher distillation")
     assert(-file_exists(dir + "/lora.npy") & -file_exists(dir + "/codegate.npy"), "policy_step: adapters/gates unsupported")
-    let seed = parse_int(opt("seed", "31"))
-    let t = parse_int(opt("iteration", "1"))
-    let lr = parse_int(opt("lr", "16777"))
-    let keep_opt = opt("from_opt", "0") == "1"
-    setup_groups(c, dir)
-    let ry = yarn_of(c, rope_file(dir), kept_cv[7])
-    if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
-    HM.set_qlevels(qlevels_of(run_file(dir, "qlevels.npy")))
-    HM.set_rope_int(ropeint_of(run_file(dir, "ropeint.npy")))
-    HM.set_window(c, window_of(c, run_file(dir, "window.npy")))
-    let rgl = rope_glob_of(run_file(dir, "rope_glob.npy"))
-    rot_setup(c, run_file(dir, "rot.npy"))
-    let P = load_params(c, dir, seed, keep_opt)
-    let edir = ""
-    if keep_opt { edir = dir }
-    assert(-file_exists(dir + "/E.tst.npy") | ETRIT, "ternary E checkpoint requires etrit=1")
-    setup_etrit(c, P, seed, lr, edir)
-    setup_ttrit(c, P, seed, lr, edir, out)
     let X = HM.ctx(c, GPU)
     let Bw = HM.bwd_bufs(X)
     let am: list[tensor[int64, 2]] = []
@@ -1794,6 +1806,7 @@ if mode == "policy_step" {
         for m in P.mats { push(am, zeros("int64", [shape(m.G)[0], shape(m.G)[1]])) }
         for g in P.gains { push(ag, zeros("int64", [shape(g.G)[0], shape(g.G)[1]])) }
     }
+    let pg_loaded = clock_ns()
     let losses = zeros("int64", [len(tok)])
     for j in 0..chunks {
         let lo = j * X.N
@@ -1857,25 +1870,76 @@ if mode == "policy_step" {
     }
     if opt("update", "1") == "1" { HM.update_queue(X, P, lr, CLIP) }
     gpu_batch_end()
+    let pg_computed = clock_ns()
     Files.make_dir(out)
     save_tensor(out + "/losses.npy", losses)
     if opt("update", "1") == "1" {
         let r = HM.update_result(X, P, lr, CLIP)
-        NATIVE_METADATA[0] = dir
-        save_state(c, X, P, out)
-        save_tensor(out + "/cfg.npy", kept_cv)
-        for f in ["rope.npy", "qlevels.npy", "window.npy", "ropeint.npy", "rope_glob.npy", "rot.npy"] {
-            let src = run_file(dir, f)
-            if src != "" { save_tensor(out + "/" + f, load_tensor(src, "int64", 1)) }
-        }
-        let tk = run_file(dir, "tokenizer.json")
-        if tk != "" { write_file(out + "/tokenizer.json", read_file(tk)) }
+        policy_export(dir, out, kept_cv, P, X, full)
         print(format("policy_step {} loss {} gmul {} clips {} microbatches {}", t, tsum(losses), r[0], r[1], chunks))
+        print(format("policy_timing load_ms {} compute_ms {} save_ms {}", (pg_loaded-pg_start)/1000000, (pg_computed-pg_loaded)/1000000, (clock_ns()-pg_computed)/1000000))
     } else {
         for i in 0..len(P.mats) { save_tensor(out + "/" + mat_name(c, i) + ".grad.npy", P.mats[i].G) }
         for i in 0..len(P.gains) { save_tensor(out + "/" + gain_name(c, i) + ".grad.npy", P.gains[i].G) }
     }
 }
+
+let mode = arg(0, "steps")
+if mode == "policy_step" | mode == "policy_serve" {
+    let pg_start = clock_ns()
+    let dir = arg(1, "")
+    assert(-file_exists(dir + "/inference_only.txt"), "resume requires a full optimizer checkpoint")
+    let kept_cv = load_tensor(cfg_path(dir), "int64", 1)
+    let c = HM.cfg_of(kept_cv)
+    let out = ""
+    if mode == "policy_step" { out = arg(3, "") }
+    let seed = parse_int(opt("seed", "31"))
+    let lr = parse_int(opt("lr", "16777"))
+    let keep_opt = opt("from_opt", "0") == "1"
+    setup_groups(c, dir)
+    let ry = yarn_of(c, rope_file(dir), kept_cv[7])
+    if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
+    HM.set_qlevels(qlevels_of(run_file(dir, "qlevels.npy")))
+    HM.set_rope_int(ropeint_of(run_file(dir, "ropeint.npy")))
+    HM.set_window(c, window_of(c, run_file(dir, "window.npy")))
+    let rgl = rope_glob_of(run_file(dir, "rope_glob.npy"))
+    rot_setup(c, run_file(dir, "rot.npy"))
+    let P = load_params(c, dir, seed, keep_opt)
+    let edir = ""
+    if keep_opt { edir = dir }
+    assert(-file_exists(dir + "/E.tst.npy") | ETRIT, "ternary E checkpoint requires etrit=1")
+    setup_etrit(c, P, seed, lr, edir)
+    setup_ttrit(c, P, seed, lr, edir, out)
+    if mode == "policy_step" {
+        policy_apply(dir, arg(2, ""), out, kept_cv, P, [parse_int(opt("iteration", "1")), seed, lr, 1, pg_start])
+    } else {
+        print("ready 0")
+        let going = true
+        while going {
+            match read_line() {
+                None => { going = false }
+                Some(line) => {
+                    let f = split(trim(line), "\t")
+                    if f[0] == "quit" { going = false } else if f[0] == "checkpoint" {
+                        assert(len(f) == 2, "expected checkpoint TAB out")
+                        let small_cv = kept_cv + 0
+                        small_cv[6] = 1
+                        small_cv[7] = 1
+                        let X = HM.ctx(HM.cfg_of(small_cv), GPU)
+                        policy_export(dir, f[1], kept_cv, P, X, true)
+                        print("checkpointed")
+                    } else {
+                        assert(len(f) == 5 & f[0] == "step", "expected step TAB batch TAB out TAB iteration TAB full")
+                        let t = parse_int(f[3])
+                        policy_apply(dir, f[1], f[2], kept_cv, P, [t, seed, lr, parse_int(f[4]), clock_ns()])
+                        print(format("trained {}", t))
+                    }
+                }
+            }
+        }
+    }
+}
+
 if mode == "steps" {
     let dir = arg(1, "")
     let S = parse_int(arg(2, "3"))

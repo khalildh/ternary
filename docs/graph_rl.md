@@ -55,8 +55,8 @@ involved.
   are not directly interchangeable with deployment's masked-sampler scores.
 - A batch holds separate conversation rows, padded only to that batch's longest
   sequence. There is no 8K padding, no concatenation of unrelated conversations,
-  and no truncation of teacher examples. Two conversation rows at a time run on
-  the GPU by default; int64 gradient accumulators remain on the device. Their mean
+  and no truncation of teacher examples. `--microbatch` conversation rows run on
+  the GPU at a time; int64 gradient accumulators remain on the device. Their mean
   feeds one optimizer update after all microbatches. The grouped head's stale
   gradients, row flags and norm statistics are cleared/rebuilt for accumulation.
   The first RL update resets optimizer
@@ -69,6 +69,30 @@ tests. `microbatch=M` divides B rows into M-row forward/backward passes, then av
 their gradients before that update (M must divide B). The output retains the original context configuration, tokenizer, grouped
 head map, RoPE, query quantization, attention windows, action metadata and circuit
 references. Adapters and code gates are explicitly unsupported by this mode.
+
+### Resident trainer and checkpoints
+
+The default `--trainer-mode resident` starts `policy_serve` once and retains
+model parameters and optimizer state across updates. It rebuilds the activation
+workspace for each batch's length. It pulls optimizer row statistics before
+releasing that workspace, so changing sequence length does not reset the rule.
+`--trainer-mode process` preserves the process-per-update reference path.
+
+Intermediate updates write inference weights for the rollout decoder, omitting
+momentum and optimizer accumulators. They contain `inference_only.txt` and are
+explicitly rejected as training restart points. Full checkpoints are written
+every `--checkpoint-every` updates (default four) and at the final update.
+No earlier artifacts are deleted. After interruption, `--resume` restarts at the
+last full checkpoint and regenerates any later updates with the original seeds
+and replay positions. A final batch with zero gradient still saves the resident
+state, without applying an optimizer step or weight decay.
+
+The decoder still loads the new inference snapshot each update, and rollout
+generation is sequential. Trainer residency does not make decoding batched or
+move circuit execution onto the GPU. `progress.json` records decoder startup,
+rollout, batch-write, trainer startup, and train/save wall times. `train.log`
+records native setup, compute, and save times (the save interval also includes
+the optimizer's post-dispatch work).
 
 ## Data and evaluation
 
@@ -109,7 +133,7 @@ integer training batches, checkpoints, baseline/final cases and language losses.
 updates. `result.json` records final results without selecting a checkpoint using
 the test set.
 An interrupted run can resume with identical arguments plus `--resume`, retaining
-the last completed checkpoint, baseline, replay RNG position and iteration seeds.
+the last full checkpoint, baseline, replay RNG position and iteration seeds.
 
 ## Validation
 
@@ -117,10 +141,15 @@ the last completed checkpoint, baseline, replay RNG position and iteration seeds
 degenerate-group and auxiliary-control cases, reward requirements, and exact
 CPU/Metal gradient and optimizer-state agreement with the independent integer
 reference, including accumulation and a resumed trit update. Both flat and grouped
-output heads are covered. Full M5c runs additionally
+output heads are covered. Resident training is compared with process-per-update
+training across changing sequence lengths, including inference snapshots and
+checkpoint-only exports. Full M5c runs additionally
 check compiled circuit/spec agreement on every consumed token.
 
 Results from the completed local experiments are recorded in
 [the experiment report](results/graph_rl/report.md). A small before/after change alone cannot
 establish that RL improved generalization; compare the auxiliary-only control and
 report the sample count.
+
+The [pipeline optimization report](results/graph_rl/pipeline_optimization.md)
+records resident/process timing comparisons and exact checkpoint parity.
