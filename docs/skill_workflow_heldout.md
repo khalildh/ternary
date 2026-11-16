@@ -65,3 +65,26 @@ completed continuation from protocol rejection, malformed frames, and event or
 cache exhaustion. A completed but semantically wrong workflow remains a failure
 in the operation/argument/result scores. The original blocked proposal is retained
 in `symbols_N.npy`, after the consumed events, for protocol diagnosis.
+
+The separate CPU mask audit runs as follows, with a fresh output directory:
+
+```sh
+TERN_NO_GPU=1 TERN_DEVICE=cpu OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+  PYTHONPATH=. python scripts/stage1_audit_gold_masks.py DATA AUDIT_OUTPUT
+```
+
+For the pinned 20-case set, it checks 12,960 exact router conditions, excluding
+all grammar/mask components from the filesystem/calculator/sort paths. An input
+dependency audit of the actual composition graph establishes that its relevant
+deny cells depend only on those masked components and force bits. Together with
+the independently verified component force schedules, this permits evaluation
+of the force-free native masks. The production `Bind.finish` kernel then runs in
+the Python Tern interpreter with GPU disabled, checking its complete mask copy
+and binder overlay in idle and skeleton phases. All 251 gold MODEL positions
+(55 distinct token IDs) are admitted, including skeleton references and final
+END. Forced-only GO/ERR and result terminals remain denied as negative controls.
+The quoted-control filesystem payload consists entirely of ordinary BPE IDs.
+
+This is a compositional deny-mask compatibility proof, not full sequential
+Session2 admission replay or model-selected accuracy. The report pins the
+corpus, package, prior component proof, runtime source, and resulting masks.
