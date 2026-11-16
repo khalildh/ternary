@@ -14,6 +14,8 @@ def fixture_attempt(path, *, rejected=False):
     d = np.array([[8, 1, 1, -1, 1, 0], [5 if rejected else 4, 0, int(not rejected), 0, -1, 0]], np.int64)
     trace = np.full((1 if rejected else 2, 24), -1, np.int64)
     trace[:, :2] = d[d[:, 2] != 0, :2]
+    trace[:, 18] = 0
+    trace[:, 22] = 0
     mask = np.zeros(12, np.int8)
     mask[5] = 1
     np.save(path / 'decisions.npy', d)
@@ -89,3 +91,20 @@ def test_resume_preserves_completed_failure_and_quarantines_partial(tmp_path):
     np.save(directory / 'attempt_0' / 'ledger.npy', np.array([99]))
     with pytest.raises(ValueError, match='payload changed'):
         api.rollout([REQUEST, REQUEST | {'seed':10}])
+
+
+def test_chat_headers_and_pending_force_are_not_success(tmp_path):
+    fixture_attempt(tmp_path)
+    decisions = np.load(tmp_path / 'decisions.npy')
+    trace = np.load(tmp_path / 'trace.npy')
+    decisions[-1, 0] = trace[-1, 0] = 3
+    np.save(tmp_path / 'decisions.npy', decisions)
+    np.save(tmp_path / 'trace.npy', trace)
+    with pytest.raises(ValueError, match='END4'):
+        read_attempt(tmp_path, REQUEST, 12)
+    fixture_attempt(tmp_path)
+    trace = np.load(tmp_path / 'trace.npy')
+    trace[-1, 22] = 1
+    np.save(tmp_path / 'trace.npy', trace)
+    with pytest.raises(ValueError, match='END4'):
+        read_attempt(tmp_path, REQUEST, 12)
