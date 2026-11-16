@@ -59,3 +59,40 @@ SHA/echo/FIND/FIND-mask histories to8192; it does not pad every model conversati
 to that length. [Coverage inventory](skill_all_tools_coverage.md) lists remaining
 provider, FIND-page, actor, ask/msg and real latent-module integration gaps.
 The all-tools target cannot pass while those capabilities remain unimplemented.
+
+## First64-update boundary
+
+Unassisted five-call development improved0/128→3/128. Shorter-family exact
+completion changed63/192→63/192 overall (two calls42→40, three15→18,
+four6→5). Fresh broad development changed29/128→27/128; language
+cross-entropy improved3.671108145846218→3.667625205016335. No accepted
+backward saturation was reported. This is a development result, far below
+acceptance, and the continuation has resumed toward update128. The original
+selected128 checkpoint remains available; this continuation is not promoted.
+
+`tfs.workflow_rl` adds proof-gated native training and prompt-only evaluation,
+reusing the signed integer trainer and group-baseline loss. Its loader requires
+complete exact-case compiled proofs, disjoint development prompts, pinned package
+identities and budgets that fit the actual reference. It preserves teacher source
+masks, language replay and optional original-training retention documents.
+Its training updates have not run yet. The rollout binary's version2 removes
+checkpoint padding-mask renormalization, matching the trainer's full-vocabulary
+objective; version1 was tested for execution only and never used for RL updates.
+
+The [GPU smoke evidence](verification/native_rollout_smoke_20261116.json) records
+four deterministic/repeated-seed attempts, fresh private ledgers, and resume
+without relaunch. An opt-in generic executor reads compiled enable flags and
+clears disabled outputs without changing their private state. Another opt-in
+batches consecutive compiled forced tokens through causal decoder prefill before
+the next policy decision. On one identical greedy44-event trace, generation
+changed11.42s→4.36s; full trace, admission decisions, ledger and status match.
+This is an illustrative measurement, not an all-tools throughput benchmark.
+Broader stochastic/long-SHA parity remains required before enabling these paths
+for native RL.
+
+The dense CPU verifier's work budget can be exceeded by a single SHA history
+shorter than1024 positions. Evaluator selection now uses its exact allocation
+estimate as well as history length, falling back to the existing streaming C
+executor for compatible fixed inputs. All48 new native development teachers
+pass after this correction. The eight original resource-limit failures remain
+preserved in the combined evidence; they are not model or circuit failures.
