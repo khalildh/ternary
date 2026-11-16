@@ -128,11 +128,18 @@ def evaluate(api, cases, tools, pieces, budget, out):
         G.dump(out, dict(complete=False, rows=rows))
         print(f'native evaluation {len(rows)}/{len(cases)}', flush=True)
     capabilities = sorted({a['capability'] for c in cases for a in c['native_program']})
-    by_tool = {}
+    by_tool, five_call_by_tool = {}, {}
     for cap in capabilities:
         indices = [i for i, c in enumerate(cases) if any(a['capability'] == cap for a in c['native_program'])]
         by_tool[str(cap)] = dict(n=len(indices), success=sum(rows[i]['success'] for i in indices))
+        five = [i for i in indices if len(cases[i]['native_program']) == 5]
+        five_call_by_tool[str(cap)] = dict(n=len(five),success=sum(rows[i]['success'] for i in five))
+    by_length = {}
+    for length in sorted({len(c['native_program']) for c in cases}):
+        indices = [i for i,c in enumerate(cases) if len(c['native_program']) == length]
+        by_length[str(length)] = dict(n=len(indices),success=sum(rows[i]['success'] for i in indices))
     summary = dict(n=len(rows), success=sum(r['success'] for r in rows), by_tool=by_tool,
+                   five_call_by_tool=five_call_by_tool,by_length=by_length,
                    invalid=sum(r['invalid'] for r in rows), stopped=sum(r['stopped'] for r in rows))
     G.dump(out, dict(complete=True, summary=summary, rows=rows))
     return summary
