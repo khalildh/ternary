@@ -1,0 +1,301 @@
+{
+  "version": 1,
+  "datasets": [
+    {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/m5c_native_five_train_20261116/cases.json",
+      "sha256": "c00192e82e2f2615817242627c95399b41eae209e926033ee53e2273c023ceda",
+      "cases": 1536,
+      "unique_programs": 1536,
+      "call_counts": {
+        "5": 1536
+      },
+      "families": {
+        "dictionary_filesystem": 256,
+        "filesystem": 256,
+        "hash_pipeline": 256,
+        "json_filesystem": 256,
+        "numeric": 256,
+        "spelling": 256
+      },
+      "compiled_verified": false,
+      "model_selected": false
+    },
+    {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/m5c_native_five_dev_20261116/cases.json",
+      "sha256": "2b9c08a5fcd3f21ca7109cf15aa7b8d940792f0818c5f66477d381887ec27bd1",
+      "cases": 48,
+      "unique_programs": 48,
+      "call_counts": {
+        "5": 48
+      },
+      "families": {
+        "dictionary_filesystem": 8,
+        "filesystem": 8,
+        "hash_pipeline": 8,
+        "json_filesystem": 8,
+        "numeric": 8,
+        "spelling": 8
+      },
+      "compiled_verified": false,
+      "model_selected": false
+    },
+    {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/m5c_native_five_candidates_20261116/cases.json",
+      "sha256": "f716f98da81f5b2ba164a35c71f9f3a1f9fe822516a3d6d1c3508a16cb1f5234",
+      "cases": 12,
+      "unique_programs": 12,
+      "call_counts": {
+        "5": 12
+      },
+      "families": {
+        "dictionary_filesystem": 2,
+        "filesystem": 2,
+        "json_filesystem": 2,
+        "numeric": 2,
+        "sha_chain": 2,
+        "spelling": 2
+      },
+      "compiled_verified": false,
+      "model_selected": false
+    },
+    {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/heldout_fs_binding_20261116/cases.json",
+      "sha256": "ffe2fbdc2f593767c726d346d6def638c323ba34ae9061ed94bb4de7340004f9",
+      "cases": 20,
+      "unique_programs": 20,
+      "call_counts": {
+        "1": 2,
+        "2": 12,
+        "3": 2,
+        "4": 2,
+        "5": 2
+      },
+      "families": {
+        "unlabeled": 20
+      },
+      "compiled_verified": false,
+      "model_selected": false
+    },
+    {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/workflow_variety_development_v2_20261116/cases.json",
+      "sha256": "57e56c5cebb0fe333190ca0b4e1541982b802864f37eafa61b4862afaa46c8e2",
+      "cases": 32,
+      "unique_programs": 32,
+      "call_counts": {
+        "2": 8,
+        "3": 8,
+        "4": 8,
+        "5": 8
+      },
+      "families": {
+        "big_text_filesystem": 4,
+        "dictionary_varied": 4,
+        "filesystem_varied": 4,
+        "json_varied": 4,
+        "list_chain": 4,
+        "numeric_varied": 4,
+        "sha_retention": 4,
+        "spelling_varied": 4
+      },
+      "compiled_verified": true,
+      "model_selected": false,
+      "proof": "/Volumes/PRO-G40/Code/ternary/build/stage1/workflow_variety_development_v2_proof_20261116/report.json",
+      "proof_sha256": "59d0cc2a631a98b67a4a09a6dc57f41607d8713ee5706e10056b62ff8d329077",
+      "successful_calls": 112,
+      "max_tokens": 4636,
+      "proof_source_sha256": {
+        "tfs/native_trace.py": "9e26d6839b867acfab1d9ec2994a678e5a2b83ad8b58cca683990b002de6f469",
+        "tfs/native_trace_verify.py": "7d4eaf36fb9ceb30637bcebe5d66ef01f988e4ccc5e55d38f093d6333f8c21e0",
+        "tfs/native_history.py": "e2517b00ebc06bae5238ebb633d735bc3d9be905dc0c989b1d196171d448b318",
+        "tfs/native_cpu_stream.py": "064623b74b879e35d3cd59ecd2cf93006cc7ff380af707ac3bd584c76fa93b82",
+        "tfs/native_verify.py": "169e259ebd87fd262fd5433acd0ae3a84a90f3e9b38b550745294624d3462582",
+        "space/web/tool_nets.c": "e724cd7670b56e401d62ca619ce0be733dd08b33a3fb601dba50d8cc633104d7",
+        "space/web/toolnets.py": "0954c5dc374ad4d673a7b7152f8cdb498461dcc3ff802902e21a824bc24399af"
+      },
+      "provenance_correction": null
+    },
+    {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/workflow_variety_final_v2_20261116/cases.json",
+      "sha256": "f635d6a6f47fe4fbeaf889a76493bf4133f026c5b2e437341518a51e7b3d673d",
+      "cases": 32,
+      "unique_programs": 32,
+      "call_counts": {
+        "2": 8,
+        "3": 8,
+        "4": 8,
+        "5": 8
+      },
+      "families": {
+        "big_text_filesystem": 4,
+        "dictionary_varied": 4,
+        "filesystem_varied": 4,
+        "json_varied": 4,
+        "list_chain": 4,
+        "numeric_varied": 4,
+        "sha_retention": 4,
+        "spelling_varied": 4
+      },
+      "compiled_verified": true,
+      "model_selected": false,
+      "proof": "/Volumes/PRO-G40/Code/ternary/build/stage1/workflow_variety_final_v2_proof_20261116/report.json",
+      "proof_sha256": "9fefd4dbaf7e1d1a076e2523de919dbaaa69b0c0e663558b04d7be7d5294cbeb",
+      "successful_calls": 112,
+      "max_tokens": 4626,
+      "proof_source_sha256": {
+        "tfs/native_trace.py": "9e26d6839b867acfab1d9ec2994a678e5a2b83ad8b58cca683990b002de6f469",
+        "tfs/native_trace_verify.py": "7d4eaf36fb9ceb30637bcebe5d66ef01f988e4ccc5e55d38f093d6333f8c21e0",
+        "tfs/native_history.py": "e2517b00ebc06bae5238ebb633d735bc3d9be905dc0c989b1d196171d448b318",
+        "tfs/native_cpu_stream.py": "064623b74b879e35d3cd59ecd2cf93006cc7ff380af707ac3bd584c76fa93b82",
+        "tfs/native_verify.py": "169e259ebd87fd262fd5433acd0ae3a84a90f3e9b38b550745294624d3462582",
+        "space/web/tool_nets.c": "e724cd7670b56e401d62ca619ce0be733dd08b33a3fb601dba50d8cc633104d7",
+        "space/web/toolnets.py": "0954c5dc374ad4d673a7b7152f8cdb498461dcc3ff802902e21a824bc24399af"
+      },
+      "provenance_correction": {
+        "original_report": "/Volumes/PRO-G40/Code/ternary/build/stage1/workflow_variety_final_v2_proof_20261116/report.provenance-v1.json",
+        "original_report_sha256": "cbcce3958db93da2d484fffeed4aead83cd8a18b196c1552a41bb9d4c90dda66",
+        "field": "source_sha256.tfs/native_history.py",
+        "original_observed_disk_sha256": "e07f30fa4ae1e97d7335ea0a746bf12d8865ffbe162f15516ec087392e82005a",
+        "executed_imported_module_sha256": "e2517b00ebc06bae5238ebb633d735bc3d9be905dc0c989b1d196171d448b318",
+        "reason": "Development and final proofs ran in one Python process. native_history was imported before the reusable-validator refactor; final report initialization later hashed the updated disk file. Execution retained the earlier imported module. No proof result changed. The original report is preserved."
+      }
+    },
+    {
+      "path": "/Volumes/PRO-G40/Code/ternary/build/m5c_native_varied_train_20261116/cases.json",
+      "sha256": "3226d644d3a604abf72b57a3b1c5438a5a48e1c35c66c55e62e06bacbe736b77",
+      "cases": 1792,
+      "unique_programs": 1792,
+      "call_counts": {
+        "2": 448,
+        "3": 448,
+        "4": 448,
+        "5": 448
+      },
+      "families": {
+        "big_text_filesystem": 256,
+        "dictionary_varied": 256,
+        "filesystem_varied": 256,
+        "json_varied": 256,
+        "list_chain": 256,
+        "numeric_varied": 256,
+        "spelling_varied": 256
+      },
+      "compiled_verified": false,
+      "model_selected": false
+    }
+  ],
+  "pairwise": [
+    {
+      "left": 0,
+      "right": 1,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 0,
+      "right": 2,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 1,
+      "right": 2,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 0,
+      "right": 3,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 1,
+      "right": 3,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 2,
+      "right": 3,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 0,
+      "right": 4,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 1,
+      "right": 4,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 2,
+      "right": 4,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 3,
+      "right": 4,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 0,
+      "right": 5,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 1,
+      "right": 5,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 2,
+      "right": 5,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 3,
+      "right": 5,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 4,
+      "right": 5,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 0,
+      "right": 6,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 1,
+      "right": 6,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 2,
+      "right": 6,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 3,
+      "right": 6,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 4,
+      "right": 6,
+      "complete_program_overlap": 0
+    },
+    {
+      "left": 5,
+      "right": 6,
+      "complete_program_overlap": 0
+    }
+  ],
+  "all_complete_programs_disjoint": true,
+  "signature_scope": "complete ordered capability/operation/expanded request-token signatures; no individual-argument, arbitrary-subchain or tokenizer-equivalence claim",
+  "source_sha256": {
+    "scripts/stage1_audit_workflow_splits.py": "5db676377869331926c69b59dce631bc7f5d761071c12a5b58bbcf473501af7f",
+    "tfs/workflow_curriculum.py": "186d0833cd1022917eac75a9ab681e72ac573f624603ea1f91560a9031a5dc81"
+  },
+  "gpu_executed": false,
+  "model_executed": false
+}

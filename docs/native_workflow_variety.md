@@ -72,3 +72,32 @@ replays, including long→short transitions and repeated endpoints. Initializati
 took 2.85 seconds and replay 9.95 seconds in this CPU run. The proof is archived in
 `verification/workflow_history_reuse_20261116.json`. Curriculum generation now
 uses this validator instead of rehashing the 2.27 GB package for every teacher.
+
+Fresh gold panels are `build/stage1/workflow_variety_development_v2_20261116`
+and `workflow_variety_final_v2_20261116`: each contains 32 cases, one per new
+family and call count. Separate `*_v2_proof_20261116/report.json` reports verify
+all 112 requested calls in each panel through exact compiled components,
+controllers, masks, canonical FS and Calls. These are supplied-action CPU proofs;
+the final panel remains model-unevaluated until selection is frozen.
+
+The final proof's source metadata has an explicit correction: one process ran
+both panels and retained the old imported `native_history` module while its disk
+file was refactored. The first final report hashed that newer disk file. The
+corrected report pins the executed old module, preserves the original report as
+`report.provenance-v1.json`, and records both hashes. Gold results are unchanged;
+the reusable validator has its own independent equivalence proof.
+
+`build/m5c_native_varied_train_20261116` contains 1,792 new reference candidates:
+seven varied families excluding SHA retention, 64 cases for each of 2/3/4/5 calls.
+The maximum teacher continuation is 215 events (prompt positions are additional). They retain per-component preflight, but are
+not training-ready until their separate sharded compiled proof completes. The
+existing 256 hash-pipeline teachers supply ordinary five-call SHA coverage;
+repeated 2–5 SHA chains remain stress cases, without a model-training claim.
+
+`verification/workflow_variety_split_audit_20261116.json` pins these datasets and
+the gold reports. The reproducible `stage1_audit_workflow_splits.py` audit found
+zero complete-program overlap between all seven sets: old 1,536 training,
+48 development, 12 candidates, retired 20, fresh 32 development, fresh 32 final,
+and new 1,792 training. Every set is internally unique under that same expanded
+request-token signature. It does not assert individual-argument or arbitrary
+subchain separation. No old dataset, frozen harness, or model was changed.
