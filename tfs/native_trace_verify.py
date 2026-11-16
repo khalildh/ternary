@@ -12,13 +12,14 @@ import numpy as np
 from .flow import readers
 from .native_verify import Circuit
 from .native import file_sha256
-from .session2 import verify_bundle
 
 
 class Verifier:
     def __init__(self,bundle,identity,*,calls=None,calls_identity=None,max_work_bytes=400*1024**2,telemetry=None,cpu_stream_work=None):
         self.bundle=Path(bundle)
-        self.meta=verify_bundle(bundle,identity)
+        from .native_history import TeacherHistoryValidator
+        self.history_validator=TeacherHistoryValidator(bundle,identity)
+        self.meta=self.history_validator.meta
         self.identity=identity;self.max_work_bytes=max_work_bytes
         self.names=self.meta['components'];self.V=self.meta['vocabulary'];self.nb=self.meta['code_bits']
         self.widths=np.load(self.bundle/'core_widths.npy').tolist()
@@ -100,8 +101,7 @@ class Verifier:
         if self.names!=d.names or d.V!=self.V or d.nb!=self.nb:
             raise ValueError('reference description differs from pinned runtime')
         if self.meta['available']!=d.available:raise ValueError('reference capability allowlist differs')
-        from .native_history import validate_teacher_history
-        history=validate_teacher_history(trace,self.bundle)
+        history=self.history_validator(trace)
         siblings=[i for i in range(C) if i not in d.components.values()]
         # Counting a passive sibling's history is sufficient only while its
         # outputs are provably ineligible. Active sibling masks need their own
