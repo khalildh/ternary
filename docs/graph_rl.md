@@ -21,7 +21,10 @@ involved.
 - Other skills, including the session filesystem, remain referenced in saved
   checkpoints. They are not exercised by this initial RL curriculum. Unsupported
   tool initiations and model-written reserved tokens fail the rollout.
-- Every graph gets G independently seeded attempts from the same policy snapshot.
+- Each update combines several graphs (default four), each with G independently
+  seeded attempts (default four) from the same policy snapshot. Reward baselines
+  remain separate for each graph; a successful graph cannot borrow another graph's
+  failures to obtain an advantage. Rollout generation is currently sequential.
   The reward is 1 for a correct answer, exactly the requested ordered calls, valid
   output and an explicit end token. Otherwise a valid attempt receives at most
   0.2 for its correct call prefix. Invalid attempts receive zero. Correct guesses
@@ -52,13 +55,18 @@ involved.
   are not directly interchangeable with deployment's masked-sampler scores.
 - A batch holds separate conversation rows, padded only to that batch's longest
   sequence. There is no 8K padding, no concatenation of unrelated conversations,
-  and no truncation of teacher examples. The first RL update resets optimizer
+  and no truncation of teacher examples. Two conversation rows at a time run on
+  the GPU by default; int64 gradient accumulators remain on the device. Their mean
+  feeds one optimizer update after all microbatches. The grouped head's stale
+  gradients, row flags and norm statistics are cleared/rebuilt for accumulation.
+  The first RL update resets optimizer
   state; subsequent updates retain it. The tied embedding retains its trit update.
 
 `examples/hybrid_int_train.tern policy_step STATE BATCH OUT` consumes `tok.npy`,
 `tgt.npy` and signed Q16 `weights.npy`, all B×T int64 arrays. It evaluates the entire
 batch at one snapshot and makes one update. `update=0` writes gradients for parity
-tests. The output retains the original context configuration, tokenizer, grouped
+tests. `microbatch=M` divides B rows into M-row forward/backward passes, then averages
+their gradients before that update (M must divide B). The output retains the original context configuration, tokenizer, grouped
 head map, RoPE, query quantization, attention windows, action metadata and circuit
 references. Adapters and code gates are explicitly unsupported by this mode.
 
@@ -89,7 +97,7 @@ python -m tfs.graph_rl prepare --step "$M5C_STEP" --out "$DATA_DIR" \
   --train 128 --test 24 --lengths 1,2,3,4 --exclude "$M5C_GRAPH_KEYS"
 python -m tfs.graph_rl run --step "$M5C_STEP" --data "$DATA_DIR" \
   --out "$RUN_DIR" --decoder "$DECODER" --trainer "$TRAINER" \
-  --updates 64 --group 4 --budget 384 \
+  --updates 16 --graphs-per-update 4 --group 4 --microbatch 2 --budget 384 \
   --replay "$LANGUAGE_TRAIN" --language-valid "$LANGUAGE_VALID"
 ```
 
@@ -108,7 +116,8 @@ the last completed checkpoint, baseline, replay RNG position and iteration seeds
 `tests/test_graph_rl.py` checks target alignment and forced-token masking, the
 degenerate-group and auxiliary-control cases, reward requirements, and exact
 CPU/Metal gradient and optimizer-state agreement with the independent integer
-reference. Both flat and grouped output heads are covered. Full M5c runs additionally
+reference, including accumulation and a resumed trit update. Both flat and grouped
+output heads are covered. Full M5c runs additionally
 check compiled circuit/spec agreement on every consumed token.
 
 Results from the first local experiments are recorded separately in

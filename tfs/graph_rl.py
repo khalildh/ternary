@@ -4,13 +4,13 @@ Python orchestrates; hybrid_int_gen/train execute model math on Metal. The six
 immutable compiled tool networks execute in tool_nets.c on CPU. No oracle replaces
 their outputs. Sampling is unmasked, temperature 1, top-k 0 to match the trainer's
 two-level CE distribution. Invalid/reserved/unsupported choices fail the episode.
-One batch = one prompt's group + optional graph supervision and language replay;
-all gradients are evaluated before one update. This is group-baseline REINFORCE,
+One batch = several independent prompt groups + graph supervision and language
+replay; device microbatches accumulate gradients before one update. This is group-baseline REINFORCE,
 not clipped multi-epoch GRPO. Forced outputs and prompts always have zero loss.
 
 python -m tfs.graph_rl prepare --step STEP --out DATA
 python -m tfs.graph_rl run --step STEP --data DATA --out RUN --updates 8 \
-    --decoder BIN --trainer BIN --replay CORPUS/train.bin
+    --graphs-per-update 4 --microbatch 2 --decoder BIN --trainer BIN --replay CORPUS/train.bin
 """
 
 import argparse
@@ -48,7 +48,8 @@ def advantages(rewards):
     return a
 
 
-def policy_batch(samples, rewards, auxiliaries=(), policy_q16=Q16, return_scale=False, normalization="group"):
+def policy_batch(samples, rewards, auxiliaries=(), policy_q16=Q16, return_scale=False, normalization="group",
+                 pad_to=None, rescale=True):
     """Build shifted targets, masking ALL non-decisions. Each sequence's chosen
     tokens share a group-wide denominator, so identical action prefixes cancel
     under centered advantages. `sequence` reproduces the length-biased pilot.
@@ -77,6 +78,10 @@ def policy_batch(samples, rewards, auxiliaries=(), policy_q16=Q16, return_scale=
             raise ValueError("invalid auxiliary sequence")
         rows.append((ids, mask, int(coef), max(1, sum(mask[1:]))))
     T = max(len(ids) - 1 for ids, *_ in rows)
+    if pad_to is not None:
+        if pad_to < T:
+            raise ValueError("padding would truncate a conversation")
+        T = pad_to
     N = len(rows) * T
     tok = np.zeros((len(rows), T), np.int64)
     tgt = np.full_like(tok, -1)
@@ -88,6 +93,12 @@ def policy_batch(samples, rewards, auxiliaries=(), policy_q16=Q16, return_scale=
         tgt[i, :n] = np.where(m, ids[1:], -1)
         w = round(coef * N / divisor)
         weights[i, :n] = np.where(m, w, 0)
+    weights, scale = bounded_weights(weights) if rescale else (weights, 1.0)
+    result = (tok, tgt, weights)
+    return (result, scale) if return_scale else result
+
+
+def bounded_weights(weights):
     peak = int(np.abs(weights).max())
     cap = 64 * Q16  # |dlogits| <= 2^24: leave headroom in signed int32.
     scale = min(cap, peak) / max(1, peak)
@@ -96,8 +107,23 @@ def policy_batch(samples, rewards, auxiliaries=(), policy_q16=Q16, return_scale=
         # N/m weight. Scale the ENTIRE objective, not just that attempt; retain
         # the policy/auxiliary ratio and signs (up to Q16 rounding).
         weights = np.sign(weights) * ((np.abs(weights) * cap + peak // 2) // peak)
-    result = (tok, tgt, weights)
-    return (result, scale) if return_scale else result
+    return weights, scale
+
+
+def grouped_batch(groups, policy_q16=Q16, normalization="group"):
+    """Several independent reward groups, equally weighted in one optimizer step.
+    All rows retain their own context. A shared T permits device microbatching.
+    """
+    lengths = [len(s["prompt"]) + len(s["reply"]) - 1 for samples, _, _ in groups for s in samples]
+    lengths += [len(ids)-1 for _, _, aux in groups for ids, _, _ in aux]
+    T = max(lengths)
+    parts = [policy_batch(s, r, aux, policy_q16, normalization=normalization, pad_to=T, rescale=False)
+             for s, r, aux in groups]
+    if len({p[0].shape[0] for p in parts}) != 1:
+        raise ValueError("each graph group must have the same number of rows")
+    tok, tgt, weights = (np.concatenate([p[k] for p in parts]) for k in range(3))
+    weights, scale = bounded_weights(weights)
+    return (tok, tgt, weights), scale
 
 
 def outcome(case, sample, ts, tok):
@@ -323,9 +349,9 @@ def run_training(a):
     for name in ("tokenizer", "tools"):
         if hashlib.sha256((step / f"{name}.json").read_bytes()).hexdigest() != manifest[f"{name}_sha256"]:
             raise ValueError(f"{name} differs from prepared curriculum")
-    if a.group < 2 or a.updates > len(train):
+    if a.group < 2 or a.graphs_per_update < 1 or a.updates * a.graphs_per_update > len(train):
         raise ValueError("group >= 2 and enough distinct training graphs required")
-    if a.updates < 1 or a.budget < 1 or a.lr < 1 or min(a.hint_weight, a.replay_weight) < 0 or not 0 <= a.policy_weight <= 1:
+    if a.updates < 1 or a.microbatch < 1 or a.budget < 1 or a.lr < 1 or min(a.hint_weight, a.replay_weight) < 0 or not 0 <= a.policy_weight <= 1:
         raise ValueError("positive update/budget/lr and nonnegative auxiliary weights required")
     if max(len(c["prompt"]) for c in train + test) + a.budget >= 2048:
         raise ValueError("prompt plus rollout budget exceeds the runner's 2048-token cache")
@@ -378,42 +404,50 @@ def run_training(a):
     previous_seconds = records[-1]["seconds"] if records else 0
     if records:
         step = Path(records[-1]["checkpoint"])
-    for iteration, case in enumerate(train[:a.updates], 1):
+    for iteration in range(1, a.updates + 1):
+        first = (iteration - 1) * a.graphs_per_update
+        cases = train[first:first+a.graphs_per_update]
         if iteration <= completed:
             if replay is not None and a.replay_weight:
-                rng.integers(0, len(replay) - a.replay_length - 1)
+                for _ in cases:
+                    rng.integers(0, len(replay) - a.replay_length - 1)
             continue
         runner = Runner(step, a.decoder, circuits, device=a.device)
+        groups, traces = [], []
         try:
-            samples = [runner.sample(case["prompt"], a.budget, a.seed + iteration * a.group + j)
-                       for j in range(a.group)]
+            for ci, case in enumerate(cases):
+                samples = [runner.sample(case["prompt"], a.budget, a.seed + (first + ci + 1) * a.group + j)
+                           for j in range(a.group)]
+                scores = [outcome(case, s, circuits.ts, tok) for s in samples]
+                rewards = [s["reward"] for s in scores]
+                aux = []
+                if a.hint_weight:
+                    aux.append((case["prompt"] + case["teacher"], [0]*len(case["prompt"]) + case["teacher_mask"],
+                                round(a.hint_weight * Q16)))
+                if replay is not None and a.replay_weight:
+                    offset = int(rng.integers(0, len(replay) - a.replay_length - 1))
+                    ids = replay[offset:offset+a.replay_length+1].astype(int).tolist()
+                    mask = ([0] + replay_mask[offset+1:offset+a.replay_length+1].astype(int).tolist()
+                            if replay_mask is not None else [0] + [1]*a.replay_length)
+                    aux.append((ids, mask, round(a.replay_weight * Q16)))
+                groups.append((samples, rewards, aux))
+                traces.append(dict(case=case, samples=samples, scores=scores, advantages=advantages(rewards).tolist()))
         finally:
             runner.close()
-        scores = [outcome(case, s, circuits.ts, tok) for s in samples]
-        rewards = [s["reward"] for s in scores]
-        aux = []
-        if a.hint_weight:
-            aux.append((case["prompt"] + case["teacher"], [0]*len(case["prompt"]) + case["teacher_mask"],
-                        round(a.hint_weight * Q16)))
-        if replay is not None and a.replay_weight:
-            offset = int(rng.integers(0, len(replay) - a.replay_length - 1))
-            ids = replay[offset:offset+a.replay_length+1].astype(int).tolist()
-            mask = ([0] + replay_mask[offset+1:offset+a.replay_length+1].astype(int).tolist()
-                    if replay_mask is not None else [0] + [1]*a.replay_length)
-            aux.append((ids, mask, round(a.replay_weight * Q16)))
         batch = out / f"batch_{iteration:04d}"
         batch.mkdir(exist_ok=a.resume)
-        arrays, gradient_scale = policy_batch(samples, rewards, aux, round(a.policy_weight * Q16),
-                                              return_scale=True, normalization=a.normalization)
+        arrays, gradient_scale = grouped_batch(groups, round(a.policy_weight * Q16), a.normalization)
+        if arrays[0].shape[0] % a.microbatch:
+            raise ValueError("microbatch must divide the total number of conversation rows")
         for name, arr in zip(("tok", "tgt", "weights"), arrays):
             np.save(batch / f"{name}.npy", arr)
-        dump(batch / "rollouts.json", dict(case=case, samples=samples, scores=scores,
-                                           advantages=advantages(rewards).tolist()))
+        dump(batch / "rollouts.json", dict(groups=traces))
         updated = bool(np.any(arrays[2]))
         if updated:
             dest = out / f"step_{iteration:04d}"
             cmd = [str(a.trainer), "policy_step", str(step), str(batch), str(dest),
                    f"iteration={iteration}", f"seed={a.seed}", f"lr={a.lr}",
+                   f"microbatch={a.microbatch}",
                    f"from_opt={int(step != Path(a.step).resolve())}", "etrit=1", "egamma=0.000125", "elr=0"]
             with (batch / "train.log").open("w") as log:
                 subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=900,
@@ -421,12 +455,14 @@ def run_training(a):
                                     "TERN_THREADS": "4", "TERN_GC_MAX_MB": "512"})
             dump(dest / "native_bundle.json", dict(version=1, tool_weights=str(package)))
             step = dest
-        rec = dict(iteration=iteration, case=case["id"], rewards=rewards,
-                   advantages=advantages(rewards).tolist(), updated=updated, checkpoint=str(step),
-                   shape=list(arrays[0].shape), policy_gradient=bool(a.policy_weight and np.any(advantages(rewards))),
+        rl_groups = sum(bool(a.policy_weight and np.any(advantages(r))) for _, r, _ in groups)
+        rec = dict(iteration=iteration, cases=[c["id"] for c in cases], rewards=[r for _, r, _ in groups],
+                   advantages=[advantages(r).tolist() for _, r, _ in groups], updated=updated, checkpoint=str(step),
+                   shape=list(arrays[0].shape), policy_gradient=bool(rl_groups), rl_groups=rl_groups,
+                   microbatches=arrays[0].shape[0] // a.microbatch,
                    gradient_scale=gradient_scale,
-                   successes=sum(s["success"] for s in scores),
-                   forced_tokens_verified=sum(len(s["written"])-sum(s["written"]) for s in samples),
+                   successes=sum(s["success"] for g in traces for s in g["scores"]),
+                   forced_tokens_verified=sum(len(s["written"])-sum(s["written"]) for g in traces for s in g["samples"]),
                    seconds=previous_seconds+time.monotonic()-start)
         records.append(rec)
         dump(out / "progress.json", records)
@@ -461,6 +497,8 @@ def main():
     run.add_argument("--updates", type=int, default=8)
     run.add_argument("--resume", action="store_true", help="resume an interrupted run with identical arguments")
     run.add_argument("--group", type=int, default=4)
+    run.add_argument("--graphs-per-update", type=int, default=4)
+    run.add_argument("--microbatch", type=int, default=2)
     run.add_argument("--budget", type=int, default=384)
     run.add_argument("--seed", type=int, default=31)
     run.add_argument("--lr", type=int, default=16777)

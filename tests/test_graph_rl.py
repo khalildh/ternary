@@ -6,7 +6,7 @@ import subprocess
 import numpy as np
 import pytest
 
-from tfs.graph_rl import advantages, policy_batch, outcome
+from tfs.graph_rl import advantages, policy_batch, grouped_batch, outcome
 from tern import intref_hybrid as IH, target
 from tern.intref import rshr
 from tern.compiler import build
@@ -59,6 +59,16 @@ def test_group_normalization_cancels_identical_action_prefix():
     assert int(advantages([0, 4369, 4369, 4369]).sum()) == 0
 
 
+def test_batched_graphs_have_separate_baselines_and_contexts():
+    a = dict(prompt=[1, 2], reply=[3], written=[True])
+    b = dict(prompt=[8, 9], reply=[10, 11], written=[True, False])
+    (tok, tgt, w), _ = grouped_batch([([a, a], [65536, 65536], []), ([b, b], [65536, 0], [])])
+    assert tok.tolist() == [[1, 2, 0], [1, 2, 0], [8, 9, 10], [8, 9, 10]]
+    assert not w[:2].any()  # all-success group cannot borrow the other group's failure
+    assert w[2, 1] > 0 and w[3, 1] < 0
+    assert not w[tgt < 0].any()
+
+
 def test_reward_requires_calls_and_stopping():
     from test_tfs_graphs import V0, KINDS, CONFIGS, codec_of
     from tfs import graphs as G, tools as TL
@@ -91,7 +101,9 @@ def binary(tmp_path_factory):
 
 @pytest.mark.parametrize("grouped", [False, True])
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
-def test_signed_gradient_matches_reference(tmp_path, binary, grouped, device):
+@pytest.mark.parametrize("microbatch", [1, 2])
+@pytest.mark.parametrize("trit", [False, True])
+def test_signed_gradient_matches_reference(tmp_path, binary, grouped, device, microbatch, trit):
     if device == "gpu" and not target.METAL:
         pytest.skip("Metal required")
     from test_hybrid_int import make_dir
@@ -100,10 +112,14 @@ def test_signed_gradient_matches_reference(tmp_path, binary, grouped, device):
     if grouped:
         cv += [127, 0, 32, 4]
         np.save(d / "cfg.npy", np.array(cv, np.int64))
-    cfg = IH.Cfg(*cv)
+    micro_cv = cv.copy()
+    micro_cv[6] = microbatch
+    cfg = IH.Cfg(*micro_cv)
     groups = np.arange(cfg.V, dtype=np.int64) % 4 if grouped else None
     par = IH.from_float(cfg, np.load(d / "params.npy"), groups=groups)
-    tr = IH.Trainer(cfg, par, seed=31, groups=groups)
+    if trit:
+        par["E"], par["E.e"] = IH.ternarize_rows(par["E"], par["E.e"])
+    tr = IH.Trainer(cfg, par, seed=31, groups=groups, etrit=trit, lr=16777, steps=10**9)
     for name, v in tr.state().items():
         np.save(d / f"{name}.npy", v)
     if grouped:
@@ -116,30 +132,57 @@ def test_signed_gradient_matches_reference(tmp_path, binary, grouped, device):
     weights = np.array([[0, 0, 65536, -65536, 32768, 0, -32768, 65536]]*2, np.int64)
     for name, v in [("tok", tok), ("tgt", tgt), ("weights", weights)]:
         np.save(batch / f"{name}.npy", v)
-    f = tr.forward(tok.ravel(), tgt.ravel())
-    for key in ("dlogits", "dlg", "dgl"):
-        if key in f:
-            f[key] = rshr(f[key] * weights.ravel()[:, None], 16)
-    want = tr.backward(f, tok.ravel(), 1)
+    grads, losses = [], []
+    chunks = 2 // microbatch
+    for j in range(chunks):
+        sl = slice(j*microbatch, (j+1)*microbatch)
+        f = tr.forward(tok[sl].ravel(), tgt[sl].ravel())
+        for key in ("dlogits", "dlg", "dgl"):
+            if key in f:
+                f[key] = rshr(f[key] * weights[sl].ravel()[:, None], 16)
+        grads.append(tr.backward(f, tok[sl].ravel(), 1 if chunks == 1 else 1024+j))
+        losses.extend(f["loss"])
+    want = {k: (sum(g[k].astype(np.int64) for g in grads) + chunks//2) // chunks for k in grads[0]}
     out = tmp_path / "grad"
-    p = subprocess.run([str(binary), "policy_step", str(d), str(batch), str(out), "update=0", "seed=31"],
+    p = subprocess.run([str(binary), "policy_step", str(d), str(batch), str(out), "update=0", "seed=31",
+                        f"microbatch={microbatch}", f"etrit={int(trit)}"],
                        capture_output=True, text=True, timeout=180,
                        env={**os.environ, "TERN_DEVICE": device, "TERN_THREADS": "2"})
     assert p.returncode == 0, p.stdout + p.stderr
     for name, expected in want.items():
         got = np.load(out / f"{name}.grad.npy").reshape(-1)
         np.testing.assert_array_equal(got, expected.reshape(-1), err_msg=name)
-    np.testing.assert_array_equal(np.load(out / "losses.npy"), f["loss"])
+    np.testing.assert_array_equal(np.load(out / "losses.npy"), losses)
     if grouped:
         # A real update, including persisted optimizer state, equals the integer
         # reference. This catches signs being lost between backward and update.
         from test_hybrid_int import check_state
         tr.lr = 16777
-        tr._step(tok.ravel(), tgt.ravel(), None, 1, weights.ravel())
+        tr.update(want, 1)
         dest = tmp_path / "updated"
-        p = subprocess.run([str(binary), "policy_step", str(d), str(batch), str(dest), "seed=31"],
+        p = subprocess.run([str(binary), "policy_step", str(d), str(batch), str(dest), "seed=31",
+                            f"microbatch={microbatch}", f"etrit={int(trit)}"],
                            capture_output=True, text=True, timeout=180,
                            env={**os.environ, "TERN_DEVICE": device, "TERN_THREADS": "2"})
         assert p.returncode == 0, p.stdout + p.stderr
         check_state(tr.state(), dest)
         np.testing.assert_array_equal(np.load(dest / "cfg.npy"), cv)
+        if trit and microbatch == 1:
+            # The second trit step uses Metal's RF-masked fast update (the first
+            # initializes on CPU); it must consume ALL microbatches' E rows.
+            gs = []
+            for j in range(chunks):
+                sl = slice(j*microbatch, (j+1)*microbatch)
+                f = tr.forward(tok[sl].ravel(), tgt[sl].ravel())
+                for key in ("dlogits", "dlg", "dgl"):
+                    if key in f:
+                        f[key] = rshr(f[key] * weights[sl].ravel()[:, None], 16)
+                gs.append(tr.backward(f, tok[sl].ravel(), 2048+j))
+            tr.update({k: (sum(g[k].astype(np.int64) for g in gs)+chunks//2)//chunks for k in gs[0]}, 2)
+            dest2 = tmp_path / "resumed"
+            p = subprocess.run([str(binary), "policy_step", str(dest), str(batch), str(dest2), "seed=31",
+                                "microbatch=1", "etrit=1", "from_opt=1", "iteration=2"],
+                               capture_output=True, text=True, timeout=180,
+                               env={**os.environ, "TERN_DEVICE": device, "TERN_THREADS": "2"})
+            assert p.returncode == 0, p.stdout + p.stderr
+            check_state(tr.state(), dest2)
