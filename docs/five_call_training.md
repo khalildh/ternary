@@ -102,8 +102,14 @@ batches consecutive compiled forced tokens through causal decoder prefill before
 the next policy decision. On one identical greedy44-event trace, generation
 changed11.42s→4.36s; full trace, admission decisions, ledger and status match.
 This is an illustrative measurement, not an all-tools throughput benchmark.
-Broader stochastic/long-SHA parity remains required before enabling these paths
-for native RL.
+The subsequent [version2 GPU comparison](verification/native_rollout_parity_20261116.json)
+passes exact trace, decision, admission-mask, ledger and status equality on five
+fixed probes: one greedy binding request, two repeated-seed stochastic binding
+requests, and two SHA requests with850 forced events each. Generation changes
+261.79s→86.69s and265.69s→86.74s on the SHA probes; the complete five-probe
+process changes610.24s→196.92s. These remain runtime measurements, not a
+held-out accuracy benchmark. This qualification enables the optimization in the
+new native training run, whose baseline evaluation starts before any update.
 
 The dense CPU verifier's work budget can be exceeded by a single SHA history
 shorter than1024 positions. Evaluator selection now uses its exact allocation

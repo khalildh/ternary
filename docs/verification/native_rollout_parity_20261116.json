@@ -1,0 +1,332 @@
+{
+  "exact_parity": true,
+  "scope": "Runtime comparison on fixed development probes; not held-out model accuracy",
+  "requests": [
+    {
+      "prompt": [
+        0,
+        2,
+        6660,
+        23100,
+        15713,
+        42,
+        839,
+        237,
+        36,
+        39,
+        307,
+        237,
+        34,
+        37,
+        28,
+        874,
+        5360,
+        370,
+        931,
+        444,
+        237,
+        35,
+        30,
+        4,
+        3
+      ],
+      "user_span": [
+        2,
+        23
+      ],
+      "budget": 128,
+      "seed": 91,
+      "temp_q16": 0
+    },
+    {
+      "prompt": [
+        0,
+        2,
+        6660,
+        23100,
+        15713,
+        42,
+        839,
+        237,
+        36,
+        39,
+        307,
+        237,
+        34,
+        37,
+        28,
+        874,
+        5360,
+        370,
+        931,
+        444,
+        237,
+        35,
+        30,
+        4,
+        3
+      ],
+      "user_span": [
+        2,
+        23
+      ],
+      "budget": 128,
+      "seed": 91,
+      "temp_q16": 65536
+    },
+    {
+      "prompt": [
+        0,
+        2,
+        6660,
+        23100,
+        15713,
+        42,
+        839,
+        237,
+        36,
+        39,
+        307,
+        237,
+        34,
+        37,
+        28,
+        874,
+        5360,
+        370,
+        931,
+        444,
+        237,
+        35,
+        30,
+        4,
+        3
+      ],
+      "user_span": [
+        2,
+        23
+      ],
+      "budget": 128,
+      "seed": 91,
+      "temp_q16": 65536
+    },
+    {
+      "prompt": [
+        0,
+        2,
+        36235,
+        78222,
+        29,
+        34,
+        37,
+        38,
+        367,
+        281,
+        2736,
+        15187,
+        1239,
+        444,
+        29929,
+        511,
+        38,
+        33,
+        2847,
+        4,
+        3
+      ],
+      "user_span": [
+        2,
+        19
+      ],
+      "budget": 1024,
+      "seed": 92,
+      "temp_q16": 0
+    },
+    {
+      "prompt": [
+        0,
+        2,
+        36235,
+        78222,
+        29,
+        34,
+        37,
+        38,
+        367,
+        281,
+        2736,
+        15187,
+        1239,
+        444,
+        29929,
+        12542,
+        4,
+        3
+      ],
+      "user_span": [
+        2,
+        16
+      ],
+      "budget": 1024,
+      "seed": 93,
+      "temp_q16": 0
+    }
+  ],
+  "pins": {
+    "session_manifest_sha256": "f8be525ba5ed8a7d3a2ffc7458f33b0d3e0464e90ffd26d5a4e638fbed6e7f8a",
+    "binding_manifest_sha256": "8603c1b3bf24f73940d7da036bffc4aa57203f836a16732ade26375b19f3f110",
+    "calls_manifest_sha256": "7c547a47b45ff4d2345161d9c3e63a0b46c2fbe2e1937ab8e8138156015887de",
+    "tokenizer_sha256": "0166d81792777697d0e1301d4b985e6300ac1c88936c751bdc11a7c26cfe4303",
+    "tools_sha256": "56ceec1c758e2f92367999fe521fbf9f1aa6e86a3ffbe3ef6e5a664b8899eb28"
+  },
+  "binary_sha256": "1147ff65ec861e5d09bee8cd8ffb0c637c5858f25aa9240da197ba53287ee213",
+  "results": {
+    "ordinary": [
+      {
+        "status": 1,
+        "events": 44,
+        "forced": 26,
+        "charged_calls": 3,
+        "timing": [
+          3.582103,
+          10.67765,
+          0.107366,
+          5.870642,
+          4.699606
+        ],
+        "trace": "/Volumes/PRO-G40/Code/ternary/runs/m5c-native-rollout-parity-20261116/ordinary/9220be22b347eab4d1f1affadadfe59404730cf162f9a708b2c6a057eeda9064/attempt_0/trace.npy"
+      },
+      {
+        "status": 1,
+        "events": 101,
+        "forced": 81,
+        "charged_calls": 2,
+        "timing": [
+          3.11874,
+          27.032177,
+          0.107429,
+          14.308727,
+          12.615953
+        ],
+        "trace": "/Volumes/PRO-G40/Code/ternary/runs/m5c-native-rollout-parity-20261116/ordinary/9220be22b347eab4d1f1affadadfe59404730cf162f9a708b2c6a057eeda9064/attempt_1/trace.npy"
+      },
+      {
+        "status": 1,
+        "events": 101,
+        "forced": 81,
+        "charged_calls": 2,
+        "timing": [
+          3.338323,
+          25.682999,
+          0.116819,
+          13.789591,
+          11.776527
+        ],
+        "trace": "/Volumes/PRO-G40/Code/ternary/runs/m5c-native-rollout-parity-20261116/ordinary/9220be22b347eab4d1f1affadadfe59404730cf162f9a708b2c6a057eeda9064/attempt_2/trace.npy"
+      },
+      {
+        "status": 1,
+        "events": 920,
+        "forced": 850,
+        "charged_calls": 1,
+        "timing": [
+          2.836061,
+          261.788037,
+          0.320583,
+          120.469581,
+          140.997297
+        ],
+        "trace": "/Volumes/PRO-G40/Code/ternary/runs/m5c-native-rollout-parity-20261116/ordinary/9220be22b347eab4d1f1affadadfe59404730cf162f9a708b2c6a057eeda9064/attempt_3/trace.npy"
+      },
+      {
+        "status": 1,
+        "events": 917,
+        "forced": 850,
+        "charged_calls": 1,
+        "timing": [
+          2.173818,
+          265.687185,
+          0.345794,
+          119.21717,
+          146.123645
+        ],
+        "trace": "/Volumes/PRO-G40/Code/ternary/runs/m5c-native-rollout-parity-20261116/ordinary/9220be22b347eab4d1f1affadadfe59404730cf162f9a708b2c6a057eeda9064/attempt_4/trace.npy"
+      }
+    ],
+    "optimized": [
+      {
+        "status": 1,
+        "events": 44,
+        "forced": 26,
+        "charged_calls": 3,
+        "timing": [
+          0.945113,
+          3.537904,
+          0.062088,
+          2.376266,
+          1.099526
+        ],
+        "trace": "/Volumes/PRO-G40/Code/ternary/runs/m5c-native-rollout-parity-20261116/optimized/b9826c84a98687e925a5ec52194ce9bf2164748e59a4ddbbb41b72989828b948/attempt_0/trace.npy"
+      },
+      {
+        "status": 1,
+        "events": 101,
+        "forced": 81,
+        "charged_calls": 2,
+        "timing": [
+          0.724966,
+          6.782175,
+          0.070627,
+          2.694636,
+          4.016862
+        ],
+        "trace": "/Volumes/PRO-G40/Code/ternary/runs/m5c-native-rollout-parity-20261116/optimized/b9826c84a98687e925a5ec52194ce9bf2164748e59a4ddbbb41b72989828b948/attempt_1/trace.npy"
+      },
+      {
+        "status": 1,
+        "events": 101,
+        "forced": 81,
+        "charged_calls": 2,
+        "timing": [
+          0.754437,
+          7.12662,
+          0.074783,
+          2.813041,
+          4.238733
+        ],
+        "trace": "/Volumes/PRO-G40/Code/ternary/runs/m5c-native-rollout-parity-20261116/optimized/b9826c84a98687e925a5ec52194ce9bf2164748e59a4ddbbb41b72989828b948/attempt_2/trace.npy"
+      },
+      {
+        "status": 1,
+        "events": 920,
+        "forced": 850,
+        "charged_calls": 1,
+        "timing": [
+          0.630821,
+          86.686632,
+          0.233604,
+          8.23785,
+          78.214703
+        ],
+        "trace": "/Volumes/PRO-G40/Code/ternary/runs/m5c-native-rollout-parity-20261116/optimized/b9826c84a98687e925a5ec52194ce9bf2164748e59a4ddbbb41b72989828b948/attempt_3/trace.npy"
+      },
+      {
+        "status": 1,
+        "events": 917,
+        "forced": 850,
+        "charged_calls": 1,
+        "timing": [
+          0.645045,
+          86.740664,
+          0.210088,
+          7.67055,
+          78.859542
+        ],
+        "trace": "/Volumes/PRO-G40/Code/ternary/runs/m5c-native-rollout-parity-20261116/optimized/b9826c84a98687e925a5ec52194ce9bf2164748e59a4ddbbb41b72989828b948/attempt_4/trace.npy"
+      }
+    ]
+  },
+  "long_forced_history_exercised": true,
+  "source_report": "/Volumes/PRO-G40/Code/ternary/runs/m5c-native-rollout-parity-20261116/result.json",
+  "source_report_sha256": "ffe48dfba769eef027ac89cce23953465f8e155e84455b65e1bcc491b4b52204"
+}
