@@ -1,0 +1,22 @@
+# Narrow HTTP fixture lifecycle. Protected pages must be committed before SEND
+# is consumed; a missing response is failure, never a successful force gap.
+import wire as W
+import actor_control as C
+import skill_call_control as F
+
+fn build(cfg:F.Config, terminal:int) -> F.Frontend {
+    let net=F.build(cfg)
+    let c=net.c
+    let x=net.inputs
+    let out=net.outputs
+    let terminal_ok=C.eqk(c,x[3],terminal)
+    let forced=C.eqk(c,x[4],1)
+    let finishing=W.w_gt(c,out[12],C.kon(c,0))
+    let incomplete=C.band(c,finishing,C.inv(c,C.band(c,forced,terminal_ok)))
+    # Preserve existing explicit parser/abort failures. Only a consumed forced
+    # compact-page terminal can turn the live logical web ticket into success.
+    let false_success=C.band(c,incomplete,C.eqk(c,out[12],1))
+    out[12]=C.choose(c,false_success,C.kon(c,2),out[12])
+    out[13]=C.choose(c,false_success,C.kon(c,108),out[13])
+    return net
+}
