@@ -1,0 +1,113 @@
+# Graph-composition RL on M5c
+
+`tfs/graph_rl.py` trains the integer language policy to choose skill calls,
+arguments, references and stopping. Compiled skill weights are immutable.
+It starts from an existing checkpoint, generates attempts with that checkpoint,
+checks the attempts, and updates the policy once before sampling the next group.
+This is group-baseline REINFORCE with optional auxiliary cross-entropy, not
+multi-epoch clipped GRPO. No learned reward model or teacher language model is
+involved.
+
+## Execution and objective
+
+- The full integer hybrid decoder and trainer run through compiled tern programs
+  on Metal (`--device gpu`). CPU is also supported.
+- Calculator, sort/list operations, big arithmetic, VM, bind and echo execute from
+  their exported circuit weights through `space/web/tool_nets.c` on CPU. This is
+  the same C circuit executor used by the browser port. Python does orchestration,
+  dataset generation and reward calculation. It does not substitute a tool oracle
+  for an emitted circuit token. Every circuit output is additionally checked
+  against the independent Python spec, and a disagreement aborts the run.
+- Other skills, including the session filesystem, remain referenced in saved
+  checkpoints. They are not exercised by this initial RL curriculum. Unsupported
+  tool initiations and model-written reserved tokens fail the rollout.
+- Every graph gets G independently seeded attempts from the same policy snapshot.
+  The reward is 1 for a correct answer, exactly the requested ordered calls, valid
+  output and an explicit end token. Otherwise a valid attempt receives at most
+  0.2 for its correct call prefix. Invalid attempts receive zero. Correct guesses
+  without the requested calls cannot receive the terminal reward.
+- Advantage is reward minus the group's mean, in Q16. Constant-reward groups
+  have zero RL gradient. They may still train on the auxiliary examples.
+- The loss averages chosen-token CE within each attempt, weighted by its signed
+  advantage, then averages attempts within the group. Optional graph supervision
+  and language replay each add their own mean CE, with default coefficients 0.05
+  and 0.2. `--policy-weight 0` disables RL for the matched auxiliary-only control;
+  zero auxiliary coefficients give pure RL.
+- Prompts, forced skill outputs and padding positions have target -1 and weight
+  zero. Forced results remain in context and can affect gradients of later
+  decisions. The integer backward path scales **both** levels of the grouped
+  output head's gradients by the signed Q16 weights.
+  A very short failed attempt can have a large per-token weight beside long
+  attempts. If needed, one positive factor scales the entire batch objective so
+  every weight stays within ±64 Q16, keeping dlogits inside int32. This preserves
+  direction and the policy/auxiliary ratio up to Q16 rounding; the factor is logged.
+- Training samples use temperature 1, top-k 0 and `raw_policy=1`. This disables
+  inference's padding mask so the sampled distribution matches the integer CE
+  distribution. Invalid tokens are failures, never silently rejected/resampled.
+  Evaluation uses greedy selection under the same raw-policy contract. Its scores
+  are not directly interchangeable with deployment's masked-sampler scores.
+- A batch holds separate conversation rows, padded only to that batch's longest
+  sequence. There is no 8K padding, no concatenation of unrelated conversations,
+  and no truncation of teacher examples. The first RL update resets optimizer
+  state; subsequent updates retain it. The tied embedding retains its trit update.
+
+`examples/hybrid_int_train.tern policy_step STATE BATCH OUT` consumes `tok.npy`,
+`tgt.npy` and signed Q16 `weights.npy`, all B×T int64 arrays. It evaluates the entire
+batch at one snapshot and makes one update. `update=0` writes gradients for parity
+tests. The output retains the original context configuration, tokenizer, grouped
+head map, RoPE, query quantization, attention windows, action metadata and circuit
+references. Adapters and code gates are explicitly unsupported by this mode.
+
+## Data and evaluation
+
+The generator uses `tfs/graphs.py`'s executable graph oracles and verified teacher
+tapes. The initial curriculum uses calc/sort/big/vm and 1–4-node graphs. The
+held-out set has disjoint graph shapes, phrasing sets and operand keys. Pass earlier
+pretraining `keys.json` files with `--exclude` to exclude their operand keys too;
+this does not establish exclusion from every historical corpus. The `train.json`
+and `test.json` files are frozen before rollout sampling. Neither test teachers
+nor test outcomes enter a training batch.
+
+Language replay respects a corpus's existing token loss mask. Replay and language
+validation require matching base token IDs. The language check uses fixed held-out
+windows and reports CE before and after; a rise of at most 0.03 nats is the local
+retention gate. This small panel is not a replacement for the archived full
+assistant and language suites. No checkpoint is automatically promoted.
+
+## Running
+
+Compile `examples/hybrid_int_gen.tern` and `examples/hybrid_int_train.tern` using
+`tern.compiler.build`, including this revision's `raw_policy` and `policy_step`
+options. Then, from the repository root:
+
+```sh
+python -m tfs.graph_rl prepare --step "$M5C_STEP" --out "$DATA_DIR" \
+  --train 128 --test 24 --lengths 1,2,3,4 --exclude "$M5C_GRAPH_KEYS"
+python -m tfs.graph_rl run --step "$M5C_STEP" --data "$DATA_DIR" \
+  --out "$RUN_DIR" --decoder "$DECODER" --trainer "$TRAINER" \
+  --updates 64 --group 4 --budget 384 \
+  --replay "$LANGUAGE_TRAIN" --language-valid "$LANGUAGE_VALID"
+```
+
+Run the control from the **same starting checkpoint**, same data and seed, in a
+different output directory with `--policy-weight 0`. Each run preserves its
+configuration, sampled token tapes and written/forced flags, per-attempt rewards,
+integer training batches, checkpoints, baseline/final cases and language losses.
+`progress.json` distinguishes batches with an RL gradient from auxiliary-only
+updates. `result.json` records final results without selecting a checkpoint using
+the test set.
+An interrupted run can resume with identical arguments plus `--resume`, retaining
+the last completed checkpoint, baseline, replay RNG position and iteration seeds.
+
+## Validation
+
+`tests/test_graph_rl.py` checks target alignment and forced-token masking, the
+degenerate-group and auxiliary-control cases, reward requirements, and exact
+CPU/Metal gradient and optimizer-state agreement with the independent integer
+reference. Both flat and grouped output heads are covered. Full M5c runs additionally
+check compiled circuit/spec agreement on every consumed token.
+
+Results from the first local experiments are recorded separately in
+`docs/results/graph_rl/` when complete. A small before/after change alone cannot
+establish that RL improved generalization; compare the auxiliary-only control and
+report the sample count.
