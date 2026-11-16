@@ -1,4 +1,4 @@
-# Supplied-action CPU/native conformance only; no model-policy claim.
+# Supplied-action native conformance only (explicit launch uses Metal); no model-policy claim.
 import skill_session_v2 as Q
 import skill_bind_session as A
 import skill_calls as C

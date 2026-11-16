@@ -59,7 +59,7 @@ def check(package,actual,*,binding_profile="binding"):
                 canonical_fs_manifest_sha256=file_sha256(p/'fs/manifest.json'),
                 session_manifest_sha256=file_sha256(p/'session/manifest.json'),
                 binding_manifest_sha256=file_sha256(p/binding_profile/'manifest.json'),
-                actual_sha256=file_sha256(actual),scope='actual compiled canonical FS through full24 Session2 on CPU; supplied actions',
+                actual_sha256=file_sha256(actual),scope='actual compiled canonical FS through full24 Session2; supplied actions; native explicit launch requires Metal',
                 coverage=['calc27+13 prior result40 followed by stale-result reference rejection','write/read/list/delete','UTF8 payload','quoted binder text','raw foreign control stored as literal bytes',
                           'fresh actor child filesystem isolation','parent persistence after child','missing child/deleted key returns NONE (successful query terminal)' ])
 
