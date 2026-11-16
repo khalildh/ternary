@@ -26,10 +26,14 @@ involved.
   output and an explicit end token. Otherwise a valid attempt receives at most
   0.2 for its correct call prefix. Invalid attempts receive zero. Correct guesses
   without the requested calls cannot receive the terminal reward.
-- Advantage is reward minus the group's mean, in Q16. Constant-reward groups
+- Advantage is reward minus the group's mean, in Q16 (the rounding remainder is
+  assigned to the last member so the advantages sum to zero). Constant-reward groups
   have zero RL gradient. They may still train on the auxiliary examples.
-- The loss averages chosen-token CE within each attempt, weighted by its signed
-  advantage, then averages attempts within the group. Optional graph supervision
+- The policy loss is `sum_i A_i sum_t CE_it / sum_i number_of_decisions_i`, with a
+  **shared group denominator**. Identical action prefixes then cancel under the
+  centered advantages, even when attempt lengths differ. `--normalization sequence`
+  reproduces the initial experiment's per-attempt length normalization, which can
+  give those common prefixes a nonzero gradient. Optional graph supervision
   and language replay each add their own mean CE, with default coefficients 0.05
   and 0.2. `--policy-weight 0` disables RL for the matched auxiliary-only control;
   zero auxiliary coefficients give pure RL.

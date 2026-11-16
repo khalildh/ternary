@@ -43,12 +43,16 @@ def advantages(rewards):
     if r.ndim != 1 or len(r) < 2:
         raise ValueError("at least two rewards per group")
     # Keep rounding residual deterministic and bounded; identical rewards -> zero.
-    return r - int(r.sum()) // len(r)
+    a = r - int(r.sum()) // len(r)
+    a[-1] -= int(a.sum())  # distribute the sub-Q16 mean remainder; sum exactly zero
+    return a
 
 
-def policy_batch(samples, rewards, auxiliaries=(), policy_q16=Q16, return_scale=False):
+def policy_batch(samples, rewards, auxiliaries=(), policy_q16=Q16, return_scale=False, normalization="group"):
     """Build shifted targets, masking ALL non-decisions. Each sequence's chosen
-    tokens are averaged, then group-averaged. Aux coefficients are Q16. HM's
+    tokens share a group-wide denominator, so identical action prefixes cancel
+    under centered advantages. `sequence` reproduces the length-biased pilot.
+    Aux coefficients are Q16. HM's
     update normalizes by B*T, so row weights multiply by B*T. No truncation.
     samples: dict(prompt, reply, written); aux: (ids, target_mask, coefficient).
     """
@@ -57,17 +61,21 @@ def policy_batch(samples, rewards, auxiliaries=(), policy_q16=Q16, return_scale=
     if not 0 <= policy_q16 <= Q16:
         raise ValueError("policy weight must be in [0, 1]")
     a = advantages(rewards) * policy_q16 // Q16
+    if normalization not in ("group", "sequence"):
+        raise ValueError("unknown policy normalization")
+    group_tokens = max(1, sum(sum(s["written"]) for s in samples))
     rows = []
     for s, adv in zip(samples, a):
         if len(s["reply"]) != len(s["written"]) or not s["prompt"]:
             raise ValueError("invalid rollout")
         ids = s["prompt"] + s["reply"]
         mask = [0] * len(s["prompt"]) + s["written"]
-        rows.append((ids, mask, int(adv), len(samples)))
+        denom = group_tokens if normalization == "group" else len(samples) * max(1, sum(mask))
+        rows.append((ids, mask, int(adv), denom))
     for ids, mask, coef in auxiliaries:
         if len(ids) != len(mask) or coef < 0:
             raise ValueError("invalid auxiliary sequence")
-        rows.append((ids, mask, int(coef), 1))
+        rows.append((ids, mask, int(coef), max(1, sum(mask[1:]))))
     T = max(len(ids) - 1 for ids, *_ in rows)
     N = len(rows) * T
     tok = np.zeros((len(rows), T), np.int64)
@@ -78,7 +86,7 @@ def policy_batch(samples, rewards, auxiliaries=(), policy_q16=Q16, return_scale=
         n = len(ids) - 1
         tok[i, :n] = ids[:-1]
         tgt[i, :n] = np.where(m, ids[1:], -1)
-        w = round(coef * N / (divisor * max(1, int(m.sum()))))
+        w = round(coef * N / divisor)
         weights[i, :n] = np.where(m, w, 0)
     peak = int(np.abs(weights).max())
     cap = 64 * Q16  # |dlogits| <= 2^24: leave headroom in signed int32.
@@ -395,7 +403,8 @@ def run_training(a):
             aux.append((ids, mask, round(a.replay_weight * Q16)))
         batch = out / f"batch_{iteration:04d}"
         batch.mkdir(exist_ok=a.resume)
-        arrays, gradient_scale = policy_batch(samples, rewards, aux, round(a.policy_weight * Q16), return_scale=True)
+        arrays, gradient_scale = policy_batch(samples, rewards, aux, round(a.policy_weight * Q16),
+                                              return_scale=True, normalization=a.normalization)
         for name, arr in zip(("tok", "tgt", "weights"), arrays):
             np.save(batch / f"{name}.npy", arr)
         dump(batch / "rollouts.json", dict(case=case, samples=samples, scores=scores,
@@ -457,6 +466,7 @@ def main():
     run.add_argument("--lr", type=int, default=16777)
     run.add_argument("--hint-weight", type=float, default=0.05)
     run.add_argument("--policy-weight", type=float, default=1.0, help="0: matched auxiliary-only control")
+    run.add_argument("--normalization", choices=("group", "sequence"), default="group")
     run.add_argument("--replay")
     run.add_argument("--replay-weight", type=float, default=0.2)
     run.add_argument("--replay-length", type=int, default=128)

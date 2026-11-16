@@ -39,12 +39,24 @@ def test_auxiliary_does_not_make_degenerate_group_rl():
 def test_short_failure_scales_whole_batch_without_overflow():
     samples = [dict(prompt=[1], reply=[2] * 1000, written=[True] + [False] * 999),
                dict(prompt=[1], reply=[3] * 1000, written=[True] * 1000)]
-    (_, tgt, w), scale = policy_batch(samples, [0, 65536], return_scale=True)
+    (_, tgt, w), scale = policy_batch(samples, [0, 65536], return_scale=True, normalization="sequence")
     assert 0 < scale < 1
     assert np.abs(w).max() == 64 * 65536
     assert w[0, 0] < 0 and (w[1] > 0).all()
     assert not w[tgt < 0].any()
     assert abs(int(w[0, 0]) + int(w[1].sum())) <= 1000  # only Q16 rounding
+
+
+def test_group_normalization_cancels_identical_action_prefix():
+    # Both attempts chose the same first action, but one failed after one token.
+    # Unequal length normalization wrongly assigns that common action a gradient.
+    samples = [dict(prompt=[1], reply=[2], written=[True]),
+               dict(prompt=[1], reply=[2, 3, 4, 5], written=[True] * 4)]
+    _, _, group = policy_batch(samples, [0, 65536])
+    _, _, sequence = policy_batch(samples, [0, 65536], normalization="sequence")
+    assert int(group[:, 0].sum()) == 0
+    assert int(sequence[:, 0].sum()) != 0
+    assert int(advantages([0, 4369, 4369, 4369]).sum()) == 0
 
 
 def test_reward_requires_calls_and_stopping():
