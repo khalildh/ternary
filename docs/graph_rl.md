@@ -120,7 +120,7 @@ reference, including accumulation and a resumed trit update. Both flat and group
 output heads are covered. Full M5c runs additionally
 check compiled circuit/spec agreement on every consumed token.
 
-Results from the first local experiments are recorded separately in
-`docs/results/graph_rl/` when complete. A small before/after change alone cannot
+Results from the completed local experiments are recorded in
+[the experiment report](results/graph_rl/report.md). A small before/after change alone cannot
 establish that RL improved generalization; compare the auxiliary-only control and
 report the sample count.

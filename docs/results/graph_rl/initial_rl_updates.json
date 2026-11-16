@@ -1,0 +1,1709 @@
+[
+  {
+    "iteration": 1,
+    "case": "train-0000",
+    "rewards": [
+      0,
+      13107,
+      13107,
+      13107
+    ],
+    "advantages": [
+      -9830,
+      3277,
+      3277,
+      3277
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0001",
+    "shape": [
+      6,
+      156
+    ],
+    "policy_gradient": true,
+    "successes": 0,
+    "forced_tokens_verified": 277,
+    "seconds": 9.895830333000049
+  },
+  {
+    "iteration": 2,
+    "case": "train-0001",
+    "rewards": [
+      65536,
+      65536,
+      65536,
+      65536
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0002",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": false,
+    "successes": 4,
+    "forced_tokens_verified": 72,
+    "seconds": 20.0962905830238
+  },
+  {
+    "iteration": 3,
+    "case": "train-0002",
+    "rewards": [
+      0,
+      0,
+      0,
+      4369
+    ],
+    "advantages": [
+      -1092,
+      -1092,
+      -1092,
+      3277
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0003",
+    "shape": [
+      6,
+      198
+    ],
+    "policy_gradient": true,
+    "successes": 0,
+    "forced_tokens_verified": 350,
+    "seconds": 32.11981516692322
+  },
+  {
+    "iteration": 4,
+    "case": "train-0003",
+    "rewards": [
+      13107,
+      4369,
+      4369,
+      4369
+    ],
+    "advantages": [
+      6554,
+      -2184,
+      -2184,
+      -2184
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0004",
+    "shape": [
+      6,
+      221
+    ],
+    "policy_gradient": true,
+    "successes": 0,
+    "forced_tokens_verified": 315,
+    "seconds": 43.72136654192582
+  },
+  {
+    "iteration": 5,
+    "case": "train-0004",
+    "rewards": [
+      65536,
+      65536,
+      13107,
+      65536
+    ],
+    "advantages": [
+      13108,
+      13108,
+      -39321,
+      13108
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0005",
+    "shape": [
+      6,
+      330
+    ],
+    "policy_gradient": true,
+    "successes": 3,
+    "forced_tokens_verified": 692,
+    "seconds": 58.821649292018265
+  },
+  {
+    "iteration": 6,
+    "case": "train-0005",
+    "rewards": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0006",
+    "shape": [
+      6,
+      215
+    ],
+    "policy_gradient": false,
+    "successes": 0,
+    "forced_tokens_verified": 318,
+    "seconds": 70.70972712500952
+  },
+  {
+    "iteration": 7,
+    "case": "train-0006",
+    "rewards": [
+      6553,
+      6553,
+      0,
+      6553
+    ],
+    "advantages": [
+      1639,
+      1639,
+      -4914,
+      1639
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0007",
+    "shape": [
+      6,
+      166
+    ],
+    "policy_gradient": true,
+    "successes": 0,
+    "forced_tokens_verified": 268,
+    "seconds": 82.43710058298893
+  },
+  {
+    "iteration": 8,
+    "case": "train-0007",
+    "rewards": [
+      8738,
+      0,
+      8738,
+      8738
+    ],
+    "advantages": [
+      2185,
+      -6553,
+      2185,
+      2185
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0008",
+    "shape": [
+      6,
+      239
+    ],
+    "policy_gradient": true,
+    "successes": 0,
+    "forced_tokens_verified": 193,
+    "seconds": 94.15642166696489
+  },
+  {
+    "iteration": 9,
+    "case": "train-0008",
+    "rewards": [
+      0,
+      0,
+      8738,
+      0
+    ],
+    "advantages": [
+      -2184,
+      -2184,
+      6554,
+      -2184
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0009",
+    "shape": [
+      6,
+      147
+    ],
+    "policy_gradient": true,
+    "successes": 0,
+    "forced_tokens_verified": 184,
+    "seconds": 105.05311970796902
+  },
+  {
+    "iteration": 10,
+    "case": "train-0009",
+    "rewards": [
+      65536,
+      65536,
+      65536,
+      65536
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0010",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": false,
+    "successes": 4,
+    "forced_tokens_verified": 228,
+    "seconds": 115.71356383292004
+  },
+  {
+    "iteration": 11,
+    "case": "train-0010",
+    "rewards": [
+      65536,
+      65536,
+      65536,
+      65536
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0011",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": false,
+    "successes": 4,
+    "forced_tokens_verified": 132,
+    "seconds": 126.00855066697113
+  },
+  {
+    "iteration": 12,
+    "case": "train-0011",
+    "rewards": [
+      4369,
+      4369,
+      0,
+      4369
+    ],
+    "advantages": [
+      1093,
+      1093,
+      -3276,
+      1093
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0012",
+    "shape": [
+      6,
+      247
+    ],
+    "policy_gradient": true,
+    "successes": 0,
+    "forced_tokens_verified": 450,
+    "seconds": 137.61456041701604
+  },
+  {
+    "iteration": 13,
+    "case": "train-0012",
+    "rewards": [
+      0,
+      0,
+      9830,
+      0
+    ],
+    "advantages": [
+      -2457,
+      -2457,
+      7373,
+      -2457
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0013",
+    "shape": [
+      6,
+      288
+    ],
+    "policy_gradient": true,
+    "successes": 0,
+    "forced_tokens_verified": 500,
+    "seconds": 150.45572383294348
+  },
+  {
+    "iteration": 14,
+    "case": "train-0013",
+    "rewards": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0014",
+    "shape": [
+      6,
+      191
+    ],
+    "policy_gradient": false,
+    "successes": 0,
+    "forced_tokens_verified": 243,
+    "seconds": 161.58329524996225
+  },
+  {
+    "iteration": 15,
+    "case": "train-0014",
+    "rewards": [
+      13107,
+      0,
+      65536,
+      0
+    ],
+    "advantages": [
+      -6553,
+      -19660,
+      45876,
+      -19660
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0015",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": true,
+    "successes": 1,
+    "forced_tokens_verified": 77,
+    "seconds": 172.34222995792516
+  },
+  {
+    "iteration": 16,
+    "case": "train-0015",
+    "rewards": [
+      0,
+      0,
+      0,
+      65536
+    ],
+    "advantages": [
+      -16384,
+      -16384,
+      -16384,
+      49152
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0016",
+    "shape": [
+      6,
+      371
+    ],
+    "policy_gradient": true,
+    "successes": 1,
+    "forced_tokens_verified": 0,
+    "seconds": 187.796703082975
+  },
+  {
+    "iteration": 17,
+    "case": "train-0016",
+    "rewards": [
+      0,
+      65536,
+      0,
+      0
+    ],
+    "advantages": [
+      -16384,
+      49152,
+      -16384,
+      -16384
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0017",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": true,
+    "successes": 1,
+    "forced_tokens_verified": 44,
+    "seconds": 198.21555504202843
+  },
+  {
+    "iteration": 18,
+    "case": "train-0017",
+    "rewards": [
+      3276,
+      3276,
+      6553,
+      6553
+    ],
+    "advantages": [
+      -1638,
+      -1638,
+      1639,
+      1639
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0018",
+    "shape": [
+      6,
+      221
+    ],
+    "policy_gradient": true,
+    "successes": 0,
+    "forced_tokens_verified": 280,
+    "seconds": 209.19746425002813
+  },
+  {
+    "iteration": 19,
+    "case": "train-0018",
+    "rewards": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0019",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": false,
+    "successes": 0,
+    "forced_tokens_verified": 110,
+    "seconds": 219.64466241700575
+  },
+  {
+    "iteration": 20,
+    "case": "train-0019",
+    "rewards": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0020",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": false,
+    "successes": 0,
+    "forced_tokens_verified": 87,
+    "seconds": 229.59992766694631
+  },
+  {
+    "iteration": 21,
+    "case": "train-0020",
+    "rewards": [
+      3276,
+      3276,
+      0,
+      0
+    ],
+    "advantages": [
+      1638,
+      1638,
+      -1638,
+      -1638
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0021",
+    "shape": [
+      6,
+      285
+    ],
+    "policy_gradient": true,
+    "successes": 0,
+    "forced_tokens_verified": 376,
+    "seconds": 241.13953399995808
+  },
+  {
+    "iteration": 22,
+    "case": "train-0021",
+    "rewards": [
+      0,
+      65536,
+      0,
+      65536
+    ],
+    "advantages": [
+      -32768,
+      32768,
+      -32768,
+      32768
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0022",
+    "shape": [
+      6,
+      400
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 0.21333333333333335,
+    "successes": 2,
+    "forced_tokens_verified": 60,
+    "seconds": 253.95670954196248
+  },
+  {
+    "iteration": 23,
+    "case": "train-0022",
+    "rewards": [
+      65536,
+      65536,
+      65536,
+      65536
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0023",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": false,
+    "gradient_scale": 1.0,
+    "successes": 4,
+    "forced_tokens_verified": 84,
+    "seconds": 263.5637643330265
+  },
+  {
+    "iteration": 24,
+    "case": "train-0023",
+    "rewards": [
+      65536,
+      0,
+      0,
+      8738
+    ],
+    "advantages": [
+      46968,
+      -18568,
+      -18568,
+      -9830
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0024",
+    "shape": [
+      6,
+      318
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 1,
+    "forced_tokens_verified": 678,
+    "seconds": 274.8579070830019
+  },
+  {
+    "iteration": 25,
+    "case": "train-0024",
+    "rewards": [
+      4369,
+      4369,
+      4369,
+      0
+    ],
+    "advantages": [
+      1093,
+      1093,
+      1093,
+      -3276
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0025",
+    "shape": [
+      6,
+      259
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 501,
+    "seconds": 284.9626655000029
+  },
+  {
+    "iteration": 26,
+    "case": "train-0025",
+    "rewards": [
+      9830,
+      3276,
+      9830,
+      9830
+    ],
+    "advantages": [
+      1639,
+      -4915,
+      1639,
+      1639
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0026",
+    "shape": [
+      6,
+      242
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 300,
+    "seconds": 295.66491849999875
+  },
+  {
+    "iteration": 27,
+    "case": "train-0026",
+    "rewards": [
+      4369,
+      8738,
+      0,
+      0
+    ],
+    "advantages": [
+      1093,
+      5462,
+      -3276,
+      -3276
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0027",
+    "shape": [
+      6,
+      155
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 163,
+    "seconds": 305.4377501249546
+  },
+  {
+    "iteration": 28,
+    "case": "train-0027",
+    "rewards": [
+      6553,
+      0,
+      6553,
+      6553
+    ],
+    "advantages": [
+      1639,
+      -4914,
+      1639,
+      1639
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0028",
+    "shape": [
+      6,
+      472
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 354,
+    "seconds": 317.62500729202293
+  },
+  {
+    "iteration": 29,
+    "case": "train-0028",
+    "rewards": [
+      0,
+      65536,
+      0,
+      0
+    ],
+    "advantages": [
+      -16384,
+      49152,
+      -16384,
+      -16384
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0029",
+    "shape": [
+      6,
+      412
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 1,
+    "forced_tokens_verified": 43,
+    "seconds": 331.4376618330134
+  },
+  {
+    "iteration": 30,
+    "case": "train-0029",
+    "rewards": [
+      3276,
+      3276,
+      3276,
+      0
+    ],
+    "advantages": [
+      819,
+      819,
+      819,
+      -2457
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0030",
+    "shape": [
+      6,
+      342
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 466,
+    "seconds": 342.44736587500665
+  },
+  {
+    "iteration": 31,
+    "case": "train-0030",
+    "rewards": [
+      65536,
+      65536,
+      0,
+      65536
+    ],
+    "advantages": [
+      16384,
+      16384,
+      -49152,
+      16384
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0031",
+    "shape": [
+      6,
+      396
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 3,
+    "forced_tokens_verified": 427,
+    "seconds": 352.8117360000033
+  },
+  {
+    "iteration": 32,
+    "case": "train-0031",
+    "rewards": [
+      65536,
+      65536,
+      65536,
+      0
+    ],
+    "advantages": [
+      16384,
+      16384,
+      16384,
+      -49152
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0032",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 3,
+    "forced_tokens_verified": 0,
+    "seconds": 362.0996845830232
+  },
+  {
+    "iteration": 33,
+    "case": "train-0032",
+    "rewards": [
+      8738,
+      0,
+      8738,
+      0
+    ],
+    "advantages": [
+      4369,
+      -4369,
+      4369,
+      -4369
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0033",
+    "shape": [
+      6,
+      232
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 330,
+    "seconds": 372.9347319579683
+  },
+  {
+    "iteration": 34,
+    "case": "train-0033",
+    "rewards": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0034",
+    "shape": [
+      6,
+      248
+    ],
+    "policy_gradient": false,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 253,
+    "seconds": 383.87188645801507
+  },
+  {
+    "iteration": 35,
+    "case": "train-0034",
+    "rewards": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0035",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": false,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 150,
+    "seconds": 393.50972891703714
+  },
+  {
+    "iteration": 36,
+    "case": "train-0035",
+    "rewards": [
+      65536,
+      13107,
+      65536,
+      13107
+    ],
+    "advantages": [
+      26215,
+      -26214,
+      26215,
+      -26214
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0036",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 2,
+    "forced_tokens_verified": 84,
+    "seconds": 403.337194791995
+  },
+  {
+    "iteration": 37,
+    "case": "train-0036",
+    "rewards": [
+      8738,
+      0,
+      0,
+      4369
+    ],
+    "advantages": [
+      5462,
+      -3276,
+      -3276,
+      1093
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0037",
+    "shape": [
+      6,
+      304
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 261,
+    "seconds": 413.97980337496847
+  },
+  {
+    "iteration": 38,
+    "case": "train-0037",
+    "rewards": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0038",
+    "shape": [
+      6,
+      199
+    ],
+    "policy_gradient": false,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 208,
+    "seconds": 424.36376020801254
+  },
+  {
+    "iteration": 39,
+    "case": "train-0038",
+    "rewards": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0039",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": false,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 9,
+    "seconds": 435.0962353750365
+  },
+  {
+    "iteration": 40,
+    "case": "train-0039",
+    "rewards": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0040",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": false,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 53,
+    "seconds": 445.2996382920537
+  },
+  {
+    "iteration": 41,
+    "case": "train-0040",
+    "rewards": [
+      6553,
+      0,
+      3276,
+      6553
+    ],
+    "advantages": [
+      2458,
+      -4095,
+      -819,
+      2458
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0041",
+    "shape": [
+      6,
+      288
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 416,
+    "seconds": 457.9792529999977
+  },
+  {
+    "iteration": 42,
+    "case": "train-0041",
+    "rewards": [
+      0,
+      65536,
+      65536,
+      0
+    ],
+    "advantages": [
+      -32768,
+      32768,
+      32768,
+      -32768
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0042",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 2,
+    "forced_tokens_verified": 69,
+    "seconds": 468.07312920794357
+  },
+  {
+    "iteration": 43,
+    "case": "train-0042",
+    "rewards": [
+      0,
+      0,
+      0,
+      4369
+    ],
+    "advantages": [
+      -1092,
+      -1092,
+      -1092,
+      3277
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0043",
+    "shape": [
+      6,
+      212
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 123,
+    "seconds": 479.56760133302305
+  },
+  {
+    "iteration": 44,
+    "case": "train-0043",
+    "rewards": [
+      0,
+      65536,
+      65536,
+      0
+    ],
+    "advantages": [
+      -32768,
+      32768,
+      32768,
+      -32768
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0044",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 2,
+    "forced_tokens_verified": 213,
+    "seconds": 489.58080912497826
+  },
+  {
+    "iteration": 45,
+    "case": "train-0044",
+    "rewards": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0045",
+    "shape": [
+      6,
+      268
+    ],
+    "policy_gradient": false,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 142,
+    "seconds": 500.7081693749642
+  },
+  {
+    "iteration": 46,
+    "case": "train-0045",
+    "rewards": [
+      6553,
+      0,
+      0,
+      6553
+    ],
+    "advantages": [
+      3277,
+      -3276,
+      -3276,
+      3277
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0046",
+    "shape": [
+      6,
+      174
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 194,
+    "seconds": 510.9358872920275
+  },
+  {
+    "iteration": 47,
+    "case": "train-0046",
+    "rewards": [
+      6553,
+      0,
+      0,
+      6553
+    ],
+    "advantages": [
+      3277,
+      -3276,
+      -3276,
+      3277
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0047",
+    "shape": [
+      6,
+      268
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 475,
+    "seconds": 521.8575929580256
+  },
+  {
+    "iteration": 48,
+    "case": "train-0047",
+    "rewards": [
+      4369,
+      0,
+      0,
+      0
+    ],
+    "advantages": [
+      3277,
+      -1092,
+      -1092,
+      -1092
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0048",
+    "shape": [
+      6,
+      230
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 305,
+    "seconds": 532.6687892080517
+  },
+  {
+    "iteration": 49,
+    "case": "train-0048",
+    "rewards": [
+      4369,
+      4369,
+      8738,
+      0
+    ],
+    "advantages": [
+      0,
+      0,
+      4369,
+      -4369
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0049",
+    "shape": [
+      6,
+      228
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 343,
+    "seconds": 543.3238441250287
+  },
+  {
+    "iteration": 50,
+    "case": "train-0049",
+    "rewards": [
+      0,
+      6553,
+      0,
+      0
+    ],
+    "advantages": [
+      -1638,
+      4915,
+      -1638,
+      -1638
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0050",
+    "shape": [
+      6,
+      248
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 247,
+    "seconds": 554.256365917041
+  },
+  {
+    "iteration": 51,
+    "case": "train-0050",
+    "rewards": [
+      6553,
+      6553,
+      0,
+      0
+    ],
+    "advantages": [
+      3277,
+      3277,
+      -3276,
+      -3276
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0051",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 73,
+    "seconds": 564.2020237500547
+  },
+  {
+    "iteration": 52,
+    "case": "train-0051",
+    "rewards": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0052",
+    "shape": [
+      6,
+      269
+    ],
+    "policy_gradient": false,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 13,
+    "seconds": 575.6580634999555
+  },
+  {
+    "iteration": 53,
+    "case": "train-0052",
+    "rewards": [
+      65536,
+      65536,
+      65536,
+      65536
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0053",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": false,
+    "gradient_scale": 1.0,
+    "successes": 4,
+    "forced_tokens_verified": 80,
+    "seconds": 585.5716984580504
+  },
+  {
+    "iteration": 54,
+    "case": "train-0053",
+    "rewards": [
+      0,
+      0,
+      65536,
+      0
+    ],
+    "advantages": [
+      -16384,
+      -16384,
+      49152,
+      -16384
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0054",
+    "shape": [
+      6,
+      128
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 1,
+    "forced_tokens_verified": 172,
+    "seconds": 595.744524333044
+  },
+  {
+    "iteration": 55,
+    "case": "train-0054",
+    "rewards": [
+      0,
+      65536,
+      65536,
+      65536
+    ],
+    "advantages": [
+      -49152,
+      16384,
+      16384,
+      16384
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0055",
+    "shape": [
+      6,
+      307
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 3,
+    "forced_tokens_verified": 32,
+    "seconds": 607.8758804169483
+  },
+  {
+    "iteration": 56,
+    "case": "train-0055",
+    "rewards": [
+      6553,
+      0,
+      6553,
+      65536
+    ],
+    "advantages": [
+      -13107,
+      -19660,
+      -13107,
+      45876
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0056",
+    "shape": [
+      6,
+      418
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 1,
+    "forced_tokens_verified": 181,
+    "seconds": 620.8155357500073
+  },
+  {
+    "iteration": 57,
+    "case": "train-0056",
+    "rewards": [
+      0,
+      0,
+      0,
+      3276
+    ],
+    "advantages": [
+      -819,
+      -819,
+      -819,
+      2457
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0057",
+    "shape": [
+      6,
+      309
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 453,
+    "seconds": 632.20599829196
+  },
+  {
+    "iteration": 58,
+    "case": "train-0057",
+    "rewards": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0058",
+    "shape": [
+      6,
+      136
+    ],
+    "policy_gradient": false,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 79,
+    "seconds": 642.247864666977
+  },
+  {
+    "iteration": 59,
+    "case": "train-0058",
+    "rewards": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0059",
+    "shape": [
+      6,
+      197
+    ],
+    "policy_gradient": false,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 44,
+    "seconds": 652.2400062499801
+  },
+  {
+    "iteration": 60,
+    "case": "train-0059",
+    "rewards": [
+      0,
+      0,
+      0,
+      6553
+    ],
+    "advantages": [
+      -1638,
+      -1638,
+      -1638,
+      4915
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0060",
+    "shape": [
+      6,
+      174
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 249,
+    "seconds": 662.8148387919646
+  },
+  {
+    "iteration": 61,
+    "case": "train-0060",
+    "rewards": [
+      65536,
+      6553,
+      65536,
+      65536
+    ],
+    "advantages": [
+      14746,
+      -44237,
+      14746,
+      14746
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0061",
+    "shape": [
+      6,
+      159
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 3,
+    "forced_tokens_verified": 286,
+    "seconds": 673.2400535000488
+  },
+  {
+    "iteration": 62,
+    "case": "train-0061",
+    "rewards": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0062",
+    "shape": [
+      6,
+      156
+    ],
+    "policy_gradient": false,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 188,
+    "seconds": 683.3507407919969
+  },
+  {
+    "iteration": 63,
+    "case": "train-0062",
+    "rewards": [
+      0,
+      8738,
+      8738,
+      0
+    ],
+    "advantages": [
+      -4369,
+      4369,
+      4369,
+      -4369
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0063",
+    "shape": [
+      6,
+      318
+    ],
+    "policy_gradient": true,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 600,
+    "seconds": 694.8206884999527
+  },
+  {
+    "iteration": 64,
+    "case": "train-0063",
+    "rewards": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "advantages": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0064",
+    "shape": [
+      6,
+      279
+    ],
+    "policy_gradient": false,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 255,
+    "seconds": 705.9183704579482
+  }
+]
