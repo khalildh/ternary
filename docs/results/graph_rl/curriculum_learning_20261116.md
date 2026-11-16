@@ -1,10 +1,14 @@
 # M5c continuation rate, retention controls, and dependent-chain curriculum
 
-The new focused curriculum is improving development chain completion, but long
-chains remain weak and final evaluation is pending. Original M5c remains the
-recommended checkpoint. These are full M5c Metal training/inference runs with
-six CPU C compiled circuits; they do not evaluate the complete filesystem,
-actor, or browser workflow set.
+The completed 128-update curriculum improves exact completion on a reserved
+dependent-chain panel from **76/384 to 119/384**. Three-call completion rises
+8/128→26/128, but four-call completion remains only 8/128. Broader final panels
+show smaller exact-completion gains; unfamiliar-structure answer accuracy
+declines 216/512→204/512. This establishes learning of the trained chain families,
+not elimination of forgetting or general tool competence. No checkpoint is
+automatically promoted. These are full M5c Metal training/inference runs with
+six CPU C compiled circuits. A separate native Metal filesystem/binding audit
+is described below; neither experiment establishes actor/browser coverage.
 
 ## Remaining forgetting and the continuation rate
 
@@ -73,38 +77,43 @@ model scoring on the reserved set.
 The predeclared checkpoint-selection rule requires no net loss versus original
 M5c on broad128 or OOD64 and language CE within +.01, then maximizes family192
 exact completion. The previous rejected 512-case final panel is retired and is
-not reused for selection or evaluation. New reserved final cases remain unscored
-by the model until selection.
+not reused for selection or evaluation. New reserved final cases were not scored
+by either model until checkpoint selection was frozen.
 
 The focused run preserves the original optimizer, inherits LR 1677, uses eight
 graphs/update, four attempts/graph and the same .5/.2 graph/language auxiliary
-coefficients. Training rollout budget is 256 (longest teacher is 234); evaluation
-budget remains 384. Each conversation retains its own context. The runner can
+coefficients. Training rollout budget is 256 (longest teacher is 234); the
+development evaluation budget is 384. Each conversation retains its own context. The runner can
 stop cleanly after a durable checkpoint for GPU sharing and resume with unchanged
 training arguments. No incomplete run is labeled complete.
 
-## Development results so far
+## Completed development and checkpoint selection
 
 | Checkpoint | Family chains | Two calls | Three calls | Four calls | Broad128 | OOD64 | Language CE |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Original M5c | 38/192 | 31/64 | 5/64 | 2/64 | 53 | 19 | 3.674947 |
 | Update 32 | 49/192 | 39/64 | 8/64 | 2/64 | 57 | 20 | 3.676284 |
 | Update 64 | 50/192 | 43/64 | 7/64 | 0/64 | 54 | 18 | 3.673527 |
+| Update 96 | 60/192 | 39/64 | 17/64 | 4/64 | 54 | 17 | 3.673135 |
+| Update 128, selected | **63/192** | 42/64 | 15/64 | 6/64 | 55 | 21 | **3.671108** |
 
 Update 32 gains 17 and loses six family cases; broad128 gains eight and loses
 four. Family explicit stopping rises 190→192/192. All accepted backward passes
 have zero reported saturation; saturated attempts are discarded and retried
-before updating. These results support continuing the unchanged run. They do
+before updating. Across all 128 updates, 221 saturation events occurred in
+discarded attempts, with zero in accepted passes. These results do
 not establish a general tool-use improvement or an RL-specific gain: the
 objective includes graph-teacher CE and has no matched auxiliary-only control
 for this focused run yet.
 
-Update 64 fails the OOD retention gate (18 versus 19). Its overall family gain
-is concentrated in two-call chains; four-call completion declines to zero. It
-is not selected over update 32. The planned indexed run remains unfinished.
+Updates 64 and 96 fail the OOD retention gate. Update 128 passes all development
+gates and wins the predeclared selection rule. The run processed 1,024 training
+graphs and 4,096 sampled attempts. Its language CE improves slightly on the same
+30,898 targets; that is a language-loss retention check, not an assessment of
+open-ended conversational quality.
 
-A separate teacher-lowering experiment is being prepared. The existing compiled
-binder can read the latest result through `<|arg_rk|>`; immediate dependencies
+A separate matched 32-update teacher-lowering experiment was completed. The
+existing compiled binder can read the latest result through `<|arg_rk|>`; immediate dependencies
 need not require the policy to count absolute call indices. The optional lowering
 preserves explicit older-result references and excludes ask/literal sources and
 injected error-recovery traces. The paired corpus has identical prompts,
@@ -115,8 +124,102 @@ passed actual C-circuit and independent-spec verification, including exact
 written/forced masks and 281,056 forced tokens, with `TERN_NO_GPU=1` set. Twelve
 CPU graph/curriculum tests also pass, including mixed latest/older references,
 list-element references, literal/ask exclusions and error-recovery rejection.
-A matched training comparison remains pending; equivalence does not establish
-improved learning.
+The latest-result arm scores 40/192 family tasks, 53/128 broad tasks and 16/64
+OOD tasks, compared with 49/192, 57/128 and 20/64 for indexed references at the
+same update. It fails selection and is stopped after 32 updates. Its directory
+contains `latest128` because 128 was the configured maximum, not completed work.
+The first training batch has identical sampled attempts, rewards, advantages,
+replay choices and row weights; only 12 teacher inputs and 12 targets differ.
+Initial CE on those reference decisions is much higher for latest-result aliases
+(5.086 versus .560), so a simpler notation is not automatically easier for this
+checkpoint. Indexed references remain the default. This negative control is
+reported rather than promoted.
+
+## Reserved final evaluation
+
+The checkpoint and selection record were frozen before scoring. All panels and
+both models use the same 512-event budget, selected before any reserved model
+evaluation: the longest OOD gold trace needs 388 events and would not fit the
+384-event development budget. No training or selection uses these final scores.
+
+| Reserved panel | Exact task: original → selected | Correct answer: original → selected | Paired gains / losses |
+| --- | ---: | ---: | ---: |
+| Repeated families, fresh constants (384) | **76 → 119** | 95 → 140 | 53 / 10 |
+| Broad generator distribution (256) | 106 → 115 | 144 → 155 | 22 / 13 |
+| Unfamiliar structures/wording (512) | 135 → 142 | **216 → 204** | 18 / 11 |
+
+Exact task success requires the requested resolved calls in order, the final
+answer, and stopping. An answer alone can be correct despite skipped or incorrect
+intermediate operations. No compiled/spec discrepancies occurred in these runs.
+Family exact completion by chain length is 66→85/128 for two calls, 8→26/128 for
+three, and 2→8/128 for four. Stopping improves 380→384/384 on the family panel.
+
+Family-cluster bootstrap gives a +11.20 percentage-point exact-completion gain
+with a 95% interval of [+5.47, +17.19]. Shape-cluster intervals for the broader
+panels include zero: broad +3.52 points [−.84, +8.08]; OOD +1.37 points
+[−1.31, +3.62]. These intervals are conditional on the generated panels, not
+replicate training seeds. The strong evidence is for the repeated chain families.
+
+The OOD answer regression is real: 18 answers are gained and 30 lost. Ten of
+those lost answers were previously fully correct tasks; twenty had correct
+answers without the exact requested calls. Trace inspection finds wrong result
+references, skipped later calls, and unnecessary calls after reaching the answer.
+The focused curriculum has no zero-/one-call tasks and places VM only first
+(its current generator has literal operands), so its procedural coverage is
+narrow. This is a plausible source of remaining specialization, not an isolated
+causal proof. The final panels are now consumed and must not become tuning data.
+
+Selected local checkpoint:
+`runs/m5c-family128-20261116/step_0128`.
+Selection, panel hashes, full saved model tapes, budgets and paired statistics:
+`runs/m5c-family-final-20261116/{selection,evaluation,panels,result}.json`.
+Original `runs/tools-unified-m5c/step_05860` remains intact. This checkpoint is a
+chain-learning candidate, not an established replacement across all skills.
+
+## Native filesystem and binding retention audit
+
+A separate frozen prompt-only set exercises actual model-selected continuations
+through the Session2 native Metal runner. It loads the current 24-component
+package with `binding_v2`; loading components does not mean invoking all of them.
+Twelve cases request in-model filesystem operations, and eight request bound
+arithmetic/sort chains. No gold assistant actions are prefilled. Both models use
+the same 128-event budget, fresh session and Calls ledger per case, and pinned
+binary, package, corpus and model files. Execution is five four-case blocks per
+model; all ten processes completed. The original-model budget-specific cache
+also passed an exact full-M5c GPU parity check against the 2,048-position cache.
+
+| Native workflow group | Original | Selected |
+| --- | ---: | ---: |
+| In-model filesystem | 0/12 | 0/12 |
+| Bound arithmetic/sort | 1/8 | 2/8 |
+| Total | 1/20 | 2/20 |
+
+Both models stop correctly on 19/20 and remain within budgets on 20/20. One case
+per model is protocol-blocked. The filesystem failures already occur in original
+M5c and cannot be attributed to this continuation. They still prevent any claim
+of reliable natural-prompt full-workflow use. Component gold verification and
+mask compatibility checks are separate from autonomous model success. This
+small authored set is not claimed exhaustively deduplicated against historical
+training corpora; it has not been used in this continuation.
+
+An evaluation defect initially scored both models 0/20: the scorer treated the
+pure output-copy companion as an extra requested operation. Scorer v2 exempts
+only unrequested `echo.copy_latest` with a successful ledger entry, MODEL opener,
+contiguous forced copy and consumed successful terminal. Failed/incomplete copies
+and other extra calls still fail. Raw actions, all ticket statuses, charged calls,
+event budgets and clean stopping remain checked. Eight scorer tests cover the
+exemption and its failure cases. The exact v1 scores are preserved; re-scoring
+the same frozen traces produced the table above without model reruns. Every
+trace/ledger hash, status and budget was checked unchanged.
+
+Native results and original scores:
+`runs/m5c-family-workflow-retention-20261116/{result,result.v1,plan}.json`.
+Scorer v2 SHA-256:
+`fcbce4c5f2ec55685025468c9e9d40d8ccb2fa1fb2eef226f1ba631be4c1dbe2`.
+The integration/scorer work is in [PR #420](https://github.com/khalildh/ternary/pull/420).
+Actor dispatch, external providers and browser execution are outside this test.
+
+## Failure mechanism and validation
 
 The failure tapes expose incorrect result references and omitted/incorrect
 later calls. In the four-call family panel, update 32 gets the first call right
@@ -140,5 +243,7 @@ oracles, alongside existing native gradient/optimizer parity tests.
 
 [Raw results, configurations and validation](curriculum_learning_20261116.json)
 include failed controls and the parameter-restoration attribution. Raw rollout
-tapes/checkpoints remain under the referenced local run directories. Final
-checkpoint selection and untouched evaluation are still pending.
+tapes/checkpoints remain under the referenced local run directories. The JSON
+also preserves the completed final evaluation and the rejected latest-result
+pilot. Workflow retention is reported separately because it uses a different
+native runtime and prompt distribution.
