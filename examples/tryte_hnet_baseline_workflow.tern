@@ -1,4 +1,4 @@
-# BASE DATA OUT UNUSED PACKAGE CASES EVENT_BUDGET GPU OFFSET
+# BASE DATA OUT UNUSED PACKAGE CASES EVENT_BUDGET GPU OFFSET BINDING
 # Complete raw-policy generation, pinned compiled execution, exact forced replay,
 # resumed generation and terminal detection. No teacher-selected tool calls.
 import hybrid_int_model as HM
@@ -10,7 +10,7 @@ import skill_bind_session as Bind
 import skill_calls as Calls
 import train_files as Files
 let a = args()
-assert(len(a) == 9, "baseline workflow: BASE DATA OUT UNUSED PACKAGE CASES BUDGET GPU OFFSET")
+assert(len(a) == 10, "baseline workflow: BASE DATA OUT UNUSED PACKAGE CASES BUDGET GPU OFFSET BINDING")
 let count = parse_int(a[5])
 let budget = parse_int(a[6])
 let gpu = a[7] == "1"
@@ -23,6 +23,17 @@ let masks = load_tensor(a[1] + "/legacy_mask.npy", "int8", 1)
 let docs = load_tensor(a[1] + "/documents.npy", "int64", 2)
 let controls = load_tensor(a[1] + "/controls.npy", "int8", 1)
 assert(offset + count <= len(docs), "workflow cannot repeat held-out cases")
+# Reserve the actual selected prompt/event budget, not a universal4096 cache.
+let maximum_prompt = 0
+for i in offset..offset + count {
+    let begin = docs[i][0]
+    let stop = begin + 1
+    while stop < docs[i][1] && masks[stop] == 0 { stop = stop + 1 }
+    assert(stop < docs[i][1] & stop - begin < 1024, "workflow prompt budget")
+    maximum_prompt = max(maximum_prompt, stop - begin)
+}
+let capacity = maximum_prompt + budget
+write_file(a[2] + "/cache_capacity.txt", str(capacity))
 HM.forward_only()
 let config = Dec.load_cfg(a[0])
 let weights = Dec.load_params_frozen(config, a[0])
@@ -41,13 +52,13 @@ HM.set_rope_int(ri)
 let cy = config
 if ry[0] > 0 { cy = Dec.with_bt(config, 1, ry[0]) }
 let options = [ry[1], ql, 32, 0, -1, 0, ri, 15]
-let model = Dec.new_opts(cy, weights, 1, 4096, gpu, options)
+let model = Dec.new_opts(cy, weights, 1, capacity, gpu, options)
 Dec.load_padding(model, a[0])
 if gpu { Dec.set_lazy(model, true) }
 let native = Native.load(a[4] + "/session")
-let root = Bind.create(native, a[4] + "/binding", 0, 1)
-let calls = Calls.load(a[4] + "/calls")
-assert(len(controls) == native.vocabulary & calls.caps == native.caps, "workflow package vocabulary/ledger")
+let root = Bind.create(native, a[9], 0, 1)
+let calls_template = Calls.load(a[4] + "/calls")
+assert(len(controls) == native.vocabulary & native.vocabulary == config.V & calls_template.caps == native.caps, "workflow package vocabulary/ledger")
 let result = zeros("float64", [count, 12])
 for c in 0..count {
     let doc = docs[offset + c]
@@ -56,19 +67,23 @@ for c in 0..count {
     assert(stop < doc[1] & stop - doc[0] < 1024 & ids[doc[0]] == 0, "workflow prompt bounds/BOS")
     let begin = clock_ns()
     let s = Bind.new_context(root, 0, c + 1)
-    let lm = Dec.new_opts_shared(cy, weights, 1, 4096, gpu, options, [model])
+    let calls = Calls.new_context(calls_template)
+    let lm = Dec.new_opts_shared(cy, weights, 1, capacity, gpu, options, [model])
     Dec.load_padding(lm, a[0])
     if gpu { Dec.set_lazy(lm, true) }
     gpu_batch_begin()
     Calls.queue_initialize(calls, s.actor, s.epoch)
     gpu_batch_end()
     W.feed(s, calls, 0, 0, 1)
-    let logits = Dec.step(lm, tensor([0], "int64"))
+    let prompt: list[tensor[int64, 1]] = []
+    for i in doc[0]..stop { push(prompt, tensor([ids[i]], "int64")) }
+    # Opaque prompt events cannot interleave tool forces, so the optimized
+    # original decoder may prefill them in its normal batched path.
+    let logits = Dec.feed(lm, prompt)
     Bind.user_begin(s)
     for i in doc[0] + 1..stop {
         Bind.user_token(s, ids[i])
         W.feed(s, calls, ids[i], 3, 0)
-        logits = Dec.step(lm, tensor([ids[i]], "int64"))
     }
     Bind.user_end(s)
     let prefill_seconds = float(clock_ns() - begin) / 1000000000.0
@@ -91,9 +106,9 @@ for c in 0..count {
             proposals = proposals + 1
             if gpu & config.NG > 0 { token = Dec.sample_independent(lm, [20261116], 0, [1])[0] } else if config.NG > 0 { token = Dec.sample2(logits[0], lm.X.GL[0], 0, config.V, 20261116, lm.pos[0], 0, 1) } else { token = targmax(logits[0]) }
         }
-        if role == 0 && s.control[2 + token] != 0 { status = 3; break }
         let frame = Codec.frame(token, controls[token] != 0, native.vocabulary)
         for j in 0..5 { emitted[at][j] = frame[j] }
+        if role == 0 && s.control[2 + token] != 0 { status = 3; break }
         logits = Dec.step(lm, tensor([token], "int64"))
         W.feed(s, calls, token, role, 1)
         W.record(s, calls, token, role, trace, at, [lm.pos[0], lm.pos[0]])

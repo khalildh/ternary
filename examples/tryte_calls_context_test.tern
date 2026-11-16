@@ -1,0 +1,33 @@
+# A new independent case gets a new budget; a new epoch alone does not reset it.
+import skill_calls as C
+let a = args()
+let first = C.load(a[0])
+let second = C.new_context(first)
+let actor = tensor([0], "int64")
+let epoch = tensor([1], "int64")
+let role = tensor([0], "int64")
+let outer = tensor([1], "int64")
+let request = zeros("int64", [2 * first.caps])
+request[1] = 1
+request[first.caps + 1] = 0
+for ledger in [first, second] {
+    gpu_batch_begin()
+    C.queue_initialize(ledger, actor, epoch)
+    gpu_batch_end()
+    assert(ledger.ledger.output[1] == 0, "independent case starts with empty budget")
+    gpu_batch_begin()
+    C.queue_admit(ledger, request, role, outer, actor, epoch)
+    gpu_batch_end()
+    assert(ledger.ledger.output[1] == 1 & ledger.admission[0] == 1 & ledger.admission[1] == 1,
+           "independent case gets its first ticket")
+}
+epoch[0] = 2
+gpu_batch_begin()
+C.queue_initialize(first, actor, epoch)
+C.queue_admit(first, request, role, outer, actor, epoch)
+gpu_batch_end()
+assert(first.ledger.output[1] == 1 & first.admission[0] == 0,
+       "epoch change must not evade the shared within-case budget")
+assert(second.ledger.output[1] == 1 & second.admission[0] == 1,
+       "other case ledger/admission must be private")
+print("PASS fresh independent case budgets and unchanged shared epoch budget")

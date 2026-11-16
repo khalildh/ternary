@@ -1,4 +1,4 @@
-# BASE DATA OUT OUTER PACKAGE CASES EVENT_BUDGET GPU OFFSET
+# BASE DATA OUT OUTER PACKAGE CASES EVENT_BUDGET GPU OFFSET BINDING
 # Complete raw-policy generation, pinned compiled execution, exact forced replay,
 # resumed generation and terminal detection. No teacher-selected tool calls.
 import hybrid_int_model as HM
@@ -12,7 +12,7 @@ import skill_bind_session as Bind
 import skill_calls as Calls
 import train_files as Files
 let a = args()
-assert(len(a) == 9, "tryte workflow: BASE DATA OUT OUTER PACKAGE CASES BUDGET GPU OFFSET")
+assert(len(a) == 10, "tryte workflow: BASE DATA OUT OUTER PACKAGE CASES BUDGET GPU OFFSET BINDING")
 let count = parse_int(a[5])
 let budget = parse_int(a[6])
 let gpu = a[7] == "1"
@@ -25,16 +25,27 @@ let masks = load_tensor(a[1] + "/legacy_mask.npy", "int8", 1)
 let docs = load_tensor(a[1] + "/documents.npy", "int64", 2)
 let controls = load_tensor(a[1] + "/controls.npy", "int8", 1)
 assert(offset + count <= len(docs), "workflow cannot repeat held-out cases")
+# Reserve the actual selected prompt/event budget, not a universal4096 cache.
+let maximum_prompt = 0
+for i in offset..offset + count {
+    let begin = docs[i][0]
+    let stop = begin + 1
+    while stop < docs[i][1] && masks[stop] == 0 { stop = stop + 1 }
+    assert(stop < docs[i][1] & stop - begin < 1024, "workflow prompt budget")
+    maximum_prompt = max(maximum_prompt, stop - begin)
+}
+let capacity = 1 + 5 * (maximum_prompt - 1 + budget)
+write_file(a[2] + "/cache_capacity.txt", str(capacity))
 let meta = load_tensor(a[3] + "/architecture.npy", "int64", 1)
 assert(len(meta) == 7 & meta[0] == 2 & meta[1] == 1 & meta[6] == 1, "workflow aligned architecture")
 HM.forward_only()
 let trunk = Main.load(a[0])
 let p = H.load(a[3])
-let model = Cached.create(p, trunk, 4096, gpu, true, meta[2], meta[3] == 1)
+let model = Cached.create(p, trunk, capacity, gpu, true, meta[2], meta[3] == 1)
 let native = Native.load(a[4] + "/session")
-let root = Bind.create(native, a[4] + "/binding", 0, 1)
-let calls = Calls.load(a[4] + "/calls")
-assert(len(controls) == native.vocabulary & calls.caps == native.caps, "workflow package vocabulary/ledger")
+let root = Bind.create(native, a[9], 0, 1)
+let calls_template = Calls.load(a[4] + "/calls")
+assert(len(controls) == native.vocabulary & calls_template.caps == native.caps, "workflow package vocabulary/ledger")
 let result = zeros("float64", [count, 12])
 for c in 0..count {
     let doc = docs[offset + c]
@@ -43,6 +54,7 @@ for c in 0..count {
     assert(stop < doc[1] & stop - doc[0] < 1024 & ids[doc[0]] == 0, "workflow prompt bounds/BOS")
     let begin = clock_ns()
     let s = Bind.new_context(root, 0, c + 1)
+    let calls = Calls.new_context(calls_template)
     let lm = Cached.new_actor(model)
     gpu_batch_begin()
     Calls.queue_initialize(calls, s.actor, s.epoch)
@@ -65,7 +77,7 @@ for c in 0..count {
     let status = 0  #0 exhausted;1 completion;2 invalid frame;3 blocked event;4 cache full
     let generation_start = clock_ns()
     for at in 0..budget {
-        if lm.trunk.pos[0] + 5 >= lm.trunk.Tmax { status = 4; break }
+        if lm.trunk.pos[0] + 5 > lm.trunk.Tmax { status = 4; break }
         let frame: list[int] = []
         let role = 0
         let token = -1

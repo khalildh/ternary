@@ -1,0 +1,85 @@
+tern: Metal heap window stride=16777216 index=0 length=33554432 retained_windows=1 retained_window_bytes=33554432 device_allocated_bytes=34029568
+tern: Metal heap window stride=16777216 index=9 length=33554432 retained_windows=2 retained_window_bytes=67108864 device_allocated_bytes=67584000
+tern: Metal heap window stride=16777216 index=10 length=33554432 retained_windows=3 retained_window_bytes=100663296 device_allocated_bytes=101138432
+tern: Metal heap window stride=16777216 index=11 length=33554432 retained_windows=4 retained_window_bytes=134217728 device_allocated_bytes=134692864
+tern: Metal heap window stride=16777216 index=12 length=33554432 retained_windows=5 retained_window_bytes=167772160 device_allocated_bytes=168247296
+tern: Metal heap window stride=16777216 index=13 length=33554432 retained_windows=6 retained_window_bytes=201326592 device_allocated_bytes=201801728
+tern: Metal heap window stride=16777216 index=14 length=33554432 retained_windows=7 retained_window_bytes=234881024 device_allocated_bytes=235356160
+tern: Metal heap window stride=16777216 index=15 length=33554432 retained_windows=8 retained_window_bytes=268435456 device_allocated_bytes=268910592
+tern: Metal heap window stride=16777216 index=16 length=33554432 retained_windows=9 retained_window_bytes=301989888 device_allocated_bytes=302465024
+tern: Metal heap window stride=16777216 index=17 length=33554432 retained_windows=10 retained_window_bytes=335544320 device_allocated_bytes=336019456
+tern: Metal heap window stride=16777216 index=70 length=33554432 retained_windows=11 retained_window_bytes=369098752 device_allocated_bytes=369573888
+tern: Metal heap window stride=16777216 index=71 length=33554432 retained_windows=12 retained_window_bytes=402653184 device_allocated_bytes=403128320
+tern: Metal heap window stride=16777216 index=72 length=33554432 retained_windows=13 retained_window_bytes=436207616 device_allocated_bytes=436682752
+tern: Metal heap window stride=16777216 index=79 length=33554432 retained_windows=14 retained_window_bytes=469762048 device_allocated_bytes=643858432
+tern: Metal heap window stride=16777216 index=77 length=33554432 retained_windows=15 retained_window_bytes=503316480 device_allocated_bytes=677412864
+tern: Metal heap window stride=16777216 index=80 length=33554432 retained_windows=16 retained_window_bytes=536870912 device_allocated_bytes=710967296
+tern: Metal heap window stride=16777216 index=81 length=33554432 retained_windows=17 retained_window_bytes=570425344 device_allocated_bytes=744521728
+tern: Metal heap window stride=16777216 index=82 length=33554432 retained_windows=18 retained_window_bytes=603979776 device_allocated_bytes=778076160
+tern: Metal heap window stride=16777216 index=83 length=33554432 retained_windows=19 retained_window_bytes=637534208 device_allocated_bytes=811630592
+tern: Metal heap window stride=16777216 index=84 length=33554432 retained_windows=20 retained_window_bytes=671088640 device_allocated_bytes=845185024
+tern: Metal heap window stride=16777216 index=259 length=33554432 retained_windows=21 retained_window_bytes=704643072 device_allocated_bytes=706560000
+tern: Metal heap window stride=16777216 index=240 length=33554432 retained_windows=22 retained_window_bytes=738197504 device_allocated_bytes=740114432
+tern: Metal heap window stride=16777216 index=261 length=33554432 retained_windows=23 retained_window_bytes=771751936 device_allocated_bytes=773668864
+tern: Metal heap window stride=16777216 index=239 length=33554432 retained_windows=24 retained_window_bytes=805306368 device_allocated_bytes=807223296
+tern: Metal heap window stride=16777216 index=102 length=33554432 retained_windows=25 retained_window_bytes=838860800 device_allocated_bytes=840777728
+tern: Metal heap window stride=16777216 index=228 length=33554432 retained_windows=26 retained_window_bytes=872415232 device_allocated_bytes=874332160
+tern: Metal heap window stride=16777216 index=258 length=33554432 retained_windows=27 retained_window_bytes=905969664 device_allocated_bytes=907886592
+tern: Metal heap window stride=16777216 index=103 length=33554432 retained_windows=28 retained_window_bytes=939524096 device_allocated_bytes=941441024
+tern: Metal heap window stride=16777216 index=227 length=33554432 retained_windows=29 retained_window_bytes=973078528 device_allocated_bytes=974995456
+tern: Metal heap window stride=16777216 index=260 length=33554432 retained_windows=30 retained_window_bytes=1006632960 device_allocated_bytes=1178025984
+tern: Metal heap window stride=16777216 index=247 length=33554432 retained_windows=31 retained_window_bytes=1040187392 device_allocated_bytes=1165639680
+tern: Metal heap window stride=16777216 index=248 length=33554432 retained_windows=32 retained_window_bytes=1073741824 device_allocated_bytes=1379319808
+tern: Metal heap window stride=16777216 index=249 length=33554432 retained_windows=33 retained_window_bytes=1107296256 device_allocated_bytes=1647640576
+tern: Metal heap window stride=16777216 index=252 length=33554432 retained_windows=34 retained_window_bytes=1140850688 device_allocated_bytes=1839595520
+tern: Metal heap window stride=16777216 index=253 length=33554432 retained_windows=35 retained_window_bytes=1174405120 device_allocated_bytes=2016280576
+tern: Metal heap window stride=16777216 index=254 length=33554432 retained_windows=36 retained_window_bytes=1207959552 device_allocated_bytes=2275065856
+tern: Metal heap window stride=16777216 index=256 length=33554432 retained_windows=37 retained_window_bytes=1241513984 device_allocated_bytes=1541636096
+tern: Metal heap window stride=16777216 index=257 length=33554432 retained_windows=38 retained_window_bytes=1275068416 device_allocated_bytes=1732313088
+tern: Metal heap window stride=16777216 index=50 length=33554432 retained_windows=39 retained_window_bytes=1308622848 device_allocated_bytes=1999372288
+tern: Metal heap window stride=16777216 index=51 length=33554432 retained_windows=40 retained_window_bytes=1342177280 device_allocated_bytes=2032926720
+tern: Metal heap window stride=16777216 index=52 length=33554432 retained_windows=41 retained_window_bytes=1375731712 device_allocated_bytes=2066481152
+tern: Metal heap window stride=16777216 index=53 length=33554432 retained_windows=42 retained_window_bytes=1409286144 device_allocated_bytes=2100035584
+tern: Metal heap window stride=16777216 index=54 length=33554432 retained_windows=43 retained_window_bytes=1442840576 device_allocated_bytes=2133590016
+tern: Metal heap window stride=16777216 index=55 length=33554432 retained_windows=44 retained_window_bytes=1476395008 device_allocated_bytes=2167144448
+tern: Metal heap window stride=16777216 index=56 length=33554432 retained_windows=45 retained_window_bytes=1509949440 device_allocated_bytes=2200698880
+tern: Metal heap window stride=16777216 index=57 length=33554432 retained_windows=46 retained_window_bytes=1543503872 device_allocated_bytes=2234253312
+tern: Metal heap window stride=16777216 index=58 length=33554432 retained_windows=47 retained_window_bytes=1577058304 device_allocated_bytes=2267807744
+tern: Metal heap window stride=16777216 index=59 length=33554432 retained_windows=48 retained_window_bytes=1610612736 device_allocated_bytes=2301362176
+tern: Metal heap window stride=16777216 index=60 length=33554432 retained_windows=49 retained_window_bytes=1644167168 device_allocated_bytes=2334916608
+tern: Metal heap window stride=16777216 index=61 length=33554432 retained_windows=50 retained_window_bytes=1677721600 device_allocated_bytes=2368471040
+tern: Metal heap window stride=16777216 index=62 length=33554432 retained_windows=51 retained_window_bytes=1711276032 device_allocated_bytes=2402025472
+tern: Metal heap window stride=16777216 index=63 length=33554432 retained_windows=52 retained_window_bytes=1744830464 device_allocated_bytes=2435579904
+tern: Metal heap window stride=16777216 index=64 length=33554432 retained_windows=53 retained_window_bytes=1778384896 device_allocated_bytes=2469134336
+tern: Metal heap window stride=16777216 index=65 length=33554432 retained_windows=54 retained_window_bytes=1811939328 device_allocated_bytes=2502688768
+tern: Metal heap window stride=16777216 index=66 length=33554432 retained_windows=55 retained_window_bytes=1845493760 device_allocated_bytes=2536243200
+tern: Metal heap window stride=16777216 index=67 length=33554432 retained_windows=56 retained_window_bytes=1879048192 device_allocated_bytes=2569797632
+tern: Metal heap window stride=16777216 index=68 length=33554432 retained_windows=57 retained_window_bytes=1912602624 device_allocated_bytes=1914519552
+tern: Metal heap window stride=16777216 index=69 length=33554432 retained_windows=58 retained_window_bytes=1946157056 device_allocated_bytes=1948073984
+tern: Metal heap window stride=16777216 index=262 length=33554432 retained_windows=59 retained_window_bytes=1979711488 device_allocated_bytes=2016067584
+tern: Metal heap window stride=16777216 index=263 length=33554432 retained_windows=60 retained_window_bytes=2013265920 device_allocated_bytes=2049622016
+tern: Metal heap window stride=16777216 index=266 length=33554432 retained_windows=61 retained_window_bytes=2046820352 device_allocated_bytes=2083176448
+tern: Metal heap window stride=16777216 index=265 length=33554432 retained_windows=62 retained_window_bytes=2080374784 device_allocated_bytes=2116730880
+tern: Metal heap window stride=16777216 index=264 length=33554432 retained_windows=63 retained_window_bytes=2113929216 device_allocated_bytes=2150285312
+tern: Metal heap window stride=16777216 index=267 length=33554432 retained_windows=64 retained_window_bytes=2147483648 device_allocated_bytes=2183839744
+tern: Metal heap window stride=16777216 index=268 length=33554432 retained_windows=65 retained_window_bytes=2181038080 device_allocated_bytes=2217394176
+tern: Metal heap window stride=16777216 index=269 length=33554432 retained_windows=66 retained_window_bytes=2214592512 device_allocated_bytes=2216509440
+gc: 248 collections, 13368 MB allocated, 4389608 KB live, heap high-water 4315 MB (0 MB used of a 0 MB page-locked arena), mark 0.049 s, sweep 0.006 s
+       27.65 real        20.34 user        11.63 sys
+          2408710144  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+              326280  page reclaims
+                 685  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                 221  voluntary context switches
+              289936  involuntary context switches
+        177770302231  instructions retired
+         80176715234  cycles elapsed
+          3086126296  peak memory footprint

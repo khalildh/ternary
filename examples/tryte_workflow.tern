@@ -22,6 +22,9 @@ fn decode_frame(frame: list[int], controls: tensor[int8, 1]) -> int {
 fn feed(s: Bind.Session, calls: Calls.Calls, token: int, role: int, enabled: int) {
     assert(token >= 0 & token < s.native.vocabulary, "workflow native token range")
     assert(role >= 0 & role <= 3 & enabled >= 0 & enabled <= 1, "workflow provenance range")
+    if role == 1 & enabled == 1 {
+        assert(s.control[0] == 1 & s.control[1] == token, "workflow forced event must come from current compiled arbitration")
+    }
     Bind.feed_native_event(s, calls, tensor([token], "int64"), tensor([role], "int64"), tensor([enabled], "int64"))
 }
 fn record(s: Bind.Session, calls: Calls.Calls, token: int, role: int,

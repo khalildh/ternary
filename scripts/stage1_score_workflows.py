@@ -128,10 +128,12 @@ def score(data,run):
         parts.update(stop=stop,budget=budgets['within_call_limit'] and budgets['within_event_limit'] and
                      not budgets['event_budget_hit'] and not budgets['cache_limit_hit'])
         parts['workflow']=all(v for k,v in parts.items() if k!='workflow')
-        rows.append(dict(index=index,id=case['id'],status=status,scores=parts,budgets=budgets,actual_actions=actual,
+        failure_category={0:'event_budget',1:'completed',2:'malformed_frame',3:'protocol_blocked',4:'cache_budget'}.get(status,'unknown')
+        rows.append(dict(index=index,id=case['id'],status=status,failure_category=failure_category,scores=parts,budgets=budgets,actual_actions=actual,
                          trace_sha256=file_sha256(run/f'trace_{local}.npy'),ledger_sha256=file_sha256(run/f'ledger_{local}.npy')))
     keys=list(rows[0]['scores']) if rows else []
     result=dict(version=1,cases=len(rows),successes={key:sum(int(r['scores'][key]) for r in rows) for key in keys},
+                status_counts={name:sum(r['failure_category']==name for r in rows) for name in ['completed','protocol_blocked','malformed_frame','event_budget','cache_budget','unknown']},
                 corpus_manifest_sha256=file_sha256(data/'manifest.json'),configuration=configuration,
                 exact_english_or_sentinel_match_used=False,policy_scope='model-selected runs only if input traces came from unmodified whole-workflow drivers',
                 rows=rows)

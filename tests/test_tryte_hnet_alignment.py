@@ -166,6 +166,19 @@ def test_aligned_driver_exact_continuation_and_controls(tmp_path):
         if mode=='fixed':np.testing.assert_array_equal(rows[:,8],[1,1])
         else:np.testing.assert_array_equal(rows[:,11:13],0)
 
+    # A fully masked scheduled window advances continuation metadata without
+    # changing any outer parameter or inventing a loss/update measurement.
+    np.save(data/'labels.npy',np.full_like(labels,-1))
+    skipped=tmp_path/'skipped'
+    run(skipped,whole,1,4)
+    for name in NAMES:
+        np.testing.assert_array_equal(np.load(skipped/(name+'.npy')),np.load(whole/(name+'.npy')))
+    skipped_rows=np.load(skipped/'documents.npy')
+    np.testing.assert_array_equal(skipped_rows[:,4:16],0)
+    assert skipped_rows[0,16]==4
+    np.testing.assert_array_equal(np.load(skipped/'architecture.npy'),[2,1,0,1,4,5,1])
+    np.save(data/'labels.npy',labels)
+
     # Cache equivalence must exercise nonzero attention/cube weights, not only
     # the identity training fixture. These are isolated temporary test assets.
     for name,rows,cols in mat_names(cfg):
@@ -179,3 +192,38 @@ def test_aligned_driver_exact_continuation_and_controls(tmp_path):
                           capture_output=True,text=True,timeout=45)
     assert result.returncode==0,result.stdout+result.stderr
     assert 'PASS cached normalized' in result.stdout
+
+
+@pytest.mark.parametrize('compiled',[False,True])
+def test_workflow_frame_validation(compiled):
+    command=[sys.executable,'-m','tern.test']
+    if compiled:command.append('--compiled')
+    command.append('examples/tryte_workflow_test.tern')
+    result=subprocess.run(command,cwd=ROOT,env={**os.environ,'TERN_NO_GPU':'1','TERN_DEVICE':'cpu'},
+                          capture_output=True,text=True,timeout=45)
+    assert result.returncode==0,result.stdout+result.stderr
+    assert '1 passed' in result.stdout
+
+
+@pytest.mark.parametrize('compiled',[False,True])
+def test_independent_workflow_call_budgets(tmp_path,compiled):
+    from test_skill_session_v2 import fixture
+    from tfs.native import file_sha256
+    from tfs.skill_calls import prepare
+    from tern.compiler import build
+    _,_,bundle=fixture(tmp_path)
+    calls=tmp_path/'calls'
+    prepare(bundle,file_sha256(bundle/'manifest.json'),calls,max_calls=1,actors=1)
+    source=ROOT/'examples/tryte_calls_context_test.tern'
+    if compiled:
+        if os.environ.get('TERN_NO_GPU')=='1':
+            pytest.skip('Native explicit skill kernels require Metal; interpreter covers CPU')
+        executable=tmp_path/'contexts'
+        build(source.read_text(),str(executable),path=str(source))
+        command=[str(executable)]
+    else:command=[sys.executable,'-m','tern',str(source)]
+    result=subprocess.run([*command,str(calls)],cwd=ROOT,
+                          env={**os.environ,'TERN_DEVICE':'cpu'},
+                          capture_output=True,text=True,timeout=120)
+    assert result.returncode==0,result.stdout+result.stderr
+    assert 'PASS fresh independent' in result.stdout

@@ -55,6 +55,10 @@ if a[3] == "-" {
     assign(p.enc, Train.identity(width) * 0.5)
     assign(p.dec, Train.identity(width) * 0.5)
     assign(p.down, p.down * 0.35)
+    # Independent projections avoid identity cosine + recurrence selecting only
+    # BOS. Seeded streams are shared by all controls; no teacher boundaries enter.
+    assign(p.wq, Train.random_matrix(width, width, 2.0 / sqrt(float(width)), 6))
+    assign(p.wk, Train.random_matrix(width, width, 2.0 / sqrt(float(width)), 7))
 } else {
     p = H.load(a[3])
     let meta = load_tensor(a[3] + "/architecture.npy", "int64", 1)
@@ -83,7 +87,13 @@ for step in 0..abs(steps) {
     let window = A.window(current.symbols, current.labels, current.offsets, doc[0], old_end)
     let supervised = 0
     for y in window.targets { if y >= 0 { supervised = supervised + 1 } }
-    assert(supervised > 0, "aligned adaptation: no supervised targets")
+    if supervised == 0 {
+        assign(result[step], tensor([float(chosen), float(doc[0]), float(old_end), float(len(window.input)),
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            float(iteration), float(is_replay), 0.0], "float64"))
+        print(format("step={} iteration={} doc={} skipped=no_supervised_targets", step, iteration, chosen))
+        continue
+    }
     let start = clock_ns()
     let encoded = H.encode_mode(p, window.input, true, period)
     let X = Main.context(trunk, len(encoded.starts), gpu)
