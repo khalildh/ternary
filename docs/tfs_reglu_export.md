@@ -18,10 +18,10 @@ affine forms share ordinary fixed-arity arithmetic functions; the wire addresses
 are literal arguments at every call site, and each function has fixed signs.
 Larger forms are emitted directly as checked arithmetic. Input scatter, initial
 state, constants and output gather also become direct assignments.
-Chunks with more than 16,000 source statements are split into ordinary functions
-at complete-gate boundaries, targeting 4,096 statements per function. This bounds
-native-compiler work without changing gate order or carrying affine accumulators
-across function calls.
+Chunks with more than 16,000 emitted source lines are split into ordinary
+functions at complete-gate boundaries, targeting 4,096 lines per function.
+Splitting preserves gate order and keeps each affine accumulator within one
+function.
 
 ```text
 packed archive                       exported standalone directory
@@ -88,7 +88,7 @@ are reused only when their source, header, compiler, flags and object hashes
 match. Build parallelism defaults to two, with a maximum of eight jobs. The full
 source is hundreds of megabytes, so compilation is a substantial one-time cost.
 The builder uses `-O1 -fno-inline-functions` to keep that cost practical; the
-existing packed C baseline uses its production `-O3` configuration. Compile,
+existing packed C baselines use their production `-O3` configuration. Compile,
 export and load times are separate from warm inference measurements.
 
 To distribute the compiled program for the same platform, copy `program.py`,
@@ -118,15 +118,17 @@ trajectories change a live skill result, provoke a mid-forward fault, exhaust
 the token budget and check frozen stopped states. A full changed-result
 conversation also runs through the isolated standard-library launcher.
 
-The speed measurement runs 28 complete conversation pairs: 14 distinct cases,
-two repetitions, randomized case order and counterbalanced executor order.
-Both executors use identical `Run` diagnostics; construction and parity checks
-are outside the timer. Every timed pair checks token/control/logit records,
+The speed measurement runs 28 matched groups of three complete conversations:
+14 distinct cases, two repetitions, randomized case order and executor order
+reversed on the second repetition. The backends are packed full evaluation,
+direct exported C, and the existing incremental packed executor. All use
+identical `Run` diagnostics; construction and parity checks are outside the
+timer. Every timed group checks token/control/logit records,
 skill events, forbidden attention and the entire final state. Correctness against
 the task teacher is reported separately: an exact exporter must preserve the
 original toy's out-of-range failures too.
 
-Memory is measured in separate fresh processes, each loading one format and
+Memory is measured in three separate fresh processes, each loading one backend and
 running two complete conversations. Reports include baseline, loaded and final
 RSS plus process high-water RSS. Executable instructions occupy memory: having
 no resident graph arrays does not imply the model uses no RAM. Loaded RSS can
@@ -144,4 +146,5 @@ proof over all possible int64 states. The direct export retains the numerical
 bounds and checked-overflow behavior of the original network.
 
 Related: [fully lowered toy](tfs_flat_reglu_toy.md),
-[packed CPU baseline](tfs_packed_reglu_toy.md).
+[packed CPU baseline](tfs_packed_reglu_toy.md),
+[incremental CPU baseline](tfs_packed_reglu_fast.md).

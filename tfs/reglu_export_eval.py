@@ -24,6 +24,7 @@ from .actor_mid_eval import flat_teacher
 from .exported_reglu import ExportedNetwork
 from .lower_arithmetic import compare_runs
 from .packed_reglu import PackedNetwork, kernel
+from .packed_reglu_fast import IncrementalPackedNetwork, library as incremental_library
 from .recurrent_actor import Run
 from .recurrent_actor_eval import state_hash
 from .reglu_export_runtime import sha
@@ -42,7 +43,9 @@ def peak():
 
 
 def load(kind, source, exported):
-    return PackedNetwork.load(source) if kind == 'packed' else ExportedNetwork(exported)
+    if kind == 'exported':
+        return ExportedNetwork(exported)
+    return (PackedNetwork if kind == 'packed' else IncrementalPackedNetwork).load(source)
 
 
 def memory(kind, source, exported, out):
@@ -50,6 +53,8 @@ def memory(kind, source, exported, out):
     baseline, baseline_peak = rss(), peak()
     if kind == 'packed':
         kernel()  # compilation is not included in archive load time
+    elif kind == 'incremental':
+        incremental_library()
     started = time.perf_counter()
     net = load(kind, source, exported)
     load_seconds = time.perf_counter()-started
@@ -65,9 +70,11 @@ def memory(kind, source, exported, out):
     report = dict(kind=kind, baseline_rss_bytes=baseline, baseline_peak_bytes=baseline_peak,
         loaded_rss_bytes=loaded, load_peak_rss_bytes=load_peak, after_run_rss_bytes=rss(),
         peak_rss_bytes=peak(), load_seconds=load_seconds, diagnostic_seconds=seconds,
-        program_array_bytes=sum(a.nbytes for a in net.packed.values()) if kind == 'packed' else 0,
+        program_array_bytes=sum(a.nbytes for a in net.packed.values()) if kind != 'exported' else 0,
+        persistent_executor_bytes=getattr(net, 'state_bytes', 0),
         library_bytes=Path(exported, 'program.so').stat().st_size if kind == 'exported' else
-            (ROOT/'build/packed_reglu_cpu'/(sha(Path(__file__).with_name('packed_reglu_cpu.c'))[:16]+'.so')).stat().st_size,
+            (Path(incremental_library()._name).stat().st_size if kind == 'incremental' else
+             (ROOT/'build/packed_reglu_cpu'/(sha(Path(__file__).with_name('packed_reglu_cpu.c'))[:16]+'.so')).stat().st_size),
         microticks=run.ticks, answer=run.public_answer(), final_state_sha256=state_hash(run.state),
         method='Fresh process, same imports, load then two complete conversations. RSS via ps; high-water mark via getrusage. Loaded RSS may exclude executable pages not yet faulted in. Peak includes validation/load transients. No subtraction of baseline from reported totals.')
     write(out, report)
@@ -133,13 +140,14 @@ def standalone(exported, initial, expected, ticks):
             files=['program.py', 'program.so', 'manifest.json', 'build.json'])
 
 
-def paired(a, b, case, exported_first):
-    runs = [Run(a), Run(b)]; seconds = [0., 0.]
-    for i in ([1, 0] if exported_first else [0, 1]):
+def paired(a, b, c, case, order):
+    runs = [Run(a), Run(b), Run(c)]; seconds = [0., 0., 0.]
+    for i in order:
         started = time.perf_counter()
         runs[i].run(D.prompt(case), a.meta['capacity'])
         seconds[i] = time.perf_counter()-started
-    compare_runs(*runs)  # outside timing: records, events, masks and full final state
+    compare_runs(runs[0], runs[1])  # outside timing: records, events, masks and full final state
+    compare_runs(runs[0], runs[2])
     return runs[1], seconds
 
 
@@ -151,7 +159,7 @@ def evaluate(source, exported, out):
     if manifest['meta']['mode'] != 'inline':
         raise ValueError('this evaluation targets the full inline toy')
     memory_results = {}
-    for kind in ('packed', 'exported'):
+    for kind in ('packed', 'exported', 'incremental'):
         path = out/f'memory-{kind}.json'
         subprocess.run([sys.executable, '-m', 'tfs.reglu_export_eval', '--source', str(source),
             '--exported', str(exported), '--out', str(path), '--memory-only', kind], check=True)
@@ -187,28 +195,32 @@ def evaluate(source, exported, out):
             print(f'Edge trajectory exact: budget={budget}, delta={delta}, frozen={freeze}', flush=True)
     write(out/'validation.json', dict(trajectories=audits, standalone=isolated))
     # Raw parity trajectories above have warmed both executable and data pages.
+    c = IncrementalPackedNetwork(a.packed)
+    warm = Run(c); warm.run(D.prompt(('chain', 2, 3, 0, 4)), a.meta['capacity'])
     rng = np.random.default_rng(92104)
-    initial_order = {int(j): bool(i % 2) for i, j in enumerate(rng.permutation(len(jobs)))}
+    initial_order = {j: list(map(int, rng.permutation(3))) for j in range(len(jobs))}
+    kinds = ('packed', 'exported', 'incremental')
     rows = []; load_before = os.getloadavg(); started_unix = time.time()
     with (out/'pairs.jsonl').open('w') as log:
         for repeat in range(2):
             for j in rng.permutation(len(jobs)):
                 family, index, case = jobs[j]
-                first = initial_order[int(j)] ^ (repeat == 1)
-                run, seconds = paired(a, b, case, first)
+                order = initial_order[int(j)][::1 if repeat == 0 else -1]
+                run, seconds = paired(a, b, c, case, order)
                 correct = run.public_answer() == D.teacher(case, 'inline')[3] and bool(run.regs['halt'])
                 row = dict(repeat=repeat, family=family, index=index, case=case,
-                    order=['exported', 'packed'] if first else ['packed', 'exported'],
+                    order=[kinds[i] for i in order], incremental_seconds=seconds[2],
                     packed_seconds=seconds[0], exported_seconds=seconds[1], exact=True, correct=correct,
                     exact_teacher_execution=run.tokens == flat_teacher(case, 'inline'),
                     microticks=run.ticks, tokens=run.at, answer=run.public_answer(),
                     forbidden_attention_nonzero=run.forbidden_nonzero, final_state_sha256=state_hash(run.state))
                 rows.append(row); log.write(json.dumps(row)+'\n'); log.flush()
-                print(f'{len(rows)}/{2*len(jobs)} complete conversation pairs exact', flush=True)
+                print(f'{len(rows)}/{2*len(jobs)} complete conversation triples exact', flush=True)
     def summarize(group):
         result = {kind: dict(total_seconds=sum(r[kind+'_seconds'] for r in group),
-            median_seconds=float(np.median([r[kind+'_seconds'] for r in group]))) for kind in ('packed', 'exported')}
+            median_seconds=float(np.median([r[kind+'_seconds'] for r in group]))) for kind in kinds}
         result['speedup'] = result['packed']['total_seconds']/result['exported']['total_seconds']
+        result['speedup_vs_incremental'] = result['incremental']['total_seconds']/result['exported']['total_seconds']
         result['pairs'] = len(group)
         result['correct_pairs'] = sum(r['correct'] for r in group)
         return result
@@ -220,11 +232,12 @@ def evaluate(source, exported, out):
             all_exact=True, standalone=isolated),
         summary=summarize(rows), families={f: summarize([r for r in rows if r['family']==f]) for f in tasks},
         timing=dict(seed=92104, repeats=2, distinct_cases=len(jobs), paired_conversations=len(rows),
-            available_cases=sum(map(len, tasks.values())), started_unix=started_unix,
+            backends=list(kinds), available_cases=sum(map(len, tasks.values())), started_unix=started_unix,
             load_before=load_before, load_after=os.getloadavg(), platform=platform.platform(),
             threads={k: os.environ.get(k) for k in ('TERN_THREADS', 'OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS')},
             method='Warm full free-generation conversations, seven families, first and last cases; randomized case order, counterbalanced executor order. Construction, load, export, build and comparisons excluded. Identical Run diagnostics. Single CPU thread per executor.'),
         baseline_kernel_sha256=sha(Path(__file__).with_name('packed_reglu_cpu.c')),
+        incremental_kernel_sha256=sha(Path(__file__).with_name('packed_reglu_fast.c')),
         evaluation_sha256=sha(__file__), case_catalog_sha256=hashlib.sha256(json.dumps(tasks, sort_keys=True).encode()).hexdigest(),
         limitations=['Full shipped bounded inline toy: four layers, width 128, one addition skill and actors; not M5c or the full skill inventory.',
             'Literal gate-to-code export, not recovery of high-level symbolic knowledge or learned semantic rules.',
@@ -233,6 +246,7 @@ def evaluate(source, exported, out):
             'Packed production executor is compiled at -O3; direct source uses -O1 with no inlining to keep compilation practical.',
             'Single machine; process RSS includes Python and load transients. Executable code occupies RAM and disk; zero program arrays does not mean zero model memory.'])
     write(out/'report.json', report)
+    c.close()
     print(json.dumps(dict(summary=report['summary'], validation=report['validation']), indent=2), flush=True)
     return report
 
@@ -242,7 +256,7 @@ if __name__ == '__main__':
     p.add_argument('--source', type=Path, required=True)
     p.add_argument('--exported', type=Path, required=True)
     p.add_argument('--out', type=Path, required=True)
-    p.add_argument('--memory-only', choices=['packed', 'exported'])
+    p.add_argument('--memory-only', choices=['packed', 'exported', 'incremental'])
     args = p.parse_args()
     if os.environ.get('TERN_DEVICE') != 'cpu' or os.environ.get('TERN_NO_GPU') != '1':
         raise ValueError('Set TERN_DEVICE=cpu TERN_NO_GPU=1')
