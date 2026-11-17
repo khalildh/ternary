@@ -43,6 +43,27 @@ def affine(indices, signs, name, failure, parameters=False):
     return lines
 
 
+def gate_source(name, lines, boundaries):
+    """Bound optimizer complexity for chunks with unusually long affine forms.
+
+    Split only after a complete gate: no affine accumulators cross functions.
+    Ordinary compact chunks retain their original direct function body.
+    """
+    if len(lines) <= 16000:
+        return '\n'.join(lines)+'\n'
+    parts = []; start = 2; source = ['#include "program.h"']
+    for end in boundaries:
+        if end-start < 4096 and end != boundaries[-1]:
+            continue
+        part = f'{name}_part_{len(parts)}'; parts.append(part)
+        source += [f'static NOINLINE int {part}(int64_t *v){{int s;int64_t l,g,t;',
+                   *lines[start:end], 'return 0;}']
+        start = end
+    source += [f'int {name}(int64_t *v){{int s;']
+    source += [f'if((s={part}(v)))return s;' for part in parts]
+    return '\n'.join([*source, 'return 0;}'])+'\n'
+
+
 def export(source, destination, *, chunk_gates=8192):
     if type(chunk_gates) is not int or not 1 <= chunk_gates <= 32768:
         raise ValueError('chunk_gates must be in 1..32768')
@@ -63,6 +84,7 @@ def export(source, destination, *, chunk_gates=8192):
         name = f'gates_{first // chunk_gates:05d}'
         chunks.append(name)
         lines = ['#include "program.h"', f'int {name}(int64_t *v){{int s;int64_t l,g,t;']
+        boundaries = []
         for i in range(first, min(n, first+chunk_gates)):
             lo, hi = map(int, p['lp'][i:i+2]); go, gh = map(int, p['gp'][i:i+2])
             li, gi = p['li'][lo:hi], p['gi'][go:gh]
@@ -80,8 +102,9 @@ def export(source, destination, *, chunk_gates=8192):
                 lines.extend(affine(li, ls, 'l', 1))
                 lines.extend(affine(gi, gs, 'g', 2))
                 lines.append(f'if(__builtin_mul_overflow(l,g<0?0:g,&v[{output}]))return 3;')
+            boundaries.append(len(lines))
         lines.append('return 0;}')
-        (src / (name+'.c')).write_text('\n'.join(lines)+'\n')
+        (src / (name+'.c')).write_text(gate_source(name, lines, boundaries))
     header = ['#include <stdint.h>', '#include <stdlib.h>',
               '#define LOCAL __attribute__((visibility("hidden")))',
               '#define NOINLINE __attribute__((noinline))']

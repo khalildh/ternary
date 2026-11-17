@@ -18,6 +18,10 @@ affine forms share ordinary fixed-arity arithmetic functions; the wire addresses
 are literal arguments at every call site, and each function has fixed signs.
 Larger forms are emitted directly as checked arithmetic. Input scatter, initial
 state, constants and output gather also become direct assignments.
+Chunks with more than 16,000 source statements are split into ordinary functions
+at complete-gate boundaries, targeting 4,096 statements per function. This bounds
+native-compiler work without changing gate order or carrying affine accumulators
+across function calls.
 
 ```text
 packed archive                       exported standalone directory
@@ -48,6 +52,13 @@ negation and addition in edge order, evaluates its left affine form before its
 gate form, applies ReLU and checks the final product. A zero gate **does not
 suppress overflow checks in the left form**. Output is committed only after all
 gates succeed. Error categories match the packed CPU executor.
+
+The equivalence argument is local: equal initial wire banks give equal inputs
+to the first gate; equal ordered checked arithmetic produces either the same
+first error or the same output wire; induction extends this to the remaining
+gates and output gather. Applying the same state-port casts extends it to
+recurrent ticks. This is the construction's argument, not a machine-checked
+proof of the exporter or native compiler; the tests exercise its implementation.
 
 The exporter validates the original archive before emitting code. The source
 manifest pins the input archive, exporter and every generated file. The builder

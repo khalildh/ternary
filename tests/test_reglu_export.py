@@ -132,3 +132,24 @@ def test_generated_program_identity_is_checked(exported,tmp_path):
     shutil.copyfile(p/'export'/'program.so',dest/'program.so')
     with (dest/'manifest.json').open('a') as f:f.write(' ')
     with pytest.raises(ValueError,match='manifest identity'):ExportedNetwork(dest)
+
+
+def test_long_chunk_function_partition_preserves_gate_order(tmp_path):
+    b=Builder();x=b.allocate(1010)
+    indices=x[np.arange(1000)[:,None]+np.arange(10)[None,:]]
+    y=b.gate(indices,1,np.full((1000,1),b.one),1)
+    p=b.finish(x,np.r_[x,y])
+    ref=PackedNetwork(pack(Network(p,{'x':np.zeros(len(x),np.int64)},
+        {'x':dict(start=0,stop=len(x),shape=[len(x)],dtype='int64')},
+        {'y':dict(start=len(x),stop=len(x)+len(y),shape=[len(y)],dtype='int64')},{})))
+    source=tmp_path/'source.npz';save(ref,source);dest=tmp_path/'export'
+    export(source,dest)
+    assert 'gates_00000_part_0' in (dest/'src/gates_00000.c').read_text()
+    build(dest,jobs=1);net=ExportedNetwork(dest)
+    rng=np.random.default_rng(925)
+    for _ in range(5):
+        v=rng.integers(-100,100,len(x),dtype=np.int64)
+        assert outcome(ref,v)==outcome(net,v)
+    # A late fault must propagate through every preceding partition.
+    v=np.ones(len(x),np.int64);v[1008]=(1<<63)-1
+    assert outcome(ref,v)==outcome(net,v)==(1,None)
