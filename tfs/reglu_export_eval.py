@@ -142,13 +142,16 @@ def standalone(exported, initial, expected, ticks):
 
 def paired(a, b, c, case, order):
     runs = [Run(a), Run(b), Run(c)]; seconds = [0., 0., 0.]
+    cpu_seconds = [0., 0., 0.]
     for i in order:
+        cpu_started = time.process_time()
         started = time.perf_counter()
         runs[i].run(D.prompt(case), a.meta['capacity'])
         seconds[i] = time.perf_counter()-started
+        cpu_seconds[i] = time.process_time()-cpu_started
     compare_runs(runs[0], runs[1])  # outside timing: records, events, masks and full final state
     compare_runs(runs[0], runs[2])
-    return runs[1], seconds
+    return runs[1], seconds, cpu_seconds
 
 
 def evaluate(source, exported, out):
@@ -206,21 +209,26 @@ def evaluate(source, exported, out):
             for j in rng.permutation(len(jobs)):
                 family, index, case = jobs[j]
                 order = initial_order[int(j)][::1 if repeat == 0 else -1]
-                run, seconds = paired(a, b, c, case, order)
+                run, seconds, cpu_seconds = paired(a, b, c, case, order)
                 correct = run.public_answer() == D.teacher(case, 'inline')[3] and bool(run.regs['halt'])
                 row = dict(repeat=repeat, family=family, index=index, case=case,
                     order=[kinds[i] for i in order], incremental_seconds=seconds[2],
                     packed_seconds=seconds[0], exported_seconds=seconds[1], exact=True, correct=correct,
                     exact_teacher_execution=run.tokens == flat_teacher(case, 'inline'),
+                    cpu_seconds={kind: cpu_seconds[i] for i, kind in enumerate(kinds)},
                     microticks=run.ticks, tokens=run.at, answer=run.public_answer(),
                     forbidden_attention_nonzero=run.forbidden_nonzero, final_state_sha256=state_hash(run.state))
                 rows.append(row); log.write(json.dumps(row)+'\n'); log.flush()
                 print(f'{len(rows)}/{2*len(jobs)} complete conversation triples exact', flush=True)
     def summarize(group):
         result = {kind: dict(total_seconds=sum(r[kind+'_seconds'] for r in group),
-            median_seconds=float(np.median([r[kind+'_seconds'] for r in group]))) for kind in kinds}
+            median_seconds=float(np.median([r[kind+'_seconds'] for r in group])),
+            total_cpu_seconds=sum(r['cpu_seconds'][kind] for r in group),
+            median_cpu_seconds=float(np.median([r['cpu_seconds'][kind] for r in group]))) for kind in kinds}
         result['speedup'] = result['packed']['total_seconds']/result['exported']['total_seconds']
         result['speedup_vs_incremental'] = result['incremental']['total_seconds']/result['exported']['total_seconds']
+        result['cpu_speedup'] = result['packed']['total_cpu_seconds']/result['exported']['total_cpu_seconds']
+        result['cpu_speedup_vs_incremental'] = result['incremental']['total_cpu_seconds']/result['exported']['total_cpu_seconds']
         result['pairs'] = len(group)
         result['correct_pairs'] = sum(r['correct'] for r in group)
         return result
@@ -235,7 +243,7 @@ def evaluate(source, exported, out):
             backends=list(kinds), available_cases=sum(map(len, tasks.values())), started_unix=started_unix,
             load_before=load_before, load_after=os.getloadavg(), platform=platform.platform(),
             threads={k: os.environ.get(k) for k in ('TERN_THREADS', 'OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS')},
-            method='Warm full free-generation conversations, seven families, first and last cases; randomized case order, counterbalanced executor order. Construction, load, export, build and comparisons excluded. Identical Run diagnostics. Single CPU thread per executor.'),
+            method='Warm full free-generation conversations, seven families, first and last cases; randomized case order, counterbalanced executor order. Construction, load, export, build and comparisons excluded. Identical Run diagnostics. Single CPU thread per executor. Wall time via perf_counter; process CPU time via process_time. Shared workstation with active unrelated workloads.'),
         baseline_kernel_sha256=sha(Path(__file__).with_name('packed_reglu_cpu.c')),
         incremental_kernel_sha256=sha(Path(__file__).with_name('packed_reglu_fast.c')),
         evaluation_sha256=sha(__file__), case_catalog_sha256=hashlib.sha256(json.dumps(tasks, sort_keys=True).encode()).hexdigest(),

@@ -128,6 +128,12 @@ skill events, forbidden attention and the entire final state. Correctness agains
 the task teacher is reported separately: an exact exporter must preserve the
 original toy's out-of-range failures too.
 
+Each timed conversation records both wall time (`perf_counter`) and process CPU
+time (`process_time`). The latter excludes time descheduled by the OS, but is
+still affected by CPU frequency and memory contention. This was a shared Mac
+with unrelated workloads active; neither measure establishes dedicated-machine
+throughput. The report records load averages before and after timing.
+
 Memory is measured in three separate fresh processes, each loading one backend and
 running two complete conversations. Reports include baseline, loaded and final
 RSS plus process high-water RSS. Executable instructions occupy memory: having
