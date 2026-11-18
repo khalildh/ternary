@@ -1,0 +1,18 @@
+{
+  "source_commit": "8d0766c5513f77e106d246031e393f6db4afa2c5",
+  "numpy_version": "2.4.6",
+  "source_packages": [
+    "tfs",
+    "tern",
+    "ternary"
+  ],
+  "dependency": "Identical installed NumPy copied to internal disk; test files and bytecode omitted.",
+  "inline_archive_sha256": "f01d9db286da21189c7cdbbd790a2d74487f5c4e8266f5c7e47f844b68815a37",
+  "library_sha256": "d351085364cf8c1f50e7b1cb49a5275b87c5cb4910401a5d818da643b06f7a9a",
+  "snapshot_file_hashes_sha256": "44f041d951d3d3d62e88d7b96fa7f34be6f6cc443bb60d89564474f5884434ea",
+  "native_kernel_sha256": {
+    "build/packed_reglu_cpu/cb78d2caeb9c5533.so": "a594068b0c9a49de598b94d30c558e0ff807e4adf914cc9d0159eb17d5f74839",
+    "build/packed_reglu_fast/3901237efa58de80.so": "3e611ff584101dca5dd48cfc7d3585941917dd591ec6bca5d6469b0dc9cf44bc"
+  },
+  "method": "All evaluation source packages, NumPy, packed archive, and all three native libraries staged on the internal disk. Baseline libraries copied byte-for-byte, without recompilation. Completed results copied back afterwards."
+}

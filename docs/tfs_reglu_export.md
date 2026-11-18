@@ -134,12 +134,70 @@ still affected by CPU frequency and memory contention. This was a shared Mac
 with unrelated workloads active; neither measure establishes dedicated-machine
 throughput. The report records load averages before and after timing.
 
+The first external-drive run stopped with `SIGBUS / KERN_MEMORY_ERROR` after
+five exact trajectories. Its instruction-fetch fault, code-page offset and
+registers match the existing packed baseline; no numerical mismatch was
+reported. The underlying OS/storage cause is not established. The complete
+evaluation was restarted from an internal-disk snapshot containing identical
+source packages, NumPy, archive and native binaries. The interrupted evidence
+is retained separately under `aborted-external-drive-run/`; it is not mixed into
+the completed benchmark. See the staging manifest for binary checksums.
+
 Memory is measured in three separate fresh processes, each loading one backend and
 running two complete conversations. Reports include baseline, loaded and final
 RSS plus process high-water RSS. Executable instructions occupy memory: having
 no resident graph arrays does not imply the model uses no RAM. Loaded RSS can
 exclude code pages that have not yet executed; peak RSS includes load-validation
-transients. Both formats retain the same 48,729,200-byte activation workspace.
+transients. Full packed evaluation and direct C use the same 48,729,200-byte
+activation workspace.
+
+## CPU results
+
+On the 14-core Apple M4 Pro with 24 GiB RAM, macOS 26.1, one CPU thread per
+executor, the eight exporter tests passed. All **19 full-network trajectories**
+matched exactly over **4,689 microticks / 805,345,128 raw scalar comparisons**.
+The isolated standard-library runner also matched a complete 313-tick
+changed-skill-result conversation. All **28 timed three-backend groups** matched
+token/control/logit records, skill events, attention isolation and final state.
+
+| Backend, 28 conversations each | Process CPU time | Wall time | Peak process RSS, decimal MB |
+| --- | ---: | ---: | ---: |
+| Packed full evaluation | 170.39 s | 187.53 s | 274.48 |
+| Direct exported C | 347.31 s | 361.29 s | 272.01 |
+| Incremental packed evaluation | 141.88 s | 153.55 s | 372.42 |
+
+The direct program used **2.04× the CPU time** of packed full evaluation and
+**2.45×** that of incremental evaluation. Its wall time was 1.93× and 2.35×,
+respectively. Literal extraction works exactly, but this implementation does
+not provide an inference speedup. Peak RSS is comparable to packed full
+evaluation; the small difference from a single fresh-process probe does not
+establish a general RAM advantage. Timing occurred under changing background
+load, so these are shared-machine measurements, not dedicated-machine claims.
+
+Task accuracy is preserved too: 12/14 distinct selected cases are correct,
+including all in-range cases; both existing out-of-range failures remain.
+That is 24/28 teacher-correct timed groups. The selection covers 14 of the
+484 held-out cases, not the full corpus.
+
+The export has **347,999,165 bytes of C source** and a **173,166,832-byte native
+library**. The original ZIP archive is 38,679,082 bytes and expands into
+136,745,556 bytes of packed arrays. Native code replaces those arrays, while
+the 48,729,200-byte activation workspace remains. The final resumed build took
+1,519.41 seconds with 374 unchanged object files reused from partial attempts;
+that duration is not a clean-build measurement. The build history records the
+function-partitioning change and cache reuse.
+
+Evidence: [summary and provenance](results/reglu_export_cpu/report.json),
+[all timed groups](results/reglu_export_cpu/pairs.jsonl),
+[raw trajectory checks](results/reglu_export_cpu/validation.json),
+[evaluation log](results/reglu_export_cpu/evaluation.log),
+[unit tests](results/reglu_export_cpu/unit-tests.json),
+[generated source hashes](results/reglu_export_cpu/export-manifest.json),
+[build history](results/reglu_export_cpu/build-history.json),
+[environment](results/reglu_export_cpu/environment.json),
+[internal staging](results/reglu_export_cpu/internal-staging.json), and
+[interrupted-run diagnosis](results/reglu_export_cpu/aborted-external-drive-run/crash-summary.json).
+Separate `memory-*.json` files retain each completed RAM probe.
 
 ## Scope
 

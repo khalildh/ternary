@@ -1,0 +1,46 @@
+{
+  "format": "packed-recurrent-reglu-v1",
+  "source_commit": "55d0b2b255c039eb16904f6fbb0b93b1b703a0c1",
+  "checkpoint_sha256": "1d8e9ace2a7e405e4c331d5ee22e2d412976f4218da08252bcbd625532974b9d",
+  "artifacts": {
+    "inline": {
+      "file": "inline.npz",
+      "sha256": "f01d9db286da21189c7cdbbd790a2d74487f5c4e8266f5c7e47f844b68815a37",
+      "bytes": 38679082,
+      "source_artifact_sha256": "40911e11e913484639161f4aff6373bba20beaa304004534dcb0c29a3dfe892b",
+      "program_sha256": "403804a7199b7c64393e65c37386f5ff651159d254b3ddf3c0207d0e39335aa1",
+      "roundtrip_arrays_exact": true,
+      "unpacked_array_bytes": 442752712,
+      "packed_array_bytes": 136745556,
+      "workspace_bytes": 48729200,
+      "scalar_gates": 5908241,
+      "nonzero_coefficients": 15593046
+    },
+    "token": {
+      "file": "token.npz",
+      "sha256": "29bd7cf792489168e3d9ee64b9cd0aaf80a57633c8afddda7299cc448a470b28",
+      "bytes": 38669950,
+      "source_artifact_sha256": "342fa74ffd7cf3cbcb12eec23ea84c652c4573d21f923c591668982a16ca648f",
+      "program_sha256": "98047b0bd6a041987efd03f5cf06f4f985d1bd085d7b23be21d733da7af3f3c6",
+      "roundtrip_arrays_exact": true,
+      "unpacked_array_bytes": 442583616,
+      "packed_array_bytes": 136696375,
+      "workspace_bytes": 48717296,
+      "scalar_gates": 5906754,
+      "nonzero_coefficients": 15585452
+    },
+    "zero": {
+      "file": "zero.npz",
+      "sha256": "7e915aeac78dc18a0124b7fab6d3ee1629a61157baf5f989f20cb67a7fb7ad5b",
+      "bytes": 38672060,
+      "source_artifact_sha256": "d7bdb44fe0962fdaa12045b2c82497eb7a12150238bf9f9ac9b7e32f73d88ad3",
+      "program_sha256": "276e116416c250161cd6b64a9e1834b9c79684cf798b5cab6a5c5eafa0183947",
+      "roundtrip_arrays_exact": true,
+      "unpacked_array_bytes": 442639760,
+      "packed_array_bytes": 136713675,
+      "workspace_bytes": 48723328,
+      "scalar_gates": 5907508,
+      "nonzero_coefficients": 15587453
+    }
+  }
+}

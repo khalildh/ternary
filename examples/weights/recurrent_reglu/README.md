@@ -78,3 +78,12 @@ The runner prints the Metal device and completed command-buffer count. It raises
 an error if GPU execution is unavailable; it does not fall back to CPU. See the
 [GPU implementation and CPU comparison](../../../docs/tfs_packed_reglu_gpu_toy.md)
 for exactness tests, measured speed, memory overhead and synchronization details.
+
+## Standalone C export
+
+`python -m tfs.reglu_export examples/weights/recurrent_reglu/inline.npz build/exact-inline`
+emits the full inline toy as direct checked C instructions. Build it with
+`python build/exact-inline/build.py`; the resulting program runs without the
+archive or repository's graph executor. See the [exact exporter and CPU
+comparison](../../../docs/tfs_reglu_export.md) for standalone execution,
+per-tick equivalence tests, speed and memory measurements.
