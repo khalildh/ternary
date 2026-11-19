@@ -1,0 +1,94 @@
+# The full check on main (docs/merging.md): every test, the GC-stress pass (check.py's 5% sample of the compiled
+# tests), on Linux ARM64 and x86-64 every night that main changed, and on the Mac (macos-15: Metal and MLX work there)
+# once a week, or on demand: macOS minutes bill at 10x. Run by hand: gh workflow run nightly.yml [-f macos=true]
+name: nightly
+
+on:
+  schedule:
+    - cron: "17 7 * * *"  # 07:17 UTC daily; the Mac on Sundays
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: "also the Mac"
+        type: boolean
+        default: true
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TERN_CHECK_PYTEST_TIMEOUT: "3000"
+  TERN_CHECK_STRESS_TIMEOUT: "3000"
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.plan.outputs.changed }}
+      macos: ${{ steps.plan.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 50}
+      - id: plan
+        env:
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+          MAC_INPUT: ${{ inputs.macos }}
+        run: |
+          recent=$(git log --since=25.hours --format=%h | wc -l)
+          if [ "$MANUAL" = true ] || [ "$recent" -gt 0 ]; then echo changed=true; else echo changed=false; fi >> "$GITHUB_OUTPUT"
+          if [ "$MANUAL" = true ]; then mac=$MAC_INPUT; elif [ "$(date -u +%u)" = 7 ]; then mac=true; else mac=false; fi
+          echo "macos=$mac" >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+  linux:
+    needs: plan
+    if: needs.plan.outputs.changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, ubuntu-24.04]
+        shard: ["1/4", "2/4", "3/4", "4/4"]
+    name: ${{ matrix.runner == 'ubuntu-24.04' && 'linux-x86' || 'linux' }} (${{ matrix.shard }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      TERN_RUNTIME_CACHE: ${{ github.workspace }}/../tern-runtime-cache
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.arch == 'X64'
+        run: sudo apt-get install -y -qq libsimde-dev  # the NEON intrinsics on x86 (docs/linux.md)
+      - uses: astral-sh/setup-uv@v6
+        with: {enable-cache: true}
+      - uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/../tern-runtime-cache
+          key: rt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tern/rt*', 'tern/*.h') }}
+          restore-keys: rt-${{ runner.os }}-${{ runner.arch }}-
+      - name: check --full
+        run: uv run python scripts/check.py --full --no-history --no-bench --shard ${{ matrix.shard }}
+
+  macos:
+    needs: plan
+    if: needs.plan.outputs.changed == 'true' && needs.plan.outputs.macos == 'true'
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      TERN_RUNTIME_CACHE: ${{ github.workspace }}/../tern-runtime-cache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: {enable-cache: true}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            build/ternc-cache
+            ${{ github.workspace }}/../tern-runtime-cache
+          key: mac-${{ hashFiles('tern/**') }}
+          restore-keys: mac-
+      - name: check --full
+        run: uv run python scripts/check.py --full --no-history --no-bench
