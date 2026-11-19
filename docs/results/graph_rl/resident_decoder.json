@@ -1,0 +1,3649 @@
+{
+  "date": "2026-11-15",
+  "hardware": "Apple M4 Pro, 24 GiB unified memory, shared interactive Mac",
+  "baseline_commit": "e7faa7978574fd639d428fa0e3f30b2c404944b4",
+  "runs": {
+    "m5c-decoder-live-batched-20261115": {
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_m5c_data",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-batched-20261115",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen_resident_fork",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_fast",
+        "updates": 4,
+        "resume": false,
+        "group": 4,
+        "graphs_per_update": 4,
+        "microbatch": 2,
+        "rollout_mode": "batched",
+        "skill_cache_mb": 0,
+        "trainer_mode": "resident",
+        "decoder_mode": "process",
+        "rollout_prefill": 64,
+        "checkpoint_every": 4,
+        "budget": 384,
+        "seed": 31,
+        "lr": 16777,
+        "hint_weight": 0.05,
+        "policy_weight": 1.0,
+        "normalization": "group",
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 4096,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "progress": [
+        {
+          "iteration": 1,
+          "cases": [
+            "train-0000",
+            "train-0001",
+            "train-0002",
+            "train-0003"
+          ],
+          "rewards": [
+            [
+              0,
+              13107,
+              13107,
+              13107
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              0,
+              13107,
+              0
+            ],
+            [
+              13107,
+              0,
+              13107,
+              4369
+            ]
+          ],
+          "advantages": [
+            [
+              -9830,
+              3277,
+              3277,
+              3276
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              45876,
+              -19660,
+              -6553,
+              -19663
+            ],
+            [
+              5462,
+              -7645,
+              5462,
+              -3279
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-batched-20261115/step_0001",
+          "shape": [
+            24,
+            267
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 0,
+          "computed_input_positions": 0,
+          "prefix_branches": 0,
+          "prefix_allocation_seconds": 0.0,
+          "prefix_copy_seconds": 0.0,
+          "reload_costs": {},
+          "circuit_seconds": 1.2708144627977163,
+          "skill_reuse": {},
+          "resumable": false,
+          "timings": {
+            "decoder_load": 0.5626305409241468,
+            "rollouts": 3.195661542005837,
+            "batch_write": 0.0037104999646544456,
+            "train_and_save": 5.379575458006002,
+            "trainer_start": 1.841731374966912
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 1095,
+          "seconds": 10.983374958042987
+        },
+        {
+          "iteration": 2,
+          "cases": [
+            "train-0004",
+            "train-0005",
+            "train-0006",
+            "train-0007"
+          ],
+          "rewards": [
+            [
+              65536,
+              65536,
+              0,
+              65536
+            ],
+            [
+              6553,
+              6553,
+              6553,
+              6553
+            ],
+            [
+              6553,
+              6553,
+              0,
+              6553
+            ],
+            [
+              8738,
+              65536,
+              65536,
+              13107
+            ]
+          ],
+          "advantages": [
+            [
+              16384,
+              16384,
+              -49152,
+              16384
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              1639,
+              1639,
+              -4914,
+              1636
+            ],
+            [
+              -29491,
+              27307,
+              27307,
+              -25123
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-batched-20261115/step_0002",
+          "shape": [
+            24,
+            354
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 0,
+          "computed_input_positions": 0,
+          "prefix_branches": 0,
+          "prefix_allocation_seconds": 0.0,
+          "prefix_copy_seconds": 0.0,
+          "reload_costs": {},
+          "circuit_seconds": 2.190410378272645,
+          "skill_reuse": {},
+          "resumable": false,
+          "timings": {
+            "decoder_load": 0.7553442498901859,
+            "rollouts": 4.444813584093936,
+            "batch_write": 0.005823957966640592,
+            "train_and_save": 5.31128687504679,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 2005,
+          "seconds": 21.501208125031553
+        },
+        {
+          "iteration": 3,
+          "cases": [
+            "train-0008",
+            "train-0009",
+            "train-0010",
+            "train-0011"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              8738,
+              0
+            ],
+            [
+              65536,
+              13107,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              8738,
+              8738,
+              8738,
+              8738
+            ]
+          ],
+          "advantages": [
+            [
+              -2184,
+              -2184,
+              6554,
+              -2186
+            ],
+            [
+              13108,
+              -39321,
+              13108,
+              13105
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-batched-20261115/step_0003",
+          "shape": [
+            24,
+            311
+          ],
+          "policy_gradient": true,
+          "rl_groups": 2,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 0,
+          "computed_input_positions": 0,
+          "prefix_branches": 0,
+          "prefix_allocation_seconds": 0.0,
+          "prefix_copy_seconds": 0.0,
+          "reload_costs": {},
+          "circuit_seconds": 2.0699253786588088,
+          "skill_reuse": {},
+          "resumable": false,
+          "timings": {
+            "decoder_load": 1.532483666902408,
+            "rollouts": 4.178152416017838,
+            "batch_write": 0.005270417081192136,
+            "train_and_save": 5.888373541994952,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 7,
+          "forced_tokens_verified": 1166,
+          "seconds": 33.107198250014335
+        },
+        {
+          "iteration": 4,
+          "cases": [
+            "train-0012",
+            "train-0013",
+            "train-0014",
+            "train-0015"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              6553,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              0,
+              0,
+              0,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              -1638,
+              -1638,
+              4915,
+              -1639
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -49152,
+              16384,
+              16384,
+              16384
+            ],
+            [
+              -16384,
+              -16384,
+              -16384,
+              49152
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-batched-20261115/step_0004",
+          "shape": [
+            24,
+            392
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 0,
+          "computed_input_positions": 0,
+          "prefix_branches": 0,
+          "prefix_allocation_seconds": 0.0,
+          "prefix_copy_seconds": 0.0,
+          "reload_costs": {},
+          "circuit_seconds": 1.492716132896021,
+          "skill_reuse": {},
+          "resumable": true,
+          "timings": {
+            "decoder_load": 1.2529022910166532,
+            "rollouts": 5.228194584022276,
+            "batch_write": 0.0040517079178243876,
+            "train_and_save": 6.016477000084706,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 4,
+          "forced_tokens_verified": 790,
+          "seconds": 45.609531542053446
+        }
+      ],
+      "result": {
+        "baseline": {
+          "success": 7,
+          "answer_ok": 9,
+          "call_exact": 7,
+          "stopped": 24,
+          "invalid": 0,
+          "n": 24
+        },
+        "final": {
+          "success": 6,
+          "answer_ok": 9,
+          "call_exact": 6,
+          "stopped": 24,
+          "invalid": 0,
+          "n": 24
+        },
+        "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-batched-20261115/step_0004",
+        "updates": [
+          {
+            "iteration": 1,
+            "cases": [
+              "train-0000",
+              "train-0001",
+              "train-0002",
+              "train-0003"
+            ],
+            "rewards": [
+              [
+                0,
+                13107,
+                13107,
+                13107
+              ],
+              [
+                65536,
+                65536,
+                65536,
+                65536
+              ],
+              [
+                65536,
+                0,
+                13107,
+                0
+              ],
+              [
+                13107,
+                0,
+                13107,
+                4369
+              ]
+            ],
+            "advantages": [
+              [
+                -9830,
+                3277,
+                3277,
+                3276
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                45876,
+                -19660,
+                -6553,
+                -19663
+              ],
+              [
+                5462,
+                -7645,
+                5462,
+                -3279
+              ]
+            ],
+            "updated": true,
+            "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-batched-20261115/step_0001",
+            "shape": [
+              24,
+              267
+            ],
+            "policy_gradient": true,
+            "rl_groups": 3,
+            "microbatches": 12,
+            "reused_prefix_tokens": 0,
+            "reused_trajectory_tokens": 0,
+            "shared_input_positions": 0,
+            "computed_input_positions": 0,
+            "prefix_branches": 0,
+            "prefix_allocation_seconds": 0.0,
+            "prefix_copy_seconds": 0.0,
+            "reload_costs": {},
+            "circuit_seconds": 1.2708144627977163,
+            "skill_reuse": {},
+            "resumable": false,
+            "timings": {
+              "decoder_load": 0.5626305409241468,
+              "rollouts": 3.195661542005837,
+              "batch_write": 0.0037104999646544456,
+              "train_and_save": 5.379575458006002,
+              "trainer_start": 1.841731374966912
+            },
+            "gradient_scale": 1.0,
+            "successes": 5,
+            "forced_tokens_verified": 1095,
+            "seconds": 10.983374958042987
+          },
+          {
+            "iteration": 2,
+            "cases": [
+              "train-0004",
+              "train-0005",
+              "train-0006",
+              "train-0007"
+            ],
+            "rewards": [
+              [
+                65536,
+                65536,
+                0,
+                65536
+              ],
+              [
+                6553,
+                6553,
+                6553,
+                6553
+              ],
+              [
+                6553,
+                6553,
+                0,
+                6553
+              ],
+              [
+                8738,
+                65536,
+                65536,
+                13107
+              ]
+            ],
+            "advantages": [
+              [
+                16384,
+                16384,
+                -49152,
+                16384
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                1639,
+                1639,
+                -4914,
+                1636
+              ],
+              [
+                -29491,
+                27307,
+                27307,
+                -25123
+              ]
+            ],
+            "updated": true,
+            "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-batched-20261115/step_0002",
+            "shape": [
+              24,
+              354
+            ],
+            "policy_gradient": true,
+            "rl_groups": 3,
+            "microbatches": 12,
+            "reused_prefix_tokens": 0,
+            "reused_trajectory_tokens": 0,
+            "shared_input_positions": 0,
+            "computed_input_positions": 0,
+            "prefix_branches": 0,
+            "prefix_allocation_seconds": 0.0,
+            "prefix_copy_seconds": 0.0,
+            "reload_costs": {},
+            "circuit_seconds": 2.190410378272645,
+            "skill_reuse": {},
+            "resumable": false,
+            "timings": {
+              "decoder_load": 0.7553442498901859,
+              "rollouts": 4.444813584093936,
+              "batch_write": 0.005823957966640592,
+              "train_and_save": 5.31128687504679,
+              "trainer_start": 0
+            },
+            "gradient_scale": 1.0,
+            "successes": 5,
+            "forced_tokens_verified": 2005,
+            "seconds": 21.501208125031553
+          },
+          {
+            "iteration": 3,
+            "cases": [
+              "train-0008",
+              "train-0009",
+              "train-0010",
+              "train-0011"
+            ],
+            "rewards": [
+              [
+                0,
+                0,
+                8738,
+                0
+              ],
+              [
+                65536,
+                13107,
+                65536,
+                65536
+              ],
+              [
+                65536,
+                65536,
+                65536,
+                65536
+              ],
+              [
+                8738,
+                8738,
+                8738,
+                8738
+              ]
+            ],
+            "advantages": [
+              [
+                -2184,
+                -2184,
+                6554,
+                -2186
+              ],
+              [
+                13108,
+                -39321,
+                13108,
+                13105
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ]
+            ],
+            "updated": true,
+            "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-batched-20261115/step_0003",
+            "shape": [
+              24,
+              311
+            ],
+            "policy_gradient": true,
+            "rl_groups": 2,
+            "microbatches": 12,
+            "reused_prefix_tokens": 0,
+            "reused_trajectory_tokens": 0,
+            "shared_input_positions": 0,
+            "computed_input_positions": 0,
+            "prefix_branches": 0,
+            "prefix_allocation_seconds": 0.0,
+            "prefix_copy_seconds": 0.0,
+            "reload_costs": {},
+            "circuit_seconds": 2.0699253786588088,
+            "skill_reuse": {},
+            "resumable": false,
+            "timings": {
+              "decoder_load": 1.532483666902408,
+              "rollouts": 4.178152416017838,
+              "batch_write": 0.005270417081192136,
+              "train_and_save": 5.888373541994952,
+              "trainer_start": 0
+            },
+            "gradient_scale": 1.0,
+            "successes": 7,
+            "forced_tokens_verified": 1166,
+            "seconds": 33.107198250014335
+          },
+          {
+            "iteration": 4,
+            "cases": [
+              "train-0012",
+              "train-0013",
+              "train-0014",
+              "train-0015"
+            ],
+            "rewards": [
+              [
+                0,
+                0,
+                6553,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                65536,
+                65536,
+                65536
+              ],
+              [
+                0,
+                0,
+                0,
+                65536
+              ]
+            ],
+            "advantages": [
+              [
+                -1638,
+                -1638,
+                4915,
+                -1639
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                -49152,
+                16384,
+                16384,
+                16384
+              ],
+              [
+                -16384,
+                -16384,
+                -16384,
+                49152
+              ]
+            ],
+            "updated": true,
+            "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-batched-20261115/step_0004",
+            "shape": [
+              24,
+              392
+            ],
+            "policy_gradient": true,
+            "rl_groups": 3,
+            "microbatches": 12,
+            "reused_prefix_tokens": 0,
+            "reused_trajectory_tokens": 0,
+            "shared_input_positions": 0,
+            "computed_input_positions": 0,
+            "prefix_branches": 0,
+            "prefix_allocation_seconds": 0.0,
+            "prefix_copy_seconds": 0.0,
+            "reload_costs": {},
+            "circuit_seconds": 1.492716132896021,
+            "skill_reuse": {},
+            "resumable": true,
+            "timings": {
+              "decoder_load": 1.2529022910166532,
+              "rollouts": 5.228194584022276,
+              "batch_write": 0.0040517079178243876,
+              "train_and_save": 6.016477000084706,
+              "trainer_start": 0
+            },
+            "gradient_scale": 1.0,
+            "successes": 4,
+            "forced_tokens_verified": 790,
+            "seconds": 45.609531542053446
+          }
+        ],
+        "baseline_language_ce": 3.8648226587706076,
+        "final_language_ce": 3.8607375972916733,
+        "language_pass": true,
+        "promoted": false
+      },
+      "training_seconds": 45.609531542053446,
+      "phase_seconds": {
+        "decoder_load": 4.103360748733394,
+        "rollouts": 17.046822126139887,
+        "batch_write": 0.01885658293031156,
+        "train_and_save": 22.59571287513245,
+        "trainer_start": 1.841731374966912
+      }
+    },
+    "m5c-decoder-live-combined-20261115": {
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_m5c_data",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-combined-20261115",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen_resident_fork",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_fast",
+        "updates": 4,
+        "resume": false,
+        "group": 4,
+        "graphs_per_update": 4,
+        "microbatch": 2,
+        "rollout_mode": "combined",
+        "skill_cache_mb": 32,
+        "trainer_mode": "resident",
+        "decoder_mode": "process",
+        "rollout_prefill": 64,
+        "checkpoint_every": 4,
+        "budget": 384,
+        "seed": 31,
+        "lr": 16777,
+        "hint_weight": 0.05,
+        "policy_weight": 1.0,
+        "normalization": "group",
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 4096,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "progress": [
+        {
+          "iteration": 1,
+          "cases": [
+            "train-0000",
+            "train-0001",
+            "train-0002",
+            "train-0003"
+          ],
+          "rewards": [
+            [
+              0,
+              13107,
+              13107,
+              13107
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              0,
+              13107,
+              0
+            ],
+            [
+              13107,
+              0,
+              13107,
+              4369
+            ]
+          ],
+          "advantages": [
+            [
+              -9830,
+              3277,
+              3277,
+              3276
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              45876,
+              -19660,
+              -6553,
+              -19663
+            ],
+            [
+              5462,
+              -7645,
+              5462,
+              -3279
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-combined-20261115/step_0001",
+          "shape": [
+            24,
+            267
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 786,
+          "computed_input_positions": 2090,
+          "prefix_branches": 3,
+          "prefix_allocation_seconds": 0.0,
+          "prefix_copy_seconds": 0.011371000000000001,
+          "reload_costs": {},
+          "circuit_seconds": 1.4741307354997844,
+          "skill_reuse": {
+            "hits": 4255,
+            "misses": 5465,
+            "bypasses": 0,
+            "stored_bytes": 31712876,
+            "peak_bytes": 36930860,
+            "live_hits": 4050
+          },
+          "resumable": false,
+          "timings": {
+            "decoder_load": 0.7820653750095516,
+            "rollouts": 4.217879083938897,
+            "batch_write": 0.005331333028152585,
+            "train_and_save": 7.65939825004898,
+            "trainer_start": 2.196272208006121
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 1095,
+          "seconds": 14.861098624998704
+        },
+        {
+          "iteration": 2,
+          "cases": [
+            "train-0004",
+            "train-0005",
+            "train-0006",
+            "train-0007"
+          ],
+          "rewards": [
+            [
+              65536,
+              65536,
+              0,
+              65536
+            ],
+            [
+              6553,
+              6553,
+              6553,
+              6553
+            ],
+            [
+              6553,
+              6553,
+              0,
+              6553
+            ],
+            [
+              8738,
+              65536,
+              65536,
+              13107
+            ]
+          ],
+          "advantages": [
+            [
+              16384,
+              16384,
+              -49152,
+              16384
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              1639,
+              1639,
+              -4914,
+              1636
+            ],
+            [
+              -29491,
+              27307,
+              27307,
+              -25123
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-combined-20261115/step_0002",
+          "shape": [
+            24,
+            354
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 1143,
+          "computed_input_positions": 3261,
+          "prefix_branches": 4,
+          "prefix_allocation_seconds": 0.0,
+          "prefix_copy_seconds": 0.025150000000000002,
+          "reload_costs": {},
+          "circuit_seconds": 3.9572926497785375,
+          "skill_reuse": {
+            "hits": 7622,
+            "misses": 7178,
+            "bypasses": 0,
+            "stored_bytes": 28886560,
+            "peak_bytes": 38106976,
+            "live_hits": 7133
+          },
+          "resumable": false,
+          "timings": {
+            "decoder_load": 1.415153499925509,
+            "rollouts": 7.563865666044876,
+            "batch_write": 0.01303970895241946,
+            "train_and_save": 8.087910375092179,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 2005,
+          "seconds": 31.9427433750825
+        },
+        {
+          "iteration": 3,
+          "cases": [
+            "train-0008",
+            "train-0009",
+            "train-0010",
+            "train-0011"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              8738,
+              0
+            ],
+            [
+              65536,
+              13107,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              8738,
+              8738,
+              8738,
+              8738
+            ]
+          ],
+          "advantages": [
+            [
+              -2184,
+              -2184,
+              6554,
+              -2186
+            ],
+            [
+              13108,
+              -39321,
+              13108,
+              13105
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-combined-20261115/step_0003",
+          "shape": [
+            24,
+            311
+          ],
+          "policy_gradient": true,
+          "rl_groups": 2,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 1269,
+          "computed_input_positions": 1419,
+          "prefix_branches": 3,
+          "prefix_allocation_seconds": 0.0,
+          "prefix_copy_seconds": 0.017734,
+          "reload_costs": {},
+          "circuit_seconds": 1.9323628708953038,
+          "skill_reuse": {
+            "hits": 5871,
+            "misses": 3757,
+            "bypasses": 0,
+            "stored_bytes": 29329944,
+            "peak_bytes": 38106976,
+            "live_hits": 5856
+          },
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.270783583051525,
+            "rollouts": 4.849431374925189,
+            "batch_write": 0.005036500049754977,
+            "train_and_save": 6.495953334029764,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 7,
+          "forced_tokens_verified": 1166,
+          "seconds": 45.56531654205173
+        },
+        {
+          "iteration": 4,
+          "cases": [
+            "train-0012",
+            "train-0013",
+            "train-0014",
+            "train-0015"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              6553,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              0,
+              0,
+              0,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              -1638,
+              -1638,
+              4915,
+              -1639
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -49152,
+              16384,
+              16384,
+              16384
+            ],
+            [
+              -16384,
+              -16384,
+              -16384,
+              49152
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-combined-20261115/step_0004",
+          "shape": [
+            24,
+            392
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 729,
+          "computed_input_positions": 3195,
+          "prefix_branches": 4,
+          "prefix_allocation_seconds": 0.0,
+          "prefix_copy_seconds": 0.018963,
+          "reload_costs": {},
+          "circuit_seconds": 2.3819163240259513,
+          "skill_reuse": {
+            "hits": 3982,
+            "misses": 5922,
+            "bypasses": 0,
+            "stored_bytes": 33254132,
+            "peak_bytes": 38780344,
+            "live_hits": 3826
+          },
+          "resumable": true,
+          "timings": {
+            "decoder_load": 1.4236718750325963,
+            "rollouts": 6.449005291913636,
+            "batch_write": 0.004604291054420173,
+            "train_and_save": 7.511903167003766,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 4,
+          "forced_tokens_verified": 790,
+          "seconds": 60.955410709022544
+        }
+      ],
+      "result": {
+        "baseline": {
+          "success": 7,
+          "answer_ok": 9,
+          "call_exact": 7,
+          "stopped": 24,
+          "invalid": 0,
+          "n": 24
+        },
+        "final": {
+          "success": 6,
+          "answer_ok": 9,
+          "call_exact": 6,
+          "stopped": 24,
+          "invalid": 0,
+          "n": 24
+        },
+        "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-combined-20261115/step_0004",
+        "updates": [
+          {
+            "iteration": 1,
+            "cases": [
+              "train-0000",
+              "train-0001",
+              "train-0002",
+              "train-0003"
+            ],
+            "rewards": [
+              [
+                0,
+                13107,
+                13107,
+                13107
+              ],
+              [
+                65536,
+                65536,
+                65536,
+                65536
+              ],
+              [
+                65536,
+                0,
+                13107,
+                0
+              ],
+              [
+                13107,
+                0,
+                13107,
+                4369
+              ]
+            ],
+            "advantages": [
+              [
+                -9830,
+                3277,
+                3277,
+                3276
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                45876,
+                -19660,
+                -6553,
+                -19663
+              ],
+              [
+                5462,
+                -7645,
+                5462,
+                -3279
+              ]
+            ],
+            "updated": true,
+            "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-combined-20261115/step_0001",
+            "shape": [
+              24,
+              267
+            ],
+            "policy_gradient": true,
+            "rl_groups": 3,
+            "microbatches": 12,
+            "reused_prefix_tokens": 0,
+            "reused_trajectory_tokens": 0,
+            "shared_input_positions": 786,
+            "computed_input_positions": 2090,
+            "prefix_branches": 3,
+            "prefix_allocation_seconds": 0.0,
+            "prefix_copy_seconds": 0.011371000000000001,
+            "reload_costs": {},
+            "circuit_seconds": 1.4741307354997844,
+            "skill_reuse": {
+              "hits": 4255,
+              "misses": 5465,
+              "bypasses": 0,
+              "stored_bytes": 31712876,
+              "peak_bytes": 36930860,
+              "live_hits": 4050
+            },
+            "resumable": false,
+            "timings": {
+              "decoder_load": 0.7820653750095516,
+              "rollouts": 4.217879083938897,
+              "batch_write": 0.005331333028152585,
+              "train_and_save": 7.65939825004898,
+              "trainer_start": 2.196272208006121
+            },
+            "gradient_scale": 1.0,
+            "successes": 5,
+            "forced_tokens_verified": 1095,
+            "seconds": 14.861098624998704
+          },
+          {
+            "iteration": 2,
+            "cases": [
+              "train-0004",
+              "train-0005",
+              "train-0006",
+              "train-0007"
+            ],
+            "rewards": [
+              [
+                65536,
+                65536,
+                0,
+                65536
+              ],
+              [
+                6553,
+                6553,
+                6553,
+                6553
+              ],
+              [
+                6553,
+                6553,
+                0,
+                6553
+              ],
+              [
+                8738,
+                65536,
+                65536,
+                13107
+              ]
+            ],
+            "advantages": [
+              [
+                16384,
+                16384,
+                -49152,
+                16384
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                1639,
+                1639,
+                -4914,
+                1636
+              ],
+              [
+                -29491,
+                27307,
+                27307,
+                -25123
+              ]
+            ],
+            "updated": true,
+            "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-combined-20261115/step_0002",
+            "shape": [
+              24,
+              354
+            ],
+            "policy_gradient": true,
+            "rl_groups": 3,
+            "microbatches": 12,
+            "reused_prefix_tokens": 0,
+            "reused_trajectory_tokens": 0,
+            "shared_input_positions": 1143,
+            "computed_input_positions": 3261,
+            "prefix_branches": 4,
+            "prefix_allocation_seconds": 0.0,
+            "prefix_copy_seconds": 0.025150000000000002,
+            "reload_costs": {},
+            "circuit_seconds": 3.9572926497785375,
+            "skill_reuse": {
+              "hits": 7622,
+              "misses": 7178,
+              "bypasses": 0,
+              "stored_bytes": 28886560,
+              "peak_bytes": 38106976,
+              "live_hits": 7133
+            },
+            "resumable": false,
+            "timings": {
+              "decoder_load": 1.415153499925509,
+              "rollouts": 7.563865666044876,
+              "batch_write": 0.01303970895241946,
+              "train_and_save": 8.087910375092179,
+              "trainer_start": 0
+            },
+            "gradient_scale": 1.0,
+            "successes": 5,
+            "forced_tokens_verified": 2005,
+            "seconds": 31.9427433750825
+          },
+          {
+            "iteration": 3,
+            "cases": [
+              "train-0008",
+              "train-0009",
+              "train-0010",
+              "train-0011"
+            ],
+            "rewards": [
+              [
+                0,
+                0,
+                8738,
+                0
+              ],
+              [
+                65536,
+                13107,
+                65536,
+                65536
+              ],
+              [
+                65536,
+                65536,
+                65536,
+                65536
+              ],
+              [
+                8738,
+                8738,
+                8738,
+                8738
+              ]
+            ],
+            "advantages": [
+              [
+                -2184,
+                -2184,
+                6554,
+                -2186
+              ],
+              [
+                13108,
+                -39321,
+                13108,
+                13105
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ]
+            ],
+            "updated": true,
+            "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-combined-20261115/step_0003",
+            "shape": [
+              24,
+              311
+            ],
+            "policy_gradient": true,
+            "rl_groups": 2,
+            "microbatches": 12,
+            "reused_prefix_tokens": 0,
+            "reused_trajectory_tokens": 0,
+            "shared_input_positions": 1269,
+            "computed_input_positions": 1419,
+            "prefix_branches": 3,
+            "prefix_allocation_seconds": 0.0,
+            "prefix_copy_seconds": 0.017734,
+            "reload_costs": {},
+            "circuit_seconds": 1.9323628708953038,
+            "skill_reuse": {
+              "hits": 5871,
+              "misses": 3757,
+              "bypasses": 0,
+              "stored_bytes": 29329944,
+              "peak_bytes": 38106976,
+              "live_hits": 5856
+            },
+            "resumable": false,
+            "timings": {
+              "decoder_load": 2.270783583051525,
+              "rollouts": 4.849431374925189,
+              "batch_write": 0.005036500049754977,
+              "train_and_save": 6.495953334029764,
+              "trainer_start": 0
+            },
+            "gradient_scale": 1.0,
+            "successes": 7,
+            "forced_tokens_verified": 1166,
+            "seconds": 45.56531654205173
+          },
+          {
+            "iteration": 4,
+            "cases": [
+              "train-0012",
+              "train-0013",
+              "train-0014",
+              "train-0015"
+            ],
+            "rewards": [
+              [
+                0,
+                0,
+                6553,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                65536,
+                65536,
+                65536
+              ],
+              [
+                0,
+                0,
+                0,
+                65536
+              ]
+            ],
+            "advantages": [
+              [
+                -1638,
+                -1638,
+                4915,
+                -1639
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                -49152,
+                16384,
+                16384,
+                16384
+              ],
+              [
+                -16384,
+                -16384,
+                -16384,
+                49152
+              ]
+            ],
+            "updated": true,
+            "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-live-combined-20261115/step_0004",
+            "shape": [
+              24,
+              392
+            ],
+            "policy_gradient": true,
+            "rl_groups": 3,
+            "microbatches": 12,
+            "reused_prefix_tokens": 0,
+            "reused_trajectory_tokens": 0,
+            "shared_input_positions": 729,
+            "computed_input_positions": 3195,
+            "prefix_branches": 4,
+            "prefix_allocation_seconds": 0.0,
+            "prefix_copy_seconds": 0.018963,
+            "reload_costs": {},
+            "circuit_seconds": 2.3819163240259513,
+            "skill_reuse": {
+              "hits": 3982,
+              "misses": 5922,
+              "bypasses": 0,
+              "stored_bytes": 33254132,
+              "peak_bytes": 38780344,
+              "live_hits": 3826
+            },
+            "resumable": true,
+            "timings": {
+              "decoder_load": 1.4236718750325963,
+              "rollouts": 6.449005291913636,
+              "batch_write": 0.004604291054420173,
+              "train_and_save": 7.511903167003766,
+              "trainer_start": 0
+            },
+            "gradient_scale": 1.0,
+            "successes": 4,
+            "forced_tokens_verified": 790,
+            "seconds": 60.955410709022544
+          }
+        ],
+        "baseline_language_ce": 3.8648226587706076,
+        "final_language_ce": 3.8607375972916733,
+        "language_pass": true,
+        "promoted": false
+      },
+      "training_seconds": 60.955410709022544,
+      "phase_seconds": {
+        "decoder_load": 5.891674333019182,
+        "rollouts": 23.080181416822597,
+        "batch_write": 0.028011833084747195,
+        "train_and_save": 29.75516512617469,
+        "trainer_start": 2.196272208006121
+      }
+    },
+    "m5c-decoder-direct-combined-20261115": {
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_m5c_data",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-direct-combined-20261115",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen_resident_fork",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_fast",
+        "updates": 4,
+        "resume": false,
+        "group": 4,
+        "graphs_per_update": 4,
+        "microbatch": 2,
+        "rollout_mode": "combined",
+        "skill_cache_mb": 32,
+        "trainer_mode": "resident",
+        "decoder_mode": "process",
+        "rollout_prefill": 64,
+        "checkpoint_every": 4,
+        "budget": 384,
+        "seed": 31,
+        "lr": 16777,
+        "hint_weight": 0.05,
+        "policy_weight": 1.0,
+        "normalization": "group",
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 4096,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "progress": [
+        {
+          "iteration": 1,
+          "cases": [
+            "train-0000",
+            "train-0001",
+            "train-0002",
+            "train-0003"
+          ],
+          "rewards": [
+            [
+              0,
+              13107,
+              13107,
+              13107
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              0,
+              13107,
+              0
+            ],
+            [
+              13107,
+              0,
+              13107,
+              4369
+            ]
+          ],
+          "advantages": [
+            [
+              -9830,
+              3277,
+              3277,
+              3276
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              45876,
+              -19660,
+              -6553,
+              -19663
+            ],
+            [
+              5462,
+              -7645,
+              5462,
+              -3279
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-direct-combined-20261115/step_0001",
+          "shape": [
+            24,
+            267
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 786,
+          "computed_input_positions": 2090,
+          "prefix_branches": 3,
+          "prefix_allocation_seconds": 0.0,
+          "prefix_copy_seconds": 0.035035,
+          "reload_costs": {},
+          "circuit_seconds": 3.377174930763431,
+          "skill_reuse": {
+            "hits": 4050,
+            "misses": 5670,
+            "bypasses": 0,
+            "stored_bytes": 32527348,
+            "peak_bytes": 36661076,
+            "live_hits": 4050
+          },
+          "resumable": false,
+          "timings": {
+            "decoder_load": 1.4603713339893147,
+            "rollouts": 10.115698082954623,
+            "batch_write": 0.011218708008527756,
+            "train_and_save": 8.34184904198628,
+            "trainer_start": 2.64402250002604
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 1095,
+          "seconds": 22.573314458946697
+        },
+        {
+          "iteration": 2,
+          "cases": [
+            "train-0004",
+            "train-0005",
+            "train-0006",
+            "train-0007"
+          ],
+          "rewards": [
+            [
+              65536,
+              65536,
+              0,
+              65536
+            ],
+            [
+              6553,
+              6553,
+              6553,
+              6553
+            ],
+            [
+              6553,
+              6553,
+              0,
+              6553
+            ],
+            [
+              8738,
+              65536,
+              65536,
+              13107
+            ]
+          ],
+          "advantages": [
+            [
+              16384,
+              16384,
+              -49152,
+              16384
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              1639,
+              1639,
+              -4914,
+              1636
+            ],
+            [
+              -29491,
+              27307,
+              27307,
+              -25123
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-direct-combined-20261115/step_0002",
+          "shape": [
+            24,
+            354
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 1143,
+          "computed_input_positions": 3261,
+          "prefix_branches": 4,
+          "prefix_allocation_seconds": 0.0,
+          "prefix_copy_seconds": 0.018732,
+          "reload_costs": {},
+          "circuit_seconds": 2.246795705985278,
+          "skill_reuse": {
+            "hits": 7133,
+            "misses": 7667,
+            "bypasses": 0,
+            "stored_bytes": 32527348,
+            "peak_bytes": 36661076,
+            "live_hits": 7133
+          },
+          "resumable": false,
+          "timings": {
+            "decoder_load": 1.162436916027218,
+            "rollouts": 5.2332931669661775,
+            "batch_write": 0.011822249973192811,
+            "train_and_save": 7.990371583029628,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 2005,
+          "seconds": 36.97243233397603
+        },
+        {
+          "iteration": 3,
+          "cases": [
+            "train-0008",
+            "train-0009",
+            "train-0010",
+            "train-0011"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              8738,
+              0
+            ],
+            [
+              65536,
+              13107,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              8738,
+              8738,
+              8738,
+              8738
+            ]
+          ],
+          "advantages": [
+            [
+              -2184,
+              -2184,
+              6554,
+              -2186
+            ],
+            [
+              13108,
+              -39321,
+              13108,
+              13105
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-direct-combined-20261115/step_0003",
+          "shape": [
+            24,
+            311
+          ],
+          "policy_gradient": true,
+          "rl_groups": 2,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 1269,
+          "computed_input_positions": 1419,
+          "prefix_branches": 3,
+          "prefix_allocation_seconds": 0.0,
+          "prefix_copy_seconds": 0.042664,
+          "reload_costs": {},
+          "circuit_seconds": 2.7227111343527213,
+          "skill_reuse": {
+            "hits": 5856,
+            "misses": 3772,
+            "bypasses": 0,
+            "stored_bytes": 32527348,
+            "peak_bytes": 36661076,
+            "live_hits": 5856
+          },
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.7056886249920353,
+            "rollouts": 6.87335233297199,
+            "batch_write": 0.014393334044143558,
+            "train_and_save": 8.912188790971413,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 7,
+          "forced_tokens_verified": 1166,
+          "seconds": 55.47949083405547
+        },
+        {
+          "iteration": 4,
+          "cases": [
+            "train-0012",
+            "train-0013",
+            "train-0014",
+            "train-0015"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              6553,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              0,
+              0,
+              0,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              -1638,
+              -1638,
+              4915,
+              -1639
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -49152,
+              16384,
+              16384,
+              16384
+            ],
+            [
+              -16384,
+              -16384,
+              -16384,
+              49152
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-direct-combined-20261115/step_0004",
+          "shape": [
+            24,
+            392
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 729,
+          "computed_input_positions": 3195,
+          "prefix_branches": 4,
+          "prefix_allocation_seconds": 0.0,
+          "prefix_copy_seconds": 0.022909000000000002,
+          "reload_costs": {},
+          "circuit_seconds": 3.1000273056561127,
+          "skill_reuse": {
+            "hits": 3826,
+            "misses": 6078,
+            "bypasses": 0,
+            "stored_bytes": 32527348,
+            "peak_bytes": 36661076,
+            "live_hits": 3826
+          },
+          "resumable": true,
+          "timings": {
+            "decoder_load": 2.1798700840445235,
+            "rollouts": 9.471165374969132,
+            "batch_write": 0.01619216601829976,
+            "train_and_save": 10.302057333989069,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 4,
+          "forced_tokens_verified": 790,
+          "seconds": 77.45156466704793
+        }
+      ],
+      "result": {
+        "baseline": {
+          "success": 7,
+          "answer_ok": 9,
+          "call_exact": 7,
+          "stopped": 24,
+          "invalid": 0,
+          "n": 24
+        },
+        "final": {
+          "success": 6,
+          "answer_ok": 9,
+          "call_exact": 6,
+          "stopped": 24,
+          "invalid": 0,
+          "n": 24
+        },
+        "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-direct-combined-20261115/step_0004",
+        "updates": [
+          {
+            "iteration": 1,
+            "cases": [
+              "train-0000",
+              "train-0001",
+              "train-0002",
+              "train-0003"
+            ],
+            "rewards": [
+              [
+                0,
+                13107,
+                13107,
+                13107
+              ],
+              [
+                65536,
+                65536,
+                65536,
+                65536
+              ],
+              [
+                65536,
+                0,
+                13107,
+                0
+              ],
+              [
+                13107,
+                0,
+                13107,
+                4369
+              ]
+            ],
+            "advantages": [
+              [
+                -9830,
+                3277,
+                3277,
+                3276
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                45876,
+                -19660,
+                -6553,
+                -19663
+              ],
+              [
+                5462,
+                -7645,
+                5462,
+                -3279
+              ]
+            ],
+            "updated": true,
+            "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-direct-combined-20261115/step_0001",
+            "shape": [
+              24,
+              267
+            ],
+            "policy_gradient": true,
+            "rl_groups": 3,
+            "microbatches": 12,
+            "reused_prefix_tokens": 0,
+            "reused_trajectory_tokens": 0,
+            "shared_input_positions": 786,
+            "computed_input_positions": 2090,
+            "prefix_branches": 3,
+            "prefix_allocation_seconds": 0.0,
+            "prefix_copy_seconds": 0.035035,
+            "reload_costs": {},
+            "circuit_seconds": 3.377174930763431,
+            "skill_reuse": {
+              "hits": 4050,
+              "misses": 5670,
+              "bypasses": 0,
+              "stored_bytes": 32527348,
+              "peak_bytes": 36661076,
+              "live_hits": 4050
+            },
+            "resumable": false,
+            "timings": {
+              "decoder_load": 1.4603713339893147,
+              "rollouts": 10.115698082954623,
+              "batch_write": 0.011218708008527756,
+              "train_and_save": 8.34184904198628,
+              "trainer_start": 2.64402250002604
+            },
+            "gradient_scale": 1.0,
+            "successes": 5,
+            "forced_tokens_verified": 1095,
+            "seconds": 22.573314458946697
+          },
+          {
+            "iteration": 2,
+            "cases": [
+              "train-0004",
+              "train-0005",
+              "train-0006",
+              "train-0007"
+            ],
+            "rewards": [
+              [
+                65536,
+                65536,
+                0,
+                65536
+              ],
+              [
+                6553,
+                6553,
+                6553,
+                6553
+              ],
+              [
+                6553,
+                6553,
+                0,
+                6553
+              ],
+              [
+                8738,
+                65536,
+                65536,
+                13107
+              ]
+            ],
+            "advantages": [
+              [
+                16384,
+                16384,
+                -49152,
+                16384
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                1639,
+                1639,
+                -4914,
+                1636
+              ],
+              [
+                -29491,
+                27307,
+                27307,
+                -25123
+              ]
+            ],
+            "updated": true,
+            "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-direct-combined-20261115/step_0002",
+            "shape": [
+              24,
+              354
+            ],
+            "policy_gradient": true,
+            "rl_groups": 3,
+            "microbatches": 12,
+            "reused_prefix_tokens": 0,
+            "reused_trajectory_tokens": 0,
+            "shared_input_positions": 1143,
+            "computed_input_positions": 3261,
+            "prefix_branches": 4,
+            "prefix_allocation_seconds": 0.0,
+            "prefix_copy_seconds": 0.018732,
+            "reload_costs": {},
+            "circuit_seconds": 2.246795705985278,
+            "skill_reuse": {
+              "hits": 7133,
+              "misses": 7667,
+              "bypasses": 0,
+              "stored_bytes": 32527348,
+              "peak_bytes": 36661076,
+              "live_hits": 7133
+            },
+            "resumable": false,
+            "timings": {
+              "decoder_load": 1.162436916027218,
+              "rollouts": 5.2332931669661775,
+              "batch_write": 0.011822249973192811,
+              "train_and_save": 7.990371583029628,
+              "trainer_start": 0
+            },
+            "gradient_scale": 1.0,
+            "successes": 5,
+            "forced_tokens_verified": 2005,
+            "seconds": 36.97243233397603
+          },
+          {
+            "iteration": 3,
+            "cases": [
+              "train-0008",
+              "train-0009",
+              "train-0010",
+              "train-0011"
+            ],
+            "rewards": [
+              [
+                0,
+                0,
+                8738,
+                0
+              ],
+              [
+                65536,
+                13107,
+                65536,
+                65536
+              ],
+              [
+                65536,
+                65536,
+                65536,
+                65536
+              ],
+              [
+                8738,
+                8738,
+                8738,
+                8738
+              ]
+            ],
+            "advantages": [
+              [
+                -2184,
+                -2184,
+                6554,
+                -2186
+              ],
+              [
+                13108,
+                -39321,
+                13108,
+                13105
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ]
+            ],
+            "updated": true,
+            "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-direct-combined-20261115/step_0003",
+            "shape": [
+              24,
+              311
+            ],
+            "policy_gradient": true,
+            "rl_groups": 2,
+            "microbatches": 12,
+            "reused_prefix_tokens": 0,
+            "reused_trajectory_tokens": 0,
+            "shared_input_positions": 1269,
+            "computed_input_positions": 1419,
+            "prefix_branches": 3,
+            "prefix_allocation_seconds": 0.0,
+            "prefix_copy_seconds": 0.042664,
+            "reload_costs": {},
+            "circuit_seconds": 2.7227111343527213,
+            "skill_reuse": {
+              "hits": 5856,
+              "misses": 3772,
+              "bypasses": 0,
+              "stored_bytes": 32527348,
+              "peak_bytes": 36661076,
+              "live_hits": 5856
+            },
+            "resumable": false,
+            "timings": {
+              "decoder_load": 2.7056886249920353,
+              "rollouts": 6.87335233297199,
+              "batch_write": 0.014393334044143558,
+              "train_and_save": 8.912188790971413,
+              "trainer_start": 0
+            },
+            "gradient_scale": 1.0,
+            "successes": 7,
+            "forced_tokens_verified": 1166,
+            "seconds": 55.47949083405547
+          },
+          {
+            "iteration": 4,
+            "cases": [
+              "train-0012",
+              "train-0013",
+              "train-0014",
+              "train-0015"
+            ],
+            "rewards": [
+              [
+                0,
+                0,
+                6553,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                65536,
+                65536,
+                65536
+              ],
+              [
+                0,
+                0,
+                0,
+                65536
+              ]
+            ],
+            "advantages": [
+              [
+                -1638,
+                -1638,
+                4915,
+                -1639
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                -49152,
+                16384,
+                16384,
+                16384
+              ],
+              [
+                -16384,
+                -16384,
+                -16384,
+                49152
+              ]
+            ],
+            "updated": true,
+            "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-direct-combined-20261115/step_0004",
+            "shape": [
+              24,
+              392
+            ],
+            "policy_gradient": true,
+            "rl_groups": 3,
+            "microbatches": 12,
+            "reused_prefix_tokens": 0,
+            "reused_trajectory_tokens": 0,
+            "shared_input_positions": 729,
+            "computed_input_positions": 3195,
+            "prefix_branches": 4,
+            "prefix_allocation_seconds": 0.0,
+            "prefix_copy_seconds": 0.022909000000000002,
+            "reload_costs": {},
+            "circuit_seconds": 3.1000273056561127,
+            "skill_reuse": {
+              "hits": 3826,
+              "misses": 6078,
+              "bypasses": 0,
+              "stored_bytes": 32527348,
+              "peak_bytes": 36661076,
+              "live_hits": 3826
+            },
+            "resumable": true,
+            "timings": {
+              "decoder_load": 2.1798700840445235,
+              "rollouts": 9.471165374969132,
+              "batch_write": 0.01619216601829976,
+              "train_and_save": 10.302057333989069,
+              "trainer_start": 0
+            },
+            "gradient_scale": 1.0,
+            "successes": 4,
+            "forced_tokens_verified": 790,
+            "seconds": 77.45156466704793
+          }
+        ],
+        "baseline_language_ce": 3.8648226587706076,
+        "final_language_ce": 3.8607375972916733,
+        "language_pass": true,
+        "promoted": false
+      },
+      "training_seconds": 77.45156466704793,
+      "phase_seconds": {
+        "decoder_load": 7.508366959053092,
+        "rollouts": 31.693508957861923,
+        "batch_write": 0.05362645804416388,
+        "train_and_save": 35.54646674997639,
+        "trainer_start": 2.64402250002604
+      }
+    },
+    "m5c-decoder-tuned-batched-resident-20261115": {
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_m5c_data",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-tuned-batched-resident-20261115",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen_resident_fork",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_fast",
+        "updates": 4,
+        "resume": false,
+        "group": 4,
+        "graphs_per_update": 4,
+        "microbatch": 2,
+        "rollout_mode": "batched",
+        "skill_cache_mb": 0,
+        "trainer_mode": "resident",
+        "decoder_mode": "resident",
+        "rollout_prefill": 64,
+        "checkpoint_every": 4,
+        "budget": 384,
+        "seed": 31,
+        "lr": 16777,
+        "hint_weight": 0.05,
+        "policy_weight": 1.0,
+        "normalization": "group",
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 4096,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "progress": [
+        {
+          "iteration": 1,
+          "cases": [
+            "train-0000",
+            "train-0001",
+            "train-0002",
+            "train-0003"
+          ],
+          "rewards": [
+            [
+              0,
+              13107,
+              13107,
+              13107
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              0,
+              13107,
+              0
+            ],
+            [
+              13107,
+              0,
+              13107,
+              4369
+            ]
+          ],
+          "advantages": [
+            [
+              -9830,
+              3277,
+              3277,
+              3276
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              45876,
+              -19660,
+              -6553,
+              -19663
+            ],
+            [
+              5462,
+              -7645,
+              5462,
+              -3279
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-tuned-batched-resident-20261115/step_0001",
+          "shape": [
+            24,
+            267
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 0,
+          "computed_input_positions": 0,
+          "prefix_branches": 0,
+          "prefix_allocation_seconds": 0.0,
+          "prefix_copy_seconds": 0.0,
+          "reload_costs": {},
+          "circuit_seconds": 1.2264248128049076,
+          "skill_reuse": {},
+          "resumable": false,
+          "timings": {
+            "decoder_load": 0.5824342919513583,
+            "rollouts": 3.382439708104357,
+            "batch_write": 0.0038204999873414636,
+            "train_and_save": 7.573373791994527,
+            "trainer_start": 2.00701108307112
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 1095,
+          "seconds": 13.549176583066583
+        },
+        {
+          "iteration": 2,
+          "cases": [
+            "train-0004",
+            "train-0005",
+            "train-0006",
+            "train-0007"
+          ],
+          "rewards": [
+            [
+              65536,
+              65536,
+              0,
+              65536
+            ],
+            [
+              6553,
+              6553,
+              6553,
+              6553
+            ],
+            [
+              6553,
+              6553,
+              0,
+              6553
+            ],
+            [
+              8738,
+              65536,
+              65536,
+              13107
+            ]
+          ],
+          "advantages": [
+            [
+              16384,
+              16384,
+              -49152,
+              16384
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              1639,
+              1639,
+              -4914,
+              1636
+            ],
+            [
+              -29491,
+              27307,
+              27307,
+              -25123
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-tuned-batched-resident-20261115/step_0002",
+          "shape": [
+            24,
+            354
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 0,
+          "computed_input_positions": 0,
+          "prefix_branches": 0,
+          "prefix_allocation_seconds": 0.0,
+          "prefix_copy_seconds": 0.0,
+          "reload_costs": {
+            "read": 0.117248,
+            "replace": 0.000393,
+            "convert": 0.246522,
+            "pack": 0.007436
+          },
+          "circuit_seconds": 2.517656122101471,
+          "skill_reuse": {},
+          "resumable": false,
+          "timings": {
+            "decoder_load": 0.5922345410799608,
+            "rollouts": 4.8835429169703275,
+            "batch_write": 0.009174457984045148,
+            "train_and_save": 7.2905470840632915,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 2005,
+          "seconds": 26.32532775006257
+        },
+        {
+          "iteration": 3,
+          "cases": [
+            "train-0008",
+            "train-0009",
+            "train-0010",
+            "train-0011"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              8738,
+              0
+            ],
+            [
+              65536,
+              13107,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              8738,
+              8738,
+              8738,
+              8738
+            ]
+          ],
+          "advantages": [
+            [
+              -2184,
+              -2184,
+              6554,
+              -2186
+            ],
+            [
+              13108,
+              -39321,
+              13108,
+              13105
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-tuned-batched-resident-20261115/step_0003",
+          "shape": [
+            24,
+            311
+          ],
+          "policy_gradient": true,
+          "rl_groups": 2,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 0,
+          "computed_input_positions": 0,
+          "prefix_branches": 0,
+          "prefix_allocation_seconds": 0.0,
+          "prefix_copy_seconds": 0.0,
+          "reload_costs": {
+            "read": 0.62088,
+            "replace": 0.000265,
+            "convert": 0.159287,
+            "pack": 0.010019
+          },
+          "circuit_seconds": 1.2677674001315609,
+          "skill_reuse": {},
+          "resumable": false,
+          "timings": {
+            "decoder_load": 1.1147558750817552,
+            "rollouts": 2.8754650419577956,
+            "batch_write": 0.004087041015736759,
+            "train_and_save": 6.589695374947041,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 7,
+          "forced_tokens_verified": 1166,
+          "seconds": 36.91015841602348
+        },
+        {
+          "iteration": 4,
+          "cases": [
+            "train-0012",
+            "train-0013",
+            "train-0014",
+            "train-0015"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              6553,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              0,
+              0,
+              0,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              -1638,
+              -1638,
+              4915,
+              -1639
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -49152,
+              16384,
+              16384,
+              16384
+            ],
+            [
+              -16384,
+              -16384,
+              -16384,
+              49152
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-tuned-batched-resident-20261115/step_0004",
+          "shape": [
+            24,
+            392
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 0,
+          "computed_input_positions": 0,
+          "prefix_branches": 0,
+          "prefix_allocation_seconds": 0.0,
+          "prefix_copy_seconds": 0.0,
+          "reload_costs": {
+            "read": 0.51955,
+            "replace": 0.000451,
+            "convert": 0.265628,
+            "pack": 0.006255
+          },
+          "circuit_seconds": 1.9152912918943912,
+          "skill_reuse": {},
+          "resumable": true,
+          "timings": {
+            "decoder_load": 1.1123666670173407,
+            "rollouts": 6.403424583026208,
+            "batch_write": 0.004640708910301328,
+            "train_and_save": 7.829451833036728,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 4,
+          "forced_tokens_verified": 790,
+          "seconds": 52.26117620803416
+        }
+      ],
+      "result": {
+        "baseline": {
+          "success": 7,
+          "answer_ok": 9,
+          "call_exact": 7,
+          "stopped": 24,
+          "invalid": 0,
+          "n": 24
+        },
+        "final": {
+          "success": 6,
+          "answer_ok": 9,
+          "call_exact": 6,
+          "stopped": 24,
+          "invalid": 0,
+          "n": 24
+        },
+        "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-tuned-batched-resident-20261115/step_0004",
+        "updates": [
+          {
+            "iteration": 1,
+            "cases": [
+              "train-0000",
+              "train-0001",
+              "train-0002",
+              "train-0003"
+            ],
+            "rewards": [
+              [
+                0,
+                13107,
+                13107,
+                13107
+              ],
+              [
+                65536,
+                65536,
+                65536,
+                65536
+              ],
+              [
+                65536,
+                0,
+                13107,
+                0
+              ],
+              [
+                13107,
+                0,
+                13107,
+                4369
+              ]
+            ],
+            "advantages": [
+              [
+                -9830,
+                3277,
+                3277,
+                3276
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                45876,
+                -19660,
+                -6553,
+                -19663
+              ],
+              [
+                5462,
+                -7645,
+                5462,
+                -3279
+              ]
+            ],
+            "updated": true,
+            "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-tuned-batched-resident-20261115/step_0001",
+            "shape": [
+              24,
+              267
+            ],
+            "policy_gradient": true,
+            "rl_groups": 3,
+            "microbatches": 12,
+            "reused_prefix_tokens": 0,
+            "reused_trajectory_tokens": 0,
+            "shared_input_positions": 0,
+            "computed_input_positions": 0,
+            "prefix_branches": 0,
+            "prefix_allocation_seconds": 0.0,
+            "prefix_copy_seconds": 0.0,
+            "reload_costs": {},
+            "circuit_seconds": 1.2264248128049076,
+            "skill_reuse": {},
+            "resumable": false,
+            "timings": {
+              "decoder_load": 0.5824342919513583,
+              "rollouts": 3.382439708104357,
+              "batch_write": 0.0038204999873414636,
+              "train_and_save": 7.573373791994527,
+              "trainer_start": 2.00701108307112
+            },
+            "gradient_scale": 1.0,
+            "successes": 5,
+            "forced_tokens_verified": 1095,
+            "seconds": 13.549176583066583
+          },
+          {
+            "iteration": 2,
+            "cases": [
+              "train-0004",
+              "train-0005",
+              "train-0006",
+              "train-0007"
+            ],
+            "rewards": [
+              [
+                65536,
+                65536,
+                0,
+                65536
+              ],
+              [
+                6553,
+                6553,
+                6553,
+                6553
+              ],
+              [
+                6553,
+                6553,
+                0,
+                6553
+              ],
+              [
+                8738,
+                65536,
+                65536,
+                13107
+              ]
+            ],
+            "advantages": [
+              [
+                16384,
+                16384,
+                -49152,
+                16384
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                1639,
+                1639,
+                -4914,
+                1636
+              ],
+              [
+                -29491,
+                27307,
+                27307,
+                -25123
+              ]
+            ],
+            "updated": true,
+            "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-tuned-batched-resident-20261115/step_0002",
+            "shape": [
+              24,
+              354
+            ],
+            "policy_gradient": true,
+            "rl_groups": 3,
+            "microbatches": 12,
+            "reused_prefix_tokens": 0,
+            "reused_trajectory_tokens": 0,
+            "shared_input_positions": 0,
+            "computed_input_positions": 0,
+            "prefix_branches": 0,
+            "prefix_allocation_seconds": 0.0,
+            "prefix_copy_seconds": 0.0,
+            "reload_costs": {
+              "read": 0.117248,
+              "replace": 0.000393,
+              "convert": 0.246522,
+              "pack": 0.007436
+            },
+            "circuit_seconds": 2.517656122101471,
+            "skill_reuse": {},
+            "resumable": false,
+            "timings": {
+              "decoder_load": 0.5922345410799608,
+              "rollouts": 4.8835429169703275,
+              "batch_write": 0.009174457984045148,
+              "train_and_save": 7.2905470840632915,
+              "trainer_start": 0
+            },
+            "gradient_scale": 1.0,
+            "successes": 5,
+            "forced_tokens_verified": 2005,
+            "seconds": 26.32532775006257
+          },
+          {
+            "iteration": 3,
+            "cases": [
+              "train-0008",
+              "train-0009",
+              "train-0010",
+              "train-0011"
+            ],
+            "rewards": [
+              [
+                0,
+                0,
+                8738,
+                0
+              ],
+              [
+                65536,
+                13107,
+                65536,
+                65536
+              ],
+              [
+                65536,
+                65536,
+                65536,
+                65536
+              ],
+              [
+                8738,
+                8738,
+                8738,
+                8738
+              ]
+            ],
+            "advantages": [
+              [
+                -2184,
+                -2184,
+                6554,
+                -2186
+              ],
+              [
+                13108,
+                -39321,
+                13108,
+                13105
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ]
+            ],
+            "updated": true,
+            "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-tuned-batched-resident-20261115/step_0003",
+            "shape": [
+              24,
+              311
+            ],
+            "policy_gradient": true,
+            "rl_groups": 2,
+            "microbatches": 12,
+            "reused_prefix_tokens": 0,
+            "reused_trajectory_tokens": 0,
+            "shared_input_positions": 0,
+            "computed_input_positions": 0,
+            "prefix_branches": 0,
+            "prefix_allocation_seconds": 0.0,
+            "prefix_copy_seconds": 0.0,
+            "reload_costs": {
+              "read": 0.62088,
+              "replace": 0.000265,
+              "convert": 0.159287,
+              "pack": 0.010019
+            },
+            "circuit_seconds": 1.2677674001315609,
+            "skill_reuse": {},
+            "resumable": false,
+            "timings": {
+              "decoder_load": 1.1147558750817552,
+              "rollouts": 2.8754650419577956,
+              "batch_write": 0.004087041015736759,
+              "train_and_save": 6.589695374947041,
+              "trainer_start": 0
+            },
+            "gradient_scale": 1.0,
+            "successes": 7,
+            "forced_tokens_verified": 1166,
+            "seconds": 36.91015841602348
+          },
+          {
+            "iteration": 4,
+            "cases": [
+              "train-0012",
+              "train-0013",
+              "train-0014",
+              "train-0015"
+            ],
+            "rewards": [
+              [
+                0,
+                0,
+                6553,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                65536,
+                65536,
+                65536
+              ],
+              [
+                0,
+                0,
+                0,
+                65536
+              ]
+            ],
+            "advantages": [
+              [
+                -1638,
+                -1638,
+                4915,
+                -1639
+              ],
+              [
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                -49152,
+                16384,
+                16384,
+                16384
+              ],
+              [
+                -16384,
+                -16384,
+                -16384,
+                49152
+              ]
+            ],
+            "updated": true,
+            "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-decoder-tuned-batched-resident-20261115/step_0004",
+            "shape": [
+              24,
+              392
+            ],
+            "policy_gradient": true,
+            "rl_groups": 3,
+            "microbatches": 12,
+            "reused_prefix_tokens": 0,
+            "reused_trajectory_tokens": 0,
+            "shared_input_positions": 0,
+            "computed_input_positions": 0,
+            "prefix_branches": 0,
+            "prefix_allocation_seconds": 0.0,
+            "prefix_copy_seconds": 0.0,
+            "reload_costs": {
+              "read": 0.51955,
+              "replace": 0.000451,
+              "convert": 0.265628,
+              "pack": 0.006255
+            },
+            "circuit_seconds": 1.9152912918943912,
+            "skill_reuse": {},
+            "resumable": true,
+            "timings": {
+              "decoder_load": 1.1123666670173407,
+              "rollouts": 6.403424583026208,
+              "batch_write": 0.004640708910301328,
+              "train_and_save": 7.829451833036728,
+              "trainer_start": 0
+            },
+            "gradient_scale": 1.0,
+            "successes": 4,
+            "forced_tokens_verified": 790,
+            "seconds": 52.26117620803416
+          }
+        ],
+        "baseline_language_ce": 3.8648226587706076,
+        "final_language_ce": 3.8607375972916733,
+        "language_pass": true,
+        "promoted": false
+      },
+      "training_seconds": 52.26117620803416,
+      "phase_seconds": {
+        "decoder_load": 3.401791375130415,
+        "rollouts": 17.544872250058688,
+        "batch_write": 0.021722707897424698,
+        "train_and_save": 29.283068084041588,
+        "trainer_start": 2.00701108307112
+      }
+    }
+  },
+  "audit": {
+    "m5c-decoder-live-batched-20261115": {
+      "reference": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-sequential",
+      "tapes_rewards_forced_flags_exact": true,
+      "training_arrays_exact": true,
+      "checkpoint_arrays_exact": 442,
+      "rollout_file_sha256": [
+        "619a7d3a3dc341edadcc9f8f75876501f2467a2771075e9e5763dcf0f251b33c",
+        "bcfe83d863e47b7df1b0269b43249c1271be924568f2efca4141a83d6398afaf",
+        "c6c9a734aa3024e29e4bc5f1cb8ff18a4adc5a8a56213605e2640b44bb0e2cf7",
+        "ac2673a0f2a29e43f6cd726748927fea627a1534090b79b184724bec53f9f35d"
+      ]
+    },
+    "m5c-decoder-direct-combined-20261115": {
+      "reference": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-sequential",
+      "tapes_rewards_forced_flags_exact": true,
+      "training_arrays_exact": true,
+      "checkpoint_arrays_exact": 442,
+      "rollout_file_sha256": [
+        "619a7d3a3dc341edadcc9f8f75876501f2467a2771075e9e5763dcf0f251b33c",
+        "bcfe83d863e47b7df1b0269b43249c1271be924568f2efca4141a83d6398afaf",
+        "c6c9a734aa3024e29e4bc5f1cb8ff18a4adc5a8a56213605e2640b44bb0e2cf7",
+        "ac2673a0f2a29e43f6cd726748927fea627a1534090b79b184724bec53f9f35d"
+      ]
+    },
+    "m5c-decoder-tuned-batched-resident-20261115": {
+      "reference": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-sequential",
+      "tapes_rewards_forced_flags_exact": true,
+      "training_arrays_exact": true,
+      "checkpoint_arrays_exact": 442,
+      "rollout_file_sha256": [
+        "619a7d3a3dc341edadcc9f8f75876501f2467a2771075e9e5763dcf0f251b33c",
+        "bcfe83d863e47b7df1b0269b43249c1271be924568f2efca4141a83d6398afaf",
+        "c6c9a734aa3024e29e4bc5f1cb8ff18a4adc5a8a56213605e2640b44bb0e2cf7",
+        "ac2673a0f2a29e43f6cd726748927fea627a1534090b79b184724bec53f9f35d"
+      ]
+    }
+  },
+  "exploratory_runs": {
+    "m5c-decoder-batched-process-20261115": {
+      "updates": 4,
+      "training_seconds": 48.77034616598394,
+      "phase_seconds": {
+        "decoder_load": 7.262128166970797,
+        "rollouts": 18.480229707900435,
+        "batch_write": 0.015012626070529222,
+        "train_and_save": 21.200471207965165,
+        "trainer_start": 1.8110231250757352
+      }
+    },
+    "m5c-decoder-batched-resident-20261115": {
+      "updates": 4,
+      "training_seconds": 62.81983620801475,
+      "phase_seconds": {
+        "decoder_load": 10.695965916966088,
+        "rollouts": 20.6969451662153,
+        "batch_write": 0.03295641695149243,
+        "train_and_save": 29.525766916922294,
+        "trainer_start": 1.8642859579995275
+      }
+    },
+    "m5c-decoder-combined-resident-20261115": {
+      "updates": 4,
+      "training_seconds": 53.58285175007768,
+      "phase_seconds": {
+        "decoder_load": 8.641565583180636,
+        "rollouts": 20.588871418032795,
+        "batch_write": 0.02286687504965812,
+        "train_and_save": 22.193780248751864,
+        "trainer_start": 2.132284124963917
+      }
+    },
+    "m5c-decoder-direct-combined-20261115": {
+      "updates": 4,
+      "training_seconds": 77.45156466704793,
+      "phase_seconds": {
+        "decoder_load": 7.508366959053092,
+        "rollouts": 31.693508957861923,
+        "batch_write": 0.05362645804416388,
+        "train_and_save": 35.54646674997639,
+        "trainer_start": 2.64402250002604
+      }
+    },
+    "m5c-decoder-fast-batched-process-20261115": {
+      "updates": 4,
+      "training_seconds": 49.072841708082706,
+      "phase_seconds": {
+        "decoder_load": 7.500693166046403,
+        "rollouts": 20.01200041710399,
+        "batch_write": 0.01906458381563425,
+        "train_and_save": 19.19378658302594,
+        "trainer_start": 2.34288574999664
+      }
+    },
+    "m5c-decoder-fast-batched-resident-20261115": {
+      "updates": 4,
+      "training_seconds": 53.03348212502897,
+      "phase_seconds": {
+        "decoder_load": 8.238801040803082,
+        "rollouts": 18.635752335074358,
+        "batch_write": 0.021959624136798084,
+        "train_and_save": 24.31824124895502,
+        "trainer_start": 1.8167437500087544
+      }
+    },
+    "m5c-decoder-fast-combined-20261115": {
+      "updates": 4,
+      "training_seconds": 72.80508687510155,
+      "phase_seconds": {
+        "decoder_load": 12.645601874217391,
+        "rollouts": 25.873531124787405,
+        "batch_write": 0.04804650112055242,
+        "train_and_save": 32.253602458979,
+        "trainer_start": 1.9806075829546899
+      }
+    },
+    "m5c-decoder-fork-batched-process-20261115": {
+      "updates": 4,
+      "training_seconds": 47.07462295808364,
+      "phase_seconds": {
+        "decoder_load": 3.9963125409558415,
+        "rollouts": 18.355736500117928,
+        "batch_write": 0.01923404191620648,
+        "train_and_save": 22.8575989989331,
+        "trainer_start": 1.8439394580200315
+      }
+    },
+    "m5c-decoder-fork-batched-resident-20261115": {
+      "updates": 4,
+      "training_seconds": 49.73320491693448,
+      "phase_seconds": {
+        "decoder_load": 3.012126792105846,
+        "rollouts": 20.648309875046834,
+        "batch_write": 0.020589665859006345,
+        "train_and_save": 24.199746750178747,
+        "trainer_start": 1.8499274159548804
+      }
+    },
+    "m5c-decoder-fork-combined-20261115": {
+      "updates": 4,
+      "training_seconds": 51.25806354195811,
+      "phase_seconds": {
+        "decoder_load": 2.919895375962369,
+        "rollouts": 19.362070875125937,
+        "batch_write": 0.0903007498709485,
+        "train_and_save": 26.91512945794966,
+        "trainer_start": 1.9677079170942307
+      }
+    },
+    "m5c-decoder-lean-batched-process-20261115": {
+      "updates": 4,
+      "training_seconds": 51.842212500050664,
+      "phase_seconds": {
+        "decoder_load": 4.468254499952309,
+        "rollouts": 22.41922387504019,
+        "batch_write": 0.024034833069890738,
+        "train_and_save": 23.03157458291389,
+        "trainer_start": 1.896843041991815
+      }
+    },
+    "m5c-decoder-lean-batched-resident-20261115": {
+      "updates": 4,
+      "training_seconds": 53.21871416596696,
+      "phase_seconds": {
+        "decoder_load": 3.489680250873789,
+        "rollouts": 22.01742858288344,
+        "batch_write": 0.022925083176232874,
+        "train_and_save": 25.840476082987152,
+        "trainer_start": 1.84375449991785
+      }
+    },
+    "m5c-decoder-lean-combined-20261115": {
+      "updates": 4,
+      "training_seconds": 64.777411667048,
+      "phase_seconds": {
+        "decoder_load": 4.255234665935859,
+        "rollouts": 27.664268583874218,
+        "batch_write": 0.08218375104479492,
+        "train_and_save": 29.318889582064003,
+        "trainer_start": 3.4509287499822676
+      }
+    },
+    "m5c-decoder-live-batched-20261115": {
+      "updates": 4,
+      "training_seconds": 45.609531542053446,
+      "phase_seconds": {
+        "decoder_load": 4.103360748733394,
+        "rollouts": 17.046822126139887,
+        "batch_write": 0.01885658293031156,
+        "train_and_save": 22.59571287513245,
+        "trainer_start": 1.841731374966912
+      }
+    },
+    "m5c-decoder-live-combined-20261115": {
+      "updates": 4,
+      "training_seconds": 60.955410709022544,
+      "phase_seconds": {
+        "decoder_load": 5.891674333019182,
+        "rollouts": 23.080181416822597,
+        "batch_write": 0.028011833084747195,
+        "train_and_save": 29.75516512617469,
+        "trainer_start": 2.196272208006121
+      }
+    },
+    "m5c-decoder-tuned-batched-process-20261115": {
+      "updates": 4,
+      "training_seconds": 50.84825716598425,
+      "phase_seconds": {
+        "decoder_load": 4.0027181670302525,
+        "rollouts": 16.761946332990192,
+        "batch_write": 0.02995791705325246,
+        "train_and_save": 27.799000581959262,
+        "trainer_start": 2.251932958024554
+      }
+    },
+    "m5c-decoder-tuned-batched-resident-20261115": {
+      "updates": 4,
+      "training_seconds": 52.26117620803416,
+      "phase_seconds": {
+        "decoder_load": 3.401791375130415,
+        "rollouts": 17.544872250058688,
+        "batch_write": 0.021722707897424698,
+        "train_and_save": 29.283068084041588,
+        "trainer_start": 2.00701108307112
+      }
+    },
+    "m5c-decoder-tuned-combined-20261115": {
+      "updates": 4,
+      "training_seconds": 55.73829133308027,
+      "phase_seconds": {
+        "decoder_load": 4.015051791095175,
+        "rollouts": 18.930848167045042,
+        "batch_write": 0.028572834096848965,
+        "train_and_save": 30.898326290771365,
+        "trainer_start": 1.8623566669411957
+      }
+    }
+  },
+  "allocation_changes": {
+    "matrix_elements": 227275776,
+    "removed_matrix_master_gradient_momentum_bytes": 1818206208,
+    "kv_extra_bytes_old": 122683392,
+    "kv_extra_bytes_new": 20447232.0,
+    "notes": "Allocation arithmetic, not measured total/peak RSS. Existing baseline skill snapshot cache may remain populated; batched direct mode adds no snapshots."
+  },
+  "source_sha256": {
+    "examples/hybrid_int_gen.tern": "34a6c22f6b6c71e9b3f851bcfa25bfbc59b33476ccbb4a0635bfb4110b560271",
+    "examples/hybrid_int_decode.tern": "943d7c98189f66056a8a8ba4fde895cbf705e926e149615feda9eaa501dc90b9",
+    "examples/hybrid_int_kernels.tern": "3e79cbe057f7fa9f952c8e71ad1d72e158d3a4529bb332b6ea7e646a0bd7cd79",
+    "examples/hybrid_int_prefix.tern": "c6d4ab67ca3b82800587cb24f21f2da604186ce7791091f1e8cb99dcc41c6727",
+    "tern/rt_tensor.c": "9b9f3c0937c23eac3c3e83c08e3ea37e2be2271f76e50bf3d525fc81c4980720",
+    "space/web/tool_nets.c": "d6d21c4165ee812ea9645289279611a49de5ee6e10efbe63e31a681f9317cc7c",
+    "tfs/graph_rl.py": "e5ab7f8cdb60005482a14e9ab83e08d1d14a08f5de195356ae6326ea54366a53"
+  },
+  "binary_sha256": {
+    "graph_rl_gen_resident_fork": "d22b83e13bde1d4d582069e1b0d9d34f4d91a7ebf053ba2a7e0e9a4e23fdae8c",
+    "graph_rl_train_fast": "ad0d03fb327d0f04d94995a83a2968554cf9f97e386b38d64478c1da114ae84c"
+  },
+  "tests": {
+    "graph_rl_and_grouped_decoder": 69,
+    "tensor_loader": 9
+  },
+  "limitations": [
+    "Sequential measurements on a shared interactive Mac, not a randomized isolated benchmark. Virtualization process around 200% CPU and iOS Simulator extension activity observed during final direct run. Causality or a general speedup cannot be inferred from cross-run timing differences.",
+    "The same trainer binary was used throughout. Decoder implementation changed across exploratory runs; those are diagnostics, not an ablation.",
+    "Final direct combined run uses live-only transitions; live-combined prototype also made snapshot-cache entries. Resident control disables skill reuse. Current source hashes describe the final implementation.",
+    "Training-loop timing excludes baseline/final evaluation. Resident decoder shutdown happens after the last timed update."
+  ]
+}

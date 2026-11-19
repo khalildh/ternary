@@ -19,6 +19,8 @@ PIN_HASHES = ("checkpoint_sha256", "tokenizer_sha256", "artifact_manifest_sha256
 # profiles are supplied by the compiled registry owner. Internal components share
 # the canonical parent capability and never create extra accepted call starts.
 DECLARATIONS = {
+    "bind": dict(components=["bind"], operations=["expand"], fields="operand-reference-skeleton",
+                 io="none", accounting="requires explicit destination ownership adapter; unavailable in Session2"),
     "fs": dict(components=["fs"], operations=["write", "read", "list", "delete"],
                fields="path/literal-text", io="optional-physical-files", accounting="opener"),
     "calc": dict(components=["calc"], operations=["add", "sub", "mul", "div"],

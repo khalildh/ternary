@@ -1,0 +1,1335 @@
+{
+  "version": 1,
+  "kind": "current24-callable-workflow-coverage",
+  "package": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116",
+  "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+  "acceptance_target": {
+    "heldout_exact_per_tool": 0.95,
+    "requested_chain_calls": 5,
+    "retain_shorter_and_language": true,
+    "measured": false
+  },
+  "manifests": {
+    "session/manifest.json": "0025d7ebe55ba4bf0c6fe25d3571120ca81ab07024ec5e68411fa24e48055bea",
+    "binding_v2/manifest.json": "7617e40abc1c2b65523c2f7454cc9c77f1d7e3e876e876c70df3f6100b1de4a6",
+    "base/manifest.json": "66fc6dbc3bb4646ff89fca968f6f58f92e224dfd5a7a274ff92b3ce3504af97a",
+    "calls/manifest.json": "54381e3460d783b4f6ae63d2d199b0abd1e9926d2af9b9ff7c0ee09303a62917"
+  },
+  "checkpoint_pins": {
+    "tools.json": "56ceec1c758e2f92367999fe521fbf9f1aa6e86a3ffbe3ef6e5a664b8899eb28",
+    "tokenizer.json": "0166d81792777697d0e1301d4b985e6300ac1c88936c751bdc11a7c26cfe4303",
+    "act.json": "2080af24a7eeb9a7c2de94666a4e3028fe69eb6bc60030f5950fef90e980ff6c",
+    "actor_v2.json": "b2491a3eabc806d6f7c74f3b88921ee47cb02b83b9d6a4f354e61c7455d2d95e"
+  },
+  "checkpoint_embedding_shape": [
+    179334,
+    768
+  ],
+  "components": [
+    {
+      "component": "echo",
+      "capability": "echo",
+      "role": "callable copy companion",
+      "artifact_loaded": true,
+      "native_enabled": true,
+      "extension_enabled": false,
+      "independent_operations": [
+        "copy_latest"
+      ],
+      "token_range": [
+        178078,
+        178082
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "ee83a9eeb7f35830a2506712dac0fabad69b2bd2c21f4833241a4fa7c5f0dee1",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/echo.npy",
+      "runtime_artifact_sha256": "45ad855c6963a26ffc14a5045b0e14abbce55cc91e845ed124b58ac388e94618"
+    },
+    {
+      "component": "msg_copy",
+      "capability": "msg",
+      "role": "copy companion",
+      "artifact_loaded": true,
+      "native_enabled": false,
+      "extension_enabled": false,
+      "independent_operations": [],
+      "token_range": [
+        178041,
+        178041
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "706cac65c4ea9e13b9c0d8259257cc11026ef9f442e35334606db52d8990ecfc",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/msg_copy.npy",
+      "runtime_artifact_sha256": "59a7d4129e4cfe487448061c71d8f21000c3ded0c5c8a5064bd8168fa0f61dd0"
+    },
+    {
+      "component": "ask_copy",
+      "capability": "ask",
+      "role": "copy companion",
+      "artifact_loaded": true,
+      "native_enabled": false,
+      "extension_enabled": false,
+      "independent_operations": [],
+      "token_range": [
+        178025,
+        178025
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "b770cba257d27ef7b13f11f993a49bdc1858b7307bbc67cb7e6d89cae50109d3",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/ask_copy.npy",
+      "runtime_artifact_sha256": "1dccc5bd374a9009ef3e76203fc05f4d383f146a7357ec85c22f04b8acecdb73"
+    },
+    {
+      "component": "fs",
+      "capability": "fs",
+      "role": "callable skill",
+      "artifact_loaded": true,
+      "native_enabled": true,
+      "extension_enabled": false,
+      "independent_operations": [
+        "write",
+        "read",
+        "list",
+        "delete"
+      ],
+      "token_range": [
+        177147,
+        177286
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "ac3a7149d44ccd3b7147efea5434e3464c249bea1b699325da27bda8286baa1f",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/canonical_fs/fs.npy",
+      "runtime_artifact_sha256": "3422a0b08e745b92d055a3df2d7520b7903d3df454a08c115d5ca2b1b87cac68"
+    },
+    {
+      "component": "sha",
+      "capability": "sha",
+      "role": "callable skill",
+      "artifact_loaded": true,
+      "native_enabled": true,
+      "extension_enabled": false,
+      "independent_operations": [
+        "sha256"
+      ],
+      "token_range": [
+        178082,
+        178343
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "ec8638b340085e587b6e1d7aaa3bbe914ae4ecd294f7e8d3357ea05a49ea1561",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/sha.npy",
+      "runtime_artifact_sha256": "ae344906b7ac5a6dc62abedd928f175cfe2a28fb5c84deafed25b676ba8ebc41"
+    },
+    {
+      "component": "calc",
+      "capability": "calc",
+      "role": "callable skill",
+      "artifact_loaded": true,
+      "native_enabled": true,
+      "extension_enabled": false,
+      "independent_operations": [
+        "add",
+        "sub",
+        "mul",
+        "div"
+      ],
+      "token_range": [
+        177286,
+        177305
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "e55f649c3993a9dad460c6818ef6774c4a43a8348451a064f037d2a6710ab132",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/calc.npy",
+      "runtime_artifact_sha256": "37822a13036162cea75117a6fac84209b277233f11df8c544b256590422bf82b"
+    },
+    {
+      "component": "json",
+      "capability": "json",
+      "role": "callable grammar region",
+      "artifact_loaded": true,
+      "native_enabled": true,
+      "extension_enabled": false,
+      "independent_operations": [
+        "region"
+      ],
+      "token_range": [
+        177305,
+        177331
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "85b4b2af56969056597a42dfd4d9974b0f91e1a7b55010c355e5f6ca90afdb1f",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/json.npy",
+      "runtime_artifact_sha256": "01a300946b0d5ed207774916a8c60602cacaf675c97b70e1953af19261cb220c"
+    },
+    {
+      "component": "big",
+      "capability": "big",
+      "role": "callable skill",
+      "artifact_loaded": true,
+      "native_enabled": true,
+      "extension_enabled": false,
+      "independent_operations": [
+        "add",
+        "sub",
+        "mul",
+        "cmp",
+        "div"
+      ],
+      "token_range": [
+        177376,
+        177412
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "0e7e6e8bfafa09dedf8bc70c8353154b0114c8cb9266a4cdda74d57683877c36",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/big.npy",
+      "runtime_artifact_sha256": "6cca4bc14ff7e44a42ffa2009d3cca51534cb15bc28b6cf04024f0561fcb61df"
+    },
+    {
+      "component": "spell",
+      "capability": "spell",
+      "role": "callable skill",
+      "artifact_loaded": true,
+      "native_enabled": true,
+      "extension_enabled": false,
+      "independent_operations": [
+        "spell",
+        "rev",
+        "len",
+        "count",
+        "at"
+      ],
+      "token_range": [
+        177331,
+        177376
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "bbcc6bdb19b3184250edc6bbe5b60e2231df437d26f7f962e08093654bf79f44",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/spell.npy",
+      "runtime_artifact_sha256": "4a2bb433a23003dedd80ce789507ad7482288e1a4601f72b2e5b2600301b8647"
+    },
+    {
+      "component": "sort",
+      "capability": "sort",
+      "role": "callable skill",
+      "artifact_loaded": true,
+      "native_enabled": true,
+      "extension_enabled": false,
+      "independent_operations": [
+        "sort",
+        "desc",
+        "uniq",
+        "rev",
+        "min",
+        "max",
+        "kth",
+        "count"
+      ],
+      "token_range": [
+        177412,
+        177435
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "416540d0c983d343e3ec57a0ce2bc12a34759c0876c8667fbd380f57e4f1c75b",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/sort.npy",
+      "runtime_artifact_sha256": "3caf9e895ac00b73ebeee8a543050487a86a4078273052aeabc1913d49327338"
+    },
+    {
+      "component": "dns",
+      "capability": "dns.resolve",
+      "role": "callable skill",
+      "artifact_loaded": true,
+      "native_enabled": false,
+      "extension_enabled": false,
+      "independent_operations": [
+        "resolve"
+      ],
+      "token_range": [
+        177688,
+        178025
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "f86851b15b7e6f7a58ae68eff54576d6e38099906cc296d56c9780425a19b88a",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/dns.npy",
+      "runtime_artifact_sha256": "37d3bc2c012506e4ab5564128b2a48474c4e893bacdb04a27873d048a200e40a"
+    },
+    {
+      "component": "find",
+      "capability": "find",
+      "role": "callable skill",
+      "artifact_loaded": true,
+      "native_enabled": true,
+      "extension_enabled": false,
+      "independent_operations": [
+        "search"
+      ],
+      "token_range": [
+        178343,
+        178356
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "163ace435e4f883bb62269042fbf2adf2aca2c9a11f7d981fed45e160b1c85db",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/find.npy",
+      "runtime_artifact_sha256": "0eeb77d17a359756122ccec930d405e912a97fe5ff55577d69e42844e82e8240"
+    },
+    {
+      "component": "fetch3",
+      "capability": "web.fetch",
+      "role": "callable skill",
+      "artifact_loaded": true,
+      "native_enabled": false,
+      "extension_enabled": false,
+      "independent_operations": [
+        "fetch",
+        "follow"
+      ],
+      "token_range": [
+        177603,
+        177688
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "2fdf6aefb24d9169f2aaba99037a7d1831c6eba8caa93c2b03192341562cecee",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/fetch3.npy",
+      "runtime_artifact_sha256": "61fca1693bcf8665cc14e45c8b1fdf5ce42ccb78bc02943875f17bff4382aa51"
+    },
+    {
+      "component": "vm",
+      "capability": "vm.execute",
+      "role": "callable skill",
+      "artifact_loaded": true,
+      "native_enabled": true,
+      "extension_enabled": false,
+      "independent_operations": [
+        "execute"
+      ],
+      "token_range": [
+        177435,
+        177487
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "2ea2ab1df5a83769cefdac618e6d6c9a959a758f081295c305da4df1630cf229",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/vm.npy",
+      "runtime_artifact_sha256": "449ccd3662e7cbf7a798079ff9102d528cd521efab07c3cd21c46561d37b45a8"
+    },
+    {
+      "component": "fetch2",
+      "capability": "web.fetch",
+      "role": "transport continuation",
+      "artifact_loaded": true,
+      "native_enabled": false,
+      "extension_enabled": false,
+      "independent_operations": [],
+      "token_range": [
+        177541,
+        177603
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "e45d7db2a3cac17f4ce0223cea68e6bb9691283454034b12003587bdbf87cb4d",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/fetch2.npy",
+      "runtime_artifact_sha256": "d9ca191d08adad2c874a629242a0b46a0485012111863a982f4a7fecda6d9cd6"
+    },
+    {
+      "component": "dictionary",
+      "capability": "dictionary.lookup",
+      "role": "callable skill",
+      "artifact_loaded": true,
+      "native_enabled": true,
+      "extension_enabled": false,
+      "independent_operations": [
+        "define"
+      ],
+      "token_range": [
+        178605,
+        178609
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "a9bc7cdf4f1454799cf9c7c7a87c3d9cdaff722b4e9e35115e00ddc4ba720e6e",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/dictionary.npy",
+      "runtime_artifact_sha256": "e2028b772d005050e40227b7cc2e60fdae9dd291e7f7c22c39c254e324818376"
+    },
+    {
+      "component": "fetch",
+      "capability": "web.fetch",
+      "role": "callable skill",
+      "artifact_loaded": true,
+      "native_enabled": false,
+      "extension_enabled": false,
+      "independent_operations": [
+        "fetch",
+        "follow"
+      ],
+      "token_range": [
+        177487,
+        177541
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "89df8ed25e6a80b14caca8ae814b3e2817bd36bf48b3666e9065d56bfd10b55e",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/fetch.npy",
+      "runtime_artifact_sha256": "792c95ee9ab5eeb89fab627443899687e423b2e65bed47932c28da93ccd58e1f"
+    },
+    {
+      "component": "ask",
+      "capability": "ask",
+      "role": "callable skill",
+      "artifact_loaded": true,
+      "native_enabled": false,
+      "extension_enabled": false,
+      "independent_operations": [
+        "invoke"
+      ],
+      "token_range": [
+        178025,
+        178041
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "3a04c93669a6997a6eaa433528ba7a1b0ce6b885a97833a84114a66a2276243f",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/ask.npy",
+      "runtime_artifact_sha256": "051ab62f779210bffd0f2b604c556990c86ccb71e009040239f1e452b400fd8f"
+    },
+    {
+      "component": "ask_mask",
+      "capability": "ask",
+      "role": "mask companion",
+      "artifact_loaded": true,
+      "native_enabled": false,
+      "extension_enabled": false,
+      "independent_operations": [],
+      "token_range": [
+        178025,
+        178025
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "37d23ed5d7dbe7f88f93c0e4d8145f11daf781f84f9b63eb42b7a45bc56d3c1f",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/ask_mask.npy",
+      "runtime_artifact_sha256": "56e9a53214f30f688dc7f68041c94533dcb4c58ad04b8c2de5389d6e4d6f51c1"
+    },
+    {
+      "component": "find_mask",
+      "capability": "find",
+      "role": "mask companion",
+      "artifact_loaded": true,
+      "native_enabled": true,
+      "extension_enabled": false,
+      "independent_operations": [],
+      "token_range": [
+        178343,
+        178343
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "e36a7ed598fa8df5b366884046a1e2b7fee65e4f05d87a2bbf82792cd7cef20b",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/find_mask.npy",
+      "runtime_artifact_sha256": "89d396e65b66275e2da871fbbf075af1ecede6810801e5f10fa2af3b497579e1"
+    },
+    {
+      "component": "fetch3_mask",
+      "capability": "web.fetch",
+      "role": "mask companion",
+      "artifact_loaded": true,
+      "native_enabled": false,
+      "extension_enabled": false,
+      "independent_operations": [],
+      "token_range": [
+        177603,
+        177603
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "2ddb42495e1e003af8f4376f6d409de4bf6713f765387aa2260cbe831f7d0a29",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/fetch3_mask.npy",
+      "runtime_artifact_sha256": "b971323618acaaf250672ef3f363889a6137543f39fa3fc65a572c5a4131cab5"
+    },
+    {
+      "component": "msg",
+      "capability": "msg",
+      "role": "callable skill",
+      "artifact_loaded": true,
+      "native_enabled": false,
+      "extension_enabled": false,
+      "independent_operations": [
+        "ask",
+        "get",
+        "list",
+        "put"
+      ],
+      "token_range": [
+        178041,
+        178078
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "09d7747dc2bfafcafb22b323b6569f7c1d57b7191f3e07610354b49d3afd4c07",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/msg.npy",
+      "runtime_artifact_sha256": "e5c3b6819da803e913b621751886d26d8b85cb9e114784bb821aff7891741fc5"
+    },
+    {
+      "component": "msg_mask",
+      "capability": "msg",
+      "role": "mask companion",
+      "artifact_loaded": true,
+      "native_enabled": false,
+      "extension_enabled": false,
+      "independent_operations": [],
+      "token_range": [
+        178041,
+        178041
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "e427f6258ba3997050a813b9061a229e083b8f11f5fa43915756305f7d4b7c29",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/msg_mask.npy",
+      "runtime_artifact_sha256": "9cfa70c85fafc51d144894ca2bbfc4a57be1d49527f06171a17eb2c948cad7aa"
+    },
+    {
+      "component": "bind",
+      "capability": "bind",
+      "role": "binding adapter",
+      "artifact_loaded": true,
+      "native_enabled": false,
+      "extension_enabled": true,
+      "independent_operations": [
+        "expand"
+      ],
+      "token_range": [
+        178609,
+        178681
+      ],
+      "tokenizer_rows_present": true,
+      "checkpoint_embedding_rows_present": true,
+      "private_capacity": 1024,
+      "original_artifact_sha256": "5db83d79c27888375c6048d2db243a6faedd2695810f007fd1de64ecf74ca2de",
+      "runtime_artifact": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/session/components/bind.npy",
+      "runtime_artifact_sha256": "f5af83f1c108cce90f65cb7c40d5795947c34cb3f31b197e2f3476c8360d8a1b"
+    }
+  ],
+  "capabilities": [
+    {
+      "capability": "fs",
+      "operations": [
+        "write",
+        "read",
+        "list",
+        "delete"
+      ],
+      "components": [
+        "fs"
+      ],
+      "native_enabled": true,
+      "extension_enabled": false,
+      "loaded_only": false,
+      "installed_invocation": true,
+      "model_openers": [
+        [
+          177147,
+          0
+        ],
+        [
+          177148,
+          1
+        ],
+        [
+          177149,
+          2
+        ],
+        [
+          177253,
+          3
+        ]
+      ],
+      "oracle": {
+        "meaning": "canonical UTF8 filesystem reference",
+        "reference": "scripts/stage1_fs_conformance.py",
+        "data_helper": "tfs/native_cases.py"
+      },
+      "current_graph_c_executor": false,
+      "current_graph_training_annotations": false,
+      "workflow_scorer_extracts": true,
+      "five_call_blockers": [
+        "Five-call model-selected corpus/oracle scoring still required; byte expansion consumes private history.",
+        "FS output references are invalidated by binding_v2; no FS-to-numeric bind support.",
+        "Current six-circuit graph C executor/annotations do not cover this capability.",
+        "No >=95% heldout five-call model-selected evidence supplied to this inventory."
+      ],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "calc",
+      "operations": [
+        "add",
+        "sub",
+        "mul",
+        "div"
+      ],
+      "components": [
+        "calc"
+      ],
+      "native_enabled": true,
+      "extension_enabled": false,
+      "loaded_only": false,
+      "installed_invocation": true,
+      "model_openers": [
+        [
+          177286,
+          -1
+        ]
+      ],
+      "oracle": {
+        "meaning": "independent integer arithmetic",
+        "reference": "tfs/task_fuzz.py",
+        "data_helper": "tfs/native_cases.py"
+      },
+      "current_graph_c_executor": true,
+      "current_graph_training_annotations": true,
+      "workflow_scorer_extracts": true,
+      "five_call_blockers": [
+        "No >=95% heldout five-call model-selected evidence supplied to this inventory."
+      ],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "json",
+      "operations": [
+        "region"
+      ],
+      "components": [
+        "json"
+      ],
+      "native_enabled": true,
+      "extension_enabled": false,
+      "loaded_only": false,
+      "installed_invocation": true,
+      "model_openers": [
+        [
+          177305,
+          0
+        ]
+      ],
+      "oracle": {
+        "meaning": "independent pushdown grammar plus JSON rendering",
+        "reference": "tfs/jsonmask.py",
+        "data_helper": "tfs/native_cases.py"
+      },
+      "current_graph_c_executor": false,
+      "current_graph_training_annotations": false,
+      "workflow_scorer_extracts": false,
+      "five_call_blockers": [
+        "Six-circuit annotation lacks mask-region MODEL-END completion; extend labels and grammar scoring.",
+        "No forced result exists: evaluate JSON semantics, grammar masks and five completed regions.",
+        "Current six-circuit graph C executor/annotations do not cover this capability.",
+        "No >=95% heldout five-call model-selected evidence supplied to this inventory."
+      ],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "spell",
+      "operations": [
+        "spell",
+        "rev",
+        "len",
+        "count",
+        "at"
+      ],
+      "components": [
+        "spell"
+      ],
+      "native_enabled": true,
+      "extension_enabled": false,
+      "loaded_only": false,
+      "installed_invocation": true,
+      "model_openers": [
+        [
+          177331,
+          0
+        ],
+        [
+          177332,
+          1
+        ],
+        [
+          177333,
+          2
+        ],
+        [
+          177334,
+          3
+        ],
+        [
+          177335,
+          4
+        ]
+      ],
+      "oracle": {
+        "meaning": "Python string operations",
+        "reference": "tfs/spell.py",
+        "data_helper": "tfs/native_cases.py"
+      },
+      "current_graph_c_executor": false,
+      "current_graph_training_annotations": false,
+      "workflow_scorer_extracts": false,
+      "five_call_blockers": [
+        "Current six-circuit graph C executor/annotations do not cover this capability.",
+        "No >=95% heldout five-call model-selected evidence supplied to this inventory."
+      ],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "big",
+      "operations": [
+        "add",
+        "sub",
+        "mul",
+        "cmp",
+        "div"
+      ],
+      "components": [
+        "big"
+      ],
+      "native_enabled": true,
+      "extension_enabled": false,
+      "loaded_only": false,
+      "installed_invocation": true,
+      "model_openers": [
+        [
+          177376,
+          -1
+        ]
+      ],
+      "oracle": {
+        "meaning": "Python arbitrary-precision integer arithmetic",
+        "reference": "tfs/bignum.py",
+        "data_helper": "tfs/native_cases.py"
+      },
+      "current_graph_c_executor": true,
+      "current_graph_training_annotations": true,
+      "workflow_scorer_extracts": false,
+      "five_call_blockers": [
+        "No >=95% heldout five-call model-selected evidence supplied to this inventory."
+      ],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "sort",
+      "operations": [
+        "sort",
+        "desc",
+        "uniq",
+        "rev",
+        "min",
+        "max",
+        "kth",
+        "count"
+      ],
+      "components": [
+        "sort"
+      ],
+      "native_enabled": true,
+      "extension_enabled": false,
+      "loaded_only": false,
+      "installed_invocation": true,
+      "model_openers": [
+        [
+          177412,
+          0
+        ],
+        [
+          177413,
+          1
+        ],
+        [
+          177414,
+          2
+        ],
+        [
+          177415,
+          3
+        ],
+        [
+          177416,
+          4
+        ],
+        [
+          177417,
+          5
+        ],
+        [
+          177418,
+          6
+        ],
+        [
+          177419,
+          7
+        ]
+      ],
+      "oracle": {
+        "meaning": "Python list operations",
+        "reference": "tfs/task_fuzz.py",
+        "data_helper": "tfs/native_cases.py"
+      },
+      "current_graph_c_executor": true,
+      "current_graph_training_annotations": true,
+      "workflow_scorer_extracts": true,
+      "five_call_blockers": [
+        "No >=95% heldout five-call model-selected evidence supplied to this inventory."
+      ],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "vm.execute",
+      "operations": [
+        "execute"
+      ],
+      "components": [
+        "vm"
+      ],
+      "native_enabled": true,
+      "extension_enabled": false,
+      "loaded_only": false,
+      "installed_invocation": true,
+      "model_openers": [
+        [
+          177435,
+          0
+        ]
+      ],
+      "oracle": {
+        "meaning": "independent program numeric oracle plus trace spec",
+        "reference": "tfs/vm.py",
+        "data_helper": "tfs/native_cases.py"
+      },
+      "current_graph_c_executor": true,
+      "current_graph_training_annotations": true,
+      "workflow_scorer_extracts": false,
+      "five_call_blockers": [
+        "No >=95% heldout five-call model-selected evidence supplied to this inventory."
+      ],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "web.fetch",
+      "operations": [
+        "fetch",
+        "follow"
+      ],
+      "components": [
+        "fetch3",
+        "fetch2",
+        "fetch",
+        "fetch3_mask"
+      ],
+      "native_enabled": false,
+      "extension_enabled": false,
+      "loaded_only": true,
+      "installed_invocation": false,
+      "model_openers": [
+        [
+          177487,
+          0
+        ],
+        [
+          177650,
+          1
+        ]
+      ],
+      "oracle": {
+        "meaning": "generated HTTP/site fixtures; not live network truth",
+        "reference": "tfs/fetch3.py",
+        "data_helper": "tfs/web_curriculum.py"
+      },
+      "current_graph_c_executor": false,
+      "current_graph_training_annotations": false,
+      "workflow_scorer_extracts": false,
+      "five_call_blockers": [
+        "Native lifecycle disabled; allow/start lists empty; need pinned fixture/provider transport and page ingress.",
+        "Current six-circuit graph C executor/annotations do not cover this capability.",
+        "No enabled invocation in this Session2 package.",
+        "No >=95% heldout five-call model-selected evidence supplied to this inventory."
+      ],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "dns.resolve",
+      "operations": [
+        "resolve"
+      ],
+      "components": [
+        "dns"
+      ],
+      "native_enabled": false,
+      "extension_enabled": false,
+      "loaded_only": true,
+      "installed_invocation": false,
+      "model_openers": [],
+      "oracle": {
+        "meaning": "generated DNS wire fixture plus ref_resolve",
+        "reference": "tfs/dns.py",
+        "data_helper": "tfs/web_curriculum.py"
+      },
+      "current_graph_c_executor": false,
+      "current_graph_training_annotations": false,
+      "workflow_scorer_extracts": false,
+      "five_call_blockers": [
+        "Native lifecycle disabled; need bounded DNS provider ingress/correlation and semantic wire oracle.",
+        "Current six-circuit graph C executor/annotations do not cover this capability.",
+        "No enabled invocation in this Session2 package.",
+        "No >=95% heldout five-call model-selected evidence supplied to this inventory."
+      ],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "ask",
+      "operations": [
+        "invoke"
+      ],
+      "components": [
+        "ask_copy",
+        "ask",
+        "ask_mask"
+      ],
+      "native_enabled": false,
+      "extension_enabled": false,
+      "loaded_only": true,
+      "installed_invocation": false,
+      "model_openers": [
+        [
+          178025,
+          0
+        ],
+        [
+          178026,
+          0
+        ],
+        [
+          178027,
+          0
+        ]
+      ],
+      "oracle": {
+        "meaning": "offline subquestion reference; learned child response unproved",
+        "reference": "tfs/ask.py",
+        "data_helper": "tfs/actor_ask_curriculum.py"
+      },
+      "current_graph_c_executor": false,
+      "current_graph_training_annotations": false,
+      "workflow_scorer_extracts": false,
+      "five_call_blockers": [
+        "Native lifecycle disabled; fresh child model/cache, completion/copy and shared budgets not wired to workflow driver.",
+        "Current six-circuit graph C executor/annotations do not cover this capability.",
+        "No enabled invocation in this Session2 package.",
+        "No >=95% heldout five-call model-selected evidence supplied to this inventory."
+      ],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "msg",
+      "operations": [
+        "ask",
+        "get",
+        "list",
+        "put"
+      ],
+      "components": [
+        "msg_copy",
+        "msg",
+        "msg_mask"
+      ],
+      "native_enabled": false,
+      "extension_enabled": false,
+      "loaded_only": true,
+      "installed_invocation": false,
+      "model_openers": [
+        [
+          178041,
+          -1
+        ]
+      ],
+      "oracle": {
+        "meaning": "offline simulated peer reference",
+        "reference": "tfs/msg.py",
+        "data_helper": "tfs/actor_ask_curriculum.py"
+      },
+      "current_graph_c_executor": false,
+      "current_graph_training_annotations": false,
+      "workflow_scorer_extracts": false,
+      "five_call_blockers": [
+        "Native lifecycle disabled; peer dispatch/mailbox/copy/mask and exact shared ticket lifecycle missing from workflow driver.",
+        "Current six-circuit graph C executor/annotations do not cover this capability.",
+        "No enabled invocation in this Session2 package.",
+        "No >=95% heldout five-call model-selected evidence supplied to this inventory."
+      ],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "echo",
+      "operations": [
+        "copy_latest"
+      ],
+      "components": [
+        "echo"
+      ],
+      "native_enabled": true,
+      "extension_enabled": false,
+      "loaded_only": false,
+      "installed_invocation": true,
+      "model_openers": [
+        [
+          178078,
+          0
+        ]
+      ],
+      "oracle": {
+        "meaning": "prior result span identity",
+        "reference": "tfs/echo.py",
+        "data_helper": "tfs/native_cases.py"
+      },
+      "current_graph_c_executor": true,
+      "current_graph_training_annotations": true,
+      "workflow_scorer_extracts": true,
+      "five_call_blockers": [],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "sha",
+      "operations": [
+        "sha256"
+      ],
+      "components": [
+        "sha"
+      ],
+      "native_enabled": true,
+      "extension_enabled": false,
+      "loaded_only": false,
+      "installed_invocation": true,
+      "model_openers": [
+        [
+          178338,
+          0
+        ]
+      ],
+      "oracle": {
+        "meaning": "stdlib hashlib.sha256 independent digest",
+        "reference": "tfs/sha_tool.py",
+        "data_helper": "tfs/native_cases.py"
+      },
+      "current_graph_c_executor": false,
+      "current_graph_training_annotations": false,
+      "workflow_scorer_extracts": false,
+      "five_call_blockers": [
+        "Current history1024 cannot fit five hashes; SHA and echo observer require extended artifacts.",
+        "One empty SHA call costs852 native events; current512-event driver cannot complete even one.",
+        "Current six-circuit graph C executor/annotations do not cover this capability.",
+        "No >=95% heldout five-call model-selected evidence supplied to this inventory."
+      ],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "find",
+      "operations": [
+        "search"
+      ],
+      "components": [
+        "find",
+        "find_mask"
+      ],
+      "native_enabled": true,
+      "extension_enabled": false,
+      "loaded_only": false,
+      "installed_invocation": true,
+      "model_openers": [
+        [
+          178343,
+          0
+        ]
+      ],
+      "oracle": {
+        "meaning": "independent compact-page fixture facts and positional spec",
+        "reference": "tfs/find.py",
+        "data_helper": "tfs/web_curriculum.py"
+      },
+      "current_graph_c_executor": false,
+      "current_graph_training_annotations": false,
+      "workflow_scorer_extracts": false,
+      "five_call_blockers": [
+        "Enabled invocation can return NONE, but meaningful hits require compact fetch3 page history.",
+        "Current Session2 has no enabled fetch/DNS ingress or page-provider lifecycle.",
+        "Current six-circuit graph C executor/annotations do not cover this capability.",
+        "No >=95% heldout five-call model-selected evidence supplied to this inventory."
+      ],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "dictionary.lookup",
+      "operations": [
+        "define"
+      ],
+      "components": [
+        "dictionary"
+      ],
+      "native_enabled": true,
+      "extension_enabled": false,
+      "loaded_only": false,
+      "installed_invocation": true,
+      "model_openers": [
+        [
+          178605,
+          0
+        ]
+      ],
+      "oracle": {
+        "meaning": "immutable checkpoint key/definition table",
+        "reference": "tfs/dictionary.py",
+        "data_helper": "tfs/native_cases.py"
+      },
+      "current_graph_c_executor": false,
+      "current_graph_training_annotations": false,
+      "workflow_scorer_extracts": false,
+      "five_call_blockers": [
+        "150 immutable entries; split heldout entities by definition identity, not aliases.",
+        "Current six-circuit graph C executor/annotations do not cover this capability.",
+        "No >=95% heldout five-call model-selected evidence supplied to this inventory."
+      ],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "text.upper",
+      "operations": [
+        "upper"
+      ],
+      "components": [],
+      "native_enabled": false,
+      "extension_enabled": false,
+      "loaded_only": false,
+      "installed_invocation": false,
+      "model_openers": [],
+      "oracle": null,
+      "current_graph_c_executor": false,
+      "current_graph_training_annotations": false,
+      "workflow_scorer_extracts": false,
+      "five_call_blockers": [
+        "Current six-circuit graph C executor/annotations do not cover this capability.",
+        "No enabled invocation in this Session2 package.",
+        "No >=95% heldout five-call model-selected evidence supplied to this inventory."
+      ],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "text.length",
+      "operations": [
+        "length"
+      ],
+      "components": [],
+      "native_enabled": false,
+      "extension_enabled": false,
+      "loaded_only": false,
+      "installed_invocation": false,
+      "model_openers": [],
+      "oracle": null,
+      "current_graph_c_executor": false,
+      "current_graph_training_annotations": false,
+      "workflow_scorer_extracts": false,
+      "five_call_blockers": [
+        "Current six-circuit graph C executor/annotations do not cover this capability.",
+        "No enabled invocation in this Session2 package.",
+        "No >=95% heldout five-call model-selected evidence supplied to this inventory."
+      ],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "wire.execute",
+      "operations": [
+        "execute"
+      ],
+      "components": [],
+      "native_enabled": false,
+      "extension_enabled": false,
+      "loaded_only": false,
+      "installed_invocation": false,
+      "model_openers": [],
+      "oracle": null,
+      "current_graph_c_executor": false,
+      "current_graph_training_annotations": false,
+      "workflow_scorer_extracts": false,
+      "five_call_blockers": [
+        "Current six-circuit graph C executor/annotations do not cover this capability.",
+        "No enabled invocation in this Session2 package.",
+        "No >=95% heldout five-call model-selected evidence supplied to this inventory."
+      ],
+      "measured_five_call_accuracy": null
+    },
+    {
+      "capability": "bind",
+      "operations": [
+        "expand"
+      ],
+      "components": [
+        "bind"
+      ],
+      "native_enabled": false,
+      "extension_enabled": true,
+      "loaded_only": false,
+      "installed_invocation": true,
+      "model_openers": [
+        [
+          178609,
+          0
+        ]
+      ],
+      "oracle": {
+        "meaning": "reference expansion plus independent destination oracle",
+        "reference": "tfs/bind.py",
+        "data_helper": "tfs/graphs.py"
+      },
+      "current_graph_c_executor": true,
+      "current_graph_training_annotations": true,
+      "workflow_scorer_extracts": false,
+      "five_call_blockers": [
+        "Expansion is an adapter, not a separately charged call; destination ticket owns the operation.",
+        "Destinations calc/spell/big/sort/vm only; unsupported result sources fail closed."
+      ],
+      "measured_five_call_accuracy": null
+    }
+  ],
+  "extra_surfaces": {
+    "actor": {
+      "token_metadata_present": true,
+      "session2_masked": true,
+      "workflow_dispatch_installed": false,
+      "existing_hooks": [
+        "tfs/act_rt.py",
+        "tfs/actor_stage1.py",
+        "examples/actor_stage1_native.tern",
+        "examples/actor_model_provider_chat_loop_v3.tern"
+      ],
+      "gap": "Bind.new_context is private context construction, not model-controlled spawn/recv/mailbox dispatch."
+    },
+    "reason_more": {
+      "think_id": 178363,
+      "embedding_row_present": true,
+      "latent_checkpoint_present": false,
+      "workflow_installed": false,
+      "existing_hooks": [
+        "examples/latent_runtime.tern",
+        "examples/latent_train.tern",
+        "tfs/reason_curriculum.py",
+        "tfs/act_rt.py"
+      ],
+      "gap": "Numeric recurrence parameters and no-token interception/training must be bound; five latent steps are not five external calls."
+    }
+  },
+  "provider_hooks": {
+    "legacy": [
+      "tfs/fetch3_rt.py:Pager/enable",
+      "tfs/fetch2_rt.py:Pipe/Pager",
+      "tfs/dns_rt.py:Pager/DnsPipe",
+      "tfs/ask_rt.py"
+    ],
+    "native": [
+      "tfs/actor_provider_map.py",
+      "tfs/actor_external.py",
+      "tfs/actor_signed_provider.py",
+      "examples/actor_call_provider_v3.tern"
+    ],
+    "integration": "Bind immutable allow/start/provider fixtures; exact ticket/actor/epoch ingress; clock compact-page history into fetch3 and FIND observers. Do not equate declared provider descriptors with installed Session2 lifecycle."
+  },
+  "sha_extension": {
+    "source_proved_position_range": 16384,
+    "current_private_capacity": 1024,
+    "minimum_five_empty_history": 4261,
+    "five_55byte_history": 4536,
+    "proposed_capacity": 8192,
+    "method": "New artifact export or validated cache-offset repack; adjust header capacity/cache size AND every head cache offset. Preserve graph/feature/position weights, extend observing echo, reseal package. No in-place header edit.",
+    "model_context": "Use actual document/event lengths; do not blanket pad LM to8192."
+  },
+  "training_reuse": {
+    "local_factory": "tfs/native_cases.py:Factory",
+    "source_isolated_oracle": "tfs/native_trace.py",
+    "old_full_curriculum": "tfs/full_skill_curriculum.py hard-pins older package; explicitly rebind to current24.",
+    "other_sources": [
+      "tfs/web_curriculum.py",
+      "tfs/actor_ask_curriculum.py",
+      "tfs/reason_curriculum.py"
+    ],
+    "caveat": "Reference-generated teachers and existing adapters do not establish compiled integration or model-selected five-call accuracy."
+  },
+  "source_sha256": {
+    "examples/latent_runtime.tern": "d2884c5e1c3d7edcd255c0c93bc438436ef26d479662a0cdc93358689d3d0f10",
+    "examples/latent_train.tern": "5f91c220ce99f0ea045f2ddb1cf4d7703d61e766edb856150dd338ef3d749bca",
+    "scripts/stage1_fs_conformance.py": "8b0585d6f572b41c4be6fc66100b5b30e5e8dab7f73bad4bbf2a2236fddd9d1c",
+    "space/web/toolnets.py": "9b288eebb0a430db54070933885d4ecb44ee321b3c4748295bfea79fe695651e",
+    "tfs/act_rt.py": "026e5ee7e72d483bec12349d0f361b1bc6bba8f8ac5d5a38dcbb14c1374b8575",
+    "tfs/actor_ask_curriculum.py": "3f8d10b398b9f92b51ad62ee0f5f9012fbc52cd2beefc4343ab4c901ec7593f3",
+    "tfs/actor_external.py": "f1c990c82abc31176692d7886c5eddd8b09f7dd977339745d1ac0429d0d27549",
+    "tfs/actor_provider_map.py": "20b63084f0f14042b012e4c72bcac415f726531d7482191a0a4e5a5bae9270ff",
+    "tfs/actor_registry.py": "f76c61efe8adf8f904bd8cd6013059091df1edea7c8025f1fe1f212e437bdfd2",
+    "tfs/actor_signed_provider.py": "46605f8ffba09e661aebb7546fa5bbf2427811fc15ad6148d6fe3eb2660fdc91",
+    "tfs/actor_stage1.py": "dc83959816a16bdf95b7e459128e850f1d842296629faf721a6e2668c0acee21",
+    "tfs/ask.py": "3ec1bc295e739c7418ce83d1c70895a1a15bfe68e86f47d2f0dee06266f8b4c6",
+    "tfs/ask_rt.py": "c2fcff031b2be5686b0542e73473f21bf78569dd8f48319ab4f5150e309fd35a",
+    "tfs/bignum.py": "2dda2978d320092080b0187e3fa922cf09496c38b0fb6cc9384b1dd1c100c0a0",
+    "tfs/bind.py": "918104f3404e112286f1e4ac7db70ab4bbfe74d5181284ee74404f15718e071f",
+    "tfs/dictionary.py": "f8c19a466a31c116d952ef4a5cbbc21740cfe780842cc34605f8785faf2de656",
+    "tfs/dns.py": "0ec76aa5ce271da1743bfd8cd9783b80daf3f9dc4e2b87a711644c0ab07e6dda",
+    "tfs/dns_rt.py": "c00a144eb0d739a7f51855e54045f0deba46f473d702a048247a9166fe1ddca6",
+    "tfs/echo.py": "76bf3bcc459d98ee54650d32420bafbb73cd7e5336018d32906e859ae3715952",
+    "tfs/fetch2_rt.py": "c8e57f11afdd074cefa2a3e47bed298da1f66d398219771ac611ee82cd9494d5",
+    "tfs/fetch3.py": "afbb57e9823b9a13a9e7212d195132c827d0366fded2fffaa23d0b82f7169f7d",
+    "tfs/fetch3_rt.py": "d63a6e8c9647e81d1085b5584c1fa0cc2fb005647f81cad458e9fe45ca3e38ca",
+    "tfs/find.py": "92f52654fb0c66d1e36b382588beae429e644dea358af2f14f6a8e87a9fda8e3",
+    "tfs/full_curriculum_index.py": "d1308b32299a096f9fded0ef4084bc49c8526e90c4db9cc034c867b4793ca110",
+    "tfs/full_skill_curriculum.py": "bb27195b2feb7b7af1d4ab69aa1c87adb57be7cdcff39a05a6e85db8fcd442d4",
+    "tfs/graphs.py": "eb862934ed44c207503fdb9e7c36483132489aa17ccd5bed2fac1f8e0b5e3286",
+    "tfs/jsonmask.py": "c3a493bf0545d73ba571a0130f7726df16adcb7fa30d48b982a7d924284ab760",
+    "tfs/msg.py": "7975f8906d5537d21018398352593bf203ccd3d4ed5157d937ff160417091d4f",
+    "tfs/native.py": "728802bd401f1818e613c3cac1370dd0869a6a3d5f7ec4d90d67ac8668fde1f0",
+    "tfs/native_cases.py": "e1f163dad5bc97971365c1774f47b5c9f2df57bb287570d4faff46a2d817fd72",
+    "tfs/native_trace.py": "221824cb52b96decc1ea67bb3f19034ed8b70eef70c754f401ccf3ca84603c02",
+    "tfs/session2.py": "138663373fb120b5b4c700a43295dbcec8a8f6943ad189275d0a862aa8ac867f",
+    "tfs/sha_tool.py": "1781a1c74f57d7130d1d56b4aa1c40154c8a2577755a3e88c0e2f12558109032",
+    "tfs/skill_control.py": "7d14c579a90fc0929a1f41154e8400f04b786ed356e58d0c358abe56432e5388",
+    "tfs/spell.py": "2162a10dace88c1652ba7dd20662bb97d0a146dc9cfa62db915568e3d32e662e",
+    "tfs/task_fuzz.py": "9114c92b0f2ef6d8063f92a439daf451d20a7694a0803bb0d5eae53afab0aa2c",
+    "tfs/vm.py": "14ecb3fcdbeffb8fabfb4d910497e3a259c5954afd88257b5031abb24cd29bfa",
+    "tfs/web_curriculum.py": "5240ef866687b0f3ad6275e4a11d07d0a6013320911684a1ed160c4ce7c2d873",
+    "tfs/workflow_coverage.py": "d488139314d7e5e19eda1cd33cf160166faed5ef46e1fdaa91d664ce4a4b54c0"
+  }
+}

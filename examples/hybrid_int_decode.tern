@@ -118,14 +118,18 @@ fn load_cfg(run) -> HM.Cfg {
     return HM.cfg_of(load_tensor(path, "int64", 1))
 }
 fn load_params(c: HM.Cfg, dir) -> HM.Params {
-    return _load_params(c, dir, false)
+    return _load_params(c, dir, false, false)
 }
 
 # Frozen bases need W8 and row scales for forward/backward-through only. Avoid
 # allocating masters, full matrix gradients and momentum for inference or a
 # separate latent-module training pilot. The default loader remains trainable.
 fn load_params_frozen(c: HM.Cfg, dir) -> HM.Params {
-    return _load_params(c, dir, true)
+    return _load_params(c, dir, true, true)
+}
+
+fn load_params_inference(c: HM.Cfg, dir) -> HM.Params {
+    return _load_params(c, dir, true, false)
 }
 
 # Check the checkpoint writer's canonical little-endian, C-order int16 NPY
@@ -175,7 +179,7 @@ fn frozen_w8(path: str, rows, cols) -> tensor[int8,2] {
     return w
 }
 
-fn _load_params(c: HM.Cfg, dir, frozen: logic) -> HM.Params {
+fn _load_params(c: HM.Cfg, dir, frozen: logic, stream: logic) -> HM.Params {
     if c.NG > 0 { load_groups(c, dir) }
     let mats = []
     let gains = []
@@ -184,7 +188,9 @@ fn _load_params(c: HM.Cfg, dir, frozen: logic) -> HM.Params {
         let scales = load_tensor(p + ".e.npy", "int64", 1)
         if frozen {
             let dims = HM.mat_shape(c,i)
-            push(mats, HM.mat_frozen(frozen_w8(p+".npy",dims[0],dims[1]),scales,0))
+            let w = zeros("int8", [0, 0])
+            if stream { w = frozen_w8(p+".npy",dims[0],dims[1]) } else { w = cast(rshr(cast(load_tensor(p+".npy", "int16", 2), "int64"), 8), "int8") }
+            push(mats, HM.mat_frozen(w,scales,0))
         } else { push(mats, HM.mat_of(load_tensor(p+".npy","int16",2),scales,0)) }
     }
     for i in 0..2 * c.NL + 1 {
@@ -199,6 +205,83 @@ fn load_groups(c: HM.Cfg, dir) {
     if -file_exists(p) { p = dir + "/../groups.npy" }
     if -file_exists(p) { panic(format("{}: a two-level head (cfg NG = {}) without groups.npy", dir, c.NG)) }
     HM.set_groups(c, load_tensor(p, "int64", 1))
+}
+
+# Policy updates change weights, not the inference architecture. Retain the
+# decoder workspaces, update the shared parameter buffers in place, and rebuild
+# every derived matrix representation. The caller invalidates ALL KV contexts.
+# The host additionally verifies tokenizer/tool/attention metadata before reload.
+fn reload_weights(d: Dec, dir: str) -> list[int] {
+    assert(-HM.sparse() & len(d.sv) == 0 & -HM.lora_on(), "weight reload requires a dense unsteered decoder")
+    let c = d.c
+    let costs = [0, 0, 0, 0]
+    if c.NG > 0 {
+        let path = dir + "/groups.npy"
+        if -file_exists(path) { path = dir + "/../groups.npy" }
+        let groups = load_tensor(path, "int64", 1)
+        assert(len(groups) == c.V, "weight reload changed vocabulary")
+        assert(tmin(cast(eq(groups, HM.groups()), "int64")) == 1, "weight reload changed group map")
+    }
+    for i in 0..HM.n_mats(c) {
+        let started = clock_ns()
+        let path = dir + "/" + mat_name(c, i)
+        let master = load_tensor(path + ".npy", "int16", 2)
+        let scales = load_tensor(path + ".e.npy", "int64", 1)
+        costs[0] = costs[0] + clock_ns() - started
+        started = clock_ns()
+        let dst = d.P.mats[i]
+        assert(HM.is_frozen(dst), "weight reload requires inference-only parameters")
+        assert(shape(master)[0] == shape(dst.W)[0] & shape(master)[1] == shape(dst.W)[1] &
+               len(scales) == len(dst.e), "weight reload changed matrix shape")
+        assign(dst.e, scales)
+        costs[1] = costs[1] + clock_ns() - started
+        started = clock_ns()
+        if d.gpu {
+            let trit = 0
+            if i == 0 & len(d.ET) > 0 { trit = 1 }
+            let count = shape(master)[0] * shape(master)[1]
+            gpu_batch_begin()
+            launch(K.dn_reload, HM.cdiv(count, 256), master, dst.W, count, trit)
+            gpu_batch_end()
+        } else { assign(dst.W, cast(rshr(cast(master, "int64"), 8), "int8")) }
+        costs[2] = costs[2] + clock_ns() - started
+    }
+    for i in 0..len(d.P.gains) {
+        let gain = load_tensor(dir + "/" + gain_name(c, i) + ".npy", "int64", 1)
+        assert(len(gain) == shape(d.P.gains[i].g)[1], "weight reload changed gain shape")
+        assign(d.P.gains[i].g, reshape(gain, [1, len(gain)]))
+    }
+    # All row-count contexts share this half-weight cache and sync flag.
+    d.X.G.sync[0] = 0
+    if d.mv {
+        let started = clock_ns()
+        gpu_batch_begin()
+        for i in 0..HM.n_mats(c) {
+            let W = d.P.mats[i].W
+            if i == 0 & len(d.ET) > 0 {
+                launch(K.dn_pack_t, HM.cdiv(c.V * (c.D / 16), 256), W, d.ET[0], c.V, c.D / 16)
+            } else {
+                let rows = shape(W)[0]
+                let cols = shape(W)[1]
+                let seg = cols
+                if i > 0 & HM.mat_kind_c(c, i) == "C" { seg = c.F }
+                let kw = HM.cdiv(cols, seg) * HM.cdiv(seg, 4)
+                launch(K.dn_pack, HM.cdiv(rows * kw, 256), W, d.PW[i], rows, cols, seg, kw)
+            }
+        }
+        gpu_batch_end()
+        costs[3] = clock_ns() - started
+    }
+    reset(d)
+    return costs
+}
+
+# Per-context output-head permutations must also be invalidated: these are
+# mutable derived weights even though the matrix half copies are shared.
+fn invalidate_weights(d: Dec) {
+    reset(d)
+    if len(d.X.H2B) > 0 { d.X.H2B[0].cur[0] = 0 }
+    for x in d.PX { if len(x.H2B) > 0 { x.H2B[0].cur[0] = 0 } }
 }
 
 # sparse pairs (HM.set_sparse; tern/intref_hybrid.py sparse_pairs) from a .npy of thresholds (NL, F^2) int64: for
@@ -414,7 +497,11 @@ fn new_opts_shared(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int], s
     let X = actor_context(with_bt(c, R, 1), gpu, shared)
     let kt = Tabs { tab: zeros("int64", [1, 1, 1]), rc: zeros("int64", [1, 1]), rs: zeros("int64", [1, 1]) }
     let qt = kt
-    if ri == 1 {
+    if len(shared) > 0 {
+        let parent = shared[0]
+        kt = Tabs { tab: parent.tab, rc: parent.rc, rs: parent.rs }
+        qt = Tabs { tab: parent.tabq, rc: parent.rcq, rs: parent.rsq }
+    } else if ri == 1 {
         let (tk, tq) = ropeint.tables(Tmax, X.DH, c.T, yarn)
         kt = tabs_of(c, tk, Tmax, -gpu)
         qt = kt
@@ -435,7 +522,11 @@ fn new_opts_shared(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int], s
     let tabk = kt.tab
     let tabq = qt.tab
     for l in 0..c.NL { push(gf, zeros("int64", [c.H])) }
-    if HM.rope_glob_on() {
+    if len(shared) > 0 {
+        let parent = shared[0]
+        rg = parent.rg; gf = parent.gf
+        gc = [parent.rcg, parent.rsg, parent.rcgq, parent.rsgq]
+    } else if HM.rope_glob_on() {
         if ri != 1 { panic("hybrid_int_decode: rope_glob needs the integer RoPE tables (rope_int=1)") }
         rg = 1
         for l in 0..c.NL { gf[l] = HM.glob_flags(c, l) }
@@ -450,7 +541,9 @@ fn new_opts_shared(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int], s
     }
     let tabs = []
     let tabsq = []
-    if gpu {
+    if len(shared) > 0 {
+        tabs = shared[0].tabs; tabsq = shared[0].tabsq
+    } else if gpu {
         tabs = per_pos(tabk, Tmax, 1 + rg)
         tabsq = tabs
         if yarn > 0 | rg == 1 { tabsq = per_pos(tabq, Tmax, 1 + rg) }
@@ -584,6 +677,20 @@ fn new_opts_shared(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int], s
                  padding: zeros("int32", [c.V]), npadding: [0] }
     if wd & (Tmax > SPLIT_AT | -mv) { split_bufs(d) }
     return d
+}
+
+# Allocate a different row count with the same immutable weights and attention configuration.
+fn new_rows(parent: Dec, rows) -> Dec {
+    let o = [0, parent.ql, parent.pfc, parent.qp[1], -1, 0, parent.ri, parent.pb]
+    let child = new_opts_shared(parent.c, parent.P, rows, parent.Tmax, parent.gpu, o, [parent])
+    assert(child.mv == parent.mv & child.wd == parent.wd, "shared-prefix decoder features changed")
+    set_kvpack(child, parent.kp[0])
+    set_split(child, parent.split[0])
+    return Dec { rc: parent.rc, rs: parent.rs, rcq: parent.rcq, rsq: parent.rsq,
+                     tabs: parent.tabs, tabsq: parent.tabsq, tab: parent.tab, tabq: parent.tabq,
+                     rg: parent.rg, gf: parent.gf, rcg: parent.rcg, rsg: parent.rsg,
+                     rcgq: parent.rcgq, rsgq: parent.rsgq, padding: parent.padding,
+                     npadding: parent.npadding, fz: parent.fz, qp: parent.qp, ..child }
 }
 
 # An empty one-row actor with shared immutable model and packed matrices. No
@@ -2198,11 +2305,71 @@ fn sample_launch(d: Dec, slot, temp, top_k, seed) {
         if len(d.ET) > 0 { pe = d.ET[0] }                 # (a trit E: its packed codes)
         launch(K.dn_head2, d.R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, pe, d.P.mats[0].e, HM.GMEM32[0], d.TOK, d.OUT,
                d.X.G.SAT, HM.cdiv(c.D, 4), c.NG, HM.fdiv(c.V, c.NG), temp, eff_k(c.V, top_k), HM.prng_key(seed, d.pos[0]),
-               d.R, slot, etrit(d), d.padding, d.npadding[0])
+               d.R, slot, etrit(d), d.padding, d.npadding[0], d.TOK, 0, d.TOK)
         return ()
     }
     launch(K.dn_sample, d.R, d.X.LOG, d.TOK, d.OUT, d.c.V, temp, eff_k(d.c.V, top_k),
            HM.prng_key(seed, d.pos[0]), d.R, slot)
+}
+
+# Independent row seeds preserve the single-row sampler's exact PRNG streams.
+# Group/token draws use elements 0/1 for every row, not row/R+row.
+fn sample_independent(d: Dec, seeds: list[int], temp, active: list[int]) -> tensor[int64, 1] {
+    assert(len(seeds) == d.R & len(active) == d.R & d.h2, "independent sampling requires one seed per row and grouped head")
+    if d.gpu {
+        assert(d.mv, "independent GPU sampling requires matrix-vector decoder")
+        let keys = []
+        for r in 0..d.R {
+            if active[r] != 0 { push(keys, HM.prng_key(seeds[r], d.pos[0])) } else { push(keys, -1) }
+        }
+        let c = d.c
+        let ng = HM.hi(c)
+        let pe = d.PW[0]
+        if len(d.ET) > 0 { pe = d.ET[0] }
+        gpu_batch_begin()
+        launch(K.dn_head2, d.R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, pe, d.P.mats[0].e,
+               HM.GMEM32[0], d.TOK, d.OUT, d.X.G.SAT, HM.cdiv(c.D, 4), c.NG,
+               HM.fdiv(c.V, c.NG), temp, c.V, 0, d.R, 0, etrit(d), d.padding, d.npadding[0],
+               tensor(keys, "int64"), 1, d.TOK)
+        gpu_batch_end()
+        return contiguous(d.OUT[0])
+    }
+    let ids = []
+    for r in 0..d.R {
+        if active[r] != 0 {
+            push(ids, sample_masked(d, d.X.LOG[r], d.X.GL[r], [temp, 0, seeds[r], d.pos[0], 0, 1]))
+        } else { push(ids, 0) }
+    }
+    return tensor(ids, "int64")
+}
+
+# Logical attempts may share one computed row but always draw independently.
+fn sample_shared(d: Dec, seeds: list[int], temp, active: list[int], owners: list[int], out: tensor[int64, 1]) {
+    let R = len(seeds)
+    assert(len(active) == R & len(owners) == R & len(out) == R & d.h2, "shared sampler row mismatch")
+    let keys = []
+    for r in 0..R {
+        assert(owners[r] >= 0 & owners[r] < d.R, "shared sampler owner outside cache")
+        if active[r] != 0 { push(keys, HM.prng_key(seeds[r], d.pos[0])) } else { push(keys, -1) }
+    }
+    if d.gpu {
+        assert(d.mv, "shared sampling requires matrix-vector decoder")
+        let pe = d.PW[0]
+        if len(d.ET) > 0 { pe = d.ET[0] }
+        let ng = HM.hi(d.c)
+        gpu_batch_begin()
+        launch(K.dn_head2, R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, pe, d.P.mats[0].e,
+               HM.GMEM32[0], out, out, d.X.G.SAT, HM.cdiv(d.c.D, 4), d.c.NG,
+               HM.fdiv(d.c.V, d.c.NG), temp, d.c.V, 0, R, 0, etrit(d), d.padding, d.npadding[0],
+               tensor(keys, "int64"), 2, tensor(owners, "int64"))
+        gpu_batch_end()
+    } else {
+        for r in 0..R {
+            out[r] = 0
+            if active[r] != 0 { out[r] = sample_masked(d, d.X.LOG[owners[r]], d.X.GL[owners[r]],
+                                                    [temp, 0, seeds[r], d.pos[0], 0, 1]) }
+        }
+    }
 }
 
 # Exact greedy joint-Q30 selection constrained by compiled circuit outputs.

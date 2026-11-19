@@ -1,0 +1,27 @@
+# Production kernels through the CPU interpreter, no compiled native launch.
+import skill_runtime as S
+let a=args()
+let engine=S.load(a[0])
+let inputs=load_tensor(a[1],"int64",2)
+# Each instruction: [before_position,head,slot,keyOffset,valueOffset,clear].
+let commits=load_tensor(a[2],"int64",2)
+let projected=load_tensor(a[3],"int64",2)
+let outputs=zeros("int64",[shape(inputs)[0],len(engine.output)])
+let counts=zeros("int64",[shape(inputs)[0],engine.heads])
+for i in 0..shape(inputs)[0] {
+    for j in 0..shape(commits)[0] {
+        if commits[j][0]==i {
+            let desc=zeros("int64",[5])
+            for k in 0..5 { desc[k]=commits[j][k+1] }
+            S.page_commit(engine,desc,projected[j])
+        }
+    }
+    let token=0
+    let inp=inputs[i]
+    if engine.inputs==0 { token=inputs[i][0]; inp=zeros("int64",[0]) }
+    let result=S.step(engine,token,i,inp)
+    for j in 0..len(engine.output) { outputs[i][j]=result[j] }
+    for j in 0..engine.heads { counts[i][j]=engine.pages[j] }
+}
+save_tensor(a[4],outputs)
+save_tensor(a[5],counts)

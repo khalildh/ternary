@@ -88,6 +88,47 @@ def test_documents_verified_at_every_length(planned):
     assert sum("lit" in info["skills"] for *_, info in got) >= 10
 
 
+def test_latest_result_lowering_preserves_calls_and_older_references(planned):
+    from tfs import tooleval as TE
+    g = G.Graph([G.Node("sort", "sort", [[9, 2, 7]]),
+                 G.Node("calc", "add", [("ref", 1, 2), 3]),
+                 G.Node("calc", "mul", [("ref", 2, 1), ("ref", 1, 3)])])
+    assert G.evaluate(g.nodes) is not None
+    assert g.value == 90
+    _, tm, enc_, prompt = codec_of(planned)
+    old = G.document(planned, g, prompt, enc_, tm, np.random.default_rng(901))
+    new = G.document(planned, g, prompt, enc_, tm, np.random.default_rng(901), latest_result=True)
+    ids, mask, _, info = old
+    lowered, lowered_mask, _, lowered_info = new
+    assert mask == lowered_mask
+    assert {k: v for k, v in info.items() if k != "skeletons"} == {
+        k: v for k, v in lowered_info.items() if k != "skeletons"}
+    assert [x for x, m in zip(ids, mask) if not m] == [x for x, m in zip(lowered, mask) if not m]
+    assert TE.calls_of(planned, ids, mask) == TE.calls_of(planned, lowered, mask) == G.calls(planned, g)
+    bl = planned.get("bind").lay
+    changes = [(a, b) for a, b in zip(ids, lowered) if a != b]
+    assert changes == [(bl.C[0][1], bl.R[1]), (bl.C[1][0], bl.R[0])]
+    assert bl.C[0][2] in lowered  # third call still reads the older first result
+
+
+def test_latest_result_lowering_does_not_rewrite_literal_or_ask(planned):
+    # Literal nodes do not create result spans, and ask's scope is not lowered.
+    lit = G.Graph([G.Node("lit", "lit", [9]), G.Node("calc", "add", [("ref", 1, 1), 2])])
+    ask = G.Node("ask", "ask", [], sub=G.Graph([G.Node("calc", "add", [2, 3])]))
+    assert G.evaluate(ask.sub.nodes) is not None
+    for g in [lit, G.Graph([ask, G.Node("calc", "add", [("ref", 1, 1), 2])])]:
+        assert G.evaluate(g.nodes) is not None
+        _, runs = G.render(np.random.default_rng(902), g, False)
+        assert G.skeletons(planned, g, runs) == G.skeletons(planned, g, runs, latest_result=True)
+
+
+def test_latest_result_lowering_rejects_error_recovery(planned):
+    _, tm, enc_, prompt = codec_of(planned)
+    g = G.Graph([G.Node("calc", "add", [2, 3])])
+    with pytest.raises(ValueError, match="clean teacher"):
+        G.document(planned, g, prompt, enc_, tm, np.random.default_rng(903), p_err=.1, latest_result=True)
+
+
 def test_nets_equal_specs_on_documents(exported):
     """The compiled nets force what the specs force on the documents' streams (the bind net at M = 12: question
     slots up to 16, all-forms, call references, five-element lists element-wise)."""

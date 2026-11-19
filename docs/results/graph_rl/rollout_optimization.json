@@ -1,0 +1,1688 @@
+{
+  "date": "2026-11-15",
+  "graph_rl_tests": 33,
+  "existing_grouped_decoder_tests": 12,
+  "default_mode": "batched",
+  "training_graphs": 16,
+  "attempts": 64,
+  "updates": 4,
+  "runs": {
+    "sequential": {
+      "baseline": {
+        "success": 7,
+        "answer_ok": 9,
+        "call_exact": 7,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "final": {
+        "success": 6,
+        "answer_ok": 9,
+        "call_exact": 6,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-sequential/step_0004",
+      "updates": [
+        {
+          "iteration": 1,
+          "cases": [
+            "train-0000",
+            "train-0001",
+            "train-0002",
+            "train-0003"
+          ],
+          "rewards": [
+            [
+              0,
+              13107,
+              13107,
+              13107
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              0,
+              13107,
+              0
+            ],
+            [
+              13107,
+              0,
+              13107,
+              4369
+            ]
+          ],
+          "advantages": [
+            [
+              -9830,
+              3277,
+              3277,
+              3276
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              45876,
+              -19660,
+              -6553,
+              -19663
+            ],
+            [
+              5462,
+              -7645,
+              5462,
+              -3279
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-sequential/step_0001",
+          "shape": [
+            24,
+            267
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.5464233339298517,
+            "rollouts": 7.584781083045527,
+            "batch_write": 0.014090499957092106,
+            "train_and_save": 8.998349042027257,
+            "trainer_start": 3.1801989590749145
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 1095,
+          "seconds": 22.324008625000715
+        },
+        {
+          "iteration": 2,
+          "cases": [
+            "train-0004",
+            "train-0005",
+            "train-0006",
+            "train-0007"
+          ],
+          "rewards": [
+            [
+              65536,
+              65536,
+              0,
+              65536
+            ],
+            [
+              6553,
+              6553,
+              6553,
+              6553
+            ],
+            [
+              6553,
+              6553,
+              0,
+              6553
+            ],
+            [
+              8738,
+              65536,
+              65536,
+              13107
+            ]
+          ],
+          "advantages": [
+            [
+              16384,
+              16384,
+              -49152,
+              16384
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              1639,
+              1639,
+              -4914,
+              1636
+            ],
+            [
+              -29491,
+              27307,
+              27307,
+              -25123
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-sequential/step_0002",
+          "shape": [
+            24,
+            354
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.8523434579838067,
+            "rollouts": 6.818988208076917,
+            "batch_write": 0.01555283390916884,
+            "train_and_save": 6.173513083020225,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 2005,
+          "seconds": 38.185543832951225
+        },
+        {
+          "iteration": 3,
+          "cases": [
+            "train-0008",
+            "train-0009",
+            "train-0010",
+            "train-0011"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              8738,
+              0
+            ],
+            [
+              65536,
+              13107,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              8738,
+              8738,
+              8738,
+              8738
+            ]
+          ],
+          "advantages": [
+            [
+              -2184,
+              -2184,
+              6554,
+              -2186
+            ],
+            [
+              13108,
+              -39321,
+              13108,
+              13105
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-sequential/step_0003",
+          "shape": [
+            24,
+            311
+          ],
+          "policy_gradient": true,
+          "rl_groups": 2,
+          "microbatches": 12,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.7351453750161454,
+            "rollouts": 5.9325262499041855,
+            "batch_write": 0.007594083086587489,
+            "train_and_save": 6.216565458918922,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 7,
+          "forced_tokens_verified": 1166,
+          "seconds": 53.07971058296971
+        },
+        {
+          "iteration": 4,
+          "cases": [
+            "train-0012",
+            "train-0013",
+            "train-0014",
+            "train-0015"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              6553,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              0,
+              0,
+              0,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              -1638,
+              -1638,
+              4915,
+              -1639
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -49152,
+              16384,
+              16384,
+              16384
+            ],
+            [
+              -16384,
+              -16384,
+              -16384,
+              49152
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-sequential/step_0004",
+          "shape": [
+            24,
+            392
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "resumable": true,
+          "timings": {
+            "decoder_load": 3.6038411249173805,
+            "rollouts": 8.487036208040081,
+            "batch_write": 0.007202000007964671,
+            "train_and_save": 7.137282375013456,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 4,
+          "forced_tokens_verified": 790,
+          "seconds": 72.31761649996042
+        }
+      ],
+      "baseline_language_ce": 3.8648226587706076,
+      "final_language_ce": 3.8607375972916733,
+      "language_pass": true,
+      "promoted": false,
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_m5c_data",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-sequential",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen_batch",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_fast",
+        "updates": 4,
+        "resume": false,
+        "group": 4,
+        "graphs_per_update": 4,
+        "microbatch": 2,
+        "rollout_mode": "sequential",
+        "trainer_mode": "resident",
+        "checkpoint_every": 4,
+        "budget": 384,
+        "seed": 31,
+        "lr": 16777,
+        "hint_weight": 0.05,
+        "policy_weight": 1.0,
+        "normalization": "group",
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 4096,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "training_seconds": 72.31761649996042,
+      "phase_seconds": {
+        "decoder_load": 11.737753291847184,
+        "rollouts": 28.82333174906671,
+        "batch_write": 0.044439416960813105,
+        "train_and_save": 28.52570995897986,
+        "trainer_start": 3.1801989590749145
+      },
+      "rollout_tape_sha256": [
+        "619a7d3a3dc341edadcc9f8f75876501f2467a2771075e9e5763dcf0f251b33c",
+        "bcfe83d863e47b7df1b0269b43249c1271be924568f2efca4141a83d6398afaf",
+        "c6c9a734aa3024e29e4bc5f1cb8ff18a4adc5a8a56213605e2640b44bb0e2cf7",
+        "ac2673a0f2a29e43f6cd726748927fea627a1534090b79b184724bec53f9f35d"
+      ],
+      "checkpoint_arrays_equal": 442,
+      "decoder_sha256": "ed21acbb4a6cda410ca4a4a9411b62eeedad03cdac0a04e2198324d7a8f2895f",
+      "reused_prefix_tokens": null,
+      "reused_trajectory_tokens": null
+    },
+    "prefix": {
+      "baseline": {
+        "success": 7,
+        "answer_ok": 9,
+        "call_exact": 7,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "final": {
+        "success": 6,
+        "answer_ok": 9,
+        "call_exact": 6,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-prefix/step_0004",
+      "updates": [
+        {
+          "iteration": 1,
+          "cases": [
+            "train-0000",
+            "train-0001",
+            "train-0002",
+            "train-0003"
+          ],
+          "rewards": [
+            [
+              0,
+              13107,
+              13107,
+              13107
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              0,
+              13107,
+              0
+            ],
+            [
+              13107,
+              0,
+              13107,
+              4369
+            ]
+          ],
+          "advantages": [
+            [
+              -9830,
+              3277,
+              3277,
+              3276
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              45876,
+              -19660,
+              -6553,
+              -19663
+            ],
+            [
+              5462,
+              -7645,
+              5462,
+              -3279
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-prefix/step_0001",
+          "shape": [
+            24,
+            267
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.4747403329238296,
+            "rollouts": 5.339476749999449,
+            "batch_write": 0.0069054580526426435,
+            "train_and_save": 8.799283083993942,
+            "trainer_start": 2.203014750033617
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 1095,
+          "seconds": 18.82354454207234
+        },
+        {
+          "iteration": 2,
+          "cases": [
+            "train-0004",
+            "train-0005",
+            "train-0006",
+            "train-0007"
+          ],
+          "rewards": [
+            [
+              65536,
+              65536,
+              0,
+              65536
+            ],
+            [
+              6553,
+              6553,
+              6553,
+              6553
+            ],
+            [
+              6553,
+              6553,
+              0,
+              6553
+            ],
+            [
+              8738,
+              65536,
+              65536,
+              13107
+            ]
+          ],
+          "advantages": [
+            [
+              16384,
+              16384,
+              -49152,
+              16384
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              1639,
+              1639,
+              -4914,
+              1636
+            ],
+            [
+              -29491,
+              27307,
+              27307,
+              -25123
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-prefix/step_0002",
+          "shape": [
+            24,
+            354
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.564574334071949,
+            "rollouts": 7.962309999973513,
+            "batch_write": 0.0072112909983843565,
+            "train_and_save": 7.7374625839293,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 2005,
+          "seconds": 37.095976541982964
+        },
+        {
+          "iteration": 3,
+          "cases": [
+            "train-0008",
+            "train-0009",
+            "train-0010",
+            "train-0011"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              8738,
+              0
+            ],
+            [
+              65536,
+              13107,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              8738,
+              8738,
+              8738,
+              8738
+            ]
+          ],
+          "advantages": [
+            [
+              -2184,
+              -2184,
+              6554,
+              -2186
+            ],
+            [
+              13108,
+              -39321,
+              13108,
+              13105
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-prefix/step_0003",
+          "shape": [
+            24,
+            311
+          ],
+          "policy_gradient": true,
+          "rl_groups": 2,
+          "microbatches": 12,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.4447584999725223,
+            "rollouts": 4.947366500040516,
+            "batch_write": 0.004461249918676913,
+            "train_and_save": 6.520227416069247,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 7,
+          "forced_tokens_verified": 1166,
+          "seconds": 51.01340599998366
+        },
+        {
+          "iteration": 4,
+          "cases": [
+            "train-0012",
+            "train-0013",
+            "train-0014",
+            "train-0015"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              6553,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              0,
+              0,
+              0,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              -1638,
+              -1638,
+              4915,
+              -1639
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -49152,
+              16384,
+              16384,
+              16384
+            ],
+            [
+              -16384,
+              -16384,
+              -16384,
+              49152
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-prefix/step_0004",
+          "shape": [
+            24,
+            392
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "resumable": true,
+          "timings": {
+            "decoder_load": 2.3258254999527708,
+            "rollouts": 7.577165917027742,
+            "batch_write": 0.004361832980066538,
+            "train_and_save": 8.067019499954768,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 4,
+          "forced_tokens_verified": 790,
+          "seconds": 68.9885322090704
+        }
+      ],
+      "baseline_language_ce": 3.8648226587706076,
+      "final_language_ce": 3.8607375972916733,
+      "language_pass": true,
+      "promoted": false,
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_m5c_data",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-prefix",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen_batch",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_fast",
+        "updates": 4,
+        "resume": false,
+        "group": 4,
+        "graphs_per_update": 4,
+        "microbatch": 2,
+        "rollout_mode": "prefix",
+        "trainer_mode": "resident",
+        "checkpoint_every": 4,
+        "budget": 384,
+        "seed": 31,
+        "lr": 16777,
+        "hint_weight": 0.05,
+        "policy_weight": 1.0,
+        "normalization": "group",
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 4096,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "training_seconds": 68.9885322090704,
+      "phase_seconds": {
+        "decoder_load": 9.809898666921072,
+        "rollouts": 25.82631916704122,
+        "batch_write": 0.02293983194977045,
+        "train_and_save": 31.123992583947256,
+        "trainer_start": 2.203014750033617
+      },
+      "rollout_tape_sha256": [
+        "619a7d3a3dc341edadcc9f8f75876501f2467a2771075e9e5763dcf0f251b33c",
+        "bcfe83d863e47b7df1b0269b43249c1271be924568f2efca4141a83d6398afaf",
+        "c6c9a734aa3024e29e4bc5f1cb8ff18a4adc5a8a56213605e2640b44bb0e2cf7",
+        "ac2673a0f2a29e43f6cd726748927fea627a1534090b79b184724bec53f9f35d"
+      ],
+      "checkpoint_arrays_equal": 442,
+      "decoder_sha256": "ed21acbb4a6cda410ca4a4a9411b62eeedad03cdac0a04e2198324d7a8f2895f",
+      "reused_prefix_tokens": null,
+      "reused_trajectory_tokens": null
+    },
+    "batched": {
+      "baseline": {
+        "success": 7,
+        "answer_ok": 9,
+        "call_exact": 7,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "final": {
+        "success": 6,
+        "answer_ok": 9,
+        "call_exact": 6,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-batched/step_0004",
+      "updates": [
+        {
+          "iteration": 1,
+          "cases": [
+            "train-0000",
+            "train-0001",
+            "train-0002",
+            "train-0003"
+          ],
+          "rewards": [
+            [
+              0,
+              13107,
+              13107,
+              13107
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              0,
+              13107,
+              0
+            ],
+            [
+              13107,
+              0,
+              13107,
+              4369
+            ]
+          ],
+          "advantages": [
+            [
+              -9830,
+              3277,
+              3277,
+              3276
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              45876,
+              -19660,
+              -6553,
+              -19663
+            ],
+            [
+              5462,
+              -7645,
+              5462,
+              -3279
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-batched/step_0001",
+          "shape": [
+            24,
+            267
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.3460399579489604,
+            "rollouts": 8.506037625018507,
+            "batch_write": 0.010387334041297436,
+            "train_and_save": 7.764689165982418,
+            "trainer_start": 3.98765920905862
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 1095,
+          "seconds": 22.614991499925964
+        },
+        {
+          "iteration": 2,
+          "cases": [
+            "train-0004",
+            "train-0005",
+            "train-0006",
+            "train-0007"
+          ],
+          "rewards": [
+            [
+              65536,
+              65536,
+              0,
+              65536
+            ],
+            [
+              6553,
+              6553,
+              6553,
+              6553
+            ],
+            [
+              6553,
+              6553,
+              0,
+              6553
+            ],
+            [
+              8738,
+              65536,
+              65536,
+              13107
+            ]
+          ],
+          "advantages": [
+            [
+              16384,
+              16384,
+              -49152,
+              16384
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              1639,
+              1639,
+              -4914,
+              1636
+            ],
+            [
+              -29491,
+              27307,
+              27307,
+              -25123
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-batched/step_0002",
+          "shape": [
+            24,
+            354
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 3.327255459036678,
+            "rollouts": 5.523991666035727,
+            "batch_write": 0.007372041931375861,
+            "train_and_save": 4.950877833063714,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 2005,
+          "seconds": 36.42519179091323
+        },
+        {
+          "iteration": 3,
+          "cases": [
+            "train-0008",
+            "train-0009",
+            "train-0010",
+            "train-0011"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              8738,
+              0
+            ],
+            [
+              65536,
+              13107,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              8738,
+              8738,
+              8738,
+              8738
+            ]
+          ],
+          "advantages": [
+            [
+              -2184,
+              -2184,
+              6554,
+              -2186
+            ],
+            [
+              13108,
+              -39321,
+              13108,
+              13105
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-batched/step_0003",
+          "shape": [
+            24,
+            311
+          ],
+          "policy_gradient": true,
+          "rl_groups": 2,
+          "microbatches": 12,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.2509579170728102,
+            "rollouts": 3.497700750012882,
+            "batch_write": 0.0069824159145355225,
+            "train_and_save": 4.412002791999839,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 7,
+          "forced_tokens_verified": 1166,
+          "seconds": 46.59602345793974
+        },
+        {
+          "iteration": 4,
+          "cases": [
+            "train-0012",
+            "train-0013",
+            "train-0014",
+            "train-0015"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              6553,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              0,
+              0,
+              0,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              -1638,
+              -1638,
+              4915,
+              -1639
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -49152,
+              16384,
+              16384,
+              16384
+            ],
+            [
+              -16384,
+              -16384,
+              -16384,
+              49152
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-batched/step_0004",
+          "shape": [
+            24,
+            392
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "resumable": true,
+          "timings": {
+            "decoder_load": 1.9840245419181883,
+            "rollouts": 5.581985625089146,
+            "batch_write": 0.0054949159966781735,
+            "train_and_save": 4.93107029190287,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 4,
+          "forced_tokens_verified": 790,
+          "seconds": 59.1015064578969
+        }
+      ],
+      "baseline_language_ce": 3.8648226587706076,
+      "final_language_ce": 3.8607375972916733,
+      "language_pass": true,
+      "promoted": false,
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_m5c_data",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-batched",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen_batch",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_fast",
+        "updates": 4,
+        "resume": false,
+        "group": 4,
+        "graphs_per_update": 4,
+        "microbatch": 2,
+        "rollout_mode": "batched",
+        "trainer_mode": "resident",
+        "checkpoint_every": 4,
+        "budget": 384,
+        "seed": 31,
+        "lr": 16777,
+        "hint_weight": 0.05,
+        "policy_weight": 1.0,
+        "normalization": "group",
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 4096,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "training_seconds": 59.1015064578969,
+      "phase_seconds": {
+        "decoder_load": 9.908277875976637,
+        "rollouts": 23.109715666156262,
+        "batch_write": 0.030236707883886993,
+        "train_and_save": 22.05864008294884,
+        "trainer_start": 3.98765920905862
+      },
+      "rollout_tape_sha256": [
+        "619a7d3a3dc341edadcc9f8f75876501f2467a2771075e9e5763dcf0f251b33c",
+        "bcfe83d863e47b7df1b0269b43249c1271be924568f2efca4141a83d6398afaf",
+        "c6c9a734aa3024e29e4bc5f1cb8ff18a4adc5a8a56213605e2640b44bb0e2cf7",
+        "ac2673a0f2a29e43f6cd726748927fea627a1534090b79b184724bec53f9f35d"
+      ],
+      "checkpoint_arrays_equal": 442,
+      "decoder_sha256": "ed21acbb4a6cda410ca4a4a9411b62eeedad03cdac0a04e2198324d7a8f2895f",
+      "reused_prefix_tokens": null,
+      "reused_trajectory_tokens": null
+    },
+    "trajectory": {
+      "baseline": {
+        "success": 7,
+        "answer_ok": 9,
+        "call_exact": 7,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "final": {
+        "success": 6,
+        "answer_ok": 9,
+        "call_exact": 6,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-trajectory/step_0004",
+      "updates": [
+        {
+          "iteration": 1,
+          "cases": [
+            "train-0000",
+            "train-0001",
+            "train-0002",
+            "train-0003"
+          ],
+          "rewards": [
+            [
+              0,
+              13107,
+              13107,
+              13107
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              0,
+              13107,
+              0
+            ],
+            [
+              13107,
+              0,
+              13107,
+              4369
+            ]
+          ],
+          "advantages": [
+            [
+              -9830,
+              3277,
+              3277,
+              3276
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              45876,
+              -19660,
+              -6553,
+              -19663
+            ],
+            [
+              5462,
+              -7645,
+              5462,
+              -3279
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-trajectory/step_0001",
+          "shape": [
+            24,
+            267
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 447,
+          "reused_trajectory_tokens": 542,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.182634999975562,
+            "rollouts": 4.500574207981117,
+            "batch_write": 0.016528500011190772,
+            "train_and_save": 8.0895752919605,
+            "trainer_start": 2.3029756660107523
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 1095,
+          "seconds": 17.092377041932195
+        },
+        {
+          "iteration": 2,
+          "cases": [
+            "train-0004",
+            "train-0005",
+            "train-0006",
+            "train-0007"
+          ],
+          "rewards": [
+            [
+              65536,
+              65536,
+              0,
+              65536
+            ],
+            [
+              6553,
+              6553,
+              6553,
+              6553
+            ],
+            [
+              6553,
+              6553,
+              0,
+              6553
+            ],
+            [
+              8738,
+              65536,
+              65536,
+              13107
+            ]
+          ],
+          "advantages": [
+            [
+              16384,
+              16384,
+              -49152,
+              16384
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              1639,
+              1639,
+              -4914,
+              1636
+            ],
+            [
+              -29491,
+              27307,
+              27307,
+              -25123
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-trajectory/step_0002",
+          "shape": [
+            24,
+            354
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 636,
+          "reused_trajectory_tokens": 1090,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.8500185000011697,
+            "rollouts": 5.831785541027784,
+            "batch_write": 0.009153958992101252,
+            "train_and_save": 7.598901666002348,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 2005,
+          "seconds": 33.38286341691855
+        },
+        {
+          "iteration": 3,
+          "cases": [
+            "train-0008",
+            "train-0009",
+            "train-0010",
+            "train-0011"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              8738,
+              0
+            ],
+            [
+              65536,
+              13107,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              8738,
+              8738,
+              8738,
+              8738
+            ]
+          ],
+          "advantages": [
+            [
+              -2184,
+              -2184,
+              6554,
+              -2186
+            ],
+            [
+              13108,
+              -39321,
+              13108,
+              13105
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-trajectory/step_0003",
+          "shape": [
+            24,
+            311
+          ],
+          "policy_gradient": true,
+          "rl_groups": 2,
+          "microbatches": 12,
+          "reused_prefix_tokens": 447,
+          "reused_trajectory_tokens": 998,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.310357042006217,
+            "rollouts": 3.793656500056386,
+            "batch_write": 0.006189832929521799,
+            "train_and_save": 5.540164457983337,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 7,
+          "forced_tokens_verified": 1166,
+          "seconds": 45.03589924995322
+        },
+        {
+          "iteration": 4,
+          "cases": [
+            "train-0012",
+            "train-0013",
+            "train-0014",
+            "train-0015"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              6553,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              0,
+              0,
+              0,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              -1638,
+              -1638,
+              4915,
+              -1639
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -49152,
+              16384,
+              16384,
+              16384
+            ],
+            [
+              -16384,
+              -16384,
+              -16384,
+              49152
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-trajectory/step_0004",
+          "shape": [
+            24,
+            392
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 582,
+          "reused_trajectory_tokens": 329,
+          "resumable": true,
+          "timings": {
+            "decoder_load": 3.0389854999957606,
+            "rollouts": 6.170085542020388,
+            "batch_write": 0.006230750004760921,
+            "train_and_save": 7.392348999972455,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 4,
+          "forced_tokens_verified": 790,
+          "seconds": 61.644495374988765
+        }
+      ],
+      "baseline_language_ce": 3.8648226587706076,
+      "final_language_ce": 3.8607375972916733,
+      "language_pass": true,
+      "promoted": false,
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_m5c_data",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-trajectory",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen_reuse",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_fast",
+        "updates": 4,
+        "resume": false,
+        "group": 4,
+        "graphs_per_update": 4,
+        "microbatch": 2,
+        "rollout_mode": "trajectory",
+        "trainer_mode": "resident",
+        "checkpoint_every": 4,
+        "budget": 384,
+        "seed": 31,
+        "lr": 16777,
+        "hint_weight": 0.05,
+        "policy_weight": 1.0,
+        "normalization": "group",
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 4096,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "training_seconds": 61.644495374988765,
+      "phase_seconds": {
+        "decoder_load": 10.38199604197871,
+        "rollouts": 20.296101791085675,
+        "batch_write": 0.038103041937574744,
+        "train_and_save": 28.62099041591864,
+        "trainer_start": 2.3029756660107523
+      },
+      "rollout_tape_sha256": [
+        "619a7d3a3dc341edadcc9f8f75876501f2467a2771075e9e5763dcf0f251b33c",
+        "bcfe83d863e47b7df1b0269b43249c1271be924568f2efca4141a83d6398afaf",
+        "c6c9a734aa3024e29e4bc5f1cb8ff18a4adc5a8a56213605e2640b44bb0e2cf7",
+        "ac2673a0f2a29e43f6cd726748927fea627a1534090b79b184724bec53f9f35d"
+      ],
+      "checkpoint_arrays_equal": 442,
+      "decoder_sha256": "15e55e47b50bd4c7ed68bd9a84add031e78de6c4f80cbc7830373dfb3a153339",
+      "reused_prefix_tokens": 2112,
+      "reused_trajectory_tokens": 2959
+    }
+  },
+  "sequential_input_positions": 10952,
+  "reversed_order_check": {
+    "graphs": 4,
+    "attempts_per_measurement": 16,
+    "updates": 0,
+    "checkpoint": "tools-unified-m5c/step_05860",
+    "models_resident": true,
+    "warmup_graphs_per_mode": 1,
+    "rows": [
+      {
+        "mode": "old",
+        "seconds": 4.831780833075754,
+        "exact": true
+      },
+      {
+        "mode": "sequential",
+        "seconds": 4.736670666956343,
+        "exact": true
+      },
+      {
+        "mode": "batched",
+        "seconds": 4.418749833013862,
+        "exact": true
+      },
+      {
+        "mode": "trajectory",
+        "seconds": 5.293219667044468,
+        "exact": true
+      },
+      {
+        "mode": "trajectory",
+        "seconds": 3.9535902090137824,
+        "exact": true
+      },
+      {
+        "mode": "batched",
+        "seconds": 5.029091958072968,
+        "exact": true
+      },
+      {
+        "mode": "sequential",
+        "seconds": 5.1979583750944585,
+        "exact": true
+      },
+      {
+        "mode": "old",
+        "seconds": 5.220210499945097,
+        "exact": true
+      }
+    ],
+    "mean_seconds": {
+      "old": 5.0259956665104255,
+      "sequential": 4.967314521025401,
+      "batched": 4.723920895543415,
+      "trajectory": 4.623404938029125
+    }
+  }
+}

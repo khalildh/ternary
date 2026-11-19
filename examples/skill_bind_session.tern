@@ -1,0 +1,145 @@
+# Explicit stage adapter around unchanged Session2/Calls interfaces.
+# The original binder graph computes every operand and expansion token.
+import skill_session_v2 as Q
+import skill_calls as C
+import skill_runtime as S
+import skill_fs_bytes as B
+
+type Session = { native: Q.Session, binder: S.Engine, adapter: S.Engine,
+    stable: tensor[int64,1],state: tensor[int64,1], input: tensor[int64,1], bind_input: tensor[int64,1],
+    enabled: tensor[int64,1], token: tensor[int64,1], role: tensor[int64,1], outer: tensor[int64,1],
+    grants: tensor[int64,1], tickets: tensor[int64,1], control: tensor[int64,1],
+    event: tensor[int64,1], actor: tensor[int64,1],epoch: tensor[int64,1], config: list[int] }
+
+fn create(native: Q.Session,dir: str,actor: int,epoch: int) -> Session {
+    let cfg=Q.integers(dir+"/config.npy")
+    assert(len(cfg)==7 & cfg[0]==2 & cfg[1]==native.vocabulary,"binder vocabulary/profile")
+    let binder=S.load(dir+"/bind.npy")
+    return Session { stable:zeros("int64",[len(binder.output)]),native:native,binder:binder,adapter:S.load(dir+"/adapter.npy"),
+        state:tensor([0,-1,-1,-1,-1,1,1],"int64"),input:zeros("int64",[19]),bind_input:zeros("int64",[4]),
+        enabled:zeros("int64",[1]),token:zeros("int64",[1]),role:zeros("int64",[1]),outer:zeros("int64",[1]),
+        grants:zeros("int64",[native.caps]),tickets:zeros("int64",[native.caps])-1,
+        control:zeros("int64",[len(native.control)]),event:zeros("int64",[12]),
+        actor:tensor([actor],"int64"),epoch:tensor([epoch],"int64"),config:cfg }
+}
+fn new_context(parent: Session,actor: int,epoch: int) -> Session {
+    let native=Q.new_context(parent.native)
+    return Session { stable:zeros("int64",[len(parent.stable)]),native:native,binder:S.new_context(parent.binder),adapter:S.new_context(parent.adapter),
+        state:tensor([0,-1,-1,-1,-1,1,1],"int64"),input:zeros("int64",[19]),bind_input:zeros("int64",[4]),
+        enabled:zeros("int64",[1]),token:zeros("int64",[1]),role:zeros("int64",[1]),outer:zeros("int64",[1]),
+        grants:zeros("int64",[native.caps]),tickets:zeros("int64",[native.caps])-1,
+        control:zeros("int64",[len(native.control)]),event:zeros("int64",[12]),
+        actor:tensor([actor],"int64"),epoch:tensor([epoch],"int64"),config:parent.config }
+}
+gpu kernel setup(input: buf[int64],state: buf[int64],token: buf[int64],role: buf[int64],outer: buf[int64],
+    native_state: buf[int64],native_control: buf[int64],binder: buf[int64],actor: buf[int64],epoch: buf[int64],nb: uint32) group 1 {
+    for j in uint32(0)..3 { input[j]=state[j] }
+    input[3]=token[0];input[4]=role[0];input[5]=outer[0]
+    input[6]=native_state[0];input[7]=native_control[0]
+    input[8]=binder[nb];input[9]=0
+    for bit in uint32(0)..nb { if binder[bit]>0 { input[9]=input[9]+bit_shl(int64(1),bit) } }
+    input[10]=0;input[11]=-1;input[12]=input[8]
+    input[13]=actor[0];input[14]=epoch[0];input[15]=state[3];input[16]=state[4]
+    input[17]=state[5];input[18]=state[6]
+}
+gpu kernel preview(input: buf[int64],out: buf[int64],token: buf[int64],role: buf[int64],outer: buf[int64]) group 1 {
+    token[0]=input[3];role[0]=out[5];outer[0]=out[6]
+}
+gpu kernel admission(input: buf[int64],admitted: buf[int64]) group 1 {
+    input[10]=admitted[0];input[11]=admitted[1]
+}
+gpu kernel prepare(out: buf[int64],raw: buf[int64],role: buf[int64],outer: buf[int64],
+    bind_input: buf[int64],enabled: buf[int64],grants: buf[int64],tickets: buf[int64],
+    normal_grants: buf[int64],normal_tickets: buf[int64],caps: uint32) group 1 {
+    role[0]=out[7];outer[0]=out[8]
+    bind_input[0]=raw[3];bind_input[1]=out[9];bind_input[2]=0
+    bind_input[3]=out[17]
+    if raw[0]==2 & out[9]!=0 { bind_input[3]=1 }
+    enabled[0]=min(out[9]+out[17]+out[18],int64(1))
+    for cap in uint32(0)..caps {
+        grants[cap]=normal_grants[cap];tickets[cap]=normal_tickets[cap]
+        if out[10]>=0 {
+            grants[cap]=0;tickets[cap]=-1
+            if int64(cap)==out[10] { grants[cap]=1;tickets[cap]=out[11] }
+        }
+    }
+}
+gpu kernel retain(output: buf[int64],stable: buf[int64],enabled: buf[int64],count: uint32) group 64 {
+    let j=global_id()
+    if j<count & enabled[0]!=0 { stable[j]=output[j] }
+}
+gpu kernel after_bind(input: buf[int64],binder: buf[int64],nb: uint32) group 1 { input[12]=binder[nb] }
+gpu kernel finish(out: buf[int64],state: buf[int64],binder: buf[int64],native: buf[int64],control: buf[int64],
+    native_event: buf[int64],event: buf[int64],nb: uint32,V: uint32,lo: uint32,size: uint32,count: uint32) group 64 {
+    let j=global_id()
+    if j<5 { state[j]=out[j] }
+    if j==5 { state[j]=out[19] }
+    if j==6 { state[j]=out[20] }
+    if j<count {
+        control[j]=native[j]
+        # Only the adapter enables the otherwise unavailable bind/reference block.
+        if j>=lo+2 & j<lo+size+2 { control[j]=0 }
+        if j==lo+2+22 | j==lo+2+23 { control[j]=1 }
+    }
+    if j==0 & out[0]!=0 { control[0]=binder[nb] }
+    if j==1 & out[0]!=0 {
+        control[1]=0
+        for bit in uint32(0)..nb { if binder[bit]>0 { control[1]=control[1]+bit_shl(int64(1),bit) } }
+    }
+    if j<12 {
+        event[j]=native_event[j]
+        if out[12]>=0 {
+            event[j]=-1
+            if j==3 { event[j]=out[12] }
+            if j==4 { event[j]=2 }
+            if j==5 { event[j]=out[14] }
+            if j==7 { event[j]=0 }
+            if j==11 { event[j]=1 }
+        }
+    }
+}
+
+fn feed_native_event(s: Session,calls: C.Calls,token: tensor[int64,1],role: tensor[int64,1],outer: tensor[int64,1]) {
+    gpu_batch_begin()
+    launch(setup,1,s.input,s.state,token,role,outer,s.native.route_input,s.native.control,s.stable,s.actor,s.epoch,s.config[2])
+    B.queue_graph(s.adapter,s.input)
+    launch(preview,1,s.input,s.adapter.output,s.token,s.role,s.outer)
+    Q.queue_preview(s.native,s.token,s.role,s.outer)
+    C.queue_admit(calls,s.native.router.output,s.role,s.outer,s.actor,s.epoch)
+    launch(admission,1,s.input,calls.admission)
+    B.queue_graph(s.adapter,s.input)
+    launch(prepare,1,s.adapter.output,s.input,s.role,s.outer,s.bind_input,s.enabled,s.grants,s.tickets,
+        calls.grants,calls.tickets,s.native.caps)
+    Q.queue_preview(s.native,s.token,s.role,s.outer)
+    Q.queue_prepare(s.native,s.grants,s.tickets)
+    S.queue_enabled(s.binder,s.bind_input,s.enabled)
+    launch(retain,(len(s.stable)+63)/64,s.binder.output,s.stable,s.enabled,len(s.stable))
+    launch(after_bind,1,s.input,s.stable,s.config[2])
+    B.queue_graph(s.adapter,s.input)
+    gpu_batch_end()
+    Q.execute(s.native)
+    gpu_batch_begin()
+    launch(finish,(len(s.control)+63)/64,s.adapter.output,s.state,s.stable,s.native.control,s.control,
+        s.native.event,s.event,s.config[2],s.config[1],s.config[3],s.config[4],len(s.control))
+    C.queue_complete(calls,s.event,s.native.resolved_operation,s.native.route_input)
+    gpu_batch_end()
+}
+# These explicit boundaries come from the host conversation framing, never raw
+# user text. Payload control/span/USER/END features remain zero.
+fn observe_user(s: Session,token: int,boundary: logic) {
+    assert(s.state[0]==0 & s.native.route_input[0]==-1 & s.control[0]==0,"user observation requires idle owner")
+    s.bind_input[0]=token;s.bind_input[1]=0;s.bind_input[2]=0;s.bind_input[3]=0
+    if boundary { s.bind_input[2]=1 }
+    s.enabled[0]=1
+    gpu_batch_begin()
+    S.queue_enabled(s.binder,s.bind_input,s.enabled)
+    launch(retain,(len(s.stable)+63)/64,s.binder.output,s.stable,s.enabled,len(s.stable))
+    gpu_batch_end()
+}
+fn user_begin(s: Session) {
+    observe_user(s,s.config[5],true)
+    s.state[5]=1;s.state[6]=1
+}
+fn user_token(s: Session,token: int) { observe_user(s,token,false) }
+fn user_end(s: Session) { observe_user(s,s.config[6],true) }
+fn forced(s: Session) -> tensor[int64,1] { return s.control }

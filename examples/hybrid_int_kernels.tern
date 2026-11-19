@@ -4495,6 +4495,17 @@ gpu kernel dn_pack(W: buf[int8], P: buf[int32], rows: uint32, cols: uint32, seg:
     P[i] = pack4(v[0], v[1], v[2], v[3])
 }
 
+# Refresh inference's int8 weights directly from checkpoint masters. Code 90
+# rejects a weight update that would invalidate the packed-trit E representation.
+gpu kernel dn_reload(P: buf[int16], W: buf[int8], n: uint32, trit: uint32) group 256 {
+    let i = global_id()
+    if i < n {
+        let v = rshr(int64(P[i]), 8)
+        if trit != 0 & (v < -1 | v > 1) { gpu_fail(90) }
+        W[i] = int8(v)
+    }
+}
+
 # the maximum / sum of v over a threadgroup of 8 simdgroups (red: 8 elements, one array per call)
 gpu fn red_max(v: int64, red: shared[int64]) -> int64 {
     let m = simd_max(v)
@@ -6459,7 +6470,7 @@ gpu fn pick(XS: shared[int64], WS: shared[int64], sel: shared[int64], red: share
 gpu kernel dn_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[int64], PE: buf[int32], eE: buf[int64],
                     MEM: buf[int32], TOK: buf[int64], OUT: buf[int64], SAT: buf[atomic_uint32], KW: uint32, NG: uint32,
                     S: uint32, tq: int64, k: uint32, key: uint32, R: uint32, slot: uint32, et: uint32,
-                    PAD: buf[int32], npad: uint32) group 256 {
+                    PAD: buf[int32], npad: uint32, KEYS: buf[int64], independent: uint32, ROWS: buf[int64]) group 256 {
     let GS = shared("int64", 1024)
     let XS = shared("int64", 1024)
     let WS = shared("int64", 1024)
@@ -6470,10 +6481,27 @@ gpu kernel dn_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[int6
     let r4 = shared("int64", 8)
     let r5 = shared("int64", 8)
     let row = group_id()
+    if independent != 0 & KEYS[row] < 0 {
+        if local_index() == 0 {
+            TOK[row] = 0
+            OUT[uint64(slot) * uint64(R) + uint64(row)] = 0
+        }
+        return
+    }
+    let sample_key = key
+    let group_draw = row
+    let token_draw = R + row
+    if independent != 0 {
+        sample_key = uint32(KEYS[row])
+        group_draw = 0
+        token_draw = 1
+    }
     let t = local_index()
     let sg = simd_id()
-    let qo = uint64(row) * uint64(KW)
-    let a = QA[row]
+    let source_row = row
+    if independent == 2 { source_row = uint32(ROWS[row]) }
+    let qo = uint64(source_row) * uint64(KW)
+    let a = QA[source_row]
     let ns: uint32 = 0
     let g = sg
     while g < NG {
@@ -6500,7 +6528,7 @@ gpu kernel dn_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[int6
             i = i + 256
         }
         barrier()
-        pick(XS, WS, sel, r2, NG, min(k, NG), mg, tq, row, key)
+        pick(XS, WS, sel, r2, NG, min(k, NG), mg, tq, group_draw, sample_key)
         let gs = uint32(sel[0])
         barrier()                                       # (XS rewritten below)
         let mb = uint64(gs) * uint64(S)
@@ -6524,7 +6552,7 @@ gpu kernel dn_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[int6
             i = i + 256
         }
         mt = red_max(mt, r3)
-        pick(XS, WS, sel, r4, S, min(k, S), mt, tq, R + row, key)
+        pick(XS, WS, sel, r4, S, min(k, S), mt, tq, token_draw, sample_key)
         if t == 0 {
             let y = int64(MEM[mb + uint64(sel[0])])
             TOK[row] = y
@@ -8475,4 +8503,16 @@ gpu kernel skill_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[i
         OUT[row] = best_t
     }
     add_cnt(SAT, 1, ns)
+}
+
+# Copy only the live prefix when shared histories branch into private rows.
+gpu kernel prefix_rows32(SRC: buf[int32], DST: buf[int32], MAP: buf[int64], n: uint32,
+                         old_rows: uint32, new_rows: uint32, width: uint32) group 256 {
+    let i = global_id()
+    if i < n {
+        let col = floormod(i, width)
+        let row = floormod(floordiv(i, width), new_rows)
+        let pos = floordiv(i, width * new_rows)
+        DST[i] = SRC[(pos * old_rows + uint32(MAP[row])) * width + col]
+    }
 }

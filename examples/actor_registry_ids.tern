@@ -1,6 +1,6 @@
 # Generated fixed registry slots; this is not an enabled-capability manifest.
 let VERSION = 1
-let CAPABILITIES = 18
+let CAPABILITIES = 19
 let CAP_FS = 0
 let OP_FS_WRITE = 0
 let OP_FS_READ = 1
@@ -62,3 +62,5 @@ let CAP_TEXT_LENGTH = 16
 let OP_TEXT_LENGTH_LENGTH = 0
 let CAP_WIRE_EXECUTE = 17
 let OP_WIRE_EXECUTE_EXECUTE = 0
+let CAP_BIND = 18
+let OP_BIND_EXPAND = 0

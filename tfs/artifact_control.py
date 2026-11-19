@@ -29,7 +29,7 @@ def write_extension(source,target,original,header,blocks,size):
         for block in blocks:handle.write(block.tobytes())
 
 
-def guard_artifact(source,target,feature_names,*,expected_sha256,code_bits,extra_outputs=None):
+def guard_artifact(source,target,feature_names,*,expected_sha256,code_bits,extra_outputs=None,observation_features=(),feature_permissions=None):
     source,target=Path(source),Path(target)
     if source.resolve()==target.resolve():
         raise ValueError('control rewrite must not overwrite its immutable source')
@@ -47,7 +47,14 @@ def guard_artifact(source,target,feature_names,*,expected_sha256,code_bits,extra
         feature_names[:code_bits]!=[f'code{bit}' for bit in range(code_bits)] or
         any(name.startswith('code') for name in feature_names[code_bits:])):
         raise ValueError('native raw code-column declaration differs')
-    controls=list(range(code_bits,len(feature_names)))
+    if set(observation_features)-set(feature_names[code_bits:]):
+        raise ValueError("unknown read-only observation feature")
+    controls=[i for i in range(code_bits,len(feature_names)) if feature_names[i] not in observation_features]
+    feature_permissions={} if feature_permissions is None else dict(feature_permissions)
+    if (set(feature_permissions)-{feature_names[i] for i in controls} or
+        any(type(i) is not int or not 1<=i<=64 for i in feature_permissions.values())):
+        raise ValueError("invalid per-feature permission input")
+    permission_count=max([1,*feature_permissions.values()])
     extra_outputs={} if extra_outputs is None else dict(extra_outputs)
     if any(not 0<=int(w)<header[1] for w in extra_outputs.values()):
         raise ValueError('extra output wire outside native graph')
@@ -59,14 +66,14 @@ def guard_artifact(source,target,feature_names,*,expected_sha256,code_bits,extra
         return offset
     permission=int(header[1])
     new_features=original[header[11]:header[11]+header[5]].copy()
-    feature_raw={index:permission+1+j for j,index in enumerate(controls)}
+    feature_raw={index:permission+permission_count+j for j,index in enumerate(controls)}
     operations=original[header[10]:header[10]+6*header[4]].reshape(-1,6).copy()
     operations[:,0]+=1
     guards=[]
     for index in controls:
         wire=int(new_features[index]);raw=feature_raw[index]
         new_features[index]=raw
-        left=append([raw,1]);gate=append([permission,1])
+        left=append([raw,1]);gate=append([permission+feature_permissions.get(feature_names[index],1)-1,1])
         guards.append([1,wire,left,1,gate,1])
     heads=original[header[9]:header[9]+13*header[3]].reshape(-1,13).copy()
     heads[:,0]+=1
@@ -74,18 +81,19 @@ def guard_artifact(source,target,feature_names,*,expected_sha256,code_bits,extra
     header[10]=append(np.concatenate([operations,np.asarray(guards,np.int64).reshape(-1,6)]))
     header[11]=append(new_features)
     old_inputs=original[header[16]:header[16]+header[17]]
-    header[16]=append([*old_inputs,permission]);header[17]=2
+    header[16]=append([*old_inputs,*range(permission,permission+permission_count)]);header[17]=1+permission_count
     old_count=int(header[19]);old_outputs=original[header[18]:header[18]+header[19]]
     header[18]=append([*old_outputs,*extra_outputs.values()]);header[19]+=len(extra_outputs)
-    header[1]+=1+len(controls);header[2]+=1;header[4]+=len(controls)
+    header[1]+=permission_count+len(controls);header[2]+=1;header[4]+=len(controls)
     write_extension(source,target,original,header,blocks,size)
     meta=dict(version=int(header[0]),kind='controlled-native-component',wires=int(header[1]),levels=int(header[2]),
               heads=int(header[3]),operations=int(header[4]),capacity=int(header[8]),
-              inputs=2,outputs=int(header[19]),cache_bytes=int(header[20])*8,artifact_bytes=target.stat().st_size,
+              inputs=1+permission_count,outputs=int(header[19]),cache_bytes=int(header[20])*8,artifact_bytes=target.stat().st_size,
               sha256=file_sha256(target),source_sha256=expected_sha256,
               interface=dict(control_input=1,control_features=[feature_names[i] for i in controls],
                              extra_outputs={name:old_count+i for i,name in enumerate(extra_outputs)},
-                             core_outputs=old_count,permission='binary current-token control; raw code preserved'))
+                             core_outputs=old_count,permission='binary current-token control; raw code preserved',
+                             observation_features=list(observation_features),feature_permissions=feature_permissions))
     target.with_suffix('.json').write_text(json.dumps(meta,indent=2)+'\n')
     return meta
 

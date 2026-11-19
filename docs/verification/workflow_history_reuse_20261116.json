@@ -1,0 +1,190 @@
+{
+  "passed": true,
+  "cases": 32,
+  "replays": 34,
+  "results": [
+    {
+      "index": 31,
+      "positions": 4636,
+      "passed": true
+    },
+    {
+      "index": 0,
+      "positions": 202,
+      "passed": true
+    },
+    {
+      "index": 1,
+      "positions": 250,
+      "passed": true
+    },
+    {
+      "index": 2,
+      "positions": 162,
+      "passed": true
+    },
+    {
+      "index": 3,
+      "positions": 200,
+      "passed": true
+    },
+    {
+      "index": 4,
+      "positions": 99,
+      "passed": true
+    },
+    {
+      "index": 5,
+      "positions": 124,
+      "passed": true
+    },
+    {
+      "index": 6,
+      "positions": 132,
+      "passed": true
+    },
+    {
+      "index": 7,
+      "positions": 169,
+      "passed": true
+    },
+    {
+      "index": 8,
+      "positions": 56,
+      "passed": true
+    },
+    {
+      "index": 9,
+      "positions": 93,
+      "passed": true
+    },
+    {
+      "index": 10,
+      "positions": 111,
+      "passed": true
+    },
+    {
+      "index": 11,
+      "positions": 136,
+      "passed": true
+    },
+    {
+      "index": 12,
+      "positions": 66,
+      "passed": true
+    },
+    {
+      "index": 13,
+      "positions": 89,
+      "passed": true
+    },
+    {
+      "index": 14,
+      "positions": 141,
+      "passed": true
+    },
+    {
+      "index": 15,
+      "positions": 151,
+      "passed": true
+    },
+    {
+      "index": 16,
+      "positions": 63,
+      "passed": true
+    },
+    {
+      "index": 17,
+      "positions": 97,
+      "passed": true
+    },
+    {
+      "index": 18,
+      "positions": 91,
+      "passed": true
+    },
+    {
+      "index": 19,
+      "positions": 128,
+      "passed": true
+    },
+    {
+      "index": 20,
+      "positions": 99,
+      "passed": true
+    },
+    {
+      "index": 21,
+      "positions": 114,
+      "passed": true
+    },
+    {
+      "index": 22,
+      "positions": 127,
+      "passed": true
+    },
+    {
+      "index": 23,
+      "positions": 145,
+      "passed": true
+    },
+    {
+      "index": 24,
+      "positions": 81,
+      "passed": true
+    },
+    {
+      "index": 25,
+      "positions": 119,
+      "passed": true
+    },
+    {
+      "index": 26,
+      "positions": 143,
+      "passed": true
+    },
+    {
+      "index": 27,
+      "positions": 141,
+      "passed": true
+    },
+    {
+      "index": 28,
+      "positions": 1942,
+      "passed": true
+    },
+    {
+      "index": 29,
+      "positions": 2820,
+      "passed": true
+    },
+    {
+      "index": 30,
+      "positions": 3696,
+      "passed": true
+    },
+    {
+      "index": 31,
+      "positions": 4636,
+      "passed": true
+    },
+    {
+      "index": 0,
+      "positions": 202,
+      "passed": true
+    }
+  ],
+  "source_cases_sha256": "57e56c5cebb0fe333190ca0b4e1541982b802864f37eafa61b4862afaa46c8e2",
+  "session_manifest_sha256": "f8be525ba5ed8a7d3a2ffc7458f33b0d3e0464e90ffd26d5a4e638fbed6e7f8a",
+  "initialization_seconds": 2.8461951659992337,
+  "replay_seconds": 9.949616083176807,
+  "source_sha256": {
+    "tfs/native_history.py": "e07f30fa4ae1e97d7335ea0a746bf12d8865ffbe162f15516ec087392e82005a",
+    "scripts/stage1_verify_history_reuse.py": "b4276dd0920247bc5ab7695bfd32eef637f2736b9ac76590611c1ac7928e6eb5"
+  },
+  "counters_reset": true,
+  "returned_metadata_private": true,
+  "gpu_executed": false,
+  "model_executed": false,
+  "scope": "Exact reusable-router preflight equals prior one-shot pinned per-component/capacity results; not a second component-output proof"
+}

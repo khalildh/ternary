@@ -1,0 +1,36 @@
+# Ordinary native event bridge. No frontend codec or model implementation.
+import skill_bind_session as Bind
+import skill_calls as Calls
+
+fn feed(s: Bind.Session, calls: Calls.Calls, token: int, role: int, enabled: int) {
+    assert(token >= 0 & token < s.native.vocabulary, "workflow native token range")
+    assert(role >= 0 & role <= 3 & enabled >= 0 & enabled <= 1, "workflow provenance range")
+    if role == 1 & enabled == 1 {
+        assert(s.control[0] == 1 & s.control[1] == token, "workflow forced event must come from current compiled arbitration")
+    }
+    Bind.feed_native_event(s, calls, tensor([token], "int64"), tensor([role], "int64"), tensor([enabled], "int64"))
+}
+fn record(s: Bind.Session, calls: Calls.Calls, token: int, role: int,
+          trace: tensor[int64, 2], at: int, positions: list[int]) {
+    trace[at][0] = token
+    trace[at][1] = role
+    trace[at][2] = 1
+    trace[at][3] = s.native.current_owner[0]
+    for j in 0..12 { trace[at][4 + j] = s.event[j] }
+    trace[at][16] = calls.ledger.output[1]
+    trace[at][17] = calls.ledger.output[2]
+    trace[at][18] = s.state[0]
+    trace[at][19] = s.native.route_input[0]
+    trace[at][20] = positions[0]
+    trace[at][21] = positions[1]
+    trace[at][22] = s.control[0]
+    trace[at][23] = s.control[1]
+}
+# A completed assistant turn is END4, with no remaining owner, binding
+# skeleton or compiled forced result. BOS/USER/ASSISTANT are never success.
+fn terminal(token: int, role: int, owner: int, phase: int, force: int) -> logic {
+    return token == 4 & role == 0 & owner < 0 & phase == 0 & force == 0
+}
+fn completed(s: Bind.Session, token: int, role: int) -> logic {
+    return terminal(token, role, s.native.route_input[0], s.state[0], s.control[0])
+}

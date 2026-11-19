@@ -45,6 +45,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
 I64 = np.int64
+MAGIC_WIDE = 0x746F6F6C6E657432         # opt-in exact int64 feature defaults/rows
 MAGIC = 0x746F6F6C6E657431          # "toolnet1"
 KINDS = ("echo", "bind", "calc", "sort", "big", "vm")
 POS_KINDS = {"pos": 0, "bos": 1, "a": 2, "aa": 3, "b": 4, "bb": 5, "c": 6, "cc": 7, "ss": 8}
@@ -116,26 +117,28 @@ def _pos_desc(name):
     return POS_KINDS[dg], (-int(o[1:]) if o.startswith("m") else int(o))
 
 
-def _features(net):
+def _features(net, *, wide_features=False):
     """(feat_code int8, feat_def int8, rows_id int32, rows int8): the token feature table by columns."""
     ft = net.ftable
     code = np.array([int(n[4:]) if n.startswith("code") else -1 for n in net.fnames], np.int8)
-    assert np.abs(ft[:, code < 0]).max(initial=0) <= 127, "a feature value past int8"
-    defs = np.zeros(len(net.fnames), np.int8)
+    if not wide_features:
+        assert np.abs(ft[:, code < 0]).max(initial=0) <= 127, "a feature value past int8"
+    dtype = np.int64 if wide_features else np.int8
+    defs = np.zeros(len(net.fnames), dtype)
     for i in np.nonzero(code < 0)[0]:
         v, c = np.unique(ft[:, i], return_counts=True)
         defs[i] = v[np.argmax(c)]
     nc = np.nonzero(code < 0)[0]
     diff = (ft[:, nc] != defs[nc][None, :]).any(axis=1)
     ids = np.nonzero(diff)[0].astype(np.int32)
-    rows = ft[ids].astype(np.int8)
+    rows = ft[ids].astype(dtype)
     rows[:, code >= 0] = 0
     return code, defs, ids, rows
 
 
-def _tool_parts(net, nb):
+def _tool_parts(net, nb, *, wide_features=False):
     parts = []
-    code, defs, ids, rows = _features(net)
+    code, defs, ids, rows = _features(net, wide_features=wide_features)
     order = np.argsort(net.op_d, kind="stable")
     loc = np.empty(len(order), I64)
     loc[order] = np.arange(len(order))
@@ -176,12 +179,12 @@ def _tool_parts(net, nb):
     return parts
 
 
-def blob(ts, tools):
+def blob(ts, tools, *, wide_features=False):
     masked = np.nonzero(ts.M == -1)[0].astype(np.int32)
-    head = [MAGIC, ts.V, ts.v0, ts.nb, len(tools), len(masked)]
+    head = [MAGIC_WIDE if wide_features else MAGIC, ts.V, ts.v0, ts.nb, len(tools), len(masked)]
     parts = [np.array(head + [0] * (16 - len(head)), I64), masked]
     for t in tools:
-        parts += _tool_parts(t.net, ts.nb)
+        parts += _tool_parts(t.net, ts.nb, wide_features=wide_features)
     out = bytearray()
     for p in parts:
         out += np.ascontiguousarray(p).tobytes()

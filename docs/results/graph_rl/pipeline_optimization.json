@@ -1,0 +1,2179 @@
+{
+  "date": "2026-11-15",
+  "tests_passed": 25,
+  "default_microbatch": 2,
+  "default_trainer_mode": "resident",
+  "default_checkpoint_every": 4,
+  "exact_parity": {
+    "checkpoint_arrays": 442,
+    "array_payload_bytes": 1054023440,
+    "rollout_batches": 4,
+    "all_equal": true
+  },
+  "runs": {
+    "process2": {
+      "baseline": {
+        "success": 7,
+        "answer_ok": 9,
+        "call_exact": 7,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "final": {
+        "success": 6,
+        "answer_ok": 9,
+        "call_exact": 6,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-process2/step_0004",
+      "updates": [
+        {
+          "iteration": 1,
+          "cases": [
+            "train-0000",
+            "train-0001",
+            "train-0002",
+            "train-0003"
+          ],
+          "rewards": [
+            [
+              0,
+              13107,
+              13107,
+              13107
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              0,
+              13107,
+              0
+            ],
+            [
+              13107,
+              0,
+              13107,
+              4369
+            ]
+          ],
+          "advantages": [
+            [
+              -9830,
+              3277,
+              3277,
+              3276
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              45876,
+              -19660,
+              -6553,
+              -19663
+            ],
+            [
+              5462,
+              -7645,
+              5462,
+              -3279
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-process2/step_0001",
+          "shape": [
+            24,
+            267
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "resumable": true,
+          "timings": {
+            "decoder_load": 2.4272183339344338,
+            "rollouts": 8.655594040988944,
+            "batch_write": 0.006959500024095178,
+            "train_and_save": 17.381736875046045,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 1095,
+          "seconds": 28.471644790959544
+        },
+        {
+          "iteration": 2,
+          "cases": [
+            "train-0004",
+            "train-0005",
+            "train-0006",
+            "train-0007"
+          ],
+          "rewards": [
+            [
+              65536,
+              65536,
+              0,
+              65536
+            ],
+            [
+              6553,
+              6553,
+              6553,
+              6553
+            ],
+            [
+              6553,
+              6553,
+              0,
+              6553
+            ],
+            [
+              8738,
+              65536,
+              65536,
+              13107
+            ]
+          ],
+          "advantages": [
+            [
+              16384,
+              16384,
+              -49152,
+              16384
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              1639,
+              1639,
+              -4914,
+              1636
+            ],
+            [
+              -29491,
+              27307,
+              27307,
+              -25123
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-process2/step_0002",
+          "shape": [
+            24,
+            354
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "resumable": true,
+          "timings": {
+            "decoder_load": 4.944378999993205,
+            "rollouts": 6.976365457987413,
+            "batch_write": 0.00718616705853492,
+            "train_and_save": 10.115945582976565,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 2005,
+          "seconds": 50.5178596660262
+        },
+        {
+          "iteration": 3,
+          "cases": [
+            "train-0008",
+            "train-0009",
+            "train-0010",
+            "train-0011"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              8738,
+              0
+            ],
+            [
+              65536,
+              13107,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              8738,
+              8738,
+              8738,
+              8738
+            ]
+          ],
+          "advantages": [
+            [
+              -2184,
+              -2184,
+              6554,
+              -2186
+            ],
+            [
+              13108,
+              -39321,
+              13108,
+              13105
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-process2/step_0003",
+          "shape": [
+            24,
+            311
+          ],
+          "policy_gradient": true,
+          "rl_groups": 2,
+          "microbatches": 12,
+          "resumable": true,
+          "timings": {
+            "decoder_load": 2.9935477500548586,
+            "rollouts": 3.9334975829115137,
+            "batch_write": 0.003825125051662326,
+            "train_and_save": 10.203862625057809,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 7,
+          "forced_tokens_verified": 1166,
+          "seconds": 67.6532615829492
+        },
+        {
+          "iteration": 4,
+          "cases": [
+            "train-0012",
+            "train-0013",
+            "train-0014",
+            "train-0015"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              6553,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              0,
+              0,
+              0,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              -1638,
+              -1638,
+              4915,
+              -1639
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -49152,
+              16384,
+              16384,
+              16384
+            ],
+            [
+              -16384,
+              -16384,
+              -16384,
+              49152
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-process2/step_0004",
+          "shape": [
+            24,
+            392
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "resumable": true,
+          "timings": {
+            "decoder_load": 2.976740709040314,
+            "rollouts": 4.847000040928833,
+            "batch_write": 0.004907833994366229,
+            "train_and_save": 11.535690541029908,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 4,
+          "forced_tokens_verified": 790,
+          "seconds": 87.01833408302628
+        }
+      ],
+      "baseline_language_ce": 3.8648226587706076,
+      "final_language_ce": 3.8607375972916733,
+      "language_pass": true,
+      "promoted": false,
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_m5c_data",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-process2",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_fast",
+        "updates": 4,
+        "resume": false,
+        "group": 4,
+        "graphs_per_update": 4,
+        "microbatch": 2,
+        "trainer_mode": "process",
+        "checkpoint_every": 4,
+        "budget": 384,
+        "seed": 31,
+        "lr": 16777,
+        "hint_weight": 0.05,
+        "policy_weight": 1.0,
+        "normalization": "group",
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 4096,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "phase_seconds": {
+        "decoder_load": 13.341885793022811,
+        "rollouts": 24.412457122816704,
+        "batch_write": 0.022878626128658652,
+        "train_and_save": 49.237235624110326,
+        "trainer_start": 0
+      },
+      "training_seconds": 87.01833408302628,
+      "checkpoint_bytes": 4264066576
+    },
+    "resident2": {
+      "baseline": {
+        "success": 7,
+        "answer_ok": 9,
+        "call_exact": 7,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "final": {
+        "success": 6,
+        "answer_ok": 9,
+        "call_exact": 6,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident2/step_0004",
+      "updates": [
+        {
+          "iteration": 1,
+          "cases": [
+            "train-0000",
+            "train-0001",
+            "train-0002",
+            "train-0003"
+          ],
+          "rewards": [
+            [
+              0,
+              13107,
+              13107,
+              13107
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              0,
+              13107,
+              0
+            ],
+            [
+              13107,
+              0,
+              13107,
+              4369
+            ]
+          ],
+          "advantages": [
+            [
+              -9830,
+              3277,
+              3277,
+              3276
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              45876,
+              -19660,
+              -6553,
+              -19663
+            ],
+            [
+              5462,
+              -7645,
+              5462,
+              -3279
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident2/step_0001",
+          "shape": [
+            24,
+            267
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.9964455410372466,
+            "rollouts": 4.448508000001311,
+            "batch_write": 0.024317167000845075,
+            "train_and_save": 6.139598332927562,
+            "trainer_start": 1.974404999986291
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 1095,
+          "seconds": 15.583334167022258
+        },
+        {
+          "iteration": 2,
+          "cases": [
+            "train-0004",
+            "train-0005",
+            "train-0006",
+            "train-0007"
+          ],
+          "rewards": [
+            [
+              65536,
+              65536,
+              0,
+              65536
+            ],
+            [
+              6553,
+              6553,
+              6553,
+              6553
+            ],
+            [
+              6553,
+              6553,
+              0,
+              6553
+            ],
+            [
+              8738,
+              65536,
+              65536,
+              13107
+            ]
+          ],
+          "advantages": [
+            [
+              16384,
+              16384,
+              -49152,
+              16384
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              1639,
+              1639,
+              -4914,
+              1636
+            ],
+            [
+              -29491,
+              27307,
+              27307,
+              -25123
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident2/step_0002",
+          "shape": [
+            24,
+            354
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.1275138329947367,
+            "rollouts": 5.81690904207062,
+            "batch_write": 0.00444529193919152,
+            "train_and_save": 4.458776541054249,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 2005,
+          "seconds": 27.992495625047013
+        },
+        {
+          "iteration": 3,
+          "cases": [
+            "train-0008",
+            "train-0009",
+            "train-0010",
+            "train-0011"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              8738,
+              0
+            ],
+            [
+              65536,
+              13107,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              8738,
+              8738,
+              8738,
+              8738
+            ]
+          ],
+          "advantages": [
+            [
+              -2184,
+              -2184,
+              6554,
+              -2186
+            ],
+            [
+              13108,
+              -39321,
+              13108,
+              13105
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident2/step_0003",
+          "shape": [
+            24,
+            311
+          ],
+          "policy_gradient": true,
+          "rl_groups": 2,
+          "microbatches": 12,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 1.943961999961175,
+            "rollouts": 4.010477458010428,
+            "batch_write": 0.0032111669424921274,
+            "train_and_save": 3.8647932920139283,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 7,
+          "forced_tokens_verified": 1166,
+          "seconds": 37.81521320797037
+        },
+        {
+          "iteration": 4,
+          "cases": [
+            "train-0012",
+            "train-0013",
+            "train-0014",
+            "train-0015"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              6553,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              0,
+              0,
+              0,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              -1638,
+              -1638,
+              4915,
+              -1639
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -49152,
+              16384,
+              16384,
+              16384
+            ],
+            [
+              -16384,
+              -16384,
+              -16384,
+              49152
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident2/step_0004",
+          "shape": [
+            24,
+            392
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "resumable": true,
+          "timings": {
+            "decoder_load": 1.9119839160703123,
+            "rollouts": 4.925612041959539,
+            "batch_write": 0.0032024580286815763,
+            "train_and_save": 5.042697084019892,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 4,
+          "forced_tokens_verified": 790,
+          "seconds": 49.70215887494851
+        }
+      ],
+      "baseline_language_ce": 3.8648226587706076,
+      "final_language_ce": 3.8607375972916733,
+      "language_pass": true,
+      "promoted": false,
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_m5c_data",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident2",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_fast",
+        "updates": 4,
+        "resume": false,
+        "group": 4,
+        "graphs_per_update": 4,
+        "microbatch": 2,
+        "trainer_mode": "resident",
+        "checkpoint_every": 4,
+        "budget": 384,
+        "seed": 31,
+        "lr": 16777,
+        "hint_weight": 0.05,
+        "policy_weight": 1.0,
+        "normalization": "group",
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 4096,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "phase_seconds": {
+        "decoder_load": 8.97990529006347,
+        "rollouts": 19.201506542041898,
+        "batch_write": 0.0351760839112103,
+        "train_and_save": 19.50586525001563,
+        "trainer_start": 1.974404999986291
+      },
+      "training_seconds": 49.70215887494851,
+      "checkpoint_bytes": 2476027205
+    },
+    "resident6": {
+      "baseline": {
+        "success": 7,
+        "answer_ok": 9,
+        "call_exact": 7,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "final": {
+        "success": 6,
+        "answer_ok": 7,
+        "call_exact": 6,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6/step_0016",
+      "updates": [
+        {
+          "iteration": 1,
+          "cases": [
+            "train-0000",
+            "train-0001",
+            "train-0002",
+            "train-0003"
+          ],
+          "rewards": [
+            [
+              0,
+              13107,
+              13107,
+              13107
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              0,
+              13107,
+              0
+            ],
+            [
+              13107,
+              0,
+              13107,
+              4369
+            ]
+          ],
+          "advantages": [
+            [
+              -9830,
+              3277,
+              3277,
+              3276
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              45876,
+              -19660,
+              -6553,
+              -19663
+            ],
+            [
+              5462,
+              -7645,
+              5462,
+              -3279
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6/step_0001",
+          "shape": [
+            24,
+            267
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 4,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 1.769432708970271,
+            "rollouts": 4.260833416017704,
+            "batch_write": 0.004934583907015622,
+            "train_and_save": 5.4071974160615355,
+            "trainer_start": 1.8507909580366686
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 1095,
+          "seconds": 13.293279166100547
+        },
+        {
+          "iteration": 2,
+          "cases": [
+            "train-0004",
+            "train-0005",
+            "train-0006",
+            "train-0007"
+          ],
+          "rewards": [
+            [
+              65536,
+              65536,
+              13107,
+              65536
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              6553,
+              6553,
+              6553,
+              6553
+            ],
+            [
+              8738,
+              0,
+              65536,
+              13107
+            ]
+          ],
+          "advantages": [
+            [
+              13108,
+              13108,
+              -39321,
+              13105
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -13107,
+              -21845,
+              43691,
+              -8739
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6/step_0002",
+          "shape": [
+            24,
+            354
+          ],
+          "policy_gradient": true,
+          "rl_groups": 2,
+          "microbatches": 4,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.3834437920013443,
+            "rollouts": 6.834613500046544,
+            "batch_write": 0.005485957954078913,
+            "train_and_save": 5.25912970805075,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 4,
+          "forced_tokens_verified": 1986,
+          "seconds": 27.776841875049286
+        },
+        {
+          "iteration": 3,
+          "cases": [
+            "train-0008",
+            "train-0009",
+            "train-0010",
+            "train-0011"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              0,
+              4369
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              8738,
+              8738,
+              0,
+              8738
+            ]
+          ],
+          "advantages": [
+            [
+              -1092,
+              -1092,
+              -1092,
+              3276
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              2185,
+              2185,
+              -6553,
+              2183
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6/step_0003",
+          "shape": [
+            24,
+            311
+          ],
+          "policy_gradient": true,
+          "rl_groups": 2,
+          "microbatches": 4,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 3.2664215409895405,
+            "rollouts": 4.74879670899827,
+            "batch_write": 0.0038015410536900163,
+            "train_and_save": 4.667962249950506,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 8,
+          "forced_tokens_verified": 1203,
+          "seconds": 40.465939333080314
+        },
+        {
+          "iteration": 4,
+          "cases": [
+            "train-0012",
+            "train-0013",
+            "train-0014",
+            "train-0015"
+          ],
+          "rewards": [
+            [
+              6553,
+              6553,
+              0,
+              6553
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              0,
+              0,
+              0,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              1639,
+              1639,
+              -4914,
+              1636
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -49152,
+              16384,
+              16384,
+              16384
+            ],
+            [
+              -16384,
+              -16384,
+              -16384,
+              49152
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6/step_0004",
+          "shape": [
+            24,
+            288
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 4,
+          "resumable": true,
+          "timings": {
+            "decoder_load": 2.9408313339808956,
+            "rollouts": 4.413965874933638,
+            "batch_write": 0.011805874994024634,
+            "train_and_save": 4.645070250029676,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 4,
+          "forced_tokens_verified": 736,
+          "seconds": 52.47911525005475
+        },
+        {
+          "iteration": 5,
+          "cases": [
+            "train-0016",
+            "train-0017",
+            "train-0018",
+            "train-0019"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              65536,
+              0
+            ],
+            [
+              3276,
+              3276,
+              6553,
+              6553
+            ],
+            [
+              65536,
+              65536,
+              6553,
+              65536
+            ],
+            [
+              65536,
+              0,
+              0,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              -16384,
+              -16384,
+              49152,
+              -16384
+            ],
+            [
+              -1638,
+              -1638,
+              1639,
+              1637
+            ],
+            [
+              14746,
+              14746,
+              -44237,
+              14745
+            ],
+            [
+              32768,
+              -32768,
+              -32768,
+              32768
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6/step_0005",
+          "shape": [
+            24,
+            254
+          ],
+          "policy_gradient": true,
+          "rl_groups": 4,
+          "microbatches": 4,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.8710796249797568,
+            "rollouts": 4.264335750020109,
+            "batch_write": 0.008676166064105928,
+            "train_and_save": 3.9975592920091003,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 6,
+          "forced_tokens_verified": 574,
+          "seconds": 63.62155970802996
+        },
+        {
+          "iteration": 6,
+          "cases": [
+            "train-0020",
+            "train-0021",
+            "train-0022",
+            "train-0023"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              6553,
+              0
+            ],
+            [
+              0,
+              65536,
+              0,
+              65536
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              0,
+              0,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              -1638,
+              -1638,
+              4915,
+              -1639
+            ],
+            [
+              -32768,
+              32768,
+              -32768,
+              32768
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              32768,
+              -32768,
+              -32768,
+              32768
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6/step_0006",
+          "shape": [
+            24,
+            281
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 4,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.2667536250082776,
+            "rollouts": 4.130088667036034,
+            "batch_write": 0.005581166944466531,
+            "train_and_save": 3.700736957951449,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 8,
+          "forced_tokens_verified": 1043,
+          "seconds": 73.72744858299848
+        },
+        {
+          "iteration": 7,
+          "cases": [
+            "train-0024",
+            "train-0025",
+            "train-0026",
+            "train-0027"
+          ],
+          "rewards": [
+            [
+              4369,
+              4369,
+              4369,
+              0
+            ],
+            [
+              9830,
+              9830,
+              9830,
+              9830
+            ],
+            [
+              4369,
+              0,
+              0,
+              0
+            ],
+            [
+              6553,
+              6553,
+              6553,
+              6553
+            ]
+          ],
+          "advantages": [
+            [
+              1093,
+              1093,
+              1093,
+              -3279
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              3277,
+              -1092,
+              -1092,
+              -1093
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6/step_0007",
+          "shape": [
+            24,
+            357
+          ],
+          "policy_gradient": true,
+          "rl_groups": 2,
+          "microbatches": 4,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.74191812495701,
+            "rollouts": 6.10343625000678,
+            "batch_write": 0.0075211250223219395,
+            "train_and_save": 5.604934500064701,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 0,
+          "forced_tokens_verified": 1281,
+          "seconds": 88.18583695800044
+        },
+        {
+          "iteration": 8,
+          "cases": [
+            "train-0028",
+            "train-0029",
+            "train-0030",
+            "train-0031"
+          ],
+          "rewards": [
+            [
+              0,
+              65536,
+              0,
+              0
+            ],
+            [
+              3276,
+              3276,
+              3276,
+              3276
+            ],
+            [
+              0,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              0
+            ]
+          ],
+          "advantages": [
+            [
+              -16384,
+              49152,
+              -16384,
+              -16384
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -49152,
+              16384,
+              16384,
+              16384
+            ],
+            [
+              16384,
+              16384,
+              16384,
+              -49152
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6/step_0008",
+          "shape": [
+            24,
+            412
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 4,
+          "resumable": true,
+          "timings": {
+            "decoder_load": 2.649573832983151,
+            "rollouts": 7.15548629197292,
+            "batch_write": 0.00895029108505696,
+            "train_and_save": 4.633930749958381,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 7,
+          "forced_tokens_verified": 1014,
+          "seconds": 102.63811862503644
+        },
+        {
+          "iteration": 9,
+          "cases": [
+            "train-0032",
+            "train-0033",
+            "train-0034",
+            "train-0035"
+          ],
+          "rewards": [
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              6553,
+              6553,
+              6553,
+              3276
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              820,
+              820,
+              820,
+              -2460
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6/step_0009",
+          "shape": [
+            24,
+            229
+          ],
+          "policy_gradient": true,
+          "rl_groups": 1,
+          "microbatches": 4,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.796888791024685,
+            "rollouts": 4.956100709037855,
+            "batch_write": 0.0096947499550879,
+            "train_and_save": 4.242658958071843,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 8,
+          "forced_tokens_verified": 926,
+          "seconds": 114.64473412500229
+        },
+        {
+          "iteration": 10,
+          "cases": [
+            "train-0036",
+            "train-0037",
+            "train-0038",
+            "train-0039"
+          ],
+          "rewards": [
+            [
+              65536,
+              0,
+              65536,
+              4369
+            ],
+            [
+              0,
+              65536,
+              0,
+              0
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              0,
+              65536,
+              65536,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              31676,
+              -33860,
+              31676,
+              -29492
+            ],
+            [
+              -16384,
+              49152,
+              -16384,
+              -16384
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -49152,
+              16384,
+              16384,
+              16384
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6/step_0010",
+          "shape": [
+            24,
+            233
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 4,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.8427711250260472,
+            "rollouts": 3.2079230420058593,
+            "batch_write": 0.006613790988922119,
+            "train_and_save": 3.9862417089752853,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 10,
+          "forced_tokens_verified": 852,
+          "seconds": 124.68927358300425
+        },
+        {
+          "iteration": 11,
+          "cases": [
+            "train-0040",
+            "train-0041",
+            "train-0042",
+            "train-0043"
+          ],
+          "rewards": [
+            [
+              3276,
+              3276,
+              6553,
+              3276
+            ],
+            [
+              65536,
+              65536,
+              0,
+              65536
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              -819,
+              -819,
+              2458,
+              -820
+            ],
+            [
+              16384,
+              16384,
+              -49152,
+              16384
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -16384,
+              -16384,
+              -16384,
+              49152
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6/step_0011",
+          "shape": [
+            24,
+            278
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 4,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 3.2455466670216992,
+            "rollouts": 3.8655033329268917,
+            "batch_write": 0.005502082989551127,
+            "train_and_save": 4.691637375042774,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 4,
+          "forced_tokens_verified": 931,
+          "seconds": 136.49933433299884
+        },
+        {
+          "iteration": 12,
+          "cases": [
+            "train-0044",
+            "train-0045",
+            "train-0046",
+            "train-0047"
+          ],
+          "rewards": [
+            [
+              9830,
+              3276,
+              3276,
+              3276
+            ],
+            [
+              0,
+              6553,
+              6553,
+              0
+            ],
+            [
+              13107,
+              65536,
+              65536,
+              6553
+            ],
+            [
+              0,
+              65536,
+              65536,
+              0
+            ]
+          ],
+          "advantages": [
+            [
+              4916,
+              -1638,
+              -1638,
+              -1640
+            ],
+            [
+              -3276,
+              3277,
+              3277,
+              -3278
+            ],
+            [
+              -24576,
+              27853,
+              27853,
+              -31130
+            ],
+            [
+              -32768,
+              32768,
+              32768,
+              -32768
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6/step_0012",
+          "shape": [
+            24,
+            375
+          ],
+          "policy_gradient": true,
+          "rl_groups": 4,
+          "microbatches": 4,
+          "resumable": true,
+          "timings": {
+            "decoder_load": 2.565725584048778,
+            "rollouts": 5.602543540997431,
+            "batch_write": 0.006495083915069699,
+            "train_and_save": 5.306705208029598,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 4,
+          "forced_tokens_verified": 1532,
+          "seconds": 149.98341666604392
+        },
+        {
+          "iteration": 13,
+          "cases": [
+            "train-0048",
+            "train-0049",
+            "train-0050",
+            "train-0051"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              6553,
+              0,
+              3276
+            ],
+            [
+              65536,
+              0,
+              65536,
+              6553
+            ],
+            [
+              0,
+              0,
+              65536,
+              0
+            ]
+          ],
+          "advantages": [
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -2457,
+              4096,
+              -2457,
+              818
+            ],
+            [
+              31130,
+              -34406,
+              31130,
+              -27854
+            ],
+            [
+              -16384,
+              -16384,
+              49152,
+              -16384
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6/step_0013",
+          "shape": [
+            24,
+            253
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 4,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.760297624976374,
+            "rollouts": 3.625301209045574,
+            "batch_write": 0.005047874990850687,
+            "train_and_save": 3.3268608750076964,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 3,
+          "forced_tokens_verified": 884,
+          "seconds": 159.70194445806555
+        },
+        {
+          "iteration": 14,
+          "cases": [
+            "train-0052",
+            "train-0053",
+            "train-0054",
+            "train-0055"
+          ],
+          "rewards": [
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              13107,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              0,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -39321,
+              13108,
+              13108,
+              13105
+            ],
+            [
+              -49152,
+              16384,
+              16384,
+              16384
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6/step_0014",
+          "shape": [
+            24,
+            199
+          ],
+          "policy_gradient": true,
+          "rl_groups": 2,
+          "microbatches": 4,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.9800744999665767,
+            "rollouts": 2.8561319999862462,
+            "batch_write": 0.01794641697779298,
+            "train_and_save": 3.601935915998183,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 14,
+          "forced_tokens_verified": 716,
+          "seconds": 169.1623040830018
+        },
+        {
+          "iteration": 15,
+          "cases": [
+            "train-0056",
+            "train-0057",
+            "train-0058",
+            "train-0059"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              0,
+              6553
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              65536,
+              0,
+              0,
+              0
+            ],
+            [
+              6553,
+              6553,
+              65536,
+              6553
+            ]
+          ],
+          "advantages": [
+            [
+              -1638,
+              -1638,
+              -1638,
+              4914
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              49152,
+              -16384,
+              -16384,
+              -16384
+            ],
+            [
+              -14745,
+              -14745,
+              44238,
+              -14748
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6/step_0015",
+          "shape": [
+            24,
+            453
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 4,
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.8569786669686437,
+            "rollouts": 5.571834707981907,
+            "batch_write": 0.007675000000745058,
+            "train_and_save": 6.860606667003594,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 2,
+          "forced_tokens_verified": 1463,
+          "seconds": 184.46255129110068
+        },
+        {
+          "iteration": 16,
+          "cases": [
+            "train-0060",
+            "train-0061",
+            "train-0062",
+            "train-0063"
+          ],
+          "rewards": [
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              6553,
+              6553,
+              6553,
+              0
+            ],
+            [
+              0,
+              8738,
+              8738,
+              4369
+            ],
+            [
+              0,
+              65536,
+              0,
+              0
+            ]
+          ],
+          "advantages": [
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              1639,
+              1639,
+              1639,
+              -4917
+            ],
+            [
+              -5461,
+              3277,
+              3277,
+              -1093
+            ],
+            [
+              -16384,
+              49152,
+              -16384,
+              -16384
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6/step_0016",
+          "shape": [
+            24,
+            373
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 4,
+          "resumable": true,
+          "timings": {
+            "decoder_load": 2.7244392089778557,
+            "rollouts": 5.152195291011594,
+            "batch_write": 0.00539233407471329,
+            "train_and_save": 3.810147500014864,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 1665,
+          "seconds": 196.15572929102927
+        }
+      ],
+      "baseline_language_ce": 3.8648226587706076,
+      "final_language_ce": 3.8570517511495477,
+      "language_pass": true,
+      "promoted": false,
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_m5c_data",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-speed-resident6",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_fast",
+        "updates": 16,
+        "resume": false,
+        "group": 4,
+        "graphs_per_update": 4,
+        "microbatch": 6,
+        "trainer_mode": "resident",
+        "checkpoint_every": 4,
+        "budget": 384,
+        "seed": 31,
+        "lr": 16777,
+        "hint_weight": 0.05,
+        "policy_weight": 1.0,
+        "normalization": "group",
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 4096,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "phase_seconds": {
+        "decoder_load": 43.66217675188091,
+        "rollouts": 76.74909029202536,
+        "batch_write": 0.1211240409174934,
+        "train_and_save": 73.74331533221994,
+        "trainer_start": 1.8507909580366686
+      },
+      "training_seconds": 196.15572929102927,
+      "checkpoint_bytes": 9904036052
+    }
+  },
+  "matched_speedup": 1.750795861845074
+}

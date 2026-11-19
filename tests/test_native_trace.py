@@ -106,3 +106,36 @@ def test_finite_program_and_json_argument_domains_are_reserved_before_sampling()
     from tfs.native_cases import Factory
     with pytest.raises(ValueError,match='frozen candidate operand bounds'):
         Factory.__new__(Factory).big('mul',1000000,2)
+
+
+def test_sibling_clocks_follow_shared_capability_without_opaque_clocking(tmp_path):
+    d=description(tmp_path)
+    # A synthetic sibling isolates the bookkeeping from graph construction.
+    # Current24's find_mask shares find's capability in the same manner.
+    d.names.append('echo_copy');d.caps.append(d.caps[d.components[3]])
+    t=Trace(d);t.feed(0)
+    assert t.rows[-1]['clocks'][d.components[3]]==t.rows[-1]['clocks'][-1]==1
+    t.feed(100,role=3,outer=0)
+    assert not np.any(t.rows[-1]['clocks'])
+    t.put([d.tools[3].lay.RES],trained=True)
+    for row in t.rows[2:]:
+        assert row['clocks'][d.components[3]]==row['clocks'][-1]==1
+
+
+def test_candidate_replay_checks_arguments_and_forced_provenance(tmp_path):
+    import copy
+    from scripts.stage1_verify_workflow_candidates import trace_record
+    d=description(tmp_path);t=Trace(d);t.feed(0,channel='prompt')
+    tokens=d.ts.get('calc').lay.call(3,'add',4)
+    t.put(tokens,trained=True)
+    call=t.calls[0]
+    record=dict(prompt=[0],teacher=t.ids[1:],teacher_mask=t.mask[1:],native_program=[dict(
+        capability=call['capability'],operation=call['operation'],request_tokens=tokens,
+        forced_results=[r['token'] for r in t.rows if r['role']==1])])
+    assert trace_record(record,d).finish()['calls'][0]['status']==1
+    bad=copy.deepcopy(record);bad['native_program'][0]['request_tokens']=[]
+    with pytest.raises(ValueError,match='arguments differ'):trace_record(bad,d)
+    bad=copy.deepcopy(record);bad['native_program'][0]['forced_results']=[]
+    with pytest.raises(ValueError,match='forced result differs'):trace_record(bad,d)
+    bad=copy.deepcopy(record);bad['teacher_mask'][0]=0
+    with pytest.raises(ValueError,match='forced provenance'):trace_record(bad,d)

@@ -3739,11 +3739,16 @@ tensor_t *rt_t_load(const char *path, int64_t d, int64_t rank) {
     }
     if (own) munmap((void *)b0, size0);  // (copied out)
     if (!is_f(sd) && !is_f(d) && raw->size) {
-        int64_t lo = min_value(raw), hi = max_value(raw);
-        if (lo < dlo(d) || hi > dhi(d)) {
-            char n[16];
-            dname(d, n);
-            FAIL("load_tensor: %s has values outside the %s range", path, n);
+        // The decoded storage already enforces its own integer range. Exact
+        // dtype loads need no elementwise min/max scans (large checkpoints).
+        // Different dtypes, including trit/fixed-point targets, keep validation.
+        if (sd != d) {
+            int64_t lo = min_value(raw), hi = max_value(raw);
+            if (lo < dlo(d) || hi > dhi(d)) {
+                char n[16];
+                dname(d, n);
+                FAIL("load_tensor: %s has values outside the %s range", path, n);
+            }
         }
         if (is_q(d)) {  // integers load as raw values
             tensor_t *o = t_new(d, raw->rank, raw->shape, 0);

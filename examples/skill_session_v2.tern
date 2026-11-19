@@ -316,11 +316,21 @@ gpu kernel feedback(out: buf[int64], state: buf[int64], event: buf[int64], ctrl:
 # Call after the queue_prepare batch has ended. Only the FS module reads bounded
 # compiled replay lengths; no owner/token/permission branch is made on the host.
 fn finish_outputs(s: Session) -> tensor[int64, 1] {
+    # The router's weights still select all readers. This opt-in executor reads
+    # only its compiled enable bits after prepare/FS execution has completed.
+    # Snapshot before opening the next GPU batch so reads cannot split it.
+    let active: list[int] = []
+    let skip_idle = env("TERN_NATIVE_SKIP_IDLE") == "1"
+    if skip_idle {
+        for i in 0..s.components { push(active, s.flags[i][0]) }
+    }
     gpu_batch_begin()
     let offset = 0
     for i in 0..s.components {
         let e = s.engines[i]
-        if i != s.fs_index { S.queue_enabled(e, s.inputs[i], s.flags[i]) }
+        if i != s.fs_index {
+            if skip_idle && active[i] == 0 { S.queue_disabled(e) } else { S.queue_enabled(e, s.inputs[i], s.flags[i]) }
+        }
         let fsflag = 0
         if i == s.fs_index { fsflag = 1 }
         launch(core_fields, (s.widths[i] + 32) / 64, e.output, s.fs.stable, s.router.output, s.fields,

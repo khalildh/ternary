@@ -18,7 +18,8 @@
     "dictionary.lookup",
     "text.upper",
     "text.length",
-    "wire.execute"
+    "wire.execute",
+    "bind"
   ],
   "capability_ids": {
     "fs": 0,
@@ -38,7 +39,8 @@
     "dictionary.lookup": 14,
     "text.upper": 15,
     "text.length": 16,
-    "wire.execute": 17
+    "wire.execute": 17,
+    "bind": 18
   },
   "operations": {
     "fs": {
@@ -119,6 +121,9 @@
     },
     "wire.execute": {
       "execute": 0
+    },
+    "bind": {
+      "expand": 0
     }
   },
   "component_capability": {
@@ -145,14 +150,16 @@
     "find": 13,
     "find_mask": 13,
     "dictionary": 14,
-    "wire_vm": 17
+    "wire_vm": 17,
+    "bind": 18
   },
   "advertisement": "separate proof-bound allowlist; slot presence is not enabled support",
   "reserved_unadvertised": [
-    "wire.execute"
+    "wire.execute",
+    "bind"
   ],
   "dns_scope": "standalone MODEL DNS request uses dns.resolve; internal web DNS retains web.fetch ticket",
   "continuation": "transport phases/copy/mask/pagination reuse their accepted logical ticket",
   "field_codec": "owned protocol profiles; FS canonical UTF8-byte codec is distinct from legacy token identity",
-  "sha256": "2bbf014c34de1690c77c436f034c980aff4e58d481fda2f772ef53d7bfd9cac3"
+  "sha256": "72c299f405c716e8c130e8a8fc370b2bf6f93a1b3eb0c1e5205da45c93e911fb"
 }

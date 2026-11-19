@@ -1,0 +1,1186 @@
+[
+  {
+    "iteration": 1,
+    "cases": [
+      "train-0000",
+      "train-0001",
+      "train-0002",
+      "train-0003"
+    ],
+    "rewards": [
+      [
+        0,
+        13107,
+        13107,
+        13107
+      ],
+      [
+        65536,
+        65536,
+        65536,
+        65536
+      ],
+      [
+        65536,
+        0,
+        13107,
+        0
+      ],
+      [
+        13107,
+        0,
+        13107,
+        4369
+      ]
+    ],
+    "advantages": [
+      [
+        -9830,
+        3277,
+        3277,
+        3276
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        45876,
+        -19660,
+        -6553,
+        -19663
+      ],
+      [
+        5462,
+        -7645,
+        5462,
+        -3279
+      ]
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16/step_0001",
+    "shape": [
+      24,
+      267
+    ],
+    "policy_gradient": false,
+    "rl_groups": 0,
+    "microbatches": 12,
+    "gradient_scale": 1.0,
+    "successes": 5,
+    "forced_tokens_verified": 1095,
+    "seconds": 15.389537167036906
+  },
+  {
+    "iteration": 2,
+    "cases": [
+      "train-0004",
+      "train-0005",
+      "train-0006",
+      "train-0007"
+    ],
+    "rewards": [
+      [
+        65536,
+        65536,
+        0,
+        65536
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        6553,
+        6553,
+        6553,
+        6553
+      ],
+      [
+        8738,
+        0,
+        65536,
+        13107
+      ]
+    ],
+    "advantages": [
+      [
+        16384,
+        16384,
+        -49152,
+        16384
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        -13107,
+        -21845,
+        43691,
+        -8739
+      ]
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16/step_0002",
+    "shape": [
+      24,
+      354
+    ],
+    "policy_gradient": false,
+    "rl_groups": 0,
+    "microbatches": 12,
+    "gradient_scale": 1.0,
+    "successes": 4,
+    "forced_tokens_verified": 1912,
+    "seconds": 34.2317627921002
+  },
+  {
+    "iteration": 3,
+    "cases": [
+      "train-0008",
+      "train-0009",
+      "train-0010",
+      "train-0011"
+    ],
+    "rewards": [
+      [
+        0,
+        0,
+        8738,
+        4369
+      ],
+      [
+        65536,
+        65536,
+        65536,
+        65536
+      ],
+      [
+        65536,
+        65536,
+        65536,
+        65536
+      ],
+      [
+        8738,
+        8738,
+        4369,
+        8738
+      ]
+    ],
+    "advantages": [
+      [
+        -3276,
+        -3276,
+        5462,
+        1090
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        1093,
+        1093,
+        -3276,
+        1090
+      ]
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16/step_0003",
+    "shape": [
+      24,
+      312
+    ],
+    "policy_gradient": false,
+    "rl_groups": 0,
+    "microbatches": 12,
+    "gradient_scale": 1.0,
+    "successes": 8,
+    "forced_tokens_verified": 1168,
+    "seconds": 51.416306084021926
+  },
+  {
+    "iteration": 4,
+    "cases": [
+      "train-0012",
+      "train-0013",
+      "train-0014",
+      "train-0015"
+    ],
+    "rewards": [
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        65536,
+        0,
+        65536
+      ],
+      [
+        0,
+        0,
+        0,
+        65536
+      ]
+    ],
+    "advantages": [
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        -32768,
+        32768,
+        -32768,
+        32768
+      ],
+      [
+        -16384,
+        -16384,
+        -16384,
+        49152
+      ]
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16/step_0004",
+    "shape": [
+      24,
+      392
+    ],
+    "policy_gradient": false,
+    "rl_groups": 0,
+    "microbatches": 12,
+    "gradient_scale": 1.0,
+    "successes": 3,
+    "forced_tokens_verified": 816,
+    "seconds": 72.61118875001557
+  },
+  {
+    "iteration": 5,
+    "cases": [
+      "train-0016",
+      "train-0017",
+      "train-0018",
+      "train-0019"
+    ],
+    "rewards": [
+      [
+        65536,
+        0,
+        65536,
+        0
+      ],
+      [
+        0,
+        3276,
+        6553,
+        6553
+      ],
+      [
+        65536,
+        65536,
+        6553,
+        65536
+      ],
+      [
+        65536,
+        0,
+        0,
+        65536
+      ]
+    ],
+    "advantages": [
+      [
+        32768,
+        -32768,
+        32768,
+        -32768
+      ],
+      [
+        -4095,
+        -819,
+        2458,
+        2456
+      ],
+      [
+        14746,
+        14746,
+        -44237,
+        14745
+      ],
+      [
+        32768,
+        -32768,
+        -32768,
+        32768
+      ]
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16/step_0005",
+    "shape": [
+      24,
+      247
+    ],
+    "policy_gradient": false,
+    "rl_groups": 0,
+    "microbatches": 12,
+    "gradient_scale": 1.0,
+    "successes": 7,
+    "forced_tokens_verified": 630,
+    "seconds": 87.71900533407461
+  },
+  {
+    "iteration": 6,
+    "cases": [
+      "train-0020",
+      "train-0021",
+      "train-0022",
+      "train-0023"
+    ],
+    "rewards": [
+      [
+        0,
+        0,
+        3276,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        65536
+      ],
+      [
+        65536,
+        65536,
+        65536,
+        65536
+      ],
+      [
+        0,
+        65536,
+        65536,
+        0
+      ]
+    ],
+    "advantages": [
+      [
+        -819,
+        -819,
+        2457,
+        -819
+      ],
+      [
+        -16384,
+        -16384,
+        -16384,
+        49152
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        -32768,
+        32768,
+        32768,
+        -32768
+      ]
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16/step_0006",
+    "shape": [
+      24,
+      356
+    ],
+    "policy_gradient": false,
+    "rl_groups": 0,
+    "microbatches": 12,
+    "gradient_scale": 1.0,
+    "successes": 7,
+    "forced_tokens_verified": 1107,
+    "seconds": 105.44818729208782
+  },
+  {
+    "iteration": 7,
+    "cases": [
+      "train-0024",
+      "train-0025",
+      "train-0026",
+      "train-0027"
+    ],
+    "rewards": [
+      [
+        4369,
+        4369,
+        4369,
+        0
+      ],
+      [
+        9830,
+        9830,
+        9830,
+        9830
+      ],
+      [
+        4369,
+        0,
+        0,
+        0
+      ],
+      [
+        6553,
+        0,
+        0,
+        6553
+      ]
+    ],
+    "advantages": [
+      [
+        1093,
+        1093,
+        1093,
+        -3279
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        3277,
+        -1092,
+        -1092,
+        -1093
+      ],
+      [
+        3277,
+        -3276,
+        -3276,
+        3275
+      ]
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16/step_0007",
+    "shape": [
+      24,
+      364
+    ],
+    "policy_gradient": false,
+    "rl_groups": 0,
+    "microbatches": 12,
+    "gradient_scale": 1.0,
+    "successes": 0,
+    "forced_tokens_verified": 1307,
+    "seconds": 124.12103254208341
+  },
+  {
+    "iteration": 8,
+    "cases": [
+      "train-0028",
+      "train-0029",
+      "train-0030",
+      "train-0031"
+    ],
+    "rewards": [
+      [
+        0,
+        65536,
+        0,
+        0
+      ],
+      [
+        3276,
+        3276,
+        3276,
+        3276
+      ],
+      [
+        0,
+        65536,
+        65536,
+        0
+      ],
+      [
+        65536,
+        65536,
+        65536,
+        0
+      ]
+    ],
+    "advantages": [
+      [
+        -16384,
+        49152,
+        -16384,
+        -16384
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        -32768,
+        32768,
+        32768,
+        -32768
+      ],
+      [
+        16384,
+        16384,
+        16384,
+        -49152
+      ]
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16/step_0008",
+    "shape": [
+      24,
+      412
+    ],
+    "policy_gradient": false,
+    "rl_groups": 0,
+    "microbatches": 12,
+    "gradient_scale": 1.0,
+    "successes": 6,
+    "forced_tokens_verified": 1269,
+    "seconds": 145.23536475002766
+  },
+  {
+    "iteration": 9,
+    "cases": [
+      "train-0032",
+      "train-0033",
+      "train-0034",
+      "train-0035"
+    ],
+    "rewards": [
+      [
+        65536,
+        13107,
+        65536,
+        13107
+      ],
+      [
+        6553,
+        6553,
+        6553,
+        3276
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        65536,
+        65536,
+        65536,
+        65536
+      ]
+    ],
+    "advantages": [
+      [
+        26215,
+        -26214,
+        26215,
+        -26216
+      ],
+      [
+        820,
+        820,
+        820,
+        -2460
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16/step_0009",
+    "shape": [
+      24,
+      268
+    ],
+    "policy_gradient": false,
+    "rl_groups": 0,
+    "microbatches": 12,
+    "gradient_scale": 1.0,
+    "successes": 6,
+    "forced_tokens_verified": 1052,
+    "seconds": 160.67619945900515
+  },
+  {
+    "iteration": 10,
+    "cases": [
+      "train-0036",
+      "train-0037",
+      "train-0038",
+      "train-0039"
+    ],
+    "rewards": [
+      [
+        65536,
+        0,
+        65536,
+        4369
+      ],
+      [
+        0,
+        65536,
+        65536,
+        0
+      ],
+      [
+        65536,
+        65536,
+        65536,
+        65536
+      ],
+      [
+        0,
+        65536,
+        65536,
+        65536
+      ]
+    ],
+    "advantages": [
+      [
+        31676,
+        -33860,
+        31676,
+        -29492
+      ],
+      [
+        -32768,
+        32768,
+        32768,
+        -32768
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        -49152,
+        16384,
+        16384,
+        16384
+      ]
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16/step_0010",
+    "shape": [
+      24,
+      249
+    ],
+    "policy_gradient": false,
+    "rl_groups": 0,
+    "microbatches": 12,
+    "gradient_scale": 1.0,
+    "successes": 11,
+    "forced_tokens_verified": 852,
+    "seconds": 175.47601920901798
+  },
+  {
+    "iteration": 11,
+    "cases": [
+      "train-0040",
+      "train-0041",
+      "train-0042",
+      "train-0043"
+    ],
+    "rewards": [
+      [
+        0,
+        6553,
+        0,
+        6553
+      ],
+      [
+        65536,
+        65536,
+        0,
+        65536
+      ],
+      [
+        0,
+        4369,
+        8738,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "advantages": [
+      [
+        -3276,
+        3277,
+        -3276,
+        3275
+      ],
+      [
+        16384,
+        16384,
+        -49152,
+        16384
+      ],
+      [
+        -3276,
+        1093,
+        5462,
+        -3279
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16/step_0011",
+    "shape": [
+      24,
+      339
+    ],
+    "policy_gradient": false,
+    "rl_groups": 0,
+    "microbatches": 12,
+    "gradient_scale": 1.0,
+    "successes": 3,
+    "forced_tokens_verified": 854,
+    "seconds": 192.06749779207166
+  },
+  {
+    "iteration": 12,
+    "cases": [
+      "train-0044",
+      "train-0045",
+      "train-0046",
+      "train-0047"
+    ],
+    "rewards": [
+      [
+        9830,
+        6553,
+        6553,
+        9830
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        13107,
+        13107,
+        13107,
+        13107
+      ],
+      [
+        65536,
+        0,
+        65536,
+        0
+      ]
+    ],
+    "advantages": [
+      [
+        1639,
+        -1638,
+        -1638,
+        1637
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32768,
+        -32768,
+        32768,
+        -32768
+      ]
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16/step_0012",
+    "shape": [
+      24,
+      387
+    ],
+    "policy_gradient": false,
+    "rl_groups": 0,
+    "microbatches": 12,
+    "gradient_scale": 1.0,
+    "successes": 2,
+    "forced_tokens_verified": 1519,
+    "seconds": 211.17389912507497
+  },
+  {
+    "iteration": 13,
+    "cases": [
+      "train-0048",
+      "train-0049",
+      "train-0050",
+      "train-0051"
+    ],
+    "rewards": [
+      [
+        0,
+        0,
+        65536,
+        0
+      ],
+      [
+        0,
+        0,
+        3276,
+        0
+      ],
+      [
+        65536,
+        65536,
+        65536,
+        6553
+      ],
+      [
+        65536,
+        65536,
+        0,
+        6553
+      ]
+    ],
+    "advantages": [
+      [
+        -16384,
+        -16384,
+        49152,
+        -16384
+      ],
+      [
+        -819,
+        -819,
+        2457,
+        -819
+      ],
+      [
+        14746,
+        14746,
+        14746,
+        -44238
+      ],
+      [
+        31130,
+        31130,
+        -34406,
+        -27854
+      ]
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16/step_0013",
+    "shape": [
+      24,
+      262
+    ],
+    "policy_gradient": false,
+    "rl_groups": 0,
+    "microbatches": 12,
+    "gradient_scale": 1.0,
+    "successes": 6,
+    "forced_tokens_verified": 809,
+    "seconds": 227.37859308405314
+  },
+  {
+    "iteration": 14,
+    "cases": [
+      "train-0052",
+      "train-0053",
+      "train-0054",
+      "train-0055"
+    ],
+    "rewards": [
+      [
+        0,
+        65536,
+        0,
+        0
+      ],
+      [
+        13107,
+        65536,
+        65536,
+        65536
+      ],
+      [
+        0,
+        65536,
+        0,
+        65536
+      ],
+      [
+        65536,
+        65536,
+        65536,
+        65536
+      ]
+    ],
+    "advantages": [
+      [
+        -16384,
+        49152,
+        -16384,
+        -16384
+      ],
+      [
+        -39321,
+        13108,
+        13108,
+        13105
+      ],
+      [
+        -32768,
+        32768,
+        -32768,
+        32768
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16/step_0014",
+    "shape": [
+      24,
+      401
+    ],
+    "policy_gradient": false,
+    "rl_groups": 0,
+    "microbatches": 12,
+    "gradient_scale": 1.0,
+    "successes": 10,
+    "forced_tokens_verified": 1056,
+    "seconds": 243.98293204209767
+  },
+  {
+    "iteration": 15,
+    "cases": [
+      "train-0056",
+      "train-0057",
+      "train-0058",
+      "train-0059"
+    ],
+    "rewards": [
+      [
+        0,
+        0,
+        0,
+        6553
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        65536,
+        6553,
+        65536,
+        65536
+      ]
+    ],
+    "advantages": [
+      [
+        -1638,
+        -1638,
+        -1638,
+        4914
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        14746,
+        -44237,
+        14746,
+        14745
+      ]
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16/step_0015",
+    "shape": [
+      24,
+      328
+    ],
+    "policy_gradient": false,
+    "rl_groups": 0,
+    "microbatches": 12,
+    "gradient_scale": 1.0,
+    "successes": 3,
+    "forced_tokens_verified": 1150,
+    "seconds": 260.44902225001715
+  },
+  {
+    "iteration": 16,
+    "cases": [
+      "train-0060",
+      "train-0061",
+      "train-0062",
+      "train-0063"
+    ],
+    "rewards": [
+      [
+        65536,
+        65536,
+        65536,
+        65536
+      ],
+      [
+        6553,
+        6553,
+        6553,
+        6553
+      ],
+      [
+        0,
+        8738,
+        0,
+        8738
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "advantages": [
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        -4369,
+        4369,
+        -4369,
+        4369
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "updated": true,
+    "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16/step_0016",
+    "shape": [
+      24,
+      356
+    ],
+    "policy_gradient": false,
+    "rl_groups": 0,
+    "microbatches": 12,
+    "gradient_scale": 1.0,
+    "successes": 4,
+    "forced_tokens_verified": 1842,
+    "seconds": 278.1761523340829
+  }
+]

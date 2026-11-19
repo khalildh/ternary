@@ -7,6 +7,10 @@
 #                             idsfile=F.npy (int64, rank 1: used as given)
 #   n=64                      new tokens per row (fewer when the context fills)
 #   temp=0.8 topk=40 seed=1   the integer sampler (temp parsed to Q16; temp=0: greedy)
+#   batch_serve=1 rows=G       synchronized graph-rollout rows; bgen keep=K ids=... seeds=... active=... temp=1
+#                             ids are time-major columns of G tokens; each seed has single-row PRNG semantics
+#   raw_policy=1              disable the checkpoint padding mask for on-policy training (temp=1, topk=0);
+#                             ordinary inference keeps it. Invalid sampled actions must be scored as failures.
 #   rows=1                    sequences decoded together (same prompt, the PRNG's element `row` each)
 #   tmax=T                    the cache's positions (default: the trained window T; any length, the memory permitting)
 #   rope=yarn yarn=L          YaRN's RoPE table for the target length L (default L = tmax; docs/integer_hybrid.md
@@ -134,6 +138,7 @@
 
 import hybrid_int_model as HM
 import hybrid_int_decode as Dec
+import hybrid_int_prefix as Prefix
 import hybrid_int_model as HM
 import bpe
 import maxrl
@@ -172,7 +177,11 @@ if len(argv) < 1 {
 }
 let CK = argv[0]
 let c = Dec.load_cfg(opt("cfg", CK + "/.."))
-let P = Dec.load_params(c, CK)
+let P = HM.params([], [])
+if opt("batch_serve", "0") == "1" {
+    HM.forward_only()
+    P = Dec.load_params_inference(c, CK)
+} else { P = Dec.load_params(c, CK) }
 if opt("sparse", "") != "" { Dec.load_sparse(c, opt("sparse", "")) }
 let R = parse_int(opt("rows", "1"))
 let TMAX = parse_int(opt("tmax", str(c.T)))
@@ -218,7 +227,7 @@ if opt("idsfile", "") != "" {
     prompt = []
     let f = load_tensor(opt("idsfile", ""), "int64", 1)
     for i in 0..len(f) { push(prompt, f[i]) }
-} else if opt("ids", "") != "" | opt("serve", "0") == "1" | opt("tasks", "") != "" {     # (serve=1, tasks=: the prompts come later)
+} else if opt("ids", "") != "" | opt("serve", "0") == "1" | opt("batch_serve", "0") == "1" | opt("tasks", "") != "" {     # (serve=1, tasks=: the prompts come later)
     prompt = ids_of(opt("ids", ""))
 } else {
     for i in bpe.encode(tokenizer(), opt("text", "Once upon a time")) { push(prompt, i) }
@@ -331,7 +340,10 @@ if (DIFF | DRAFT) & DK[0] < 0 & opt("mask_id", "") == "" & opt("stream", "0") !=
 let PFD = [Dec.PREFILL]                            # (attn=fast: chunks of 1024 by default, as its buffers allow)
 if RC == 2 { PFD[0] = 1024 }
 let D = Dec.new_opts(CY, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(PFD[0]))), RC, ET, DB, RI, PB])
-Dec.load_padding(D, CK)
+# Policy-gradient rollouts use the unmasked distribution that HM.forward trains.
+# Ordinary inference keeps the checkpoint's padding mask. Reserved picks in a
+# raw-policy rollout are failures, never silently resampled.
+if opt("raw_policy", "0") != "1" { Dec.load_padding(D, CK) }
 # the tables and probabilities behind every number printed (the score / check / metrics lines' tail)
 let RDESC = [""]
 fn rope_desc() -> str {
@@ -881,6 +893,19 @@ fn lat_restore(pre: str, cached: list[int]) {
     if t[4] == 1 { LAT[6] = 1 }
 }
 
+# Reuse the previous trajectory until the first differing input token. Final
+# normalized head inputs are small (D bytes/position); KV remains in place.
+# This mode is restricted to unsteered, one-token grouped GPU sampling.
+let TRAJECTORY_CACHE = opt("trajectory_cache", "0") == "1"
+let TRAJECTORY_VALID = zeros("int64", [TMAX])
+let TRAJECTORY_Q = zeros("int32", [0, 0])
+let TRAJECTORY_A = zeros("int64", [0])
+if TRAJECTORY_CACHE {
+    assert(D.mv & c.NG > 0 & R == 1 & -BIASED & opt("steer", "") == "" & opt("raw_policy", "0") == "1", "trajectory cache requires unsteered raw grouped GPU policy")
+    TRAJECTORY_Q = zeros("int32", [TMAX, HM.cdiv(c.D, 4)])
+    TRAJECTORY_A = zeros("int64", [TMAX])
+}
+
 fn serve_gen(f: list[str], cached: list[int]) {
     let keep = parse_int(field(f, "keep", "0"))
     let ids = ids_of(field(f, "ids", ""))
@@ -909,17 +934,38 @@ fn serve_gen(f: list[str], cached: list[int]) {
         lat_steer()                                 # (no latent state: unsteer(), as before)
     }
     LAT[3] = 0                                      # commit: the reason steps since the last commit
-    drop_to(cached, keep)
+    if TRAJECTORY_CACHE { assert(-lat_on() & sf == "" & field(f, "n", "64") == "1", "trajectory cache requires one unsteered token") }
     set_pos(keep)
     let tq = Dec.q16(field(f, "temp", "0.8"))
     let tk = parse_int(field(f, "topk", "40"))
     Dec.set_lazy(D, c.NG > 0 & Dec.gpu_samples(D, tq, tk))
     let t0 = clock_ns()
-    let fd = []
-    for t in ids { push(fd, row_ids(t)) }
-    let lg = Dec.feed(D, fd)
+    let end = keep + len(ids)
+    let reuse = TRAJECTORY_CACHE & end <= len(cached)
+    if reuse { reuse = TRAJECTORY_VALID[end - 1] != 0 }
+    if reuse {
+        for i in 0..len(ids) { if cached[keep + i] != ids[i] { reuse = false } }
+    }
+    let lg = D.X.LOG
+    if reuse {
+        assign(D.QW[0], TRAJECTORY_Q[end - 1])
+        D.QA[0] = TRAJECTORY_A[end - 1]
+        set_pos(end)
+        print(format("reused {}", len(ids)))
+    } else {
+        drop_to(cached, keep)
+        if TRAJECTORY_CACHE { assign(TRAJECTORY_VALID[keep..TMAX], 0) }
+        let fd = []
+        for t in ids { push(fd, row_ids(t)) }
+        lg = Dec.feed(D, fd)
+        for t in ids { push(cached, t) }
+        if TRAJECTORY_CACHE {
+            assign(TRAJECTORY_Q[end - 1], D.QW[0])
+            TRAJECTORY_A[end - 1] = D.QA[0]
+            TRAJECTORY_VALID[end - 1] = 1
+        }
+    }
     print(format("prefill {} {}", len(ids), ms(t0)))
-    for t in ids { push(cached, t) }
     let g = sample_loop(lg, parse_int(field(f, "n", "64")), tq, tk, parse_int(field(f, "seed", "1")),
                         ids_of(field(f, "stop", "0")), true, field(f, "cancel", ""))
     let valid = min(Dec.position(D), len(cached) + len(g.outs[0]))
@@ -941,6 +987,7 @@ fn serve_line(line: str, cached: list[int]) -> logic {
     }
     if len(f) == 0 { return true }
     let cmd = f[0]
+    if cmd != "gen" & TRAJECTORY_CACHE { assign(TRAJECTORY_VALID, 0) }
     if cmd == "gen" {
         serve_gen(f, cached)
     } else if cmd == "save" {
@@ -1119,6 +1166,113 @@ if opt("tasks", "") != "" {
     write_file(outd + "/summary.txt", join(lines, "\n") + "\n")
     if nsam > 0 { write_file(outd + "/samples.txt", join(sam, "\n") + "\n") }
     for ln in lines { print(ln) }
+    exit(0)
+}
+
+# Synchronous rows for graph-RL: each row owns its continuation cache and seed.
+# Python supplies row-major token columns, including compiled forced outputs.
+if opt("batch_serve", "0") == "1" {
+    assert(R >= 1 & R < Dec.MV_ROWS & c.NG > 0, "batch_serve needs 1..32 rows and grouped head")
+    assert(-DIFF & -DRAFT & -BIASED, "batch_serve supports unmodified autoregressive policy")
+    let shared = opt("batch_share", "0") != "0"
+    let profiled = opt("batch_profile", "0") == "1"
+    let fused = opt("batch_fused", "1") == "1"
+    let prefixes: list[Prefix.Batch] = []
+    if shared { push(prefixes, Prefix.new(D, opt("batch_share", "0") == "2")) }
+    print(format("ready {}", TMAX))
+    let going = true
+    while going {
+        match read_line() {
+            None => { going = false }
+            Some(line) => {
+                let f = split(trim(line), " ")
+                let reload = split(trim(line), "\t")
+                if reload[0] == "reload" {
+                    assert(len(reload) == 2 & opt("raw_policy", "0") == "1", "reload requires a raw-policy checkpoint path")
+                    let before = HM.cfg_vec(c)
+                    let after = HM.cfg_vec(Dec.load_cfg(reload[1]))
+                    assert(len(before) == len(after), "reload changed decoder configuration")
+                    assert(tmin(cast(eq(before, after), "int64")) == 1, "reload changed decoder configuration")
+                    let costs = Dec.reload_weights(D, reload[1])
+                    Dec.invalidate_weights(D)
+                    if len(prefixes) > 0 { Prefix.invalidate_weights(prefixes[0]) }
+                    print(format("reload_cost {} {} {} {}", costs[0], costs[1], costs[2], costs[3]))
+                    print("reloaded 0")
+                } else if f[0] == "quit" { going = false } else if f[0] == "reset" {
+                    # Profiling ablations can alternate modes on one resident
+                    # model. Switching is allowed only at a history reset.
+                    let sharing = field(f, "share", "")
+                    let fusion = field(f, "fused", "")
+                    if sharing != "" {
+                        assert(profiled & len(prefixes) > 0 & (sharing == "0" | sharing == "1"), "profile sharing switch requires a prefix context")
+                        shared = sharing == "1"
+                    }
+                    if fusion != "" {
+                        assert(profiled & (fusion == "0" | fusion == "1"), "profile fusion switch is 0 or 1")
+                        fused = fusion == "1"
+                    }
+                    Dec.reset(D)
+                    if len(prefixes) > 0 { Prefix.reset(prefixes[0]) }
+                    print("reset 0")
+                } else {
+                    assert(f[0] == "bgen", "expected bgen")
+                    let keep = parse_int(field(f, "keep", "0"))
+                    let ids = ids_of(field(f, "ids", ""))
+                    let seeds = ids_of(field(f, "seeds", ""))
+                    let position = Dec.position(D)
+                    if shared { position = Prefix.position(prefixes[0]) }
+                    assert(keep >= 0 & keep <= position, "invalid batch prefix")
+                    if shared { assert(keep == position, "shared batches append or reset; no rollback") }
+                    assert(len(ids) > 0 & len(ids) - R * HM.fdiv(len(ids), R) == 0, "incomplete token column")
+                    assert(keep + HM.fdiv(len(ids), R) <= TMAX, "batch cache exhausted")
+                    let tq = Dec.q16(field(f, "temp", "1"))
+                    let feed_start = 0
+                    let feed_end = 0
+                    if profiled { feed_start = clock_ns() }
+                    # Preserve dispatch ordering without waiting between prefill,
+                    # prefix copies and sampling. The result is read only after
+                    # the outer batch ends; nested decoder batches are supported.
+                    if GPU & fused { gpu_batch_begin() }
+                    if -shared {
+                        set_pos(keep)
+                        Dec.set_lazy(D, GPU)
+                        let fd = []
+                        for i in 0..HM.fdiv(len(ids), R) { push(fd, tensor(slice(ids, i*R, (i+1)*R), "int64")) }
+                        let lg = Dec.feed(D, fd)
+                    }
+                    let active = ids_of(field(f, "active", ""))
+                    if len(active) == 0 { for r in 0..R { push(active, 1) } }
+                    let chosen = D.TOK
+                    if shared {
+                        let live = ids_of(field(f, "live", ""))
+                        if len(live) == 0 { for r in 0..R { push(live, 1) } }
+                        Prefix.feed(prefixes[0], ids, live)
+                        if profiled { feed_end = clock_ns() }
+                        chosen = Prefix.sample(prefixes[0], seeds, tq, active)
+                        let st = prefixes[0].stats
+                        print(format("shared {} {} {}", st[0], st[1], st[2]))
+                        print(format("shared_cost {} {}", prefixes[0].costs[0], prefixes[0].costs[1]))
+                    } else {
+                        if profiled { feed_end = clock_ns() }
+                        chosen = Dec.sample_independent(D, seeds, tq, active)
+                    }
+                    if GPU & fused { gpu_batch_end() }
+                    if profiled {
+                        let sample_end = clock_ns()
+                        let width = R
+                        if shared { width = prefixes[0].n[0] }
+                        print(format("batch_cost {} {} {} {}", feed_end - feed_start, sample_end - feed_end, width, HM.fdiv(len(ids), R)))
+                    }
+                    let reply = "bt"
+                    for t in to_ints(chosen) { reply = reply + " " + str(t) }
+                    print(reply)
+                    let end = Dec.position(D)
+                    if shared { end = Prefix.position(prefixes[0]) }
+                    print(format("bend {}", end))
+                }
+            }
+        }
+    }
     exit(0)
 }
 
