@@ -44,6 +44,7 @@ class Network(ExportedNetwork):
             inputs[name]=dict(pw=[ports['pw'][h][slot]],probability=[ports['probs'][h][slot]],scale=[ports['VS'][slot][h]],value=ports['VT'][slot][h])
         ids={w for d in g.values() for w in d['wires']}
         ids.update(w for d in inputs.values() for a in d.values() for w in a)
+        ids.update(ports.get('input_norm',[]))
         self.capture_ids=sorted(ids);self.capture_index={w:i for i,w in enumerate(self.capture_ids)};self.inputs=inputs
         assert len(ids)<=self.program.maximum
 
@@ -64,7 +65,9 @@ class Network(ExportedNetwork):
             take=lambda ids:[int(vals[self.capture_index[w]]) for w in ids]
             self.captures[str(self.tick)]=dict(groups={k:take(d['wires']) for k,d in self.boundaries['groups'].items()},
                 inputs={k:{n:take(ids) for n,ids in d.items()} for k,d in self.inputs.items()},
-                output_sha256=hashlib.sha256(output.astype('<i8').tobytes()).hexdigest())
+                probes={'input_norm':take(self.boundaries['ports'].get('input_norm',[]))},
+                input_x=flat[self.layout['x']['start']:self.layout['x']['stop']].tolist(),
+                phase=self.last_context[0],output_sha256=hashlib.sha256(output.astype('<i8').tobytes()).hexdigest())
         return output
 
 

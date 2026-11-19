@@ -32,6 +32,7 @@ def mapping(arithmetic,provenance):
         ids=np.concatenate([a.ravel() for a in parts]);assert np.all(ids>=0),(k,'missing boundary')
         d.update(wires=ids.tolist(),shapes=[list(a.shape) for a in parts],component=meta['nodes'][d['node']]['component'])
     ports={k:resolve('n'+str(last[v])) for k,v in dict(pw='n555',probs='n553',VT='n529',VS='n537').items()}
+    parts=resolve('n482');ports['input_norm']=np.concatenate([x.ravel() for x in parts])
     assert all(np.all(a>=0) for a in ports.values())
     return groups,{k:v.tolist() for k,v in ports.items()},dict(labels_sha256=sha(Path(provenance)/'nodes.json'),mapping_sha256=sha(Path(provenance)/'provenance.npz'))
 
