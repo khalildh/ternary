@@ -4,7 +4,8 @@ Run from the repository root:
   python experiments/sparse_associative_memory/factorized_nway_energy.py
 
 This tests learned CP-style categorical energy factors on planted binary rules.
-It does not claim scalable all-answer decoding: candidate enumeration remains.
+The optional bound decoder prunes some completion subtrees; worst-case and
+output-size costs remain exponential in the number of missing binary roles.
 """
 
 from __future__ import annotations
@@ -265,25 +266,197 @@ def target_accuracy(test: np.ndarray, model: dict) -> float:
     return float(np.mean(predicted == test[:, -1]))
 
 
-def retrieve(model_file: str, cue: str, allowed_errors: int = 0) -> dict:
+def decode_factorized(theta: np.ndarray, gain: np.ndarray, threshold: float,
+                      cue: str, allowed_errors: int = 0,
+                      decoder: str = "bounded") -> dict:
+    """Return exactly the states under the learned energy cutoff.
+
+    The bounded decoder uses safe independent intervals for each product term.
+    It prunes or accepts a whole partial-assignment subtree only when its
+    energy bound clears the cutoff; unresolved leaves are scored in a batch.
+    Worst-case work and output size remain exponential in missing roles.
+    """
     if allowed_errors not in (0, 1):
         raise ValueError("allowed_errors must be 0 or 1")
     if not cue or any(c not in "01." for c in cue):
         raise ValueError("cue must contain only 0, 1, and .")
-    saved = np.load(model_file)
-    theta = saved["theta"]
     if len(cue) != len(theta):
         raise ValueError(f"cue has {len(cue)} roles; model has {len(theta)}")
+    if decoder not in ("auto", "bounded", "exhaustive"):
+        raise ValueError("decoder must be auto, bounded, or exhaustive")
     known = np.array([i for i, c in enumerate(cue) if c != "."], dtype=int)
     values = np.array([int(cue[i]) for i in known], dtype=np.int8)
-    query = dict(target=np.zeros(len(cue), dtype=np.int8), known=known,
-                 values=values, errors=allowed_errors)
-    candidate_states = enumerate_candidates(query)
-    scores = product_energy(candidate_states, theta, saved["gain"])
-    chosen = np.flatnonzero(scores <= float(saved["threshold"]) + 1e-9)
-    return dict(cue=cue, allowed_errors=allowed_errors,
-                candidates_scored=len(candidate_states),
-                returned=["".join(map(str, candidate_states[i])) for i in chosen])
+    variants = [(known, values)]
+    if allowed_errors:
+        for j in range(len(known)):
+            changed = values.copy()
+            changed[j] ^= 1
+            variants.append((known, changed))
+    free = np.array([i for i in range(len(cue)) if i not in set(known)], dtype=int)
+    candidate_count = len(variants) * (1 << len(free))
+    requested_decoder = decoder
+    if decoder == "auto" and candidate_count <= 256:
+        decoder = "exhaustive"
+    if decoder == "auto":
+        # Root-only screening avoids paying Python tree overhead on parity-like
+        # queries where intervals stay ambiguous until the final role.
+        f0 = np.sqrt(2.0) * np.cos(theta)
+        f1 = np.sqrt(2.0) * np.sin(theta)
+        factor_values = np.stack((f0, f1), axis=1).astype(np.float64)
+        weights = gain.astype(np.float64)
+        lower = np.ones(len(gain), dtype=np.float64)
+        upper = np.ones(len(gain), dtype=np.float64)
+        for i in free:
+            products = np.stack((lower * factor_values[i, 0],
+                                 lower * factor_values[i, 1],
+                                 upper * factor_values[i, 0],
+                                 upper * factor_values[i, 1]))
+            lower, upper = products.min(axis=0), products.max(axis=0)
+        outcomes = []
+        for _, variant_values in variants:
+            fixed = np.ones(len(gain), dtype=np.float64)
+            for i, value in zip(known, variant_values):
+                fixed *= factor_values[i, value]
+            a, b = -weights * fixed * lower, -weights * fixed * upper
+            lo, hi = np.minimum(a, b).sum(), np.maximum(a, b).sum()
+            margin = 1e-5 * (1 + np.maximum(np.abs(a), np.abs(b)).sum())
+            if lo > threshold + 1e-9 + margin:
+                outcomes.append(-1)
+            elif hi < threshold + 1e-9 - margin:
+                outcomes.append(1)
+            else:
+                outcomes.append(0)
+                break
+        if outcomes and 0 not in outcomes and len(outcomes) == len(variants):
+            accepted = []
+            count = 1 << len(free)
+            assignments = ((np.arange(count)[:, None]
+                >> np.arange(len(free) - 1, -1, -1)) & 1).astype(np.int8)
+            for outcome, (_, variant_values) in zip(outcomes, variants):
+                if outcome != 1:
+                    continue
+                batch = np.zeros((count, len(cue)), dtype=np.int8)
+                batch[:, known] = variant_values
+                batch[:, free] = assignments
+                accepted.extend("".join(map(str, row)) for row in batch)
+            return dict(cue=cue, allowed_errors=allowed_errors,
+                        decoder="bounded", requested_decoder=requested_decoder,
+                        candidate_completions=candidate_count,
+                        complete_energy_evaluations=0,
+                        nodes_visited=len(variants),
+                        pruned_completions=count * outcomes.count(-1),
+                        accepted_without_scoring=count * outcomes.count(1),
+                        returned=sorted(accepted))
+        decoder = "exhaustive"
+    if decoder == "exhaustive":
+        query = dict(target=np.zeros(len(cue), dtype=np.int8), known=known,
+                     values=values, errors=allowed_errors)
+        candidates = enumerate_candidates(query)
+        scores = product_energy(candidates, theta, gain)
+        selected = candidates[scores <= threshold + 1e-9]
+        return dict(cue=cue, allowed_errors=allowed_errors, decoder=decoder,
+                    requested_decoder=requested_decoder,
+                    candidate_completions=candidate_count,
+                    complete_energy_evaluations=candidate_count,
+                    nodes_visited=0, pruned_completions=0,
+                    accepted_without_scoring=0,
+                    returned=sorted("".join(map(str, row)) for row in selected))
+
+    # Compute each factor's two values exactly as product_energy does, then
+    # use float64 interval arithmetic with an outward safety margin.
+    f0 = np.sqrt(2.0) * np.cos(theta)
+    f1 = np.sqrt(2.0) * np.sin(theta)
+    factors = np.stack((f0, f1), axis=1).astype(np.float64)
+    weights = gain.astype(np.float64)
+    rank = len(gain)
+    # Resolve high-impact roles early. This can expose a constraint before
+    # branching on roles that barely affect the energy.
+    impact = np.sum(np.abs(weights)[None, :] * np.abs(f0 - f1), axis=1)
+    free = np.array(sorted(free, key=lambda i: (-impact[i], i)), dtype=int)
+    lower_suffix = np.ones((len(free) + 1, rank), dtype=np.float64)
+    upper_suffix = np.ones((len(free) + 1, rank), dtype=np.float64)
+    for depth in range(len(free) - 1, -1, -1):
+        i = free[depth]
+        products = np.stack((lower_suffix[depth + 1] * factors[i, 0],
+                             lower_suffix[depth + 1] * factors[i, 1],
+                             upper_suffix[depth + 1] * factors[i, 0],
+                             upper_suffix[depth + 1] * factors[i, 1]))
+        lower_suffix[depth] = products.min(axis=0)
+        upper_suffix[depth] = products.max(axis=0)
+
+    accepted_chunks: list[np.ndarray] = []
+    pending_leaves: list[np.ndarray] = []
+    nodes_visited = 0
+    pruned_completions = 0
+    accepted_without_scoring = 0
+
+    def emit_subtree(board: np.ndarray, depth: int) -> None:
+        remaining = free[depth:]
+        count = 1 << len(remaining)
+        rows = np.repeat(board[None, :], count, axis=0)
+        if len(remaining):
+            rows[:, remaining] = ((np.arange(count)[:, None]
+                >> np.arange(len(remaining) - 1, -1, -1)) & 1).astype(np.int8)
+        accepted_chunks.append(rows)
+
+    def visit(board: np.ndarray, prefix: np.ndarray, depth: int) -> None:
+        nonlocal nodes_visited, pruned_completions, accepted_without_scoring
+        nodes_visited += 1
+        if depth == len(free):
+            pending_leaves.append(board.copy())
+            return
+        a = prefix * lower_suffix[depth]
+        b = prefix * upper_suffix[depth]
+        term_a = -weights * a
+        term_b = -weights * b
+        low = np.minimum(term_a, term_b).sum()
+        high = np.maximum(term_a, term_b).sum()
+        # float32 trigonometry/product_energy can round differently from the
+        # float64 interval; close calls descend to an exact leaf score.
+        margin = 1e-5 * (1 + np.maximum(np.abs(term_a), np.abs(term_b)).sum())
+        remaining_count = 1 << (len(free) - depth)
+        if low > threshold + 1e-9 + margin:
+            pruned_completions += remaining_count
+            return
+        if high < threshold + 1e-9 - margin:
+            accepted_without_scoring += remaining_count
+            emit_subtree(board, depth)
+            return
+        i = free[depth]
+        for value in (0, 1):
+            board[i] = value
+            visit(board, prefix * factors[i, value], depth + 1)
+
+    for _, variant_values in variants:
+        board = np.zeros(len(cue), dtype=np.int8)
+        board[known] = variant_values
+        fixed = np.ones(rank, dtype=np.float64)
+        for i in known:
+            fixed *= factors[i, board[i]]
+        visit(board, fixed, 0)
+    if pending_leaves:
+        leaves = np.asarray(pending_leaves, dtype=np.int8)
+        scores = product_energy(leaves, theta, gain)
+        accepted_chunks.append(leaves[scores <= threshold + 1e-9])
+    selected = np.concatenate(accepted_chunks) if accepted_chunks else np.empty((0, len(cue)), dtype=np.int8)
+    assert (pruned_completions + accepted_without_scoring + len(pending_leaves)
+            == candidate_count)
+    return dict(cue=cue, allowed_errors=allowed_errors, decoder=decoder,
+                requested_decoder=requested_decoder,
+                candidate_completions=candidate_count,
+                complete_energy_evaluations=len(pending_leaves),
+                nodes_visited=nodes_visited,
+                pruned_completions=pruned_completions,
+                accepted_without_scoring=accepted_without_scoring,
+                returned=sorted("".join(map(str, row)) for row in selected))
+
+
+def retrieve(model_file: str, cue: str, allowed_errors: int = 0,
+             decoder: str = "bounded") -> dict:
+    with np.load(model_file) as saved:
+        return decode_factorized(saved["theta"], saved["gain"],
+                                 float(saved["threshold"]), cue,
+                                 allowed_errors, decoder)
 
 
 def run(args: argparse.Namespace) -> None:
@@ -396,6 +569,7 @@ if __name__ == "__main__":
     p.add_argument("--query-repeats", type=int, default=2)
     p.add_argument("--model-file")
     p.add_argument("--cue")
+    p.add_argument("--decoder", choices=["auto", "bounded", "exhaustive"], default="bounded")
     p.add_argument("--allowed-errors", type=int, choices=[0, 1], default=0)
     p.add_argument("--output", default="experiments/sparse_associative_memory/factorized_nway_energy_results")
     options = p.parse_args()
@@ -403,6 +577,6 @@ if __name__ == "__main__":
         if options.model_file is None:
             p.error("--cue requires --model-file")
         print(json.dumps(retrieve(options.model_file, options.cue,
-                                  options.allowed_errors), indent=2))
+                                  options.allowed_errors, options.decoder), indent=2))
     else:
         run(options)
