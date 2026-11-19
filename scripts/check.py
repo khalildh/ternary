@@ -13,8 +13,7 @@
     uv run python scripts/check.py --shard 2/4   # the 2nd quarter of the selected test files (CI's parallel jobs)
 
 Tiers (scripts/affected.py): the files this branch changes against the merge base with origin/main (plus
-uncommitted and untracked ones; TERN_CHECK_BASE=<ref> measures from that commit instead, as CI does) choose how
-much runs.
+uncommitted and untracked ones) choose how much runs.
   full      a change to the language, runtime or compilers (tern/), the test harness (tests/conftest.py,
             tests/nogpu/) or the dependencies (pyproject.toml, uv.lock); a run on main; --full. Every step below.
   targeted  only the test files the changes reach (imports, references by name, directories they glob, the
@@ -126,8 +125,7 @@ def tail(text, n=15):
 # Each returns (status, detail, metrics) with status in PASS / FAIL / SKIP.
 
 def changed_test_files():
-    """Test files this branch changes: against affected.base() (the merge base with origin/main, or
-    TERN_CHECK_BASE), plus uncommitted changes. Empty on main itself or when git can't tell."""
+    """Test files this branch changes: against affected.base() (the merge base with origin/main), plus uncommitted changes. Empty on main itself or when git can't tell."""
     base = affected.base()
     out = (git("diff", "--name-only", base, "--", "tests") if base else "") + "\n" + git("diff", "--name-only", "HEAD", "--", "tests")
     return {f for f in out.split() if f.endswith(".py")}

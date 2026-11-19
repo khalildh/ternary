@@ -36,7 +36,6 @@ everything depends on, and a full run (check.py --full, or on main) covers the r
 
 import argparse
 import ast
-import os
 import re
 import subprocess
 import sys
@@ -47,7 +46,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 # Changes here can affect any test: the full tier.
 CORE = ("tern/", "tests/conftest.py", "tests/nogpu/", "pyproject.toml", "uv.lock", ".python-version")
-# Read by no code (the CI workflows): a change here reaches no test, and its name ("ci", "nightly") is no reference.
+# Read by no code (the CI workflows): a change here reaches no test, and its name ("ci", "full") is no reference.
 NO_REACH = (".github/",)
 # Never scanned as sources (large, generated, or not part of the repository's code).
 SKIP_DIRS = {".git", ".github", ".venv", "data", "runs", "build", "__pycache__", "node_modules", ".claude", "target",
@@ -67,10 +66,8 @@ def git(*args):
 
 
 def base():
-    """The commit the branch's changes are measured from: TERN_CHECK_BASE if set (CI: the PR's base, HEAD^1 of
-    the merge commit it checks out), else the merge base with origin/main (or main). "" when git can't tell."""
-    if os.environ.get("TERN_CHECK_BASE"):
-        return git("rev-parse", "--verify", os.environ["TERN_CHECK_BASE"]).strip()
+    """The merge base with origin/main (or main): the commit the branch's changes are measured from. "" when git
+    can't tell."""
     return (git("merge-base", "HEAD", "origin/main") or git("merge-base", "HEAD", "main")).strip()
 
 

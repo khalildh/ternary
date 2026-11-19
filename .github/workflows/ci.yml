@@ -1,20 +1,21 @@
-# The merge gate (docs/merging.md): scripts/check.py's tiers on every PR, on Linux ARM64 (the same ARM64 code the Mac
-# runs, billed at 1x), and on macOS only for the test files that need it (MLX, Metal, Mach-O, ternc:
-# scripts/affected.py MAC_MARKERS), since macOS minutes bill at 10x. The full run on the Mac is nightly.yml's.
-# The required check is `ci-ok` (it passes when every job passed or had nothing to do).
+# The merge gate (docs/merging.md), run only on request, on the commit to be merged:
+#   gh workflow run ci.yml --ref <branch> [-f full=true]     (or the `run-ci` label on a PR: ci-label.yml)
+# scripts/check.py's tiers on Linux ARM64 (the same ARM64 code the Mac runs, billed at 1x), and on macOS only the test
+# files that need it (MLX, Metal, Mach-O, ternc: scripts/affected.py MAC_MARKERS): macOS minutes bill at 10x. The full
+# check on the Mac is full.yml's. The required check is `ci-ok` (it passes when every job passed or had nothing to do);
+# this workflow is the only one that reports it.
 name: ci
 
 on:
-  pull_request:
   workflow_dispatch:
     inputs:
       full:
-        description: "the full tier whatever changed"
+        description: "the full tier whatever changed (Linux in 4 shards, every test file that needs the Mac)"
         type: boolean
         default: false
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -34,18 +35,19 @@ jobs:
       mac_tests: ${{ steps.plan.outputs.mac_tests }}
     steps:
       - uses: actions/checkout@v4
-        with: {fetch-depth: 2}  # a PR checks out its merge commit, whose first parent is the base
+        with: {fetch-depth: 0, filter: "blob:none"}  # (the merge base with origin/main; blobs on demand)
       - id: plan
         env:
-          FULL: "true"  # TEMP measurement
+          FULL: ${{ inputs.full }}
         run: |
           if [ "$FULL" = true ]; then
             python3 scripts/affected.py --ci "$GITHUB_OUTPUT" tern/
           else
-            TERN_CHECK_BASE=HEAD^1 python3 scripts/affected.py --ci "$GITHUB_OUTPUT"
+            python3 scripts/affected.py --ci "$GITHUB_OUTPUT"
           fi
           tier=$(grep '^tier=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)
           if [ "$tier" = full ]; then echo 'shards=["1/4","2/4","3/4","4/4"]'; else echo 'shards=["1/1"]'; fi >> "$GITHUB_OUTPUT"
+          echo "commit $(git rev-parse HEAD), base $(git merge-base HEAD origin/main)"
           cut -c1-300 "$GITHUB_OUTPUT"
 
   linux:
@@ -62,7 +64,7 @@ jobs:
       TERN_RUNTIME_CACHE: ${{ github.workspace }}/../tern-runtime-cache
     steps:
       - uses: actions/checkout@v4
-        with: {fetch-depth: 2}
+        with: {fetch-depth: 0, filter: "blob:none"}
       - uses: astral-sh/setup-uv@v6
         with: {enable-cache: true}
       - uses: actions/cache@v4
@@ -73,7 +75,7 @@ jobs:
       - name: check
         env:
           FULL: ${{ needs.plan.outputs.tier == 'full' && '--full' || '' }}
-        run: TERN_CHECK_BASE=HEAD^1 uv run python scripts/check.py --no-history --no-bench $FULL --shard ${{ matrix.shard }}
+        run: uv run python scripts/check.py --no-history --no-bench $FULL --shard ${{ matrix.shard }}
 
   macos:
     needs: plan
@@ -105,7 +107,8 @@ jobs:
     timeout-minutes: 2
     steps:
       - run: |
-          echo "plan=${{ needs.plan.result }} linux=${{ needs.linux.result }} macos=${{ needs.macos.result }}"
-          for r in ${{ needs.plan.result }} ${{ needs.linux.result }} ${{ needs.macos.result }}; do
+          echo "commit $GITHUB_SHA: plan=${{ needs.plan.result }} linux=${{ needs.linux.result }} macos=${{ needs.macos.result }}"
+          [ "${{ needs.plan.result }}" = success ] || exit 1
+          for r in ${{ needs.linux.result }} ${{ needs.macos.result }}; do
             case $r in success|skipped) ;; *) exit 1;; esac
           done
