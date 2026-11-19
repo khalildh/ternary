@@ -1,0 +1,19 @@
+{
+  "case": [
+    "delegate",
+    11,
+    15,
+    1
+  ],
+  "natural_exact": true,
+  "changed_trajectory_exact": true,
+  "changed_answer": [
+    "label18"
+  ],
+  "clean_answer": [
+    "label27"
+  ],
+  "changed_predicates": 6630,
+  "reused_prefix": 2,
+  "full_ticks": 181
+}

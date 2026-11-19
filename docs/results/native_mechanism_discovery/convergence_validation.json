@@ -1,0 +1,71 @@
+[
+  {
+    "experiment": {
+      "mode": "replay",
+      "components": [
+        "attn.quant"
+      ],
+      "phase": 1,
+      "ticks": [
+        50
+      ]
+    },
+    "exact": true,
+    "answer": [
+      "label1"
+    ],
+    "error": null,
+    "full_ticks": 181,
+    "optimized_ticks": 132,
+    "prefix_reused": 49,
+    "converged_reused": 0,
+    "seconds": [
+      13.726593415951356,
+      19.02279083407484
+    ]
+  },
+  {
+    "experiment": {
+      "mode": "close",
+      "components": [
+        "skill.projection"
+      ],
+      "phase": 2
+    },
+    "exact": true,
+    "answer": [
+      "label18"
+    ],
+    "error": null,
+    "full_ticks": 181,
+    "optimized_ticks": 74,
+    "prefix_reused": 2,
+    "converged_reused": 105,
+    "seconds": [
+      7.196307166013867,
+      17.998638208955526
+    ]
+  },
+  {
+    "experiment": {
+      "mode": "replay",
+      "components": [
+        "attn.quant"
+      ],
+      "phase": 0
+    },
+    "exact": true,
+    "answer": [
+      "label27"
+    ],
+    "error": null,
+    "full_ticks": 181,
+    "optimized_ticks": 31,
+    "prefix_reused": 0,
+    "converged_reused": 150,
+    "seconds": [
+      4.010902459034696,
+      18.58051308291033
+    ]
+  }
+]

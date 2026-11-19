@@ -1,0 +1,62 @@
+[
+  {
+    "head": 0,
+    "window": [
+      5390757,
+      5390789
+    ],
+    "component": "attn.mix",
+    "node": 678,
+    "source_variable": "attended",
+    "operation": "clip",
+    "elements": [
+      0,
+      32
+    ]
+  },
+  {
+    "head": 1,
+    "window": [
+      5390789,
+      5390821
+    ],
+    "component": "attn.mix",
+    "node": 678,
+    "source_variable": "attended",
+    "operation": "clip",
+    "elements": [
+      32,
+      64
+    ]
+  },
+  {
+    "head": 2,
+    "window": [
+      5390821,
+      5390853
+    ],
+    "component": "attn.mix",
+    "node": 678,
+    "source_variable": "attended",
+    "operation": "clip",
+    "elements": [
+      64,
+      96
+    ]
+  },
+  {
+    "head": 3,
+    "window": [
+      5390853,
+      5390885
+    ],
+    "component": "attn.mix",
+    "node": 678,
+    "source_variable": "attended",
+    "operation": "clip",
+    "elements": [
+      96,
+      128
+    ]
+  }
+]

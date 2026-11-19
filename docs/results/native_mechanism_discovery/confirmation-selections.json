@@ -1,0 +1,210 @@
+[
+  {
+    "family": "leaf",
+    "direction": "own",
+    "case": [
+      "leaf",
+      2,
+      7,
+      0
+    ],
+    "query": null
+  },
+  {
+    "family": "leaf",
+    "direction": "donor",
+    "case": [
+      "leaf",
+      4,
+      7,
+      1
+    ],
+    "query": null
+  },
+  {
+    "family": "delegate",
+    "direction": "own",
+    "case": [
+      "delegate",
+      7,
+      12,
+      0
+    ],
+    "query": {
+      "at": 9,
+      "tick": 50,
+      "book": 12,
+      "book_slot": 2,
+      "query_slot": 8,
+      "query_token": 0
+    }
+  },
+  {
+    "family": "delegate",
+    "direction": "donor",
+    "case": [
+      "delegate",
+      11,
+      6,
+      1
+    ],
+    "query": {
+      "at": 9,
+      "tick": 50,
+      "book": 13,
+      "book_slot": 2,
+      "query_slot": 8,
+      "query_token": 0
+    }
+  },
+  {
+    "family": "nested",
+    "direction": "own",
+    "case": [
+      "nested",
+      9,
+      15,
+      0
+    ],
+    "query": {
+      "at": 10,
+      "tick": 56,
+      "book": 12,
+      "book_slot": 2,
+      "query_slot": 9,
+      "query_token": 17
+    }
+  },
+  {
+    "family": "nested",
+    "direction": "donor",
+    "case": [
+      "nested",
+      0,
+      12,
+      1
+    ],
+    "query": {
+      "at": 10,
+      "tick": 56,
+      "book": 13,
+      "book_slot": 2,
+      "query_slot": 9,
+      "query_token": 17
+    }
+  },
+  {
+    "family": "deep",
+    "direction": "own",
+    "case": [
+      "deep",
+      7,
+      11,
+      0
+    ],
+    "query": {
+      "at": 10,
+      "tick": 56,
+      "book": 12,
+      "book_slot": 2,
+      "query_slot": 9,
+      "query_token": 18
+    }
+  },
+  {
+    "family": "deep",
+    "direction": "donor",
+    "case": [
+      "deep",
+      12,
+      7,
+      1
+    ],
+    "query": {
+      "at": 10,
+      "tick": 56,
+      "book": 13,
+      "book_slot": 2,
+      "query_slot": 9,
+      "query_token": 18
+    }
+  },
+  {
+    "family": "chain",
+    "direction": "own",
+    "case": [
+      "chain",
+      2,
+      4,
+      0,
+      7
+    ],
+    "query": {
+      "at": 31,
+      "tick": 182,
+      "book": 12,
+      "book_slot": 2,
+      "query_slot": 30,
+      "query_token": 0
+    }
+  },
+  {
+    "family": "chain",
+    "direction": "donor",
+    "case": [
+      "chain",
+      1,
+      1,
+      1,
+      1
+    ],
+    "query": {
+      "at": 31,
+      "tick": 182,
+      "book": 13,
+      "book_slot": 2,
+      "query_slot": 30,
+      "query_token": 0
+    }
+  },
+  {
+    "family": "siblings",
+    "direction": "own",
+    "case": [
+      "siblings",
+      6,
+      11,
+      1,
+      9,
+      15
+    ],
+    "query": {
+      "at": 13,
+      "tick": 74,
+      "book": 13,
+      "book_slot": 2,
+      "query_slot": 12,
+      "query_token": 0
+    }
+  },
+  {
+    "family": "siblings",
+    "direction": "donor",
+    "case": [
+      "siblings",
+      4,
+      10,
+      0,
+      12,
+      7
+    ],
+    "query": {
+      "at": 13,
+      "tick": 74,
+      "book": 12,
+      "book_slot": 2,
+      "query_slot": 12,
+      "query_token": 0
+    }
+  }
+]

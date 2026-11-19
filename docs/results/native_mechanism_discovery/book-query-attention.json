@@ -1,0 +1,122 @@
+[
+  {
+    "head": 0,
+    "top": [
+      {
+        "slot": 2,
+        "token": 13,
+        "probability": 17508
+      },
+      {
+        "slot": 1,
+        "token": 17,
+        "probability": 6293
+      },
+      {
+        "slot": 3,
+        "token": 34,
+        "probability": 2680
+      },
+      {
+        "slot": 5,
+        "token": 38,
+        "probability": 2282
+      },
+      {
+        "slot": 8,
+        "token": 0,
+        "probability": 1894
+      }
+    ]
+  },
+  {
+    "head": 1,
+    "top": [
+      {
+        "slot": 8,
+        "token": 0,
+        "probability": 30465
+      },
+      {
+        "slot": 1,
+        "token": 17,
+        "probability": 1265
+      },
+      {
+        "slot": 5,
+        "token": 38,
+        "probability": 552
+      },
+      {
+        "slot": 7,
+        "token": 1,
+        "probability": 156
+      },
+      {
+        "slot": 4,
+        "token": 15,
+        "probability": 151
+      }
+    ]
+  },
+  {
+    "head": 2,
+    "top": [
+      {
+        "slot": 8,
+        "token": 0,
+        "probability": 25550
+      },
+      {
+        "slot": 5,
+        "token": 38,
+        "probability": 3458
+      },
+      {
+        "slot": 0,
+        "token": 0,
+        "probability": 2985
+      },
+      {
+        "slot": 4,
+        "token": 15,
+        "probability": 574
+      },
+      {
+        "slot": 2,
+        "token": 13,
+        "probability": 185
+      }
+    ]
+  },
+  {
+    "head": 3,
+    "top": [
+      {
+        "slot": 8,
+        "token": 0,
+        "probability": 27603
+      },
+      {
+        "slot": 6,
+        "token": 9,
+        "probability": 1530
+      },
+      {
+        "slot": 5,
+        "token": 38,
+        "probability": 1191
+      },
+      {
+        "slot": 0,
+        "token": 0,
+        "probability": 815
+      },
+      {
+        "slot": 7,
+        "token": 1,
+        "probability": 752
+      }
+    ]
+  }
+]
