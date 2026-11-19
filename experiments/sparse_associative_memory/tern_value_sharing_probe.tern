@@ -1,0 +1,50 @@
+# Run on Tern at or after commit c659ec71 (sharing by value):
+#   TERN_COMPILER=python uv run python -m tern.compiler \
+#     experiments/sparse_associative_memory/tern_value_sharing_probe.tern --run
+# Binary roles are packed two per argument to fit the current eight-argument
+# superposable-call limit. Each argument ranges over 0..3, encoding two bits.
+import sup
+
+sup fn hit_collapsing(a, b, c, d, e, f, g, h) {
+    return (a == 3) && (b == 3) && (c == 3) && (d == 3) &&
+           (e == 3) && (f == 3) && (g == 3) && (h == 3)
+}
+
+sup fn hit_distinct(a, b, c, d, e, f, g, h) {
+    return ((((((((0 * 4 + a) * 4 + b) * 4 + c) * 4 + d) * 4 + e) * 4 + f) * 4 + g) * 4 + h) == 65535
+}
+
+let repetitions = 50
+let collapsing_mdd_ns = 0
+let collapsing_dense_ns = 0
+let distinct_mdd_ns = 0
+let distinct_dense_ns = 0
+let correct = true
+for i in 0..50 {
+    sup.force_mode(1)
+    let t0 = clock_ns()
+    let collapsing_mdd = sup find hit_collapsing(&{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4})
+    collapsing_mdd_ns = collapsing_mdd_ns + clock_ns() - t0
+
+    sup.force_mode(0)
+    let t1 = clock_ns()
+    let collapsing_dense = sup find hit_collapsing(&{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4})
+    collapsing_dense_ns = collapsing_dense_ns + clock_ns() - t1
+
+    sup.force_mode(1)
+    let t2 = clock_ns()
+    let distinct_mdd = sup find hit_distinct(&{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4})
+    distinct_mdd_ns = distinct_mdd_ns + clock_ns() - t2
+
+    sup.force_mode(0)
+    let t3 = clock_ns()
+    let distinct_dense = sup find hit_distinct(&{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4}, &{0..4})
+    distinct_dense_ns = distinct_dense_ns + clock_ns() - t3
+
+    correct = correct && len(collapsing_mdd) == 1 && len(collapsing_dense) == 1 &&
+              len(distinct_mdd) == 1 && len(distinct_dense) == 1 &&
+              list_eq(collapsing_mdd[0], collapsing_dense[0]) && list_eq(distinct_mdd[0], distinct_dense[0])
+}
+print(format("repetitions {} candidates 65536 exact {}", repetitions, correct))
+print(format("collapsing MDD mean {} us dense mean {} us", collapsing_mdd_ns / repetitions / 1000, collapsing_dense_ns / repetitions / 1000))
+print(format("distinct MDD mean {} us dense mean {} us", distinct_mdd_ns / repetitions / 1000, distinct_dense_ns / repetitions / 1000))

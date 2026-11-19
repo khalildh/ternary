@@ -1,0 +1,24 @@
+{
+  "tern_commit": "c659ec71",
+  "compiler": "python",
+  "platform": "macOS",
+  "binary_roles": 16,
+  "superposed_arguments": 8,
+  "candidates": 65536,
+  "repetitions_per_run": 50,
+  "all_modes_returned_same_single_answer": true,
+  "runs": [
+    {
+      "collapsing_mdd_mean_us": 79,
+      "collapsing_dense_mean_us": 496,
+      "distinct_mdd_mean_us": 22236,
+      "distinct_dense_mean_us": 585
+    },
+    {
+      "collapsing_mdd_mean_us": 122,
+      "collapsing_dense_mean_us": 838,
+      "distinct_mdd_mean_us": 36022,
+      "distinct_dense_mean_us": 1051
+    }
+  ]
+}

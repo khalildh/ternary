@@ -44,3 +44,5 @@ python experiments/sparse_associative_memory/factorized_nway_energy.py \
 ```
 
 The benchmark writes `raw.csv`, `results.json`, and `decoder_cost.png` in `factorized_nway_decoder_results`. The CSV records each query's exact-match workload, pruned and accepted completion counts, tree nodes, output size, and times for all three paths. These results isolate decoder cost; they do not retrain models or revise the earlier validity and cutoff results.
+
+A subsequent [value-sharing experiment](factorized_nway_mdd_report.md) tests a decision diagram decoder on the same learned factorization and checks the related integer mechanism in Tern.

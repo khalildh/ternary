@@ -1,0 +1,38 @@
+{
+  "random_exactness_checks": 500,
+  "learned_queries": 810,
+  "exact_matches": 810,
+  "learned_value_merges": 0,
+  "learned_by_task": {
+    "copy8": {
+      "queries": 135,
+      "value_merges": 0,
+      "median_exhaustive_ms": 0.126834,
+      "median_mdd_ms": 0.32975
+    },
+    "double_parity8": {
+      "queries": 135,
+      "value_merges": 0,
+      "median_exhaustive_ms": 0.129083,
+      "median_mdd_ms": 0.31825
+    },
+    "parity12": {
+      "queries": 195,
+      "value_merges": 0,
+      "median_exhaustive_ms": 0.4265,
+      "median_mdd_ms": 1.631667
+    },
+    "parity16": {
+      "queries": 210,
+      "value_merges": 0,
+      "median_exhaustive_ms": 0.6745414999999999,
+      "median_mdd_ms": 2.771667
+    },
+    "parity8": {
+      "queries": 135,
+      "value_merges": 0,
+      "median_exhaustive_ms": 0.152917,
+      "median_mdd_ms": 0.380209
+    }
+  }
+}

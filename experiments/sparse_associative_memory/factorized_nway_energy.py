@@ -282,8 +282,8 @@ def decode_factorized(theta: np.ndarray, gain: np.ndarray, threshold: float,
         raise ValueError("cue must contain only 0, 1, and .")
     if len(cue) != len(theta):
         raise ValueError(f"cue has {len(cue)} roles; model has {len(theta)}")
-    if decoder not in ("auto", "bounded", "exhaustive"):
-        raise ValueError("decoder must be auto, bounded, or exhaustive")
+    if decoder not in ("auto", "bounded", "exhaustive", "mdd"):
+        raise ValueError("decoder must be auto, bounded, exhaustive, or mdd")
     known = np.array([i for i, c in enumerate(cue) if c != "."], dtype=int)
     values = np.array([int(cue[i]) for i in known], dtype=np.int8)
     variants = [(known, values)]
@@ -295,6 +295,17 @@ def decode_factorized(theta: np.ndarray, gain: np.ndarray, threshold: float,
     free = np.array([i for i in range(len(cue)) if i not in set(known)], dtype=int)
     candidate_count = len(variants) * (1 << len(free))
     requested_decoder = decoder
+    if decoder == "mdd":
+        from factorized_nway_mdd import decode as decode_mdd
+
+        result = decode_mdd(theta, gain, threshold, cue, allowed_errors)
+        result.update(requested_decoder=requested_decoder,
+                      candidate_completions=candidate_count,
+                      complete_energy_evaluations=result["terminal_energy_evaluations"],
+                      nodes_visited=result["distinct_value_states"],
+                      pruned_completions=None,
+                      accepted_without_scoring=None)
+        return result
     if decoder == "auto" and candidate_count <= 256:
         decoder = "exhaustive"
     if decoder == "auto":
@@ -569,7 +580,7 @@ if __name__ == "__main__":
     p.add_argument("--query-repeats", type=int, default=2)
     p.add_argument("--model-file")
     p.add_argument("--cue")
-    p.add_argument("--decoder", choices=["auto", "bounded", "exhaustive"], default="bounded")
+    p.add_argument("--decoder", choices=["auto", "bounded", "exhaustive", "mdd"], default="bounded")
     p.add_argument("--allowed-errors", type=int, choices=[0, 1], default=0)
     p.add_argument("--output", default="experiments/sparse_associative_memory/factorized_nway_energy_results")
     options = p.parse_args()
