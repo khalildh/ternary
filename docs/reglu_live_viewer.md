@@ -73,16 +73,85 @@ has a link to the other that keeps the URL's task. Built with three.js r171, ven
   `session.js` (the worker, builder, controls and frame bookkeeping) is shared by both pages. The exactness checks
   below cover both.
 
+## Kept and discarded: every gate runs, selectors decide
+
+The circuit has one transformer block. Its gates run on every microtick, and the phase only selects which layer's
+weights (`weights.select`) and which K/V bank (`cache.address`, `cache.write`) the block acts as. The same goes for
+the clock, the controller and the skill: everything is computed every tick, and multiplexers decide which results
+reach the next state. Both views show this split per provenance group:
+
+- **ran, result kept** (full hue: learned / model / compiled): gates whose value can reach the next state this tick.
+  The shade is how many of them changed.
+- **ran, discarded by a selector** (hatched in 2D, a desaturated bar behind the kept bar in 3D): the rest.
+
+"show only kept" hides the discarded part. The groups table and hovers give the counts per group: kept, changed and
+kept, discarded, changed and discarded, kept including the observers. The 2D boxes and the 3D bars show each phase as
+it last ran. The groups table shows this microtick, so on a begin tick most block gates are discarded.
+
+**Definition** (exact, per microtick, from that tick's values; `inc_keep` in `tfs/packed_reglu_fast.c`). A gate
+computes v = L · relu(G), with L and G sums of ±1 times its inputs.
+
+- When **L = 0**, the G side is blocked and the L side stays live.
+- Otherwise, when **G ≤ 0**, the L side is blocked and the G side stays live.
+- Otherwise both sides are live.
+
+A wire is kept for the next state if it is a next-state output, or an input of a kept gate on a live side. "Kept for
+the observers" uses the observer outputs too; the main number is state-only. The executor records each gate's two zero
+factors when it evaluates the gate (a gate it does not recompute keeps its inputs, so its factors stand). One reverse
+sweep over the gates per microtick then marks the kept wires (a gate's readers come after it).
+
+When both factors are zero, blocking either side is sound, and the L side is the one kept live. The lowering puts a
+product's first factor on the L side (`flat_reglu.mul`: `gate(a, b) − gate(a, −b)`), and a mux is `enable · (new −
+old)`, so L is the enable. Keeping G live instead would mark the data behind every closed mux as kept. Measured: 82 %
+of the gates kept on a begin tick with that choice, 12 % with this one.
+
+**Why it is sound** (for perturbations of discarded gates, any size, one or many). Perturb some gates outside the kept
+set and take the first kept gate (in gate order) whose value changes. Its changed inputs reach it only through blocked
+sides: a changed input on a live side would be a kept wire that changed earlier. A side is blocked only when the other
+side's factor is zero, and that other side is live. Its inputs are kept and unchanged, so the factor is still zero and
+the gate's value is still 0. So no kept gate changes, and the next state does not either.
+
+This is a local notion: "blocked under this tick's values" by a zero factor. It is not a full counterfactual. Kept may
+over-approximate: a kept gate's change can still be cancelled further on.
+
+**Soundness check** (`space/reglu_live/check_kept.py`). Per conversation it samples 24 microticks: the six phases of 4
+positions (a prompt token, a copy into the child, the skill's position, a late model token). On each it perturbs 40
+discarded and 40 kept gates by +1 and by +2^20 on the patching executor (`tfs/reglu_lens.py`). That executor evaluates
+every gate, and the unpatched replay must equal the run's output.
+
+| mode | case | discarded gates perturbed | changed the next state | kept gates perturbed | changed the next state | overflow faults (discarded / kept) |
+|---|---|---|---|---|---|---|
+| inline | delegate 4 + 9 | 960 | **0** | 960 | 792 | 146 / 108 |
+| inline | siblings 2 + 3, 5 + 6 | 960 | **0** | 960 | 783 | 129 / 100 |
+| token | delegate 4 + 9 | 960 | **0** | 960 | 792 | 152 / 106 |
+| token | siblings 2 + 3, 5 + 6 | 960 | **0** | 960 | 807 | 145 / 102 |
+
+- **Discarded gates:** 3,480 of the 3,840 were kept for neither the state nor the observers, and their perturbations
+  left the observers unchanged too.
+- **Kept gates:** 3,174 of 3,840 (83 %) changed the next state; the rest are the over-approximation.
+- **Overflow faults:** the +2^20 perturbation sometimes overflows the checked int64 arithmetic somewhere downstream,
+  kept or not, and the executor faults instead of producing a state. Those are counted apart; the analysis is about
+  values reaching the state.
+- **Kept fraction:** 12 % of the gates on begin ticks, 44–52 % on block ticks.
+
+`tests/test_reglu_live.py` runs a 72-gate sample. `check_live.py` also checks, at every microtick of the 4
+conversations, that the wasm kept counts equal the native executor's (they did).
+
+**Cost.** The sweep touches the inputs of every kept gate: about 10 ms per microtick natively and about as much as a
+step in wasm (30 → 60 ms per microtick, under load). The "kept analysis" checkbox turns it off, and the pages then
+count every gate as kept (no split). In headless Chrome with it on, under load: about 11 microticks/s (2D) and 14/s
+(3D) at the 20/s setting.
+
 ## How it is built
 
 | file | role |
 |---|---|
-| `tfs/packed_reglu_fast.c` | `inc_counters`: optional per-group counters in the incremental executor. With a group id per gate, each step counts per group the gates evaluated, changed, and nonzero after the step (kept incrementally). Off by default, so the native wrapper and the Space are unchanged |
+| `tfs/packed_reglu_fast.c` | `inc_counters`: optional per-group counters in the incremental executor. With a group id per gate, each step counts per group the gates evaluated, changed, and nonzero after the step (kept incrementally). `inc_keep`: the kept analysis (above). Both are off by default, so the native wrapper and the Space are unchanged; `IncrementalPackedNetwork.counters()` / `live()` turn them on natively |
 | `space/reglu_live/host_live.c` | the Space's `host.c` plus `h_counters`, `h_nev` / `h_nch` / `h_nnz`, `h_wires` (the wire bank, read-only for the page), `h_recount` (a check) |
 | `space/reglu_live/prepare.py` | the provenance pack per mode: the node of every gate as 454 monotone runs (the page expands them into the executor's uint16 group array), the 878 node labels (component, kind, var, op, line), the source lines, and the probe wire ids taken from `lower_reglu.lower(provenance=...)`. The value of each probed op is the one node of its lowering that later ops read. The rebuilt program must hash to the manifest's `program_sha256`. Then the site and the server |
 | `space/reglu_live/static/live.js` | `Live`: `Run.run`'s setup and loop body (toy.js, unchanged) one microtick at a time; `frame()` copies state ports, observers, probe wires and counters (int64 as BigInt64Array) |
 | `static/worker.js`, `session.js`, `index.html` + `app.js`, `3d.html` + `app3d.js` | the worker (load, SHA-256 check, stepping, frames transferred); the session shared by both pages (builder, controls, per-group sums, the last frame of each phase); the 2D panels and the 3D model. The pages only scale values for color, sort the logits and sum node counts into groups |
-| `space/reglu_live/check_live.mjs`, `check_live.py`, `tests/test_reglu_live.py` | the exactness check |
+| `space/reglu_live/check_live.mjs`, `check_live.py`, `check_kept.py`, `tests/test_reglu_live.py` | the exactness checks, and the kept analysis' soundness check |
 
 Counting per node costs nothing per gate beyond two increments; the page receives ~2.6k counts per microtick, not 5.9M
 values. The values shown come from the observers the program already has (`probabilities`, `mask`, `block_residual`,

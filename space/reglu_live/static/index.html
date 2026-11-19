@@ -58,9 +58,14 @@ main { padding: 10px 16px 40px; display: grid; gap: 10px; grid-template-columns:
 .colhead { font-weight: 650; font-size: 12px; display: flex; justify-content: space-between; gap: 4px; }
 .colhead small { color: var(--muted); font-weight: 400; }
 .box { position: relative; font-size: 11px; line-height: 1.2; padding: 3px 5px; border-radius: 5px; border-left: 3px solid var(--k);
-  background: color-mix(in srgb, var(--k) calc(var(--a, 0) * 78%), var(--panel)); color: var(--ink); cursor: default;
+  /* kept: solid in the group's hue over the kept fraction; discarded by a selector: hatched, desaturated, over the rest */
+  --kd: color-mix(in srgb, var(--k) 40%, #8f8f8a);
+  background: linear-gradient(to right, color-mix(in srgb, var(--k) calc(var(--ka, 0) * 100%), var(--panel)) 0 var(--kept, 0%), transparent var(--kept, 0%)),
+    repeating-linear-gradient(135deg, color-mix(in srgb, var(--kd) calc(var(--da, 0) * 100%), var(--panel)) 0 3px, var(--panel) 3px 6px);
+  color: var(--ink); cursor: default;
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-height: 18px; }
-.box.hot { color: #fff; }
+.onlykept .box { --da: 0 !important; }
+.sw.hatch { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--learned) 40%, #8f8f8a) 0 2px, transparent 2px 4px); border: 1px solid var(--line); }
 .box .n { float: right; font-family: ui-monospace, Menlo, monospace; font-size: 10px; opacity: .8; margin-left: 4px; }
 .box.sel { outline: 2px solid var(--accent); }
 .heads { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; }
@@ -112,9 +117,11 @@ tr.chg td { background: color-mix(in srgb, var(--cur) 25%, transparent); }
 .grp .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-left: 3px solid var(--k); padding-left: 5px; }
 .grp .bars { position: relative; height: 10px; background: var(--zero); border-radius: 2px; overflow: hidden; }
 .grp .bars i { position: absolute; left: 0; top: 0; bottom: 0; }
-.grp .bars i.ev { background: color-mix(in srgb, var(--k) 30%, transparent); }
-.grp .bars i.ch { background: var(--k); }
-.grp .bars i.nz { top: auto; height: 2px; background: var(--ink); opacity: .55; }
+.grp .bars i.kp { background: var(--k); }
+.grp .bars i.dc { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--k) 40%, #8f8f8a) 0 3px, transparent 3px 6px); }
+.onlykept .grp .bars i.dc { display: none; }
+.grp .bars i.ch { bottom: auto; height: 2px; background: var(--ink); opacity: .7; }
+.grp .bars i.nz { top: auto; height: 2px; background: var(--ink); opacity: .35; }
 .grp .num { font-family: ui-monospace, Menlo, monospace; font-size: 10.5px; color: var(--muted); text-align: right; white-space: nowrap; }
 #timelineWrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 5px; }
 #timeline { display: block; image-rendering: pixelated; }
@@ -142,6 +149,7 @@ tr.chg td { background: color-mix(in srgb, var(--cur) 25%, transparent); }
     <button class="btn primary" id="play" type="button" disabled title="key: space">Play</button>
     <label>speed <input id="speed" type="range" min="1" max="60" value="10" style="width:90px"><span id="speedv" class="mono">10/s</span></label>
     <button class="btn" id="end" type="button" disabled title="as fast as the executor goes">Run to end</button>
+    <label title="which gates' results the selectors keep, per microtick (one reverse sweep over the gates in the executor; about doubles a microtick's time)"><input type="checkbox" id="keptOn" checked> kept analysis</label>
     <span id="clock"></span>
     <a class="btn" id="otherView" href="3d.html" title="the same controls and worker frames, as a 3D model">3D view</a>
   </div>
@@ -152,10 +160,14 @@ tr.chg td { background: color-mix(in srgb, var(--cur) 25%, transparent); }
     <h2>The model, one microtick at a time</h2>
     <p class="note">Six microticks per token: <b>begin</b> (the compiled clock chooses the token: a prompt token, a controller copy, the
       skill's result or the argmax of the logits; the token is written to memory and embedded), <b>blocks 1–4</b> (one transformer block per
-      microtick: every block runs on the same gates with its own weights selected), <b>finish</b> (final norm, logits, commit). Each box is a
-      group of gates from one source op; its fill is the fraction of its gates whose value changed when that phase last ran
-      (<span class="sw" style="background:var(--learned)"></span>learned · <span class="sw" style="background:var(--model)"></span>model arithmetic ·
-      <span class="sw" style="background:var(--compiled)"></span>compiled). Hover for counts, click for the source lines.</p>
+      microtick), <b>finish</b> (final norm, logits, commit). <b>Every gate runs every microtick.</b> There is one block: its gates run on
+      every tick, and the phase selects which layer's weights and K/V bank it acts as; selectors (multiplexers, the cache's write enables)
+      decide which results are kept. Each box is a group of gates from one source op, split into
+      <span class="sw" style="background:var(--learned)"></span><b>ran, result kept</b> (it can reach the next state this tick; the
+      shade is how many of them changed) and <span class="sw hatch"></span><b>ran, discarded by a selector</b> (hatched); hues
+      <span class="sw" style="background:var(--learned)"></span>learned · <span class="sw" style="background:var(--model)"></span>model arithmetic ·
+      <span class="sw" style="background:var(--compiled)"></span>compiled. Hover for counts, click for the source lines.
+      <label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" id="onlyKept"> show only kept</label></p>
     <div id="diagram"></div>
   </section>
   <section class="card">
@@ -196,8 +208,9 @@ tr.chg td { background: color-mix(in srgb, var(--cur) 25%, transparent); }
   </section>
   <section class="card">
     <h2>Provenance groups this microtick</h2>
-    <p class="note">Per source-op group (81): <span style="opacity:.6">evaluated</span> / <b>changed</b> gates (bar), nonzero (thin line). Counted in the
-      executor during the step.</p>
+    <p class="note">Per source-op group (81): the gates <b>kept</b> for the next state (solid) and <b>discarded by a selector</b> (hatched),
+      changed (thin top line), nonzero (thin bottom line). Counted in the executor during the step; kept is reachability from the next
+      state through factors that are not zero this tick (docs/reglu_live_viewer.md).</p>
     <div id="groups"></div>
   </section>
   <section class="card span2">
