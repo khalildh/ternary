@@ -98,3 +98,6 @@ The [raw results](../examples/tinystories_hard4_decoder_results.txt),
 in. The summarizer computes the longest exact contiguous generated-token run
 found in each training story. It does not perform a fuzzy or semantic overlap
 test.
+
+A [small transformer follow-up](tinystories_candidate_transformer_probe.md)
+uses the same candidate sets with a learned attention scorer.
