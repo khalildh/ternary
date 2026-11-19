@@ -82,7 +82,7 @@ reach the next state. Both views show this split per provenance group:
 
 - **ran, result kept** (full hue: learned / model / compiled): gates whose value can reach the next state this tick.
   The shade is how many of them changed.
-- **ran, discarded by a selector** (hatched in 2D, a desaturated bar behind the kept bar in 3D): the rest.
+- **ran, discarded by a selector** (hatched in 2D, a translucent outlined ghost on top of the kept part in 3D): the rest.
 
 "show only kept" hides the discarded part. The groups table and hovers give the counts per group: kept, changed and
 kept, discarded, changed and discarded, kept including the observers. The 2D boxes and the 3D bars show each phase as
@@ -141,6 +141,22 @@ conversations, that the wasm kept counts equal the native executor's (they did).
 step in wasm (30 → 60 ms per microtick, under load). The "kept analysis" checkbox turns it off, and the pages then
 count every gate as kept (no split). In headless Chrome with it on, under load: about 11 microticks/s (2D) and 14/s
 (3D) at the 20/s setting.
+
+**In the 3D view, where to look** (the default camera frames all of these):
+
+- **The gate-group panel on the left:** one row per layer (begin, blocks 1–4, the skill, finish), one column per group of
+  gates. A column's height stands for all its gates, since they all ran. The solid lower part (full hue) is the kept
+  fraction; the ghost on top (translucent, outlined) is the fraction discarded by a selector.
+- **Each row's live label:** "block 3 ▶ this tick: 46 % kept · 54 % ran, discarded" for the layer the shared block
+  acts as on this tick, "… · ghost (the gates run as block 3)" for the others.
+- **The yellow summary bar per layer:** the share of all gates kept this tick on the active layer; a full ghost on the
+  others.
+- **The tower:** the layers the shared block is not acting as are drawn as ghosts (translucent cells); the active
+  layer is solid and outlined in yellow. State (the token stream, the K/V banks, the registers, the logits) is always
+  solid.
+
+"show only kept" removes the ghosts on the columns, and hovers give the counts. Rendering: three instanced meshes (solid,
+translucent ghost, wireframe outline) over the same instances and colors; each instance is drawn by one of them.
 
 ## How it is built
 

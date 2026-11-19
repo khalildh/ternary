@@ -54,8 +54,8 @@ function resize() {
 new ResizeObserver(resize).observe(stage);
 
 // ---------------------------------------------------------------------------------------------- cells: segments of one InstancedMesh
-let mesh = null, segs = [], arcs = [], frames = [], labels = [], beam = null, beamUntil = 0;
-const COLOR = new THREE.Color(), MAT = new THREE.Matrix4(), V = new THREE.Vector3(), Q = new THREE.Quaternion(), S = new THREE.Vector3();
+let mesh = null, ghost = null, wire = null, activeKey, segs = [], arcs = [], frames = [], labels = [], beam = null, beamUntil = 0;
+const ZERO = new THREE.Matrix4().makeScale(0, 0, 0), COLOR = new THREE.Color(), MAT = new THREE.Matrix4(), V = new THREE.Vector3(), Q = new THREE.Quaternion(), S = new THREE.Vector3();
 // seg: {name, start, count, at(i) -> [x,y,z], size, key(f) -> source identity, paint(f, i) -> color, describe(f, i), focus}
 function seg(def) { def.start = segs.reduce((s, x) => s + x.count, 0); segs.push(def); return def; }
 const grid = (n, w, x0, y, z0) => i => [x0 + (i % w) * CELL, y, z0 + Math.floor(i / w) * CELL];
@@ -96,27 +96,30 @@ function groupBoxes(name, role, y, boxes) {
         `\n  kept incl. the observers ${s.keepo.toLocaleString()}; recomputed ${s.ev.toLocaleString()}; nonzero ${s.nz.toLocaleString()}` : 'not run yet') +
       (lines.length ? `\n${pack.source} ` + lines.map(l => `L${l}: ${(pack.lines[l] || '').trim().slice(0, 70)}`).join('\n  ') : '');
   };
-  const H = 1.6, ghost = k => mix(mix(C[k], {r: 0.56, g: 0.56, b: 0.54}, 0.62), C.zero, 0.15);
-  seg({name: name + ' (kept)', count: resolved.length, size: [0.62, 1, 0.62], at: i => [-21 + i * 0.85, y - 0.2, -3.4],
-    key: () => phaseFrame(role), focus: y, describe,
-    height: (f, i) => { const b = resolved[i]; return phaseFrame(role) && b.gates ? 0.06 + H * at(i).keep / b.gates : 0.06; },
+  // one column per group: its total height is all of its gates (they all ran); the solid lower part is the kept
+  // fraction (full hue, shaded by how many changed), the ghost on top (translucent, outlined) the discarded fraction
+  const keptH = i => { const b = resolved[i]; return phaseFrame(role) && b.gates ? GH * at(i).keep / b.gates : 0; };
+  const pos = i => [GX + i * GDX, y - 0.3, 0];
+  seg({name: name + ' (kept)', count: resolved.length, size: [0.7, 1, 0.7], at: pos, key: () => phaseFrame(role), focus: y, describe,
+    group: true, height: (f, i) => 0.04 + keptH(i),
     paint(f, i) {
       const b = resolved[i], s = at(i);
-      return mix(mix(C.zero, C[b.kind], 0.45), C[b.kind], Math.sqrt(s.chkeep / Math.max(1, s.keep)));
+      return mix(mix(C.zero, C[b.kind], 0.55), C[b.kind], Math.sqrt(s.chkeep / Math.max(1, s.keep)));
     }});
-  seg({name: name + ' (discarded)', count: resolved.length, size: [0.62, 1, 0.62], at: i => [-21 + i * 0.85, y - 0.2, -4.15],
-    key: () => phaseFrame(role), focus: y, describe,
-    height: (f, i) => { const b = resolved[i]; return onlyKept || !phaseFrame(role) || !b.gates ? 0.001 : 0.06 + H * (b.gates - at(i).keep) / b.gates; },
-    paint(f, i) {
-      const b = resolved[i], s = at(i);
-      return mix(ghost(b.kind), mix(C[b.kind], C.ink, 0.2), 0.5 * Math.sqrt((s.ch - s.chkeep) / Math.max(1, b.gates - s.keep)));
-    }});
+  seg({name: name + ' (ran, discarded by a selector)', count: resolved.length, size: [0.7, 1, 0.7], at: pos, key: () => phaseFrame(role),
+    focus: y, describe, group: true, ghostBar: true,
+    base: (f, i) => pos(i)[1] + 0.04 + keptH(i),
+    height: (f, i) => { const b = resolved[i]; return onlyKept || !phaseFrame(role) || !b.gates ? 0 : GH - keptH(i); },
+    paint: (f, i) => C[resolved[i].kind]});
+  return resolved;
 }
+// the gate-group panel (left of the tower), its column pitch and full height; the per-layer summary bars
+const GX = -44, GDX = 0.92, GH = 2.3, SX = -25.2;
 let onlyKept = false;
 $('onlyKept').onchange = () => { onlyKept = $('onlyKept').checked; for (const s of segs) s.last = undefined; dirty = true; };
 
 function build() {
-  if (mesh) { scene.remove(mesh); mesh.dispose(); }
+  for (const m of [mesh, ghost, wire]) if (m) { scene.remove(m); m.dispose(); }
   for (const o of [...arcs.map(a => a.obj), ...frames.map(f => f.obj), ...labels, beam].filter(Boolean)) scene.remove(o);
   segs = []; arcs = []; frames = []; labels = [];
   const N = info.meta.capacity;
@@ -135,7 +138,7 @@ function build() {
     paint: (f, i) => f.values.ctx_k[i] ? mix(C.zero, C.compiled, 0.8) : C.zero,
     describe: (f, i) => `region mask ctx_k[${i}] = ${f.values.ctx_k[i].toString()}  · state.ctx_k (compiled: the controller's region of actor ${f.scalars.ctx_owner})`});
   // begin layer
-  seg({name: 'embedding', count: 128, size: [0.36, 0.14, 0.36], at: grid(128, 16, -8.5, Y(0), -1.5), key: () => phaseFrame(0), focus: Y(0),
+  seg({name: 'embedding', count: 128, size: [0.36, 0.14, 0.36], at: grid(128, 16, -8.5, Y(0), -1.5), key: () => phaseFrame(0), focus: Y(0), layer: 0,
     paint: (f, i) => { const a = phaseFrame(0)?.probes.embedded; return a ? diverge(scaled(a, i)) : C.zero; },
     describe: (f, i) => valueText('embedding', phaseFrame(0)?.probes.embedded, i) + `  · probe embed (learned, ${pack.source} L${pack.probes.embedded.line})`});
   seg({name: 'regs', count: 14, size: [0.42, 0.3, 0.42], at: i => [-8.5 + i * 0.5, Y(0), 2.0], key: f => f, focus: Y(0),
@@ -145,15 +148,15 @@ function build() {
   // blocks
   for (let b = 1; b <= 4; b++) {
     const y = Y(b), src = () => phaseFrame(b);
-    seg({name: `block ${b} residual`, count: 128, size: [0.36, 0.2, 0.36], at: grid(128, 16, -8.5, y, -1.5), key: src, focus: y, block: b,
+    seg({name: `block ${b} residual`, count: 128, size: [0.36, 0.2, 0.36], at: grid(128, 16, -8.5, y, -1.5), key: src, focus: y, block: b, layer: b,
       paint: (f, i) => { const a = src()?.values.block_residual; return a ? diverge(scaled(a, i)) : C.zero; },
       describe: (f, i) => valueText(`x after block ${b}`, src()?.values.block_residual, i) + `  · observer block_residual (${runMode === 'inline' ? 'skill.inject' : 'ffn.cube'} output) at ${where(src())}`});
     seg({name: `block ${b} heads`, count: 128, size: [0.36, 0.14, 0.36], at: i => [-8.5 + (i >> 5) * 1.85 + (i & 3) * CELL, y, 2.0 + ((i & 31) >> 2) * CELL],
-      key: src, focus: y, block: b,
+      key: src, focus: y, block: b, layer: b,
       paint: (f, i) => { const a = src()?.probes.attended; return a ? diverge(scaled(a, i)) : C.zero; },
       describe: (f, i) => valueText(`head ${i >> 5} output`, src()?.probes.attended, i, ` (dim ${i & 31})`) + `  · probe attended (attn.mix, model, L${pack.probes.attended.line}) at ${where(src())}`});
     const ffn = [['pp', 16, 4, -18.4, 'ffn xy'], ['codes', 16, 4, -16.4, 'ffn codes'], ['pair', 64, 8, -14.4, 'ffn pairs']];
-    for (const [k, n, w, x0, lab] of ffn) seg({name: `block ${b} ${lab}`, count: n, size: [0.36, 0.2, 0.36], at: grid(n, w, x0, y, -1.5), key: src, focus: y, block: b,
+    for (const [k, n, w, x0, lab] of ffn) seg({name: `block ${b} ${lab}`, count: n, size: [0.36, 0.2, 0.36], at: grid(n, w, x0, y, -1.5), key: src, focus: y, block: b, layer: b,
       paint: (f, i) => { const a = src()?.probes[k]; return a ? diverge(scaled(a, i)) : C.zero; },
       describe: (f, i) => valueText(lab, src()?.probes[k], i) + `  · probe ${k} (${pack.probes[k].component}, L${pack.probes[k].line}) at ${where(src())}`});
     // a bank changes only on its block's tick (and is repainted once after it, to clear the written-slot flash)
@@ -172,16 +175,17 @@ function build() {
     arcs.push(makeArcs(b, N));
   }
   // skill
-  seg({name: 'skill result', count: 31, size: [0.36, 0.3, 0.36], at: i => [-8.5 + i * 0.42, YSKILL, 2.0], key: () => phaseFrame('skill'), focus: YSKILL,
+  seg({name: 'skill result', count: 31, size: [0.36, 0.3, 0.36], at: i => [-8.5 + i * 0.42, YSKILL, 2.0], key: () => phaseFrame('skill'), focus: YSKILL, layer: 'skill',
     paint: (f, i) => phaseFrame('skill')?.values.skill[4 + i] ? C.skill : mix(C.zero, C.skill, 0.12),
     describe: (f, i) => { const s = phaseFrame('skill')?.values.skill; return s ? `skill y${i} = ${s[4 + i].toString()} (valid ${s[0]}, sum ${s[1]}, delivered ${s[2]})  · observer skill (compiled skill.result_port, L86)` : 'skill: not run yet'; }});
-  if (pack.probes.skill_delta) seg({name: 'skill projection', count: 128, size: [0.36, 0.1, 0.36], at: grid(128, 16, -8.5, YSKILL, -1.5), key: () => phaseFrame('skill'), focus: YSKILL,
+  if (pack.probes.skill_delta) seg({name: 'skill projection', count: 128, size: [0.36, 0.1, 0.36], at: grid(128, 16, -8.5, YSKILL, -1.5), key: () => phaseFrame('skill'), focus: YSKILL, layer: 'skill',
     paint: (f, i) => { const a = phaseFrame('skill')?.probes.skill_delta; return a ? diverge(scaled(a, i)) : C.zero; },
     describe: (f, i) => valueText('skill Δ into x', phaseFrame('skill')?.probes.skill_delta, i) + `  · probe skill_delta (skill.projection, compiled, L${pack.probes.skill_delta.line})`});
   groupBoxes('skill groups', 'skill', YSKILL, SKILL_BOXES);
   // finish
   groupBoxes('finish groups', 5, YFIN, FINISH_BOXES);
   const logits = seg({name: 'logits', count: info.meta.vocabulary, size: [0.2, 1, 0.2], at: i => [-21 + i * 0.25, YLOG, 0], key: f => f, focus: YLOG,
+    base: () => YLOG,
     height(f, i) {  // the register's values, scaled between its min and max (for the bar only)
       const l = f.values.logits;
       if (l._range === undefined) l._range = [l.reduce((m, x) => x < m ? x : m, l[0]), l.reduce((m, x) => x > m ? x : m, l[0])];
@@ -191,36 +195,53 @@ function build() {
     paint(f, i) { return i === argmax(f.values.logits) ? C.cur : mix(C.zero, C.learned, 0.85); },
     describe: (f, i) => `logits[${i}] (${T.tokenName(i)}) = ${f.values.logits[i].toString()}  · state.logits (unembed, learned; written at finish, argmax taken at the next begin)`});
 
-  const geo = new THREE.BoxGeometry(1, 1, 1), mat = new THREE.MeshLambertMaterial({color: 0xffffff});
-  const total = segs.reduce((s, x) => s + x.count, 0);
-  mesh = new THREE.InstancedMesh(geo, mat, total);
-  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3 * total), 3);
-  mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
-  for (const s of segs) for (let i = 0; i < s.count; i++) {
-    const [x, y, z] = s.at(i);
-    MAT.compose(V.set(x, y, z), Q, S.set(...s.size)); mesh.setMatrixAt(s.start + i, MAT);
-    COLOR.setRGB(C.zero.r, C.zero.g, C.zero.b, THREE.SRGBColorSpace); mesh.setColorAt(s.start + i, COLOR);
-  }
-  mesh.instanceMatrix.needsUpdate = true; mesh.instanceColor.needsUpdate = true;
-  mesh.computeBoundingSphere();
-  scene.add(mesh);
-  // phase frames (outlines) and labels
-  const layer = (role, y, x0, x1, z0, z1, text) => {
-    const box = new THREE.Box3(new THREE.Vector3(x0, y - 0.35, z0), new THREE.Vector3(x1, y + 0.5, z1));
-    const obj = new THREE.Box3Helper(box, 0x888888); scene.add(obj); frames.push({role, obj});
-    label(text, x0 - 7.2, y + 0.1, -3.4);
+  const sumPos = i => [SX, LAYERS[i].y - 0.3, 0];
+  const keptShare = f => { let k = 0, g = 0; for (let c = 0; c < comps.length; c++) { k += f.agg.keep[c]; g += comps[c].gates; } return g ? k / g : 0; };
+  const sumDescribe = (f, i) => {
+    const L = LAYERS[i], on = layerActive(L.role, f), share = keptShare(f), g = info.gates;
+    return `${L.name}: ${on ? `the shared gates act as this layer now (tick ${f.tick}): ${Math.round(share * g).toLocaleString()} of ${g.toLocaleString()} gates ` +
+      `kept (${(100 * share).toFixed(1)} %), the rest ran and were discarded by a selector` : `not this layer's tick: the gates run (as ${activeName(f)}), ` +
+      `this layer's results are not selected`}${f.agg.split ? '' : '\n(the kept analysis is off: every gate counts as kept)'}`;
   };
-  layer(0, Y(0), -21.6, -1.6, -3.9, 5.5, 'begin');
-  for (let b = 1; b <= 4; b++) layer(b, Y(b), -21.6, N * PX, -4.6, 5.5, `block ${b}`);
-  layer('skill', YSKILL, -21.6, -1.6, -3.9, 2.6, 'skill');
-  layer(5, YFIN, -21.6, -1.6, -3.9, 1, 'finish');
+  seg({name: 'layer summary (kept)', count: LAYERS.length, size: [1.1, 1, 1.1], at: sumPos, key: f => f, describe: sumDescribe, focus: 0, group: true,
+    height: (f, i) => 0.04 + (layerActive(LAYERS[i].role, f) ? GH * keptShare(f) : 0), paint: () => C.cur});
+  seg({name: 'layer summary (ran, discarded)', count: LAYERS.length, size: [1.1, 1, 1.1], at: sumPos, key: f => f, describe: sumDescribe,
+    focus: 0, group: true, ghostBar: true,
+    base: (f, i) => sumPos(i)[1] + 0.04 + (layerActive(LAYERS[i].role, f) ? GH * keptShare(f) : 0),
+    height: (f, i) => onlyKept ? 0 : GH - (layerActive(LAYERS[i].role, f) ? GH * keptShare(f) : 0), paint: () => mix(C.ink, C.bg, 0.35)});
+
+  // three instanced meshes over the same instances and colors: solid, ghost (translucent) and wire (the discarded
+  // bars' outlines); an instance is drawn by one of them, the others hold it at scale 0
+  const geo = new THREE.BoxGeometry(1, 1, 1), total = segs.reduce((s, x) => s + x.count, 0);
+  const colors = new THREE.InstancedBufferAttribute(new Float32Array(3 * total), 3).setUsage(THREE.DynamicDrawUsage);
+  const make = mat => {
+    const m = new THREE.InstancedMesh(geo, mat, total);
+    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.instanceColor = colors; m.frustumCulled = false;
+    m.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 8, 0), 200);
+    for (let i = 0; i < total; i++) m.setMatrixAt(i, ZERO);
+    scene.add(m); return m;
+  };
+  mesh = make(new THREE.MeshLambertMaterial({color: 0xffffff}));
+  ghost = make(new THREE.MeshBasicMaterial({color: 0xffffff, transparent: true, opacity: 0.28, depthWrite: false}));
+  wire = make(new THREE.MeshBasicMaterial({color: 0xffffff, wireframe: true, transparent: true, opacity: 0.7, depthWrite: false}));
+  for (let i = 0; i < total; i++) { COLOR.setRGB(C.zero.r, C.zero.g, C.zero.b, THREE.SRGBColorSpace); mesh.setColorAt(i, COLOR); }
+  colors.needsUpdate = true;
+  activeKey = undefined;
+  // phase frames (outlines) and labels
+  const layer = (role, y, x1, z0, z1) => {
+    const box = new THREE.Box3(new THREE.Vector3(GX - 0.8, y - 0.45, z0), new THREE.Vector3(x1, y + 0.5, z1));
+    const obj = new THREE.Box3Helper(box, 0x888888); scene.add(obj); frames.push({role, obj});
+  };
+  for (const L of LAYERS) layer(L.role, L.y, typeof L.role === 'number' && L.role >= 1 && L.role <= 4 ? N * PX : -1.6, -4.6, 5.5);
+  layerLabels = LAYERS.map(L => dynLabel(GX - 0.4, L.y + GH + 0.45, 0.6, 20, 1.0));  // in the gap above the layer's columns
+  label('gate groups: solid = ran, result kept · ghost on top = ran, discarded by a selector', GX - 0.6, YFIN + GH + 1.1, 0.6, 30, 1.25);
+  label('all gates this tick: kept (yellow) / discarded (ghost)', SX - 4, Y(0) - 1.4, 0.6, 12, 0.9);
   label('token stream →', 0, -0.9, 0.6); label('logits', -21.5, YLOG + 1.6, 0.4);
   for (let b = 1; b <= 4; b++) label(`K/V bank ${b}`, N * PX + 1, Y(b), -2.5);
   for (const a of arcs) scene.add(a.obj);
   beam = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, Y(3) - Y(2), 12), new THREE.MeshBasicMaterial({color: 0xffffff, transparent: true, opacity: 0}));
   beam.position.set(-5.2, YSKILL, -0.1); scene.add(beam);
-  for (const s of segs) s.last = undefined;
+  for (const s of segs) s.last = s.where = undefined;
   focus('all');
   buildFocus();
 }
@@ -230,12 +251,27 @@ function scaled(a, i) { let m = maxes.get(a); if (m === undefined) { m = maxAbs(
 function bankMax(f) { if (f._bank === undefined) { const k = maxAbs(f.values.KS), v = maxAbs(f.values.VS); f._bank = k > v ? k : v; } return f._bank; }
 function argmax(l) { if (l._arg === undefined) { let j = 0; for (let i = 1; i < l.length; i++) if (l[i] > l[j]) j = i; l._arg = j; } return l._arg; }
 const where = cf => cf ? `tick ${cf.tick}, position ${cf.pos}` : 'not run yet';
-function label(text, x, y, z) {
-  const cv = document.createElement('canvas'), g = cv.getContext('2d'); cv.width = 512; cv.height = 64;
-  g.font = '600 34px system-ui, sans-serif'; g.fillStyle = `rgb(${[C.ink.r, C.ink.g, C.ink.b].map(v => Math.round(255 * v))})`; g.fillText(text, 4, 44);
-  const sp = new THREE.Sprite(new THREE.SpriteMaterial({map: new THREE.CanvasTexture(cv), transparent: true, depthWrite: false}));
-  sp.scale.set(6, 0.75, 1); sp.position.set(x + 3, y, z); sp.center.set(0, 0.5); scene.add(sp); labels.push(sp);
+function dynLabel(x, y, z, w = 6, h = 0.75) {
+  const cv = document.createElement('canvas'), g = cv.getContext('2d'); cv.width = Math.round(64 * w / h); cv.height = 64;
+  const tex = new THREE.CanvasTexture(cv);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({map: tex, transparent: true, depthWrite: false, depthTest: false}));
+  sp.renderOrder = 10;  // labels are always readable, drawn over the columns
+  sp.scale.set(w, h, 1); sp.position.set(x, y, z); sp.center.set(0, 0.5); scene.add(sp); labels.push(sp);
+  let last = null;
+  return {set(text, color = C.ink) {
+    if (text === last) return;
+    last = text; g.clearRect(0, 0, cv.width, cv.height);
+    g.font = '600 34px system-ui, sans-serif'; g.fillStyle = `rgb(${[color.r, color.g, color.b].map(v => Math.round(255 * v))})`;
+    g.fillText(text, 4, 44); tex.needsUpdate = true; needsRender = true;
+  }};
 }
+function label(text, x, y, z, w = 6, h = 0.75) { dynLabel(x, y, z, w, h).set(text); }
+// the phases as layers: begin, the blocks, the skill, finish
+const LAYERS = [{name: 'begin', role: 0, y: Y(0)}, ...[1, 2, 3, 4].map(b => ({name: `block ${b}`, role: b, y: Y(b)})),
+  {name: 'skill', role: 'skill', y: YSKILL}, {name: 'finish', role: 5, y: YFIN}];
+let layerLabels = [];
+const layerActive = (role, f) => role === 'skill' ? !!(runMode === 'token' ? f.obs.finish[0] : f.obs.block[CUT]) : roleOf(f) === role;
+const activeName = f => { const r = roleOf(f); return r >= 0 ? ROLES[r] : 'idle'; };
 
 // ---------------------------------------------------------------------------------------------- attention arcs
 const ARC = 8;
@@ -282,26 +318,49 @@ function paint(f) {
   if (f.tick) depthAt.set(f.scalars.ctx_address, depthAt.get(f.scalars.ctx_address) ?? Number(f.values.ctx_before[0]));
   const ic = mesh.instanceColor;
   ic.clearUpdateRanges();
-  mesh.instanceMatrix.clearUpdateRanges();
-  let touched = false;
+  for (const m of [mesh, ghost, wire]) m.instanceMatrix.clearUpdateRanges();
+  // which layer the shared gates act as this tick: the other layers' cells are drawn as ghosts
+  const key = LAYERS.map(L => layerActive(L.role, f) ? 1 : 0).join('');
+  const relayer = key !== activeKey;
+  activeKey = key;
+  let touched = false, moved = false;
   for (const s of segs) {
-    const key = s.key(f);
-    if (key === s.last) continue;                    // the source of this segment did not change: keep its colors
-    s.last = key; touched = true;
-    for (let i = 0; i < s.count; i++) {
-      const c = s.paint(f, i);
-      COLOR.setRGB(c.r, c.g, c.b, THREE.SRGBColorSpace); mesh.setColorAt(s.start + i, COLOR);
-    }
-    ic.addUpdateRange(3 * s.start, 3 * s.count);
-    if (s.height) {                                  // bars: heights from the frame (logits, kept / discarded gates)
+    const where = s.ghostBar ? 'bar' : s.layer !== undefined && !layerActive(s.layer, f) ? 'ghost' : 'solid';
+    const fresh = s.key(f) !== s.last;
+    if (fresh) {                                     // the source of this segment changed: repaint it
+      s.last = s.key(f); touched = true;
       for (let i = 0; i < s.count; i++) {
-        const h = s.height(f, i), [x, y, z] = s.at(i);
-        MAT.compose(V.set(x, y + h / 2, z), Q, S.set(s.size[0], h, s.size[2])); mesh.setMatrixAt(s.start + i, MAT);
+        const c = s.paint(f, i);
+        COLOR.setRGB(c.r, c.g, c.b, THREE.SRGBColorSpace); mesh.setColorAt(s.start + i, COLOR);
       }
-      mesh.instanceMatrix.addUpdateRange(16 * s.start, 16 * s.count); mesh.instanceMatrix.needsUpdate = true;
+      ic.addUpdateRange(3 * s.start, 3 * s.count);
+    }
+    if ((fresh && s.height) || where !== s.where || (relayer && s.layer !== undefined)) {
+      s.where = where; moved = true;
+      for (let i = 0; i < s.count; i++) {
+        const [x, y, z] = s.at(i);
+        if (s.height) {                              // bars: heights from the frame (logits, kept / discarded gates)
+          const h = s.height(f, i), b = s.base ? s.base(f, i) : y;
+          MAT.compose(V.set(x, b + h / 2, z), Q, S.set(s.size[0], Math.max(h, 1e-4), s.size[2]));
+          if (h <= 0) MAT.copy(ZERO);
+        } else MAT.compose(V.set(x, y, z), Q, S.set(...s.size));
+        mesh.setMatrixAt(s.start + i, where === 'solid' ? MAT : ZERO);
+        ghost.setMatrixAt(s.start + i, where !== 'solid' ? MAT : ZERO);
+        wire.setMatrixAt(s.start + i, where === 'bar' ? MAT : ZERO);
+      }
+      for (const m of [mesh, ghost, wire]) m.instanceMatrix.addUpdateRange(16 * s.start, 16 * s.count);
     }
   }
   if (touched) ic.needsUpdate = true;
+  if (moved) for (const m of [mesh, ghost, wire]) m.instanceMatrix.needsUpdate = true;
+  LAYERS.forEach((L, i) => {
+    let kept = 0, g = 0; for (let c = 0; c < comps.length; c++) { kept += f.agg.keep[c]; g += comps[c].gates; }
+    const share = g ? 100 * kept / g : 0;
+    if (!f.tick) layerLabels[i].set(L.name);
+    else if (layerActive(L.role, f)) layerLabels[i].set(f.agg.split ? `${L.name} ▶ this tick: ${share.toFixed(0)} % kept · ${(100 - share).toFixed(0)} % ran, discarded`
+      : `${L.name} ▶ this tick (kept analysis off)`, C.ink);
+    else layerLabels[i].set(`${L.name} · ghost (the gates run as ${activeName(f)})`, mix(C.ink, C.bg, 0.5));
+  });
   for (const a of arcs) paintArcs(a);
   const role = roleOf(f);
   for (const fr of frames) {
@@ -341,7 +400,7 @@ function pick(e) {
   const r = renderer.domElement.getBoundingClientRect();
   mouse.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
   ray.setFromCamera(mouse, camera);
-  const hit = ray.intersectObject(mesh, false)[0];
+  const hit = ray.intersectObjects([mesh, ghost], false)[0];
   if (!hit) return null;
   const id = hit.instanceId;
   let lo = 0, hi = segs.length - 1;
@@ -354,9 +413,9 @@ function focus(target) {
   const N = info?.meta.capacity ?? 160;
   let center, dist;
   const used = Math.max(32, latest ? latest.scalars.at + 4 : 32) * PX;  // the positions in use so far
-  if (target === 'all') { center = new THREE.Vector3((used - 22) / 2, YFIN / 2, 0); dist = 18 + 0.85 * (used + 22);
+  if (target === 'all') { center = new THREE.Vector3((used + GX) / 2 + 4, YFIN / 2 + 0.8, 0); dist = 10 + 0.98 * (used - GX);  // (the legend covers the right)
     tween = {t0: performance.now(), from: [controls.target.clone(), camera.position.clone()],
-      to: [center, center.clone().add(new THREE.Vector3(-0.32, 0.42, 1).normalize().multiplyScalar(dist))]};
+      to: [center, center.clone().add(new THREE.Vector3(-0.1, 0.36, 1).normalize().multiplyScalar(dist))]};
     return; }
   else if (target === 'stream') { center = new THREE.Vector3(used / 2, 0, -1); dist = 12 + used; }
   else if (typeof target === 'number') { center = new THREE.Vector3(-10, target, 0); dist = 26; }
