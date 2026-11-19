@@ -1,0 +1,33 @@
+{
+  "id": "L1",
+  "status": "exploratory localization; confirmation not run",
+  "component": "attn.quant",
+  "phase": 1,
+  "observation": "Four phase-1 attention components transfer both book and first operand in the parent question. Choose the smallest component among those equivalent complete outcomes.",
+  "novel_question": "How the parent writes BOOK into a child question is explicitly untraced in the prior mechanism report.",
+  "known_alternative": "Changing early prompt encoding may simply reproduce the already-known operand/cache pathway; temporal tests must distinguish encoding from retrieval.",
+  "temporal_scope": "All nine phase-1 forwards before the first changed emitted BOOK token; later forwards cannot cause that earlier token.",
+  "screen_case": [
+    "delegate",
+    11,
+    15,
+    1
+  ],
+  "donor": [
+    "delegate",
+    2,
+    15,
+    0
+  ],
+  "candidate_ticks": [
+    2,
+    8,
+    14,
+    20,
+    26,
+    32,
+    38,
+    44,
+    50
+  ]
+}
