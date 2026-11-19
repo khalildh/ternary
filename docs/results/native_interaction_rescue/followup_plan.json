@@ -1,0 +1,7 @@
+{
+  "status": "Recorded after twin factorials and initial candidate rescues; before fresh interventions",
+  "observation": "Head-output factorial interaction is exactly zero before shared quantization. Shared absmax is the earliest measured nonzero interaction. Full quantizer restoration rescues exactly; restoring its shared maximum alone leaves the malformed joint question in the initial A case. Normalization/FFN-only restoration leaves a residual bypass.",
+  "followup": "Extend shared-maximum and full-quantizer rescues to B-only and C-only removal in the two discovery twins. Include matched reproduction where within bounds; retain the out-of-range cases but exclude them from structured-equivalence and mediation claims. Run the two prior-exception factorials and joint shared-maximum, full-quantizer and normalization rescue/reproduction controls.",
+  "domain_observation": "Lowered round32 is a 40-bit bounded circuit. Transplanting the joint-ablation maximum into the intact input makes its rounded-code input exceed 2^40 in both discovery twins. Native and lowered programs still agree, but the high-level unbounded quantizer differs. This is an invalid generalization of the lowering outside its contract, not a discovered learned mechanism.",
+  "next": "Freeze fresh-case predictions after these diagnostics. Compare book-score interaction before/after fixing the shared maximum, and partial FFN versus complete post-attention restoration. No new cases will be selected from intervention outcomes."
+}
