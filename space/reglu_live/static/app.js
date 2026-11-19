@@ -2,7 +2,7 @@
 // Every number shown comes from a frame (copies of the executor's memory, int64 as BigInt64Array). The page only
 // scales values for color, sorts the logits, and sums the per-node counts into their provenance groups.
 import * as T from './toy.js';
-import {$, ROLES, CUT, hooks, start, roleOf, phaseFrame, publicAnswer, liveSummary, withNumber, data, pack, info, loaded, running, done,
+import {$, ROLES, CUT, hooks, start, reportError, roleOf, phaseFrame, publicAnswer, liveSummary, withNumber, data, pack, info, loaded, running, done,
   latest, comps, order, colFrame, history, records, events, countsOk, countChecks, task, runPrompt, runMode} from './session.js';
 
 let dirty = false, prevRegs = null, selected = null;
@@ -129,6 +129,9 @@ function drawHeads(el, cf) {
 
 function render() {
   requestAnimationFrame(render);
+  try { draw(); } catch (e) { reportError('the 2D frame', e); }
+}
+function draw() {
   if (!dirty || !latest || !pack) return;
   dirty = false;
   const f = latest;

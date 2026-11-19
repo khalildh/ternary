@@ -58,9 +58,10 @@ function aggregate(f) {
   for (const k of ['ev', 'ch', 'nz', 'keep', 'keepo', 'chkeep']) a[k] = new Uint32Array(n);
   if (f.counts) {
     let sum = 0;
+    const have = Object.keys(a).filter(k => f.counts[k]);  // keep / keepo / chkeep only with the kept analysis on
     for (let i = 0; i < nodeComp.length; i++) {
       const c = nodeComp[i];
-      for (const k in a) a[k][c] += f.counts[k][i];
+      for (const k of have) a[k][c] += f.counts[k][i];
       sum += f.counts.ev[i];
     }
     if (f.tick) { countChecks++; if (sum !== f.evaluated) countsOk = false; }
@@ -69,8 +70,15 @@ function aggregate(f) {
   if (!a.split) for (let c = 0; c < n; c++) { a.keep[c] = a.keepo[c] = comps[c].gates; a.chkeep[c] = a.ch[c]; }
   return a;
 }
+export const pageErrors = [];  // failures while taking in or drawing a frame: shown by the pages, never silent
+export function reportError(where, e) {
+  pageErrors.push(`${where}: ${e?.message || e}`);
+  if (pageErrors.length > 20) pageErrors.shift();
+  console.error(where, e);
+  status(`Error in ${where}: ${e?.message || e} (see the console)`);
+}
 function onFrame(f) {
-  f.agg = aggregate(f);
+  try { f.agg = aggregate(f); } catch (e) { reportError('the frame counts', e); f.agg = aggregate({...f, counts: null}); }
   f.pos = f.scalars.ctx_address;
   const role = roleOf(f);
   if (f.tick === 0) { colFrame = []; history = []; records = []; events = []; }
@@ -79,7 +87,7 @@ function onFrame(f) {
   records.push(...f.records); events.push(...f.events);
   if (f.done) done = true;
   latest = f;
-  hooks.frame(f);
+  try { hooks.frame(f); } catch (e) { reportError('the page', e); }
 }
 // the frame a column / layer shows: phase role 0..5, or 'skill' (block 2 in inline delivery, finish in token)
 export function phaseFrame(role) {
@@ -104,7 +112,8 @@ export function withNumber(t) {
   return name;
 }
 export function liveSummary(f) {  // window.__live, for headless checks
-  return {tick: f.tick, done: f.done, error: f.error, answer: done ? publicAnswer() : null, countsOk, countChecks, records: records.length};
+  return {tick: f.tick, done: f.done, error: f.error, answer: done ? publicAnswer() : null, countsOk, countChecks, records: records.length,
+    pageErrors: pageErrors.slice()};
 }
 
 // ---------------------------------------------------------------------------------------------- worker messages and controls
