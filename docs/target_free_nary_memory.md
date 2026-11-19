@@ -1,6 +1,8 @@
-# Target-free N-arity memory experiment
+# Target-free N-arity memory experiment with binary roles
 
-The [Tern program](../examples/target_free_nary_memory.tern) runs the next integrated experiment: it learns integer/trit factors from complete stored associations **without being told which role is the answer**, keeps exact observed records, writes sparse projection cells, and queries arbitrary positions with missing values and up to two wrong observed bits. The [raw run](../examples/target_free_nary_memory_results.txt) contains each seed and cue condition. The controlled rule is used to create and score data; the learner sees positive tuples, validation labels, and no target-role designation.
+The association values in this experiment are **bits (0 or 1)**. Its factor gains and arithmetic are integer/trit valued, but the roles themselves are not trits. The corrected [trit-role experiment](target_free_trit_memory.md) tests associations whose values are `−1, 0, +1`.
+
+The [Tern program](../examples/target_free_nary_memory.tern) runs the earlier integrated experiment: it learns integer/trit factors from complete stored associations **without being told which role is the answer**, keeps exact observed records, writes sparse projection cells, and queries arbitrary positions with missing values and up to two wrong observed bits. The [raw run](../examples/target_free_nary_memory_results.txt) contains each seed and cue condition. The controlled rule is used to create and score data; the learner sees positive tuples, validation labels, and no target-role designation.
 
 ## Memory and decoder
 
