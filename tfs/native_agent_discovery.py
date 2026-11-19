@@ -67,17 +67,17 @@ class Network(ExportedNetwork):
         super().__init__(directory);self.program=SurveyProgram(directory)
         self.reference=None;self.exp={};self.donor=None;self.tick=0;self.capture=False
         self.raw_checked=0;self.hash=hashlib.sha256();self.counts=np.zeros((self.program.ng,3),np.uint64)
-        self.last_context=None;self.last_logits=None;self.changed_by_tick=[]
+        self.last_context=None;self.last_logits=None;self.changed_by_tick=[];self.executed_tick_ids=[]
 
     def configure(self,exp=None,donor=None,capture=False,reference=None):
         self.exp=exp or {};self.donor=donor;self.capture=capture;self.reference=reference
-        self.tick=0;self.raw_checked=0;self.hash=hashlib.sha256();self.counts[:]=0;self.changed_by_tick=[]
+        self.tick=0;self.raw_checked=0;self.hash=hashlib.sha256();self.counts[:]=0;self.changed_by_tick=[];self.executed_tick_ids=[]
 
     def scalar(self,flat,key):return int(flat[self.layout[key]['start']])
 
     def step(self,flat):
         context=tuple(self.scalar(flat,k) for k in ('phase','at','ctx_owner','ctx_address'))
-        self.last_context=context;self.tick+=1;e=self.exp
+        self.last_context=context;self.tick+=1;self.executed_tick_ids.append(self.tick);e=self.exp
         p=self.layout['logits'];self.last_logits=flat[p['start']:p['stop']].tolist()
         active=bool(e) and (e.get('phase') is None or context[0]==e['phase'])
         if e.get('ticks') is not None:active=active and self.tick in e['ticks']
@@ -123,6 +123,7 @@ def result(run,net,case,error,seconds,decisions):
         actors=actors,actor_count=len(actors),delegation_requests=run.tokens.count(D.ASK),skill_events=run.events,
         records=run.records,decision_logits=decisions,changed_branch_decisions=int(net.counts[:,2].sum()),
         changed_by_tick=net.changed_by_tick,branch_profile={c:dict(zip(('evaluations','positive','changed'),map(int,net.counts[i]))) for i,c in enumerate(net.program.components)},
+        executed_tick_ids=net.executed_tick_ids,profile_scope='Directly executed ticks only; cached unchanged stretches are excluded.',
         raw_values_checked=net.raw_checked,raw_output_sha256=net.hash.hexdigest(),
         final_state_sha256=hashlib.sha256(b''.join(v.tobytes() for v in run.state.values())).hexdigest())
 
@@ -171,7 +172,7 @@ def baseline(net,case,path,original):
     return Trace(path)
 
 
-def execute(net,own,donor,experiment,reuse=True):
+def execute(net,own,donor,experiment,reuse=True,convergence=True):
     if own.meta['manifest_sha256']!=sha(net.program.directory/'manifest.json'):raise ValueError('trace program identity')
     if donor and donor.meta['manifest_sha256']!=own.meta['manifest_sha256']:raise ValueError('donor identity')
     net.configure(experiment,donor=donor);run=Run(net);begin=0
@@ -183,16 +184,31 @@ def execute(net,own,donor,experiment,reuse=True):
     if begin:
         nr,ne,_=own.meta['steps'][begin-1]
         run.records=copy.deepcopy(own.result['records'][:nr]);run.events=copy.deepcopy(own.result['skill_events'][:ne])
-    error=None;start=time.perf_counter()
+    error=None;start=time.perf_counter();skipped=0
     try:
-        for _ in range(begin,net.meta['capacity']*net.meta['ticks_per_token']+1):
+        while run.ticks<net.meta['capacity']*net.meta['ticks_per_token']+1:
             obs=run.tick()
             if obs['begin'][0]:decisions.append(dict(tick=run.ticks,at=int(run.state['ctx_address'][0]),owner=int(run.state['ctx_owner'][0]),
                 token=int(run.state['ctx_token'][0]),forced=bool(run.state['ctx_forced'][0]),logits=net.last_logits))
             if obs['stopped'][0]:break
+            t=run.ticks
+            if convergence and t<own.T and np.array_equal(flat_state(run),own.states[t]):
+                # Equal complete recurrent state implies equal execution until
+                # the next scheduled intervention. Preserve all earlier records,
+                # then append only the baseline observations from that interval.
+                next_i=next((i for i in eligible if i>=t),own.T-1)
+                next_i=min(next_i,own.T-1)
+                if next_i>t:
+                    nr,ne,_=own.meta['steps'][t-1];nr2,ne2,_=own.meta['steps'][next_i-1]
+                    run.records.extend(copy.deepcopy(own.result['records'][nr:nr2]))
+                    run.events.extend(copy.deepcopy(own.result['skill_events'][ne:ne2]))
+                    decisions.extend(copy.deepcopy([d for d in own.result['decision_logits'] if t<d['tick']<=next_i]))
+                    run.state=decode(net,own.states[next_i].astype(np.int64))
+                    skipped+=next_i-t;run.ticks=next_i;net.tick=next_i
     except (ValueError,ArithmeticError) as exc:error=str(exc)
     row=result(run,net,own.case,error,time.perf_counter()-start,decisions)
-    row.update(prefix_ticks_reused=begin,effect=compare(own.result,row))
+    row.update(prefix_ticks_reused=begin,converged_ticks_reused=skipped,
+               execution_engine='native-exact-convergence-v1',effect=compare(own.result,row))
     row['margin_effect']=margin_effect(own.result,row)
     return row
 
@@ -238,7 +254,7 @@ def init_worker(exported):
 
 def work(job):
     own=Trace(job['own']);donor=Trace(job['donor']) if job.get('donor') else None
-    row=execute(WORKER,own,donor,job['experiment'],reuse=job.get('reuse',True))
+    row=execute(WORKER,own,donor,job['experiment'],reuse=job.get('reuse',True),convergence=job.get('convergence',True))
     row['job']=job;write(job['out'],row)
     return dict(out=job['out'],correct=row['correct'],answer=row['answer'],error=row['error'],
                 answer_changed=row['effect']['answer_changed'],margin=row['margin_effect'],seconds=row['seconds'])
