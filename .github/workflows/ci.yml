@@ -37,7 +37,7 @@ jobs:
         with: {fetch-depth: 2}  # a PR checks out its merge commit, whose first parent is the base
       - id: plan
         env:
-          FULL: ${{ inputs.full || github.event_name != 'pull_request' }}
+          FULL: "true"  # TEMP measurement
         run: |
           if [ "$FULL" = true ]; then
             python3 scripts/affected.py --ci "$GITHUB_OUTPUT" tern/

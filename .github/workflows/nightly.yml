@@ -4,6 +4,7 @@
 name: nightly
 
 on:
+  pull_request:  # TEMP measurement
   schedule:
     - cron: "17 7 * * *"  # 07:17 UTC daily; the Mac on Sundays
   workflow_dispatch:
@@ -14,7 +15,7 @@ on:
         default: true
 
 concurrency:
-  group: nightly
+  group: nightly-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -36,8 +37,8 @@ jobs:
         with: {fetch-depth: 50}
       - id: plan
         env:
-          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
-          MAC_INPUT: ${{ inputs.macos }}
+          MANUAL: "true"  # TEMP
+          MAC_INPUT: "true"  # TEMP
         run: |
           recent=$(git log --since=25.hours --format=%h | wc -l)
           if [ "$MANUAL" = true ] || [ "$recent" -gt 0 ]; then echo changed=true; else echo changed=false; fi >> "$GITHUB_OUTPUT"
