@@ -153,13 +153,14 @@ def write_report(out,summary,results):
         f"Natural execution matched the original native program on {summary['baseline_runs']} runs, "
         f"{summary['baseline_ticks']:,} ticks and {summary['baseline_raw_values_checked']:,} raw scalar comparisons.",'',
         'These experiments change C predicates, not donor activation values. Every outcome, including failures and nulls, is retained in [runs.jsonl](runs.jsonl).','',
-        '| Run | Task | Code intervention | Answer | Correct | Changed decisions |',
-        '|---:|---|---|---|---|---:|']
+        '| Run | Task | Code intervention | Answer | Correct | Completion | Changed decisions |',
+        '|---:|---|---|---|---|---|---:|']
     for row in results:
         e=row['experiment']
         label='natural' if e['mode']=='natural' else f"{e['mode']} {e['component']} / phase {e['phase']}"
         if e.get('tick') is not None:label+=f" / tick {e['tick']}"
-        lines.append(f"| {row['id']} | {', '.join(map(str,row['case']))} | {label} | {' '.join(row['answer']) or '(none)'} | {row['correct']} | {row['changed_branch_decisions']:,} |")
+        completion='error' if row['error'] else 'fault' if row['fault'] else 'halted' if row['halted'] else 'budget exhausted'
+        lines.append(f"| {row['id']} | {', '.join(map(str,row['case']))} | {label} | {' '.join(row['answer']) or '(none)'} | {row['correct']} | {completion} | {row['changed_branch_decisions']:,} |")
     lines+=['','## What each intervention establishes','']
     for row in results:
         if 'effect' not in row:continue

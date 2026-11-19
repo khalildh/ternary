@@ -4,46 +4,46 @@ Natural execution matched the original native program on 7 runs, 1,303 ticks and
 
 These experiments change C predicates, not donor activation values. Every outcome, including failures and nulls, is retained in [runs.jsonl](runs.jsonl).
 
-| Run | Task | Code intervention | Answer | Correct | Changed decisions |
-|---:|---|---|---|---|---:|
-| 0 | leaf, 2, 3, 0 | natural | label2 | True | 0 |
-| 1 | leaf, 2, 3, 1 | natural | label23 | True | 0 |
-| 2 | delegate, 4, 7, 1 | natural | label0 | True | 0 |
-| 3 | nested, 5, 3, 0 | natural | label28 | True | 0 |
-| 4 | chain, 2, 3, 0, 4 | natural | label18 | True | 0 |
-| 5 | siblings, 1, 9, 1, 3, 5 | natural | label20 label5 | True | 0 |
-| 6 | leaf, 2, 3, 0 | close skill.projection / phase 2 | label8 | False | 1,989 |
-| 7 | leaf, 2, 3, 0 | close skill.projection / phase 1 | label2 | True | 1,989 |
-| 8 | leaf, 2, 3, 0 | close ffn.codes / phase 2 | label2 | True | 43,278 |
-| 9 | leaf, 2, 3, 0 | close actor.control / phase 0 | label28 | False | 20,608 |
-| 10 | leaf, 2, 3, 1 | close skill.projection / phase 2 | label8 | False | 1,989 |
-| 11 | leaf, 2, 3, 1 | close skill.projection / phase 1 | label23 | True | 1,989 |
-| 12 | leaf, 2, 3, 1 | close ffn.codes / phase 2 | label23 | True | 43,275 |
-| 13 | leaf, 2, 3, 1 | close actor.control / phase 0 | label28 | False | 20,608 |
-| 14 | delegate, 4, 7, 1 | close skill.projection / phase 2 | label1 | False | 6,630 |
-| 15 | delegate, 4, 7, 1 | close skill.projection / phase 1 | label0 | True | 6,630 |
-| 16 | delegate, 4, 7, 1 | close ffn.codes / phase 2 | label0 | True | 144,294 |
-| 17 | delegate, 4, 7, 1 | close actor.control / phase 0 | UNKNOWN | False | 20,608 |
-| 18 | nested, 5, 3, 0 | close skill.projection / phase 2 | label8 | False | 11,492 |
-| 19 | nested, 5, 3, 0 | close skill.projection / phase 1 | label28 | True | 11,492 |
-| 20 | nested, 5, 3, 0 | close ffn.codes / phase 2 | label28 | True | 250,144 |
-| 21 | nested, 5, 3, 0 | close actor.control / phase 0 | label4 | False | 20,608 |
-| 22 | chain, 2, 3, 0, 4 | close skill.projection / phase 2 | label29 | False | 11,492 |
-| 23 | chain, 2, 3, 0, 4 | close skill.projection / phase 1 | label18 | True | 11,492 |
-| 24 | chain, 2, 3, 0, 4 | close ffn.codes / phase 2 | label18 | True | 250,132 |
-| 25 | chain, 2, 3, 0, 4 | close actor.control / phase 0 | UNKNOWN | False | 20,608 |
-| 26 | siblings, 1, 9, 1, 3, 5 | close skill.projection / phase 2 | label7 label30 | False | 12,155 |
-| 27 | siblings, 1, 9, 1, 3, 5 | close skill.projection / phase 1 | label20 label5 | True | 12,155 |
-| 28 | siblings, 1, 9, 1, 3, 5 | close ffn.codes / phase 2 | label20 label5 | True | 264,580 |
-| 29 | siblings, 1, 9, 1, 3, 5 | close actor.control / phase 0 | (none) | False | 20,608 |
-| 30 | leaf, 7, 4, 0 | natural | label17 | True | 0 |
-| 31 | leaf, 2, 3, 0 | replay ffn.codes / phase 2 / tick 15 | label2 | True | 475 |
-| 32 | leaf, 2, 3, 0 | replay ffn.codes / phase 2 / tick 21 | label2 | True | 372 |
-| 33 | leaf, 2, 3, 0 | replay ffn.codes / phase 2 / tick 27 | label2 | True | 552 |
-| 34 | leaf, 2, 3, 0 | replay ffn.codes / phase 2 / tick 33 | label2 | True | 236 |
-| 35 | leaf, 2, 3, 0 | replay ffn.codes / phase 2 / tick 39 | label2 | True | 303 |
-| 36 | leaf, 2, 3, 0 | replay ffn.codes / phase 2 / tick 45 | label2 | True | 352 |
-| 37 | leaf, 2, 3, 0 | replay ffn.codes / phase 2 / tick 51 | label2 | True | 359 |
+| Run | Task | Code intervention | Answer | Correct | Completion | Changed decisions |
+|---:|---|---|---|---|---|---:|
+| 0 | leaf, 2, 3, 0 | natural | label2 | True | halted | 0 |
+| 1 | leaf, 2, 3, 1 | natural | label23 | True | halted | 0 |
+| 2 | delegate, 4, 7, 1 | natural | label0 | True | halted | 0 |
+| 3 | nested, 5, 3, 0 | natural | label28 | True | halted | 0 |
+| 4 | chain, 2, 3, 0, 4 | natural | label18 | True | halted | 0 |
+| 5 | siblings, 1, 9, 1, 3, 5 | natural | label20 label5 | True | halted | 0 |
+| 6 | leaf, 2, 3, 0 | close skill.projection / phase 2 | label8 | False | halted | 1,989 |
+| 7 | leaf, 2, 3, 0 | close skill.projection / phase 1 | label2 | True | halted | 1,989 |
+| 8 | leaf, 2, 3, 0 | close ffn.codes / phase 2 | label2 | True | halted | 43,278 |
+| 9 | leaf, 2, 3, 0 | close actor.control / phase 0 | label28 | False | budget exhausted | 20,608 |
+| 10 | leaf, 2, 3, 1 | close skill.projection / phase 2 | label8 | False | halted | 1,989 |
+| 11 | leaf, 2, 3, 1 | close skill.projection / phase 1 | label23 | True | halted | 1,989 |
+| 12 | leaf, 2, 3, 1 | close ffn.codes / phase 2 | label23 | True | halted | 43,275 |
+| 13 | leaf, 2, 3, 1 | close actor.control / phase 0 | label28 | False | budget exhausted | 20,608 |
+| 14 | delegate, 4, 7, 1 | close skill.projection / phase 2 | label1 | False | halted | 6,630 |
+| 15 | delegate, 4, 7, 1 | close skill.projection / phase 1 | label0 | True | halted | 6,630 |
+| 16 | delegate, 4, 7, 1 | close ffn.codes / phase 2 | label0 | True | halted | 144,294 |
+| 17 | delegate, 4, 7, 1 | close actor.control / phase 0 | UNKNOWN | False | budget exhausted | 20,608 |
+| 18 | nested, 5, 3, 0 | close skill.projection / phase 2 | label8 | False | halted | 11,492 |
+| 19 | nested, 5, 3, 0 | close skill.projection / phase 1 | label28 | True | halted | 11,492 |
+| 20 | nested, 5, 3, 0 | close ffn.codes / phase 2 | label28 | True | halted | 250,144 |
+| 21 | nested, 5, 3, 0 | close actor.control / phase 0 | label4 | False | budget exhausted | 20,608 |
+| 22 | chain, 2, 3, 0, 4 | close skill.projection / phase 2 | label29 | False | halted | 11,492 |
+| 23 | chain, 2, 3, 0, 4 | close skill.projection / phase 1 | label18 | True | halted | 11,492 |
+| 24 | chain, 2, 3, 0, 4 | close ffn.codes / phase 2 | label18 | True | halted | 250,132 |
+| 25 | chain, 2, 3, 0, 4 | close actor.control / phase 0 | UNKNOWN | False | budget exhausted | 20,608 |
+| 26 | siblings, 1, 9, 1, 3, 5 | close skill.projection / phase 2 | label7 label30 | False | halted | 12,155 |
+| 27 | siblings, 1, 9, 1, 3, 5 | close skill.projection / phase 1 | label20 label5 | True | halted | 12,155 |
+| 28 | siblings, 1, 9, 1, 3, 5 | close ffn.codes / phase 2 | label20 label5 | True | halted | 264,580 |
+| 29 | siblings, 1, 9, 1, 3, 5 | close actor.control / phase 0 | (none) | False | budget exhausted | 20,608 |
+| 30 | leaf, 7, 4, 0 | natural | label17 | True | halted | 0 |
+| 31 | leaf, 2, 3, 0 | replay ffn.codes / phase 2 / tick 15 | label2 | True | halted | 475 |
+| 32 | leaf, 2, 3, 0 | replay ffn.codes / phase 2 / tick 21 | label2 | True | halted | 372 |
+| 33 | leaf, 2, 3, 0 | replay ffn.codes / phase 2 / tick 27 | label2 | True | halted | 552 |
+| 34 | leaf, 2, 3, 0 | replay ffn.codes / phase 2 / tick 33 | label2 | True | halted | 236 |
+| 35 | leaf, 2, 3, 0 | replay ffn.codes / phase 2 / tick 39 | label2 | True | halted | 303 |
+| 36 | leaf, 2, 3, 0 | replay ffn.codes / phase 2 / tick 45 | label2 | True | halted | 352 |
+| 37 | leaf, 2, 3, 0 | replay ffn.codes / phase 2 / tick 51 | label2 | True | halted | 359 |
 
 ## What each intervention establishes
 
