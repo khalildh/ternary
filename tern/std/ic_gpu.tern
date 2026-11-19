@@ -1,0 +1,197 @@
+# The Interaction Calculus reducer as gpu kernels (docs/ic.md, step 3): the net of tern/std/ic.tern on the device,
+# reduced round by round, deterministically. Same normal forms and the same interaction counts as ic.reduce and the
+# spec tern/ic_ref.py (tests/test_ic_gpu.py); the heap layout is a function of the net alone, the same bits on every
+# device and in the interpreter's simulation.
+#
+#   import ic
+#   import ic_gpu
+#   let net = unwrap(ic.compile(unwrap(ic.parse(src))))
+#   let out = unwrap(ic_gpu.reduce(net, limit))      # a reduced ic.Net: ic.readback(out), ic.show_stats(out)
+#   ic_gpu.run(src, limit)                            # Result[ic.Done, str], as ic.run
+#
+# tern's gpu kernels have no atomic exchange and treat every race as an error (docs/LANGUAGE.md §32), so this is
+# not HVM's linking by atomic exchange. A round is a fixed sequence of launches, each thread writing only what it
+# owns:
+#   1. mark     a thread per node: is it the owner (the lower node) of an active pair, how many nodes its rule
+#               makes, is it a free slot
+#   2. scan     exclusive prefix sums: each pair's first new node, each free slot's rank
+#   3. slots    the free slots in order: the j-th node made this round is the j-th free slot, then fresh ones at the top
+#   4. rewrite  a thread per pair: kills its two nodes, writes its new nodes, and for each dead auxiliary port d a
+#               forward entry F[d], the port that takes d's place (annihilation: the port the partner's port was
+#               wired to); new principal ports copy the old wire, which may still point at a dead port
+#   5. resolve  a thread per port of a live node: follow F through dead ports to a live one
+# A one-thread kernel between the scans and the rewrite decides the round from device-resident control words
+# (ic_plan: done, the limit, the capacity, the new top and the counts), so the host never reads in a round: it queues
+# R rounds in one GPU batch (gpu_batch_begin / end) and reads the control words once, R doubling from 4 to 256.
+# Rounds after the net is done do nothing; a round that would pass the capacity halts the batch undone, and the host
+# grows the arrays and goes on. The nodes freed in a round are reused from the next round on, as in the CPU reducer, so the rounds, the counts and
+# peak are the CPU reducer's. Numbers must stay in tern's int range without wrapping on the device (gpu_fail(1) on
+# + / -, gpu_fail(2) on *); the CPU reducers wrap. The kernels are tern/std/ic_kernels.tern.
+
+import ic
+from ic import Net, Done
+from ic_kernels import ic_mark, ic_scan_block, ic_scan_add, ic_total, ic_plan, ic_slots, ic_rewrite, ic_resolve, ic_finish
+
+# ---------------------------------------------------------------- host
+
+# The device state. cap: allocated nodes. sums / offs: the scans' scratch, one pair per level over cap.
+type Dev = { K: tensor[int64, 1], V: tensor[int64, 1], W: tensor[int64, 1], P: tensor[int64, 1], F: tensor[int64, 1], own: tensor[int64, 1], req: tensor[int64, 1], off: tensor[int64, 1], freef: tensor[int64, 1], frank: tensor[int64, 1], slots: tensor[int64, 1], sums: list[tensor[int64, 1]], offs: list[tensor[int64, 1]], cap: int }
+
+# n / size rounded up (tern's / rounds to nearest)
+fn _ceil(n: int, size: int) -> int {
+    let q = n / size
+    while q * size < n { q = q + 1 }
+    while q > 0 && (q - 1) * size >= n { q = q - 1 }
+    return q
+}
+
+fn _new_dev(K: tensor[int64, 1], V: tensor[int64, 1], W: tensor[int64, 1], P: tensor[int64, 1], cap: int) -> Dev {
+    let sums: list[tensor[int64, 1]] = []
+    let offs: list[tensor[int64, 1]] = []
+    let n = cap
+    while true {
+        let g = max(1, _ceil(n, 256))
+        push(sums, zeros("int64", [g]))
+        push(offs, zeros("int64", [g]))
+        if g == 1 { break }
+        n = g
+    }
+    return Dev { K: K, V: V, W: W, P: P, F: zeros("int64", [4 * cap]), own: zeros("int64", [cap]),
+        req: zeros("int64", [cap]), off: zeros("int64", [cap]), freef: zeros("int64", [cap]),
+        frank: zeros("int64", [cap]), slots: zeros("int64", [cap]), sums: sums, offs: offs, cap: cap }
+}
+
+# Exclusive scan of x[0..n) into y on the device (level: the scratch level for n); nothing is read back.
+fn _scan(d: Dev, x: tensor[int64, 1], y: tensor[int64, 1], n: int, level: int) {
+    let g = max(1, _ceil(n, 256))
+    let sums = d.sums[level]
+    launch(ic_scan_block, g, x, y, sums, n)
+    if g > 1 {
+        let offs = d.offs[level]
+        _scan(d, sums, offs, g, level + 1)
+        launch(ic_scan_add, g, y, offs, n)
+    }
+}
+
+fn _grown(t: tensor[int64, 1], n: int) -> tensor[int64, 1] {
+    let u = zeros("int64", [n])
+    let m = shape(t)[0]
+    if m > 0 { assign(u[0..m], t) }
+    return u
+}
+
+fn _upload(net: Net, cap: int) -> Dev {
+    let n = len(net.k)
+    let K = zeros("int64", [cap])
+    let V = zeros("int64", [cap])
+    let W = zeros("int64", [cap])
+    let P = zeros("int64", [4 * cap])
+    for i in 0..n {
+        K[i] = net.k[i]
+        V[i] = net.v[i]
+        W[i] = net.w[i]
+    }
+    for i in 0..4 * n { P[i] = net.p[i] }
+    return _new_dev(K, V, W, P, cap)
+}
+
+# (between batches: the per-node arrays are recomputed by every round's mark)
+fn _grow(d: Dev, need: int) -> Dev {
+    let cap = max(need, 2 * d.cap)
+    return _new_dev(_grown(d.K, cap), _grown(d.V, cap), _grown(d.W, cap), _grown(d.P, 4 * cap), cap)
+}
+
+# The lazy references' templates on the device (read only).
+type Tm = { K: tensor[int64, 1], V: tensor[int64, 1], W: tensor[int64, 1], P: tensor[int64, 1], off: tensor[int64, 1], len: tensor[int64, 1], root: tensor[int64, 1] }
+
+# (a list as an int64 tensor; an empty one as [0]: buffers are never empty)
+fn _tensor(xs: list[int]) -> tensor[int64, 1] {
+    let t = zeros("int64", [max(1, len(xs))])
+    for i in 0..len(xs) { t[i] = xs[i] }
+    return t
+}
+
+fn _templates(net: Net) -> Tm {
+    return Tm { K: _tensor(net.tk), V: _tensor(net.tv), W: _tensor(net.tw), P: _tensor(net.tp), off: _tensor(net.toff),
+        len: _tensor(net.tlen), root: _tensor(net.troot) }
+}
+
+# One round, queued: no host reads.
+fn _round(d: Dev, tm: Tm, cnt: tensor[int32, 1], ctl: tensor[int64, 1]) {
+    let cap = d.cap
+    let g = max(1, _ceil(cap, 64))
+    launch(ic_mark, g, d.K, d.V, d.P, d.own, d.req, d.freef, cnt, ctl, tm.len, cap)
+    _scan(d, d.req, d.off, cap, 0)
+    launch(ic_total, 1, d.req, d.off, ctl, 3, cap)
+    _scan(d, d.freef, d.frank, cap, 0)
+    launch(ic_total, 1, d.freef, d.frank, ctl, 2, cap)
+    launch(ic_plan, 1, cnt, ctl, cap)
+    launch(ic_slots, g, d.freef, d.frank, d.slots, cap)
+    launch(ic_rewrite, g, d.K, d.V, d.W, d.P, d.F, d.own, d.off, d.slots, cnt, ctl, tm.K, tm.V, tm.W, tm.P, tm.off,
+        tm.len, tm.root)
+    launch(ic_resolve, max(1, _ceil(4 * cap, 64)), d.K, d.P, d.F, ctl)
+    launch(ic_finish, 1, cnt, ctl)
+}
+
+# Reduce a compiled net (ic.compile) to normal form on the device; the result is a reduced Net (its stats filled:
+# interactions, anni, comm, eras, oper, rounds, live, peak) for ic.readback / ic.show_stats. The input net is not
+# changed. `batches` (if a list) gets the number of rounds queued in each GPU batch.
+fn reduce_logged(net: Net, limit: int, batches: list[int]) -> Result[Net, str] {
+    let top = len(net.k)
+    let d = _upload(net, max(64, 2 * top))
+    let cnt = zeros("int32", [8])
+    let ctl = zeros("int64", [24])
+    let tm = _templates(net)
+    let live = top - len(net.free)
+    ctl[0] = top
+    ctl[13] = live
+    ctl[14] = live
+    ctl[15] = limit
+    let r = 4
+    while true {
+        gpu_batch_begin()
+        for i in 0..r { _round(d, tm, cnt, ctl) }
+        gpu_batch_end()
+        push(batches, r)
+        let halt = ctl[5]
+        if halt == 1 { break }
+        if halt == 3 { return Err(format("no normal form within {} interactions", limit)) }
+        if halt == 2 {
+            d = _grow(d, ctl[6])
+            ctl[5] = 0
+        }
+        r = min(2 * r, 256)
+    }
+    top = ctl[0]
+    # back to a Net (free slots listed for completeness)
+    let k: list[int] = []
+    let v: list[int] = []
+    let w: list[int] = []
+    let p: list[int] = []
+    let free: list[int] = []
+    for i in 0..top {
+        let ki = d.K[i]
+        push(k, ki)
+        push(v, d.V[i])
+        push(w, d.W[i])
+        if ki == 0 && i > 0 { push(free, i) }
+    }
+    for i in 0..4 * top { push(p, d.P[i]) }
+    let stl = [ctl[7], ctl[8], ctl[9], ctl[10], ctl[11], ctl[12], ctl[13], ctl[14], 0, ctl[16]]
+    let e: list[int] = []
+    return Ok(Net { k: k, v: v, w: w, p: p, free: free, dead: e, next: [], st: stl, tnames: net.tnames, tk: net.tk,
+        tv: net.tv, tw: net.tw, tp: net.tp, toff: net.toff, tlen: net.tlen, troot: net.troot, err: [], sc: [] })
+}
+
+fn reduce(net: Net, limit: int) -> Result[Net, str] {
+    let b: list[int] = []
+    return reduce_logged(net, limit, b)
+}
+
+fn run(src: str, limit: int) -> Result[Done, str] {
+    let prog = ic.parse(src)?
+    let net = ic.compile(prog)?
+    let out = reduce(net, limit)?
+    let t = ic.readback(out)?
+    return Ok(Done { text: ic.show(t), stats: ic.show_stats(out), term: t })
+}

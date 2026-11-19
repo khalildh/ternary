@@ -23,6 +23,7 @@ from . import tensors
 from . import tensor as TT
 from . import trainops
 from . import dp
+from . import ic_native
 from . import tvec
 from .modules import Linker
 from . import std as STD
@@ -258,6 +259,7 @@ def builtins(out, argv=(), std=None):
         **tvec.BUILTINS,
         **trainops.BUILTINS,
         **dp.BUILTINS,  # data-parallel BitLinear step (tern/rt_dp.c)
+        **ic_native.BUILTINS,  # the Interaction Calculus reducer (tern/rt_ic.c; tern/std/ic.tern reduce_native)
         **intops.BUILTINS,  # integer-only forward pass (tern/intref.py)
         **intops_step.BUILTINS,  # float-free trainer: data, placeholder param updates, save (tern/intref_signsgd.py)
         **tgpu.BUILTINS,  # the fused GPU primitives on tensors (tern/tgpu.py; tern/rt_tensor_gpu.c)

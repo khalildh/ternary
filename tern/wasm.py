@@ -34,7 +34,7 @@ CACHE = Path(os.environ.get("TERN_RUNTIME_CACHE", Path(tempfile.gettempdir()) / 
 # the runtime for WebAssembly: Linux's (no Metal: rt_nogpu.c; CUDA and the page-locked heap find no driver) without rt_x86.c, plus
 # rt_wasm.c
 RUNTIME = ["rt.c", "rt_tvec.c", "rt_numbers.c", "rt_gc.c", "rt_train.c", "rt_int.c", "rt_par.c", "rt_ffi.c",
-           "rt_conc.c", "rt_std.c", "rt_dp.c", "rt_int_params.c", "rt_int_step.c", "rt_tensor.c", "rt_tensor_gpu.c",
+           "rt_conc.c", "rt_std.c", "rt_dp.c", "rt_ic.c", "rt_int_params.c", "rt_int_step.c", "rt_tensor.c", "rt_tensor_gpu.c",
            "rt_nogpu.c", "rt_cuda.c", "rt_pinheap.c", "rt_wasm.c"]
 # TERN_WASM_OPT: the optimization level (default -O3; examples/hybrid_int_train.tern builds in ~15 s at either, docs/wasm.md)
 CFLAGS = ["-sMEMORY64=1", "-msimd128", os.environ.get("TERN_WASM_OPT", "-O3"), "-fsigned-char", "-pthread",
