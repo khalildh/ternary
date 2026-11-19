@@ -272,6 +272,8 @@ def evaluate(directory,original,out):
         baseline_ticks=sum(r['ticks'] for r in results if r['raw_values_checked']),
         experiments=sum(bool(r.get('effect')) for r in results),replay_candidate_ticks=candidates,
         changed_answers=sum(r.get('effect',{}).get('answer_changed',False) for r in results),
+        completed_answer_changes=sum(r.get('effect',{}).get('answer_changed',False) and r['halted'] and not r['error'] and not r['fault'] for r in results),
+        incomplete_experiments=sum(bool(r.get('effect')) and (not r['halted'] or bool(r['error']) or bool(r['fault'])) for r in results),
         limits=['Targeted pilot, one checkpoint, six recipient cases, one donor; not a hypothesis-free discovery screen.',
                 'Branch closure and donor predicates can be off-distribution; a fault is not a recovered semantic rule.',
                 'All selected source branches execute each tick. Positive counts are not sufficient evidence of behavioral influence.',

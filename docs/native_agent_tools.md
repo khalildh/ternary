@@ -18,6 +18,53 @@ The implementation has three parts:
   those controls and compare their observable behavior. The Python observation
   shell does not implement actor or skill decisions; the native program does.
 
+## Initial agent findings
+
+Evidence and the automatically generated account are in
+[the pilot report](results/native_agent_code/report.md), with complete transcripts
+and comparisons in [runs.jsonl](results/native_agent_code/runs.jsonl).
+Seven natural runs match the original native program on **1,303 ticks and
+223,792,856 raw scalar comparisons**. There are 31 counterfactual experiments:
+24 component/phase closures and seven single-tick predicate replays.
+
+| Code intervention | Outcome on six recipient cases |
+|---|---|
+| Close skill-projection predicates after block 2 | All six answers change; all six still halt; skill events and their numerical results stay identical. |
+| Close the same predicates at block 1 | All six complete final states are identical to their baselines, despite changed branch decisions. |
+| Close the selected feed-forward code predicates at block 2 | All six conversations, answers and skill events are preserved, but all six final internal states change. |
+| Close actor-control predicates at begin ticks | All six reach the token budget without halting. The four delegation tasks create no child actors. This is coordination/termination failure, not six completed wrong answers. |
+
+The seven predicate replays borrow block-2 feed-forward decisions from the leaf
+`7+4` for the recipient `2+3`, one aligned tick at a time. Each changes 236–552
+predicate decisions and the final internal state, but all seven preserve the
+recipient's answer and observed behavior. This is a reported null, not evidence
+that predicates globally lack influence. Only boolean decisions are transferred;
+neither the donor's arithmetic values nor its answer is copied.
+
+The chain case makes the distinction concrete. Both children still receive the
+right questions, `2+3` and then `5+4`; the skill still returns `5` and `9`. Closing
+the result-projection code changes the last child's encoded answer from `label18`
+to `label29`, which the parent faithfully publishes. On this case the code
+intervention isolates a failure in producing the answer from the available result
+while preserving the observed coordination and arithmetic results. It does not
+establish that all raw arithmetic is independent of the skill, or that the same
+mechanism generalizes to other problems.
+
+The block-1 control illustrates why branch coverage alone is insufficient: the
+modified expressions execute and their predicates change, but that phase does
+not use their result in a way that changes the final state. The feed-forward
+experiment is a narrower null: preserved behavior coexists with changed internal
+state. Neither null establishes global dispensability of a component.
+
+Fifteen unit/exporter tests pass. A natural delegated conversation and its
+skill-projection counterfactual also match exactly in isolated 181-tick runs
+using only the five-file package, without NumPy, repository imports or the source
+archive ([standalone audit](results/native_agent_code/standalone.json)). The
+released wrapper adds explicit loading of `program.py` (avoiding a Python import
+collision with `program.so`) and optional source-statement selection. Its generated
+C is byte-for-byte identical to the pilot build
+([artifact identity](results/native_agent_code/c_source_identity.json)).
+
 ## Questions the tools can test
 
 1. **Does the agent actually use a skill result?** Disable the code that projects

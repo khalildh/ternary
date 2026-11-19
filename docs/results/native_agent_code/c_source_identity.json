@@ -1,0 +1,6 @@
+{
+  "all_generated_C_files_identical": true,
+  "old_manifest_sha256": "bfe8a5ec8e52ab548f2f5da7bda50e4af7a23b128332ef61a47150aabd51334a",
+  "new_manifest_sha256": "9e0516f984d0be187a4ab338370f1bf87bc7e49c12fda07f0d865c5751f9af06",
+  "wrapper_changes": "Explicit import of program.py to avoid collision with program.so; optional source-site subset selection. Default branch policies unchanged."
+}
