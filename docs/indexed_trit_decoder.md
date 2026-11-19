@@ -26,7 +26,7 @@ The random control learned no factor and had no compiled index. Its indexed trav
 
 `indexed_nodes` counts partial and complete search nodes; `indexed_leaves` counts complete factor-compatible tuples and equals the explicit output count in these cues. `baseline_us` and `indexed_us` exclude shared repair ordering; `repair_us` reports that cost separately. Timings are native local runs and may vary. The additional index byte count uses a compact logical five-byte key/flag per occupied partial pattern; it excludes map and allocator overhead. The original exact records, factors, and projection cells are not included in that added count.
 
-This demonstrates that learned sparse constraints can replace full candidate enumeration **for these factor families**, with exact return-all. It does not establish sublinear work in the number of returned answers, efficient decoding for arbitrary overlapping factors, or useful independent tensor-cell proposals. The next optimization would compile affine constraints into direct assignments and deduplicate copy's redundant local factors; both could reduce partial-node work without dropping answers.
+This demonstrates that learned sparse constraints can replace full candidate enumeration **for these factor families**, with exact return-all. It does not establish sublinear work in the number of returned answers, efficient decoding for arbitrary overlapping factors, or useful independent tensor-cell proposals. The follow-up [factor-deduplication ablation](dedup_indexed_trit.md) removes copy's affine-implied local tables and measures the resulting storage and time savings. Compiling affine constraints into direct assignments remains another way to reduce partial-node work without dropping answers.
 
 ## Reproduce
 
