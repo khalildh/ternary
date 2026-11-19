@@ -15,7 +15,7 @@
 import * as THREE from 'three';
 import {OrbitControls} from './vendor/OrbitControls.js';
 import * as T from './toy.js';
-import {$, ROLES, CUT, hooks, start, roleOf, phaseFrame, liveSummary, pack, info, loaded, done, latest, comps, colFrame,
+import {$, ROLES, CUT, hooks, start, roleOf, phaseFrame, liveSummary, withNumber, pack, info, loaded, done, latest, comps, colFrame,
   records, events, runPrompt, runMode} from './session.js';
 
 const PX = 0.5, CELL = 0.42, Y = b => 1.8 + 3.2 * b, YSKILL = (Y(2) + Y(3)) / 2, YFIN = Y(4) + 3, YLOG = YFIN + 0.8;
@@ -302,8 +302,8 @@ function drawEvents(f) {
     s.ctx_from_model ? `model's argmax (${T.tokenName(s.ctx_argmax)})` : '';
   const ev = events.slice(-3).reverse().map(e => `<div style="color:var(--skill)">tick ${e.tick}: skill fired for actor ${e.owner} at ${e.at}: <b>${e.result}</b>${e.delivered !== e.result ? ` → ${e.delivered}` : ''}</div>`).join('');
   let ans = '';
-  if (done) ans = `<div>answer <b class="mono">${(liveSummary(f).answer || []).map(T.tokenName).join(' ') || '(none)'}</b></div>`;
-  $('events').innerHTML = (f.tick ? `<div>position <b>${s.ctx_address}</b> (actor ${s.ctx_owner}): <b class="mono">${T.tokenName(s.ctx_token)}</b> · ${src}</div>` : '') + ev + ans;
+  if (done) ans = `<div>answer <b class="mono">${(liveSummary(f).answer || []).map(withNumber).join(' ') || '(none)'}</b></div>`;
+  $('events').innerHTML = (f.tick ? `<div>position <b>${s.ctx_address}</b> (actor ${s.ctx_owner}): <b class="mono">${withNumber(s.ctx_token)}</b> · ${src}</div>` : '') + ev + ans;
 }
 
 // ---------------------------------------------------------------------------------------------- hover, focus, render
