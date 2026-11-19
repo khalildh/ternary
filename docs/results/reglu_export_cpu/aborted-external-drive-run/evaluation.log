@@ -1,0 +1,8 @@
+Memory probe complete: packed
+Memory probe complete: exported
+Memory probe complete: incremental
+Raw tick parity: leaf[0], 55 ticks
+Raw tick parity: leaf[71], 55 ticks
+Raw tick parity: delegate[0], 181 ticks
+Raw tick parity: delegate[71], 181 ticks
+Raw tick parity: nested[0], 313 ticks

@@ -1,0 +1,17 @@
+{
+  "final_export": "inline-split",
+  "reused_unchanged_units": 374,
+  "changed_generated_files": [
+    "src/gates_00002.c",
+    "src/gates_00014.c",
+    "src/gates_00049.c",
+    "src/gates_00091.c",
+    "src/gates_00100.c",
+    "src/gates_00309.c",
+    "src/gates_00627.c",
+    "src/gates_00643.c",
+    "src/gates_00681.c",
+    "src/gates_00711.c"
+  ],
+  "note": "Initial two-job build restarted at eight jobs. Before completion, 10 unusually long generated functions were partitioned at gate boundaries to bound Clang optimization cost. Only unchanged source/header/compiler/flag-verified objects reused. Final build seconds exclude prior partial build attempts."
+}
