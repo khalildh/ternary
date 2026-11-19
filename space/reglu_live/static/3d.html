@@ -85,6 +85,8 @@ input[type=number] { width: 48px; }
     <div><span class="sw" style="background:var(--learned)"></span>learned gates · <span class="sw" style="background:var(--model)"></span>model arithmetic · <span class="sw" style="background:var(--compiled)"></span>compiled</div>
     <div><span class="sw" style="background:var(--pos)"></span>positive · <span class="sw" style="background:var(--neg)"></span>negative wire value</div>
     <div><span class="sw" style="background:var(--cur)"></span>active phase · exact-1 attention · written cache slot · argmax</div>
+    <div>token stream by actor depth: <span class="sw" style="background:var(--d0)"></span>root · <span class="sw" style="background:var(--d1)"></span>child · <span class="sw" style="background:var(--d2)"></span>grandchild (darker shades: other actors at that depth, the prompt)</div>
+    <div><span class="sw" style="background:var(--skill)"></span>the skill's result and its beam when it fires · <span class="sw" style="background:var(--compiled)"></span>also the region mask and the controller registers</div>
     <div class="muted">Attention arcs run from the query position to the keys in that block's K/V bank; faint grey arcs are exact 0.
       Drag to orbit, right-drag to pan, scroll to zoom, click to focus, hover for the exact value.</div>
   </div>
