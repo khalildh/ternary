@@ -1,0 +1,248 @@
+{
+  "manifest": {
+    "dataset": "roneneldan/TinyStories",
+    "dataset_revision": "f54c09fd23315a6f9c86f9dc80f725de7d8f9c64",
+    "tokenizer": "openai-community/gpt2",
+    "tokenizer_revision": "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+    "source": "bounded byte range from pinned raw text files",
+    "max_tokens": 256,
+    "files": {
+      "train": {
+        "stories": 256,
+        "sha256": "b2fc8383cb4e00d5ccb606914985e4cea9286ee6557ac086169b22d6a9b330cb",
+        "tokens": 47862
+      },
+      "valid": {
+        "stories": 32,
+        "sha256": "e4f7420dbabcfa496321175eb944afe31a0fea342743df7ccf0ea832d21dd621",
+        "tokens": 6190
+      }
+    }
+  },
+  "index": {
+    "stories": 256,
+    "transitions": 47350,
+    "links": 231437,
+    "build_ns": 45520000
+  },
+  "training": [
+    {
+      "epoch": 1,
+      "mistakes": 38313,
+      "weights": 355354
+    },
+    {
+      "epoch": 2,
+      "mistakes": 21330,
+      "weights": 418225
+    },
+    {
+      "epoch": 3,
+      "mistakes": 14263,
+      "weights": 452206
+    },
+    {
+      "epoch": 4,
+      "mistakes": 10377,
+      "weights": 473570
+    },
+    {
+      "epoch": 5,
+      "mistakes": 7957,
+      "weights": 487983
+    },
+    {
+      "epoch": 6,
+      "mistakes": 6193,
+      "weights": 498319
+    }
+  ],
+  "evaluation": [
+    {
+      "epoch": 1,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1070,
+      "candidates_total": 4232522,
+      "query_ns": 1773861000
+    },
+    {
+      "epoch": 1,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 979,
+      "candidates_total": 4914467,
+      "query_ns": 1664381000
+    },
+    {
+      "epoch": 1,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 968,
+      "candidates_total": 4979755,
+      "query_ns": 1613725000
+    },
+    {
+      "epoch": 2,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1161,
+      "candidates_total": 4232522,
+      "query_ns": 1144302000
+    },
+    {
+      "epoch": 2,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1066,
+      "candidates_total": 4914467,
+      "query_ns": 1587452000
+    },
+    {
+      "epoch": 2,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1075,
+      "candidates_total": 4979755,
+      "query_ns": 1723797000
+    },
+    {
+      "epoch": 3,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1125,
+      "candidates_total": 4232522,
+      "query_ns": 1201455000
+    },
+    {
+      "epoch": 3,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1054,
+      "candidates_total": 4914467,
+      "query_ns": 1735955000
+    },
+    {
+      "epoch": 3,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1049,
+      "candidates_total": 4979755,
+      "query_ns": 1755118000
+    },
+    {
+      "epoch": 4,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1102,
+      "candidates_total": 4232522,
+      "query_ns": 1201343000
+    },
+    {
+      "epoch": 4,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1019,
+      "candidates_total": 4914467,
+      "query_ns": 1672809000
+    },
+    {
+      "epoch": 4,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1024,
+      "candidates_total": 4979755,
+      "query_ns": 1774340000
+    },
+    {
+      "epoch": 5,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1198,
+      "candidates_total": 4232522,
+      "query_ns": 1213852000
+    },
+    {
+      "epoch": 5,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1089,
+      "candidates_total": 4914467,
+      "query_ns": 1681684000
+    },
+    {
+      "epoch": 5,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1088,
+      "candidates_total": 4979755,
+      "query_ns": 1799731000
+    },
+    {
+      "epoch": 6,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1201,
+      "candidates_total": 4232522,
+      "query_ns": 1344305000
+    },
+    {
+      "epoch": 6,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1111,
+      "candidates_total": 4914467,
+      "query_ns": 1706099000
+    },
+    {
+      "epoch": 6,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1095,
+      "candidates_total": 4979755,
+      "query_ns": 1849692000
+    }
+  ],
+  "generations": [
+    {
+      "prompt_index": 0,
+      "prompt": "Once upon a time, in a warm and sunny place, there was a big",
+      "continuation": " red ball. The ball loved to have fun. It's not roll, and all day long. Lily and Max were small. You can Lily cry the little girl put the fish she and very intelligent found a green frog. They have a present in his mouth. Tim, Sam, and the ball rolled. Spot loved to play with. Tim red, please?\"\nHis friends. The witch learned that his mom park! What they can fly. Amy wanted to ride the Zoom.\nThey opened",
+      "tokens": 100,
+      "nanoseconds": 34179000
+    },
+    {
+      "prompt_index": 1,
+      "prompt": "Tom and Lily were playing with their toys in the living room. They liked to",
+      "continuation": " play in the park every day. One day, they found a big toy made a pond. Max liked to show and the man in the deep pond.\nOne day, a boy went home, Lily and Max agreed, were pitch, and so knew from did not know what to do. The eraser became best friends. The white shark tried to jump, and it was very heard and Max took in the park to the forest to find out,\" Ben said.\n\" until it!\" They",
+      "tokens": 100,
+      "nanoseconds": 32991000
+    },
+    {
+      "prompt_index": 2,
+      "prompt": "Once upon a time there was a little girl named Lucy. She loved to go",
+      "continuation": " very much. It was a fast. He loved to fly his big red ball. One day, his mommy.\nOne day, Ollie. He got to the river with his family. Max had a little day. The hunter was sad. She playing the cat garden. Her mom tree asked the park, Lily. Lily and her magic had to share the fun with friends. And they all high happily. Tim, Lily. Lily and waved it. Sue was happy.\nAfter",
+      "tokens": 100,
+      "nanoseconds": 39290000
+    }
+  ],
+  "logical_payload_bytes_final": 11676096
+}
