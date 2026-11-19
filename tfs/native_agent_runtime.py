@@ -31,7 +31,7 @@ class CodeProgram(Program):
         self.counts=array('Q',[0])*(3*self.nsites)
         self.decisions=bytearray(self.nsites)
 
-    def configure(self,component=None,*,mode='natural',donor=None):
+    def configure(self,component=None,*,mode='natural',donor=None,sites=None):
         modes={'natural':0,'close':1,'replay':2}
         if mode not in modes:raise ValueError('unknown policy')
         if component is not None and component not in {s['component'] for s in self.sites}:
@@ -39,7 +39,12 @@ class CodeProgram(Program):
         if mode!='natural' and component is None:raise ValueError('select a component')
         if mode=='replay' and (donor is None or len(donor)!=self.nsites or any(x not in (0,1) for x in donor)):
             raise ValueError('replay requires one boolean per source site')
-        self.selected=bytearray(int(s['component']==component) for s in self.sites)
+        if sites is not None:
+            sites=tuple(sites)
+            if any(type(i) is not int or not 0<=i<self.nsites or self.sites[i]['component']!=component for i in sites):
+                raise ValueError('source sites must belong to the selected component')
+            sites=set(sites)
+        self.selected=bytearray(int(s['component']==component and (sites is None or s['id'] in sites)) for s in self.sites)
         self.policy=modes[mode];self.donor=None if donor is None else bytearray(donor)
 
     def step(self,values):

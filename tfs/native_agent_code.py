@@ -67,6 +67,8 @@ def instrument(source, destination, labels, *, provenance=None):
         raise ValueError('no source sites selected')
     # Verify before creating output, and never mutate the original package.
     for name, digest in manifest['files'].items():
+        if Path(name).is_absolute() or '..' in Path(name).parts:
+            raise ValueError('unsafe export source path: '+name)
         path = (source/name).resolve()
         if not path.is_relative_to(source) or sha(path) != digest:
             raise ValueError('export source changed: '+name)
@@ -121,6 +123,7 @@ def instrument(source, destination, labels, *, provenance=None):
     (dest/'src/native_analysis.c').write_text('\n'.join(native)+'\n')
     shutil.copyfile(Path(__file__).with_name('native_agent_runtime.py'), dest/'code_tools.py')
     manifest['native_analysis'] = dict(format='native-branch-study-v1',
+        instrumenter_sha256=sha(__file__),
         parent_manifest_sha256=sha(source/'manifest.json'), provenance=provenance,
         sites=sites, semantics='Natural: l*(g>0?g:0). Close: l*0. Replay: l*(donor_predicate?g:0). Ordered affine overflow checks remain before the branch.')
     manifest['files'] = {str(p.relative_to(dest)):sha(p) for p in sorted(dest.rglob('*')) if p.is_file()}

@@ -49,6 +49,11 @@ def test_branch_closure_and_boolean_replay_use_recipient_arithmetic(code):
     probe.configure('decision',mode='close')
     assert probe.step([2,3,4]).tolist()==[2,3,4,0,80]
     assert probe.profile()['decision']['changed']==1
+    probe.configure('decision',mode='close',sites=[])
+    assert probe.step([2,3,4])==plain.step([2,3,4])
+    chosen=[s['id'] for s in probe.sites if s['component']=='decision']
+    probe.configure('decision',mode='close',sites=chosen)
+    assert probe.step([2,3,4]).tolist()==[2,3,4,0,80]
     probe.configure('long_expression',mode='close')
     assert probe.step([2,3,4]).tolist()==[2,3,4,20,0]
     probe.configure();probe.step([10,20,1]);donor=bytes(probe.decisions)
@@ -76,7 +81,8 @@ def test_validation_and_immutable_parent(code,tmp_path):
     root,_,probe=code
     for kwargs in ({'mode':'bad'},{'mode':'close'},{'component':'absent'},
                    {'component':'decision','mode':'replay','donor':[1]},
-                   {'component':'decision','mode':'replay','donor':[2,0]}):
+                   {'component':'decision','mode':'replay','donor':[2,0]},
+                   {'component':'decision','mode':'close','sites':[999]}):
         with pytest.raises(ValueError):probe.configure(**kwargs)
     manifest=json.loads((root/'plain/manifest.json').read_text())
     from tfs.reglu_export_runtime import sha
@@ -102,3 +108,28 @@ print('standalone code intervention passed')
     result=subprocess.run([sys.executable,'-I','-S',str(script)],cwd=tmp_path,
                           check=True,text=True,capture_output=True)
     assert 'passed' in result.stdout
+
+
+def test_absolute_manifest_path_cannot_overwrite_parent(code,tmp_path):
+    root,_,_=code
+    source=tmp_path/'source';shutil.copytree(root/'plain',source)
+    manifest=json.loads((source/'manifest.json').read_text())
+    name=next(iter(manifest['files']))
+    manifest['files'][str(source/name)]=manifest['files'].pop(name)
+    (source/'manifest.json').write_text(json.dumps(manifest))
+    with pytest.raises(ValueError,match='unsafe export source path'):
+        instrument(source,tmp_path/'output',{1:'component'})
+    assert not (tmp_path/'output').exists()
+
+
+def test_concurrent_callers_keep_code_policies_separate(code):
+    from concurrent.futures import ThreadPoolExecutor
+    root,_,_=code
+    def worker(close):
+        program=CodeProgram(root/'probe')
+        program.configure('decision',mode='close' if close else 'natural')
+        for _ in range(30):
+            assert program.step([2,3,4]).tolist()==[2,3,4,0 if close else 20,80]
+            assert program.profile()['decision']['changed']==int(close)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(worker,(True,False)))

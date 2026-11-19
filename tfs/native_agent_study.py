@@ -9,6 +9,10 @@ from collections import defaultdict
 import hashlib
 import json
 from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
 import time
 
 import numpy as np
@@ -50,9 +54,9 @@ class CodeNetwork(ExportedNetwork):
             i=self.tick-1
             if self.donor is None or i>=len(self.donor.contexts) or context!=self.donor.contexts[i]:
                 raise ValueError('donor execution context does not align')
-            self.program.configure(exp['component'],mode='replay',donor=self.donor.decisions[i])
+            self.program.configure(exp['component'],mode='replay',donor=self.donor.decisions[i],sites=exp.get('sites'))
         elif active:
-            self.program.configure(exp['component'],mode=exp['mode'])
+            self.program.configure(exp['component'],mode=exp['mode'],sites=exp.get('sites'))
         else:self.program.configure()
         try:
             output=self.program.step(flat)
@@ -101,7 +105,9 @@ def compare(clean,changed):
     for a,b in zip(clean['records'],changed['records']):
         if any(a[k]!=b[k] for k in ('token','owner','forced','state')):
             first=dict(position=a['at'],clean_token=token_name(a['token']),
-                       changed_token=token_name(b['token']),clean_owner=a['owner'],changed_owner=b['owner'])
+                       changed_token=token_name(b['token']),clean_owner=a['owner'],changed_owner=b['owner'],
+                       control_changes={k:[a['state'][k],b['state'][k]] for k in a['state'] if a['state'][k]!=b['state'][k]},
+                       forced_change=None if a['forced']==b['forced'] else [a['forced'],b['forced']])
             break
     if first is None and len(clean['records'])!=len(changed['records']):
         first=dict(prefix_records=min(len(clean['records']),len(changed['records'])),length_changed=True)
@@ -118,6 +124,110 @@ def compare(clean,changed):
 
 CASES=(('leaf',2,3,0),('leaf',2,3,1),('delegate',4,7,1),('nested',5,3,0),
        ('chain',2,3,0,4),('siblings',1,9,1,3,5))
+
+
+def finding(row):
+    """Bounded claims from observable outcomes, not automatic semantic discovery."""
+    effect=row.get('effect')
+    if not effect:return 'Natural execution, checked against the original native program.'
+    if row['error']=='donor execution context does not align':
+        return 'The experiment stopped because donor context did not align; there is no completed causal comparison.'
+    if row['error'] or row['fault'] or row['truncated']:
+        return 'Completion failed under the intervention; this does not isolate an answer mechanism.'
+    if not row['changed_branch_decisions']:
+        return 'No predicate decision actually changed; this is not evidence of dispensability.'
+    if effect['state_identical']:
+        return 'Predicate decisions changed, but the complete final state was identical on this task.'
+    if effect['behavior_unchanged']:
+        return 'Internal state changed while the observed conversation, skills and answer stayed the same.'
+    if effect['answer_changed'] and not effect['skill_values_changed']:
+        return 'The answer changed despite identical skill events: the altered code affects use of the available result.'
+    if effect['answer_changed']:
+        return 'The answer and execution changed; inspect the first divergence and actor transcripts to localize the effect.'
+    return 'The execution changed but the final answer was preserved.'
+
+
+def write_report(out,summary,results):
+    out=Path(out)
+    lines=['# Native code interventions: agent findings','',
+        f"Natural execution matched the original native program on {summary['baseline_runs']} runs, "
+        f"{summary['baseline_ticks']:,} ticks and {summary['baseline_raw_values_checked']:,} raw scalar comparisons.",'',
+        'These experiments change C predicates, not donor activation values. Every outcome, including failures and nulls, is retained in [runs.jsonl](runs.jsonl).','',
+        '| Run | Task | Code intervention | Answer | Correct | Changed decisions |',
+        '|---:|---|---|---|---|---:|']
+    for row in results:
+        e=row['experiment']
+        label='natural' if e['mode']=='natural' else f"{e['mode']} {e['component']} / phase {e['phase']}"
+        if e.get('tick') is not None:label+=f" / tick {e['tick']}"
+        lines.append(f"| {row['id']} | {', '.join(map(str,row['case']))} | {label} | {' '.join(row['answer']) or '(none)'} | {row['correct']} | {row['changed_branch_decisions']:,} |")
+    lines+=['','## What each intervention establishes','']
+    for row in results:
+        if 'effect' not in row:continue
+        lines.append(f"- **Run {row['id']}:** {finding(row)}")
+        first=row['effect']['first_behavioral_divergence']
+        if first and 'clean_token' in first:
+            lines[-1]+=f" First behavioral divergence: position {first['position']}, {first['clean_token']} → {first['changed_token']} (owner {first['clean_owner']} → {first['changed_owner']})."
+            if first.get('control_changes'):lines[-1]+=f" Control changes: `{json.dumps(first['control_changes'],sort_keys=True)}`."
+    lines+=['','## Limits','',*('- '+limit for limit in summary['limits']),'']
+    (out/'report.md').write_text('\n'.join(lines))
+
+
+def standalone_check(directory,expected):
+    """Reproduce one complete audited run with only five exported package files."""
+    from array import array
+    directory=Path(directory);program=CodeProgram(directory)
+    initial=program.fresh();layout=program.manifest['layout']
+    prompt=D.prompt(expected['case'])
+    initial[layout['p']['start']:layout['p']['start']+len(prompt)]=array('q',prompt)
+    initial[layout['prompt_length']['start']]=len(prompt)
+    initial[layout['budget']['start']]=program.manifest['meta']['capacity']
+    if sys.byteorder!='little':initial.byteswap()
+    experiment=expected['experiment']
+    if experiment['mode'] not in ('natural','close'):
+        raise ValueError('isolated check requires a natural or close run')
+    with tempfile.TemporaryDirectory(prefix='native-agent-isolated-') as temp:
+        root=Path(temp)
+        files=['program.py','program.so','manifest.json','build.json','code_tools.py']
+        for name in files:shutil.copyfile(directory/name,root/name)
+        (root/'input.bin').write_bytes(initial.tobytes())
+        (root/'experiment.json').write_text(json.dumps(experiment))
+        (root/'check.py').write_text(ISOLATED_CHECK)
+        result=subprocess.run([sys.executable,'-I','-S',str(root/'check.py')],cwd=root,
+                              check=True,text=True,capture_output=True)
+        report=json.loads(result.stdout)
+    assert report['raw_output_sha256']==expected['raw_output_sha256']
+    assert report['ticks']==expected['ticks']
+    assert report['changed_branch_decisions']==expected['changed_branch_decisions']
+    return dict(**report,case=expected['case'],experiment=experiment,exact=True,
+        files=files,site_packages=False,repository_imports=False,archive_present=False,
+        manifest_sha256=sha(directory/'manifest.json'),library_sha256=sha(directory/'program.so'))
+
+
+ISOLATED_CHECK = '''from pathlib import Path
+import sys,json,hashlib
+from array import array
+root=Path(__file__).parent
+sys.path.insert(0,str(root))
+from code_tools import CodeProgram
+p=CodeProgram(root);m=p.manifest
+state=array('q');state.frombytes((root/'input.bin').read_bytes())
+if sys.byteorder!='little':state.byteswap()
+experiment=json.loads((root/'experiment.json').read_text())
+h=hashlib.sha256();changed=0
+for tick in range(1,m['meta']['capacity']*m['meta']['ticks_per_token']+2):
+    active=experiment['mode']=='close' and state[m['layout']['phase']['start']]==experiment['phase'] and (experiment.get('tick') is None or tick==experiment['tick'])
+    if active:p.configure(experiment['component'],mode='close',sites=experiment.get('sites'))
+    else:p.configure()
+    out=p.step(state)
+    raw=array('q',out)
+    if sys.byteorder!='little':raw.byteswap()
+    h.update(raw.tobytes())
+    changed+=sum(v['changed'] for v in p.profile().values())
+    if out[m['observers']['stopped']['start']]:break
+    state=p.feedback(out)
+else:raise AssertionError('no stopped handshake')
+print(json.dumps(dict(ticks=tick,raw_output_sha256=h.hexdigest(),changed_branch_decisions=changed)))
+'''
 
 
 def evaluate(directory,original,out):
@@ -168,6 +278,7 @@ def evaluate(directory,original,out):
                 'Replay changes predicate truth only, retaining recipient arithmetic including possibly negative g.',
                 'Source-provenance labels are used during preparation; no provenance archive or graph executor is used during these runs.'])
     (out/'summary.json').write_text(json.dumps(summary,indent=2)+'\n')
+    write_report(out,summary,results)
     return summary
 
 

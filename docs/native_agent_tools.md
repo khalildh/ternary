@@ -66,6 +66,8 @@ expressions. Small arithmetic helpers gain a source-site argument; the rest of
 the generated program is unchanged. The runtime exposes boolean decisions and
 counts, not an internal activation array. It executes no packed graph and loads
 no original weight archive. An analysis-disabled build remains separate.
+Here a branch means a source-level conditional expression; Clang may implement
+it with a conditional select rather than a hardware branch instruction.
 
 Source provenance is used **once during preparation**, to attach labels such as
 `actor.control`, `skill.projection`, `attn.mask` and `ffn.codes` to C source
@@ -78,7 +80,7 @@ instrumented; selecting an unrecognized or missing statement fails preparation.
 
 ## Reproduce
 
-Start with the built full native export from [PR #421](tfs_reglu_export.md) and
+Start with the built [full native export](tfs_reglu_export.md) and
 the provenance sidecar described in [ReGLU lens](reglu_lens.md). The preparation
 step uses NumPy; the exported branch-control runner uses only the standard
 library and its native library. Use fresh output directories.
@@ -127,6 +129,11 @@ experiment rather than silently replaying an unrelated decision. The pilot
 replays one tick per experiment, so later behavioral divergence cannot misalign
 further interventions.
 
+An optional `sites` list restricts a component intervention to particular source
+statements. These IDs index the manifest's C file/line/hash catalog; they are not
+activation addresses. This supports bisecting a behavioral effect down to code
+locations while retaining the same agent-level outcome measures.
+
 For independent distribution, include `program.py`, `program.so`, `manifest.json`,
 `build.json`, and `code_tools.py`. `CodeProgram.configure(...)`, `step(...)`,
 `decisions`, and `profile()` work without the repository, NumPy or source archive.
@@ -151,6 +158,11 @@ expressions whose results a given phase does not use. The agent's observable
 response to intervention is the evidence of a causal effect. An unchanged answer
 does not mean the internal computation was unchanged; the report separately
 checks final state and observable behavior.
+
+The generated `report.md` translates these comparisons into bounded agent-level
+findings and points to the first changed token/control decision. `runs.jsonl`
+retains the complete actor transcripts and skill events so those conclusions can
+be checked. `summary.json` records exactness counts, artifact hashes and limits.
 
 This is a targeted pilot on one bounded trained toy, not a hypothesis-free
 mechanism search, a held-out generalization benchmark, or a proof that the source
