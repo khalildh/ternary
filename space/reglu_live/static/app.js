@@ -2,7 +2,7 @@
 // Every number shown comes from a frame (copies of the executor's memory, int64 as BigInt64Array). The page only
 // scales values for color, sorts the logits, and sums the per-node counts into their provenance groups.
 import * as T from './toy.js';
-import {$, ROLES, CUT, hooks, start, roleOf, phaseFrame, publicAnswer, liveSummary, data, pack, info, loaded, running, done,
+import {$, ROLES, CUT, hooks, start, roleOf, phaseFrame, publicAnswer, liveSummary, withNumber, data, pack, info, loaded, running, done,
   latest, comps, order, colFrame, history, records, events, countsOk, countChecks, task, runPrompt, runMode} from './session.js';
 
 let dirty = false, prevRegs = null, selected = null;
@@ -164,8 +164,8 @@ function drawStream(f) {
     const ans = publicAnswer(), exp = task ? T.teacher(task, runMode, data.books).answer : null;
     const same = exp && ans.length === exp.length && ans.every((x, i) => x === exp[i]);
     $('answer').innerHTML = f.error ? `<span class="bad">${f.error}</span>` :
-      `Answer <b class="mono">${ans.map(T.tokenName).join(' ') || '(none)'}</b>` + (exp && !(+$('delta').value) ?
-        (same ? ' <span class="ok">= the expected answer</span>' : ` <span class="bad">expected ${exp.map(T.tokenName).join(' ')}</span>`) : '');
+      `Answer <b class="mono">${ans.map(withNumber).join(' ') || '(none)'}</b>` + (exp && !(+$('delta').value) ?
+        (same ? ' <span class="ok">= the expected answer</span>' : ` <span class="bad">expected ${exp.map(withNumber).join(' ')}</span>`) : '');
   } else $('answer').innerHTML = '';
 }
 

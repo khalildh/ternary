@@ -12,7 +12,7 @@ export const hooks = {ready() {}, frame(f) {}, idle() {}, reset() {}};
 export let data = null, pack = null, info = null, loaded = null, loadingMode = null;
 export let running = false, done = false, started = false, latest = null;
 export let comps = [], compIndex = {}, order = [], nodeComp = null, colFrame = [], history = [], records = [], events = [];
-export let countsOk = true, countChecks = 0, task = null, runPrompt = null, runMode = null;
+export let countsOk = true, countChecks = 0, task = null, runPrompt = null, runMode = null, runBook = null;
 const worker = new Worker('./worker.js', {type: 'module'});
 
 // ---------------------------------------------------------------------------------------------- the task builder
@@ -88,6 +88,16 @@ export function publicAnswer(owner = 0) {
   const e = ids.indexOf(T.RET, b);
   return e < 0 ? [] : ids.slice(b + 1, e);
 }
+// A token's name with the number it stands for: a codebook label decoded through the task's book (the books are the
+// task's data, toy_data.json; the token itself is the circuit's). Number tokens (n13) already read as numbers.
+export function withNumber(t) {
+  const name = T.tokenName(t);
+  if (t >= T.LABEL && t < T.V && data && (runBook === 0 || runBook === 1)) {
+    const v = data.books[runBook].indexOf(t - T.LABEL);
+    if (v >= 0) return `${name} (${v})`;
+  }
+  return name;
+}
 export function liveSummary(f) {  // window.__live, for headless checks
   return {tick: f.tick, done: f.done, error: f.error, answer: done ? publicAnswer() : null, countsOk, countChecks, records: records.length};
 }
@@ -121,7 +131,7 @@ function ensureLoaded() {
 function loadTask() {
   const t = readTask();
   if (problems(t)) return status(problems(t));
-  task = +$('delta').value ? null : t; runPrompt = T.prompt(t); runMode = loaded;
+  task = +$('delta').value ? null : t; runPrompt = T.prompt(t); runMode = loaded; runBook = t[3];
   started = false; done = false; running = false; countsOk = true; countChecks = 0;
   hooks.reset();
   worker.postMessage({type: 'start', prompt: runPrompt, limit: info.meta.capacity, delta: parseInt($('delta').value, 10) || 0});
