@@ -8,6 +8,10 @@
  *
  * Results, overflow checks and error codes (1 left sum, 2 gate sum, 3 product) are packed_reglu.c's: the first
  * gate that overflows is the same, since a gate that isn't recomputed didn't overflow on the same inputs before.
+ *
+ * Optional counters (inc_counters, for space/reglu_live): with a group id per gate, each call also counts per group
+ * the gates evaluated, the gates whose value changed and the gates whose value is nonzero after the call. They only
+ * read what the call computes; without them (the default) the executor is unchanged.
  */
 #include <stdint.h>
 #include <stdlib.h>
@@ -49,7 +53,18 @@ typedef struct {
     uint64_t *dirty;    /* one bit per gate */
     int64_t words, lo;  /* bitmap words; the lowest word that may hold a dirty bit */
     int valid;
+    const uint16_t *grp;  /* optional: a group id per gate, and per group the counts of the last call */
+    int64_t ngroups;
+    uint32_t *nev, *nch, *nnz;
 } inc_t;
+
+/* group: a group id < ngroups per gate (0 turns the counters off); nev / nch / nnz: ngroups counts each, written by
+ * every later call (evaluated, changed, nonzero after the call; a full evaluation counts as changed every gate whose
+ * value is nonzero) */
+void inc_counters(inc_t *h, const uint16_t *group, int64_t ngroups, uint32_t *nev, uint32_t *nch, uint32_t *nnz) {
+    h->grp = group, h->ngroups = ngroups, h->nev = nev, h->nch = nch, h->nnz = nnz;
+    h->valid = 0;  /* the nonzero counts start from a full evaluation */
+}
 
 void inc_free(inc_t *h) {
     if (!h) return;
@@ -109,6 +124,11 @@ static inline void mark(inc_t *h, uint32_t w) {
 /* one call: outputs = the network on inputs; stats[0] = the gates evaluated */
 int inc_step(inc_t *h, int64_t ny, const uint32_t *yw, const int64_t *inputs, int64_t *outputs, int64_t *stats) {
     int64_t *v = h->v, evaluated = 0;
+    const uint16_t *grp = h->grp;
+    if (grp) {
+        memset(h->nev, 0, (size_t)h->ngroups * sizeof(uint32_t));
+        memset(h->nch, 0, (size_t)h->ngroups * sizeof(uint32_t));
+    }
     if (!h->valid) {  /* everything, as packed_reglu.c does */
         memset(v, 0, (size_t)h->nw * sizeof(int64_t));
         memset(h->dirty, 0, (size_t)h->words * sizeof(uint64_t));
@@ -123,6 +143,13 @@ int inc_step(inc_t *h, int64_t ny, const uint32_t *yw, const int64_t *inputs, in
         }
         evaluated = h->no;
         h->valid = 1;
+        if (grp) {
+            memset(h->nnz, 0, (size_t)h->ngroups * sizeof(uint32_t));
+            for (int64_t i = 0; i < h->no; ++i) {
+                h->nev[grp[i]]++;
+                if (v[h->ow[i]]) h->nch[grp[i]]++, h->nnz[grp[i]]++;
+            }
+        }
     } else {
         h->lo = h->words;
         for (int64_t i = 0; i < h->nf; ++i) {
@@ -140,6 +167,7 @@ int inc_step(inc_t *h, int64_t ny, const uint32_t *yw, const int64_t *inputs, in
                 int64_t i = k * 64 + b, x;
                 int r = gate(h->lp, h->li, h->ls, h->gp, h->gi, h->gs, i, v, &x);
                 evaluated++;
+                if (grp) h->nev[grp[i]]++;
                 if (r) {
                     h->valid = 0;  /* the wires are partly stale: the next call starts over */
                     stats[0] = evaluated;
@@ -147,6 +175,7 @@ int inc_step(inc_t *h, int64_t ny, const uint32_t *yw, const int64_t *inputs, in
                 }
                 uint32_t w = h->ow[i];
                 if (v[w] != x) {
+                    if (grp) h->nch[grp[i]]++, h->nnz[grp[i]] += (uint32_t)((x != 0) - (v[w] != 0));
                     v[w] = x;
                     mark(h, w);
                 }
