@@ -17,7 +17,7 @@ Four additional provenance labels describe views with no emitted predicates.
 [The protocol](results/native_mechanism_discovery/protocol.json) fixes screening
 and confirmation cases by deterministic ordering, with disjoint ordered operand
 pairs. A screen unit whose donor booleans are identical throughout the clean run
-is an exact no-op by induction; 524 such units are recorded without rerunning.
+is an exact no-op by induction; 526 such units are recorded without rerunning.
 The other 398 units are executed. The screen is broad over code components, but
 it is not an exhaustive search over individual statements or their combinations.
 
@@ -50,7 +50,7 @@ Detailed results are in [the report](results/native_mechanism_discovery/report.m
 confirmation criterion. [runs.jsonl.gz](results/native_mechanism_discovery/runs.jsonl.gz)
 retains every executed intervention, including complete logits, actor transcripts,
 source selections and failed runs. Baseline results and trace checksums are in
-[baselines.json](results/native_mechanism_discovery/baselines.json).
+[baselines.json.gz](results/native_mechanism_discovery/baselines.json.gz).
 
 ## What the new code does
 

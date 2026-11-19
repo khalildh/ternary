@@ -1,0 +1,56 @@
+[
+  {
+    "head": 0,
+    "kind": "book_mass",
+    "component": "attn.softmax",
+    "window": [
+      5126396,
+      5126397
+    ]
+  },
+  {
+    "head": 0,
+    "kind": "book_value",
+    "component": "attn.mix",
+    "window": [
+      5257638,
+      5257639
+    ]
+  },
+  {
+    "head": 0,
+    "kind": "bos_value",
+    "component": "attn.mix",
+    "window": [
+      5257644,
+      5257645
+    ]
+  },
+  {
+    "head": 3,
+    "kind": "book_mass",
+    "component": "attn.softmax",
+    "window": [
+      5126399,
+      5126400
+    ]
+  },
+  {
+    "head": 3,
+    "kind": "book_value",
+    "component": "attn.mix",
+    "window": [
+      5258118,
+      5258119
+    ]
+  },
+  {
+    "head": 3,
+    "kind": "bos_value",
+    "component": "attn.mix",
+    "window": [
+      5258124,
+      5258125
+    ]
+  }
+]

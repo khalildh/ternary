@@ -1,0 +1,135 @@
+{
+  "attention": [
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "attention": [
+        [
+          3,
+          87,
+          32556,
+          37,
+          23,
+          32,
+          1,
+          2,
+          26
+        ],
+        [
+          41,
+          1265,
+          8,
+          130,
+          151,
+          552,
+          5,
+          156,
+          30460
+        ],
+        [
+          2987,
+          0,
+          171,
+          9,
+          574,
+          3459,
+          8,
+          0,
+          25561
+        ],
+        [
+          816,
+          615,
+          138,
+          37,
+          23,
+          1194,
+          1533,
+          754,
+          27659
+        ]
+      ]
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "attention": [
+        [
+          248,
+          6293,
+          17508,
+          2680,
+          1625,
+          2282,
+          64,
+          174,
+          1894
+        ],
+        [
+          41,
+          1265,
+          2,
+          130,
+          151,
+          552,
+          5,
+          156,
+          30465
+        ],
+        [
+          2985,
+          0,
+          185,
+          9,
+          574,
+          3458,
+          8,
+          0,
+          25550
+        ],
+        [
+          815,
+          614,
+          204,
+          37,
+          23,
+          1191,
+          1530,
+          752,
+          27603
+        ]
+      ]
+    }
+  ],
+  "layer1_cache_checks": {
+    "KT": {
+      "non_book_slots_identical": true,
+      "book_identical": false,
+      "self_identical": true
+    },
+    "KS": {
+      "non_book_slots_identical": true,
+      "book_identical": false,
+      "self_identical": true
+    },
+    "VT": {
+      "non_book_slots_identical": true,
+      "book_identical": false,
+      "self_identical": true
+    },
+    "VS": {
+      "non_book_slots_identical": true,
+      "book_identical": false,
+      "self_identical": true
+    }
+  },
+  "meaning": "Semantic native outputs only; no activation patch. First-layer non-BOOK values are identical across book twins; downstream intervention effects can still be nonlinear interactions."
+}

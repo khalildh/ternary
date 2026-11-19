@@ -42,8 +42,12 @@ def summarize(root,exported,out):
     payload=''.join(json.dumps(x,separators=(',',':'))+'\n' for x in rows).encode()
     (out/'runs.jsonl.gz').write_bytes(gzip.compress(payload,mtime=0))
     traces=[Trace(p.parent) for p in sorted((root/'traces').glob('*/trace.json'))]
-    write(out/'baselines.json',[dict(case=t.case,ticks=t.T,manifest_sha256=t.meta['manifest_sha256'],
-          states_sha256=sha(t.path/'states.npy'),predicates_sha256=sha(t.path/'predicates.npy'),result=t.result) for t in traces])
+    baselines=[dict(case=t.case,ticks=t.T,manifest_sha256=t.meta['manifest_sha256'],
+          states_sha256=sha(t.path/'states.npy'),predicates_sha256=sha(t.path/'predicates.npy'),result=t.result) for t in traces]
+    (out/'baselines.json.gz').write_bytes(gzip.compress(json.dumps(baselines,separators=(',',':')).encode(),mtime=0))
+    write(out/'baseline_index.json',[{k:v for k,v in b.items() if k!='result'} | dict(
+        correct=b['result']['correct'],raw_scalars_checked=b['result']['raw_values_checked'],
+        raw_output_sha256=b['result']['raw_output_sha256']) for b in baselines])
     screen=[x['result'] for x in rows if x['path'].startswith('screen/')]
     def outcome(x):
         if x['error']:return 'error'
@@ -51,6 +55,17 @@ def summarize(root,exported,out):
         if x['truncated']:return 'truncated'
         return 'completed_answer_change' if x['effect']['answer_changed'] else 'completed_same_answer'
     units=json.loads((root/'units.json').read_text());flat=[u for v in units.values() for u in v]
+    index=[]
+    by_path={x['path']:x['result'] for x in rows}
+    for family,group in units.items():
+        for u in group:
+            entry=dict(family=family,**u)
+            if not u['different_predicates']:entry['outcome']='exact_boolean_noop'
+            else:
+                row=by_path[f"screen/{family}/{u['component']}-{u['phase']}.json"]
+                entry.update(outcome=outcome(row),answer=row['answer'],error=row['error'],effect=row['effect'],margin_effect=row['margin_effect'])
+            index.append(entry)
+    write(out/'screen_index.json',index)
     selections=json.loads((root/'confirmation-selections.json').read_text());h1=[];h2=[];controls=[]
     for s in selections:
         own=Trace(root/'traces'/case_key(s['case'])).result;stem=s['family']+'-'+s['direction'];q=s['query']
@@ -62,7 +77,8 @@ def summarize(root,exported,out):
         d=dict(case=s['case'],query=q,valid=valid(row),target_token=target['token'] if target else None,
                donor_book_selected=bool(target and target['token']==D.BOOK_A+(1-s['case'][3])),
                question_numbers_preserved=question_numbers(own)==question_numbers(row),
-               skill_events_preserved=own['skill_events']==row['skill_events'],answer=row['answer'],error=row['error'])
+               skill_events_preserved=own['skill_events']==row['skill_events'],skill_event_count=len(own['skill_events']),
+               has_numeric_skill_evidence=bool(own['skill_events']),answer=row['answer'],error=row['error'])
         d['pass']=all(d[k] for k in ('valid','donor_book_selected','question_numbers_preserved','skill_events_preserved'));h1.append(d)
         if s['family'] not in ('delegate','chain','siblings'):continue
         clean=book_margin(own,q['at']);effects={};eligible=True
@@ -93,6 +109,8 @@ def summarize(root,exported,out):
     for name in ('units.json','confirmation-selections.json','cache_validation.json','convergence_validation.json',
                  'book-query-attention.json','paired-query-observation.json','head-source-windows.json','book-routing-windows.json','screen_auxiliary_cases.json'):
         if (root/name).exists():shutil.copyfile(root/name,out/name)
+    shutil.copyfile(exported/'manifest.json',out/'instrumentation_manifest.json')
+    shutil.copyfile(exported/'build.json',out/'native_build.json')
     write(out/'summary.json',summary)
     return summary
 
