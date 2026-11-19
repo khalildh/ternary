@@ -98,3 +98,7 @@ Python backend timings for Tern, not native compiled throughput.
 This prototype has no learned rolling state, no trained sparse cell locations,
 and no general higher-order factor. Generation quality must be read from the
 actual decoded text; token accuracy alone is not evidence of coherent stories.
+
+A [hard-negative contrastive follow-up](tinystories_contrastive_decoder_probe.md)
+improves top choice accuracy while exposing substantial copying in one
+generated continuation.

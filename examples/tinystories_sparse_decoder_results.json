@@ -226,6 +226,11 @@
       "prompt_index": 0,
       "prompt": "Once upon a time, in a warm and sunny place, there was a big",
       "continuation": " red ball. The ball loved to have fun. It's not roll, and all day long. Lily and Max were small. You can Lily cry the little girl put the fish she and very intelligent found a green frog. They have a present in his mouth. Tim, Sam, and the ball rolled. Spot loved to play with. Tim red, please?\"\nHis friends. The witch learned that his mom park! What they can fly. Amy wanted to ride the Zoom.\nThey opened",
+      "longest_training_run": {
+        "tokens": 11,
+        "training_story": 238,
+        "generation_start": 0
+      },
       "tokens": 100,
       "nanoseconds": 34179000
     },
@@ -233,6 +238,11 @@
       "prompt_index": 1,
       "prompt": "Tom and Lily were playing with their toys in the living room. They liked to",
       "continuation": " play in the park every day. One day, they found a big toy made a pond. Max liked to show and the man in the deep pond.\nOne day, a boy went home, Lily and Max agreed, were pitch, and so knew from did not know what to do. The eraser became best friends. The white shark tried to jump, and it was very heard and Max took in the park to the forest to find out,\" Ben said.\n\" until it!\" They",
+      "longest_training_run": {
+        "tokens": 11,
+        "training_story": 188,
+        "generation_start": 52
+      },
       "tokens": 100,
       "nanoseconds": 32991000
     },
@@ -240,9 +250,15 @@
       "prompt_index": 2,
       "prompt": "Once upon a time there was a little girl named Lucy. She loved to go",
       "continuation": " very much. It was a fast. He loved to fly his big red ball. One day, his mommy.\nOne day, Ollie. He got to the river with his family. Max had a little day. The hunter was sad. She playing the cat garden. Her mom tree asked the park, Lily. Lily and her magic had to share the fun with friends. And they all high happily. Tim, Lily. Lily and waved it. Sue was happy.\nAfter",
+      "longest_training_run": {
+        "tokens": 8,
+        "training_story": 1,
+        "generation_start": 23
+      },
       "tokens": 100,
       "nanoseconds": 39290000
     }
   ],
+  "training_mode": "perceptron",
   "logical_payload_bytes_final": 11676096
 }

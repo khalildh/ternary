@@ -1,10 +1,13 @@
 # Sparse candidate retrieval plus an integer online energy decoder.
 # Usage: TERN_COMPILER=python uv run python -m tern.compiler \
-#   examples/tinystories_sparse_decoder.tern --run -- DATA_DIR
+#   examples/tinystories_sparse_decoder.tern --run -- DATA_DIR [perceptron|hard4]
 
 let argv = args()
-assert(len(argv) == 1, "pass the prepared data directory")
+assert(len(argv) == 1 | len(argv) == 2, "pass DATA_DIR and optional mode")
 let directory = argv[0]
+let mode = "perceptron"
+if len(argv) == 2 { mode = argv[1] }
+assert(mode == "perceptron" | mode == "hard4", "mode must be perceptron or hard4")
 let vocab = 50257
 
 fn read_stories(path: str) -> list[list[int]] {
@@ -60,6 +63,32 @@ fn predict(fs: list[int], choices: list[int], weights: map[int, int]) -> int {
     return best
 }
 
+# Find the four strongest wrong answers in one pass. This is deterministic
+# hard-negative mining from the *same* sparse candidate set as the baseline.
+fn hard_four(fs: list[int], choices: list[int], target: int,
+             weights: map[int, int]) -> list[int] {
+    let top: list[int] = []
+    let values: list[int] = []
+    for token in choices {
+        if token == target { continue }
+        let value = score(fs, token, weights)
+        if len(top) < 4 { push(top, token); push(values, value) } else {
+            if value < values[3] | (value == values[3] & token > top[3]) { continue }
+            top[3] = token; values[3] = value
+        }
+        let j = len(top) - 1
+        while j > 0 {
+            if values[j] < values[j - 1] | (values[j] == values[j - 1] & top[j] > top[j - 1]) { break }
+            let previous_token = top[j - 1]
+            let previous_value = values[j - 1]
+            top[j - 1] = top[j]; values[j - 1] = values[j]
+            top[j] = previous_token; values[j] = previous_value
+            j = j - 1
+        }
+    }
+    return top
+}
+
 let train = read_stories(directory + "/train.tokens")
 let valid = read_stories(directory + "/valid.tokens")
 let postings: map[int, list[int]] = map_new()
@@ -83,30 +112,57 @@ for story in train {
     }
 }
 let index_ns = clock_ns() - start
-print(format("INDEX stories={} transitions={} links={} build_ns={}", len(train), transitions, len(linked), index_ns))
+print(format("INDEX stories={} transitions={} links={} build_ns={} mode={}", len(train), transitions, len(linked), index_ns, mode))
 
 # Mistake driven integer updates over the sparse candidate set. No softmax,
 # floats, target-role designation, or combined ranking is used here.
 for epoch in 0..6 {
     let mistakes = 0
+    let pairs = 0
     for story in train {
         for pos in 2..len(story) {
             let fs = features(story, pos, 256)
             let options = candidates(fs, postings)
             let target = story[pos]
-            let guess = predict(fs, options, weights)
-            if guess != target {
-                mistakes = mistakes + 1
-                for f in fs {
-                    let positive = f * vocab + target
-                    let negative = f * vocab + guess
-                    map_set(weights, positive, map_get_or(weights, positive, 0) + 1)
-                    map_set(weights, negative, map_get_or(weights, negative, 0) - 1)
+            if mode == "perceptron" {
+                let guess = predict(fs, options, weights)
+                if guess != target {
+                    mistakes = mistakes + 1
+                    for f in fs {
+                        let positive = f * vocab + target
+                        let negative = f * vocab + guess
+                        map_set(weights, positive, map_get_or(weights, positive, 0) + 1)
+                        map_set(weights, negative, map_get_or(weights, negative, 0) - 1)
+                    }
+                }
+            } else {
+                let hard = hard_four(fs, options, target, weights)
+                let target_score = score(fs, target, weights)
+                if len(hard) > 0 {
+                    let best_score = score(fs, hard[0], weights)
+                    if best_score > target_score | (best_score == target_score & hard[0] < target) {
+                        mistakes = mistakes + 1
+                    }
+                }
+                let violating: list[int] = []
+                for negative in hard {
+                    if score(fs, negative, weights) + 4 >= target_score { push(violating, negative) }
+                }
+                pairs = pairs + len(violating)
+                if len(violating) > 0 {
+                    for f in fs {
+                        let positive = f * vocab + target
+                        map_set(weights, positive, map_get_or(weights, positive, 0) + len(violating))
+                        for negative in violating {
+                            let key = f * vocab + negative
+                            map_set(weights, key, map_get_or(weights, key, 0) - 1)
+                        }
+                    }
                 }
             }
         }
     }
-    print(format("TRAIN epoch={} mistakes={} weights={}", epoch + 1, mistakes, len(weights)))
+    print(format("TRAIN epoch={} mistakes={} weights={} pairs={}", epoch + 1, mistakes, len(weights), pairs))
 for width in [16, 64, 256] {
     let queries = 0
     let covered = 0
