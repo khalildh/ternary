@@ -49,6 +49,37 @@ choice accuracy is still substantial. A decoder with context interactions or
 learned state is a more useful next test than simply increasing the number of
 hard negatives.
 
+## Eighteen-epoch follow-up
+
+To test whether the decoder was simply undertrained, we extended the same
+`hard4` run from six to eighteen epochs. The data, index, candidate sets,
+integer update, and validation positions were unchanged. The first six
+training mistakes and accuracy counts reproduce the earlier run exactly.
+
+| Window | Epoch 6 | Epoch 18 | Best observed epoch |
+| --- | ---: | ---: | ---: |
+| 16 | 1,349 / 5,678 = 23.8% | 1,363 / 5,678 = 24.0% | 1,392 / 5,678 = 24.5% at epoch 10 |
+| 64 | 1,290 / 5,678 = 22.7% | 1,292 / 5,678 = 22.8% | 1,316 / 5,678 = 23.2% at epoch 10 |
+| 256 | 1,281 / 5,678 = 22.6% | 1,285 / 5,678 = 22.6% | 1,308 / 5,678 = 23.0% at epoch 3 |
+
+Training mistakes fell from 1,691 at epoch 6 to 642 at epoch 18. The
+additional twelve passes therefore fit the training data more closely without
+materially improving held out prediction. The epoch 18 model had 888,424
+touched weights and 17.1 MiB of logical link-plus-weight payload, versus
+878,204 weights and 16.9 MiB at epoch 6.
+
+The first 100-token epoch 18 continuation now shares a longest exact run of
+23 tokens with a training story, down from 97 at epoch 6, but it becomes
+incoherent after the opening. The other two longest runs are 11 and 19
+tokens. Exact copying is not monotonic with epoch count, and this tiny sample
+does not establish a general trend in generation quality. The held out
+accuracy curve supports a narrower conclusion: **more epochs alone do not
+close the retrieval-to-selection gap for this decoder**.
+
+The [18-epoch raw results](../examples/tinystories_hard4_18epoch_results.txt),
+[decoded results](../examples/tinystories_hard4_18epoch_results.json), and
+[curve](../examples/tinystories_hard4_18epoch_results.png) are included.
+
 ## Reproduce
 
 Use the data preparation steps in the [previous probe](tinystories_sparse_decoder_probe.md).
@@ -57,6 +88,8 @@ Then run:
 ```sh
 TERN_COMPILER=python uv run python -m tern.compiler examples/tinystories_sparse_decoder.tern --run -- /tmp/tern_tinystories_memory_probe hard4 > examples/tinystories_hard4_decoder_results.txt
 python examples/summarize_tinystories_sparse_decoder.py examples/tinystories_hard4_decoder_results.txt /tmp/tern_tinystories_memory_probe
+TERN_COMPILER=python uv run python -m tern.compiler examples/tinystories_sparse_decoder.tern --run -- /tmp/tern_tinystories_memory_probe hard4 18 > examples/tinystories_hard4_18epoch_results.txt
+python examples/summarize_tinystories_sparse_decoder.py examples/tinystories_hard4_18epoch_results.txt /tmp/tern_tinystories_memory_probe
 ```
 
 The [raw results](../examples/tinystories_hard4_decoder_results.txt),

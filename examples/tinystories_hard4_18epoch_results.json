@@ -1,0 +1,666 @@
+{
+  "manifest": {
+    "dataset": "roneneldan/TinyStories",
+    "dataset_revision": "f54c09fd23315a6f9c86f9dc80f725de7d8f9c64",
+    "tokenizer": "openai-community/gpt2",
+    "tokenizer_revision": "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+    "source": "bounded byte range from pinned raw text files",
+    "max_tokens": 256,
+    "files": {
+      "train": {
+        "stories": 256,
+        "sha256": "b2fc8383cb4e00d5ccb606914985e4cea9286ee6557ac086169b22d6a9b330cb",
+        "tokens": 47862
+      },
+      "valid": {
+        "stories": 32,
+        "sha256": "e4f7420dbabcfa496321175eb944afe31a0fea342743df7ccf0ea832d21dd621",
+        "tokens": 6190
+      }
+    }
+  },
+  "index": {
+    "stories": 256,
+    "transitions": 47350,
+    "links": 231437,
+    "build_ns": 46025000
+  },
+  "training": [
+    {
+      "epoch": 1,
+      "mistakes": 35803,
+      "weights": 738181,
+      "pairs": 143661
+    },
+    {
+      "epoch": 2,
+      "mistakes": 14450,
+      "weights": 827265,
+      "pairs": 53015
+    },
+    {
+      "epoch": 3,
+      "mistakes": 7285,
+      "weights": 856695,
+      "pairs": 24945
+    },
+    {
+      "epoch": 4,
+      "mistakes": 3875,
+      "weights": 868465,
+      "pairs": 13363
+    },
+    {
+      "epoch": 5,
+      "mistakes": 2462,
+      "weights": 874575,
+      "pairs": 8870
+    },
+    {
+      "epoch": 6,
+      "mistakes": 1691,
+      "weights": 878204,
+      "pairs": 6202
+    },
+    {
+      "epoch": 7,
+      "mistakes": 1280,
+      "weights": 880494,
+      "pairs": 4808
+    },
+    {
+      "epoch": 8,
+      "mistakes": 1087,
+      "weights": 882096,
+      "pairs": 4013
+    },
+    {
+      "epoch": 9,
+      "mistakes": 949,
+      "weights": 883516,
+      "pairs": 3537
+    },
+    {
+      "epoch": 10,
+      "mistakes": 871,
+      "weights": 884561,
+      "pairs": 3145
+    },
+    {
+      "epoch": 11,
+      "mistakes": 814,
+      "weights": 885344,
+      "pairs": 2810
+    },
+    {
+      "epoch": 12,
+      "mistakes": 767,
+      "weights": 885995,
+      "pairs": 2589
+    },
+    {
+      "epoch": 13,
+      "mistakes": 730,
+      "weights": 886594,
+      "pairs": 2429
+    },
+    {
+      "epoch": 14,
+      "mistakes": 706,
+      "weights": 887070,
+      "pairs": 2240
+    },
+    {
+      "epoch": 15,
+      "mistakes": 689,
+      "weights": 887420,
+      "pairs": 2132
+    },
+    {
+      "epoch": 16,
+      "mistakes": 653,
+      "weights": 887791,
+      "pairs": 2045
+    },
+    {
+      "epoch": 17,
+      "mistakes": 645,
+      "weights": 888101,
+      "pairs": 1953
+    },
+    {
+      "epoch": 18,
+      "mistakes": 642,
+      "weights": 888424,
+      "pairs": 1883
+    }
+  ],
+  "evaluation": [
+    {
+      "epoch": 1,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1289,
+      "candidates_total": 4232522,
+      "query_ns": 1295882000
+    },
+    {
+      "epoch": 1,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1252,
+      "candidates_total": 4914467,
+      "query_ns": 1803190000
+    },
+    {
+      "epoch": 1,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1230,
+      "candidates_total": 4979755,
+      "query_ns": 1898765000
+    },
+    {
+      "epoch": 2,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1321,
+      "candidates_total": 4232522,
+      "query_ns": 1328065000
+    },
+    {
+      "epoch": 2,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1273,
+      "candidates_total": 4914467,
+      "query_ns": 1850969000
+    },
+    {
+      "epoch": 2,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1257,
+      "candidates_total": 4979755,
+      "query_ns": 1920938000
+    },
+    {
+      "epoch": 3,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1337,
+      "candidates_total": 4232522,
+      "query_ns": 1346790000
+    },
+    {
+      "epoch": 3,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1305,
+      "candidates_total": 4914467,
+      "query_ns": 1869980000
+    },
+    {
+      "epoch": 3,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1308,
+      "candidates_total": 4979755,
+      "query_ns": 1921915000
+    },
+    {
+      "epoch": 4,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1349,
+      "candidates_total": 4232522,
+      "query_ns": 1371204000
+    },
+    {
+      "epoch": 4,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1315,
+      "candidates_total": 4914467,
+      "query_ns": 1896498000
+    },
+    {
+      "epoch": 4,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1297,
+      "candidates_total": 4979755,
+      "query_ns": 1989438000
+    },
+    {
+      "epoch": 5,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1369,
+      "candidates_total": 4232522,
+      "query_ns": 1379015000
+    },
+    {
+      "epoch": 5,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1290,
+      "candidates_total": 4914467,
+      "query_ns": 1920841000
+    },
+    {
+      "epoch": 5,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1279,
+      "candidates_total": 4979755,
+      "query_ns": 2007041000
+    },
+    {
+      "epoch": 6,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1349,
+      "candidates_total": 4232522,
+      "query_ns": 1349636000
+    },
+    {
+      "epoch": 6,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1290,
+      "candidates_total": 4914467,
+      "query_ns": 1941763000
+    },
+    {
+      "epoch": 6,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1281,
+      "candidates_total": 4979755,
+      "query_ns": 1981181000
+    },
+    {
+      "epoch": 7,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1353,
+      "candidates_total": 4232522,
+      "query_ns": 1357784000
+    },
+    {
+      "epoch": 7,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1312,
+      "candidates_total": 4914467,
+      "query_ns": 1896401000
+    },
+    {
+      "epoch": 7,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1303,
+      "candidates_total": 4979755,
+      "query_ns": 2302600000
+    },
+    {
+      "epoch": 8,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1374,
+      "candidates_total": 4232522,
+      "query_ns": 1665189000
+    },
+    {
+      "epoch": 8,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1305,
+      "candidates_total": 4914467,
+      "query_ns": 2446225000
+    },
+    {
+      "epoch": 8,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1300,
+      "candidates_total": 4979755,
+      "query_ns": 2566431000
+    },
+    {
+      "epoch": 9,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1371,
+      "candidates_total": 4232522,
+      "query_ns": 1458939000
+    },
+    {
+      "epoch": 9,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1316,
+      "candidates_total": 4914467,
+      "query_ns": 2089440000
+    },
+    {
+      "epoch": 9,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1298,
+      "candidates_total": 4979755,
+      "query_ns": 2359186000
+    },
+    {
+      "epoch": 10,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1392,
+      "candidates_total": 4232522,
+      "query_ns": 1612499000
+    },
+    {
+      "epoch": 10,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1316,
+      "candidates_total": 4914467,
+      "query_ns": 2020954000
+    },
+    {
+      "epoch": 10,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1303,
+      "candidates_total": 4979755,
+      "query_ns": 2194171000
+    },
+    {
+      "epoch": 11,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1360,
+      "candidates_total": 4232522,
+      "query_ns": 1444364000
+    },
+    {
+      "epoch": 11,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1294,
+      "candidates_total": 4914467,
+      "query_ns": 2076666000
+    },
+    {
+      "epoch": 11,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1295,
+      "candidates_total": 4979755,
+      "query_ns": 2163148000
+    },
+    {
+      "epoch": 12,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1381,
+      "candidates_total": 4232522,
+      "query_ns": 1562763000
+    },
+    {
+      "epoch": 12,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1308,
+      "candidates_total": 4914467,
+      "query_ns": 2012963000
+    },
+    {
+      "epoch": 12,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1294,
+      "candidates_total": 4979755,
+      "query_ns": 2070785000
+    },
+    {
+      "epoch": 13,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1380,
+      "candidates_total": 4232522,
+      "query_ns": 1382553000
+    },
+    {
+      "epoch": 13,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1290,
+      "candidates_total": 4914467,
+      "query_ns": 1983556000
+    },
+    {
+      "epoch": 13,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1280,
+      "candidates_total": 4979755,
+      "query_ns": 2071766000
+    },
+    {
+      "epoch": 14,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1376,
+      "candidates_total": 4232522,
+      "query_ns": 1384176000
+    },
+    {
+      "epoch": 14,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1303,
+      "candidates_total": 4914467,
+      "query_ns": 1949268000
+    },
+    {
+      "epoch": 14,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1288,
+      "candidates_total": 4979755,
+      "query_ns": 2034628000
+    },
+    {
+      "epoch": 15,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1357,
+      "candidates_total": 4232522,
+      "query_ns": 1337039000
+    },
+    {
+      "epoch": 15,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1302,
+      "candidates_total": 4914467,
+      "query_ns": 2000950000
+    },
+    {
+      "epoch": 15,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1279,
+      "candidates_total": 4979755,
+      "query_ns": 2048092000
+    },
+    {
+      "epoch": 16,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1363,
+      "candidates_total": 4232522,
+      "query_ns": 1334630000
+    },
+    {
+      "epoch": 16,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1305,
+      "candidates_total": 4914467,
+      "query_ns": 1896437000
+    },
+    {
+      "epoch": 16,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1295,
+      "candidates_total": 4979755,
+      "query_ns": 2014786000
+    },
+    {
+      "epoch": 17,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1354,
+      "candidates_total": 4232522,
+      "query_ns": 1390714000
+    },
+    {
+      "epoch": 17,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1281,
+      "candidates_total": 4914467,
+      "query_ns": 2036797000
+    },
+    {
+      "epoch": 17,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1273,
+      "candidates_total": 4979755,
+      "query_ns": 2200374000
+    },
+    {
+      "epoch": 18,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1363,
+      "candidates_total": 4232522,
+      "query_ns": 1484379000
+    },
+    {
+      "epoch": 18,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1292,
+      "candidates_total": 4914467,
+      "query_ns": 2011333000
+    },
+    {
+      "epoch": 18,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1285,
+      "candidates_total": 4979755,
+      "query_ns": 2022986000
+    }
+  ],
+  "generations": [
+    {
+      "prompt_index": 0,
+      "prompt": "Once upon a time, in a warm and sunny place, there was a big",
+      "continuation": ", sleepy dog named Max. Max liked to stay in the warm sun all day. He liked to run and play. He was scared of the bug and didn't want to swim in the pool. His mom said, \"Yes, it is very nice.\" Sue told Tim that she had a fun day at the other room. He saw it and smiled.\nHis mom came back with a small house. He said he found a green. They ate the flowers it. The best friend was a",
+      "longest_training_run": {
+        "tokens": 23,
+        "training_story": 210,
+        "generation_start": 0
+      },
+      "tokens": 100,
+      "nanoseconds": 61061000
+    },
+    {
+      "prompt_index": 1,
+      "prompt": "Tom and Lily were playing with their toys in the living room. They liked to",
+      "continuation": " run and play. He was a fierce with many ball. Tim loved to play on the swing, and it while Max. One day, they found a big, red ball.\n thought it was singing.\nTim saw a big, scary monster. He wanted to find a big, sleepy Tim had a radio that he loved very much. He was always of too. Tim was not lived in a big and some were in the water. The wood Tim was red ball to the tree. He",
+      "longest_training_run": {
+        "tokens": 11,
+        "training_story": 136,
+        "generation_start": 59
+      },
+      "tokens": 100,
+      "nanoseconds": 48971000
+    },
+    {
+      "prompt_index": 2,
+      "prompt": "Once upon a time there was a little girl named Lucy. She loved to go",
+      "continuation": " with his mom with her dog, Max, \"We found a big box. It was a present. He was very glad. He wanted to eat the cheese, he got an idea. He took a small house with her mom.\n liked to play in the park. They would run and jump and have lots of fun.\nOne day, Tim and Sam. They were very sad. The wanted to find the big, red ball. Tim and the bird were the best of, and Lucy",
+      "longest_training_run": {
+        "tokens": 19,
+        "training_story": 206,
+        "generation_start": 54
+      },
+      "tokens": 100,
+      "nanoseconds": 39473000
+    }
+  ],
+  "training_mode": "hard4",
+  "logical_payload_bytes_final": 17917776
+}

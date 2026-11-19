@@ -1,13 +1,16 @@
 # Sparse candidate retrieval plus an integer online energy decoder.
 # Usage: TERN_COMPILER=python uv run python -m tern.compiler \
-#   examples/tinystories_sparse_decoder.tern --run -- DATA_DIR [perceptron|hard4]
+#   examples/tinystories_sparse_decoder.tern --run -- DATA_DIR [perceptron|hard4] [EPOCHS]
 
 let argv = args()
-assert(len(argv) == 1 | len(argv) == 2, "pass DATA_DIR and optional mode")
+assert(len(argv) >= 1 & len(argv) <= 3, "pass DATA_DIR, optional mode, optional epochs")
 let directory = argv[0]
 let mode = "perceptron"
-if len(argv) == 2 { mode = argv[1] }
+if len(argv) >= 2 { mode = argv[1] }
 assert(mode == "perceptron" | mode == "hard4", "mode must be perceptron or hard4")
+let epochs = 6
+if len(argv) == 3 { epochs = parse_int(argv[2]) }
+assert(epochs >= 1 & epochs <= 100, "epochs must be 1..100")
 let vocab = 50257
 
 fn read_stories(path: str) -> list[list[int]] {
@@ -116,7 +119,7 @@ print(format("INDEX stories={} transitions={} links={} build_ns={} mode={}", len
 
 # Mistake driven integer updates over the sparse candidate set. No softmax,
 # floats, target-role designation, or combined ranking is used here.
-for epoch in 0..6 {
+for epoch in 0..epochs {
     let mistakes = 0
     let pairs = 0
     for story in train {
