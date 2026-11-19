@@ -104,8 +104,10 @@ export class Live {
       for (let i = 0; i < w.length; i++) a[i] = this.wires[w[i]];
       f.probes[k] = a;
     }
-    if (this.counted) f.counts = {ev: this.nev.slice(), ch: this.nch.slice(), nz: this.nnz.slice(), keep: this.nkeep.slice(),
-      keepo: this.nkeepo.slice(), chkeep: this.nchkeep.slice()};
+    if (this.counted) {
+      f.counts = {ev: this.nev.slice(), ch: this.nch.slice(), nz: this.nnz.slice()};
+      if (this.M._h_keep_on()) Object.assign(f.counts, {keep: this.nkeep.slice(), keepo: this.nkeepo.slice(), chkeep: this.nchkeep.slice()});
+    }
     f.records = r.records.slice(this.sentRecords); f.events = r.events.slice(this.sentEvents);
     this.sentRecords = r.records.length; this.sentEvents = r.events.length;
     return f;

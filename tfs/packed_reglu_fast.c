@@ -121,10 +121,17 @@ static void keep_sweep(inc_t *h, int64_t ny, const uint32_t *yw) {
         if (m & 1) h->nkeep[g]++;
         h->nkeepo[g]++;
         uint8_t z = h->zero[i];
+        /* (stores only new bits: many edges read the same shared wires, the constant 1 above all) */
         if ((z & 1) || !(z & 2))  /* L == 0 (the zero factor), or G > 0: the L side is live */
-            for (uint32_t j = h->lp[i]; j < h->lp[i + 1]; j++) live[h->li[j]] |= m;
+            for (uint32_t j = h->lp[i]; j < h->lp[i + 1]; j++) {
+                uint8_t *x = live + h->li[j];
+                if ((*x & m) != m) *x |= m;
+            }
         if (!(z & 1))  /* L != 0: the G side is live */
-            for (uint32_t j = h->gp[i]; j < h->gp[i + 1]; j++) live[h->gi[j]] |= m;
+            for (uint32_t j = h->gp[i]; j < h->gp[i + 1]; j++) {
+                uint8_t *x = live + h->gi[j];
+                if ((*x & m) != m) *x |= m;
+            }
     }
     for (uint32_t k = 0; k < h->nchanged; k++)
         if (live[h->ow[h->changed[k]]] & 1) h->nchkeep[h->grp[h->changed[k]]]++;

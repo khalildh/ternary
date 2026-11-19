@@ -83,22 +83,37 @@ function groupBoxes(name, role, y, boxes) {
     const kinds = [...new Set(ix.map(i => comps[i].kind))];
     return {label, ix, kind: kinds.includes('learned') ? 'learned' : kinds[0], gates: ix.reduce((s, i) => s + comps[i].gates, 0)};
   }).filter(b => b.ix.length);
-  seg({name, count: resolved.length, size: [0.62, 0.62, 0.62], at: i => [-21 + i * 0.85, y + 0.1, -3.4],
-    key: () => phaseFrame(role), focus: y,
+  // two bars per group: the gates kept for the next state (full hue; shade: how many changed) and the gates discarded by
+  // a selector this tick (desaturated, behind it); heights are fractions of the group's gates
+  const sums = cf => { const s = {ch: 0, ev: 0, nz: 0, keep: 0, keepo: 0, chkeep: 0}; if (cf.f) for (const c of cf.b.ix) for (const k in s) s[k] += cf.f.agg[k][c]; return s; };
+  const at = i => sums({f: phaseFrame(role), b: resolved[i]});
+  const describe = (f, i) => {
+    const cf = phaseFrame(role), b = resolved[i], s = at(i), disc = b.gates - s.keep;
+    const lines = [...new Set(pack.nodes.filter(n => b.ix.includes(n.c) && n.line).map(n => n.line))].slice(0, 4);
+    return `${b.label} (${b.kind}): ${b.ix.map(c => comps[c].name).join(', ')}\n${b.gates.toLocaleString()} gates, all run every microtick; ` +
+      (cf ? `at tick ${cf.tick} (position ${cf.pos}):\n  kept (can reach the next state): ${s.keep.toLocaleString()}, changed ${s.chkeep.toLocaleString()}` +
+        `\n  discarded by a selector: ${disc.toLocaleString()}, changed ${(s.ch - s.chkeep).toLocaleString()}` +
+        `\n  kept incl. the observers ${s.keepo.toLocaleString()}; recomputed ${s.ev.toLocaleString()}; nonzero ${s.nz.toLocaleString()}` : 'not run yet') +
+      (lines.length ? `\n${pack.source} ` + lines.map(l => `L${l}: ${(pack.lines[l] || '').trim().slice(0, 70)}`).join('\n  ') : '');
+  };
+  const H = 1.6, ghost = k => mix(mix(C[k], {r: 0.56, g: 0.56, b: 0.54}, 0.62), C.zero, 0.15);
+  seg({name: name + ' (kept)', count: resolved.length, size: [0.62, 1, 0.62], at: i => [-21 + i * 0.85, y - 0.2, -3.4],
+    key: () => phaseFrame(role), focus: y, describe,
+    height: (f, i) => { const b = resolved[i]; return phaseFrame(role) && b.gates ? 0.06 + H * at(i).keep / b.gates : 0.06; },
     paint(f, i) {
-      const cf = phaseFrame(role), b = resolved[i];
-      let ch = 0; if (cf) for (const c of b.ix) ch += cf.agg.ch[c];
-      return mix(mix(C.zero, C[b.kind], 0.25), C[b.kind], b.gates ? Math.sqrt(ch / b.gates) : 0);
-    },
-    describe(f, i) {
-      const cf = phaseFrame(role), b = resolved[i];
-      let ch = 0, ev = 0, nz = 0; if (cf) for (const c of b.ix) { ch += cf.agg.ch[c]; ev += cf.agg.ev[c]; nz += cf.agg.nz[c]; }
-      const lines = [...new Set(pack.nodes.filter(n => b.ix.includes(n.c) && n.line).map(n => n.line))].slice(0, 4);
-      return `${b.label} (${b.kind}): ${b.ix.map(c => comps[c].name).join(', ')}\n${b.gates.toLocaleString()} gates; ` +
-        (cf ? `at tick ${cf.tick} (position ${cf.pos}): ${ev.toLocaleString()} evaluated, ${ch.toLocaleString()} changed, ${nz.toLocaleString()} nonzero` : 'not run yet') +
-        (lines.length ? `\n${pack.source} ` + lines.map(l => `L${l}: ${(pack.lines[l] || '').trim().slice(0, 70)}`).join('\n  ') : '');
+      const b = resolved[i], s = at(i);
+      return mix(mix(C.zero, C[b.kind], 0.45), C[b.kind], Math.sqrt(s.chkeep / Math.max(1, s.keep)));
+    }});
+  seg({name: name + ' (discarded)', count: resolved.length, size: [0.62, 1, 0.62], at: i => [-21 + i * 0.85, y - 0.2, -4.15],
+    key: () => phaseFrame(role), focus: y, describe,
+    height: (f, i) => { const b = resolved[i]; return onlyKept || !phaseFrame(role) || !b.gates ? 0.001 : 0.06 + H * (b.gates - at(i).keep) / b.gates; },
+    paint(f, i) {
+      const b = resolved[i], s = at(i);
+      return mix(ghost(b.kind), mix(C[b.kind], C.ink, 0.2), 0.5 * Math.sqrt((s.ch - s.chkeep) / Math.max(1, b.gates - s.keep)));
     }});
 }
+let onlyKept = false;
+$('onlyKept').onchange = () => { onlyKept = $('onlyKept').checked; for (const s of segs) s.last = undefined; dirty = true; };
 
 function build() {
   if (mesh) { scene.remove(mesh); mesh.dispose(); }
@@ -166,7 +181,13 @@ function build() {
   groupBoxes('skill groups', 'skill', YSKILL, SKILL_BOXES);
   // finish
   groupBoxes('finish groups', 5, YFIN, FINISH_BOXES);
-  const logits = seg({name: 'logits', count: info.meta.vocabulary, size: [0.2, 1, 0.2], at: i => [-21 + i * 0.25, YLOG, 0], key: f => f, focus: YLOG, bars: true,
+  const logits = seg({name: 'logits', count: info.meta.vocabulary, size: [0.2, 1, 0.2], at: i => [-21 + i * 0.25, YLOG, 0], key: f => f, focus: YLOG,
+    height(f, i) {  // the register's values, scaled between its min and max (for the bar only)
+      const l = f.values.logits;
+      if (l._range === undefined) l._range = [l.reduce((m, x) => x < m ? x : m, l[0]), l.reduce((m, x) => x > m ? x : m, l[0])];
+      const [lo, hi] = l._range;
+      return 0.08 + 3 * (hi === lo ? 0 : Number(l[i] - lo) / Number(hi - lo));
+    },
     paint(f, i) { return i === argmax(f.values.logits) ? C.cur : mix(C.zero, C.learned, 0.85); },
     describe: (f, i) => `logits[${i}] (${T.tokenName(i)}) = ${f.values.logits[i].toString()}  · state.logits (unembed, learned; written at finish, argmax taken at the next begin)`});
 
@@ -261,6 +282,7 @@ function paint(f) {
   if (f.tick) depthAt.set(f.scalars.ctx_address, depthAt.get(f.scalars.ctx_address) ?? Number(f.values.ctx_before[0]));
   const ic = mesh.instanceColor;
   ic.clearUpdateRanges();
+  mesh.instanceMatrix.clearUpdateRanges();
   let touched = false;
   for (const s of segs) {
     const key = s.key(f);
@@ -271,11 +293,9 @@ function paint(f) {
       COLOR.setRGB(c.r, c.g, c.b, THREE.SRGBColorSpace); mesh.setColorAt(s.start + i, COLOR);
     }
     ic.addUpdateRange(3 * s.start, 3 * s.count);
-    if (s.bars) {                                    // the logits as bars: height from the register's values
-      const l = f.values.logits, lo = l.reduce((m, x) => x < m ? x : m, l[0]), hi = l.reduce((m, x) => x > m ? x : m, l[0]);
-      mesh.instanceMatrix.clearUpdateRanges();
+    if (s.height) {                                  // bars: heights from the frame (logits, kept / discarded gates)
       for (let i = 0; i < s.count; i++) {
-        const h = 0.08 + 3 * (hi === lo ? 0 : Number(l[i] - lo) / Number(hi - lo)), [x, y, z] = s.at(i);
+        const h = s.height(f, i), [x, y, z] = s.at(i);
         MAT.compose(V.set(x, y + h / 2, z), Q, S.set(s.size[0], h, s.size[2])); mesh.setMatrixAt(s.start + i, MAT);
       }
       mesh.instanceMatrix.addUpdateRange(16 * s.start, 16 * s.count); mesh.instanceMatrix.needsUpdate = true;

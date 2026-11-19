@@ -8,7 +8,8 @@ For each case it runs the conversation
 and asserts: the per-microtick state and observer hashes of all three are equal, and so are the records, skill events,
 tokens and answer. check_live.mjs itself asserts, every microtick of the counted run, that the per-node counts sum to
 the executor's evaluated count, that the nonzero counts equal a recount over the wire bank, and that the probe wires
-equal the observers reading the same tensors.
+equal the observers reading the same tensors; and the kept counts (the selectors' kept analysis) equal the native
+executor's at every microtick.
 
     uv run python space/reglu_live/check_live.py [--site build/reglu_live/site] [--modes inline token] [--out r.json]
 
@@ -26,9 +27,11 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
+sys.path.insert(0, str(HERE))
 from ternary.paths import ROOT, BUILD  # noqa: E402
 from tfs import actor_mid_data as D  # noqa: E402
 from tfs.packed_reglu import PackedNetwork  # noqa: E402
+from tfs.packed_reglu_fast import IncrementalPackedNetwork  # noqa: E402
 from tfs.recurrent_actor import Run  # noqa: E402
 
 WEIGHTS = ROOT / 'examples/weights/recurrent_reglu'
@@ -52,6 +55,29 @@ class Hashed(Run):
         o = np.concatenate([np.asarray(obs[k]).astype('<i8').ravel() for k in self.obs_order])
         self.obs_hashes.append(hashlib.sha256(o.tobytes()).hexdigest())
         return obs
+
+
+class KeptCounts(IncrementalPackedNetwork):
+    """The native executor with the viewer's counters and kept analysis: a SHA-256 of the kept counts per microtick."""
+
+    def step(self, flat):
+        out = super().step(flat)
+        k = np.concatenate([self.counts['keep'], self.counts['keepo'], self.counts['chkeep']]).astype('<u4')
+        self.kept.append(hashlib.sha256(k.tobytes()).hexdigest())
+        return out
+
+
+def native_kept(archive, case, delta, N):
+    from check_kept import groups_of
+    net = KeptCounts.load(archive)
+    groups, pack = groups_of(net)
+    net.counters(groups, len(pack['nodes']))
+    net.kept = []
+    r = Run(net)
+    r.state['intervention_delta'][:] = delta
+    r.run(D.prompt(case), N)
+    net.close()
+    return net.kept
 
 
 def live_runs(site, mode, jobs, limit):
@@ -83,6 +109,9 @@ def check(site, mode, jobs=CASES):
             i + 1 for i, (a, b) in enumerate(zip(on['state'], ref.hashes)) if a != b)
         assert on['obs'] == ref.obs_hashes, 'observers differ at microtick %d' % next(
             i + 1 for i, (a, b) in enumerate(zip(on['obs'], ref.obs_hashes)) if a != b)
+        kept = native_kept(archive, case, delta, N)
+        assert on['kept'] == kept, 'kept counts differ from the native executor at microtick %d' % next(
+            i + 1 for i, (a, b) in enumerate(zip(on['kept'], kept)) if a != b)
         strip = lambda rows: [{k: v for k, v in r.items() if k not in ('tick', 'logit_sha256')} for r in rows]
         assert strip(ref.records) == strip(on['records']) and ref.events == on['events']
         assert ref.tokens == on['tokens'] and ref.public_answer() == on['answer']

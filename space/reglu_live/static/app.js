@@ -95,14 +95,17 @@ function drawDiagram(f) {
   });
   for (const b of boxEls) {
     const cf = columnFrame(b.col);
-    let ch = 0, ev = 0, nz = 0;
-    if (cf) for (const i of b.comps) { ch += cf.agg.ch[i]; ev += cf.agg.ev[i]; nz += cf.agg.nz[i]; }
-    const a = b.gates ? Math.sqrt(ch / b.gates) : 0;
-    b.el.style.setProperty('--a', a.toFixed(3));
-    b.el.classList.toggle('hot', a > 0.55);
-    b.el.firstChild.textContent = ch ? ch.toLocaleString() : '';
-    b.el.title = `${b.label}: ${b.comps.map(i => comps[i].name).join(', ')}\n${b.gates.toLocaleString()} gates; when this phase last ran` +
-      (cf ? ` (tick ${cf.tick}, position ${cf.pos}): ${ev.toLocaleString()} evaluated, ${ch.toLocaleString()} changed, ${nz.toLocaleString()} nonzero` : ': not yet');
+    const s = {ch: 0, ev: 0, nz: 0, keep: 0, keepo: 0, chkeep: 0};
+    if (cf) for (const i of b.comps) for (const k in s) s[k] += cf.agg[k][i];
+    const disc = b.gates - s.keep, chdisc = s.ch - s.chkeep;
+    b.el.style.setProperty('--kept', cf && b.gates ? (100 * s.keep / b.gates).toFixed(2) + '%' : '0%');
+    b.el.style.setProperty('--ka', (0.3 + 0.7 * Math.sqrt(s.chkeep / Math.max(1, s.keep))).toFixed(3));
+    b.el.style.setProperty('--da', cf ? (0.35 + 0.65 * Math.sqrt(chdisc / Math.max(1, disc))).toFixed(3) : '0');
+    b.el.firstChild.textContent = cf ? s.keep.toLocaleString() : '';
+    b.el.title = `${b.label}: ${b.comps.map(i => comps[i].name).join(', ')}\n${b.gates.toLocaleString()} gates, all of them run; when this phase last ran` +
+      (cf ? ` (tick ${cf.tick}, position ${cf.pos}):\n  kept (can reach the next state): ${s.keep.toLocaleString()}, of which changed ${s.chkeep.toLocaleString()}` +
+        `\n  discarded by a selector: ${disc.toLocaleString()}, of which changed ${chdisc.toLocaleString()}` +
+        `\n  kept incl. the observers: ${s.keepo.toLocaleString()}; recomputed by the incremental executor: ${s.ev.toLocaleString()}; nonzero ${s.nz.toLocaleString()}` : ': not yet');
     b.el.classList.toggle('sel', !!selected && b.comps.some(i => selected.set.has(i)));
   }
 }
@@ -341,14 +344,17 @@ function drawGroups(f) {
   const el = $('groups');
   if (el.children.length !== order.length) {
     el.innerHTML = order.map(i => `<div class="grp k-${comps[i].kind}" data-c="${i}"><span class="nm" title="${comps[i].name} (${comps[i].kind})">${comps[i].name}</span>` +
-      `<span class="bars"><i class="ev"></i><i class="ch"></i><i class="nz"></i></span><span class="num"></span></div>`).join('');
+      `<span class="bars"><i class="kp"></i><i class="dc"></i><i class="ch"></i><i class="nz"></i></span><span class="num"></span></div>`).join('');
     for (const row of el.children) row.onclick = () => select(+row.dataset.c, comps[+row.dataset.c].name);
   }
   [...el.children].forEach((row, k) => {
     const i = order[k], g = comps[i].gates || 1, a = f.agg;
-    const [ev, ch, nz] = row.querySelectorAll('i');
-    ev.style.width = (100 * a.ev[i] / g) + '%'; ch.style.width = (100 * a.ch[i] / g) + '%'; nz.style.width = (100 * a.nz[i] / g) + '%';
-    row.querySelector('.num').textContent = `${a.ch[i].toLocaleString()} / ${comps[i].gates.toLocaleString()}`;
+    const [kp, dc, ch, nz] = row.querySelectorAll('i'), kept = 100 * a.keep[i] / g;
+    kp.style.width = kept + '%'; dc.style.left = kept + '%'; dc.style.width = (100 - kept) + '%';
+    ch.style.width = (100 * a.ch[i] / g) + '%'; nz.style.width = (100 * a.nz[i] / g) + '%';
+    row.querySelector('.num').textContent = `kept ${a.keep[i].toLocaleString()} · disc. ${(comps[i].gates - a.keep[i]).toLocaleString()}`;
+    row.title = `${comps[i].name} (${comps[i].kind}), ${comps[i].gates.toLocaleString()} gates: kept ${a.keep[i].toLocaleString()} (changed ${a.chkeep[i].toLocaleString()}), ` +
+      `discarded by a selector ${(comps[i].gates - a.keep[i]).toLocaleString()} (changed ${(a.ch[i] - a.chkeep[i]).toLocaleString()}); kept incl. observers ${a.keepo[i].toLocaleString()}`;
     row.style.outline = selected && selected.set.has(i) ? '1px solid var(--accent)' : '';
   });
 }
@@ -362,8 +368,11 @@ function resizeTimeline() {
 function drawTimelineColumn(f) {
   const cv = $('timeline'), g = cv.getContext('2d'), x = f.tick * TL_W;
   order.forEach((i, k) => {
-    const a = Math.sqrt(f.agg.ch[i] / (comps[i].gates || 1));
-    g.fillStyle = `rgb(${mix(C.zero, C[comps[i].kind], a)})`;
+    // changed and kept in the group's hue; changed but discarded as a grey ghost (unless only kept is shown)
+    const n = comps[i].gates || 1, kept = Math.sqrt(f.agg.chkeep[i] / n), disc = Math.sqrt((f.agg.ch[i] - f.agg.chkeep[i]) / n);
+    let c = mix(C.zero, C[comps[i].kind], kept);
+    if (!$('onlyKept').checked) c = mix(c, mix(C.zero, C.ink, 0.45), disc * (1 - kept));
+    g.fillStyle = `rgb(${c})`;
     g.fillRect(x, k * TL_H, TL_W, TL_H);
   });
   const wrap = $('timelineWrap');
@@ -372,7 +381,8 @@ function drawTimelineColumn(f) {
 $('timeline').onmousemove = e => {
   const t = Math.floor(e.offsetX / TL_W), k = Math.floor(e.offsetY / TL_H), h = history[t - 1], i = order[k];
   if (!h || i == null) return;
-  $('tlLegend').textContent = `tick ${t} (${h.role >= 0 ? ROLES[h.role] : 'idle'}): ${comps[i].name} (${comps[i].kind}) ${h.ch[i].toLocaleString()} of ${comps[i].gates.toLocaleString()} gates changed`;
+  $('tlLegend').textContent = `tick ${t} (${h.role >= 0 ? ROLES[h.role] : 'idle'}): ${comps[i].name} (${comps[i].kind}) ${h.ch[i].toLocaleString()} of ` +
+    `${comps[i].gates.toLocaleString()} gates changed, ${h.chkeep[i].toLocaleString()} of them kept; ${h.keep[i].toLocaleString()} kept in all`;
 };
 
 function drawAbout(f) {
@@ -393,5 +403,6 @@ hooks.frame = f => {
 hooks.idle = () => { dirty = true; };
 hooks.reset = () => { selected = null; };
 $('onlyCompiled').onchange = () => { dirty = true; };
+$('onlyKept').onchange = () => { document.body.classList.toggle('onlykept', $('onlyKept').checked); dirty = true; };
 colors(); render();
 await start();

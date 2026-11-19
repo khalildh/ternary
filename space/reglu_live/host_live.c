@@ -15,10 +15,12 @@
 static uint32_t *cnt;   /* 6 * ngroups: evaluated, changed, nonzero, kept, kept incl. observers, changed and kept */
 static int64_t ngroups;
 static const uint16_t *groups;
+static int keep_on;
 
 int h_counters(const uint16_t *group, int64_t n) {
     if (!net) return -1;
     inc_keep(net, 0, 0, 0);
+    keep_on = 0;
     inc_counters(net, 0, 0, 0, 0, 0);
     free(cnt);
     cnt = 0, ngroups = 0, groups = 0;
@@ -28,6 +30,7 @@ int h_counters(const uint16_t *group, int64_t n) {
         ngroups = n, groups = group;
         inc_counters(net, group, n, cnt, cnt + n, cnt + 2 * n);
         if (inc_keep(net, cnt + 3 * n, cnt + 4 * n, cnt + 5 * n)) return -1;
+        keep_on = 1;
     }
     return 0;
 }
@@ -35,6 +38,16 @@ int h_counters(const uint16_t *group, int64_t n) {
 uint32_t *h_nev(void) { return cnt; }
 uint32_t *h_nch(void) { return cnt ? cnt + ngroups : 0; }
 uint32_t *h_nnz(void) { return cnt ? cnt + 2 * ngroups : 0; }
+/* the kept analysis on (the default with the counters) or off (it costs about a step's time per microtick); the
+ * next step evaluates every gate. 0, or -1 */
+int h_keep(int on) {
+    if (!net || !cnt) return -1;
+    keep_on = on && !inc_keep(net, cnt + 3 * ngroups, cnt + 4 * ngroups, cnt + 5 * ngroups);
+    if (!on) inc_keep(net, 0, 0, 0);
+    return on && !keep_on ? -1 : 0;
+}
+int h_keep_on(void) { return keep_on; }
+
 uint32_t *h_nkeep(void) { return cnt ? cnt + 3 * ngroups : 0; }
 uint32_t *h_nkeepo(void) { return cnt ? cnt + 4 * ngroups : 0; }
 uint32_t *h_nchkeep(void) { return cnt ? cnt + 5 * ngroups : 0; }
