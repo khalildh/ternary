@@ -40,6 +40,39 @@ uv run python space/reglu_live/check_live.py              # the exactness check 
 - Controls: load the task (tick 0), step one microtick (`.`), step to the next finish (`,`), play / pause (space)
   at 1–60 microticks/s, run to the end.
 
+## The 3D view (`/3d.html`)
+
+The same run as a 3D model of the architecture, driven by the same worker and frames, with the same controls. Each page
+has a link to the other that keeps the URL's task. Built with three.js r171, vendored in `static/vendor/` (MIT,
+`three.LICENSE`; `three.module.min.js`, `three.core.min.js`, `OrbitControls.js`).
+
+- **Layout**: x is the token stream (160 positions, colored by actor region and depth, with the region mask above it,
+  the current position yellow); the architecture tower is to the left of it. y goes up through the phases: begin (the
+  embedding, the 14 controller registers), blocks 1–4, the skill between blocks 2 and 3, finish with the logits
+  register as 85 bars (argmax yellow). Each block layer has the residual after the block as a 16×8 grid (the spine),
+  the 4 heads' mixed outputs (4 × 32), the FFN xy (16), codes (16) and pairs (64), and a row of its gate groups. To the
+  right, at the same height, is that block's K/V bank (8 rows: the 4 heads' K and V scales × 160 slots).
+- **Live**:
+  - cell colors come from the frame's wire values (diverging, scaled for color per vector);
+  - gate-group cubes brighten with the fraction of their gates that changed when that phase last ran
+    (learned / model / compiled hues);
+  - attention is drawn as arcs from the query position to every key in the actor's region in that block's bank:
+    exact 1 yellow, exact 0 faint grey, others blue by weight;
+  - the written cache slot flashes yellow;
+  - the active phase's layer is outlined yellow;
+  - a skill firing lights a beam between blocks 2 and 3, and the one-hot result lights up.
+- **Interaction**: orbit, pan and zoom (OrbitControls). Hover a cell for its exact int64 value (printed from BigInt)
+  and its provenance: the state port, observer or probe, the source op and its `recurrent_actor.py` line. For a
+  gate-group cube, hover shows its counts and source lines. Click to focus on a segment; the buttons focus on a layer.
+- **Performance**: one InstancedMesh holds all 7,330 cells. A frame repaints only the segments whose source frame
+  changed (`addUpdateRange`): a block layer only on its block's tick, a bank only on its write. One `LineSegments`
+  per block holds the arcs. In headless Chrome with software WebGL (SwiftShader), a frame's update took ~1 ms on
+  average, and at 20 microticks/s the page kept up (169 ticks in 9 s including the load). The executor (~22–44 ms per
+  microtick) is the limit, not the drawing.
+- The 3D page changes nothing in the worker, `live.js` or the executor, and it reads the same frames.
+  `session.js` (the worker, builder, controls and frame bookkeeping) is shared by both pages. The exactness checks
+  below cover both.
+
 ## How it is built
 
 | file | role |
@@ -48,7 +81,7 @@ uv run python space/reglu_live/check_live.py              # the exactness check 
 | `space/reglu_live/host_live.c` | the Space's `host.c` plus `h_counters`, `h_nev` / `h_nch` / `h_nnz`, `h_wires` (the wire bank, read-only for the page), `h_recount` (a check) |
 | `space/reglu_live/prepare.py` | the provenance pack per mode: the node of every gate as 454 monotone runs (the page expands them into the executor's uint16 group array), the 878 node labels (component, kind, var, op, line), the source lines, and the probe wire ids taken from `lower_reglu.lower(provenance=...)`. The value of each probed op is the one node of its lowering that later ops read. The rebuilt program must hash to the manifest's `program_sha256`. Then the site and the server |
 | `space/reglu_live/static/live.js` | `Live`: `Run.run`'s setup and loop body (toy.js, unchanged) one microtick at a time; `frame()` copies state ports, observers, probe wires and counters (int64 as BigInt64Array) |
-| `static/worker.js`, `index.html`, `app.js` | the worker (load, SHA-256 check, stepping, frames transferred) and the page. The page only scales values for color, sorts the logits and sums node counts into groups |
+| `static/worker.js`, `session.js`, `index.html` + `app.js`, `3d.html` + `app3d.js` | the worker (load, SHA-256 check, stepping, frames transferred); the session shared by both pages (builder, controls, per-group sums, the last frame of each phase); the 2D panels and the 3D model. The pages only scale values for color, sort the logits and sum node counts into groups |
 | `space/reglu_live/check_live.mjs`, `check_live.py`, `tests/test_reglu_live.py` | the exactness check |
 
 Counting per node costs nothing per gate beyond two increments; the page receives ~2.6k counts per microtick, not 5.9M
