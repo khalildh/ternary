@@ -1,27 +1,37 @@
 # Packed recurrent ReGLU weights
 
-**The archives are not in git.** `inline.npz`, `token.npz` and `zero.npz` (38.7 MB each) live in the public Hugging
+**The archives are not in git.** `inline.npz`, `token.npz` and `zero.npz` (39.4 MB each) live in the public Hugging
 Face model repo [loveofdoing/ternary-recurrent-reglu](https://huggingface.co/loveofdoing/ternary-recurrent-reglu).
 `uv run python -m tfs.reglu_weights` fetches them here and checks each against `manifest.json`'s SHA-256; the tests,
 evaluators and `space/reglu` scripts call it themselves, and the tests skip when the archives can't be fetched.
 
 
 The archives (fetched as above) are actual runnable weights. They contain
-the unchanged bounded actor/transformer toy from
-[PR #382](https://github.com/khalildh/ternary/pull/382), encoded losslessly for
+the bounded actor/transformer toy from
+[PR #382](https://github.com/khalildh/ternary/pull/382), with 63-bit rounding and lossless encoding for
 `tfs.packed_reglu.PackedNetwork`:
 
 | File | Purpose | Bytes on disk |
 | --- | --- | ---: |
-| `inline.npz` | Addition skill between transformer layers | 38,679,082 |
-| `token.npz` | Token-boundary skill baseline | 38,669,950 |
-| `zero.npz` | Disabled-skill control | 38,672,060 |
+| `inline.npz` | Addition skill between transformer layers | 39,393,871 |
+| `token.npz` | Token-boundary skill baseline | 39,380,321 |
+| `zero.npz` | Disabled-skill control | 39,383,902 |
 
 The toy has four width-128 blocks, bounded actors, a 160-token cache and one
 addition skill. These files are not the full production language model or its
 complete skill collection. There is no new training or checkpoint change.
-`manifest.json` pins archive, original artifact and decoded program hashes,
-source commit, checkpoint, storage counts, and successful lossless round trips.
+`manifest.json` pins the immutable Hugging Face revision and versioned remote
+paths, archive and decoded program hashes, regenerated provenance files,
+build-source hashes, checkpoint, storage counts and successful lossless round trips.
+The inline program has 6,017,537 gates (1.85% more than the historical version).
+The rounding contract is `0 <= a <= INT64_MAX - 2**31`, including its rounding offset.
+
+Fetch current provenance with `python -m tfs.reglu_weights --provenance`.
+`python -m tfs.reglu_weights --legacy40` fetches the original three programs to
+`build/reglu_round40`, using the separate revision-pinned `manifest-round40.json`.
+Use those historical programs for the paper's original performance and proof
+measurements. Old source-assignment addresses do not apply to the new program;
+use the regenerated provenance. See [the 63-bit report](../../../docs/round63_interventions.md).
 
 ## Run from a checkout
 
@@ -40,17 +50,18 @@ Changing the targeted actor's skill result by one changes the final answer to to
 (encoded result 10). The command reports the entire generated token stream,
 microtick count, and halted state.
 
-Each ZIP archive expands once into about **137 MB of packed arrays**. Execution
+Each ZIP archive expands once into about **139 MB of packed arrays**. Execution
 reads uint32 connections and one-bit signs directly. It does not rebuild the
-443 MB int64 program. Integer constants remain int64, and the activation
-workspace remains about 49 MB. A 38.7 MB file therefore does not mean a 38.7 MB
+451 MB int64 program. Integer constants remain int64, and the activation
+workspace is about 49.6 MB. A 39.4 MB file therefore does not mean a 39.4 MB
 running process.
 
 ## Reproduce the comparison
 
 The explicit `unpack` command reconstructs the old program for reference testing;
 packed inference never calls it. The committed weights suffice to reconstruct
-the comparison without another checkpoint or dataset download:
+the comparison without another checkpoint or dataset download (the numerical
+comparison applies to these regenerated programs; historical timings do not):
 
 ```sh
 python -m tfs.packed_reglu unpack examples/weights/recurrent_reglu/inline.npz build/packed_reference/inline

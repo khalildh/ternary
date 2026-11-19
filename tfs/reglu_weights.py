@@ -66,16 +66,23 @@ def ensure_provenance(directory=ROOT/'build/reglu_lens', modes=None):
     return Path(directory)
 
 
-if __name__ == "__main__":
+def _arguments(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('modes', nargs='*', choices=['inline','token','zero'])
+    parser.add_argument('modes', nargs='*', metavar='{inline,token,zero}')
     parser.add_argument('--legacy40', action='store_true')
     parser.add_argument('--provenance', action='store_true')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if any(m not in ('inline','token','zero') for m in args.modes):
+        parser.error('modes must be inline, token or zero')
+    if args.legacy40 and args.provenance:
+        parser.error('--provenance selects the current release; historical provenance must be rebuilt explicitly')
+    return args
+
+
+if __name__ == "__main__":
+    args = _arguments()
     if args.legacy40:
-        if args.provenance:
-            parser.error('--provenance selects the current release; historical provenance must be rebuilt explicitly')
         print(ensure(ROOT/'build/reglu_round40', modes=args.modes or None,
                      manifest_path=WEIGHTS/'manifest-round40.json'))
     else:
