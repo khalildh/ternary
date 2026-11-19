@@ -15,7 +15,7 @@
 import * as THREE from 'three';
 import {OrbitControls} from './vendor/OrbitControls.js';
 import * as T from './toy.js';
-import {$, ROLES, CUT, hooks, start, roleOf, phaseFrame, liveSummary, withNumber, pack, info, loaded, done, latest, comps, colFrame,
+import {$, ROLES, CUT, hooks, start, roleOf, phaseFrame, liveSummary, reportError, pageErrors, withNumber, pack, info, loaded, done, latest, comps, colFrame,
   records, events, runPrompt, runMode} from './session.js';
 
 const PX = 0.5, CELL = 0.42, Y = b => 1.8 + 3.2 * b, YSKILL = (Y(2) + Y(3)) / 2, YFIN = Y(4) + 3, YLOG = YFIN + 0.8;
@@ -332,7 +332,8 @@ function paint(f) {
   const relayer = key !== activeKey;
   activeKey = key;
   let touched = false, moved = false;
-  for (const s of segs) {
+  const failed = [];
+  for (const s of segs) try {                       // one segment's failure must not stop the others
     const where = s.ghostBar ? 'bar' : s.layer !== undefined && !layerActive(s.layer, f) ? 'ghost' : 'solid';
     const fresh = s.key(f) !== s.last;
     if (fresh) {                                     // the source of this segment changed: repaint it
@@ -358,7 +359,9 @@ function paint(f) {
       }
       for (const m of [mesh, ghost, wire]) m.instanceMatrix.addUpdateRange(16 * s.start, 16 * s.count);
     }
-  }
+  } catch (e) { failed.push(s.name); s.last = undefined; if (!s.failedOnce) { s.failedOnce = true; reportError(`3D segment ${s.name}`, e); } }
+  $('errors').classList.toggle('hidden', !failed.length && !pageErrors.length);
+  if (failed.length || pageErrors.length) $('errors').textContent = `Drawing errors (this frame: ${failed.join(', ') || 'none'}): ${pageErrors.at(-1) || ''}`;
   if (touched) ic.needsUpdate = true;
   if (moved) for (const m of [mesh, ghost, wire]) m.instanceMatrix.needsUpdate = true;
   LAYERS.forEach((L, i) => {
@@ -416,6 +419,15 @@ function pick(e) {
   return {s: segs[lo], i: id - segs[lo].start};
 }
 window.__pick = (x, y) => { const h = pick({clientX: x, clientY: y}); return h && latest ? `${h.s.name}: ${h.s.describe(latest, h.i)}` : null; };  // for headless checks
+// for headless checks: per segment, a fingerprint of its instances' colors and of the solid / ghost / wire matrices
+window.__segments = () => {
+  if (!mesh) return [];
+  const fp = (arr, a, b) => { let h = 0; for (let i = a; i < b; i++) h = (h * 31 + Math.round(arr[i] * 1e4)) | 0; return h; };
+  const col = mesh.instanceColor.array;
+  return segs.map(s => ({name: s.name, colors: fp(col, 3 * s.start, 3 * (s.start + s.count)),
+    solid: fp(mesh.instanceMatrix.array, 16 * s.start, 16 * (s.start + s.count)),
+    ghost: fp(ghost.instanceMatrix.array, 16 * s.start, 16 * (s.start + s.count))}));
+};
 window.__camera = (pos, target) => {  // for headless checks: place the camera (orbit views)
   tween = null; camera.position.set(...pos); controls.target.set(...target); controls.update(); needsRender = true;
 };
@@ -446,7 +458,7 @@ function buildFocus() {
 }
 function frameLoop(now) {
   requestAnimationFrame(frameLoop);
-  if (dirty && latest && mesh) { dirty = false; paint(latest); }
+  if (dirty && latest && mesh) { dirty = false; try { paint(latest); } catch (e) { reportError('the 3D frame', e); } }
   if (tween) {
     const t = Math.min(1, (now - tween.t0) / 600), s = t * t * (3 - 2 * t);
     controls.target.lerpVectors(tween.from[0], tween.to[0], s); camera.position.lerpVectors(tween.from[1], tween.to[1], s);

@@ -169,6 +169,7 @@ translucent ghost, wireframe outline) over the same instances and colors; each i
 | `space/reglu_live/static/live.js` | `Live`: `Run.run`'s setup and loop body (toy.js, unchanged) one microtick at a time; `frame()` copies state ports, observers, probe wires and counters (int64 as BigInt64Array) |
 | `static/worker.js`, `session.js`, `index.html` + `app.js`, `3d.html` + `app3d.js` | the worker (load, SHA-256 check, stepping, frames transferred); the session shared by both pages (builder, controls, per-group sums, the last frame of each phase); the 2D panels and the 3D model. The pages only scale values for color, sort the logits and sum node counts into groups |
 | `space/reglu_live/check_live.mjs`, `check_live.py`, `check_kept.py`, `tests/test_reglu_live.py` | the exactness checks, and the kept analysis' soundness check |
+| `space/reglu_live/check_page.mjs` | the pages in headless Chrome keep updating: steps microticks with the kept analysis on and off and asserts that the watched 3D segments (stream, residuals, heads, FFN, a cache bank, logits, gate groups; `window.__segments()`) change and that the 2D clock follows, with no page errors. puppeteer-core from `NODE_PATH`; `tests/test_reglu_live.py` runs it when available |
 
 Counting per node costs nothing per gate beyond two increments; the page receives ~2.6k counts per microtick, not 5.9M
 values. The values shown come from the observers the program already has (`probabilities`, `mask`, `block_residual`,
@@ -196,6 +197,11 @@ Result (2026-11-19, M4 Pro, node 26, under load):
 In headless Chrome the page ran delegate (inline) and siblings (token) to the expected answers. The in-page check
 (node counts sum to the evaluated count) held on all 181 and 343 microticks. `tests/test_reglu_live.py` runs the
 delegate case in both modes, and `tests/test_packed_reglu*.py` / `test_reglu_space.py` pass with the counters added.
+
+Errors while taking in or drawing a frame are not silent: `session.js` `reportError` shows them in the status line (and
+the 3D page in a red box), and the 3D page draws each segment under its own guard, so one failing segment leaves the
+others updating. (A frame without the kept counts, with the kept analysis off, used to throw in the per-group sums
+and freeze both pages; fixed in the PR that added these guards.)
 
 ## Limits
 
